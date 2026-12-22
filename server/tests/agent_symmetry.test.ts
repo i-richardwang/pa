@@ -1197,7 +1197,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       legacyMigrations,
       {
         recursive: true,
-        filter: (path) => !/\/00(15|16|17|18)_/.test(path),
+        filter: (path) => !/\/00(15|16|17|18|19)_/.test(path),
       },
     );
     const legacy = await openSqlite(":memory:");
@@ -1250,7 +1250,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);

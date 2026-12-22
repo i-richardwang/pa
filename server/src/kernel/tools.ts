@@ -22,7 +22,7 @@ import {
   rerunCardInput,
   saveViewInput,
 } from "./inputs.ts";
-import { type CatalogDeps, catalogInput, lookupInput } from "./catalog_service.ts";
+import { type CatalogDeps, catalogInput, catalogSize, lookupInput } from "./catalog_service.ts";
 import { defineInput } from "./metric_definition.ts";
 import type { KernelBoardService } from "./boards.ts";
 import type { KernelService } from "./service.ts";
@@ -74,6 +74,8 @@ export type KernelToolOutcome =
       /** What an open card asked for besides a card. */
       data?: DimensionValues | BaselineComparison | CsvExportResult;
       referencedRuns?: string[];
+      /** How many entries a search matched, kept with the call's audit entry only. */
+      matched?: number;
     }
   | { ok: false; error: DescribedKernelError };
 
@@ -255,9 +257,19 @@ export function auditTool(
     entry,
     async () => {
       const value = await execute();
-      if (!value.ok) return { value, audit: { outcome: "error", error_code: value.error.code } };
+      if (!value.ok) {
+        const { code, diagnostics } = value.error;
+        const error_code = code === "KERNEL_DIAGNOSTICS" ? (diagnostics?.[0]?.code ?? code) : code;
+        return { value, audit: { outcome: "error", error_code } };
+      }
       const { run_id } = value.structured;
-      return { value, audit: { run_id: typeof run_id === "string" ? run_id : undefined } };
+      return {
+        value,
+        audit: {
+          run_id: typeof run_id === "string" ? run_id : undefined,
+          row_count: value.matched,
+        },
+      };
     },
   );
 }
@@ -282,15 +294,16 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       inputSchema: catalogInput,
       outputSchema: z.looseObject({}),
       run: async (p, input) => {
-        const result =
+        if (
           input.inspect ||
           (input.include_guide && input.search === undefined && input.domain === undefined)
-            ? await service.catalog.inspectCatalog(p, input, deps)
-            : await service.catalog.browseCatalog(p, input, deps);
-        return {
-          ...replied(result),
-          ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
-        };
+        )
+          return {
+            ...replied(await service.catalog.inspectCatalog(p, input, deps)),
+            ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
+          };
+        const found = await service.catalog.browseCatalog(p, input, deps);
+        return { ...replied(found), ...(input.search && { matched: catalogSize(found) }) };
       },
     }),
     defineTool({
@@ -301,8 +314,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       effects: ["read"],
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
-      run: async (p, input, envelope) =>
-        replied(await service.catalog.lookupEntities(p, input, envelope)),
+      run: async (p, input, envelope) => {
+        const { found, matched } = await service.catalog.lookupEntities(p, input, envelope);
+        return { ...replied(found), matched };
+      },
     }),
     defineTool({
       name: "define_metric",

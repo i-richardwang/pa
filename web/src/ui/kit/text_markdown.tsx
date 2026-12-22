@@ -1,8 +1,9 @@
 // 禁止引入 rehype-raw 等原生 HTML 渲染插件：文本瓦片跨成员展示，开启原生 HTML 会导致存储型 XSS。
-import type * as React from "react";
+import { createContext, use, type ReactElement, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "#/lib/cn";
+import { type MarkRange, remarkMarks } from "./markdown_marks";
 
 const SAFE_PROTOCOL = /^(?:https?:\/\/|mailto:)/i;
 const EXTERNAL_HTTP = /^https?:\/\//i;
@@ -53,7 +54,20 @@ const link = (allowExternal: boolean): Components["a"] =>
     );
   };
 
+/** A place in the text to decorate; `render` receives the text of a range, and nothing at a point. */
+export interface TextMark extends MarkRange {
+  render: (text: ReactNode) => ReactNode;
+}
+const Marks = createContext<readonly TextMark[]>([]);
+
+/** The only source of `span` elements is `remarkMarks`: Markdown has none, and raw HTML stays text. */
+const MarkedText: Components["span"] = ({ node, children }) => {
+  const mark = use(Marks)[Number(node?.properties.dataMark)];
+  return <>{mark ? mark.render(children) : children}</>;
+};
+
 const components: Components = {
+  span: MarkedText,
   h1: ({ node: _n, ...p }) => <h3 className="mt-3 mb-1 font-book text-base first:mt-0" {...p} />,
   h2: ({ node: _n, ...p }) => <h4 className="mt-3 mb-1 font-book text-xs first:mt-0" {...p} />,
   h3: ({ node: _n, ...p }) => <h5 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
@@ -101,24 +115,32 @@ export function TextMarkdown({
   md,
   className,
   allowExternalLinks = true,
+  marks,
 }: {
   md: string;
   className?: string;
+  /** 以 `md` 的字符偏移定位的标注，只作用于解析后的文字，不会改变 Markdown 结构。 */
+  marks?: readonly TextMark[];
   /** 关闭后外部网址只显示文字，用于作者不可信的文本，如模型输出。 */
   allowExternalLinks?: boolean;
-}): React.ReactElement {
+}): ReactElement {
   if (!md.trim()) {
     return <p className={cn("text-secondary text-xs italic", className)}>（空文本）</p>;
   }
+  const markdown = (
+    <Markdown
+      components={allowExternalLinks ? components : internalLinksOnly}
+      remarkPlugins={
+        marks?.length ? [remarkGfm, [remarkMarks, { marks, source: md }]] : [remarkGfm]
+      }
+      urlTransform={sanitizeMarkdownUrl}
+    >
+      {md}
+    </Markdown>
+  );
   return (
     <div className={cn("text-primary", className)}>
-      <Markdown
-        components={allowExternalLinks ? components : internalLinksOnly}
-        remarkPlugins={[remarkGfm]}
-        urlTransform={sanitizeMarkdownUrl}
-      >
-        {md}
-      </Markdown>
+      {marks?.length ? <Marks value={marks}>{markdown}</Marks> : markdown}
     </div>
   );
 }

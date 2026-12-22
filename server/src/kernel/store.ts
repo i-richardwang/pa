@@ -15,6 +15,7 @@ import type { Principal } from "../platform/principal.ts";
 import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 import type {
   AuditCounts,
+  AuditFriction,
   AuditLogEntry,
   AuditRequest,
   KernelAuditOverview,
@@ -81,6 +82,14 @@ function auditScope(filter: AuditFilter): { where: string; args: string[] } {
   }
   return { where: predicates.join(" AND "), args };
 }
+
+const FRICTION_GROUPS = 50;
+/** What a failed entry named: a metric that never resolved, else its unit, view or board; free text yields nothing. */
+const FRICTION_TARGET = `(
+  SELECT CASE WHEN id GLOB '*[^A-Za-z0-9_-]*' THEN NULL ELSE id END FROM (SELECT coalesce(
+    (SELECT json_extract(m.value, '$.unit_id') FROM json_each(request_json, '$.view.metrics') m
+     WHERE json_extract(m.value, '$.version') IS NULL LIMIT 1),
+    unit_id, target_id) AS id))`;
 
 const auditEntry = (r: Row): AuditLogEntry => ({
   id: Number(r.id),
@@ -533,8 +542,52 @@ export class KernelStore {
         count: Number(r.count),
         last_seen: String(r.last_seen),
       })),
+      friction: this.auditFriction(filter),
       recent,
       recent_total: Number(overview.count),
+    };
+  }
+
+  private auditFriction(filter: AuditFilter): AuditFriction {
+    const { where, args } = auditScope(filter);
+    const grouped = <K extends "error_code" | "target" | "unit_id">(
+      predicate: string,
+      ...keys: K[]
+    ) => {
+      const columns = ["action", "channel", ...keys].join(", ");
+      const groups = this.db
+        .prepare(
+          `SELECT ${columns}, count(*) AS count, max(created_at) AS last_seen
+           FROM (SELECT *, ${FRICTION_TARGET} AS target FROM kernel_audit_log)
+           WHERE ${where} AND source IS NOT 'host_grounding' AND ${predicate}
+           GROUP BY ${columns} ORDER BY count DESC, last_seen DESC, ${columns} LIMIT ${FRICTION_GROUPS}`,
+        )
+        .all(...args) as Row[];
+      return groups.map((r) => ({
+        ...(Object.fromEntries(keys.map((k) => [k, text(r[k]) ?? null])) as Record<
+          K,
+          string | null
+        >),
+        action: String(r.action),
+        channel: (text(r.channel) as AuditChannel | undefined) ?? null,
+        count: Number(r.count),
+        last_seen: String(r.last_seen),
+      }));
+    };
+    const empty = "outcome = 'ok' AND row_count = 0";
+    return {
+      unknown_references: grouped(
+        "outcome = 'error' AND error_code IN ('REFERENCE_UNKNOWN', 'NOT_FOUND')",
+        "error_code",
+        "target",
+      ),
+      empty_queries: grouped(
+        `${empty} AND action IN ('query', 'tool.query', 'artifact_run')`,
+        "unit_id",
+      ),
+      zero_hit_searches: grouped(
+        `${empty} AND action IN ('tool.lookup', 'list_dimension_values', 'tool.catalog')`,
+      ),
     };
   }
 

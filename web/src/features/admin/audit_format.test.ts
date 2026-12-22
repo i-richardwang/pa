@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AuditLogEntry } from "@pa/server/console-protocol";
-import { auditActionLabel, auditCsvRows, auditError } from "./audit_format";
+import { auditActionLabel, auditChannel, auditCsvRows, auditError } from "./audit_format";
 
 const entry = (extra: Partial<AuditLogEntry>): AuditLogEntry => ({
   id: 1,
@@ -23,6 +23,8 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
       entry({
         user_name: "Alice",
         user_email: "alice@example.test",
+        channel: "agent",
+        source: "host_grounding",
         run_id: "r1",
         request: {
           kind: "dimension_values",
@@ -34,6 +36,8 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
       entry({
         id: 2,
         action: "inspect_records",
+        channel: "web",
+        proposal_id: "p1",
         sensitivity_tags: ["compensation", "unknown_tag"],
         outcome: "error",
         error_code: "ABORTED",
@@ -44,12 +48,15 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
     (tag) => (tag === "compensation" ? "薪酬" : tag),
   );
   expect(rows).toHaveLength(3);
-  expect(rows[0]).toHaveLength(16);
+  expect(rows[0]).toHaveLength(19);
   expect(rows[1]).toEqual([
     "2026-12-01T00:00:00.000Z",
     "Alice",
     "alice@example.test",
     "查询分析",
+    "AI 助手",
+    "宿主预接地",
+    "",
     "r1",
     "",
     "",
@@ -65,6 +72,9 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
   ]);
   expect(rows[2]!.slice(3)).toEqual([
     "查看实名明细",
+    "控制台",
+    "经提案确认",
+    "p1",
     "",
     "",
     "",
@@ -104,4 +114,10 @@ test("账号、密钥、看板卡片与审计导出动作都有各不相同的�
   for (const label of labels) expect(label).toMatch(/\p{Script=Han}/u);
   expect(new Set(labels).size).toBe(actions.length);
   expect(auditActionLabel("unlisted_action")).toBe("unlisted_action");
+  expect((["mcp", "agent", "web", null] as const).map(auditChannel)).toEqual([
+    "MCP",
+    "AI 助手",
+    "控制台",
+    "—",
+  ]);
 });

@@ -1752,7 +1752,7 @@ test(
           (e) => e instanceof KernelError && e.diagnostics[0]?.code === "REFERENCE_UNKNOWN",
         );
       }
-      const scoped = await service.catalog.lookupEntities(ANALYST_PRODUCT_TECH, {
+      const { found: scoped } = await service.catalog.lookupEntities(ANALYST_PRODUCT_TECH, {
         orgs: { parent: "产品与技术事业部" },
         dimensions: [
           { column: "organization_name", sources: ["employee_snapshot"] },

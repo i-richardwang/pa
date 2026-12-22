@@ -26,6 +26,15 @@ const derivedCardTitle = "上海在职人数";
 const crystallizedUnitId = "shanghai_active_headcount";
 const crystallizedUnitTitle = "上海在职人数（验收积木）";
 const agentAnswerText = "已完成上海地区在职人数派生分析，并展示与官方全量口径的基线对比。";
+const briefBoardTitle = "验收简报看板";
+const proposedViewTitle = "验收提案视图";
+const ASK_DERIVED = "请帮我查看上海在职人数并与官方口径对比";
+const ASK_PROPOSAL = "给出最新一期并帮我存成视图";
+const ASK_UNKNOWN = "有没有现成的离职风险评分口径";
+const unknownMetric = "attrition_risk_score";
+const unmatchedSearch = "不存在的组织甲";
+const heldLead = "目录中没有离职风险评分这一口径。";
+const heldRest = "建议先与业务方确认定义，再登记为个人指标。";
 
 const MODEL_TOOLS = [
   "board",
@@ -64,118 +73,126 @@ async function assertNoNativeControls(scope, surface) {
   );
 }
 
+const derivedRecipe = {
+  based_on: { unit_id: "active_headcount" },
+  title: derivedCardTitle,
+  steps: [
+    { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+    {
+      id: "shanghai_only",
+      op: "filter",
+      from: "base",
+      where: "work_location = '上海'",
+      label: "仅保留工作地点为上海的员工",
+    },
+    {
+      id: "by_org",
+      op: "aggregate",
+      from: "shanghai_only",
+      by: ["param(group_by)"],
+      measures: {
+        active_headcount: {
+          op: "count_distinct",
+          column: "employee_id",
+          title: "在职人数",
+          quantity: "stock",
+        },
+      },
+    },
+  ],
+};
+
 /**
- * In-process OpenAI-compatible `/chat/completions` SSE server driving a deterministic
- * `catalog` → `query` of an ad-hoc recipe → final Chinese answer loop.
+ * What the model does in each turn, by the question it answers: one entry per step, given the tool
+ * results of the turn so far. `hold` keeps the stream open after the first piece of its text.
  */
+const MODEL_TURNS = {
+  [ASK_DERIVED]: [
+    () => ({ text: "先核对目录中的官方口径。", calls: [["catalog", {}]] }),
+    () => ({ calls: [["query", { recipe: derivedRecipe, limit: 5, compare_to: "mom" }]] }),
+    ([, analyzed]) => {
+      assert.equal(analyzed.evidence_id, "E1", JSON.stringify(analyzed).slice(0, 400));
+      const top = analyzed.rows.reduce((a, b) => (b.active_headcount > a.active_headcount ? b : a));
+      return {
+        text: `上海在职人数最多的组织是${top.organization_name}，共 ${top.active_headcount} 人 [E1]。\n\n[E1]\n\n${agentAnswerText}`,
+      };
+    },
+  ],
+  [ASK_PROPOSAL]: [
+    () => ({ calls: [["query", { recipe: derivedRecipe, limit: 5 }]] }),
+    ([{ run_id }]) => ({
+      calls: [["save_view", { run_id, intent: "live", title: "助手草拟的视图名" }]],
+    }),
+    ([{ evidence_id }, proposed]) => {
+      assert.equal(proposed.status, "pending_user_confirmation", JSON.stringify(proposed));
+      return { text: `最新一期如下，保存视图等待你确认。\n\n[${evidence_id}]` };
+    },
+  ],
+  [ASK_UNKNOWN]: [
+    () => ({
+      calls: [
+        ["query", { metrics: [unknownMetric] }],
+        ["lookup", { orgs: { search: unmatchedSearch } }],
+      ],
+    }),
+    ([unknown]) => {
+      assert.equal(unknown.diagnostics?.[0]?.code, "REFERENCE_UNKNOWN", JSON.stringify(unknown));
+      return { text: heldLead + heldRest, hold: heldLead.length };
+    },
+  ],
+};
+
+/** In-process OpenAI-compatible `/chat/completions` SSE server that plays `MODEL_TURNS`. */
 async function startMockOpenAiServer() {
   let requestCount = 0;
+  let prompt = "";
+  let release = () => {};
 
-  const writeSse = (res, chunks) => {
+  const answer = async (req, res) => {
+    requestCount += 1;
+    const chunks = [];
+    for await (const part of req) chunks.push(part);
+    const { messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    prompt = messages.findLast((m) => m.role === "user").content;
+    // An answered turn comes back as text, so the tool messages all belong to the turn in progress.
+    const results = messages.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content));
+    const steps = Object.entries(MODEL_TURNS).find(([question]) => prompt.endsWith(question))?.[1];
+    const asked = messages.filter((m) => m.role === "assistant" && m.tool_calls).length;
+    assert.ok(steps?.[asked], `No scripted step ${asked} for: ${prompt.slice(-200)}`);
+    const { text = "", calls = [], hold } = steps[asked](results);
+
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache",
     });
-    for (const chunk of chunks) {
-      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
-    }
-    res.write("data: [DONE]\n\n");
-    res.end();
+    const send = (delta, finish_reason = null) =>
+      res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    const split = hold ?? Math.ceil(text.length / 2);
+    if (text) send({ content: text.slice(0, split) });
+    if (hold !== undefined)
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+    if (text.length > split) send({ content: text.slice(split) });
+    const tool_calls = calls.map(([name, args], index) => ({
+      index,
+      id: `call_${asked}_${index}`,
+      function: { name, arguments: JSON.stringify(args) },
+    }));
+    send(calls.length > 0 ? { tool_calls } : {}, calls.length > 0 ? "tool_calls" : "stop");
+    res.end("data: [DONE]\n\n");
   };
-
-  const server = createHttpServer(async (req, res) => {
+  const server = createHttpServer((req, res) => {
     if (req.method !== "POST" || req.url !== "/chat/completions") {
       res.writeHead(404).end();
       return;
     }
-    requestCount += 1;
-    const chunks = [];
-    for await (const part of req) chunks.push(part);
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    const messages = Array.isArray(body.messages) ? body.messages : [];
-    const toolMessages = messages.filter((m) => m.role === "tool");
-
-    if (toolMessages.length === 0) {
-      writeSse(res, [
-        {
-          choices: [
-            {
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: "call_discover",
-                    function: { name: "catalog", arguments: "{}" },
-                  },
-                ],
-              },
-              finish_reason: "tool_calls",
-            },
-          ],
-        },
-      ]);
-      return;
-    }
-
-    if (toolMessages.length === 1) {
-      const recipe = {
-        based_on: { unit_id: "active_headcount" },
-        title: derivedCardTitle,
-        steps: [
-          { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
-          {
-            id: "shanghai_only",
-            op: "filter",
-            from: "base",
-            where: "work_location = '上海'",
-            label: "仅保留工作地点为上海的员工",
-          },
-          {
-            id: "by_org",
-            op: "aggregate",
-            from: "shanghai_only",
-            by: ["param(group_by)"],
-            measures: {
-              active_headcount: {
-                op: "count_distinct",
-                column: "employee_id",
-                title: "在职人数",
-                quantity: "stock",
-              },
-            },
-          },
-        ],
-      };
-      writeSse(res, [
-        {
-          choices: [
-            {
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: "call_show",
-                    function: {
-                      name: "query",
-                      arguments: JSON.stringify({ recipe, limit: 5, compare_to: "mom" }),
-                    },
-                  },
-                ],
-              },
-              finish_reason: "tool_calls",
-            },
-          ],
-        },
-      ]);
-      return;
-    }
-
-    const analyzed = JSON.parse(String(toolMessages[1].content ?? "{}"));
-    assert.equal(analyzed.evidence_id, "E1", JSON.stringify(analyzed).slice(0, 400));
-    writeSse(res, [
-      { choices: [{ delta: { content: agentAnswerText.slice(0, 14) }, finish_reason: null }] },
-      { choices: [{ delta: { content: agentAnswerText.slice(14) }, finish_reason: "stop" }] },
-    ]);
+    // Thrown out of here, a failed check would end the process before `main` has cleaned up.
+    answer(req, res).catch((error) => {
+      console.error("[MOCK MODEL]", error);
+      if (!res.headersSent) res.writeHead(400);
+      res.end();
+    });
   });
 
   server.listen(0, "127.0.0.1");
@@ -184,7 +201,13 @@ async function startMockOpenAiServer() {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     getRequestCount: () => requestCount,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    /** The newest user message, headed by what the host says of the caller. */
+    getPrompt: () => prompt,
+    release: () => release(),
+    close: () => {
+      release();
+      return new Promise((resolve) => server.close(resolve));
+    },
   };
 }
 
@@ -302,20 +325,48 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   const stage = page.getByRole("region", { name: "探索结果" });
   await chat.waitFor();
 
-  await chat.getByLabel("向 AI 助手提问").fill("请帮我查看上海在职人数并与官方口径对比");
+  await chat.getByRole("heading", { name: "从官方预设视图快速开始" }).waitFor();
+
+  await chat.getByLabel("向 AI 助手提问").fill(ASK_DERIVED);
   await button(chat, "发送").click();
 
+  // The answer is read as a brief: how it was reached, folded, then prose tied to its evidence.
   await chat.getByText(agentAnswerText).waitFor();
+  const brief = chat.getByRole("article", { name: "AI 简报" });
+  const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步$/ });
+  assert.equal(await trace.getAttribute("aria-expanded"), "false");
+  await trace.click();
+  await brief.getByText("先核对目录中的官方口径。").waitFor();
+  await brief.locator("[data-trace]").getByText("查询并展示分析卡片").waitFor();
+  await trace.click();
+
+  const exhibit = chat.getByRole("region", { name: `证据 E1 · ${derivedCardTitle}` });
+  await exhibit.waitFor();
+  assert.equal(await exhibit.locator("[data-bound-cell]").count(), 0);
+  const stated = brief.locator('[data-number="verified"]').first();
+  const figure = (await stated.innerText()).trim();
+  await stated.click();
+  await exhibit.locator("[data-bound-cell]").waitFor();
+  assert.equal(await exhibit.getAttribute("data-highlighted"), "true");
+  assert.ok(
+    (await exhibit.locator("[data-bound-cell]").innerText()).replaceAll(",", "").includes(figure),
+    "A verified figure must point at the cell that holds it",
+  );
+  assert.equal(await brief.locator('[data-number="unverified"]').count(), 0);
+  await brief.getByRole("button", { name: "查看证据 E1" }).first().click();
+  assert.ok(await exhibit.evaluate((el) => el.contains(document.activeElement)));
+
+  // Reading a brief names its conversation; tuning its card names the card's run as well.
+  await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("session"));
+  const answeredSession = new URL(page.url()).searchParams.get("session");
+  assert.equal(new URL(page.url()).searchParams.has("run"), false);
+  await button(exhibit, "在探索中精调").click();
+  await page.waitForURL((url) => url.searchParams.has("run"));
+  assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
+  const presentedRun = new URL(page.url()).searchParams.get("run");
   const derivedCard = readyCard(stage);
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await derivedCard.locator('[data-trust="derived"]').waitFor();
-
-  // The card the assistant produced is addressable: the URL names its run and keeps the conversation.
-  await page.waitForURL(
-    (url) =>
-      url.pathname === "/studio" && url.searchParams.has("run") && url.searchParams.has("session"),
-  );
-  const answeredSession = new URL(page.url()).searchParams.get("session");
 
   await derivedCard.locator('section[data-comparison="mom"] > button').click();
   await derivedCard.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
@@ -336,7 +387,18 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await controlPill(stage, /^对比\s*环比$/).waitFor();
   await readyCard(stage).locator('section[data-comparison="mom"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
-  await chat.getByText(agentAnswerText).waitFor();
+
+  // The brief still presents the card it cited: an edit is another run of the same ledger.
+  await button(await openControl(page, stage, /^对比/, "选择对比方式"), "无对比").click();
+  await controlPill(stage, /^对比\s*无$/).waitFor();
+  assert.notEqual(new URL(page.url()).searchParams.get("run"), presentedRun);
+  const ledger = page.getByRole("region", { name: "证据与运行账本" });
+  await ledger.getByRole("button", { name: /手动$/ }).waitFor();
+  await button(stage, "返回简报").click();
+  await exhibit.waitFor();
+  assert.equal(new URL(page.url()).searchParams.has("run"), false);
+  await ledger.getByRole("button", { name: /E1$/ }).click();
+  await page.waitForURL((url) => url.searchParams.get("run") === presentedRun);
 
   // Nobody has named the assistant's recipe yet: its user does so by saving the card as a view.
   assert.equal(await button(stage, "沉淀为官方指标").count(), 0);
@@ -363,6 +425,8 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
     (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("沉淀为官方指标"),
     "AI assist must close modal and prefill the Studio chat composer",
   );
+  await chat.locator("[data-context-chip]").filter({ hasText: derivedCardTitle }).waitFor();
+  await button(chat, "查看卡片").click();
 
   await button(stage, "沉淀为官方指标").click();
   const crystDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
@@ -416,6 +480,150 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
   await newUnitRow.waitFor();
   await newUnitRow.getByText(`${crystallizedUnitId}@1`).waitFor();
+  return answeredSession;
+}
+
+/** A write the agent asks for runs only once its user confirms it, in the words they settled on. */
+async function verifyProposalAndCrystallize(page, session) {
+  await page.goto(`/studio?session=${session}`);
+  const chat = page.getByRole("region", { name: "AI 对话" });
+  await chat.getByText(agentAnswerText).waitFor();
+  await chat.getByLabel("向 AI 助手提问").fill(ASK_PROPOSAL);
+  await button(chat, "发送").click();
+  await chat.getByText("最新一期如下，保存视图等待你确认。").waitFor();
+  const proposal = chat.locator("[data-proposal]");
+  await proposal.getByText("待确认的更改").waitFor();
+  assert.equal(await proposal.getAttribute("data-proposal"), "pending");
+  await page.reload();
+  await button(proposal, "修改文字").click();
+  await proposal.getByLabel("标题").fill(proposedViewTitle);
+  await button(proposal, "确认执行").click();
+  await proposal.getByText("已执行").waitFor();
+  await button(proposal, "打开视图").click();
+  await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
+  const stage = page.getByRole("region", { name: "探索结果" });
+  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await button(stage, "返回简报").click();
+
+  // The whole conversation becomes a board: prose stays text and cards become live views. A
+  // comparison cannot replay as one, so it is told in words.
+  await button(chat, "结晶为看板").click();
+  const dialog = page.getByRole("dialog", { name: "结晶为看板" });
+  await dialog.getByLabel("看板名称").fill(briefBoardTitle);
+  await dialog.getByText("对比卡片（不可存为动态视图）").waitFor();
+  assert.ok(await dialog.getByRole("radio", { name: "转为静态摘要瓦片" }).isChecked());
+  await assertNoNativeControls(dialog, "Crystallize dialog");
+  const pieces = await dialog.locator("[data-piece]").count();
+  await button(dialog, `生成看板（${pieces} 项）`).click();
+  await page.waitForURL(/\/boards\/[^/?]+$/);
+  await page.getByRole("heading", { name: briefBoardTitle }).first().waitFor();
+  await readyCard(page.getByRole("region", { name: derivedCardTitle })).waitFor();
+  await page.getByText(agentAnswerText).waitFor();
+  assert.equal(await page.locator("[data-board-grid] > section").count(), pieces);
+  assert.equal(
+    await page.locator('[data-slot="stale-narrative"]').count(),
+    0,
+    "Text written about the data on screen is not out of date",
+  );
+  const boardPath = new URL(page.url()).pathname;
+  await page.goto("/units?tab=artifacts");
+  await page.getByRole("row").filter({ hasText: proposedViewTitle }).waitFor();
+  return boardPath;
+}
+
+async function verifyGlobalCopilot(page, mockLlm, dashboard) {
+  await page.goto("/boards");
+  await page.getByRole("link", { name: dashboard.title }).first().waitFor();
+  const drawer = page.getByRole("complementary", { name: "AI 副驾" });
+  const composer = drawer.getByLabel("向 AI 助手提问");
+  const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+  assert.equal(await drawer.count(), 0);
+  await page.keyboard.press("ControlOrMeta+j");
+  await composer.waitFor();
+  assert.ok(await focused(composer), "Opening the copilot must put the caret in its composer");
+
+  // The drawer stays beside the pages behind it and knows which one is open.
+  await page.getByRole("link", { name: dashboard.title }).first().click();
+  await page.waitForURL(`/boards/${dashboard.id}`);
+  await drawer.locator("[data-context-chip]").filter({ hasText: dashboard.title }).waitFor();
+  await composer.click();
+  await page.keyboard.type("@");
+  const picker = page.getByRole("dialog", { name: "引用指标、视图、看板或数据源" });
+  await picker.getByLabel("搜索要引用的对象").fill("在职人数");
+  await picker
+    .getByRole("option", { name: /^在职人数/ })
+    .first()
+    .click();
+  await picker.waitFor({ state: "hidden" });
+  await drawer.locator("[data-context-chip]").filter({ hasText: "@指标" }).waitFor();
+  await composer.fill(ASK_UNKNOWN);
+  await composer.press("Enter");
+
+  // The turn runs on while its user walks through the console.
+  await drawer.getByText(heldLead).waitFor();
+  assert.match(
+    mockLlm.getPrompt(),
+    new RegExp(`用户当前页面：看板「${dashboard.title}」（board_id=${dashboard.id}）`),
+  );
+  assert.match(
+    mockLlm.getPrompt(),
+    /用户在提问中提及：指标「在职人数」（metric_id=active_headcount）/,
+  );
+  await page.getByRole("link", { name: "指标字典", exact: true }).click();
+  await page.waitForURL((url) => url.pathname === "/units");
+  await button(drawer, "停止生成").waitFor();
+  await drawer.getByText(heldLead).waitFor();
+  await button(drawer, "收起 AI 副驾").click();
+  await button(page, "AI 副驾（正在分析）").waitFor();
+  mockLlm.release();
+  await button(page, "AI 副驾").click();
+  await drawer.getByText(heldLead + heldRest).waitFor();
+  await button(drawer, "停止生成").waitFor({ state: "detached" });
+
+  // A metric is handed over from its sheet, which would otherwise keep the drawer out of reach.
+  const row = page
+    .getByRole("row")
+    .filter({ has: page.getByText("active_headcount@1", { exact: true }) });
+  await button(row, "详情").click();
+  await page.getByRole("dialog", { name: "在职人数", exact: true }).waitFor();
+  await button(page, "向 AI 提问").click();
+  await page.getByRole("dialog", { name: "在职人数", exact: true }).waitFor({ state: "hidden" });
+  await drawer.locator("[data-context-chip]").filter({ hasText: "在职人数" }).waitFor();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "向 AI 助手提问",
+  );
+  await assertNoNativeControls(drawer, "Copilot drawer");
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+
+  // Studio shows the same conversation in full, where the shortcut only asks for the composer.
+  await page.keyboard.press("ControlOrMeta+j");
+  await drawer.getByText(heldLead + heldRest).waitFor();
+  await button(drawer, "在探索页展开").click();
+  await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("session"));
+  const chat = page.getByRole("region", { name: "AI 对话" });
+  await chat.getByText(heldLead + heldRest).waitFor();
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("ControlOrMeta+j");
+  assert.ok(await focused(chat.getByLabel("向 AI 助手提问")));
+  assert.equal(await drawer.count(), 0);
+}
+
+/** What the agent ran into and what its user confirmed are told apart from what people did by hand. */
+async function verifyFrictionAndProvenance(page) {
+  await page.goto("/admin?tab=audit");
+  await page.getByRole("heading", { name: "分析缺口与摩擦" }).waitFor();
+  const unknown = page.getByRole("region", { name: "未知引用" }).getByRole("row");
+  await unknown.filter({ hasText: unknownMetric }).filter({ hasText: "AI 助手" }).waitFor();
+  const unmatched = page.getByRole("region", { name: "零命中搜索" }).getByRole("row");
+  await unmatched.filter({ hasText: "查找成员" }).filter({ hasText: "AI 助手" }).waitFor();
+  assert.ok(
+    !(await page.locator("main").innerText()).includes(unmatchedSearch),
+    "The audit log must never hold what was searched for",
+  );
+  const calls = page.getByRole("row");
+  await calls.filter({ hasText: "经提案确认" }).first().waitFor();
+  await calls.filter({ hasText: "宿主预接地" }).first().waitFor();
 }
 
 async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
@@ -664,10 +872,13 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await stage.locator('[data-filter-chip="age"]').nth(1).waitFor({ state: "detached" });
   assert.match(await stage.locator('[data-filter-chip="age"]').innerText(), /30/);
   await button(stage, "让 AI 助手调整").click();
-  await page.getByText("当前视图上下文", { exact: true }).waitFor();
-  await button(page, "移除卡片上下文").click();
-  await button(page, "恢复当前视图上下文").click();
-  await button(page, "移除卡片上下文").waitFor();
+  const chat = page.getByRole("region", { name: "AI 对话" });
+  await chat.locator("[data-context-chip]").filter({ hasText: "调整卡片" }).waitFor();
+  await button(chat, "移除卡片上下文").click();
+  await chat.getByRole("button", { name: /^恢复页面上下文：卡片「在职人数」/ }).click();
+  await button(chat, "移除页面上下文").waitFor();
+  await button(chat, "查看卡片").click();
+  await stage.locator('[data-filter-chip="age"]').waitFor();
 
   // A date column takes a range filter as a typed, validated date, never as a number.
   await page.goto("/studio?unit=monthly_leavers");
@@ -695,7 +906,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
 
 async function verifyPalette(page, dashboardTitle, dashboardId) {
   await page.goto("/studio");
-  await page.getByRole("region", { name: "探索结果" }).waitFor();
+  await page.getByRole("region", { name: "AI 对话" }).waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   const search = page.getByRole("combobox", { name: "全局搜索" });
   await search.fill(dashboardTitle.slice(0, 6));
@@ -1644,7 +1855,7 @@ async function publishRevisedVintage({ semanticDir, versionsDir, v1, manifest })
   return v2;
 }
 
-async function verifyMultiVintageDriftAndUpgrade(page, report, publication, mcpCall) {
+async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publication, mcpCall) {
   const call = async (name, args) => {
     const response = await mcpCall("tools/call", { name, arguments: args });
     assert.ok(response.result?.structuredContent, JSON.stringify(response).slice(0, 500));
@@ -1725,6 +1936,21 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, publication, mcpC
     0,
     "Saved views catalog must not dump raw publication hashes into visible cells",
   );
+
+  // A live board's cards moved on to the new data; each paragraph written about the old one says so
+  // until a person has rewritten it.
+  await page.goto(briefBoard);
+  await readyCard(page.getByRole("region", { name: derivedCardTitle })).waitFor();
+  const stale = page.locator('[data-slot="stale-narrative"]');
+  await stale.first().waitFor();
+  const notices = await stale.count();
+  await button(stale.first(), "编辑文本").click();
+  const editor = page.getByRole("dialog", { name: "编辑文本说明" });
+  await editor.getByLabel("内容（支持 Markdown）").fill("已按新版数据复核。");
+  await button(editor, "保存").click();
+  await editor.waitFor({ state: "hidden" });
+  await page.getByText("已按新版数据复核。").waitFor();
+  assert.equal(await stale.count(), notices - 1);
 }
 
 async function verifyMobileAndDarkTheme(page, boardPath) {
@@ -1851,8 +2077,17 @@ async function main() {
     await verifyUnitsStudioAndDrilldown(admin);
     console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与定格快照");
 
-    await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
-    console.log("✓ AI 对话 · 派生分析、基线对比、认证和指标血缘");
+    const session = await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
+    console.log("✓ AI 简报 · 过程、证据与数字核对、精调分叉、基线对比、认证和指标血缘");
+
+    const briefBoard = await verifyProposalAndCrystallize(admin, session);
+    console.log("✓ AI 提案确认执行，简报结晶为看板");
+
+    await verifyGlobalCopilot(admin, mockLlm, dashboard);
+    console.log("✓ AI 副驾 · 页面上下文、@ 引用、跨页面续答、指标交接与探索页展开");
+
+    await verifyFrictionAndProvenance(admin);
+    console.log("✓ 分析缺口与摩擦、提案与宿主调用来源");
 
     await verifyDeterministicCapsulesAndTrend(admin, mockLlm);
     console.log(
@@ -1891,6 +2126,7 @@ async function main() {
     await verifyMultiVintageDriftAndUpgrade(
       admin,
       report,
+      briefBoard,
       publication,
       await mcpClient(baseURL, driftKey),
     );

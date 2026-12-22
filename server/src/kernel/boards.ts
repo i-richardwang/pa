@@ -18,6 +18,7 @@ import {
   type BoardView,
   type BoardVisibility,
   GRID_COLUMNS,
+  type MarkdownTile,
   nextTileLayout,
   type TileDriftComparison,
   type TileLayout,
@@ -63,6 +64,7 @@ const artifactTile = { kind: z.literal("artifact"), artifact_id: entityId, layou
 const markdownTile = {
   kind: z.literal("markdown"),
   markdown_text: z.string().trim().min(1).max(30000),
+  authored_publication_version: z.string().min(1).max(200).optional(),
   layout: tileLayout,
 };
 const preset = z.enum(["dashboard", "report"]);
@@ -170,11 +172,11 @@ type TileRecord = {
   layout: TileLayout;
   position: number;
   created_at: string;
-} & ({ kind: "artifact"; artifact_id: string } | { kind: "markdown"; markdown_text: string });
+} & TileContent;
 
 type TileContent =
   | { kind: "artifact"; artifact_id: string }
-  | { kind: "markdown"; markdown_text: string };
+  | ({ kind: "markdown" } & MarkdownTile);
 type TileInput = TileContent & { id?: string; layout: TileLayout };
 /** A tile to add: what it shows and how large; the board decides where it lands. */
 export type NewTile = TileContent & { size: Pick<TileLayout, "w" | "h"> };
@@ -233,7 +235,14 @@ function toTile(row: Record<string, unknown>): TileRecord {
   };
   return row.kind === "artifact"
     ? { ...base, kind: "artifact", artifact_id: String(row.artifact_id) }
-    : { ...base, kind: "markdown", markdown_text: String(row.markdown_text) };
+    : {
+        ...base,
+        kind: "markdown",
+        markdown_text: String(row.markdown_text),
+        ...(typeof row.authored_publication_version === "string" && {
+          authored_publication_version: row.authored_publication_version,
+        }),
+      };
 }
 
 /** The card a replay produced; a rejected replay becomes one request error carrying diagnostics. */
@@ -290,9 +299,11 @@ export class KernelBoardService {
     return {
       ...this.summary(principal, board, tiles, artifacts),
       tiles: tiles.map((tile): BoardTileView => {
+        if (tile.kind === "markdown") {
+          const { created_at: _, ...markdown } = tile;
+          return markdown;
+        }
         const base = { id: tile.id, layout: tile.layout, position: tile.position };
-        if (tile.kind === "markdown")
-          return { ...base, kind: "markdown", markdown_text: tile.markdown_text };
         const artifact = artifacts.get(tile.artifact_id);
         return artifact
           ? {
@@ -953,7 +964,7 @@ export class KernelBoardService {
     at: string,
   ): void {
     const insert = this.db.prepare(
-      "INSERT INTO kernel_board_tile(id, board_id, kind, artifact_id, markdown_text, layout_json, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO kernel_board_tile(id, board_id, kind, artifact_id, markdown_text, authored_publication_version, layout_json, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     tiles.forEach((tile, position) => {
       const id = tile.id ?? randomUUID();
@@ -963,6 +974,7 @@ export class KernelBoardService {
         tile.kind,
         tile.kind === "artifact" ? tile.artifact_id : null,
         tile.kind === "markdown" ? tile.markdown_text : null,
+        (tile.kind === "markdown" && tile.authored_publication_version) || null,
         JSON.stringify(tile.layout),
         position,
         createdAt.get(id) ?? at,

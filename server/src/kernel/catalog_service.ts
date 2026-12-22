@@ -186,11 +186,26 @@ function orgResults(
       [d.department_id, d.department_name, d.organization ?? ""].some((v) => matches(v, search)),
   );
   return {
-    organizations: organizations.slice(0, cap),
-    departments: departments.slice(0, cap),
-    truncated: organizations.length > cap || departments.length > cap,
+    found: {
+      organizations: organizations.slice(0, cap),
+      departments: departments.slice(0, cap),
+      truncated: organizations.length > cap || departments.length > cap,
+    },
+    matched: organizations.length + departments.length,
   };
 }
+
+/** How many entries of any kind a browsed catalog lists. */
+export const catalogSize = (found: Awaited<ReturnType<CatalogService["browseCatalog"]>>) =>
+  [
+    found.official_views,
+    found.metrics,
+    found.sources,
+    found.terms,
+    found.personal_metrics,
+    found.saved_views,
+    found.boards,
+  ].reduce((n, entries) => n + (entries?.length ?? 0), 0);
 
 /** What the caller can find: metrics, views, sources, organizations and candidate values. */
 export class CatalogService {
@@ -406,7 +421,10 @@ export class CatalogService {
     return result;
   }
 
-  /** Organizations and filter values the caller may use; all probes share one time budget. */
+  /**
+   * Organizations and filter values the caller may use, and how many matched before the limits; all
+   * probes share one time budget.
+   */
   async lookupEntities(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     const { orgs, dimensions } = lookupInput.parse(raw);
     if (!orgs && !dimensions?.length)
@@ -467,9 +485,10 @@ export class CatalogService {
         truncated: matched.length > values.length,
       });
     }
+    const units = orgs && orgResults(await this.publications.getOrgDirectory(principal), orgs);
     return {
-      ...(orgs && { orgs: orgResults(await this.publications.getOrgDirectory(principal), orgs) }),
-      ...(dimensions && { dimensions: results }),
+      found: { ...(units && { orgs: units.found }), ...(dimensions && { dimensions: results }) },
+      matched: results.reduce((n, r) => n + r.total_matched, units?.matched ?? 0),
     };
   }
 

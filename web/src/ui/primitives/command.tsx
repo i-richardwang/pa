@@ -76,19 +76,31 @@ export function Command({
   );
 }
 
+/** `compact` fits a popover instead of a dialog. */
 export function CommandInput({
   className,
   placeholder = "跳转至",
+  compact = false,
   ...props
-}: AutocompletePrimitive.Input.Props): React.ReactElement {
+}: AutocompletePrimitive.Input.Props & { compact?: boolean }): React.ReactElement {
   return (
-    <div className="group flex h-16 shrink-0 items-center gap-2.5 px-5">
-      <SearchIcon aria-hidden="true" className="size-6 shrink-0 text-tertiary" strokeWidth={1.6} />
+    <div
+      className={cn(
+        "group flex shrink-0 items-center",
+        compact ? "h-10 gap-2 px-3" : "h-16 gap-2.5 px-5",
+      )}
+    >
+      <SearchIcon
+        aria-hidden="true"
+        className={cn("shrink-0 text-tertiary", compact ? "size-4" : "size-6")}
+        strokeWidth={1.6}
+      />
       <AutocompletePrimitive.Input
         autoComplete="off"
         autoFocus
         className={cn(
-          "grow border-0 bg-transparent pb-0.5 text-primary text-xl leading-tight placeholder:text-tertiary focus:outline-hidden",
+          "min-w-0 grow border-0 bg-transparent text-primary leading-tight placeholder:text-tertiary focus:outline-hidden",
+          compact ? "text-base md:text-xs" : "pb-0.5 text-xl",
           className,
         )}
         placeholder={placeholder}

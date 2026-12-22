@@ -5,13 +5,12 @@ import {
   type ViewSpec,
 } from "@pa/kernel/protocol";
 import {
-  type AgentEvent,
-  type AgentSessionView,
-  type AgentToolStatus,
   classifyPinIntent,
+  type LegalFollowup,
   type ResolvedPins,
 } from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
+import type { LedgerEvidence } from "#/shared/agent/live_turn";
 import { pinIntentBadge } from "#/shared/saved_view";
 
 export type StudioSearch = {
@@ -129,88 +128,48 @@ export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | nu
   }
 }
 
-type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
-type ChatCard = {
+export interface LedgerItem {
   run_id: string;
-  payload: CrystalBoxPayload | null;
-  stale_publication?: boolean;
-  reason?: string;
-};
-export type ChatTurn = {
-  key: string;
-  role: "user" | "assistant";
-  text: string;
-  tools: ChatTool[];
-  cards: ChatCard[];
-  error?: string;
-  redacted?: boolean;
-};
-
-export function userTurn(key: string, text: string): ChatTurn {
-  return { key, role: "user", text, tools: [], cards: [] };
+  title: string;
+  trust_badge: CrystalBoxPayload["trust_badge"];
+  at: number;
+  /** The id the conversation cites the run by; absent for a run only the user has made. */
+  evidence_id?: string;
+  /** Latest observation point of a run opened here. */
+  point?: string;
 }
 
-export function assistantTurn(key: string): ChatTurn {
-  return { key, role: "assistant", text: "", tools: [], cards: [] };
-}
-
-/** Folds one streamed event into the transcript's trailing assistant turn. */
-export function applyAgentEvent(turns: readonly ChatTurn[], event: AgentEvent): ChatTurn[] {
-  const last = turns.at(-1);
-  if (last?.role !== "assistant") return [...turns];
-  let next: ChatTurn = last;
-  switch (event.type) {
-    case "text_delta":
-      next = { ...last, text: last.text + event.delta };
-      break;
-    case "tool_status": {
-      const tool = { call_id: event.call_id, title: event.title, status: event.status };
-      const exists = last.tools.some((t) => t.call_id === event.call_id);
-      next = {
-        ...last,
-        tools: exists
-          ? last.tools.map((t) => (t.call_id === event.call_id ? tool : t))
-          : [...last.tools, tool],
-      };
-      break;
-    }
-    case "card":
-      next = {
-        ...last,
-        cards: [
-          ...last.cards.filter((c) => c.run_id !== event.run_id),
-          { run_id: event.run_id, payload: event.payload },
-        ],
-      };
-      break;
-    case "error":
-      next = { ...last, error: event.message };
-      break;
-    case "session":
-    case "done":
-      return [...turns];
+/**
+ * Every run of the workspace, newest first and each once: the cards opened or tuned by hand and
+ * the evidence of the conversation.
+ */
+export function studioLedger(
+  opened: readonly { card: CrystalBoxPayload; at: number }[],
+  evidence: readonly LedgerEvidence[],
+): LedgerItem[] {
+  const items = new Map<string, LedgerItem>();
+  for (const { run_id, title, trust_badge, evidence_id, at } of evidence)
+    if (!items.has(run_id))
+      items.set(run_id, { run_id, title, trust_badge, evidence_id, at: Date.parse(at) });
+  for (const { card, at } of opened) {
+    const { run_id, title, trust_badge, meta } = card;
+    const point = meta.clock_points.at(-1);
+    items.set(run_id, { at, ...items.get(run_id), run_id, title, trust_badge, point });
   }
-  return [...turns.slice(0, -1), next];
+  return [...items.values()].sort((a, b) => b.at - a.at);
 }
 
-export function turnsFromSession(session: AgentSessionView): ChatTurn[] {
-  return session.turns.map((turn) => ({
-    key: `turn-${turn.id}`,
-    role: turn.role,
-    text: turn.content,
-    tools: [],
-    cards: turn.cards.map((card) =>
-      card.unavailable
-        ? { run_id: card.run_id, payload: null, reason: card.reason }
-        : {
-            run_id: card.run_id,
-            payload: card.payload,
-            ...(card.stale_publication && { stale_publication: true }),
-          },
-    ),
-    ...(turn.error && { error: turn.error.message }),
-    redacted: Boolean(turn.redacted),
-  }));
+/** The edit of its card that a next step stands for. */
+export function followupEdit(followup: LegalFollowup) {
+  const { run_id } = followup;
+  switch (followup.kind) {
+    case "group_by":
+      return { run_id, group_by: followup.group_by };
+    case "compare_to":
+      return { run_id, compare_to: followup.compare_to };
+    case "baseline":
+      return { run_id, compare_to: "baseline" };
+  }
 }
 
 /** Whether a card may be offered for certification: an unnamed recipe is saved, and so named, first. */

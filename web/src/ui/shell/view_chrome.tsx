@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from "#/ui/primitives/dialog";
 import { ToggleGroup, ToggleGroupItem } from "#/ui/primitives/toggle-group";
-import { SHELL_SHORTCUTS } from "./navigation.ts";
+import { availableShortcuts } from "./navigation.ts";
 
 export function HeaderTextAction({
   className,
@@ -67,9 +67,11 @@ export function ThemeSwitcher(): React.ReactElement {
 export function ShortcutsDialog({
   open,
   onOpenChange,
+  copilot,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  copilot: boolean;
 }): React.ReactElement {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -79,7 +81,7 @@ export function ShortcutsDialog({
         </DialogHeader>
         <DialogPanel>
           <ul className="space-y-2.5 text-xs">
-            {SHELL_SHORTCUTS.map((shortcut) => (
+            {availableShortcuts(copilot).map((shortcut) => (
               <li className="flex items-center justify-between gap-4" key={shortcut.id}>
                 <span className="text-primary">{shortcut.description}</span>
                 <span className="flex shrink-0 items-center gap-1">

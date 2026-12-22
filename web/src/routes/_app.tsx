@@ -15,10 +15,13 @@ import {
   officialViewsQueryOptions,
   orgDirectoryQueryOptions,
   sessionQueryOptions,
+  studioContextQueryOptions,
   visibleTermsQueryOptions,
   personalMetricsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
+import { AgentCopilotProvider, useAgentCopilot } from "#/shared/agent/copilot_context";
+import { GlobalCopilotDrawer } from "#/shared/agent/GlobalCopilotDrawer";
 import { AppShell, type PaletteSources, SHELL_PATHS, type ShellUser } from "#/ui/index";
 import { buildPaletteSources } from "#/ui/shell/palette_sources";
 
@@ -34,7 +37,7 @@ export const Route = createFileRoute("/_app")({
     }
     return { session };
   },
-  component: AppLayout,
+  component: AppRoute,
 });
 
 /** List pages own a fixed control bar and scroll their body themselves. */
@@ -44,7 +47,18 @@ const LIST_CHROME_PATHS = new Set<string>([
   SHELL_PATHS.admin,
 ]);
 
+/** Holds the conversation above every page, so that it outlives going from one to another. */
+function AppRoute(): ReactElement {
+  const studio = useQuery(studioContextQueryOptions);
+  return (
+    <AgentCopilotProvider enabled={studio.data?.agent_enabled === true}>
+      <AppLayout />
+    </AgentCopilotProvider>
+  );
+}
+
 function AppLayout(): ReactElement | null {
+  const copilot = useAgentCopilot();
   const routeContext = Route.useRouteContext();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -126,6 +140,10 @@ function AppLayout(): ReactElement | null {
 
   if (!principal) return null;
 
+  // The studio shows the conversation itself, so asking for it there means its composer.
+  const inStudio = pathname === SHELL_PATHS.studio;
+  const { enabled, open, isRunning, toggleCopilot, focusComposer } = copilot;
+
   const user: ShellUser = {
     name: principal.name,
     email: principal.email,
@@ -136,6 +154,16 @@ function AppLayout(): ReactElement | null {
   return (
     <>
       <AppShell
+        aside={enabled && open && !inStudio ? <GlobalCopilotDrawer onNavigate={navigate} /> : null}
+        copilot={
+          enabled
+            ? {
+                open: open && !inStudio,
+                running: isRunning,
+                onToggle: inStudio ? focusComposer : toggleCopilot,
+              }
+            : undefined
+        }
         listChrome={LIST_CHROME_PATHS.has(pathname)}
         onNavigate={navigate}
         onOpenAccount={() => setAccountOpen(true)}

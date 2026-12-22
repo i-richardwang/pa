@@ -10,6 +10,8 @@ import {
   compareBaselineFn,
   crystallizeFn,
   deleteAgentSessionFn,
+  dismissAgentProposalFn,
+  executeAgentProposalFn,
   exportCsvFn,
   getAgentSessionFn,
   getCardFn,
@@ -134,6 +136,38 @@ export function useDeleteAgentSessionMutation() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentSessions.all });
     },
+  });
+}
+
+type ExecuteProposalInput = Parameters<typeof executeAgentProposalFn>[0]["data"];
+
+/**
+ * Confirms a write the agent proposed. Settles only once the conversation is fresh, which is where
+ * its outcome is read from: a write that failed comes back pending, with the reason.
+ */
+export function useExecuteProposalMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (data: ExecuteProposalInput) => executeAgentProposalFn({ data }),
+    onSuccess: ({ status }) => {
+      if (status !== "executed") return;
+      for (const queryKey of [
+        queryKeys.personalMetrics,
+        queryKeys.units,
+        queryKeys.artifacts.all,
+        queryKeys.boards.all,
+      ])
+        void client.invalidateQueries({ queryKey });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.agentSessions.all }),
+  });
+}
+
+export function useDismissProposalMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => dismissAgentProposalFn({ data: { id } }),
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.agentSessions.all }),
   });
 }
 

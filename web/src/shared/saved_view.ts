@@ -52,7 +52,7 @@ export function applySaveIntent(
   return { ...form, ...pinPreset(payload, intent) };
 }
 
-function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
+export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
   const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
   if (scalar) return { w: 4, h: TILE_ROWS.compact };
   const dimensions = payload.columns.filter((c) => c.role === "dimension").length;

@@ -38,6 +38,7 @@ import {
   useUpdateBoardMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { PRESET_LABELS } from "#/shared/labels";
 import {
   Alert,
@@ -82,6 +83,7 @@ import {
   orgScopeFilterLabel,
   placeTile,
   readingOrder,
+  rewriteText,
   settleTiles,
   shiftTile,
   type TileInput,
@@ -128,6 +130,9 @@ export function BoardPage({
   const board = useQuery(boardQueryOptions(boardId));
   const error = errorText(board.error);
 
+  useRegisterPageContext(
+    board.data && { label: `看板「${board.data.title}」`, board_id: board.data.id },
+  );
   useSetDetailCrumb(
     useMemo(
       () =>
@@ -499,6 +504,9 @@ function BoardCanvas({
               canMovePrev={index > 0}
               editable={editable}
               key={tile.id}
+              publication={
+                board.preset === "dashboard" ? workspace.data?.publication_version : undefined
+              }
               tile={tile}
               viewport={viewport}
             />
@@ -539,11 +547,7 @@ function BoardCanvas({
           const editing = markdown?.tile;
           saveTiles(
             editing
-              ? current.map((input) =>
-                  input.id === editing.id && input.kind === "markdown"
-                    ? { ...input, markdown_text: text }
-                    : input,
-                )
+              ? rewriteText(current, editing.id, text)
               : settleTiles([
                   ...current,
                   {

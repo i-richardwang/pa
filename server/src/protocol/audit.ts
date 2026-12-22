@@ -91,11 +91,31 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+type FrictionGroup = {
+  action: string;
+  channel: AuditLogEntry["channel"] | null;
+  count: number;
+  last_seen: string;
+};
+
+/**
+ * Where callers asked for something the kernel does not have or found nothing, most frequent first.
+ * Groups carry identifiers only: what was typed into a search is never recorded. Calls the host made
+ * on its own are left out.
+ */
+export interface AuditFriction {
+  /** `target` is the metric, view or board that was named, when the entry kept one. */
+  unknown_references: (FrictionGroup & { error_code: string | null; target: string | null })[];
+  empty_queries: (FrictionGroup & { unit_id: string | null })[];
+  zero_hit_searches: FrictionGroup[];
+}
+
 export interface KernelAuditOverview {
   overview: AuditCounts & { active_users: number };
   by_user: (AuditCounts & { user_id: string; user_name?: string; user_email?: string })[];
   by_action: (AuditCounts & { action: string })[];
   error_groups: { action: string; error_code: string | null; count: number; last_seen: string }[];
+  friction: AuditFriction;
   recent: AuditLogEntry[];
   recent_total: number;
 }

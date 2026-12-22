@@ -142,7 +142,7 @@ test("catalog search expands term references, inspect is selective and lookup re
       { views: ["missing"] },
     ])
       await assert.rejects(service.catalog.inspectCatalog(analystA, { inspect }), unknown);
-    const lookup = await service.catalog.lookupEntities(analystA, {
+    const { found: lookup } = await service.catalog.lookupEntities(analystA, {
       orgs: { search: "org a" },
       dimensions: [
         { column: "job_level", search: "p", limit: 1 },
@@ -163,11 +163,11 @@ test("catalog search expands term references, inspect is selective and lookup re
     assert.deepEqual(values[1]?.values, ["Org A"]);
     assert.match(values[2]?.note ?? "", /catalog/);
     assert.ok(values.slice(2).every((d) => !d.values.length));
-    const d = await service.catalog.lookupEntities(admin, {
+    const { found: d } = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "department_id", sources: ["staff"] }],
     });
     assert.ok(!d.dimensions![0]!.values.includes("D21"));
-    const survival = await service.catalog.lookupEntities(admin, {
+    const { found: survival } = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "is_active" }, { column: "is_active", sources: ["survival"] }],
     });
     for (const result of survival.dimensions!) {
@@ -1289,7 +1289,7 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
     const sensitive = { ...query, metrics: [perf.metric_id] };
     async function visible(p: typeof analystA) {
       const map = await service.catalog.browseCatalog(p, {});
-      const lookup = await service.catalog.lookupEntities(p, {
+      const { found: lookup } = await service.catalog.lookupEntities(p, {
         dimensions: ["org_name", "perf_rating"].map((column) => ({ column, sources: ["staff"] })),
       });
       const result = success(

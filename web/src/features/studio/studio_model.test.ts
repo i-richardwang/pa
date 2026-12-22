@@ -1,20 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import type { AgentSessionView } from "@pa/server/console-protocol";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
-  applyAgentEvent,
-  assistantTurn,
   crystallizeAssistPrompt,
   cardLaunch,
   certifiable,
+  followupEdit,
   inheritableOrgScope,
   studioTarget,
   targetKey,
   targetSearch,
   parseMetricsParam,
   resolvedPinsBadge,
-  turnsFromSession,
-  userTurn,
+  studioLedger,
   validateStudioSearch,
 } from "./studio_model";
 
@@ -141,35 +138,6 @@ describe("studio_model", () => {
     expect(inheritableOrgScope(visible, undefined)).toBeNull();
   });
 
-  test("applyAgentEvent 累积文本、更新工具状态并去重卡片", () => {
-    let turns = [userTurn("u1", "在职人数"), assistantTurn("a1")];
-    turns = applyAgentEvent(turns, { type: "text_delta", delta: "正在" });
-    turns = applyAgentEvent(turns, { type: "text_delta", delta: "分析" });
-    turns = applyAgentEvent(turns, {
-      type: "tool_status",
-      call_id: "c1",
-      tool: "analyze",
-      title: "运行分析",
-      status: "running",
-    });
-    turns = applyAgentEvent(turns, {
-      type: "tool_status",
-      call_id: "c1",
-      tool: "analyze",
-      title: "运行分析",
-      status: "succeeded",
-    });
-    turns = applyAgentEvent(turns, { type: "card", run_id: "run_1", payload });
-    turns = applyAgentEvent(turns, { type: "card", run_id: "run_1", payload });
-    turns = applyAgentEvent(turns, { type: "error", code: "MODEL_ERROR", message: "模型超时" });
-    const last = turns.at(-1);
-    expect(last?.text).toBe("正在分析");
-    expect(last?.tools).toEqual([{ call_id: "c1", title: "运行分析", status: "succeeded" }]);
-    expect(last?.cards.map((c) => c.run_id)).toEqual(["run_1"]);
-    expect(last?.error).toBe("模型超时");
-    expect(turns[0]?.text).toBe("在职人数");
-  });
-
   test("resolvedPinsBadge 以业务状态呈现动态追踪、定格快照与自定义规则", () => {
     const metaStage = {
       trust_badge: "certified" as const,
@@ -236,78 +204,54 @@ describe("studio_model", () => {
     expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
   });
 
-  test("turnsFromSession 保留 redacted 标记与不可用卡片说明", () => {
-    const session: AgentSessionView = {
-      id: "s1",
-      title: "历史对话",
-      created_at: "2026-11-01T00:00:00Z",
-      updated_at: "2026-11-01T00:00:00Z",
-      turns: [
-        {
-          id: 1,
-          role: "user",
-          content: "在职人数",
-          created_at: "2026-11-01T00:00:00Z",
-          cards: [],
-        },
-        {
-          id: 2,
-          role: "assistant",
-          content: "当前账号权限或治理策略已变更，该历史回复已隐藏",
-          redacted: true,
-          created_at: "2026-11-01T00:00:01Z",
-          cards: [{ run_id: "run_1", unavailable: true, reason: "该卡片已过期" }],
-        },
+  test("账本把手动打开的卡片与对话证据并成一列：按时间倒序，同一次运行只列一行并保留证据编号", () => {
+    const opened = (run_id: string, at: number) => ({
+      at,
+      card: {
+        ...payload,
+        run_id,
+        title: `手动 ${run_id}`,
+        meta: { ...payload.meta, clock_points: ["2026-11"] },
+      },
+    });
+    const cited = (evidence_id: string, run_id: string, at: string) => ({
+      evidence_id,
+      run_id,
+      at,
+      title: `证据 ${run_id}`,
+      trust_badge: "certified" as const,
+      row_count: 1,
+      presented: true,
+    });
+    const items = studioLedger(
+      [opened("run_a", 1_000), opened("run_b", 3_000), opened("run_e1", 9_000)],
+      [
+        cited("E1", "run_e1", new Date(2_000).toISOString()),
+        cited("E2", "run_e2", new Date(4_000).toISOString()),
+        cited("E3", "run_e2", new Date(5_000).toISOString()),
       ],
-    };
-    expect(turnsFromSession(session)).toEqual([
-      {
-        key: "turn-1",
-        role: "user",
-        text: "在职人数",
-        tools: [],
-        cards: [],
-        redacted: false,
-      },
-      {
-        key: "turn-2",
-        role: "assistant",
-        text: "当前账号权限或治理策略已变更，该历史回复已隐藏",
-        tools: [],
-        cards: [{ run_id: "run_1", payload: null, reason: "该卡片已过期" }],
-        redacted: true,
-      },
+    );
+    expect(items.map((i) => [i.run_id, i.evidence_id, i.point, i.title])).toEqual([
+      ["run_e2", "E2", undefined, "证据 run_e2"],
+      ["run_b", undefined, "2026-11", "手动 run_b"],
+      ["run_e1", "E1", "2026-11", "手动 run_e1"],
+      ["run_a", undefined, "2026-11", "手动 run_a"],
     ]);
   });
 
-  test("turnsFromSession 带上失败轮次的原因", () => {
-    const session: AgentSessionView = {
-      id: "s1",
-      title: "历史对话",
-      created_at: "2026-12-22T00:00:00Z",
-      updated_at: "2026-12-22T00:00:00Z",
-      turns: [
-        {
-          id: 2,
-          role: "assistant",
-          content: "",
-          status: "failed",
-          error: { code: "INTERRUPTED", message: "服务重启或连接异常导致任务中断" },
-          created_at: "2026-12-22T00:00:01Z",
-          cards: [],
-        },
-      ],
-    };
-    expect(turnsFromSession(session)).toEqual([
-      {
-        key: "turn-2",
-        role: "assistant",
-        text: "",
-        tools: [],
-        cards: [],
-        error: "服务重启或连接异常导致任务中断",
-        redacted: false,
-      },
-    ]);
+  test("下一步分析对应一次重算：拆分、同环比与官方基线各改一项", () => {
+    const step = { run_id: "r1", label: "", prompt: "" };
+    expect(followupEdit({ ...step, kind: "group_by", group_by: ["level"] })).toEqual({
+      run_id: "r1",
+      group_by: ["level"],
+    });
+    expect(followupEdit({ ...step, kind: "compare_to", compare_to: "yoy" })).toEqual({
+      run_id: "r1",
+      compare_to: "yoy",
+    });
+    expect(followupEdit({ ...step, kind: "baseline" })).toEqual({
+      run_id: "r1",
+      compare_to: "baseline",
+    });
   });
 });

@@ -159,7 +159,7 @@ function RecordsBody({
         className="rounded-lg bg-surface-secondary p-2 text-2xs text-secondary"
         title={page?.publication_version}
       >
-        受控实名明细 · 本次查阅已记入合规审计日志
+        实名明细 · AI 不可见 · 本次查阅已记入合规审计日志
       </div>
       <ListControlSearch
         aria-label="搜索明细"

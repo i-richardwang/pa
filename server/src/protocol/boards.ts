@@ -54,9 +54,15 @@ export interface BoardSummary {
   updated_at: string;
 }
 
+export interface MarkdownTile {
+  markdown_text: string;
+  /** The publication the text was written against; absent once a person has written or edited it. */
+  authored_publication_version?: string;
+}
+
 type TileBase = { id: string; layout: TileLayout; position: number };
 export type BoardTileView =
-  | (TileBase & { kind: "markdown"; markdown_text: string })
+  | (TileBase & { kind: "markdown" } & MarkdownTile)
   | (TileBase & {
       kind: "artifact";
       available: true;

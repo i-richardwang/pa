@@ -52,7 +52,7 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
   },
 ];
 
-export const SHELL_SHORTCUTS = [
+const SHELL_SHORTCUTS = [
   {
     id: "command_palette",
     key: "k",
@@ -68,6 +68,13 @@ export const SHELL_SHORTCUTS = [
     description: "收起 / 展开侧栏",
   },
   {
+    id: "toggle_copilot",
+    key: "j",
+    primaryModifier: true,
+    withinEditable: true,
+    description: "打开 / 收起 AI 副驾",
+  },
+  {
     id: "shortcuts_help",
     key: "?",
     primaryModifier: false,
@@ -75,6 +82,11 @@ export const SHELL_SHORTCUTS = [
     description: "打开快捷键说明",
   },
 ] as const;
+
+/** The shortcuts that do something here: without a built-in agent, its key stays the browser's. */
+export function availableShortcuts(copilot: boolean) {
+  return SHELL_SHORTCUTS.filter(({ id }) => copilot || id !== "toggle_copilot");
+}
 
 function normalizePathname(pathname: string): string {
   const withoutQuery = pathname.split(/[?#]/, 1)[0] ?? "/";

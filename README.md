@@ -94,7 +94,7 @@ docker compose ps
 bun run validate-package <package-dir> --data-dir <publication-dir>
 ```
 
-内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 对话。留空时仍能直接查询。
+内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 简报，其他页面可用 `Cmd/Ctrl+J` 唤起 AI 副驾。留空时仍能直接查询。
 
 ## 深入阅读
 

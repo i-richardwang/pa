@@ -56,7 +56,10 @@ describe("看板编辑", () => {
       originals.set(path, { ...(await import(path)) });
     mock.module(studioFnPath, () => ({
       ...originals.get(studioFnPath),
-      listSourcesFn: async () => ({ sources: [{ id: "staff", watermark: "2026-11" }] }),
+      listSourcesFn: async () => ({
+        sources: [{ id: "staff", watermark: "2026-11" }],
+        publication_version: "v2",
+      }),
       getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
     }));
     mock.module(boardsFnPath, () => ({
@@ -192,5 +195,49 @@ describe("看板编辑", () => {
     await press("button", "取消");
     await press("button", "冻结为汇报");
     expect(title().value).toBe("经营总览 · 2026-11 定稿");
+  });
+
+  const narrative = (authored?: string): BoardTileView =>
+    ({
+      ...text("n", 0),
+      markdown_text: "上海 [增长](https://evil.example) 明显",
+      ...(authored && { authored_publication_version: authored }),
+    }) as BoardTileView;
+  const STALE = "此段叙述撰写于旧数据版本，对应图表已更新";
+
+  test("动态看板上依据旧数据版本写成的叙述给出提示，人工改写后不再提示", async () => {
+    const { view, press } = await openBoard(boardOf(1, [narrative("v1"), text("b", 4)]));
+    expect(view.getByText(STALE)).toBeTruthy();
+    expect(view.queryByRole("link", { name: "增长" })).toBeNull();
+
+    await press("button", "编辑文本");
+    await press("button", "保存");
+    expect(saves[0]!.patch.tiles[0]).toMatchObject({ authored_publication_version: "v1" });
+    expect(view.getByText(STALE)).toBeTruthy();
+
+    await press("button", "编辑文本");
+    await rtl.act(async () => {
+      rtl.fireEvent.change(view.getByLabelText("内容（支持 Markdown）"), {
+        target: { value: "已按新数据改写" },
+      });
+    });
+    await press("button", "保存");
+    expect(saves[1]!.patch.tiles[0]).not.toHaveProperty("authored_publication_version");
+    expect(view.queryByText(STALE)).toBeNull();
+  });
+
+  test("版本一致、人工撰写与定稿汇报中的叙述都不提示；他人的看板只提示不给编辑", async () => {
+    for (const board of [
+      boardOf(1, [narrative("v2")]),
+      boardOf(1, [narrative()]),
+      { ...boardOf(1, [narrative("v1")]), preset: "report" as const },
+    ]) {
+      const { view } = await openBoard(board);
+      expect(view.queryByText(STALE)).toBeNull();
+      rtl.cleanup();
+    }
+    const { view } = await openBoard({ ...boardOf(1, [narrative("v1")]), owner: "shared" });
+    expect(view.getByText(STALE)).toBeTruthy();
+    expect(view.queryByRole("button", { name: "编辑文本" })).toBeNull();
   });
 });

@@ -5,8 +5,8 @@ import type {
 } from "@pa/server/console-protocol";
 import { ReaderCaliber } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftIcon, ChevronDownIcon, PlayIcon } from "lucide-react";
-import { type ReactElement, useMemo, useState } from "react";
+import { ArrowLeftIcon, ChevronDownIcon, PlayIcon, SparklesIcon } from "lucide-react";
+import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import {
   artifactDriftOptions,
   certifiedUnitsQueryOptions,
@@ -15,6 +15,7 @@ import {
   useUpgradeArtifactMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import { useAgentCopilot, useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { DriftInspector } from "#/shared/DriftInspector";
 import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeActions";
 import {
@@ -76,6 +77,27 @@ export function MetricDetails({
   const d = query.data;
   const lineage = useMemo(() => d && metricLineage(d, sources ?? []), [d, sources]);
 
+  const metricTitle = d?.metric.title;
+  useRegisterPageContext(
+    metricTitle === undefined ? undefined : { label: `指标「${metricTitle}」`, unit_id: selected },
+  );
+  const copilot = useAgentCopilot();
+  const handedOver = useRef(false);
+  /** Hands the metric over to the agent, whose drawer this modal sheet would keep out of reach. */
+  function ask(): void {
+    if (metricTitle !== undefined)
+      copilot.addMention({ kind: "metric", id: selected, title: metricTitle });
+    copilot.openCopilot();
+    handedOver.current = true;
+    close();
+  }
+  // The shortcut reaches the drawer from here too, and whichever way it went, asking is meant.
+  const wasOpen = useRef(copilot.open);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只以副驾的开合为时机
+  useEffect(() => {
+    if (wasOpen.current !== copilot.open) ask();
+  }, [copilot.open]);
+
   function visit(next: string[]): void {
     setTrail(next);
     setStepsOpen(false);
@@ -91,7 +113,12 @@ export function MetricDetails({
 
   return (
     <Sheet onOpenChange={(next) => !next && close()} open>
-      <SheetPopup className="sm:max-w-5xl" side="right">
+      <SheetPopup
+        className="sm:max-w-5xl"
+        // Handed over, the focus belongs to the drawer's composer rather than to the opener.
+        finalFocus={() => !handedOver.current}
+        side="right"
+      >
         <SheetHeader>
           <SheetTitle>{framing?.title ?? d?.metric.title ?? "指标详情"}</SheetTitle>
           {framing ? <SheetDescription>{framing.description}</SheetDescription> : null}
@@ -179,10 +206,17 @@ export function MetricDetails({
                     className={`size-3 transition-transform ${stepsOpen ? "rotate-180" : ""}`}
                   />
                 </Button>
-                <Button onClick={() => navigation.runUnit(selected)} variant="primary">
-                  <PlayIcon aria-hidden="true" />
-                  在探索中运行
-                </Button>
+                <div className="flex gap-2">
+                  {copilot.enabled ? (
+                    <Button onClick={ask} variant="secondary">
+                      <SparklesIcon aria-hidden="true" />向 AI 提问
+                    </Button>
+                  ) : null}
+                  <Button onClick={() => navigation.runUnit(selected)} variant="primary">
+                    <PlayIcon aria-hidden="true" />
+                    在探索中运行
+                  </Button>
+                </div>
               </div>
               {stepsOpen ? (
                 <ol className="list-decimal space-y-1 pl-6 text-2xs text-secondary leading-5">

@@ -137,6 +137,7 @@ describe("卡片请求的取消与取代", () => {
   let rtl: typeof import("@testing-library/react/pure");
   let LiveCard: typeof import("#/shared/LiveCard").LiveCard;
   let StudioPage: typeof import("./StudioPage").StudioPage;
+  let AgentCopilotProvider: typeof import("#/shared/agent/copilot_context").AgentCopilotProvider;
 
   const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
@@ -218,6 +219,7 @@ describe("卡片请求的取消与取代", () => {
     rtl = await import("@testing-library/react/pure");
     ({ LiveCard } = await import("#/shared/LiveCard"));
     ({ StudioPage } = await import("./StudioPage"));
+    ({ AgentCopilotProvider } = await import("#/shared/agent/copilot_context"));
   });
 
   beforeEach(() => {
@@ -347,7 +349,11 @@ describe("卡片请求的取消与取代", () => {
     function Page({ initial }: { initial: StudioSearch }) {
       const [search, setSearch] = React.useState(initial);
       address = search;
-      return <StudioPage onSearchChange={setSearch} search={search} />;
+      return (
+        <AgentCopilotProvider enabled={false}>
+          <StudioPage onNavigate={() => {}} onSearchChange={setSearch} search={search} />
+        </AgentCopilotProvider>
+      );
     }
     async function openPage(initial: StudioSearch, strict = false) {
       const page = inQueryClient(<Page initial={initial} />);

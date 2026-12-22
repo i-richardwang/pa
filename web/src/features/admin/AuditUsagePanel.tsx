@@ -2,7 +2,7 @@ import { encodeCsv } from "@pa/kernel/protocol";
 import { downloadText } from "#/lib/download";
 import { auditEntries, governanceQueryOptions } from "#/queries";
 import { toastManager } from "#/ui/index";
-import type { AuditCounts, KernelAuditOverview } from "@pa/server/console-protocol";
+import type { AuditCounts, AuditFriction, KernelAuditOverview } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
@@ -32,8 +32,10 @@ import {
 } from "#/ui/index";
 import {
   auditActionLabel,
+  auditChannel,
   auditCsvRows,
   auditError,
+  auditOrigins,
   formatDuration,
   formatSuccessRate,
 } from "./audit_format";
@@ -196,6 +198,7 @@ export function AuditUsagePanel(): ReactElement {
               title="成员排行"
             />
           </div>
+          <FrictionPanel friction={data.friction} />
           <AuditErrorGroups groups={data.error_groups} />
           <AuditRecent
             data={data}
@@ -292,6 +295,105 @@ function AuditDistribution({
   );
 }
 
+type FrictionRow = AuditFriction["zero_hit_searches"][number] & {
+  /** What was asked for, where the entry names it. */
+  subject?: string | null;
+  error_code?: string | null;
+};
+
+function FrictionSignal({
+  title,
+  hint,
+  empty,
+  rows,
+}: {
+  title: string;
+  hint: string;
+  empty: string;
+  rows: readonly FrictionRow[];
+}): ReactElement {
+  return (
+    <section aria-label={title} className="flex min-w-0 flex-col">
+      <div className="px-4 pb-2">
+        <h4 className="font-book text-primary text-xs">{title}</h4>
+        <p className="text-2xs text-secondary leading-5">{hint}</p>
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-4 pb-4 text-2xs text-tertiary">{empty}</p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>对象与动作</TableHead>
+              <TableHead>渠道</TableHead>
+              <TableHead className="text-right">次数</TableHead>
+              <TableHead>最近出现</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map(({ action, channel, count, last_seen, subject, error_code }) => (
+              <TableRow
+                key={[action, channel, subject, error_code].map((part) => part ?? "").join("|")}
+              >
+                <TableCell className="max-w-56">
+                  {subject ? (
+                    <div className="truncate text-primary" title={subject}>
+                      {subject}
+                    </div>
+                  ) : null}
+                  <div className={subject ? "truncate text-2xs text-secondary" : "truncate"}>
+                    {auditActionLabel(action)}
+                    {error_code ? ` · ${auditError(error_code)}` : ""}
+                  </div>
+                </TableCell>
+                <TableCell className="text-secondary">{auditChannel(channel)}</TableCell>
+                <TableCell className="text-right tabular-nums">{count}</TableCell>
+                <TableCell className="text-secondary tabular-nums">
+                  {formatAdminDateTime(last_seen)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </section>
+  );
+}
+
+/** Where people and agents run into the edge of the catalog, for deciding what to build next. */
+function FrictionPanel({ friction }: { friction: AuditFriction }): ReactElement {
+  return (
+    <Card>
+      <CardHeader className="p-4">
+        <CardTitle render={<h3>分析缺口与摩擦</h3>} />
+        <CardDescription>
+          汇总 MCP、AI 助手与控制台没有找到或没有查到的内容。只记录标识与次数，不保存搜索原文。
+        </CardDescription>
+      </CardHeader>
+      <div className="grid gap-4 xl:grid-cols-3">
+        <FrictionSignal
+          empty="没有引用不存在的对象"
+          hint="引用了目录中没有的指标、视图或看板"
+          rows={friction.unknown_references.map((row) => ({ ...row, subject: row.target }))}
+          title="未知引用"
+        />
+        <FrictionSignal
+          empty="没有返回空结果的查询"
+          hint="查询成功但没有任何数据"
+          rows={friction.empty_queries.map((row) => ({ ...row, subject: row.unit_id }))}
+          title="空结果查询"
+        />
+        <FrictionSignal
+          empty="没有零命中的搜索"
+          hint="在目录或成员中没有搜到匹配项"
+          rows={friction.zero_hit_searches}
+          title="零命中搜索"
+        />
+      </div>
+    </Card>
+  );
+}
+
 function AuditErrorGroups({
   groups,
 }: {
@@ -359,6 +461,7 @@ function AuditRecent({
               <TableHead>时间</TableHead>
               <TableHead>成员</TableHead>
               <TableHead>动作</TableHead>
+              <TableHead>渠道</TableHead>
               <TableHead>对象</TableHead>
               <TableHead>治理</TableHead>
               <TableHead>结果</TableHead>
@@ -375,7 +478,17 @@ function AuditRecent({
                   {entry.user_name ?? "已注销用户"}
                   <div className="text-2xs text-secondary">{entry.user_email}</div>
                 </TableCell>
-                <TableCell>{auditActionLabel(entry.action)}</TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {auditActionLabel(entry.action)}
+                    {auditOrigins(entry).map((origin) => (
+                      <Badge key={origin}>{origin}</Badge>
+                    ))}
+                  </div>
+                </TableCell>
+                <TableCell className="text-secondary">
+                  {auditChannel(entry.channel ?? null)}
+                </TableCell>
                 <TableCell className="max-w-56 truncate text-secondary">
                   {entry.unit_id
                     ? `${entry.unit_id}${entry.unit_version ? `@${entry.unit_version}` : ""}`

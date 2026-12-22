@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import { resolve } from "node:path";
 import type { OfficialViewSummary } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { installHappyDom } from "../../../tests/happy_dom";
+import type { AgentCopilot } from "#/shared/agent/copilot_context";
 import type { UnitsNavigation } from "./units_model";
 
 const TITLES: Record<string, string> = {
@@ -45,6 +47,8 @@ describe("指标详情抽屉", () => {
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
   let MetricDetails: typeof import("./AssetDetails").MetricDetails;
+  let agent: typeof import("#/shared/agent/copilot_context");
+  let copilot: AgentCopilot;
 
   beforeAll(async () => {
     for (const path of [studioFnPath, "@pa/result-view"])
@@ -64,6 +68,7 @@ describe("指标详情抽屉", () => {
     teardown = installHappyDom();
     rtl = await import("@testing-library/react/pure");
     ({ MetricDetails } = await import("./AssetDetails"));
+    agent = await import("#/shared/agent/copilot_context");
   });
 
   afterEach(() => rtl.cleanup());
@@ -73,12 +78,26 @@ describe("指标详情抽屉", () => {
     await teardown();
   });
 
+  function Details({ id, view }: { id: string; view?: OfficialViewSummary }) {
+    copilot = agent.useAgentCopilot();
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <MetricDetails
+        close={() => setOpen(false)}
+        id={id}
+        navigation={{} as UnitsNavigation}
+        view={view}
+      />
+    ) : null;
+  }
   async function openDetails(id: string, view?: OfficialViewSummary) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await rtl.act(async () =>
       rtl.render(
         <QueryClientProvider client={client}>
-          <MetricDetails close={() => {}} id={id} navigation={{} as UnitsNavigation} view={view} />
+          <agent.AgentCopilotProvider enabled>
+            <Details id={id} view={view} />
+          </agent.AgentCopilotProvider>
         </QueryClientProvider>,
       ),
     );
@@ -136,5 +155,24 @@ describe("指标详情抽屉", () => {
     expect(dimmed()).toBe(1);
     await click(leavers);
     expect(dimmed()).toBe(0);
+  });
+
+  test("向 AI 提问把当前指标作为引用交给副驾并收起抽屉，按钮与快捷键一致", async () => {
+    const asking = [
+      (page: Awaited<ReturnType<typeof openDetails>>) =>
+        page.click(page.page.getByRole("button", { name: "向 AI 提问" })),
+      () => rtl.act(async () => copilot.toggleCopilot()),
+    ];
+    for (const ask of asking) {
+      const details = await openDetails("turnover");
+      await details.click(details.graph().getByRole("button", { name: "离职人数" }));
+      expect(copilot.page).toMatchObject({ label: "指标「离职人数」", unit_id: "leavers" });
+      await ask(details);
+      expect(copilot.open).toBe(true);
+      expect(copilot.mentions).toEqual([{ kind: "metric", id: "leavers", title: "离职人数" }]);
+      expect(details.page.queryByRole("dialog")).toBeNull();
+      expect(copilot.page).toBeUndefined();
+      rtl.cleanup();
+    }
   });
 });

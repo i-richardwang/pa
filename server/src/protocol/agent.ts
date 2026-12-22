@@ -1,6 +1,6 @@
 import type { CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
 
-export type AgentToolStatus = "running" | "succeeded" | "failed";
+type AgentToolStatus = "running" | "succeeded" | "failed";
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
 
 /** One step of how an assistant turn got to its brief. Never carries tool arguments or results. */

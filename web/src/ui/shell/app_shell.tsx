@@ -1,10 +1,11 @@
-import { SHELL_SHORTCUTS } from "./navigation";
+import { SparklesIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
 import { useIsMobile } from "#/lib/use-mobile";
 import { ErrorBoundary } from "#/ui/kit/error_boundary";
+import { Button } from "#/ui/primitives/button";
 import { useOpenerFocus } from "#/ui/primitives/command";
 import {
   SidebarInset,
@@ -26,11 +27,18 @@ import {
   useTitlebarActions,
   useTitlebarTabs,
 } from "./layout_chrome.tsx";
-import { routeTitle, visibleNavItems } from "./navigation.ts";
+import { availableShortcuts, routeTitle, visibleNavItems } from "./navigation.ts";
 import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
 import { ShortcutsDialog } from "./view_chrome.tsx";
 
 const NAV_OPEN_KEY = "pa.nav-open";
+
+/** The built-in agent as the shell knows it: something to open, which may be at work. */
+type ShellCopilot = {
+  open: boolean;
+  running: boolean;
+  onToggle: () => void;
+};
 
 type AppShellProps = {
   user: ShellUser;
@@ -48,6 +56,10 @@ type AppShellProps = {
   title?: string;
   listChrome?: boolean;
   defaultSidebarOpen?: boolean;
+  /** Absent where no built-in agent is configured. */
+  copilot?: ShellCopilot;
+  /** A panel beside the page, which stays while pages change. */
+  aside?: React.ReactNode;
   children: React.ReactNode;
 };
 
@@ -67,6 +79,8 @@ export function AppShell({
   title,
   listChrome = false,
   defaultSidebarOpen = true,
+  copilot,
+  aside,
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
@@ -116,11 +130,13 @@ export function AppShell({
     [onPaletteOpenChange, paletteFocus.capture],
   );
 
+  const hasCopilot = copilot !== undefined;
+  const toggleCopilot = copilot?.onToggle;
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
       const primaryModifier = hasPrimaryModifier(event);
-      const shortcut = SHELL_SHORTCUTS.find(
+      const shortcut = availableShortcuts(hasCopilot).find(
         (item) =>
           item.key === event.key.toLowerCase() &&
           item.primaryModifier === primaryModifier &&
@@ -136,6 +152,9 @@ export function AppShell({
         case "toggle_sidebar":
           setSidebarOpen(!sidebarOpen);
           break;
+        case "toggle_copilot":
+          toggleCopilot?.();
+          break;
         case "shortcuts_help":
           setShortcutsOpen((prev) => !prev);
           break;
@@ -143,7 +162,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, sidebarOpen, setPaletteOpen, setSidebarOpen]);
+  }, [paletteOpen, sidebarOpen, setPaletteOpen, setSidebarOpen, hasCopilot, toggleCopilot]);
 
   const resolvedTitle = title ?? routeTitle(pathname, flatNavItems);
 
@@ -170,6 +189,8 @@ export function AppShell({
         />
         <SidebarInset className="min-h-0 bg-app-background">
           <MainColumn
+            aside={aside}
+            copilot={copilot}
             listChrome={listChrome}
             onNavigate={onNavigate}
             onOpenSearch={() => setPaletteOpen(true)}
@@ -193,7 +214,7 @@ export function AppShell({
         open={paletteOpen}
         sources={paletteSources}
       />
-      <ShortcutsDialog onOpenChange={setShortcutsOpen} open={shortcutsOpen} />
+      <ShortcutsDialog copilot={hasCopilot} onOpenChange={setShortcutsOpen} open={shortcutsOpen} />
     </ShellChromeProvider>
   );
 }
@@ -205,6 +226,8 @@ function MainColumn({
   pathname,
   onNavigate,
   onOpenSearch,
+  copilot,
+  aside,
   children,
 }: {
   sidebarOpen: boolean;
@@ -213,12 +236,15 @@ function MainColumn({
   pathname: string;
   onNavigate: (path: string) => void;
   onOpenSearch: () => void;
+  copilot: ShellCopilot | undefined;
+  aside: React.ReactNode;
   children: React.ReactNode;
 }): React.ReactElement {
   return (
     <div className="flex min-h-0 flex-1 flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ShellTitlebar
+          copilot={copilot}
           listChrome={listChrome}
           onNavigate={onNavigate}
           onOpenSearch={onOpenSearch}
@@ -234,6 +260,7 @@ function MainColumn({
           <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>
         </div>
       </div>
+      {aside}
     </div>
   );
 }
@@ -244,12 +271,14 @@ function ShellTitlebar({
   title,
   onNavigate,
   onOpenSearch,
+  copilot,
 }: {
   sidebarOpen: boolean;
   listChrome: boolean;
   title: string;
   onNavigate: (path: string) => void;
   onOpenSearch: () => void;
+  copilot: ShellCopilot | undefined;
 }): React.ReactElement | null {
   const detailCrumb = useDetailCrumb();
   const titlebarActions = useTitlebarActions();
@@ -313,6 +342,25 @@ function ShellTitlebar({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {titlebarActions}
+        {copilot ? (
+          <Button
+            aria-expanded={copilot.open}
+            aria-label={copilot.running ? "AI 副驾（正在分析）" : "AI 副驾"}
+            className="relative"
+            onClick={copilot.onToggle}
+            size="icon-sm"
+            title="AI 副驾"
+            variant="tertiary"
+          >
+            <SparklesIcon aria-hidden="true" />
+            {copilot.running ? (
+              <span
+                className="absolute top-0.5 right-0.5 size-1.5 animate-pulse rounded-full bg-interactive-base"
+                data-slot="copilot-running"
+              />
+            ) : null}
+          </Button>
+        ) : null}
         {showTrigger ? <SidebarSearchButton onClick={onOpenSearch} title="全局搜索" /> : null}
       </div>
     </Titlebar>

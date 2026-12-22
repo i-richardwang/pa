@@ -2,13 +2,13 @@ import type { AuditCounts, AuditLogEntry } from "@pa/server/console-protocol";
 
 /** Kernel audit actions as the console names them; unknown actions fall back to their id. */
 const AUDIT_ACTION_LABELS: Record<string, string> = {
-  "tool.catalog": "AI 助手 · 浏览目录",
-  "tool.lookup": "AI 助手 · 查找成员",
-  "tool.query": "AI 助手 · 查询分析",
-  "tool.define_metric": "AI 助手 · 定义指标",
-  "tool.certify_metric": "AI 助手 · 认证指标",
-  "tool.save_view": "AI 助手 · 保存视图",
-  "tool.board": "AI 助手 · 管理看板",
+  "tool.catalog": "工具 · 浏览目录",
+  "tool.lookup": "工具 · 查找成员",
+  "tool.query": "工具 · 查询分析",
+  "tool.define_metric": "工具 · 定义指标",
+  "tool.certify_metric": "工具 · 认证指标",
+  "tool.save_view": "工具 · 保存视图",
+  "tool.board": "工具 · 管理看板",
   "tool.list_dimension_values": "卡片 · 加载筛选项",
   "tool.rerun_card": "卡片 · 重算视图",
   "tool.compare_baseline": "卡片 · 基线对比",
@@ -56,6 +56,26 @@ export function auditActionLabel(action: string): string {
   return AUDIT_ACTION_LABELS[action] ?? action;
 }
 
+const CHANNEL_LABELS: Record<NonNullable<AuditLogEntry["channel"]>, string> = {
+  mcp: "MCP",
+  agent: "AI 助手",
+  web: "控制台",
+};
+export function auditChannel(channel: AuditLogEntry["channel"] | null): string {
+  return channel ? CHANNEL_LABELS[channel] : "—";
+}
+
+/** What set an entry apart from a call its user or a model made directly. */
+export function auditOrigins({
+  source,
+  proposal_id,
+}: Pick<AuditLogEntry, "source" | "proposal_id">): string[] {
+  return [
+    ...(proposal_id ? ["经提案确认"] : []),
+    ...(source === "host_grounding" ? ["宿主预接地"] : []),
+  ];
+}
+
 export function formatSuccessRate({
   count,
   errors,
@@ -92,6 +112,9 @@ const AUDIT_CSV_HEADER = [
   "成员",
   "邮箱",
   "动作",
+  "渠道",
+  "来源",
+  "提案标识",
   "运行标识",
   "指标",
   "版本",
@@ -121,6 +144,9 @@ export function auditCsvRows(
       r.user_name ?? "",
       r.user_email ?? "",
       auditActionLabel(r.action),
+      r.channel ? auditChannel(r.channel) : "",
+      auditOrigins(r).join("、"),
+      r.proposal_id ?? "",
       r.run_id ?? "",
       r.unit_id ?? "",
       r.unit_version ?? "",

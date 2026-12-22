@@ -6,6 +6,7 @@ import {
   type BoardTileView,
   GRID_COLUMNS,
   isArtifactFullyLocked,
+  type MarkdownTile,
   TILE_ROWS,
   type TileLayout,
   type WorkspaceSource,
@@ -163,19 +164,35 @@ export function shiftTile(
 export type TileInput =
   | { id: string; kind: "retain"; layout: TileLayout }
   | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
-  | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
+  | ({ id?: string; kind: "markdown"; layout: TileLayout } & MarkdownTile);
 
 export function toTileInputs(tiles: readonly BoardTileView[]): TileInput[] {
   return tiles.flatMap((tile): TileInput[] => {
     if (tile.kind === "markdown") {
+      const { id, kind, layout, markdown_text, authored_publication_version } = tile;
       return [
-        { id: tile.id, kind: "markdown", markdown_text: tile.markdown_text, layout: tile.layout },
+        {
+          id,
+          kind,
+          layout,
+          markdown_text,
+          ...(authored_publication_version && { authored_publication_version }),
+        },
       ];
     }
     return tile.available
       ? [{ id: tile.id, kind: "artifact", artifact_id: tile.artifact_id, layout: tile.layout }]
       : [{ id: tile.id, kind: "retain", layout: tile.layout }];
   });
+}
+
+/** The tiles once a person has rewritten one text, which then no longer stems from a publication. */
+export function rewriteText(tiles: readonly TileInput[], id: string, text: string): TileInput[] {
+  return tiles.map((tile) =>
+    tile.id === id && tile.kind === "markdown" && tile.markdown_text !== text
+      ? { id, kind: "markdown", layout: tile.layout, markdown_text: text }
+      : tile,
+  );
 }
 
 /**

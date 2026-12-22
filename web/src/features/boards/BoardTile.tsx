@@ -217,9 +217,46 @@ function TileFrame({
   );
 }
 
+/** A text tile. One the agent wrote opens no outside links and ages with the data it was based on. */
+function MarkdownContent({
+  tile,
+  publication,
+  onEdit,
+}: {
+  tile: Extract<BoardTileView, { kind: "markdown" }>;
+  publication: string | undefined;
+  onEdit: (() => void) | undefined;
+}): ReactElement {
+  const authored = tile.authored_publication_version;
+  return (
+    <>
+      {authored && publication && authored !== publication ? (
+        <div
+          className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-yellow-base/20 bg-yellow-base/8 px-2.5 py-1 text-2xs text-yellow-strong"
+          data-slot="stale-narrative"
+          role="note"
+        >
+          <span className="min-w-0 flex-1">此段叙述撰写于旧数据版本，对应图表已更新</span>
+          {onEdit ? (
+            <Button onClick={onEdit} size="xs" variant="tertiary">
+              编辑文本
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <TextMarkdown
+        allowExternalLinks={authored === undefined}
+        className="px-1 py-0.5 text-xs leading-6"
+        md={tile.markdown_text}
+      />
+    </>
+  );
+}
+
 export function BoardTile({
   boardId,
   tile,
+  publication,
   viewport,
   editable,
   canMovePrev,
@@ -228,6 +265,8 @@ export function BoardTile({
 }: {
   boardId: string;
   tile: BoardTileView;
+  /** The publication the charts of a live board read now; none on a report, whose charts are fixed. */
+  publication: string | undefined;
   viewport: BoardViewport;
   editable: boolean;
   canMovePrev: boolean;
@@ -244,7 +283,11 @@ export function BoardTile({
         tile={tile}
         title="文本"
       >
-        <TextMarkdown className="px-1 py-0.5 text-xs leading-6" md={tile.markdown_text} />
+        <MarkdownContent
+          onEdit={editable ? () => actions.onEditText(tile) : undefined}
+          publication={publication}
+          tile={tile}
+        />
       </TileFrame>
     );
   }

@@ -1655,3 +1655,70 @@ test("the queries of one board action share one time budget", () =>
       }),
     );
   }));
+
+test("a crystallized paragraph keeps the publication it was written against until a person rewrites it", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const written = {
+      kind: "markdown" as const,
+      markdown_text: "Org A 在职 7 人",
+      authored_publication_version: VINTAGE_1,
+      layout: layout(),
+    };
+    const board = await boards.create(admin, {
+      title: "简报看板",
+      tiles: [
+        written,
+        { kind: "markdown", markdown_text: "人工备注", layout: layout(0, 4) },
+        { kind: "artifact", artifact_id: await saveArtifact(service, admin), layout: layout(0, 8) },
+      ],
+    });
+    const authored = (tiles: readonly BoardTileView[]) =>
+      tiles.flatMap((t) =>
+        t.kind === "markdown" ? [[t.markdown_text, t.authored_publication_version]] : [],
+      );
+    assert.deepEqual(authored(board.tiles), [
+      ["Org A 在职 7 人", VINTAGE_1],
+      ["人工备注", undefined],
+    ]);
+    assert.equal("authored_publication_version" in board.tiles[1]!, false);
+
+    // Moving a tile keeps its authorship, and so does the frozen copy of the board.
+    const [prose, note, card] = board.tiles;
+    const kept = [
+      { id: note!.id, kind: "retain" as const, layout: layout(0, 4) },
+      { id: card!.id, kind: "retain" as const, layout: layout(0, 8) },
+    ];
+    await rejectsWith(boards.update(admin, board.id, { tiles: kept }), 400, /保留的视图/);
+    const rest = [
+      { id: note!.id, kind: "markdown" as const, markdown_text: "人工备注", layout: layout(0, 4) },
+      kept[1]!,
+    ];
+    const moved = await boards.update(admin, board.id, {
+      tiles: [{ ...written, id: prose!.id, layout: layout(6) }, ...rest],
+    });
+    assert.deepEqual(authored(moved.tiles)[0], ["Org A 在职 7 人", VINTAGE_1]);
+    const frozen = await boards.cloneFreeze(admin, board.id);
+    assert.deepEqual(authored(frozen.tiles), authored(moved.tiles));
+
+    // An edit by hand arrives without the version, which clears it.
+    const { authored_publication_version: _, ...edited } = written;
+    const rewritten = await boards.update(admin, board.id, {
+      tiles: [{ ...edited, id: prose!.id, markdown_text: "Org A 在职 8 人" }, ...rest],
+    });
+    assert.deepEqual(authored(rewritten.tiles)[0], ["Org A 在职 8 人", undefined]);
+    await assert.rejects(
+      boards.create(admin, {
+        title: "x",
+        tiles: [
+          {
+            kind: "artifact",
+            artifact_id: "a",
+            layout: layout(),
+            authored_publication_version: VINTAGE_1,
+          },
+        ],
+      }),
+      /authored_publication_version/,
+    );
+  }));
