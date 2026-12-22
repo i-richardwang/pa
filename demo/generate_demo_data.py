@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["duckdb"]
+# dependencies = ["duckdb","pyyaml"]
 # ///
 """生成 PA 公开演示数据：截止月相同时结果完全相同；截止月默认随当前日期推进；
 各部门每月满足「上月人数 + 入职 − 离职 = 本月人数」。"""
@@ -22,10 +22,11 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ID = "pa_demo"
-GENERATOR_VERSION = "demo_v2"
+GENERATOR_VERSION = "demo_v4"
 SEED = 314159
 HISTORY_MONTHS = 60
 SIMULATION_START = date(2018, 1, 1)
@@ -46,6 +47,7 @@ class DepartmentSpec:
     monthly_separation_rate: float
     fill_rate: float
     phase: int
+    parent: str | None = None
 
 
 @dataclass
@@ -133,6 +135,7 @@ DEPARTMENTS = (
         0.011,
         0.93,
         9,
+        parent="engineering",
     ),
     DepartmentSpec(
         "design",
@@ -147,6 +150,7 @@ DEPARTMENTS = (
         0.010,
         0.97,
         13,
+        parent="product",
     ),
     DepartmentSpec(
         "sales",
@@ -189,6 +193,7 @@ DEPARTMENTS = (
         0.012,
         0.96,
         11,
+        parent="customer_success",
     ),
     DepartmentSpec(
         "operations",
@@ -261,6 +266,29 @@ DEPARTMENTS = (
         14,
     ),
 )
+
+ORGANIZATION_CODES = {
+    "产品与技术事业部": "technology",
+    "客户解决方案事业部": "customer_solutions",
+    "企业职能中心": "corporate",
+}
+
+
+def department_paths() -> dict[str, str]:
+    specs = {spec.code: spec for spec in DEPARTMENTS}
+
+    def path(spec: DepartmentSpec) -> str:
+        above = (
+            path(specs[spec.parent])
+            if spec.parent
+            else f"/{ORGANIZATION_CODES[spec.organization_name]}/"
+        )
+        return f"{above}{spec.code}/"
+
+    return {code: path(spec) for code, spec in specs.items()}
+
+
+DEPARTMENT_PATHS = department_paths()
 
 SURNAMES = (
     "陈",
@@ -360,6 +388,24 @@ COMMON_COLUMNS = (
     ("fte", "DOUBLE"),
 )
 
+# 问卷事实不含任何可识别个人的列，只保留匿名键、部门归属与目录声明的安全切片。
+SURVEY_COLUMNS = (
+    ("record_key", "VARCHAR"),
+    ("year", "INTEGER"),
+    ("month", "INTEGER"),
+    ("period_month", "DATE"),
+    ("organization_name", "VARCHAR"),
+    ("department_id", "VARCHAR"),
+    ("department_id_path", "VARCHAR"),
+    ("department_name", "VARCHAR"),
+    ("tenure_band", "VARCHAR"),
+    ("job_family_name", "VARCHAR"),
+    ("job_level_band", "VARCHAR"),
+    ("wave_id", "VARCHAR"),
+    ("wave_name", "VARCHAR"),
+    ("wave_month", "DATE"),
+)
+
 
 @dataclass(frozen=True)
 class FactSpec:
@@ -373,36 +419,9 @@ FACTS = {
     "employee_leave_event_fact": FactSpec(
         COMMON_COLUMNS + (("leave_type", "VARCHAR"),), publish_through_anchor=True
     ),
-    "workforce_month_exposure_fact": FactSpec(
-        COMMON_COLUMNS + (("workforce_exposure", "DOUBLE"),), publish_through_anchor=True
-    ),
-    "q12_survey_participation_fact": FactSpec(
-        COMMON_COLUMNS
-        + (
-            ("wave_id", "VARCHAR"),
-            ("wave_name", "VARCHAR"),
-            ("wave_month", "DATE"),
-            ("responded_flag", "INTEGER"),
-        )
-    ),
+    "q12_survey_participation_fact": FactSpec(SURVEY_COLUMNS + (("responded_flag", "INTEGER"),)),
     "q12_survey_response_fact": FactSpec(
-        COMMON_COLUMNS
-        + (
-            ("wave_id", "VARCHAR"),
-            ("wave_name", "VARCHAR"),
-            ("wave_month", "DATE"),
-        )
-        + tuple((f"{item.code}_score", "INTEGER") for item in Q12_ITEMS)
-        + (
-            ("q12_average_score", "DOUBLE"),
-            ("q12_basic_needs_score", "DOUBLE"),
-            ("q12_individual_contribution_score", "DOUBLE"),
-            ("q12_teamwork_score", "DOUBLE"),
-            ("q12_growth_score", "DOUBLE"),
-            ("q12_answered_item_count", "INTEGER"),
-            ("q12_favorable_item_count", "INTEGER"),
-            ("q12_strongly_agree_item_count", "INTEGER"),
-        )
+        SURVEY_COLUMNS + tuple((f"{item.code}_score", "INTEGER") for item in Q12_ITEMS)
     ),
     "department_headcount_plan_fact": FactSpec(
         (
@@ -610,7 +629,7 @@ def common_row(
         employee.legal_entity_name,
         employee.organization_name,
         employee.department_id,
-        f"/{employee.department_id}/",
+        DEPARTMENT_PATHS[employee.department_id],
         employee.department_name,
         employee.work_location,
         employee.employment_type,
@@ -691,19 +710,31 @@ def create_q12_wave(period_month: date, employees: Sequence[Employee]) -> Q12Wav
     )
 
 
-def q12_response_summary(scores: Sequence[int]) -> tuple[object, ...]:
-    def mean(values: Sequence[int]) -> float:
-        return round(sum(values) / len(values), 4)
-
-    return (
-        mean(scores),
-        mean(scores[0:2]),
-        mean(scores[2:6]),
-        mean(scores[6:10]),
-        mean(scores[10:12]),
-        len(scores),
-        sum(score >= 4 for score in scores),
-        sum(score == 5 for score in scores),
+def survey_rows(
+    fact: str, wave: Q12Wave, records: Iterable[tuple[Employee, tuple[int, ...]]]
+) -> list[tuple[object, ...]]:
+    """键取自每期每表独立的随机流并决定行序，因此键、行序与两表之间都对应不到个人。"""
+    rng = random.Random(f"{SEED}:{fact}:{wave.wave_id}")
+    observed_on = last_of_month(wave.wave_month)
+    return sorted(
+        (
+            f"{rng.getrandbits(128):032x}",
+            wave.wave_month.year,
+            wave.wave_month.month,
+            wave.wave_month,
+            employee.organization_name,
+            employee.department_id,
+            DEPARTMENT_PATHS[employee.department_id],
+            employee.department_name,
+            tenure_band(tenure_years(employee, observed_on)),
+            employee.job_family_name,
+            employee.job_level_band,
+            wave.wave_id,
+            wave.wave_name,
+            wave.wave_month,
+            *answers,
+        )
+        for employee, answers in records
     )
 
 
@@ -807,7 +838,7 @@ def simulate(anchor: date) -> tuple[dict[str, list[tuple[object, ...]]], date]:
                         spec.legal_entity_name,
                         spec.organization_name,
                         spec.code,
-                        f"/{spec.code}/",
+                        DEPARTMENT_PATHS[spec.code],
                         spec.department_name,
                         planned_headcount(spec, period_month),
                     )
@@ -821,45 +852,19 @@ def simulate(anchor: date) -> tuple[dict[str, list[tuple[object, ...]]], date]:
                 and (employee.leave_date is None or employee.leave_date > month_end)
             ]
             wave = create_q12_wave(period_month, active_at_month_end)
-            for participant in wave.participants:
-                employee = participant.employee
-                state_key = f"{employee.employee_id}:{period_month:%Y-%m}:{wave.wave_id}"
-                rows["q12_survey_participation_fact"].append(
-                    common_row(employee, f"{state_key}:invite", period_month, month_end)
-                    + (
-                        wave.wave_id,
-                        wave.wave_name,
-                        wave.wave_month,
-                        int(participant.responded),
-                    )
-                )
-                if participant.responded:
-                    rows["q12_survey_response_fact"].append(
-                        common_row(employee, f"{state_key}:response", period_month, month_end)
-                        + (
-                            wave.wave_id,
-                            wave.wave_name,
-                            wave.wave_month,
-                        )
-                        + participant.scores
-                        + q12_response_summary(participant.scores)
-                    )
+            records = {
+                "q12_survey_participation_fact": [
+                    (p.employee, (int(p.responded),)) for p in wave.participants
+                ],
+                "q12_survey_response_fact": [
+                    (p.employee, p.scores) for p in wave.participants if p.responded
+                ],
+            }
+            for fact, answers in records.items():
+                rows[fact].extend(survey_rows(fact, wave, answers))
         if not published:
             continue
         for employee in employees:
-            active_from = max(employee.hire_date, period_month)
-            active_to = min(employee.leave_date or month_end, month_end)
-            if active_from <= active_to:
-                exposure = ((active_to - active_from).days + 1) / month_end.day
-                rows["workforce_month_exposure_fact"].append(
-                    common_row(
-                        employee,
-                        f"{employee.employee_id}:{period_month:%Y-%m}:exposure",
-                        period_month,
-                        active_to,
-                    )
-                    + (round(exposure, 8),)
-                )
             if employee.hire_date <= month_end and (
                 employee.leave_date is None or employee.leave_date > month_end
             ):
@@ -919,7 +924,6 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
     snapshot = staging / "employee_month_snapshot_fact.parquet"
     hires = staging / "employee_hire_event_fact.parquet"
     leaves = staging / "employee_leave_event_fact.parquet"
-    exposure = staging / "workforce_month_exposure_fact.parquet"
     plans = staging / "department_headcount_plan_fact.parquet"
     survey_participation = staging / "q12_survey_participation_fact.parquet"
     survey_response = staging / "q12_survey_response_fact.parquet"
@@ -956,12 +960,6 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
         )
         if duplicate_keys:
             raise RuntimeError(f"record_key 重复的行数：{duplicate_keys}")
-        invalid_exposure = connection.execute(
-            "SELECT count(*) FROM read_parquet(?) WHERE workforce_exposure <= 0 OR workforce_exposure > 1",
-            [str(exposure)],
-        ).fetchone()[0]
-        if invalid_exposure:
-            raise RuntimeError(f"在职人月不在 (0, 1] 范围内的行数：{invalid_exposure}")
         balance_errors = connection.execute(
             """
             WITH closing AS (
@@ -1010,8 +1008,7 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
         invalid_survey = connection.execute(
             """
             SELECT count(*) FROM read_parquet(?)
-            WHERE wave_month IS DISTINCT FROM period_month
-               OR record_date IS DISTINCT FROM last_day(wave_month) OR responded_flag NOT IN (0, 1)
+            WHERE wave_month IS DISTINCT FROM period_month OR responded_flag NOT IN (0, 1)
             """,
             [str(survey_participation)],
         ).fetchone()[0]
@@ -1019,31 +1016,7 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
         invalid_responses = connection.execute(
             f"""
             SELECT count(*) FROM read_parquet(?)
-            WHERE wave_month IS DISTINCT FROM period_month
-               OR record_date IS DISTINCT FROM last_day(wave_month) OR q12_answered_item_count <> 12
-               OR q12_favorable_item_count NOT BETWEEN 0 AND 12
-               OR q12_strongly_agree_item_count NOT BETWEEN 0 AND q12_favorable_item_count
-               OR {score_bounds}
-            """,
-            [str(survey_response)],
-        ).fetchone()[0]
-        score_sum = " + ".join(f"{item.code}_score" for item in Q12_ITEMS)
-        favorable_sum = " + ".join(f"CAST({item.code}_score >= 4 AS INTEGER)" for item in Q12_ITEMS)
-        strongly_agree_sum = " + ".join(
-            f"CAST({item.code}_score = 5 AS INTEGER)" for item in Q12_ITEMS
-        )
-        response_summary_errors = connection.execute(
-            f"""
-            SELECT count(*) FROM read_parquet(?)
-            WHERE abs(q12_average_score - ({score_sum}) / 12.0) > 0.0001
-               OR abs(q12_basic_needs_score - (q01_score + q02_score) / 2.0) > 0.0001
-               OR abs(q12_individual_contribution_score
-                      - (q03_score + q04_score + q05_score + q06_score) / 4.0) > 0.0001
-               OR abs(q12_teamwork_score
-                      - (q07_score + q08_score + q09_score + q10_score) / 4.0) > 0.0001
-               OR abs(q12_growth_score - (q11_score + q12_score) / 2.0) > 0.0001
-               OR q12_favorable_item_count <> {favorable_sum}
-               OR q12_strongly_agree_item_count <> {strongly_agree_sum}
+            WHERE wave_month IS DISTINCT FROM period_month OR {score_bounds}
             """,
             [str(survey_response)],
         ).fetchone()[0]
@@ -1076,18 +1049,11 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
             """,
             [str(survey_participation), str(survey_response)],
         ).fetchone()[0]
-        if (
-            invalid_survey
-            or invalid_responses
-            or response_summary_errors
-            or wave_cohort_errors
-            or survey_balance_errors
-        ):
+        if invalid_survey or invalid_responses or wave_cohort_errors or survey_balance_errors:
             raise RuntimeError(
                 "Q12 数据校验失败（各项为不符合规则的行数）："
                 f"participation={invalid_survey}, responses={invalid_responses}, "
-                f"summary={response_summary_errors}, cohort={wave_cohort_errors}, "
-                f"balance={survey_balance_errors}"
+                f"cohort={wave_cohort_errors}, balance={survey_balance_errors}"
             )
         current_headcount = connection.execute(
             "SELECT count(*) FROM read_parquet(?) WHERE period_month = ?", [str(snapshot), anchor]
@@ -1186,24 +1152,31 @@ def main() -> None:
             for name, spec in FACTS.items()
         }
         validation = validate(staging, history_start, anchor)
+        sources = yaml.safe_load(
+            Path(__file__).with_name("catalog.yml").read_text(encoding="utf-8")
+        )["sources"]
+        watermarks = {
+            key: files[source["table_ref"]]["available_through"] for key, source in sources.items()
+        }
         content_fingerprint = hashlib.sha256(
             json.dumps(
                 {
-                    "schema_version": 2,
+                    "schema_version": 3,
                     "generator_version": GENERATOR_VERSION,
                     "seed": SEED,
                     "as_of_month": anchor.strftime("%Y-%m"),
                     "files": files,
+                    "watermarks": watermarks,
                 },
                 sort_keys=True,
             ).encode()
         ).hexdigest()
         version = f"{GENERATOR_VERSION}_{anchor:%Y_%m}_{content_fingerprint[:12]}"
         target = versions / version
-        manifest: dict[str, object] = {
-            "schema_version": 2,
+        provenance = {
+            "schema_version": 3,
             "semantic_package": PACKAGE_ID,
-            "version": version,
+            "vintage": version,
             "generator_version": GENERATOR_VERSION,
             "seed": SEED,
             "synthetic": True,
@@ -1213,11 +1186,27 @@ def main() -> None:
             "content_fingerprint": content_fingerprint,
             "files": files,
             "validation": validation,
+            "watermarks": watermarks,
+        }
+        generation_text = json.dumps(provenance, ensure_ascii=False, indent=2) + "\n"
+        (staging / "generation.json").write_text(generation_text, encoding="utf-8")
+        manifest = {
+            "schema_version": 3,
+            "vintage": version,
+            "published_at": f"{anchor:%Y-%m}-01T00:00:00Z",
+            "watermarks": watermarks,
+            "files": {
+                name: {
+                    k: v for k, v in meta.items() if k in {"rows", "available_through", "sha256"}
+                }
+                for name, meta in files.items()
+            },
         }
         manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
         (staging / "manifest.json").write_text(manifest_text, encoding="utf-8")
         if target.exists():
             existing_manifest = target / "manifest.json"
+            existing_generation = target / "generation.json"
             intact_files = all(
                 (target / filename).is_file()
                 and file_sha256(target / filename) == metadata["sha256"]
@@ -1226,6 +1215,8 @@ def main() -> None:
             if (
                 not existing_manifest.is_file()
                 or existing_manifest.read_text(encoding="utf-8") != manifest_text
+                or not existing_generation.is_file()
+                or existing_generation.read_text(encoding="utf-8") != generation_text
                 or not intact_files
             ):
                 raise RuntimeError(

@@ -1,4 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { BlockList, isIP } from "node:net";
+
+export const peerAddress = new AsyncLocalStorage<string | undefined>();
 
 export function parseTrustedProxies(input = "") {
   const list = new BlockList();

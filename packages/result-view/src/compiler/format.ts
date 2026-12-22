@@ -1,54 +1,65 @@
-import type { ColumnFormat } from "../components/ViewModels.ts";
+import type { OutputColumn, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
 
-export const DEFAULT_DECIMALS = 1;
+/** What a cell below the anonymity threshold reads as. */
+export const HIDDEN_LABEL = "已隐藏";
 
-function isBlankCell(value: string | number | null | undefined): boolean {
-  return value === null || value === undefined || String(value).trim() === "";
+export function cellLabel(value: Scalar | undefined): string {
+  return value == null || String(value).trim() === "" ? "—" : String(value);
 }
 
-export function cellLabel(value: string | number | null | undefined): string {
-  return isBlankCell(value) ? "—" : String(value);
-}
+// Signs follow the rounded text, so a value that rounds to zero reads "0", never "−0" or "+0".
+const number = (signDisplay: "negative" | "exceptZero", options: Intl.NumberFormatOptions) =>
+  new Intl.NumberFormat("zh-CN", { ...options, signDisplay });
+const FORMATS = {
+  negative: {
+    decimal: number("negative", { maximumFractionDigits: 2 }),
+    percent: number("negative", { style: "percent", maximumFractionDigits: 1 }),
+  },
+  exceptZero: {
+    decimal: number("exceptZero", { maximumFractionDigits: 2 }),
+    percent: number("exceptZero", { style: "percent", maximumFractionDigits: 1 }),
+    points: number("exceptZero", { maximumFractionDigits: 1 }),
+  },
+};
+const numberText = (format: Intl.NumberFormat, value: number) =>
+  Number.isFinite(value) ? format.format(value).replace(/^-/, "−") : "—";
 
-// 仅标正负号不区分涨跌语义：模型未声明指标正负方向。
-export function formatSignedDelta(
-  value: number | null,
-  format: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
+export function formatMeasureValue(
+  value: Scalar | undefined,
+  column: Partial<Pick<OutputColumn, "quantity" | "scalar">>,
 ): string {
-  if (value === null) return "—";
-  const text = formatSeriesValue(value, format, decimals);
-  return value > 0 ? `+${text}` : text;
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value !== "number") return cellLabel(value);
+  return numberText(FORMATS.negative[column.quantity === "rate" ? "percent" : "decimal"], value);
 }
 
-const compact = new Intl.NumberFormat("zh-CN", { notation: "compact" });
+export type Sign = -1 | 0 | 1;
 
-export function formatTick(
-  value: number,
-  format: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
-): string {
-  if (format === "percent") return `${Number((value * 100).toFixed(decimals))}%`;
-  if (format === "percentage_point") return `${Number((value * 100).toFixed(decimals))} pp`;
-  if (format === "currency") return `¥${compact.format(value)}`;
-  return compact.format(value);
+/** Text color of a difference by its direction. */
+export const SIGN_TONE: Record<Sign, string> = {
+  [-1]: "text-chart-negative",
+  0: "text-primary",
+  1: "text-chart-positive",
+};
+
+/** Direction of a signed figure as it reads, so one that rounds to zero has none. */
+export function signOf(text: string): Sign {
+  return text.startsWith("+") ? 1 : text.startsWith("−") ? -1 : 0;
 }
 
-export function formatSeriesValue(
-  value: unknown,
-  format: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
-): string {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return "—";
-  if (format === "percent") return `${(n * 100).toFixed(decimals)}%`;
-  if (format === "percentage_point") return `${(n * 100).toFixed(decimals)} pp`;
-  if (format === "integer") return Math.round(n).toLocaleString("en-US");
-  if (format === "currency") {
-    return `¥${n.toLocaleString("en-US", {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    })}`;
-  }
-  return n.toLocaleString("en-US", { maximumFractionDigits: decimals });
+export function formatMeasureDelta({
+  quantity,
+  diff,
+  pct_change,
+}: Pick<QueryComparisonDelta, "diff" | "quantity" | "pct_change">) {
+  const signed = FORMATS.exceptZero;
+  const text =
+    quantity === "rate"
+      ? `${numberText(signed.points, diff * 100)} pp`
+      : numberText(signed.decimal, diff);
+  return {
+    diff: text,
+    sign: signOf(text),
+    change: pct_change === null ? null : numberText(signed.percent, pct_change),
+  };
 }

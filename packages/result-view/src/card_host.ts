@@ -1,0 +1,72 @@
+import type {
+  BaselineComparison,
+  ClockSpec,
+  CrystalAgentHandoff,
+  CrystalDimensionOption,
+  KernelOrgDirectoryView,
+  Scalar,
+  ScopedOrgScope,
+  ViewFilter,
+  ViewMetricRef,
+  ViewSpec,
+} from "@pa/kernel/protocol";
+
+/**
+ * One edit of the view behind a card. A host forwards it unchanged beside the card's `run_id` as
+ * the `rerun_card` input, so every field means what it means there: an omitted field keeps the
+ * card's own value, and an omitted `compare_to` keeps its comparison while `null` drops it.
+ * `org_scope` replaces the view's whole organization scope; `null` clears it.
+ */
+export interface ViewEditPatch {
+  clock?: ClockSpec;
+  group_by?: string[];
+  filters?: ViewFilter[];
+  sort?: NonNullable<ViewSpec["sort"]>;
+  limit?: number | null;
+  compare_to?: "yoy" | "mom" | { filters: ViewFilter[] } | null;
+  metrics?: ViewMetricRef[];
+  params?: Record<string, unknown>;
+  org_scope?: ScopedOrgScope[] | null;
+}
+
+export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
+
+/** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
+export interface CardHost {
+  /** Re-runs the card with the patch applied; the host then shows the new card. */
+  edit?: (patch: ViewEditPatch) => void;
+  /** A host request for this card is in flight; the current result stays on screen. */
+  busy?: boolean;
+  feedback?: { error?: string | null; notice?: string | null; dismiss?: () => void };
+
+  /** Columns the card may filter on and, when `groupable`, group by. */
+  dimensions?: readonly CrystalDimensionOption[];
+  /** Organization levels from coarse to fine; grouping by one can drill into the next. */
+  orgHierarchy?: readonly string[];
+  /** The card's sources take only membership filters. */
+  membershipOnly?: boolean;
+  /** Candidate values of one filterable column, limited to what the card's viewer may see. */
+  listDimensionValues?: (column: string, signal: AbortSignal) => Promise<Scalar[]>;
+  /** Organizations the viewer may narrow the card to. */
+  orgDirectory?: KernelOrgDirectoryView;
+  /** Metrics that can be added to the card. */
+  availableMetrics?: readonly { id: string; title: string }[];
+
+  exportCsv?: () => void;
+  /** Writes text to the viewer's clipboard; resolves `false` when the surface refuses. */
+  copyText?: (text: string) => Promise<boolean>;
+  /** Runs the certified baseline of a derived card. */
+  compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
+  handoff?: (context: CrystalAgentHandoff) => void;
+  /**
+   * Full screen owned by the surface, which then sizes the card; without `toggle` there is none.
+   * Left out, the card expands itself over the page it is on.
+   */
+  fullscreen?: { active: boolean; toggle?: () => void };
+
+  /** Real-name records behind one cell: the web console alone lends this. */
+  drilldown?: (cell: CrystalDrillCell) => void;
+  saveView?: () => void;
+  pinToBoard?: () => void;
+  crystallize?: () => void;
+}

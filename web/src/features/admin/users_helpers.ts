@@ -1,10 +1,9 @@
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type {
   AdminUser,
   AdminUsersListQuery,
-  KernelOrgDirectoryView,
-  OrgScope,
-} from "@pa/kernel/protocol";
-import type { GrantableSensitivity } from "#/queries";
+  GrantableSensitivity,
+} from "@pa/server/console-protocol";
 import type { SortState } from "#/ui/index";
 import type { RoleFilterValue, UserRole } from "./users_guard";
 
@@ -46,7 +45,6 @@ export function buildUsersQueryParams(input: {
   roleFilter: RoleFilterValue;
   sort: SortState<UserSortKey>;
   page: number;
-  pageSize?: number;
 }): AdminUsersListQuery {
   return {
     ...(input.search ? { search: input.search } : {}),
@@ -54,9 +52,17 @@ export function buildUsersQueryParams(input: {
     sort: input.sort?.key ?? DEFAULT_USER_SORT.key,
     order: input.sort?.dir ?? DEFAULT_USER_SORT.dir,
     page: input.page,
-    page_size: input.pageSize ?? USERS_PAGE_SIZE,
+    page_size: USERS_PAGE_SIZE,
   };
 }
+
+/** The list as the panel first shows it, which the route loads ahead under the same query key. */
+export const DEFAULT_USERS_QUERY = buildUsersQueryParams({
+  search: "",
+  roleFilter: "all",
+  sort: DEFAULT_USER_SORT,
+  page: 1,
+});
 
 export function buildDepartmentNameMap(
   directory: KernelOrgDirectoryView | undefined,
@@ -99,6 +105,27 @@ export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {
   if (mode === "scoped") return { kind: "scoped" };
   return null;
 }
+
+export interface CreateUserForm {
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  orgScope: OrgScope;
+  allowDrilldown: boolean;
+  sensitiveScopes: string[];
+}
+
+/** 新建用户对话框每次打开的初始表单：最小权限，不继承上一次填写的任何授权。 */
+export const NEW_USER_FORM: CreateUserForm = {
+  name: "",
+  email: "",
+  password: "",
+  role: "viewer",
+  orgScope: { kind: "scoped" },
+  allowDrilldown: false,
+  sensitiveScopes: [],
+};
 
 export function canSubmitCreateUser(input: {
   name: string;

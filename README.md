@@ -1,6 +1,11 @@
 # PA · People Analytics Service
 
-PA 用单一语义内核（`@pa/kernel`）回答人员分析问题，Web 控制台、内置智能体与 MCP 客户端共用同一套授权、官方积木与工具合同。控制台由四个页面组成：工作台（对话或官方积木速选，生成可下钻的结果卡）、画布（由已存卡片拼成的动态画布与定稿汇报，带版本漂移提示）、积木库（官方积木、已存卡片与数据源）和系统管理（成员权限、治理与发布、业务术语、缺口反馈、审计与用量）。仓库附带的 Demo 使用确定性生成的虚构数据。
+PA 是面向组织和人才数据的语义分析服务。用指标定义计算方法，用视图组织一次分析，用看板编排日常经营与定稿汇报。控制台、内置 AI 助手和 MCP 客户端共用语义内核与查看者权限。公开仓库只附带确定性生成的虚构 Demo。
+
+- 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，也可以把当前分析交给 AI 助手。
+- 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
+- 在 `/units` 查看指标公式、断言、从数据源到看板的血缘、已存视图、业务术语和数据源。
+- 管理员在 `/admin` 管理成员、术语、治理与发布、审计与用量。
 
 ## 本地启动
 
@@ -36,22 +41,25 @@ bun run check
 node --env-file=.env web/serve.js
 ```
 
-打开 `http://127.0.0.1:8788`，默认进入工作台，`Cmd+K` 可搜索官方积木、画布和已存卡片。共享画布会随查看者权限重新计算。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
+打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 针对 `web/dist` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
 
 ## 工作区结构
 
 | 工作区 / 模块 | 职责 |
 | --- | --- |
-| `packages/kernel` | 语义内核：语义包加载与校验、逻辑图类型检查、DuckDB 执行、抑制与叙述；`@pa/kernel/protocol` 导出浏览器共享类型 |
-| `packages/result-view` | CrystalBox 结果卡编译渲染与设计令牌 |
-| `web/src` | TanStack Start SSR 控制台（工作台、画布、积木库、系统管理）、Server Functions、协议路由与单文件 MCP App 卡片 |
-| `server/src/kernel` | 内核服务、模型工具膜、`/mcp` 服务、卡片动作、受控明细下钻与画布 |
-| `server/src/agent` | 内置智能体：仅使用内核模型工具与指令，经 `/api/agent/stream` 以 SSE 推送 |
-| `server/src/platform` | 主体、组织目录、治理发布与平台错误 |
-| `server/src/core` | 账户、OAuth、API Key、术语、反馈与审计 |
+| `packages/kernel` | 语义内核。`src/engine` 负责语义包加载与校验、逻辑图类型检查、DuckDB 执行、隐私保护与叙述，`src/protocol` 是经 `@pa/kernel/protocol` 导出的语义与结果卡线上合同 |
+| `packages/result-view` | CrystalBox 结果卡的图形编译、渲染与设计令牌，通过 `CardHost` 接入控制台和 MCP App |
+| `web/src` | TanStack Start SSR 控制台（探索、看板、指标字典、系统管理）、Server Functions、协议路由与单文件 MCP App 卡片。各功能在 `features/`，共用的领域模型与组件在 `shared/`，设计系统在 `ui/` |
+| `server/src/kernel` | 发布、目录、指标、查询、视图、看板、审计与受控明细下钻等域服务，以及模型工具注册表、卡片动作与 MCP 会话 |
+| `server/src/protocol` | 经 `@pa/server/console-protocol` 导出的控制台线上合同：账号、术语、审计、看板、已存视图、工作区与对话 |
+| `server/src/agent` | 内置 AI 助手：仅使用内核模型工具与指令，经 `/api/agent/stream` 以 SSE 推送 |
+| `server/src/platform` | 各服务共用的底层约定：主体与组织授权、组织目录、敏感域授予规则、审计接口、包内路径约束与平台错误 |
+| `server/src/core` | 账户与 OAuth、成员授权、API Key 与业务术语 |
 | `server/src/interfaces` | `/mcp`、`/api/agent/stream`、OAuth 与探针协议处理器 |
+| `server/src/storage` | SQLite 连接、事务单元与顺序迁移 |
+| `server/src/cli` | 创建账户、签发密钥、校验语义包与写入 Demo 看板的命令 |
 
-SQLite 持久化账户、授权、已存卡片、画布与治理资产。`web` 由 TanStack Start 统一托管控制台页面、协议路由及单文件 MCP App 卡片，生产由 `node web/serve.js` 启动。私有业务口径和真实数据通过外部语义包与快照挂载。
+SQLite 持久化账户、授权、已存视图、看板与治理资产。`web` 由 TanStack Start 统一托管控制台页面、协议路由及单文件 MCP App 卡片，生产由 `node web/serve.js` 启动。私有业务口径和真实数据通过外部语义包与快照挂载。
 
 ## 单容器部署
 
@@ -74,14 +82,20 @@ docker compose ps
 
 ## 连接 MCP
 
-在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台左上角账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
+在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
+
+模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`define_metric` 创建个人指标，`query` 执行分析，`save_view` 保存或归档视图。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 
 ## 语义包
 
-`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列与组织口径，`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下每个文件是一个带断言的官方积木。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
+`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列、组织口径与实体称谓（`entity_labels`），`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图，`fixtures/` 用内存微样本校验边界与权限，其中查看者的组织授权写作 `org_clauses`，各层求交。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
 
 ```sh
 bun run validate-package <package-dir> --data-dir <publication-dir>
 ```
 
-内置智能体为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，工作台启用对话模式；留空时工作台以官方积木速选模式运行。
+内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 对话。留空时仍能直接查询。
+
+## 深入阅读
+
+[指标与视图](docs/metric_architecture.md) · [观察时钟](docs/time_contract.md) · [结果呈现](docs/presentation_contract.md) · [存储与恢复](docs/storage_model.md) · [交互约定](docs/ui_spec.md)

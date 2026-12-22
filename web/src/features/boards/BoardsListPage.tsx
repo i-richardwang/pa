@@ -1,4 +1,4 @@
-import type { BoardSummary } from "@pa/kernel/protocol";
+import type { BoardSummary } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -20,7 +20,8 @@ import {
   useState,
 } from "react";
 import { errorText } from "#/lib/errors";
-import { boardsQueryOptions, useArchiveBoardMutation, useCreateBoardMutation } from "#/queries";
+import { boardsQueryOptions, useCreateBoardMutation } from "#/queries";
+import { PRESET_LABELS } from "#/shared/labels";
 import {
   Alert,
   AlertTitle,
@@ -60,9 +61,10 @@ import {
   type BoardPresetFilter,
   type BoardScope,
   filterBoards,
-  PRESET_LABELS,
   SCOPE_OPTIONS,
+  tileGridStyle,
 } from "./board_model";
+import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 
 const SEARCH_DEBOUNCE_MS = 250;
 const PRESET_FILTER_OPTIONS: ReadonlyArray<{ value: BoardPresetFilter; label: string }> = [
@@ -108,10 +110,12 @@ function sortBoards(boards: readonly BoardSummary[], sortBy: BoardSortKey): Boar
 
 /** 看板画廊: executive gallery of live operating dashboards and frozen reports. */
 export function BoardsListPage({
+  create,
   scope,
   onScopeChange,
   onNavigateBoard,
 }: {
+  create?: boolean;
   scope: BoardScope;
   onScopeChange: (scope: BoardScope) => void;
   onNavigateBoard: (boardId: string) => void;
@@ -123,6 +127,12 @@ export function BoardsListPage({
   const [sortBy, setSortBy] = useState<BoardSortKey>("updated");
   const [offset, setOffset] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  useEffect(() => {
+    if (create) {
+      setCreateOpen(true);
+      onScopeChange(scope);
+    }
+  }, [create, onScopeChange, scope]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -133,7 +143,7 @@ export function BoardsListPage({
   }, [searchInput]);
 
   const boardsQuery = useQuery(boardsQueryOptions({ scope, ...(search ? { search } : {}) }));
-  const archive = useArchiveBoardMutation();
+  const [archiving, setArchiving] = useState<BoardSummary | null>(null);
   const loadError = errorText(boardsQuery.error);
   const rows = useMemo(
     () => sortBoards(filterBoards(boardsQuery.data ?? [], preset, driftOnly), sortBy),
@@ -268,29 +278,13 @@ export function BoardsListPage({
                           {row.has_drift ? <Badge variant="warning">可升级</Badge> : null}
                           {row.owner === "shared" ? <Badge>他人共享</Badge> : null}
                         </div>
-                        <RowMenu label={`看板操作：${row.title}`}>
+                        <RowMenu label={`看板操作：${row.title}`} reveal="group">
                           <MenuItem onClick={() => onNavigateBoard(row.id)}>
                             <ExternalLinkIcon aria-hidden="true" />
                             打开看板
                           </MenuItem>
                           {row.owner === "self" ? (
-                            <MenuItem
-                              disabled={archive.isPending}
-                              onClick={() =>
-                                archive.mutate(row.id, {
-                                  onSuccess: () =>
-                                    toastManager.add({
-                                      type: "success",
-                                      title: `已归档看板「${row.title}」`,
-                                    }),
-                                  onError: (error) =>
-                                    toastManager.add({
-                                      type: "error",
-                                      title: errorText(error) ?? "归档看板失败",
-                                    }),
-                                })
-                              }
-                            >
+                            <MenuItem onClick={() => setArchiving(row)}>
                               <ArchiveIcon aria-hidden="true" />
                               归档看板
                             </MenuItem>
@@ -313,10 +307,34 @@ export function BoardsListPage({
                       </p>
                     </div>
 
+                    {row.composition?.length ? (
+                      <div
+                        aria-hidden="true"
+                        className="grid max-h-12 auto-rows-[2px] grid-cols-12 gap-px overflow-hidden"
+                      >
+                        {row.composition.map((t) => (
+                          <span
+                            className={
+                              "rounded-xs " +
+                              (t.kind === "artifact" ? "bg-interactive-weak" : "bg-trans-20")
+                            }
+                            key={t.id}
+                            style={tileGridStyle(t.layout)}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                     <footer className="flex items-center justify-between gap-2 border-trans-10 border-t pt-2.5 text-2xs text-tertiary tabular-nums">
                       <span className="inline-flex items-center gap-1">
                         <LayoutGridIcon aria-hidden="true" className="size-3" />
-                        {row.tile_count} 张视图
+                        {row.composition ? (
+                          <>
+                            {row.composition.filter((t) => t.kind === "artifact").length} 张视图 ·{" "}
+                            {row.composition.filter((t) => t.kind === "markdown").length} 段文本
+                          </>
+                        ) : (
+                          `${row.tile_count} 张视图`
+                        )}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <ClockIcon aria-hidden="true" className="size-3" />
@@ -341,6 +359,7 @@ export function BoardsListPage({
         )}
       </ListScrollBody>
 
+      <ArchiveBoardDialog board={archiving} onClose={() => setArchiving(null)} />
       <CreateBoardDialog
         onCreated={(board) => {
           setCreateOpen(false);
@@ -368,6 +387,7 @@ function CreateBoardDialog({
   const { reset } = createBoard;
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [kind, setKind] = useState<"dashboard" | "report">("dashboard");
   const [visibility, setVisibility] = useState<"private" | "shared">("private");
   const formError = errorText(createBoard.error);
 
@@ -376,6 +396,7 @@ function CreateBoardDialog({
     reset();
     setTitle("");
     setDescription("");
+    setKind("dashboard");
     setVisibility("private");
   }, [open, reset]);
 
@@ -387,6 +408,7 @@ function CreateBoardDialog({
       onCreated(
         await createBoard.mutateAsync({
           title: trimmed,
+          preset: kind,
           ...(description.trim() && { description: description.trim() }),
           visibility,
         }),
@@ -432,6 +454,10 @@ function CreateBoardDialog({
                 value={description}
               />
             </Field>
+            <RadioGroup<"dashboard" | "report"> layout="wrap" onValueChange={setKind} value={kind}>
+              <RadioField label="日常经营看板" value="dashboard" />
+              <RadioField label="定稿汇报" value="report" />
+            </RadioGroup>
             <RadioGroup<"private" | "shared">
               layout="wrap"
               onValueChange={setVisibility}

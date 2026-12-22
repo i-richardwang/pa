@@ -1,9 +1,9 @@
 import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
+import type { GrantableSensitivity } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
-import { formatSensitiveScope, ROLE_LABELS } from "#/features/auth";
-import type { GrantableSensitivity } from "#/queries";
+import { ROLE_LABELS } from "#/shared/labels";
 import {
-  Checkbox,
+  CheckboxField,
   Hint,
   OrgTree,
   Select,
@@ -84,55 +84,53 @@ export function OrgScopeFields({
 export function SensitiveScopesEditor({
   domains,
   role,
+  allowDrilldown,
+  onDrilldownChange,
   selectedScopes,
   onChange,
   idPrefix,
 }: {
   domains: readonly GrantableSensitivity[];
   role: UserRole;
+  allowDrilldown: boolean;
+  onDrilldownChange: (v: boolean) => void;
   selectedScopes: readonly string[];
   onChange: (next: string[]) => void;
   idPrefix: string;
 }): ReactElement | null {
-  if (domains.length === 0) return null;
+  if (role === "admin") return <Hint>管理员默认拥有全部敏感域和实名明细权限</Hint>;
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2 text-xs">
+      <CheckboxField
+        checked={role === "analyst" && allowDrilldown}
+        disabled={role !== "analyst"}
+        id={`${idPrefix}-drilldown`}
+        label="实名明细（仅分析师）"
+        onCheckedChange={(v) => onDrilldownChange(Boolean(v))}
+      />
       {domains.map((domain) => {
-        const inputId = `${idPrefix}-scope-${domain.id}`;
         const allowed = isDomainGrantableForRole(domain, role);
-        const roleHint = domain.allowed_roles
-          ? `仅限${domain.allowed_roles.map((r) => ROLE_LABELS[r]).join("、")}`
-          : null;
         return (
-          <label
-            className={`flex items-start gap-2.5 rounded-md border border-trans-10 px-3 py-2.5 transition-colors ${
-              allowed ? "cursor-pointer hover:bg-trans-5" : "cursor-not-allowed opacity-50"
-            }`}
-            htmlFor={inputId}
+          <CheckboxField
+            checked={allowed && selectedScopes.includes(domain.id)}
+            disabled={!allowed}
+            id={`${idPrefix}-scope-${domain.id}`}
             key={domain.id}
-            title={!allowed && roleHint ? roleHint : undefined}
-          >
-            <Checkbox
-              checked={allowed && selectedScopes.includes(domain.id)}
-              className="mt-0.5"
-              disabled={!allowed}
-              id={inputId}
-              onCheckedChange={(next) => {
-                if (!allowed) return;
-                onChange(toggleSensitiveScope(selectedScopes, domain.id, Boolean(next)));
-              }}
-            />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-book text-primary text-xs">
-                  {formatSensitiveScope(domain.id)}
-                </span>
-                {roleHint ? <span className="text-secondary text-2xs">{roleHint}</span> : null}
-              </div>
-              <span className="font-mono text-secondary text-2xs">{domain.id}</span>
-            </div>
-          </label>
+            label={
+              <>
+                {domain.title ?? domain.id}
+                {domain.allowed_roles ? (
+                  <span className="ml-1.5 text-2xs text-secondary">
+                    仅限{domain.allowed_roles.map((r) => ROLE_LABELS[r]).join("、")}
+                  </span>
+                ) : null}
+              </>
+            }
+            onCheckedChange={(next) =>
+              onChange(toggleSensitiveScope(selectedScopes, domain.id, Boolean(next)))
+            }
+          />
         );
       })}
     </div>

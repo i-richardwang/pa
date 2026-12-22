@@ -1,24 +1,22 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { defineCatalog } from "../src/engine/catalog.ts";
 import {
-  defineCatalog,
   DIAGNOSTIC_CODES,
-  compileGraph,
-  compileHybridUnit,
-  executeUnit,
   KernelError,
-  parseExpr,
-  typeCheck,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
   type DiagnosticCode,
-  type Expr,
-  type GraphNode,
   type KernelDiagnostic,
-  type PluginFn,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/protocol/types.ts";
+import { compileGraph } from "../src/engine/compiler.ts";
+import { compileHybridUnit } from "../src/engine/hybrid.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { orgClauseAdmits } from "../src/engine/source_read.ts";
+import { parseExpr } from "../src/engine/expr_parser.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit, Expr, GraphNode } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { OrgClause, ViewerContext } from "../src/engine/types.ts";
 import {
   buildFixture,
   catalogFor,
@@ -43,7 +41,7 @@ const seen = new Set<DiagnosticCode>();
 function check(
   u: AnalysisUnit,
   viewer: ViewerContext = VIEWERS.all,
-  extra: { clock?: ClockSpec; params?: Record<string, unknown>; plugin_ids?: string[] } = {},
+  extra: { clock?: ClockSpec; params?: Record<string, unknown> } = {},
 ) {
   return typeCheck({
     unit: u,
@@ -53,7 +51,6 @@ function check(
     clock: extra.clock ?? NOV,
     manifest: fx.manifest,
     params: extra.params,
-    plugin_ids: extra.plugin_ids,
   });
 }
 
@@ -644,11 +641,208 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
     const deptA = await run(VIEWERS.deptA);
     assert.ok(deptA.ok);
     assert.deepEqual(deptA.ok && plain(deptA.result.rows).map((r) => r.org_name), ["Org A"]);
-    assert.match(deptA.ok ? deptA.result.sql : "", /starts_with\(s\."dept_path", \$\d+\)/);
+    assert.match(
+      deptA.ok ? deptA.result.sql : "",
+      /strpos\(s\."dept_path", '\/' \|\| \$\d+ \|\| '\/'\) > 0/,
+    );
     assert.doesNotMatch(deptA.ok ? deptA.result.sql : "", /\/1\/10\//);
-    const none = await run({ ...VIEWERS.deptA, viewer_id: "nobody", authorized_dept_paths: [] });
+    const none = await run({
+      ...VIEWERS.deptA,
+      viewer_id: "nobody",
+      org_clauses: [{ orgs: [], dept_ids: [] }],
+    });
     assert.ok(none.ok);
     assert.deepEqual(none.ok && none.result.rows, []);
+  });
+
+  test("the latest-period anchor sees only the rows the viewer may read", async () => {
+    // Org B publishes a newer month and wave than Org A, under a source predicate that would
+    // otherwise be the only filter on the anchor.
+    await fx.query(
+      `CREATE TABLE late_staff AS SELECT * FROM (VALUES
+        (DATE '2026-09-01', 'A1', 'Org A', 'D10', '/1/10/'),
+        (DATE '2026-10-01', 'A1', 'Org A', 'D10', '/1/10/'),
+        (DATE '2026-10-01', 'A2', 'Org A', 'D10', '/1/10/'),
+        (DATE '2026-11-01', 'B1', 'Org B', 'D20', '/1/20/')
+      ) AS t(snapshot_month, employee_id, org_name, department_id, dept_path)`,
+    );
+    const { staff_snapshot: staff, ...others } = fx.catalog.sources;
+    const { default_predicate: _predicate, ...rest } = staff!;
+    const pick = (...names: string[]) =>
+      Object.fromEntries(names.map((n) => [n, staff!.columns[n]!]));
+    const catalog = defineCatalog({
+      sources: {
+        ...others,
+        staff_snapshot: {
+          ...rest,
+          table_ref: "late_staff",
+          columns: pick("snapshot_month", "employee_id", "org_name", "department_id", "dept_path"),
+        },
+      },
+    });
+    const u = unit(
+      "latest_by_org",
+      [
+        scan("a", "staff_snapshot", { mode: "latest_on_or_before", point: clock }),
+        agg("b", "a", ["snapshot_month", "org_name"], {
+          n: { op: "count_distinct", column: "employee_id" },
+        }),
+      ],
+      "b",
+    );
+    const latest = async (...org_clauses: OrgClause[]) => {
+      const r = await executeUnit({
+        instance: fx.instance,
+        unit: u,
+        catalog,
+        registry: new UnitRegistry(),
+        viewer: { ...VIEWERS.all, org_clauses },
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+      if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+      return plain(r.result.rows);
+    };
+    const orgA = [{ snapshot_month: "2026-10-01", org_name: "Org A", n: 2 }];
+    const orgB = [{ snapshot_month: "2026-11-01", org_name: "Org B", n: 1 }];
+    assert.deepEqual(await latest({ orgs: ["Org A"], dept_ids: [] }), orgA);
+    assert.deepEqual(await latest({ orgs: [], dept_ids: ["10"] }), orgA);
+    assert.deepEqual(await latest({ orgs: [], dept_ids: ["20"] }), orgB);
+    assert.deepEqual(await latest(), orgB);
+    assert.deepEqual(
+      await latest({ orgs: ["Org A"], dept_ids: [] }, { orgs: [], dept_ids: ["20"] }),
+      [],
+    );
+  });
+
+  test("malformed department grants are refused before anything is read", () => {
+    const u = unit("probe", [scan("a", "staff_snapshot"), agg("b", "a", ["org_name"], count)], "b");
+    const under = (clause: Partial<OrgClause>) =>
+      check(u, { ...VIEWERS.all, org_clauses: [{ orgs: [], dept_ids: [], ...clause }] });
+    for (const dept_id of ["", "/", "1/10", "/1/10/"])
+      expectCode(under({ dept_ids: [dept_id] }), "PARAM_INVALID");
+    // One bad grant refuses the viewer even beside valid ones.
+    expectCode(under({ dept_ids: ["10", "/1/10/"] }), "PARAM_INVALID");
+    assert.ok(under({ dept_ids: ["10"] }).ok);
+  });
+
+  test("every column above the granted organization level is unreadable across an entity left join", () => {
+    const { staff_snapshot: staff, ...others } = fx.catalog.sources;
+    const catalogWith = (org_scope: object) =>
+      defineCatalog({
+        sources: {
+          ...others,
+          staff_snapshot: {
+            ...staff!,
+            org_scope: { ...staff!.org_scope!, ...org_scope },
+            columns: {
+              ...staff!.columns,
+              group_name: { scalar: "string", title: "集团" },
+              legal_entity: { scalar: "string", title: "法人主体" },
+            },
+          },
+        },
+      });
+    const reads = (catalog: ReturnType<typeof catalogWith>, column: string, clause: OrgClause) => {
+      const r = typeCheck({
+        unit: unit(
+          "moved",
+          [
+            scan("a", "staff_snapshot"),
+            scan("now", "staff_snapshot"),
+            {
+              id: "j",
+              op: "join",
+              left: "a",
+              right: "now",
+              join_type: "left",
+              on: [{ left: "employee_id", right: "employee_id" }],
+              right_prefix: "now_",
+              org_attribution: { mode: "left" },
+            },
+            agg("b", "j", [`now_${column}`], count),
+          ],
+          "b",
+        ),
+        catalog,
+        registry: new UnitRegistry(),
+        viewer: { ...VIEWERS.all, org_clauses: [clause] },
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+      if (!r.ok)
+        assert.deepEqual(
+          [...new Set(r.diagnostics.map((d) => d.code))],
+          ["ORG_ATTRIBUTION_AMBIGUOUS"],
+        );
+      return r.ok;
+    };
+    const byOrg: OrgClause = { orgs: ["Org A"], dept_ids: [] };
+    const byDept: OrgClause = { orgs: [], dept_ids: ["10"] };
+    const levels = catalogWith({
+      hierarchy: ["group_name", "org_name", "department_id"],
+      coarser_columns: ["legal_entity"],
+    });
+    for (const [column, orgReads, deptReads] of [
+      ["group_name", false, false],
+      ["legal_entity", false, false],
+      ["org_name", true, false],
+      ["department_id", true, true],
+      ["job_level", true, true],
+    ] as const) {
+      assert.equal(reads(levels, column, byOrg), orgReads, `${column} under an org grant`);
+      assert.equal(reads(levels, column, byDept), deptReads, `${column} under a dept grant`);
+    }
+    // Without a department level the whole hierarchy lies above a department grant.
+    const coarse = catalogWith({ hierarchy: ["group_name", "org_name"] });
+    assert.equal(reads(coarse, "group_name", byDept), false);
+    assert.throws(() => catalogWith({ coarser_columns: ["missing"] }), KernelError);
+  });
+
+  test("a department id matches whole path segments and clauses intersect per row", async () => {
+    const u = unit(
+      "orgs_by_id",
+      [
+        scan("a", "staff_snapshot"),
+        agg("b", "a", ["org_name"], { n: { op: "count_distinct", column: "employee_id" } }),
+      ],
+      "b",
+    );
+    const orgs = async (...org_clauses: OrgClause[]) => {
+      const r = await executeUnit({
+        instance: fx.instance,
+        unit: u,
+        catalog: fx.catalog,
+        registry: new UnitRegistry(),
+        viewer: { ...VIEWERS.all, viewer_id: "by_id", org_clauses },
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+      assert.ok(r.ok, JSON.stringify(r));
+      return { sql: r.result.sql, names: plain(r.result.rows).map((row) => row.org_name) };
+    };
+    const dept = (...dept_ids: string[]) => ({ orgs: [], dept_ids });
+    const org = (...names: string[]) => ({ orgs: names, dept_ids: [] });
+    const d10 = await orgs(dept("10"));
+    assert.deepEqual(d10.names, ["Org A"]);
+    assert.match(d10.sql, /strpos\(s\."dept_path", '\/' \|\| \$\d+ \|\| '\/'\) > 0/);
+    assert.doesNotMatch(d10.sql, /'\/10\/'/);
+    // `2` and `0` occur inside `20`, `21` and `10` but are no segment of any path.
+    assert.deepEqual((await orgs(dept("2", "0"))).names, []);
+    assert.deepEqual((await orgs(dept("21"))).names, ["Org B"]);
+    assert.deepEqual((await orgs(org("Org A", "Org B"), dept("20"))).names, ["Org B"]);
+    assert.deepEqual((await orgs(org("Org B"), dept("10"))).names, []);
+    assert.deepEqual((await orgs(org("Org A"), org("Org B"))).names, []);
+    for (const [path, admitted] of [
+      ["/1/10/", true],
+      ["/1/10/11/", true],
+      ["/1/102/", false],
+      ["/1/210/", false],
+      ["10", false],
+    ] as const)
+      assert.equal(orgClauseAdmits(dept("10"), "Org A", path), admitted, path);
+    assert.equal(orgClauseAdmits(dept("10"), "Org A", null), false);
+    assert.equal(orgClauseAdmits(org("Org A"), "Org A", null), true);
   });
 });
 
@@ -768,134 +962,7 @@ describe("axiom 6: sensitivity, k-anonymity and additivity", () => {
   });
 });
 
-describe("transform_plugin", () => {
-  const pluginUnit = (
-    schemaExtra: Record<string, object> = {},
-    groupBy = ["department_id"],
-  ): AnalysisUnit =>
-    unit(
-      "plug",
-      [
-        scan("a", "staff_snapshot"),
-        agg("b", "a", groupBy, {
-          headcount: { op: "count_distinct", column: "employee_id", quantity: "stock" },
-        }),
-        {
-          id: "p",
-          op: "transform_plugin",
-          input: "b",
-          plugin_id: "size_band",
-          config: { threshold: 20 },
-          output_schema: {
-            [groupBy[0]!]: { scalar: "string", title: "维度" },
-            headcount: { scalar: "number", title: "在册人数", quantity: "stock" },
-            size_band: { scalar: "string", title: "规模档" },
-            ...schemaExtra,
-          },
-        } as GraphNode,
-      ],
-      "p",
-    );
-  const sizeBand: PluginFn = (rows, config) =>
-    rows.map((r) => ({
-      ...r,
-      size_band: Number(r.headcount) >= Number(config.threshold) ? "large" : "small",
-    }));
-  const exec = (
-    u: AnalysisUnit,
-    plugins: Record<string, PluginFn>,
-    viewer: ViewerContext = VIEWERS.all,
-  ) =>
-    executeUnit({
-      instance: fx.instance,
-      unit: u,
-      catalog: fx.catalog,
-      registry: new UnitRegistry(),
-      viewer,
-      clock: NOV,
-      manifest: fx.manifest,
-      plugins,
-    });
-
-  test("registered host functions run between DuckDB stages", async () => {
-    const r = await exec(pluginUnit(), { size_band: sizeBand });
-    assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
-    const rows = r.ok ? plain(r.result.rows) : [];
-    assert.ok(rows.length >= 4);
-    for (const row of rows)
-      assert.equal(row.size_band, Number(row.headcount) >= 20 ? "large" : "small");
-    assert.ok(r.ok && r.result.narrative.steps.some((s) => s.includes("宿主插件「size_band」")));
-  });
-
-  test("missing registrations and malformed outputs fail cleanly", async () => {
-    expectCode(await exec(pluginUnit(), {}), "PLUGIN_NOT_REGISTERED", "p");
-    expectCode(check(pluginUnit(), VIEWERS.all, { plugin_ids: [] }), "PLUGIN_NOT_REGISTERED", "p");
-    expectCode(
-      await exec(pluginUnit(), { size_band: (rows) => rows.map(({ size_band: _, ...r }) => r) }),
-      "PLUGIN_OUTPUT_INVALID",
-      "p",
-    );
-    expectCode(
-      await exec(pluginUnit(), {
-        size_band: (rows) => rows.map(({ __clock_point: _, ...r }) => ({ ...r, size_band: "x" })),
-      }),
-      "PLUGIN_OUTPUT_INVALID",
-      "p",
-    );
-  });
-
-  test("plugins keep upstream taint, cannot mint PII, and cannot bypass k-anonymity", async () => {
-    expectCode(check(pluginUnit({}, ["perf_rating"])), "SENSITIVITY_UNAUTHORIZED", "p");
-    expectOk(check(pluginUnit({}, ["perf_rating"]), VIEWERS.admin));
-    expectCode(
-      check(pluginUnit({ full_name: { scalar: "string", title: "姓名", pii: true } })),
-      "PII_UNAUTHORIZED",
-      "p",
-    );
-    const surveyPlugin = unit(
-      "survey_plug",
-      [
-        pulse("a", ["department_id"], { avg_score: { op: "avg", column: "score" } }),
-        {
-          id: "p",
-          op: "transform_plugin",
-          input: "a",
-          plugin_id: "score_copy",
-          output_schema: {
-            department_id: { scalar: "string", title: "部门" },
-            copied_score: { scalar: "number", title: "复制分" },
-          },
-        },
-      ],
-      "p",
-    );
-    const checked = check(surveyPlugin);
-    assert.ok(checked.ok);
-    assert.equal(
-      checked.ok &&
-        checked.checked.output_columns.find((c) => c.key === "copied_score")?.suppressible,
-      true,
-    );
-    const masked = await exec(surveyPlugin, {
-      score_copy: (rows) => rows.map((r) => ({ ...r, copied_score: r.avg_score ?? 0 })),
-    });
-    assert.ok(masked.ok);
-    const d12 = masked.ok
-      ? masked.result.rows.find((r) => r.department_id?.value === "D12")
-      : undefined;
-    assert.deepEqual(d12?.copied_score, { value: null, suppressed: true });
-    const cleared = await exec(surveyPlugin, {
-      score_copy: (rows) =>
-        rows.map((r) => ({
-          ...Object.fromEntries(
-            Object.entries(r).map(([k, v]) => [k, k.startsWith("__k_sup_") ? false : v]),
-          ),
-          copied_score: r.avg_score ?? 0,
-        })),
-    });
-    expectCode(cleared, "PLUGIN_OUTPUT_INVALID", "p");
-  });
-
+describe("session pseudonyms", () => {
   test("session pseudonyms are salted per execution and consistent within one", async () => {
     const u = unit(
       "salted",
@@ -1099,6 +1166,18 @@ describe("select operator governance and execution", () => {
     const vals = res.result.rows.map((r) => Number(r.headcount?.value));
     assert.equal(vals.length, 3);
     assert.ok(vals[0]! >= vals[1]! && vals[1]! >= vals[2]!);
+
+    const capped = {
+      instance: fx.instance,
+      unit: u,
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      manifest: fx.manifest,
+    } as const;
+    expectCode(await executeUnit({ ...capped, max_rows: 2 }), "RESULT_TOO_LARGE", "out");
+    expectOk(await executeUnit({ ...capped, max_rows: 3 }));
   });
 });
 

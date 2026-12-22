@@ -1,0 +1,272 @@
+import {
+  type AnalysisUnit,
+  type AssertionOutcome,
+  ClockSpecSchema,
+  type CrystalBoxPayload,
+  DomainSchema,
+  IdentSchema,
+  isSyntheticViewId,
+  type KernelDiagnostic,
+  ParamTypeSchema,
+  ScalarSchema,
+  ViewFilterSchema,
+  ViewMetricRefSchema,
+  ViewSpecSchema,
+} from "@pa/kernel";
+import { z } from "zod";
+import type { ResolvedPins } from "../protocol/artifacts.ts";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
+import type { ExecutionGateOptions } from "./execution.ts";
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_RUN_TTL_MS = DAY_MS;
+export const DEFAULT_MAX_RESULT_ROWS = 10_000;
+
+const ident = IdentSchema;
+const clockShorthandSchema = z.union([
+  z.string(),
+  z.array(z.string()),
+  z.record(z.string(), z.unknown()),
+]);
+export const metricRefInput = z.union([
+  ident,
+  z.strictObject({
+    id: ident.optional(),
+    unit_id: ident.optional(),
+    version: z.string().min(1).optional(),
+    as: ident.optional(),
+    params: z.record(ident, z.unknown()).optional(),
+    measures: ViewMetricRefSchema.shape.measures,
+  }),
+]);
+export const queryFilterInput = z.strictObject({
+  column: ident,
+  op: z
+    .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
+    .describe("判空用 is_null / is_not_null；eq、neq、in、not_in 不接受 null")
+    .optional(),
+  value: ScalarSchema.optional(),
+  values: z.array(ScalarSchema).min(1).optional(),
+});
+/**
+ * The organization narrowing a request writes into a view: a list of clauses a row must all pass.
+ * Edits replace the view's own list as a whole and `null` clears it; replays add to it.
+ */
+export const orgScopeInput = ViewSpecSchema.shape.org_scope;
+/** One side of a comparison: the slice a query and its peer may each choose. */
+export const querySliceInput = z.strictObject({
+  clock: clockShorthandSchema.optional(),
+  metrics: z.array(metricRefInput).min(1).optional(),
+  filters: z.array(queryFilterInput).optional(),
+  org_scope: orgScopeInput.nullable().describe("组织范围子句须同时满足，null 清除"),
+});
+export const queryInput = querySliceInput.extend({
+  clock: querySliceInput.shape.clock.describe(
+    "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
+  ),
+  from: z.string().min(1).optional().describe("官方视图、已存视图或本人的 run_id"),
+  pin_mode: z.enum(["pinned", "latest"]).optional(),
+  group_by: ViewSpecSchema.shape.group_by,
+  sort: z
+    .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
+    .optional()
+    .describe("-列名 降序，+列名 或 列名 升序"),
+  limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
+  compare_to: z
+    .union([z.string().min(1), querySliceInput])
+    .optional()
+    .describe("yoy、mom、baseline、latest（已存视图）、run_id 或对照切片"),
+  present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
+});
+
+const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
+export const clockInput = z
+  .union([ClockSpecSchema, z.record(z.string(), z.unknown()), z.string()])
+  .describe(
+    '推荐传 JSON 对象：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}（按周 range 使用 YYYY-MM-DD 与 grain:"week"）',
+  );
+const paramsInput = jsonish.describe("参数取值对象，键为参数名").optional();
+
+const viewFields = ViewSpecSchema.shape;
+const viewSliceArgs = {
+  group_by: z
+    .union([viewFields.group_by.unwrap(), z.string()])
+    .optional()
+    .describe("统一分组维度，空数组表示整体"),
+  filters: z
+    .union([viewFields.filters.unwrap(), z.string()])
+    .optional()
+    .describe("视图切片，比较用 value，in/not_in 用 values，is_null/is_not_null 无需值"),
+};
+const assertionInput = z.strictObject({
+  id: ident,
+  description: z.string().min(1),
+  clock: clockShorthandSchema,
+  params: z.record(z.string(), z.unknown()).optional(),
+  row_where: z.record(z.string(), ScalarSchema).optional(),
+  column: z.string().min(1),
+  expect: z.number(),
+  tolerance: z.number().min(0).optional(),
+});
+
+const liftParamInput = z.strictObject({
+  name: ident,
+  type: ParamTypeSchema.exclude(["dimensions"]),
+  title: z.string().min(1),
+  value: ScalarSchema,
+  node_ids: z.array(z.string()).optional(),
+});
+
+const crystallizeFields = z.strictObject({
+  run_id: z.string().min(1).optional(),
+  query: jsonish.optional(),
+  id: ident.refine((id) => !isSyntheticViewId(id), "请使用业务指标标识"),
+  primary_measure: ident.optional(),
+  title: z.string().min(1).max(200),
+  domain: DomainSchema.optional(),
+  description: z.string().max(2000).optional(),
+  version: z.string().min(1).max(40),
+  lift_params: z.array(liftParamInput).default([]),
+  assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
+  validation_clock: clockShorthandSchema,
+  sample_params: z.record(z.string(), z.unknown()).optional(),
+});
+export const crystallizeInput = crystallizeFields.refine(
+  (v) => (v.run_id === undefined) !== (v.query === undefined),
+  "run_id 与 query 须且只能提供一个",
+);
+
+export const certifyInput = crystallizeFields.omit({ query: true, run_id: true }).extend({
+  metric_id: ident,
+  version_to_certify: z.string().optional(),
+  validation_clock: clockShorthandSchema.optional(),
+});
+
+export const relativeClock = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("latest") }),
+  z.strictObject({
+    kind: z.literal("trailing"),
+    count: z.number().int().min(1).max(60),
+    unit: z.enum(["month", "year"]),
+  }),
+]);
+const relativeClockInput = z
+  .union([relativeClock, z.string()])
+  .describe(
+    'clock_mode="relative" 时必填，推荐传 JSON 对象：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
+  );
+const artifactId = z.string().min(1).max(200);
+
+export const saveArtifactInput = z.strictObject({
+  run_id: z.string().min(1),
+  title: z.string().min(1).max(200).optional(),
+  description: z.string().max(2000).optional(),
+  visibility: z.enum(["private", "shared"]).default("private"),
+  logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
+  vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
+  relative_clock: relativeClockInput.optional(),
+});
+
+export const saveViewInput = z.strictObject({
+  action: z.enum(["save", "archive"]).optional(),
+  view_id: artifactId.optional(),
+  intent: z.enum(["live", "snapshot"]).optional(),
+  run_id: artifactId.optional(),
+  title: saveArtifactInput.shape.title,
+  description: saveArtifactInput.shape.description,
+  visibility: saveArtifactInput.shape.visibility,
+  trailing_window: z.enum(["latest", "last_6_months", "last_12_months"]).optional(),
+  advanced_pins: z
+    .strictObject({
+      logic_mode: saveArtifactInput.shape.logic_mode.removeDefault().optional(),
+      vintage_mode: saveArtifactInput.shape.vintage_mode.removeDefault().optional(),
+      clock_mode: saveArtifactInput.shape.clock_mode.removeDefault().optional(),
+      relative_clock: relativeClockInput.optional(),
+    })
+    .optional(),
+});
+/** Which pins an upgrade moves to latest. */
+export const upgradeTarget = z.enum(["logic", "vintage", "both"]);
+export type UpgradeTarget = z.output<typeof upgradeTarget>;
+/** Artifact replay: pins resolve per saved mode unless overridden; `clock` is a one-off trial clock. */
+export const artifactRunInput = z.strictObject({
+  artifact_id: artifactId,
+  pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  logic_override: z.enum(["pinned", "latest"]).optional(),
+  vintage_override: z.enum(["pinned", "latest"]).optional(),
+  clock_override: z.enum(["fixed", "relative"]).optional(),
+  clock: clockInput.optional(),
+});
+
+export const auditOverviewInput = z.strictObject({
+  days: z.coerce.number<number>().int().min(1).max(90).default(30),
+  user_id: z.string().min(1).max(300).optional(),
+  action: z.string().min(1).max(100).optional(),
+  outcome: z.enum(["ok", "error"]).optional(),
+  limit: z.coerce.number<number>().int().min(1).max(200).default(50),
+  offset: z.coerce.number<number>().int().min(0).default(0),
+});
+
+export const auditExportInput = auditOverviewInput.omit({ limit: true, offset: true });
+export const AUDIT_EXPORT_MAX_ROWS = 10_000;
+
+export const discoverInput = z.strictObject({
+  search: z.string().max(200).optional(),
+  include_instructions: z.boolean().default(true),
+});
+
+export const runIdInput = z.strictObject({ run_id: z.string().min(1) });
+export const rerunCardInput = z.strictObject({
+  ...viewSliceArgs,
+  metrics: queryInput.shape.metrics,
+  sort: queryInput.shape.sort,
+  limit: queryInput.shape.limit,
+  compare_to: queryInput.shape.compare_to
+    .nullable()
+    .describe("省略时沿用卡片已有的同比、环比、官方基线或切片对照，null 取消对比"),
+  pin_mode: queryInput.shape.pin_mode,
+  org_scope: queryInput.shape.org_scope,
+  run_id: z.string().min(1),
+  clock: z.union([clockInput, z.array(z.string())]).optional(),
+  params: paramsInput,
+});
+export const dimensionValuesInput = z.strictObject({
+  source_ids: z.array(ident).min(1).max(20),
+  column: ident,
+  org_scope: orgScopeInput,
+});
+export const cardDimensionValuesInput = runIdInput.extend({ column: ident });
+
+/** Full gated card of a fresh run, for app-only fast paths that never reach a model. */
+export type CardResult =
+  | { ok: true; payload: CrystalBoxPayload }
+  | { ok: false; diagnostics: KernelDiagnostic[] };
+
+export type CrystallizeResult =
+  | {
+      ok: true;
+      unit_id: string;
+      version: string;
+      title: string;
+      params: AnalysisUnit["params"];
+      assertion_outcomes: AssertionOutcome[];
+    }
+  | { ok: false; diagnostics: KernelDiagnostic[]; assertion_outcomes?: AssertionOutcome[] };
+
+export interface KernelServiceOptions extends ExecutionGateOptions {
+  db: SqliteDatabase;
+  authDb?: SqliteDatabase;
+  packageDir: string;
+  dataDir: string;
+  /** DuckDB `memory_limit`, such as `1GB`. */
+  memoryLimit?: string;
+  threads?: number;
+  runTtlMs?: number;
+  /** Rows one card may materialize; a larger result is refused before it reaches the JS heap. */
+  maxResultRows?: number;
+  now?: () => Date;
+}
+
+/** A replayed artifact as a full gated card; pins are reported whether or not it ran. */
+export type ArtifactRunResult = CardResult & { resolved_pins: ResolvedPins };

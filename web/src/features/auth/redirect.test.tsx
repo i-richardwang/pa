@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   describeOAuthScope,
   formatDateTime,
-  formatSensitiveScope,
   parseOAuthConsentParams,
   summarizeOrgScope,
 } from "./auth_format";
@@ -88,10 +87,7 @@ describe("账户权限与日期格式化", () => {
     });
   });
 
-  test("格式化敏感域名称与空日期兜底", () => {
-    expect(formatSensitiveScope("restricted_metrics")).toBe("受限指标");
-    expect(formatSensitiveScope("restricted_detail")).toBe("实名明细");
-    expect(formatSensitiveScope("custom_domain")).toBe("custom_domain");
+  test("空日期与非法日期显示兜底文案", () => {
     expect(formatDateTime(null, "未使用")).toBe("未使用");
     expect(formatDateTime("not-a-date", "永不过期")).toBe("永不过期");
     expect(formatDateTime("2026-05-01T08:30:00.000Z")).toMatch(/2026/);

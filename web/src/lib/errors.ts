@@ -2,11 +2,14 @@ import {
   type AppErrorCode,
   type AppErrorPayload,
   AppErrorPayloadSchema,
-} from "@pa/kernel/protocol";
+} from "@pa/server/console-protocol";
 
 export type { AppErrorCode, AppErrorPayload };
 
 const CODE_TO_STATUS: Record<AppErrorCode, number> = {
+  PII_UNAUTHORIZED: 403,
+  STALE_PUBLICATION: 409,
+  KERNEL_DIAGNOSTICS: 422,
   VALIDATION_ERROR: 400,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,
@@ -16,6 +19,8 @@ const CODE_TO_STATUS: Record<AppErrorCode, number> = {
   TOO_MANY_REQUESTS: 429,
   INTERNAL_ERROR: 500,
   SERVICE_UNAVAILABLE: 503,
+  QUERY_TIMEOUT: 504,
+  ABORTED: 499,
 };
 
 const STATUS_TO_CODE: Record<number, AppErrorCode> = {
@@ -28,7 +33,9 @@ const STATUS_TO_CODE: Record<number, AppErrorCode> = {
   415: "VALIDATION_ERROR",
   422: "VALIDATION_ERROR",
   429: "TOO_MANY_REQUESTS",
+  499: "ABORTED",
   503: "SERVICE_UNAVAILABLE",
+  504: "QUERY_TIMEOUT",
 };
 
 export class AppClientError extends Error {
@@ -148,18 +155,6 @@ export function isUnauthorizedError(error: unknown): boolean {
   if (!error) return false;
   const normalized = normalizeAppError(error);
   return normalized.code === "UNAUTHORIZED" || normalized.status === 401;
-}
-
-export function isForbiddenError(error: unknown): boolean {
-  if (!error) return false;
-  const normalized = normalizeAppError(error);
-  return normalized.code === "FORBIDDEN" || normalized.status === 403;
-}
-
-export function isConflictError(error: unknown): boolean {
-  if (!error) return false;
-  const normalized = normalizeAppError(error);
-  return normalized.code === "CONFLICT" || normalized.status === 409;
 }
 
 export function errorText(error: unknown): string | null {

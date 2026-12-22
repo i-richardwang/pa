@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { crystallize, diffUnits, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import {
-  crystallize,
-  diffUnits,
-  executeUnit,
-  fork,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type ExecutionResult,
-  type ViewerContext,
-} from "../src/index.ts";
-import {
+  promotedTurnover,
   buildFixture,
   cohortSplitUnit,
   col,
@@ -199,7 +194,7 @@ describe("scenario 2: promoted cohort retention with transfer-safe RLS", () => {
     assert.deepEqual(result.audit.censored_counts, result.meta.censored_counts);
     assert.ok(
       result.narrative.steps.some((s) =>
-        s.includes(`已自动排除观测期未满 18 个月的 ${expected.censored} 条未成熟样本`),
+        s.includes(`自动排除观测期未满 18 个月的未成熟样本（${expected.censored} 条）`),
       ),
     );
   });
@@ -252,6 +247,12 @@ describe("scenario 3: org structure and department-level eNPS", () => {
     }
     assert.ok(small > 0, "fixture must contain a department below k");
     assert.equal(result.meta.suppressed_cell_count, small * protectedKeys.length);
+    const notice = result.narrative.caliber.notices.find((n) => n.startsWith("小样本保护"));
+    assert.equal(
+      notice,
+      `小样本保护：支持样本数少于 5 的单元格自动隐藏（本次隐藏 ${small * protectedKeys.length} 个单元格）`,
+      "ungated aggregates of the same graph contribute no k = 0 threshold",
+    );
   });
 
   test("a person-level survey join and differencing filters are rejected before execution", async () => {
@@ -339,7 +340,7 @@ describe("scenario 5: bi-directional conversion", () => {
       (SELECT n FROM lv) / (SELECT avg(n) FROM hc) AS turnover_rate`;
   const keys = ["avg_headcount", "leavers", "turnover_rate"];
 
-  test("certified turnover and its promoted-only fork both match independent SQL", async () => {
+  test("certified turnover and its promoted-only variant both match independent SQL", async () => {
     const registry = new UnitRegistry();
     const certified = registry.register(ytdTurnoverUnit());
     const official = await run(certified, VIEWERS.all, clock, registry);
@@ -349,30 +350,7 @@ describe("scenario 5: bi-directional conversion", () => {
     );
     assert.equal(official.narrative.trust_badge, "certified");
 
-    const derived = fork(
-      certified.id,
-      [
-        {
-          kind: "insert_semi_join",
-          after: "population",
-          id: "promoted_population",
-          right_nodes: [
-            {
-              id: "promoted",
-              op: "scan",
-              source: "promotions",
-              time: { mode: "all_history" },
-              label: "晋升记录",
-            },
-          ],
-          right: "promoted",
-          on: [{ left: "employee_id", right: "employee_id" }],
-          label: "仅晋升人员",
-        },
-      ],
-      registry,
-      { id: "ytd_turnover_promoted", title: "晋升人员 YTD 主动离职率" },
-    );
+    const derived = promotedTurnover(certified);
     assert.equal(derived.status, "derived");
     assert.deepEqual(derived.lineage?.parent_id, certified.id);
     const result = await run(derived, VIEWERS.all, clock, registry);

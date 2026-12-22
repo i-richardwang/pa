@@ -1,6 +1,8 @@
+import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
 import { useId } from "react";
 import { chartMarkerClass, themedColor } from "../chart_config.ts";
+import { SIGN_TONE } from "../compiler/format.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
 import { IconButton } from "./IconButton.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
@@ -24,61 +26,66 @@ function columnCount(rows: number): number {
 }
 
 // 圆点至少跨两行：第二行为空行，与 gap-y-0.5 一起把单行读数撑到 26px。
-function Marker({ color, lines, sole }: { color?: string; lines: number; sole: boolean }) {
+function Marker({ color, sole }: { color?: string; sole: boolean }) {
   return (
     <span
       aria-hidden="true"
       className={chartMarkerClass(sole ? "lead" : "row")}
       style={{
-        gridRow: `span ${Math.max(2, lines)}`,
+        gridRow: "span 2",
         ...(color ? { backgroundColor: color } : {}),
       }}
     />
   );
 }
 
-function subReadings(row: ReadoutRow): { kind: "secondary" | "delta"; text: string }[] {
-  const list: { kind: "secondary" | "delta"; text: string }[] = [];
-  if (row.secondary !== undefined) list.push({ kind: "secondary", text: row.secondary });
-  if (row.delta !== undefined) list.push({ kind: "delta", text: row.delta });
-  return list;
+function ComparisonReading({ row }: { row: ReadoutRow }) {
+  const compared = row.compared!;
+  return (
+    <div className="grid grid-cols-[12px_1fr] gap-x-1.5 py-1 text-xs">
+      <Marker color={row.color} sole={false} />
+      <span className="truncate text-secondary">{row.name}</span>
+      <div className="col-start-2 mt-1 grid grid-cols-3 gap-3 text-right text-2xs tabular-nums">
+        <div className="whitespace-nowrap">
+          <span className="block text-secondary">当期</span>
+          {row.value}
+        </div>
+        <div className="whitespace-nowrap">
+          <span className="block text-secondary">对照</span>
+          {compared.reference}
+        </div>
+        <div
+          className={`whitespace-nowrap ${SIGN_TONE[compared.sign]}`}
+          data-delta-sign={compared.sign}
+        >
+          <span className="block text-secondary">差值</span>
+          {compared.diff}
+          {compared.change && <span className="ml-1">({compared.change})</span>}
+        </div>
+      </div>
+    </div>
+  );
 }
-
 function SoleRow({ row }: { row: ReadoutRow }) {
-  const subs = subReadings(row);
   return (
     <div className="grid grid-cols-[12px_auto] gap-x-1.5 gap-y-0.5 py-1">
-      <Marker color={row.color} lines={2 + subs.length} sole />
+      <Marker color={row.color} sole />
       <span title={row.value} className="truncate font-book text-lg text-primary tabular-nums">
         {row.value}
       </span>
       <span className="truncate text-tertiary text-xs">{row.name}</span>
-      {subs.map((sub) => (
-        <span key={sub.kind} className="truncate text-secondary text-2xs tabular-nums">
-          {sub.text}
-        </span>
-      ))}
     </div>
   );
 }
 
 function SeriesRow({ row }: { row: ReadoutRow }) {
-  const subs = subReadings(row);
   return (
     <div className="grid grid-cols-[12px_1fr_min-content] grid-rows-1 gap-x-1.5 gap-y-0.5 py-1">
-      <Marker color={row.color} lines={1 + subs.length} sole={false} />
+      <Marker color={row.color} sole={false} />
       <span className="truncate text-secondary text-xs">{row.name}</span>
       <span title={row.value} className="truncate text-right text-primary text-xs tabular-nums">
         {row.value}
       </span>
-      {subs.map((sub) => (
-        <span
-          key={sub.kind}
-          className="col-start-3 truncate text-right text-secondary text-2xs tabular-nums"
-        >
-          {sub.text}
-        </span>
-      ))}
     </div>
   );
 }
@@ -92,7 +99,6 @@ export function ReadoutCard({
   onClose,
   onRowHover,
   onRowClick,
-  canOpenRow,
 }: {
   model: ReadoutModel;
   dark: boolean;
@@ -100,7 +106,6 @@ export function ReadoutCard({
   onClose?: () => void;
   onRowHover?: (series: number | null) => void;
   onRowClick?: (point: ChartRecordPoint) => void;
-  canOpenRow?: (point: ChartRecordPoint) => boolean;
 }) {
   const columns = columnCount(model.rows.length);
   const sole = model.rows.length === 1;
@@ -110,7 +115,7 @@ export function ReadoutCard({
     const count = seenNames.get(baseKey) ?? 0;
     seenNames.set(baseKey, count + 1);
     const point = row.point;
-    const openable = pinned && point && onRowClick && (canOpenRow?.(point) ?? true);
+    const openable = pinned && point && onRowClick;
     return {
       key: count === 0 ? baseKey : `${baseKey}#${count}`,
       row: {
@@ -149,11 +154,22 @@ export function ReadoutCard({
       <div className="flex flex-col divide-y-0.5 divide-trans-15">
         <div className={`flex flex-col px-4 py-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
           {rows.map(({ key, row, open }) => {
-            const body = sole ? <SoleRow row={row} /> : <SeriesRow row={row} />;
+            const body = row.compared ? (
+              <ComparisonReading row={row} />
+            ) : sole ? (
+              <SoleRow row={row} />
+            ) : (
+              <SeriesRow row={row} />
+            );
             if (!pinned) {
-              return <div key={key}>{body}</div>;
+              return (
+                <div key={key} title={row.suppressed ? SUPPRESSED_TITLE : undefined}>
+                  {body}
+                </div>
+              );
             }
             const hoverProps = {
+              title: row.suppressed ? SUPPRESSED_TITLE : undefined,
               onBlur: () => onRowHover?.(null),
               onFocus: () => onRowHover?.(row.series ?? null),
               onMouseEnter: () => onRowHover?.(row.series ?? null),
@@ -190,6 +206,9 @@ export function ReadoutCard({
             );
           })}
         </div>
+        {!pinned && onRowClick && model.rows.some((row) => row.point) && (
+          <p className="px-4 py-2 text-2xs text-secondary">点击固定读数后可查看明细</p>
+        )}
         {showHint && (
           <div
             id={hintId}

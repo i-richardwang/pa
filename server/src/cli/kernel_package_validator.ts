@@ -1,28 +1,23 @@
-// Native validation of a PA Next `@pa/kernel` semantic package. Without data it checks the catalog,
+// Native validation of a `@pa/kernel` semantic package. Without data it checks the catalog,
 // the standalone policy and every certified unit statically; against a publication it also verifies
 // the manifest, file digests and physical types and executes every regression assertion.
 
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { relative } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  ScalarSchema,
   ClockSpecSchema,
   composeView,
-  type ViewSpec,
+  type ViewDefinition,
   defineCatalog,
   DIAGNOSTIC_CODES,
   executeUnit,
-  governs,
   IDENT_RE,
   KernelError,
   own,
-  parseManifest,
   parsePolicy,
   quoteIdent,
-  sameStructure,
-  sourcePolicy,
   sqlType,
   stampPhysicalTypes,
   verifyAssertions,
@@ -32,35 +27,35 @@ import {
   type ClockSpec,
   type ColumnSpec,
   type GovernancePolicy,
-  type PublicationManifest,
+  type OrgClause,
+  type Publication,
   type Scalar,
   type SourceSpec,
   type ViewerContext,
+  WatermarkSchema,
 } from "@pa/kernel";
-import { YAMLParseError } from "yaml";
 import { z } from "zod";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import {
-  bindTables,
   checkUnitsInOrder,
   checkViews,
   compilePackageView,
   compilePackageUnit,
   governingPolicy,
-  normalizeManifest,
   packageChecker,
   packageFiles,
   readDocument,
 } from "../kernel/catalog_loader.ts";
 
-export interface PackageIssue {
-  /** Where the issue was found: a package file, source, unit, assertion or publication file. */
-  scope: string;
-  code: string;
-  message: string;
-  suggestion?: string;
-}
-
+import {
+  verifyGovernance,
+  verifyPublication,
+  verifyOrderedDomains,
+  attempt,
+  issuesOf,
+  type PackageIssue,
+} from "../kernel/publication_verification.ts";
+export type { PackageIssue };
 export interface KernelPackageReport {
   package_dir: string;
   /** Publication verified against; absent for a static check. */
@@ -74,265 +69,12 @@ export interface KernelPackageReport {
   issues: PackageIssue[];
 }
 
-/** Snapshot-like roles whose watermark period must actually be present in the published data. */
-const PERIOD_COMPLETE_ROLES = new Set(["entity_state", "entity_survival", "org_aggregate"]);
-
 /** A static check assumes every source is published through any clock a unit is checked at. */
 const STATIC_WATERMARK = "9999-12";
 
-/** Issues of a failed step; kernel diagnostics keep their code, node and suggestion. */
-function issuesOf(scope: string, error: unknown): PackageIssue[] {
-  if (error instanceof KernelError)
-    return error.diagnostics.map((d) => ({
-      scope: d.node_id ? `${scope} · 节点 ${d.node_id}` : scope,
-      code: d.code,
-      message: d.message,
-      suggestion: d.suggestion,
-    }));
-  if (error instanceof YAMLParseError || error instanceof SyntaxError)
-    return [
-      {
-        scope,
-        code: "SYNTAX_ERROR",
-        message: `文档解析失败：${error.message.split("\n")[0]}`,
-        suggestion: "修正 YAML / JSON 语法",
-      },
-    ];
-  const { code, path } = (error ?? {}) as { code?: unknown; path?: unknown };
-  const message =
-    code === "ENOENT" && typeof path === "string"
-      ? `文件不存在或无法访问：${path}`
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  return [{ scope, code: "PACKAGE_INVALID", message }];
-}
-
-async function attempt<T>(
-  issues: PackageIssue[],
-  scope: string,
-  run: () => Promise<T> | T,
-): Promise<T | undefined> {
-  try {
-    return await run();
-  } catch (error) {
-    issues.push(...issuesOf(scope, error));
-    return undefined;
-  }
-}
-
-async function sha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-type ManifestFiles = Record<string, { sha256?: unknown } | null>;
-
-function manifestFiles(raw: unknown): ManifestFiles | undefined {
-  if (typeof raw !== "object" || raw === null || !("files" in raw)) return undefined;
-  const files = (raw as { files: unknown }).files;
-  return typeof files === "object" && files !== null ? (files as ManifestFiles) : undefined;
-}
-
-/** Verifies every SHA-256 the manifest registers; returns how many files matched. */
-async function verifyDigests(
-  files: ManifestFiles | undefined,
-  publicationDir: string,
-  issues: PackageIssue[],
-): Promise<number> {
-  let verified = 0;
-  for (const [name, meta] of Object.entries(files ?? {})) {
-    if (typeof meta?.sha256 !== "string") continue;
-    const scope = `发布文件 ${name}`;
-    const path = await attempt(issues, scope, () => resolveInside(publicationDir, name));
-    const actual = path && (await attempt(issues, scope, () => sha256(path)));
-    if (!actual) continue;
-    if (actual === meta.sha256.toLowerCase()) verified++;
-    else
-      issues.push({
-        scope,
-        code: "PUBLICATION_INVALID",
-        message: "文件 SHA-256 与发布清单不一致，数据可能被篡改或未完整发布",
-        suggestion: "重新生成并发布该数据版本",
-      });
-  }
-  return verified;
-}
-
-/**
- * Every source's file is registered and has a watermark, and a snapshot-like source's watermark
- * period is actually present in its data.
- */
-async function verifyWatermarks(
-  instance: DuckDBInstance,
-  catalog: Catalog,
-  manifest: PublicationManifest,
-  files: ManifestFiles | undefined,
-  issues: PackageIssue[],
-) {
-  const fail = (scope: string, message: string, suggestion: string) =>
-    issues.push({ scope, code: "PUBLICATION_INVALID", message, suggestion });
-  const conn = await instance.connect();
-  try {
-    for (const source of Object.values(catalog.sources)) {
-      const scope = `数据源 ${source.id}`;
-      const ref = source.logical_table_ref;
-      if (files && ref && !Object.hasOwn(files, ref))
-        fail(
-          scope,
-          `发布清单未登记数据源文件「${ref}」`,
-          "重新发布并在 manifest.json 中登记该文件",
-        );
-      const mark = manifest.watermarks[source.id];
-      if (!mark) {
-        fail(
-          scope,
-          "发布清单缺少该数据源的水位线",
-          "在发布清单中声明 available_through 或 watermarks",
-        );
-        continue;
-      }
-      if (!PERIOD_COMPLETE_ROLES.has(source.role) || !source.table_ref.endsWith(".parquet"))
-        continue;
-      const latest = await latestPeriod(conn, source);
-      const len = Math.min(mark.length, periodLength(source));
-      const target = mark.slice(0, len);
-      if (latest === null || latest.slice(0, len) < target)
-        fail(
-          scope,
-          `发布水位线 ${mark} 晚于实际数据的最新时点 ${latest ?? "（无数据）"}，会在无数据的时点虚构状态`,
-          "修正发布清单的水位线，或补齐该时点的数据",
-        );
-      else if (!(await hasPeriod(conn, source, target)))
-        fail(
-          scope,
-          `发布水位线声明的时点 ${mark} 在实际数据中不存在（实际最新时点 ${latest}），会在该时点虚构空状态`,
-          "补齐水位线对应时点的数据，或修正发布清单中的水位线",
-        );
-    }
-  } finally {
-    conn.closeSync();
-  }
-}
-
-function periodLength(source: SourceSpec): number {
-  return source.time_grain === "year" ? 4 : source.time_grain === "month" ? 7 : 10;
-}
-
-function periodFormat(length: number): string {
-  return length <= 4 ? "%Y" : length <= 7 ? "%Y-%m" : "%Y-%m-%d";
-}
-
-async function latestPeriod(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  source: SourceSpec,
-): Promise<string | null> {
-  const column = `"${source.time_column.replaceAll('"', '""')}"`;
-  const reader = await conn.runAndReadAll(
-    `SELECT strftime(max(${column}), '%Y-%m-%d') AS latest FROM read_parquet($1)`,
-    [source.table_ref],
-  );
-  const latest = reader.getRowObjectsJson()[0]?.latest;
-  return typeof latest === "string" ? latest : null;
-}
-
-async function hasPeriod(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  source: SourceSpec,
-  target: string,
-): Promise<boolean> {
-  const column = `"${source.time_column.replaceAll('"', '""')}"`;
-  const format = periodFormat(target.length);
-  const reader = await conn.runAndReadAll(
-    `SELECT count(*) AS n FROM read_parquet($1) WHERE strftime(${column}, '${format}') = $2`,
-    [source.table_ref, target],
-  );
-  return Number(reader.getRowObjectsJson()[0]?.n ?? 0) > 0;
-}
-
-/** Every catalog source must be governed by the effective policy, and the policy only by sources. */
-function verifyGovernance(
-  catalog: Catalog,
-  standalone: GovernancePolicy | undefined,
-  policy: GovernancePolicy,
-  policyName: string,
-  issues: PackageIssue[],
-) {
-  const fail = (scope: string, message: string, suggestion: string) =>
-    issues.push({ scope, code: "GOVERNANCE_INVALID", message, suggestion });
-  for (const source of Object.values(catalog.sources)) {
-    const scope = `数据源 ${source.id}`;
-    const declared = standalone?.sources[source.id];
-    if (standalone && !declared)
-      fail(scope, `${policyName} 未声明该数据源，读取将一律被拒绝`, "在治理策略中补齐该数据源");
-    else if (declared && !sameStructure(sourcePolicy(source), declared))
-      fail(
-        scope,
-        `${policyName} 的结构字段（role、time_column、entity_key、anonymous_key、org_column、dept_path_column）与目录不一致`,
-        "使治理策略与目录的物理结构字段保持一致",
-      );
-    else {
-      const effective = policy.sources[source.id];
-      if (!effective || !governs(source, effective))
-        fail(
-          scope,
-          "目录内联策略与独立治理策略的下确界无法治理该数据源（缺少时间、主体、匿名或组织键列的治理声明，或身份分类冲突）",
-          "为该源的时间列、主体键、匿名键与组织列补齐治理声明并保持身份分类一致",
-        );
-    }
-  }
-  for (const id of Object.keys(standalone?.sources ?? {}))
-    if (!Object.hasOwn(catalog.sources, id))
-      fail(`治理策略 ${id}`, `${policyName} 声明了目录中不存在的数据源`, "移除多余声明或补齐目录");
-}
-
 interface Bound {
   catalog: Catalog;
-  manifest: PublicationManifest;
-}
-
-async function verifyOrderedDomains(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  catalog: Catalog,
-  issues: PackageIssue[],
-  scopePrefix = "",
-): Promise<void> {
-  const checkedTables = new Set<string>();
-  for (const source of Object.values(catalog.sources)) {
-    const isParquet = source.table_ref.endsWith(".parquet");
-    const from = isParquet
-      ? "read_parquet($1)"
-      : source.table_ref.split(".").map(quoteIdent).join(".");
-    const paramOffset = isParquet ? 2 : 1;
-    for (const [colName, colSpec] of Object.entries(source.columns)) {
-      const allowed = colSpec.ordered_values;
-      if (!allowed?.length) continue;
-      const dedupeKey = `${source.table_ref}\0${colName}\0${allowed.join("\0")}`;
-      if (checkedTables.has(dedupeKey)) continue;
-      checkedTables.add(dedupeKey);
-      const col = quoteIdent(colName);
-      const placeholders = allowed.map((_, i) => `$${i + paramOffset}`).join(", ");
-      const params = isParquet ? [source.table_ref, ...allowed] : [...allowed];
-      const scope = `${scopePrefix}数据源 ${source.id} · 列 ${colName}`;
-      const rows = await attempt(issues, scope, async () => {
-        const reader = await conn.runAndReadAll(
-          `SELECT ${col} AS bad_val, count(*) AS n FROM ${from} WHERE ${col} IS NOT NULL AND ${col} NOT IN (${placeholders}) GROUP BY 1 ORDER BY 2 DESC, 1 ASC LIMIT 5`,
-          params,
-        );
-        return reader.getRowObjectsJson();
-      });
-      if (rows?.length) {
-        const offenders = rows.map((r) => `「${String(r.bad_val)}」(${Number(r.n)}行)`).join("、");
-        issues.push({
-          scope,
-          code: "DOMAIN_VIOLATION",
-          message: `物理数据包含未在 ordered_values 封闭枚举域中登记的取值：${offenders}`,
-          suggestion: `清洗数据或补充 catalog.yml 中 ${colName}.ordered_values；若为开放文本列请移除 ordered_values`,
-        });
-      }
-    }
-  }
+  manifest: Publication;
 }
 
 /** Catalog bound to `dataDir/current`, stamped with verified physical types, and its manifest. */
@@ -346,31 +88,11 @@ async function bindPublication(
   const { issues } = report;
   const publicationDir = await attempt(issues, "发布目录", () => resolveInside(dataDir, "current"));
   if (!publicationDir) return undefined;
-  const scope = "发布清单 manifest.json";
-  const raw = await attempt(issues, scope, async () =>
-    readDocument(await resolveInside(publicationDir, "manifest.json")),
-  );
-  if (raw === undefined) return undefined;
-  // Digests first: a tampered file reports its integrity breach even when its schema drifted too.
-  const files = manifestFiles(raw);
-  const verified = await verifyDigests(files, publicationDir, issues);
-  const catalog = await attempt(issues, catalogName, async () =>
-    stampPhysicalTypes(instance, defineCatalog(await bindTables(rawCatalog, publicationDir))),
-  );
-  if (!catalog) return undefined;
-  const manifest = await attempt(issues, scope, () => normalizeManifest(raw, catalog));
-  if (!manifest) return undefined;
-  await verifyWatermarks(instance, catalog, manifest, files, issues);
-  const conn = await instance.connect();
-  try {
-    await verifyOrderedDomains(conn, catalog, issues);
-  } finally {
-    conn.closeSync();
-  }
-  report.publication = { vintage: manifest.vintage, verified_files: verified };
-  return { catalog, manifest };
+  const result = await verifyPublication(instance, rawCatalog, catalogName, publicationDir, issues);
+  if (!result) return;
+  report.publication = { vintage: result.manifest.vintage, verified_files: result.verified };
+  return result;
 }
-
 /** Catalog checked against its declared schema under a manifest publishing every source. */
 async function bindStatic(
   rawCatalog: unknown,
@@ -389,13 +111,28 @@ async function bindStatic(
 }
 
 const fixtureIdent = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标识符");
-const fixtureScalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-const FixtureViewerSchema = z.strictObject({
-  authorized_orgs: z.array(z.string()).default(["*"]),
-  authorized_dept_paths: z.array(z.string()).optional(),
-  pii_drilldown: z.boolean().default(false),
-  sensitivities: z.array(z.string()).default([]),
-});
+
+const names = z.array(z.string()).default([]);
+const fixtureCapabilities = { pii_drilldown: z.boolean().default(false), sensitivities: names };
+/** Org scope as the kernel's own clauses, or as one flat grant where `*` means every organization. */
+const FixtureViewerSchema = z.union([
+  z.strictObject({
+    org_clauses: z.array(z.strictObject({ orgs: names, dept_ids: names })),
+    ...fixtureCapabilities,
+  }),
+  z
+    .strictObject({
+      authorized_orgs: z.array(z.string()).default(["*"]),
+      authorized_dept_ids: names,
+      ...fixtureCapabilities,
+    })
+    .transform(({ authorized_orgs, authorized_dept_ids, ...rest }) => ({
+      ...rest,
+      org_clauses: authorized_orgs.includes("*")
+        ? []
+        : ([{ orgs: authorized_orgs, dept_ids: authorized_dept_ids }] satisfies OrgClause[]),
+    })),
+]);
 const FixtureCaseSchema = z
   .strictObject({
     id: fixtureIdent,
@@ -405,9 +142,9 @@ const FixtureCaseSchema = z
     clock: ClockSpecSchema,
     params: z.record(z.string(), z.unknown()).optional(),
     viewer: FixtureViewerSchema.optional(),
-    row_where: z.record(z.string(), fixtureScalar).optional(),
+    row_where: z.record(z.string(), ScalarSchema).optional(),
     column: z.string().min(1).optional(),
-    expect: fixtureScalar.optional(),
+    expect: ScalarSchema.optional(),
     tolerance: z.number().min(0).optional(),
     expect_suppressed: z.literal(true).optional(),
     expect_row_count: z.number().int().min(0).optional(),
@@ -461,10 +198,10 @@ const FixtureDocumentSchema = z.strictObject({
     .strictObject({
       vintage: z.string().min(1).optional(),
       published_at: z.string().min(1).optional(),
-      watermarks: z.record(z.string(), z.string()).optional(),
+      watermarks: z.record(z.string(), WatermarkSchema).optional(),
     })
     .optional(),
-  tables: z.record(fixtureIdent, z.array(z.record(z.string(), fixtureScalar))),
+  tables: z.record(fixtureIdent, z.array(z.record(z.string(), ScalarSchema))),
   cases: z.array(FixtureCaseSchema).min(1),
 });
 type FixtureDocument = z.output<typeof FixtureDocumentSchema>;
@@ -552,14 +289,11 @@ async function verifyFixtures(
         own(doc.manifest?.watermarks ?? {}, id) ?? STATIC_WATERMARK,
       ]),
     );
-    const manifest = await attempt(report.issues, scope, () =>
-      parseManifest({
-        vintage: doc.manifest?.vintage ?? `fixture_${doc.id}`,
-        published_at: doc.manifest?.published_at ?? new Date(0).toISOString(),
-        watermarks,
-      }),
-    );
-    if (!manifest) continue;
+    const manifest: Publication = {
+      vintage: doc.manifest?.vintage ?? `fixture_${doc.id}`,
+      published_at: doc.manifest?.published_at ?? new Date(0).toISOString(),
+      watermarks,
+    };
 
     const duck = await DuckDBInstance.create(":memory:");
     try {
@@ -597,7 +331,10 @@ async function verifyFixtures(
               logical_table_ref: undefined,
             };
           }
-          fixtureCatalog = await stampPhysicalTypes(duck, { sources: fixtureSources });
+          fixtureCatalog = await stampPhysicalTypes(duck, {
+            ...catalog,
+            sources: fixtureSources,
+          });
           await verifyOrderedDomains(conn, fixtureCatalog, report.issues, `${scope} · `);
         } catch (error) {
           report.issues.push({
@@ -624,10 +361,7 @@ async function verifyFixtures(
           const viewer: ViewerContext = c.viewer
             ? {
                 viewer_id: `fixture_${c.id}`,
-                authorized_orgs: c.viewer.authorized_orgs,
-                ...(c.viewer.authorized_dept_paths && {
-                  authorized_dept_paths: c.viewer.authorized_dept_paths,
-                }),
+                org_clauses: c.viewer.org_clauses,
                 capabilities: {
                   pii_drilldown: c.viewer.pii_drilldown,
                   sensitivities: c.viewer.sensitivities,
@@ -751,7 +485,7 @@ async function verifyRegressions(
   { catalog, manifest }: Bound,
   policy: GovernancePolicy,
   scopeOf: (unit: AnalysisUnit) => string,
-  views: Map<ViewSpec, string>,
+  views: Map<ViewDefinition, string>,
   report: KernelPackageReport,
 ) {
   const viewer = packageChecker(policy);
@@ -980,7 +714,7 @@ export async function validateKernelPackage(
     const checked = checkUnitsInOrder(units, catalog, policy, manifest, true);
     for (const { unit, diagnostics } of checked.rejected)
       issues.push(...issuesOf(scopeOf(unit), new KernelError(diagnostics)));
-    const views = new Map<ViewSpec, string>();
+    const views = new Map<ViewDefinition, string>();
     for (const path of files.views) {
       const view = await attempt(issues, name(path), async () =>
         compilePackageView(await readDocument(path)),
@@ -1026,15 +760,15 @@ export function formatKernelReport(report: KernelPackageReport): string {
   } = report;
   if (issues.length)
     return [
-      `PA Next 语义包 ${dir} 校验失败，共 ${issues.length} 个问题：`,
+      `PA 语义包 ${dir} 校验失败，共 ${issues.length} 个问题：`,
       ...issues.map(
         (i) =>
           `  - [${i.code}] ${i.scope}：${i.message}${i.suggestion ? `（建议：${i.suggestion}）` : ""}`,
       ),
     ].join("\n");
   const head = publication
-    ? `PA Next 语义包 ${dir} 校验通过（发布版本 ${publication.vintage}）`
-    : `PA Next 语义包 ${dir} 静态校验通过（目录、治理策略与认证单元类型检查）`;
+    ? `PA 语义包 ${dir} 校验通过（发布版本 ${publication.vintage}）`
+    : `PA 语义包 ${dir} 静态校验通过（目录、治理策略与认证单元类型检查）`;
   return [
     head,
     `  数据源 ${sources.length} 个：${sources.join("、")}`,

@@ -1,165 +1,119 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { legendShares, readoutModel } from "../src/compiler/readout.ts";
-import type { ChartLegendItem, ChartModel, ViewChart } from "../src/components/ViewModels.ts";
+import { formatMeasureValue, formatMeasureDelta } from "../src/compiler/format.ts";
+import { readoutModel } from "../src/compiler/readout.ts";
+import type { ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
+import { labelled } from "./_model.ts";
 
-function cartesian(
-  legend: ChartLegendItem[],
-  extras: Partial<ChartModel> = {},
-  categories = ["研发", "市场"],
-): ViewChart {
-  return {
-    form: "bar",
-    height: 300,
-    option: {},
-    model: { categories, legend, axes: {}, pointer: "axis", ...extras },
-  };
-}
-
-const count = (
-  name: string,
-  values: (number | null)[],
-  extra: Partial<ChartLegendItem> = {},
-): ChartLegendItem => ({ name, color: "#3b6fdb", format: "number", values, axis: 0, ...extra });
-
-test("标题取类目名，每个系列一行，格式和小数位按系列声明", () => {
-  const chart = cartesian([
-    count("在职人数", [1200, 45]),
-    {
-      name: "完成率",
-      color: "#e0857a",
-      format: "percent",
-      decimals: 0,
-      values: [0.2349, 0.5],
-      axis: 1,
-    },
-  ]);
-  const model = readoutModel(chart, 0);
-  assert.equal(model.header, "研发");
-  assert.deepEqual(model.rows, [
-    { series: 0, color: "#3b6fdb", name: "在职人数", value: "1,200" },
-    { series: 1, color: "#e0857a", name: "完成率", value: "23%" },
-  ]);
-  assert.equal(readoutModel(chart, 1).header, "市场");
-  assert.equal(readoutModel(chart, 1).rows[0].value, "45");
-});
-
-test("空值显示破折号，不显示 0，也不省略该行", () => {
-  const chart = cartesian([count("在职人数", [null, 45])]);
-  assert.equal(readoutModel(chart, 0).rows[0].value, "—");
-});
-
-test("有构成占比时在卡片末尾加一行占比", () => {
-  const chart = cartesian([
-    count("在职人数", [1200, 45], {
-      share: { title: "占比", values: [0.62, null] },
-    }),
-  ]);
-  assert.deepEqual(readoutModel(chart, 0).rows.at(-1), { name: "占比", value: "62.0%" });
-  assert.equal(readoutModel(chart, 1).rows.length, 1);
-});
-
-test("对照差值只显示服务端给出的值：数量指标为变化率，比率指标为百分点", () => {
-  const overlay = (format: "number" | "percent", values: number[][], comparisonValues: number[]) =>
-    cartesian([
-      { name: "2026 年", color: "#3b6fdb", format, values: values[0], axis: 0 },
-      {
-        name: "2025 年",
-        color: "#e0857a",
-        format,
-        values: values[1],
-        axis: 0,
-        comparison: {
-          values: comparisonValues,
-          format: format === "percent" ? "percentage_point" : "percent",
-          ...(format === "percent" ? { decimals: 1 } : {}),
-        },
-        ...(format === "percent" ? { decimals: 1 } : {}),
-      },
-    ]);
-  const counts = readoutModel(
-    overlay(
-      "number",
-      [
-        [1200, 45],
-        [1000, 60],
-      ],
-      [0.2, -0.25],
-    ),
-    0,
+test("库存与流量保留小数，比率、百分点和相对变化采用统一符号", () => {
+  for (const quantity of ["stock", "flow"] as const) {
+    assert.equal(formatMeasureValue(1065.17, { quantity }), "1,065.17");
+    assert.equal(formatMeasureValue(-1065, { quantity }), "−1,065");
+  }
+  assert.equal(formatMeasureValue(0.123, { quantity: "rate" }), "12.3%");
+  assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.008, pct_change: null }), {
+    diff: "−0.8 pp",
+    sign: -1,
+    change: null,
+  });
+  assert.equal(
+    formatMeasureDelta({ quantity: "rate", diff: 0.012, pct_change: 0.046 }).diff,
+    "+1.2 pp",
   );
-  assert.equal(counts.rows[0].delta, undefined);
-  assert.equal(counts.rows[1].delta, "+20.0%");
-
-  const rates = readoutModel(
-    overlay(
-      "percent",
-      [
-        [0.12, 0.2],
-        [0.095, 0.2],
-      ],
-      [0.025, 0],
-    ),
-    0,
-  );
-  assert.equal(rates.rows[1].delta, "+2.5 pp");
-  const down = readoutModel(
-    overlay(
-      "number",
-      [
-        [1000, 45],
-        [1200, 60],
-      ],
-      [-1 / 6, -0.25],
-    ),
-    0,
-  );
-  assert.equal(down.rows[1].delta, "-16.7%");
 });
 
-test("对照期缺少数值时不显示差值", () => {
-  const chart = cartesian([
-    count("2026 年", [null, 45]),
-    count("2025 年", [1000, 60], {
-      color: "#e0857a",
-      comparison: { values: [null, -0.25], format: "percent" },
-    }),
-  ]);
-  assert.equal(readoutModel(chart, 0).rows[1].delta, undefined);
+test("四舍五入为零的数值与差值不带正负号", () => {
+  for (const quantity of ["stock", "flow"] as const) {
+    assert.equal(formatMeasureValue(-0.001, { quantity }), "0");
+    assert.equal(formatMeasureValue(-0, { quantity }), "0");
+    assert.equal(formatMeasureValue(-0.006, { quantity }), "−0.01");
+    for (const diff of [0.001, -0.001, 0, -0])
+      assert.equal(formatMeasureDelta({ quantity, diff, pct_change: null }).diff, "0");
+    assert.equal(formatMeasureDelta({ quantity, diff: 0.006, pct_change: null }).diff, "+0.01");
+    assert.equal(formatMeasureDelta({ quantity, diff: -3, pct_change: null }).diff, "−3");
+  }
+  assert.equal(formatMeasureValue(-0.0004, { quantity: "rate" }), "0%");
+  assert.equal(formatMeasureValue(-0.0006, { quantity: "rate" }), "−0.1%");
+  for (const tiny of [0.0004, -0.0004, 0, -0])
+    assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: tiny, pct_change: tiny }), {
+      diff: "0 pp",
+      sign: 0,
+      change: "0%",
+    });
+  assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.0006, pct_change: 0.0006 }), {
+    diff: "−0.1 pp",
+    sign: -1,
+    change: "+0.1%",
+  });
+  assert.equal(formatMeasureValue(Number.NaN, { quantity: "stock" }), "—");
+  assert.equal(
+    formatMeasureDelta({ quantity: "stock", diff: Number.POSITIVE_INFINITY, pct_change: null })
+      .diff,
+    "—",
+  );
 });
 
-test("饼图读数卡列出全部扇区及其占比，标题为指标名，与指针所在扇区无关", () => {
-  const chart: ViewChart = {
-    form: "pie",
-    height: 300,
-    option: {},
-    model: {
-      categories: ["在职人数"],
-      legend: [
-        count("研发", [60], { share: { values: [0.6] } }),
-        count("市场", [40], { color: "#e0857a", share: { values: [0.4] } }),
-      ],
-      axes: {},
-      total: { value: 100, format: "number" },
-      pointer: "item",
+const reading = (extra: Partial<ChartSeries> = {}): ChartSeries => ({
+  name: "人数",
+  color: "#3564cf",
+  quantity: "stock",
+  axis: 0,
+  mark: "line",
+  values: [1065.17, null, 900],
+  ...extra,
+});
+
+test("读数区分缺失、保护与未满期，并仅允许真实取值下钻", () => {
+  const chart: ChartModel = {
+    form: "line",
+    layout: "cartesian",
+    categories: labelled("A", "B", "C"),
+    censored: ["C"],
+    axes: [{ title: "人数" }],
+    series: [reading({ suppressed: [false, false, true] })],
+    records: {
+      points: [[{ row: 7, column: "count" }, null, { row: 2, column: "count" }]],
     },
   };
-  const rows = [
-    { series: 0, color: "#3b6fdb", name: "研发", value: "60", secondary: "60.0%" },
-    { series: 1, color: "#e0857a", name: "市场", value: "40", secondary: "40.0%" },
-  ];
-  assert.deepEqual(readoutModel(chart, 1), { header: "在职人数", rows });
-  assert.deepEqual(readoutModel(chart, 0), { header: "在职人数", rows });
-  assert.deepEqual(legendShares(chart.model), ["60.0%", "40.0%"]);
+  const row = readoutModel(chart, 0).rows[0]!;
+  assert.equal(row.value, "1,065.17");
+  assert.deepEqual(row.point, { row: 7, column: "count" });
+  assert.equal(readoutModel(chart, 1).rows[0]?.value, "—");
+  assert.equal(readoutModel(chart, 1).rows[0]?.point, undefined);
+  assert.match(readoutModel(chart, 2).header, /未满期/);
+  assert.equal(readoutModel(chart, 2).rows[0]?.value, "已隐藏");
+  assert.equal(readoutModel(chart, 2).rows[0]?.point, undefined);
 });
 
-test("每行带有对应的明细坐标，钉住后点击行查看该数据点的明细", () => {
-  const chart = cartesian([count("在职人数", [1200, 45])], {
-    records: { points: [[{ row: 7, column: "hr.active_employee_count" }, null]] },
+test("对比读数只列当期系列，并携带对照值、差值、相对变化与方向", () => {
+  const delta = (diff: number, reference_value: number) =>
+    ({ quantity: "stock", diff, pct_change: diff / reference_value, reference_value }) as never;
+  const chart: ChartModel = {
+    form: "line",
+    layout: "cartesian",
+    categories: labelled("A", "B", "C"),
+    axes: [{ title: "人数" }],
+    comparison: { current: "2026-11", reference: "2025-11" },
+    series: [
+      reading({
+        values: [1100, 900, 500],
+        deltas: [delta(100, 1000), delta(-100, 1000), undefined],
+      }),
+      reading({ name: "2025-11", values: [1000, 1000, null], pair: 0 }),
+    ],
+  };
+  const rows = [0, 1, 2].map((i) => readoutModel(chart, i).rows);
+  assert.deepEqual(
+    rows.map((r) => r.length),
+    [1, 1, 1],
+  );
+  assert.deepEqual(rows[0]![0]!.compared, {
+    reference: "1,000",
+    diff: "+100",
+    change: "+10%",
+    sign: 1,
   });
-  assert.deepEqual(readoutModel(chart, 0).rows[0].point, {
-    row: 7,
-    column: "hr.active_employee_count",
-  });
-  assert.equal(readoutModel(chart, 1).rows[0].point, undefined);
+  assert.equal(rows[1]![0]!.compared?.sign, -1);
+  assert.equal(rows[1]![0]!.compared?.diff, "−100");
+  assert.deepEqual(rows[2]![0]!.compared, { reference: "—", diff: "—", change: null, sign: 0 });
 });

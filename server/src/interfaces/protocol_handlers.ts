@@ -1,3 +1,4 @@
+import { peerAddress } from "../trusted_proxies.ts";
 import { EntityIdSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { streamAgentResponse } from "../agent/http.ts";
@@ -19,7 +20,12 @@ function enforceOrigin(request: Request, config: Config) {
     throw new ForbiddenError("请求来源未获授权");
 }
 export function applySecurityHeaders(headers: Headers) {
-  headers.set("Cache-Control", "no-store");
+  headers.set(
+    "Cache-Control",
+    headers.get("content-type")?.startsWith("text/event-stream")
+      ? "no-cache, no-store, no-transform"
+      : "no-store",
+  );
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Content-Type-Options", "nosniff");
 }
@@ -86,7 +92,7 @@ function handler(
   runtime: () => Promise<Dependencies>,
   mcp = false,
 ) {
-  return async (request: Request, clientAddress?: string) => {
+  return async (request: Request, clientAddress = peerAddress.getStore()) => {
     let config: Config | undefined, response: Response;
     try {
       const rt = await runtime();
@@ -143,7 +149,7 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       async (_req, rt) => {
         try {
           rt.db.prepare("SELECT 1").get();
-          await rt.kernel.ready();
+          await rt.kernel.publications.ready();
           return Response.json({ ok: true });
         } catch {
           return Response.json({ ok: false }, { status: 503 });
@@ -175,9 +181,9 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
           throw new PlatformError(503, "未配置内置智能体模型，探索页以指标与视图速选模式运行");
         if (!req.headers.get("Content-Type")?.startsWith("application/json"))
           throw new PlatformError(415, "对话请求须使用 application/json");
-        return streamAgentResponse(
-          rt.agent.respond(principal, await readJsonObject(req), req.signal),
-        );
+        const { agent } = rt;
+        const input = await readJsonObject(req);
+        return streamAgentResponse((signal) => agent.respond(principal, input, signal), req.signal);
       },
       ["POST"],
       runtime,

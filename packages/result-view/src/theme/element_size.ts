@@ -1,6 +1,4 @@
-import { useCallback, useRef, useState } from "react";
-
-export type ElementSize = { width: number; height: number };
+type ElementSize = { width: number; height: number };
 
 type Watch = { size: ElementSize; callbacks: Set<(size: ElementSize) => void> };
 
@@ -54,17 +52,4 @@ export function observeElementSize(
     watched.delete(element);
     observer?.unobserve(element);
   };
-}
-
-export function useElementSize<T extends Element>(): {
-  ref: (node: T | null) => void;
-  size: ElementSize | null;
-} {
-  const [size, setSize] = useState<ElementSize | null>(null);
-  const release = useRef<(() => void) | null>(null);
-  const ref = useCallback((node: T | null) => {
-    release.current?.();
-    release.current = node ? observeElementSize(node, setSize) : null;
-  }, []);
-  return { ref, size };
 }

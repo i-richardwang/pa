@@ -1,0 +1,154 @@
+import { type CrystalAgentHandoff, type CrystalBoxPayload, cardContext } from "@pa/kernel/protocol";
+import { type CardHost, CrystalBoxCard } from "@pa/result-view";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { copyText } from "#/lib/clipboard";
+import { errorText } from "#/lib/errors";
+import { createRequestCoordinator } from "#/lib/request_coordinator";
+import {
+  certifiedUnitsQueryOptions,
+  fetchBaseline,
+  fetchCardDimensionValues,
+  orgDirectoryQueryOptions,
+  personalMetricsQueryOptions,
+  useRerunCardMutation,
+  workspaceQueryOptions,
+} from "#/queries";
+import { useCardExportCsv } from "./use_card_export_csv";
+import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
+
+const NOTICE_MS = 4000;
+
+/**
+ * The console's host for one card: it lends the card the caller's catalog, organization directory
+ * and server actions, and alone among the hosts opens the real-name records behind a cell. Every
+ * action re-checks the caller's live grant.
+ */
+export function LiveCard({
+  payload,
+  onPayloadChange,
+  busy: busyExternal = false,
+  onAskAgent,
+  onSaveView,
+  onPinToBoard,
+  onCrystallize,
+  variant = "default",
+  controls,
+  expanded,
+  onExpandedChange,
+}: {
+  payload: CrystalBoxPayload;
+  /** Shows the card an edit produced. */
+  onPayloadChange: (payload: CrystalBoxPayload) => void;
+  /** The surface is opening another card in place of this one. */
+  busy?: boolean;
+  onAskAgent?: (handoff: CrystalAgentHandoff) => void;
+  onSaveView?: () => void;
+  onPinToBoard?: () => void;
+  onCrystallize?: () => void;
+  variant?: "default" | "tile";
+  controls?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+}): ReactElement {
+  // A tile reads its catalog only once its controls are asked for.
+  const editable = controls ?? (variant !== "tile" || !!expanded);
+  const workspace = useQuery({ ...workspaceQueryOptions, enabled: editable });
+  const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: editable });
+  const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: editable });
+  const personal = useQuery({ ...personalMetricsQueryOptions, enabled: editable });
+  const { mutate: rerun, reset: resetRerun, isPending: rerunning } = useRerunCardMutation();
+  const [edits] = useState(createRequestCoordinator);
+  const [drill, setDrill] = useState<DrillTarget | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const { exportCsv } = useCardExportCsv({ onExported: setNotice, onFailed: setActionError });
+
+  // An edit in flight, its messages and the open real-name records all belong to the run on
+  // screen: they end with it, before the next one is painted.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run_id 不在回调里读取，它的变化本身就是收尾的时机
+  useLayoutEffect(
+    () => () => {
+      edits.invalidate();
+      resetRerun();
+      setActionError(null);
+      setNotice(null);
+      setDrill(null);
+    },
+    [payload.run_id, edits, resetRerun],
+  );
+  useLayoutEffect(() => {
+    if (!busyExternal) return;
+    edits.invalidate();
+    resetRerun();
+  }, [busyExternal, edits, resetRerun]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const context = useMemo(
+    () => cardContext(payload, workspace.data?.sources ?? []),
+    [payload, workspace.data?.sources],
+  );
+  const availableMetrics = useMemo(
+    () =>
+      [...(certified.data ?? []), ...(personal.data ?? [])].map(({ id, title }) => ({ id, title })),
+    [certified.data, personal.data],
+  );
+
+  const host: CardHost = {
+    edit: (patch) => {
+      const handle = edits.begin();
+      if (!handle) return;
+      setActionError(null);
+      rerun(
+        { input: { run_id: payload.run_id, ...patch }, signal: handle.signal },
+        {
+          onSuccess: (next) => {
+            if (edits.isCurrent(handle)) onPayloadChange(next);
+          },
+          onError: (error) => {
+            if (edits.isCurrent(handle)) setActionError(errorText(error) ?? "重算失败，请稍后重试");
+          },
+        },
+      );
+    },
+    busy: busyExternal || rerunning,
+    feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
+    dimensions: context.dimensions,
+    orgHierarchy: context.org_hierarchy,
+    membershipOnly: context.membership_only,
+    listDimensionValues: (column, signal) =>
+      fetchCardDimensionValues({ run_id: payload.run_id, column }, signal),
+    orgDirectory: directory.data,
+    availableMetrics,
+    exportCsv: () => {
+      setActionError(null);
+      exportCsv(payload.run_id);
+    },
+    copyText,
+    compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
+    handoff: onAskAgent,
+    drilldown: payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined,
+    saveView: onSaveView,
+    pinToBoard: onPinToBoard,
+    crystallize: onCrystallize,
+  };
+
+  return (
+    <>
+      <CrystalBoxCard
+        controls={controls}
+        expanded={expanded}
+        host={host}
+        onExpandedChange={onExpandedChange}
+        payload={payload}
+        variant={variant}
+      />
+      <RecordsSheet onClose={() => setDrill(null)} target={drill} />
+    </>
+  );
+}

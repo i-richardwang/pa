@@ -6,7 +6,6 @@ import { PanelLeftIcon, SearchIcon } from "lucide-react";
 import * as React from "react";
 import { cn } from "#/lib/cn";
 import { buttonVariants } from "#/ui/primitives/button";
-import { isEditableTarget } from "#/lib/keyboard";
 import { useIsMobile } from "#/lib/use-mobile";
 import {
   Sheet,
@@ -20,8 +19,6 @@ const SIDEBAR_WIDTH = "13.75rem";
 const SIDEBAR_WIDTH_MOBILE = "18rem";
 
 const SIDEBAR_EDGE = "0.375rem";
-
-const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
@@ -65,22 +62,6 @@ function SidebarProvider({
       onOpenChange(!open);
     }
   }, [isMobile, onOpenChange, open]);
-
-  React.useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
-        (event.metaKey || event.ctrlKey) &&
-        !isEditableTarget(event.target)
-      ) {
-        event.preventDefault();
-        toggleSidebar();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toggleSidebar]);
 
   const state = open ? "expanded" : "collapsed";
 

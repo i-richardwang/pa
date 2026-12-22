@@ -3,7 +3,7 @@ import type {
   BoardSummary,
   CertifiedUnitView,
   OfficialViewSummary,
-} from "@pa/kernel/protocol";
+} from "@pa/server/console-protocol";
 import type { PaletteSources } from "./palette_item";
 
 /** Palette entries from loaded lists; `undefined` means still loading and renders a placeholder. */

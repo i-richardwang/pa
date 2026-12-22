@@ -1,11 +1,12 @@
-import {
-  CreateApiKeyInputSchema,
-  type ApiKey,
-  type CreateApiKeyInput,
-  type CreatedApiKey,
-} from "@pa/kernel/protocol";
+import { type ActionAudit, type ActionEnvelope, unaudited } from "../platform/audit.ts";
 import { NotFoundError, ValidationError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
+import {
+  type ApiKey,
+  type CreateApiKeyInput,
+  CreateApiKeyInputSchema,
+  type CreatedApiKey,
+} from "../protocol/accounts.ts";
 import type { Auth } from "./auth.ts";
 type KeyRow = {
   id: string;
@@ -25,22 +26,28 @@ function document(k: KeyRow): ApiKey {
     expires_at: k.expiresAt ? new Date(k.expiresAt).toISOString() : null,
   };
 }
-export function createKeyService(auth?: Auth) {
+export function createKeyService(auth?: Auth, audit: ActionAudit = unaudited) {
   function accounts() {
     if (!auth) throw new ValidationError("当前未启用账号认证模式，无法管理 API 密钥");
     return auth;
   }
   return {
-    async create(p: Principal, input: CreateApiKeyInput): Promise<CreatedApiKey> {
-      const { name, expires_in_days } = CreateApiKeyInputSchema.parse(input);
-      const k = await accounts().api.createApiKey({
-        body: {
-          userId: p.userId,
-          name,
-          ...(expires_in_days && { expiresIn: expires_in_days * 86400 }),
-        },
+    async create(
+      p: Principal,
+      input: CreateApiKeyInput,
+      envelope: ActionEnvelope = {},
+    ): Promise<CreatedApiKey> {
+      return audit.audited(p, envelope, { action: "api_key_create" }, async () => {
+        const { name, expires_in_days } = CreateApiKeyInputSchema.parse(input);
+        const k = await accounts().api.createApiKey({
+          body: {
+            userId: p.userId,
+            name,
+            ...(expires_in_days && { expiresIn: expires_in_days * 86400 }),
+          },
+        });
+        return { value: { ...document(k), key: k.key }, audit: { target_id: k.id } };
       });
-      return { ...document(k), key: k.key };
     },
     async list(p: Principal): Promise<ApiKey[]> {
       const ctx = await accounts().$context;
@@ -51,17 +58,20 @@ export function createKeyService(auth?: Auth) {
       });
       return rows.map(document);
     },
-    async revoke(p: Principal, id: string) {
-      const ctx = await accounts().$context;
-      const count = await ctx.adapter.deleteMany({
-        model: "apikey",
-        where: [
-          { field: "id", value: id },
-          { field: "referenceId", value: p.userId },
-        ],
+    async revoke(p: Principal, id: string, envelope: ActionEnvelope = {}) {
+      const entry = { action: "api_key_revoke", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        const ctx = await accounts().$context;
+        const count = await ctx.adapter.deleteMany({
+          model: "apikey",
+          where: [
+            { field: "id", value: id },
+            { field: "referenceId", value: p.userId },
+          ],
+        });
+        if (!count) throw new NotFoundError("API 密钥不存在或已撤销");
+        return { value: { ok: true } };
       });
-      if (!count) throw new NotFoundError("API 密钥不存在或已撤销");
-      return { ok: true };
     },
   };
 }

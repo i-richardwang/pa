@@ -27,6 +27,9 @@ test("XSS：javascript:/data:/vbscript: 等危险协议被过滤，不写入 hre
   expect(sanitizeMarkdownUrl("  JaVa\tScRiPt:alert(1)")).toBe("");
   expect(sanitizeMarkdownUrl("data:text/html,<script>alert(1)</script>")).toBe("");
   expect(sanitizeMarkdownUrl("vbscript:msgbox(1)")).toBe("");
+  expect(sanitizeMarkdownUrl("http:evil.com")).toBe("");
+  expect(sanitizeMarkdownUrl("ht\ttps://example.com")).toBe("https://example.com");
+  expect(sanitizeMarkdownUrl("ht tps://example.com")).toBe("");
 });
 
 test("gfm：标题/列表/加粗/外链正确渲染，http(s) 链接强制新窗口 + noopener noreferrer", () => {
@@ -41,6 +44,26 @@ test("gfm：标题/列表/加粗/外链正确渲染，http(s) 链接强制新窗
   expect(out).toContain('href="http://a.test"');
   expect(out).toContain('target="_blank"');
   expect(out).toContain('rel="noopener noreferrer"');
+});
+
+test("协议相对地址会离开本站，连同反斜杠与控制字符变体一律拒绝", () => {
+  for (const url of [
+    "//evil.com",
+    "///evil.com",
+    "\t//evil.com",
+    "/\t/evil.com",
+    "/\n/evil.com",
+    "/\\evil.com",
+    "\\\\evil.com",
+    "\\/evil.com",
+    "\u0001//evil.com",
+  ])
+    expect([url, sanitizeMarkdownUrl(url)]).toEqual([url, ""]);
+  const out = html("[官网](//evil.com)");
+  expect(out).not.toContain("href=");
+  expect(out).toContain("官网");
+  for (const url of ["/boards", "./foo", "../foo", "#sec", "?tab=1", "https://example.com"])
+    expect(sanitizeMarkdownUrl(url)).toBe(url);
 });
 
 test("相对链接保持可用，不强制新窗口", () => {

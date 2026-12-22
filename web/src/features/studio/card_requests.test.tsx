@@ -1,0 +1,440 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { dirname, resolve } from "node:path";
+import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { CardHost } from "@pa/result-view";
+import * as resultView from "@pa/result-view";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { Window } from "happy-dom";
+import * as React from "react";
+import type { StudioSearch } from "./studio_model";
+
+const DOM_GLOBALS = [
+  "window",
+  "self",
+  "document",
+  "navigator",
+  "HTMLElement",
+  "SVGElement",
+  "Element",
+  "Node",
+  "Text",
+  "Comment",
+  "DocumentFragment",
+  "Document",
+  "HTMLInputElement",
+  "HTMLTextAreaElement",
+  "HTMLButtonElement",
+  "HTMLDivElement",
+  "HTMLSpanElement",
+  "Event",
+  "CustomEvent",
+  "MouseEvent",
+  "KeyboardEvent",
+  "FocusEvent",
+  "PointerEvent",
+  "InputEvent",
+  "MutationObserver",
+  "ResizeObserver",
+  "getComputedStyle",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "NodeFilter",
+  "Range",
+] as const;
+
+function installHappyDom() {
+  const win = new Window({ url: "http://localhost:8788/" });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  const globalRecord = globalThis as Record<string, unknown>;
+
+  saved.set(
+    "IS_REACT_ACT_ENVIRONMENT",
+    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
+  );
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+    configurable: true,
+    writable: true,
+    value: true,
+  });
+
+  for (const key of DOM_GLOBALS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    const value =
+      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
+    if (value !== undefined) {
+      const bound =
+        typeof value === "function" &&
+        (key === "getComputedStyle" ||
+          key === "requestAnimationFrame" ||
+          key === "cancelAnimationFrame")
+          ? value.bind(win)
+          : value;
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: bound,
+      });
+    }
+  }
+
+  return {
+    resetBody() {
+      win.document.body.innerHTML = "";
+    },
+    async teardown() {
+      await win.happyDOM.close();
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalRecord[key];
+      }
+    },
+  };
+}
+
+const ORG_A: ScopedOrgScope = { kind: "scoped", organizations: ["Org A"] };
+
+function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
+  return {
+    run_id,
+    title: `卡片 ${run_id}`,
+    view_spec: {
+      id: "view_00000000",
+      title: "在职人数",
+      space: "official",
+      metrics: [{ unit_id: "headcount", version: "1" }],
+      ...(org_scope && { org_scope: [org_scope] }),
+    },
+    unit_id: "headcount",
+    unit_version: "1",
+    trust_badge: "certified",
+    clock: { kind: "latest" },
+    params: {},
+    param_defs: [],
+    effective_watermarks: {},
+    columns: [],
+    rows: [],
+    meta: { clock_points: ["2026-11"] },
+    can_drilldown: true,
+  } as unknown as CrystalBoxPayload;
+}
+
+/** One request the page made: what it asked, its abort signal, and how the server answers it. */
+type Request = {
+  fn: string;
+  data: Record<string, unknown>;
+  signal?: AbortSignal;
+  answer: (value: unknown) => Promise<void>;
+  fail: (error: Error) => Promise<void>;
+};
+
+describe("卡片请求的取消与取代", () => {
+  let dom: ReturnType<typeof installHappyDom>;
+  let rtl: typeof import("@testing-library/react/pure");
+  let LiveCard: typeof import("#/shared/LiveCard").LiveCard;
+  let StudioPage: typeof import("./StudioPage").StudioPage;
+
+  const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
+  const originals = new Map<string, Record<string, unknown>>();
+  let requests: Request[] = [];
+  let host: CardHost;
+
+  /** Leaves the request pending even once aborted, as a server that answers too late would. */
+  const pending =
+    (fn: string, wrap: (value: unknown) => unknown = (value) => value) =>
+    ({ data, signal }: { data: Record<string, unknown>; signal?: AbortSignal }) =>
+      new Promise((resolvePromise, reject) => {
+        requests.push({
+          fn,
+          data,
+          signal,
+          answer: (value) => rtl.act(async () => resolvePromise(wrap(value))),
+          fail: (error) => rtl.act(async () => reject(error)),
+        });
+      });
+
+  beforeAll(async () => {
+    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
+    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
+    const runLayoutEffect = React.useLayoutEffect;
+    mock.module(isoEffectPath, () => ({
+      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
+        if (typeof document !== "undefined") runLayoutEffect(effect, deps);
+      },
+    }));
+
+    for (const path of [studioFnPath, sessionFnPath])
+      originals.set(path, { ...(await import(path)) });
+    originals.set("@pa/result-view", { ...resultView });
+    mock.module(studioFnPath, () => ({
+      ...originals.get(studioFnPath),
+      getStudioContextFn: async () => ({ agent_enabled: false }),
+      listCertifiedUnitsFn: async () => [],
+      listPersonalMetricsFn: async () => [],
+      listArtifactsFn: async () => [],
+      listSourcesFn: async () => ({ sources: [] }),
+      getOrgDirectoryFn: async () => ({ organizations: ["Org A"], departments: [] }),
+      listOfficialViewsFn: async () =>
+        ["view_one", "view_two"].map((id) => ({ id, title: `官方 ${id}`, metrics: [] })),
+      rerunCardFn: pending("rerunCard"),
+      runQueryFn: pending("runQuery"),
+      getCardFn: pending("getCard"),
+      exportCsvFn: pending("exportCsv"),
+      inspectRecordsFn: pending("inspectRecords"),
+    }));
+    mock.module(sessionFnPath, () => ({
+      ...originals.get(sessionFnPath),
+      getSessionFn: async () => ({ principal: null }),
+    }));
+    // The card itself is covered in its own package; here it only lends out the host it was given.
+    mock.module("@pa/result-view", () => ({
+      ...originals.get("@pa/result-view"),
+      CrystalBoxCard: ({
+        payload,
+        host: given,
+      }: {
+        payload: CrystalBoxPayload;
+        host: CardHost;
+      }) => {
+        host = given;
+        return (
+          <article aria-label="结果卡" aria-busy={given.busy}>
+            <h2>{payload.title}</h2>
+            <p data-testid="error">{given.feedback?.error}</p>
+            <p data-testid="notice">{given.feedback?.notice}</p>
+          </article>
+        );
+      },
+    }));
+
+    // Answers reach the page in microtasks, which `act` drains; on a timer they would land after it.
+    notifyManager.setScheduler(queueMicrotask);
+    dom = installHappyDom();
+    rtl = await import("@testing-library/react/pure");
+    ({ LiveCard } = await import("#/shared/LiveCard"));
+    ({ StudioPage } = await import("./StudioPage"));
+  });
+
+  beforeEach(() => {
+    requests = [];
+  });
+
+  afterEach(() => {
+    rtl.cleanup();
+    dom.resetBody();
+  });
+
+  afterAll(async () => {
+    notifyManager.setScheduler(defaultScheduler);
+    for (const [path, exports] of originals) mock.module(path, () => exports);
+    await dom.teardown();
+  });
+
+  const inQueryClient = (children: React.ReactNode) => (
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      {children}
+    </QueryClientProvider>
+  );
+  const asked = (fn: string) => requests.filter((request) => request.fn === fn);
+
+  describe("LiveCard", () => {
+    async function renderCard() {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const shown: string[] = [];
+      const tree = (payload: CrystalBoxPayload, busy = false) => (
+        <QueryClientProvider client={client}>
+          <LiveCard
+            busy={busy}
+            onPayloadChange={(next) => shown.push(next.run_id)}
+            payload={payload}
+          />
+        </QueryClientProvider>
+      );
+      const view = await rtl.act(async () => rtl.render(tree(card("run_a"))));
+      expect(host.orgDirectory).toBeDefined();
+      const text = (id: string) => view.getByTestId(id).textContent;
+      return {
+        view,
+        shown,
+        text,
+        show: (payload: CrystalBoxPayload, busy?: boolean) => view.rerender(tree(payload, busy)),
+        edit: (limit: number) => rtl.act(async () => host.edit?.({ limit })),
+      };
+    }
+
+    test("新编辑中止并取代上一次重算，先发后到的旧结果与旧报错都不上屏", async () => {
+      const { shown, edit, text } = await renderCard();
+      await edit(1);
+      await edit(2);
+      await edit(3);
+      const [first, second, third] = asked("rerunCard");
+      expect(asked("rerunCard").map((r) => r.data)).toEqual([
+        { run_id: "run_a", limit: 1 },
+        { run_id: "run_a", limit: 2 },
+        { run_id: "run_a", limit: 3 },
+      ]);
+      expect([first, second, third].map((r) => r?.signal?.aborted)).toEqual([true, true, false]);
+      await third!.answer(card("run_third"));
+      await first!.answer(card("run_first"));
+      await second!.fail(new Error("旧请求报错"));
+      expect(shown).toEqual(["run_third"]);
+      expect(text("error")).toBe("");
+    });
+
+    test("卡片换成另一次运行：中止重算，并清掉报错、提示与打开的实名明细", async () => {
+      const { view, shown, show, edit, text } = await renderCard();
+      await rtl.act(async () => host.exportCsv?.());
+      await asked("exportCsv")[0]!.answer({
+        filename: "headcount.csv",
+        content: "a",
+        mime_type: "text/csv",
+      });
+      expect(text("notice")).toBe("已导出 headcount.csv");
+      await rtl.act(async () => host.exportCsv?.());
+      await asked("exportCsv")[1]!.fail(new Error("导出被拒绝"));
+      expect(text("error")).toBe("导出被拒绝");
+      await rtl.act(async () => host.drilldown?.({ coordinates: { org_name: "Org A" } }));
+      expect(view.getByText("构成记录")).toBeTruthy();
+      expect(asked("inspectRecords")).toHaveLength(1);
+      await edit(1);
+      const rerun = asked("rerunCard")[0]!;
+      expect(rerun.signal?.aborted).toBe(false);
+      expect(view.getByRole("article", { hidden: true }).getAttribute("aria-busy")).toBe("true");
+
+      await rtl.act(async () => show(card("run_b")));
+      expect(rerun.signal?.aborted).toBe(true);
+      expect(asked("inspectRecords")[0]!.signal?.aborted).toBe(true);
+      expect(text("notice")).toBe("");
+      expect(text("error")).toBe("");
+      expect(host.busy).toBe(false);
+      await rtl.waitFor(() => expect(view.queryByText("构成记录")).toBeNull());
+      await rerun.answer(card("run_late"));
+      expect(shown).toEqual([]);
+
+      // Coming back to the first run does not bring its records back.
+      await rtl.act(async () => show(card("run_a")));
+      expect(view.queryByText("构成记录")).toBeNull();
+      expect(asked("inspectRecords")).toHaveLength(1);
+    });
+
+    test("卸载或页面改开另一张卡片时，进行中的重算被中止且结果作废", async () => {
+      const opening = await renderCard();
+      await opening.edit(1);
+      await rtl.act(async () => opening.show(card("run_a"), true));
+      expect(asked("rerunCard")[0]!.signal?.aborted).toBe(true);
+      await asked("rerunCard")[0]!.answer(card("run_late"));
+      expect(opening.shown).toEqual([]);
+      opening.view.unmount();
+
+      const leaving = await renderCard();
+      await leaving.edit(2);
+      leaving.view.unmount();
+      expect(asked("rerunCard")[1]!.signal?.aborted).toBe(true);
+      await asked("rerunCard")[1]!.answer(card("run_late"));
+      expect(leaving.shown).toEqual([]);
+    });
+  });
+
+  describe("StudioPage", () => {
+    let address: StudioSearch;
+    function Page({ initial }: { initial: StudioSearch }) {
+      const [search, setSearch] = React.useState(initial);
+      address = search;
+      return <StudioPage onSearchChange={setSearch} search={search} />;
+    }
+    async function openPage(initial: StudioSearch, strict = false) {
+      const page = inQueryClient(<Page initial={initial} />);
+      const view = await rtl.act(async () =>
+        rtl.render(strict ? <React.StrictMode>{page}</React.StrictMode> : page),
+      );
+      expect(requests.length).toBeGreaterThan(0);
+      const title = () => view.queryByRole("heading", { name: /^卡片 / })?.textContent;
+      const launch = async (id: string) => {
+        const [button] = await view.findAllByRole("button", { name: new RegExp(`官方 ${id}`) });
+        await rtl.act(async () => {
+          rtl.fireEvent.click(button!);
+        });
+      };
+      const press = (name: string) =>
+        rtl.act(async () => {
+          rtl.fireEvent.click(view.getByRole("button", { name }));
+        });
+      return { view, title, launch, press };
+    }
+
+    test("再次打开目标会中止上一次请求，迟到的旧结果不会顶掉新卡片", async () => {
+      const { title, launch } = await openPage({ run: "run_a" });
+      await asked("getCard")[0]!.answer(card("run_a"));
+      expect(title()).toBe("卡片 run_a");
+      await launch("view_one");
+      await launch("view_two");
+      const [one, two] = asked("runQuery");
+      expect([one!.data, two!.data]).toEqual([{ from: "view_one" }, { from: "view_two" }]);
+      expect([one!.signal?.aborted, two!.signal?.aborted]).toEqual([true, false]);
+      await two!.answer(card("run_two"));
+      await one!.answer(card("run_one"));
+      expect(title()).toBe("卡片 run_two");
+      expect(address).toEqual({ view: "view_two" });
+    });
+
+    test("打开途中后退会中止请求，停在所选卡片，地址指向它的运行", async () => {
+      const { title, launch, press, view } = await openPage({ run: "run_a" });
+      await asked("getCard")[0]!.answer(card("run_a"));
+      await launch("view_one");
+      await asked("runQuery")[0]!.answer(card("run_one"));
+      await launch("view_two");
+      expect(host.busy).toBe(true);
+      await press("后退");
+      expect(asked("runQuery")[1]!.signal?.aborted).toBe(true);
+      expect(title()).toBe("卡片 run_a");
+      expect(address).toEqual({ run: "run_a" });
+      expect(host.busy).toBe(false);
+      await asked("runQuery")[1]!.answer(card("run_two"));
+      expect(title()).toBe("卡片 run_a");
+      await press("前进");
+      expect(title()).toBe("卡片 run_one");
+      expect((view.getByRole("button", { name: "前进" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    test("组织范围只认卡片自己携带的那一份：新目标沿用它，清除后不再携带", async () => {
+      const { launch } = await openPage({ run: "run_a" });
+      await asked("getCard")[0]!.answer(card("run_a", ORG_A));
+      await launch("view_one");
+      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one", org_scope: [ORG_A] });
+      await asked("runQuery")[0]!.answer(card("run_one", ORG_A));
+      await rtl.act(async () => host.edit?.({ org_scope: null }));
+      await asked("rerunCard")[0]!.answer(card("run_wide"));
+      expect(address).toEqual({ run: "run_wide" });
+      await launch("view_two");
+      expect(asked("runQuery")[1]!.data).toEqual({ from: "view_two" });
+    });
+
+    test("共享卡片的组织范围超出当前目录时，发起新查询不继承该范围", async () => {
+      const foreign: ScopedOrgScope = { kind: "scoped", organizations: ["Org Foreign"] };
+      const { launch } = await openPage({ run: "run_shared" });
+      await asked("getCard")[0]!.answer(card("run_shared", foreign));
+      await launch("view_one");
+      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one" });
+    });
+
+    test("离开页面中止请求；严格模式的重复挂载仍会打开地址所指的卡片", async () => {
+      const leaving = await openPage({ run: "run_a" });
+      leaving.view.unmount();
+      expect(asked("getCard")[0]!.signal?.aborted).toBe(true);
+
+      requests = [];
+      const strict = await openPage({ run: "run_b" }, true);
+      const live = asked("getCard").filter((request) => !request.signal?.aborted);
+      expect(live.map((request) => request.data)).toEqual([{ run_id: "run_b" }]);
+      await live[0]!.answer(card("run_b"));
+      expect(strict.title()).toBe("卡片 run_b");
+    });
+  });
+});

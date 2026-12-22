@@ -1,7 +1,7 @@
 import type * as React from "react";
 import { useMemo } from "react";
 import { Button } from "#/ui/primitives/button";
-import { FrameFooter } from "#/ui/primitives/frame";
+
 import {
   Pagination,
   PaginationContent,
@@ -43,8 +43,7 @@ export function TablePager({
   );
 
   return (
-    // FrameFooter 默认 justify-end，内层需 w-full 才能两端对齐。
-    <FrameFooter className="pt-2">
+    <footer className="flex items-center pt-2">
       <div className="flex w-full items-center justify-between gap-2">
         <div className="flex items-center gap-2 whitespace-nowrap">
           <p className="text-secondary text-xs">查看</p>
@@ -99,6 +98,6 @@ export function TablePager({
           </PaginationContent>
         </Pagination>
       </div>
-    </FrameFooter>
+    </footer>
   );
 }

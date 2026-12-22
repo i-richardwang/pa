@@ -1,36 +1,51 @@
+import { z } from "zod";
+import { type ActionAudit, type ActionEnvelope, unaudited } from "../platform/audit.ts";
+import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
 import {
-  AdminUsersListQuerySchema,
-  AuthorizationGrantSchema,
-  CreateUserInputSchema,
+  type GovernanceDirectory,
+  grantableBy,
+  validateOrgSelection,
+} from "../platform/governance.ts";
+import type { Principal } from "../platform/principal.ts";
+import {
   type AdminUser,
+  AdminUsersListQuerySchema,
   type AdminUsersPage,
   type AuthorizationGrant,
-} from "@pa/kernel/protocol";
-import { z } from "zod";
-import { type Auth, userAuthorization } from "./auth.ts";
+  AuthorizationGrantSchema,
+  CreateUserInputSchema,
+} from "../protocol/accounts.ts";
+import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
+import { type Accounts, effectiveGrant, grantsFor } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
-import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
-import { grantableBy, type GovernanceDirectory } from "../platform/governance.ts";
-import type { Principal } from "../platform/principal.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
 
 export function createUserService(
   db: SqliteDatabase,
   governance: GovernanceDirectory,
-  auth?: Auth,
+  accountStore?: Accounts,
+  audit: ActionAudit = unaudited,
 ) {
   function accounts() {
-    if (!auth) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
-    return auth;
+    if (!accountStore) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
+    return accountStore.auth;
   }
   async function findUser(id: string) {
     const u = await (await accounts().$context).internalAdapter.findUserById(id);
     if (!u) throw new NotFoundError("用户不存在，请刷新列表后重试");
     return u;
   }
-  function checkedGrant(input: unknown) {
+  async function checkedGrant(input: unknown) {
     const a = AuthorizationGrantSchema.parse(input);
+    if (
+      a.orgScope.kind === "scoped" &&
+      (a.orgScope.organizations?.length || a.orgScope.department_ids?.length)
+    ) {
+      validateOrgSelection(a.orgScope, await governance.orgDirectory());
+    }
     const domains = governance.sensitiveDomains();
+    if (a.role === "admin") return { ...a, sensitiveScopes: [], allowDrilldown: true };
+    if (a.allowDrilldown && a.role === "viewer")
+      throw new ValidationError("只有分析师和管理员可获实名明细权限");
     if (a.sensitiveScopes.some((id) => !domains.some((s) => s.id === id && grantableBy(s, a.role))))
       throw new ValidationError(
         "敏感数据范围无效或当前角色不可授予，请检查 sensitiveScopes 与角色设置",
@@ -39,9 +54,25 @@ export function createUserService(
   }
   function grant(id: string, a: AuthorizationGrant) {
     db.prepare(
-      "INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,org_scope_json=excluded.org_scope_json,sensitive_scopes_json=excluded.sensitive_scopes_json,updated_at=CURRENT_TIMESTAMP",
-    ).run(id, a.role, JSON.stringify(a.orgScope), JSON.stringify(a.sensitiveScopes));
-    return a;
+      "INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json,allow_drilldown) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,org_scope_json=excluded.org_scope_json,sensitive_scopes_json=excluded.sensitive_scopes_json,allow_drilldown=excluded.allow_drilldown,updated_at=CURRENT_TIMESTAMP",
+    ).run(
+      id,
+      a.role,
+      JSON.stringify(a.orgScope),
+      JSON.stringify(a.sensitiveScopes),
+      Number(a.allowDrilldown),
+    );
+    return effectiveGrant({ id }, governance, grantsFor(db, [id]).get(id));
+  }
+  async function revoke(id: string) {
+    const ctx = await accounts().$context;
+    const authDb = accountStore!.db;
+    transaction(authDb, () => {
+      authDb.prepare("DELETE FROM oauthAccessToken WHERE userId=?").run(id);
+      authDb.prepare("DELETE FROM oauthRefreshToken WHERE userId=?").run(id);
+      authDb.prepare("DELETE FROM apikey WHERE referenceId=?").run(id);
+    });
+    await ctx.internalAdapter.deleteUserSessions(id);
   }
   return {
     async list(p: Principal, input: unknown = {}): Promise<AdminUsersPage> {
@@ -55,6 +86,10 @@ export function createUserService(
           field: "id",
           direction: "asc",
         });
+        const grants = grantsFor(
+          db,
+          batch.map((u) => u.id),
+        );
         for (const u of batch) {
           if (
             ![u.name, u.email, u.id].some((v) =>
@@ -62,7 +97,7 @@ export function createUserService(
             )
           )
             continue;
-          const a = userAuthorization(db, u, governance);
+          const a = effectiveGrant(u, governance, grants.get(u.id));
           if (!filter.role || a.role === filter.role)
             users.push({
               id: u.id,
@@ -93,65 +128,91 @@ export function createUserService(
         total: users.length,
       };
     },
-    async create(p: Principal, input: unknown): Promise<AdminUser> {
-      adminOnly(p);
-      const u = CreateUserInputSchema.parse(input);
-      const a = checkedGrant({
-        role: u.role ?? "viewer",
-        orgScope: u.orgScope ?? { kind: "scoped" },
-        sensitiveScopes: u.sensitiveScopes ?? [],
+    async create(p: Principal, input: unknown, envelope: ActionEnvelope = {}): Promise<AdminUser> {
+      return audit.audited(p, envelope, { action: "user_create" }, async () => {
+        adminOnly(p);
+        const u = CreateUserInputSchema.parse(input);
+        const a = await checkedGrant({
+          role: u.role ?? "viewer",
+          orgScope: u.orgScope ?? { kind: "scoped" },
+          allowDrilldown: u.allowDrilldown,
+          sensitiveScopes: u.sensitiveScopes ?? [],
+        });
+        const api = accounts(),
+          ctx = await api.$context;
+        if (await ctx.internalAdapter.findUserByEmail(u.email))
+          throw new ConflictError("该邮箱已被注册，请改用其他邮箱");
+        const { user } = await api.api.createUser({
+          body: { name: u.name, email: u.email, password: u.password, role: "user" },
+        });
+        try {
+          const { id, email, name } = user;
+          return {
+            value: { id, email, name, banned: false, ...grant(id, a) },
+            audit: { target_id: id },
+          };
+        } catch (e) {
+          await ctx.internalAdapter.deleteUser(user.id);
+          throw e;
+        }
       });
-      const api = accounts(),
-        ctx = await api.$context;
-      if (await ctx.internalAdapter.findUserByEmail(u.email))
-        throw new ConflictError("该邮箱已被注册，请改用其他邮箱");
-      const { user } = await api.api.createUser({
-        body: { name: u.name, email: u.email, password: u.password, role: "user" },
+    },
+    async updateAuthorization(
+      p: Principal,
+      id: string,
+      input: unknown,
+      envelope: ActionEnvelope = {},
+    ) {
+      const entry = { action: "user_auth_update", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        await findUser(id);
+        const grantData = await checkedGrant(input);
+        if (id === p.userId && grantData.role !== "admin")
+          throw new ValidationError("不能降低自己的管理员权限");
+        return { value: grant(id, grantData) };
       });
-      try {
-        return {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          banned: false,
-          ...grant(user.id, a),
-        };
-      } catch (e) {
-        await ctx.internalAdapter.deleteUser(user.id);
-        throw e;
-      }
     },
-    async updateAuthorization(p: Principal, id: string, input: unknown) {
-      adminOnly(p);
-      await findUser(id);
-      const grantData = checkedGrant(input);
-      if (id === p.userId && grantData.role !== "admin")
-        throw new ValidationError("不能降低自己的管理员权限");
-      return grant(id, grantData);
-    },
-    async resetPassword(p: Principal, id: string, password: unknown) {
-      adminOnly(p);
-      await findUser(id);
-      const ctx = await accounts().$context;
-      await ctx.internalAdapter.updatePassword(
-        id,
-        await ctx.password.hash(CreateUserInputSchema.shape.password.parse(password)),
-      );
-      await ctx.internalAdapter.deleteUserSessions(id);
-      return { ok: true };
-    },
-    async setBanned(p: Principal, id: string, banned: boolean, reason?: string) {
-      adminOnly(p);
-      if (banned && id === p.userId) throw new ValidationError("不能停用当前登录账号");
-      await findUser(id);
-      const ctx = await accounts().$context;
-      await ctx.internalAdapter.updateUser(id, {
-        banned: z.boolean().parse(banned),
-        banReason: banned ? (reason ?? null) : null,
-        banExpires: null,
+    async resetPassword(
+      p: Principal,
+      id: string,
+      password: unknown,
+      envelope: ActionEnvelope = {},
+    ) {
+      const entry = { action: "user_password_reset", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        await findUser(id);
+        const ctx = await accounts().$context;
+        await ctx.internalAdapter.updatePassword(
+          id,
+          await ctx.password.hash(CreateUserInputSchema.shape.password.parse(password)),
+        );
+        await revoke(id);
+        return { value: { ok: true } };
       });
-      if (banned) await ctx.internalAdapter.deleteUserSessions(id);
-      return { banned };
+    },
+    async setBanned(
+      p: Principal,
+      id: string,
+      banned: boolean,
+      reason?: string,
+      envelope: ActionEnvelope = {},
+    ) {
+      const entry = { action: banned ? "user_ban" : "user_unban", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        if (banned && id === p.userId) throw new ValidationError("不能停用当前登录账号");
+        await findUser(id);
+        const ctx = await accounts().$context;
+        await ctx.internalAdapter.updateUser(id, {
+          banned: z.boolean().parse(banned),
+          banReason: banned ? (reason ?? null) : null,
+          banExpires: null,
+        });
+        if (banned) await revoke(id);
+        return { value: { banned } };
+      });
     },
   };
 }

@@ -1,17 +1,14 @@
-import {
-  type AgentEvent,
-  type CrystalAgentHandoff,
-  CrystalBoxPayloadSchema,
-} from "@pa/kernel/protocol";
+import { CrystalBoxPayloadSchema } from "@pa/kernel/protocol";
+import type { AgentEvent } from "@pa/server/console-protocol";
 import { z } from "zod";
 import { AppClientError, parseAppErrorPayload } from "./errors";
 
-export const AGENT_STREAM_PATH = "/api/agent/stream";
+const AGENT_STREAM_PATH = "/api/agent/stream";
 
-export type AgentTurnRequest = {
+type AgentTurnRequest = {
   session_id?: string;
   message: string;
-  handoff?: CrystalAgentHandoff;
+  handoff?: { run_id: string };
 };
 
 const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [
@@ -101,7 +98,7 @@ export async function streamAgentTurn(
     const body: unknown = await response.json().catch(() => null);
     const payload = parseAppErrorPayload(body) ?? {
       code: "INTERNAL_ERROR" as const,
-      message: "智能体暂时不可用，请稍后重试",
+      message: "AI 助手暂时不可用，请稍后重试",
     };
     throw new AppClientError(payload, response.status);
   }
@@ -125,7 +122,7 @@ export async function streamAgentTurn(
   }
   if (!sawDone && !signal?.aborted) {
     throw new AppClientError(
-      { code: "INTERNAL_ERROR", message: "智能体流式连接异常中断，请重试" },
+      { code: "INTERNAL_ERROR", message: "AI 助手流式连接异常中断，请重试" },
       502,
     );
   }

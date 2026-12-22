@@ -1,4 +1,5 @@
-import { EntityIdSchema, type SessionInfo } from "@pa/kernel/protocol";
+import { EntityIdSchema } from "@pa/kernel/protocol";
+import type { SessionInfo } from "@pa/server/console-protocol";
 import { NotFoundError, UnauthorizedError } from "@pa/server/errors";
 import { getSharedRuntime } from "@pa/server/runtime";
 import { createServerFn } from "@tanstack/react-start";
@@ -6,16 +7,31 @@ import { getRequestHeaders } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { validate } from "./inputs";
 
-export const getSessionFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<SessionInfo> => {
-    const { auth, identity } = await getSharedRuntime();
+export const getSessionFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<SessionInfo> => {
+    const { auth, identity, kernel } = await getSharedRuntime();
     const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
       if (error instanceof UnauthorizedError) return null;
       throw error;
     });
-    return { principal, authenticated: !!auth && !!principal, authEnabled: !!auth };
-  },
-);
+    const domains = principal
+      ? kernel.catalog
+          .governance()
+          .sensitiveDomains()
+          .filter((d) => principal.sensitiveScopes.includes(d.id))
+      : [];
+    const sensitivity_domain_meta = Object.fromEntries(
+      domains.flatMap(({ id, title, description }) =>
+        title ? [[id, { title, description }]] : [],
+      ),
+    );
+    return {
+      principal: principal ? { ...principal, sensitivity_domain_meta } : null,
+      authenticated: !!auth && !!principal,
+      authEnabled: !!auth,
+    };
+  });
 
 export const getPublicOAuthClientFn = createServerFn({ method: "POST" })
   .validator(

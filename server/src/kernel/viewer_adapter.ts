@@ -1,4 +1,6 @@
+import { z } from "zod";
 import {
+  own,
   governs,
   implicitScanColumns,
   rlsFor,
@@ -7,12 +9,41 @@ import {
   type AnalysisUnit,
   type Catalog,
   type GovernancePolicy,
+  type OrgClause,
   type ParamType,
-  type PublicationManifest,
+  type Publication,
   type UnitResolver,
   type ViewerContext,
+  type ViewSpec,
 } from "@pa/kernel";
-import { orgGrant, pathCoveredByOrgs, type Principal } from "../platform/principal.ts";
+import { orgClauses, type Principal } from "../platform/principal.ts";
+import type { GrantableSensitivity } from "../protocol/workspace.ts";
+
+const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
+  ...viewer,
+  capabilities: { ...viewer.capabilities, pii_drilldown: false },
+});
+
+/** What narrows a caller's grant for one read: the organization scope of the view being read. */
+export type ViewScope = Pick<ViewSpec, "org_scope">;
+/** Discovery reads no view, so it sees the caller's whole grant. */
+export const WHOLE_GRANT: ViewScope = Object.freeze({});
+
+/**
+ * The viewers of one caller under one policy. Each read names the view it is for, so that view's
+ * `org_scope` narrows the caller's grant on every path that reaches the kernel.
+ */
+export interface Viewers {
+  /** Drilldown-capable viewer of `view`. */
+  viewerFor(view: ViewScope): ViewerContext;
+  /** Viewer for analysis; real-name columns never enter aggregate results or `kernel_run`. */
+  analysisFor(view: ViewScope): ViewerContext;
+}
+
+export function viewersOf(principal: Principal, policy: GovernancePolicy): Viewers {
+  const viewerFor = (view: ViewScope) => principalToViewer(principal, policy, view);
+  return { viewerFor, analysisFor: (view) => withoutDrilldown(viewerFor(view)) };
+}
 
 /** Every sensitivity domain the policy declares on a source or column. */
 export function policySensitivities(policy: GovernancePolicy): string[] {
@@ -20,27 +51,31 @@ export function policySensitivities(policy: GovernancePolicy): string[] {
     ...s.sensitivity,
     ...Object.values(s.columns).flatMap((c) => c.sensitivity),
   ]);
-  return [...new Set(tags)].sort();
+  return [...new Set([...tags, ...Object.keys(policy.sensitivity_domains ?? {})])].sort();
+}
+
+export function grantableSensitivities(policy: GovernancePolicy): GrantableSensitivity[] {
+  return policySensitivities(policy).map((id) => ({
+    id,
+    ...own(policy.sensitivity_domains ?? {}, id),
+  }));
 }
 
 /**
- * Maps an authenticated principal onto the kernel viewer. The query-level `orgFilter` only narrows
- * `orgScope`; `deptPathIndex` maps a department id to its canonical `/id1/id2/` subtree prefixes.
+ * The kernel viewer of `view` for an authenticated principal: its grant, narrowed by each clause of
+ * the view's `org_scope`. A clause only ever adds a condition.
  */
 export function principalToViewer(
   principal: Principal,
   policy: GovernancePolicy,
-  deptPathIndex?: ReadonlyMap<string, string[]>,
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
+  view: ViewScope,
 ): ViewerContext {
-  const grant = orgGrant(principal, deptPathIndex, orgsByDeptPath);
   return {
     viewer_id: principal.userId,
-    authorized_orgs: grant.all ? ["*"] : grant.orgs,
-    authorized_dept_paths: grant.all ? [] : grant.paths,
+    org_clauses: orgClauses(principal.orgScope, view.org_scope),
     capabilities: {
       pii_drilldown:
-        principal.role === "admin" || principal.sensitiveScopes.includes("restricted_detail"),
+        principal.role === "admin" || (principal.role === "analyst" && principal.allowDrilldown),
       sensitivities:
         principal.role === "admin" ? policySensitivities(policy) : [...principal.sensitiveScopes],
     },
@@ -96,10 +131,10 @@ export function policyForViewer(
  * Required params without a value or default get typed placeholders; time placeholders sit at the
  * earliest watermark so state reads never pass their publication.
  */
-function sampleParams(
+export function sampleParams(
   unit: AnalysisUnit,
   given: Record<string, unknown>,
-  manifest: PublicationManifest,
+  manifest: Publication,
 ): Record<string, unknown> {
   const day = Object.values(manifest.watermarks).map(watermarkDate).sort()[0] ?? "2000-01-01";
   const placeholder: Record<ParamType, unknown> = {
@@ -120,7 +155,7 @@ function sampleParams(
 
 /**
  * A certified unit is listed exactly when the single admissibility boundary admits it for the
- * viewer: `typeCheck` with `require_aggregated` and host `plugin_ids`, the same gate as execution,
+ * viewer: `typeCheck` with `require_aggregated`, the same gate as execution,
  * cards and replays.
  */
 export function unitVisibleToViewer(
@@ -128,9 +163,8 @@ export function unitVisibleToViewer(
   registry: UnitResolver,
   catalog: Catalog,
   policy: GovernancePolicy,
-  manifest: PublicationManifest,
+  manifest: Publication,
   viewer: ViewerContext,
-  pluginIds: readonly string[] = [],
 ): boolean {
   const sample = unit.assertions?.[0] ?? unit.invariants?.[0];
   return typeCheck({
@@ -142,30 +176,67 @@ export function unitVisibleToViewer(
     manifest,
     clock: sample?.clock ?? { kind: "latest" },
     params: sampleParams(unit, sample?.params ?? {}, manifest),
-    plugin_ids: pluginIds,
     require_aggregated: true,
   }).ok;
 }
 
-const covers = (paths: string[], path: string) => paths.some((p) => path.startsWith(p));
+const ViewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
+  viewer_id: z.string(),
+  org_clauses: z.array(
+    z.strictObject({ orgs: z.array(z.string()), dept_ids: z.array(z.string()) }),
+  ),
+  capabilities: z.strictObject({
+    pii_drilldown: z.boolean(),
+    sensitivities: z.array(z.string()),
+  }),
+});
 
-/** `current` can see everything `recorded` could: org scope, sensitivities and real-name drilldown. */
-export function viewerSubsumes(
-  current: ViewerContext,
-  recorded: ViewerContext,
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean {
+/**
+ * A persisted viewer snapshot, as JSON text or a decoded value. Anything but the current shape is
+ * absent and so fails closed.
+ */
+export function recordedViewer(recorded: unknown): ViewerContext | undefined {
+  let raw = recorded;
+  if (typeof recorded === "string") {
+    try {
+      raw = JSON.parse(recorded);
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = ViewerContextSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Every row `inner` admits is admitted by `outer`, decided on the grants alone. */
+function clauseWithin(inner: OrgClause, outer: OrgClause): boolean {
+  return (
+    inner.orgs.every((o) => outer.orgs.includes(o)) &&
+    inner.dept_ids.every((d) => outer.dept_ids.includes(d))
+  );
+}
+
+/**
+ * `current` can see everything `recorded` could: sensitivities, real-name drilldown and org scope.
+ * Org scope holds when each current clause contains some recorded clause, so the recorded
+ * conjunction is at least as narrow; a grant that cannot be proven contained fails closed.
+ */
+export function viewerSubsumes(current: ViewerContext, recorded: ViewerContext): boolean {
   const caps = current.capabilities;
   if (!recorded.capabilities.sensitivities.every((t) => caps.sensitivities.includes(t)))
     return false;
   if (recorded.capabilities.pii_drilldown && !caps.pii_drilldown) return false;
-  if (current.authorized_orgs.includes("*")) return true;
-  if (recorded.authorized_orgs.includes("*")) return false;
-  const paths = current.authorized_dept_paths ?? [];
+  return current.org_clauses.every((outer) =>
+    recorded.org_clauses.some((inner) => clauseWithin(inner, outer)),
+  );
+}
+
+/** `current` is the account `recorded` was taken from and still sees everything it could. */
+export function viewerCovers(current: ViewerContext, recorded: unknown): boolean {
+  const viewer = recordedViewer(recorded);
   return (
-    recorded.authorized_orgs.every((o) => current.authorized_orgs.includes(o)) &&
-    (recorded.authorized_dept_paths ?? []).every(
-      (p) => covers(paths, p) || pathCoveredByOrgs(p, current.authorized_orgs, orgsByDeptPath),
-    )
+    viewer !== undefined &&
+    viewer.viewer_id === current.viewer_id &&
+    viewerSubsumes(current, viewer)
   );
 }

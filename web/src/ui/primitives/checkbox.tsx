@@ -24,7 +24,7 @@ export function Checkbox({
   );
 }
 
-// 复选框与行内标签：选项区的勾选组使用，禁用时标签一起减淡。
+/** A checkbox with its label beside it; a disabled one fades the label with it. */
 export function CheckboxField({
   label,
   id,
@@ -36,13 +36,13 @@ export function CheckboxField({
   return (
     <span
       className={cn(
-        "inline-flex w-fit max-w-full items-center gap-2 rounded-md pr-1 text-primary md:rounded-[5px] has-data-disabled:cursor-default [&:has([data-disabled])>label]:cursor-default [&:has([data-disabled])>label]:opacity-30",
+        "inline-flex max-w-full items-center gap-2 text-primary [&:has([data-disabled])>label]:cursor-default [&:has([data-disabled])>label]:opacity-30",
         className,
       )}
       data-slot="checkbox-field"
     >
       <Checkbox id={controlId} {...props} />
-      <label className="min-w-0 cursor-pointer truncate pb-px" htmlFor={controlId}>
+      <label className="min-w-0 cursor-pointer pb-px" htmlFor={controlId}>
         {label}
       </label>
     </span>

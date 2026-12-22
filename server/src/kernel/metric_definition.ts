@@ -2,14 +2,15 @@ import {
   compileMetricRevision,
   DomainSchema,
   unwrapJsonInput,
-  USER_IDENT_RE,
+  IDENT_RE,
   type AnalysisUnit,
 } from "@pa/kernel";
 import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
-import { readable, requireMetric } from "./discovery.ts";
-import type { RequestContext } from "./service.ts";
-const ident = z.string().regex(USER_IDENT_RE);
+import { readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
+import type { RequestContext } from "./request_context.ts";
+import { WHOLE_GRANT } from "./viewer_adapter.ts";
+const ident = z.string().regex(IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
 export const defineInput = z.strictObject({
   metric_id: ident.optional().describe("已有个人指标 ID 表示修订，否则作为新 ID 前缀"),
@@ -34,6 +35,7 @@ export function compileMetric(
   identity: (hint?: string) => { id: string; version: string },
 ) {
   const { metric_id, based_on, ...input } = defineInput.parse(unwrapJsonInput(raw, "input"));
+  if (metric_id) rejectArchivedMetric(ctx, metric_id);
   const target = identity(metric_id);
   const existing = ctx.registry.resolve(target.id);
   const prev = existing?.space === "personal" ? existing : undefined;
@@ -52,10 +54,11 @@ export function compileMetric(
       registry: ctx.registry,
       catalog: ctx.pkg.catalog,
       policy: ctx.policy,
-      viewer: ctx.analysis,
+      viewer: ctx.analysisFor(WHOLE_GRANT),
       manifest: ctx.pkg.manifest,
     },
   );
+  for (const node of unit.nodes) if (node.op === "call") rejectArchivedMetric(ctx, node.unit_id);
   const { id, version, status, title, domain, primary_measure } = unit;
   return {
     unit,

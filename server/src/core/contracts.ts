@@ -1,36 +1,16 @@
-import {
-  authErrorMessage,
-  authStatusMessage,
-  type AppErrorCode,
-  type AppErrorPayload,
-} from "@pa/kernel/protocol";
 import { KernelError } from "@pa/kernel";
 import { APIError } from "better-auth";
 import { z } from "zod";
 import { KernelRequestError } from "../kernel/errors.ts";
-import { ForbiddenError, PlatformError } from "../platform/errors.ts";
+import { isAbort } from "../kernel/execution.ts";
+import { codeOfStatus, ForbiddenError, PlatformError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
+import { authErrorMessage, authStatusMessage } from "../protocol/auth_errors.ts";
+import type { AppErrorPayload } from "../protocol/errors.ts";
 
 export function adminOnly(p: Principal) {
   if (p.role !== "admin") throw new ForbiddenError();
 }
-
-const CODES: Record<number, AppErrorCode> = {
-  400: "VALIDATION_ERROR",
-  401: "UNAUTHORIZED",
-  403: "FORBIDDEN",
-  404: "NOT_FOUND",
-  409: "CONFLICT",
-  413: "LIMIT_EXCEEDED",
-  415: "VALIDATION_ERROR",
-  422: "VALIDATION_ERROR",
-  429: "TOO_MANY_REQUESTS",
-  503: "SERVICE_UNAVAILABLE",
-};
-
-const diagnosticsOf = (
-  diagnostics: readonly { code: string; message: string; suggestion: string }[],
-) => diagnostics.map(({ code, message, suggestion }) => ({ code, message, suggestion }));
 
 /** Maps any request failure to its HTTP status and the console's error payload. */
 export function describeError(e: unknown): { status: number; error: AppErrorPayload } {
@@ -48,7 +28,7 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
     const status = code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" ? 409 : e.statusCode;
     const message =
       authErrorMessage(code) ?? authStatusMessage(status) ?? "认证请求失败，请检查请求后重试";
-    return { status, error: { code: CODES[status] ?? "INTERNAL_ERROR", message } };
+    return { status, error: { code: codeOfStatus(status), message } };
   }
   if (e instanceof KernelError)
     return {
@@ -56,18 +36,22 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
       error: {
         code: "VALIDATION_ERROR",
         message: "分析单元未通过内核校验",
-        diagnostics: diagnosticsOf(e.diagnostics),
+        diagnostics: e.diagnostics,
       },
     };
   if (e instanceof PlatformError)
     return {
       status: e.status,
       error: {
-        code: CODES[e.status] ?? "INTERNAL_ERROR",
+        code: e instanceof KernelRequestError ? e.code : codeOfStatus(e.status),
         message: e.message,
         ...(e instanceof KernelRequestError &&
-          e.diagnostics?.length && { diagnostics: diagnosticsOf(e.diagnostics) }),
+          e.diagnostics?.length && { diagnostics: e.diagnostics }),
       },
     };
+  if (isAbort(e))
+    return e.name === "TimeoutError"
+      ? { status: 504, error: { code: "QUERY_TIMEOUT", message: "请求超时，请稍后重试" } }
+      : { status: 499, error: { code: "ABORTED", message: "请求已取消" } };
   return { status: 500, error: { code: "INTERNAL_ERROR", message: "服务暂时不可用" } };
 }

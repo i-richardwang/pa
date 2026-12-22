@@ -1,0 +1,62 @@
+import { z } from "zod";
+import { DomainSchema, IDENT_RE, OrderSpecSchema } from "./schema_primitives.ts";
+import { ClockSpecSchema } from "./clock.ts";
+import { type OrgScope, ScopedOrgScopeSchema } from "./org.ts";
+import { ViewFilterSchema } from "./view_filter.ts";
+const ident = z.string().regex(IDENT_RE);
+export const ViewMetricRefSchema = z.strictObject({
+  unit_id: ident,
+  version: z.string().min(1).optional(),
+  as: ident.optional(),
+  params: z.record(ident, z.unknown()).optional(),
+  /**
+   * Which of the metric's measures the view shows. Left out, a lone metric under its own name shows
+   * all of them, and a composed or renamed one its primary measure.
+   */
+  measures: z.enum(["primary", "all"]).optional(),
+});
+export type ViewMetricRef = z.infer<typeof ViewMetricRefSchema>;
+/** Display hints are advisory: one this build does not know is dropped, never rejected. */
+const ViewPresentationSchema = z.object({
+  default_view: z.enum(["auto", "chart", "table", "kpi"]).optional(),
+});
+/** Whether `id` is the generated id of a view nobody named, such as an ad-hoc query's. */
+export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
+
+/** A saved or running view as it crosses the wire. */
+export const ViewSpecSchema = z.strictObject({
+  id: ident,
+  title: z.string().trim().min(1),
+  description: z.string().optional(),
+  domain: DomainSchema.optional(),
+  space: z.enum(["personal", "shared", "official"]),
+  metrics: z.array(ViewMetricRefSchema).min(1),
+  group_by: z
+    .array(ident)
+    .refine((v) => new Set(v).size === v.length, "分组维度不能重复")
+    .optional(),
+  filters: z.array(ViewFilterSchema).optional(),
+  /**
+   * Organization narrowing in conjunctive normal form: a row is read only when every clause admits
+   * it and the viewer's own grant does. Left out, the view covers the whole grant.
+   */
+  org_scope: z.array(ScopedOrgScopeSchema).min(1).optional(),
+  clock: ClockSpecSchema.optional(),
+  sort: z.array(OrderSpecSchema).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  presentation: ViewPresentationSchema.optional(),
+});
+export type ViewSpec = z.infer<typeof ViewSpecSchema>;
+
+/**
+ * `view` read through one more organization clause, as a board's viewport narrows its tiles. The
+ * clause joins the conjunction as given: which rows it admits is decided row by row at execution,
+ * never against today's organization tree.
+ */
+export function narrowViewOrg(view: ViewSpec, scope?: OrgScope): ViewSpec {
+  if (scope?.kind !== "scoped") return view;
+  const clauses = view.org_scope ?? [];
+  const added = JSON.stringify(scope);
+  if (clauses.some((clause) => JSON.stringify(clause) === added)) return view;
+  return { ...view, org_scope: [...clauses, scope] };
+}

@@ -1,4 +1,8 @@
-import type { AuditCounts, KernelAuditOverview } from "@pa/kernel/protocol";
+import { encodeCsv } from "@pa/kernel/protocol";
+import { downloadText } from "#/lib/download";
+import { auditEntries, governanceQueryOptions } from "#/queries";
+import { toastManager } from "#/ui/index";
+import type { AuditCounts, KernelAuditOverview } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
@@ -26,7 +30,13 @@ import {
   TablePager,
   TableRow,
 } from "#/ui/index";
-import { auditActionLabel, formatDuration, formatSuccessRate } from "./audit_format";
+import {
+  auditActionLabel,
+  auditCsvRows,
+  auditError,
+  formatDuration,
+  formatSuccessRate,
+} from "./audit_format";
 import { formatAdminDateTime } from "./users_guard";
 
 type AuditFilters = {
@@ -51,8 +61,35 @@ export function AuditUsagePanel(): ReactElement {
   const params = useMemo(() => ({ days, limit: AUDIT_PAGE_SIZE, ...filters }), [days, filters]);
   const overview = useQuery(auditQueryOptions(params));
   const data = overview.data;
+  const [member, setMember] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const meta = useQuery(governanceQueryOptions).data?.sensitivity_domain_meta;
+  async function exportAudit() {
+    setExporting(true);
+    try {
+      const { limit: _, offset: __, ...scope } = params;
+      const exported = await auditEntries(scope);
+      downloadText(
+        "审计明细.csv",
+        encodeCsv(auditCsvRows(exported.entries, (tag) => meta?.[tag]?.title ?? tag)),
+        "text/csv;charset=utf-8",
+      );
+      if (exported.truncated)
+        toastManager.add({
+          type: "warning",
+          title: `仅导出最近 ${exported.entries.length} 条，共 ${exported.total} 条`,
+          description: "请缩小时间范围或筛选条件后分批导出。",
+        });
+    } catch (e) {
+      toastManager.add({ type: "error", title: errorText(e) ?? "导出失败" });
+    } finally {
+      setExporting(false);
+    }
+  }
   const error = errorText(overview.error);
   const hasFilters = Boolean(filters.action || filters.user_id || filters.outcome);
+  // Reading named records can be filtered for even when nobody did, to confirm exactly that.
+  const actions = new Set(["inspect_records", ...(data?.by_action ?? []).map((row) => row.action)]);
 
   function update(patch: Partial<AuditFilters>): void {
     setFilters((current) => ({ ...current, ...patch, offset: 0 }));
@@ -60,6 +97,22 @@ export function AuditUsagePanel(): ReactElement {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center gap-2">
+        {filters.user_id && (
+          <Button size="xs" onClick={() => update({ user_id: undefined })}>
+            {member} ×
+          </Button>
+        )}
+        <Button
+          size="xs"
+          className="ml-auto"
+          disabled={!data?.recent_total}
+          loading={exporting}
+          onClick={() => void exportAudit()}
+        >
+          导出当前审计明细 CSV
+        </Button>
+      </div>
       <ListControlBar
         left={
           <>
@@ -76,9 +129,9 @@ export function AuditUsagePanel(): ReactElement {
               onValueChange={(next) => update({ action: next === ALL_VALUE ? undefined : next })}
               options={[
                 { value: ALL_VALUE, label: "全部动作" },
-                ...(data?.by_action ?? []).map((row) => ({
-                  value: row.action,
-                  label: auditActionLabel(row.action),
+                ...[...actions].map((action) => ({
+                  value: action,
+                  label: auditActionLabel(action),
                 })),
               ]}
               value={filters.action ?? ALL_VALUE}
@@ -123,11 +176,23 @@ export function AuditUsagePanel(): ReactElement {
                 id: row.action,
                 label: auditActionLabel(row.action),
               }))}
+              selected={filters.action}
               title="动作分布"
             />
             <AuditDistribution
-              onOpen={(userId) => update({ user_id: userId })}
-              rows={data.by_user.map((row) => ({ ...row, id: row.user_id, label: row.user_id }))}
+              onOpen={(userId) => {
+                const u = data.by_user.find((row) => row.user_id === userId);
+                setMember(
+                  [u?.user_name, u?.user_email].filter(Boolean).join(" · ") || "已注销用户",
+                );
+                update({ user_id: userId });
+              }}
+              rows={data.by_user.map((row) => ({
+                ...row,
+                id: row.user_id,
+                label: row.user_name ?? row.user_email ?? "已注销用户",
+              }))}
+              selected={filters.user_id}
               title="成员排行"
             />
           </div>
@@ -170,9 +235,11 @@ function AuditKpiStrip({ overview }: { overview: KernelAuditOverview["overview"]
 function AuditDistribution({
   title,
   rows,
+  selected,
   onOpen,
 }: {
   title: string;
+  selected: string | undefined;
   rows: (AuditCounts & { id: string; label: string })[];
   onOpen: (id: string) => void;
 }): ReactElement {
@@ -199,7 +266,8 @@ function AuditDistribution({
               <TableRow key={row.id}>
                 <TableCell className="max-w-48">
                   <Button
-                    className="h-auto max-w-full truncate px-0 py-0 text-left"
+                    aria-pressed={row.id === selected}
+                    className="h-auto max-w-full truncate px-0 py-0 text-left aria-pressed:font-medium"
                     onClick={() => onOpen(row.id)}
                     size="xs"
                     variant="tertiary"
@@ -251,7 +319,7 @@ function AuditErrorGroups({
               <TableRow key={`${row.action}:${row.error_code ?? ""}`}>
                 <TableCell>{auditActionLabel(row.action)}</TableCell>
                 <TableCell>
-                  <Badge variant="error">{row.error_code ?? "UNKNOWN"}</Badge>
+                  <Badge variant="error">{auditError(row.error_code)}</Badge>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{row.count}</TableCell>
                 <TableCell className="text-secondary tabular-nums">
@@ -275,6 +343,7 @@ function AuditRecent({
   offset: number;
   onOffset: (offset: number) => void;
 }): ReactElement {
+  const meta = useQuery(governanceQueryOptions).data?.sensitivity_domain_meta;
   return (
     <Card>
       <CardHeader className="p-4">
@@ -302,7 +371,10 @@ function AuditRecent({
                 <TableCell className="text-secondary tabular-nums">
                   {formatAdminDateTime(entry.created_at)}
                 </TableCell>
-                <TableCell className="max-w-36 truncate">{entry.user_id}</TableCell>
+                <TableCell className="max-w-36 truncate">
+                  {entry.user_name ?? "已注销用户"}
+                  <div className="text-2xs text-secondary">{entry.user_email}</div>
+                </TableCell>
                 <TableCell>{auditActionLabel(entry.action)}</TableCell>
                 <TableCell className="max-w-56 truncate text-secondary">
                   {entry.unit_id
@@ -312,10 +384,10 @@ function AuditRecent({
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
                     {entry.sensitivity_tags.map((tag) => (
-                      <Badge key={tag}>{tag}</Badge>
+                      <Badge key={tag}>{meta?.[tag]?.title ?? tag}</Badge>
                     ))}
                     {entry.suppressed_cell_count > 0 ? (
-                      <Badge variant="warning">抑制 {entry.suppressed_cell_count}</Badge>
+                      <Badge variant="warning">隐藏 {entry.suppressed_cell_count}</Badge>
                     ) : null}
                     {entry.sensitivity_tags.length === 0 && entry.suppressed_cell_count === 0
                       ? "—"
@@ -326,7 +398,7 @@ function AuditRecent({
                   {entry.outcome === "ok" ? (
                     <Badge variant="success">成功</Badge>
                   ) : (
-                    <Badge variant="error">{entry.error_code ?? "报错"}</Badge>
+                    <Badge variant="error">{auditError(entry.error_code)}</Badge>
                   )}
                 </TableCell>
                 <TableCell className="text-right text-secondary tabular-nums">

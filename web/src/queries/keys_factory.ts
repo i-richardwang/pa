@@ -1,4 +1,4 @@
-import type { AdminUsersListQuery, FeedbackListQuery } from "@pa/kernel/protocol";
+import type { AdminUsersListQuery } from "@pa/server/console-protocol";
 import type { DefaultOptions } from "@tanstack/react-query";
 import type { AuditOverviewQuery, BoardListInput } from "#/functions";
 import { normalizeAppError } from "#/lib/errors";
@@ -26,15 +26,15 @@ export const queryKeys = {
     ["oauth-client", clientId, oauthQuery] as const,
   studio: ["studio"] as const,
   units: ["units"] as const,
+  personalMetrics: ["personal-metrics"] as const,
+  metric: (id: string, version?: string) => ["units", id, version] as const,
   officialViews: ["official-views"] as const,
-  dimensionValues: (sourceIds: readonly string[], column: string, orgKey: string) =>
-    ["dimension-values", [...sourceIds].sort().join(","), column, orgKey] as const,
   workspace: ["workspace"] as const,
   orgDirectory: ["org-directory"] as const,
-  card: (runId: string) => ["card", runId] as const,
   artifacts: {
     all: ["artifacts"] as const,
     list: ["artifacts", "list"] as const,
+    drift: (id: string) => ["artifacts", "drift", id] as const,
   },
   agentSessions: {
     all: ["agent-sessions"] as const,
@@ -47,7 +47,11 @@ export const queryKeys = {
     list: (params: BoardListInput) => ["boards", "list", params] as const,
     details: ["boards", "detail"] as const,
     detail: (id: string) => ["boards", "detail", id] as const,
-    tiles: (boardId: string) => ["boards", "tiles", boardId] as const,
+    tileRuns: (boardId: string) => ["boards", "tiles", boardId, "run"] as const,
+    tileRun: (input: { board_id: string }) =>
+      ["boards", "tiles", input.board_id, "run", input] as const,
+    tileDrift: (boardId: string, tileId: string) =>
+      ["boards", "tiles", boardId, "drift", tileId] as const,
   },
   users: {
     all: ["users"] as const,
@@ -56,9 +60,6 @@ export const queryKeys = {
   governance: ["governance"] as const,
   audit: (params?: AuditOverviewQuery) => ["audit", params ?? {}] as const,
   terms: ["terms"] as const,
-  feedback: {
-    all: ["feedback"] as const,
-    list: (params?: FeedbackListQuery) => ["feedback", "list", params ?? {}] as const,
-  },
+  visibleTerms: ["terms", "visible"] as const,
   apiKeys: ["api-keys"] as const,
 } as const;

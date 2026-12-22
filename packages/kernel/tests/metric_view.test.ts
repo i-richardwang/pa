@@ -1,29 +1,17 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import {
-  buildWorkspaceInstructions,
-  classifyPinIntent,
-  pinsForIntent,
-  buildExploreGuide,
-  compileHybridUnit,
-  composeView,
-  crystallize,
-  defineCatalog,
-  executeUnit,
-  extractPolicy,
-  fork,
-  formatHybridUnit,
-  logicDigest,
-  NarrativeReportSchema,
-  parseUnit,
-  typeCheck,
-  unfold,
-  UnitRegistry,
-  ViewSpecSchema,
-  type AnalysisUnit,
-  type ExecuteInput,
-  type ViewSpec,
-} from "../src/index.ts";
+import { buildExploreGuide } from "../src/engine/instructions.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { composeView } from "../src/engine/view.ts";
+import { crystallize, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { defineCatalog } from "../src/engine/catalog.ts";
+import { executeUnit, type ExecuteInput } from "../src/engine/executor.ts";
+import { extractPolicy } from "../src/engine/policy.ts";
+import { logicDigest } from "../src/engine/digest.ts";
+import { NarrativeReportSchema } from "../src/protocol/card.ts";
+import { parseUnit, type AnalysisUnit } from "../src/engine/ir.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { ViewSpecSchema, type ViewSpec } from "../src/protocol/view_spec.ts";
 import { buildFixture, plain, retention18mUnit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
@@ -143,9 +131,13 @@ test("metric metadata survives lifecycle operations and only the output contract
     const r = typeCheck({ ...ctx, unit: { ...total, primary_measure } });
     assert.ok(!r.ok && r.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
   }
-  const copy = fork(total.id, [], registry, { id: "copy", title: "副本" });
-  assert.equal(copy.domain, total.domain);
-  assert.equal(copy.primary_measure, total.primary_measure);
+  const copy = parseUnit({
+    ...total,
+    id: "copy",
+    title: "副本",
+    status: "draft",
+    space: "personal",
+  });
   const sealed = crystallize(copy, {
     version: "2",
     lift_params: [],
@@ -158,36 +150,35 @@ test("metric metadata survives lifecycle operations and only the output contract
   assert.equal(sealed.unit.primary_measure, "extra");
 });
 
-test("zero-wrap maps dimensions, preserves drill lineage, derived diff and trust precedence", async () => {
+test("a lone metric keeps every measure, drill lineage, derived diff and trust precedence", async () => {
   const single = compose([population], { group_by: [] });
-  assert.equal(single.unit, total);
-  assert.deepEqual(single.params, { dims: [] });
+  assert.equal(single.metric?.unit, total);
+  assert.equal(single.unit.id, single.view_spec.id);
   const direct = await run(single.unit, single);
   const out = direct.checked.output.type;
   assert.ok(out.layer === "cohort" && out.drill_source);
   assert.equal(direct.rows.length, 1);
+  assert.deepEqual(
+    direct.columns.map((c) => c.key),
+    ["people", "extra"],
+  );
   const derived = registry.register(
-    fork(
-      total.id,
-      [
-        {
-          kind: "insert_filter",
-          after: "raw",
-          id: "scope",
-          predicate: {
-            kind: "binary",
-            op: "eq",
-            left: { kind: "col", name: "org_name" },
-            right: { kind: "lit", value: "Org A" },
-          },
-        },
+    compileHybridUnit({
+      ...formatHybridUnit(total),
+      id: "subset",
+      title: "局部人数",
+      status: "derived",
+      space: "personal",
+      lineage: { parent_id: total.id, parent_version: total.version },
+      steps: [
+        formatHybridUnit(total).steps[0],
+        { op: "filter", id: "scope", from: "raw", where: "org_name = 'Org A'" },
+        { ...formatHybridUnit(total).steps[1], from: "scope" },
       ],
-      registry,
-      { id: "subset", title: "局部人数" },
-    ),
+    }),
   );
   const d = compose([{ unit_id: derived.id }]);
-  assert.equal(d.unit, derived);
+  assert.equal(d.metric?.unit, derived);
   assert.equal(d.trust_badge, "derived");
   const report = (await run(d.unit, d)).narrative;
   assert.match(report.caliber.diff_highlight!, /Org A/);
@@ -313,11 +304,71 @@ test("filtered nested shares preserve the global denominator and recursive reade
   }
 });
 
+test("a metric called without its dimensions reads as one overall figure", async () => {
+  const headcount = { op: "count_distinct", column: "employee_id" };
+  const rate = registry.register(
+    compileHybridUnit({
+      id: "senior_rate",
+      title: "高职级占比",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["param(group_by)"],
+          measures: {
+            rate: {
+              op: "safe_ratio",
+              numerator: { ...headcount, where: "job_level = 'P8'" },
+              denominator: headcount,
+            },
+          },
+        },
+      ],
+    }),
+  );
+  const call = (id: string, group_by: string[]) => ({
+    id,
+    op: "call",
+    unit_id: rate.id,
+    version: "1",
+    args: { group_by },
+  });
+  const gap = compileHybridUnit({
+    id: "rate_gap",
+    title: "占比差",
+    steps: [
+      call("each", ["org_name"]),
+      call("all", []),
+      { id: "both", op: "left_join", left: "each", right: "all", on: [], right_prefix: "all_" },
+      { id: "out", op: "derive", from: "both", cols: { gap: "rate - all_rate" } },
+    ],
+  });
+  const metric = (await run(gap)).narrative.caliber.metrics.find((m) => m.key === "gap")!;
+  assert.equal(metric.formula, "「高职级占比」 − 「高职级占比」（整体）");
+  const [each, all] = metric.refs.map((r) => r.summary);
+  assert.equal(all, `（${each}）（整体）`);
+});
+
 test("reader stages, material notices and generic admission rules", async () => {
   const result = await run(retention18mUnit());
   assert.ok(result.narrative.caliber.exploration_stages!.length >= 2);
   assert.ok(result.meta.censored_counts.some((c) => c.count));
   assert.match(result.narrative.caliber.notices.join(), /右删失/);
+  // Several observation points are each accounted for, in the same words as the step.
+  const series = await run(retention18mUnit(), {
+    clock: { kind: "series", points: ["2026-10", "2026-11"] },
+  });
+  const [october, november] = series.meta.censored_counts.map((c) => c.count);
+  const text = `未成熟样本（2026-10：${october} 条；2026-11：${november} 条）`;
+  const { caliber, steps } = series.narrative;
+  assert.ok(caliber.notices.some((n) => n.endsWith(text)));
+  assert.ok(steps.some((s) => s.includes(text)));
   const catalog = structuredClone(fx.catalog);
   const source = catalog.sources.staff_snapshot!;
   source.columns.employee_type!.title = "是否属于常规范围";
@@ -476,8 +527,9 @@ test("fixed view dimensions cannot be overridden per branch, unmarked metrics re
   assert.ok(!r.ok && r.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
 });
 
-test("reader caliber uses human nouns for pseudonymized/anonymous keys, availability guards, upstream derive source, and column descriptions", async () => {
+test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys, availability guards, upstream derive source, and column descriptions", async () => {
   const catalog = defineCatalog({
+    entity_labels: { employee: "员工", enps_response: "答卷人" },
     sources: {
       ...fx.catalog.sources,
       staff_snapshot: {
@@ -507,14 +559,10 @@ test("reader caliber uses human nouns for pseudonymized/anonymous keys, availabi
       },
     },
   });
-  const doc = buildWorkspaceInstructions({
-    catalog,
-    policy: extractPolicy(catalog),
-    viewer: VIEWERS.all,
-    watermarks: fx.manifest.watermarks,
-    certified_units: [],
-  });
-  assert.match(doc, /`org_name`：string，组织归属 · 默认按组织口径归属，不等同于部门树节点/);
+  assert.match(
+    catalog.sources.staff_snapshot!.columns.org_name!.description!,
+    /默认按组织口径归属/,
+  );
 
   const noPiiViewer = {
     ...VIEWERS.all,
@@ -548,10 +596,10 @@ test("reader caliber uses human nouns for pseudonymized/anonymous keys, availabi
   ]);
   const dedupeRes = await run(dedupeGuarded, { catalog, viewer: noPiiViewer });
   assert.equal(dedupeRes.columns[0]?.title, "组织归属");
-  assert.equal(dedupeRes.narrative.caliber.metrics[0]?.formula, "人数（无盘点覆盖时为空）");
+  assert.equal(dedupeRes.narrative.caliber.metrics[0]?.formula, "员工人数（无盘点覆盖时为空）");
   assert.ok(
     dedupeRes.narrative.caliber.exploration_stages?.some(
-      (s) => s.stage === "追踪观测" && s.detail === "按员工去重锁定分析队列",
+      (s) => s.stage === "追踪观测" && s.detail === "按「工号」去重锁定分析队列",
     ),
   );
   assert.ok(
@@ -625,13 +673,22 @@ test("single-metric Top N preserves certification, drill lineage and the origina
     result.rows[0]!.people!.value,
     Math.min(...plain(direct.rows).map((r) => Number(r.people))),
   );
+  // Ordering and limiting a lone metric never drops its secondary measures.
   assert.deepEqual(
-    result.narrative.caliber.metrics,
-    direct.narrative.caliber.metrics.filter((m) => m.key === "people"),
+    result.columns.map((c) => c.key),
+    direct.columns.map((c) => c.key),
+  );
+  assert.deepEqual(result.narrative.caliber.metrics, direct.narrative.caliber.metrics);
+  const filtered = compose([population], { filters: [slice], sort: [...sort] });
+  assert.deepEqual(
+    (await run(filtered.unit, filtered)).columns.map((c) => c.key),
+    direct.columns.map((c) => c.key),
   );
 
   const nested = compose([{ unit_id: outer.id }], { limit: 1 });
-  const metric = (await run(nested.unit, nested)).narrative.caliber.metrics[0]!;
+  const metric = (await run(nested.unit, nested)).narrative.caliber.metrics.find(
+    (m) => m.key === outer.primary_measure,
+  )!;
   assert.equal(metric.formula, "「人数占比」 × 100");
   assert.equal(metric.refs[0]?.unit_id, share.id);
 });
@@ -700,7 +757,7 @@ test("dimension-only results default to ascending order on the first group", asy
 
 test("view ordering rejects unknown, unprojected and pre-alias columns and invalid limits", () => {
   const single = compose([population], { sort: [] });
-  assert.equal(single.unit, total);
+  assert.equal(single.unit.output, "result");
   for (const column of ["missing", "extra", "people", "__clock_label"])
     assert.throws(
       () => compose([{ ...population, as: "size" }], { sort: [{ column, direction: "asc" }] }),
@@ -735,13 +792,13 @@ test("primary titles and fixed dimensions agree across direct and wrapped views"
       ],
     }),
   );
-  const projection = compose([population], { limit: 1 }).unit.nodes.find((n) => n.id === "m_0");
+  const projection = compose([population, answers]).unit.nodes.find((n) => n.id === "m_0");
   assert.ok(projection?.op === "select");
   assert.deepEqual(projection.columns.at(-1), { column: "people" });
   const refs = [{ unit_id: fixed.id }];
-  const fast = compose(refs, { group_by: ["org_name"] });
-  assert.equal(fast.unit.id, fixed.id);
-  for (const view of [fast, compose(refs, { limit: 1 }), compose(refs, { filters: [slice] })]) {
+  const plain = compose(refs, { group_by: ["org_name"] });
+  assert.equal(plain.metric?.unit, fixed);
+  for (const view of [plain, compose(refs, { limit: 1 }), compose(refs, { filters: [slice] })]) {
     const result = await run(view.unit, { params: view.params });
     assert.equal(result.columns.find((c) => c.key === "people")?.title, fixed.title);
     assert.equal(result.narrative.caliber.metrics[0]?.title, fixed.title);
@@ -750,19 +807,19 @@ test("primary titles and fixed dimensions agree across direct and wrapped views"
     assert.throws(() => compose(refs, { group_by }), /org_name/);
 });
 
-test("shared pin presets round-trip resolved and stored modes for every trust badge", () => {
-  for (const badge of ["draft", "derived", "certified"] as const) {
-    const live = pinsForIntent("live", badge);
-    assert.equal(live.logic_mode, badge === "certified" ? "follow" : "pinned");
-    assert.equal(classifyPinIntent(live, badge), "live");
-    assert.equal(
-      classifyPinIntent({ ...live, logic_mode: "latest" }, badge),
-      badge === "certified" ? "live" : "custom",
-    );
-    assert.equal(classifyPinIntent({ ...live, clock_mode: "trial" }, badge), "custom");
-    assert.equal(classifyPinIntent(pinsForIntent("snapshot", badge), badge), "snapshot");
-  }
+test("the explore guide names sample parameters and no package column", () => {
   const guide = buildExploreGuide();
   assert.match(guide, /sample_params/);
-  assert.equal(guide.match(/"default": \["organization_name"\]/g)?.length, 3);
+  assert.doesNotMatch(guide, /organization_name/);
+});
+
+test("an unknown presentation hint is dropped instead of failing the view", () => {
+  const view = ViewSpecSchema.parse({
+    id: "hinted",
+    title: "概览",
+    space: "personal",
+    metrics: [population],
+    presentation: { default_view: "table", sort_by: "people", sort_dir: "desc" },
+  });
+  assert.deepEqual(view.presentation, { default_view: "table" });
 });

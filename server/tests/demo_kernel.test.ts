@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   compileHybridUnit,
+  diagnostic,
   KernelError,
   parsePolicy,
   UnitRegistry,
@@ -13,13 +15,15 @@ import {
   type KernelRow,
   type ViewerContext,
 } from "@pa/kernel";
+import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import { parse as parseYaml } from "yaml";
 import type { Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type { KernelService, CardResult } from "../src/kernel/service.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import type { CardResult } from "../src/kernel/inputs.ts";
 import { policySensitivities } from "../src/kernel/viewer_adapter.ts";
 
 import { DEMO_KERNEL_DIR, DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
@@ -73,25 +77,29 @@ const principal = (
 const ADMIN = principal("demo_admin", {
   role: "admin",
   orgScope: { kind: "all" },
+  allowDrilldown: false,
   sensitiveScopes: [],
 });
 
 const ANALYST_ALL = principal("demo_analyst_all", {
   role: "analyst",
   orgScope: { kind: "all" },
+  allowDrilldown: false,
   sensitiveScopes: [],
 });
 
 const ANALYST_PRODUCT_TECH = principal("demo_analyst_pt", {
   role: "analyst",
   orgScope: { kind: "scoped", organizations: ["产品与技术事业部"] },
+  allowDrilldown: false,
   sensitiveScopes: [],
 });
 
 const DETAIL_ANALYST = principal("demo_detail_analyst", {
   role: "analyst",
   orgScope: { kind: "scoped", organizations: ["产品与技术事业部"] },
-  sensitiveScopes: ["restricted_detail"],
+  allowDrilldown: true,
+  sensitiveScopes: [],
 });
 
 function ok(result: CardResult) {
@@ -103,7 +111,7 @@ const plain = (rows: KernelRow[]) =>
   rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
 
 async function recipe(service: KernelService, principal: Principal, unit_id: string) {
-  const { metrics } = await service.inspectCatalog(principal, {
+  const { metrics } = await service.catalog.inspectCatalog(principal, {
     inspect: { metrics: [unit_id], unfold: true },
   });
   const [metric] = metrics as { steps: { id: string; from?: string; right?: string }[] }[];
@@ -195,7 +203,7 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
           employee_id: {
             scalar: "string",
             title: "员工编号",
-            identity: { entity: "employee", class: "entity_key" },
+            identity: { entity: "employee", class: "entity_key", person_entity: true },
           },
           organization_name: { scalar: "string", title: "组织" },
         },
@@ -214,7 +222,7 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
           employee_id: {
             scalar: "string",
             title: "员工编号",
-            identity: { entity: "employee", class: "entity_key" },
+            identity: { entity: "employee", class: "entity_key", person_entity: true },
           },
         },
       },
@@ -222,13 +230,13 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
   };
   await writeFile(join(pkgDir, "catalog.json"), JSON.stringify(catalog));
 
+  const parquetPath = join(versionDir, "staff.parquet");
   const instance = await DuckDBInstance.create(":memory:");
   try {
     const conn = await instance.connect();
     try {
-      const parquetPath = join(versionDir, "staff.parquet").replaceAll("'", "''");
       await conn.run(
-        `COPY (SELECT DATE '2026-11-01' AS period_month, 'E001' AS employee_id, '示例事业部' AS organization_name) TO '${parquetPath}' (FORMAT parquet)`,
+        `COPY (SELECT DATE '2026-11-01' AS period_month, 'E001' AS employee_id, '示例事业部' AS organization_name) TO '${parquetPath.replaceAll("'", "''")}' (FORMAT parquet)`,
       );
     } finally {
       conn.closeSync();
@@ -236,52 +244,48 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
 
     const writeManifest = (doc: unknown) =>
       writeFile(join(versionDir, "manifest.json"), JSON.stringify(doc));
-
-    await writeManifest({
+    const sha256 = createHash("sha256")
+      .update(await readFile(parquetPath))
+      .digest("hex");
+    const v2 = {
       schema_version: 2,
       version: "v2_test_2026_11",
       as_of_month: "2026-11",
-      files: { "staff.parquet": { available_through: "2026-11", rows: 1 } },
-    });
-    const loaded = await loadKernelPackage(instance, pkgDir, dataDir);
-    assert.deepEqual(loaded.manifest, {
+      files: { "staff.parquet": { available_through: "2026-11", rows: 1, sha256 } },
+    };
+
+    await writeManifest(v2);
+    const { manifest } = await loadKernelPackage(instance, pkgDir, dataDir);
+    assert.deepEqual(manifest, {
+      schema_version: 3,
       vintage: "v2_test_2026_11",
       published_at: "2026-11-01T00:00:00Z",
       watermarks: { staff: "2026-11", survival: "2026-11" },
+      files: v2.files,
     });
 
-    const invalidCases = [
-      {
-        schema_version: 2,
-        as_of_month: "2026-11",
-        files: { "staff.parquet": { available_through: "2026-11" } },
-      },
-      {
-        schema_version: 2,
-        version: "v2_test_2026_11",
-        as_of_month: "bad-month",
-        files: { "staff.parquet": { available_through: "2026-11" } },
-      },
-      {
-        schema_version: 2,
-        version: "v2_test_2026_11",
-        as_of_month: "2026-11",
-        files: { "staff.parquet": { available_through: "2026-13" } },
-      },
-      {
-        schema_version: 2,
-        version: "v2_test_2026_11",
-        as_of_month: "2026-11",
-        files: { "staff.parquet": {} },
-      },
-    ];
-    for (const bad of invalidCases) {
+    const staff = v2.files["staff.parquet"];
+    const { files: _files, ...withoutFiles } = manifest;
+    const { schema_version: _version, ...unversioned } = manifest;
+    const { sha256: _digest, ...undigested } = staff;
+    for (const [bad, reason] of [
+      [{ ...manifest, files: { "staff.parquet": { sha256: "0".repeat(64) } } }, /SHA-256/],
+      [{ ...manifest, files: {} }, /staff\.parquet/],
+      [{ ...manifest, files: { "staff.parquet": { rows: 1 } } }, /staff\.parquet\.sha256/],
+      [{ ...manifest, files: { "staff.parquet": { sha256: "abc" } } }, /staff\.parquet\.sha256/],
+      [withoutFiles, /files/],
+      [unversioned, /schema_version/],
+      [{ ...v2, files: { "staff.parquet": undigested } }, /staff\.parquet\.sha256/],
+      [{ ...v2, version: undefined }, /vintage/],
+      [{ ...v2, as_of_month: "bad-month" }, /published_at/],
+      [{ ...v2, files: { "staff.parquet": { ...staff, available_through: "2026-13" } } }, /staff/],
+      [
+        { ...v2, files: { "staff.parquet": { ...staff, available_through: undefined } } },
+        /watermarks\.staff/,
+      ],
+    ] as const) {
       await writeManifest(bad);
-      await assert.rejects(
-        loadKernelPackage(instance, pkgDir, dataDir),
-        (err: unknown) =>
-          err instanceof KernelError && err.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
-      );
+      await assert.rejects(loadKernelPackage(instance, pkgDir, dataDir), reason);
     }
   } finally {
     instance.closeSync();
@@ -295,11 +299,10 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
   const instance = await DuckDBInstance.create(":memory:");
   try {
     const pkg = await loadKernelPackage(instance, DEMO_KERNEL_DIR, DEMO_DATA_DIR);
-    const rawV2 = JSON.parse(
-      await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
-    ) as { version: string; as_of_month: string };
-    assert.equal(pkg.manifest.vintage, rawV2.version);
-    assert.equal(pkg.manifest.published_at, `${rawV2.as_of_month}-01T00:00:00Z`);
+    const raw = JSON.parse(await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"));
+    assert.equal(raw.schema_version, 3);
+    assert.deepEqual(pkg.manifest, raw);
+    assert.equal(pkg.catalog.verified_vintage, raw.vintage);
     assert.deepEqual(pkg.manifest.watermarks, {
       employee_snapshot: "2026-11",
       employment_survival: "2026-11",
@@ -343,7 +346,7 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
     for (const u of pkg.units) registry.register(u);
     const checker: ViewerContext = {
       viewer_id: "assertion_runner",
-      authorized_orgs: ["*"],
+      org_clauses: [],
       capabilities: { pii_drilldown: true, sensitivities: policySensitivities(pkg.policy) },
     };
     for (const unit of pkg.units) {
@@ -371,7 +374,7 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, webDir, boards }) => {
-      const map = await service.browseCatalog(ADMIN, {}, { boards });
+      const map = await service.catalog.browseCatalog(ADMIN, {}, { boards });
       assert.deepEqual(
         [map.sources.length, map.metrics.length, map.official_views.length],
         [7, 31, 6],
@@ -388,11 +391,13 @@ test(
       assert.ok(bytes < 8000, String(bytes));
 
       // 1. Workspace discovery scopes sensitivity and PII
-      const adminWs = await service.discoverWorkspace(ADMIN, { include_instructions: false });
+      const adminWs = await service.catalog.discoverWorkspace(ADMIN, {
+        include_instructions: false,
+      });
       assert.equal(adminWs.sources.length, 7);
       assert.equal(adminWs.certified_units.length, 31);
 
-      const analystWs = await service.discoverWorkspace(ANALYST_ALL, {
+      const analystWs = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         include_instructions: false,
       });
       assert.ok(!analystWs.sources.some((s) => s.id === "headcount_plan"));
@@ -400,11 +405,34 @@ test(
       assert.ok(!analystWs.certified_units.some((u) => u.id === "headcount_plan_gap"));
       assert.ok(analystWs.official_views.some((u) => u.id === "org_health_snapshot"));
       const snapSource = analystWs.sources.find((s) => s.id === "employee_snapshot");
-      assert.ok(snapSource?.withheld_columns.includes("employee_name"));
+      assert.ok(snapSource);
+      assert.ok(snapSource.withheld_columns.includes("employee_name"));
+      assert.deepEqual(snapSource.org_hierarchy, ["organization_name", "department_name"]);
+      assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.hidden, true);
+      assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.groupable, false);
+      assert.equal(snapSource.columns.find((c) => c.name === "department_name")?.display_order, 20);
+      const info = await service.catalog.getLiveGovernanceInfo(ADMIN);
+      assert.equal(info.sensitivity_domain_meta?.restricted_plan?.title, "编制计划敏感域");
+      const grants = info.grantable_sensitivities.find((d) => d.id === "restricted_plan");
+      assert.equal(grants?.title, "编制计划敏感域");
+      assert.ok(grants.description);
+      const analystInfo = await service.catalog.getLiveGovernanceInfo(ANALYST_ALL);
+      assert.equal(analystInfo.sensitivity_domain_meta?.restricted_plan, undefined);
+      assert.deepEqual(analystInfo.grantable_sensitivities, []);
+      assert.equal(
+        service.catalog
+          .governance()
+          .sensitiveDomains()
+          .find((d) => d.id === "restricted_plan")?.title,
+        "编制计划敏感域",
+      );
 
       // 2. Certified unit 1: active_headcount (point + 6-month vectorized trend)
       const hc = ok(
-        await service.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock: "2026-11" }),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+        }),
       );
       assert.equal(hc.trust_badge, "certified");
       assert.equal(hc.primary_measure, "active_headcount");
@@ -423,7 +451,7 @@ test(
 
       // Dimensions polymorphism: empty group_by returns a single company-wide total reconciling with orgs.
       const hcTotal = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ADMIN,
           { metrics: ["active_headcount"], clock: "2026-11" },
           { params: { group_by: [] } },
@@ -433,7 +461,7 @@ test(
       assert.equal(plain(hcTotal.rows)[0]?.active_headcount, 2246);
 
       const planTotal = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ADMIN,
           { metrics: ["year_end_plan_fulfillment"], clock: "2026-11" },
           { params: { group_by: [] } },
@@ -447,7 +475,7 @@ test(
       assert.ok(Number(plain(planTotal.rows)[0]?.fulfillment_rate) > 0.8);
 
       const trend = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
           clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
         }),
@@ -463,7 +491,7 @@ test(
       assert.equal(trend.rows.length, 18);
 
       const turnover = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ADMIN,
           { metrics: ["ytd_voluntary_turnover_rate"], clock: "2026-11" },
           { params: { group_by: [] } },
@@ -476,7 +504,7 @@ test(
       );
       const [turnoverRow] = plain(turnover.rows);
       assert.ok(Math.abs(Number(turnoverRow?.voluntary_turnover_rate) - 210 / 2224.25) < 1e-9);
-      const turnoverCard = await service.getCrystalPayload(ADMIN, turnover.run_id);
+      const turnoverCard = await service.cards.getCrystalPayload(ADMIN, turnover.run_id);
       assert.equal(turnoverCard.narrative.caliber.metrics.length, 1);
       assert.equal(turnoverCard.narrative.caliber.metrics[0]?.refs.length, 2);
 
@@ -496,7 +524,7 @@ test(
       const [sweRow] = plain(sweFork.rows);
       assert.ok(Math.abs(Number(sweRow?.voluntary_turnover_rate) - 44 / 582) < 1e-9);
       const sweView = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: [
             { unit_id: "ytd_voluntary_leavers" },
             { unit_id: "ytd_avg_headcount" },
@@ -515,7 +543,7 @@ test(
 
       // 4. Certified unit 3: year_end_plan_fulfillment (2025-11 vs Dec 2025 & 2026-11 latest plan)
       const plan2025 = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["year_end_plan_fulfillment"],
           clock: "2025-11",
         }),
@@ -531,7 +559,7 @@ test(
       assert.ok(Math.abs(Number(ptPlan2025?.fulfillment_rate) - 1048 / 1089) < 1e-9);
 
       const planLatest = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["year_end_plan_fulfillment"],
           clock: { kind: "latest" },
         }),
@@ -543,7 +571,7 @@ test(
 
       // 5. Certified unit 4: hire_cohort_retention (default 2024 + censored 2025 + org-scoped RLS)
       const cohort2024 = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["hire_cohort_retention"],
           clock: "2026-11",
         }),
@@ -561,7 +589,7 @@ test(
       );
 
       const cohort2025 = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ADMIN,
           { metrics: ["hire_cohort_retention"], clock: "2026-11" },
           { params: { hire_year: 2025 } },
@@ -575,7 +603,7 @@ test(
       assert.ok(Math.abs(Number(pt2025?.origin_org_retention_rate) - 91 / 220) < 1e-9);
 
       const scopedCohort = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ANALYST_PRODUCT_TECH,
           { metrics: ["hire_cohort_retention"], clock: "2026-11" },
           { params: { hire_year: 2024 } },
@@ -588,7 +616,7 @@ test(
 
       // 6. Certified unit 5: q12_engagement_overview
       const q12 = ok(
-        await service.runAlgebraicQuery(ANALYST_ALL, {
+        await service.queries.runAlgebraicQuery(ANALYST_ALL, {
           from: "q12_engagement_overview",
           clock: "2026-11",
         }),
@@ -622,7 +650,7 @@ test(
       assert.ok(codes(badOrdinal).includes("ADDITIVITY_VIOLATION"), JSON.stringify(badOrdinal));
 
       // 8. Static rejection: headcount_plan requires restricted_plan sensitivity
-      const blockedCertified = await service.runAlgebraicQuery(ANALYST_ALL, {
+      const blockedCertified = await service.queries.runAlgebraicQuery(ANALYST_ALL, {
         metrics: ["year_end_plan_fulfillment"],
         clock: "2026-11",
       });
@@ -656,13 +684,13 @@ test(
 
       // 9. Controlled drilldown: succeeds for PII-authorized viewer, rejects unauthorized PII
       const piiRun = ok(
-        await service.runAlgebraicQuery(DETAIL_ANALYST, {
+        await service.queries.runAlgebraicQuery(DETAIL_ANALYST, {
           metrics: ["active_headcount"],
           clock: "2026-11",
         }),
       );
       assert.equal(piiRun.can_drilldown, true);
-      const drillPage = await service.inspectRecords(DETAIL_ANALYST, {
+      const drillPage = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
         run_id: piiRun.run_id,
         cell_coordinates: { organization_name: "产品与技术事业部" },
         limit: 5,
@@ -673,15 +701,71 @@ test(
       assert.ok(drillPage.columns.some((c) => c.key === "employee_name"));
       assert.ok(drillPage.rows.every((r) => typeof r.employee_name === "string"));
 
+      // An ordered column filters and sorts by its declared order, never as text.
+      const levels = ["初级", "中级", "高级", "专家", "管理"];
+      const fromLevel = (value: string) =>
+        service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+          group_by: ["job_level_band"],
+          filters: [{ column: "job_level_band", op: "gte", value }],
+        });
+      assert.deepEqual(
+        plain(ok(await fromLevel("中级")).rows).map((r) => r.job_level_band),
+        levels.slice(1),
+      );
+      assert.deepEqual(codes(await fromLevel("顾问")), ["DOMAIN_VIOLATION"]);
+      const drilledLevels = async (sort_dir: "asc" | "desc") => {
+        const seen: unknown[] = [];
+        for (let offset = 0; offset < drillPage.total_matched; offset += 100) {
+          const page = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
+            run_id: piiRun.run_id,
+            cell_coordinates: { organization_name: "产品与技术事业部" },
+            sort_by: "job_level_band",
+            sort_dir,
+            offset,
+            limit: 100,
+          });
+          for (const row of page.rows)
+            if (row.job_level_band !== seen.at(-1)) seen.push(row.job_level_band);
+        }
+        return seen;
+      };
+      assert.deepEqual(await drilledLevels("asc"), levels);
+      assert.deepEqual(await drilledLevels("desc"), levels.toReversed());
+
+      // A cell opens the very records it counts: 9 voluntary leavers, not all 14 leavers.
+      const recordsOf = async (metric: string, organization_name: string) => {
+        const run = ok(
+          await service.queries.runAlgebraicQuery(ADMIN, {
+            metrics: [metric],
+            clock: "2026-11",
+          }),
+        );
+        return service.drilldown.inspectRecords(ADMIN, {
+          run_id: run.run_id,
+          cell_coordinates: { organization_name },
+        });
+      };
+      const leavers = await recordsOf("monthly_leavers", "客户解决方案事业部");
+      const voluntary = await recordsOf("monthly_voluntary_leavers", "客户解决方案事业部");
+      assert.equal(leavers.total_matched, 14);
+      assert.equal(voluntary.total_matched, 9);
+      assert.equal(voluntary.rows.length, 9);
+      assert.ok(voluntary.rows.every((r) => r.leave_type === "主动离职"));
+      // The attrition cohort lists each new hire once, however often they later left.
+      const newHires = await recordsOf("new_hire_90d_attrition", "客户解决方案事业部");
+      assert.equal(newHires.total_matched, 226);
+
       const noPiiRun = ok(
-        await service.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
+        await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
           clock: "2026-11",
         }),
       );
       assert.equal(noPiiRun.can_drilldown, false);
       await assert.rejects(
-        service.inspectRecords(ANALYST_PRODUCT_TECH, {
+        service.drilldown.inspectRecords(ANALYST_PRODUCT_TECH, {
           run_id: noPiiRun.run_id,
           cell_coordinates: { organization_name: "产品与技术事业部" },
         }),
@@ -756,13 +840,13 @@ test(
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
           }),
           p,
-          service,
+          { kernel: service },
           false,
           webDir,
         );
 
       assert.ok(
-        (await service.browseCatalog(ADMIN)).personal_metrics?.some(
+        (await service.catalog.browseCatalog(ADMIN)).personal_metrics?.some(
           (m) => m.id === sweFork.unit_id,
         ),
       );
@@ -817,12 +901,12 @@ test(
       assert.ok(sensBody.includes("stop_and_explain"));
 
       // 13. Tokenized catalog search, empty_result_note, and JSON-string relative_clock
-      const multiToken = await service.discoverWorkspace(ANALYST_ALL, {
+      const multiToken = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         search: "在职人数 全职当量 FTE 事业部",
         include_instructions: false,
       });
       assert.ok(multiToken.certified_units.some((u) => u.id === "active_headcount"));
-      const fallbackOr = await service.discoverWorkspace(ANALYST_ALL, {
+      const fallbackOr = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         search: "在职人数 组织 FTE",
         include_instructions: false,
       });
@@ -835,9 +919,12 @@ test(
       assert.ok(formatQueryForAgent(emptyRun).empty_result_note?.includes("0 行"));
 
       const hcRun = ok(
-        await service.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock: "2026-11" }),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+        }),
       );
-      const savedRel = await service.saveArtifact(ADMIN, {
+      const savedRel = await service.views.saveArtifact(ADMIN, {
         run_id: hcRun.run_id,
         title: "相对时钟字符串容错制品",
         clock_mode: "relative",
@@ -852,15 +939,18 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service }) => {
-      const card = (result: Awaited<ReturnType<KernelService["rerunCard"]>>) => {
+      const card = (result: Awaited<ReturnType<KernelService["queries"]["rerunCard"]>>) => {
         assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
         return result.payload;
       };
       const hc = ok(
-        await service.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock: "2026-11" }),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+        }),
       );
       const trend = card(
-        await service.rerunCard(ADMIN, {
+        await service.queries.rerunCard(ADMIN, {
           run_id: hc.run_id,
           clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
         }),
@@ -887,13 +977,13 @@ test(
       );
 
       const scoped = ok(
-        await service.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
+        await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
           clock: "2026-11",
         }),
       );
       const scopedTrend = card(
-        await service.rerunCard(ANALYST_PRODUCT_TECH, {
+        await service.queries.rerunCard(ANALYST_PRODUCT_TECH, {
           run_id: scoped.run_id,
           clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
         }),
@@ -901,18 +991,21 @@ test(
       assert.equal(scopedTrend.rows.length, 6);
       assert.ok(plain(scopedTrend.rows).every((r) => r.organization_name === "产品与技术事业部"));
       await assert.rejects(
-        service.rerunCard(ANALYST_ALL, { run_id: hc.run_id }),
+        service.queries.rerunCard(ANALYST_ALL, { run_id: hc.run_id }),
         (err: unknown) => err instanceof KernelRequestError && err.status === 404,
       );
 
       const cohort = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["hire_cohort_retention"],
           clock: "2026-11",
         }),
       );
       const cohort2025 = card(
-        await service.rerunCard(ADMIN, { run_id: cohort.run_id, params: { hire_year: 2025 } }),
+        await service.queries.rerunCard(ADMIN, {
+          run_id: cohort.run_id,
+          params: { hire_year: 2025 },
+        }),
       );
       assert.equal(cohort2025.params.hire_year, 2025);
       assert.ok(
@@ -930,13 +1023,16 @@ test(
       );
 
       const plan = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["year_end_plan_fulfillment"],
           clock: "2026-11",
         }),
       );
       const demoted: Principal = { ...ADMIN, role: "analyst" };
-      const blocked = await service.rerunCard(demoted, { run_id: plan.run_id, clock: "2026-10" });
+      const blocked = await service.queries.rerunCard(demoted, {
+        run_id: plan.run_id,
+        clock: "2026-10",
+      });
       assert.ok(!blocked.ok);
       assert.ok(blocked.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
 
@@ -949,7 +1045,7 @@ test(
           [],
         ),
       );
-      const comparison = await service.compareBaseline(ADMIN, { run_id: sweFork.run_id });
+      const comparison = await service.queries.compareBaseline(ADMIN, { run_id: sweFork.run_id });
       assert.deepEqual(comparison.parent, {
         id: "ytd_voluntary_turnover_rate",
         version: "1",
@@ -967,7 +1063,7 @@ test(
       const q12Fork = ok(
         await defineAndQuery(service, ANALYST_ALL, await surveySubset(service, true), "2026-11"),
       );
-      const csv = await service.exportCsv(ANALYST_ALL, { run_id: q12Fork.run_id });
+      const csv = await service.queries.exportCsv(ANALYST_ALL, { run_id: q12Fork.run_id });
       assert.ok(csv.content.startsWith("﻿"));
       assert.equal(csv.row_count, q12Fork.rows.length);
       assert.equal(csv.content.split("—").length - 1, q12Fork.meta.suppressed_cell_count);
@@ -991,7 +1087,7 @@ test(
       for (const unit of units)
         for (const a of unit.assertions ?? []) {
           const run = ok(
-            await service.runAlgebraicQuery(
+            await service.queries.runAlgebraicQuery(
               ADMIN,
               { metrics: [unit.id], clock: a.clock },
               { params: a.params },
@@ -1025,7 +1121,7 @@ test(
       assert.equal(sweRows[0]?.organization_name, "产品与技术事业部");
       assert.ok(Math.abs(Number(sweRows[0]?.voluntary_turnover_rate) - 44 / 582) < 1e-9);
       const sweViewByOrg = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: [
             { unit_id: "ytd_voluntary_leavers" },
             { unit_id: "ytd_avg_headcount" },
@@ -1040,7 +1136,7 @@ test(
       const total = (key: string) => sweViewRows.reduce((sum, r) => sum + Number(r[key] ?? 0), 0);
       assert.equal(total("voluntary_leavers"), 44);
       assert.ok(Math.abs(total("avg_headcount") - 582) < 1e-9);
-      const baseline = await service.compareBaseline(ADMIN, { run_id: sweByOrg.run_id });
+      const baseline = await service.queries.compareBaseline(ADMIN, { run_id: sweByOrg.run_id });
       assert.equal(baseline.parent.id, "ytd_voluntary_turnover_rate");
       assert.ok(
         baseline.comparison.deltas.some((d) => d.measure_key === "voluntary_turnover_rate"),
@@ -1048,7 +1144,7 @@ test(
 
       // 3. monthly_workforce_flow 6-month trend matches monthly hire and leave event counts
       const flow = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           from: "monthly_workforce_flow",
           clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
         }),
@@ -1065,7 +1161,7 @@ test(
 
       // 4. workforce_structure_by_level: exact business order via ordered_values + trend shares sum to one
       const levelsPoint = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           from: "workforce_structure_by_level",
           clock: "2026-11",
         }),
@@ -1079,7 +1175,7 @@ test(
         ["初级", "中级", "高级", "专家", "管理"],
       );
       const levels = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           from: "workforce_structure_by_level",
           clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
         }),
@@ -1094,7 +1190,7 @@ test(
 
       // 5. new_hire_90d_attrition right-censors immature 2026 hires through a capsule rerun
       const attrition = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["new_hire_90d_attrition"],
           clock: "2026-11",
         }),
@@ -1115,7 +1211,7 @@ test(
       const censored = (counts: { count?: number | null }[]) =>
         counts.reduce((sum, c) => sum + (c.count ?? 0), 0);
       assert.equal(censored(attrition.meta.censored_counts), 0);
-      const rerun = await service.rerunCard(ADMIN, {
+      const rerun = await service.queries.rerunCard(ADMIN, {
         run_id: attrition.run_id,
         params: { hire_year: 2026 },
       });
@@ -1132,13 +1228,13 @@ test(
       );
 
       // 6. headcount_plan_gap is gated by restricted_plan and vectorizes over months for admins
-      const blockedGap = await service.runAlgebraicQuery(ANALYST_ALL, {
+      const blockedGap = await service.queries.runAlgebraicQuery(ANALYST_ALL, {
         metrics: ["headcount_plan_gap"],
         clock: "2026-11",
       });
       assert.ok(codes(blockedGap).includes("SENSITIVITY_UNAUTHORIZED"));
       const gapTrend = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["headcount_plan_gap"],
           clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
         }),
@@ -1147,7 +1243,7 @@ test(
 
       // 7. org_health_snapshot combines seven certified metrics under the viewer's row scope
       const health = ok(
-        await service.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
+        await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           from: "org_health_snapshot",
           clock: "2026-11",
         }),
@@ -1258,34 +1354,38 @@ test(
   "views preserve certification, isolate restricted presets, rerun slices and pin every dependency on boards",
   { skip: !HAS_DEMO_DATA },
   () =>
-    withDemoService(async ({ service, boards }) => {
-      const admin = await service.discoverWorkspace(ADMIN);
+    withDemoService(async ({ service, boards, db }) => {
+      const admin = await service.catalog.discoverWorkspace(ADMIN);
       assert.equal(admin.official_views.length, 6);
       assert.ok(admin.certified_units.every((u) => u.domain && u.primary_measure));
       assert.deepEqual(
-        (await service.discoverWorkspace(ADMIN, { search: "组织健康" })).official_views.map(
+        (await service.catalog.discoverWorkspace(ADMIN, { search: "组织健康" })).official_views.map(
           (v) => v.id,
         ),
         ["org_health_snapshot"],
       );
       for (const principal of [ANALYST_ALL, { ...ANALYST_ALL, role: "viewer" as const }]) {
-        const views = await service.listOfficialViews(principal);
+        const views = await service.catalog.listOfficialViews(principal);
         assert.equal(views.length, 5);
         assert.ok(!views.some((v) => v.id === "headcount_plan_overview"));
         await assert.rejects(
-          service.runAlgebraicQuery(principal, { from: "headcount_plan_overview" }),
+          service.queries.runAlgebraicQuery(principal, { from: "headcount_plan_overview" }),
           (e) => e instanceof KernelRequestError && e.code === "NOT_FOUND",
         );
         assert.equal(
-          (await service.runAlgebraicQuery(principal, { metrics: ["planned_headcount"] })).ok,
+          (await service.queries.runAlgebraicQuery(principal, { metrics: ["planned_headcount"] }))
+            .ok,
           false,
         );
       }
       const first = ok(
-        await service.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock: "2026-11" }),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+        }),
       );
       const filters = [{ column: "organization_name", op: "eq", value: "产品与技术事业部" }];
-      const sliced = await service.rerunCard(ADMIN, {
+      const sliced = await service.queries.rerunCard(ADMIN, {
         run_id: first.run_id,
         group_by: [],
         filters,
@@ -1297,7 +1397,7 @@ test(
         sliced.payload.narrative.caliber.filters.some((t) => t.includes("产品与技术事业部")),
       );
       const run = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ADMIN,
           JSON.stringify({
             metrics: [{ unit_id: "active_fte" }, { unit_id: "active_headcount", as: "people" }],
@@ -1311,14 +1411,14 @@ test(
       assert.equal(run.rows[0]?.people?.value, 1078);
       assert.equal(run.title, "规模");
       const stringSlice = ok(
-        await service.rerunCard(ADMIN, {
+        await service.queries.rerunCard(ADMIN, {
           run_id: run.run_id,
           group_by: '["organization_name"]',
           filters: JSON.stringify(filters),
         }),
       );
       assert.deepEqual(stringSlice.rows, run.rows);
-      const again = await service.rerunCard(ADMIN, {
+      const again = await service.queries.rerunCard(ADMIN, {
         run_id: run.run_id,
         filters: [],
         group_by: ["job_level_band"],
@@ -1327,11 +1427,12 @@ test(
       assert.ok(again.ok);
       assert.equal(again.payload.rows.length, 5);
       assert.equal(again.payload.trust_badge, "certified");
-      const saved = await service.saveArtifact(ADMIN, { run_id: run.run_id, visibility: "shared" });
-      assert.equal(saved.logic_pin.unit_id, "active_fte+active_headcount");
-      assert.equal(saved.logic_pin.unit_version, "1+1");
+      const saved = await service.views.saveArtifact(ADMIN, {
+        run_id: run.run_id,
+        visibility: "shared",
+      });
       assert.deepEqual(
-        saved.logic_pin.metrics?.map((m) => [m.unit_id, m.version, m.title]),
+        saved.logic_pin.metrics.map((m) => [m.unit_id, m.version, m.title]),
         [
           ["active_fte", "1", "在职 FTE"],
           ["active_headcount", "1", "在职人数"],
@@ -1341,9 +1442,16 @@ test(
         saved.view_spec?.metrics.map((m) => m.version),
         ["1", "1"],
       );
-      assert.equal(service.store.certifiedUnitCount(), 0);
+      assert.equal(
+        (
+          db.prepare("select count(*) as n from kernel_unit where space='certified'").get() as {
+            n: number;
+          }
+        ).n,
+        0,
+      );
       const custom = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ANALYST_ALL,
           { from: saved.id, filters: [], group_by: [] },
           { title: "全司" },
@@ -1356,36 +1464,33 @@ test(
         tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
       });
       const tile = { board_id: board.id, tile_id: board.tiles[0]!.id };
-      const original = service.store.getRun(ADMIN, first.run_id).unit;
-      service.store.registerUnit(
-        ADMIN.userId,
-        {
-          ...original,
-          version: "2",
-          nodes: original.nodes.map((n) =>
-            n.op === "aggregate"
-              ? {
-                  ...n,
-                  measures: {
-                    active_headcount: { op: "count", where: { kind: "lit", value: false } },
-                  },
-                }
-              : n,
-          ),
-        },
-        [original],
-      );
-      const drift = (await service.getArtifact(ADMIN, saved.id)).drift;
+      const original = compileHybridUnit(first.hybrid_unit);
+      const next: typeof original = {
+        ...original,
+        version: "2",
+        nodes: original.nodes.map((n) =>
+          n.op === "aggregate"
+            ? {
+                ...n,
+                measures: {
+                  active_headcount: { op: "count", where: { kind: "lit", value: false } },
+                },
+              }
+            : n,
+        ),
+      };
+      db.prepare(
+        "INSERT INTO kernel_unit(id,version,space,status,owner_id,title,unit_json) VALUES(?,?,'certified','certified',?,?,?)",
+      ).run(next.id, next.version, ADMIN.userId, next.title, JSON.stringify(next));
+      const drift = (await service.views.getArtifact(ADMIN, saved.id)).drift;
       assert.ok("logic" in drift && drift.logic.status === "drifted");
       assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 1078);
       const comparison = await boards.compareTileDrift(ADMIN, tile);
       assert.ok(comparison.diff?.changed);
       assert.equal(comparison.latest.rows[0]?.people?.value, 0);
       const upgrade = await boards.upgradeTilePin(ADMIN, { ...tile, target: "logic" });
-      assert.equal(upgrade.artifact.logic_pin.unit_id, "active_fte+active_headcount");
-      assert.equal(upgrade.artifact.logic_pin.unit_version, "1+2");
       assert.deepEqual(
-        upgrade.artifact.logic_pin.metrics?.map((m) => m.version),
+        upgrade.artifact.logic_pin.metrics.map((m) => m.version),
         ["1", "2"],
       );
       assert.deepEqual(
@@ -1393,7 +1498,14 @@ test(
         ["1", "2"],
       );
       assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 0);
-      assert.equal(service.store.certifiedUnitCount(), 1);
+      assert.equal(
+        (
+          db.prepare("select count(*) as n from kernel_unit where space='certified'").get() as {
+            n: number;
+          }
+        ).n,
+        1,
+      );
     }),
 );
 
@@ -1402,58 +1514,64 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service }) => {
-      const plan = ok(await service.runAlgebraicQuery(ADMIN, { from: "headcount_plan_overview" }));
-      const restricted = await service.saveArtifact(ADMIN, {
+      const plan = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, { from: "headcount_plan_overview" }),
+      );
+      const restricted = await service.views.saveArtifact(ADMIN, {
         run_id: plan.run_id,
         visibility: "shared",
       });
-      const ws = await service.discoverWorkspace(ANALYST_ALL);
+      const ws = await service.catalog.discoverWorkspace(ANALYST_ALL);
       assert.doesNotMatch(JSON.stringify(ws), /headcount_plan_overview/);
       assert.ok(!ws.artifacts.some((a) => a.id === restricted.id));
       const derived = ok(
         await defineAndQuery(service, ADMIN, await midLevelHeadcount(service), "2026-11"),
       );
-      const personal = await service.saveArtifact(ADMIN, { run_id: derived.run_id });
+      const personal = await service.views.saveArtifact(ADMIN, { run_id: derived.run_id });
       const metrics = [
-        { unit_id: personal.logic_pin.unit_id, as: "subset" },
+        { unit_id: personal.logic_pin.metrics[0]!.unit_id, as: "subset" },
         { unit_id: "active_headcount" },
       ];
-      const view = ok(await service.runAlgebraicQuery(ADMIN, { metrics }));
+      const view = ok(await service.queries.runAlgebraicQuery(ADMIN, { metrics }));
       assert.equal(view.trust_badge, "derived");
-      const shared = await service.saveArtifact(ADMIN, {
+      const shared = await service.views.saveArtifact(ADMIN, {
         run_id: view.run_id,
         visibility: "shared",
       });
-      const replay = await service.runArtifactCard(ANALYST_PRODUCT_TECH, {
+      const replay = await service.queries.runArtifactCard(ANALYST_PRODUCT_TECH, {
         artifact_id: shared.id,
       });
       assert.ok(replay.ok);
       assert.equal(replay.payload.rows.length, 1);
       assert.ok(
-        (await service.getCrystalPayload(ANALYST_PRODUCT_TECH, replay.payload.run_id)).narrative
-          .caliber.diff_highlight,
+        (await service.cards.getCrystalPayload(ANALYST_PRODUCT_TECH, replay.payload.run_id))
+          .narrative.caliber.diff_highlight,
       );
-      const copied = await service.saveArtifact(ANALYST_PRODUCT_TECH, {
+      const copied = await service.views.saveArtifact(ANALYST_PRODUCT_TECH, {
         run_id: replay.payload.run_id,
       });
-      assert.notEqual(copied.view_spec?.metrics[0]?.unit_id, personal.logic_pin.unit_id);
+      assert.notEqual(copied.view_spec.metrics[0]?.unit_id, personal.logic_pin.metrics[0]!.unit_id);
       assert.ok(
-        (await service.runArtifactCard(ANALYST_PRODUCT_TECH, { artifact_id: copied.id })).ok,
+        (await service.queries.runArtifactCard(ANALYST_PRODUCT_TECH, { artifact_id: copied.id }))
+          .ok,
       );
-      const rerun = await service.rerunCard(ANALYST_PRODUCT_TECH, {
+      const rerun = await service.queries.rerunCard(ANALYST_PRODUCT_TECH, {
         run_id: replay.payload.run_id,
         clock: "2026-10",
       });
       assert.ok(rerun.ok);
-      assert.equal((await service.runAlgebraicQuery(ANALYST_PRODUCT_TECH, { metrics })).ok, false);
+      assert.equal(
+        (await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, { metrics })).ok,
+        false,
+      );
       const cohort = ok(
-        await service.runAlgebraicQuery(
+        await service.queries.runAlgebraicQuery(
           ADMIN,
           { metrics: [{ unit_id: "new_hire_90d_attrition" }] },
           { params: { hire_year: 2025 } },
         ),
       );
-      const changed = await service.rerunCard(ADMIN, {
+      const changed = await service.queries.rerunCard(ADMIN, {
         run_id: cohort.run_id,
         params: { hire_year: 2026 },
       });
@@ -1463,69 +1581,71 @@ test(
 );
 
 test(
-  "rerunCard org_override narrows/resets within caller grant and listDimensionValues stays governed",
+  "rerunCard org_scope narrows and clears within the caller grant and listDimensionValues stays governed",
   { skip: !HAS_DEMO_DATA, timeout: 60_000 },
   () =>
     withDemoService(async ({ service }) => {
-      // Admin narrows active_headcount via org_override, then resets back to full grant.
+      // Admin narrows active_headcount through the view's org_scope, then clears it.
       const narrowed = ok(
-        await service.runAlgebraicQuery(ADMIN, {
+        await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
           clock: "2026-11",
-          org_scope: { kind: "scoped", organizations: ["产品与技术事业部"] },
+          org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }],
         }),
       );
+      assert.deepEqual(narrowed.view_spec.org_scope, [
+        { kind: "scoped", organizations: ["产品与技术事业部"] },
+      ]);
       assert.equal(narrowed.rows.length, 1);
       assert.equal(narrowed.rows[0]?.organization_name?.value, "产品与技术事业部");
 
-      // Without explicit org_override, rerun preserves the saved org narrowing.
-      const kept = await service.rerunCard(ADMIN, {
+      // A rerun that leaves org_scope alone keeps the view's narrowing.
+      const kept = await service.queries.rerunCard(ADMIN, {
         run_id: narrowed.run_id,
         clock: "2026-10",
       });
       assert.ok(kept.ok);
       assert.equal(kept.payload.rows.length, 1);
 
-      // Explicit org_override: { kind: "all" } resets Admin back to full grant.
-      const reset = await service.rerunCard(
-        ADMIN,
-        { run_id: narrowed.run_id },
-        { org_override: { kind: "all" } },
-      );
+      // org_scope: null clears the view's narrowing back to the caller's whole grant.
+      const reset = await service.queries.rerunCard(ADMIN, {
+        run_id: narrowed.run_id,
+        org_scope: null,
+      });
       assert.ok(reset.ok);
       assert.equal(reset.payload.rows.length, 3);
+      assert.equal(reset.payload.view_spec.org_scope, undefined);
 
-      // Scoped viewer passing org_override: { kind: "all" } NEVER escapes their own org grant.
+      // Clearing a view's scope never widens a scoped viewer beyond their own grant.
       const viewerRun = ok(
-        await service.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
+        await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
           clock: "2026-11",
         }),
       );
-      const viewerReset = await service.rerunCard(
-        ANALYST_PRODUCT_TECH,
-        { run_id: viewerRun.run_id },
-        { org_override: { kind: "all" } },
-      );
+      const viewerReset = await service.queries.rerunCard(ANALYST_PRODUCT_TECH, {
+        run_id: viewerRun.run_id,
+        org_scope: null,
+      });
       assert.ok(viewerReset.ok);
       assert.equal(viewerReset.payload.rows.length, 1);
       assert.equal(viewerReset.payload.rows[0]?.organization_name?.value, "产品与技术事业部");
 
       // Governed dimension candidate values: ordered_values, RLS, PII fail-closed, strict_anonymous safe_slice.
-      const levels = await service.listDimensionValues(ADMIN, {
+      const levels = await service.queries.listDimensionValues(ADMIN, {
         source_ids: ["employee_snapshot"],
         column: "job_level_band",
       });
       assert.deepEqual(levels, ["初级", "中级", "高级", "专家", "管理"]);
 
-      const cities = await service.listDimensionValues(ADMIN, {
+      const cities = await service.queries.listDimensionValues(ADMIN, {
         source_ids: ["employee_snapshot"],
         column: "work_location",
       });
       assert.ok(cities.includes("上海"));
       assert.ok(cities.length >= 2);
 
-      const scopedOrgs = await service.listDimensionValues(ANALYST_PRODUCT_TECH, {
+      const scopedOrgs = await service.queries.listDimensionValues(ANALYST_PRODUCT_TECH, {
         source_ids: ["employee_snapshot"],
         column: "organization_name",
       });
@@ -1533,14 +1653,14 @@ test(
 
       // PII and identity columns fail closed to empty.
       assert.deepEqual(
-        await service.listDimensionValues(DETAIL_ANALYST, {
+        await service.queries.listDimensionValues(DETAIL_ANALYST, {
           source_ids: ["employee_snapshot"],
           column: "employee_name",
         }),
         [],
       );
       assert.deepEqual(
-        await service.listDimensionValues(ADMIN, {
+        await service.queries.listDimensionValues(ADMIN, {
           source_ids: ["employee_snapshot"],
           column: "employee_id",
         }),
@@ -1548,12 +1668,21 @@ test(
       );
 
       // Strict anonymous enforces safe_slice_dimensions.
-      const q12Unsafe = await service.listDimensionValues(ADMIN, {
-        source_ids: ["employee_snapshot", "q12_survey"],
-        column: "work_location",
-      });
-      assert.deepEqual(q12Unsafe, []);
-      const q12Safe = await service.listDimensionValues(ADMIN, {
+      assert.deepEqual(
+        await service.queries.listDimensionValues(ADMIN, {
+          source_ids: ["q12_survey"],
+          column: "work_location",
+        }),
+        [],
+      );
+      assert.deepEqual(
+        await service.queries.listDimensionValues(ADMIN, {
+          source_ids: ["employee_snapshot", "q12_survey"],
+          column: "work_location",
+        }),
+        cities,
+      );
+      const q12Safe = await service.queries.listDimensionValues(ADMIN, {
         source_ids: ["employee_snapshot", "q12_survey"],
         column: "job_family_name",
       });
@@ -1562,9 +1691,12 @@ test(
       // Kernel-computed exact overall_row: computes exact weighted rate for business views,
       // and fails closed (omits overall_row) for strict_anonymous survey views.
       const turnoverView = ok(
-        await service.runAlgebraicQuery(ADMIN, { from: "ytd_turnover_overview", clock: "2026-11" }),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          from: "ytd_turnover_overview",
+          clock: "2026-11",
+        }),
       );
-      const turnoverCard = await service.getCrystalPayload(ADMIN, turnoverView.run_id);
+      const turnoverCard = await service.cards.getCrystalPayload(ADMIN, turnoverView.run_id);
       assert.ok(turnoverCard.overall_row, "business grouped view must carry exact overall_row");
       const overallVolRate = Number(turnoverCard.overall_row?.voluntary_turnover_rate?.value);
       assert.ok(
@@ -1572,9 +1704,12 @@ test(
         `expected exact overall voluntary turnover rate, got ${overallVolRate}`,
       );
       const overallHealth = ok(
-        await service.runAlgebraicQuery(ADMIN, { from: "org_health_snapshot", clock: "2026-11" }),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          from: "org_health_snapshot",
+          clock: "2026-11",
+        }),
       );
-      const healthCard = await service.getCrystalPayload(ADMIN, overallHealth.run_id);
+      const healthCard = await service.cards.getCrystalPayload(ADMIN, overallHealth.run_id);
       assert.equal(
         healthCard.overall_row,
         undefined,
@@ -1588,10 +1723,14 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, boards }) => {
-      const catalog = await service.browseCatalog(ADMIN, { domain: "人员规模" }, { boards });
+      const catalog = await service.catalog.browseCatalog(
+        ADMIN,
+        { domain: "人员规模" },
+        { boards },
+      );
       assert.ok(catalog.metrics.every((m) => m.domain === "人员规模"));
       assert.ok(catalog.official_views.every((v) => v.domain === "人员规模"));
-      const inspected = await service.inspectCatalog(ADMIN, {
+      const inspected = await service.catalog.inspectCatalog(ADMIN, {
         inspect: {
           metrics: ["monthly_net_change"],
           unfold: true,
@@ -1609,11 +1748,11 @@ test(
         { views: ["headcount_plan_overview"] },
       ]) {
         await assert.rejects(
-          service.inspectCatalog(ANALYST_ALL, { inspect }),
+          service.catalog.inspectCatalog(ANALYST_ALL, { inspect }),
           (e) => e instanceof KernelError && e.diagnostics[0]?.code === "REFERENCE_UNKNOWN",
         );
       }
-      const scoped = await service.lookupEntities(ANALYST_PRODUCT_TECH, {
+      const scoped = await service.catalog.lookupEntities(ANALYST_PRODUCT_TECH, {
         orgs: { parent: "产品与技术事业部" },
         dimensions: [
           { column: "organization_name", sources: ["employee_snapshot"] },
@@ -1627,7 +1766,7 @@ test(
         [["产品与技术事业部"], []],
       );
       const run = async (input: unknown) => {
-        const result = await service.runAlgebraicQuery(ADMIN, input);
+        const result = await service.queries.runAlgebraicQuery(ADMIN, input);
         assert.ok(result.ok, JSON.stringify(result));
         return result;
       };
@@ -1686,5 +1825,321 @@ test(
       assert.deepEqual(rate.comparison.deltas, []);
       const years = await run({ metrics, clock: "last_2_years" });
       assert.equal(years.payload.meta.clock_points.length, 2);
+    }),
+);
+
+test(
+  "the overall row is omitted only for a governance refusal; any other failure fails the query",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, db }) => {
+      const grouped = (clock: string) =>
+        service.queries.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock });
+      // Each execution opens one connection; the overall row is the last a grouped query opens.
+      const { instance } = service as unknown as {
+        instance: { connect: () => Promise<unknown> };
+      };
+      const connect = instance.connect.bind(instance);
+      let opened = 0;
+      instance.connect = () => {
+        opened += 1;
+        return connect();
+      };
+      const whole = ok(await grouped("2026-11"));
+      assert.equal(whole.rows.length, 3);
+      assert.equal(whole.overall_row?.active_headcount?.value, 2246);
+      const overallAt = opened;
+      assert.ok(overallAt >= 2);
+      const failingWith = (error: Error) => {
+        opened = 0;
+        instance.connect = () => {
+          opened += 1;
+          return opened === overallAt ? Promise.reject(error) : connect();
+        };
+      };
+      try {
+        // Governance declining the benchmark is an answer: the card stands without it.
+        failingWith(
+          new KernelError([diagnostic("PII_UNAUTHORIZED", "", "基准受保护", "无需处理")]),
+        );
+        const declined = ok(await grouped("2026-10"));
+        assert.equal(declined.rows.length, 3);
+        assert.equal(declined.overall_row, undefined);
+
+        // Anything else is a failure of the query, never a card that silently lost its benchmark.
+        failingWith(new Error("disk I/O error"));
+        const runs = () => db.prepare("SELECT id FROM kernel_run").all().length;
+        const before = runs();
+        await assert.rejects(grouped("2026-09"), /disk I\/O error/);
+        assert.equal(runs(), before);
+        assert.deepEqual(
+          Object.values(
+            db
+              .prepare("SELECT action, outcome FROM kernel_audit_log ORDER BY id DESC")
+              .get() as object,
+          ),
+          ["query", "error"],
+        );
+      } finally {
+        instance.connect = connect;
+      }
+    }),
+);
+
+test(
+  "nested demo departments drive the directory, subtree grants and intersected narrowing",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const scoped = (organizations: string[], department_ids: string[]) =>
+        principal("demo_scoped", {
+          role: "analyst",
+          orgScope: { kind: "scoped", organizations, department_ids },
+          allowDrilldown: false,
+          sensitiveScopes: [],
+        });
+      const directory = async (p: Principal) =>
+        Object.fromEntries(
+          (await service.publications.getOrgDirectory(p)).departments.map((d) => [
+            d.department_id,
+            [d.department_name, d.parent_id],
+          ]),
+        );
+      const whole = await directory(ADMIN);
+      assert.equal(Object.keys(whole).length, 12);
+      assert.deepEqual(
+        Object.entries(whole).filter(([, [, parent]]) => parent),
+        [
+          ["professional_services", ["专业服务", "customer_success"]],
+          ["data", ["数据分析", "engineering"]],
+          ["design", ["用户体验", "product"]],
+        ],
+      );
+      const engineering = scoped([], ["engineering"]);
+      assert.deepEqual(await directory(engineering), {
+        engineering: ["工程研发", null],
+        data: ["数据分析", "engineering"],
+      });
+      const depts = (...department_ids: string[]): ScopedOrgScope => ({
+        kind: "scoped",
+        department_ids,
+      });
+      const asked = (p: Principal, ...org_scope: ScopedOrgScope[]) =>
+        service.queries.runAlgebraicQuery(p, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+          group_by: ["department_name"],
+          ...(org_scope.length && { org_scope }),
+        });
+      const headcount = async (p: Principal, ...org_scope: ScopedOrgScope[]) =>
+        plain(ok(await asked(p, ...org_scope)).rows).map((r) => [
+          r.department_name,
+          r.active_headcount,
+        ]);
+      const own = [
+        ["工程研发", 590],
+        ["数据分析", 164],
+      ];
+      assert.deepEqual((await headcount(engineering)).toSorted(), own.toSorted());
+      assert.deepEqual(await headcount(engineering, depts("data")), [["数据分析", 164]]);
+      // Clauses conjoin: (engineering or design) and product leaves only design, under product.
+      assert.deepEqual(
+        await headcount(ANALYST_PRODUCT_TECH, depts("engineering", "design"), depts("product")),
+        [["用户体验", 102]],
+      );
+      // A scope someone writes names only what their own directory shows.
+      const refused = await asked(engineering, depts("data", "sales"));
+      assert.ok(!refused.ok);
+      assert.deepEqual(
+        refused.diagnostics.map((d) => [d.code, d.message]),
+        [["PARAM_INVALID", "未知部门 ID「sales」"]],
+      );
+    }),
+);
+
+test(
+  "a view carries its own organization scope through saving, pinning, sharing and viewports",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, boards, db }) => {
+      const scoped = (userId: string, department_ids: string[], allowDrilldown = false) =>
+        principal(userId, {
+          role: "analyst",
+          orgScope: { kind: "scoped", organizations: [], department_ids },
+          allowDrilldown,
+          sensitiveScopes: [],
+        });
+      const depts = (...department_ids: string[]): ScopedOrgScope => ({
+        kind: "scoped",
+        department_ids,
+      });
+      const byDepartment = (payload: CrystalBoxPayload) =>
+        plain(payload.rows)
+          .map((r) => [r.department_name, r.active_headcount])
+          .toSorted();
+      const query = {
+        metrics: ["active_headcount"],
+        clock: "2026-11",
+        group_by: ["department_name"],
+      };
+      const whole = ok(await service.queries.runAlgebraicQuery(ADMIN, query));
+      const product = [depts("product")];
+      const narrowed = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, { ...query, org_scope: product }),
+      );
+      assert.deepEqual(byDepartment(narrowed), [
+        ["产品管理", byDepartment(whole).find(([name]) => name === "产品管理")![1]],
+        ["用户体验", 102],
+      ]);
+
+      // The scope is part of what was asked, never of how it is computed: same logic, other run.
+      assert.notEqual(narrowed.run_id, whole.run_id);
+      const stored = db
+        .prepare(
+          "SELECT content_key, governance_json ->> '$.logic_digest' AS logic FROM kernel_run WHERE id IN (?, ?)",
+        )
+        .all(narrowed.run_id, whole.run_id) as { content_key: string; logic: string }[];
+      assert.equal(new Set(stored.map((run) => run.logic)).size, 1);
+      assert.equal(new Set(stored.map((run) => run.content_key)).size, 2);
+      assert.equal(
+        ok(await service.queries.runAlgebraicQuery(ADMIN, { ...query, org_scope: product })).run_id,
+        narrowed.run_id,
+        "the same view under the same scope is the same content",
+      );
+
+      // What is on screen is what is saved and pinned.
+      const saved = await service.views.saveArtifact(ADMIN, {
+        run_id: narrowed.run_id,
+        visibility: "shared",
+      });
+      assert.deepEqual(saved.view_spec.org_scope, product);
+      const board = await boards.pinRun(ADMIN, {
+        artifact: { run_id: narrowed.run_id, visibility: "shared" },
+        size: { w: 6, h: 4 },
+        board: { kind: "new", title: "产品线", visibility: "shared" },
+      });
+      const [pinnedTile] = board.tiles;
+      assert.ok(pinnedTile?.kind === "artifact" && pinnedTile.available);
+      const pinned = pinnedTile.artifact;
+      assert.deepEqual(pinned.view_spec.org_scope, product);
+      const tile = { board_id: board.id, tile_id: pinnedTile.id };
+      assert.deepEqual(
+        byDepartment((await boards.runTile(ADMIN, tile)).payload),
+        byDepartment(narrowed),
+      );
+
+      // A viewport is one more clause: tile scope and viewport both hold, and neither widens.
+      const viewport = await boards.runTile(ADMIN, { ...tile, org_scope: [depts("design")] });
+      assert.deepEqual(byDepartment(viewport.payload), [["用户体验", 102]]);
+      assert.deepEqual(viewport.payload.view_spec.org_scope, [depts("product"), depts("design")]);
+      const disjoint = await boards.runTile(ADMIN, { ...tile, org_scope: [depts("engineering")] });
+      assert.deepEqual(disjoint.payload.rows, []);
+
+      // Replays never consult the viewer's directory: a scope outside it admits no rows.
+      const designer = scoped("demo_designer", ["design"]);
+      const engineer = scoped("demo_engineer", ["engineering"], true);
+      assert.deepEqual(
+        byDepartment(
+          ok(await service.queries.runArtifactCard(designer, { artifact_id: saved.id })),
+        ),
+        [["用户体验", 102]],
+      );
+      const outside = ok(
+        await service.queries.runArtifactCard(engineer, { artifact_id: saved.id }),
+      );
+      assert.deepEqual(outside.rows, []);
+      assert.deepEqual(outside.view_spec.org_scope, product);
+      assert.deepEqual((await boards.runTile(engineer, tile)).payload.rows, []);
+      // The same scope written by hand is authoring, and is held to the directory.
+      const authored = await service.queries.rerunCard(engineer, {
+        run_id: outside.run_id,
+        org_scope: product,
+      });
+      assert.ok(!authored.ok);
+      assert.equal(authored.diagnostics[0]?.message, "未知部门 ID「product」");
+
+      // Reopening and drilling read the run's own view scope, whoever holds the wider grant.
+      const reopened = await service.cards.getCrystalPayload(ADMIN, narrowed.run_id);
+      assert.deepEqual(byDepartment(reopened), byDepartment(narrowed));
+      const cleared = await service.queries.rerunCard(ADMIN, {
+        run_id: narrowed.run_id,
+        org_scope: null,
+      });
+      assert.ok(cleared.ok);
+      assert.deepEqual(byDepartment(cleared.payload), byDepartment(whole));
+    }),
+);
+
+test(
+  "a yearly or quarterly observation takes every survey wave inside it",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const answered = async (clock: string) => {
+        const result = await defineAndQuery(
+          service,
+          ADMIN,
+          {
+            title: "期内答卷数",
+            steps: [
+              {
+                id: "answers",
+                op: "survey_summarize",
+                source: "q12_survey",
+                time: "at(clock)",
+                by: [],
+                measures: { answers: { op: "count", title: "答卷数" } },
+              },
+            ],
+          },
+          clock,
+        );
+        return plain(ok(result as CardResult).rows).map((r) => r.answers);
+      };
+      const [march, september] = [await answered("2026-03"), await answered("2026-09")];
+      assert.deepEqual([march, september], [[1653], [1687]]);
+      assert.deepEqual(await answered("2026"), [1653 + 1687]);
+      assert.deepEqual(await answered("2026-Q3"), september);
+      assert.deepEqual(await answered("2026-Q2"), []);
+    }),
+);
+
+test(
+  "date columns take string range and membership filters that partition the unfiltered total",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const leavers = async (...filters: Record<string, unknown>[]) =>
+        Object.fromEntries(
+          plain(
+            ok(
+              await service.queries.runAlgebraicQuery(ADMIN, {
+                metrics: ["ytd_leavers"],
+                clock: "2026-11",
+                ...(filters.length && { filters }),
+              }),
+            ).rows,
+          ).map((row) => [row.organization_name, Number(row.total_leavers)]),
+        );
+      const month = (op: string, value: string) => ({ column: "period_month", op, value });
+      const total = await leavers();
+      const from = await leavers(month("gte", "2026-09-01"));
+      const before = await leavers(month("lt", "2026-09-01"));
+      const september = await leavers(month("eq", "2026-09-01"));
+      for (const org of Object.keys(total)) assert.equal(from[org]! + before[org]!, total[org]);
+      assert.deepEqual(total, {
+        产品与技术事业部: 107,
+        企业职能中心: 29,
+        客户解决方案事业部: 143,
+      });
+      assert.deepEqual(from, { 产品与技术事业部: 32, 企业职能中心: 9, 客户解决方案事业部: 41 });
+      assert.deepEqual(
+        await leavers(month("gte", "2026-09-01"), month("lte", "2026-09-30")),
+        september,
+      );
+      assert.deepEqual(
+        await leavers({ column: "period_month", op: "in", values: ["2026-09-01"] }),
+        september,
+      );
     }),
 );

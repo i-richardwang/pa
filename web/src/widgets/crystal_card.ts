@@ -1,0 +1,272 @@
+import type { App } from "@modelcontextprotocol/ext-apps";
+import {
+  type CardHostContext,
+  type CrystalAgentHandoff,
+  type CrystalBoxPayload,
+  CrystalBoxPayloadSchema,
+} from "@pa/kernel/protocol";
+import type { CardHost, ViewEditPatch } from "@pa/result-view";
+import { createRequestCoordinator, isAbortError } from "#/lib/request_coordinator";
+import {
+  type BrowserDownload,
+  cardArguments,
+  type CrystalActionHost,
+  crystalToolError,
+  type Delivered,
+  deliverBaseline,
+  deliverCard,
+  deliverCsv,
+  deliverDimensionValues,
+  extractErrorMessage,
+  handOffToAgent,
+  saveCsv,
+  widgetContextFrom,
+  widgetTokenFrom,
+} from "./crystal_actions.ts";
+import {
+  type ConnectHostShellHandlers,
+  createHostStore,
+  HOST_SHELL_INITIAL,
+  type HostShellState,
+  toggleFullscreen,
+} from "./host_shell.ts";
+
+export const SILENT_STATUS = "中间查询已完成（静默模式，未展开卡片）";
+export const WAITING_STATUS = "等待分析结果…";
+export const EXPORTING_NOTICE = "正在导出 CSV…";
+
+type CrystalWidgetState = HostShellState & {
+  payload: CrystalBoxPayload | null;
+  context: CardHostContext | null;
+  /** Authorizes the app tools for the card on screen; without it the card is read-only. */
+  widgetToken: string | null;
+  /** Counts the results the conversation delivered; an edit of the card on screen keeps it. */
+  delivery: number;
+  status: string;
+  error: string | null;
+  busy: boolean;
+  actionError: string | null;
+  actionNotice: string | null;
+};
+
+const CARD_RESET = {
+  context: null,
+  widgetToken: null,
+  busy: false,
+  actionError: null,
+  actionNotice: null,
+} satisfies Partial<CrystalWidgetState>;
+
+type CrystalCardApp = CrystalActionHost & Pick<App, "callServerTool" | "requestDisplayMode">;
+
+/** The card of one MCP conversation: what is on screen, and every request made for it. */
+export function createCrystalCard(
+  app: CrystalCardApp,
+  {
+    copyText,
+    download,
+  }: { copyText: (text: string) => Promise<boolean>; download: BrowserDownload },
+) {
+  const store = createHostStore<CrystalWidgetState>({
+    ...HOST_SHELL_INITIAL,
+    payload: null,
+    delivery: 0,
+    status: WAITING_STATUS,
+    error: null,
+    ...CARD_RESET,
+  });
+  const reruns = createRequestCoordinator();
+  const exports = createRequestCoordinator();
+  const handoffs = createRequestCoordinator();
+  let handingOff: ReturnType<typeof handoffs.begin> = null;
+  /** Its current handle lives as long as the card on screen, and carries the card's own reads. */
+  const cards = createRequestCoordinator();
+  let onScreen = cards.begin();
+
+  /** Puts a card, or none, on screen: whatever was asked for the previous one ends with it. */
+  function show(next: Partial<CrystalWidgetState> & Pick<CrystalWidgetState, "payload">): void {
+    for (const requests of [reruns, exports, handoffs]) requests.invalidate();
+    onScreen = cards.begin();
+    store.set({ ...CARD_RESET, ...next });
+  }
+  function fail(message: string): void {
+    show({ payload: null, error: message, status: message });
+  }
+
+  /** Calls an app tool for the card on screen; a failed delivery rejects with its message. */
+  async function callCardTool<T>(
+    name: string,
+    deliver: (result: Awaited<ReturnType<App["callServerTool"]>>) => Delivered<T>,
+    signal: AbortSignal,
+    extra?: Record<string, unknown>,
+  ): Promise<T> {
+    const { payload, widgetToken } = store.get();
+    if (!payload || !widgetToken || !onScreen) throw new Error("卡片已不在当前页面。");
+    const result = await app.callServerTool(
+      { name, arguments: cardArguments(payload.run_id, widgetToken, extra) },
+      { signal: AbortSignal.any([signal, onScreen.signal]) },
+    );
+    const delivered = deliver(result);
+    if (!delivered.ok) throw new Error(delivered.error);
+    return delivered.value;
+  }
+
+  async function rerunCard(patch: ViewEditPatch): Promise<void> {
+    const handle = reruns.begin();
+    if (!handle) return;
+    store.set({ busy: true, actionError: null, actionNotice: null });
+    try {
+      const next = await callCardTool(
+        "rerun_card",
+        (result) => {
+          const card = deliverCard(result);
+          return card.ok
+            ? {
+                ok: true,
+                value: {
+                  payload: card.value,
+                  context: widgetContextFrom(result),
+                  widgetToken: widgetTokenFrom(result),
+                },
+              }
+            : card;
+        },
+        handle.signal,
+        { ...patch },
+      );
+      if (reruns.isCurrent(handle)) show(next);
+    } catch (error) {
+      if (isAbortError(error, handle.signal) || !reruns.isCurrent(handle)) return;
+      store.set({ busy: false, actionError: extractErrorMessage(error, "无法按新条件重算卡片。") });
+    }
+  }
+
+  async function exportCsv(): Promise<void> {
+    const handle = exports.begin();
+    if (!handle) return;
+    store.set({ actionError: null, actionNotice: EXPORTING_NOTICE });
+    try {
+      const csv = await callCardTool("export_csv", deliverCsv, handle.signal);
+      if (!exports.isCurrent(handle)) return;
+      const delivery = await saveCsv(app, csv, download);
+      if (exports.isCurrent(handle))
+        store.set({
+          actionNotice:
+            delivery === "host"
+              ? `已导出 ${csv.filename}`
+              : "已请求浏览器下载，若沙盒拦截请在 PA Web 控制台导出。",
+        });
+    } catch (error) {
+      if (isAbortError(error, handle.signal) || !exports.isCurrent(handle)) return;
+      store.set({ actionNotice: null, actionError: extractErrorMessage(error, "导出 CSV 失败。") });
+    }
+  }
+
+  /** A handoff posts into the conversation, so one under way answers for every further click. */
+  async function askAgent(handoff: CrystalAgentHandoff): Promise<void> {
+    if (handingOff && handoffs.isCurrent(handingOff)) return;
+    const handle = handoffs.begin();
+    if (!handle) return;
+    handingOff = handle;
+    store.set({ actionError: null, actionNotice: null });
+    try {
+      const outcome = await handOffToAgent(app, handoff, copyText);
+      if (!handoffs.isCurrent(handle)) return;
+      store.set({
+        actionNotice:
+          outcome === "sent" ? "已将卡片上下文发送到对话" : "已复制调整上下文，可粘贴到对话中继续",
+      });
+    } catch (error) {
+      if (!handoffs.isCurrent(handle)) return;
+      store.set({ actionError: extractErrorMessage(error, "无法交给 AI 助手调整。") });
+    } finally {
+      if (handingOff === handle) handingOff = null;
+    }
+  }
+
+  const lifecycle = {
+    onTeardown: () => {
+      for (const requests of [reruns, exports, handoffs, cards]) requests.close();
+      onScreen = null;
+    },
+    // The card on screen stays readable while the conversation computes the one to replace it.
+    onToolInput: () => {
+      reruns.invalidate();
+      exports.invalidate();
+      store.set({
+        busy: true,
+        actionError: null,
+        actionNotice: null,
+        error: null,
+        status: "正在加载分析结果…",
+      });
+    },
+    onToolResult: (params) => {
+      if (params.isError) return fail(crystalToolError(params, "无法读取分析结果。"));
+      if (params._meta?.suppressed_card === true)
+        return show({ payload: null, error: null, status: SILENT_STATUS });
+      const parsed = CrystalBoxPayloadSchema.safeParse(params._meta?.payload);
+      if (!parsed.success) return fail("分析结果的数据格式无效。");
+      show({
+        payload: parsed.data,
+        context: widgetContextFrom(params),
+        widgetToken: widgetTokenFrom(params),
+        delivery: store.get().delivery + 1,
+        error: null,
+        status: "",
+      });
+    },
+    onToolCancelled: () => {
+      reruns.invalidate();
+      store.set((current) => ({
+        busy: false,
+        error: null,
+        status: "分析已取消。",
+        ...(current.payload && {
+          actionError: null,
+          actionNotice: "分析已取消，当前仍是上一次的结果。",
+        }),
+      }));
+    },
+    onConnectError: fail,
+  } satisfies ConnectHostShellHandlers;
+
+  /**
+   * The card's host inside an MCP client. Real-name drilldown belongs to the web console alone, so
+   * this host lends none of `drilldown`, `saveView`, `pinToBoard` or `crystallize`; and it lends
+   * nothing the server would refuse a card that came without its token.
+   */
+  function host(state: CrystalWidgetState): CardHost {
+    const { context } = state;
+    return {
+      ...(state.widgetToken !== null && {
+        edit: (patch: ViewEditPatch) => void rerunCard(patch),
+        listDimensionValues: async (column: string, signal: AbortSignal) =>
+          (await callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }))
+            .values,
+        compareBaseline: (signal: AbortSignal) =>
+          callCardTool("compare_baseline", deliverBaseline, signal),
+        exportCsv: () => void exportCsv(),
+      }),
+      busy: state.busy,
+      feedback: {
+        error: state.actionError,
+        notice: state.actionNotice,
+        dismiss: () => store.set({ actionError: null }),
+      },
+      dimensions: context?.dimensions,
+      orgHierarchy: context?.org_hierarchy,
+      membershipOnly: context?.membership_only,
+      orgDirectory: context?.org_directory,
+      availableMetrics: context?.available_metrics,
+      copyText,
+      handoff: (handoff) => void askAgent(handoff),
+      fullscreen: {
+        active: state.displayMode === "fullscreen",
+        toggle: state.canFullscreen ? () => void toggleFullscreen(app, store) : undefined,
+      },
+    };
+  }
+
+  return { store, lifecycle, host };
+}

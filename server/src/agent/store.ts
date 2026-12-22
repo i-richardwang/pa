@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { AgentSessionRecord, AgentTurnRecord } from "@pa/kernel/protocol";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
+
+import type { AgentSessionRecord, AgentTurnRecord } from "../protocol/agent.ts";
+import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 
 type Row = Record<string, unknown>;
 
 export interface StoredAgentSession extends AgentSessionRecord {
-  viewer_json: string | null;
+  /** The viewer the session was opened under. */
+  viewer_json: string;
 }
 
 // Silent and reference runs must pass live revalidation without reopening a card.
@@ -17,13 +19,13 @@ function decodeReferences(json: string) {
     card_ids: refs.filter((r) => typeof r === "string"),
   };
 }
-export interface StoredAgentTurn extends AgentTurnRecord {
+interface StoredAgentTurn extends AgentTurnRecord {
   card_ids: string[];
+  /** The viewer the turn ran under; the session's when the turn recorded none. */
   viewer_json: string | null;
-  /** Legacy 0010 clean-prefix marker (`0` = empty history) for rows written before 0011. */
-  context_turn_id: number | null;
-  /** Exact turn ids included in the prompt that produced this turn (`null` for pre-0011 rows). */
-  context_turn_ids: number[] | null;
+  tool_summary: string;
+  /** Exact turn ids included in the prompt that produced this turn. */
+  context_turn_ids: number[];
 }
 
 const toSession = (row: Row): AgentSessionRecord => ({
@@ -35,13 +37,9 @@ const toSession = (row: Row): AgentSessionRecord => ({
 
 const toStoredSession = (row: Row): StoredAgentSession => ({
   ...toSession(row),
-  viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
+  viewer_json: String(row.viewer_json),
 });
 
-/**
- * Agent conversation persistence, scoped to one user on every statement. Turns hold only the
- * question or answer text and the run ids they referenced; cards are re-resolved on read.
- */
 export class AgentSessionStore {
   private readonly db: SqliteDatabase;
   private readonly now: () => Date;
@@ -51,7 +49,7 @@ export class AgentSessionStore {
     this.now = now;
   }
 
-  create(userId: string, title: string, viewerJson: string | null = null): StoredAgentSession {
+  create(userId: string, title: string, viewerJson: string): StoredAgentSession {
     const at = this.now().toISOString();
     const session: StoredAgentSession = {
       id: randomUUID(),
@@ -106,14 +104,8 @@ export class AgentSessionStore {
       ...decodeReferences(String(row.run_ids_json)),
       created_at: String(row.created_at),
       viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
-      context_turn_id:
-        row.context_turn_id === null || row.context_turn_id === undefined
-          ? null
-          : Number(row.context_turn_id),
-      context_turn_ids:
-        typeof row.context_turn_ids_json === "string"
-          ? (JSON.parse(row.context_turn_ids_json) as unknown[]).map(Number)
-          : null,
+      tool_summary: String(row.tool_summary ?? ""),
+      context_turn_ids: (JSON.parse(String(row.context_turn_ids_json)) as unknown[]).map(Number),
     }));
   }
 
@@ -124,31 +116,47 @@ export class AgentSessionStore {
     role: AgentTurnRecord["role"],
     content: string,
     runIds: readonly string[],
-    viewerJson: string | null = null,
-    contextTurnIds: readonly number[] | null = null,
+    viewerJson: string,
+    contextTurnIds: readonly number[],
     presented?: ReadonlySet<string>,
+    toolSummary?: string,
   ): number {
-    const at = this.now().toISOString();
-    const row = this.db
-      .prepare(
-        "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, viewer_json, context_turn_id, context_turn_ids_json, created_at) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
-      )
-      .get(
-        role,
-        content,
-        JSON.stringify(runIds.map((id) => (presented && !presented.has(id) ? { hidden: id } : id))),
-        viewerJson,
-        contextTurnIds ? (contextTurnIds.at(-1) ?? 0) : null,
-        contextTurnIds ? JSON.stringify(contextTurnIds) : null,
-        at,
-        sessionId,
-        userId,
-      ) as Row | undefined | null;
-    if (!row) throw new Error("Agent session is not owned by the user");
-    this.db
-      .prepare("UPDATE kernel_agent_session SET updated_at = ? WHERE id = ? AND user_id = ?")
-      .run(at, sessionId, userId);
-    return Number(row.id);
+    return transaction(this.db, () => {
+      const at = this.now().toISOString();
+      const row = this.db
+        .prepare(
+          "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, viewer_json, tool_summary, context_turn_ids_json, created_at) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
+        )
+        .get(
+          role,
+          content,
+          JSON.stringify(
+            runIds.map((id) => (presented && !presented.has(id) ? { hidden: id } : id)),
+          ),
+          viewerJson,
+          toolSummary ?? null,
+          JSON.stringify(contextTurnIds),
+          at,
+          sessionId,
+          userId,
+        ) as Row | undefined | null;
+      if (!row) throw new Error("Agent session is not owned by the user");
+      this.db
+        .prepare("UPDATE kernel_agent_session SET updated_at = ? WHERE id = ? AND user_id = ?")
+        .run(at, sessionId, userId);
+      // A comparison card keeps both of its runs: the run it shows and the one it is measured against.
+      const retain =
+        this.db.prepare(`INSERT OR IGNORE INTO kernel_agent_turn_run(turn_id, run_id, comparison_id)
+ SELECT ?, id, NULL FROM kernel_run WHERE id = ? AND user_id = ?
+ UNION ALL
+ SELECT ?, c.base_run_id, c.id FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
+ UNION ALL
+ SELECT ?, c.reference_run_id, NULL FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?`);
+      const turn = Number(row.id);
+      for (const id of new Set(runIds))
+        retain.run(turn, id, userId, turn, id, userId, turn, id, userId);
+      return turn;
+    });
   }
 
   delete(userId: string, sessionId: string): boolean {

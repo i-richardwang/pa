@@ -10,7 +10,6 @@
 @theme inline {
   --shadow-login: 0 12px 40px 0 var(--shadow-color);
   --shadow-stage: 0 25px 50px -12px var(--shadow-color);
-  --font-serif: ui-serif, Georgia, "Times New Roman", "Songti SC", "Noto Serif SC", serif;
   /* 同一条 toast 更新时交替切换 odd/even 动画名，绕过浏览器不重放同名动画的行为。 */
   --animate-toast-success-odd: toast-success-odd 0.32s cubic-bezier(0.5, 1, 0.89, 1);
   --animate-toast-success-even: toast-success-even 0.32s cubic-bezier(0.5, 1, 0.89, 1);
@@ -104,30 +103,4 @@
   &::-webkit-scrollbar {
     display: none;
   }
-}
-
-/* 看板编辑态的缩放手柄与拖拽手柄（TileShell）同样在悬停时出现，粗指针设备常显。 */
-.react-grid-item > .react-resizable-handle {
-  opacity: 0;
-  transition: opacity 150ms;
-}
-
-.react-grid-item:is(:hover, :focus-within, .resizing) > .react-resizable-handle {
-  opacity: 1;
-}
-
-@media (pointer: coarse) {
-  .react-grid-item > .react-resizable-handle {
-    opacity: 1;
-  }
-}
-
-.react-grid-item > .react-resizable-handle::after {
-  border-color: var(--tertiary) !important;
-}
-
-.react-grid-item.react-grid-placeholder {
-  background: var(--blue-base);
-  opacity: 0.1;
-  border-radius: var(--radius-xl);
 }

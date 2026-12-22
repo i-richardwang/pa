@@ -3,8 +3,6 @@ import {
   AppClientError,
   errorText,
   getErrorMessage,
-  isConflictError,
-  isForbiddenError,
   isUnauthorizedError,
   normalizeAppError,
 } from "./errors.ts";
@@ -37,8 +35,7 @@ test("规范化服务端 describeError 包装结构与扁平 AppErrorPayload", (
     message: "Revision changed. Reload the document.",
   });
   expect(conflict.status).toBe(409);
-  expect(isConflictError(conflict)).toBe(true);
-  expect(isForbiddenError(conflict)).toBe(false);
+  expect(conflict.code).toBe("CONFLICT");
   expect(isUnauthorizedError(conflict)).toBe(false);
 });
 

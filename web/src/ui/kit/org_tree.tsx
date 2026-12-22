@@ -68,7 +68,7 @@ function* visibleRows(
   }
 }
 
-export type OrgTreeProps = {
+type OrgTreeProps = {
   value: OrgSelection;
   onChange: (value: OrgSelection) => void;
   directory?: OrgDirectory | null;

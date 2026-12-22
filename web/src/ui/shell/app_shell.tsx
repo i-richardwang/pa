@@ -1,5 +1,4 @@
 import { SHELL_SHORTCUTS } from "./navigation";
-import type { ThemePreference } from "@pa/result-view";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -23,9 +22,7 @@ import {
 import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
-  StageAside,
   useDetailCrumb,
-  useStageAside,
   useTitlebarActions,
   useTitlebarTabs,
 } from "./layout_chrome.tsx";
@@ -35,7 +32,7 @@ import { ShortcutsDialog } from "./view_chrome.tsx";
 
 const NAV_OPEN_KEY = "pa.nav-open";
 
-export type AppShellProps = {
+type AppShellProps = {
   user: ShellUser;
   pathname: string;
   onNavigate: (path: string) => void;
@@ -43,6 +40,7 @@ export type AppShellProps = {
   onOpenAccount?: () => void;
   onOpenKeys?: () => void;
   onOpenSettings?: () => void;
+  watermark?: string;
   paletteSources?: PaletteSources;
   onPaletteOpenChange?: (open: boolean) => void;
   onPaletteSelect?: (item: PaletteItem) => void;
@@ -50,8 +48,6 @@ export type AppShellProps = {
   title?: string;
   listChrome?: boolean;
   defaultSidebarOpen?: boolean;
-  theme?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
   children: React.ReactNode;
 };
 
@@ -63,6 +59,7 @@ export function AppShell({
   onOpenAccount,
   onOpenKeys,
   onOpenSettings,
+  watermark,
   paletteSources,
   onPaletteOpenChange,
   onPaletteSelect,
@@ -70,8 +67,6 @@ export function AppShell({
   title,
   listChrome = false,
   defaultSidebarOpen = true,
-  theme,
-  onThemeChange,
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
@@ -129,7 +124,7 @@ export function AppShell({
         (item) =>
           item.key === event.key.toLowerCase() &&
           item.primaryModifier === primaryModifier &&
-          (primaryModifier || !event.altKey) &&
+          (primaryModifier ? !event.shiftKey : !event.altKey) &&
           (item.withinEditable || !isEditableTarget(event.target)),
       );
       if (!shortcut) return;
@@ -139,7 +134,6 @@ export function AppShell({
           setPaletteOpen(!paletteOpen);
           break;
         case "toggle_sidebar":
-        case "toggle_sidebar_mod":
           setSidebarOpen(!sidebarOpen);
           break;
         case "shortcuts_help":
@@ -162,6 +156,8 @@ export function AppShell({
       >
         <AppSidebar
           groups={resolvedGroups}
+          recent={paletteSources?.boards?.slice(0, 4)}
+          watermark={watermark}
           onNavigate={onNavigate}
           onOpenAccount={onOpenAccount}
           onOpenKeys={onOpenKeys}
@@ -169,12 +165,10 @@ export function AppShell({
           onOpenSettings={onOpenSettings}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onSignOut={onSignOut}
-          onThemeChange={onThemeChange}
           pathname={pathname}
-          theme={theme}
           user={user}
         />
-        <SidebarInset className="min-h-0">
+        <SidebarInset className="min-h-0 bg-app-background">
           <MainColumn
             listChrome={listChrome}
             onNavigate={onNavigate}
@@ -204,7 +198,6 @@ export function AppShell({
   );
 }
 
-// 保持外层结构稳定，避免右栏显隐时左列重挂并重置工作台状态。
 function MainColumn({
   sidebarOpen,
   listChrome,
@@ -222,8 +215,6 @@ function MainColumn({
   onOpenSearch: () => void;
   children: React.ReactNode;
 }): React.ReactElement {
-  const stageAside = useStageAside();
-
   return (
     <div className="flex min-h-0 flex-1 flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -243,7 +234,6 @@ function MainColumn({
           <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>
         </div>
       </div>
-      <StageAside aside={stageAside} />
     </div>
   );
 }

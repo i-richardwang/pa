@@ -2,7 +2,6 @@
 /* 须使用可变字重包，静态字重会将令牌中的 420/450/520 取整为 400/500 */
 @import "@fontsource-variable/inter/wght.css";
 @import "@pa/result-view/tokens.css";
-@import "@pa/result-view/view.css";
 
 /* packages/result-view 在本目录外，须显式声明 @source 才能生成其中用到的 Tailwind 类 */
 @source "../../../packages/result-view/src";

@@ -3,18 +3,16 @@ import { after, describe, test } from "node:test";
 import {
   crystallize,
   diffUnits,
-  executeUnit,
-  fork,
-  KernelError,
-  narrateGraph,
-  typeCheck,
   unfold,
   UnitRegistry,
-  verifyAssertions,
-  type AnalysisUnit,
-  type ClockSpec,
   type ValidationContext,
-} from "../src/index.ts";
+} from "../src/engine/lifecycle.ts";
+import { executeUnit, verifyAssertions } from "../src/engine/executor.ts";
+import { KernelError } from "../src/protocol/types.ts";
+import { narrateGraph } from "../src/engine/narrator.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
 import {
   buildFixture,
   col,
@@ -304,42 +302,27 @@ describe("unfold", () => {
     const steps = narrateGraph(ok.checked).steps;
     assert.ok(steps.some((s) => s.startsWith("调用官方认证口径《晋升人员保留率 v1》")));
     assert.ok(
-      steps.some((s) =>
-        s.startsWith(
-          "  · 【晋升队列】读取「晋升记录」：取2025 年所在年初至2025 年所在年末期间的记录",
-        ),
-      ),
+      steps.some((s) => s.startsWith("  · 【晋升队列】读取「晋升记录」：取2025 年全年的记录")),
     );
   });
 });
 
-describe("fork and diffUnits", () => {
+describe("diffUnits", () => {
   const registry = new UnitRegistry();
   const certified = registry.register(ytdTurnoverUnit());
 
-  test("produces a derived personal unit with lineage and patch summaries", () => {
-    const derived = fork(
-      certified.id,
-      [
-        {
-          kind: "insert_filter",
-          after: "leaves",
-          id: "org_a_only",
-          predicate: eq(col("org_name"), lit("Org A")),
-        },
-      ],
-      registry,
-      { id: "ytd_org_a", title: "A 组织 YTD 主动离职率" },
-    );
-    assert.equal(derived.status, "derived");
-    assert.equal(derived.space, "personal");
-    assert.deepEqual(derived.lineage, {
-      parent_id: "ytd_voluntary_turnover_rate",
-      parent_version: "1",
-      patch_summary: ["在「leaves」后新增筛选：「org_name」 等于 “Org A”"],
+  test("diff groups a filter with its rewired consumers", () => {
+    const derived = structuredClone(certified);
+    const at = derived.nodes.findIndex((n) => n.id === "voluntary");
+    const voluntary = derived.nodes[at]!;
+    assert.ok(voluntary.op === "filter");
+    voluntary.input = "org_a_only";
+    derived.nodes.splice(at, 0, {
+      id: "org_a_only",
+      op: "filter",
+      input: "leaves",
+      predicate: eq(col("org_name"), lit("Org A")),
     });
-    const voluntary = derived.nodes.find((n) => n.id === "voluntary");
-    assert.ok(voluntary?.op === "filter" && voluntary.input === "org_a_only");
     const diff = diffUnits(certified, derived, registry);
     assert.deepEqual(
       diff.entries.map((e) => [e.change, e.category, e.node_id]),
@@ -358,31 +341,23 @@ describe("fork and diffUnits", () => {
       space: "certified",
       params: [{ name: "min_level", type: "number", title: "最低层级", default: 1 }],
     });
-    const derived = fork(
-      parent.id,
-      [
-        {
-          kind: "add_measure",
-          node: "depth",
-          name: "min_depth",
-          measure: { op: "min", column: "management_level" },
-        },
-        { kind: "set_group_by", node: "enps_counts", group_by: ["org_name"] },
-        { kind: "set_org_attribution", node: "health", org_attribution: { mode: "right" } },
-        {
-          kind: "insert_derive",
-          after: "health",
-          id: "flagged",
-          columns: {
-            big: { expr: { kind: "binary", op: "gt", left: col("headcount"), right: lit(25) } },
-          },
-        },
-        { kind: "replace_param", param: "min_level", default: 2 },
-      ],
-      registry,
-      { id: "health_variant", title: "组织健康度变体", space: "project" },
-    );
-    assert.equal(derived.space, "project");
+    const derived = structuredClone(parent);
+    derived.params[0]!.default = 2;
+    for (const n of derived.nodes) {
+      if (n.id === "depth" && n.op === "aggregate")
+        n.measures.min_depth = { op: "min", column: "management_level" };
+      if (n.id === "enps_counts" && n.op === "survey_summarize") n.group_by = ["org_name"];
+      if (n.id === "health" && n.op === "join") n.org_attribution = { mode: "right" };
+    }
+    derived.nodes.push({
+      id: "flagged",
+      op: "derive",
+      input: "health",
+      columns: {
+        big: { expr: { kind: "binary", op: "gt", left: col("headcount"), right: lit(25) } },
+      },
+    });
+    derived.output = "flagged";
     const diff = diffUnits(parent, derived, registry);
     assert.deepEqual(
       diff.entries.map((e) => [e.change, e.category, e.node_id]),
@@ -398,37 +373,8 @@ describe("fork and diffUnits", () => {
     assert.ok(diff.summary.endsWith(`（其余 ${parent.nodes.length - 3} 步口径与官方完全一致）`));
   });
 
-  test("rejects invalid patches and non-certified parents", () => {
-    assert.deepEqual(
-      errorCodes(() =>
-        fork(certified.id, [{ kind: "set_group_by", node: "nope", group_by: [] }], registry, {
-          id: "x",
-          title: "x",
-        }),
-      ),
-      ["LIFECYCLE_INVALID"],
-    );
-    assert.deepEqual(
-      errorCodes(() =>
-        fork(
-          certified.id,
-          [{ kind: "insert_filter", after: "leaves", id: "voluntary", predicate: lit(true) }],
-          registry,
-          { id: "x", title: "x" },
-        ),
-      ),
-      ["LIFECYCLE_INVALID"],
-    );
-    const drafts = new UnitRegistry();
-    drafts.register(promotedRetentionDraft());
-    assert.deepEqual(
-      errorCodes(() => fork("promoted_retention", [], drafts, { id: "x", title: "x" })),
-      ["LIFECYCLE_INVALID"],
-    );
-  });
-
   test("identical units diff to an unchanged summary", () => {
-    const same = fork(certified.id, [], registry, { id: "copy", title: "副本" });
+    const same = structuredClone(certified);
     const diff = diffUnits(certified, same, registry);
     assert.deepEqual(diff.entries, []);
     assert.equal(diff.summary, "基于《YTD主动离职率 v1》派生 · 口径与官方完全一致");
@@ -454,7 +400,7 @@ describe("narrateGraph", () => {
     assert.equal(report.steps[0], "观察时点：2026-09");
     assert.equal(
       report.steps[1],
-      "读取「员工月末快照」：取观察时点当期的记录；默认纳入规则：「员工类型」 等于 “regular”；按查看者权限限定为部门子树 /1/10/；个人标识已在读取边界做会话级不可逆假名化，仅用于关联、去重与计数；实名字段已按权限移除",
+      "读取「员工月末快照」：取观察月末的记录；默认纳入规则：「员工类型」 等于 “regular”；按查看者权限限定为部门 10 及其下级；个人标识已在读取边界做会话级不可逆假名化，仅用于关联、去重与计数；实名字段已按权限移除",
     );
     assert.ok(
       report.steps.includes(
@@ -462,11 +408,9 @@ describe("narrateGraph", () => {
       ),
     );
     assert.ok(
-      report.steps.includes(
-        "计算字段：「eNPS」= （（「推荐者」 - 「贬损者」） × 100） ÷ 「答卷数」",
-      ),
+      report.steps.includes("计算字段：「eNPS」= （「推荐者」 - 「贬损者」） × 100 ÷ 「答卷数」"),
     );
-    assert.ok(report.steps.includes("隐私保护：支持样本数少于 5 的单元格自动隐藏"));
+    assert.ok(report.steps.includes("小样本保护：支持样本数少于 5 的单元格自动隐藏"));
     assert.deepEqual(report.effective_dates, {
       观察时点: "2026-09",
       数据版本: "20261215T080000Z",

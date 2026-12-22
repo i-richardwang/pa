@@ -1,60 +1,54 @@
-import {
-  agentHandoff,
-  type CrystalAgentHandoff,
-  type CrystalBoxPayload,
-  type OrgScope,
-  type ResolvedPins,
-  type ViewFilter,
-} from "@pa/kernel/protocol";
+import { agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { ResolvedPins } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
-  BookmarkPlusIcon,
   ChevronDownIcon,
-  LayoutDashboardIcon,
   LayoutGridIcon,
   LockIcon,
   MessageSquareIcon,
   PlayIcon,
   RefreshCwIcon,
-  ShieldCheckIcon,
   SparklesIcon,
 } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
+import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
+  certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
+  orgDirectoryQueryOptions,
   sessionQueryOptions,
   studioContextQueryOptions,
-  useRerunCardMutation,
-  useRunArtifactMutation,
-  useRunUnitMutation,
-  useRunViewMutation,
-  workspaceQueryOptions,
+  useOpenCardMutation,
 } from "#/queries";
+import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
+import { LiveCard } from "#/shared/LiveCard";
 import {
   Alert,
   AlertTitle,
   Badge,
   Button,
+  ListControlCategory,
   Popover,
   PopoverPopup,
   PopoverTrigger,
   toastManager,
 } from "#/ui/index";
 import { AgentChatPanel } from "./AgentChatPanel";
-import { CrystallizeDialog } from "./CrystallizeDialog";
-import { activeGroupBy, resolveDimensionTitle, upsertViewFilter } from "./dimension_catalog";
-import { LiveCard } from "./LiveCard";
 import { PinToBoardDialog } from "./PinToBoardDialog";
 import { QuickLauncher } from "./QuickLauncher";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
-import { type DrillStep, StudioScopeBar } from "./StudioScopeBar";
 import {
+  cardLaunch,
   crystallizeAssistPrompt,
-  parseMetricsParam,
+  inheritableOrgScope,
   resolvedPinsBadge,
   type StudioSearch,
+  type StudioTarget,
+  studioTarget,
+  targetKey,
+  targetSearch,
 } from "./studio_model";
 
 const PIN_MODE_LABEL: Record<string, string> = {
@@ -68,11 +62,11 @@ const PIN_MODE_LABEL: Record<string, string> = {
 
 const FORK_PROMPT = "请基于这张官方指标派生一个新分析：";
 
-function PinsLine({ pins, stage }: { pins: ResolvedPins; stage: CrystalBoxPayload }): ReactElement {
-  const badge = resolvedPinsBadge(pins, stage);
-  const metricCount = stage.view_spec?.metrics.length ?? 0;
+function PinsLine({ pins, card }: { pins: ResolvedPins; card: CrystalBoxPayload }): ReactElement {
+  const badge = resolvedPinsBadge(pins, card);
+  const metricCount = card.view_spec.metrics.length;
   const logicDetail =
-    metricCount > 1 ? `${metricCount} 项指标` : `${stage.title} v${pins.logic.unit_version}`;
+    metricCount > 1 ? `${metricCount} 项指标` : `${card.title} v${pins.logic.unit_version}`;
   return (
     <Popover>
       <PopoverTrigger
@@ -116,334 +110,163 @@ function PinsLine({ pins, stage }: { pins: ResolvedPins; stage: CrystalBoxPayloa
   );
 }
 
-/**
- * 探索页: seamless combination of self-service exploration (official preset views, atomic metrics,
- * multi-metric composition, OrgTree & dimension filters) and built-in Agent chat.
- */
+/** One card Studio has shown. Cards edited from one another share a `lineage`. */
+type Entry = {
+  card: CrystalBoxPayload;
+  pins: ResolvedPins | null;
+  lineage: number;
+};
+
+const HISTORY_LIMIT = 30;
+
 export function StudioPage({
   search,
   onSearchChange,
   onOpenBoard,
 }: {
   search: StudioSearch;
-  onSearchChange: (next: StudioSearch) => void;
+  onSearchChange: (update: (current: StudioSearch) => StudioSearch) => void;
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
   const context = useQuery(studioContextQueryOptions);
   const session = useQuery(sessionQueryOptions);
+  const units = useQuery(certifiedUnitsQueryOptions);
   const officialViews = useQuery(officialViewsQueryOptions);
-  const workspace = useQuery(workspaceQueryOptions);
+  const orgDirectory = useQuery(orgDirectoryQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
   const agentEnabled = context.data?.agent_enabled ?? false;
   const contextReady = context.data !== undefined;
+  const open = useOpenCardMutation();
+  const [launches] = useState(createRequestCoordinator);
 
-  const runUnit = useRunUnitMutation();
-  const runView = useRunViewMutation();
-  const runArtifact = useRunArtifactMutation();
-  const rerunCard = useRerunCardMutation();
+  // The page is its history: the card on screen is the entry at `index`.
+  const [history, setHistory] = useState<{ entries: Entry[]; index: number }>({
+    entries: [],
+    index: -1,
+  });
+  const current = history.entries[history.index];
+  const card = current?.card;
+  const lineages = useRef(0);
+  /** Key of the target on screen, so that the page's own address changes launch nothing. */
+  const shown = useRef<string | null>(null);
 
+  const target = studioTarget(search);
   const [sidebarTab, setSidebarTab] = useState<"chat" | "catalog">(() =>
-    search.view || search.unit || search.metrics || search.artifact ? "catalog" : "chat",
+    target && target.kind !== "run" && target.kind !== "fork" ? "catalog" : "chat",
   );
-  const [orgOverride, setOrgOverride] = useState<OrgScope | null>(null);
-  const orgOverrideRef = useRef<OrgScope | null>(null);
-  orgOverrideRef.current = orgOverride;
-  const activeUrlKeyRef = useRef<string | null>(null);
-
-  const [stage, setStage] = useState<CrystalBoxPayload | null>(null);
-  const [pins, setPins] = useState<ResolvedPins | null>(null);
-  const [drillTrail, setDrillTrail] = useState<DrillStep[]>([]);
-  const [handoff, setHandoff] = useState<CrystalAgentHandoff | null>(null);
+  const [detached, setDetached] = useState(false);
+  const [focusKey, setFocusKey] = useState(0);
   const [draft, setDraft] = useState("");
-  const [saveOpen, setSaveOpen] = useState(false);
-  const [pinBoardOpen, setPinBoardOpen] = useState(false);
-  const [crystallizeOpen, setCrystallizeOpen] = useState(false);
-  const [launching, setLaunching] = useState<string | null>(null);
-  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"save" | "board" | "crystallize" | null>(null);
+  const handoff = card && !detached ? agentHandoff(card) : null;
 
-  const showCard = useCallback(
-    (payload: CrystalBoxPayload, resolved: ResolvedPins | null = null, preserveDrill = false) => {
-      setStage(payload);
-      setPins(resolved);
-      if (!preserveDrill) setDrillTrail([]);
-    },
-    [],
-  );
-
-  const { mutate: mutateUnit } = runUnit;
-  const { mutate: mutateView } = runView;
-  const { mutate: mutateArtifact } = runArtifact;
-  const { mutate: mutateRerun } = rerunCard;
-
-  const launchUnit = useCallback(
-    (unitId: string, onRun?: (payload: CrystalBoxPayload) => void, syncUrl = false) => {
-      if (syncUrl) {
-        activeUrlKeyRef.current = `unit:${unitId}`;
-        onSearchChange({ unit: unitId });
-      }
-      setLaunching(unitId);
-      setLaunchError(null);
-      const override = orgOverrideRef.current;
-      mutateUnit(
-        {
-          unit_id: unitId,
-          ...(override?.kind === "scoped" && { org_override: override }),
-        },
-        {
-          onSuccess: (payload) => {
-            showCard(payload);
-            onRun?.(payload);
-          },
-          onError: (error) => setLaunchError(errorText(error) ?? "运行官方指标失败"),
-          onSettled: () => setLaunching(null),
-        },
-      );
-    },
-    [mutateUnit, onSearchChange, showCard],
-  );
-
-  const launchView = useCallback(
-    (viewId: string, syncUrl = false) => {
-      if (syncUrl) {
-        activeUrlKeyRef.current = `view:${viewId}`;
-        onSearchChange({ view: viewId });
-      }
-      setLaunching(viewId);
-      setLaunchError(null);
-      const override = orgOverrideRef.current;
-      mutateView(
-        {
-          view_id: viewId,
-          ...(override?.kind === "scoped" && { org_override: override }),
-        },
-        {
-          onSuccess: (payload) => showCard(payload),
-          onError: (error) => setLaunchError(errorText(error) ?? "运行官方视图失败"),
-          onSettled: () => setLaunching(null),
-        },
-      );
-    },
-    [mutateView, onSearchChange, showCard],
-  );
-
-  const composeMetrics = useCallback(
-    (unitIds: string[], syncUrl = false) => {
-      if (unitIds.length === 0) return;
-      if (unitIds.length === 1) {
-        launchUnit(unitIds[0]!, undefined, syncUrl);
-        return;
-      }
-      if (syncUrl) {
-        const joined = unitIds.join(",");
-        activeUrlKeyRef.current = `metrics:${joined}`;
-        onSearchChange({ metrics: joined });
-      }
-      setLaunching("compose");
-      setLaunchError(null);
-      const override = orgOverrideRef.current;
-      mutateView(
-        {
-          metrics: unitIds.map((unit_id) => ({ unit_id })),
-          ...(override?.kind === "scoped" && { org_override: override }),
-        },
-        {
-          onSuccess: (payload) => showCard(payload),
-          onError: (error) => setLaunchError(errorText(error) ?? "组合多指标视图失败"),
-          onSettled: () => setLaunching(null),
-        },
-      );
-    },
-    [launchUnit, mutateView, onSearchChange, showCard],
-  );
-
-  const launchArtifact = useCallback(
-    (artifactId: string, syncUrl = false) => {
-      if (syncUrl) {
-        activeUrlKeyRef.current = `artifact:${artifactId}`;
-        onSearchChange({ artifact: artifactId });
-      }
-      setLaunching(artifactId);
-      setLaunchError(null);
-      const override = orgOverrideRef.current;
-      mutateArtifact(
-        {
-          artifact_id: artifactId,
-          ...(override?.kind === "scoped" && { org_override: override }),
-        },
-        {
-          onSuccess: (result) => showCard(result.payload, result.resolved_pins),
-          onError: (error) => setLaunchError(errorText(error) ?? "打开已存视图失败"),
-          onSettled: () => setLaunching(null),
-        },
-      );
-    },
-    [mutateArtifact, onSearchChange, showCard],
-  );
-
-  useEffect(() => {
-    if (!search.view) return;
-    if (activeUrlKeyRef.current === `view:${search.view}`) {
-      activeUrlKeyRef.current = null;
-      return;
-    }
-    setSidebarTab("catalog");
-    launchView(search.view);
-  }, [search.view, launchView]);
-
-  useEffect(() => {
-    const ids = parseMetricsParam(search.metrics);
-    if (ids.length === 0) return;
-    if (activeUrlKeyRef.current === `metrics:${search.metrics}`) {
-      activeUrlKeyRef.current = null;
-      return;
-    }
-    setSidebarTab("catalog");
-    composeMetrics(ids);
-  }, [search.metrics, composeMetrics]);
-
-  useEffect(() => {
-    if (!search.unit) return;
-    if (activeUrlKeyRef.current === `unit:${search.unit}`) {
-      activeUrlKeyRef.current = null;
-      return;
-    }
-    setSidebarTab("catalog");
-    launchUnit(search.unit);
-  }, [search.unit, launchUnit]);
-
-  useEffect(() => {
-    if (!search.fork || !contextReady) return;
-    launchUnit(search.fork, (payload) => {
-      if (!agentEnabled) return;
-      setSidebarTab("chat");
-      setHandoff(agentHandoff(payload));
-      setDraft(FORK_PROMPT);
+  function address(next: StudioTarget): void {
+    shown.current = targetKey(next);
+    onSearchChange((prev) => targetSearch(next, prev.session));
+  }
+  function show(entry: Entry): void {
+    setDetached(false);
+    setHistory((h) => {
+      const entries = [...h.entries.slice(0, h.index + 1), entry].slice(-HISTORY_LIMIT);
+      return { entries, index: entries.length - 1 };
     });
-  }, [search.fork, contextReady, agentEnabled, launchUnit]);
+  }
+  /** Whatever else comes on screen abandons the launch in flight, whose answer is then dropped. */
+  function abandonLaunch(): void {
+    launches.invalidate();
+    open.reset();
+  }
+  /** Shows a card as the newest entry and points the address at its run. */
+  function record(entry: Omit<Entry, "lineage">, lineage = ++lineages.current): void {
+    abandonLaunch();
+    show({ ...entry, lineage });
+    address({ kind: "run", id: entry.card.run_id });
+  }
+  function launch(next: StudioTarget, then?: () => void): void {
+    const handle = launches.begin();
+    if (!handle) return;
+    open.mutate(
+      {
+        launch: cardLaunch(next, inheritableOrgScope(card?.view_spec.org_scope, orgDirectory.data)),
+        signal: handle.signal,
+      },
+      {
+        onSuccess: ({ payload, pins }) => {
+          if (!launches.isCurrent(handle)) return;
+          show({ card: payload, pins, lineage: ++lineages.current });
+          then?.();
+        },
+      },
+    );
+  }
+  function start(next: StudioTarget): void {
+    address(next);
+    launch(next);
+  }
+  function go(index: number): void {
+    const entry = history.entries[index];
+    if (!entry) return;
+    abandonLaunch();
+    setDetached(false);
+    setHistory({ ...history, index });
+    address({ kind: "run", id: entry.card.run_id });
+  }
+  function focusChat(): void {
+    setDetached(false);
+    setFocusKey((k) => k + 1);
+    setSidebarTab("chat");
+  }
 
-  useEffect(() => {
-    if (!search.artifact) return;
-    if (activeUrlKeyRef.current === `artifact:${search.artifact}`) {
-      activeUrlKeyRef.current = null;
+  // An address the page did not write itself (a link, the launcher of another page, the browser's
+  // history) names a target to open.
+  const followAddress = useRef<(key: string | null, ready: boolean) => void>(() => {});
+  followAddress.current = (key, ready) => {
+    if (!target || key === shown.current) return;
+    if (target.kind === "fork" && !ready) return;
+    shown.current = key;
+    if (target.kind === "fork") {
+      launch(target, () => {
+        if (!agentEnabled) return;
+        setSidebarTab("chat");
+        setDraft(FORK_PROMPT);
+      });
       return;
     }
-    setSidebarTab("catalog");
-    launchArtifact(search.artifact);
-  }, [search.artifact, launchArtifact]);
+    if (target.kind !== "run") setSidebarTab("catalog");
+    launch(target);
+  };
+  const addressKey = target ? targetKey(target) : null;
+  useEffect(() => followAddress.current(addressKey, contextReady), [addressKey, contextReady]);
+  // Leaving the page abandons its launch and forgets the target, so that a remount opens it again.
+  useEffect(
+    () => () => {
+      launches.invalidate();
+      shown.current = null;
+    },
+    [launches],
+  );
 
   useEffect(() => {
     if (search.session) setSidebarTab("chat");
   }, [search.session]);
 
-  function handleOrgOverrideChange(next: OrgScope | null): void {
-    setOrgOverride(next);
-    orgOverrideRef.current = next;
-    if (!stage) return;
-    setLaunchError(null);
-    mutateRerun(
-      {
-        run_id: stage.run_id,
-        org_override: next ?? { kind: "all" },
-      },
-      {
-        onSuccess: (payload) => showCard(payload, pins, true),
-        onError: (error) => setLaunchError(errorText(error) ?? "按组织范围重算失败"),
-      },
-    );
-  }
-
-  function handleFiltersChange(filters: ViewFilter[]): void {
-    if (!stage) return;
-    setLaunchError(null);
-    mutateRerun(
-      {
-        run_id: stage.run_id,
-        filters,
-        ...(orgOverride?.kind === "scoped" && { org_override: orgOverride }),
-      },
-      {
-        onSuccess: (payload) => showCard(payload, pins, true),
-        onError: (error) => setLaunchError(errorText(error) ?? "应用维度筛选失败"),
-      },
-    );
-  }
-
-  function handleDrillGroup(info: {
-    columnKey: string;
-    value: string;
-    nextKey: string;
-    nextTitle: string;
-  }): void {
-    if (!stage) return;
-    const prevGroupBy = activeGroupBy(stage);
-    const prevFilters = stage.view_spec?.filters ?? [];
-    const nextGroupBy = prevGroupBy.map((k) => (k === info.columnKey ? info.nextKey : k));
-    const nextFilters = upsertViewFilter(prevFilters, info.columnKey, [info.value]);
-    const fromTitle = resolveDimensionTitle(info.columnKey, workspace.data?.sources ?? []);
-    setLaunchError(null);
-    mutateRerun(
-      {
-        run_id: stage.run_id,
-        group_by: nextGroupBy,
-        filters: nextFilters,
-        ...(orgOverride?.kind === "scoped" && { org_override: orgOverride }),
-      },
-      {
-        onSuccess: (payload) => {
-          setDrillTrail((prev) => [
-            ...prev,
-            {
-              fromColumn: info.columnKey,
-              fromTitle,
-              value: info.value,
-              toTitle: info.nextTitle,
-              prevGroupBy,
-              prevFilters,
-            },
-          ]);
-          showCard(payload, pins, true);
-        },
-        onError: (error) => setLaunchError(errorText(error) ?? "下钻查看下级部门失败"),
-      },
-    );
-  }
-
-  function handleDrillBack(): void {
-    const last = drillTrail.at(-1);
-    if (!stage || !last) return;
-    setLaunchError(null);
-    mutateRerun(
-      {
-        run_id: stage.run_id,
-        group_by: last.prevGroupBy,
-        filters: last.prevFilters,
-        ...(orgOverride?.kind === "scoped" && { org_override: orgOverride }),
-      },
-      {
-        onSuccess: (payload) => {
-          setDrillTrail((prev) => prev.slice(0, -1));
-          showCard(payload, pins, true);
-        },
-        onError: (error) => setLaunchError(errorText(error) ?? "返回上级维度失败"),
-      },
-    );
-  }
-
-  function askAgent(next: CrystalAgentHandoff): void {
-    if (!agentEnabled) {
-      toastManager.add({ type: "info", title: "未配置内置智能体，无法在探索页内追问" });
-      return;
-    }
-    setHandoff(next);
-    setSidebarTab("chat");
-  }
-
   const showChat = agentEnabled && sidebarTab === "chat";
-  const stageBusy = launching !== null || rerunCard.isPending;
+  const launching = open.isPending ? open.variables.launch : undefined;
+  const launchingId = !launching
+    ? null
+    : launching.kind === "run"
+      ? launching.run_id
+      : launching.kind === "artifact"
+        ? launching.input.artifact_id
+        : (launching.input.from ??
+          (launching.input.metrics?.length === 1 && typeof launching.input.metrics[0] === "string"
+            ? launching.input.metrics[0]
+            : "compose"));
+  const launchError = open.error ? (errorText(open.error) ?? "无法打开视图") : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
-      <aside className="flex min-h-80 flex-col overflow-hidden rounded-xl border border-trans-10 bg-surface-primary lg:h-full lg:w-96 lg:shrink-0">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 bg-app-background p-3 lg:flex-row lg:p-5">
+      <aside className="flex min-h-80 flex-col overflow-hidden rounded-xl border border-trans-10 bg-surface-primary lg:h-full lg:w-80 lg:shrink-0">
         {context.isPending ? (
           <LoadingMark className="py-16" />
         ) : (
@@ -489,92 +312,104 @@ export function StudioPage({
               <div className={showChat ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
                 <AgentChatPanel
                   draft={draft}
+                  focusKey={focusKey}
                   handoff={handoff}
-                  onCard={(payload) => showCard(payload)}
+                  onCard={(payload) => record({ card: payload, pins: null })}
                   onDraftChange={setDraft}
-                  onHandoffClear={() => setHandoff(null)}
-                  onSessionChange={(id) => onSearchChange(id ? { session: id } : {})}
+                  onHandoffClear={() => setDetached(true)}
+                  onRestore={card ? () => setDetached(false) : undefined}
+                  onSessionChange={(id) => onSearchChange((prev) => ({ ...prev, session: id }))}
                   sessionId={search.session}
+                  titles={[...(officialViews.data ?? []), ...(units.data ?? [])].map(
+                    (v) => v.title,
+                  )}
                 />
               </div>
             ) : null}
 
             <div className={!showChat ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               <QuickLauncher
-                onComposeMetrics={(ids) => composeMetrics(ids, true)}
-                onRun={(unitId) => launchUnit(unitId, undefined, true)}
-                onRunArtifact={(artifactId) => launchArtifact(artifactId, true)}
-                onRunView={(viewId) => launchView(viewId, true)}
-                runningId={launching}
+                onComposeMetrics={(ids) =>
+                  start(ids.length === 1 ? { kind: "unit", id: ids[0]! } : { kind: "metrics", ids })
+                }
+                onRun={(id) => start({ kind: "unit", id })}
+                onRunArtifact={(id) => start({ kind: "artifact", id })}
+                onRunView={(id) => start({ kind: "view", id })}
+                runningId={launchingId}
               />
             </div>
           </>
         )}
       </aside>
 
-      <main
-        aria-label="卡片舞台"
+      <section
+        aria-label="探索结果"
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto"
       >
-        {stage || orgOverride ? (
-          <StudioScopeBar
-            busy={stageBusy}
-            drillTrail={drillTrail}
-            onDrillBack={handleDrillBack}
-            onFiltersChange={handleFiltersChange}
-            onOrgOverrideChange={handleOrgOverrideChange}
-            orgOverride={orgOverride}
-            payload={stage}
-          />
+        {current ? (
+          <div className="flex flex-wrap items-center gap-1 text-xs text-secondary">
+            <Button
+              disabled={history.index <= 0}
+              onClick={() => go(history.index - 1)}
+              size="xs"
+              variant="tertiary"
+            >
+              后退
+            </Button>
+            <Button
+              disabled={history.index + 1 >= history.entries.length}
+              onClick={() => go(history.index + 1)}
+              size="xs"
+              variant="tertiary"
+            >
+              前进
+            </Button>
+            <ListControlCategory
+              aria-label="探索历史"
+              onValueChange={(v) => go(+v)}
+              options={history.entries.map((entry, i) => ({
+                value: String(i),
+                label: [i + 1, entry.card.title, entry.card.meta.clock_points.at(-1)].join(" · "),
+              }))}
+              value={String(history.index)}
+            />
+            {current.pins ? (
+              <span className="ml-auto">
+                <PinsLine card={current.card} pins={current.pins} />
+              </span>
+            ) : null}
+          </div>
         ) : null}
-
         {launchError ? (
           <Alert variant="error">
             <AlertTitle>{launchError}</AlertTitle>
           </Alert>
         ) : null}
-        {launching && !stage ? <LoadingMark className="py-24" /> : null}
-        {stage ? (
+        {open.isPending && !current ? <LoadingMark className="py-24" /> : null}
+        {current ? (
           <LiveCard
-            busyExternal={stageBusy}
-            footer={
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {pins ? <PinsLine pins={pins} stage={stage} /> : <span />}
-                <div className="flex items-center gap-2">
-                  <Button onClick={() => setPinBoardOpen(true)} size="xs" variant="secondary">
-                    <LayoutDashboardIcon aria-hidden="true" />
-                    添加到看板
-                  </Button>
-                  <Button onClick={() => setSaveOpen(true)} size="xs" variant="secondary">
-                    <BookmarkPlusIcon aria-hidden="true" />
-                    存为视图
-                  </Button>
-                  {isAdmin && stage.trust_badge !== "certified" ? (
-                    <Button onClick={() => setCrystallizeOpen(true)} size="xs" variant="secondary">
-                      <ShieldCheckIcon aria-hidden="true" />
-                      沉淀为官方指标
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
+            busy={open.isPending}
+            key={current.lineage}
+            onAskAgent={
+              agentEnabled
+                ? focusChat
+                : () =>
+                    toastManager.add({
+                      type: "info",
+                      title: "未配置内置 AI 助手，无法在探索页内追问",
+                    })
             }
-            key={stage.run_id}
-            onAskAgent={agentEnabled ? askAgent : undefined}
-            onDrillGroup={handleDrillGroup}
-            onPayloadChange={(payload) => {
-              setStage(payload);
-              setDrillTrail((prev) =>
-                prev.filter((step) =>
-                  (payload.view_spec?.filters ?? []).some(
-                    (f) => f.column === step.fromColumn && f.op === "eq" && f.value === step.value,
-                  ),
-                ),
-              );
-            }}
-            orgOverride={orgOverride ?? undefined}
-            payload={stage}
+            onCrystallize={
+              isAdmin && current.card.trust_badge !== "certified"
+                ? () => setDialog("crystallize")
+                : undefined
+            }
+            onPayloadChange={(next) => record({ card: next, pins: current.pins }, current.lineage)}
+            onPinToBoard={() => setDialog("board")}
+            onSaveView={() => setDialog("save")}
+            payload={current.card}
           />
-        ) : !launching ? (
+        ) : !open.isPending ? (
           <section className="flex flex-col gap-4 rounded-xl border border-trans-10 bg-surface-primary p-5">
             <div className="flex items-start gap-3">
               <SparklesIcon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-secondary" />
@@ -582,8 +417,8 @@ export function StudioPage({
                 <h2 className="font-medium text-base text-primary">从官方预设视图快速开始</h2>
                 <p className="text-secondary text-xs leading-5">
                   {agentEnabled
-                    ? "点击下方官方视图一键看数，或在左侧勾选多个原子指标自由组合、直接向 AI 对话提问。"
-                    : "点击下方官方视图一键看数，或在左侧勾选多个原子指标自由拼装认证视图。"}
+                    ? "选择官方视图，组合多个指标，或向 AI 助手提问。"
+                    : "选择官方视图，或在目录中勾选多个指标组合分析。"}
                 </p>
               </div>
             </div>
@@ -593,7 +428,7 @@ export function StudioPage({
                   <button
                     className="group flex cursor-pointer flex-col gap-1.5 rounded-lg border border-trans-10 p-3.5 text-left transition-colors hover:bg-trans-5 pa-focus"
                     key={view.id}
-                    onClick={() => launchView(view.id, true)}
+                    onClick={() => start({ kind: "view", id: view.id })}
                     type="button"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -618,24 +453,27 @@ export function StudioPage({
             ) : null}
           </section>
         ) : null}
-        {stage ? (
+        {card ? (
           <>
-            <SaveArtifactDialog onOpenChange={setSaveOpen} open={saveOpen} payload={stage} />
+            <SaveArtifactDialog
+              onOpenChange={(next) => setDialog(next ? "save" : null)}
+              open={dialog === "save"}
+              payload={card}
+            />
             <PinToBoardDialog
               onOpenBoard={onOpenBoard}
-              onOpenChange={setPinBoardOpen}
-              open={pinBoardOpen}
-              payload={stage}
+              onOpenChange={(next) => setDialog(next ? "board" : null)}
+              open={dialog === "board"}
+              payload={card}
             />
             {isAdmin ? (
               <CrystallizeDialog
                 onAskAiAssist={
                   agentEnabled
                     ? () => {
-                        setCrystallizeOpen(false);
-                        setHandoff(agentHandoff(stage));
-                        setDraft(crystallizeAssistPrompt(stage));
-                        setSidebarTab("chat");
+                        setDialog(null);
+                        setDraft(crystallizeAssistPrompt(card));
+                        focusChat();
                         toastManager.add({
                           type: "info",
                           title: "已填入左侧 AI 对话，点击发送即可生成起草建议",
@@ -643,14 +481,14 @@ export function StudioPage({
                       }
                     : undefined
                 }
-                onOpenChange={setCrystallizeOpen}
-                open={crystallizeOpen}
-                payload={stage}
+                onOpenChange={(next) => setDialog(next ? "crystallize" : null)}
+                open={dialog === "crystallize"}
+                payload={card}
               />
             ) : null}
           </>
         ) : null}
-      </main>
+      </section>
     </div>
   );
 }

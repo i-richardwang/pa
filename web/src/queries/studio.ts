@@ -1,7 +1,12 @@
-import type { DrilldownPage } from "@pa/kernel/protocol";
+import type { BaselineComparison, CrystalBoxPayload, Scalar } from "@pa/kernel/protocol";
+import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   archiveArtifactFn,
+  archivePersonalMetricFn,
+  changeArtifactFn,
+  compareArtifactDriftFn,
+  upgradeArtifactFn,
   compareBaselineFn,
   crystallizeFn,
   deleteAgentSessionFn,
@@ -10,29 +15,30 @@ import {
   getCardFn,
   getOrgDirectoryFn,
   getStudioContextFn,
-  getWorkspaceFn,
+  listSourcesFn,
+  listVisibleTermsFn,
   inspectRecordsFn,
   listAgentSessionsFn,
   listArtifactsFn,
   listCertifiedUnitsFn,
-  listDimensionValuesFn,
+  listCardDimensionValuesFn,
   listOfficialViewsFn,
   rerunCardFn,
   runArtifactFn,
-  runUnitFn,
-  runViewFn,
+  runQueryFn,
+  inspectMetricFn,
+  certifyMetricFn,
+  listPersonalMetricsFn,
   saveArtifactFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
-export type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
-export type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
-export type RunUnitInput = Parameters<typeof runUnitFn>[0]["data"];
-export type RunViewInput = Parameters<typeof runViewFn>[0]["data"];
-export type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
+type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
+type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
+type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
+type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
-export type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
-export type DimensionValuesInput = Parameters<typeof listDimensionValuesFn>[0]["data"];
+type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
 
 export const studioContextQueryOptions = queryOptions({
   queryKey: queryKeys.studio,
@@ -40,6 +46,10 @@ export const studioContextQueryOptions = queryOptions({
   staleTime: 5 * 60_000,
 });
 
+export const visibleTermsQueryOptions = queryOptions({
+  queryKey: queryKeys.visibleTerms,
+  queryFn: ({ signal }) => listVisibleTermsFn({ signal }),
+});
 export const certifiedUnitsQueryOptions = queryOptions({
   queryKey: queryKeys.units,
   queryFn: ({ signal }) => listCertifiedUnitsFn({ signal }),
@@ -50,18 +60,9 @@ export const officialViewsQueryOptions = queryOptions({
   queryFn: ({ signal }) => listOfficialViewsFn({ signal }),
 });
 
-export function dimensionValuesQueryOptions(input: DimensionValuesInput) {
-  const orgKey = input.org_override ? JSON.stringify(input.org_override) : "";
-  return queryOptions({
-    queryKey: queryKeys.dimensionValues(input.source_ids, input.column, orgKey),
-    queryFn: ({ signal }) => listDimensionValuesFn({ data: input, signal }),
-    staleTime: 5 * 60_000,
-  });
-}
-
 export const workspaceQueryOptions = queryOptions({
   queryKey: queryKeys.workspace,
-  queryFn: ({ signal }) => getWorkspaceFn({ signal }),
+  queryFn: ({ signal }) => listSourcesFn({ signal }),
 });
 
 export const orgDirectoryQueryOptions = queryOptions({
@@ -74,14 +75,6 @@ export const artifactsQueryOptions = queryOptions({
   queryKey: queryKeys.artifacts.list,
   queryFn: ({ signal }) => listArtifactsFn({ signal }),
 });
-
-export function cardQueryOptions(runId: string) {
-  return queryOptions({
-    queryKey: queryKeys.card(runId),
-    queryFn: ({ signal }) => getCardFn({ data: { run_id: runId }, signal }),
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-}
 
 export const agentSessionsQueryOptions = queryOptions({
   queryKey: queryKeys.agentSessions.list,
@@ -144,26 +137,82 @@ export function useDeleteAgentSessionMutation() {
 
 // Card actions: each one runs under the caller's live grant and is audited by the kernel.
 
-export function useRunUnitMutation() {
-  return useMutation({ mutationFn: (input: RunUnitInput) => runUnitFn({ data: input }) });
+export function useRunQueryMutation() {
+  return useMutation({ mutationFn: (data: RunQueryInput) => runQueryFn({ data }) });
 }
-
-export function useRunViewMutation() {
-  return useMutation({ mutationFn: (input: RunViewInput) => runViewFn({ data: input }) });
+export const personalMetricsQueryOptions = queryOptions({
+  queryKey: queryKeys.personalMetrics,
+  queryFn: ({ signal }) => listPersonalMetricsFn({ signal }),
+});
+export function inspectMetricQueryOptions(unit_id: string, version?: string) {
+  return queryOptions({
+    queryKey: queryKeys.metric(unit_id, version),
+    queryFn: ({ signal }) => inspectMetricFn({ data: { unit_id, version }, signal }),
+  });
 }
+export function useCertifyMetricMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (data: Parameters<typeof certifyMetricFn>[0]["data"]) => certifyMetricFn({ data }),
+    onSuccess: async (result) => {
+      if (!result.ok) return;
+      await Promise.all(
+        [
+          queryKeys.units,
+          queryKeys.personalMetrics,
+          queryKeys.artifacts.all,
+          queryKeys.workspace,
+        ].map((queryKey) => client.invalidateQueries({ queryKey })),
+      );
+    },
+  });
+}
+export type CardLaunch =
+  | { kind: "run"; run_id: string }
+  | { kind: "query"; input: RunQueryInput }
+  | { kind: "artifact"; input: ArtifactRunInput };
 
-export function useRunArtifactMutation() {
-  return useMutation({ mutationFn: (input: ArtifactRunInput) => runArtifactFn({ data: input }) });
+/** Opens one card however it is addressed: an earlier run, a fresh query or a saved view. */
+export function useOpenCardMutation() {
+  return useMutation({
+    mutationFn: async ({
+      launch,
+      signal,
+    }: {
+      launch: CardLaunch;
+      signal: AbortSignal;
+    }): Promise<{ payload: CrystalBoxPayload; pins: ResolvedPins | null }> => {
+      if (launch.kind === "run")
+        return {
+          payload: await getCardFn({ data: { run_id: launch.run_id }, signal }),
+          pins: null,
+        };
+      if (launch.kind === "query")
+        return { payload: await runQueryFn({ data: launch.input, signal }), pins: null };
+      const result = await runArtifactFn({ data: launch.input, signal });
+      return { payload: result.payload, pins: result.resolved_pins };
+    },
+  });
 }
 
 export function useRerunCardMutation() {
-  return useMutation({ mutationFn: (input: RerunCardInput) => rerunCardFn({ data: input }) });
+  return useMutation({
+    mutationFn: ({ input, signal }: { input: RerunCardInput; signal?: AbortSignal }) =>
+      rerunCardFn({ data: input, signal }),
+  });
 }
 
-export function useCompareBaselineMutation() {
-  return useMutation({
-    mutationFn: (runId: string) => compareBaselineFn({ data: { run_id: runId } }),
-  });
+/** The certified baseline of a derived card, run under the caller's live grant. */
+export function fetchBaseline(runId: string, signal?: AbortSignal): Promise<BaselineComparison> {
+  return compareBaselineFn({ data: { run_id: runId }, signal });
+}
+
+/** Candidate values of one filter column, limited to what the card's viewer may see. */
+export function fetchCardDimensionValues(
+  input: { run_id: string; column: string },
+  signal?: AbortSignal,
+): Promise<Scalar[]> {
+  return listCardDimensionValuesFn({ data: input, signal });
 }
 
 /**
@@ -182,3 +231,41 @@ export function useExportCsvMutation() {
     mutationFn: (runId: string) => exportCsvFn({ data: { run_id: runId } }),
   });
 }
+
+/** Rename, share or archive a personal asset, or change its pins; boards and lists show them all. */
+function useAssetWrite<T>(run: (input: T) => Promise<unknown>) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: run,
+    onSuccess: () =>
+      Promise.all(
+        [
+          queryKeys.personalMetrics,
+          queryKeys.units,
+          queryKeys.artifacts.all,
+          queryKeys.boards.all,
+        ].map((queryKey) => client.invalidateQueries({ queryKey })),
+      ),
+  });
+}
+export const useAssetMutation = () =>
+  useAssetWrite(
+    async (
+      input:
+        | { id: string; action: "archivePersonal" }
+        | Parameters<typeof changeArtifactFn>[0]["data"],
+    ) => {
+      if ("patch" in input) await changeArtifactFn({ data: input });
+      else await archivePersonalMetricFn({ data: { id: input.id } });
+    },
+  );
+export const useUpgradeArtifactMutation = () =>
+  useAssetWrite((data: Parameters<typeof upgradeArtifactFn>[0]["data"]) =>
+    upgradeArtifactFn({ data }),
+  );
+export const artifactDriftOptions = (id: string) =>
+  queryOptions({
+    queryKey: queryKeys.artifacts.drift(id),
+    gcTime: 0,
+    queryFn: ({ signal }) => compareArtifactDriftFn({ data: { id }, signal }),
+  });

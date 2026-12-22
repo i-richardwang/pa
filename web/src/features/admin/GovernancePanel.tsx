@@ -1,7 +1,8 @@
+import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { formatSensitiveScope, ROLE_LABELS } from "#/features/auth";
+import { PRIVACY_TIER_LABELS, ROLE_LABELS } from "#/shared/labels";
 import { errorText } from "#/lib/errors";
 import { governanceQueryOptions, workspaceQueryOptions } from "#/queries";
 import {
@@ -43,6 +44,23 @@ export function GovernancePanel(): ReactElement {
 
   return (
     <div className="flex flex-col gap-5">
+      {info.health && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {Object.entries({
+            官方指标: info.health.metrics,
+            官方视图: info.health.views,
+            回归断言: info.health.assertions,
+            隔离异常单元: info.health.quarantined,
+          }).map(([label, n]) => (
+            <Card key={label}>
+              <CardHeader className="p-4">
+                <CardDescription>{label}</CardDescription>
+                <CardTitle className="font-medium text-2xl tabular-nums">{n}</CardTitle>
+              </CardHeader>
+            </Card>
+          ))}
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         <Card>
           <CardHeader className="p-4">
@@ -86,6 +104,9 @@ export function GovernancePanel(): ReactElement {
                 <TableHead>数据源</TableHead>
                 <TableHead>隐私层级</TableHead>
                 <TableHead>时间粒度</TableHead>
+                <TableHead>最小样本量</TableHead>
+                <TableHead>可用的分组维度</TableHead>
+                <TableHead>敏感域</TableHead>
                 <TableHead className="text-right">水位</TableHead>
               </TableRow>
             </TableHeader>
@@ -100,8 +121,19 @@ export function GovernancePanel(): ReactElement {
                         <span className="font-mono text-secondary text-2xs">{id}</span>
                       </div>
                     </TableCell>
-                    <TableCell>{source ? <Badge>{source.privacy_tier}</Badge> : "—"}</TableCell>
-                    <TableCell className="text-secondary">{source?.time_grain ?? "—"}</TableCell>
+                    <TableCell>
+                      {source ? <Badge>{PRIVACY_TIER_LABELS[source.privacy_tier]}</Badge> : "—"}
+                    </TableCell>
+                    <TableCell className="text-secondary">
+                      {TIME_GRAIN_LABELS[source?.time_grain ?? ""] ?? "—"}
+                    </TableCell>
+                    <TableCell>{source?.k_anonymity ?? "—"}</TableCell>
+                    <TableCell className="max-w-60 whitespace-normal">
+                      {source?.safe_slice_dimensions
+                        ?.map((k) => source.columns.find((c) => c.name === k)?.title ?? k)
+                        .join("、") || "—"}
+                    </TableCell>
+                    <TableCell>{source?.sensitivity_titles?.join("、") || "—"}</TableCell>
                     <TableCell className="text-right font-mono tabular-nums">{watermark}</TableCell>
                   </TableRow>
                 );
@@ -124,7 +156,7 @@ export function GovernancePanel(): ReactElement {
               {info.grantable_sensitivities.map((domain) => (
                 <li className="flex items-center justify-between gap-2 text-xs" key={domain.id}>
                   <span className="flex items-center gap-1.5 text-primary">
-                    {formatSensitiveScope(domain.id)}
+                    {domain.title ?? domain.id}
                     {domain.allowed_roles ? (
                       <Badge>
                         仅限{domain.allowed_roles.map((r) => ROLE_LABELS[r]).join("、")}

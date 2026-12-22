@@ -1,23 +1,26 @@
 import {
-  IDENT_RE,
-  type QueryComparisonDelta,
   type ClockSpec,
+  ClockSpecSchema,
   type CrystalBoxPayload,
+  IDENT_RE,
+  ISO_DATE_RE,
+  ISO_MONTH_RE,
+  ISO_QUARTER_RE,
+  ISO_YEAR_RE,
+  isValidIsoDate,
   type ParamDef,
+  parseClockShorthand,
 } from "@pa/kernel/protocol";
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
 
 type ClockView = Pick<CrystalBoxPayload, "clock" | "meta">;
 
-const MONTH_PREFIX = /^(\d{4})-(0[1-9]|1[0-2])/;
-const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
-const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const RANGE_SEPARATOR = /\s*(?:\.\.|~|至)\s*/;
 const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
 
-export const TREND_MONTHS = [6, 12] as const;
-export const CLOCK_PLACEHOLDER = "2026-11 或 2026-06..2026-11";
+export const TREND_MONTHS = [3, 6, 12] as const;
+const CLOCK_EXAMPLES = "2026-11、2026-Q4、2026，或区间 2026-06..2026-11";
 
 /** Clock in capsule form, without the “观察时点” prefix that `clockSummary` carries. */
 export function clockValue({ clock, meta }: ClockView): string {
@@ -35,6 +38,15 @@ export function clockValue({ clock, meta }: ClockView): string {
   }
 }
 
+/** Clock as a standalone caption. */
+export function clockSummary(clock: ClockSpec, points: string[]): string {
+  const value = clockValue({ clock, meta: { clock_points: points } } as ClockView);
+  if (clock.kind === "range") return value;
+  return clock.kind === "latest"
+    ? `最新观察时点${points[0] ? ` ${points[0]}` : ""}`
+    : `观察时点 ${value}`;
+}
+
 /** The single point a card is anchored on, or collapses back to from a range or series. */
 export function lastClockPoint({ clock, meta }: ClockView): string | undefined {
   const declared =
@@ -48,11 +60,10 @@ export function lastClockPoint({ clock, meta }: ClockView): string | undefined {
   return meta.clock_points.at(-1) ?? declared;
 }
 
-/** `YYYY-MM` month a point or latest card can expand a monthly trend from. */
-export function trendAnchor(view: ClockView): string | undefined {
-  if (view.clock.kind !== "point" && view.clock.kind !== "latest") return undefined;
-  const match = MONTH_PREFIX.exec(lastClockPoint(view) ?? "");
-  return match ? `${match[1]}-${match[2]}` : undefined;
+/** `YYYY-MM` month of the card's last observed point: where relative month windows end. */
+export function anchorMonth(view: ClockView): string | undefined {
+  const month = lastClockPoint(view)?.slice(0, 7);
+  return month && ISO_MONTH_RE.test(month) ? month : undefined;
 }
 
 export function shiftMonth(month: string, delta: number): string {
@@ -65,21 +76,50 @@ export function trailingMonths(anchor: string, months: number): ClockSpec {
   return { kind: "range", from: shiftMonth(anchor, 1 - months), to: anchor, grain: "month" };
 }
 
-const isPoint = (text: string) => MONTH.test(text) || DATE.test(text);
+export function yearToDate(anchor: string): ClockSpec {
+  return { kind: "range", from: `${anchor.slice(0, 4)}-01`, to: anchor, grain: "month" };
+}
 
-export function parseClockText(text: string): ParsedInput<ClockSpec> {
+const CLOCK_FORMAT = { ok: false as const, hint: `格式示例：${CLOCK_EXAMPLES}` };
+
+type RangeClock = Extract<ClockSpec, { kind: "range" }>;
+
+/** The grain a range between two points written this way is read at. */
+function grainOf(point: string): RangeClock["grain"] | undefined {
+  if (ISO_DATE_RE.test(point)) return "week";
+  if (ISO_MONTH_RE.test(point)) return "month";
+  if (ISO_QUARTER_RE.test(point)) return "quarter";
+  return ISO_YEAR_RE.test(point) ? "year" : undefined;
+}
+
+function rangeBetween(from: string, to: string, current?: ClockSpec): ParsedInput<RangeClock> {
+  const held = current?.kind === "range" ? current : undefined;
+  if (held?.from === from && held.to === to) return { ok: true, value: held };
+  const written = grainOf(from);
+  if (!written || written !== grainOf(to)) return CLOCK_FORMAT;
+  if (from > to) return { ok: false, hint: "起点不能晚于终点" };
+  const grain = held && grainOf(held.from) === written ? held.grain : written;
+  const value: RangeClock = { kind: "range", from, to, grain };
+  return ClockSpecSchema.safeParse(value).success ? { ok: true, value } : CLOCK_FORMAT;
+}
+
+/**
+ * A typed clock: one point, or a range between two points written alike. A range is read at the
+ * grain its points are written in; over a card already showing such a range, at that range's grain.
+ */
+export function parseClockText(text: string, current?: ClockSpec): ParsedInput<ClockSpec> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, hint: "请输入观察时点" };
-  if (trimmed === "latest" || trimmed === "最新") return { ok: true, value: { kind: "latest" } };
-  const parts = trimmed.split(RANGE_SEPARATOR);
-  if (parts.length === 2) {
-    const [from, to] = parts as [string, string];
-    if (MONTH.test(from) && MONTH.test(to) && from <= to)
-      return { ok: true, value: { kind: "range", from, to, grain: "month" } };
-    if (DATE.test(from) && DATE.test(to) && from <= to)
-      return { ok: true, value: { kind: "range", from, to, grain: "week" } };
-  } else if (isPoint(trimmed)) return { ok: true, value: { kind: "point", at: trimmed } };
-  return { ok: false, hint: `格式示例：${CLOCK_PLACEHOLDER}` };
+  const [from = "", to, ...extra] = trimmed.split(RANGE_SEPARATOR);
+  if (extra.length > 0) return CLOCK_FORMAT;
+  if (to !== undefined) return rangeBetween(from, to, current);
+  try {
+    const parsed = parseClockShorthand(from === "最新" ? "latest" : from);
+    if (parsed.kind === "clock") return { ok: true, value: parsed.clock };
+  } catch {
+    // An unreadable clock gets the same format hint as an unsupported one.
+  }
+  return CLOCK_FORMAT;
 }
 
 const listOf = (text: string) =>
@@ -117,7 +157,7 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     const values = listOf(trimmed);
     if (!values.length) return { ok: true, value: [] };
     if (!values.every((v) => IDENT_RE.test(v)))
-      return { ok: false, hint: "维度列名须为小写 snake_case，如 organization_name" };
+      return { ok: false, hint: "维度列名须为小写 snake_case" };
     return { ok: true, value: [...new Set(values)] };
   }
   if (!trimmed) return { ok: false, hint: `请输入${def.title}` };
@@ -130,9 +170,11 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     case "year":
       return /^\d{4}$/.test(trimmed) ? { ok: true, value: Number(trimmed) } : fail;
     case "month":
-      return MONTH.test(trimmed) ? { ok: true, value: trimmed } : fail;
+      return ISO_MONTH_RE.test(trimmed) ? { ok: true, value: trimmed } : fail;
     case "date":
-      return DATE.test(trimmed) ? { ok: true, value: trimmed } : fail;
+      return ISO_DATE_RE.test(trimmed) && isValidIsoDate(trimmed)
+        ? { ok: true, value: trimmed }
+        : fail;
     case "boolean":
       if (trimmed === "是" || trimmed === "true") return { ok: true, value: true };
       if (trimmed === "否" || trimmed === "false") return { ok: true, value: false };
@@ -148,29 +190,4 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     default:
       return { ok: true, value: trimmed };
   }
-}
-
-const SIGN_MINUS = "−";
-const signed = (value: number, text: string) =>
-  value > 0 ? `+${text}` : value < 0 ? `${SIGN_MINUS}${text}` : text;
-const decimals = (value: number, max: number) =>
-  value.toLocaleString("zh-CN", { maximumFractionDigits: max });
-
-/** Delta in percentage points for rates, otherwise in the measure's own unit. */
-export function formatDelta(
-  entry: Pick<QueryComparisonDelta, "quantity" | "diff" | "pct_change">,
-): {
-  diff: string;
-  change: string | null;
-} {
-  const abs = Math.abs(entry.diff);
-  const diff =
-    entry.quantity === "rate"
-      ? `${signed(entry.diff, decimals(abs * 100, 1))} pp`
-      : signed(entry.diff, decimals(abs, Number.isInteger(abs) ? 0 : 2));
-  const change =
-    entry.pct_change === null
-      ? null
-      : `${signed(entry.pct_change, decimals(Math.abs(entry.pct_change) * 100, 1))}%`;
-  return { diff, change };
 }

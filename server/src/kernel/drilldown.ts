@@ -1,36 +1,41 @@
 import { randomBytes } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
+  type CheckedGraph,
+  type CheckedNode,
   CLOCK_LABEL,
   coerceSafeScalar,
-  compileGraph,
-  nodeInputs,
+  compileDrilldown,
+  type DrillLineage,
+  orderColumnSql,
   quoteIdent,
+  type Scalar,
+  ScalarSchema,
   typeCheck,
   UnsafeIntegerError,
   verifyScannedSources,
-  type Catalog,
-  type CheckedGraph,
-  type CheckedNode,
-  type DrillLineage,
-  type GovernancePolicy,
-  type PublicationManifest,
-  type Scalar,
-  type UnitResolver,
-  type ViewerContext,
 } from "@pa/kernel";
-import type { DrilldownColumn, DrilldownPage } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import { kernelErrors, KernelRequestError } from "./errors.ts";
-import type { KernelRunRecord, KernelStore } from "./store.ts";
+import type { AuditRequest } from "../protocol/audit.ts";
+import type { DrilldownColumn, DrilldownPage } from "../protocol/drilldown.ts";
+import { type AuditService, requestedId } from "./audit_service.ts";
+import type { CardAccess } from "./card_access.ts";
+import { KernelRequestError, kernelErrors } from "./errors.ts";
+import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
+import type { KernelRunRecord } from "./records.ts";
+import type { RequestContext } from "./request_context.ts";
+import { WHOLE_GRANT } from "./viewer_adapter.ts";
 
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
 
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const scalar = ScalarSchema;
 export const inspectRecordsInput = z.strictObject({
   run_id: z.string().min(1).max(200),
+  search: z.string().trim().max(200).optional(),
+  sort_by: z.string().min(1).max(200).optional(),
+  sort_dir: z.enum(["asc", "desc"]).optional(),
   cell_coordinates: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/), scalar),
   clock_label: z.string().min(1).max(40).optional(),
   offset: z.number().int().min(0).default(0),
@@ -38,33 +43,8 @@ export const inspectRecordsInput = z.strictObject({
 });
 export type InspectRecordsInput = z.input<typeof inspectRecordsInput>;
 
-export interface DrilldownContext {
-  principal: Principal;
-  viewer: ViewerContext;
-  store: KernelStore;
-  catalog: Catalog;
-  policy: GovernancePolicy;
-  manifest: PublicationManifest;
-  registry: UnitResolver;
-  instance: DuckDBInstance;
-}
-
 function unavailable(message: string): KernelRequestError {
   return kernelErrors.forbidden(`该单元格不支持明细下钻：${message}`);
-}
-
-function ancestors(checked: CheckedGraph, id: string): CheckedNode[] {
-  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
-  const seen = new Map<string, CheckedNode>();
-  const visit = (nodeId: string) => {
-    const c = byId.get(nodeId);
-    if (!c || seen.has(nodeId)) return;
-    seen.set(nodeId, c);
-    if (c.alias_of) visit(c.alias_of);
-    for (const input of nodeInputs(c.node)) visit(input);
-  };
-  visit(id);
-  return [...seen.values()];
 }
 
 function assertDrillable(checked: CheckedGraph): { lineage: DrillLineage; pre: CheckedNode } {
@@ -72,12 +52,10 @@ function assertDrillable(checked: CheckedGraph): { lineage: DrillLineage; pre: C
   const lineage = out.layer === "cohort" ? out.drill_source : undefined;
   if (!lineage)
     throw unavailable(
-      "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口、合并或插件变换",
+      "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口或合并",
     );
   const pre = checked.nodes.find((c) => c.node.id === lineage.pre_node_id);
   if (!pre) throw unavailable("找不到汇总前的明细关系");
-  if (ancestors(checked, pre.node.id).some((c) => c.node.op === "transform_plugin"))
-    throw unavailable("汇总前的关系经过插件变换");
   return { lineage, pre };
 }
 
@@ -109,31 +87,25 @@ function cellMatches(
 }
 
 /**
- * Controlled cell drilldown. Re-checks the run under the current viewer and publication, then
- * re-executes the pre-aggregation relation filtered to one cell; rows are never persisted.
+ * Re-executes the pre-aggregation relation of an authorized run filtered to one cell, as a viewer
+ * who may read real names; rows are never persisted.
  */
-export async function inspectRunRecords(
-  ctx: DrilldownContext,
-  rawInput: unknown,
-): Promise<{ page: DrilldownPage; run: KernelRunRecord; sensitivity: string[] }> {
-  const parsed = inspectRecordsInput.safeParse(rawInput);
-  if (!parsed.success)
-    throw kernelErrors.validation(
-      parsed.error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
-    );
-  const input = parsed.data;
-  const run = ctx.store.getRun(ctx.principal, input.run_id);
-  if (!ctx.viewer.capabilities.pii_drilldown) throw kernelErrors.pii();
-  if (ctx.manifest.vintage !== run.publication_version)
-    throw kernelErrors.stale(run.publication_version, ctx.manifest.vintage);
+async function inspectRunRecords(
+  instance: DuckDBInstance,
+  ctx: RequestContext,
+  run: KernelRunRecord,
+  input: z.output<typeof inspectRecordsInput>,
+  signal: AbortSignal,
+): Promise<{ page: DrilldownPage; sensitivity: string[] }> {
+  const { catalog, manifest } = ctx.pkg;
   const check = typeCheck({
     unit: run.unit,
-    catalog: ctx.catalog,
+    catalog,
     policy: ctx.policy,
     registry: ctx.registry,
-    viewer: ctx.viewer,
+    viewer: ctx.viewerFor(run.view_spec),
     clock: run.clock,
-    manifest: ctx.manifest,
+    manifest,
     params: run.params,
     require_aggregated: true,
   });
@@ -164,7 +136,7 @@ export async function inspectRunRecords(
     throw kernelErrors.validation(`clock_label「${input.clock_label}」不在该结果的观察时点中`);
   const cell = cellMatches(run, input.cell_coordinates, input.clock_label);
   if (cell === "missing") throw kernelErrors.notFound("该单元格不在本次分析结果中");
-  if (cell === "suppressed") throw unavailable("该单元格低于匿名保护阈值，已隐藏");
+  if (cell === "suppressed") throw unavailable("该单元格低于隐私保护阈值，已隐藏");
   if (cell !== "visible") throw unavailable("单元格坐标无法与结果列对齐，拒绝下钻");
 
   const columns: DrilldownColumn[] = Object.entries(pre.type.columns)
@@ -172,72 +144,83 @@ export async function inspectRunRecords(
     .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }));
   if (!columns.length) throw unavailable("没有当前账号可查看的明细字段");
 
-  const plan = compileGraph({ ...checked, output: pre }, randomBytes(32).toString("hex"));
-  const params: Scalar[] = [...plan.main.params];
+  const coordinates = Object.fromEntries(
+    [...outputToGroup].map(([k, preCol]) => {
+      const value = input.cell_coordinates[k] ?? null;
+      const wide = pre.type.columns[preCol]?.physical_type === "int64";
+      if (wide && typeof value === "number" && !Number.isSafeInteger(value))
+        throw kernelErrors.validation(`维度「${k}」的整数坐标超出 JavaScript 安全精度，拒绝下钻`);
+      return [preCol, value];
+    }),
+  );
+  const cellSql = compileDrilldown(
+    checked,
+    lineage,
+    { coordinates, ...(checked.clock.vectorized && { clock_label: input.clock_label }) },
+    randomBytes(32).toString("hex"),
+  );
+  const params: Scalar[] = [...cellSql.params];
   const bind = (value: Scalar) => {
     params.push(value);
     return `$${params.length}`;
   };
-  const scalars = new Map(Object.entries(pre.type.columns).map(([k, c]) => [k, c.scalar]));
-  const where = keys.map((k) => {
-    const preCol = outputToGroup.get(k)!;
-    const value = Object.hasOwn(input.cell_coordinates, k)
-      ? (input.cell_coordinates[k] ?? null)
-      : null;
-    if (
-      Object.hasOwn(pre.type.columns, preCol) &&
-      pre.type.columns[preCol]!.physical_type === "int64" &&
-      typeof value === "number" &&
-      !Number.isSafeInteger(value)
-    )
-      throw kernelErrors.validation(`维度「${k}」的整数坐标超出 JavaScript 安全精度，拒绝下钻`);
-    const column = `d.${quoteIdent(preCol)}`;
-    if (value === null) return `${column} IS NULL`;
-    const temporal = scalars.get(preCol) === "date" || scalars.get(preCol) === "timestamp";
-    return `${temporal ? `CAST(${column} AS VARCHAR)` : column} = ${bind(value)}`;
-  });
-  if (lineage.pre_clocked && checked.clock.vectorized && input.clock_label !== undefined)
-    where.push(`d.${quoteIdent(CLOCK_LABEL)} = ${bind(input.clock_label)}`);
-  const from = `FROM (${plan.main.sql}) AS d${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
+  if (input.sort_by && !readable.has(input.sort_by)) throw kernelErrors.validation("排序列不可读");
+  if (input.sort_dir && !input.sort_by) throw kernelErrors.validation("请指定排序列");
+  let searchClause = "";
+  if (input.search) {
+    const needle = bind(input.search);
+    searchClause =
+      " WHERE (" +
+      columns
+        .map((c) => `contains(lower(CAST(d.${quoteIdent(c.key)} AS VARCHAR)),lower(${needle}))`)
+        .join(" OR ") +
+      ")";
+  }
   const projection = columns.map((c) => `d.${quoteIdent(c.key)}`).join(", ");
-  const order = columns.map((_, i) => `${i + 1} ASC NULLS LAST`).join(", ");
-  const guard = lineage.k_guard;
-  const conn = await ctx.instance.connect();
+  // Records sort as results do: a column with declared values follows their order.
+  const by = (key: string, direction: "asc" | "desc") =>
+    orderColumnSql(`d.${quoteIdent(key)}`, pre.type.columns[key], direction, bind);
+  const order = [
+    ...(input.sort_by ? [by(input.sort_by, input.sort_dir ?? "asc")] : []),
+    ...columns.map((c) => by(c.key, "asc")),
+  ].join(",");
+  const conn = await instance.connect();
+  const interrupt = () => conn.interrupt();
   let total: number;
   let rows: Record<string, Scalar>[];
   try {
-    const mismatches = await verifyScannedSources(conn, checked);
+    signal.throwIfAborted();
+    signal.addEventListener("abort", interrupt, { once: true });
+    const mismatches =
+      catalog.verified_vintage === manifest.vintage
+        ? []
+        : await verifyScannedSources(conn, checked);
     if (mismatches.length)
       throw kernelErrors.forbidden("数据表物理存储类型与目录声明不一致，拒绝下钻", mismatches);
-    // Live support gate on the cell's own rows, even when the saved result projected away
-    // every k-protected measure.
-    if (guard) {
-      const support = await conn.runAndReadAll(
-        `SELECT count(DISTINCT d.${quoteIdent(guard.key)}) AS n ${from}`,
-        params,
-      );
-      if (Number(coerceSafeScalar(support.getRowObjectsJson()[0]?.n, "number") ?? 0) < guard.k)
-        throw unavailable("该单元格低于匿名保护阈值，已隐藏");
-    }
-    const counted = await conn.runAndReadAll(`SELECT count(*) AS n ${from}`, params);
-    total = Number(coerceSafeScalar(counted.getRowObjectsJson()[0]?.n, "number") ?? 0);
     const page = await conn.runAndReadAll(
-      `SELECT ${projection} ${from} ORDER BY ${order} LIMIT ${input.limit} OFFSET ${input.offset}`,
+      `${cellSql.sql}, matched AS (SELECT d.* FROM cell_rows d${searchClause}),
+ stats AS (SELECT (SELECT suppressed FROM cell_gate) AS suppressed, count(*) AS total FROM matched),
+ page AS (SELECT ${projection},row_number() OVER(ORDER BY ${order}) AS __pa_position FROM matched d ORDER BY __pa_position LIMIT ${input.limit} OFFSET ${input.offset})
+ SELECT stats.total AS __pa_total,stats.suppressed AS __pa_suppressed,page.* FROM stats LEFT JOIN page ON true ORDER BY page.__pa_position`,
       params,
     );
-    rows = page
-      .getRowObjectsJson()
+    const result = page.getRowObjectsJson();
+    total = Number(coerceSafeScalar(result[0]?.__pa_total, "number") ?? 0);
+    if (result[0]?.__pa_suppressed !== false) throw unavailable("该单元格低于隐私保护阈值，已隐藏");
+    rows = result
+      .filter((row) => row.__pa_position != null)
       .map((row) =>
         Object.fromEntries(columns.map((c) => [c.key, coerceSafeScalar(row[c.key], c.scalar)])),
       );
   } catch (error) {
+    signal.throwIfAborted();
     if (error instanceof UnsafeIntegerError) throw kernelErrors.validation(error.message);
     throw error;
   } finally {
+    signal.removeEventListener("abort", interrupt);
     conn.closeSync();
   }
   return {
-    run,
     sensitivity: [
       ...new Set(
         columns.flatMap((c) =>
@@ -257,4 +240,66 @@ export async function inspectRunRecords(
       rows,
     },
   };
+}
+
+export class DrilldownService {
+  private readonly cards: CardAccess;
+  private readonly audit: AuditService;
+  private readonly instance: DuckDBInstance;
+  private readonly gate: ExecutionGate;
+  constructor(
+    cards: CardAccess,
+    audit: AuditService,
+    instance: DuckDBInstance,
+    gate: ExecutionGate,
+  ) {
+    this.cards = cards;
+    this.audit = audit;
+    this.instance = instance;
+    this.gate = gate;
+  }
+
+  /** Entity records behind one visible cell of the caller's card, on the live publication only. */
+  async inspectRecords(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<DrilldownPage> {
+    const entry = { action: "inspect_records", run_id: requestedId(rawInput, "run_id") };
+    return this.audit.audited(principal, envelope, entry, async () => {
+      const parsed = inspectRecordsInput.safeParse(rawInput);
+      if (!parsed.success)
+        throw kernelErrors.validation(
+          parsed.error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
+        );
+      const { run_id, cell_coordinates, clock_label, offset, limit, search } = parsed.data;
+      const request: AuditRequest = {
+        kind: "records",
+        view: this.cards.requestOf(principal, run_id).view,
+        cell_coordinates,
+        ...(clock_label !== undefined && { clock_label }),
+        offset,
+        limit,
+        searched: !!search,
+      };
+      this.audit.probing(envelope, request);
+      const { run, ctx, live, stale } = await this.cards.open(principal, run_id);
+      if (!live.viewerFor(WHOLE_GRANT).capabilities.pii_drilldown) throw kernelErrors.pii();
+      if (stale) throw kernelErrors.stale(run.publication_version, live.pkg.manifest.vintage);
+      const { page, sensitivity } = await this.gate.run(envelope, (signal) =>
+        inspectRunRecords(this.instance, ctx, run, parsed.data, signal),
+      );
+      return {
+        value: page,
+        audit: {
+          unit_id: run.unit.id,
+          unit_version: run.unit.version,
+          publication_version: run.publication_version,
+          sensitivity_tags: sensitivity,
+          row_count: page.rows.length,
+          request,
+        },
+      };
+    });
+  }
 }

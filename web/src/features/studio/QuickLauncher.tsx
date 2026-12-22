@@ -1,4 +1,3 @@
-import type { ArtifactView, CertifiedUnitView } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -14,8 +13,16 @@ import { errorText } from "#/lib/errors";
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
+  personalMetricsQueryOptions,
   officialViewsQueryOptions,
 } from "#/queries";
+import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
+import {
+  artifactHasDrift,
+  artifactMetricSummary,
+  artifactModeBadge,
+  filterArtifacts,
+} from "#/shared/saved_view";
 import {
   Alert,
   AlertTitle,
@@ -26,30 +33,6 @@ import {
   Input,
   ScrollArea,
 } from "#/ui/index";
-import { artifactHasDrift, artifactMetricSummary, artifactModeBadge } from "../units/units_model";
-import { filterOfficialViews, groupUnitsByDomain } from "./studio_model";
-
-export function filterUnits(units: readonly CertifiedUnitView[], keyword: string) {
-  const needle = keyword.trim().toLowerCase();
-  if (!needle) return [...units];
-  return units.filter((unit) =>
-    `${unit.title} ${unit.id} ${unit.domain ?? ""} ${unit.description ?? ""}`
-      .toLowerCase()
-      .includes(needle),
-  );
-}
-
-export function filterSavedArtifacts(artifacts: readonly ArtifactView[], keyword: string) {
-  const needle = keyword.trim().toLowerCase();
-  return artifacts.filter(
-    (artifact) =>
-      !artifact.archived &&
-      (!needle ||
-        `${artifact.title} ${artifact.description ?? ""} ${artifact.logic_pin.unit_id}`
-          .toLowerCase()
-          .includes(needle)),
-  );
-}
 
 type CatalogTab = "views" | "metrics" | "saved";
 
@@ -68,10 +51,24 @@ export function QuickLauncher({
   onRunView: (viewId: string) => void;
   onComposeMetrics: (unitIds: string[]) => void;
   onRunArtifact: (artifactId: string) => void;
+  /** The entry being opened; choosing any other one takes its place. */
   runningId: string | null;
 }): ReactElement {
   const officialViews = useQuery(officialViewsQueryOptions);
-  const units = useQuery(certifiedUnitsQueryOptions);
+  const certified = useQuery(certifiedUnitsQueryOptions);
+  const personal = useQuery(personalMetricsQueryOptions);
+  const all = useMemo(
+    () => [
+      ...(personal.data ?? []).map((m) => ({ ...m, domain: "我的指标" })),
+      ...(certified.data ?? []),
+    ],
+    [personal.data, certified.data],
+  );
+  const units = {
+    data: all,
+    isPending: certified.isPending || personal.isPending,
+    error: personal.error ?? certified.error,
+  };
   const artifacts = useQuery(artifactsQueryOptions);
   const [tab, setTab] = useState<CatalogTab>("views");
   const [keyword, setKeyword] = useState("");
@@ -82,13 +79,16 @@ export function QuickLauncher({
     () => filterOfficialViews(officialViews.data ?? [], keyword),
     [officialViews.data, keyword],
   );
-  const visibleUnits = useMemo(() => filterUnits(units.data ?? [], keyword), [units.data, keyword]);
+  const visibleUnits = useMemo(
+    () => filterMetrics(units.data ?? [], keyword),
+    [units.data, keyword],
+  );
   const domains = useMemo(
-    () => ["全部", ...groupUnitsByDomain(units.data ?? []).map((g) => g.domain)],
+    () => ["全部", ...groupByDomain(units.data ?? []).map((g) => g.domain)],
     [units.data],
   );
   const groupedUnits = useMemo(() => {
-    const groups = groupUnitsByDomain(visibleUnits);
+    const groups = groupByDomain(visibleUnits);
     return domainFilter === "全部" ? groups : groups.filter((g) => g.domain === domainFilter);
   }, [visibleUnits, domainFilter]);
   const activeArtifacts = useMemo(
@@ -96,7 +96,7 @@ export function QuickLauncher({
     [artifacts.data],
   );
   const visibleArtifacts = useMemo(
-    () => filterSavedArtifacts(activeArtifacts, keyword),
+    () => filterArtifacts(activeArtifacts, keyword),
     [activeArtifacts, keyword],
   );
   const unitTitleById = useMemo(
@@ -106,7 +106,6 @@ export function QuickLauncher({
 
   const error =
     errorText(officialViews.error) ?? errorText(units.error) ?? errorText(artifacts.error);
-  const busy = runningId !== null;
 
   function toggleMetric(id: string): void {
     setSelectedMetrics((prev) =>
@@ -119,7 +118,7 @@ export function QuickLauncher({
   }
 
   function handleCompose(): void {
-    if (selectedMetrics.length === 0 || busy) return;
+    if (selectedMetrics.length === 0) return;
     if (selectedMetrics.length === 1) {
       onRun(selectedMetrics[0]!);
     } else {
@@ -133,7 +132,7 @@ export function QuickLauncher({
         <Input
           aria-label="搜索视图或指标"
           onChange={(event) => setKeyword(event.target.value)}
-          placeholder="搜索官方视图、原子指标或已存视图"
+          placeholder="搜索官方视图、指标或已存视图"
           size="sm"
           type="search"
           value={keyword}
@@ -146,7 +145,7 @@ export function QuickLauncher({
           {(
             [
               { id: "views", label: "官方视图", count: officialViews.data?.length },
-              { id: "metrics", label: "原子指标", count: units.data?.length },
+              { id: "metrics", label: "指标", count: units.data?.length },
               { id: "saved", label: "已存视图", count: activeArtifacts.length },
             ] as const
           ).map((item) => {
@@ -191,7 +190,7 @@ export function QuickLauncher({
               {visibleViews.map((view) => (
                 <button
                   className="group flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-trans-10 px-2.5 py-2 text-left transition-colors hover:bg-trans-5 disabled:opacity-60 pa-focus"
-                  disabled={busy}
+                  disabled={runningId === view.id}
                   key={view.id}
                   onClick={() => onRunView(view.id)}
                   type="button"
@@ -246,14 +245,14 @@ export function QuickLauncher({
                 </div>
               ) : null}
               {units.data && groupedUnits.length === 0 ? (
-                <EmptyPanel text="没有匹配的原子指标" />
+                <EmptyPanel text="没有匹配的指标" />
               ) : null}
               {groupedUnits.map((group) => (
                 <div className="flex flex-col gap-0.5" key={group.domain}>
                   <h2 className="px-2 pt-1.5 pb-0.5 font-book text-2xs text-tertiary">
                     {group.domain}
                   </h2>
-                  {group.units.map((unit) => {
+                  {group.items.map((unit) => {
                     const checked = selectedMetrics.includes(unit.id);
                     return (
                       <div
@@ -266,13 +265,12 @@ export function QuickLauncher({
                           <Checkbox
                             aria-label={`勾选组合指标 ${unit.title}`}
                             checked={checked}
-                            disabled={busy}
                             onCheckedChange={() => toggleMetric(unit.id)}
                           />
                         </div>
                         <button
                           className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left disabled:opacity-60 pa-focus"
-                          disabled={busy}
+                          disabled={runningId === unit.id}
                           onClick={() => onRun(unit.id)}
                           type="button"
                         >
@@ -304,7 +302,7 @@ export function QuickLauncher({
               {artifacts.isPending ? <LoadingMark className="py-10" /> : null}
               {artifacts.data && visibleArtifacts.length === 0 ? (
                 <EmptyPanel
-                  description="在舞台查看任意指标或组合视图后，点击「存为视图」即可沉淀。"
+                  description="打开任意指标或组合视图后，点击卡片上的「存为视图」即可保存。"
                   text={keyword ? "没有匹配的已存视图" : "还没有已存视图"}
                 />
               ) : null}
@@ -313,7 +311,7 @@ export function QuickLauncher({
                 return (
                   <button
                     className="group flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:opacity-60 pa-focus"
-                    disabled={busy}
+                    disabled={runningId === artifact.id}
                     key={artifact.id}
                     onClick={() => onRunArtifact(artifact.id)}
                     type="button"
@@ -368,7 +366,12 @@ export function QuickLauncher({
             <Button onClick={() => setSelectedMetrics([])} size="xs" variant="tertiary">
               清空
             </Button>
-            <Button disabled={busy} onClick={handleCompose} size="xs" variant="primary">
+            <Button
+              disabled={runningId === "compose"}
+              onClick={handleCompose}
+              size="xs"
+              variant="primary"
+            >
               <LayersIcon aria-hidden="true" />
               {selectedMetrics.length === 1
                 ? "查看指标"

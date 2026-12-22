@@ -1,3 +1,4 @@
+import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheckIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
@@ -14,7 +15,6 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  ViewPageLoading,
 } from "#/ui/index";
 import {
   describeOAuthScope,
@@ -112,10 +112,10 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
 
   return (
     <main className="flex min-h-svh w-full items-center justify-center bg-app-background px-6 py-10 text-primary">
-      <Card className="w-full max-w-[440px] rounded-xl border-trans-10 shadow-login">
+      <Card className="w-full max-w-[440px] border-trans-10 bg-surface-primary shadow-login">
         <CardHeader className="gap-3 p-8 pb-5">
           <div className="flex items-center gap-3">
-            <Avatar aria-hidden="true" size="sm" tone="ink">
+            <Avatar aria-hidden="true" size="lg" tone="ink">
               PA
             </Avatar>
             <Badge>
@@ -123,7 +123,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
               OAuth 授权
             </Badge>
           </div>
-          <CardTitle className="font-serif text-2xl font-normal text-primary">
+          <CardTitle className="text-2xl font-medium text-primary">
             <h1>授权客户端访问 PA</h1>
           </CardTitle>
           {verified ? (
@@ -136,7 +136,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
         <div className="flex flex-col gap-5 px-8 pb-8">
           {isChecking ? (
             <div className="flex flex-col items-center gap-3 py-6" role="status">
-              <ViewPageLoading />
+              <LoadingMark decorative />
               <p className="text-secondary text-xs">正在验证授权请求…</p>
             </div>
           ) : verified ? (

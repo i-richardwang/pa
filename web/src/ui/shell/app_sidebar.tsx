@@ -1,4 +1,3 @@
-import type { ThemePreference } from "@pa/result-view";
 import {
   BlocksIcon,
   ChevronDownIcon,
@@ -28,7 +27,7 @@ import {
   useSidebar,
 } from "#/ui/primitives/sidebar";
 import { PopupSection } from "#/ui/primitives/surface";
-import { isNavPathActive, type NavIconName, visibleNavGroups } from "./navigation.ts";
+import { activeNavPath, type NavIconName, visibleNavGroups } from "./navigation.ts";
 import { ThemeSwitcher } from "./view_chrome.tsx";
 
 export type ShellUser = {
@@ -38,7 +37,7 @@ export type ShellUser = {
   isAdmin?: boolean;
 };
 
-export type NavMainItem = {
+type NavMainItem = {
   key: string;
   path: string;
   title: string;
@@ -94,8 +93,6 @@ type NavWorkspaceProps = {
   onOpenSettings?: () => void;
   onOpenShortcuts?: () => void;
   onSignOut: () => void;
-  theme?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
 };
 
 function NavWorkspace({
@@ -105,8 +102,6 @@ function NavWorkspace({
   onOpenSettings,
   onOpenShortcuts,
   onSignOut,
-  theme,
-  onThemeChange,
 }: NavWorkspaceProps): React.ReactElement {
   const displayName = displayNameOf(user);
   const avatarText = initialsOf(user);
@@ -147,7 +142,7 @@ function NavWorkspace({
         </div>
         <PopupSection label="外观">
           <div className="px-1.5 py-1">
-            <ThemeSwitcher compact onValueChange={onThemeChange} value={theme} />
+            <ThemeSwitcher />
           </div>
         </PopupSection>
         {hasSecondaryActions ? (
@@ -216,6 +211,11 @@ function NavMain({
     if (isMobile) setOpenMobile(false);
   }
 
+  const activePath = activeNavPath(
+    pathname,
+    groups.flatMap((group) => group.items.map((item) => item.path)),
+  );
+
   return (
     <>
       {groups.map((group) =>
@@ -224,7 +224,7 @@ function NavMain({
             {group.label ? <SidebarGroupLabel>{group.label}</SidebarGroupLabel> : null}
             <SidebarMenu>
               {group.items.map((item) => {
-                const active = isNavPathActive(pathname, item.path);
+                const active = item.path === activePath;
                 return (
                   <SidebarMenuItem key={item.key}>
                     <SidebarMenuButton
@@ -237,7 +237,7 @@ function NavMain({
                       <span className="mr-0.5 flex size-8 shrink-0 items-center justify-center [&_svg]:size-4">
                         {item.icon}
                       </span>
-                      <span>{item.title}</span>
+                      <span className="truncate">{item.title}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 );
@@ -250,7 +250,9 @@ function NavMain({
   );
 }
 
-export type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+  recent?: readonly { id: string; title: string }[];
+  watermark?: string;
   groups?: readonly NavMainGroup[];
   pathname: string;
   user: ShellUser;
@@ -261,11 +263,11 @@ export type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   onOpenSettings?: () => void;
   onOpenShortcuts?: () => void;
   onSignOut: () => void;
-  theme?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
 };
 
 export function AppSidebar({
+  recent,
+  watermark,
   groups,
   pathname,
   user,
@@ -276,8 +278,6 @@ export function AppSidebar({
   onOpenSettings,
   onOpenShortcuts,
   onSignOut,
-  theme,
-  onThemeChange,
   ...props
 }: AppSidebarProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
@@ -294,8 +294,6 @@ export function AppSidebar({
               onOpenSettings={onOpenSettings}
               onOpenShortcuts={onOpenShortcuts}
               onSignOut={onSignOut}
-              onThemeChange={onThemeChange}
-              theme={theme}
               user={user}
             />
           </div>
@@ -315,8 +313,32 @@ export function AppSidebar({
         </div>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain groups={resolvedGroups} onNavigate={onNavigate} pathname={pathname} />
+        <NavMain
+          groups={
+            recent?.length
+              ? [
+                  ...resolvedGroups,
+                  {
+                    label: "最近看板",
+                    items: recent.map((b) => ({
+                      key: b.id,
+                      path: `/boards/${encodeURIComponent(b.id)}`,
+                      title: b.title,
+                      icon: <LayoutDashboardIcon />,
+                    })),
+                  },
+                ]
+              : resolvedGroups
+          }
+          onNavigate={onNavigate}
+          pathname={pathname}
+        />
       </SidebarContent>
+      {watermark ? (
+        <div className="mx-3 mb-4 rounded-full bg-trans-5 px-3 py-2 text-2xs text-secondary tabular-nums">
+          最新截止期 · {watermark}
+        </div>
+      ) : null}
     </Sidebar>
   );
 }

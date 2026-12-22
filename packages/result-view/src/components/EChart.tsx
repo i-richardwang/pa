@@ -1,38 +1,37 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, LockKeyhole } from "lucide-react";
 import * as echarts from "echarts/core";
-import { BarChart, LineChart, PieChart } from "echarts/charts";
-import {
-  GraphicComponent,
-  GridComponent,
-  MarkPointComponent,
-  TooltipComponent,
-} from "echarts/components";
+import { BarChart, LineChart } from "echarts/charts";
+import { GridComponent, MarkPointComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
+import { chartMarkerClass, focusedColor, legendRowClass, themedColor } from "../chart_config.ts";
 import {
-  chartMarkerClass,
-  focusedColor,
-  legendRowClass,
-  RANK_ROW,
-  themedColor,
-} from "../chart_config.ts";
-import { plotRect, renderOption, type Viewport } from "../compiler/chart_render.ts";
-import { formatSeriesValue } from "../compiler/format.ts";
-import { legendShares, readoutModel, type ReadoutModel } from "../compiler/readout.ts";
-import { VIEW_SCENES, type ViewScene } from "../scene.ts";
-import { useDismiss } from "../theme/dismiss.ts";
+  chartOption,
+  focusPatch,
+  inFocus,
+  pinPatch,
+  plotRect,
+  referenceFill,
+  type RenderState,
+  type Viewport,
+} from "../compiler/chart_render.ts";
+import { formatMeasureValue } from "../compiler/format.ts";
+import { readoutModel, type ReadoutModel } from "../compiler/readout.ts";
+import { CHART_CHROME } from "../design_tokens.ts";
+import { FLOW_CHART_HEIGHT, scrollPane, type ViewScene } from "../scene.ts";
+import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
+import { drillUnit } from "../view_edit.ts";
 import { PlotSlab } from "./PlotSlab.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
-import type { ChartRecordPoint, ViewChart } from "./ViewModels.ts";
+import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
+import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
 echarts.use([
   BarChart,
   LineChart,
-  PieChart,
-  GraphicComponent,
   GridComponent,
   MarkPointComponent,
   TooltipComponent,
@@ -41,13 +40,12 @@ echarts.use([
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-// 配合 renderOption 的 triggerOn: "none"：钉住时由 showTip 固定轴指针位置
+// 配合 pinPatch 的 triggerOn: "none"：固定读数时由 showTip 固定轴指针位置
 export function applyPin(
   instance: Pick<echarts.ECharts, "dispatchAction"> | null,
-  chart: Pick<ViewChart, "model">,
   pinned: number | null,
 ): void {
-  if (!instance || chart.model.pointer !== "axis") return;
+  if (!instance) return;
   if (pinned === null) instance.dispatchAction({ type: "hideTip" });
   else instance.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: pinned });
 }
@@ -71,7 +69,27 @@ export function readoutPosition(
   };
 }
 
-type Readout = { index: number; x: number; y: number };
+type Readout = { index: number };
+type Pointer = { x: number; y: number };
+
+/** The same place in a chart that has been resized. */
+export function movedPointer(pointer: Pointer, from: Viewport, to: Viewport): Pointer {
+  if (from.width <= 0 || from.height <= 0) return pointer;
+  return {
+    x: (pointer.x * to.width) / from.width,
+    y: (pointer.y * to.height) / from.height,
+  };
+}
+
+function positionReadout(node: HTMLDivElement | null, pointer: Pointer, bounds: Viewport) {
+  if (!node) return;
+  const { left, top } = readoutPosition(
+    pointer,
+    { width: node.offsetWidth, height: node.offsetHeight },
+    bounds,
+  );
+  node.style.transform = `translate3d(${left}px,${top}px,0)`;
+}
 
 type ReadoutSource = {
   on: (event: string, handler: (...args: unknown[]) => void) => void;
@@ -85,36 +103,70 @@ type ReadoutSource = {
 
 export function subscribeReadout(
   instance: ReadoutSource | null,
-  chart: Pick<ViewChart, "model">,
   onIndex: (index: number | null) => void,
 ): (() => void) | undefined {
   if (!instance) return;
+  let lastIndex: number | null = null;
   const report = (...args: unknown[]) => {
-    const params = args[0] as { dataIndex?: number } | undefined;
-    onIndex(typeof params?.dataIndex === "number" ? params.dataIndex : null);
+    const params = args[0] as
+      | { dataIndex?: number; axesInfo?: { axisDim: string; value: number }[] }
+      | undefined;
+    // 整列缺失或受保护时没有系列数据点，仍可通过分类轴读取该列。
+    const position =
+      params?.axesInfo?.find((axis) => axis.axisDim === "x")?.value ?? params?.dataIndex;
+    const index =
+      typeof position === "number" && Number.isInteger(position) && position >= 0 ? position : null;
+    if (lastIndex === index) return;
+    lastIndex = index;
+    onIndex(index);
   };
-  const leave = () => onIndex(null);
+  const leave = () => report();
   // 须缓存 zr 引用用于清理：前置 effect 先执行 dispose()，卸载时再调 getZr() 会失效
   const zr = instance.getZr();
-  if (chart.model.pointer === "item") {
-    instance.on("mouseover", report);
-    instance.on("mouseout", leave);
-  } else {
-    instance.on("updateAxisPointer", report);
-  }
+  instance.on("updateAxisPointer", report);
   zr.on("globalout", leave);
   return () => {
     if (!instance.isDisposed?.()) {
-      instance.off("mouseover", report);
-      instance.off("mouseout", leave);
       instance.off("updateAxisPointer", report);
     }
     zr.off("globalout", leave);
   };
 }
 
+type LabelSource = {
+  on: (event: "click", query: string, handler: (params: unknown) => void) => void;
+};
+
+/**
+ * Reports a click on a category label that names an organization unit. Such a click ends at the
+ * label: it does not also reach the chart, where a click pins the readout.
+ */
+export function watchLabelClicks(
+  instance: LabelSource,
+  categories: () => readonly ChartCategory[],
+  onUnit: (unit: string) => void,
+): void {
+  instance.on("click", "xAxis", (params) => {
+    const { targetType, dataIndex, event } = params as {
+      targetType?: string;
+      dataIndex?: number;
+      event?: { event?: Pick<Event, "stopPropagation"> };
+    };
+    const category = targetType === "axisLabel" ? categories()[dataIndex ?? -1] : undefined;
+    const unit = category && drillUnit(category);
+    if (!unit) return;
+    event?.event?.stopPropagation();
+    onUnit(unit);
+  });
+}
+
 const COLLAPSED_LEGEND_ITEMS = 8;
 
+/**
+ * One entry per current series. Comparison references are not listed one by one: a single neutral
+ * key names what the dashed lines or outlined bars stand for, whichever series they belong to, and
+ * a series lights up with its reference.
+ */
 function LegendRow({
   chart,
   dark,
@@ -124,7 +176,7 @@ function LegendRow({
   onFocus,
   onToggleExpanded,
 }: {
-  chart: ViewChart;
+  chart: ChartModel;
   dark: boolean;
   scene: ViewScene;
   focused: number | null;
@@ -132,21 +184,18 @@ function LegendRow({
   onFocus: (index: number | null) => void;
   onToggleExpanded: () => void;
 }) {
-  const { legend: items, latest, pointer } = chart.model;
-  // 饼图无坐标轴标签，仅单扇区时也需显示图例
-  if (pointer === "item" ? items.length === 0 : items.length < 2) return null;
-  const shares = pointer === "item" ? legendShares(chart.model) : null;
-  const latestOf = (index: number) => (latest ? items[index]?.values[latest.index] : undefined);
+  const { latest, comparison } = chart;
+  const items = chart.series.flatMap((item, index) =>
+    item.pair === undefined ? [{ item, index }] : [],
+  );
+  const reference = chart.series.find((item) => item.pair !== undefined);
+  const neutral = themedColor(CHART_CHROME.reference.light, dark);
+  if (items.length < 2 && !reference) return null;
+  const latestOf = (index: number) =>
+    latest ? chart.series[index]?.values[latest.index] : undefined;
 
-  const crowded = pointer !== "item" && items.length > COLLAPSED_LEGEND_ITEMS;
-  const seenNames = new Map<string, number>();
-  const keyedItems = items.map((item, i) => {
-    const count = seenNames.get(item.name) ?? 0;
-    seenNames.set(item.name, count + 1);
-    return { item, index: i, key: `${count}:${item.name}` };
-  });
-  const visibleItems =
-    !crowded || expanded ? keyedItems : keyedItems.slice(0, COLLAPSED_LEGEND_ITEMS);
+  const crowded = items.length > COLLAPSED_LEGEND_ITEMS;
+  const visibleItems = !crowded || expanded ? items : items.slice(0, COLLAPSED_LEGEND_ITEMS);
   const hiddenCount = items.length - visibleItems.length;
 
   return (
@@ -161,10 +210,27 @@ function LegendRow({
           {latest.label}
         </p>
       )}
-      {visibleItems.map(({ item, index: i, key }) => (
+      {reference && comparison && (
+        <span
+          className="grid min-w-0 grid-cols-[7px_1fr] gap-x-1.5 text-secondary text-xs pointer-coarse:gap-x-2.5 pointer-coarse:text-sm"
+          data-legend="reference"
+        >
+          <span
+            aria-hidden="true"
+            className={`${chartMarkerClass()} ${reference.mark === "bar" ? "rounded-xs border" : "rounded-none [mask-image:repeating-linear-gradient(90deg,black_0_3px,transparent_3px_5px)] [mask-position:center] [mask-repeat:no-repeat] [mask-size:100%_2px]"}`}
+            style={
+              reference.mark === "bar"
+                ? { backgroundColor: referenceFill(neutral), borderColor: neutral }
+                : { backgroundColor: neutral }
+            }
+          />
+          <span className="truncate">对照 · {comparison.reference}</span>
+        </span>
+      )}
+      {visibleItems.map(({ item, index: i }) => (
         <button
-          className="group grid min-w-0 cursor-pointer grid-cols-[7px_1fr_min-content] grid-rows-1 gap-x-1.5 gap-y-0.5 rounded-sm border-0 bg-transparent p-0 text-left text-xs tabular-nums pa-focus pointer-coarse:gap-x-2.5 pointer-coarse:text-sm"
-          key={key}
+          className="group grid min-w-0 cursor-pointer grid-cols-[7px_1fr] grid-rows-1 gap-x-1.5 gap-y-0.5 rounded-sm border-0 bg-transparent p-0 text-left text-xs tabular-nums pa-focus pointer-coarse:gap-x-2.5 pointer-coarse:text-sm"
+          key={i}
           onBlur={() => onFocus(null)}
           onFocus={() => onFocus(i)}
           onMouseEnter={() => onFocus(i)}
@@ -173,24 +239,24 @@ function LegendRow({
         >
           <span
             aria-hidden="true"
-            className={`${chartMarkerClass()} row-span-2`}
-            style={{ backgroundColor: themedColor(focusedColor(item.color, i, focused), dark) }}
+            className={`${chartMarkerClass()} row-span-2 ${item.mark === "bar" ? "rounded-xs" : ""}`}
+            style={{
+              backgroundColor: themedColor(
+                focusedColor(item.color, inFocus(chart, i, focused)),
+                dark,
+              ),
+            }}
           />
           <span
             className={`truncate group-hover:text-primary ${
               focused === i ? "text-primary" : "text-secondary"
             }`}
           >
-            {item.name}
+            {items.length === 1 && comparison ? comparison.current : item.name}
           </span>
-          {shares?.[i] != null ? (
-            <span className="text-tertiary">{shares[i]}</span>
-          ) : (
-            <span aria-hidden="true" />
-          )}
           {latestOf(i) != null && (
             <span className="col-start-2 hidden truncate font-book text-base text-primary pointer-coarse:block">
-              {formatSeriesValue(latestOf(i) as number, item.format, item.decimals)}
+              {formatMeasureValue(latestOf(i) as number, item)}
             </span>
           )}
         </button>
@@ -251,46 +317,38 @@ function ReadoutLayer({
   readout,
   pinned,
   bounds,
+  card,
+  pointer,
   onClose,
   onFocus,
   onOpenPoint,
-  canOpenPoint,
 }: {
-  chart: ViewChart;
+  chart: ChartModel;
   dark: boolean;
   readout: Readout | null;
+  card: React.RefObject<HTMLDivElement | null>;
+  pointer: React.RefObject<Pointer>;
   pinned: boolean;
   bounds: { width: number; height: number };
   onClose: () => void;
   onFocus: (series: number | null) => void;
   onOpenPoint?: (point: ChartRecordPoint) => void;
-  canOpenPoint?: (point: ChartRecordPoint) => boolean;
 }) {
-  const card = useRef<HTMLDivElement>(null);
   const model: ReadoutModel | null = readout ? readoutModel(chart, readout.index) : null;
   const { held, open } = useFloatingPresence(
     model && readout ? { model, readout } : null,
     READOUT_FADE,
   );
 
-  // 直接写 DOM 样式，避免 mousemove 期间写入 state 触发重渲染循环
   useIsomorphicLayoutEffect(() => {
-    const node = card.current;
-    if (!node || !held) return;
-    const { left, top } = readoutPosition(
-      held.readout,
-      { width: node.offsetWidth, height: node.offsetHeight },
-      bounds,
-    );
-    node.style.left = `${left}px`;
-    node.style.top = `${top}px`;
+    positionReadout(card.current, pointer.current, bounds);
   });
-
   if (!held) return null;
   return (
     <div
       ref={card}
-      className={`absolute z-10 transition-opacity motion-reduce:transition-none ${
+      data-readout={pinned ? "pinned" : "hover"}
+      className={`absolute top-0 left-0 z-10 max-h-full max-w-full overflow-auto transition-opacity motion-reduce:transition-none ${
         open ? "opacity-100" : "opacity-0"
       } ${pinned ? "" : "pointer-events-none"}`}
       style={{ transitionDuration: `${READOUT_FADE}ms` }}
@@ -302,67 +360,67 @@ function ReadoutLayer({
         onClose={onClose}
         onRowHover={onFocus}
         onRowClick={onOpenPoint}
-        canOpenRow={canOpenPoint}
       />
     </div>
   );
 }
 
 type ViewChartCanvasProps = {
-  chart: ViewChart;
+  chart: ChartModel;
   scene: ViewScene;
-  maxHeight?: number;
+  /** The container sets the height: the chart takes all of it instead of its own. */
+  fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
-  canOpenPoint?: (point: ChartRecordPoint) => boolean;
-  onLabelClick?: (label: string) => void;
+  /** Answers a category label that names an organization unit. */
+  onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
 };
 
-// 卡片内可滚动的横向柱图最大高度；排名最多露出 8 行明细。
-const CARD_SCROLL_MAX_HEIGHT = 352;
-const CARD_RANK_MAX_HEIGHT = RANK_ROW.header + RANK_ROW.height * 8;
-
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
   const dark = useDarkTheme();
-  const { fill } = VIEW_SCENES[props.scene];
-  if (props.chart.layout === "rank") {
-    // 排名面板按内容收高，铺满场景下超出可用高度时在面板内滚动。
+  if (props.chart.layout === "rank")
     return (
-      <div className={fill ? "flex h-full min-h-0 w-full flex-col" : "w-full pb-3"}>
+      <div className={`w-full ${scrollPane(props.fill ?? false)}`}>
         <PlotSlab scene={props.scene} frame="rank">
           <RankRows
             chart={props.chart}
             dark={dark}
-            maxHeight={props.maxHeight ?? (fill ? undefined : CARD_RANK_MAX_HEIGHT)}
             onPointClick={props.onPointClick}
-            canOpenPoint={props.canOpenPoint}
             onLabelClick={props.onLabelClick}
             labelClickTitle={props.labelClickTitle}
           />
         </PlotSlab>
       </div>
     );
-  }
-  return <EChartSurface {...props} dark={dark} fill={fill} />;
+  return <EChartSurface {...props} dark={dark} />;
 }
 
 function EChartSurface({
   chart,
   scene,
   onPointClick,
-  canOpenPoint,
+  onLabelClick,
   dark,
-  fill,
-}: ViewChartCanvasProps & { dark: boolean; fill: boolean }) {
+  fill = false,
+}: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const instance = useRef<echarts.ECharts | null>(null);
-  const [viewport, setViewport] = useState<Viewport>({ width: 0, height: 0 });
+  const [viewport, setViewport] = useState<Viewport | null>(null);
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const [legendFocus, setLegendFocus] = useState<number | null>(null);
   const [cardFocus, setCardFocus] = useState<number | null>(null);
   const [index, setIndex] = useState<number | null>(null);
-  const [pointer, setPointer] = useState({ x: 0, y: 0 });
+  const pointer = useRef({ x: 0, y: 0 });
+  const card = useRef<HTMLDivElement>(null);
+  const frame = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+    },
+    [],
+  );
+
   const [pinned, setPinnedState] = useState<Readout | null>(null);
   const [legendExpanded, setLegendExpanded] = useState(false);
 
@@ -381,16 +439,24 @@ function EChartSurface({
     setPinnedState(next);
   };
   const focused = legendFocus ?? (pinned ? cardFocus : null);
-  const hover: Readout | null = index === null ? null : { index, ...pointer };
+  const hover: Readout | null = index === null ? null : { index };
   const readout = pinned ?? hover;
-  useDismiss(pinned !== null, block, () => setPinned(null));
+  useOutsidePress(pinned !== null, block, () => setPinned(null));
+  useEscapeLayer("readout", pinned !== null, block, () => setPinned(null));
 
+  const labels = useRef({ categories: chart.categories, onLabelClick });
+  labels.current = { categories: chart.categories, onLabelClick };
   useEffect(() => {
     const el = container.current;
     if (!el) return;
     // 须显式指定 renderer: "svg"，echarts.init 默认仍使用 canvas
     const created = echarts.init(el, null, { renderer: "svg" });
     instance.current = created;
+    watchLabelClicks(
+      created as LabelSource,
+      () => labels.current.categories,
+      (unit) => labels.current.onLabelClick?.(unit),
+    );
     return () => {
       instance.current = null;
       created.dispose();
@@ -398,23 +464,50 @@ function EChartSurface({
   }, []);
 
   const pinnedIndex = pinned?.index ?? null;
+  // 整图重建只跟随图形、主题与尺寸；焦点与固定读数各自以补丁叠加，重建后按当前值补上。
+  const overlay = useRef({ focused, pinnedIndex });
+  overlay.current = { focused, pinnedIndex };
+  const appliedFocus = useRef<number | null>(null);
+  const appliedPin = useRef<number | null>(null);
+  const labelAction = onLabelClick !== undefined;
+  type EChartOption = Parameters<echarts.ECharts["setOption"]>[0];
   useEffect(() => {
     const current = instance.current;
-    if (!current) return;
-    current.setOption(
-      renderOption(chart, {
-        dark,
-        scene,
-        viewport,
-        focused,
-        pinned: pinnedIndex,
-      }) as Parameters<echarts.ECharts["setOption"]>[0],
-      { notMerge: true },
+    if (!current || !viewport) return;
+    const state: RenderState = {
+      dark,
+      scene,
+      viewport,
+      labelAction,
+      reducedMotion:
+        typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches,
+    };
+    current.setOption(chartOption(chart, state) as EChartOption, { notMerge: true });
+    const active = overlay.current;
+    if (active.focused !== null)
+      current.setOption(focusPatch(chart, active.focused, state) as EChartOption);
+    appliedFocus.current = active.focused;
+    if (active.pinnedIndex !== null) {
+      current.setOption(pinPatch(true) as EChartOption);
+      applyPin(current, active.pinnedIndex);
+    }
+  }, [chart, dark, scene, viewport, labelAction]);
+  useEffect(() => {
+    if (!viewport || appliedFocus.current === focused) return;
+    instance.current?.setOption(
+      focusPatch(chart, focused, { dark, scene, viewport }) as EChartOption,
     );
-    applyPin(current, chart, pinnedIndex);
-  }, [chart, dark, scene, viewport, focused, pinnedIndex]);
+    appliedFocus.current = focused;
+  }, [chart, dark, scene, viewport, focused]);
+  useEffect(() => {
+    const current = instance.current;
+    if (!current || appliedPin.current === pinnedIndex) return;
+    current.setOption(pinPatch(pinnedIndex !== null) as EChartOption);
+    applyPin(current, pinnedIndex);
+    appliedPin.current = pinnedIndex;
+  }, [pinnedIndex]);
 
-  useEffect(() => subscribeReadout(instance.current, chart, setIndex), [chart]);
+  useEffect(() => subscribeReadout(instance.current, setIndex), []);
 
   useEffect(() => {
     const el = container.current;
@@ -428,46 +521,32 @@ function EChartSurface({
   useEffect(() => {
     const el = block.current;
     if (!el) return;
-    return observeElementSize(el, (next) => setBounds({ width: next.width, height: next.height }));
+    let previous: Viewport | null = null;
+    return observeElementSize(el, (next) => {
+      // 固定的读数随图表缩放，仍停在它所读的那一列旁。
+      if (previous) pointer.current = movedPointer(pointer.current, previous, next);
+      previous = next;
+      setBounds({ width: next.width, height: next.height });
+    });
   }, []);
 
   const trackPointer = (event: { clientX: number; clientY: number }) => {
     if (pinned) return;
     const rect = block.current?.getBoundingClientRect();
     if (!rect) return;
-    setPointer({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+    pointer.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    if (frame.current !== null) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      positionReadout(card.current, pointer.current, bounds);
+    });
   };
 
-  const rect = plotRect(chart, scene);
-  const scrollable = chart.scrollable === true;
-  const plotCanvas = (
-    <div
-      className={fill && !scrollable ? "relative min-h-0 w-full flex-1" : "relative w-full"}
-      style={
-        scrollable
-          ? { height: chart.height, minHeight: "100%" }
-          : fill
-            ? undefined
-            : { height: chart.height }
-      }
-    >
-      <PlotSlab scene={scene} rect={rect} frame="plot" />
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和钉住是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
-      <div
-        className="absolute inset-0"
-        onClick={() => setPinned(pinned ? null : hover)}
-        onMouseLeave={() => setIndex(null)}
-        onMouseMove={trackPointer}
-        ref={container}
-      />
-    </div>
-  );
-
+  const protectedCells = chart.series.some((item) => item.suppressed?.some(Boolean));
   return (
     <div
       ref={block}
-      className={`relative ${fill ? "flex h-full min-h-0 w-full flex-col" : "w-full"}`}
+      className={fill ? "relative flex min-h-0 w-full flex-1 flex-col" : "relative w-full"}
     >
       <LegendRow
         chart={chart}
@@ -478,15 +557,44 @@ function EChartSurface({
         onToggleExpanded={() => setLegendExpanded((open) => !open)}
         scene={scene}
       />
-
       <div
-        className={scrollable ? "min-h-0 w-full flex-1 overflow-y-auto" : "contents"}
-        style={scrollable && !fill ? { maxHeight: CARD_SCROLL_MAX_HEIGHT } : undefined}
-        data-slot={scrollable ? "chart-scroll-area" : undefined}
+        data-slot="chart-canvas"
+        className={
+          fill
+            ? `relative w-full flex-1 ${scene === "tile" ? "min-h-28" : "min-h-64"}`
+            : "relative w-full"
+        }
+        style={fill ? undefined : { height: FLOW_CHART_HEIGHT }}
       >
-        {plotCanvas}
+        <PlotSlab scene={scene} rect={plotRect(scene)} frame="plot" />
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和固定读数是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
+        <div
+          className={`absolute inset-0 ${onPointClick ? "cursor-pointer" : ""}`}
+          onClick={() => setPinned(pinned ? null : hover)}
+          onMouseLeave={() => setIndex(null)}
+          onMouseMove={trackPointer}
+          ref={container}
+        />
       </div>
+      {(chart.censored?.length || protectedCells) && (
+        <div className="shrink-0 space-y-0.5 px-4 pt-1 text-2xs text-secondary">
+          {chart.censored?.length ? (
+            <p data-censored="true">
+              * {chart.censored.join("、")} 观察窗未满，已排除未满期样本，数值仍会变化
+            </p>
+          ) : null}
+          {protectedCells && (
+            <p data-governance="protected" className="flex items-center gap-1">
+              <LockKeyhole className="size-3 shrink-0" />
+              锁标处{SUPPRESSED_TITLE}
+            </p>
+          )}
+        </div>
+      )}
       <ReadoutLayer
+        card={card}
+        pointer={pointer}
         chart={chart}
         dark={dark}
         readout={readout}
@@ -495,7 +603,6 @@ function EChartSurface({
         onClose={() => setPinned(null)}
         onFocus={setCardFocus}
         onOpenPoint={onPointClick}
-        canOpenPoint={canOpenPoint}
       />
     </div>
   );

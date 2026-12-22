@@ -1,16 +1,9 @@
-import type {
-  AdminUser,
-  KernelOrgDirectoryView,
-  OrgScope,
-  PrincipalView,
-} from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
+import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
-import {
-  type GrantableSensitivity,
-  useCreateUserMutation,
-  useUpdateUserAuthMutation,
-} from "#/queries";
+import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
+import { ROLE_LABELS } from "#/shared/labels";
 import {
   Alert,
   AlertTitle,
@@ -46,14 +39,15 @@ import {
   guardSelfRoleChange,
   isSelfAccount,
   SELF_ROLE_DEMOTION_HINT,
-  USER_ROLE_LABELS,
   USER_ROLE_OPTIONS,
   type UserRole,
 } from "./users_guard";
 import {
   canSubmitCreateUser,
+  type CreateUserForm,
   isUserRole,
   MIN_PASSWORD_LENGTH,
+  NEW_USER_FORM,
   pruneSensitiveScopesForRole,
 } from "./users_helpers";
 
@@ -72,22 +66,15 @@ export function CreateUserDialog({
   const createMutation = useCreateUserMutation();
   const { reset } = createMutation;
 
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [role, setRole] = useState<UserRole>("viewer");
-  const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
-  const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
+  const [form, setForm] = useState(NEW_USER_FORM);
+  const { name, email, password, role, orgScope, allowDrilldown, sensitiveScopes } = form;
+  const change = (patch: Partial<CreateUserForm>) =>
+    setForm((current) => ({ ...current, ...patch }));
 
   useEffect(() => {
     if (!open) return;
     reset();
-    setName("");
-    setEmail("");
-    setPassword("");
-    setRole("viewer");
-    setOrgScope({ kind: "scoped" });
-    setSensitiveScopes([]);
+    setForm(NEW_USER_FORM);
   }, [open, reset]);
 
   async function handleSubmit(event: FormEvent): Promise<void> {
@@ -100,7 +87,9 @@ export function CreateUserDialog({
         password,
         role,
         orgScope,
-        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
+        allowDrilldown: role === "analyst" && allowDrilldown,
+        sensitiveScopes:
+          role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已创建用户「${created.name}」` });
       onOpenChange(false);
@@ -135,7 +124,7 @@ export function CreateUserDialog({
                 <Input
                   id={`${idPrefix}-name`}
                   maxLength={300}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => change({ name: event.target.value })}
                   placeholder="显示名称"
                   required
                   value={name}
@@ -145,7 +134,7 @@ export function CreateUserDialog({
                 <FieldLabel htmlFor={`${idPrefix}-email`}>邮箱</FieldLabel>
                 <Input
                   id={`${idPrefix}-email`}
-                  onChange={(event) => setEmail(event.target.value)}
+                  onChange={(event) => change({ email: event.target.value })}
                   placeholder="name@example.com"
                   required
                   type="email"
@@ -162,7 +151,7 @@ export function CreateUserDialog({
                   id={`${idPrefix}-password`}
                   maxLength={128}
                   minLength={MIN_PASSWORD_LENGTH}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => change({ password: event.target.value })}
                   required
                   type="password"
                   value={password}
@@ -173,17 +162,21 @@ export function CreateUserDialog({
                 <Select
                   items={USER_ROLE_OPTIONS}
                   onValueChange={(next) => {
-                    if (isUserRole(next)) {
-                      setRole(next);
-                      setSensitiveScopes((current) =>
-                        pruneSensitiveScopesForRole(current, sensitivities, next),
-                      );
-                    }
+                    if (isUserRole(next))
+                      setForm((current) => ({
+                        ...current,
+                        role: next,
+                        sensitiveScopes: pruneSensitiveScopesForRole(
+                          current.sensitiveScopes,
+                          sensitivities,
+                          next,
+                        ),
+                      }));
                   }}
                   value={role}
                 >
                   <SelectTrigger label="角色">
-                    <SelectValue>{USER_ROLE_LABELS[role]}</SelectValue>
+                    <SelectValue>{ROLE_LABELS[role]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {USER_ROLE_OPTIONS.map((option) => (
@@ -200,21 +193,21 @@ export function CreateUserDialog({
               directory={directory}
               label="组织范围"
               maxHeightClassName="max-h-56"
-              onChange={setOrgScope}
+              onChange={(next) => change({ orgScope: next })}
               orgScope={orgScope}
             />
 
-            {sensitivities.length > 0 ? (
-              <SheetSection title="敏感域授权">
-                <SensitiveScopesEditor
-                  domains={sensitivities}
-                  idPrefix={idPrefix}
-                  onChange={setSensitiveScopes}
-                  role={role}
-                  selectedScopes={sensitiveScopes}
-                />
-              </SheetSection>
-            ) : null}
+            <SheetSection title="敏感域与实名权限">
+              <SensitiveScopesEditor
+                domains={sensitivities}
+                idPrefix={idPrefix}
+                onChange={(next) => change({ sensitiveScopes: next })}
+                role={role}
+                allowDrilldown={allowDrilldown}
+                onDrilldownChange={(next) => change({ allowDrilldown: next })}
+                selectedScopes={sensitiveScopes}
+              />
+            </SheetSection>
           </DialogPanel>
           <DialogFooter>
             <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
@@ -252,6 +245,7 @@ export function EditAuthorizationSheet({
 
   const [role, setRole] = useState<UserRole>("viewer");
   const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
+  const [allowDrilldown, setAllowDrilldown] = useState(false);
   const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
 
   const isSelf = user ? isSelfAccount(user.id, currentPrincipal.userId) : false;
@@ -261,7 +255,8 @@ export function EditAuthorizationSheet({
     reset();
     setRole(user.role);
     setOrgScope(user.orgScope);
-    setSensitiveScopes(user.sensitiveScopes);
+    setAllowDrilldown(user.role === "analyst" && user.allowDrilldown);
+    setSensitiveScopes(user.role === "admin" ? [] : user.sensitiveScopes);
   }, [user, reset]);
 
   function handleRoleChange(nextRole: UserRole): void {
@@ -283,7 +278,9 @@ export function EditAuthorizationSheet({
         id: user.id,
         role,
         orgScope,
-        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
+        allowDrilldown: role === "analyst" && allowDrilldown,
+        sensitiveScopes:
+          role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已更新「${user.name}」的权限配置` });
       onClose();
@@ -329,7 +326,7 @@ export function EditAuthorizationSheet({
                   value={role}
                 >
                   <SelectTrigger disabled={isSelf} label="账号角色">
-                    <SelectValue>{USER_ROLE_LABELS[role]}</SelectValue>
+                    <SelectValue>{ROLE_LABELS[role]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {USER_ROLE_OPTIONS.map((option) => (
@@ -356,17 +353,17 @@ export function EditAuthorizationSheet({
                 orgScope={orgScope}
               />
 
-              {sensitivities.length > 0 ? (
-                <SheetSection title="敏感域授权">
-                  <SensitiveScopesEditor
-                    domains={sensitivities}
-                    idPrefix={idPrefix}
-                    onChange={setSensitiveScopes}
-                    role={role}
-                    selectedScopes={sensitiveScopes}
-                  />
-                </SheetSection>
-              ) : null}
+              <SheetSection title="敏感域与实名权限">
+                <SensitiveScopesEditor
+                  domains={sensitivities}
+                  idPrefix={idPrefix}
+                  onChange={setSensitiveScopes}
+                  role={role}
+                  allowDrilldown={allowDrilldown}
+                  onDrilldownChange={setAllowDrilldown}
+                  selectedScopes={sensitiveScopes}
+                />
+              </SheetSection>
             </SheetPanel>
             <div className="flex shrink-0 items-center justify-end gap-2 border-trans-10 border-t px-6 py-4">
               <Button onClick={onClose} variant="tertiary">

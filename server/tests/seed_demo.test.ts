@@ -38,13 +38,31 @@ test("seed_demo seeds shared cards, a live dashboard, a frozen report and public
       assert.equal(again.dashboard.id, first.dashboard.id);
       assert.equal(again.report.id, first.report.id);
 
-      const artifacts = await runtime.kernel.listArtifacts(localAdmin);
+      const artifacts = await runtime.kernel.views.listArtifacts(localAdmin);
       assert.equal(artifacts.length, 6);
       assert.ok(artifacts.every((a) => a.visibility === "shared"));
 
       assert.ok(artifacts.every((a) => a.view_spec?.metrics.every((m) => m.version === "1")));
       assert.ok(artifacts.some((a) => a.view_spec?.id === "org_health_snapshot"));
-      assert.equal(runtime.kernel.store.certifiedUnitCount(), 0);
+      const lineage = await runtime.kernel.metrics.inspectMetric(localAdmin, "ytd_avg_headcount");
+      assert.ok(lineage.official_views.some((v) => v.id === "org_health_snapshot"));
+      assert.ok(
+        lineage.boards.some((b) => b.official_views.includes("org_health_snapshot")),
+        "a board showing the metric through a saved official view names that view",
+      );
+      assert.ok(
+        lineage.boards.every((b) =>
+          b.official_views.every((id) => lineage.official_views.some((v) => v.id === id)),
+        ),
+      );
+      assert.equal(
+        (
+          runtime.db
+            .prepare("select count(*) as n from kernel_unit where space='certified'")
+            .get() as { n: number }
+        ).n,
+        0,
+      );
       const terms = runtime.terms.listAdmin(localAdmin);
       assert.equal(terms.length, 4);
       for (const term of terms)

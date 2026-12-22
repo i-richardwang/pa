@@ -1,0 +1,260 @@
+import { describe, expect, test } from "bun:test";
+import type { App } from "@modelcontextprotocol/ext-apps";
+import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import { createCrystalCard, WAITING_STATUS } from "./crystal_card.ts";
+
+const payload: CrystalBoxPayload = {
+  run_id: "run-2",
+  view_spec: {
+    id: "view_00000000",
+    title: "派生在职人数",
+    space: "personal",
+    metrics: [{ unit_id: "headcount_derived", version: "1" }],
+  },
+  trust_badge: "derived",
+  unit_id: "headcount_derived",
+  unit_version: "1",
+  title: "派生在职人数",
+  clock: { kind: "point", at: "2026-11" },
+  publication_version: "v1",
+  effective_watermarks: {},
+  columns: [
+    { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+    { key: "hc", title: "人数", scalar: "number", role: "measure", suppressible: true },
+  ],
+  rows: [{ org: { value: "Org A" }, hc: { value: 3 } }],
+  meta: {
+    vintage: "v1",
+    clock_points: ["2026-11"],
+    effective_watermarks: {},
+    censored_counts: [],
+    suppressed_cell_count: 0,
+  },
+  narrative: {
+    title: "派生在职人数",
+    trust_badge: "derived",
+    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
+    effective_dates: {},
+    steps: [],
+  },
+  hybrid_unit: {
+    id: "headcount_derived",
+    title: "派生在职人数",
+    version: "1",
+    status: "derived",
+    space: "personal",
+    params: [],
+    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+    output: "base",
+  },
+  params: {},
+  param_defs: [],
+  can_drilldown: false,
+};
+
+type ToolResult = Awaited<ReturnType<App["callServerTool"]>>;
+type Call = {
+  name: string;
+  arguments: Record<string, unknown>;
+  signal: AbortSignal;
+  answer: (result: Partial<ToolResult>) => Promise<void>;
+};
+
+/** Settles everything a delivered answer leads to. */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+const delivery = (run_id: string, widget_token?: string, extra: object = {}) => ({
+  content: [],
+  _meta: { payload: { ...payload, run_id, ...extra }, ...(widget_token && { widget_token }) },
+});
+
+function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
+  const calls: Call[] = [];
+  const card = createCrystalCard(
+    {
+      getHostCapabilities: () => ({}),
+      requestDisplayMode: async () => ({ mode: "inline" }),
+      // Like the MCP client, rejects as soon as the caller aborts.
+      callServerTool: (params, options) =>
+        new Promise((resolve, reject) => {
+          const signal = options!.signal!;
+          signal.addEventListener("abort", () => reject(signal.reason));
+          calls.push({
+            name: params.name,
+            arguments: params.arguments ?? {},
+            signal,
+            answer: (result) => {
+              resolve(result as ToolResult);
+              return settle();
+            },
+          });
+        }),
+      ...app,
+    },
+    {
+      copyText: async () => true,
+      download: { document: {} as Document, url: URL },
+    },
+  );
+  return {
+    ...card,
+    calls,
+    host: () => card.host(card.store.get()),
+    state: card.store.get,
+    runId: () => card.store.get().payload?.run_id,
+  };
+}
+
+const outcome = (promise: Promise<unknown>) =>
+  promise.then(
+    () => "answered",
+    (error: Error) => error.name,
+  );
+
+const TOKEN_CAPABILITIES = ["edit", "listDimensionValues", "compareBaseline", "exportCsv"] as const;
+
+describe("crystal_card", () => {
+  test("没有卡片凭证时不提供任何须服务端授权的能力，其余能力保留", () => {
+    const { lifecycle, host } = widget();
+    lifecycle.onToolResult(delivery("run_a"));
+    for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
+    expect(host().copyText).toBeDefined();
+    expect(host().handoff).toBeDefined();
+
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    for (const capability of TOKEN_CAPABILITIES)
+      expect(host()[capability]).toBeInstanceOf(Function);
+  });
+
+  test("重算携带卡片凭证；结果换上新卡片与它自己的凭证和组织范围", async () => {
+    const { lifecycle, host, calls, state, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const org_scope: ScopedOrgScope = { kind: "scoped", organizations: ["Org A"] };
+    host().edit!({ org_scope: [org_scope] });
+    expect(calls[0]).toMatchObject({
+      name: "rerun_card",
+      arguments: { run_id: "run_a", widget_token: "tok_a", org_scope: [org_scope] },
+    });
+    expect(state().busy).toBe(true);
+    const view_spec = { ...payload.view_spec, org_scope: [org_scope] };
+    await calls[0]!.answer(delivery("run_b", "tok_b", { view_spec }));
+    expect(state()).toMatchObject({ busy: false, widgetToken: "tok_b", delivery: 1 });
+    expect(state().payload?.view_spec.org_scope).toEqual([org_scope]);
+    expect(runId()).toBe("run_b");
+  });
+
+  test("新编辑中止上一次重算；重算失败只报错，不动屏幕上的卡片", async () => {
+    const { lifecycle, host, calls, state, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    host().edit!({ limit: 1 });
+    host().edit!({ limit: 2 });
+    await settle();
+    expect(calls.map((call) => call.signal.aborted)).toEqual([true, false]);
+    expect(state()).toMatchObject({ busy: true, actionError: null });
+    await calls[1]!.answer({ isError: true, content: [{ type: "text", text: "无权访问" }] });
+    expect(state()).toMatchObject({ busy: false, actionError: "无权访问" });
+    expect(runId()).toBe("run_a");
+  });
+
+  test("换卡时中止旧卡片的候选值、基线对比、重算与导出", async () => {
+    const { lifecycle, host, calls, state, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const reader = new AbortController();
+    const values = outcome(host().listDimensionValues!("org", reader.signal));
+    const baseline = outcome(host().compareBaseline!(reader.signal));
+    host().exportCsv!();
+    host().edit!({ limit: 1 });
+    expect(calls.map((call) => call.name)).toEqual([
+      "list_dimension_values",
+      "compare_baseline",
+      "export_csv",
+      "rerun_card",
+    ]);
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    expect(calls.map((call) => call.signal.aborted)).toEqual([true, true, true, true]);
+    expect(await Promise.all([values, baseline])).toEqual(["AbortError", "AbortError"]);
+    expect(reader.signal.aborted).toBe(false);
+    expect(runId()).toBe("run_b");
+    expect(state()).toMatchObject({ busy: false, actionError: null, actionNotice: null });
+
+    // The next card reads under its own lifetime, and the caller can still end a read alone.
+    const next = outcome(host().listDimensionValues!("org", reader.signal));
+    expect(calls[4]!.arguments).toEqual({ run_id: "run_b", widget_token: "tok_b", column: "org" });
+    expect(calls[4]!.signal.aborted).toBe(false);
+    reader.abort();
+    expect(await next).toBe("AbortError");
+  });
+
+  test("宿主拆除组件时中止全部请求，此后不再发出新请求", async () => {
+    const { lifecycle, host, calls } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const { signal } = new AbortController();
+    const values = outcome(host().listDimensionValues!("org", signal));
+    const baseline = outcome(host().compareBaseline!(signal));
+    host().exportCsv!();
+    host().edit!({ limit: 1 });
+    lifecycle.onTeardown();
+    expect(calls.map((call) => call.signal.aborted)).toEqual([true, true, true, true]);
+    expect(await Promise.all([values, baseline])).toEqual(["AbortError", "AbortError"]);
+    host().edit!({ limit: 2 });
+    host().exportCsv!();
+    expect(await outcome(host().compareBaseline!(signal))).toBe("Error");
+    expect(calls).toHaveLength(4);
+  });
+
+  test("交给 AI 助手：发送途中的重复点击不再发送，换卡后可重新发送且旧结果不落到新卡片", async () => {
+    const sends: ((result: { isError?: boolean }) => void)[] = [];
+    const { lifecycle, host, state } = widget({
+      getHostCapabilities: () => ({ message: {} }),
+      sendMessage: () => new Promise((resolve) => void sends.push(resolve)),
+    });
+    const handoff = {
+      run_id: "run_a",
+      title: payload.title,
+      trust_badge: payload.trust_badge,
+      unit_id: payload.unit_id,
+      unit_version: payload.unit_version,
+      clock: payload.clock,
+      params: {},
+    };
+    const sent = "已将卡片上下文发送到对话";
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    host().handoff!(handoff);
+    host().handoff!(handoff);
+    expect(sends).toHaveLength(1);
+    sends[0]!({});
+    await settle();
+    expect(state().actionNotice).toBe(sent);
+
+    host().handoff!(handoff);
+    expect(sends).toHaveLength(2);
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    sends[1]!({});
+    await settle();
+    expect(state().actionNotice).toBeNull();
+    host().handoff!(handoff);
+    expect(sends).toHaveLength(3);
+  });
+
+  test("取消分析：已有卡片时留住它并给出可见提示，没有卡片时以状态说明", async () => {
+    const { lifecycle, host, calls, state, runId } = widget();
+    expect(state().status).toBe(WAITING_STATUS);
+    lifecycle.onToolInput();
+    lifecycle.onToolCancelled();
+    expect(state()).toMatchObject({ busy: false, status: "分析已取消。", actionNotice: null });
+
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const values = outcome(host().listDimensionValues!("org", new AbortController().signal));
+    host().edit!({ limit: 1 });
+    lifecycle.onToolInput();
+    expect(state().busy).toBe(true);
+    lifecycle.onToolCancelled();
+    expect(runId()).toBe("run_a");
+    expect(host().busy).toBe(false);
+    expect(host().feedback?.notice).toBe("分析已取消，当前仍是上一次的结果。");
+    // The edit ended with the new analysis; a read of the card that stays on screen goes on.
+    expect(calls.map((call) => call.signal.aborted)).toEqual([false, true]);
+    await calls[0]!.answer({ content: [], _meta: { payload: { column: "org", values: ["A"] } } });
+    expect(await values).toBe("answered");
+  });
+});

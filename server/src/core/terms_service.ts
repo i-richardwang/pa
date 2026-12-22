@@ -1,22 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { EntityIdSchema } from "@pa/kernel/protocol";
+import type { z } from "zod";
 import {
-  EntityIdSchema,
-  TermCreateInputSchema,
-  TermInputSchema,
-  TermUpdateInputSchema,
   type BusinessTerm,
   type TermInput,
-} from "@pa/kernel/protocol";
-import type { z } from "zod";
+  TermInputSchema,
+  TermUpdateInputSchema,
+} from "../protocol/terms.ts";
 import { adminOnly } from "./contracts.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { createFeedbackService } from "./feedback_service.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 
-export const normalize = (s: string) =>
-  s.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
 type TermRow = {
   id: string;
   name: string;
@@ -35,11 +31,7 @@ function termDocument({ aliases_json, members_json, ...row }: TermRow) {
     members: storedNames.parse(JSON.parse(members_json)),
   };
 }
-export function createTermsService(
-  db: SqliteDatabase,
-  governance: GovernanceDirectory,
-  feedback: ReturnType<typeof createFeedbackService>,
-) {
+export function createTermsService(db: SqliteDatabase, governance: GovernanceDirectory) {
   const activeMember = (id: string) => governance.hasPublicMember(id);
   function document(row: TermRow): BusinessTerm {
     const term = termDocument(row);
@@ -94,30 +86,30 @@ export function createTermsService(
   }
   return {
     listActive: () => terms(false),
-    listAdmin: (p: Principal) => {
-      adminOnly(p);
-      return terms(true);
-    },
-    create(p: Principal, rawInput: z.input<typeof TermCreateInputSchema>) {
-      adminOnly(p);
-      const { feedback_topic_key, ...input } = TermCreateInputSchema.parse(rawInput);
-      return transaction(db, () => {
-        const term = saveTerm(randomUUID(), input);
-        if (feedback_topic_key)
-          feedback.resolve(p, feedback_topic_key, { status: "accepted", note: term.name });
-        return term;
-      });
-    },
-    update: (p: Principal, id: string, input: z.input<typeof TermUpdateInputSchema>) => {
-      adminOnly(p);
-      const { name, definition, context, aliases, members } = getTerm(id);
-      return saveTerm(id, {
+    listVisible: () =>
+      terms(false).map(({ id, name, definition, context, aliases, members }) => ({
+        id,
         name,
         definition,
         context,
         aliases,
-        members,
-        ...TermUpdateInputSchema.parse(input),
+        members: members.filter(activeMember),
+      })),
+    listAdmin: (p: Principal) => {
+      adminOnly(p);
+      return terms(true);
+    },
+    create(p: Principal, rawInput: z.input<typeof TermInputSchema>) {
+      adminOnly(p);
+      const input = TermInputSchema.parse(rawInput);
+      return transaction(db, () => saveTerm(randomUUID(), input));
+    },
+    update: (p: Principal, id: string, input: z.input<typeof TermUpdateInputSchema>) => {
+      adminOnly(p);
+      const patch = TermUpdateInputSchema.parse(input);
+      return transaction(db, () => {
+        const { name, definition, context, aliases, members } = getTerm(id);
+        return saveTerm(id, { name, definition, context, aliases, members, ...patch });
       });
     },
     archive: (p: Principal, id: string) => termArchive(p, id, true),

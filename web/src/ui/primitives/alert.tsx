@@ -58,19 +58,3 @@ export function AlertDescription({
     />
   );
 }
-
-export function AlertAction({
-  className,
-  ...props
-}: React.ComponentProps<"div">): React.ReactElement {
-  return (
-    <div
-      className={cn(
-        "col-start-2 mt-2 flex shrink-0 flex-wrap items-center gap-2 sm:col-start-3 sm:row-start-1 sm:ms-2 sm:mt-0 sm:self-center",
-        className,
-      )}
-      data-slot="alert-action"
-      {...props}
-    />
-  );
-}

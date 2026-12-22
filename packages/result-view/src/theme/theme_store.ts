@@ -1,5 +1,5 @@
 export type ThemePreference = "system" | "light" | "dark";
-export type ResolvedTheme = "light" | "dark";
+type ResolvedTheme = "light" | "dark";
 
 const THEME_STORAGE_KEY = "pa-theme";
 

@@ -15,6 +15,9 @@ import {
   officialViewsQueryOptions,
   orgDirectoryQueryOptions,
   sessionQueryOptions,
+  visibleTermsQueryOptions,
+  personalMetricsQueryOptions,
+  workspaceQueryOptions,
 } from "#/queries";
 import { AppShell, type PaletteSources, SHELL_PATHS, type ShellUser } from "#/ui/index";
 import { buildPaletteSources } from "#/ui/shell/palette_sources";
@@ -57,7 +60,10 @@ function AppLayout(): ReactElement | null {
 
   const viewsQuery = useQuery({ ...officialViewsQueryOptions, enabled: paletteOpen });
   const unitsQuery = useQuery({ ...certifiedUnitsQueryOptions, enabled: paletteOpen });
-  const boardsQuery = useQuery({ ...boardsQueryOptions(), enabled: paletteOpen });
+  const boardsQuery = useQuery(boardsQueryOptions());
+  const workspace = useQuery(workspaceQueryOptions);
+  const terms = useQuery({ ...visibleTermsQueryOptions, enabled: paletteOpen });
+  const personal = useQuery({ ...personalMetricsQueryOptions, enabled: paletteOpen });
   const artifactsQuery = useQuery({ ...artifactsQueryOptions, enabled: paletteOpen });
   const directoryQuery = useQuery({ ...orgDirectoryQueryOptions, enabled: accountOpen });
 
@@ -80,20 +86,30 @@ function AppLayout(): ReactElement | null {
   }, [queryClient, router, session.authEnabled]);
 
   const paletteSources = useMemo<PaletteSources>(() => {
-    if (!paletteOpen) return {};
-    return buildPaletteSources({
-      views: viewsQuery.data ?? (viewsQuery.isError ? [] : undefined),
-      units: unitsQuery.data ?? (unitsQuery.isError ? [] : undefined),
-      boards: boardsQuery.data ?? (boardsQuery.isError ? [] : undefined),
-      artifacts: artifactsQuery.data ?? (artifactsQuery.isError ? [] : undefined),
-      isLoading:
-        viewsQuery.isPending ||
-        unitsQuery.isPending ||
-        boardsQuery.isPending ||
-        artifactsQuery.isPending,
-    });
+    if (!paletteOpen) return { boards: boardsQuery.data };
+    return {
+      personal: personal.data,
+      terms: terms.data,
+      ...buildPaletteSources({
+        views: viewsQuery.data ?? (viewsQuery.isError ? [] : undefined),
+        units: unitsQuery.data ?? (unitsQuery.isError ? [] : undefined),
+        boards: boardsQuery.data ?? (boardsQuery.isError ? [] : undefined),
+        artifacts: artifactsQuery.data ?? (artifactsQuery.isError ? [] : undefined),
+        isLoading:
+          viewsQuery.isPending ||
+          unitsQuery.isPending ||
+          boardsQuery.isPending ||
+          artifactsQuery.isPending ||
+          personal.isPending ||
+          terms.isPending,
+      }),
+    };
   }, [
     paletteOpen,
+    personal.data,
+    terms.data,
+    personal.isPending,
+    terms.isPending,
     viewsQuery.data,
     viewsQuery.isError,
     viewsQuery.isPending,
@@ -129,6 +145,10 @@ function AppLayout(): ReactElement | null {
           void handleSignOut();
         }}
         paletteSources={paletteSources}
+        watermark={workspace.data?.sources
+          .flatMap((s) => (s.watermark ? [s.watermark] : []))
+          .sort()
+          .at(-1)}
         pathname={pathname}
         user={user}
       >

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { LoadingMark, type LoadingMarkSize } from "../src/components/LoadingMark.tsx";
 import { renderHtml } from "./_dom.ts";
+import { LoadingMark, type LoadingMarkSize } from "../src/components/LoadingMark.tsx";
 
 const SIZES: LoadingMarkSize[] = ["default", "small"];
 

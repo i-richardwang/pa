@@ -6,7 +6,6 @@ import { unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { AgentEvent } from "@pa/kernel/protocol";
 import { z } from "zod";
 import {
   type AgentModelProvider,
@@ -20,6 +19,7 @@ import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
+import type { AgentEvent } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
@@ -33,7 +33,7 @@ const MODEL_TOOLS = [
   "query",
   "save_view",
 ];
-const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
+const APP_TOOLS = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 
 type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;
@@ -142,9 +142,7 @@ async function fixture(
           }),
           provider: options.provider,
           db,
-          resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
-          snapshotViewer: (principal) => service.viewerSnapshot(principal),
-          viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
+          agentContext: (p) => service.cards.agentContext(p),
         });
       const { identity, services, handlers } = protocolFixture(
         config,
@@ -333,6 +331,8 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     const runId = analyzed.structuredContent.run_id as string;
     const card = analyzed;
     assert.equal(card._meta.payload.trust_badge, "certified");
+    assert.ok(card._meta.widget_context.dimensions.length > 0);
+    assert.ok(!JSON.stringify(card._meta.widget_context).includes("employee_name"));
     const widgetToken = card._meta.widget_token as string;
     assert.equal(typeof widgetToken, "string");
     assert.equal(
@@ -382,7 +382,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     assert.match(missing.error.message, /卡片资源尚未构建/);
 
     // Every MCP execution lands in the kernel audit log under the resolved principal.
-    const audit = service.getAuditOverview(localAdmin);
+    const audit = service.audit.getAuditOverview(localAdmin);
     assert.ok(audit.by_action.some((a) => a.action === "query" && a.errors === 0));
     assert.ok(audit.by_action.some((a) => a.action === "export_csv" && a.errors === 0));
     assert.deepEqual(
@@ -420,7 +420,7 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
     assert.match(preflight.headers.get("access-control-expose-headers") ?? "", /MCP-Session-Id/);
 
     const listed = await rpc(base, "tools/list", {});
-    assert.equal(listed.headers.get("cache-control"), "no-store");
+    assert.equal(listed.headers.get("cache-control"), "no-cache, no-store, no-transform");
     assert.equal(listed.headers.get("x-content-type-options"), "nosniff");
     assert.equal(listed.headers.get("referrer-policy"), "no-referrer");
 
@@ -460,7 +460,9 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     assert.equal(wrongType.status, 415);
     assert.equal((await wrongType.json()).error.code, "VALIDATION_ERROR");
 
-    const events = await sseEvents(await agentTurn(base, { message: "Org A 现在有多少人？" }));
+    const stream = await agentTurn(base, { message: "Org A 现在有多少人？" });
+    assert.equal(stream.headers.get("cache-control"), "no-cache, no-store, no-transform");
+    const events = await sseEvents(stream);
     const types = events.map((e) => e.type);
     assert.equal(types[0], "session");
     assert.equal(types.at(-1), "done");
@@ -481,7 +483,7 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     assert.deepEqual(done.run_ids, [card.run_id]);
     assert.equal(
       events.flatMap((e) => (e.type === "text_delta" ? [e.delta] : [])).join(""),
-      "先查看工作区。Org A 在职 6 人。",
+      "先查看工作区。\n\nOrg A 在职 6 人。",
     );
 
     // The model saw exactly the MCP model tools and never an app-only drilldown surface.
@@ -665,7 +667,29 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
     await services.users.setBanned(localAdmin, user.id, true, "Disabled");
     assert.equal((await rpc(base, "tools/list", {}, key.key)).status, 401);
     await services.users.setBanned(localAdmin, user.id, false);
+    assert.equal((await rpc(base, "tools/list", {}, token)).status, 401);
+    const assertRevoked = () => {
+      for (const table of ["oauthAccessToken", "oauthRefreshToken", "apikey"]) {
+        const owner = table === "apikey" ? "referenceId" : "userId";
+        assert.equal(
+          accounts.db.prepare(`SELECT id FROM ${table} WHERE ${owner}=?`).all(user.id).length,
+          0,
+        );
+      }
+    };
+    assertRevoked();
+    const loginAfterBan = await post(base, "/api/auth/sign-in/email", { email, password });
+    const afterBanCookie = loginAfterBan.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+    const freshToken = await oauthToken(base, afterBanCookie);
+    assert.equal((await rpc(base, "tools/list", {}, freshToken)).status, 200);
+    const replacement = await services.keys.create(principal, { name: "Replacement" });
     await services.users.resetPassword(localAdmin, user.id, `${password}x`);
+    assertRevoked();
+    assert.equal((await rpc(base, "tools/list", {}, freshToken)).status, 401);
+    assert.equal((await rpc(base, "tools/list", {}, replacement.key)).status, 401);
     assert.equal(
       (await post(base, "/api/auth/sign-in/email", { email, password: `${password}x` })).status,
       200,
@@ -675,10 +699,12 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
 
 test("unprovisioned accounts default to an empty scope; bootstrap admins hold live sensitivities", () =>
   withKernel(async ({ db, service }) => {
-    const governance = service.governance();
+    const governance = service.catalog.governance();
     const u = { id: "example", email: "u@example.com", name: "U" };
     assert.deepEqual(resolvePrincipalFromUser(db, u, governance), {
       userId: "example",
+      allowDrilldown: false,
+      implicit_all_sensitivities: false,
       email: "u@example.com",
       name: "U",
       role: "viewer",
@@ -706,4 +732,109 @@ test("unprovisioned accounts default to an empty scope; bootstrap admins hold li
       "viewer",
     );
     assert.throws(() => resolvePrincipalFromUser(db, { id: 1 }, governance), UnauthorizedError);
+  }));
+
+test("dynamic registration limits a peer even with changing client-supplied peer headers", () =>
+  fixture({ secure: true }, async ({ base }) => {
+    const register = (i: number) =>
+      post(
+        base,
+        "/api/auth/oauth2/register",
+        {
+          redirect_uris: ["http://localhost:8080/callback"],
+          client_name: "Local",
+          token_endpoint_auth_method: "none",
+        },
+        { "x-pa-peer-ip": `192.0.2.${i}` },
+      );
+    for (let n = 0; n < 10; n++) assert.notEqual((await register(n)).status, 429);
+    const blocked = await register(11);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("retry-after"), "60");
+  }));
+
+test("registration limits track a bounded number of addresses, forgetting the oldest first", () =>
+  fixture({ secure: true }, async ({ accounts }) => {
+    const register = async (peer: string) =>
+      (
+        await accounts!.auth.handler(
+          new Request("http://127.0.0.1:8788/api/auth/oauth2/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-pa-peer-ip": peer },
+            body: "{}",
+          }),
+        )
+      ).status;
+    const exhaust = async (peer: string) => {
+      for (let n = 0; n < 10; n++) assert.notEqual(await register(peer), 429);
+      assert.equal(await register(peer), 429);
+    };
+    await exhaust("oldest");
+    await exhaust("newer");
+    // With these two, the 2048th address still fits and the next one takes the oldest's place.
+    for (let n = 0; n < 2046; n++) await register(`flood-${n}`);
+    assert.equal(await register("oldest"), 429);
+    await register("one-too-many");
+    assert.equal(await register("newer"), 429);
+    assert.notEqual(await register("oldest"), 429);
+  }));
+
+test("a full client table frees abandoned registrations instead of locking registration out", () =>
+  fixture({ secure: true }, async ({ base, accounts, services }) => {
+    assert.ok(accounts);
+    const { db } = accounts;
+    const register = () =>
+      post(base, "/api/auth/oauth2/register", {
+        redirect_uris: ["http://localhost:8080/callback"],
+        client_name: "Local",
+        token_endpoint_auth_method: "none",
+      });
+    const count = (where = "1") =>
+      (db.prepare(`SELECT count(*) AS n FROM oauthClient WHERE ${where}`).get() as { n: number }).n;
+    const fill = (prefix: string, total: number, createdAt: string, userId: string | null) =>
+      db
+        .prepare(
+          `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?2)
+           INSERT INTO oauthClient(id, clientId, redirectUris, createdAt, userId)
+           SELECT ?1 || i, ?1 || i, '[]', ?3, ?4 FROM seq`,
+        )
+        .run(prefix, total, createdAt, userId);
+    const now = Date.now();
+    const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+    const DAY = 86_400_000;
+    const owner = (
+      await services.users.create(localAdmin, {
+        name: "Owner",
+        email: "owner@example.com",
+        password: randomBytes(18).toString("base64url"),
+        role: "viewer",
+        orgScope: { kind: "scoped" },
+      })
+    ).id;
+
+    // Fresh registrations are inside the grace window: a full table of them still refuses.
+    fill("fresh_", 10_000, iso(-60_000), null);
+    assert.equal((await register()).status, 429);
+    assert.equal(count(), 10_000);
+
+    db.prepare("DELETE FROM oauthClient").run();
+    fill("stale_", 9_996, iso(-2 * DAY), null);
+    fill("owned_", 1, iso(-2 * DAY), owner);
+    fill("live_", 2, iso(-2 * DAY), null);
+    fill("expired_", 1, iso(-2 * DAY), null);
+    const token = db.prepare(
+      "INSERT INTO oauthRefreshToken(id, token, clientId, userId, expiresAt, createdAt, revoked, scopes) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, 'mcp')",
+    );
+    token.run("t_live", "live_1", owner, iso(DAY), iso(-DAY), null);
+    token.run("t_expired", "expired_1", owner, iso(-1000), iso(-DAY), null);
+    token.run("t_revoked", "stale_1", owner, iso(DAY), iso(-DAY), iso(-1000));
+    db.prepare(
+      "INSERT INTO oauthAccessToken(id, token, clientId, userId, expiresAt, createdAt, scopes) VALUES ('a_live', 'a_live', 'live_2', ?, ?, ?, 'mcp')",
+    ).run(owner, iso(DAY), iso(-DAY));
+    assert.equal(count(), 10_000);
+
+    assert.equal((await register()).status, 201);
+    assert.equal(count("clientId LIKE 'stale_%' OR clientId LIKE 'expired_%'"), 0);
+    assert.equal(count("clientId LIKE 'live_%' OR clientId LIKE 'owned_%'"), 3);
+    assert.equal(count(), 4);
   }));

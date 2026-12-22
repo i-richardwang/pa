@@ -1,26 +1,18 @@
-import type { OrgScope, Role } from "@pa/kernel/protocol";
+import type { OrgScope } from "@pa/kernel/protocol";
+import type { Role } from "@pa/server/console-protocol";
+import { ROLE_LABELS } from "#/shared/labels";
 
 export type UserRole = Role;
 export type RoleFilterValue = "all" | UserRole;
 
-export const USER_ROLE_LABELS: Record<UserRole, string> = {
-  admin: "管理员",
-  analyst: "分析师",
-  viewer: "查看者",
-};
+const roleOption = (value: UserRole) => ({ value, label: ROLE_LABELS[value] });
 
 export const ROLE_FILTER_OPTIONS: ReadonlyArray<{ value: RoleFilterValue; label: string }> = [
   { value: "all", label: "全部" },
-  { value: "admin", label: "管理员" },
-  { value: "analyst", label: "分析师" },
-  { value: "viewer", label: "查看者" },
+  ...(["admin", "analyst", "viewer"] as const).map(roleOption),
 ];
 
-export const USER_ROLE_OPTIONS: ReadonlyArray<{ value: UserRole; label: string }> = [
-  { value: "viewer", label: "查看者" },
-  { value: "analyst", label: "分析师" },
-  { value: "admin", label: "管理员" },
-];
+export const USER_ROLE_OPTIONS = (["viewer", "analyst", "admin"] as const).map(roleOption);
 
 export const SELF_ROLE_DEMOTION_HINT = "不能修改自己的管理员角色";
 export const SELF_BAN_HINT = "不能封禁当前登录账号";

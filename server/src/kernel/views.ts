@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   composeView,
   diagnostic,
@@ -8,22 +8,30 @@ import {
   resolveArtifactClock,
   typeCheck,
   type AnalysisUnit,
-  type ArtifactDriftReport,
   type Catalog,
+  type ClockBinding,
   type ClockSpec,
   type ComposedView,
   type GovernancePolicy,
-  type SavedArtifactSpec,
   type UnitRegistry,
-  type ViewerContext,
+  type ViewDefinition,
   type ViewSpec,
 } from "@pa/kernel";
-import type { ArtifactDrift, LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
+import {
+  type ArtifactDrift,
+  type ArtifactDriftReport,
+  type MetricPin,
+  pinnedLogic,
+} from "../protocol/artifacts.ts";
+import type { OfficialViewSummary } from "../protocol/workspace.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
-import type { KernelArtifactRecord, QuarantinedUnit } from "./store.ts";
-import { unitVisibleToViewer } from "./viewer_adapter.ts";
+import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
+import { unitVisibleToViewer, type Viewers } from "./viewer_adapter.ts";
 
-export function findQuarantined(
+/** The id of a view nobody named, such as an ad-hoc query's; `isSyntheticViewId` recognizes it. */
+export const newViewId = () => `view_${randomBytes(4).toString("hex")}`;
+
+function findQuarantined(
   list: readonly QuarantinedUnit[],
   id: string,
   version?: string,
@@ -32,11 +40,10 @@ export function findQuarantined(
   return hits.at(-1);
 }
 
-interface ViewContext {
+interface ViewContext extends Pick<Viewers, "analysisFor"> {
   quarantined?: readonly QuarantinedUnit[];
   pkg: KernelPackage;
   policy: GovernancePolicy;
-  analysis: ViewerContext;
   registry: UnitRegistry;
 }
 
@@ -45,7 +52,7 @@ export function viewSummary({
   assertions: _tests,
   invariants: _checks,
   ...summary
-}: ViewSpec): OfficialViewSummary {
+}: ViewDefinition): OfficialViewSummary {
   return summary;
 }
 
@@ -53,9 +60,9 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): boolean {
   const {
     registry,
     policy,
-    analysis: viewer,
     pkg: { catalog, manifest },
   } = ctx;
+  const viewer = ctx.analysisFor(view);
   try {
     for (const ref of view.metrics) {
       const unit = registry.resolve(ref.unit_id, ref.version);
@@ -73,7 +80,6 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): boolean {
       viewer,
       clock: view.clock ?? { kind: "latest" },
       require_aggregated: true,
-      plugin_ids: [],
     }).ok;
   } catch (error) {
     if (error instanceof KernelError) return false;
@@ -109,9 +115,9 @@ export function prepareView(
   const {
     registry,
     policy,
-    analysis: viewer,
     pkg: { catalog, manifest },
   } = ctx;
+  const viewer = ctx.analysisFor(view);
   const metrics = view.metrics.map((ref) => ({
     ...ref,
     version: resolveMetric(registry, ref.unit_id, latest ? undefined : ref.version, ctx.quarantined)
@@ -131,10 +137,8 @@ export function executionDigest(
   unit: AnalysisUnit,
   registry: UnitRegistry,
   catalog: Catalog,
-  view?: ViewSpec,
+  view: ViewSpec,
 ) {
-  const digest = logicDigest(unit, registry, catalog);
-  if (!view) return digest;
   const dependencies = view.metrics.map((ref) => {
     const metric = resolveMetric(registry, ref.unit_id, ref.version);
     // Private dependencies get new IDs on copy-on-write. Their version and logic stay fixed.
@@ -145,71 +149,29 @@ export function executionDigest(
     ];
   });
   return createHash("sha256")
-    .update(JSON.stringify([digest, dependencies]))
+    .update(JSON.stringify([logicDigest(unit, registry, catalog), dependencies]))
     .digest("hex");
 }
 
-export function buildLogicPin(
-  mode: LogicPin["mode"],
-  unit: AnalysisUnit,
-  params: Record<string, unknown>,
-  logic_digest: string,
-  registry: UnitRegistry,
-  view?: ViewSpec,
-): LogicPin {
-  if (!view) {
-    return {
-      mode,
-      unit_id: unit.id,
-      unit_version: unit.version,
-      unit_status: unit.status,
-      params,
-      logic_digest,
-    };
-  }
-  const metrics: MetricPin[] = view.metrics.map((ref) => {
-    const resolved = registry.resolve(ref.unit_id, ref.version);
-    return {
-      unit_id: ref.unit_id,
-      version: ref.version ?? resolved?.version ?? "1",
-      status: resolved?.status ?? "certified",
-      ...(resolved?.title && { title: resolved.title }),
-    };
+/** One pin per metric of `view`, in the view's order; a metric that does not resolve is an error. */
+export function metricPins(registry: UnitRegistry, view: ViewSpec): MetricPin[] {
+  return view.metrics.map((ref) => {
+    const { version, status, title } = resolveMetric(registry, ref.unit_id, ref.version);
+    return { unit_id: ref.unit_id, version, status, title };
   });
-  const unit_id =
-    metrics.length === 1
-      ? metrics[0]!.unit_id
-      : !/^view_[0-9a-f]{8}$/.test(view.id)
-        ? view.id
-        : metrics.map((m) => m.unit_id).join("+");
-  const unit_version = metrics.map((m) => m.version).join("+");
-  const unit_status = metrics.some((m) => m.status === "draft")
-    ? "draft"
-    : metrics.some((m) => m.status === "derived")
-      ? "derived"
-      : "certified";
-  return {
-    mode,
-    unit_id,
-    unit_version,
-    unit_status,
-    metrics,
-    params,
-    logic_digest,
-  };
 }
 
 export function viewDrift(
   ctx: ViewContext,
   artifact: KernelArtifactRecord,
-  view: ViewSpec,
-  spec: SavedArtifactSpec,
+  clockPin: ClockBinding,
 ): ArtifactDriftReport {
   const {
     registry,
     pkg: { manifest, catalog },
   } = ctx;
-  const clock = spec.clock_pin.mode === "fixed" ? spec.clock_pin.spec : { kind: "latest" as const };
+  const view = artifact.view_spec;
+  const clock = clockPin.mode === "fixed" ? clockPin.spec : { kind: "latest" as const };
   const latest = prepareView(ctx, view, clock, true);
   const following = artifact.logic_pin.mode === "follow";
   const sameVersions = view.metrics.every(
@@ -219,13 +181,13 @@ export function viewDrift(
   const versions = (v: ComposedView) => v.view_spec.metrics.map((m) => m.version).join("+");
   const resolved_version = versions(pinned);
   const latest_version = versions(latest);
-  const logic = { unit_id: artifact.logic_pin.unit_id, resolved_version, latest_version };
+  const { unit_id } = pinnedLogic(artifact.logic_pin.metrics, view);
+  const logic = { unit_id, resolved_version, latest_version };
   const recorded_digest = artifact.logic_pin.logic_digest;
   const current_digest = executionDigest(pinned.unit, registry, catalog, pinned.view_spec);
   const current_vintage = manifest.vintage;
-  const live = spec.vintage_pin.mode === "latest";
-  const resolved_vintage =
-    spec.vintage_pin.mode === "latest" ? current_vintage : spec.vintage_pin.vintage;
+  const live = artifact.vintage_pin.mode === "latest";
+  const resolved_vintage = live ? current_vintage : artifact.vintage_pin.publication_version;
   return {
     artifact_id: artifact.id,
     logic:
@@ -245,8 +207,8 @@ export function viewDrift(
       status: live ? "following" : resolved_vintage === current_vintage ? "current" : "drifted",
     },
     clock: {
-      mode: spec.clock_pin.mode,
-      resolved: resolveArtifactClock(spec.clock_pin, latest.unit, registry, manifest),
+      mode: clockPin.mode,
+      resolved: resolveArtifactClock(clockPin, latest.unit, registry, manifest),
     },
   };
 }

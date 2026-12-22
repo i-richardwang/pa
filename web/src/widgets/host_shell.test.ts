@@ -14,7 +14,8 @@ import {
   HOST_SHELL_INITIAL,
   type HostShellLifecycleApp,
   requestFullscreen,
-  safeAreaPaddingStyle,
+  toggleFullscreen,
+  widgetFrame,
 } from "./host_shell.ts";
 
 describe("host_shell", () => {
@@ -47,25 +48,55 @@ describe("host_shell", () => {
     expect(store.get().safeAreaInsets).toEqual({ top: 12, right: 0, bottom: 16, left: 8 });
   });
 
-  test("安全区样式在全零时不返回内边距，有正值时输出四边像素", () => {
-    expect(safeAreaPaddingStyle(EMPTY_SAFE_AREA_INSETS)).toBeUndefined();
-    expect(safeAreaPaddingStyle({ top: 10, right: 0, bottom: 20, left: 4 })).toEqual({
-      paddingTop: 10,
-      paddingRight: 0,
-      paddingBottom: 20,
-      paddingLeft: 4,
+  test("全屏外框占满视口：16px 边距与安全区相加，不受内联尺寸约束", () => {
+    const inlineBox = { width: 320, maxHeight: 480 };
+    const fullscreen = widgetFrame({
+      displayMode: "fullscreen",
+      safeAreaInsets: { top: 44, right: 0, bottom: 34, left: 4 },
+      containerDimensions: inlineBox,
     });
+    expect(fullscreen.style).toEqual({
+      paddingTop: 60,
+      paddingRight: 16,
+      paddingBottom: 50,
+      paddingLeft: 20,
+    });
+    expect(fullscreen.className?.split(" ")).toEqual(
+      expect.arrayContaining(["flex", "h-dvh", "flex-col"]),
+    );
+    expect(
+      widgetFrame({ displayMode: "fullscreen", safeAreaInsets: EMPTY_SAFE_AREA_INSETS }).style,
+    ).toEqual({ paddingTop: 16, paddingRight: 16, paddingBottom: 16, paddingLeft: 16 });
   });
 
-  test("主题切换同步到 documentElement 的 data-theme 与 colorScheme", () => {
+  test("内联外框遵守宿主的宽高上限与安全区；只有限定高度时才内部滚动", () => {
+    const insets = { top: 10, right: 0, bottom: 20, left: 4 };
+    const frame = (containerDimensions?: McpUiHostContext["containerDimensions"]) =>
+      widgetFrame({ displayMode: "inline", safeAreaInsets: insets, containerDimensions });
+    expect(frame({ width: 320, maxHeight: 480 })).toEqual({
+      style: {
+        paddingTop: 10,
+        paddingRight: 0,
+        paddingBottom: 20,
+        paddingLeft: 4,
+        maxWidth: 320,
+        maxHeight: 480,
+        overflow: "auto",
+      },
+    });
+    expect(frame({ maxWidth: 640 }).style).toMatchObject({ maxWidth: 640, overflow: undefined });
+    expect(frame().style).toMatchObject({ maxWidth: undefined, maxHeight: undefined });
+  });
+
+  test("宿主主题只写一次：默认写入文档根节点，提供 onTheme 时完全交给它", () => {
     const prevDocument = globalThis.document;
+    const writes: string[] = [];
     const root = {
       dataset: {} as Record<string, string>,
-      style: {
-        colorScheme: "",
-        removeProperty(prop: string) {
-          if (prop === "color-scheme") this.colorScheme = "";
-        },
+      style: { colorScheme: "" },
+      setAttribute(name: string, value: string) {
+        writes.push(`${name}=${value}`);
+        if (name === "data-theme") root.dataset.theme = value;
       },
     };
     (globalThis as unknown as { document: unknown }).document = { documentElement: root };
@@ -77,6 +108,13 @@ describe("host_shell", () => {
 
       applyHostContext(store, { theme: "light" });
       expect(root.dataset.theme).toBe("light");
+      expect(root.style.colorScheme).toBe("light");
+
+      writes.length = 0;
+      const themes: string[] = [];
+      applyHostContext(store, { theme: "dark" }, (theme) => void themes.push(theme));
+      expect(themes).toEqual(["dark"]);
+      expect(writes).toEqual([]);
       expect(root.style.colorScheme).toBe("light");
     } finally {
       (globalThis as unknown as { document: unknown }).document = prevDocument;
@@ -198,4 +236,24 @@ describe("host_shell", () => {
     expect(store.get().connected).toBe(false);
     expect(captured).toBe("无法连接到 MCP 客户端：handshake failed");
   });
+});
+
+test("宿主尺寸变动独立于主题，进入和退出全屏被拒时提示错误并保留显示模式", async () => {
+  const store = createHostStore({ ...HOST_SHELL_INITIAL, actionError: null as string | null });
+  applyHostContext(store, { containerDimensions: { width: 320, maxHeight: 480 } });
+  applyHostContext(store, { availableDisplayModes: ["inline", "fullscreen"] });
+  expect(store.get().containerDimensions).toEqual({ width: 320, maxHeight: 480 });
+  for (const displayMode of ["inline", "fullscreen"] as const) {
+    store.set({ displayMode, actionError: null });
+    await toggleFullscreen(
+      {
+        requestDisplayMode: async () => {
+          throw new Error("宿主拒绝切换");
+        },
+      },
+      store,
+    );
+    expect(store.get().actionError).toBe("宿主拒绝切换");
+    expect(store.get().displayMode).toBe(displayMode);
+  }
 });

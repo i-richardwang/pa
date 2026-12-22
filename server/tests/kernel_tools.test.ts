@@ -11,14 +11,15 @@ import {
 import type { Principal } from "../src/platform/principal.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type { CardResult, KernelService } from "../src/kernel/service.ts";
+import { serveKernelMcp, signWidgetToken } from "../src/kernel/mcp.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import type { CardResult } from "../src/kernel/inputs.ts";
 import { createKernelToolSurface, KERNEL_AGENT_INSTRUCTIONS } from "../src/kernel/tools.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { PRINCIPALS, withKernel, defineAndQuery, filteredHeadcount } from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
-const APP_ONLY = ["compare_baseline", "export_csv", "rerun_card"];
+const APP_ONLY = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
 
 function card(result: CardResult): CrystalBoxPayload {
   assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
@@ -46,7 +47,7 @@ const audits = (db: SqliteDatabase, action: string) =>
   ).map((r) => [r.outcome, r.error_code, r.run_id]);
 
 const certified = (service: KernelService, p: Principal, clock: unknown = "2026-10") =>
-  service.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
+  service.queries.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
 
 const levelDraft = {
   title: "职级在职人数",
@@ -94,7 +95,7 @@ const forkD11D21 = (service: KernelService, p: Principal) =>
 
 test("the tool surface keeps app-only card tools out of every model-visible list", () =>
   withKernel(async ({ service }) => {
-    const surface = createKernelToolSurface(service);
+    const surface = createKernelToolSurface({ kernel: service });
     const names = (tools: readonly { name: string }[]) => tools.map((t) => t.name).toSorted();
     const allTools = [...surface.modelToolsFor(admin), ...surface.appTools];
     assert.deepEqual(names(surface.modelToolsFor(analystA)), [
@@ -113,7 +114,7 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "save_view",
     ]);
     assert.deepEqual(names(surface.appTools), APP_ONLY);
-    assert.equal(allTools.length, 9);
+    assert.equal(allTools.length, 10);
     assert.equal(
       allTools.some((t) => t.name === "inspect_records"),
       false,
@@ -156,7 +157,7 @@ test("rerunCard edits params and expands a point into a range under live governa
       { org_name: "Org B", headcount: 3 },
     ]);
     const p6 = card(
-      await service.rerunCard(admin, { run_id: draft.run_id, params: { level: "P6" } }),
+      await service.queries.rerunCard(admin, { run_id: draft.run_id, params: { level: "P6" } }),
     );
     assert.notEqual(p6.run_id, draft.run_id);
     assert.equal(p6.trust_badge, "draft");
@@ -171,13 +172,13 @@ test("rerunCard edits params and expands a point into a range under live governa
     );
     assert.equal(CrystalBoxPayloadSchema.parse(p6).run_id, p6.run_id);
     assert.deepEqual(
-      await service.getCrystalPayload(admin, p6.run_id),
+      await service.cards.getCrystalPayload(admin, p6.run_id),
       JSON.parse(JSON.stringify(p6)),
     );
 
     const point = card(await certified(service, admin));
     const trend = card(
-      await service.rerunCard(admin, {
+      await service.queries.rerunCard(admin, {
         run_id: point.run_id,
         clock: '{"kind":"range","from":"2026-09","to":"2026-11","grain":"month"}',
       }),
@@ -186,23 +187,32 @@ test("rerunCard edits params and expands a point into a range under live governa
     assert.deepEqual(trend.meta.clock_points, ["2026-09", "2026-10", "2026-11"]);
     assert.equal(trend.rows.length, 6);
     assert.ok(trend.columns.some((c) => c.role === "clock"));
-    const back = card(await service.rerunCard(admin, { run_id: trend.run_id, clock: "2026-11" }));
+    const back = card(
+      await service.queries.rerunCard(admin, { run_id: trend.run_id, clock: "2026-11" }),
+    );
     assert.deepEqual(back.meta.clock_points, ["2026-11"]);
 
-    const badClock = await service.rerunCard(admin, {
+    const badClock = await service.queries.rerunCard(admin, {
       run_id: point.run_id,
       clock: { kind: "range", from: "2026-09" },
     });
     assert.ok(!badClock.ok && badClock.diagnostics[0]?.code === "CLOCK_INVALID");
-    const badParam = await service.rerunCard(admin, {
+    const badParam = await service.queries.rerunCard(admin, {
       run_id: point.run_id,
       params: { level: "P6" },
     });
     assert.ok(!badParam.ok && badParam.diagnostics[0]?.code === "REFERENCE_UNKNOWN");
-    const badType = await service.rerunCard(admin, { run_id: draft.run_id, params: { level: 6 } });
+    const badType = await service.queries.rerunCard(admin, {
+      run_id: draft.run_id,
+      params: { level: 6 },
+    });
     assert.ok(!badType.ok && badType.diagnostics[0]?.code === "PARAM_INVALID");
 
-    await rejectsWith(service.rerunCard(analystA, { run_id: draft.run_id }), 404, "NOT_FOUND");
+    await rejectsWith(
+      service.queries.rerunCard(analystA, { run_id: draft.run_id }),
+      404,
+      "NOT_FOUND",
+    );
     assert.deepEqual(
       audits(db, "card_rerun").map(([outcome, code]) => [outcome, code]),
       [
@@ -226,7 +236,7 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
       orgScope: { kind: "scoped", department_ids: ["D11"] },
     };
     const rerun = card(
-      await service.rerunCard(narrowed, { run_id: scoped.run_id, clock: "2026-11" }),
+      await service.queries.rerunCard(narrowed, { run_id: scoped.run_id, clock: "2026-11" }),
     );
     assert.deepEqual(plain(rerun.rows), [{ org_name: "Org A", headcount: 3 }]);
 
@@ -251,7 +261,10 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
       ),
     );
     const demoted: Principal = { ...admin, role: "analyst", orgScope: { kind: "all" } };
-    const denied = await service.rerunCard(demoted, { run_id: perf.run_id, clock: "2026-11" });
+    const denied = await service.queries.rerunCard(demoted, {
+      run_id: perf.run_id,
+      clock: "2026-11",
+    });
     assert.ok(!denied.ok);
     assert.ok(denied.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
   }));
@@ -268,7 +281,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
       ],
     );
     const comparison = BaselineComparisonSchema.parse(
-      await service.compareBaseline(admin, { run_id: derived.run_id }),
+      await service.queries.compareBaseline(admin, { run_id: derived.run_id }),
     );
     assert.equal(comparison.derived_run_id, derived.run_id);
     assert.equal(comparison.comparison.kind, "baseline");
@@ -301,18 +314,18 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     assert.equal(comparison.comparison.suppressed_delta_count, 1);
     assert.ok(!JSON.stringify(comparison.comparison.deltas).includes("Org B"));
     assert.deepEqual(
-      (await service.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
+      (await service.cards.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
       comparison.baseline.rows,
     );
 
     const official = card(await certified(service, admin));
     await rejectsWith(
-      service.compareBaseline(admin, { run_id: official.run_id }),
+      service.queries.compareBaseline(admin, { run_id: official.run_id }),
       400,
       "VALIDATION_ERROR",
     );
     await rejectsWith(
-      service.compareBaseline(analystA, { run_id: derived.run_id }),
+      service.queries.compareBaseline(analystA, { run_id: derived.run_id }),
       404,
       "NOT_FOUND",
     );
@@ -322,7 +335,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
     await rejectsWith(
-      service.compareBaseline(demoted, { run_id: derived.run_id }),
+      service.queries.compareBaseline(demoted, { run_id: derived.run_id }),
       403,
       "FORBIDDEN",
     );
@@ -390,7 +403,7 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
   withKernel(async ({ service, db }) => {
     const depts = card(await defineAndQuery(service, admin, byDepartment, "2026-10"));
     const exported = CsvExportResultSchema.parse(
-      await service.exportCsv(admin, { run_id: depts.run_id }),
+      await service.queries.exportCsv(admin, { run_id: depts.run_id }),
     );
     assert.equal(exported.mime_type, "text/csv; charset=utf-8");
     assert.equal(exported.row_count, 4);
@@ -405,13 +418,21 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
       "",
     ]);
 
-    await rejectsWith(service.exportCsv(analystA, { run_id: depts.run_id }), 404, "NOT_FOUND");
+    await rejectsWith(
+      service.queries.exportCsv(analystA, { run_id: depts.run_id }),
+      404,
+      "NOT_FOUND",
+    );
     const demoted: Principal = {
       ...admin,
       role: "analyst",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
-    await rejectsWith(service.exportCsv(demoted, { run_id: depts.run_id }), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.queries.exportCsv(demoted, { run_id: depts.run_id }),
+      403,
+      "FORBIDDEN",
+    );
     assert.deepEqual(audits(db, "export_csv"), [
       ["ok", null, depts.run_id],
       ["error", "NOT_FOUND", depts.run_id],
@@ -446,12 +467,15 @@ test("crystalCsv quotes RFC 4180 fields and neutralizes spreadsheet formulas", (
   assert.equal(csvFilename("...", "r1"), "pa_export_r1.csv");
 });
 
+const SECRET = "test-widget-secret";
+
 async function rpcEnvelope(
   service: KernelService,
   p: Principal,
   webDir: string,
   method: string,
   params: unknown,
+  widgetSecret?: string,
 ) {
   const response = await serveKernelMcp(
     new Request("http://127.0.0.1/mcp", {
@@ -463,9 +487,10 @@ async function rpcEnvelope(
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }),
     p,
-    service,
+    { kernel: service },
     false,
     webDir,
+    widgetSecret,
   );
   const body = await response.text();
   assert.equal(response.status, 200, body);
@@ -485,11 +510,88 @@ async function rpc(
   webDir: string,
   method: string,
   params: unknown,
+  widgetSecret?: string,
 ) {
-  const data = await rpcEnvelope(service, p, webDir, method, params);
+  const data = await rpcEnvelope(service, p, webDir, method, params, widgetSecret);
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
+
+test("a tool's outcome says what it carries, and every channel reads that instead of the tool's name", () =>
+  withKernel(async ({ service, db, webDir }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const tools = [...surface.modelToolsFor(admin), ...surface.appTools];
+    const run = async (name: string, input: unknown) => {
+      const outcome = await tools.find((t) => t.name === name)!.execute(admin, input);
+      assert.ok(outcome.ok, `${name}: ${JSON.stringify(outcome)}`);
+      assert.equal("payload" in outcome, false, name);
+      return outcome;
+    };
+    const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
+    const shown = await run("query", query);
+    const payload = CrystalBoxPayloadSchema.parse(shown.card?.payload);
+    assert.equal(payload.run_id, shown.structured.run_id);
+    assert.deepEqual(shown.card?.context?.org_directory.organizations, ["Org A", "Org B"]);
+    assert.equal(shown.data, undefined);
+    // The same query kept off screen carries no card; the rows still reach the model.
+    const silent = await run("query", { ...query, present: false });
+    assert.deepEqual([silent.card, silent.data], [undefined, undefined]);
+    assert.equal(silent.structured.run_id, payload.run_id);
+    const browsed = await run("catalog", {});
+    assert.deepEqual([browsed.card, browsed.data], [undefined, undefined]);
+
+    const derived = await forkD11D21(service, admin);
+    assert.ok(derived.ok);
+    const rerun = await run("rerun_card", { run_id: payload.run_id, clock: "2026-11" });
+    assert.deepEqual(rerun.card?.payload.meta.clock_points, ["2026-11"]);
+    assert.equal(rerun.data, undefined);
+    const carried = {
+      list_dimension_values: await run("list_dimension_values", {
+        run_id: payload.run_id,
+        column: "org_name",
+      }),
+      compare_baseline: await run("compare_baseline", { run_id: derived.payload.run_id }),
+      export_csv: await run("export_csv", { run_id: payload.run_id }),
+    };
+    for (const [name, outcome] of Object.entries(carried)) {
+      assert.equal(outcome.card, undefined, name);
+      assert.ok(outcome.data, name);
+    }
+    assert.deepEqual(carried.list_dimension_values.data, {
+      column: "org_name",
+      values: ["Org A", "Org B"],
+    });
+    BaselineComparisonSchema.parse(carried.compare_baseline.data);
+    CsvExportResultSchema.parse(carried.export_csv.data);
+
+    // /mcp maps the carrier, whichever tool produced it: a card with its token and context, data
+    // as the widget payload, and a card tool that showed nothing as a suppressed card.
+    const call = (name: string, args: unknown) =>
+      rpc(service, admin, webDir, "tools/call", { name, arguments: args });
+    const overMcp = await call("query", query);
+    assert.deepEqual(overMcp._meta.payload, JSON.parse(JSON.stringify(payload)));
+    assert.equal(typeof overMcp._meta.widget_token, "string");
+    assert.deepEqual(
+      overMcp._meta.widget_context.org_directory,
+      shown.card?.context?.org_directory,
+    );
+    const widget_token = overMcp._meta.widget_token;
+    const values = await call("list_dimension_values", {
+      run_id: payload.run_id,
+      column: "org_name",
+      widget_token,
+    });
+    assert.deepEqual(values._meta, { payload: carried.list_dimension_values.data });
+    assert.deepEqual((await call("query", { ...query, present: false }))._meta, {
+      suppressed_card: true,
+    });
+    assert.equal((await call("catalog", {}))._meta, undefined);
+
+    // One entry per call, under the action it performed; none is filed under the tool's name.
+    assert.deepEqual(audits(db, "tool.query"), []);
+    assert.deepEqual(audits(db, "tool.rerun_card"), []);
+    assert.equal(audits(db, "tool.catalog").length, 2);
+  }));
 
 test("/mcp serves only aggregate app tools gated by cryptographic widget_token and never exposes inspect_records", () =>
   withKernel(async ({ service, webDir }) => {
@@ -499,7 +601,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     const meta = new Map<string, { ui?: { visibility?: string[] } }>(
       listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
     );
-    assert.equal(listed.tools.length, 9);
+    assert.equal(listed.tools.length, 10);
     assert.equal(meta.has("inspect_records"), false);
     for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
     for (const name of ["catalog", "define_metric", "lookup", "certify_metric", "save_view"])
@@ -519,6 +621,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       ["rerun_card", { run_id: point.run_id }],
       ["compare_baseline", { run_id: point.run_id }],
       ["export_csv", { run_id: point.run_id }],
+      ["list_dimension_values", { run_id: point.run_id, column: "org_name" }],
     ] as const) {
       const missing = await call(admin, toolName, args);
       assert.equal(missing.isError, true, toolName);
@@ -527,6 +630,17 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       assert.equal(forged.isError, true, toolName);
       assert.equal(JSON.parse(forged.content[0].text).code, "FORBIDDEN", toolName);
     }
+    // Each refused attempt is on record, and none of them reached the card.
+    assert.deepEqual(
+      service.audit
+        .getAuditOverview(admin, { user_id: admin.userId })
+        .recent.filter((a) => a.outcome === "error")
+        .map((a) => [a.action, a.channel, a.error_code])
+        .sort(),
+      APP_ONLY.flatMap((name) =>
+        Array.from({ length: 2 }, () => [`tool.${name}`, "mcp", "FORBIDDEN"]),
+      ),
+    );
 
     // query delivers _meta.widget_token strictly outside content and structuredContent.
     const shown = await call(admin, "query", { from: point.run_id });
@@ -570,6 +684,18 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       trust_badge: "certified",
     });
     assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
+    assert.deepEqual(
+      service.audit
+        .getAuditOverview(admin, { action: "card_rerun" })
+        .recent.map((a) => [a.channel, a.outcome, a.run_id]),
+      [["mcp", "ok", payload.run_id]],
+    );
+    assert.deepEqual(
+      service.audit
+        .getAuditOverview(admin, { action: "tool.rerun_card" })
+        .recent.filter((a) => a.outcome === "ok"),
+      [],
+    );
 
     // Old token cannot operate on the new run_id; the fresh rerun token succeeds.
     const staleToken = await call(admin, "export_csv", {
@@ -639,3 +765,128 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     });
     assert.equal(JSON.parse(denied.content[0].text).code, "FORBIDDEN");
   }));
+
+test("/mcp steers and audits arguments a tool rejects, beside the schema it advertises", () =>
+  withKernel(async ({ service, webDir }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const { tools } = await rpc(service, admin, webDir, "tools/list", {});
+    for (const { name, inputSchema } of tools as {
+      name: string;
+      inputSchema: { type: string; properties: Record<string, unknown> };
+    }[]) {
+      const tool = [...surface.modelToolsFor(admin), ...surface.appTools].find(
+        (t) => t.name === name,
+      )!;
+      assert.equal(inputSchema.type, "object", name);
+      const token = tool.visibility === "app" ? ["widget_token"] : [];
+      assert.deepEqual(
+        Object.keys(inputSchema.properties).sort(),
+        [...Object.keys(tool.inputSchema.shape), ...token].sort(),
+        name,
+      );
+    }
+
+    const point = card(await certified(service, admin));
+    const widget_token = signWidgetToken(SECRET, admin.userId, point.run_id);
+    for (const [name, args] of [
+      ["query", { mode: "certified" }],
+      ["query", undefined],
+      ["save_view", { run_id: 7 }],
+      ["rerun_card", { run_id: point.run_id, widget_token, clock: 7 }],
+    ] as const) {
+      const invalid = await rpc(
+        service,
+        admin,
+        webDir,
+        "tools/call",
+        { name, ...(args && { arguments: args }) },
+        SECRET,
+      );
+      assert.equal(invalid.isError, true, name);
+      const error = JSON.parse(invalid.content[0].text);
+      assert.equal(error.disposition, "retry_with_fix", name);
+      assert.ok(error.code && error.next_action, invalid.content[0].text);
+    }
+    assert.deepEqual(
+      service.audit
+        .getAuditOverview(admin, { outcome: "error" })
+        .recent.map((a) => [a.action, a.channel])
+        .reverse(),
+      [
+        ["tool.query", "mcp"],
+        ["query", "mcp"],
+        ["tool.save_view", "mcp"],
+        ["tool.rerun_card", "mcp"],
+      ],
+    );
+  }));
+
+test("/mcp interrupts a call when its client drops the response or the request ends", () =>
+  withKernel(
+    async ({ service, webDir }) => {
+      const upstream = new AbortController();
+      const send = (signal?: AbortSignal) =>
+        serveKernelMcp(
+          new Request("http://127.0.0.1/mcp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "query", arguments: { metrics: ["headcount_by_org"] } },
+            }),
+            signal,
+          }),
+          admin,
+          { kernel: service },
+          false,
+          webDir,
+        );
+      let release = () => {};
+      const blocking = service.gate.run(
+        {},
+        () => new Promise<void>((resolve) => (release = resolve)),
+      );
+      const aborted = () =>
+        service.audit
+          .getAuditOverview(admin, { outcome: "error" })
+          .recent.filter((a) => a.error_code === "ABORTED").length;
+      const recorded = async (total: number) => {
+        for (let i = 0; i < 200 && aborted() < total; i++)
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        assert.equal(aborted(), total);
+      };
+      const dropped = await send();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await dropped.body!.cancel();
+      await recorded(1);
+
+      const ended = send(upstream.signal).then((response) => response.text());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      upstream.abort();
+      await recorded(2);
+      await ended.catch(() => {});
+      release();
+      await blocking;
+    },
+    { maxConcurrentQueries: 1 },
+  ));
+
+test("a widget token lives as long as the run it opens", () =>
+  withKernel(
+    async ({ service, webDir }) => {
+      const before = Date.now();
+      const result = await rpc(service, admin, webDir, "tools/call", {
+        name: "query",
+        arguments: { metrics: ["headcount_by_org"], clock: "2026-10" },
+      });
+      const [claims] = String(result._meta.widget_token).split(".");
+      const { expires_at } = JSON.parse(Buffer.from(claims!, "base64url").toString());
+      assert.ok(expires_at >= before + 60_000 && expires_at <= Date.now() + 60_000);
+    },
+    { runTtlMs: 60_000 },
+  ));

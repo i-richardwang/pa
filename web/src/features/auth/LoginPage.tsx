@@ -55,7 +55,7 @@ function LoginFloatingField({
     <div className="relative w-full">
       <div
         className={cn(
-          "flex h-13 w-full items-center rounded-[7px] border bg-surface-primary transition-colors",
+          "flex h-13 w-full items-center rounded-lg border bg-surface-primary transition-colors",
           focused ? "border-highlight shadow-[0_0_0_1px_var(--blue-base)]" : "border-trans-15",
         )}
       >
@@ -160,12 +160,12 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
     <main className="flex min-h-svh w-full flex-col items-center justify-center bg-app-background px-6 py-10">
       <section
         aria-labelledby="login-heading"
-        className="w-full max-w-[400px] rounded-xl bg-surface-primary p-10 shadow-login"
+        className="w-full max-w-[400px] rounded-xl border border-trans-10 bg-surface-primary p-8 shadow-login"
       >
         <Avatar aria-hidden="true" className="mb-6" size="lg" tone="ink">
           PA
         </Avatar>
-        <h1 className="mb-2 text-[1.5rem] leading-9 font-normal text-primary" id="login-heading">
+        <h1 className="mb-2 text-2xl leading-9 font-medium text-primary" id="login-heading">
           欢迎
         </h1>
         <p className="mb-6 text-xs leading-5 text-secondary">登录 PA 人员分析工作区以继续。</p>
@@ -211,7 +211,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
           ) : null}
 
           <Button
-            className="mt-2 h-13 w-full rounded-[7px] text-base font-normal"
+            className="mt-2 h-13 w-full rounded-lg text-base font-normal"
             loading={pending}
             type="submit"
             variant="primary"

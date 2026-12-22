@@ -43,6 +43,8 @@ export default defineConfig(({ command, mode }) => {
                   },
                   { name: "zod", test: /node_modules[/\\]zod[/\\]/ },
                   { name: "kernel-protocol", test: /packages[/\\]kernel[/\\]/ },
+                  { name: "console-protocol", test: /server[/\\]dist[/\\]protocol[/\\]/ },
+                  { name: "result-view", test: /packages[/\\]result-view[/\\]/ },
                 ],
               },
             },
@@ -62,7 +64,8 @@ export default defineConfig(({ command, mode }) => {
         importProtection: {
           behavior: "error",
           client: {
-            specifiers: [/^@pa\/server(?:\/|$)/],
+            // The console protocol is the one server entry written for the browser.
+            specifiers: [/^@pa\/server(?:$|\/(?!console-protocol$))/],
             files: ["**/server/src/**", "**/src/server.ts"],
           },
         },

@@ -9,7 +9,7 @@ export function Card({
   ...props
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
-    className: cn("flex flex-col rounded-md border bg-surface-primary text-primary", className),
+    className: cn("flex flex-col rounded-xl border bg-surface-primary text-primary", className),
     "data-slot": "card",
   };
 

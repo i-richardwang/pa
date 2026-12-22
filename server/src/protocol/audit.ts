@@ -1,0 +1,101 @@
+import type { Scalar, ViewSpec } from "@pa/kernel/protocol";
+
+/**
+ * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
+ * it produced. Never result rows, narrative, titles or a viewer. A view refused before it composed
+ * keeps what had resolved: a metric may lack its version, and the view its `logic_digest`.
+ */
+export interface AuditedView {
+  /** Each metric at the version it resolved to. */
+  metrics: {
+    unit_id: string;
+    version?: string;
+    as?: string;
+    measures?: "primary" | "all";
+  }[];
+  group_by?: string[];
+  filters?: NonNullable<ViewSpec["filters"]>;
+  org_scope?: NonNullable<ViewSpec["org_scope"]>;
+  sort?: NonNullable<ViewSpec["sort"]>;
+  limit?: number;
+  /** The observation points the clock resolved to, `latest` included. */
+  clock_points: string[];
+  params: Record<string, unknown>;
+  logic_digest?: string;
+}
+
+/** What one audited action asked the kernel for. */
+export type AuditRequest =
+  | {
+      kind: "view";
+      view: AuditedView;
+      /**
+       * The side a comparison was measured against, as the fields in which it differs from `view`;
+       * `null` where it has nothing in a field `view` fills.
+       */
+      reference?: { [K in keyof AuditedView]?: AuditedView[K] | null };
+    }
+  | {
+      kind: "records";
+      view: AuditedView;
+      cell_coordinates: Record<string, Scalar>;
+      clock_label?: string;
+      offset: number;
+      limit: number;
+      /** Whether the records were searched; the search text itself is never kept. */
+      searched: boolean;
+    }
+  | {
+      kind: "dimension_values";
+      column: string;
+      sources: string[];
+      org_scope?: NonNullable<ViewSpec["org_scope"]>;
+    };
+
+export interface AuditCounts {
+  count: number;
+  errors: number;
+  avg_duration_ms: number;
+}
+
+export interface AuditLogEntry {
+  user_name?: string;
+  user_email?: string;
+  id: number;
+  user_id: string;
+  action: string;
+  /** Surface the action arrived through; absent for entries recorded before channels existed. */
+  channel?: "mcp" | "agent" | "web";
+  /** The board or view the action changed. */
+  target_id?: string;
+  run_id?: string;
+  unit_id?: string;
+  unit_version?: string;
+  publication_version?: string;
+  sensitivity_tags: string[];
+  suppressed_cell_count: number;
+  censored_count: number;
+  row_count: number | null;
+  outcome: "ok" | "error";
+  error_code: string | null;
+  duration_ms: number | null;
+  /** What the action asked for, readable after the runs it produced have expired. */
+  request?: AuditRequest;
+  created_at: string;
+}
+
+export interface KernelAuditOverview {
+  overview: AuditCounts & { active_users: number };
+  by_user: (AuditCounts & { user_id: string; user_name?: string; user_email?: string })[];
+  by_action: (AuditCounts & { action: string })[];
+  error_groups: { action: string; error_code: string | null; count: number; last_seen: string }[];
+  recent: AuditLogEntry[];
+  recent_total: number;
+}
+
+/** The newest audit entries of a scope for export; `truncated` when the scope holds more. */
+export interface KernelAuditExport {
+  entries: AuditLogEntry[];
+  total: number;
+  truncated: boolean;
+}

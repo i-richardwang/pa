@@ -1,14 +1,10 @@
 import { LoadingMark } from "@pa/result-view";
+import type { GrantableSensitivity } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
 import { useMemo, type ReactElement, useCallback } from "react";
 import { errorText } from "#/lib/errors";
-import {
-  type GrantableSensitivity,
-  governanceQueryOptions,
-  orgDirectoryQueryOptions,
-  sessionQueryOptions,
-} from "#/queries";
+import { governanceQueryOptions, orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -22,7 +18,6 @@ import {
   useSetTitlebarTabs,
 } from "#/ui/index";
 import { AuditUsagePanel } from "./AuditUsagePanel";
-import { FeedbackPanel } from "./FeedbackPanel";
 import { GovernancePanel } from "./GovernancePanel";
 import { TermsAdminPanel } from "./TermsAdminPanel";
 import { UsersPanel } from "./UsersPanel";
@@ -31,7 +26,6 @@ export const ADMIN_TABS = [
   { value: "users", label: "成员与权限" },
   { value: "governance", label: "治理与发布" },
   { value: "terms", label: "业务术语" },
-  { value: "feedback", label: "缺口反馈" },
   { value: "audit", label: "审计与用量" },
 ] as const;
 
@@ -134,8 +128,6 @@ export function AdminPage({ tab, onTabChange }: AdminPageProps): ReactElement {
             <GovernancePanel />
           ) : tab === "terms" ? (
             <TermsAdminPanel />
-          ) : tab === "feedback" ? (
-            <FeedbackPanel />
           ) : (
             <AuditUsagePanel />
           )}

@@ -1,7 +1,7 @@
 {
   "name": "pa",
   "version": "0.3.0",
-  "description": "面向组织与人才数据的语义分析插件。",
+  "description": "通过 PA 语义服务探索人员指标、保存视图并编排看板。",
   "author": {
     "name": "PA Team"
   },
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "PA",
     "shortDescription": "可信的人才数据查询与可视化",
-    "longDescription": "通过 MCP 查询组织与人才指标（只能使用预先定义的指标和维度，不开放 SQL），并在支持 MCP UI 的客户端中展示可交互结果。",
+    "longDescription": "按当前账号的组织与敏感域权限查找指标、定义个人指标、组合查询并保存视图。启用看板服务后可编排看板。支持 MCP Apps 的客户端可在结果卡中调整条件、比较基线和导出汇总数据。实名明细仅在 PA 控制台受控查阅。",
     "developerName": "PA Team",
     "category": "Productivity",
     "capabilities": [
@@ -17,9 +17,9 @@
       "Interactive"
     ],
     "defaultPrompt": [
-      "查询本月各组织在职人数和环比变化",
-      "分析本月主动离职率并与上月对比",
-      "查看当前编制执行情况和缺编组织"
+      "有哪些可用的人员指标和官方视图？",
+      "按组织比较最近三个月的在职人数，并显示同比变化",
+      "将当前分析保存为定格快照"
     ],
     "brandColor": "#0F766E"
   }

@@ -1,3 +1,4 @@
+import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter as createTanStackRouter, type RouterOptions } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
@@ -7,6 +8,7 @@ import { routeTree } from "./routeTree.gen";
 type SsrQueryClient = Parameters<typeof setupRouterSsrQueryIntegration>[0]["queryClient"];
 
 export function getRouter() {
+  configureProtocolLocale();
   const queryClient = new QueryClient({ defaultOptions: queryDefaults });
   const router = createTanStackRouter({
     routeTree,

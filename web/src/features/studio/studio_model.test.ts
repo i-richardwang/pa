@@ -1,20 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { classifyPinIntent } from "@pa/kernel/protocol";
-import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { AgentSessionView } from "@pa/server/console-protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
-  applySaveIntent,
   assistantTurn,
   crystallizeAssistPrompt,
-  defaultPinForm,
-  defaultRelativeClock,
-  orgOverrideLabel,
-  parseLiftParamDrafts,
+  cardLaunch,
+  inheritableOrgScope,
+  studioTarget,
+  targetKey,
+  targetSearch,
   parseMetricsParam,
   resolvedPinsBadge,
-  saveArtifactInput,
-  suggestAssertion,
-  suggestTileSize,
   turnsFromSession,
   userTurn,
   validateStudioSearch,
@@ -22,6 +19,12 @@ import {
 
 const payload = {
   run_id: "run_1",
+  view_spec: {
+    id: "view_00000000",
+    title: "在职人数",
+    space: "personal",
+    metrics: [{ unit_id: "active_headcount", version: "1.0.0" }],
+  },
   trust_badge: "derived",
   unit_id: "active_headcount",
   unit_version: "1.0.0",
@@ -65,16 +68,76 @@ describe("studio_model", () => {
       "active_headcount",
       "active_fte",
     ]);
-    expect(orgOverrideLabel(null)).toBe("全部可见组织");
-    expect(orgOverrideLabel({ kind: "scoped", organizations: ["产品与技术事业部"] })).toBe(
-      "产品与技术事业部",
-    );
-    expect(
-      orgOverrideLabel({
-        kind: "scoped",
-        organizations: ["产品与技术事业部", "企业职能中心"],
-      }),
-    ).toBe("已选 2 个组织范围");
+  });
+
+  test("地址只指向一个目标：运行优先，其后依次为已存视图、官方视图、指标组合、单指标与派生", () => {
+    expect(studioTarget({})).toBeNull();
+    expect(studioTarget({ session: "s1" })).toBeNull();
+    expect(studioTarget({ run: "r1", view: "v1" })).toEqual({ kind: "run", id: "r1" });
+    expect(studioTarget({ artifact: "a1", view: "v1" })).toEqual({ kind: "artifact", id: "a1" });
+    expect(studioTarget({ view: "v1", unit: "u1" })).toEqual({ kind: "view", id: "v1" });
+    expect(studioTarget({ metrics: "a_b,c_d", unit: "u1" })).toEqual({
+      kind: "metrics",
+      ids: ["a_b", "c_d"],
+    });
+    expect(studioTarget({ metrics: "BAD!", unit: "u1" })).toEqual({ kind: "unit", id: "u1" });
+    expect(studioTarget({ fork: "u1" })).toEqual({ kind: "fork", id: "u1" });
+  });
+
+  test("目标地址保留当前会话，并可往返解析为同一目标", () => {
+    const run = { kind: "run" as const, id: "r1" };
+    expect(targetSearch({ kind: "view", id: "v1" }, "s1")).toEqual({ session: "s1", view: "v1" });
+    expect(targetSearch({ kind: "metrics", ids: ["a", "b"] }, undefined)).toEqual({
+      metrics: "a,b",
+    });
+    expect(targetSearch(run, "s1")).toEqual({ session: "s1", run: "r1" });
+    expect(studioTarget(targetSearch(run, "s1"))).toEqual(run);
+    expect(targetKey(run)).toBe("run:r1");
+    expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
+  });
+
+  test("目标按当前组织范围发起：运行直接读取，其余重新查询或回放已存视图", () => {
+    const org = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
+    expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
+    expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
+      kind: "artifact",
+      input: { artifact_id: "a1", org_scope: org },
+    });
+    expect(cardLaunch({ kind: "view", id: "v1" }, null)).toEqual({
+      kind: "query",
+      input: { from: "v1" },
+    });
+    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] }, null)).toEqual({
+      kind: "query",
+      input: { metrics: [{ unit_id: "a" }, { unit_id: "b" }] },
+    });
+    for (const kind of ["unit", "fork"] as const)
+      expect(cardLaunch({ kind, id: "u1" }, org)).toEqual({
+        kind: "query",
+        input: { metrics: ["u1"], org_scope: org },
+      });
+  });
+
+  test("inheritableOrgScope 只沿用当前目录可见的组织范围，超出目录的共享范围不污染新查询", () => {
+    const dir = {
+      organizations: ["Org A"],
+      departments: [
+        {
+          department_id: "D1",
+          department_name: "研发部",
+          department_id_path: "/D1/",
+          organization: "Org A",
+          parent_id: null,
+        },
+      ],
+    };
+    const visible = [{ kind: "scoped" as const, organizations: ["Org A"], department_ids: ["D1"] }];
+    const foreignOrg = [{ kind: "scoped" as const, organizations: ["Org B"] }];
+    const foreignDept = [{ kind: "scoped" as const, department_ids: ["D99"] }];
+    expect(inheritableOrgScope(visible, dir)).toEqual(visible);
+    expect(inheritableOrgScope(foreignOrg, dir)).toBeNull();
+    expect(inheritableOrgScope(foreignDept, dir)).toBeNull();
+    expect(inheritableOrgScope(visible, undefined)).toBeNull();
   });
 
   test("applyAgentEvent 累积文本、更新工具状态并去重卡片", () => {
@@ -106,34 +169,6 @@ describe("studio_model", () => {
     expect(turns[0]?.text).toBe("在职人数");
   });
 
-  test("saveArtifactInput 默认动态追踪，仅在相对时点模式下携带 relative_clock", () => {
-    const form = defaultPinForm(payload);
-    expect(saveArtifactInput("run_1", form)).toEqual({
-      run_id: "run_1",
-      title: "在职人数",
-      visibility: "private",
-      logic_mode: "pinned",
-      vintage_mode: "latest",
-      clock_mode: "relative",
-      relative_clock: { kind: "latest" },
-    });
-    expect(saveArtifactInput("run_1", applySaveIntent(form, "snapshot", payload))).toEqual({
-      run_id: "run_1",
-      title: "在职人数",
-      visibility: "private",
-      logic_mode: "pinned",
-      vintage_mode: "pinned",
-      clock_mode: "fixed",
-    });
-    expect(
-      saveArtifactInput("run_1", {
-        ...form,
-        clock_mode: "relative",
-        relative: { kind: "trailing", count: 12, unit: "month" },
-      }).relative_clock,
-    ).toEqual({ kind: "trailing", count: 12, unit: "month" });
-  });
-
   test("resolvedPinsBadge 以业务状态呈现动态追踪、定格快照与自定义规则", () => {
     const metaStage = {
       trust_badge: "certified" as const,
@@ -142,7 +177,7 @@ describe("studio_model", () => {
     expect(
       resolvedPinsBadge(
         {
-          logic: { mode: "latest", unit_id: "u", unit_version: "1" },
+          logic: { mode: "follow", unit_id: "u", unit_version: "1" },
           vintage: { mode: "latest", publication_version: "v2" },
           clock: { mode: "relative" },
         } as Parameters<typeof resolvedPinsBadge>[0],
@@ -169,38 +204,6 @@ describe("studio_model", () => {
         metaStage,
       ),
     ).toEqual({ label: "自定义规则", tone: "neutral" });
-  });
-
-  test("applySaveIntent 与 classifyPinIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
-    const certifiedPayload = {
-      ...payload,
-      trust_badge: "certified" as const,
-      clock: { kind: "range" as const, from: "2026-06", to: "2026-11", grain: "month" as const },
-      meta: { clock_points: ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"] },
-    } as unknown as CrystalBoxPayload;
-    expect(defaultRelativeClock(certifiedPayload)).toEqual({
-      kind: "trailing",
-      count: 6,
-      unit: "month",
-    });
-
-    const base = defaultPinForm(certifiedPayload);
-    const dynamic = applySaveIntent(base, "live", certifiedPayload);
-    expect(dynamic.logic_mode).toBe("follow");
-    expect(dynamic.vintage_mode).toBe("latest");
-    expect(dynamic.clock_mode).toBe("relative");
-    expect(dynamic.relative).toEqual({ kind: "trailing", count: 6, unit: "month" });
-    expect(classifyPinIntent(dynamic, "certified")).toBe("live");
-
-    const snapshot = applySaveIntent(dynamic, "snapshot", certifiedPayload);
-    expect(snapshot.logic_mode).toBe("pinned");
-    expect(snapshot.vintage_mode).toBe("pinned");
-    expect(snapshot.clock_mode).toBe("fixed");
-    expect(classifyPinIntent(snapshot, "certified")).toBe("snapshot");
-
-    expect(classifyPinIntent({ ...snapshot, vintage_mode: "latest" }, "certified")).toBe("custom");
-
-    expect(defaultPinForm({ ...payload, trust_badge: "draft" }).logic_mode).toBe("pinned");
     expect(
       resolvedPinsBadge(
         {
@@ -211,50 +214,13 @@ describe("studio_model", () => {
         { trust_badge: "draft", meta: { clock_points: [] } },
       ).label,
     ).toBe("动态追踪");
-    const derivedDynamic = applySaveIntent(defaultPinForm(payload), "live", payload);
-    expect(derivedDynamic.logic_mode).toBe("pinned");
-    expect(derivedDynamic.vintage_mode).toBe("latest");
-    expect(derivedDynamic.clock_mode).toBe("relative");
-    expect(classifyPinIntent(derivedDynamic, "derived")).toBe("live");
-    expect(classifyPinIntent(derivedDynamic, "certified")).toBe("custom");
   });
 
-  test("suggestTileSize 根据标量、宽表与图表自动匹配看板瓦片宽度", () => {
-    const kpi = {
-      ...payload,
-      columns: [
-        { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
-      ],
-      rows: [{ hc: { value: 1200 } }],
-    } as unknown as CrystalBoxPayload;
-    expect(suggestTileSize(kpi)).toEqual({ w: 4, h: 4 });
-
-    const wide = {
-      ...payload,
-      columns: [
-        { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
-        { key: "m1", title: "人数", scalar: "number", role: "measure", suppressible: true },
-        { key: "m2", title: "FTE", scalar: "number", role: "measure", suppressible: true },
-        { key: "m3", title: "离职率", scalar: "number", role: "measure", suppressible: true },
-        { key: "m4", title: "敬业度", scalar: "number", role: "measure", suppressible: true },
-      ],
-    } as unknown as CrystalBoxPayload;
-    expect(suggestTileSize(wide)).toEqual({ w: 12, h: 8 });
-    expect(suggestTileSize(payload)).toEqual({ w: 6, h: 8 });
+  test("crystallizeAssistPrompt 交代目标指标与需要补齐的认证字段", () => {
     expect(crystallizeAssistPrompt(payload)).toContain("在职人数");
     expect(crystallizeAssistPrompt(payload)).toContain("domain");
     expect(crystallizeAssistPrompt(payload)).toContain("primary_measure");
     expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
-  });
-
-  test("suggestAssertion 跳过被抑制单元格并以时点与维度定位行", () => {
-    expect(suggestAssertion(payload)).toEqual({
-      id: "headcount_baseline",
-      description: "人数与认证时的取值一致",
-      column: "headcount",
-      row_where: { period_month: "2026-11", org_name: "Org B" },
-      expect: 42,
-    });
   });
 
   test("turnsFromSession 保留 redacted 标记与不可用卡片说明", () => {
@@ -299,86 +265,5 @@ describe("studio_model", () => {
         redacted: true,
       },
     ]);
-  });
-
-  test("parseLiftParamDrafts 校验参数名、类型值转换与可选节点限定", () => {
-    expect(parseLiftParamDrafts([])).toEqual({ ok: true, value: [] });
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "target_city",
-          type: "string",
-          title: "目标城市",
-          valueText: "上海",
-          nodeIdsText: "filter_city, base",
-        },
-        {
-          key: "2",
-          name: "hire_year",
-          type: "year",
-          title: "入职年份",
-          valueText: "2025",
-          nodeIdsText: "",
-        },
-        {
-          key: "3",
-          name: "include_intern",
-          type: "boolean",
-          title: "包含实习生",
-          valueText: "false",
-          nodeIdsText: "",
-        },
-      ]),
-    ).toEqual({
-      ok: true,
-      value: [
-        {
-          name: "target_city",
-          type: "string",
-          title: "目标城市",
-          value: "上海",
-          node_ids: ["filter_city", "base"],
-        },
-        { name: "hire_year", type: "year", title: "入职年份", value: 2025 },
-        { name: "include_intern", type: "boolean", title: "包含实习生", value: false },
-      ],
-    });
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "BadName",
-          type: "string",
-          title: "标题",
-          valueText: "x",
-          nodeIdsText: "",
-        },
-      ]).ok,
-    ).toBe(false);
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "hire_year",
-          type: "year",
-          title: "年份",
-          valueText: "2025.5",
-          nodeIdsText: "",
-        },
-      ]).ok,
-    ).toBe(false);
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "flag",
-          type: "boolean",
-          title: "开关",
-          valueText: "yes",
-          nodeIdsText: "",
-        },
-      ]).ok,
-    ).toBe(false);
   });
 });

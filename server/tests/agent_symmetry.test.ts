@@ -1,12 +1,12 @@
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type AgentEvent, agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   createOpenAiCompatibleProvider,
@@ -17,28 +17,51 @@ import {
   type ProviderEvent,
   type ProviderRequest,
 } from "../src/agent/index.ts";
+import { conversation } from "../src/agent/runner.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type { KernelService } from "../src/kernel/service.ts";
+import { KernelService } from "../src/kernel/service.ts";
 import {
   createKernelToolSurface,
   type KernelTool,
   type KernelToolSurface,
 } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import type { AgentEvent } from "../src/protocol/index.ts";
 import { openRuntime } from "../src/runtime.ts";
-import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { personName, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
+import { KernelStore } from "../src/kernel/store.ts";
+import {
+  CATALOG,
+  personName,
+  PRINCIPALS,
+  withKernel,
+  VINTAGE_1,
+  VINTAGE_2,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
 const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
-const APP_ONLY = ["inspect_records", "export_csv", "rerun_card", "compare_baseline"];
+const APP_ONLY = [
+  "inspect_records",
+  "export_csv",
+  "rerun_card",
+  "compare_baseline",
+  "list_dimension_values",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Static dependency boundary of server/src/agent/
 
 const AGENT_DIR = fileURLToPath(new URL("../src/agent/", import.meta.url));
-const RUNTIME_IMPORTS = new Set(["@pa/kernel/protocol", "zod", "node:crypto"]);
+const RUNTIME_IMPORTS = new Set([
+  "@pa/kernel/protocol",
+  "zod",
+  "node:crypto",
+  "node:timers/promises",
+  "../storage/sqlite.ts",
+]);
 const TYPE_ONLY_IMPORTS = new Set([
   "../kernel/tools.ts",
   "../platform/principal.ts",
@@ -49,12 +72,13 @@ const STATIC_IMPORT =
   /\b(?:import|export)\s+(type\s+)?(?:[\w*${}\s,]+?\s+from\s+)?["']([^"']+)["']/g;
 const DYNAMIC_IMPORT = /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
 
-/** Agent modules may load only protocol types, zod and siblings; host modules only as types. */
+/** Agent modules may load only the wire protocols, zod and siblings; host modules only as types. */
 function boundaryViolations(source: string): string[] {
   const violations: string[] = [];
   for (const [, typeOnly, specifier = ""] of source.matchAll(STATIC_IMPORT)) {
     const sibling = specifier.startsWith("./") && !specifier.includes("/", 2);
-    if (sibling || RUNTIME_IMPORTS.has(specifier)) continue;
+    const contract = specifier.startsWith("../protocol/");
+    if (sibling || contract || RUNTIME_IMPORTS.has(specifier)) continue;
     if (typeOnly && TYPE_ONLY_IMPORTS.has(specifier)) continue;
     violations.push(`${typeOnly ? "type " : ""}${specifier}`);
   }
@@ -84,6 +108,7 @@ test("the agent boundary check flags every privileged import and accepts the all
     'import type { SqliteDatabase } from "../storage/sqlite.ts";',
     'import type { Config } from "../config.ts";',
     'import { agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";',
+    'import type { AgentEvent } from "../protocol/agent.ts";',
     'import { z } from "zod";',
     'import { randomUUID } from "node:crypto";',
     'export {\n  KernelAgentService,\n  type AgentEvent,\n} from "./runner.ts";',
@@ -149,27 +174,32 @@ function agentFor(
   options: { surface?: KernelToolSurface; maxSteps?: number } = {},
 ) {
   return new KernelAgentService({
-    surface: options.surface ?? createKernelToolSurface(service),
+    surface: options.surface ?? createKernelToolSurface({ kernel: service }),
     provider,
     db,
-    resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
-    snapshotViewer: (principal) => service.viewerSnapshot(principal),
-    viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
+    agentContext: (p) => service.cards.agentContext(p),
     ...(options.maxSteps !== undefined && { maxSteps: options.maxSteps }),
   });
 }
 
-/** The real membrane with each tool's executions counted and its payload optionally rewritten. */
-function instrumented(service: KernelService, payload?: (payload: unknown) => unknown) {
+/** Makes a stored run unopenable for everyone: it now needs a sensitivity nobody is granted. */
+const REVOKE_RUN =
+  "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.capabilities.sensitivities',json('[\"revoked\"]')) WHERE id=?";
+
+/** The real membrane with each tool's executions counted and its card optionally rewritten. */
+function instrumented(
+  service: KernelService,
+  payload?: (payload: CrystalBoxPayload) => CrystalBoxPayload,
+) {
   const calls = new Map<string, number>();
-  const surface = createKernelToolSurface(service);
+  const surface = createKernelToolSurface({ kernel: service });
   const wrap = (tool: KernelTool): KernelTool => ({
     ...tool,
     async execute(principal, input) {
       calls.set(tool.name, (calls.get(tool.name) ?? 0) + 1);
       const outcome = await tool.execute(principal, input);
-      return outcome.ok && payload && outcome.payload !== undefined
-        ? { ...outcome, payload: payload(outcome.payload) }
+      return outcome.ok && payload && outcome.card
+        ? { ...outcome, card: { ...outcome.card, payload: payload(outcome.card.payload) } }
         : outcome;
     },
   });
@@ -282,6 +312,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
         "query:succeeded",
         "card",
         "text_delta",
+        "text_delta",
         "done",
       ],
     );
@@ -311,7 +342,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
         ["user", question, []],
-        ["assistant", "先查看工作区。Org A 10 月在职 6 人。", [runId]],
+        ["assistant", "先查看工作区。\n\nOrg A 10 月在职 6 人。", [runId]],
       ],
     );
 
@@ -375,10 +406,7 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
 test("card payloads reach the browser but never the model context or the conversation log", () =>
   withKernel(async ({ service, db }) => {
     const MARKER = "payload-only-7f3c";
-    const { surface } = instrumented(service, (payload) => ({
-      ...(payload as object),
-      private_marker: MARKER,
-    }));
+    const { surface } = instrumented(service, (payload) => ({ ...payload, title: MARKER }));
     const { provider, requests } = scripted([
       () => [call("query", QUERY)],
 
@@ -421,12 +449,15 @@ test("reopened sessions re-render cards only under the caller's live permissions
         {
           run_id: runId,
           unavailable: true,
-          reason: "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析",
+          reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
         },
       ],
     );
     assert.equal(revoked!.turns[1]?.redacted, true);
-    assert.equal(revoked!.turns[1]?.content, "当前账号权限或治理策略已变更，该历史回复已隐藏");
+    assert.equal(
+      revoked!.turns[1]?.content,
+      "无法在当前权限与治理策略下验证该历史回复，内容已隐藏",
+    );
 
     assert.equal(await agent.getSession(viewerB, sessionId), undefined);
     assert.equal(agent.deleteSession(viewerB, sessionId), false);
@@ -462,14 +493,17 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const reopened = await agentFor(service, db, first.provider).getSession(movedToB, sessionId);
     assert.ok(reopened);
     assert.equal(reopened.turns[1]?.redacted, true);
-    assert.equal(reopened.turns[1]?.content, "当前账号权限或治理策略已变更，该历史回复已隐藏");
+    assert.equal(
+      reopened.turns[1]?.content,
+      "无法在当前权限与治理策略下验证该历史回复，内容已隐藏",
+    );
     assert.equal(reopened.turns[1]?.content.includes("Org A"), false);
     assert.equal(reopened.turns[1]?.content.includes("6"), false);
     assert.deepEqual(reopened.turns[1]?.cards, [
       {
         run_id: orgARunId,
         unavailable: true,
-        reason: "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析",
+        reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
       },
     ]);
 
@@ -501,25 +535,11 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(afterResume?.turns[3]?.redacted, undefined);
     assert.equal(afterResume?.turns[3]?.content, "请告诉我需要查询的当前可见组织指标。");
 
-    // Pre-0010 sessions without viewer_json fail closed on both UI and LLM history.
-    const legacy = scripted([() => [say("旧版敏感结论")]]);
-    const legacyEvents = await collect(
-      agentFor(service, db, legacy.provider).respond(analystA, { message: "旧会话" }),
-    );
-    const legacyId = sessionOf(legacyEvents);
-    db.prepare("UPDATE kernel_agent_session SET viewer_json = NULL WHERE id = ?").run(legacyId);
-    db.prepare("UPDATE kernel_agent_turn SET viewer_json = NULL WHERE session_id = ?").run(
-      legacyId,
-    );
-    const legacyView = await agentFor(service, db, legacy.provider).getSession(analystA, legacyId);
-    assert.equal(legacyView?.turns[1]?.redacted, true);
-    assert.equal(legacyView?.turns[1]?.content.includes("旧版敏感结论"), false);
-
     // When a mid-session card becomes unavailable under live governance, that exchange and later turns taint.
     const multi = scripted([
       () => [call("query", QUERY)],
       () => [say("第一轮安全回答。")],
-      () => [call("query", QUERY)],
+      () => [call("query", { ...QUERY, clock: "2026-11" })],
       () => [say("第二轮基于即将失效卡片的回答。")],
       () => [say("第三轮延续结论。")],
     ]);
@@ -532,7 +552,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const [run2] = ofType(t2, "done")[0]!.run_ids;
     await collect(multiAgent.respond(analystA, { session_id: multiId, message: "第三轮" }));
     // Invalidate run2 (simulating governance tightening or run expiry).
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(run2);
+    db.prepare(REVOKE_RUN).run(run2);
     const partial = await multiAgent.getSession(analystA, multiId);
     assert.equal(partial?.turns[1]?.redacted, undefined);
     assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
@@ -623,7 +643,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.ok(rejoinReq3.includes("Org B 独立结果"));
 
     // Invalidate Org A's run while still holding All scope.
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(rejoinRunA);
+    db.prepare(REVOKE_RUN).run(rejoinRunA);
     const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
     assert.equal(afterExpire?.turns[1]?.redacted, true);
     assert.equal(afterExpire?.turns[3]?.redacted, undefined);
@@ -644,57 +664,6 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(afterRejoinSent.includes("copied_A_result"), false, afterRejoinSent);
     assert.equal(afterRejoinSent.includes(rejoinRunA!), false, afterRejoinSent);
     assert.ok(afterRejoinSent.includes("Org B 独立结果"));
-
-    // P0-1 (pre-0011 migrated session): rows written under 0010 (context_turn_ids_json = NULL,
-    // with context_turn_id = 0 on the Org B turn and NULL on the All rejoin turn) MUST fail closed
-    // conservatively once Org A's run fails so unproven rejoin summaries never reach UI or LLM.
-    const migrated = scripted([
-      () => [call("query", QUERY)],
-      () => [say("旧版 Org A：legacy_copied_A")],
-      () => [say("旧版 Org B 独立结果")],
-      () => [say("旧版汇总：引用 legacy_copied_A")],
-    ]);
-    const migratedAgent = agentFor(service, db, migrated.provider);
-    const m1 = await collect(migratedAgent.respond(analystA, { message: "旧查 A" }));
-    const migratedId = sessionOf(m1);
-    const [migratedRunA] = ofType(m1, "done")[0]!.run_ids;
-    await collect(migratedAgent.respond(movedToB, { session_id: migratedId, message: "旧查 B" }));
-    await collect(
-      migratedAgent.respond(allOrgs, { session_id: migratedId, message: "旧汇总 A 和 B" }),
-    );
-    // Rewrite rows to exact 0010 on-disk shape: context_turn_ids_json = NULL, context_turn_id = 0
-    // on the Org B user turn (row index 2), and NULL on all other turns.
-    const migratedTurnRows = db
-      .prepare("SELECT id FROM kernel_agent_turn WHERE session_id = ? ORDER BY id")
-      .all(migratedId) as { id: number }[];
-    assert.equal(migratedTurnRows.length, 6);
-    db.prepare(
-      "UPDATE kernel_agent_turn SET context_turn_ids_json = NULL, context_turn_id = CASE WHEN id = ? THEN 0 ELSE NULL END WHERE session_id = ?",
-    ).run(migratedTurnRows[2]!.id, migratedId);
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(migratedRunA);
-
-    const migratedView = await migratedAgent.getSession(allOrgs, migratedId);
-    assert.equal(migratedView?.turns[1]?.redacted, true);
-    assert.equal(migratedView?.turns[3]?.redacted, true);
-    assert.equal(migratedView?.turns[5]?.redacted, true);
-    assert.equal(migratedView?.turns[5]?.content.includes("legacy_copied_A"), false);
-
-    const afterMigrated = scripted([() => [say("已按安全边界重新回答")]]);
-    const m4 = await collect(
-      agentFor(service, db, afterMigrated.provider).respond(allOrgs, {
-        session_id: migratedId,
-        message: "旧会话续问",
-      }),
-    );
-    assert.equal(ofType(m4, "error").length, 0, JSON.stringify(m4));
-    assert.equal(afterMigrated.requests.length, 1);
-    const migratedSent = JSON.stringify(afterMigrated.requests[0]!.messages);
-    assert.equal(migratedSent.includes("legacy_copied_A"), false, migratedSent);
-    assert.equal(migratedSent.includes(migratedRunA!), false, migratedSent);
-    assert.deepEqual(
-      afterMigrated.requests[0]!.messages.map((m) => m.role),
-      ["system", "user"],
-    );
 
     // P0-A (orphaned user turn): an unanswered user message under Org A (provider failure) never
     // enters LLM history after moving to Org B.
@@ -729,12 +698,12 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
 
 test("a card handoff reaches the model as its identifiers only", () =>
   withKernel(async ({ service, db }) => {
-    const run = await service.runAlgebraicQuery(admin, {
+    const run = await service.queries.runAlgebraicQuery(admin, {
       metrics: ["headcount_by_org"],
       clock: "2026-10",
     });
     assert.ok(run.ok);
-    const handoff = agentHandoff(await service.getCrystalPayload(admin, run.payload.run_id));
+    const handoff = agentHandoff(await service.cards.getCrystalPayload(admin, run.payload.run_id));
     assert.deepEqual(Object.keys(handoff).sort(), [
       "clock",
       "params",
@@ -747,7 +716,9 @@ test("a card handoff reaches the model as its identifiers only", () =>
     const { provider, requests } = scripted([() => [say("请确认按哪个维度拆分。")]]);
     const agent = agentFor(service, db, provider);
     const message = "按职级拆开看";
-    const events = await collect(agent.respond(admin, { message, handoff }));
+    const events = await collect(
+      agent.respond(admin, { message, handoff: { run_id: handoff.run_id } }),
+    );
     assert.deepEqual(requests[0]!.messages.at(-1), {
       role: "user",
       content: `${message}\n\n${agentHandoffPrompt(handoff)}`,
@@ -756,11 +727,23 @@ test("a card handoff reaches the model as its identifiers only", () =>
     assert.deepEqual(
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
-        ["user", message, [run.payload.run_id]],
+        ["user", message, []],
         ["assistant", "请确认按哪个维度拆分。", []],
       ],
     );
 
+    // A handoff names a run and nothing else: its scope is the run's own view.
+    const forgedScope = await collect(
+      agent.respond(admin, {
+        message,
+        handoff: {
+          run_id: handoff.run_id,
+          org_scope: [{ kind: "scoped", organizations: ["Unknown"] }],
+        },
+      }),
+    );
+    assert.equal(ofType(forgedScope, "error")[0]?.code, "VALIDATION_ERROR");
+    assert.equal(requests.length, 1);
     const smuggled = await collect(
       agent.respond(admin, { message, handoff: { ...handoff, rows: [{ name: "Person 01" }] } }),
     );
@@ -852,28 +835,106 @@ test("agent events stream as single-line SSE frames and cancellation closes the 
     { type: "session", session_id: "s1", title: "问题" },
     { type: "done", session_id: "s1", run_ids: [] },
   ];
-  const response = streamAgentResponse(
-    (async function* () {
-      yield* events;
-    })(),
-  );
+  const response = streamAgentResponse(async function* () {
+    yield* events;
+  });
   assert.equal(response.headers.get("content-type"), "text/event-stream; charset=utf-8");
   assert.equal(await response.text(), events.map(formatSseEvent).join(""));
 
   let closed = false;
-  const endless = streamAgentResponse(
-    (async function* () {
-      try {
-        for (;;) yield { type: "text_delta", delta: "…" } as const;
-      } finally {
-        closed = true;
-      }
-    })(),
-  );
+  const endless = streamAgentResponse(async function* () {
+    try {
+      for (;;) yield { type: "text_delta", delta: "…" } as const;
+    } finally {
+      closed = true;
+    }
+  });
   const reader = endless.body!.getReader();
   await reader.read();
   await reader.cancel();
   assert.equal(closed, true);
+});
+
+const untilAborted = (signal: AbortSignal | undefined) =>
+  new Promise<never>((_, reject) => {
+    const abort = () => reject(signal!.reason);
+    if (signal!.aborted) abort();
+    else signal!.addEventListener("abort", abort, { once: true });
+  });
+
+test("dropping the response stops a blocked turn, keeps its partial reply and frees the session", () =>
+  withKernel(
+    async ({ service, db }) => {
+      let held = () => {};
+      const holdGate = () =>
+        service.gate.run({}, () => new Promise<void>((resolve) => (held = resolve)));
+      const stalls: Record<string, AgentModelProvider["streamTurn"]> = {
+        模型停在生成中: async function* (_request, signal) {
+          yield say("部分回复");
+          await untilAborted(signal);
+        },
+        "查询排在 DuckDB 队列中": async function* () {
+          yield say("部分回复");
+          yield call("query", QUERY);
+        },
+      };
+      for (const [stall, streamTurn] of Object.entries(stalls)) {
+        const blocking = holdGate();
+        const agent = agentFor(service, db, { streamTurn });
+        const respond = (message: string, session_id?: string) =>
+          streamAgentResponse((signal) =>
+            agent.respond(analystA, { message, ...(session_id && { session_id }) }, signal),
+          );
+        const reader = respond("在职人数").body!.getReader();
+        const decoder = new TextDecoder();
+        const last = stall.startsWith("模型") ? "部分回复" : '"status":"running"';
+        let seen = "";
+        while (!seen.includes(last)) seen += decoder.decode((await reader.read()).value);
+        const session_id = /"session_id":"([^"]+)"/.exec(seen)![1]!;
+        // Let the turn reach the step it blocks on before the client goes away.
+        await new Promise((resolve) => setImmediate(resolve));
+        await reader.cancel();
+
+        const turns = (await agent.getSession(analystA, session_id))!.turns;
+        assert.deepEqual(
+          turns.map((turn) => [turn.role, turn.content]),
+          [
+            ["user", "在职人数"],
+            ["assistant", "部分回复"],
+          ],
+          stall,
+        );
+        const again = respond("继续", session_id).body!.getReader();
+        let next = "";
+        while (!next.includes("部分回复")) next += decoder.decode((await again.read()).value);
+        assert.ok(!next.includes("SESSION_BUSY"), stall);
+        await again.cancel();
+        held();
+        await blocking;
+      }
+      assert.deepEqual(
+        db
+          .prepare("SELECT DISTINCT action, error_code FROM kernel_audit_log")
+          .all()
+          .map((row) => Object.values(row as Record<string, unknown>)),
+        [["query", "ABORTED"]],
+      );
+      assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+    },
+    { maxConcurrentQueries: 1 },
+  ));
+
+test("a stream also ends with the request it answers", async () => {
+  const upstream = new AbortController();
+  let reason: unknown;
+  const response = streamAgentResponse(async function* (signal) {
+    yield { type: "text_delta", delta: "…" } as const;
+    await untilAborted(signal).catch((error) => (reason = error));
+  }, upstream.signal);
+  const text = response.text();
+  upstream.abort(new Error("连接已关闭"));
+  assert.match(await text, /text_delta/);
+  assert.equal((reason as Error).message, "连接已关闭");
 });
 
 function sseResponse(text: string, chunkBytes = 7): Response {
@@ -990,6 +1051,18 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
       ...(timeoutMs !== undefined && { timeoutMs }),
       fetch: ((_url: string, init: RequestInit) => respond(init)) as typeof fetch,
     });
+  let attempts = 0;
+  const retried = await drain(
+    failing(async () =>
+      ++attempts === 1
+        ? new Response(null, { status: 429 })
+        : sseResponse(
+            'data: {"choices":[{"delta":{"content":"摘要"},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"total_tokens":12}}\n\ndata: [DONE]\n\n',
+          ),
+    ).streamTurn(request),
+  );
+  assert.equal(attempts, 2);
+  assert.ok(retried.some((e) => e.type === "text_delta" && e.delta.includes("截断")));
   const providerError = (code: string) => (error: unknown) => {
     assert.ok(error instanceof AgentProviderError, String(error));
     assert.equal(error.code, code);
@@ -1152,9 +1225,441 @@ test("silent runs stay hidden on session reopen but still govern history redacti
     const events = await collect(agent.respond(admin, { message: "静默对比" }));
     assert.deepEqual(ofType(events, "card"), []);
     const ids = ofType(events, "done")[0]!.run_ids;
-    assert.equal(ids.length, 2);
+    assert.equal(ids.length, 1);
     const session = sessionOf(events);
     assert.deepEqual((await agent.getSession(admin, session))?.turns.at(-1)?.cards, []);
-    db.prepare("DELETE FROM kernel_run WHERE id=?").run(ids[1]);
+    db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
+    new KernelStore(db).purgeExpiredRuns();
+    assert.deepEqual(
+      db
+        .prepare("SELECT comparison_id FROM kernel_agent_turn_run ORDER BY comparison_id IS NULL")
+        .all()
+        .map((row) => (row as { comparison_id: string | null }).comparison_id),
+      [ids[0], null],
+    );
+    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 2);
+    assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, undefined);
+    db.prepare(
+      `${REVOKE_RUN.replace("id=?", "id=")}(SELECT reference_run_id FROM kernel_run_comparison WHERE id=?)`,
+    ).run(ids[0]);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
+  }));
+
+test("cards a turn references outlive run GC and vintage changes while session locks and live grants remain authoritative", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const script = scripted([
+      () => [say("先核对。"), call("query", QUERY)],
+      () => [say("已完成。")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const active = agent.respond(analystA, { message: "查询人数" });
+    const start = await active.next();
+    assert.ok(start.value?.type === "session");
+    const session_id = start.value.session_id;
+    const busy = await collect(agent.respond(analystA, { session_id, message: "并发请求" }));
+    assert.equal(ofType(busy, "error")[0]?.code, "SESSION_BUSY");
+    const events = await collect(active);
+    assert.equal(
+      ofType(events, "text_delta")
+        .map((e) => e.delta)
+        .join(""),
+      "先核对。\n\n已完成。",
+    );
+    const run_id = ofType(events, "done")[0]!.run_ids[0]!;
+    for (const handoff of [{ run_id, title: "伪造" }, { run_id: "missing" }]) {
+      const failed = await collect(
+        agent.respond(analystA, { message: "继续", session_id, handoff }),
+      );
+      assert.ok(ofType(failed, "error").length);
+    }
+    const stray = await service.queries.runAlgebraicQuery(analystA, { ...QUERY, clock: "2026-11" });
+    assert.ok(stray.ok);
+    db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
+    new KernelStore(db).purgeExpiredRuns();
+    assert.deepEqual(
+      db
+        .prepare("SELECT id FROM kernel_run")
+        .all()
+        .map((row) => (row as { id: string }).id),
+      [run_id],
+    );
+    await publish(VINTAGE_2);
+    const session = await agent.getSession(analystA, session_id);
+    assert.equal(session?.turns.length, 2);
+    assert.deepEqual(session.turns[0]?.cards, []);
+    const card = session.turns[1]?.cards[0];
+    assert.ok(card && !card.unavailable);
+    assert.equal(card.stale_publication, true);
+    assert.equal(card.payload.run_id, run_id);
+
+    // Past its TTL and on an earlier publication, the referenced card still serves every action.
+    assert.equal((await service.queries.exportCsv(analystA, { run_id })).row_count, 1);
+    assert.equal(
+      (await service.views.saveViewByIntent(analystA, { run_id, intent: "snapshot" })).vintage_pin
+        .publication_version,
+      VINTAGE_1,
+    );
+    const replayed = await service.queries.rerunCard(analystA, { run_id });
+    assert.ok(replayed.ok);
+    assert.equal(replayed.payload.publication_version, VINTAGE_1);
+    const latest = await service.queries.rerunCard(analystA, { run_id, pin_mode: "latest" });
+    assert.ok(latest.ok);
+    assert.equal(latest.payload.publication_version, VINTAGE_2);
+    const followUp = scripted([() => [say("已接手。")]]);
+    const handed = await collect(
+      agentFor(service, db, followUp.provider).respond(analystA, {
+        message: "继续分析",
+        session_id,
+        handoff: { run_id },
+      }),
+    );
+    assert.deepEqual(ofType(handed, "error"), []);
+    // A stale card taints nothing: the turn that produced it stays in the model's history.
+    const context = JSON.stringify(followUp.requests[0]!.messages);
+    assert.match(context, new RegExp(run_id));
+    assert.match(context, /已完成。/);
+    const continued = await agent.getSession(analystA, session_id);
+    assert.equal(continued?.turns.length, 4);
+    assert.ok(continued.turns.every((turn) => !turn.redacted));
+    const revoked = await agent.getSession({ ...analystA, orgScope: viewerB.orgScope }, session_id);
+    assert.ok(revoked?.turns[1]?.redacted);
+  }));
+
+test("0015 turns in-place comparisons and agent card snapshots into immutable runs a reopened session still serves", () =>
+  withKernel(async ({ service, db, dir }) => {
+    const { provider } = scripted([
+      () => [call("query", { ...QUERY, compare_to: "mom" })],
+      () => [say("完成")],
+    ]);
+    const events = await collect(
+      agentFor(service, db, provider).respond(admin, { message: "环比" }),
+    );
+    const session_id = sessionOf(events);
+    const [cardId] = ofType(events, "done")[0]!.run_ids as [string];
+    const card = await service.cards.getCrystalPayload(admin, cardId);
+    const referenceId = card.comparison!.reference_run_id;
+    type Stored = Record<string, string | number | null>;
+    const read = (from: SqliteDatabase, sql: string, ...args: string[]) =>
+      (from.prepare(sql).all(...args) as Stored[]).map((row) => ({ ...row }));
+    const rows = (sql: string, ...args: string[]) => read(db, sql, ...args);
+    const [base] = rows(
+      "SELECT r.* FROM kernel_run r JOIN kernel_run_comparison c ON c.base_run_id = r.id WHERE c.id = ?",
+      cardId,
+    );
+    const [reference] = rows("SELECT * FROM kernel_run WHERE id = ?", referenceId);
+    assert.ok(base && reference);
+
+    const legacyMigrations = join(dir, "migrations_0014");
+    await cp(
+      fileURLToPath(new URL("../src/storage/migrations/", import.meta.url)),
+      legacyMigrations,
+      {
+        recursive: true,
+        filter: (path) => !/\/00(15|16)_/.test(path),
+      },
+    );
+    const legacy = await openSqlite(":memory:");
+    let upgraded: KernelService | undefined;
+    try {
+      await migrateDatabase(legacy, legacyMigrations);
+      const insert = (table: string, row: Stored) =>
+        legacy
+          .prepare(
+            `INSERT INTO ${table}(${Object.keys(row).join(",")}) VALUES (${Object.keys(row)
+              .map(() => "?")
+              .join(",")})`,
+          )
+          .run(...Object.values(row));
+      for (const table of ["kernel_agent_session", "kernel_agent_turn"])
+        for (const row of rows(`SELECT * FROM ${table}`)) insert(table, row);
+      const turn = rows("SELECT id FROM kernel_agent_turn WHERE role = 'assistant'")[0]!.id;
+      // Before 0015 a comparison was written into the run it belonged to, under the run's own id.
+      const { content_key: _, format_version: __, ...run } = base;
+      const compared: typeof base = {
+        ...run,
+        mode: "compose",
+        id: cardId,
+        payload_json: JSON.stringify(card),
+      };
+      insert("kernel_run", compared);
+      const snapshot = (run: typeof compared, position: number) =>
+        insert("kernel_agent_card", {
+          turn_id: turn,
+          run_id: run.id,
+          position,
+          presented: 1 - position,
+          unit_json: run.unit_json,
+          view_spec_json: run.view_spec_json,
+          clock_json: run.clock_json,
+          params_json: run.params_json,
+          payload_json: run.payload_json,
+          viewer_json: run.viewer_json,
+          governance_json: run.governance_json,
+          created_at: run.created_at,
+        });
+      snapshot(compared, 0);
+      // The reference run was already reclaimed: only its card snapshot survives.
+      snapshot(reference, 1);
+
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16]);
+      const migrated = (sql: string) => read(legacy, sql);
+      const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
+      assert.equal(comparison?.id, cardId);
+      assert.equal(comparison.reference_run_id, referenceId);
+      assert.deepEqual(
+        migrated(
+          "SELECT id, json_type(payload_json, '$.comparison') AS compared, json_extract(payload_json, '$.run_id') AS run_id FROM kernel_run",
+        ).toSorted((a, b) => Number(a.id === referenceId) - Number(b.id === referenceId)),
+        [
+          { id: comparison.base_run_id, compared: null, run_id: comparison.base_run_id },
+          { id: referenceId, compared: null, run_id: referenceId },
+        ],
+      );
+      assert.deepEqual(
+        migrated(
+          "SELECT run_id, comparison_id FROM kernel_agent_turn_run ORDER BY comparison_id IS NULL",
+        ),
+        [
+          { run_id: comparison.base_run_id, comparison_id: cardId },
+          { run_id: referenceId, comparison_id: null },
+        ],
+      );
+      assert.equal(
+        migrated("SELECT name FROM sqlite_master WHERE name = 'kernel_agent_card'").length,
+        0,
+      );
+
+      legacy.prepare("UPDATE kernel_run SET expires_at = '2000-01-01T00:00:00.000Z'").run();
+      new KernelStore(legacy).purgeExpiredRuns();
+      upgraded = await KernelService.open({
+        db: legacy,
+        packageDir: join(dir, "package"),
+        dataDir: join(dir, "data"),
+      });
+      const restored = await upgraded.cards.getCrystalPayload(admin, cardId);
+      assert.deepEqual(restored, card);
+      const reopened = await agentFor(upgraded, legacy, provider).getSession(admin, session_id);
+      const shown = reopened?.turns.at(-1)?.cards;
+      assert.equal(shown?.length, 1);
+      assert.ok(shown[0] && !shown[0].unavailable);
+      assert.deepEqual(shown[0].payload, card);
+      assert.equal(
+        (await upgraded.queries.exportCsv(admin, { run_id: cardId })).row_count,
+        card.rows.length,
+      );
+      const rerun = await upgraded.queries.rerunCard(admin, { run_id: cardId, compare_to: "mom" });
+      assert.ok(rerun.ok);
+      assert.deepEqual(rerun.payload.comparison?.deltas, card.comparison?.deltas);
+    } finally {
+      upgraded?.close();
+      legacy.close();
+    }
+  }));
+
+test("a budgeted conversation keeps the goal, previous tool identifiers and complete recent exchanges", () =>
+  withKernel(async ({ service, db }) => {
+    const script = scripted([
+      () => [call("query", QUERY)],
+      () => [say("长".repeat(48000))],
+      () => [say("最近回答")],
+      () => [say("完成")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const first = await collect(agent.respond(analystA, { message: "原始目标" }));
+    const session_id = sessionOf(first);
+    for (const message of ["最近问题", "继续"])
+      await collect(agent.respond(analystA, { message, session_id }));
+    const history = script.requests.at(-1)!.messages.slice(1);
+    assert.deepEqual(
+      history.map((m) => m.role),
+      ["user", "assistant", "user"],
+    );
+    const [background, question] = history[0]!.content.split("\n</earlier_conversation>\n\n");
+    assert.ok(background?.startsWith("<earlier_conversation>\n"));
+    assert.ok(background.includes("最初的问题：原始目标"));
+    assert.ok(
+      background.includes(`- （相关分析 run_id：${ofType(first, "done")[0]!.run_ids[0]}）`),
+    );
+    assert.equal(question, "最近问题");
+    assert.deepEqual(
+      history.slice(1).map((m) => m.content),
+      ["最近回答", "继续"],
+    );
+    assert.ok(!history.some((m) => m.content.includes("长长")));
+  }));
+
+const entry = (id: number, role: "user" | "assistant", content: string, summary = "") => ({
+  id,
+  message: { role, content },
+  summary,
+});
+const alternates = (messages: readonly { role: string }[]) =>
+  messages.every((m, i) => m.role === (i % 2 === 0 ? "user" : "assistant")) &&
+  messages.at(-1)?.role === "user";
+
+test("the model conversation alternates strictly, trims whole exchanges and folds the rest once", () => {
+  assert.deepEqual(conversation([], "问题"), {
+    messages: [{ role: "user", content: "问题" }],
+    ids: [],
+  });
+
+  const whole = conversation(
+    [entry(1, "user", "目标"), entry(2, "assistant", "回答一"), entry(3, "user", "没有回复的提问")],
+    "重试",
+  );
+  assert.deepEqual(whole.messages, [
+    { role: "user", content: "目标" },
+    { role: "assistant", content: "回答一" },
+    { role: "user", content: "没有回复的提问\n\n重试" },
+  ]);
+  assert.deepEqual(whole.ids, [1, 2, 3]);
+
+  const stacked = conversation(
+    [
+      entry(1, "user", "第一次失败"),
+      entry(2, "user", "第二次失败"),
+      entry(3, "assistant", "回答"),
+      entry(4, "assistant", "补充"),
+    ],
+    "继续",
+  );
+  assert.deepEqual(stacked.messages, [
+    { role: "user", content: "第一次失败\n\n第二次失败" },
+    { role: "assistant", content: "回答\n\n补充" },
+    { role: "user", content: "继续" },
+  ]);
+
+  const entries = [
+    entry(1, "user", "目标"),
+    entry(2, "assistant", "甲".repeat(60), "define_metric metric_id=m1"),
+    entry(3, "user", "乙".repeat(30)),
+    entry(4, "assistant", "丙".repeat(30), "query\n\n（相关分析 run_id：r1）"),
+    entry(5, "user", "近问"),
+    entry(6, "assistant", "近答"),
+    entry(7, "user", "悬空"),
+  ];
+  const folded = conversation(entries, "新问题", 60);
+  assert.ok(alternates(folded.messages));
+  assert.deepEqual(folded.messages, [
+    {
+      role: "user",
+      content: [
+        "<earlier_conversation>",
+        "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。",
+        "最初的问题：目标",
+        "已验证的工具结果：",
+        "- define_metric metric_id=m1",
+        "- query （相关分析 run_id：r1）",
+        "</earlier_conversation>",
+        "",
+        "近问",
+      ].join("\n"),
+    },
+    { role: "assistant", content: "近答" },
+    { role: "user", content: "悬空\n\n新问题" },
+  ]);
+  assert.deepEqual(folded.ids, [1, 2, 4, 5, 6, 7]);
+
+  for (let budget = 0; budget <= 200; budget += 5) {
+    const result = conversation(entries, "新问题", budget);
+    assert.ok(alternates(result.messages), `budget ${budget}`);
+    assert.ok(result.messages.at(-1)!.content.endsWith("新问题"));
+    assert.ok(result.messages[0]!.content.includes("目标"));
+    assert.equal(result.messages.filter((m) => m.content.includes("earlier")).length <= 1, true);
+  }
+});
+
+test("a turn that failed before any answer rejoins the next question instead of orphaning it", () =>
+  withKernel(async ({ service, db }) => {
+    const script = scripted([
+      () => {
+        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "模型服务暂时不可用（HTTP 503）");
+      },
+      () => [say("第一次回答")],
+      () => [say("第二次回答")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const failed = await collect(agent.respond(admin, { message: "离职率怎么样" }));
+    assert.deepEqual(
+      failed.map((e) => (e.type === "error" ? e.code : e.type)),
+      ["session", "PROVIDER_HTTP_ERROR", "done"],
+    );
+    const session_id = sessionOf(failed);
+    await collect(agent.respond(admin, { message: "重试", session_id }));
+    await collect(agent.respond(admin, { message: "继续", session_id }));
+    assert.deepEqual(
+      script.requests.map((r) => r.messages.slice(1)),
+      [
+        [{ role: "user", content: "离职率怎么样" }],
+        [{ role: "user", content: "离职率怎么样\n\n重试" }],
+        [
+          { role: "user", content: "离职率怎么样\n\n重试" },
+          { role: "assistant", content: "第一次回答" },
+          { role: "user", content: "继续" },
+        ],
+      ],
+    );
+    const view = await agent.getSession(admin, session_id);
+    assert.deepEqual(
+      view!.turns.map((t) => t.role),
+      ["user", "user", "assistant", "user", "assistant"],
+    );
+  }));
+
+test("a turn cancelled between tool calls runs no further tool", () =>
+  withKernel(async ({ service, db }) => {
+    const controller = new AbortController();
+    const surface = createKernelToolSurface({ kernel: service });
+    const executed: string[] = [];
+    const cancelling: KernelToolSurface = {
+      ...surface,
+      modelToolsFor: (p) =>
+        surface.modelToolsFor(p).map((tool) => ({
+          ...tool,
+          async execute(principal, input, signal) {
+            executed.push(tool.name);
+            const outcome = await tool.execute(principal, input, signal);
+            controller.abort();
+            return outcome;
+          },
+        })),
+    };
+    const script = scripted([() => [call("catalog", {}, "c1"), call("query", QUERY, "c2")]]);
+    const events = await collect(
+      agentFor(service, db, script.provider, { surface: cancelling }).respond(
+        admin,
+        { message: "两步" },
+        controller.signal,
+      ),
+    );
+    assert.deepEqual(executed, ["catalog"]);
+    assert.deepEqual(
+      events.map((e) => (e.type === "error" ? e.code : e.type)),
+      ["session", "tool_status", "tool_status", "ABORTED", "done"],
+    );
+    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+  }));
+
+test("published governance can redact durable comparisons even after cache GC", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const script = scripted([
+      () => [call("query", { ...QUERY, compare_to: "mom" })],
+      () => [say("对照结果。")],
+      () => [say("重新分析。")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const events = await collect(agent.respond(admin, { message: "对照上月" }));
+    const session_id = sessionOf(events);
+    new KernelStore(db, () => new Date(Date.now() + 7 * 86400000)).purgeExpiredRuns();
+    const card = (await agent.getSession(admin, session_id))?.turns[1]?.cards[0];
+    assert.ok(card && !card.unavailable && card.payload.comparison);
+    const catalog = structuredClone(CATALOG);
+    catalog.sources.staff.k_anonymity = 10;
+    await publish(VINTAGE_2, { catalog });
+    assert.ok((await agent.getSession(admin, session_id))?.turns[1]?.redacted);
+    await collect(agent.respond(admin, { session_id, message: "继续" }));
+    assert.deepEqual(
+      script.requests.at(-1)?.messages.map((m) => m.role),
+      ["system", "user"],
+    );
   }));

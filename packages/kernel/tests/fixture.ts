@@ -2,18 +2,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
+import { renameNodeRefs, type AnalysisUnit, type Expr, type GraphNode } from "../src/engine/ir.ts";
 import {
   defineCatalog,
   parseManifest,
-  type AnalysisUnit,
   type Catalog,
-  type Expr,
-  type GraphNode,
-  type KernelRow,
   type PublicationManifest,
-  type TimeExpr,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/engine/catalog.ts";
+import type { KernelRow } from "../src/protocol/types.ts";
+import type { TimeExpr } from "../src/engine/temporal.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 
 /** Deterministic PRNG so every run generates identical synthetic data. */
 function mulberry32(seed: number) {
@@ -380,7 +378,7 @@ const date = (title: string) => ({ scalar: "date" as const, title });
 const employeeKey = (title = "员工") => ({
   scalar: "string" as const,
   title,
-  identity: { entity: "employee", class: "entity_key" as const },
+  identity: { entity: "employee", class: "entity_key" as const, person_entity: true },
 });
 const orgCols = {
   org_name: str("组织"),
@@ -415,7 +413,7 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
           ...orgCols,
           manager_id: {
             ...str("直属上级"),
-            identity: { entity: "employee", class: "reference_key" as const },
+            identity: { entity: "employee", class: "reference_key" as const, person_entity: true },
           },
           management_level: { scalar: "number", title: "汇报层级", quantity: "attribute" },
           job_level: str("职级"),
@@ -540,40 +538,48 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
   });
 }
 
-const MANIFEST: PublicationManifest = parseManifest({
-  vintage: "20261215T080000Z",
-  published_at: "2026-12-15T08:00:00Z",
-  watermarks: {
-    staff_snapshot: "2026-12",
-    terminations: "2026-12-31",
-    promotions: "2026-12-31",
-    employment_survival: "2026-11",
-    headcount_plan: "2026-12",
-    enps_survey: "2026-09-18",
-    offers: "2026-12-31",
-  },
+/** A valid manifest for sources whose files no test verifies. */
+export const manifestOf = (
+  vintage: string,
+  watermarks: Record<string, string>,
+): PublicationManifest =>
+  parseManifest({
+    schema_version: 3,
+    vintage,
+    published_at: "2026-12-15T08:00:00Z",
+    watermarks,
+    files: {},
+  });
+
+const MANIFEST = manifestOf("20261215T080000Z", {
+  staff_snapshot: "2026-12",
+  terminations: "2026-12-31",
+  promotions: "2026-12-31",
+  employment_survival: "2026-11",
+  headcount_plan: "2026-12",
+  enps_survey: "2026-09-18",
+  offers: "2026-12-31",
 });
 
 export const VIEWERS = {
   all: {
     viewer_id: "hrbp_all",
-    authorized_orgs: ["*"],
+    org_clauses: [],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   deptA: {
     viewer_id: "dept_a_manager",
-    authorized_orgs: [],
-    authorized_dept_paths: ["/1/10/"],
+    org_clauses: [{ orgs: [], dept_ids: ["10"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   orgB: {
     viewer_id: "org_b_partner",
-    authorized_orgs: ["Org B"],
+    org_clauses: [{ orgs: ["Org B"], dept_ids: [] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   admin: {
     viewer_id: "admin",
-    authorized_orgs: ["*"],
+    org_clauses: [],
     capabilities: { pii_drilldown: true, sensitivities: ["restricted_perf"] },
   },
 } satisfies Record<string, ViewerContext>;
@@ -1269,4 +1275,41 @@ export function promotedRetentionDraft(): AnalysisUnit {
     "agg",
     { title: "晋升人员保留率" },
   );
+}
+
+export function promotedTurnover(parent: AnalysisUnit): AnalysisUnit {
+  const nodes: GraphNode[] = [];
+  for (const node of parent.nodes) {
+    nodes.push(
+      renameNodeRefs(node, (id) => (id === "population" ? "promoted_population" : id), false),
+    );
+    if (node.id === "population")
+      nodes.push(
+        {
+          id: "promoted",
+          op: "scan",
+          source: "promotions",
+          time: { mode: "all_history" },
+          label: "晋升记录",
+        },
+        {
+          id: "promoted_population",
+          op: "join",
+          join_type: "semi",
+          left: "population",
+          right: "promoted",
+          on: [{ left: "employee_id", right: "employee_id" }],
+          label: "仅晋升人员",
+        },
+      );
+  }
+  return {
+    ...parent,
+    id: "ytd_turnover_promoted",
+    title: "晋升人员 YTD 主动离职率",
+    space: "personal",
+    status: "derived",
+    nodes,
+    lineage: { parent_id: parent.id, parent_version: parent.version },
+  };
 }

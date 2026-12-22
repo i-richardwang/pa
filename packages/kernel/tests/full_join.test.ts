@@ -1,20 +1,14 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import {
-  compileGraph,
-  compileHybridUnit,
-  defineCatalog,
-  executeUnit,
-  formatHybridUnit,
-  typeCheck,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type GraphNode,
-  type JoinNode,
-  type SourceSpec,
-  type TimeBinding,
-} from "../src/index.ts";
+import { compileGraph } from "../src/engine/compiler.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { defineCatalog, type SourceSpec } from "../src/engine/catalog.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit, GraphNode, JoinNode } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { TimeBinding } from "../src/engine/temporal.ts";
 import {
   buildFixture,
   clock,
@@ -61,7 +55,7 @@ function source(id: string, k: number): SourceSpec {
       org: {
         title: "组织",
         scalar: "string",
-        ...(id === "data_a" && { ordered_values: ["A", "B", "C"] }),
+        ordered_values: ["A", "B", "C"],
       },
       person: {
         title: "主体",
@@ -148,7 +142,7 @@ test("full join matches NULL groups, preserves both sides independently and broa
       left === fixed && right === fixed ? [undefined] : ["2026-10", "2026-11"];
     assert.equal(rows.length, clocks.length * 4);
     assert.equal(meta.suppressed_cell_count, clocks.length * 2);
-    assert.match(narrative.caliber.notices.join(), /已隐藏.*k = 2、3/);
+    assert.match(narrative.caliber.notices.join(), /少于 2、3 的单元格.*本次隐藏/);
     for (const label of clocks) {
       const rs = rows.filter((row) => row.__clock_label?.value === label);
       assert.equal(rs.length, 4);
@@ -288,7 +282,7 @@ test("identical horizon branches retain distinct probes even with a shared upstr
   assert.equal(result.result.sql.match(/"__guard_[lr]__joined" AS \(/g)?.length, 2);
 });
 
-test("an unmatched row cannot fabricate a value through a plugin or an ordinary expression", async () => {
+test("an unmatched row cannot fabricate a value through coalesce", async () => {
   const u = graph();
   u.nodes.push({
     id: "fill",
@@ -302,34 +296,6 @@ test("an unmatched row cannot fabricate a value through a plugin or an ordinary 
   assert.deepEqual(plainResult.result.rows.find((r) => r.org!.value === "C")!.filled, {
     value: null,
   });
-  u.nodes.push({
-    id: "adjust",
-    op: "transform_plugin",
-    plugin_id: "fill",
-    input: "fill",
-    output_schema: {
-      org: { scalar: "string", title: "组织" },
-      a: { scalar: "number", title: "数量" },
-    },
-  });
-  u.output = "adjust";
-  const r = await executeUnit({
-    ...ctx,
-    unit: u,
-    plugins: { fill: (rows) => rows.map((row) => ({ ...row, a: row.a ?? 99 })) },
-  });
-  if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
-  assert.deepEqual(r.result.rows.find((row) => row.org!.value === "C")!.a, {
-    value: null,
-    suppressed: true,
-  });
-  assert.deepEqual(r.result.rows.find((row) => row.org!.value === "A")!.a, { value: 2 });
-  const plan = compileGraph(r.result.checked, "test");
-  assert.deepEqual(
-    plan.plugin_stages.map((stage) => stage.node_id),
-    ["adjust"],
-  );
-  assert.match(plan.main.sql, /"__plugin_adjust"/);
 });
 
 test("a non-exact numeric key loses uniqueness and a private key retains its whole-row gate", async () => {

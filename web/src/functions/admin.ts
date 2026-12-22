@@ -1,31 +1,27 @@
+import { EntityIdSchema } from "@pa/kernel/protocol";
 import {
   type AdminUser,
   AdminUsersListQuerySchema,
   type ApiKey,
   AuthorizationGrantSchema,
   type BusinessTerm,
-  type CreatedApiKey,
   CreateApiKeyInputSchema,
+  type CreatedApiKey,
   CreateUserInputSchema,
-  EntityIdSchema,
-  FeedbackListQuerySchema,
-  type FeedbackPage,
-  FeedbackResolveInputSchema,
-  FeedbackSubmitInputSchema,
+  type KernelAuditExport,
   type KernelAuditOverview,
   type LiveGovernanceInfo,
-  type Role,
-  TermCreateInputSchema,
+  TermInputSchema,
   TermUpdateInputSchema,
-} from "@pa/kernel/protocol";
-import type { auditOverviewInput } from "@pa/server/kernel";
+} from "@pa/server/console-protocol";
+import { auditExportInput, auditOverviewInput } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { access } from "./access";
-import { byId, kernelInput, validate } from "./inputs";
+import { byId, validate, type Wire, wire } from "./inputs";
 
 export type AuditOverviewQuery = z.input<typeof auditOverviewInput>;
-export type GrantableSensitivity = { id: string; allowed_roles?: Role[] };
+export type AuditExportQuery = z.input<typeof auditExportInput>;
 
 // Users ------------------------------------------------------------------------------------------
 
@@ -39,67 +35,67 @@ export const listUsersFn = createServerFn({ method: "GET" })
 export const createUserFn = createServerFn({ method: "POST" })
   .validator(validate(CreateUserInputSchema))
   .handler(async ({ data }): Promise<AdminUser> => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.create(principal, data);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.create(principal, data, envelope);
   });
 
 export const updateUserAuthFn = createServerFn({ method: "POST" })
   .validator(validate(AuthorizationGrantSchema.extend({ id: EntityIdSchema })))
   .handler(async ({ data: { id, ...grant } }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.updateAuthorization(principal, id, grant);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.updateAuthorization(principal, id, grant, envelope);
   });
 
 export const resetUserPasswordFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ password: CreateUserInputSchema.shape.password })))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.resetPassword(principal, data.id, data.password);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.resetPassword(principal, data.id, data.password, envelope);
   });
 
 export const setUserBannedFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ banned: z.boolean(), reason: z.string().max(500).optional() })))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.setBanned(principal, data.id, data.banned, data.reason);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.setBanned(principal, data.id, data.banned, data.reason, envelope);
   });
 
 // Governance and audit ---------------------------------------------------------------------------
 
 /** Live governance as the admin reads it, plus every domain the grant editor may assign. */
-export const getGovernanceInfoFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LiveGovernanceInfo & { grantable_sensitivities: GrantableSensitivity[] }> => {
+export const getGovernanceInfoFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<LiveGovernanceInfo> => {
     const { runtime, principal } = await access("admin");
-    const info = await runtime.kernel.getLiveGovernanceInfo(principal);
-    const domains = runtime.kernel.governance().sensitiveDomains();
-    return {
-      ...info,
-      grantable_sensitivities: domains.map((domain) => ({
-        id: domain.id,
-        ...(domain.allowed_roles ? { allowed_roles: [...domain.allowed_roles] } : {}),
-      })),
-    };
-  },
-);
+    return runtime.kernel.catalog.getLiveGovernanceInfo(principal);
+  });
 
 export const getAuditOverviewFn = createServerFn({ method: "GET" })
-  .validator(kernelInput<AuditOverviewQuery | undefined>())
-  .handler(async ({ data }): Promise<KernelAuditOverview> => {
+  .validator(validate(auditOverviewInput.optional()))
+  .handler(async ({ data }): Promise<Wire<KernelAuditOverview>> => {
     const { runtime, principal } = await access("admin");
-    return runtime.kernel.getAuditOverview(principal, data);
+    return wire(runtime.kernel.audit.getAuditOverview(principal, data));
+  });
+
+/** Audit entries of the current filter for CSV export: one bounded read, never paged. */
+export const exportAuditEntriesFn = createServerFn({ method: "GET" })
+  .validator(validate(auditExportInput.optional()))
+  .handler(async ({ data }): Promise<Wire<KernelAuditExport>> => {
+    const { runtime, principal, envelope } = await access("admin");
+    return wire(await runtime.kernel.audit.exportAuditEntries(principal, data, envelope));
   });
 
 // Business terms ---------------------------------------------------------------------------------
 
-export const listTermsFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<BusinessTerm[]> => {
+export const listTermsFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<BusinessTerm[]> => {
     const { runtime, principal } = await access("admin");
     return runtime.terms.listAdmin(principal);
-  },
-);
+  });
 
 export const createTermFn = createServerFn({ method: "POST" })
-  .validator(validate(TermCreateInputSchema))
+  .validator(validate(TermInputSchema))
   .handler(async ({ data }): Promise<BusinessTerm> => {
     const { runtime, principal } = await access("admin");
     return runtime.terms.create(principal, data);
@@ -121,48 +117,25 @@ export const setTermArchivedFn = createServerFn({ method: "POST" })
       : runtime.terms.restore(principal, data.id);
   });
 
-// Feedback ---------------------------------------------------------------------------------------
-
-export const submitFeedbackFn = createServerFn({ method: "POST" })
-  .validator(validate(FeedbackSubmitInputSchema))
-  .handler(async ({ data }) => {
-    const { runtime, principal } = await access();
-    return runtime.feedback.submit(principal, data);
-  });
-
-export const listFeedbackFn = createServerFn({ method: "GET" })
-  .validator(validate(FeedbackListQuerySchema.optional()))
-  .handler(async ({ data }): Promise<FeedbackPage> => {
-    const { runtime, principal } = await access("admin");
-    return runtime.feedback.listGrouped(principal, data);
-  });
-
-export const resolveFeedbackFn = createServerFn({ method: "POST" })
-  .validator(validate(FeedbackResolveInputSchema.extend({ topic_key: EntityIdSchema })))
-  .handler(async ({ data: { topic_key, ...resolution } }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.feedback.resolve(principal, topic_key, resolution);
-  });
-
 // API keys (every account manages its own) -------------------------------------------------------
 
-export const listApiKeysFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<ApiKey[]> => {
+export const listApiKeysFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<ApiKey[]> => {
     const { runtime, principal } = await access();
     return runtime.keys.list(principal);
-  },
-);
+  });
 
 export const createApiKeyFn = createServerFn({ method: "POST" })
   .validator(validate(CreateApiKeyInputSchema))
   .handler(async ({ data }): Promise<CreatedApiKey> => {
-    const { runtime, principal } = await access();
-    return runtime.keys.create(principal, data);
+    const { runtime, principal, envelope } = await access();
+    return runtime.keys.create(principal, data, envelope);
   });
 
 export const revokeApiKeyFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access();
-    return runtime.keys.revoke(principal, data.id);
+    const { runtime, principal, envelope } = await access();
+    return runtime.keys.revoke(principal, data.id, envelope);
   });

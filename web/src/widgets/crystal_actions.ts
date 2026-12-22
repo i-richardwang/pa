@@ -8,13 +8,16 @@ import {
   agentHandoffPrompt,
   type BaselineComparison,
   BaselineComparisonSchema,
-  type ClockSpec,
+  type CardHostContext,
+  CardHostContextSchema,
   type CrystalAgentHandoff,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CsvExportResult,
-  type ViewFilter,
   CsvExportResultSchema,
+  type DimensionValues,
+  DimensionValuesSchema,
+  isRecord,
 } from "@pa/kernel/protocol";
 import type { z } from "zod";
 
@@ -23,12 +26,6 @@ type ToolResult = Partial<
 >;
 
 export type Delivered<T> = { ok: true; value: T } | { ok: false; error: string };
-
-export type CardEdit =
-  | { clock: ClockSpec }
-  | { params: Record<string, unknown> }
-  | { group_by: string[] }
-  | { filters: ViewFilter[] };
 
 export type CrystalActionHost = {
   getHostCapabilities: () => McpUiHostCapabilities | undefined;
@@ -40,10 +37,6 @@ export type BrowserDownload = {
   document: Pick<Document, "createElement" | "body">;
   url: Pick<typeof URL, "createObjectURL" | "revokeObjectURL">;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * User-facing message of a failed kernel tool call: the diagnostics' own Chinese messages when
@@ -91,81 +84,62 @@ export const deliverBaseline = (result: ToolResult): Delivered<BaselineCompariso
 export const deliverCsv = (result: ToolResult): Delivered<CsvExportResult> =>
   deliver(result, CsvExportResultSchema, "导出 CSV 失败。", "导出内容的数据格式无效。");
 
+export const deliverDimensionValues = (result: ToolResult): Delivered<DimensionValues> =>
+  deliver(result, DimensionValuesSchema, "无法加载候选值。", "候选值的数据格式无效。");
+
 /** Reads the per-run widget capability token delivered exclusively through private `_meta`. */
 export function widgetTokenFrom(result: ToolResult): string | null {
   const token = result._meta?.widget_token;
   return typeof token === "string" && token.length > 0 ? token : null;
 }
 
-export type DimensionOption = { key: string; title: string };
-
-export function mergeDimensions(
-  previous: readonly DimensionOption[],
-  payload: CrystalBoxPayload,
-): DimensionOption[] {
-  const options = new Map(previous.map((item) => [item.key, item]));
-  for (const col of payload.columns) {
-    if (col.role === "dimension") options.set(col.key, { key: col.key, title: col.title });
-  }
-  const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
-  if (Array.isArray(dimensions?.default)) {
-    for (const key of dimensions.default)
-      if (typeof key === "string" && !options.has(key)) options.set(key, { key, title: key });
-  }
-  return [...options.values()];
+/** What the card may offer beyond its own payload, delivered beside it through private `_meta`. */
+export function widgetContextFrom(result: ToolResult): CardHostContext | null {
+  const parsed = CardHostContextSchema.safeParse(result._meta?.widget_context);
+  return parsed.success ? parsed.data : null;
 }
 
-export function sliceControls(
-  payload: CrystalBoxPayload,
-  rerun: (edit: CardEdit) => void,
-  knownDimensions: readonly DimensionOption[] = [],
-) {
-  const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
-  const dimensionOptions = mergeDimensions(knownDimensions, payload);
-  const filters = payload.view_spec?.filters;
-  return {
-    dimensionOptions,
-    onEditGroupBy: (group_by: string[]) =>
-      rerun(
-        !payload.view_spec && dimensions
-          ? { params: { [dimensions.name]: group_by } }
-          : { group_by },
-      ),
-    onRemoveFilter: filters
-      ? (index: number) => rerun({ filters: filters.filter((_, i) => i !== index) })
-      : undefined,
-  };
-}
-
-export function rerunArguments(
+/** Arguments of an app tool bound to the card on screen. */
+export function cardArguments(
   runId: string,
-  edit: CardEdit,
-  widgetToken?: string | null,
+  widgetToken: string,
+  extra?: Record<string, unknown>,
 ): Record<string, unknown> {
-  return {
-    run_id: runId,
-    ...(widgetToken ? { widget_token: widgetToken } : {}),
-    ...edit,
-  };
+  return { run_id: runId, widget_token: widgetToken, ...extra };
 }
 
-/** Sends the handoff into the host conversation, or copies it when the host cannot take messages. */
+export function extractErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return fallback;
+}
+
+async function sendPrompt(host: CrystalActionHost, text: string): Promise<boolean> {
+  if (!host.getHostCapabilities()?.message || !host.sendMessage) return false;
+  try {
+    const sent = await host.sendMessage({ role: "user", content: [{ type: "text", text }] });
+    return !sent.isError;
+  } catch {
+    return false;
+  }
+}
+
+/** Sends the handoff into the host conversation, or copies it when the host does not take it. */
 export async function handOffToAgent(
   host: CrystalActionHost,
   handoff: CrystalAgentHandoff,
-  clipboard: Pick<Clipboard, "writeText"> | undefined,
+  copy: (text: string) => Promise<boolean>,
 ): Promise<"sent" | "copied"> {
   const text = agentHandoffPrompt(handoff);
-  if (host.getHostCapabilities()?.message && host.sendMessage) {
-    const sent = await host.sendMessage({ role: "user", content: [{ type: "text", text }] });
-    if (!sent.isError) return "sent";
-  }
-  if (!clipboard) throw new Error("当前客户端无法发送消息，也无法写入剪贴板。");
-  await clipboard.writeText(text);
+  if (await sendPrompt(host, text)) return "sent";
+  if (!(await copy(text))) throw new Error("当前客户端无法发送消息，也无法写入剪贴板。");
   return "copied";
 }
 
-export function browserDownload(csv: CsvExportResult, browser: BrowserDownload): void {
+/** How long the browser gets to start reading a blob before its address is revoked. */
+const DOWNLOAD_START_MS = 1000;
+
+function browserDownload(csv: CsvExportResult, browser: BrowserDownload): void {
   const href = browser.url.createObjectURL(new Blob([csv.content], { type: csv.mime_type }));
   const link = browser.document.createElement("a");
   link.href = href;
@@ -175,8 +149,8 @@ export function browserDownload(csv: CsvExportResult, browser: BrowserDownload):
   browser.document.body.append(link);
   link.click();
   link.remove();
-  // Revoking synchronously can cancel the download that click() just started in some browsers.
-  setTimeout(() => browser.url.revokeObjectURL(href), 0);
+  // Revoking too early cancels the download that click() just started in some browsers.
+  setTimeout(() => browser.url.revokeObjectURL(href), DOWNLOAD_START_MS);
 }
 
 /** Saves through the host's download bridge when offered; sandboxed frames may block `<a download>`. */
@@ -184,7 +158,7 @@ export async function saveCsv(
   host: CrystalActionHost,
   csv: CsvExportResult,
   browser: BrowserDownload,
-): Promise<void> {
+): Promise<"host" | "browser"> {
   if (host.getHostCapabilities()?.downloadFile && host.downloadFile) {
     const result = await host.downloadFile({
       contents: [
@@ -199,7 +173,8 @@ export async function saveCsv(
       ],
     });
     if (result.isError) throw new Error("下载被拒绝或已取消。");
-    return;
+    return "host";
   }
   browserDownload(csv, browser);
+  return "browser";
 }

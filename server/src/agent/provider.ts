@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 
 export interface ProviderTool {
@@ -152,33 +153,39 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
       const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const timedOut = () => timeout.aborted && !signal?.aborted;
       try {
-        const response = await send(`${config.baseUrl}/chat/completions`, {
-          method: "POST",
-          signal: abort,
-          headers: {
-            authorization: `Bearer ${config.apiKey}`,
-            "content-type": "application/json",
-            accept: "text/event-stream",
-          },
-          body: JSON.stringify({
-            model: config.model,
-            stream: true,
-            messages: request.messages.map(wireMessage),
-            ...(request.tools.length > 0 && {
-              tools: request.tools.map((tool) => ({
-                type: "function",
-                function: {
-                  name: tool.name,
-                  description: tool.description,
-                  parameters: tool.parameters,
-                },
-              })),
+        let response: Response;
+        for (let attempt = 0; ; attempt++) {
+          response = await send(`${config.baseUrl}/chat/completions`, {
+            method: "POST",
+            signal: abort,
+            headers: {
+              authorization: `Bearer ${config.apiKey}`,
+              "content-type": "application/json",
+              accept: "text/event-stream",
+            },
+            body: JSON.stringify({
+              model: config.model,
+              stream: true,
+              messages: request.messages.map(wireMessage),
+              ...(request.tools.length > 0 && {
+                tools: request.tools.map((tool) => ({
+                  type: "function",
+                  function: {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters,
+                  },
+                })),
+              }),
+              ...(config.reasoningEffort !== undefined && {
+                reasoning_effort: config.reasoningEffort,
+              }),
             }),
-            ...(config.reasoningEffort !== undefined && {
-              reasoning_effort: config.reasoningEffort,
-            }),
-          }),
-        });
+          });
+          if (![429, 502, 503, 504].includes(response.status) || attempt >= 2) break;
+          await response.body?.cancel();
+          await delay(200 * 2 ** attempt, undefined, { signal: abort });
+        }
         if (!response.ok || !response.body)
           throw new AgentProviderError(
             "PROVIDER_HTTP_ERROR",
@@ -186,7 +193,8 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
             (await response.text().catch(() => "")).slice(0, 500),
           );
         const calls = new Map<number, ProviderToolCall>();
-        let completed = false;
+        let completed = false,
+          truncated = false;
         for await (const data of sseData(response.body)) {
           if (data === "[DONE]") {
             completed = true;
@@ -217,6 +225,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
               chunk.error.message?.slice(0, 500),
             );
           const choice = chunk.choices?.[0];
+          if (choice?.finish_reason === "length") truncated = true;
           if (choice?.finish_reason !== undefined && choice.finish_reason !== null)
             completed = true;
           const delta = choice?.delta;
@@ -234,6 +243,10 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
           if (timedOut())
             throw new AgentProviderError("PROVIDER_TIMEOUT", "模型服务响应超时，请稍后重试");
           throw new AgentProviderError("STREAM_TRUNCATED", "模型响应流意外中断，请重试");
+        }
+        if (truncated) {
+          yield { type: "text_delta", delta: "\n\n（已达到模型输出长度上限，回复被截断。）" };
+          return;
         }
         for (const [index, call] of [...calls].sort(([a], [b]) => a - b))
           yield { type: "tool_call", call: { ...call, id: call.id || `call_${index}` } };

@@ -1,0 +1,231 @@
+import { randomBytes } from "node:crypto";
+import { type AnalysisUnit, KernelError, UnitRegistry } from "@pa/kernel";
+import type { Principal } from "../platform/principal.ts";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
+import type { UnitOfWork } from "../storage/unit_of_work.ts";
+import { kernelErrors } from "./errors.ts";
+import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
+
+type Row = Record<string, unknown>;
+const exists = (row: unknown) => row != null;
+function canReadSpace(principal: Principal, space: AnalysisUnit["space"], owner: string): boolean {
+  if (space === "certified") return true;
+  if (space === "project") return principal.role !== "viewer" || owner === principal.userId;
+  return owner === principal.userId;
+}
+
+interface ResolverSnapshot {
+  registry: UnitRegistry;
+  quarantined: QuarantinedUnit[];
+  archivedPersonal: ReadonlySet<string>;
+}
+
+/** Stored metric versions and the resolvers read from them; versions are immutable once registered. */
+export class UnitRepository {
+  private cache = new WeakMap<readonly AnalysisUnit[], Map<string, ResolverSnapshot>>();
+  private stamp = "";
+  private readonly db: SqliteDatabase;
+  private readonly now: () => Date;
+  private readonly work: UnitOfWork;
+  constructor(db: SqliteDatabase, now: () => Date, work: UnitOfWork) {
+    this.db = db;
+    this.now = now;
+    this.work = work;
+    work.onRollback(() => this.invalidate());
+  }
+
+  private invalidate(): void {
+    this.cache = new WeakMap();
+  }
+
+  /**
+   * Loads the principal's unit registry while isolating invalid database rows (such as certified
+   * units with unpinned calls) so database upgrades never break discovery.
+   */
+  loadResolver(principal: Principal, baseUnits: readonly AnalysisUnit[]): ResolverSnapshot {
+    // `data_version` moves when another connection commits; the row fingerprint covers appends
+    // and archives made through this one.
+    const stamp = JSON.stringify([
+      this.db.prepare("PRAGMA data_version").get(),
+      this.db
+        .prepare(
+          "SELECT coalesce(max(rowid),0) AS latest, count(*) AS total, count(archived_at) AS archived FROM kernel_unit",
+        )
+        .get(),
+    ]);
+    if (this.stamp !== stamp) {
+      this.invalidate();
+      this.stamp = stamp;
+    }
+    const key = JSON.stringify([principal.userId, principal.role]);
+    let entries = this.cache.get(baseUnits);
+    if (!entries) {
+      entries = new Map();
+      this.cache.set(baseUnits, entries);
+    }
+    const hit = entries.get(key);
+    if (hit) return hit;
+    const registry = new UnitRegistry();
+    const quarantined: QuarantinedUnit[] = [];
+    for (const unit of baseUnits) registry.register(unit);
+    const rows = this.db
+      .prepare(
+        "SELECT id, version, title, space, owner_id, unit_json, archived_at FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
+      )
+      .all(principal.userId) as Row[];
+    const live = new Set<string>();
+    const archivedPersonal = new Set<string>();
+    for (const row of rows) {
+      const space = row.space as AnalysisUnit["space"];
+      if (!canReadSpace(principal, space, String(row.owner_id))) continue;
+      if (space === "personal") (row.archived_at ? archivedPersonal : live).add(String(row.id));
+      try {
+        registry.register(JSON.parse(String(row.unit_json)));
+      } catch (error) {
+        if (!(error instanceof KernelError)) throw error;
+        quarantined.push({
+          id: String(row.id),
+          version: String(row.version),
+          title: String(row.title),
+          diagnostics: error.diagnostics,
+        });
+      }
+    }
+    for (const id of live) archivedPersonal.delete(id);
+    const result = { registry, quarantined, archivedPersonal };
+    if (entries.size >= 128) entries.delete(entries.keys().next().value!);
+    entries.set(key, result);
+    return result;
+  }
+
+  /**
+   * Resolver over the units the principal may read: certified units (package then database),
+   * project units for analysts and admins, and only the principal's own personal units.
+   */
+  resolverFor(principal: Principal, baseUnits: readonly AnalysisUnit[]): UnitRegistry {
+    return this.loadResolver(principal, baseUnits).registry;
+  }
+
+  /**
+   * Resolver scoped to a single authorized artifact: includes the shared artifact's own
+   * personal/project units and every unit they transitively `call`, without leaking other users'
+   * personal units into general discovery.
+   */
+  resolverForArtifact(
+    principal: Principal,
+    artifact: Pick<KernelArtifactRecord, "owner_id" | "visibility" | "view_spec">,
+    baseUnits: readonly AnalysisUnit[],
+  ): UnitRegistry {
+    const base = this.resolverFor(principal, baseUnits);
+    if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) return base;
+    const registry = base.clone();
+    const versions = this.db.prepare(
+      "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
+    );
+    const pending = artifact.view_spec.metrics.map((m) => m.unit_id);
+    const loaded = new Set<string>();
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      if (loaded.has(id)) continue;
+      loaded.add(id);
+      for (const row of versions.all(id, artifact.owner_id) as Row[]) {
+        try {
+          const unit = registry.register(JSON.parse(String(row.unit_json)));
+          for (const node of unit.nodes) if (node.op === "call") pending.push(node.unit_id);
+        } catch (error) {
+          if (!(error instanceof KernelError)) throw error;
+        }
+      }
+    }
+    return registry;
+  }
+
+  certifiedUnitCount(): number {
+    const row = this.db
+      .prepare("SELECT count(*) AS n FROM kernel_unit WHERE space = 'certified'")
+      .get() as Row;
+    return Number(row.n);
+  }
+
+  personalIdentity(owner: string, baseUnits: readonly AnalysisUnit[], hint?: string) {
+    if (hint) {
+      const own = this.db
+        .prepare("SELECT version FROM kernel_unit WHERE owner_id=? AND id=? AND space='personal'")
+        .all(owner, hint) as Row[];
+      if (own.length) {
+        const highest = own.reduce((max, row) => {
+          const value = String(row.version);
+          return /^\d+$/.test(value) && BigInt(value) > max ? BigInt(value) : max;
+        }, 0n);
+        return { id: hint, version: String(highest + 1n) };
+      }
+    }
+    const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
+    let id: string;
+    do {
+      id = hint
+        ? `${hint}_${randomBytes(3).toString("hex")}`
+        : `m_${randomBytes(4).toString("hex")}`;
+    } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
+    return { id, version: "1" };
+  }
+
+  /** Registers an immutable unit version; a unit id keeps the space of its first version. */
+  registerUnit(ownerId: string, unit: AnalysisUnit, baseUnits: readonly AnalysisUnit[]): void {
+    this.work.atomic(() => this.insertUnit(ownerId, unit, baseUnits));
+    this.invalidate();
+  }
+
+  private insertUnit(
+    ownerId: string,
+    unit: AnalysisUnit,
+    baseUnits: readonly AnalysisUnit[],
+  ): void {
+    const spaces = new Set([
+      ...baseUnits.filter((u) => u.id === unit.id).map((u) => u.space),
+      ...(
+        this.db.prepare("SELECT DISTINCT space FROM kernel_unit WHERE id = ?").all(unit.id) as Row[]
+      ).map((r) => String(r.space)),
+    ]);
+    if ([...spaces].some((s) => s !== unit.space))
+      throw kernelErrors.conflict(`单元「${unit.id}」已登记在其他空间，请使用新的单元 ID`);
+    const taken =
+      baseUnits.some((u) => u.id === unit.id && u.version === unit.version) ||
+      exists(
+        this.db
+          .prepare("SELECT 1 FROM kernel_unit WHERE id = ? AND version = ?")
+          .get(unit.id, unit.version),
+      );
+    if (taken)
+      throw kernelErrors.conflict(
+        `单元「${unit.id}」的版本 ${unit.version} 已存在，已登记版本不可变`,
+      );
+    this.db
+      .prepare(
+        "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, description, parent_id, parent_version, unit_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        unit.id,
+        unit.version,
+        unit.space,
+        unit.status,
+        ownerId,
+        unit.title,
+        unit.description ?? null,
+        unit.lineage?.parent_id ?? null,
+        unit.lineage?.parent_version ?? null,
+        JSON.stringify(unit),
+        this.now().toISOString(),
+      );
+  }
+
+  /** Retires every live version of the owner's personal metric; false when there is none. */
+  archivePersonal(ownerId: string, id: string): boolean {
+    const row = this.db
+      .prepare(
+        "UPDATE kernel_unit SET archived_at=? WHERE id=? AND owner_id=? AND space='personal' AND archived_at IS NULL RETURNING id",
+      )
+      .get(this.now().toISOString(), id, ownerId);
+    this.invalidate();
+    return exists(row);
+  }
+}

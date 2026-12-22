@@ -5,7 +5,7 @@ import {
   type KernelDiagnostic,
 } from "@pa/kernel";
 import { z } from "zod";
-import { PlatformError } from "../platform/errors.ts";
+import { codeOfStatus, PlatformError } from "../platform/errors.ts";
 
 export type KernelErrorCode =
   | "VALIDATION_ERROR"
@@ -14,6 +14,8 @@ export type KernelErrorCode =
   | "NOT_FOUND"
   | "CONFLICT"
   | "STALE_PUBLICATION"
+  | "TOO_MANY_REQUESTS"
+  | "QUERY_TIMEOUT"
   | "KERNEL_DIAGNOSTICS";
 
 const TERMINAL_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -26,6 +28,10 @@ const STOP_ACTION =
   "停止该受限部分的查询，向用户清晰说明权限或治理限制并中性提示核对权限；禁止编数，禁止未经同意擅自改查其他组织或无关替代指标。若用户同句还明确询问了其他已授权子项，可仅返回已授权子项并对无权部分明确拒答。";
 const RETRY_ACTION =
   "请按 diagnostics[].suggestion 修正分析定义或改用合法统计口径后继续推进；不要对多行原始结果做人工心算。";
+const RETRY_LATER_ACTION =
+  "服务繁忙或暂不可用，与入参无关：不要修改入参，稍后原样重试一次；仍失败则停止并向用户如实说明。";
+const NARROW_ACTION =
+  "查询超出时间预算：请缩小时间范围、减少分组维度或增加筛选条件后重试，不要原样重试。";
 
 /** Request failure with a stable machine code; `diagnostics` carry kernel self-healing hints. */
 export class KernelRequestError extends PlatformError {
@@ -64,24 +70,34 @@ export const kernelErrors = {
     ),
   diagnostics: (message: string, diagnostics: KernelDiagnostic[]) =>
     new KernelRequestError(422, "KERNEL_DIAGNOSTICS", message, diagnostics),
+  busy: () => new KernelRequestError(429, "TOO_MANY_REQUESTS", "当前分析请求过多，请稍后重试"),
+  timeout: (timeoutMs: number) =>
+    new KernelRequestError(
+      504,
+      "QUERY_TIMEOUT",
+      `查询超过 ${Math.round(timeoutMs / 1000)} 秒仍未完成，已中止；请缩小时间范围或减少分组维度后重试`,
+    ),
 };
+
+/** `retry_later` is a transient capacity failure: the same call may succeed unchanged. */
+type ErrorDisposition = DiagnosticDisposition | "retry_later";
 
 export interface DescribedKernelError {
   code: string;
-  disposition: DiagnosticDisposition;
+  disposition: ErrorDisposition;
   next_action: string;
   message: string;
   diagnostics?: KernelDiagnostic[];
 }
 
-export function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic[] {
+function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic[] {
   return diagnostics.map((d) => ({
     ...d,
     disposition: d.disposition ?? defaultDisposition(d.code),
   }));
 }
 
-export function diagnosticsDisposition(diagnostics: KernelDiagnostic[]): DiagnosticDisposition {
+function diagnosticsDisposition(diagnostics: KernelDiagnostic[]): DiagnosticDisposition {
   return diagnostics.some(
     (d) => (d.disposition ?? defaultDisposition(d.code)) === "stop_and_explain",
   )
@@ -105,6 +121,20 @@ export function describeDiagnosticsFailure(diagnostics: KernelDiagnostic[]): Des
 }
 
 export function describeKernelError(error: unknown): DescribedKernelError {
+  if (error instanceof KernelRequestError && error.code === "TOO_MANY_REQUESTS")
+    return {
+      code: error.code,
+      disposition: "retry_later",
+      next_action: RETRY_LATER_ACTION,
+      message: error.message,
+    };
+  if (error instanceof KernelRequestError && error.code === "QUERY_TIMEOUT")
+    return {
+      code: error.code,
+      disposition: "retry_with_fix",
+      next_action: NARROW_ACTION,
+      message: error.message,
+    };
   if (error instanceof KernelRequestError) {
     const normalized = error.diagnostics ? normalizeDiagnostics(error.diagnostics) : undefined;
     const disposition: DiagnosticDisposition = TERMINAL_ERROR_CODES.has(error.code)
@@ -133,9 +163,23 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       next_action: "请按上述参数路径与约束修正工具入参后重试。",
       message: error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
     };
+  if (error instanceof PlatformError && [401, 403].includes(error.status))
+    return {
+      code: codeOfStatus(error.status),
+      disposition: "stop_and_explain",
+      next_action: STOP_ACTION,
+      message: error.message,
+    };
+  if (error instanceof PlatformError && [429, 503].includes(error.status))
+    return {
+      code: codeOfStatus(error.status),
+      disposition: "retry_later",
+      next_action: RETRY_LATER_ACTION,
+      message: error.message,
+    };
   if (error instanceof PlatformError)
     return {
-      code: error.status === 404 ? "NOT_FOUND" : "REQUEST_FAILED",
+      code: codeOfStatus(error.status),
       disposition: "retry_with_fix",
       next_action:
         error.status === 404

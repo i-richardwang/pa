@@ -2,7 +2,9 @@ export {
   boardCreateInput,
   boardListInput,
   boardUpdateInput,
+  updateBoardRequest,
   KernelBoardService,
+  pinRunInput,
   tileDriftInput,
   tileLayout,
   tileRunInput,
@@ -15,32 +17,32 @@ export {
   DRILLDOWN_DEFAULT_LIMIT,
   DRILLDOWN_MAX_LIMIT,
   inspectRecordsInput,
-  inspectRunRecords,
   type InspectRecordsInput,
 } from "./drilldown.ts";
 export { describeKernelError, KernelRequestError, type KernelErrorCode } from "./errors.ts";
+export type { AuditChannel } from "../platform/audit.ts";
+export type { ExecutionEnvelope } from "./execution.ts";
 export { serveKernelMcp } from "./mcp.ts";
 export {
   artifactRunInput,
+  auditExportInput,
   auditOverviewInput,
+  cardDimensionValuesInput,
+  certifyInput,
   crystallizeInput,
-  dimensionValuesInput,
   discoverInput,
-  KernelService,
+  queryInput,
   rerunCardInput,
   saveArtifactInput,
+  upgradeTarget,
   type ArtifactRunResult,
   type CardResult,
   type CrystallizeResult,
   type KernelServiceOptions,
-} from "./service.ts";
-export {
-  KernelStore,
-  type KernelArtifactRecord,
-  type KernelAuditEntry,
-  type KernelRunRecord,
-  type RunMode,
-} from "./store.ts";
+} from "./inputs.ts";
+export type { KernelArtifactRecord, KernelRunRecord } from "./records.ts";
+export { KernelService } from "./service.ts";
+export { KernelStore, type KernelAuditEntry } from "./store.ts";
 export {
   createKernelToolSurface,
   CRYSTAL_CARD_URI,

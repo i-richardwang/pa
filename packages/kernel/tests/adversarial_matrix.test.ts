@@ -1,23 +1,15 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import {
-  defineCatalog,
-  executeUnit,
-  parseExpr,
-  parseManifest,
-  typeCheck,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type DiagnosticCode,
-  type GraphNode,
-  type KernelDiagnostic,
-  type KernelRow,
-  type MeasureSpec,
-  type PluginFn,
-  type ViewerContext,
-} from "../src/index.ts";
+import { defineCatalog, parseManifest } from "../src/engine/catalog.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { parseExpr } from "../src/engine/expr_parser.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit, GraphNode, MeasureSpec } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { DiagnosticCode, KernelDiagnostic, KernelRow } from "../src/protocol/types.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import { buildFixture, clock, pq, unit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
@@ -69,7 +61,7 @@ const orgCols = {
 const employeeKey = {
   scalar: "string",
   title: "员工",
-  identity: { entity: "employee", class: "entity_key" },
+  identity: { entity: "employee", class: "entity_key", person_entity: true },
 };
 const catalog = defineCatalog({
   sources: {
@@ -136,7 +128,6 @@ const check = (u: AnalysisUnit, extra: { require_aggregated?: boolean; clock?: C
 async function run(
   u: AnalysisUnit,
   clockSpec: ClockSpec = NOV,
-  plugins: Record<string, PluginFn> = {},
   viewer: ViewerContext = VIEWERS.all,
 ) {
   const r = await executeUnit({
@@ -147,7 +138,6 @@ async function run(
     viewer,
     clock: clockSpec,
     manifest,
-    plugins,
   });
   assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
   return r.result;
@@ -516,54 +506,108 @@ describe("2 · per-measure and conditional-derive k-anonymity on governed source
     );
     assert.ok(checked.ok);
     const plan = checked.checked.nodes.find((n) => n.node.id === "a")!.suppression!;
-    assert.equal(plan.measures.rows?.flag, "__k_sup_a_row");
-    assert.equal(plan.measures.people?.flag, "__k_sup_a_row");
-    assert.equal(plan.measures.bonus?.flag, "__k_sup_a_1");
+    assert.equal(plan.measures.rows, "__k_sup_a_row");
+    assert.equal(plan.measures.people, "__k_sup_a_row");
+    assert.equal(plan.measures.bonus, "__k_sup_a_1");
     const out = checked.checked.output.type;
     assert.deepEqual(out.layer === "cohort" && out.row_suppression_flags, ["__k_sup_a_row"]);
   });
 });
 
 describe("3 · materialized masking blinds every downstream operator", () => {
-  test("windows order suppressed cells last and mask their own results", async () => {
+  // Org A holds the hidden D12 between D11 and D20; Org B holds no hidden row.
+  const windowed = async (partition_by: string[], order: string, functions: object) => {
     const result = await run(
       unit(
-        "ranked",
+        "windowed",
         [
-          enpsByDept(),
+          summarize("e", ["org_name", "department_id"], {
+            respondents: { op: "count" },
+            avg_score: { op: "avg", column: "score" },
+          }),
           {
             id: "w",
             op: "window",
             input: "e",
-            partition_by: [],
-            order_by: [{ column: "avg_score", direction: "desc" }],
-            functions: {
-              rn: { fn: "row_number" },
-              rk: { fn: "rank" },
-              prev: { fn: "lag", column: "avg_score" },
-              running: { fn: "sum", column: "avg_score", frame: "running" },
-            },
-          },
+            partition_by,
+            order_by: [{ column: order, direction: "asc" }],
+            functions,
+          } as GraphNode,
         ],
         "w",
       ),
       SEP,
     );
-    const d12 = byDept(result.rows, "D12")!;
-    for (const key of ["avg_score", "rn", "rk", "prev", "running"])
-      assert.deepEqual(d12[key], HIDDEN);
-    const visible = result.rows
-      .filter((r) => r.department_id?.value !== "D12")
-      .toSorted((a, b) => Number(b.avg_score?.value) - Number(a.avg_score?.value));
-    assert.deepEqual(
-      visible.map((r) => r.rk?.value),
-      [1, 2, 3, 4],
-    );
-    let sum = 0;
-    for (const r of visible) {
-      sum += Number(r.avg_score?.value);
-      assert.ok(Math.abs(Number(r.running?.value) - sum) < 1e-9);
-    }
+    const depts = ["D10", "D11", "D12", "D20", "D21"];
+    const column = (key: string) => depts.map((d) => byDept(result.rows, d)![key]);
+    assert.deepEqual(column("respondents")[2], HIDDEN);
+    const seen = column("respondents").map((cell) => Number(cell?.value));
+    return { column, seen, meta: result.meta };
+  };
+  const shown = (...values: (number | null)[]) => values.map((value) => ({ value }));
+  const AGGREGATES = {
+    running: { fn: "sum", column: "respondents" },
+    total: { fn: "sum", column: "respondents", frame: "partition" },
+    rows: { fn: "count", frame: "running" },
+    mean: { fn: "avg", column: "avg_score", frame: "running" },
+    low: { fn: "min", column: "respondents" },
+  };
+  const RANKS = { rk: { fn: "rank" }, dr: { fn: "dense_rank" }, rn: { fn: "row_number" } };
+
+  test("a window aggregate over a frame holding a hidden row is hidden, never a partial total", async () => {
+    const { column, seen, meta } = await windowed([], "department_id", AGGREGATES);
+    const [d10, d11] = seen as [number, number];
+    assert.deepEqual(column("running"), [...shown(d10, d10 + d11), HIDDEN, HIDDEN, HIDDEN]);
+    assert.deepEqual(column("rows"), [...shown(1, 2), HIDDEN, HIDDEN, HIDDEN]);
+    assert.deepEqual(column("low"), [...shown(d10, Math.min(d10, d11)), HIDDEN, HIDDEN, HIDDEN]);
+    assert.deepEqual(column("mean").slice(2), [HIDDEN, HIDDEN, HIDDEN]);
+    assert.ok(column("mean")[1]!.value !== null);
+    assert.deepEqual(column("total"), Array(5).fill(HIDDEN));
+    // D12's two own cells, three rows of each running value and the whole-partition total.
+    assert.equal(meta.suppressed_cell_count, 2 + 4 * 3 + 5);
+  });
+
+  test("lag and lead onto a hidden neighbour are hidden, not an absent period", async () => {
+    const { column, seen } = await windowed([], "department_id", {
+      prev: { fn: "lag", column: "respondents" },
+      next: { fn: "lead", column: "respondents" },
+      first: { fn: "first_value", column: "respondents" },
+      last: { fn: "last_value", column: "respondents" },
+    });
+    const [d10, d11, , d20, d21] = seen as number[];
+    assert.deepEqual(column("prev"), [...shown(null, d10!), HIDDEN, HIDDEN, ...shown(d20!)]);
+    assert.deepEqual(column("next"), [...shown(d11!), HIDDEN, HIDDEN, ...shown(d21!, null)]);
+    assert.deepEqual(column("first"), [...shown(d10!, d10!), HIDDEN, ...shown(d10!, d10!)]);
+    assert.deepEqual(column("last"), [...shown(d21!, d21!), HIDDEN, ...shown(d21!, d21!)]);
+  });
+
+  test("a ranking is hidden across a partition holding a hidden row", async () => {
+    const whole = await windowed([], "department_id", RANKS);
+    for (const key of Object.keys(RANKS))
+      assert.deepEqual(whole.column(key), Array(5).fill(HIDDEN));
+    // A hidden order key leaves no row's place known, whatever the function.
+    const byHidden = await windowed([], "avg_score", { ...RANKS, ...AGGREGATES });
+    for (const key of Object.keys({ ...RANKS, ...AGGREGATES }))
+      assert.deepEqual(byHidden.column(key), Array(5).fill(HIDDEN), key);
+  });
+
+  test("a partition without a hidden row is computed in full", async () => {
+    const { column, seen } = await windowed(["org_name"], "department_id", {
+      ...RANKS,
+      ...AGGREGATES,
+      prev: { fn: "lag", column: "respondents" },
+    });
+    const [d10, d11, , d20, d21] = seen as number[];
+    for (const key of Object.keys(RANKS))
+      assert.deepEqual(column(key), [HIDDEN, HIDDEN, HIDDEN, ...shown(1, 2)], key);
+    assert.deepEqual(column("running"), [
+      ...shown(d10!, d10! + d11!),
+      HIDDEN,
+      ...shown(d20!, d20! + d21!),
+    ]);
+    assert.deepEqual(column("total"), [HIDDEN, HIDDEN, HIDDEN, ...shown(d20! + d21!, d20! + d21!)]);
+    assert.deepEqual(column("rows"), [...shown(1, 2), HIDDEN, ...shown(1, 2)]);
+    assert.deepEqual(column("prev"), [...shown(null, d10!), HIDDEN, ...shown(null, d20!)]);
   });
 
   test("post-aggregate filters cannot observe a hidden value", async () => {
@@ -709,50 +753,86 @@ describe("3 · materialized masking blinds every downstream operator", () => {
     assert.deepEqual(byDept(result.rows, "D10")?.people, { value: 5 });
   });
 
-  test("plugins only ever see NULL for suppressed cells and cannot clear flags", async () => {
-    const seen: Record<string, unknown>[][] = [];
-    const steps: GraphNode[] = [
-      enpsByDept(),
-      {
-        id: "p",
-        op: "transform_plugin",
-        input: "e",
-        plugin_id: "band",
-        output_schema: {
-          department_id: { scalar: "string", title: "部门" },
-          band: { scalar: "string", title: "档位" },
-        },
-      },
-    ];
-    const spy: PluginFn = (rows) => {
-      seen.push(rows);
-      return rows.map((r) => ({ ...r, band: r.avg_score === null ? "unknown" : "known" }));
-    };
-    const result = await run(unit("plug", steps, "p"), SEP, { band: spy });
-    const d12 = seen[0]!.find((r) => r.department_id === "D12")!;
-    assert.equal(d12.avg_score, null);
-    assert.equal(d12.respondents, null);
-    assert.equal(d12.__k_sup_e_row, true);
-    assert.deepEqual(byDept(result.rows, "D12")?.band, HIDDEN);
-
-    const flip: PluginFn = (rows) =>
-      rows.map((r) => ({
-        ...Object.fromEntries(
-          Object.entries(r).map(([k, v]) => [k, k.startsWith("__k_sup_") ? false : v]),
+  test("a rollup over any suppressed row it reads is suppressed, never a partial total", async () => {
+    // Org A holds D10 (5 people) and the suppressed D11 (2); Org B holds only D20 (4).
+    const rollup = (by: string[], measures: Measures) =>
+      run(
+        unit(
+          "rollup",
+          [
+            scan("b", "staff_k"),
+            agg("a", "b", ["org_name", "department_id"], { n: { op: "count" } }),
+            agg("o", "a", by, measures),
+          ],
+          "o",
         ),
-        band: "x",
-      }));
-    const tampered = await executeUnit({
-      instance: fx.instance,
-      unit: unit("plug", steps, "p"),
-      catalog,
-      registry: new UnitRegistry(),
-      viewer: VIEWERS.all,
-      clock: SEP,
-      manifest,
-      plugins: { band: flip },
+      );
+    const byOrg = async (measures: Measures) => {
+      const { rows } = await rollup(["org_name"], measures);
+      return [byDept(rows, "Org A", "org_name"), byDept(rows, "Org B", "org_name")].map(
+        (r) => r?.m,
+      );
+    };
+    for (const [m, orgB] of [
+      [{ op: "sum", column: "n" }, 4],
+      [{ op: "avg", column: "n" }, 4],
+      [{ op: "max", column: "n" }, 4],
+      [{ op: "count", column: "n" }, 1],
+      [{ op: "count" }, 1],
+      // A suppressed count cannot prove it fails the condition.
+      [{ op: "count", where: "n is not null" }, 1],
+      [{ op: "sum", column: "n", where: "n > 1" }, 4],
+    ] as const)
+      assert.deepEqual(await byOrg({ m }), [HIDDEN, { value: orgB }], JSON.stringify(m));
+    // Rows the measure provably leaves out do not taint it.
+    assert.deepEqual(
+      await byOrg({ m: { op: "sum", column: "n", where: "department_id = 'D10'" } }),
+      [{ value: 5 }, { value: null }],
+    );
+    const total = await rollup([], {
+      m: { op: "sum", column: "n" },
+      b_share: {
+        op: "safe_ratio",
+        numerator: { op: "sum", column: "n", where: parseExpr("org_name = 'Org B'", "o") },
+        denominator: { op: "sum", column: "n" },
+      },
     });
-    expectCode(tampered, "PLUGIN_OUTPUT_INVALID", "p");
+    assert.deepEqual(total.rows, [{ m: HIDDEN, b_share: HIDDEN }]);
+    assert.equal(total.meta.suppressed_cell_count, 2);
+  });
+
+  test("a semi join drops an organization only when all of its groups are hidden", async () => {
+    const result = await run(
+      unit(
+        "semi_rollup",
+        [
+          scan("b", "staff_k"),
+          agg("small", "b", ["org_name", "department_id"], { n: { op: "count" } }),
+          filter("a_only", "small", "department_id = 'D11'"),
+          agg("all_orgs", "small", ["org_name"], { m: { op: "sum", column: "n" } }),
+          agg("hidden_orgs", "a_only", ["org_name"], { m: { op: "sum", column: "n" } }),
+          agg("orgs", "b", ["org_name"], { people: { op: "count" } }),
+          {
+            id: "kept",
+            op: "join",
+            left: "orgs",
+            right: "all_orgs",
+            join_type: "semi",
+            on: [{ left: "org_name", right: "org_name" }],
+          },
+          {
+            id: "gone",
+            op: "join",
+            left: "kept",
+            right: "hidden_orgs",
+            join_type: "anti",
+            on: [{ left: "org_name", right: "org_name" }],
+          },
+        ],
+        "gone",
+      ),
+    );
+    assert.deepEqual(result.rows.map((r) => r.org_name?.value).toSorted(), ["Org A", "Org B"]);
   });
 
   test("internal flag columns are never addressable", () => {

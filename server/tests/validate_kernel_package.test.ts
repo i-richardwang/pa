@@ -60,10 +60,10 @@ test("static validation checks the demo catalog, policy and all 31 metrics and s
   assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
   assert.deepEqual(report.invariants, { declared: 6, passed: 0 });
-  assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
+  assert.deepEqual(report.fixtures, { declared: 11, passed: 11 });
   assert.match(
     formatKernelReport(report),
-    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 7\/7 条/,
+    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 11\/11 条/,
   );
 });
 
@@ -100,7 +100,7 @@ test("static validation collects every broken unit, call, policy and lifecycle i
     assert.ok(
       !report.issues.some((i) => i.scope.startsWith("units/ytd_voluntary_turnover_rate.yml")),
     );
-    assert.match(formatKernelReport(report), /^PA Next 语义包 .* 校验失败，共 \d+ 个问题：/);
+    assert.match(formatKernelReport(report), /^PA 语义包 .* 校验失败，共 \d+ 个问题：/);
 
     await edit(join(pkg, "policy.yml"), (t) => t.replace("k_anonymity: 5", "k_anonymity: 1"));
     const invalidPolicy = await validateKernelPackage(pkg);
@@ -120,17 +120,17 @@ test("data validation verifies the publication, physical types and every demo as
     passed: DECLARED_ASSERTIONS,
   });
   assert.deepEqual(report.invariants, { declared: 6, passed: 6 });
-  assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
+  assert.deepEqual(report.fixtures, { declared: 11, passed: 11 });
   const manifest = JSON.parse(
     await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
-  ) as { version: string; files: Record<string, unknown> };
+  ) as { vintage: string; files: Record<string, unknown> };
   assert.deepEqual(report.publication, {
-    vintage: manifest.version,
+    vintage: manifest.vintage,
     verified_files: Object.keys(manifest.files).length,
   });
   assert.match(
     formatKernelReport(report),
-    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 7\/7 条/s,
+    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 11\/11 条/s,
   );
 });
 
@@ -163,7 +163,7 @@ test(
       const manifestPath = join(publication, "manifest.json");
       const original = await readFile(manifestPath, "utf8");
       const overreach = JSON.parse(original);
-      overreach.files["employee_month_snapshot_fact.parquet"].available_through = "2026-12";
+      overreach.watermarks.employee_snapshot = "2026-12";
       await writeFile(manifestPath, JSON.stringify(overreach));
       const late = await validateKernelPackage(pkg, data);
       assert.match(
@@ -325,6 +325,19 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
         "    unit_id: active_headcount",
         '    clock: { kind: point, at: "2026-11" }',
         "    expect_row_count: 1",
+        "  - id: flat_department_grant",
+        "    description: 扁平写法的部门授权只放行该部门子树",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    viewer: { authorized_orgs: [], authorized_dept_ids: ["d1"] }',
+        "    column: active_headcount",
+        "    expect: 2",
+        "  - id: flat_path_grant",
+        "    description: 扁平写法的部门路径授权不放行其他子树",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    viewer: { authorized_orgs: [], authorized_dept_ids: ["b"] }',
+        "    expect_row_count: 0",
       ].join("\n"),
     );
 
@@ -360,7 +373,11 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
     );
     const typoFixture = await validateKernelPackage(pkg);
     assert.ok(issue(typoFixture, "FIXTURE_INVALID", "fixtures/edge_cases.yml"));
+  }));
 
+test("fixture dates, watermark references, PII and closed domains fail closed independently of live data", () =>
+  withCopy(false, async ({ pkg }) => {
+    const fixturesDir = join(pkg, "fixtures");
     // Malformed date in fixture row yields FIXTURE_INVALID cleanly instead of throwing uncaught.
     await writeFile(
       join(fixturesDir, "edge_cases.yml"),
@@ -425,17 +442,17 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
     );
     const badFixtureDomain = await validateKernelPackage(pkg);
     assert.ok(issue(badFixtureDomain, "DOMAIN_VIOLATION", "fixtures/edge_cases.yml"));
-
-    // Live Parquet physical data is verified against catalog ordered_values too.
-    if (HAS_DEMO_DATA) {
-      await rm(join(fixturesDir, "edge_cases.yml"));
-      await edit(join(pkg, "catalog.yml"), (t) => t.replace("        - 中级\n", ""));
-      const badParquetDomain = await validateKernelPackage(pkg, data);
-      assert.ok(
-        issue(badParquetDomain, "DOMAIN_VIOLATION", "数据源 employee_snapshot · 列 job_level_band"),
-      );
-    }
   }));
+
+test("live Parquet values must belong to the declared domain", { skip: !HAS_DEMO_DATA }, () =>
+  withCopy(true, async ({ pkg, data }) => {
+    await edit(join(pkg, "catalog.yml"), (t) => t.replace("        - 中级\n", ""));
+    const badParquetDomain = await validateKernelPackage(pkg, data);
+    assert.ok(
+      issue(badParquetDomain, "DOMAIN_VIOLATION", "数据源 employee_snapshot · 列 job_level_band"),
+    );
+  }),
+);
 
 test("official view validation isolates syntax, lifecycle, duplicates, missing references and invalid grouping", () =>
   withCopy(false, async ({ pkg }) => {

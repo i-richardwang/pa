@@ -4,15 +4,16 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelRow } from "@pa/kernel";
-import type { BoardTileView } from "@pa/kernel/protocol";
-import { KernelBoardService } from "../src/kernel/boards.ts";
+import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import { type BoardTileView, type LogicPin, nextTileLayout } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,
   PRINCIPALS,
+  seal,
   VINTAGE_1,
   VINTAGE_2,
   withKernel,
@@ -20,7 +21,7 @@ import {
   filteredHeadcount,
 } from "./kernel_fixture.ts";
 
-const { admin, analystA } = PRINCIPALS;
+const { admin, analystA, viewerB } = PRINCIPALS;
 const layout = (x = 0, y = 0, w = 6, h = 4) => ({ x, y, w, h });
 const plain = (rows: KernelRow[]) =>
   rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
@@ -39,12 +40,12 @@ async function saveArtifact(
   principal: Principal,
   extra: Record<string, unknown> = {},
 ): Promise<string> {
-  const run = await service.runAlgebraicQuery(principal, {
+  const run = await service.queries.runAlgebraicQuery(principal, {
     metrics: ["headcount_by_org"],
     clock: "2026-10",
   });
   assert.ok(run.ok, JSON.stringify(run));
-  const saved = await service.saveArtifact(principal, {
+  const saved = await service.views.saveArtifact(principal, {
     run_id: run.payload.run_id,
     ...extra,
   });
@@ -52,7 +53,7 @@ async function saveArtifact(
 }
 
 const artifactRecord = (service: KernelService, principal: Principal, id: string) =>
-  service.store.findArtifact(principal, id)!;
+  service.views.findArtifact(principal, id)!;
 
 const rowCount = (db: SqliteDatabase, table: string) =>
   Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
@@ -65,6 +66,8 @@ const auditCount = (db: SqliteDatabase, action: string) =>
       }
     ).n,
   );
+
+const pinnedVersion = (pin: LogicPin) => pin.metrics.map((m) => m.version).join("+");
 
 function artifactTileOf(tiles: BoardTileView[]) {
   const tile = tiles.find((t) => t.kind === "artifact");
@@ -93,10 +96,10 @@ test("migration 0009 enforces tile shape and cascades board and session deletion
     assert.equal(rowCount(db, "kernel_board_tile"), 0);
 
     db.prepare(
-      "INSERT INTO kernel_agent_session(id, user_id, title) VALUES ('s1', 'u1', 'S')",
+      "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json) VALUES ('s1', 'u1', 'S', '{}')",
     ).run();
     const turn = db.prepare(
-      "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json) VALUES ('s1', ?, 'hi', ?)",
+      "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, context_turn_ids_json) VALUES ('s1', ?, 'hi', ?, '[]')",
     );
     assert.throws(() => turn.run("system", "[]"));
     assert.throws(() => turn.run("user", "not json"));
@@ -197,7 +200,10 @@ test("boards support owner-only CRUD with stable tile identity and grid-checked 
 test("shared boards hold only shared artifacts and never disclose tiles a viewer cannot read", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
-    const shared = await saveArtifact(service, admin, { visibility: "shared" });
+    const shared = await saveArtifact(service, admin, {
+      visibility: "shared",
+      vintage_mode: "latest",
+    });
     const personal = await saveArtifact(service, admin, { title: "私有卡片" });
     await rejectsWith(
       boards.create(admin, {
@@ -217,6 +223,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
       409,
       /共享看板不能包含私有视图/,
     );
+    await rejectsWith(service.views.archiveArtifact(admin, personal), 409, /定格快照用于看板/);
 
     const board = await boards.create(admin, {
       title: "团队看板",
@@ -232,12 +239,201 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     await rejectsWith(boards.update(analystA, board.id, { title: "x" }), 403);
     await rejectsWith(boards.freezeAsReport(analystA, board.id), 403);
 
-    await service.archiveArtifact(admin, shared);
+    await service.views.archiveArtifact(admin, shared);
     const hidden = await boards.get(analystA, board.id);
     const tile = artifactTileOf(hidden.tiles);
     assert.equal(tile.available, false);
     assert.doesNotMatch(JSON.stringify(hidden), new RegExp(shared));
+    await rejectsWith(boards.update(admin, board.id, { tiles: [] }), 409);
+    const moved = await boards.update(admin, board.id, {
+      tiles: [{ id: tile.id, kind: "retain", layout: layout(6) }],
+    });
+    assert.equal(artifactTileOf(moved.tiles).available, false);
+    assert.deepEqual(moved.tiles[0].layout, layout(6));
+    await rejectsWith(
+      service.views.changeArtifact(admin, shared, { title: "archived", visibility: "private" }),
+      409,
+    );
+    await service.views.changeArtifact(admin, shared, { restore: true });
+    await rejectsWith(
+      service.views.changeArtifact(analystA, shared, { title: "changed", visibility: "private" }),
+      403,
+    );
+    await rejectsWith(
+      service.views.changeArtifact(admin, shared, { title: "updated", visibility: "private" }),
+      409,
+      /正用于共享看板/,
+    );
+    await service.views.changeArtifact(admin, shared, { title: "updated", visibility: "shared" });
+    assert.equal(artifactTileOf((await boards.get(analystA, board.id)).tiles).available, true);
+    await service.views.archiveArtifact(admin, shared);
+    assert.deepEqual(
+      (await boards.update(admin, board.id, { tiles: [], clear_unavailable: true })).tiles,
+      [],
+    );
   }));
+
+test("one unavailable tile can be dropped by name while the others stay protected", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const [kept, dropped] = [
+      await saveArtifact(service, admin, { title: "保留", vintage_mode: "latest" }),
+      await saveArtifact(service, admin, { title: "移出", vintage_mode: "latest" }),
+    ];
+    const board = await boards.create(admin, {
+      title: "经营周报",
+      tiles: [kept, dropped].map((artifact_id, i) => ({
+        kind: "artifact",
+        artifact_id,
+        layout: layout(i * 6),
+      })),
+    });
+    const [keptTile, droppedTile] = board.tiles.map((t) => t.id);
+    await service.views.archiveArtifact(admin, kept);
+    await service.views.archiveArtifact(admin, dropped);
+
+    const retained = [{ id: keptTile, kind: "retain", layout: layout() }];
+    for (const patch of [
+      { tiles: retained },
+      { tiles: retained, clear_unavailable: false },
+      { tiles: retained, clear_unavailable: [keptTile] },
+      { tiles: [], clear_unavailable: [droppedTile] },
+      { tiles: [{ kind: "markdown", markdown_text: "替换", layout: layout() }] },
+    ])
+      await rejectsWith(boards.update(admin, board.id, patch), 409, /不可用视图/);
+    assert.equal((await boards.get(admin, board.id)).tiles.length, 2);
+
+    const updated = await boards.update(admin, board.id, {
+      revision: board.revision,
+      tiles: retained,
+      clear_unavailable: [droppedTile],
+    });
+    assert.deepEqual(
+      updated.tiles.map((t) => [t.id, t.kind === "artifact" && t.available]),
+      [[keptTile, false]],
+    );
+    await service.views.changeArtifact(admin, kept, { restore: true });
+    assert.equal(artifactTileOf((await boards.get(admin, board.id)).tiles).available, true);
+  }));
+
+test("a run is pinned onto a new or existing board with its saved view, in one audited step", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const run = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
+    assert.ok(run.ok);
+    const { run_id } = run.payload;
+    const created = await boards.pinRun(admin, {
+      artifact: { run_id, title: "在职人数快照", visibility: "shared" },
+      size: { w: 4, h: 4 },
+      board: { kind: "new", title: "新看板", visibility: "shared" },
+    });
+    assert.deepEqual(
+      [created.title, created.visibility, created.revision],
+      ["新看板", "shared", 1],
+    );
+    const first = artifactTileOf(created.tiles);
+    assert.ok(first.available);
+    assert.deepEqual([first.artifact.title, first.artifact.visibility], ["在职人数快照", "shared"]);
+    assert.deepEqual(first.layout, layout(0, 0, 4, 4));
+
+    const appended = await boards.pinRun(admin, {
+      artifact: { run_id, visibility: "shared", vintage_mode: "pinned", clock_mode: "fixed" },
+      size: { w: 8, h: 8 },
+      board: { kind: "existing", id: created.id, revision: created.revision },
+    });
+    assert.equal(appended.revision, 2);
+    assert.deepEqual(appended.tiles[0], created.tiles[0]);
+    assert.deepEqual(appended.tiles[1]?.layout, layout(4, 0, 8, 8));
+    assert.equal(rowCount(db, "kernel_artifact"), 2);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT action, target_id, run_id FROM kernel_audit_log WHERE action LIKE 'board_%' OR action LIKE 'artifact_%'",
+        )
+        .all()
+        .map((entry) => ({ ...(entry as object) })),
+      [1, 2].map(() => ({ action: "board_pin", target_id: created.id, run_id })),
+    );
+  }));
+
+test("a pin that the board refuses leaves neither a saved view nor a board behind", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const run = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
+    assert.ok(run.ok);
+    const { run_id } = run.payload;
+    const note = { kind: "markdown", markdown_text: "说明", layout: layout() };
+    const board = await boards.create(admin, { title: "看板", tiles: [note] });
+    const full = await boards.create(admin, {
+      title: "满员",
+      tiles: Array.from({ length: 100 }, (_, i) => ({ ...note, layout: layout(0, i, 12, 1) })),
+    });
+    const report = await boards.create(admin, { title: "定稿", preset: "report", tiles: [note] });
+    const theirs = await boards.create(analystA, { title: "他人看板", visibility: "shared" });
+    const existing = ({ id, revision }: { id: string; revision: number }) => ({
+      kind: "existing",
+      id,
+      revision,
+    });
+    const counts = () =>
+      ["kernel_artifact", "kernel_board", "kernel_board_tile"].map((t) => rowCount(db, t));
+    const before = counts();
+    const pin = (target: unknown, artifact: Record<string, unknown> = {}) =>
+      boards.pinRun(admin, {
+        artifact: { run_id, ...artifact },
+        size: { w: 6, h: 8 },
+        board: target,
+      });
+
+    await rejectsWith(pin({ ...existing(board), revision: board.revision + 1 }), 409, /并发修改/);
+    await rejectsWith(pin(existing(full)), 400, /最多容纳 100 个瓦片/);
+    const live = { vintage_mode: "latest" };
+    await rejectsWith(pin(existing(report), live), 409, /定格快照/);
+    await rejectsWith(pin(existing(theirs)), 403);
+    await rejectsWith(pin(existing({ id: "missing", revision: 1 })), 404);
+    await rejectsWith(pin({ kind: "new", title: "共享", visibility: "shared" }), 409, /私有视图/);
+    await rejectsWith(pin({ kind: "new", title: "定稿", preset: "report" }, live), 409, /定格快照/);
+    await assert.rejects(pin({ kind: "new", title: " " }));
+    db.exec(
+      "CREATE TRIGGER refuse_tile BEFORE INSERT ON kernel_board_tile BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    );
+    await assert.rejects(pin(existing(board)), /blocked/);
+    await assert.rejects(pin({ kind: "new", title: "新看板" }), /blocked/);
+    db.exec("DROP TRIGGER refuse_tile");
+
+    assert.deepEqual(counts(), before);
+    assert.equal((await boards.get(admin, board.id)).revision, board.revision);
+    assert.deepEqual(await service.views.listArtifacts(admin), []);
+  }));
+
+test("a new tile lands beside the last row when it fits there, else at the left edge", () => {
+  const at = (...layouts: ReturnType<typeof layout>[]) => layouts.map((l) => ({ layout: l }));
+  const standard = { w: 6, h: 8 };
+  assert.deepEqual(nextTileLayout([], standard), layout(0, 0, 6, 8));
+  assert.deepEqual(nextTileLayout(at(layout(0, 0, 6, 8)), standard), layout(6, 0, 6, 8));
+  assert.deepEqual(
+    nextTileLayout(at(layout(0, 0, 6, 8), layout(6, 0, 6, 8)), standard),
+    layout(0, 8, 6, 8),
+  );
+  // The columns beside the last row are still held by a taller tile that started above it.
+  assert.deepEqual(
+    nextTileLayout(at(layout(6, 0, 6, 12), layout(0, 4, 6, 8)), standard),
+    layout(0, 12, 6, 8),
+  );
+  const tall = at(layout(0, 0, 4, 12), layout(4, 0, 4, 6));
+  assert.deepEqual(nextTileLayout(tall, { w: 4, h: 8 }), layout(8, 0, 4, 8));
+  assert.deepEqual(nextTileLayout(tall, standard), layout(0, 12, 6, 8));
+  assert.deepEqual(
+    nextTileLayout(at(layout(0, 0, 4, 4), layout(4, 0, 8, 12)), { w: 4, h: 4 }),
+    layout(0, 4, 4, 4),
+  );
+});
 
 test("tile runs only narrow the caller's grant and leave the artifact pins unchanged", () =>
   withKernel(async ({ service, db }) => {
@@ -260,23 +456,54 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     ]);
     assert.equal(full.resolved_pins.clock.mode, "fixed");
     const orgB = { kind: "scoped", organizations: ["Org B"] };
-    const narrowed = await run(admin, { org_override: orgB });
+    const narrowed = await run(admin, { org_scope: [orgB] });
     assert.deepEqual(plain(narrowed.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
 
-    const own = await run(analystA, { org_override: { kind: "all" } });
+    const own = await run(analystA);
     assert.deepEqual(plain(own.payload.rows), [{ org_name: "Org A", headcount: 6 }]);
     // Org-grant ∩ department-filter inside Org A narrows cleanly instead of collapsing to 0 rows.
     const inOrgDept = await run(analystA, {
-      org_override: { kind: "scoped", department_ids: ["D11"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D11"] }],
     });
     assert.deepEqual(plain(inOrgDept.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
     const foreignDept = await run(analystA, {
-      org_override: { kind: "scoped", department_ids: ["D20"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D20"] }],
     });
     assert.deepEqual(foreignDept.payload.rows, []);
-    // An override outside the grant intersects to nothing rather than widening it.
-    const outside = await run(analystA, { org_override: orgB });
+    // A viewport outside the grant intersects to nothing: a replay never asks the directory.
+    const outside = await run(analystA, { org_scope: [orgB] });
     assert.deepEqual(outside.payload.rows, []);
+    assert.deepEqual(outside.payload.view_spec.org_scope, [orgB]);
+
+    // A tile whose own view is scoped keeps that scope under every viewport: both clauses hold.
+    const orgA = { kind: "scoped", organizations: ["Org A"] };
+    const scopedRun = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+      org_scope: [orgA],
+    });
+    assert.ok(scopedRun.ok);
+    const scopedBoard = await boards.pinRun(admin, {
+      artifact: { run_id: scopedRun.payload.run_id, visibility: "shared" },
+      size: { w: 6, h: 4 },
+      board: { kind: "new", title: "Org A 看板", visibility: "shared" },
+    });
+    const scopedTile = { board_id: scopedBoard.id, tile_id: scopedBoard.tiles[0]!.id };
+    assert.deepEqual(plain((await boards.runTile(admin, scopedTile)).payload.rows), [
+      { org_name: "Org A", headcount: 6 },
+    ]);
+    const d11 = { kind: "scoped", department_ids: ["D11"] };
+    const layered = await boards.runTile(admin, { ...scopedTile, org_scope: [d11] });
+    assert.deepEqual(plain(layered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
+    assert.deepEqual(layered.payload.view_spec.org_scope, [orgA, d11]);
+    assert.deepEqual(
+      (await boards.runTile(admin, { ...scopedTile, org_scope: [orgB] })).payload.rows,
+      [],
+    );
+    // Repeating the tile's own clause adds nothing, and another grant sees none of its rows.
+    const repeated = await boards.runTile(admin, { ...scopedTile, org_scope: [orgA] });
+    assert.deepEqual(repeated.payload.view_spec.org_scope, [orgA]);
+    assert.deepEqual((await boards.runTile(viewerB, scopedTile)).payload.rows, []);
 
     const trial = await run(admin, { clock: "2026-11" });
     assert.equal(trial.resolved_pins.clock.mode, "trial");
@@ -284,7 +511,7 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     assert.deepEqual(artifactRecord(service, admin, artifact), before);
   }));
 
-test("card actions preserve viewport org_filter and historical vintage on board tile runs", () =>
+test("card actions keep the viewport's scope and the historical vintage of board tile runs", () =>
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
     const certifiedId = await saveArtifact(service, admin, { visibility: "shared" });
@@ -296,7 +523,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     );
     assert.ok(forked.ok);
     const derivedArt = (
-      await service.saveArtifact(admin, {
+      await service.views.saveArtifact(admin, {
         run_id: forked.payload.run_id,
         visibility: "shared",
       })
@@ -312,14 +539,14 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     });
     const [certTile, derivedTile] = board.tiles;
 
-    // 1. Tile run with org_override -> rerunCard preserves the 1-org filter across clock changes.
+    // 1. A viewport run carries its scope in its view, so a rerun keeps it across clock changes.
     const filtered = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: certTile!.id,
-      org_override: { kind: "scoped", organizations: ["Org B"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org B"] }],
     });
     assert.deepEqual(plain(filtered.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
-    const rerun = await service.rerunCard(admin, {
+    const rerun = await service.queries.rerunCard(admin, {
       run_id: filtered.payload.run_id,
       clock: "2026-11",
     });
@@ -327,7 +554,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     assert.deepEqual(plain(rerun.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
 
     // 2. inspectRecords on a filtered tile run returns ONLY people inside the viewport filter.
-    const filteredRecords = await service.inspectRecords(admin, {
+    const filteredRecords = await service.drilldown.inspectRecords(admin, {
       run_id: filtered.payload.run_id,
       cell_coordinates: { org_name: "Org B" },
     });
@@ -338,10 +565,10 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     const deptFiltered = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: certTile!.id,
-      org_override: { kind: "scoped", department_ids: ["D11"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D11"] }],
     });
     assert.deepEqual(plain(deptFiltered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
-    const deptRecords = await service.inspectRecords(admin, {
+    const deptRecords = await service.drilldown.inspectRecords(admin, {
       run_id: deptFiltered.payload.run_id,
       cell_coordinates: { org_name: "Org A" },
     });
@@ -354,10 +581,12 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     const derivedRun = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: derivedTile!.id,
-      org_override: { kind: "scoped", organizations: ["Org A"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
     });
     assert.deepEqual(plain(derivedRun.payload.rows), [{ org_name: "Org A", headcount: 4 }]);
-    const compared = await service.compareBaseline(admin, { run_id: derivedRun.payload.run_id });
+    const compared = await service.queries.compareBaseline(admin, {
+      run_id: derivedRun.payload.run_id,
+    });
     assert.deepEqual(plain(compared.baseline.rows), [{ org_name: "Org A", headcount: 6 }]);
     assert.equal(compared.comparison.deltas.length, 1);
     assert.equal(compared.comparison.deltas[0]?.key_values.org_name, "Org A");
@@ -376,15 +605,16 @@ test("card actions preserve viewport org_filter and historical vintage on board 
       duck.closeSync();
     }
     await rename(`${staffV2}.next`, staffV2);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     const historicalRun = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: certTile!.id,
-      org_override: { kind: "scoped", organizations: ["Org A"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
     });
     assert.equal(historicalRun.payload.publication_version, VINTAGE_1);
     assert.deepEqual(plain(historicalRun.payload.rows), [{ org_name: "Org A", headcount: 6 }]);
-    const historicalRerun = await service.rerunCard(admin, {
+    const historicalRerun = await service.queries.rerunCard(admin, {
       run_id: historicalRun.payload.run_id,
       clock: "2026-11",
     });
@@ -458,7 +688,7 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
     );
     assert.ok(forked.ok);
     const sharedDerivedLive = (
-      await service.saveArtifact(admin, {
+      await service.views.saveArtifact(admin, {
         run_id: forked.payload.run_id,
         visibility: "shared",
         vintage_mode: "latest",
@@ -502,9 +732,12 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
       title: "引用已锁定卡片",
       tiles: [{ kind: "artifact", artifact_id: locked, layout: layout() }],
     });
-    const beforeAudit = auditCount(db, "artifact_freeze");
+    const artifacts = () => db.prepare("SELECT count(*) AS n FROM kernel_artifact").get();
+    const beforeFreeze = artifacts();
+    const freezes = auditCount(db, "board_freeze");
     assert.equal((await boards.freezeAsReport(analystA, lockedOnly.id)).preset, "report");
-    assert.equal(auditCount(db, "artifact_freeze"), beforeAudit);
+    assert.deepEqual(artifacts(), beforeFreeze);
+    assert.equal(auditCount(db, "board_freeze"), freezes + 1);
 
     // Cross-board isolation: freezing one of admin's boards leaves a live dashboard sharing `live` untouched.
     const liveDashboard = await boards.create(admin, {
@@ -571,7 +804,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     const ref = { board_id: board.id, tile_id: board.tiles[0]!.id };
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
 
-    const v2 = await service.crystallize(admin, {
+    const v2 = await service.metrics.crystallize(admin, {
       query: { ...HEADCOUNT_V2 },
       id: "headcount_by_org",
       title: "在职人数（按组织）",
@@ -603,6 +836,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
       duck.closeSync();
     }
     await rename(`${staff}.next`, staff);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     const viewed = await boards.get(admin, board.id);
     assert.equal(viewed.has_drift, true);
@@ -630,19 +864,33 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
 
     await rejectsWith(boards.upgradeTilePin(analystA, { ...ref, target: "both" }), 403);
     const logic = await boards.upgradeTilePin(admin, { ...ref, target: "logic" });
+    assert.equal(logic.copied, false);
     assert.deepEqual(
       [logic.resolved_pins.logic.unit_version, logic.resolved_pins.vintage.publication_version],
       ["2", VINTAGE_1],
     );
     const afterLogic = artifactRecord(service, admin, artifact);
-    assert.equal(afterLogic.logic_pin.unit_version, "2");
+    assert.equal(pinnedVersion(afterLogic.logic_pin), "2");
     assert.equal(afterLogic.vintage_pin.publication_version, VINTAGE_1);
 
     await boards.upgradeTilePin(admin, { ...ref, target: "vintage" });
     const upgraded = artifactRecord(service, admin, artifact);
     assert.equal(upgraded.vintage_pin.publication_version, VINTAGE_2);
     assert.equal(upgraded.clock_pin.mode, "fixed");
-    assert.equal(auditCount(db, "artifact_upgrade"), 2);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT user_id, outcome, target_id FROM kernel_audit_log WHERE action = 'board_tile_upgrade' ORDER BY id",
+        )
+        .all()
+        .map((row) => ({ ...(row as object) })),
+      [
+        { user_id: analystA.userId, outcome: "error", target_id: board.id },
+        { user_id: admin.userId, outcome: "ok", target_id: board.id },
+        { user_id: admin.userId, outcome: "ok", target_id: board.id },
+      ],
+    );
+    assert.equal(auditCount(db, "artifact_run"), 0);
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
     const settled = await boards.compareTileDrift(admin, ref);
     assert.equal(settled.comparison.comparable, true);
@@ -677,6 +925,7 @@ test("upgradeTilePin uses copy-on-write when shared across boards or owned by an
       tile_id: board1.tiles[0]!.id,
       target: "vintage",
     });
+    assert.equal(upgraded1.copied, true);
     assert.notEqual(upgraded1.artifact.id, sharedArtifact);
     assert.equal(upgraded1.artifact.vintage_pin.publication_version, VINTAGE_2);
     // Original artifact and board2 stay pinned at VINTAGE_1.
@@ -695,6 +944,7 @@ test("upgradeTilePin uses copy-on-write when shared across boards or owned by an
       tile_id: colleagueBoard.tiles[0]!.id,
       target: "vintage",
     });
+    assert.equal(colleagueUpgraded.copied, true);
     assert.notEqual(colleagueUpgraded.artifact.id, sharedArtifact);
     assert.equal(colleagueUpgraded.artifact.owner, "self");
     assert.equal(colleagueUpgraded.artifact.vintage_pin.publication_version, VINTAGE_2);
@@ -702,6 +952,79 @@ test("upgradeTilePin uses copy-on-write when shared across boards or owned by an
       artifactRecord(service, admin, sharedArtifact).vintage_pin.publication_version,
       VINTAGE_1,
     );
+  }));
+
+test("batch upgrade copies others' shared views, isolates a failing tile and counts only drifted tiles", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const own = await saveArtifact(service, analystA);
+    const broken = await saveArtifact(service, analystA);
+    const shared = await saveArtifact(service, admin, { visibility: "shared" });
+    const board = await boards.create(analystA, {
+      title: "批量升级",
+      tiles: [
+        { kind: "artifact", artifact_id: own, layout: layout(0, 0) },
+        { kind: "artifact", artifact_id: shared, layout: layout(6, 0) },
+        { kind: "artifact", artifact_id: broken, layout: layout(0, 4) },
+        { kind: "markdown", markdown_text: "说明", layout: layout(6, 4) },
+      ],
+    });
+    const tileOf = (artifactId: string) =>
+      board.tiles.find((t) => t.kind === "artifact" && t.available && t.artifact_id === artifactId)!
+        .id;
+    assert.deepEqual(await boards.batchUpgradeDrift(analystA, board.id), {
+      tiles: [],
+      failures: [],
+      summary: { drifted: 0, upgraded: 0, copied: 0, skipped: 0 },
+    });
+
+    await publish(VINTAGE_2);
+    const run = service.queries.runArtifactCard.bind(service.queries);
+    service.queries.runArtifactCard = async (principal, input, ...rest) => {
+      const result = await run(principal, input, ...rest);
+      const { artifact_id, vintage_override } = input as Record<string, unknown>;
+      return artifact_id === broken && vintage_override
+        ? {
+            ok: false,
+            resolved_pins: result.resolved_pins,
+            diagnostics: [
+              { code: "REFERENCE_UNKNOWN", node_id: "", message: "来源已下线", suggestion: "" },
+            ],
+          }
+        : result;
+    };
+    const result = await boards.batchUpgradeDrift(analystA, board.id);
+    assert.deepEqual(result.summary, { drifted: 3, upgraded: 2, copied: 1, skipped: 1 });
+    assert.deepEqual(
+      result.failures.map((f) => [f.tile_id, f.message]),
+      [[tileOf(broken), "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定"]],
+    );
+    assert.deepEqual(
+      result.tiles.map((t) => t.tile_id),
+      [tileOf(own), tileOf(shared)],
+    );
+    assert.equal(artifactRecord(service, admin, shared).vintage_pin.publication_version, VINTAGE_1);
+    assert.equal(artifactRecord(service, analystA, own).vintage_pin.publication_version, VINTAGE_2);
+    const after = new Map(
+      (await boards.get(analystA, board.id)).tiles.flatMap((t) =>
+        t.kind === "artifact" && t.available ? [[t.id, t] as const] : [],
+      ),
+    );
+    assert.equal(after.get(tileOf(own))!.has_drift, false);
+    const copy = after.get(tileOf(shared))!;
+    assert.notEqual(copy.artifact.id, shared);
+    assert.equal(copy.artifact.owner, "self");
+    assert.equal(copy.has_drift, false);
+    assert.equal(after.get(tileOf(broken))!.has_drift, true);
+
+    service.queries.runArtifactCard = run;
+    assert.deepEqual((await boards.batchUpgradeDrift(analystA, board.id)).summary, {
+      drifted: 1,
+      upgraded: 1,
+      copied: 0,
+      skipped: 0,
+    });
+    await rejectsWith(boards.batchUpgradeDrift(admin, board.id), 404);
   }));
 
 test("compareTileDrift respects independent saved pins, aligns resolved clock and flags incompatible schemas", () =>
@@ -756,9 +1079,10 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       duck.closeSync();
     }
     await rename(`${staffV2}.next`, staffV2);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     // 1. Live logic (package v2, absent from VINTAGE_SNAP/package) executes against historical VINTAGE_SNAP!
-    const hybrid = await service.runArtifactCard(admin, {
+    const hybrid = await service.queries.runArtifactCard(admin, {
       artifact_id: fullyPinned,
       logic_override: "latest",
       vintage_override: "pinned",
@@ -766,7 +1090,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     assert.ok(hybrid.ok);
     assert.equal(hybrid.payload.unit_version, "2");
     assert.equal(hybrid.payload.publication_version, VINTAGE_SNAP);
-    const hybridRerun = await service.rerunCard(admin, {
+    const hybridRerun = await service.queries.rerunCard(admin, {
       run_id: hybrid.payload.run_id,
       clock: "2026-11",
     });
@@ -796,7 +1120,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     );
 
     // 3. When v3 changes output grouping dimensions, compareTileDrift sets comparable: false.
-    const v3 = await service.crystallize(admin, {
+    const v3 = await service.metrics.crystallize(admin, {
       query: {
         title: "在职人数（按部门）",
         steps: [
@@ -850,7 +1174,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       tile_id: upgradeBoard.tiles[0]!.id,
       target: "logic",
     });
-    assert.equal(upgraded.artifact.logic_pin.unit_version, "3");
+    assert.equal(pinnedVersion(upgraded.artifact.logic_pin), "3");
     assert.equal(upgraded.artifact.vintage_pin.publication_version, VINTAGE_SNAP);
     const replayedUpgrade = await boards.runTile(admin, {
       board_id: upgradeBoard.id,
@@ -870,7 +1194,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       tile_id: pkgUpgradeBoard.tiles[0]!.id,
       target: "logic",
     });
-    assert.equal(pkgUpgraded.artifact.logic_pin.unit_version, "2");
+    assert.equal(pinnedVersion(pkgUpgraded.artifact.logic_pin), "2");
     assert.equal(pkgUpgraded.artifact.vintage_pin.publication_version, VINTAGE_SNAP);
     const pkgReplayed = await boards.runTile(admin, {
       board_id: pkgUpgradeBoard.id,
@@ -894,76 +1218,74 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
   }));
 
 test("P0-B: historical replay checks org ownership against the historical publication, not current", () =>
-  withKernel(
-    async ({ service, db, dir, publish }) => {
-      const boards = new KernelBoardService({ db, kernel: service });
-      // Snapshot VINTAGE_HIST where D20 (/1/20/ subtree) belongs to Org B.
-      const VINTAGE_HIST = "20261206T000000Z";
-      await publish(VINTAGE_HIST, { catalog: CATALOG });
-      const histArtifact = await saveArtifact(service, admin, {
-        visibility: "shared",
-        logic_mode: "pinned",
-        vintage_mode: "pinned",
-        clock_mode: "fixed",
-      });
-      const board = await boards.create(admin, {
-        title: "跨版本组织迁移校验画布",
-        visibility: "shared",
-        tiles: [{ kind: "artifact", artifact_id: histArtifact, layout: layout() }],
-      });
+  withKernel(async ({ service, db, dir, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    // Snapshot VINTAGE_HIST where D20 (/1/D20/ subtree) belongs to Org B.
+    const VINTAGE_HIST = "20261206T000000Z";
+    await publish(VINTAGE_HIST, { catalog: CATALOG });
+    const histArtifact = await saveArtifact(service, admin, {
+      visibility: "shared",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    const board = await boards.create(admin, {
+      title: "跨版本组织迁移校验画布",
+      visibility: "shared",
+      tiles: [{ kind: "artifact", artifact_id: histArtifact, layout: layout() }],
+    });
 
-      // Publish VINTAGE_2 where D20 (/1/20/ subtree) was reorganized from Org B into Org A across
-      // every org-scoped source!
-      await publish(VINTAGE_2, { catalog: CATALOG });
-      const orgParquets = [
-        "staff.parquet",
-        "leavers.parquet",
-        "hc_plan.parquet",
-        "pulse.parquet",
-      ].map((name) => join(dir, "data", "versions", VINTAGE_2, name));
-      const duck = await DuckDBInstance.create(":memory:");
-      const conn = await duck.connect();
-      try {
-        for (const parquet of orgParquets) {
-          await conn.run(
-            `COPY (
+    // Publish VINTAGE_2 where D20 (/1/D20/ subtree) was reorganized from Org B into Org A across
+    // every org-scoped source!
+    await publish(VINTAGE_2, { catalog: CATALOG });
+    const orgParquets = [
+      "staff.parquet",
+      "leavers.parquet",
+      "hc_plan.parquet",
+      "pulse.parquet",
+    ].map((name) => join(dir, "data", "versions", VINTAGE_2, name));
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    try {
+      for (const parquet of orgParquets) {
+        await conn.run(
+          `COPY (
               SELECT * REPLACE (
-                CASE WHEN starts_with(dept_path, '/1/20/') THEN 'Org A' ELSE org_name END AS org_name
+                CASE WHEN starts_with(dept_path, '/1/D20/') THEN 'Org A' ELSE org_name END AS org_name
               )
               FROM read_parquet('${parquet}')
             ) TO '${parquet}.next' (FORMAT parquet)`,
-          );
-          await rename(`${parquet}.next`, parquet);
-        }
-      } finally {
-        conn.closeSync();
-        duck.closeSync();
+        );
+        await rename(`${parquet}.next`, parquet);
       }
+      await seal(join(dir, "data", "versions", VINTAGE_2));
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
 
-      // Under current VINTAGE_2, D20 (/1/20/) belongs solely to Org A, so Org A user narrowing to
-      // D20 reads Org A's 4 employees cleanly.
-      const liveRun = await boards.runTile(analystA, {
-        board_id: board.id,
-        tile_id: board.tiles[0]!.id,
-        pin_mode: "latest",
-        org_override: { kind: "scoped", department_ids: ["D20"] },
-      });
-      assert.deepEqual(liveRun.payload.rows, [
-        { org_name: { value: "Org A" }, headcount: { value: 4 } },
-      ]);
+    // Under current VINTAGE_2, D20 (/1/D20/) belongs solely to Org A, so Org A user narrowing to
+    // D20 reads Org A's 4 employees cleanly.
+    const liveRun = await boards.runTile(analystA, {
+      board_id: board.id,
+      tile_id: board.tiles[0]!.id,
+      pin_mode: "latest",
+      org_scope: [{ kind: "scoped", department_ids: ["D20"] }],
+    });
+    assert.deepEqual(liveRun.payload.rows, [
+      { org_name: { value: "Org A" }, headcount: { value: 4 } },
+    ]);
 
-      // Replaying the historical VINTAGE_HIST tile where D20 belonged to Org B MUST fail closed
-      // (zero rows) and never disclose Org B's historical records to analystA!
-      const histRun = await boards.runTile(analystA, {
-        board_id: board.id,
-        tile_id: board.tiles[0]!.id,
-        pin_mode: "pinned",
-        org_override: { kind: "scoped", department_ids: ["D20"] },
-      });
-      assert.deepEqual(histRun.payload.rows, []);
-    },
-    { deptPathIndex: undefined },
-  ));
+    // Replaying the historical VINTAGE_HIST tile where D20 belonged to Org B MUST fail closed
+    // (zero rows) and never disclose Org B's historical records to analystA!
+    const histRun = await boards.runTile(analystA, {
+      board_id: board.id,
+      tile_id: board.tiles[0]!.id,
+      pin_mode: "pinned",
+      org_scope: [{ kind: "scoped", department_ids: ["D20"] }],
+    });
+    assert.deepEqual(histRun.payload.rows, []);
+  }));
 
 test("P1-B: concurrent board update during freezeAsReport rejects commit and preserves report lock invariant", () =>
   withKernel(async ({ service, db }) => {
@@ -1006,7 +1328,7 @@ test("P1-B: concurrent board update during freezeAsReport rejects commit and pre
     assert.equal(after.tiles.length, 2);
   }));
 
-test("P1-1: concurrent upgradeTilePin on the same exclusive artifact rejects lost updates with 409", () =>
+test("Concurrent upgradeTilePin on the same exclusive artifact rejects lost updates with 409", () =>
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
     const VINTAGE_SNAP = "20261205T000000Z";
@@ -1052,17 +1374,284 @@ test("P1-1: concurrent upgradeTilePin on the same exclusive artifact rejects los
       String(rejected[0]!.reason),
     );
     const winning = fulfilled[0]!.value.artifact;
-    const saved = await service.getArtifact(admin, exclusive);
-    assert.equal(saved.logic_pin.unit_version, winning.logic_pin.unit_version);
+    const saved = await service.views.getArtifact(admin, exclusive);
+    assert.equal(pinnedVersion(saved.logic_pin), pinnedVersion(winning.logic_pin));
     assert.equal(saved.vintage_pin.publication_version, winning.vintage_pin.publication_version);
 
     // Retrying the other upgrade sequentially now merges cleanly so BOTH v2 and VINTAGE_2 land.
-    const nextTarget = saved.logic_pin.unit_version === "2" ? "vintage" : "logic";
+    const nextTarget = pinnedVersion(saved.logic_pin) === "2" ? "vintage" : "logic";
     const merged = await boards.upgradeTilePin(admin, {
       board_id: board.id,
       tile_id: tileId,
       target: nextTarget,
     });
-    assert.equal(merged.artifact.logic_pin.unit_version, "2");
+    assert.equal(pinnedVersion(merged.artifact.logic_pin), "2");
     assert.equal(merged.artifact.vintage_pin.publication_version, VINTAGE_2);
+  }));
+
+test("board viewport preserves month span across years and relative trailing counts", () => {
+  const fixed = {
+    mode: "fixed",
+    resolved_points: [],
+    clock_spec: { kind: "point", at: "2026-02" },
+  } as const;
+  const pin = { ...fixed, resolved_points: [] };
+  assert.deepEqual(boardMonthClock(pin, "2027-01"), { kind: "point", at: "2027-01" });
+  assert.deepEqual(
+    boardMonthClock(
+      { ...pin, clock_spec: { kind: "series", points: ["2025-09", "2025-11", "2025-12"] } },
+      "2027-01",
+    ),
+    { kind: "series", points: ["2026-10", "2026-12", "2027-01"] },
+  );
+  assert.deepEqual(
+    boardMonthClock(
+      {
+        ...pin,
+        clock_spec: { kind: "range", grain: "week", from: "2025-09-01", to: "2025-09-08" },
+        resolved_points: ["2025-09-01", "2025-09-08"],
+      },
+      "2027-01",
+    ),
+    { kind: "range", grain: "week", from: "2027-01-24", to: "2027-01-31" },
+  );
+  const range = { kind: "range", grain: "month", from: "2026-11", to: "2027-01" } as const;
+  assert.deepEqual(
+    boardMonthClock(
+      { ...pin, clock_spec: { ...range, from: "2026-01", to: "2026-03" } },
+      "2027-01",
+    ),
+    range,
+  );
+  assert.deepEqual(
+    boardMonthClock(
+      { ...pin, mode: "relative", relative: { kind: "trailing", unit: "month", count: 3 } },
+      "2027-01",
+    ),
+    range,
+  );
+});
+
+test("a copy of a shared view owns every personal metric behind it and outlives the owner's", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const [alice, bob] = ["alice", "bob"].map((userId) => ({ ...admin, userId })) as [
+      Principal,
+      Principal,
+    ];
+    const boards = new KernelBoardService({ db, kernel: service });
+    const define = async (definition: unknown) => {
+      const metric = await service.metrics.defineMetric(alice, definition);
+      assert.ok(metric.ok, JSON.stringify(metric));
+      return metric.metric_id;
+    };
+    const base = await define(
+      filteredHeadcount("regulars", "employee_type = 'regular'", "正式员工"),
+    );
+    const calling = (title: string, measure: string) =>
+      define({
+        title,
+        steps: [
+          { id: "ref", op: "call", unit_id: base },
+          { id: "out", op: "select", from: "ref", cols: ["org_name", `headcount as ${measure}`] },
+        ],
+      });
+    const metrics = [await calling("甲封装", "first"), await calling("乙封装", "second")];
+    const run = await service.queries.runAlgebraicQuery(alice, { metrics, clock: "2026-10" });
+    assert.ok(run.ok, JSON.stringify(run));
+    const shared = await service.views.saveArtifact(alice, {
+      run_id: run.payload.run_id,
+      visibility: "shared",
+      vintage_mode: "latest",
+    });
+    const tiles = [{ kind: "artifact", artifact_id: shared.id, layout: layout() }];
+    const owned = (owner: Principal) =>
+      (
+        db
+          .prepare("SELECT id, version, unit_json FROM kernel_unit WHERE owner_id=? ORDER BY rowid")
+          .all(owner.userId) as { id: string; version: string; unit_json: string }[]
+      ).map(({ id, version, unit_json }) => ({
+        id,
+        version,
+        calls: (JSON.parse(unit_json) as { nodes: { op: string; unit_id?: string }[] }).nodes
+          .filter((node) => node.op === "call")
+          .map((node) => node.unit_id),
+      }));
+    const originals = owned(alice);
+    assert.equal(originals.length, 3);
+
+    const replayed = await service.queries.runArtifactCard(bob, { artifact_id: shared.id });
+    assert.ok(replayed.ok);
+    const copy = await service.views.saveArtifact(bob, { run_id: replayed.payload.run_id });
+    // The base both wrappers call is copied once, and only the copies call it.
+    const copies = owned(bob);
+    assert.equal(copies.length, 3);
+    const [copiedBase] = copies.filter((unit) => !unit.calls.length);
+    assert.deepEqual(
+      copies.flatMap((unit) => unit.calls),
+      [copiedBase!.id, copiedBase!.id],
+    );
+    assert.deepEqual(
+      copies.map((unit) => unit.version),
+      originals.map((unit) => unit.version),
+    );
+
+    const frozen = await boards.create(bob, { title: "定稿", tiles });
+    await boards.freezeAsReport(bob, frozen.id);
+    const upgraded = await boards.create(bob, { title: "升级", tiles });
+    await publish(VINTAGE_2);
+    const upgrade = await boards.upgradeTilePin(bob, {
+      board_id: upgraded.id,
+      tile_id: upgraded.tiles[0]!.id,
+      target: "both",
+    });
+    assert.equal(upgrade.artifact.owner, "self");
+
+    db.prepare("DELETE FROM kernel_unit WHERE owner_id=?").run(alice.userId);
+    const gone = await service.queries.runArtifactCard(bob, { artifact_id: shared.id });
+    assert.equal(gone.ok, false);
+    const kept = await service.queries.runArtifactCard(bob, { artifact_id: copy.id });
+    assert.ok(kept.ok, JSON.stringify(kept));
+    assert.deepEqual(plain(kept.payload.rows), plain(run.payload.rows));
+    for (const board of [frozen, upgraded]) {
+      const tile = await boards.runTile(bob, { board_id: board.id, tile_id: board.tiles[0]!.id });
+      assert.deepEqual(plain(tile.payload.rows), plain(run.payload.rows));
+      assert.ok(!("status" in tile.drift), JSON.stringify(tile.drift));
+      assert.equal(tile.drift.logic.status, "current");
+    }
+  }));
+
+test("a view shown on a live board keeps what that board relies on", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const change = (id: string, title: string, visibility: "shared" | "private") =>
+      service.views.changeArtifact(admin, id, { title, visibility });
+    const place = (artifact_id: string, boardVisibility: "shared" | "private") =>
+      boards.create(admin, {
+        title: "看板",
+        visibility: boardVisibility,
+        tiles: [{ kind: "artifact", artifact_id, layout: layout() }],
+      });
+
+    // A fully locked view is evidence on any live board: neither field moves until it is off it.
+    const locked = await saveArtifact(service, admin, { visibility: "shared" });
+    const evidence = await place(locked, "private");
+    for (const [title, visibility] of [
+      ["改名", "shared"],
+      [artifactRecord(service, admin, locked).title, "private"],
+    ] as const)
+      await rejectsWith(change(locked, title, visibility), 409, /定格快照用于看板/);
+    await boards.archive(admin, evidence.id);
+    assert.equal((await change(locked, "改名", "private")).title, "改名");
+
+    // A live view may be renamed anywhere, but stays shared while a shared board shows it.
+    const live = await saveArtifact(service, admin, {
+      visibility: "shared",
+      vintage_mode: "latest",
+    });
+    const team = await place(live, "shared");
+    assert.equal((await change(live, "滚动视图", "shared")).title, "滚动视图");
+    await rejectsWith(change(live, "滚动视图", "private"), 409, /正用于共享看板/);
+    await boards.update(admin, team.id, { visibility: "private" });
+    assert.equal((await change(live, "滚动视图", "private")).visibility, "private");
+    assert.ok(artifactTileOf((await boards.get(admin, team.id)).tiles).available);
+  }));
+
+test("tiles showing one view upgrade together in a batch and part ways when only one moves", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const own = await saveArtifact(service, admin);
+    const elsewhere = await saveArtifact(service, admin);
+    const tile = (artifact_id: string, x: number, y: number) => ({
+      kind: "artifact",
+      artifact_id,
+      layout: layout(x, y),
+    });
+    const board = await boards.create(admin, {
+      title: "同图两处",
+      tiles: [tile(own, 0, 0), tile(elsewhere, 6, 0), tile(own, 0, 4), tile(elsewhere, 6, 4)],
+    });
+    const other = await boards.create(admin, { title: "另一看板", tiles: [tile(elsewhere, 0, 0)] });
+    const single = await boards.create(admin, {
+      title: "单卡升级",
+      tiles: [tile(await saveArtifact(service, admin), 0, 0)],
+    });
+    const lone = artifactTileOf(single.tiles);
+    assert.ok(lone.available);
+    await boards.update(admin, single.id, {
+      tiles: [{ id: lone.id, ...tile(lone.artifact_id, 0, 0) }, tile(lone.artifact_id, 6, 0)],
+    });
+    const shown = async (id: string) =>
+      (await boards.get(admin, id)).tiles.map((t) =>
+        t.kind === "artifact" && t.available
+          ? [t.artifact_id, t.artifact.vintage_pin.publication_version]
+          : [],
+      );
+    await publish(VINTAGE_2);
+
+    const artifacts = rowCount(db, "kernel_artifact");
+    const result = await boards.batchUpgradeDrift(admin, board.id);
+    assert.deepEqual(result.summary, { drifted: 4, upgraded: 4, copied: 2, skipped: 0 });
+    assert.deepEqual(
+      result.tiles.map((t) => t.tile_id),
+      board.tiles.map((t) => t.id),
+    );
+    // Only the view another board shows is copied, once for both of its tiles.
+    assert.equal(rowCount(db, "kernel_artifact"), artifacts + 1);
+    const copy = result.tiles[1]!.artifact.id;
+    assert.deepEqual(await shown(board.id), [
+      [own, VINTAGE_2],
+      [copy, VINTAGE_2],
+      [own, VINTAGE_2],
+      [copy, VINTAGE_2],
+    ]);
+    assert.deepEqual(await shown(other.id), [[elsewhere, VINTAGE_1]]);
+
+    const moved = await boards.upgradeTilePin(admin, {
+      board_id: single.id,
+      tile_id: lone.id,
+      target: "both",
+    });
+    assert.notEqual(moved.artifact.id, lone.artifact_id);
+    assert.deepEqual(await shown(single.id), [
+      [moved.artifact.id, VINTAGE_2],
+      [lone.artifact_id, VINTAGE_1],
+    ]);
+  }));
+
+test("the queries of one board action share one time budget", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const budgets = new Set<unknown>();
+    const run = service.gate.run.bind(service.gate);
+    service.gate.run = (envelope, work) => {
+      budgets.add(envelope.budget);
+      return run(envelope, work);
+    };
+    const shared = async (act: () => Promise<unknown>) => {
+      budgets.clear();
+      await act();
+      assert.equal(budgets.size, 1);
+      assert.ok(![...budgets].includes(undefined));
+    };
+    const ids = [
+      await saveArtifact(service, admin, { vintage_mode: "latest" }),
+      await saveArtifact(service, admin, { title: "本月", vintage_mode: "latest" }),
+    ];
+    const board = await boards.create(admin, {
+      title: "预算",
+      tiles: ids.map((artifact_id, i) => ({
+        kind: "artifact",
+        artifact_id,
+        layout: layout(i * 6),
+      })),
+    });
+    await publish(VINTAGE_2);
+    await shared(() => boards.freezeAsReport(admin, board.id));
+    await publish("20261220T000000Z");
+    await shared(() => boards.batchUpgradeDrift(admin, board.id));
+    await shared(() =>
+      service.catalog.lookupEntities(admin, {
+        dimensions: [{ column: "org_name" }, { column: "job_level" }],
+      }),
+    );
   }));

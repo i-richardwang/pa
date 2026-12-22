@@ -1,44 +1,31 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { crystallize, diffUnits, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { defineCatalog, type Catalog, type PublicationManifest } from "../src/engine/catalog.ts";
 import {
-  compileHybridPatches,
-  compileHybridUnit,
-  crystallize,
-  defineCatalog,
-  diffUnits,
   executeUnit,
-  extractPolicy,
-  fork,
-  formatHybridUnit,
-  governs,
-  KernelError,
-  logicDigest,
   mapDuckDbType,
-  parseExpr,
-  parseManifest,
-  parsePolicy,
-  policyMeet,
-  resolveClockPin,
   stampPhysicalTypes,
-  suppressionSubsumes,
-  typeCheck,
-  unfold,
-  UnitRegistry,
-  type AnalysisUnit,
-  type Catalog,
-  type ClockSpec,
-  type DiagnosticCode,
   type ExecutionResult,
-  type GovernancePolicy,
-  type GraphNode,
-  type PublicationManifest,
-  type SuppressionContract,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/engine/executor.ts";
+import { extractPolicy, policyMeet } from "../src/engine/policy.ts";
+import { governs } from "../src/engine/source_read.ts";
+import { KernelError, type DiagnosticCode } from "../src/protocol/types.ts";
+import { logicDigest } from "../src/engine/digest.ts";
+import { parseExpr } from "../src/engine/expr_parser.ts";
+import { parsePolicy, type GovernancePolicy } from "../src/engine/policy_validate.ts";
+import { resolveClockPin } from "../src/engine/temporal.ts";
+import { suppressionSubsumes } from "../src/engine/check_aggregate.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import type { AnalysisUnit, GraphNode } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { SuppressionContract, ViewerContext } from "../src/engine/types.ts";
 import {
   buildFixture,
   cohortSplitUnit,
+  manifestOf,
   plain,
   promotedRetentionDraft,
   retention18mUnit,
@@ -873,20 +860,17 @@ describe("6 · permission monotonicity", () => {
   };
   const d11Viewer: ViewerContext = {
     viewer_id: "d11_manager",
-    authorized_orgs: [],
-    authorized_dept_paths: ["/1/10/11/"],
+    org_clauses: [{ orgs: [], dept_ids: ["11"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   };
   const orgAViewer: ViewerContext = {
     viewer_id: "org_a_hrbp",
-    authorized_orgs: ["Org A"],
-    authorized_dept_paths: [],
+    org_clauses: [{ orgs: ["Org A"], dept_ids: [] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   };
   const mixedViewer: ViewerContext = {
     viewer_id: "mixed_hrbp",
-    authorized_orgs: ["Org B"],
-    authorized_dept_paths: ["/1/10/11/"],
+    org_clauses: [{ orgs: ["Org B"], dept_ids: ["11"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   };
 
@@ -1257,36 +1241,37 @@ describe("7 · diff completeness", () => {
   test("distinct derived units always produce distinct structured diffs", () => {
     const registry = new UnitRegistry();
     const parent = sealRetention(registry);
-    const semi = (org: string) =>
-      fork(
-        parent.id,
-        [
-          {
-            kind: "insert_semi_join",
-            after: "cohort",
-            id: "in_target",
-            right_nodes: [
-              {
-                id: "target",
-                op: "scan",
-                source: "staff_snapshot",
-                time: { mode: "at", point: { kind: "clock" } },
-              },
-              {
-                id: "target_org",
-                op: "filter",
-                input: "target",
-                predicate: parseExpr(`org_name = '${org}'`),
-              },
-            ],
-            right: "target_org",
-            on: [{ left: "employee_id", right: "employee_id" }],
-            label: "目标组",
-          },
-        ],
-        registry,
-        { id: `semi_${org.slice(-1).toLowerCase()}`, title: "派生" },
-      );
+    const semi = (org: string): AnalysisUnit => {
+      const nodes: GraphNode[] = [];
+      for (const n of parent.nodes) {
+        nodes.push("input" in n && n.input === "cohort" ? { ...n, input: "in_target" } : n);
+        if (n.id === "cohort")
+          nodes.push(
+            {
+              id: "target",
+              op: "scan",
+              source: "staff_snapshot",
+              time: { mode: "at", point: { kind: "clock" } },
+            },
+            {
+              id: "target_org",
+              op: "filter",
+              input: "target",
+              predicate: parseExpr(`org_name = '${org}'`),
+            },
+            {
+              id: "in_target",
+              op: "join",
+              join_type: "semi",
+              left: "cohort",
+              right: "target_org",
+              on: [{ left: "employee_id", right: "employee_id" }],
+              label: "目标组",
+            },
+          );
+      }
+      return { ...parent, nodes };
+    };
     const [a, b] = [
       diffUnits(parent, semi("Org A"), registry),
       diffUnits(parent, semi("Org B"), registry),
@@ -2151,7 +2136,13 @@ describe("8 · full-surface publication safety", () => {
     for (const c of counts)
       assert.ok(c.count === 0 || c.count === null || c.count >= 50, JSON.stringify(c));
     assert.ok(counts.some((c) => c.suppressed && c.count === null));
-    assert.match(result.narrative.steps.join("\n"), /少于 50 条未成熟样本已隐藏/);
+    const { steps, caliber } = result.narrative;
+    const notice = caliber.notices.find((n) => n.startsWith("右删失保护"));
+    assert.equal(
+      notice,
+      "右删失保护：自动排除观测期未满 18 个月的未成熟样本（支持样本数少于 50，数量已隐藏）",
+    );
+    assert.ok(steps.some((s) => s.startsWith(notice)));
   });
 
   test("unreachable branches never emit censor probes or bypass sensitivity authorization", async () => {
@@ -2269,6 +2260,7 @@ describe("9 · closed-world axioms", () => {
       s.staff_snapshot!.columns.job_level!.identity = {
         entity: "employee",
         class: "reference_key",
+        person_entity: true,
       };
       s.enps_survey!.safe_slice_dimensions!.push("score");
     }),
@@ -2514,7 +2506,7 @@ describe("9 · closed-world axioms", () => {
       by,
       measures: { sum_fte: { op: "sum", column }, n: { op: "count" } },
     });
-    // P0-1a: a self-join against the latest snapshot replicates each person per left month.
+    // A self-join against the latest snapshot replicates each person per left month.
     for (const op of ["left_join", "inner_join"])
       for (const self of [true, false]) {
         const steps = [
@@ -2526,7 +2518,7 @@ describe("9 · closed-world axioms", () => {
         ];
         rejectsOnly(draft(steps), "ADDITIVITY_VIOLATION");
       }
-    // P0-1b: deduping a period join by the left unit must not count right stocks once.
+    // Deduping a period join by the left unit must not count right stocks once.
     const byMonth = {
       id: "l",
       op: "dedupe",
@@ -2569,7 +2561,7 @@ describe("9 · closed-world axioms", () => {
           "ADDITIVITY_VIOLATION",
           { viewer: VIEWERS.admin },
         );
-    // P0-2: window outputs, coalesced periods and unions are unsummable.
+    // Window outputs, coalesced periods and unions are unsummable.
     const lag = (by: string[]) => ({
       id: "w",
       op: "window",
@@ -2663,7 +2655,12 @@ describe("9 · closed-world axioms", () => {
   });
 
   test("axiom 2: every org-cropped observation taints entity membership across left, semi and anti joins", () => {
-    const env = { viewer: { ...VIEWERS.deptA, authorized_orgs: ["Org B"] } };
+    const env = {
+      viewer: {
+        ...VIEWERS.deptA,
+        org_clauses: [{ orgs: ["Org B"], dept_ids: ["10"] }],
+      },
+    };
     const l = { ...staffAt, id: "l" };
     const count = (from: string) => ({
       id: "m",
@@ -2820,8 +2817,8 @@ describe("9 · closed-world axioms", () => {
     }
   });
 
-  test("v3.5 review regressions: org_aggregate physical grain, lossless join domains and normalized personal identity", () => {
-    // P0-1: revoking `dept_id_column` is governance only: the `org_aggregate` source survives the
+  test("Org_aggregate physical grain, lossless join domains and normalized personal identity", () => {
+    // Revoking `dept_id_column` is governance only: the `org_aggregate` source survives the
     // meet, its physical grain stays (org, dept, month) and only the public org key is revoked.
     const planWithDept = variant((s) => {
       s.headcount_plan!.columns.department_id = { scalar: "string", title: "部门" };
@@ -2866,7 +2863,7 @@ describe("9 · closed-world axioms", () => {
     assert.equal(deptKey(metPlan), undefined);
     assert.equal(deptKey(extractPolicy(planWithDept)), true);
 
-    // P0-2: numeric join keys can coerce widths lossily in SQL (FLOAT/INT, DOUBLE/BIGINT), so
+    // Numeric join keys can coerce widths lossily in SQL (FLOAT/INT, DOUBLE/BIGINT), so
     // `joinGrain` refuses to treat a numeric join key as a uniqueness proof for stocks.
     const numericJoinStock = draft([
       staffAt,
@@ -2897,8 +2894,6 @@ describe("9 · closed-world axioms", () => {
     ]);
     rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION");
 
-    // P1: equivalent `person_entity` encodings on `employee` (omitted, false, true) normalize to
-    // one personal identity, commute in `policyMeet` and keep the source readable.
     const empVariant = (flag: boolean | undefined) =>
       variant((s) => {
         const base = s.staff_snapshot!.columns.employee_id!.identity!;
@@ -2907,7 +2902,12 @@ describe("9 · closed-world axioms", () => {
             ? { entity: base.entity, class: base.class }
             : { entity: base.entity, class: base.class, person_entity: flag };
       });
-    const empCatalogs = [empVariant(undefined), empVariant(false), empVariant(true)];
+    assert.equal(
+      extractPolicy(empVariant(false)).sources.staff_snapshot!.columns.employee_id!
+        .personal_identity,
+      undefined,
+    );
+    const empCatalogs = [empVariant(undefined), empVariant(true)];
     for (const a of empCatalogs)
       for (const b of empCatalogs) {
         const [pa, pb] = [extractPolicy(a), extractPolicy(b)];
@@ -2922,8 +2922,8 @@ describe("9 · closed-world axioms", () => {
         assert.ok(check(draft([staffAt, countBy([])]), { catalog: a, policy: ab }).ok);
       }
 
-    // Personal identity meets are associative across absent, personal, conflicting and
-    // non-personal encodings; a conflict drops the column instead of picking a side.
+    // Personal identity meets are associative across absent, personal, conflicting, non-personal
+    // and real-name encodings; a conflict drops the column instead of picking a side.
     const levelIdentity = (identity?: object) =>
       extractPolicy(
         variant((s) => {
@@ -2932,9 +2932,14 @@ describe("9 · closed-world axioms", () => {
       );
     const identities = [
       levelIdentity(),
-      levelIdentity({ entity: "employee", class: "reference_key" }),
+      levelIdentity({ entity: "employee", class: "reference_key", person_entity: true }),
       levelIdentity({ entity: "contractor", class: "reference_key", person_entity: true }),
       levelIdentity({ entity: "job_grade", class: "reference_key" }),
+      extractPolicy(
+        variant((s) => {
+          s.staff_snapshot!.columns.job_level!.pii = true;
+        }),
+      ),
     ];
     for (const pa of identities)
       for (const pb of identities)
@@ -2942,17 +2947,19 @@ describe("9 · closed-world axioms", () => {
           assert.deepEqual(policyMeet(policyMeet(pa, pb), pc), policyMeet(pa, policyMeet(pb, pc)));
     const conflict = policyMeet(identities[1]!, identities[2]!);
     assert.equal(conflict.sources.staff_snapshot?.columns.job_level, undefined);
+    // No column is both a real name and a personal key, by declaration or by meet.
+    const named = policyMeet(identities[1]!, identities[4]!);
+    assert.equal(named.sources.staff_snapshot?.columns.job_level, undefined);
+    const both = structuredClone(identities[1]!);
+    both.sources.staff_snapshot!.columns.job_level!.pii = true;
+    assert.throws(() => parsePolicy(JSON.parse(JSON.stringify(both))), /实名列与个人身份键/);
     assert.deepEqual(policyMeet(identities[0]!, identities[3]!), identities[0]);
     assert.deepEqual(policyMeet(identities[0]!, identities[1]!), identities[1]);
   });
 });
 
 describe("10 · physical storage types", () => {
-  const manifest = parseManifest({
-    vintage: "physical",
-    published_at: "2026-12-01T00:00:00Z",
-    watermarks: { ledger: "2026-11", codes: "2026-11" },
-  });
+  const manifest = manifestOf("physical", { ledger: "2026-11", codes: "2026-11" });
   /** One-month Parquet table keyed by `k` stored as `type`; `ledger` rows carry a summable stock. */
   async function table(name: string, type: string, keys: string[]): Promise<string> {
     const path = `${fx.dir}/${name}.parquet`;
@@ -3112,8 +3119,8 @@ describe("10 · physical storage types", () => {
       assert.equal(logicDigest(unit, registry, stamped), logicDigest(unit, registry, fx.catalog));
   });
 
-  test("v3.6 review regressions: case-insensitive DESCRIBE, exactPair in joinGuard, role policy invariants and safe BIGINT output", async () => {
-    // P0-1: DuckDB matches identifiers case-insensitively; uppercase `K FLOAT` cannot hide behind
+  test("Case-insensitive DESCRIBE, exactPair in joinGuard, role policy invariants and safe BIGINT output", async () => {
+    // DuckDB matches identifiers case-insensitively; uppercase `K FLOAT` cannot hide behind
     // lowercase `k int32`, and missing or case-ambiguous columns fail closed at stamping & execution.
     const upperPath = `${fx.dir}/ledger_upper.parquet`;
     await fx.query(
@@ -3189,11 +3196,7 @@ describe("10 · physical storage types", () => {
         },
       }),
     );
-    const guardManifest = parseManifest({
-      vintage: "guard",
-      published_at: "2026-12-01T00:00:00Z",
-      watermarks: { lsrc: "2026-11", rsrc: "2026-11" },
-    });
+    const guardManifest = manifestOf("guard", { lsrc: "2026-11", rsrc: "2026-11" });
     const guardJoin = draft([
       { id: "l", op: "scan", source: "lsrc", time: "at(clock)" },
       { id: "r", op: "scan", source: "rsrc", time: "at(clock)" },
@@ -3239,7 +3242,7 @@ describe("10 · physical storage types", () => {
           headcount_plan: { ...basePolicy.sources.headcount_plan!, k_anonymity: 3 },
         },
       },
-      // P2: dangling column in public_group_keys breaks idempotence and is rejected on parse
+      // Dangling column in public_group_keys breaks idempotence and is rejected on parse
       {
         sources: {
           ...basePolicy.sources,
@@ -3264,7 +3267,7 @@ describe("10 · physical storage types", () => {
       );
     }
 
-    // P1-1: BIGINT values outside JS Number.MAX_SAFE_INTEGER fail closed instead of silently rounding.
+    // BIGINT values outside JS Number.MAX_SAFE_INTEGER fail closed instead of silently rounding.
     const bigPath = await table("ledger_unsafe_bigint", "BIGINT", [
       "9007199254740992",
       "9007199254740993",
@@ -3290,7 +3293,7 @@ describe("10 · physical storage types", () => {
       ["TYPE_MISMATCH"],
     );
 
-    // R2 P0: policies may classify plain columns as personal `reference_key`s, never promote them
+    // Policies may classify plain columns as personal `reference_key`s, never promote them
     // into a second `entity_key` (nor mismatch or strip a declared physical identity).
     const promotedJob = {
       sources: {
@@ -3419,7 +3422,7 @@ describe("10 · physical storage types", () => {
       false,
     );
 
-    // R2 P1: real Parquet with case-colliding columns (`col_k INTEGER` + `COL_K FLOAT`) whose
+    // Real Parquet with case-colliding columns (`col_k INTEGER` + `COL_K FLOAT`) whose
     // `DESCRIBE` auto-renames `COL_K` -> `COL_K_1` is still caught via raw `parquet_schema`.
     const dupPath = `${fx.dir}/ledger_dup_case.parquet`;
     await fx.query(
@@ -3466,11 +3469,7 @@ describe("10 · physical storage types", () => {
       registry: new UnitRegistry(),
       viewer: VIEWERS.all,
       clock: NOV,
-      manifest: parseManifest({
-        vintage: "dup",
-        published_at: "2026-12-01T00:00:00Z",
-        watermarks: { ledger: "2026-11" },
-      }),
+      manifest: manifestOf("dup", { ledger: "2026-11" }),
       require_aggregated: true,
     });
     assert.ok(!dupExec.ok);
@@ -3491,7 +3490,7 @@ describe("10 · physical storage types", () => {
     );
     assert.equal(nestedStamped.sources.ledger!.columns.col_k!.physical_type, "int32");
 
-    // R2 P2-1: non-`strict_anonymous` sources reject non-empty survey-only key lists.
+    // Non-`strict_anonymous` sources reject non-empty survey-only key lists.
     for (const badSurveyFields of [
       { strict_slice_keys: ["org_name"] },
       { strict_answer_keys: ["fte"] },
@@ -3506,7 +3505,7 @@ describe("10 · physical storage types", () => {
       assert.equal(governs(fx.catalog.sources.staff_snapshot!, bad.sources.staff_snapshot!), false);
     }
 
-    // R2 P2-2: prototype-named columns/sources (`constructor`) stay closed under `policyMeet`.
+    // Prototype-named columns/sources (`constructor`) stay closed under `policyMeet`.
     const withCtorCol = parsePolicy({
       sources: {
         ...basePolicy.sources,
@@ -3530,7 +3529,7 @@ describe("10 · physical storage types", () => {
     assert.deepEqual(policyMeet(withCtorSrc, basePolicy), basePolicy);
     assert.deepEqual(policyMeet(basePolicy, withCtorSrc), basePolicy);
 
-    // R3 P2-1 & P2-2: prototype-named columns and sources (`constructor`) work across select,
+    // Prototype-named columns and sources (`constructor`) work across select,
     // derive, window, aggregate measures, unknown-ref errors and missing watermarks (fixed & latest).
     const ctorPath = `${fx.dir}/ctor_source.parquet`;
     await fx.query(
@@ -3564,16 +3563,8 @@ describe("10 · physical storage types", () => {
         },
       }),
     );
-    const ctorManifest = parseManifest({
-      vintage: "ctor",
-      published_at: "2026-12-01T00:00:00Z",
-      watermarks: { constructor: "2026-11" },
-    });
-    const ctorMissingManifest = parseManifest({
-      vintage: "ctor-missing",
-      published_at: "2026-12-01T00:00:00Z",
-      watermarks: {},
-    });
+    const ctorManifest = manifestOf("ctor", { constructor: "2026-11" });
+    const ctorMissingManifest = manifestOf("ctor-missing", {});
     const ctorSelectAgg = draft([
       { id: "s", op: "scan", source: "constructor", time: "at(clock)" },
       { id: "p", op: "select", from: "s", columns: ["constructor"] },
@@ -3642,7 +3633,7 @@ describe("10 · physical storage types", () => {
     ]);
     rejectsOnly(ctorMissingCol, "REFERENCE_UNKNOWN");
 
-    // R4 P2-1: defaulted `string_list` parameter named `constructor` stays equivalent across
+    // Defaulted `string_list` parameter named `constructor` stays equivalent across
     // direct execution, `call` with empty `args`, and `unfold`.
     const ctorCallee = compileHybridUnit({
       id: "ctor_param_callee",
@@ -3697,19 +3688,15 @@ describe("10 · physical storage types", () => {
     assert.deepEqual(plain(ctorViaCall.result.rows), plain(ctorDirect.result.rows));
     assert.deepEqual(plain(ctorViaUnfold.result.rows), plain(ctorDirect.result.rows));
 
-    // R4 P2-2: `fork(add_measure)` and bidirectional `diffUnits` treat `constructor` as a normal
-    // measure name (and `suppressionSubsumes` uses own-property lookup on `source_k`).
-    const ctorForked = fork(
-      "ctor_param_callee",
-      [{ kind: "add_measure", node: "m", name: "constructor", measure: { op: "count" } }],
-      ctorReg,
-      { id: "ctor_param_fork", title: "派生构造指标" },
-    );
-    const diffAdded = diffUnits(ctorCallee, ctorForked, ctorReg);
+    const extended = structuredClone(ctorCallee);
+    const aggregate = extended.nodes.find((n) => n.id === "m");
+    assert.ok(aggregate?.op === "aggregate");
+    aggregate.measures = { ...aggregate.measures, constructor: { op: "count" as const } };
+    const diffAdded = diffUnits(ctorCallee, extended, ctorReg);
     assert.equal(diffAdded.entries.length, 1);
     assert.equal(diffAdded.entries[0]!.change, "added");
     assert.equal(diffAdded.entries[0]!.category, "measure");
-    const diffRemoved = diffUnits(ctorForked, ctorCallee, ctorReg);
+    const diffRemoved = diffUnits(extended, ctorCallee, ctorReg);
     assert.equal(diffRemoved.entries.length, 1);
     assert.equal(diffRemoved.entries[0]!.change, "removed");
     assert.equal(diffRemoved.entries[0]!.category, "measure");
@@ -3717,56 +3704,6 @@ describe("10 · physical storage types", () => {
       suppressionSubsumes({ source_k: { constructor: 5 }, gates: [] }, { source_k: {}, gates: [] }),
       false,
     );
-
-    // R5 P2-1: plugin output validation and DuckDB writes share own-property semantics; inherited
-    // prototype fields and class getters reject as `PLUGIN_OUTPUT_INVALID` instead of silently nulling.
-    const bandUnit = draft([
-      { id: "s", op: "scan", source: "headcount_plan", time: "at(clock)" },
-      { id: "m", op: "aggregate", from: "s", by: ["org_name"], measures: { n: { op: "count" } } },
-      {
-        id: "p",
-        op: "transform_plugin",
-        from: "m",
-        plugin_id: "bander",
-        output_schema: {
-          org_name: { scalar: "string", title: "组织" },
-          band: { scalar: "string", title: "档位" },
-        },
-      },
-    ]);
-    class GetterBandRow {
-      get band() {
-        return "large";
-      }
-    }
-    const runBand = (fn: (rows: Record<string, unknown>[]) => unknown[]) =>
-      executeUnit({
-        instance: fx.instance,
-        unit: bandUnit,
-        catalog: fx.catalog,
-        registry: new UnitRegistry(),
-        viewer: VIEWERS.all,
-        clock: NOV,
-        manifest: fx.manifest,
-        require_aggregated: true,
-        plugins: { bander: (rows) => fn(rows) as never },
-      });
-    const ownBand = await runBand((rows) => rows.map((r) => ({ ...r, band: "large" })));
-    assert.ok(ownBand.ok, JSON.stringify(!ownBand.ok && ownBand.diagnostics));
-    assert.ok(ownBand.result.rows.every((r) => r.band?.value === "large"));
-    for (const badFn of [
-      (rows: Record<string, unknown>[]) =>
-        rows.map((r) => Object.assign(Object.create({ band: "large" }), r)),
-      (rows: Record<string, unknown>[]) => rows.map((r) => Object.assign(new GetterBandRow(), r)),
-    ]) {
-      const badBand = await runBand(badFn);
-      assert.ok(!badBand.ok);
-      assert.deepEqual(
-        badBand.diagnostics.map((d) => d.code),
-        ["PLUGIN_OUTPUT_INVALID"],
-      );
-      assert.match(badBand.diagnostics[0]!.message, /band/);
-    }
   });
 
   test("ordinal quantity blocks avg/sum and downgrade relabeling while permitting Top-2 Box ratios", async () => {
@@ -4060,7 +3997,7 @@ describe("10 · physical storage types", () => {
     assert.equal(sensDiag?.disposition, "stop_and_explain");
   });
 
-  test("fork add_survey_filter slices survey_summarize safely and produces exact filter diff", async () => {
+  test("survey_summarize enforces safe slicing and produces exact filter diff", async () => {
     const reg = new UnitRegistry();
     const certifiedSurvey = compileHybridUnit({
       id: "enps_certified",
@@ -4080,14 +4017,13 @@ describe("10 · physical storage types", () => {
       ],
     });
     reg.register(certifiedSurvey);
-    const patches = compileHybridPatches([
-      { kind: "add_survey_filter", node: "s", where: "org_name = 'Org A'" },
-      { kind: "set_group_by", node: "s", by: [] },
-    ]);
-    const derived = fork("enps_certified", patches, reg, {
-      id: "enps_org_a",
-      title: "Org A 调研",
-    });
+    const sliced = (where: string) =>
+      compileHybridUnit({
+        ...certifiedSurvey,
+        id: "enps_org_a",
+        nodes: certifiedSurvey.nodes.map((n) => ({ ...n, group_by: [], where: parseExpr(where) })),
+      });
+    const derived = sliced("org_name = 'Org A'");
     const diff = diffUnits(certifiedSurvey, derived, reg);
     assert.ok(diff.entries.some((e) => e.category === "filter" && e.change === "added"));
     assert.ok(diff.entries.some((e) => e.category === "group_by"));
@@ -4106,13 +4042,7 @@ describe("10 · physical storage types", () => {
     assert.equal(rows.length, 1);
     assert.ok(Number(rows[0]!.respondents) >= 5);
 
-    // Unsafe filter inside add_survey_filter is still blocked by strict_anonymous rules.
-    const unsafe = fork(
-      "enps_certified",
-      compileHybridPatches([{ kind: "add_survey_filter", node: "s", where: "score >= 9" }]),
-      reg,
-      { id: "enps_bad", title: "非法切片" },
-    );
+    const unsafe = sliced("score >= 9");
     const badCheck = typeCheck({
       unit: unsafe,
       catalog: fx.catalog,

@@ -1,20 +1,18 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import type { ReactElement } from "react";
-import { AdminPage, type AdminTab, isAdminTab } from "#/features/admin";
+import { type ReactElement, useCallback } from "react";
+import { AdminPage, type AdminTab, DEFAULT_USERS_QUERY, isAdminTab } from "#/features/admin";
 import {
   auditQueryOptions,
-  feedbackQueryOptions,
   governanceQueryOptions,
   orgDirectoryQueryOptions,
   termsQueryOptions,
   usersQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
-import { DEFAULT_PAGE_SIZE } from "#/ui/index";
 
-export type AdminSearch = { tab?: AdminTab };
+type AdminSearch = { tab?: AdminTab };
 
-export function validateAdminSearch(search: Record<string, unknown>): AdminSearch {
+function validateAdminSearch(search: Record<string, unknown>): AdminSearch {
   return isAdminTab(search.tab) ? { tab: search.tab } : {};
 }
 
@@ -29,11 +27,7 @@ export const Route = createFileRoute("/_app/admin")({
       case "users":
         tasks.push(queryClient.prefetchQuery(orgDirectoryQueryOptions));
         if (context.session.authEnabled) {
-          tasks.push(
-            queryClient.prefetchQuery(
-              usersQueryOptions({ sort: "created_at", order: "desc", page: 1, page_size: 20 }),
-            ),
-          );
+          tasks.push(queryClient.prefetchQuery(usersQueryOptions(DEFAULT_USERS_QUERY)));
         }
         break;
       case "governance":
@@ -41,18 +35,6 @@ export const Route = createFileRoute("/_app/admin")({
         break;
       case "terms":
         tasks.push(queryClient.prefetchQuery(termsQueryOptions));
-        break;
-      case "feedback":
-        tasks.push(
-          queryClient.prefetchQuery(
-            feedbackQueryOptions({
-              status: "open",
-              limit: DEFAULT_PAGE_SIZE,
-              offset: 0,
-              sort: "last_seen",
-            }),
-          ),
-        );
         break;
       case "audit":
         tasks.push(queryClient.prefetchQuery(auditQueryOptions()));
@@ -67,10 +49,9 @@ export const Route = createFileRoute("/_app/admin")({
 function AdminRoute(): ReactElement {
   const search = Route.useSearch();
   const navigate = useNavigate();
-  return (
-    <AdminPage
-      onTabChange={(tab) => void navigate({ to: "/admin", search: { tab } })}
-      tab={search.tab ?? "users"}
-    />
+  const openTab = useCallback(
+    (tab: AdminTab) => void navigate({ to: "/admin", search: { tab } }),
+    [navigate],
   );
+  return <AdminPage onTabChange={openTab} tab={search.tab ?? "users"} />;
 }

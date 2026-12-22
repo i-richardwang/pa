@@ -1,5 +1,5 @@
 id: governance_and_edge_cases
-description: 校验强匿名 k = 5 抑制边界、无编制计划时的 NULL 诚实性、敏感域拒绝与可变分组维度
+description: 校验强匿名 k = 5 隐藏边界、无编制计划时的 NULL 诚实性、敏感域拒绝、多层部门授权求交与可变分组维度
 manifest:
   watermarks:
     employee_snapshot: "2026-11"
@@ -16,13 +16,28 @@ tables:
     - { wave_month: "2026-09-01", record_key: "N3", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 4, q12_score: 4 }
     - { wave_month: "2026-09-01", record_key: "N4", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 4, q12_score: 3 }
     - { wave_month: "2026-09-01", record_key: "N5", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 2, q12_score: 2 }
+  hire_events:
+    - { record_date: "2025-11-01", employee_id: "E2", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级" }
+    - { record_date: "2025-11-01", employee_id: "E4", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级" }
   employee_snapshot:
+    - { period_month: "2026-10-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", fte: 1 }
+    - { period_month: "2026-10-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a1", department_id_path: "/alpha/d_a/d_a1/", job_level_band: "高级", fte: 1 }
+    - { period_month: "2026-10-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", fte: 0.5 }
+    - { period_month: "2026-10-01", employee_id: "E5", employee_name: "丁", organization_name: "AlphaOrg", department_id: "d_c", department_id_path: "/alpha/d_c/", job_level_band: "中级", fte: 1 }
     - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", fte: 1 }
     - { period_month: "2026-11-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "高级", fte: 1 }
     - { period_month: "2026-11-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", fte: 0.5 }
   headcount_plan:
     - { period_month: "2026-11-01", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", planned_headcount: 2 }
 cases:
+  - id: retention_department_subtree
+    description: 授权部门子树内唯一入职者晋升后仍留在本部门
+    unit_id: hire_cohort_retention
+    clock: { kind: point, at: "2026-11" }
+    viewer: { org_clauses: [{ dept_ids: ["alpha"] }] }
+    params: { hire_year: 2025, group_by: [] }
+    column: origin_org_retention_rate
+    expect: 1
   - id: q12_small_org_suppressed
     description: 有效答卷 4 份低于 k = 5 阈值时必须隐藏认同度
     unit_id: q12_q01_favorability
@@ -48,8 +63,35 @@ cases:
     description: 无 restricted_plan 敏感域权限时静态拒绝
     unit_id: year_end_plan_fulfillment
     clock: { kind: point, at: "2026-11" }
-    viewer: { authorized_orgs: ["*"], sensitivities: [] }
+    viewer: { org_clauses: [], sensitivities: [] }
     expect_error: SENSITIVITY_UNAUTHORIZED
+  - id: department_grant_covers_nested_departments
+    description: 按部门编码授权时包含其下级部门，不含同组织的其他部门
+    unit_id: active_headcount
+    clock: { kind: point, at: "2026-10" }
+    viewer: { org_clauses: [{ dept_ids: ["d_a"] }] }
+    params: { group_by: [] }
+    column: active_headcount
+    expect: 2
+  - id: org_clauses_intersect
+    description: 三层授权分别覆盖 4、3、3 人，逐层求交后只剩同时满足全部条件的 2 人
+    unit_id: active_headcount
+    clock: { kind: point, at: "2026-10" }
+    viewer:
+      org_clauses:
+        - { orgs: ["AlphaOrg"], dept_ids: ["d_b"] }
+        - { dept_ids: ["d_a1", "d_b", "d_c"] }
+        - { dept_ids: ["alpha"] }
+    params: { group_by: [] }
+    column: active_headcount
+    expect: 2
+  - id: disjoint_org_clauses_admit_nobody
+    description: 组织授权与部门收窄没有交集时不计入任何人
+    unit_id: active_headcount
+    clock: { kind: point, at: "2026-10" }
+    viewer: { org_clauses: [{ orgs: ["BetaOrg"] }, { dept_ids: ["d_a"] }] }
+    params: { group_by: [] }
+    expect_row_count: 0
   - id: headcount_company_total_row_count
     description: 传入空分组维度 group_by=[] 时返回全司 1 行汇总
     unit_id: active_headcount

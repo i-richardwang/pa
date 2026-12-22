@@ -1,9 +1,20 @@
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { Principal } from "../src/platform/principal.ts";
-import { KernelService, type KernelServiceOptions } from "../src/kernel/service.ts";
+import { KernelService } from "../src/kernel/service.ts";
+import type { KernelServiceOptions } from "../src/kernel/inputs.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 
@@ -25,7 +36,7 @@ const PEOPLE: Person[] = [
     id: "E01",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P5",
     perf: "A",
     type: "regular",
@@ -35,7 +46,7 @@ const PEOPLE: Person[] = [
     id: "E02",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -45,7 +56,7 @@ const PEOPLE: Person[] = [
     id: "E03",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P6",
     perf: "B",
     type: "regular",
@@ -55,7 +66,7 @@ const PEOPLE: Person[] = [
     id: "E04",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P6",
     perf: "C",
     type: "regular",
@@ -65,7 +76,7 @@ const PEOPLE: Person[] = [
     id: "E05",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P4",
     perf: "B",
     type: "intern",
@@ -75,7 +86,7 @@ const PEOPLE: Person[] = [
     id: "E06",
     org: "Org A",
     dept: "D11",
-    path: "/1/10/11/",
+    path: "/1/D10/D11/",
     level: "P5",
     perf: "A",
     type: "regular",
@@ -85,7 +96,7 @@ const PEOPLE: Person[] = [
     id: "E07",
     org: "Org A",
     dept: "D11",
-    path: "/1/10/11/",
+    path: "/1/D10/D11/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -95,7 +106,7 @@ const PEOPLE: Person[] = [
     id: "E08",
     org: "Org A",
     dept: "D11",
-    path: "/1/10/11/",
+    path: "/1/D10/D11/",
     level: "P6",
     perf: "B",
     type: "regular",
@@ -105,7 +116,7 @@ const PEOPLE: Person[] = [
     id: "E09",
     org: "Org B",
     dept: "D20",
-    path: "/1/20/",
+    path: "/1/D20/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -115,7 +126,7 @@ const PEOPLE: Person[] = [
     id: "E10",
     org: "Org B",
     dept: "D20",
-    path: "/1/20/",
+    path: "/1/D20/",
     level: "P6",
     perf: "A",
     type: "regular",
@@ -125,7 +136,7 @@ const PEOPLE: Person[] = [
     id: "E11",
     org: "Org B",
     dept: "D20",
-    path: "/1/20/",
+    path: "/1/D20/",
     level: "P5",
     perf: "C",
     type: "regular",
@@ -135,7 +146,7 @@ const PEOPLE: Person[] = [
     id: "E12",
     org: "Org B",
     dept: "D21",
-    path: "/1/20/21/",
+    path: "/1/D20/D21/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -171,8 +182,8 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
     columns:
       "leave_date, employee_id, employee_name, org_name, department_id, dept_path, leave_type",
     rows: [
-      ["2026-10-15", "E04", personName("E04"), "Org A", "D10", "/1/10/", "voluntary"],
-      ["2026-09-20", "E13", personName("E13"), "Org B", "D20", "/1/20/", "involuntary"],
+      ["2026-10-15", "E04", personName("E04"), "Org A", "D10", "/1/D10/", "voluntary"],
+      ["2026-09-20", "E13", personName("E13"), "Org B", "D20", "/1/D20/", "involuntary"],
     ],
   },
   survival: {
@@ -184,8 +195,8 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
   hc_plan: {
     columns: "plan_month, org_name, department_id, dept_path, planned_headcount, department_name",
     rows: [
-      ["2026-12-01", "Org A", "D10", "/1/10/", 8, "Platform"],
-      ["2026-12-01", "Org B", "D20", "/1/20/", 5, "Field Sales"],
+      ["2026-12-01", "Org A", "D10", "/1/D10/", 8, "Platform"],
+      ["2026-12-01", "Org B", "D20", "/1/D20/", 5, "Field Sales"],
     ],
   },
   pulse: {
@@ -195,7 +206,7 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
       `R${i}`,
       i <= 5 ? "Org A" : "Org B",
       i <= 5 ? "D10" : "D20",
-      i <= 5 ? "/1/10/" : "/1/20/",
+      i <= 5 ? "/1/D10/" : "/1/D20/",
       6 + (i % 4),
     ]),
   },
@@ -213,7 +224,7 @@ const date = (title: string) => ({ scalar: "date", title });
 const employeeKey = {
   scalar: "string",
   title: "员工",
-  identity: { entity: "employee", class: "entity_key" },
+  identity: { entity: "employee", class: "entity_key", person_entity: true },
 };
 const orgScope = (context_label: string) => ({
   org_column: "org_name",
@@ -382,9 +393,9 @@ export async function defineAndQuery(
   clock: string,
   group_by?: string[],
 ) {
-  const metric = await service.defineMetric(principal, definition);
+  const metric = await service.metrics.defineMetric(principal, definition);
   if (!metric.ok) return metric;
-  return service.runAlgebraicQuery(principal, {
+  return service.queries.runAlgebraicQuery(principal, {
     metrics: [{ id: metric.metric_id, version: metric.version }],
     clock,
     group_by,
@@ -392,6 +403,7 @@ export async function defineAndQuery(
 }
 
 const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => ({
+  schema_version: 3,
   vintage,
   published_at: "2026-12-01T00:00:00Z",
   watermarks: {
@@ -418,48 +430,75 @@ const principal = (
   ...rest,
 });
 export const PRINCIPALS = {
-  admin: principal("admin", { role: "admin", orgScope: all, sensitiveScopes: [] }),
+  admin: principal("admin", {
+    role: "admin",
+    allowDrilldown: true,
+    orgScope: all,
+    sensitiveScopes: [],
+  }),
   analystA: principal("analyst_a", {
     role: "analyst",
     orgScope: { kind: "scoped", organizations: ["Org A"] },
+    allowDrilldown: false,
     sensitiveScopes: [],
   }),
   detailD11: principal("detail_d11", {
     role: "analyst",
     orgScope: { kind: "scoped", department_ids: ["D11"] },
-    sensitiveScopes: ["restricted_detail"],
+    allowDrilldown: true,
+    sensitiveScopes: [],
   }),
   viewerB: principal("viewer_b", {
     role: "viewer",
     orgScope: { kind: "scoped", organizations: ["Org B"] },
+    allowDrilldown: false,
     sensitiveScopes: [],
   }),
 };
-export const DEPT_PATHS: ReadonlyMap<string, string[]> = new Map([
-  ["D10", ["/1/10/"]],
-  ["D11", ["/1/10/11/"]],
-  ["D20", ["/1/20/"]],
-  ["D21", ["/1/20/21/"]],
-]);
-
-async function writeParquet(dir: string): Promise<void> {
+async function writeParquet(dir: string, marks?: Record<string, string>): Promise<void> {
   const instance = await DuckDBInstance.create(":memory:");
   const conn = await instance.connect();
   try {
     for (const [name, table] of Object.entries(TABLES)) {
+      const rows =
+        marks?.[name] === "2026-12" && ["staff", "survival"].includes(name)
+          ? [
+              ...table.rows,
+              ...table.rows
+                .filter((r) => r[0] === "2026-11-01")
+                .map((r) => ["2026-12-01", ...r.slice(1)]),
+            ]
+          : table.rows;
       const columns = table.columns.split(", ");
       const projection = columns
         .map((c) => (DATE_COLUMNS.has(c) ? `CAST(${c} AS DATE) AS ${c}` : c))
         .join(", ");
       const path = join(dir, `${name}.parquet`).replaceAll("'", "''");
       await conn.run(
-        `COPY (SELECT ${projection} FROM (VALUES ${values(table.rows)}) AS t(${table.columns})) TO '${path}' (FORMAT parquet)`,
+        `COPY (SELECT ${projection} FROM (VALUES ${values(rows)}) AS t(${table.columns})) TO '${path}' (FORMAT parquet)`,
       );
     }
   } finally {
     conn.closeSync();
     instance.closeSync();
   }
+}
+
+/**
+ * Writes `manifest.json` with the digest of every Parquet file now in the publication; a test that
+ * rewrites a published file seals it again under the manifest it has.
+ */
+export async function seal(publicationDir: string, manifest?: object): Promise<void> {
+  const path = join(publicationDir, "manifest.json");
+  const base = manifest ?? JSON.parse(await readFile(path, "utf8"));
+  const files: Record<string, { sha256: string }> = {};
+  for (const name of (await readdir(publicationDir)).filter((f) => f.endsWith(".parquet")))
+    files[name] = {
+      sha256: createHash("sha256")
+        .update(await readFile(join(publicationDir, name)))
+        .digest("hex"),
+    };
+  await writeFile(path, JSON.stringify({ ...base, files }));
 }
 
 export interface KernelFixture {
@@ -483,12 +522,13 @@ export interface PublishExtra {
 }
 
 /**
- * Runs `fn` against a fresh package, publication, SQLite database and kernel service. The service
- * resolves departments through `DEPT_PATHS` unless `options` overrides the index.
- */
+ * Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
 export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
-  options: Pick<KernelServiceOptions, "deptPathIndex"> = { deptPathIndex: DEPT_PATHS },
+  options: Pick<
+    KernelServiceOptions,
+    "maxResultRows" | "runTtlMs" | "queryTimeoutMs" | "maxConcurrentQueries" | "maxQueuedQueries"
+  > = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
   const packageDir = join(dir, "package");
@@ -505,11 +545,8 @@ export async function withKernel(
   const publish = async (vintage: string, extra: PublishExtra = {}) => {
     const versionDir = join(dataDir, "versions", vintage);
     await mkdir(versionDir, { recursive: true });
-    await writeParquet(versionDir);
-    await writeFile(
-      join(versionDir, "manifest.json"),
-      JSON.stringify(MANIFEST(vintage, extra.watermarks)),
-    );
+    await writeParquet(versionDir, extra.watermarks);
+    await seal(versionDir, MANIFEST(vintage, extra.watermarks));
     if (extra.catalog) {
       const snapshot = join(versionDir, "package");
       await mkdir(join(snapshot, "units"), { recursive: true });

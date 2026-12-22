@@ -1,7 +1,8 @@
-import type { ApiKey } from "@pa/kernel/protocol";
+import { LoadingMark } from "@pa/result-view";
+import type { ApiKey } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { type FormEvent, type ReactElement, useState } from "react";
+import { ChevronRightIcon, KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { apiKeysQueryOptions, useCreateApiKeyMutation, useRevokeApiKeyMutation } from "#/queries";
 import {
@@ -15,9 +16,10 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
   AlertTitle,
+  Avatar,
   Badge,
   Button,
-  Checkbox,
+  CheckboxField,
   CopyButton,
   Dialog,
   DialogClose,
@@ -32,7 +34,6 @@ import {
   FieldLabel,
   Form,
   Input,
-  RowBadge,
   Select,
   SelectItem,
   SelectPopup,
@@ -44,8 +45,9 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  ToggleGroup,
+  ToggleGroupItem,
   toastManager,
-  ViewPageLoading,
 } from "#/ui/index";
 import { formatDateTime } from "./auth_format";
 
@@ -118,17 +120,14 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                 新建密钥
               </Button>
             </div>
-
             {error ? (
               <Alert variant="error">
                 <AlertTitle>{error}</AlertTitle>
               </Alert>
             ) : null}
-
+            <McpConfig />
             {keysQuery.isPending && !keys ? (
-              <div className="py-10">
-                <ViewPageLoading />
-              </div>
+              <LoadingMark className="py-10" />
             ) : !keys || keys.length === 0 ? (
               <EmptyPanel icon={<KeyRoundIcon aria-hidden="true" />} text="暂无 API 密钥" />
             ) : (
@@ -150,9 +149,9 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                       <TableRow key={item.id}>
                         <TableCell>
                           <div className="flex items-center gap-3">
-                            <RowBadge>
+                            <Avatar aria-hidden="true">
                               <KeyRoundIcon />
-                            </RowBadge>
+                            </Avatar>
                             <div className="min-w-0">
                               <div className="truncate font-book text-primary">
                                 {item.name || "（未命名）"}
@@ -396,24 +395,97 @@ function IssuedKeyStep({
             {issued.key}
           </code>
           <CopyButton className="self-start" label="复制密钥" value={issued.key} />
+          <McpConfig apiKey={issued.key} />
         </div>
       </DialogPanel>
       <DialogFooter className="flex-col items-center gap-4 sm:justify-between sm:gap-2">
-        <label
-          className="flex cursor-pointer items-center gap-2 text-xs text-primary"
-          htmlFor="api-key-saved"
-        >
-          <Checkbox
-            checked={saved}
-            id="api-key-saved"
-            onCheckedChange={(next) => onSavedChange(next === true)}
-          />
-          我已安全保存此密钥
-        </label>
+        <CheckboxField
+          checked={saved}
+          className="text-xs"
+          label="我已安全保存此密钥"
+          onCheckedChange={(next) => onSavedChange(next === true)}
+        />
         <Button disabled={!saved} onClick={onDone} variant="primary">
           完成
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+const MCP_CLIENTS = [
+  { value: "cursor", label: "Cursor" },
+  { value: "claude", label: "Claude Desktop" },
+  { value: "codex", label: "Codex" },
+] as const;
+type McpClient = (typeof MCP_CLIENTS)[number]["value"];
+
+function McpConfig({ apiKey }: { apiKey?: string }): ReactElement {
+  const panelId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [client, setClient] = useState<McpClient>("cursor");
+  const url = `${typeof window === "undefined" ? "" : window.location.origin}/mcp`;
+  const authorization = `Bearer ${apiKey ?? "<YOUR_API_KEY>"}`;
+  const keyNote = apiKey ? "配置包含本次签发的密钥，请妥善保管。" : "把占位符替换为你的密钥。";
+  const guide = {
+    cursor: {
+      note: `写入 ~/.cursor/mcp.json（Streamable HTTP）。${keyNote}`,
+      config: JSON.stringify(
+        { mcpServers: { pa: { url, headers: { Authorization: authorization } } } },
+        null,
+        2,
+      ),
+    },
+    claude: {
+      note: "在「设置 → 连接器 → 添加自定义连接器」中填写下方地址，保存后按提示登录授权，无需 API 密钥。",
+      config: url,
+    },
+    codex: {
+      note: `写入 ~/.codex/config.toml。${keyNote}`,
+      config: `[mcp_servers.pa]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(authorization)} }`,
+    },
+  }[client];
+  return (
+    <div className="rounded-xl border border-trans-10 p-2 text-xs">
+      <Button
+        aria-controls={panelId}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        size="xs"
+        type="button"
+        variant="tertiary"
+      >
+        <ChevronRightIcon
+          aria-hidden="true"
+          className={`transition-transform ${expanded ? "rotate-90" : ""}`}
+        />
+        MCP 客户端接入配置
+      </Button>
+      {expanded ? (
+        <div className="flex flex-col gap-2 px-1 pt-2 pb-1" id={panelId}>
+          <ToggleGroup
+            aria-label="MCP 客户端"
+            onValueChange={(next) => next && setClient(next)}
+            size="small"
+            value={client}
+          >
+            {MCP_CLIENTS.map((item) => (
+              <ToggleGroupItem key={item.value} value={item.value}>
+                {item.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <p className="text-secondary leading-5">{guide.note}</p>
+          <pre className="max-h-48 select-text overflow-auto rounded-lg bg-surface-secondary p-2 font-mono text-2xs">
+            {guide.config}
+          </pre>
+          <CopyButton
+            className="self-start"
+            label={client === "claude" ? "复制连接器地址" : "复制配置"}
+            value={guide.config}
+          />
+        </div>
+      ) : null}
+    </div>
   );
 }

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { CHART_DARK_COLORS, SERIES_COLORS } from "../src/chart_config.ts";
-import { contrast, parseHex, readableInk } from "../src/compiler/color.ts";
+import { CHART_DARK_COLORS } from "../src/chart_config.ts";
+import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
+
 import {
   CHART_CHROME,
   CHART_SERIES,
   FONT_FAMILY,
   type TokenPair,
   UI_TOKENS,
-  VALUE_LABEL_CHIP,
 } from "../src/design_tokens.ts";
 
 const TOKENS_CSS = new URL("../src/tokens.css", import.meta.url);
@@ -56,7 +56,7 @@ async function parseCssTokens(): Promise<Map<string, TokenPair>> {
 test("tokens.css and design_tokens.ts define the same values", async () => {
   const cssTokens = await parseCssTokens();
   assert.deepEqual(cssTokens.get("surface-primary"), { light: "#ffffff", dark: "#161616" });
-  assert.deepEqual(cssTokens.get("tertiary"), { ...CHART_CHROME.axisText });
+  assert.deepEqual(cssTokens.get("secondary"), { ...CHART_CHROME.axisText });
 
   for (const [name, pair] of Object.entries(UI_TOKENS)) {
     assert.deepEqual(cssTokens.get(name), { ...pair }, `tokens.css lacks --${name}`);
@@ -75,10 +75,11 @@ test("tokens.css and design_tokens.ts define the same values", async () => {
 test("the series palette feeds serialized options in order", () => {
   assert.equal(CHART_SERIES.length, 12);
   assert.deepEqual(
-    SERIES_COLORS,
+    CHART_SERIES.map((_, i) => seriesColorAt(i)),
     CHART_SERIES.map((pair) => pair.light),
   );
-  assert.equal(SERIES_COLORS[0], "#5695f1");
+  assert.equal(seriesColorAt(0), "#3564cf");
+  assert.equal(seriesColorAt(CHART_SERIES.length), "#3564cf");
 });
 
 test("dark color map covers exactly the pairs that differ", () => {
@@ -88,7 +89,7 @@ test("dark color map covers exactly the pairs that differ", () => {
     assert.notEqual(dark, light, `${light} 的暗色值与浅色值相同`);
   }
   for (const pair of CHART_SERIES) {
-    assert.equal(CHART_DARK_COLORS[pair.light], undefined);
+    assert.equal(CHART_DARK_COLORS[pair.light], pair.dark);
   }
   // 渲染端查表前会 toLowerCase，键必须为小写。
   for (const key of Object.keys(CHART_DARK_COLORS)) {
@@ -100,20 +101,28 @@ test("the variable cut of inter leads the shared font stack", () => {
   assert.equal(FONT_FAMILY.startsWith("'Inter Variable', Inter,"), true);
 });
 
-test("value label ink keeps the series hue and stays readable on both label chips", () => {
+function luminance(hex: string) {
+  const rgb = hex
+    .slice(1)
+    .match(/../g)!
+    .map((v) => parseInt(v, 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+}
+test("all series and semantic marks have WCAG contrast of at least 3:1", () => {
   for (const theme of ["light", "dark"] as const) {
-    const chip = parseHex(VALUE_LABEL_CHIP.fill[theme]);
-    assert.ok(chip);
-    for (const pair of CHART_SERIES) {
-      const ink = parseHex(readableInk(pair[theme], VALUE_LABEL_CHIP.fill[theme]));
-      assert.ok(ink);
-      assert.ok(contrast(ink, chip) >= 3, `${pair[theme]} 在${theme}底片上对比度不足`);
+    const surface = luminance(CHART_CHROME.surface[theme]);
+    for (const pair of [
+      ...CHART_SERIES,
+      ...Object.entries(UI_TOKENS)
+        .filter(([key]) => key.startsWith("chart-"))
+        .map(([, v]) => v),
+    ]) {
+      const ink = luminance(pair[theme]);
+      assert.ok(
+        (Math.max(ink, surface) + 0.05) / (Math.min(ink, surface) + 0.05) >= 3,
+        pair[theme],
+      );
     }
   }
-  // 已经可读的系列色原样保留；浅色系列在白底片上加深而不改成黑字。
-  assert.equal(readableInk("#5695f1", VALUE_LABEL_CHIP.fill.light), "#5695f1");
-  assert.equal(readableInk("#5695f1", VALUE_LABEL_CHIP.fill.dark), "#5695f1");
-  const deepened = readableInk("#f7bfb4", VALUE_LABEL_CHIP.fill.light);
-  assert.notEqual(deepened, "#f7bfb4");
-  assert.notEqual(deepened, "#000000");
 });

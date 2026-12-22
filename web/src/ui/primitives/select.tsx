@@ -1,14 +1,10 @@
-import { mergeProps } from "@base-ui/react/merge-props";
 import { Select as SelectPrimitive } from "@base-ui/react/select";
-import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import { CheckIcon, ChevronsUpDownIcon } from "lucide-react";
 import { useRef } from "react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 import {
-  POPUP_GROUP_DIVIDER,
-  POPUP_GROUP_LABEL,
   POPUP_LIST_PADDING,
   POPUP_MOTION,
   POPUP_ROW,
@@ -94,57 +90,6 @@ const selectTriggerVariants = cva(
 );
 
 const selectTriggerIconClassName = "size-3 shrink-0 text-tertiary print:hidden";
-
-export interface SelectButtonProps extends useRender.ComponentProps<"button"> {
-  size?: VariantProps<typeof selectTriggerVariants>["size"];
-  variant?: VariantProps<typeof selectTriggerVariants>["variant"];
-  icon?: React.ReactNode;
-}
-
-export function SelectButton({
-  className,
-  size,
-  variant,
-  icon,
-  render,
-  children,
-  ...props
-}: SelectButtonProps): React.ReactElement {
-  const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] = render
-    ? undefined
-    : "button";
-
-  const defaultProps = {
-    children: (
-      <>
-        {icon ? (
-          <span
-            aria-hidden="true"
-            className="flex shrink-0 items-center text-tertiary [&_svg]:size-4"
-          >
-            {icon}
-          </span>
-        ) : null}
-        <span
-          className="min-w-0 grow truncate pb-0.5 in-data-placeholder:text-secondary md:pb-px"
-          data-slot="select-button-value"
-        >
-          {children}
-        </span>
-        <ChevronsUpDownIcon className={selectTriggerIconClassName} />
-      </>
-    ),
-    className: cn(selectTriggerVariants({ size, variant }), className),
-    "data-slot": "select-button",
-    type: typeValue,
-  };
-
-  return useRender({
-    defaultTagName: "button",
-    props: mergeProps<"button">(defaultProps, props),
-    render,
-  });
-}
 
 export function SelectTrigger({
   className,
@@ -288,44 +233,5 @@ export function SelectItem({
         </SelectPrimitive.ItemIndicator>
       </span>
     </SelectPrimitive.Item>
-  );
-}
-
-export function SelectGroup({
-  className,
-  ...props
-}: SelectPrimitive.Group.Props): React.ReactElement {
-  return (
-    <SelectPrimitive.Group
-      className={cn("contents", className)}
-      data-slot="select-group"
-      {...props}
-    />
-  );
-}
-
-export function SelectGroupLabel({
-  className,
-  ...props
-}: SelectPrimitive.GroupLabel.Props): React.ReactElement {
-  return (
-    <SelectPrimitive.GroupLabel
-      className={cn(POPUP_GROUP_LABEL, className)}
-      data-slot="select-group-label"
-      {...props}
-    />
-  );
-}
-
-export function SelectSeparator({
-  className,
-  ...props
-}: SelectPrimitive.Separator.Props): React.ReactElement {
-  return (
-    <SelectPrimitive.Separator
-      className={cn(POPUP_GROUP_DIVIDER, className)}
-      data-slot="select-separator"
-      {...props}
-    />
   );
 }

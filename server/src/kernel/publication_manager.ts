@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import type { DuckDBInstance } from "@duckdb/node-api";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import type { Principal } from "../platform/principal.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
+import type { LiveGovernanceInfo } from "../protocol/workspace.ts";
+import {
+  type KernelPackage,
+  loadPublication,
+  type PublicationFingerprint,
+  publicationCacheKey,
+} from "./catalog_loader.ts";
+import { kernelErrors } from "./errors.ts";
+import type { KernelServiceOptions } from "./inputs.ts";
+import {
+  grantableSensitivities,
+  policyForViewer,
+  policySensitivities,
+  viewersOf,
+  WHOLE_GRANT,
+} from "./viewer_adapter.ts";
+
+type CachedPublication = { fingerprint: PublicationFingerprint; pkg: Promise<KernelPackage> };
+const VINTAGE_CACHE_SIZE = 8;
+const VINTAGE_RE = /^[A-Za-z0-9._-]+$/;
+export class PublicationManager {
+  private readonly options: KernelServiceOptions;
+  private readonly instance: DuckDBInstance;
+  constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
+    this.options = options;
+    this.instance = instance;
+  }
+  private loaded?: CachedPublication;
+  /** Last `current` package that finished loading; serves synchronous governance reads. */
+  private current?: KernelPackage;
+  private resolving?: Promise<KernelPackage>;
+  private readonly vintages = new Map<string, CachedPublication>();
+  private readonly resolvingVintages = new Map<string, Promise<KernelPackage>>();
+  private readonly identities = new WeakMap<KernelPackage, string>();
+
+  private async load(dir: string, fingerprint: PublicationFingerprint): Promise<KernelPackage> {
+    const pkg = await loadPublication(this.instance, this.options.packageDir, dir);
+    this.identities.set(pkg, createHash("sha256").update(fingerprint.key).digest("hex"));
+    return pkg;
+  }
+
+  /** Identity of a loaded publication; it changes whenever a file the package was read from does. */
+  identityOf(pkg: KernelPackage): string {
+    const identity = this.identities.get(pkg);
+    if (!identity) throw new Error("Kernel publication was not loaded by this manager");
+    return identity;
+  }
+  /** Resolves `current` and loads its publication; rejects when analyses cannot be served. */
+  async ready(): Promise<void> {
+    await this.snapshot();
+  }
+
+  /**
+   * Package bound to the publication `current` resolves to now; reloads after an atomic switch.
+   * The link is resolved once and the package loads from that exact directory. Concurrent callers
+   * share one resolution, so a switch loads the new publication once.
+   */
+  snapshot(): Promise<KernelPackage> {
+    this.resolving ??= this.resolveCurrent().finally(() => {
+      this.resolving = undefined;
+    });
+    return this.resolving;
+  }
+
+  private async resolveCurrent(): Promise<KernelPackage> {
+    const dir = await resolveInside(this.options.dataDir, "current");
+    const fingerprint = await publicationCacheKey(
+      this.options.packageDir,
+      dir,
+      this.loaded?.fingerprint,
+    );
+    if (this.loaded?.fingerprint.key !== fingerprint.key) {
+      this.vintages.clear();
+      const pkg = this.load(dir, fingerprint);
+      this.loaded = { fingerprint, pkg };
+      pkg.catch(() => {
+        if (this.loaded?.pkg === pkg) this.loaded = undefined;
+      });
+    }
+    const pending = this.loaded.pkg;
+    const pkg = await pending;
+    if (this.loaded?.pkg === pending) this.current = pkg;
+    return pkg;
+  }
+
+  /**
+   * Package bound to the immutable `versions/<vintage>` publication, for pinned replays. The
+   * directory is re-resolved on every call so a pruned vintage fails even when it is cached;
+   * concurrent callers of one vintage share one resolution.
+   */
+  snapshotForVintage(vintage: string): Promise<KernelPackage> {
+    let resolving = this.resolvingVintages.get(vintage);
+    if (!resolving) {
+      resolving = this.resolveVintage(vintage).finally(() => {
+        this.resolvingVintages.delete(vintage);
+      });
+      this.resolvingVintages.set(vintage, resolving);
+    }
+    return resolving;
+  }
+
+  private async resolveVintage(vintage: string): Promise<KernelPackage> {
+    const current = await this.snapshot();
+    if (vintage === current.manifest.vintage) return current;
+    if (!VINTAGE_RE.test(vintage) || /^\.+$/.test(vintage))
+      throw kernelErrors.validation(`数据版本「${vintage}」不合法`);
+    const subpath = `versions/${vintage}`;
+    let dir: string;
+    try {
+      dir = await resolveInside(this.options.dataDir, subpath);
+    } catch (error) {
+      this.vintages.delete(vintage);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        throw kernelErrors.conflict(
+          `视图锁定的历史数据版本 ${vintage} 已清理，请用 pin_mode: "latest" 重跑或在看板中升级`,
+        );
+      throw error;
+    }
+    const fingerprint = await publicationCacheKey(
+      this.options.packageDir,
+      dir,
+      this.vintages.get(vintage)?.fingerprint,
+    );
+    let entry = this.vintages.get(vintage);
+    if (entry?.fingerprint.key !== fingerprint.key) {
+      const pkg = this.load(dir, fingerprint).then((loaded) => {
+        if (loaded.manifest.vintage !== vintage)
+          throw kernelErrors.conflict(
+            `数据版本目录 ${vintage} 的发布清单声明为 ${loaded.manifest.vintage}，拒绝重放`,
+          );
+        return loaded;
+      });
+      entry = { fingerprint, pkg };
+      pkg.catch(() => {
+        if (this.vintages.get(vintage)?.pkg === pkg) this.vintages.delete(vintage);
+      });
+      this.vintages.set(vintage, entry);
+    }
+    const pkg = await entry.pkg;
+    // Only a verified package refreshes recency and may evict older ones.
+    if (this.vintages.get(vintage) === entry) {
+      this.vintages.delete(vintage);
+      this.vintages.set(vintage, entry);
+    }
+    while (this.vintages.size > VINTAGE_CACHE_SIZE)
+      this.vintages.delete(this.vintages.keys().next().value!);
+    return pkg;
+  }
+
+  async viewerContext(principal: Principal) {
+    const pkg = await this.snapshot();
+    return { pkg, policy: pkg.policy, ...viewersOf(principal, pkg.policy) };
+  }
+
+  /** Organizations and departments inside the caller's org grant, from sources it may read. */
+  async getOrgDirectory(principal: Principal): Promise<KernelOrgDirectoryView> {
+    const { pkg, analysisFor } = await this.viewerContext(principal);
+    const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
+    return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
+  }
+  /** The `current` publication, its retained history and the governance the caller reads under. */
+  async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {
+    const { pkg, analysisFor } = await this.viewerContext(principal);
+    const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
+    const sensitivities = policySensitivities(visible);
+    return {
+      publication_version: pkg.manifest.vintage,
+      published_at: pkg.manifest.published_at,
+      watermarks: Object.fromEntries(
+        Object.entries(pkg.manifest.watermarks).filter(([id]) =>
+          Object.hasOwn(visible.sources, id),
+        ),
+      ),
+      sensitivities,
+      grantable_sensitivities: principal.role === "admin" ? grantableSensitivities(pkg.policy) : [],
+      ...(pkg.policy.sensitivity_domains && {
+        sensitivity_domain_meta: Object.fromEntries(
+          Object.entries(pkg.policy.sensitivity_domains).filter(([id]) =>
+            sensitivities.includes(id),
+          ),
+        ),
+      }),
+      history_vintages: await this.historyVintages(),
+    };
+  }
+
+  private async historyVintages(): Promise<string[]> {
+    let dir: string;
+    try {
+      dir = await resolveInside(this.options.dataDir, "versions");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return (await readdir(dir, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && VINTAGE_RE.test(e.name) && !/^\.+$/.test(e.name))
+      .map((e) => e.name)
+      .sort()
+      .reverse();
+  }
+  livePackage(): KernelPackage {
+    if (!this.current) throw new Error("Kernel publication is not loaded");
+    return this.current;
+  }
+
+  sensitiveDomains() {
+    return grantableSensitivities(this.livePackage().policy);
+  }
+}

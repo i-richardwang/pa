@@ -1,7 +1,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import {
+  createMcpHandler,
+  McpServer,
+  type ServerContext,
+  type StandardSchemaWithJSON,
+} from "@modelcontextprotocol/server";
 import {
   RESOURCE_MIME_TYPE,
   registerAppResource,
@@ -10,17 +16,22 @@ import {
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
-
+import type { ExecutionEnvelope } from "./execution.ts";
+import { DEFAULT_RUN_TTL_MS } from "./inputs.ts";
 import {
+  auditTool,
   CRYSTAL_CARD_URI,
-  createKernelToolSurface,
+  sharedToolSurface,
   type SurfaceDeps,
   type KernelTool,
   type KernelToolOutcome,
 } from "./tools.ts";
 
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
-const FALLBACK_WIDGET_SECRET = randomBytes(32).toString("hex");
+const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
+const FALLBACK_WIDGET_SECRET = deriveWidgetSecret(process.env.PA_AUTH_SECRET);
+const SCOPES = ["rerun_card", "compare_baseline", "export_csv", "list_dimension_values"] as const;
+type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "该操作仅限已打开的分析卡片发起，缺少有效卡片凭证";
 
 /** Derives a process-stable MCP widget capability secret from `authSecret`, or random in open mode. */
@@ -30,27 +41,47 @@ export function deriveWidgetSecret(authSecret?: string): string {
     : randomBytes(32).toString("hex");
 }
 
-/** Signs a per-user, per-run capability token delivered only via `_meta.widget_token`. */
-export function signWidgetToken(secret: string, userId: string, runId: string): string {
+function signature(secret: string, userId: string, runId: string, claims: string) {
   return createHmac("sha256", secret)
-    .update(`${userId.length}:${userId}\0${runId.length}:${runId}`)
+    .update(JSON.stringify([userId, runId, claims]))
     .digest("base64url");
 }
-
-/** Constant-time verification of a widget capability token bound to `(userId, runId)`. */
+export function signWidgetToken(
+  secret: string,
+  userId: string,
+  runId: string,
+  scopes: readonly WidgetScope[] = SCOPES,
+  now = Date.now(),
+  ttlMs = DEFAULT_RUN_TTL_MS,
+) {
+  const claims = Buffer.from(JSON.stringify({ expires_at: now + ttlMs, scopes })).toString(
+    "base64url",
+  );
+  return `${claims}.${signature(secret, userId, runId, claims)}`;
+}
 export function verifyWidgetToken(
   secret: string,
   userId: string,
   runId: string,
   token: unknown,
-): boolean {
-  if (typeof token !== "string" || !token || !runId) return false;
-  const expected = signWidgetToken(secret, userId, runId);
-  const actual = Buffer.from(token, "utf8");
-  const target = Buffer.from(expected, "utf8");
-  return actual.length === target.length && timingSafeEqual(actual, target);
+  tool: string,
+  now = Date.now(),
+) {
+  if (typeof token !== "string" || token.length > 1024 || !runId || !SCOPES.some((s) => s === tool))
+    return false;
+  const [claims, mac, ...rest] = token.split(".");
+  if (!claims || !mac || rest.length) return false;
+  const expected = Buffer.from(signature(secret, userId, runId, claims));
+  const supplied = Buffer.from(mac);
+  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return false;
+  const { expires_at, scopes } = JSON.parse(Buffer.from(claims, "base64url").toString());
+  return (
+    Number.isSafeInteger(expires_at) &&
+    now < expires_at &&
+    Array.isArray(scopes) &&
+    scopes.includes(tool)
+  );
 }
-
 const widgetCache = new Map<string, string>();
 async function widgetHtml(path: string): Promise<string> {
   const cached = process.env.NODE_ENV === "production" && widgetCache.get(path);
@@ -62,37 +93,32 @@ async function widgetHtml(path: string): Promise<string> {
   return html;
 }
 
-// Card UIs read `_meta.payload` and `_meta.widget_token`; hosts keep `_meta` out of the model context.
+// Card UIs read `_meta.payload`, `_meta.widget_token` and `_meta.widget_context`; hosts keep `_meta` out of the model context.
 function toCallResult(
   outcome: KernelToolOutcome,
-  toolName: string,
-  userId: string,
-  widgetSecret: string,
+  tool: KernelTool,
+  widgetTokenFor: (runId: string) => string,
 ) {
   if (!outcome.ok)
     return {
       isError: true,
       content: [{ type: "text" as const, text: JSON.stringify(outcome.error) }],
     };
-  const widgetToken =
-    (toolName === "query" || toolName === "rerun_card") &&
-    outcome.payload !== null &&
-    typeof outcome.payload === "object" &&
-    "run_id" in outcome.payload &&
-    typeof (outcome.payload as { run_id: unknown }).run_id === "string"
-      ? signWidgetToken(widgetSecret, userId, (outcome.payload as { run_id: string }).run_id)
-      : undefined;
+  const { card, data } = outcome;
+  // A card arrives with the capability its own controls act under.
+  const meta = card
+    ? {
+        payload: card.payload,
+        widget_token: widgetTokenFor(card.payload.run_id),
+        widget_context: card.context,
+      }
+    : data
+      ? { payload: data }
+      : tool.card && { suppressed_card: true };
   return {
     structuredContent: outcome.structured,
     content: [{ type: "text" as const, text: outcome.text }],
-    ...(toolName === "query" &&
-      outcome.payload === undefined && { _meta: { suppressed_card: true } }),
-    ...(outcome.payload !== undefined && {
-      _meta: {
-        payload: outcome.payload,
-        ...(widgetToken !== undefined && { widget_token: widgetToken }),
-      },
-    }),
+    ...(meta && { _meta: meta }),
   };
 }
 
@@ -110,7 +136,16 @@ function toolMeta(tool: KernelTool, securitySchemes: unknown[]): Record<string, 
   return { securitySchemes };
 }
 
-/** PA Next MCP endpoint: registers the kernel tool surface and the Crystal card resource. */
+/**
+ * `schema` as `tools/list` advertises it, admitting every value: the SDK answers an argument its
+ * schema rejects with plain text and never calls the tool, which steers and audits such a call.
+ */
+function advertised(schema: z.ZodObject): StandardSchemaWithJSON<unknown, unknown> {
+  const { version, vendor, jsonSchema } = schema["~standard"];
+  return { "~standard": { version, vendor, jsonSchema, validate: (value) => ({ value }) } };
+}
+
+/** The MCP endpoint: registers the kernel tool surface and the Crystal card resource. */
 export function serveKernelMcp(
   request: Request,
   principal: Principal,
@@ -119,12 +154,10 @@ export function serveKernelMcp(
   webDir: string,
   widgetSecret: string = FALLBACK_WIDGET_SECRET,
 ): Promise<Response> {
-  const surface = createKernelToolSurface(deps);
+  const { kernel } = deps;
+  const surface = sharedToolSurface(deps);
   return createMcpHandler(() => {
-    const server = new McpServer(
-      { name: "pa-next", version: "0.1.0" },
-      { instructions: surface.instructions },
-    );
+    const server = new McpServer({ name: "pa", version }, { instructions: surface.instructions });
     const securitySchemes = authenticated
       ? [{ type: "oauth2", scopes: ["mcp"] }]
       : [{ type: "noauth" }];
@@ -139,34 +172,44 @@ export function serveKernelMcp(
         title: tool.title,
         description: tool.description,
         annotations: tool.annotations,
-        inputSchema,
+        inputSchema: advertised(inputSchema),
         outputSchema: tool.outputSchema,
         _meta: toolMeta(tool, securitySchemes),
       };
-      const handler = async (input: Record<string, unknown>) => {
-        let args: Record<string, unknown> = input;
+      const reply = (outcome: KernelToolOutcome) =>
+        toCallResult(outcome, tool, (runId) =>
+          signWidgetToken(
+            widgetSecret,
+            principal.userId,
+            runId,
+            SCOPES,
+            Date.now(),
+            kernel.runTtlMs,
+          ),
+        );
+      const handler = async (input: unknown, { mcpReq }: ServerContext) => {
+        // The transport closes `request.signal`; the client cancels one call through `mcpReq`.
+        const signal = AbortSignal.any([request.signal, mcpReq.signal]);
+        const envelope: ExecutionEnvelope = { signal, channel: "mcp" };
+        let args = input;
         if (tool.visibility === "app") {
-          const { widget_token: token, ...rest } = input;
+          const { widget_token: token, ...rest } =
+            typeof input === "object" && input !== null && !Array.isArray(input)
+              ? (input as Record<string, unknown>)
+              : {};
           const runId = typeof rest.run_id === "string" ? rest.run_id : "";
-          if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token)) {
-            return toCallResult(
-              {
+          if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
+            const error = describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
+            return reply(
+              await auditTool(kernel, principal, envelope, tool.name, async () => ({
                 ok: false,
-                error: describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN)),
-              },
-              tool.name,
-              principal.userId,
-              widgetSecret,
+                error,
+              })),
             );
           }
           args = rest;
         }
-        return toCallResult(
-          await tool.execute(principal, args),
-          tool.name,
-          principal.userId,
-          widgetSecret,
-        );
+        return reply(await tool.execute(principal, args, envelope));
       };
       if (tool.card) registerAppTool(server, tool.name, config, handler);
       else server.registerTool(tool.name, config, handler);

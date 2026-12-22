@@ -1,4 +1,4 @@
-import { errorText, isConflictError } from "#/lib/errors";
+import { errorText } from "#/lib/errors";
 import { toastManager } from "#/ui/primitives/toast";
 
 const UNDO_TIMEOUT_MS = 5000;
@@ -14,13 +14,14 @@ export function toastWithUndo({
   actionLabel?: string;
   timeout?: number;
 }): void {
-  toastManager.add({
+  const toast = toastManager.add({
     type: "success",
     title,
     timeout,
     actionProps: {
       children: actionLabel,
       onClick: () => {
+        toastManager.close(toast);
         void undo().catch((reason: unknown) => toastMutationFailure("撤销失败", reason));
       },
     },
@@ -30,10 +31,5 @@ export function toastWithUndo({
 export function toastMutationFailure(title: string, reason: unknown): void {
   const message = errorText(reason);
   if (message === null) return;
-  const conflict = isConflictError(reason);
-  toastManager.add({
-    type: "error",
-    title: conflict ? "对象已被其他操作更新" : title,
-    description: conflict ? "请刷新后重试。" : message,
-  });
+  toastManager.add({ type: "error", title, description: message });
 }

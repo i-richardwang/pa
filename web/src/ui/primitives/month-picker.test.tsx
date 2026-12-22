@@ -111,7 +111,7 @@ function installHappyDom(): {
   };
 }
 
-describe("MonthPickerDialog 与 MonthRangePickerDialog", () => {
+describe("MonthPickerDialog", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
   let picker: typeof import("./month-picker.tsx");
@@ -203,34 +203,37 @@ describe("MonthPickerDialog 与 MonthRangePickerDialog", () => {
     expect(changes).toEqual(["2025-11"]);
   });
 
-  test("月份区间选择器支持反向两次点选并自动按先后排序", () => {
-    const { MonthRangePickerDialog } = picker;
-    let range = { from: "2026-01", to: "2026-06" };
-    let closed = false;
-
-    const { baseElement } = rtl.render(
-      <MonthRangePickerDialog
-        fromLabel="开始月份"
-        label="选择期间"
+  test("未选月份时停在默认时点所在年份并标出该月，选定后可恢复默认", () => {
+    const { MonthPickerDialog } = picker;
+    const changes: string[] = [];
+    let open = true;
+    const dialog = (value: string) => (
+      <MonthPickerDialog
+        current="2023-11"
+        label="观察月份"
         onOpenChange={(next) => {
-          if (!next) closed = true;
+          open = next;
         }}
-        onValueChange={(next) => {
-          range = next;
-        }}
+        onValueChange={(next) => changes.push(next)}
         open
-        toLabel="结束月份"
-        value={range}
-      />,
+        value={value}
+      />
     );
+    const { baseElement, rerender } = rtl.render(dialog(""));
     const view = rtl.within(baseElement);
+    expect(view.getByText("2023年")).toBeTruthy();
+    expect(view.getByRole("button", { name: "11月" }).getAttribute("aria-pressed")).toBe("false");
+    expect(view.queryByRole("button", { name: "恢复默认时点" })).toBeNull();
+    // 数字键盘没有连字符，手机上将无法输入 YYYY-MM。
+    expect(view.getByLabelText("观察月份", { selector: "input" }).getAttribute("inputmode")).toBe(
+      null,
+    );
 
-    rtl.fireEvent.click(view.getByRole("button", { name: "9月" }));
-    expect(closed).toBe(false);
-    rtl.fireEvent.click(view.getByRole("button", { name: "4月" }));
-
-    expect(range).toEqual({ from: "2026-04", to: "2026-09" });
-    expect(closed).toBe(true);
+    rerender(dialog("2022-05"));
+    expect(view.getByText("2022年")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "恢复默认时点" }));
+    expect(changes).toEqual([""]);
+    expect(open).toBe(false);
   });
 });
 

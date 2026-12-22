@@ -1,0 +1,593 @@
+import {
+  buildExploreGuide,
+  diagnostic,
+  formatHybridUnit,
+  KernelError,
+  narrateGraph,
+  unfold,
+  type ViewerContext,
+} from "@pa/kernel";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import { z } from "zod";
+import type { GovernanceDirectory } from "../platform/governance.ts";
+import type { Principal } from "../platform/principal.ts";
+import { classifyPinIntent, pinnedStatus } from "../protocol/artifacts.ts";
+import type { BoardSummary, BoardView } from "../protocol/boards.ts";
+import type { BusinessTerm } from "../protocol/terms.ts";
+import type { OfficialViewSummary, WorkspaceUnit } from "../protocol/workspace.ts";
+import { compactComparisonForAgent, compactDiff } from "./agent_format.ts";
+import type { CardAccess } from "./card_access.ts";
+import type { KernelPackage } from "./catalog_loader.ts";
+import {
+  checkMetric,
+  filterBySearch,
+  requireMetric,
+  unknownReference,
+  visibleCertified,
+  visiblePersonal,
+  visibleSources,
+  workspaceUnit,
+} from "./discovery.ts";
+import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
+import { discoverInput, orgScopeInput } from "./inputs.ts";
+import type { PublicationManager } from "./publication_manager.ts";
+import type { QueryExecutionService } from "./query_service.ts";
+import type { RequestContext, RequestContexts } from "./request_context.ts";
+import type { UnitRepository } from "./unit_repository.ts";
+import type { ViewService } from "./view_service.ts";
+import { policyForViewer, unitVisibleToViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
+import { hasDrift, viewSummary, visibleView } from "./views.ts";
+
+/** What a catalog also lists when the runtime around the kernel provides it. */
+export interface CatalogDeps {
+  boards?: {
+    list(principal: Principal): Promise<BoardSummary[]>;
+    get(principal: Principal, id: string): Promise<BoardView>;
+  };
+  terms?: { listActive(): BusinessTerm[] };
+}
+
+const name = z.string().min(1).max(200);
+const ids = z.array(name).max(100);
+const search = z.string().max(200).optional();
+export const catalogInput = z
+  .strictObject({
+    search,
+    domain: name.optional(),
+    include_guide: z.boolean().optional(),
+    inspect: z
+      .strictObject({
+        sources: ids.optional(),
+        metrics: ids.optional(),
+        unfold: z.boolean().optional(),
+        views: ids.optional(),
+        boards: ids.optional(),
+        terms: search,
+        run_id: name.optional(),
+      })
+      .refine(
+        ({ sources, metrics, views, boards, terms, run_id }) =>
+          !!(
+            sources?.length ||
+            metrics?.length ||
+            views?.length ||
+            boards?.length ||
+            terms !== undefined ||
+            run_id
+          ),
+        "inspect 须指定要查看的对象",
+      )
+      .optional(),
+  })
+  .refine(
+    ({ inspect, search, domain }) => !inspect || (search === undefined && domain === undefined),
+    "inspect 不能与 search 或 domain 同传",
+  );
+const limit = z.number().int().positive().optional();
+export const lookupInput = z.strictObject({
+  orgs: z.strictObject({ parent: name.optional(), search, limit }).optional(),
+  dimensions: z
+    .array(
+      z.strictObject({
+        column: name,
+        sources: ids.optional(),
+        org_scope: orgScopeInput,
+        search,
+        limit,
+      }),
+    )
+    .max(20)
+    .optional(),
+});
+
+/** A viewer holding no org restriction, sensitivity grant or real-name access. */
+const PUBLIC_VIEWER: ViewerContext = {
+  viewer_id: "public",
+  org_clauses: [],
+  capabilities: { pii_drilldown: false, sensitivities: [] },
+};
+/** Reads certified units only: a viewer role owns no personal units and reads no project ones. */
+const PUBLIC_PRINCIPAL: Principal = {
+  userId: "",
+  email: "",
+  name: "",
+  role: "viewer",
+  orgScope: { kind: "all" },
+  allowDrilldown: false,
+  sensitiveScopes: [],
+};
+
+function termsFor(deps: CatalogDeps, query?: string) {
+  return filterBySearch(deps.terms?.listActive() ?? [], query, (t) => [
+    t.name,
+    ...t.aliases,
+    t.definition,
+    ...t.members,
+  ]).map(({ name, aliases, definition, members }) => ({ name, aliases, definition, members }));
+}
+function metricIndexItem({
+  id,
+  version,
+  title,
+  domain,
+  primary_measure,
+  params,
+}: Pick<WorkspaceUnit, "id" | "version" | "title" | "domain" | "primary_measure" | "params">) {
+  const names = params.filter((p) => p.type !== "dimensions").map((p) => p.name);
+  return {
+    id,
+    version,
+    title,
+    domain,
+    primary_measure: primary_measure === id ? undefined : primary_measure,
+    supports_group_by: params.some((p) => p.type === "dimensions"),
+    ...(names.length && { params: names }),
+  };
+}
+
+const matches = (value: unknown, search = "") =>
+  String(value).toLowerCase().includes(search.toLowerCase());
+
+function orgResults(
+  directory: KernelOrgDirectoryView,
+  input: NonNullable<z.output<typeof lookupInput>["orgs"]>,
+) {
+  const { parent, search } = input;
+  const cap = Math.min(100, input.limit ?? 50);
+  const parents = new Set(
+    directory.departments
+      .filter((d) => parent === d.department_name || parent === d.department_id)
+      .map((d) => d.department_id),
+  );
+  const organizations = directory.organizations.filter(
+    (o) => (!parent || parent === o) && matches(o, search),
+  );
+  const departments = directory.departments.filter(
+    (d) =>
+      (!parent || d.organization === parent || (d.parent_id && parents.has(d.parent_id))) &&
+      [d.department_id, d.department_name, d.organization ?? ""].some((v) => matches(v, search)),
+  );
+  return {
+    organizations: organizations.slice(0, cap),
+    departments: departments.slice(0, cap),
+    truncated: organizations.length > cap || departments.length > cap,
+  };
+}
+
+/** What the caller can find: metrics, views, sources, organizations and candidate values. */
+export class CatalogService {
+  private readonly contexts: RequestContexts;
+  private readonly publications: PublicationManager;
+  private readonly units: UnitRepository;
+  private readonly cards: CardAccess;
+  private readonly views: ViewService;
+  private readonly queries: QueryExecutionService;
+  private readonly gate: ExecutionGate;
+  constructor(
+    contexts: RequestContexts,
+    publications: PublicationManager,
+    units: UnitRepository,
+    cards: CardAccess,
+    views: ViewService,
+    queries: QueryExecutionService,
+    gate: ExecutionGate,
+  ) {
+    this.contexts = contexts;
+    this.publications = publications;
+    this.units = units;
+    this.cards = cards;
+    this.views = views;
+    this.queries = queries;
+    this.gate = gate;
+  }
+
+  async browseCatalog(principal: Principal, raw: unknown = {}, deps: CatalogDeps = {}) {
+    const ctx = await this.contexts.live(principal);
+    const { search, domain, include_guide } = catalogInput.parse(raw);
+    const terms = termsFor(deps, search);
+    const members = new Set(terms.flatMap((t) => t.members));
+    function select<T extends { id: string; title: string; domain?: string; description?: string }>(
+      items: T[],
+      extra: (i: T) => string[] = () => [],
+      byDomain = false,
+    ) {
+      const scoped = items.filter(
+        (i) => !byDomain || !domain || i.domain?.toLowerCase() === domain.toLowerCase(),
+      );
+      const matches = new Set(
+        filterBySearch(scoped, search, (i) => [
+          i.id,
+          i.title,
+          i.description,
+          i.domain,
+          ...extra(i),
+        ]),
+      );
+      return scoped.filter(
+        (i) => matches.has(i) || members.has(i.id) || extra(i).some((k) => members.has(k)),
+      );
+    }
+    const workspace = this.workspace(principal, ctx, { include_instructions: false });
+    const { publication_version, published_at, viewer, watermarks } = workspace;
+    const metricKeys = (u: { primary_measure?: string }) =>
+      u.primary_measure ? [u.primary_measure] : [];
+    const personal_metrics = select(visiblePersonal(ctx), metricKeys, true).map((u) => ({
+      ...metricIndexItem(u),
+      status: u.status,
+    }));
+    return {
+      ...(include_guide && { guide: buildExploreGuide() }),
+      publication_version,
+      published_at,
+      watermarks,
+      viewer: {
+        ...viewer,
+        visibility_note: "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
+      },
+      official_views: select(
+        workspace.official_views,
+        (v) => v.metrics.map((m) => m.unit_id),
+        true,
+      ).map(({ id, title, domain, metrics, group_by }) => ({
+        id,
+        title,
+        domain,
+        metrics: metrics.map((m) => m.unit_id),
+        default_group_by: group_by,
+      })),
+      metrics: select(workspace.certified_units, metricKeys, true).map(metricIndexItem),
+      ...(personal_metrics.length && { personal_metrics }),
+      sources: select(workspace.sources, (s) => s.columns.flatMap((c) => [c.name, c.title])).map(
+        ({ id, title, role, privacy_tier }) => ({
+          id,
+          title,
+          role,
+          privacy_tier,
+        }),
+      ),
+      saved_views: select(workspace.artifacts).map(
+        ({ id, title, visibility, logic_pin: l, vintage_pin: v, clock_pin: c, drift }) => ({
+          id,
+          title,
+          visibility,
+          has_drift: hasDrift(drift),
+          intent: classifyPinIntent(
+            { logic_mode: l.mode, vintage_mode: v.mode, clock_mode: c.mode },
+            pinnedStatus(l.metrics),
+          ),
+        }),
+      ),
+      ...(deps.boards && {
+        boards: select(await deps.boards.list(principal)).map(
+          ({ id, title, preset, visibility, tile_count, has_drift }) => ({
+            id,
+            title,
+            preset,
+            visibility,
+            tile_count,
+            has_drift,
+          }),
+        ),
+      }),
+      ...(terms.length && { terms }),
+    };
+  }
+
+  async inspectCatalog(principal: Principal, raw: unknown, deps: CatalogDeps = {}) {
+    const ctx = await this.contexts.live(principal);
+    const { inspect: i = {}, include_guide } = catalogInput.parse(raw);
+    const result: Record<string, unknown> = {};
+    if (i.sources) {
+      const sources = visibleSources(ctx);
+      result.sources = i.sources.map((id) => {
+        const source = sources.find((s) => s.id === id) ?? unknownReference();
+        return {
+          ...source,
+          k_anonymity: source.k_anonymity ?? 0,
+          safe_slice_dimensions: source.safe_slice_dimensions ?? [],
+        };
+      });
+    }
+    if (i.metrics)
+      result.metrics = i.metrics.map((id) => {
+        const u = requireMetric(ctx, id);
+        const check = checkMetric(ctx, u);
+        if (!check.ok && !u.params.some((p) => p.default === undefined))
+          throw new KernelError(check.diagnostics);
+        const formatted = i.unfold
+          ? formatHybridUnit(unfold(u, ctx.registry), { include_assertions: false })
+          : undefined;
+        const { version, status, title, domain, primary_measure, description, params } = u;
+        return {
+          id,
+          version,
+          status,
+          title,
+          domain,
+          primary_measure,
+          description,
+          params,
+          ...(u.lineage && { lineage: u.lineage }),
+          ...(check.ok && { caliber: narrateGraph(check.checked).caliber }),
+          ...(formatted && { steps: formatted.steps, output: formatted.output }),
+        };
+      });
+    if (i.views) {
+      const saved = await this.views.describeArtifacts(principal, i.views);
+      result.views = i.views.map((id) => {
+        const preset = ctx.pkg.views.find((v) => v.id === id);
+        if (preset) return visibleView(ctx, preset) ? viewSummary(preset) : unknownReference();
+        const view = saved.get(id);
+        if (!view || view.archived) unknownReference();
+        return view;
+      });
+    }
+    if (i.boards)
+      result.boards = await Promise.all(
+        i.boards.map((id) => deps.boards?.get(principal, id) ?? unknownReference()),
+      );
+    if (i.terms !== undefined) result.terms = termsFor(deps, i.terms);
+    if (i.run_id) {
+      const {
+        run_id,
+        unit_id,
+        unit_version,
+        view_spec,
+        title,
+        trust_badge,
+        clock,
+        publication_version,
+        effective_watermarks,
+        params,
+        narrative: { caliber, steps },
+        hybrid_unit,
+        columns,
+        comparison,
+        diff,
+      } = await this.cards.getCrystalPayload(principal, i.run_id);
+      result.run = {
+        run_id,
+        unit_id,
+        unit_version,
+        metrics: view_spec.metrics,
+        title,
+        trust_badge,
+        clock,
+        publication_version,
+        effective_watermarks,
+        params,
+        caliber,
+        steps,
+        hybrid_unit,
+        ...(diff && { diff: compactDiff(diff) }),
+        ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
+      };
+    }
+    if (include_guide) result.guide = buildExploreGuide();
+    return result;
+  }
+
+  /** Organizations and filter values the caller may use; all probes share one time budget. */
+  async lookupEntities(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
+    const { orgs, dimensions } = lookupInput.parse(raw);
+    if (!orgs && !dimensions?.length)
+      throw new KernelError([
+        diagnostic(
+          "PARAM_INVALID",
+          "",
+          "请至少指定 orgs 或 dimensions 之一",
+          "提供组织或维度查找条件",
+        ),
+      ]);
+    const ctx = await this.contexts.live(principal);
+    const budgeted = this.gate.budgeted(envelope);
+    const sources = dimensions ? visibleSources(ctx) : [];
+    const results = [];
+    for (const item of dimensions ?? []) {
+      const { column, org_scope, search } = item;
+      const containing = sources.filter(
+        (s) =>
+          (!item.sources || item.sources.includes(s.id)) &&
+          s.columns.some((c) => c.name === column),
+      );
+      const survivalOnly =
+        containing.length > 0 && containing.every((s) => s.role === "entity_survival");
+      const source_ids = survivalOnly
+        ? []
+        : (item.sources ??
+          containing
+            .filter(
+              (s) =>
+                s.role !== "entity_survival" &&
+                s.columns.some(
+                  (c) =>
+                    c.name === column && !c.identity && ["string", "boolean"].includes(c.scalar),
+                ) &&
+                (s.privacy_tier !== "strict_anonymous" ||
+                  s.safe_slice_dimensions?.includes(column)),
+            )
+            .map((s) => s.id));
+      const all = await this.queries.dimensionValues(
+        ctx,
+        { org_scope },
+        source_ids,
+        column,
+        budgeted,
+      );
+      const matched = all.filter((v) => matches(v, search));
+      const values = matched.slice(0, Math.min(100, item.limit ?? 50));
+      results.push({
+        column,
+        values,
+        total_matched: matched.length,
+        ...(!source_ids.length && {
+          note: survivalOnly
+            ? "该列仅存在于全局存续流（entity_survival），仅经 attach_survival 关联，不支持直接枚举"
+            : "该列在当前账号可见数据源中无可用维度取值，请用 catalog({ inspect: { sources } }) 核对字段名或权限",
+        }),
+        truncated: matched.length > values.length,
+      });
+    }
+    return {
+      ...(orgs && { orgs: orgResults(await this.publications.getOrgDirectory(principal), orgs) }),
+      ...(dimensions && { dimensions: results }),
+    };
+  }
+
+  async discoverWorkspace(principal: Principal, rawOptions: unknown = {}) {
+    const options = discoverInput.parse(rawOptions ?? {});
+    return this.workspace(principal, await this.contexts.live(principal), options);
+  }
+
+  private workspace(
+    principal: Principal,
+    ctx: RequestContext,
+    options: z.infer<typeof discoverInput>,
+  ) {
+    const { catalog, manifest } = ctx.pkg;
+    const viewer = ctx.viewerFor(WHOLE_GRANT);
+    const visible = policyForViewer(catalog, ctx.policy, viewer);
+    const visibleWatermarks = Object.fromEntries(
+      Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
+    );
+    const allSources = visibleSources(ctx);
+    const sources = filterBySearch(allSources, options.search, (s) => [
+      s.id,
+      s.title,
+      ...s.columns.flatMap((c) => [c.name, c.title]),
+    ]);
+    const certified = filterBySearch(visibleCertified(ctx), options.search, (u) => [
+      u.id,
+      u.title,
+      u.description,
+      u.domain,
+      u.primary_measure,
+    ]);
+    const artifacts = filterBySearch(
+      this.views.visibleArtifacts(principal, ctx),
+      options.search,
+      (a) => [a.id, a.title, a.description],
+    );
+    return {
+      publication_version: manifest.vintage,
+      published_at: manifest.published_at,
+      watermarks: visibleWatermarks,
+      viewer: {
+        org_scope: viewer.org_clauses.length ? viewer.org_clauses : ("all" as const),
+        sensitivities: viewer.capabilities.sensitivities,
+        pii_drilldown: viewer.capabilities.pii_drilldown,
+        visibility_note:
+          "以下仅列出当前账号可见的组织范围、数据源与认证口径。若用户询问的业务域未在列表中出现，可能是尚未接入，也可能受当前账号敏感域授权限制；请中性提示用户核对权限或数据接入情况，不要断定公司未上传该数据，也不要建议用户手工上传。",
+      },
+      sources,
+      certified_units: certified.map(workspaceUnit),
+      official_views: filterBySearch(this.officialViews(ctx), options.search, (v) => [
+        v.id,
+        v.title,
+        v.description,
+        v.domain,
+        ...v.metrics.map((m) => m.unit_id),
+      ]),
+      artifacts,
+      ...(principal.role === "admin" &&
+        ctx.quarantined.length > 0 && {
+          quarantined_units: ctx.quarantined.map((q) => ({
+            id: q.id,
+            version: q.version,
+            title: q.title,
+            reason: q.diagnostics.map((d) => d.message).join("；"),
+          })),
+        }),
+      ...(options.include_instructions && {
+        instructions: buildExploreGuide(),
+      }),
+    };
+  }
+
+  private officialViews(ctx: RequestContext): OfficialViewSummary[] {
+    return ctx.pkg.views.filter((view) => visibleView(ctx, view)).map(viewSummary);
+  }
+
+  async listOfficialViews(principal: Principal): Promise<OfficialViewSummary[]> {
+    return this.officialViews(await this.contexts.live(principal));
+  }
+
+  async listSources(principal: Principal) {
+    const ctx = await this.publications.viewerContext(principal);
+    return { sources: visibleSources(ctx), publication_version: ctx.pkg.manifest.vintage };
+  }
+
+  async getLiveGovernanceInfo(principal: Principal) {
+    const info = await this.publications.getLiveGovernanceInfo(principal);
+    if (principal.role !== "admin") return info;
+    const ctx = await this.contexts.live(principal);
+    const metrics = ctx.registry.listCertified();
+    const { views } = ctx.pkg;
+    return {
+      ...info,
+      health: {
+        metrics: metrics.length,
+        views: views.length,
+        assertions: [...metrics, ...views].reduce((n, u) => n + (u.assertions?.length ?? 0), 0),
+        quarantined: ctx.quarantined.length,
+      },
+    };
+  }
+
+  /**
+   * Governance vocabulary of the last loaded `current` publication, for account, grant and
+   * glossary services: its sensitivity domains, and the sources, columns and certified units a
+   * viewer holding no grants can see.
+   */
+  governance(): GovernanceDirectory {
+    return {
+      sensitiveDomains: () => this.publications.sensitiveDomains(),
+      orgDirectory: () => this.publications.getOrgDirectory({ ...PUBLIC_PRINCIPAL, role: "admin" }),
+      hasPublicMember: (id) => this.publicMemberIds().has(id),
+    };
+  }
+
+  private publicMembers?: { pkg: KernelPackage; certified: number; ids: ReadonlySet<string> };
+  private publicMemberIds(): ReadonlySet<string> {
+    const pkg = this.publications.livePackage();
+    const certified = this.units.certifiedUnitCount();
+    if (this.publicMembers?.pkg === pkg && this.publicMembers.certified === certified)
+      return this.publicMembers.ids;
+    const visible = policyForViewer(pkg.catalog, pkg.policy, PUBLIC_VIEWER);
+    const { registry } = this.units.loadResolver(PUBLIC_PRINCIPAL, pkg.units);
+    const ids = new Set([
+      ...Object.entries(visible.sources).flatMap(([id, source]) => [
+        id,
+        ...Object.entries(source.columns).flatMap(([name, c]) => (c.pii ? [] : [name])),
+      ]),
+      ...registry
+        .listCertified()
+        .filter((u) =>
+          unitVisibleToViewer(u, registry, pkg.catalog, pkg.policy, pkg.manifest, PUBLIC_VIEWER),
+        )
+        .map((u) => u.id),
+    ]);
+    this.publicMembers = { pkg, certified, ids };
+    return ids;
+  }
+}

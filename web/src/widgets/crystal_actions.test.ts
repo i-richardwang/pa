@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import {
   agentHandoffPrompt,
   type CrystalAgentHandoff,
@@ -8,19 +8,27 @@ import {
 import {
   type BrowserDownload,
   type CrystalActionHost,
+  cardArguments,
   crystalToolError,
   deliverBaseline,
   deliverCard,
   deliverCsv,
+  deliverDimensionValues,
+  extractErrorMessage,
   handOffToAgent,
-  rerunArguments,
   saveCsv,
-  sliceControls,
+  widgetContextFrom,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
 
 const payload: CrystalBoxPayload = {
   run_id: "run-2",
+  view_spec: {
+    id: "view_00000000",
+    title: "派生在职人数",
+    space: "personal",
+    metrics: [{ unit_id: "headcount_derived", version: "1" }],
+  },
   trust_badge: "derived",
   unit_id: "headcount_derived",
   unit_version: "1",
@@ -86,53 +94,6 @@ const textResult = (text: string) => ({
 });
 
 describe("crystal_actions", () => {
-  test("分组去重、切换整体和删除单个筛选均直接发起带凭证的卡片重算", () => {
-    const card: CrystalBoxPayload = {
-      ...payload,
-      param_defs: [{ name: "by", title: "分组", type: "dimensions", default: ["org", "level"] }],
-      view_spec: {
-        id: "headcount",
-        title: "人数",
-        space: "personal",
-        metrics: [{ unit_id: payload.unit_id }],
-        filters: [
-          { column: "org", op: "eq", value: "A" },
-          { column: "level", op: "neq", value: "P6" },
-        ],
-      },
-    };
-    const calls: Record<string, unknown>[] = [];
-    const send = (edit: Parameters<typeof rerunArguments>[1]) => {
-      calls.push(rerunArguments(card.run_id, edit, "token"));
-    };
-    const controls = sliceControls(card, send);
-    expect(controls.dimensionOptions).toEqual([
-      { key: "org", title: "组织" },
-      { key: "level", title: "level" },
-    ]);
-    controls.onEditGroupBy([]);
-    controls.onEditGroupBy(["level"]);
-    controls.onRemoveFilter!(0);
-    const paramOnly = sliceControls({ ...card, view_spec: undefined }, send);
-    expect(paramOnly.onRemoveFilter).toBeUndefined();
-    paramOnly.onEditGroupBy(["org"]);
-    const overallView: CrystalBoxPayload = {
-      ...card,
-      columns: card.columns.filter((c) => c.role !== "dimension"),
-      param_defs: [],
-      view_spec: { ...card.view_spec!, group_by: [] },
-    };
-    expect(sliceControls(overallView, send, controls.dimensionOptions).dimensionOptions).toEqual(
-      controls.dimensionOptions,
-    );
-    const common = { run_id: card.run_id, widget_token: "token" };
-    expect(calls).toEqual([
-      { ...common, group_by: [] },
-      { ...common, group_by: ["level"] },
-      { ...common, filters: [{ column: "level", op: "neq", value: "P6" }] },
-      { ...common, params: { by: ["org"] } },
-    ]);
-  });
   test("工具失败优先展示诊断中的中文原因，其次是报错信息", () => {
     const steering = JSON.stringify({
       code: "KERNEL_DIAGNOSTICS",
@@ -203,23 +164,79 @@ describe("crystal_actions", () => {
     expect(widgetTokenFrom({})).toBeNull();
   });
 
-  test("胶囊编辑只携带被修改的时钟或参数，并透传卡片凭证", () => {
-    expect(rerunArguments("run-2", { clock: { kind: "latest" } })).toEqual({
-      run_id: "run-2",
-      clock: { kind: "latest" },
-    });
-    expect(rerunArguments("run-2", { params: { level: "P6" } }, "tok_abc")).toEqual({
+  test("卡片工具参数原样携带编辑补丁与卡片凭证，不替宿主补对比", () => {
+    expect(cardArguments("run-2", "tok_abc", { column: "level" })).toEqual({
       run_id: "run-2",
       widget_token: "tok_abc",
-      params: { level: "P6" },
+      column: "level",
     });
-    expect(rerunArguments("run-2", { clock: { kind: "point", at: "2026-10" } }, null)).toEqual({
+    const clock = {
+      kind: "range" as const,
+      grain: "month" as const,
+      from: "2026-01",
+      to: "2026-03",
+    };
+    expect(cardArguments("run-2", "tok_abc", { clock, sort: ["-hc"], limit: null })).toEqual({
       run_id: "run-2",
-      clock: { kind: "point", at: "2026-10" },
+      widget_token: "tok_abc",
+      clock,
+      sort: ["-hc"],
+      limit: null,
+    });
+    expect(cardArguments("run-2", "tok_abc", { compare_to: null })).toEqual({
+      run_id: "run-2",
+      widget_token: "tok_abc",
+      compare_to: null,
     });
   });
 
-  test("让 Agent 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
+  test("候选值只从私有 _meta.payload 读取并校验", () => {
+    const values = { column: "level", values: ["P5", "P6", null] };
+    expect(deliverDimensionValues({ _meta: { payload: values } })).toEqual({
+      ok: true,
+      value: values,
+    });
+    expect(deliverDimensionValues({ structuredContent: values as never }).ok).toBe(false);
+    expect(deliverDimensionValues(textResult(JSON.stringify({ message: "无权访问" })))).toEqual({
+      ok: false,
+      error: "无权访问",
+    });
+  });
+
+  test("宿主上下文整体校验：维度目录、组织层级与可加指标随卡片下发，残缺即视为没有", () => {
+    const context = {
+      dimensions: [
+        { key: "level", title: "职级", scalar: "string", groupable: true, ordered_values: ["A"] },
+      ],
+      org_hierarchy: ["dept_l1", "dept_l2"],
+      membership_only: false,
+      org_directory: {
+        organizations: ["Org A"],
+        departments: [
+          {
+            department_id: "D1",
+            department_name: "研发部",
+            department_id_path: "/D1",
+            organization: "Org A",
+            parent_id: null,
+          },
+        ],
+      },
+      available_metrics: [{ id: "headcount", title: "在职人数" }],
+    };
+    expect(widgetContextFrom({ _meta: { widget_context: context } })).toEqual(context as never);
+    expect(widgetContextFrom({ _meta: { widget_context: { dimensions: [{}] } } })).toBeNull();
+    expect(widgetContextFrom({ structuredContent: { widget_context: context } })).toBeNull();
+    expect(widgetContextFrom({})).toBeNull();
+  });
+
+  test("异常消息优先，空消息回退", () => {
+    expect(extractErrorMessage(new Error(" 超时 "), "默认")).toBe("超时");
+    expect(extractErrorMessage("  ", "默认")).toBe("默认");
+    expect(extractErrorMessage(null, "默认")).toBe("默认");
+  });
+
+  test("让 AI 助手调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
     const prompt = agentHandoffPrompt(handoff);
     expect(prompt).toContain("run_id：run-2");
     expect(prompt).toContain("《派生在职人数》（基于官方派生 · headcount_derived v1）");
@@ -228,7 +245,7 @@ describe("crystal_actions", () => {
 
     const sent: unknown[] = [];
     const copied: string[] = [];
-    const clipboard = { writeText: async (text: string) => void copied.push(text) };
+    const clipboard = async (text: string) => copied.push(text) > 0;
     const messaging: CrystalActionHost = {
       getHostCapabilities: () => ({ message: {} }),
       sendMessage: async (params) => {
@@ -245,14 +262,23 @@ describe("crystal_actions", () => {
       sendMessage: async () => ({ isError: true }),
     };
     expect(await handOffToAgent(rejecting, handoff, clipboard)).toBe("copied");
+    const unreachable: CrystalActionHost = {
+      ...messaging,
+      sendMessage: async () => {
+        throw new Error("Request timed out");
+      },
+    };
+    expect(await handOffToAgent(unreachable, handoff, clipboard)).toBe("copied");
     const silent: CrystalActionHost = {
       getHostCapabilities: () => ({}),
       sendMessage: messaging.sendMessage,
     };
     expect(await handOffToAgent(silent, handoff, clipboard)).toBe("copied");
-    expect(copied).toEqual([prompt, prompt]);
+    expect(copied).toEqual([prompt, prompt, prompt]);
     expect(sent.length).toBe(1);
-    await expect(handOffToAgent(silent, handoff, undefined)).rejects.toThrow("无法写入剪贴板");
+    await expect(handOffToAgent(silent, handoff, async () => false)).rejects.toThrow(
+      "无法写入剪贴板",
+    );
   });
 
   test("导出 CSV 优先走宿主下载桥，否则以带 BOM 的 Blob 触发浏览器下载", async () => {
@@ -290,7 +316,7 @@ describe("crystal_actions", () => {
         revokeObjectURL: (href) => void revoked.push(href),
       },
     };
-    await saveCsv(bridge, csv, browser);
+    expect(await saveCsv(bridge, csv, browser)).toBe("host");
     expect(downloads).toEqual([
       {
         contents: [
@@ -310,13 +336,20 @@ describe("crystal_actions", () => {
       saveCsv({ ...bridge, downloadFile: async () => ({ isError: true }) }, csv, browser),
     ).rejects.toThrow("下载被拒绝或已取消。");
 
-    await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser);
+    jest.useFakeTimers();
+    try {
+      expect(await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser)).toBe("browser");
+      jest.advanceTimersByTime(999);
+      expect(revoked).toEqual([]);
+      jest.advanceTimersByTime(1);
+      expect(revoked).toEqual(["blob:csv"]);
+    } finally {
+      jest.useRealTimers();
+    }
     expect(clicks).toEqual([{ href: "blob:csv", download: csv.filename }]);
     expect(blob?.type.replace(/\s/g, "")).toBe("text/csv;charset=utf-8");
     expect(new Uint8Array(await blob!.arrayBuffer()).slice(0, 3)).toEqual(
       new Uint8Array([0xef, 0xbb, 0xbf]),
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(revoked).toEqual(["blob:csv"]);
   });
 });

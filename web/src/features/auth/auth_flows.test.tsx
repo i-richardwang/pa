@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/kernel/protocol";
+import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
@@ -579,7 +579,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     });
   });
 
-  test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", () => {
+  test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", async () => {
     const { AccountDialog } = authMod;
     const principal: PrincipalView = {
       userId: "u_analyst",
@@ -591,7 +591,9 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
         organizations: ["研发中心"],
         department_ids: ["dept_ai"],
       },
-      sensitiveScopes: ["restricted_metrics"],
+      allowDrilldown: false,
+      sensitiveScopes: ["restricted_plan"],
+      sensitivity_domain_meta: { restricted_plan: { title: "受限指标" } },
     };
 
     const { baseElement } = renderWithQuery(
@@ -599,6 +601,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     );
     const view = rtl.within(baseElement);
 
+    await rtl.act(() => Promise.resolve());
     expect(view.getAllByText("林清").length).toBeGreaterThan(0);
     expect(view.getAllByText("linqing@example.com").length).toBeGreaterThan(0);
     expect(view.getAllByText("分析师").length).toBeGreaterThan(0);

@@ -6,6 +6,7 @@ import {
   DEFAULT_USER_SORT,
   isDomainGrantableForRole,
   isUserRole,
+  NEW_USER_FORM,
   nextUserSort,
   pruneSensitiveScopesForRole,
   resolveOrgScopeForMode,
@@ -67,7 +68,6 @@ describe("users_helpers", () => {
         roleFilter: "analyst",
         sort: { key: "name", dir: "asc" },
         page: 3,
-        pageSize: 10,
       }),
     ).toEqual({
       search: "alice",
@@ -75,7 +75,7 @@ describe("users_helpers", () => {
       sort: "name",
       order: "asc",
       page: 3,
-      page_size: 10,
+      page_size: USERS_PAGE_SIZE,
     });
   });
 
@@ -87,6 +87,18 @@ describe("users_helpers", () => {
     expect(resolveOrgScopeForMode("all")).toEqual({ kind: "all" });
     expect(resolveOrgScopeForMode("scoped")).toEqual({ kind: "scoped" });
     expect(resolveOrgScopeForMode("other")).toBeNull();
+  });
+
+  test("新建用户表单的初始值是最小权限，重开对话框不残留实名下钻或敏感域授权", () => {
+    expect(NEW_USER_FORM).toEqual({
+      name: "",
+      email: "",
+      password: "",
+      role: "viewer",
+      orgScope: { kind: "scoped" },
+      allowDrilldown: false,
+      sensitiveScopes: [],
+    });
   });
 
   test("canSubmitCreateUser 与目录名称映射辅助函数工作正确", () => {
@@ -115,10 +127,10 @@ describe("users_helpers", () => {
     expect(buildDepartmentNameMap(undefined).size).toBe(0);
   });
 
-  test("restricted_detail 等角色限定敏感域仅允许 analyst/admin，降级 viewer 时自动剔除", () => {
+  test("restricted_compensation 等角色限定敏感域仅允许 analyst/admin，降级 viewer 时自动剔除", () => {
     const domains = [
       { id: "restricted_plan" },
-      { id: "restricted_detail", allowed_roles: ["analyst" as const, "admin" as const] },
+      { id: "restricted_compensation", allowed_roles: ["analyst" as const, "admin" as const] },
     ];
     expect(isDomainGrantableForRole(domains[0]!, "viewer")).toBe(true);
     expect(isDomainGrantableForRole(domains[1]!, "viewer")).toBe(false);
@@ -126,10 +138,18 @@ describe("users_helpers", () => {
     expect(isDomainGrantableForRole(domains[1]!, "admin")).toBe(true);
 
     expect(
-      pruneSensitiveScopesForRole(["restricted_plan", "restricted_detail"], domains, "viewer"),
+      pruneSensitiveScopesForRole(
+        ["restricted_plan", "restricted_compensation"],
+        domains,
+        "viewer",
+      ),
     ).toEqual(["restricted_plan"]);
     expect(
-      pruneSensitiveScopesForRole(["restricted_plan", "restricted_detail"], domains, "analyst"),
-    ).toEqual(["restricted_plan", "restricted_detail"]);
+      pruneSensitiveScopesForRole(
+        ["restricted_plan", "restricted_compensation"],
+        domains,
+        "analyst",
+      ),
+    ).toEqual(["restricted_plan", "restricted_compensation"]);
   });
 });

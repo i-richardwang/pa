@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { watchDismiss, type DismissEvent, type DismissHost } from "../src/theme/dismiss.ts";
+import {
+  type EscapeLayer,
+  innermostLayer,
+  type PressHost,
+  watchOutsidePress,
+} from "../src/theme/dismiss.ts";
 import {
   applyDocumentTheme,
   getThemePreference,
@@ -11,70 +16,73 @@ import {
 
 const INSIDE = "inside" as unknown as Node;
 
-function stubHost() {
-  const handlers = new Map<string, ((event: DismissEvent) => void)[]>();
-  const host: DismissHost = {
-    addEventListener: (type, handler) =>
-      void handlers.set(type, [...(handlers.get(type) ?? []), handler]),
-    removeEventListener: (type, handler) =>
-      void handlers.set(
-        type,
-        (handlers.get(type) ?? []).filter((each) => each !== handler),
-      ),
+function pressing(within: { contains(node: Node): boolean } | null) {
+  const handlers = new Set<(event: { target?: unknown }) => void>();
+  const host: PressHost = {
+    addEventListener: (_type, handler) => void handlers.add(handler),
+    removeEventListener: (_type, handler) => void handlers.delete(handler),
   };
-  return {
+  let pressed = 0;
+  const release = watchOutsidePress(
     host,
-    types: () => [...handlers.keys()].sort(),
-    attached: () => [...handlers.values()].flat().length,
-    fire: (event: DismissEvent) => {
-      for (const handler of handlers.get(event.type) ?? []) handler(event);
-    },
-  };
-}
-
-function watching(within: { contains(node: Node): boolean } | null) {
-  const stub = stubHost();
-  let dismissed = 0;
-  const release = watchDismiss(
-    stub.host,
     () => within,
-    () => dismissed++,
+    () => pressed++,
   );
-  return { ...stub, release, count: () => dismissed };
+  const press = (target: unknown) => {
+    for (const handler of handlers) handler({ target });
+  };
+  return { release, press, attached: () => handlers.size, count: () => pressed };
 }
 
-describe("watchDismiss", () => {
-  test("按 Esc 关闭，其他按键不关闭", () => {
-    const block = { contains: (node: Node) => node === INSIDE };
-    const watch = watching(block);
-    watch.fire({ type: "keydown", key: "Escape" });
-    assert.equal(watch.count(), 1);
-    watch.fire({ type: "keydown", key: "e" });
-    watch.fire({ type: "keydown", key: "Enter" });
-    assert.equal(watch.count(), 1);
+test("在元素外按下鼠标才算离开它，退订后不留监听", () => {
+  const watch = pressing({ contains: (node: Node) => node === INSIDE });
+  watch.press(INSIDE);
+  assert.equal(watch.count(), 0, "在卡片内按下不应关闭卡片");
+  watch.press("elsewhere");
+  assert.equal(watch.count(), 1);
+  watch.release();
+  assert.equal(watch.attached(), 0);
+
+  const orphan = pressing(null);
+  orphan.press(INSIDE);
+  assert.equal(orphan.count(), 1);
+});
+
+describe("一次 Esc 只关最里面的一层", () => {
+  const layer = (kind: EscapeLayer["kind"], element = kind as string): EscapeLayer<string> => ({
+    kind,
+    element: () => element,
+    close: () => {},
+  });
+  const holding = (...elements: string[]) => ({
+    contains: (element: string | null) => element !== null && elements.includes(element),
   });
 
-  test("在元素外按下鼠标时关闭，在元素内按下时不关闭", () => {
-    const block = { contains: (node: Node) => node === INSIDE };
-    const watch = watching(block);
-    watch.fire({ type: "mousedown", target: INSIDE });
-    assert.equal(watch.count(), 0, "在卡片内按下不应关闭卡片");
-    watch.fire({ type: "mousedown", target: "elsewhere" });
-    assert.equal(watch.count(), 1);
-
-    const orphan = watching(null);
-    orphan.fire({ type: "mousedown", target: INSIDE });
-    assert.equal(orphan.count(), 1);
+  test("就地编辑先于浮层，浮层先于固定的读数，最后才是全屏，与打开先后无关", () => {
+    const fullscreen = layer("fullscreen");
+    const readout = layer("readout");
+    const popup = layer("popup");
+    const inline = layer("inline");
+    const closing = (open: EscapeLayer<string>[]) => innermostLayer(open, null)?.kind;
+    assert.equal(closing([popup, fullscreen, inline, readout]), "inline");
+    assert.equal(closing([popup, fullscreen, readout]), "popup");
+    assert.equal(closing([readout, fullscreen]), "readout");
+    assert.equal(closing([fullscreen]), "fullscreen");
+    assert.equal(closing([]), undefined);
   });
 
-  test("只监听 keydown 和 mousedown，退订后不再响应", () => {
-    const watch = watching({ contains: () => false });
-    assert.deepEqual(watch.types(), ["keydown", "mousedown"]);
+  test("同类的几层里后打开的先关", () => {
+    const first = layer("popup", "a");
+    const second = layer("popup", "b");
+    assert.equal(innermostLayer([first, second], null), second);
+  });
 
-    watch.release();
-    assert.equal(watch.attached(), 0, "浮层关闭后仍有未移除的事件监听");
-    watch.fire({ type: "keydown", key: "Escape" });
-    assert.equal(watch.count(), 0);
+  test("焦点在对话框里时只有它里面的层响应：别的对话框里的 Esc 归那个对话框", () => {
+    const popup = layer("popup");
+    const fullscreen = layer("fullscreen");
+    assert.equal(innermostLayer([fullscreen, popup], holding("popup")), popup);
+    assert.equal(innermostLayer([fullscreen, popup], holding("drawer")), undefined);
+    assert.equal(innermostLayer([fullscreen], holding("fullscreen", "popup")), fullscreen);
   });
 });
 

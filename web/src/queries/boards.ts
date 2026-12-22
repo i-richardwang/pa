@@ -1,5 +1,7 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  cloneFreezeBoardFn,
+  batchUpgradeBoardFn,
   archiveBoardFn,
   type BoardCreateInput,
   compareTileDriftFn,
@@ -9,14 +11,16 @@ import {
   freezeBoardFn,
   getBoardFn,
   listBoardsFn,
+  pinRunFn,
   runTileFn,
   upgradeTilePinFn,
   updateBoardFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
-export type TileUpgradeInput = Parameters<typeof upgradeTilePinFn>[0]["data"];
-export type TileRunInput = Parameters<typeof runTileFn>[0]["data"];
+type PinRunInput = Parameters<typeof pinRunFn>[0]["data"];
+type TileUpgradeInput = Parameters<typeof upgradeTilePinFn>[0]["data"];
+type TileRunInput = Parameters<typeof runTileFn>[0]["data"];
 
 export function boardsQueryOptions(params: BoardListInput = {}) {
   return queryOptions({
@@ -41,32 +45,45 @@ export function useCreateBoardMutation() {
   });
 }
 
-// Upgrading closes the comparison sheet. Only rerun the visible cards, not both sides of the closing comparison.
-const tileRuns = (id: string) => [...queryKeys.boards.tiles(id), "run"] as const;
-
 /**
  * Settles only once every board list and this board are fresh, so callers that navigate on
  * success land on current data. Tile results re-run only when the mutation changed their pins.
  */
-function useBoardMutation<T>(
-  run: (input: T) => Promise<{ id: string }>,
+function useBoardMutation<T, R extends { id: string }>(
+  run: (input: T) => Promise<R>,
   {
-    repinsTiles,
+    edits,
+    repinsTiles = false,
     invalidatesArtifacts = false,
-  }: { repinsTiles: boolean; invalidatesArtifacts?: boolean },
+  }: {
+    /** The existing board the write starts from; a refused write re-reads it for the next attempt. */
+    edits: (input: T) => string | undefined;
+    repinsTiles?: boolean;
+    invalidatesArtifacts?: boolean;
+  },
 ) {
   const queryClient = useQueryClient();
+  const refresh = (id: string) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(id) }),
+    ]);
   return useMutation({
     mutationFn: run,
     onSuccess: async (board) => {
-      if (repinsTiles) void queryClient.invalidateQueries({ queryKey: tileRuns(board.id) });
+      // Upgrading closes the comparison sheet: only the visible cards re-run, not both of its sides.
+      if (repinsTiles)
+        void queryClient.invalidateQueries({ queryKey: queryKeys.boards.tileRuns(board.id) });
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(board.id) }),
+        refresh(board.id),
         ...(invalidatesArtifacts
           ? [queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all })]
           : []),
       ]);
+    },
+    onError: (_, input) => {
+      const id = edits(input);
+      if (id) void refresh(id);
     },
   });
 }
@@ -74,37 +91,57 @@ function useBoardMutation<T>(
 export function useUpdateBoardMutation() {
   return useBoardMutation(
     (input: { id: string; patch: BoardUpdateInput }) => updateBoardFn({ data: input }),
-    { repinsTiles: false },
+    { edits: ({ id }) => id },
   );
 }
 
-export function useArchiveBoardMutation() {
-  return useBoardMutation((id: string) => archiveBoardFn({ data: { id } }), {
-    repinsTiles: false,
+export function usePinRunMutation() {
+  return useBoardMutation((input: PinRunInput) => pinRunFn({ data: input }), {
+    edits: ({ board }) => (board.kind === "existing" ? board.id : undefined),
+    invalidatesArtifacts: true,
   });
+}
+
+export function useArchiveBoardMutation() {
+  return useBoardMutation((id: string) => archiveBoardFn({ data: { id } }), { edits: (id) => id });
 }
 
 export function useFreezeBoardMutation() {
   return useBoardMutation((id: string) => freezeBoardFn({ data: { id } }), {
+    edits: (id) => id,
     repinsTiles: true,
     invalidatesArtifacts: true,
   });
 }
 
+export function useCloneFreezeBoardMutation() {
+  return useBoardMutation(
+    (data: Parameters<typeof cloneFreezeBoardFn>[0]["data"]) => cloneFreezeBoardFn({ data }),
+    { edits: ({ id }) => id, invalidatesArtifacts: true },
+  );
+}
+
 export function useUpgradeTileMutation() {
   return useBoardMutation(
     async (input: TileUpgradeInput) => {
-      await upgradeTilePinFn({ data: input });
-      return { id: input.board_id };
+      const { copied } = await upgradeTilePinFn({ data: input });
+      return { id: input.board_id, copied };
     },
-    { repinsTiles: true, invalidatesArtifacts: true },
+    { edits: (input) => input.board_id, repinsTiles: true, invalidatesArtifacts: true },
+  );
+}
+
+export function useBatchUpgradeBoardMutation() {
+  return useBoardMutation(
+    async (id: string) => ({ ...(await batchUpgradeBoardFn({ data: { id } })), id }),
+    { edits: (id) => id, repinsTiles: true, invalidatesArtifacts: true },
   );
 }
 
 /** One tile under the board's viewport; keyed by every viewport field so filters refetch. */
 export function tileRunQueryOptions(input: TileRunInput) {
   return queryOptions({
-    queryKey: [...tileRuns(input.board_id), input] as const,
+    queryKey: queryKeys.boards.tileRun(input),
     queryFn: ({ signal }) => runTileFn({ data: input, signal }),
     staleTime: 5 * 60_000,
   });
@@ -112,7 +149,7 @@ export function tileRunQueryOptions(input: TileRunInput) {
 
 export function tileDriftQueryOptions(boardId: string, tileId: string) {
   return queryOptions({
-    queryKey: [...queryKeys.boards.tiles(boardId), "drift", tileId] as const,
+    queryKey: queryKeys.boards.tileDrift(boardId, tileId),
     gcTime: 0,
     queryFn: ({ signal }) =>
       compareTileDriftFn({ data: { board_id: boardId, tile_id: tileId }, signal }),

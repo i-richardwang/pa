@@ -1,6 +1,8 @@
 import { parseArgs } from "node:util";
+import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { formatKernelReport, validateKernelPackage } from "./kernel_package_validator.ts";
 
+configureProtocolLocale();
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,

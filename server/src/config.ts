@@ -57,6 +57,8 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     webDir: env.PA_WEB_DIR || "web/dist",
     memoryLimit: env.PA_DUCKDB_MEMORY_LIMIT || "1GB",
     threads: positive.optional().parse(env.PA_DUCKDB_THREADS || undefined),
+    queryTimeoutMs: positive.optional().parse(env.PA_QUERY_TIMEOUT_MS || undefined),
+    maxConcurrentQueries: positive.optional().parse(env.PA_QUERY_CONCURRENCY || undefined),
     agent: readAgentConfig(env),
   };
 }

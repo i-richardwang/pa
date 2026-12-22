@@ -4,12 +4,12 @@ import { getErrorMessage } from "#/lib/errors";
 import { EmptyPanel } from "#/ui/kit/empty_panel";
 import { Button } from "#/ui/primitives/button";
 
-export type ErrorBoundaryFallbackProps = {
+type ErrorBoundaryFallbackProps = {
   error: Error;
   reset: () => void;
 };
 
-export type ErrorBoundaryProps = {
+type ErrorBoundaryProps = {
   children: React.ReactNode;
   title?: string;
   description?: string;

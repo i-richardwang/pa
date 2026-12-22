@@ -21,7 +21,7 @@ const badgeVariants = cva(
   },
 );
 
-export interface BadgeProps extends useRender.ComponentProps<"span"> {
+interface BadgeProps extends useRender.ComponentProps<"span"> {
   variant?: VariantProps<typeof badgeVariants>["variant"];
 }
 

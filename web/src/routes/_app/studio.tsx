@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import type { ReactElement } from "react";
+import { useCallback, type ReactElement } from "react";
 import { StudioPage, validateStudioSearch } from "#/features/studio";
 import { studioContextQueryOptions } from "#/queries";
 
@@ -18,7 +18,15 @@ function StudioRoute(): ReactElement {
   return (
     <StudioPage
       onOpenBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
-      onSearchChange={(next) => void navigate({ to: "/studio", search: next, replace: true })}
+      onSearchChange={useCallback(
+        (update) =>
+          void navigate({
+            to: "/studio",
+            search: (current) => update(validateStudioSearch(current)),
+            replace: true,
+          }),
+        [navigate],
+      )}
       search={search}
     />
   );

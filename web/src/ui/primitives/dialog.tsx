@@ -31,6 +31,7 @@ export const dialogViewportVariants = cva(
       variant: {
         form: "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
         stage: "",
+        fullscreen: "grid-rows-1 p-0",
       },
     },
   },
@@ -43,6 +44,8 @@ export const dialogPopupVariants = cva(
     variants: {
       variant: {
         form: "max-w-lg max-sm:max-w-none max-sm:origin-bottom max-sm:rounded-none max-sm:border-t max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4",
+        fullscreen:
+          "row-start-1 h-dvh max-h-dvh w-full rounded-none bg-app-background p-3 overflow-auto sm:p-6",
         stage:
           "max-h-[min(80vh,calc(90vh-4rem))] min-h-[300px] w-[min(100%-2rem,1024px)] max-w-none overflow-hidden md:h-[min(80vh,calc(90vh-4rem))]",
       },

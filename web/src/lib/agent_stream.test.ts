@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { AgentEvent, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { AgentEvent } from "@pa/server/console-protocol";
 import { parseSseFrames, streamAgentTurn } from "./agent_stream";
 import { AppClientError } from "./errors";
 
 const validPayload: CrystalBoxPayload = {
   run_id: "run_1",
+  view_spec: {
+    id: "view_00000000",
+    title: "在职人数",
+    space: "official",
+    metrics: [{ unit_id: "active_headcount", version: "1" }],
+  },
   trust_badge: "certified",
   unit_id: "active_headcount",
   unit_version: "1",
@@ -128,7 +135,7 @@ describe("streamAgentTurn", () => {
     expect(received).toEqual([{ type: "text_delta", delta: "半截内容" }]);
     expect(caught).toBeInstanceOf(AppClientError);
     expect((caught as AppClientError).status).toBe(502);
-    expect((caught as AppClientError).message).toBe("智能体流式连接异常中断，请重试");
+    expect((caught as AppClientError).message).toBe("AI 助手流式连接异常中断，请重试");
   });
 
   test("主动 abort 结束时不会误报 EOF 错误", async () => {
@@ -152,12 +159,12 @@ describe("streamAgentTurn", () => {
   test("非 2xx 响应抛出解析后的 AppClientError", async () => {
     globalThis.fetch = (async () =>
       Response.json(
-        { error: { code: "SERVICE_UNAVAILABLE", message: "未配置内置智能体" } },
+        { error: { code: "SERVICE_UNAVAILABLE", message: "未配置内置AI 助手" } },
         { status: 503 },
       )) as unknown as typeof fetch;
 
     await expect(
       streamAgentTurn({ message: "提问" }, { onEvent: () => undefined }),
-    ).rejects.toMatchObject({ status: 503, message: "未配置内置智能体" });
+    ).rejects.toMatchObject({ status: 503, message: "未配置内置AI 助手" });
   });
 });

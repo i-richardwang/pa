@@ -1,17 +1,6 @@
-import {
-  authErrorMessage,
-  authStatusMessage,
-  type KernelOrgDirectoryView,
-  type OrgScope,
-  type Role,
-} from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
+import { authErrorMessage, authStatusMessage } from "@pa/server/console-protocol";
 import { parseAppErrorPayload } from "#/lib/errors";
-
-export const ROLE_LABELS: Record<Role, string> = {
-  admin: "管理员",
-  analyst: "分析师",
-  viewer: "查看者",
-};
 
 const OAUTH_SCOPE_TITLES: Record<string, string> = {
   mcp: "按你的数据权限使用 PA 分析工具",
@@ -19,12 +8,6 @@ const OAUTH_SCOPE_TITLES: Record<string, string> = {
   openid: "确认你的账号身份",
   profile: "读取账号资料",
   email: "读取邮箱地址",
-};
-
-const SENSITIVE_SCOPE_LABELS: Record<string, string> = {
-  restricted_metrics: "受限指标",
-  restricted_detail: "实名明细",
-  restricted_perf: "绩效数据",
 };
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -89,10 +72,6 @@ export function formatDateTime(iso: string | null | undefined, emptyLabel = "—
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return emptyLabel;
   return DATE_TIME_FORMATTER.format(parsed);
-}
-
-export function formatSensitiveScope(scope: string): string {
-  return SENSITIVE_SCOPE_LABELS[scope] ?? scope;
 }
 
 type OrgScopeSummary =

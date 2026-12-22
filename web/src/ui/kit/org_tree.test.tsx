@@ -197,7 +197,7 @@ describe("OrgTree 9 层部门树", () => {
     await dom.teardown();
   });
 
-  test("支持逐层展开至第 9 层并按层级缩进，收起后隐藏子级", () => {
+  test("支持逐层展开至第 9 层并按层级缩进，收起后隐藏子级", async () => {
     const { OrgTree } = mod;
     const directory = buildNineLevelDirectory();
     const { container } = rtl.render(
@@ -224,9 +224,10 @@ describe("OrgTree 9 层部门树", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "收起第1层部门" }));
     expect(view.queryByText("第2层部门")).toBeNull();
     expect(view.queryByText("第9层部门")).toBeNull();
+    await rtl.act(() => Promise.resolve());
   });
 
-  test("搜索第 9 层部门自动展开完整祖先链，并同步过滤组织列表", () => {
+  test("搜索第 9 层部门自动展开完整祖先链，并同步过滤组织列表", async () => {
     const { OrgTree } = mod;
     const directory = buildNineLevelDirectory();
     const { container } = rtl.render(
@@ -246,9 +247,10 @@ describe("OrgTree 9 层部门树", () => {
     expect(view.getByText("第9层部门")).toBeTruthy();
     expect(view.queryByText("职能支持部")).toBeNull();
     expect(view.getByText("未找到匹配的组织")).toBeTruthy();
+    await rtl.act(() => Promise.resolve());
   });
 
-  test("选择组织与部门、展示已含于上级标记、点击已选标签移除与一键清除", () => {
+  test("选择组织与部门、展示已含于上级标记、点击已选标签移除与一键清除", async () => {
     const { OrgTree } = mod;
     const directory = buildNineLevelDirectory();
 
@@ -276,10 +278,13 @@ describe("OrgTree 9 层部门树", () => {
     expect(view.getByRole("button", { name: "移除部门第1层部门" })).toBeTruthy();
 
     rtl.fireEvent.click(view.getByRole("button", { name: "清除选择" }));
+    await rtl.act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
     expect(view.queryByLabelText("已选范围")).toBeNull();
   });
 
-  test("加载态、空目录与搜索截断分页正常工作", () => {
+  test("加载态、空目录与搜索截断分页正常工作", async () => {
     const { OrgTree } = mod;
     const { container, rerender } = rtl.render(
       <OrgTree isLoading onChange={() => {}} value={{ organizations: [], department_ids: [] }} />,
@@ -320,5 +325,6 @@ describe("OrgTree 9 层部门树", () => {
 
     rtl.fireEvent.change(view.getByLabelText("搜索组织或部门"), { target: { value: "根部门" } });
     expect(view.getByText("最多显示 2 个部门，请细化搜索。")).toBeTruthy();
+    await rtl.act(() => Promise.resolve());
   });
 });

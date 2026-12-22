@@ -1,9 +1,16 @@
-import { classifyPinIntent } from "@pa/kernel/protocol";
-import type { ArtifactView, CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type ArtifactView, classifyPinIntent } from "@pa/server/console-protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { ChevronDownIcon, LockIcon, RefreshCwIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
+import {
+  applySaveIntent,
+  defaultPinForm,
+  PIN_LABELS,
+  type PinForm,
+  saveArtifactInput,
+} from "#/shared/saved_view";
 import {
   Alert,
   AlertTitle,
@@ -27,13 +34,6 @@ import {
   Textarea,
   toastManager,
 } from "#/ui/index";
-import {
-  applySaveIntent,
-  defaultPinForm,
-  PIN_LABELS,
-  type PinForm,
-  saveArtifactInput,
-} from "./studio_model";
 
 type RelativeKind = "latest" | "trailing_3" | "trailing_6" | "trailing_12";
 
@@ -183,7 +183,7 @@ function SaveArtifactForm({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-book text-primary text-xs">更新方式</span>
-              {intent === "custom" ? <Badge>自定义锁钉</Badge> : null}
+              {intent === "custom" ? <Badge>自定义更新规则</Badge> : null}
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               <button
