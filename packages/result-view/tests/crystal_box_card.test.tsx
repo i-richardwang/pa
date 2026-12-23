@@ -1580,6 +1580,65 @@ test("大表按可见文本筛选且隐藏值无法命中", async () => {
   }
 });
 
+test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部行", async () => {
+  const group = (i: number) => `第${String(i).padStart(4, "0")}组`;
+  const long = asTable({
+    ...wide,
+    rows: Array.from({ length: 700 }, (_, i) => ({
+      org_name: { value: group(i + 1) },
+      headcount: { value: 1000 - i },
+    })),
+    overall_row: { headcount: { value: 12345 } },
+  });
+  const { container } = render(<CrystalBoxCard payload={long} />);
+  const drawn = () => container.querySelectorAll("tbody tr:not([data-row-cap])");
+  const notice = () => container.querySelector("tbody tr[data-row-cap]");
+  expect(drawn()).toHaveLength(500);
+  expect(container.querySelector("tbody")!.lastElementChild).toBe(notice());
+  expect(notice()!.textContent).toBe("仅展示前 500 行（共 700 行），可搜索筛选或导出完整 CSV");
+  expect(container.querySelector("tfoot")?.textContent).toContain("12,345");
+  expect(container.querySelector("tbody")!.textContent).not.toContain(group(600));
+  await type(labelled(container, "筛选表内数据"), group(600));
+  expect(Array.from(drawn(), (row) => row.textContent)).toEqual([
+    expect.stringContaining(group(600)),
+  ]);
+  expect(notice()).toBeNull();
+});
+
+test("对比明细只画前 500 项差值并说明总数，整体差值始终在列", async () => {
+  const entry = {
+    measure_key: "headcount",
+    measure_title: "在职人数",
+    reference_value: 1,
+    current_value: 2,
+    diff: 1,
+    pct_change: 1,
+  };
+  const comparison: QueryComparison = {
+    kind: "mom",
+    current_label: "2026-10",
+    reference_label: "2026-09",
+    formula: "current - reference",
+    reference_clock: { kind: "latest" },
+    reference_run_id: "ref",
+    reference_row_count: 501,
+    comparable: true,
+    suppressed_delta_count: 0,
+    overall_delta: [{ ...entry, key_values: {} }],
+    deltas: Array.from({ length: 501 }, (_, i) => ({
+      ...entry,
+      key_values: { org_name: `分组 ${i}` },
+    })),
+  };
+  const { container } = render(<CrystalBoxCard payload={{ ...wide, comparison }} />);
+  const panel = container.querySelector('[data-comparison="mom"]')!;
+  await click(panel.querySelector("button")!);
+  expect(panel.querySelectorAll("[data-delta]")).toHaveLength(501);
+  expect(panel.querySelector("[data-row-cap]")!.textContent).toBe(
+    "仅展示前 500 项差值（共 501 项）。",
+  );
+});
+
 test("全屏只切换同一节点的布局：视图、表内筛选与列头排序都留在原处，Esc 逐层退出", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={wide} host={host} />);

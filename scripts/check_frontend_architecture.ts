@@ -30,6 +30,7 @@ const PROTOCOL_ROUTE_FILES = new Set([
   "web/src/routes/[.]well-known.$.ts",
   "web/src/routes/api.auth.$.ts",
   "web/src/routes/api.agent.$.ts",
+  "web/src/routes/api.exports.$ticket.ts",
 ]);
 
 type WebLayer =

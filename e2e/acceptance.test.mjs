@@ -43,6 +43,7 @@ const MODEL_TOOLS = [
   "board",
   "catalog",
   "certify_metric",
+  "create_export",
   "define_metric",
   "explain",
   "lookup",
@@ -1607,6 +1608,7 @@ async function verifyMcpAndWidget(
   slicesCall,
   controlsCall,
   attributionCall,
+  exportCall,
 ) {
   let sliceCall = slicesCall;
   const anonymous = await fetch(`${baseURL}/mcp`, {
@@ -1673,11 +1675,14 @@ async function verifyMcpAndWidget(
   const comparison = shown.result._meta.payload.comparison;
   assert.equal(comparison.kind, "mom");
   assert.ok(comparison.deltas.length);
-  assert.equal(
-    silent.result.structuredContent.comparison.reference_run_id,
-    comparison.reference_run_id,
-  );
-  assert.equal("measure_title" in silent.result.structuredContent.comparison.deltas[0], false);
+  // A model reads each difference beside its row, not in a list of its own.
+  const read = silent.result.structuredContent;
+  assert.equal("deltas" in read.comparison, false);
+  assert.equal(read.comparison.reference_run_id, comparison.reference_run_id);
+  const [delta] = comparison.deltas;
+  assert.equal(read.rows[0][`${delta.measure_key}__reference`], delta.reference_value);
+  assert.equal(read.rows[0][`${delta.measure_key}__delta`], delta.diff);
+  assert.deepEqual([read.truncated, read.console_url], [false, undefined]);
   const widgetToken = shown.result._meta?.widget_token;
   assert.equal(shown.result._meta.payload.run_id, runId);
   assert.ok(
@@ -1700,6 +1705,25 @@ async function verifyMcpAndWidget(
     arguments: { run_id: runId },
   });
   assert.equal(exportNoToken.result?.isError, true, "export_csv without widget_token must fail");
+  assert.match(exportNoToken.result.content[0].text, /create_export/);
+
+  // A model with a shell gets a link that needs no session, works once and survives a probe.
+  const ticket = (
+    await exportCall("tools/call", { name: "create_export", arguments: { run_id: runId } })
+  ).result.structuredContent;
+  assert.ok(ticket.download_url.startsWith(`${baseURL}/api/exports/`));
+  const probe = await fetch(ticket.download_url, { method: "HEAD", redirect: "manual" });
+  assert.equal(probe.status, 405);
+  const prefetch = await fetch(ticket.download_url, { headers: { "Sec-Purpose": "prefetch" } });
+  assert.equal(prefetch.status, 403);
+  const file = await fetch(ticket.download_url, { redirect: "manual" });
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get("cache-control"), "no-store");
+  assert.equal(file.headers.get("x-robots-tag"), "noindex");
+  assert.match(file.headers.get("content-disposition"), /^attachment; .*filename\*=UTF-8''/);
+  const [header] = (await file.text()).split("\r\n");
+  assert.equal(header, ticket.columns.map((c) => c.title).join(","));
+  assert.equal((await fetch(ticket.download_url, { redirect: "manual" })).status, 404);
 
   const rerunNoToken = await mcpCall("tools/call", {
     name: "rerun_card",
@@ -2151,13 +2175,17 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
     title: "编制计划版本核验",
   });
   const v2 = await publishRevisedVintage(publication);
-  const current = await call("query", { from: snapshot.view_id, compare_to: "latest" });
+  const current = await call("query", {
+    from: snapshot.view_id,
+    compare_to: "latest",
+  });
   assert.equal(current.publication_version, v2);
   assert.equal(current.comparison.reference_publication_version, plan.publication_version);
-  const delta = current.comparison.deltas.find(
-    (d) => d.measure_key === "planned_headcount" && d.key_values.department_name === "工程研发",
+  const row = current.rows.find((r) => r.department_name === "工程研发");
+  assert.deepEqual(
+    [row.planned_headcount, row.planned_headcount__reference, row.planned_headcount__delta],
+    [647, 637, 10],
   );
-  assert.deepEqual([delta.current_value, delta.reference_value, delta.diff], [647, 637, 10]);
   await call("save_view", { action: "archive", view_id: snapshot.view_id });
 
   await page.goto(`/boards/${report.id}`);
@@ -2296,6 +2324,7 @@ async function main() {
     const sliceKey = cli("issue_key", adminEmail, "acceptance-widget-slices").trim();
     const controlsKey = cli("issue_key", adminEmail, "acceptance-widget-controls").trim();
     const attributionKey = cli("issue_key", adminEmail, "acceptance-widget-attribution").trim();
+    const exportKey = cli("issue_key", adminEmail, "acceptance-export").trim();
     const driftKey = cli("issue_key", adminEmail, "acceptance-drift").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
@@ -2403,6 +2432,7 @@ async function main() {
       await mcpClient(baseURL, sliceKey),
       await mcpClient(baseURL, controlsKey),
       await mcpClient(baseURL, attributionKey),
+      await mcpClient(baseURL, exportKey),
     );
     console.log(
       "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting, widget token relay & attribution",

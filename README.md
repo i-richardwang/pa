@@ -55,7 +55,7 @@ node --env-file=.env web/serve.js
 | `server/src/agent` | 内置 AI 助手：使用内核模型工具与指令，另有一个向用户追问的交互工具。指令、工具与展示卡片的方式和 MCP 相同。轮次在后台运行，写操作形成待确认的提案 |
 | `server/src/platform` | 各服务共用的底层约定：主体与组织授权、组织目录、敏感域授予规则、审计接口、包内路径约束与平台错误 |
 | `server/src/core` | 账户与 OAuth、成员授权、API Key 与业务术语 |
-| `server/src/interfaces` | `/mcp`、`/api/agent/`、OAuth 与探针协议处理器。`POST /api/agent/turns` 发起轮次，`GET …/turns/:id/stream` 以 SSE 跟随并按事件编号续读，`POST …/turns/:id/cancel` 停止 |
+| `server/src/interfaces` | `/mcp`、`/api/agent/`、`/api/exports/`、OAuth 与探针协议处理器。`POST /api/agent/turns` 发起轮次，`GET …/turns/:id/stream` 以 SSE 跟随并按事件编号续读，`POST …/turns/:id/cancel` 停止 |
 | `server/src/storage` | SQLite 连接、事务单元与顺序迁移 |
 | `server/src/cli` | 创建账户、签发密钥、校验语义包与写入 Demo 看板的命令 |
 
@@ -84,7 +84,7 @@ docker compose ps
 
 在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
 
-模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，也可用 `recipe` 直接计算未登记的配方，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 创建个人指标，`save_view` 保存或归档视图，并把其中未登记的配方登记为个人指标。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
+模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，也可用 `recipe` 直接计算未登记的配方，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 创建个人指标，`save_view` 保存或归档视图，并把其中未登记的配方登记为个人指标，`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 
 ## 语义包
 

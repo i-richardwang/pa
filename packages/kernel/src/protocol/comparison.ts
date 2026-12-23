@@ -1,4 +1,5 @@
 import type { AlignedComparison, CrystalBoxPayload, QueryComparison } from "./card.ts";
+import { periodText } from "./period.ts";
 import type { KernelRow, QuantityKind, Scalar } from "./types.ts";
 export const QUANTITY_LABEL: Record<QuantityKind, string> = {
   stock: "存量",
@@ -60,6 +61,25 @@ function capped({ rows, view_spec: { limit } }: CrystalBoxPayload): boolean {
     shown.set(clock, count);
     return count >= limit;
   });
+}
+
+/** A longer side of a comparison is named by its part in it. */
+const MAX_SIDE_LABEL = 14;
+
+/** What the columns of either side of a comparison are headed by. */
+export function comparisonSides({
+  kind,
+  current_label,
+  reference_label,
+}: Pick<QueryComparison, "kind" | "current_label" | "reference_label">) {
+  const short = (label: string, otherwise: string) => {
+    const text = periodText(label);
+    return [...text].length <= MAX_SIDE_LABEL ? text : otherwise;
+  };
+  return {
+    current: short(current_label, "当前"),
+    reference: kind === "baseline" ? "官方" : short(reference_label, "对照"),
+  };
 }
 
 type ComparisonGaps = Pick<

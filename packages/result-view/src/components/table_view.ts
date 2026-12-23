@@ -50,6 +50,8 @@ function defaultSort(payload: CrystalBoxPayload): { sort: Sort; applied: boolean
 }
 
 const NOTICE_MS = 2000;
+/** Rows a table draws; its search and sort still cover all of them. */
+export const MAX_RENDERED_ROWS = 500;
 /** Rows a reader takes in at a glance; a longer table can be searched. */
 const SEARCHABLE_ROWS = 15;
 

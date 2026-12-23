@@ -37,6 +37,8 @@ export interface OpenCard extends Admission {
   live: RequestContext;
   /** The run predates the live publication. */
   stale: boolean;
+  /** The graph of the run a comparison is held against, whose values the card shows too. */
+  referenceChecked?: CheckedGraph;
 }
 
 interface OpenOptions {
@@ -117,15 +119,17 @@ export class CardAccess {
     const card = this.store.getRun(principal, cardId);
     const live = given ?? (await this.contexts.live(principal));
     const admission = await this.admit(principal, card, live.pkg, fallbackToCurrent);
-    if (card.reference_run_id)
-      await this.admit(
-        principal,
-        this.store.getRun(principal, card.reference_run_id),
-        live.pkg,
-        true,
-      );
+    const reference = card.reference_run_id
+      ? await this.admit(
+          principal,
+          this.store.getRun(principal, card.reference_run_id),
+          live.pkg,
+          true,
+        )
+      : undefined;
     return {
       ...admission,
+      ...(reference && { referenceChecked: reference.checked }),
       live,
       stale: card.publication_version !== live.pkg.manifest.vintage,
     };

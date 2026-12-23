@@ -16,7 +16,7 @@ import {
 import { isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import { describeKernelError, kernelErrors } from "./errors.ts";
+import { type DescribedKernelError, describeKernelError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import { DEFAULT_RUN_TTL_MS } from "./inputs.ts";
 import {
@@ -40,6 +40,25 @@ const SCOPES = [
 ] as const;
 type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "这张卡片已过期，请在对话里重新查询";
+
+/** The refusal of a card tool: a card is told its token ran out, a model which tool is its own. */
+function cardToolRefusal(tool: string, token: unknown): DescribedKernelError {
+  if (typeof token === "string" && token.trim())
+    return describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
+  const message =
+    tool === "export_csv"
+      ? "该工具仅供卡片界面使用；如需在对话中导出完整 CSV 文件，请调用 create_export。"
+      : "该工具仅供卡片界面使用，请勿直接调用。";
+  return {
+    ...describeKernelError(kernelErrors.forbidden(message)),
+    // Nothing the caller may not see was asked for, so the advice to check permissions is wrong.
+    disposition: "retry_with_fix",
+    next_action:
+      tool === "export_csv"
+        ? "请改用 create_export 并传入同一 run_id。"
+        : "请改用 query、explain 等模型工具完成同样的分析。",
+  };
+}
 
 /** Derives a process-stable MCP widget capability secret from `authSecret`, or random in open mode. */
 export function deriveWidgetSecret(authSecret?: string): string {
@@ -206,7 +225,7 @@ export function createKernelMcpServer(
             : {};
         const runId = typeof rest.run_id === "string" ? rest.run_id : "";
         if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
-          const error = describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
+          const error = cardToolRefusal(tool.name, token);
           return reply(
             await auditTool(kernel, principal, envelope, tool.name, async () => ({
               ok: false,

@@ -10,9 +10,10 @@ import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
 import { createPlatformServices } from "./core/services.ts";
 import { writeBriefBoard } from "./kernel/brief_board.ts";
 import { KernelBoardService } from "./kernel/boards.ts";
+import { ExportTicketStore } from "./kernel/export_tickets.ts";
 import { deriveWidgetSecret } from "./kernel/mcp.ts";
 import { KernelService } from "./kernel/service.ts";
-import { sharedToolSurface } from "./kernel/tools.ts";
+import { type ExportDeps, sharedToolSurface } from "./kernel/tools.ts";
 import { migrateDatabase } from "./storage/migrator.ts";
 import { openSqlite } from "./storage/sqlite.ts";
 
@@ -52,12 +53,13 @@ export async function openRuntime(config: Config = readConfig()) {
     kernel = live;
 
     const governance = live.catalog.governance();
-    const platforms = createPlatformServices(db, governance, accounts, live.audit);
+    const exports: ExportDeps = { baseUrl: config.baseUrl, tickets: new ExportTicketStore() };
+    const platforms = createPlatformServices(db, governance, accounts, live.audit, exports.tickets);
     const boards = new KernelBoardService({ db, kernel: live });
     const identity = createAuthentication(config, db, governance, accounts?.auth);
     if (config.agent)
       agent = new KernelAgentService({
-        surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms }),
+        surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms, exports }),
         provider: createOpenAiCompatibleProvider(config.agent),
         db,
         agentContext: (p) => live.cards.agentContext(p),
@@ -73,6 +75,7 @@ export async function openRuntime(config: Config = readConfig()) {
       kernel: live,
       widgetSecret: deriveWidgetSecret(config.authSecret),
       boards,
+      exports,
       agent,
       auth: accounts?.auth,
       identity,

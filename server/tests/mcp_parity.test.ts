@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { localAdmin } from "../src/core/auth.ts";
+import { ExportTicketStore } from "../src/kernel/export_tickets.ts";
 import { createKernelMcpServer } from "../src/kernel/mcp.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { withKernel } from "./kernel_fixture.ts";
@@ -31,7 +32,8 @@ async function connect(server: ReturnType<typeof createKernelMcpServer>) {
 
 test("an external MCP host gets the built-in agent's instructions, tools, schemas and results", () =>
   withKernel(async ({ service, webDir }) => {
-    const deps = { kernel: service };
+    const exports = { baseUrl: "https://pa.example", tickets: new ExportTicketStore() };
+    const deps = { kernel: service, exports };
     const principal = localAdmin;
     const surface = createKernelToolSurface(deps);
     const server = createKernelMcpServer(principal, deps, { authenticated: false, webDir });
@@ -62,22 +64,36 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
         assert.deepEqual(schema, expected, name);
       }
 
-      const input = { metrics: ["headcount_by_org"], clock: "2026-10" };
-      for (const present of [true, false]) {
-        const args = { ...input, present };
+      // Each execution is a run and a ticket of its own; everything else a model reads is the same.
+      const read = (text: string) =>
+        text
+          .replace(/run_[0-9a-zA-Z_-]+/g, "run")
+          .replace(/exports\/[\w-]+/g, "exports/ticket")
+          .replace(/"expires_at":"[^"]+"/g, "expires_at");
+      const both = async (name: string, args: Record<string, unknown>) => {
         const outcome = await own
-          .find(({ name }) => name === "query")!
+          .find((tool) => tool.name === name)!
           .execute(principal, args, { channel: "agent" });
-        assert.ok(outcome.ok);
-        const reply = (await request("tools/call", { name: "query", arguments: args })) as {
+        assert.ok(outcome.ok, JSON.stringify(outcome));
+        const reply = (await request("tools/call", { name, arguments: args })) as {
           isError?: boolean;
           content: { type: string; text: string }[];
+          structuredContent: Record<string, unknown>;
         };
         assert.notEqual(reply.isError, true);
-        // Each execution is a run of its own; everything else a model reads is the same.
-        const read = (text: string) => text.replace(/run_[0-9a-zA-Z_-]+/g, "run");
         assert.equal(read(reply.content[0]!.text), read(outcome.text));
-      }
+        assert.equal(read(JSON.stringify(reply.structuredContent)), read(outcome.text));
+        return outcome.structured;
+      };
+      const input = { metrics: ["headcount_by_org"], clock: "2026-10" };
+      await both("query", { ...input, present: true });
+      await both("query", { ...input, present: false });
+      const compared = await both("query", { ...input, compare_to: "mom" });
+      const { columns } = await both("create_export", { run_id: compared.run_id });
+      assert.deepEqual(
+        (columns as { key: string }[]).map(({ key }) => key),
+        (compared.columns as { key: string }[]).map(({ key }) => key),
+      );
     } finally {
       await server.close();
     }

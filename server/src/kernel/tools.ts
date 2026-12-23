@@ -27,8 +27,15 @@ import { type CatalogDeps, catalogInput, catalogSize, lookupInput } from "./cata
 import { defineInput } from "./metric_definition.ts";
 import type { KernelBoardService } from "./boards.ts";
 import type { KernelService } from "./service.ts";
-import { formatAttributionForAgent, formatQueryForAgent } from "./agent_format.ts";
+import {
+  compactComparisonForAgent,
+  compactRow,
+  formatAttributionForAgent,
+  formatQueryForAgent,
+} from "./agent_format.ts";
 import { boardInput, manageBoard } from "./board_actions.ts";
+import { SUPPRESSED_MARK } from "./card_actions.ts";
+import { EXPORT_TICKET_TTL_MS, type ExportTicketStore } from "./export_tickets.ts";
 import {
   previewBoard,
   previewCertification,
@@ -38,7 +45,7 @@ import {
 } from "./write_previews.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "需要字段、配方、视图、看板或运行步骤时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "需要字段、配方、视图、看板或运行步骤时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -70,6 +77,8 @@ export type KernelToolOutcome =
       ok: true;
       structured: Record<string, unknown>;
       text: string;
+      /** What storage keeps in place of a `text` that holds a short-lived credential. */
+      persistedText?: string;
       /** The card the call shows, with what its controls may offer its viewer. */
       card?: { payload: CardPayload; context?: CardHostContext };
       /** What an open card asked for besides a card. */
@@ -133,9 +142,27 @@ const queryOutput = z.looseObject({
   publication_version: z.string(),
   columns: z.array(jsonObject),
   rows: z.array(jsonObject),
+  returned_rows: z.number(),
   total_rows: z.number(),
   truncated: z.boolean(),
+  truncation_reason: z.enum(["row_limit", "size_limit"]).optional(),
+  truncation_note: z.string().optional(),
+  console_url: z.string().optional(),
   can_drilldown: z.boolean(),
+});
+const exportOutput = z.looseObject({
+  ok: z.literal(true),
+  run_id: z.string(),
+  download_url: z.string(),
+  expires_at: z.string(),
+  expires_in_seconds: z.number(),
+  single_use: z.literal(true),
+  filename: z.string(),
+  row_count: z.number(),
+  columns: z.array(jsonObject),
+  overall_row: jsonObject.optional(),
+  comparison: jsonObject.optional(),
+  notes: z.array(z.string()),
 });
 const explainOutput = z.looseObject({
   ok: z.literal(true),
@@ -289,14 +316,34 @@ export function auditTool(
   );
 }
 
+/** Where one-time downloads are served and what holds their tickets. */
+export interface ExportDeps {
+  /** The configured public address, never one a request names. */
+  baseUrl: string;
+  tickets: ExportTicketStore;
+}
+
+const EXPORT_NOTES = [
+  "链接 10 分钟内有效、仅可下载一次，请勿转发他人。",
+  `“${SUPPRESSED_MARK}”表示受最小样本量保护而隐藏，不是 0 也不是空值，勿直接转为 0 求和。`,
+  "以 = + - @ 开头的文本单元格带有防 Excel 公式注入的 ' 前缀。",
+  "维度编码列建议按字符串读取（如 dtype=str），避免丢失前导零。",
+];
+const RATE_NOTE =
+  "quantity 为 rate 的列都是小数原值：比率与变化率的 0.01 即 1%，比率差值的 0.01 即 1 个百分点。";
+const BLANK_COMPARISON_NOTE =
+  "对比列留空表示没有可计算的结果（数值受保护、仅一侧有该分组，或参照为零、为空），不是 0。";
+const UNSAVED_LINK = "（一次性下载链接未持久保存，如需下载请重新调用 create_export）";
+
 /** The single tool membrane over `KernelService`; transports and agents only map it. */
 export interface SurfaceDeps {
   kernel: KernelService;
   boards?: KernelBoardService;
   terms?: CatalogDeps["terms"];
+  exports?: ExportDeps;
 }
 export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
-  const { kernel: service, boards } = deps;
+  const { kernel: service, boards, exports } = deps;
   const defineTool = toolDefiner(service);
   const modelTools: KernelTool[] = [
     defineTool({
@@ -353,7 +400,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。模型内联最多 200 行。",
+        "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
       visibility: "model",
       effects: ["read"],
       inputSchema: queryInput,
@@ -370,6 +417,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
         if (!result.ok) return diagnosed(result.diagnostics);
         const structured = formatQueryForAgent(result.payload, {
           card_presented: present,
+          baseUrl: exports?.baseUrl,
         });
         return {
           ok: true,
@@ -379,6 +427,64 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
         };
       },
     }),
+    ...(exports
+      ? [
+          defineTool({
+            name: "create_export",
+            title: "生成 CSV 下载链接",
+            description:
+              "为指定 run_id 的完整聚合结果签发一次性 CSV 下载链接（10 分钟内有效，下载一次即作废）。仅当你具备本地命令或脚本执行环境需落盘分析时调用；无本地执行环境时，请引导用户通过结果卡片或控制台导出。",
+            visibility: "model",
+            effects: ["read"],
+            inputSchema: runIdArgs,
+            outputSchema: exportOutput,
+            run: async (p, { run_id }, envelope) => {
+              const prepared = await service.queries.prepareExport(p, run_id, envelope);
+              const { payload, filename, columns } = prepared;
+              const { ticket, expiresAt } = exports.tickets.issue({
+                userId: p.userId,
+                runId: run_id,
+                channel: envelope.channel ?? "mcp",
+              });
+              const { comparison, overall_row } = payload;
+              const result = {
+                ok: true,
+                run_id,
+                download_url: `${exports.baseUrl}/api/exports/${ticket}`,
+                expires_at: new Date(expiresAt).toISOString(),
+                expires_in_seconds: Math.round(EXPORT_TICKET_TTL_MS / 1000),
+                single_use: true,
+                filename,
+                row_count: payload.rows.length,
+                encoding: "utf-8-sig",
+                suppressed_mark: SUPPRESSED_MARK,
+                suppressed_cell_count: payload.meta.suppressed_cell_count,
+                columns: columns.map(({ key, title, role, scalar, quantity }) => ({
+                  key,
+                  title,
+                  role,
+                  scalar,
+                  ...(quantity && { quantity }),
+                })),
+                ...(overall_row && { overall_row: compactRow(overall_row, payload.columns) }),
+                ...(comparison && {
+                  comparison: compactComparisonForAgent(comparison, payload.columns),
+                }),
+                notes: [
+                  ...EXPORT_NOTES,
+                  ...(columns.some((c) => c.quantity === "rate") ? [RATE_NOTE] : []),
+                  ...(columns.length > payload.columns.length ? [BLANK_COMPARISON_NOTE] : []),
+                ],
+              };
+              return {
+                ...replied(result),
+                persistedText: JSON.stringify({ ...result, download_url: UNSAVED_LINK }),
+                referencedRuns: [run_id],
+              };
+            },
+          }),
+        ]
+      : []),
     defineTool({
       name: "explain",
       title: "归因拆解",
@@ -583,12 +689,16 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
   };
 }
 
-const shared = new WeakMap<KernelService, CatalogDeps & { surface: KernelToolSurface }>();
+const shared = new WeakMap<
+  KernelService,
+  Omit<SurfaceDeps, "kernel"> & { surface: KernelToolSurface }
+>();
 export function sharedToolSurface(deps: SurfaceDeps) {
-  const { kernel, boards, terms } = deps;
+  const { kernel, boards, terms, exports } = deps;
   const hit = shared.get(kernel);
-  if (hit && hit.boards === boards && hit.terms === terms) return hit.surface;
+  if (hit && hit.boards === boards && hit.terms === terms && hit.exports === exports)
+    return hit.surface;
   const surface = createKernelToolSurface(deps);
-  shared.set(kernel, { surface, boards, terms });
+  shared.set(kernel, { surface, boards, terms, exports });
   return surface;
 }
