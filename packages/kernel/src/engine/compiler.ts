@@ -95,6 +95,8 @@ export function orderColumnSql(
 
 /** Window functions whose value is one other row's. */
 const COPIES_ONE_ROW = new Set(["lag", "lead", "first_value", "last_value"]);
+/** Window functions that treat tied rows alike, whatever their frame. */
+const KEEPS_TIES = new Set(["rank", "dense_rank"]);
 const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
 const CLOCK_START = "__clock_start";
@@ -415,6 +417,32 @@ class GraphCompiler {
     ];
   }
 
+  /**
+   * `order` with its ties broken by the other columns of the input, so the row a dedupe keeps or a
+   * window reads never follows the physical row order. A tiebreaker is a read the check did not
+   * account for, so one that would need a sensitivity grant, touch cropped organizations or carry
+   * another individual's value takes no part; nor does a pseudonym, whose order changes every run.
+   */
+  private untied(c: CheckedNode, partition: string[], order: OrderSpec[]): OrderSpec[] {
+    const input = c.input_types[0]!;
+    const placed = new Set([...partition, ...order.map((o) => o.column)]);
+    if (input.unique_keys.some((key) => key.every((column) => placed.has(column)))) return order;
+    const breaks = Object.entries(input.columns).filter(
+      ([column, type]) =>
+        !placed.has(column) &&
+        type.identity?.class !== "join_only_pseudonym" &&
+        !type.scope_tag &&
+        !type.guard_taint?.cross_entity &&
+        type.sensitivity.every((tag) => c.type.sensitivity.includes(tag)),
+    );
+    return [
+      ...order,
+      ...breaks
+        .map(([column]): OrderSpec => ({ column, direction: "asc" }))
+        .toSorted((a, b) => (a.column < b.column ? -1 : 1)),
+    ];
+  }
+
   private partition(cols: string[], alias: string, clocked: boolean): string {
     const all = [...(clocked ? [CLOCK_POINT] : []), ...cols.filter((c) => c !== CLOCK_POINT)];
     return all.length
@@ -556,14 +584,14 @@ class GraphCompiler {
     const ranked = node.order_by.map((o) =>
       last ? { ...o, direction: OPPOSITE[o.direction] } : o,
     );
-    const order = ranked.length ? ` ORDER BY ${this.order(ranked, c.input_types[0]!, "i")}` : "";
-    return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (${this.partition(node.partition_by, "i", c.type.clocked)}${order}) = 1`;
+    const order = this.order(this.untied(c, node.partition_by, ranked), c.input_types[0]!, "i");
+    return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (${this.partition(node.partition_by, "i", c.type.clocked)} ORDER BY ${order}) = 1`;
   }
 
   window(c: CheckedNode, node: WindowNode): string {
     const input = c.input_types[0]!;
     const part = this.partition(node.partition_by, "i", c.type.clocked);
-    const order = node.order_by.length ? ` ORDER BY ${this.order(node.order_by, input, "i")}` : "";
+    const untied = this.untied(c, node.partition_by, node.order_by);
     const cols = Object.entries(node.functions).flatMap(([name, w]) => {
       const col = w.column ? `i.${quoteIdent(w.column)}` : "";
       const copy = (arg: string) =>
@@ -576,6 +604,14 @@ class GraphCompiler {
           : frameKind === "partition"
             ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
             : "";
+      // Without a frame an ordered aggregate reads tied rows together, so only row-exact reads break ties.
+      const exact =
+        w.fn === "row_number" ||
+        COPIES_ONE_ROW.has(w.fn) ||
+        (frameKind === "running" && !KEEPS_TIES.has(w.fn));
+      const order = node.order_by.length
+        ? ` ORDER BY ${this.order(exact ? untied : node.order_by, input, "i")}`
+        : "";
       const over = ` OVER (${part}${order}${frame})`;
       const value =
         w.fn === "min" || w.fn === "max"

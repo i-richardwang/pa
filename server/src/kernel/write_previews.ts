@@ -115,6 +115,8 @@ export async function previewBoard(
       tiles.push(view.title);
     } else tiles.push("文字说明");
   }
+  // A view is run again for each viewer; text is not, so whoever approves it answers for its reach.
+  const sharesText = visibility === "shared" && (!board || input.tiles?.some((t) => t.markdown));
   return {
     title: board ? `向看板「${board.title}」添加 ${tiles.length} 项` : `新建看板「${input.title}」`,
     details: [
@@ -122,6 +124,12 @@ export async function previewBoard(
       ...detail("谁能看", VISIBILITY[visibility]),
       ...detail("说明", input.description),
       ...detail("内容", tiles.join("、")),
+      ...(sharesText
+        ? detail(
+            "注意",
+            "看板中的文字会按原文向所有查看者展示，不会按查看者的组织或敏感域权限重新裁剪，请确认不含越权数据。",
+          )
+        : []),
     ],
   };
 }

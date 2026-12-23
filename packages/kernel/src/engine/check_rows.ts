@@ -213,6 +213,8 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
 
 export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
+  if (!node.order_by.length)
+    fail("GRAPH_INVALID", "去重（dedupe）需要 order_by", "补充排序字段以确定保留哪一行");
   const use = newUse();
   for (const c of node.partition_by) lookup(fail, input, c, true, use);
   for (const o of node.order_by) lookup(fail, input, o.column, false, use);
@@ -235,7 +237,7 @@ export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): No
 }
 
 const RANKING_WINDOW = new Set(["row_number", "rank", "dense_rank"]);
-const ORDERED_WINDOW = new Set([...RANKING_WINDOW, "lag", "lead"]);
+const ORDERED_WINDOW = new Set([...RANKING_WINDOW, "lag", "lead", "first_value", "last_value"]);
 const NUMERIC_WINDOW = new Set([...RANKING_WINDOW, "count", "sum", "avg"]);
 /** Values of another row (or of the whole partition) copied onto each row. */
 const COPYING_WINDOW = new Set(["lag", "lead", "first_value", "last_value", "min", "max"]);

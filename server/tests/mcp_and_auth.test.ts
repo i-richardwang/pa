@@ -4,18 +4,26 @@ import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { unlink } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
 import type { AgentModelProvider } from "../src/agent/index.ts";
 import { readConfig } from "../src/config.ts";
-import { type Accounts, localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
+import {
+  type Accounts,
+  API_KEY_RATE_LIMIT_MAX,
+  API_KEY_RATE_LIMIT_WINDOW_MS,
+  localAdmin,
+  openAuth,
+  resolvePrincipalFromUser,
+} from "../src/core/auth.ts";
 import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
 import { ExportTicketStore } from "../src/kernel/export_tickets.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { AgentEvent } from "../src/protocol/index.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { agentFor, call as callTool, say, scripted, untilAborted } from "./agent_fixture.ts";
 import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
@@ -111,7 +119,7 @@ async function fixture(
             log: (_level, message, ...args) => {
               if (
                 message === "Failed to validate API key:" &&
-                args[0]?.body?.code === "INVALID_API_KEY"
+                ["INVALID_API_KEY", "RATE_LIMITED"].includes(args[0]?.body?.code)
               )
                 return;
               authErrors.push(message);
@@ -809,6 +817,111 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
     );
   });
 });
+
+type KeyLimit = {
+  rateLimitTimeWindow: number;
+  rateLimitMax: number;
+  requestCount: number;
+  lastRequest: string | null;
+};
+/** Keys of one administrator, with their stored limits and the status `/mcp` answers them with. */
+async function limitedKeys({ base, services, accounts }: Harness) {
+  const { db } = accounts!;
+  const { id } = await services.users.create(localAdmin, {
+    name: "Fixture",
+    email: "fixture@example.com",
+    password: randomBytes(18).toString("base64url"),
+    role: "admin",
+    orgScope: { kind: "all" },
+  });
+  const owner = { ...localAdmin, userId: id };
+  return {
+    db,
+    issue: (name: string) => services.keys.create(owner, { name }),
+    limit: (key: { id: string }): KeyLimit => ({
+      ...(db
+        .prepare(
+          "SELECT rateLimitTimeWindow, rateLimitMax, requestCount, lastRequest FROM apikey WHERE id = ?",
+        )
+        .get(key.id) as KeyLimit),
+    }),
+    setLimit: (key: { id: string }, limit: KeyLimit) =>
+      db
+        .prepare(
+          "UPDATE apikey SET rateLimitTimeWindow = ?, rateLimitMax = ?, requestCount = ?, lastRequest = ? WHERE id = ?",
+        )
+        .run(
+          limit.rateLimitTimeWindow,
+          limit.rateLimitMax,
+          limit.requestCount,
+          limit.lastRequest,
+          key.id,
+        ),
+    async calls(key: { key: string }, count: number) {
+      const statuses: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const response = await rpc(base, "tools/list", {}, key.key);
+        await response.text();
+        statuses.push(response.status);
+      }
+      return statuses;
+    },
+  };
+}
+
+test("an API key carries an agent's many calls and takes the service's own limit", () =>
+  fixture({ secure: true }, async (harness) => {
+    const { issue, limit, calls } = await limitedKeys(harness);
+    const key = await issue("Agent");
+    assert.deepEqual(await calls(key, 15), Array(15).fill(200));
+    const { lastRequest, ...stored } = limit(key);
+    assert.ok(lastRequest);
+    assert.deepEqual(stored, {
+      rateLimitTimeWindow: API_KEY_RATE_LIMIT_WINDOW_MS,
+      rateLimitMax: API_KEY_RATE_LIMIT_MAX,
+      requestCount: 15,
+    });
+  }));
+
+test("auth migration 0002 frees keys locked by the plugin's default and leaves chosen limits alone", () =>
+  fixture({ secure: true }, async (harness) => {
+    const { db, issue, limit, setLimit, calls } = await limitedKeys(harness);
+    const [legacy, custom, daily] = [
+      await issue("Legacy"),
+      await issue("Custom"),
+      await issue("Daily"),
+    ];
+    const used = { requestCount: 10, lastRequest: new Date().toISOString() };
+    const day = 86_400_000;
+    setLimit(legacy, { rateLimitTimeWindow: day, rateLimitMax: 10, ...used });
+    const chosen = { rateLimitTimeWindow: 300_000, rateLimitMax: 50, ...used };
+    setLimit(custom, chosen);
+    const perDay = { rateLimitTimeWindow: day, rateLimitMax: 1000, ...used };
+    setLimit(daily, perDay);
+    assert.deepEqual(await calls(legacy, 1), [429]);
+
+    db.prepare("DELETE FROM schema_migrations WHERE version = 2").run();
+    assert.deepEqual(await migrateDatabase(db, resolve("server/src/storage/auth_migrations")), [2]);
+    assert.deepEqual(limit(legacy), {
+      rateLimitTimeWindow: API_KEY_RATE_LIMIT_WINDOW_MS,
+      rateLimitMax: API_KEY_RATE_LIMIT_MAX,
+      requestCount: 0,
+      lastRequest: null,
+    });
+    assert.deepEqual([limit(custom), limit(daily)], [chosen, perDay]);
+    assert.deepEqual(await calls(legacy, 15), Array(15).fill(200));
+  }));
+
+test("a key past its limit is refused until it has been idle for its window", () =>
+  fixture({ secure: true }, async (harness) => {
+    const { issue, limit, setLimit, calls } = await limitedKeys(harness);
+    const key = await issue("Capped");
+    setLimit(key, { ...limit(key), rateLimitMax: 3 });
+    assert.deepEqual(await calls(key, 5), [200, 200, 200, 429, 429]);
+    const idle = new Date(Date.now() - API_KEY_RATE_LIMIT_WINDOW_MS - 1000).toISOString();
+    setLimit(key, { ...limit(key), lastRequest: idle });
+    assert.deepEqual(await calls(key, 4), [200, 200, 200, 429]);
+  }));
 
 test("unprovisioned accounts default to an empty scope; bootstrap admins hold live sensitivities", () =>
   withKernel(async ({ db, service }) => {

@@ -478,6 +478,36 @@ describe("存为看板", () => {
     expect(boards).toEqual(["board_new"]);
   });
 
+  test("共享时只要所选内容含文字就提醒会按原文展示，仅自己可见或只有视图时不提醒", async () => {
+    const { view, click } = await openDialog([
+      asked(1, "为什么涨"),
+      answered(
+        2,
+        [cardOf("run_plain"), comparedCardOf("run_compared"), attributionOf("attr_a", "run_plain")],
+        { content: "结论在此。" },
+      ),
+    ]);
+    const warning = () => view.queryByRole("alert")?.textContent;
+    const box = (index: number) => view.getAllByRole("checkbox")[index]!;
+    expect(warning()).toBeUndefined();
+    await click(view.getByRole("radio", { name: "团队共享" }));
+    expect(warning()).toContain("会按原文向所有查看者展示");
+    // Each kind of text is enough by itself: the conclusion, a comparison, an attribution.
+    const [plain, ...texts] = [0, 1, 2, 3];
+    for (const index of texts) await click(box(index));
+    expect(box(plain!).getAttribute("aria-checked")).toBe("true");
+    expect(warning()).toBeUndefined();
+    for (const index of texts) {
+      await click(box(index));
+      expect(warning()).toContain("请确认不含越权数据");
+      await click(box(index));
+      expect(warning()).toBeUndefined();
+    }
+    await click(box(texts[0]!));
+    await click(view.getByRole("radio", { name: "仅自己" }));
+    expect(warning()).toBeUndefined();
+  });
+
   test("归因保留为文字摘要，也可以不放入看板；全部不选则不能保存", async () => {
     harness.server.answers.crystallizeBriefFn = created;
     const { view, piece, press, click } = await openDialog([

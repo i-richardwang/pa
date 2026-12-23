@@ -384,6 +384,31 @@ describe("看板编辑", () => {
     expect(title().value).toBe("经营总览 · 2026年11月定稿");
   });
 
+  test("把含文字的看板改为共享时写明多少段文字会原样公开；没有文字或本已共享时不提醒", async () => {
+    const setting = async (board: BoardView) => {
+      const page = await openBoard(board);
+      await page.fromMenu("看板设置");
+      return { ...page, warning: () => page.view.queryByRole("alert")?.textContent };
+    };
+    const texts = [text("a", 0), text("b", 4), missing("c", 8)];
+    const own = await setting(boardOf(1, texts));
+    expect(own.warning()).toBeUndefined();
+    await own.press("radio", "团队共享");
+    expect(own.warning()).toContain("2 个文本瓦片会按原文向所有查看者展示");
+    await own.press("radio", "仅自己");
+    expect(own.warning()).toBeUndefined();
+    rtl.cleanup();
+
+    const views = await setting(boardOf(1, [missing("c", 0)]));
+    await views.press("radio", "团队共享");
+    expect(views.warning()).toBeUndefined();
+    rtl.cleanup();
+
+    const shared = await setting({ ...boardOf(1, texts), visibility: "shared" });
+    expect(shared.warning()).toBeUndefined();
+    expect(shared.view.getByText(/文字则按原文向所有查看者展示/)).toBeTruthy();
+  });
+
   test("浏览器标签页以看板命名，离开后交还原来的标题", async () => {
     document.title = "看板 · PA 人员分析";
     await openBoard(boardOf(1, [text("a", 0)]));

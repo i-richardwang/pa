@@ -106,7 +106,7 @@ test("concurrent auth initialization, pinned plugin schema and adoption preserve
     const adopted = await openAuth(config);
     try {
       assert.equal((adopted.db.prepare("SELECT id FROM user").get() as { id: string }).id, "kept");
-      assert.equal(adopted.db.prepare("SELECT version FROM schema_migrations").all().length, 1);
+      assert.equal(adopted.db.prepare("SELECT version FROM schema_migrations").all().length, 2);
     } finally {
       adopted.db.close();
     }

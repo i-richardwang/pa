@@ -16,7 +16,7 @@ import type { BoardView } from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { CONTEXT_LIMITS, type ContextLimits, MENTION_KINDS, recall, weigh } from "./context.ts";
 import { chosenPieces } from "./crystallize.ts";
-import { AgentRequestError, isAccessRevoked, turnEnds } from "./errors.ts";
+import { AgentRequestError, isAccessRevoked, isCardRefused, turnEnds } from "./errors.ts";
 import type { AgentModelProvider } from "./provider.ts";
 import { TurnRun, type TurnRuntime } from "./runner.ts";
 import { AgentSessionStore, type StoredSession } from "./store.ts";
@@ -359,10 +359,14 @@ export class KernelAgentService {
   }
 }
 
+/** A card's payload, or undefined once its reader may no longer open it; a failed read throws. */
 const openCard = (live: AgentContext, runId: string) =>
   live.resolveCard(runId).then(
     ({ payload }) => payload,
-    () => undefined,
+    (error: unknown) => {
+      if (isCardRefused(error)) return undefined;
+      throw error;
+    },
   );
 
 const proposalTaken = () =>

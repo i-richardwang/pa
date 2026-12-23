@@ -466,6 +466,41 @@ test("only a refused card locks a session; a fault in opening one is reported as
     assert.equal((await agent.getSession(analystA, session_id))?.locked, undefined);
   }));
 
+test("a card on the page or handed over is dropped only when refused; a fault stops the question", () =>
+  withKernel(async ({ service, db }) => {
+    let failure: unknown;
+    const { provider, requests } = scripted(Array.from({ length: 4 }, () => () => [say("好")]));
+    const agent = agentFor(service, db, provider, {
+      agentContext: async (p) => ({
+        ...(await service.cards.agentContext(p)),
+        resolveCard: () => Promise.reject(failure),
+      }),
+    });
+    const viewing = { message: "这张卡片说明什么", context: { run_id: "run_viewed" } };
+    const handed = { message: "继续分析", handoff: { run_id: "run_handed" } };
+    for (failure of [
+      kernelErrors.forbidden("权限已变更"),
+      kernelErrors.notFound("已过期"),
+      kernelErrors.conflict("已清理"),
+      new KernelError([]),
+    ]) {
+      const { turn_id } = await agent.start(analystA, viewing);
+      const events = await collect(agent.follow(analystA, turn_id));
+      assert.equal(events.at(-1)?.type, "done", String(failure));
+      assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /run_viewed/);
+      await assert.rejects(agent.start(analystA, handed), refusal("HANDOFF_UNAVAILABLE", 409));
+    }
+    assert.equal(requests.length, 4);
+    for (failure of [
+      new Error("database disk image is malformed"),
+      Object.assign(new Error("EIO: i/o error"), { code: "EIO" }),
+      kernelErrors.busy(),
+    ])
+      for (const question of [viewing, handed])
+        await assert.rejects(agent.start(analystA, question), (error) => error === failure);
+    assert.equal(requests.length, 4);
+  }));
+
 test("a reply without text or cut short fails instead of passing for an answer", () =>
   withKernel(async ({ service, db }) => {
     const agent = agentFor(
@@ -627,6 +662,41 @@ test("a user may revise a proposal, not what kind of change it makes", () =>
       (await boards.list(analystA)).map((b) => b.title),
       ["经营周报"],
     );
+  }));
+
+test("a proposal that puts text on a shared board says every viewer reads it as written", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const propose = createKernelToolSurface({ kernel: service, boards })
+      .modelToolsFor(analystA)
+      .find((tool) => tool.name === "board")!.propose;
+    const warned = async (input: object) => {
+      const preview = await propose(analystA, input);
+      assert.ok(preview.ok, JSON.stringify(preview));
+      return preview.details.some(
+        ({ label, value }) => label === "注意" && /文字会按原文向所有查看者展示/.test(value),
+      );
+    };
+    const counted = await service.queries.runAlgebraicQuery(analystA, QUERY);
+    assert.ok(counted.ok);
+    const view = await service.views.saveViewByIntent(analystA, {
+      run_id: counted.payload.run_id,
+      intent: "live",
+      visibility: "shared",
+    });
+    const text = { markdown: "人数 6" };
+    const card = { view_id: view.id };
+    const create = { action: "create", title: "周报" };
+    assert.equal(await warned({ ...create, tiles: [text] }), false);
+    assert.equal(await warned({ ...create, visibility: "shared", tiles: [text] }), true);
+    assert.equal(await warned({ ...create, visibility: "shared" }), true);
+
+    for (const visibility of ["private", "shared"] as const) {
+      const board = await boards.create(analystA, { title: visibility, visibility, tiles: [] });
+      const add = { action: "add_tile", board_id: board.id };
+      assert.equal(await warned({ ...add, tiles: [card, text] }), visibility === "shared");
+      assert.equal(await warned({ ...add, tiles: [card] }), false);
+    }
   }));
 
 test("a dismissed proposal stays dismissed, and the model is told so", () =>

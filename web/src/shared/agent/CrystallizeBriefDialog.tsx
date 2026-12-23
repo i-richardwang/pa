@@ -1,6 +1,6 @@
 import type { AgentTurnView, BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
-import { isAttribution, isSyntheticMetricId } from "@pa/kernel/protocol";
-import { useQuery } from "@tanstack/react-query";
+import { type CardPayload, isAttribution, isSyntheticMetricId } from "@pa/kernel/protocol";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
@@ -14,6 +14,7 @@ import {
 } from "#/shared/Choice";
 import {
   Alert,
+  AlertDescription,
   AlertTitle,
   Button,
   Checkbox,
@@ -51,14 +52,17 @@ const excerpt = (markdown: string) => {
   return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line;
 };
 
+/** A saved view replays one side only, and an attribution is no view: a board can only tell them. */
+const keptAsView = (payload: CardPayload) =>
+  isAttribution(payload) || payload.comparison ? undefined : payload;
+
 /** What becomes of a card on the board, where that is not simply the card itself. */
 function CardNote({ runId }: { runId: string }): ReactElement | null {
   const { data } = useQuery(shownCardQueryOptions(runId));
   if (!data) return null;
-  const { payload } = data;
-  // A saved view replays one side only, and an attribution is no view: a board can only tell them.
-  if (isAttribution(payload) || payload.comparison) return <PieceNote>保留为文字摘要</PieceNote>;
-  return payload.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id)) ? (
+  const view = keptAsView(data.payload);
+  if (!view) return <PieceNote>保留为文字摘要</PieceNote>;
+  return view.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id)) ? (
     <PieceNote>同时存为我的指标</PieceNote>
   ) : null;
 }
@@ -149,9 +153,19 @@ function CrystallizeBriefForm({
   const busy = crystallize.isPending;
   const failure = crystallize.error && (errorText(crystallize.error) ?? "请稍后重试");
 
-  const items = sections
+  const chosen = sections
     .flatMap((section) => section.pieces)
-    .flatMap((piece) => (left.has(piece.key) ? [] : [piece.item]));
+    .filter((piece) => !left.has(piece.key));
+  const items = chosen.map((piece) => piece.item);
+  // A card not read yet may turn out to be text, so it counts until it proves to be a view.
+  const cardAsText = useQueries({
+    queries: chosen.flatMap((piece) =>
+      piece.kind === "card" ? [shownCardQueryOptions(piece.card.run_id)] : [],
+    ),
+    combine: (cards) => cards.some(({ data }) => !data || !keptAsView(data.payload)),
+  });
+  const sharesText =
+    visibility === "shared" && (cardAsText || chosen.some((piece) => piece.kind === "prose"));
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -220,6 +234,13 @@ function CrystallizeBriefForm({
             options={VISIBILITY_OPTIONS}
             value={visibility}
           />
+          {sharesText ? (
+            <Alert variant="warning">
+              <AlertDescription>
+                团队共享看板中的文字内容（含对话结论与对比/归因文字摘要）会按原文向所有查看者展示，不会按查看者的组织或敏感域权限重新裁剪，请确认不含越权数据。
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex flex-col gap-2">
             <h3 className="text-secondary text-xs">放入看板的内容</h3>
             {sections.map(({ turnId, question, pieces }) => (

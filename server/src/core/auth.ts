@@ -16,6 +16,12 @@ import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
 
 const API_KEY_PREFIX = "pa_";
+/**
+ * Better Auth copies both values into each key it creates, so changing them here leaves issued keys
+ * alone. It counts requests until a key has been idle for the whole window, not per fixed minute.
+ */
+export const API_KEY_RATE_LIMIT_WINDOW_MS = 60_000;
+export const API_KEY_RATE_LIMIT_MAX = 120;
 export const localAdmin: Principal = {
   userId: "local",
   email: "local@pa.local",
@@ -59,7 +65,14 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
       }),
       cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
       admin(),
-      apiKey({ defaultPrefix: API_KEY_PREFIX, rateLimit: { enabled: true } }),
+      apiKey({
+        defaultPrefix: API_KEY_PREFIX,
+        rateLimit: {
+          enabled: true,
+          timeWindow: API_KEY_RATE_LIMIT_WINDOW_MS,
+          maxRequests: API_KEY_RATE_LIMIT_MAX,
+        },
+      }),
     ],
   };
 }
