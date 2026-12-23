@@ -1,12 +1,11 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
-import {
-  type AttributionPayload,
-  type BaselineComparison,
-  type CardHostContext,
-  type CardPayload,
-  type CsvExportResult,
-  type DimensionValues,
-  DimensionValuesSchema,
+import type {
+  AttributionPayload,
+  BaselineComparison,
+  CardHostContext,
+  CardPayload,
+  CsvExportResult,
+  DimensionValues,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
@@ -39,7 +38,7 @@ import {
 } from "./write_previews.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "需要字段、配方、视图、看板或运行步骤时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -393,7 +392,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       run: async (p, input, envelope) => {
         const payload = await service.attributions.explain(p, input, envelope);
         const present = input.present !== false;
-        const structured = formatAttributionForAgent(payload, { card_presented: present });
+        const structured = formatAttributionForAgent(payload, {
+          card_presented: present,
+          top_n: input.top_n,
+        });
         return {
           ok: true,
           structured,
@@ -491,16 +493,16 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,
       run: async (principal, input, envelope) => {
-        const values = await service.queries.listCardDimensionValues(principal, input, envelope);
+        const data = await service.queries.listCardDimensionValues(principal, input, envelope);
         return {
           ok: true,
           structured: dimensionValuesSummary.parse({
             run_id: input.run_id,
             column: input.column,
-            value_count: values.length,
+            value_count: data.values.length,
           }),
           text: "已列出筛选候选值。",
-          data: DimensionValuesSchema.parse({ column: input.column, values }),
+          data,
         };
       },
     }),

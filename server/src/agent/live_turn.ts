@@ -5,8 +5,7 @@ import type { AgentEvent } from "../protocol/agent.ts";
  * under its reader's permissions at that moment.
  */
 export type LiveEvent =
-  | Exclude<AgentEvent, { type: "session" | "card" | "exhibit" | "snapshot" | "done" }>
-  | { type: "card"; run_id: string }
+  | Exclude<AgentEvent, { type: "exhibit" | "snapshot" | "done" }>
   | { type: "exhibit"; evidence_id: string; run_id: string };
 
 /**
@@ -42,7 +41,7 @@ export class LiveTurn {
         continue;
       }
       seq++;
-      if (event.type !== "text_delta" && event.type !== "reasoning_delta") {
+      if (event.type !== "text_delta") {
         yield { seq, event };
         continue;
       }
@@ -51,7 +50,7 @@ export class LiveTurn {
         delta += (next as typeof event).delta;
         seq++;
       }
-      yield { seq, event: { type: event.type, delta } };
+      yield { seq, event: { type: "text_delta", delta } };
     }
   }
 

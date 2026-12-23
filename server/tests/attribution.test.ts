@@ -10,14 +10,15 @@ import {
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { KernelStore } from "../src/kernel/store.ts";
+import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   agentFor,
   call,
-  collect,
+  converse,
+  exhibitsOf,
   lastToolResult,
-  ofType,
   REVOKE_RUN,
   say,
   scripted,
@@ -127,13 +128,37 @@ test("a card's total splits by each dimension on its own and its comparison by t
     const change = await explain(service, ANALYST, {
       run_id: compared.run_id,
       dimensions: ["job_level", "org_name"],
-      top_n: 1,
     });
     assert.equal(change.mode, "change");
     assert.equal(change.delta, change.current_total - change.reference_total!);
     assert.equal(change.delta, compared.comparison!.deltas[0]!.diff);
     assert.deepEqual(change.dimensions.map((d) => d.key).toSorted(), ["job_level", "org_name"]);
-    assert.ok(change.dimensions.every((d) => d.status === "explained" && d.slices.length === 1));
+    for (const { key } of change.dimensions) close(sum(split(change, key)), change.delta);
+
+    // The record holds every slice; `top_n` decides how many of them a model reads.
+    const [tool] = createKernelToolSurface({ kernel: service })
+      .modelToolsFor(ANALYST)
+      .filter((t) => t.name === "explain");
+    const outcome = await tool!.execute(ANALYST, { run_id: change.run_id, top_n: 1 });
+    assert.ok(outcome.ok);
+    assert.deepEqual(outcome.card?.payload, change, "asking for fewer slices reopens the record");
+    const read = outcome.structured as {
+      field_labels: Record<string, string>;
+      dimensions: { slices: object[]; total_slices: number; truncated: boolean }[];
+    };
+    assert.deepEqual(read.field_labels, {
+      current: "分组数值",
+      reference: "对照数值",
+      delta: "差值",
+      contribution: "贡献",
+    });
+    assert.deepEqual(
+      read.dimensions.map((d) => [d.slices.length, d.total_slices, d.truncated]),
+      change.dimensions.map((d) => {
+        const { slices } = split(change, d.key);
+        return [1, slices.length, slices.length > 1];
+      }),
+    );
     assert.deepEqual(change.unexplored, []);
   }));
 
@@ -258,7 +283,11 @@ test("equal attributions share one record, which keeps its runs exactly as long 
       first,
       "its handle alone reopens it",
     );
-    const again = await explain(service, ANALYST, { run_id: first.run_id, top_n: 1 });
+    assert.deepEqual(await explain(service, ANALYST, { run_id: first.run_id, top_n: 1 }), first);
+    const again = await explain(service, ANALYST, {
+      run_id: first.run_id,
+      dimensions: ["org_name"],
+    });
     assert.equal(again.base_run_id, card.run_id);
     assert.notEqual(again.run_id, first.run_id);
 
@@ -338,18 +367,18 @@ test("an attribution is evidence of its turn: cited, checked, replayed and redac
       },
     ]);
     const agent = agentFor(service, db, script.provider);
-    const events = await collect(agent.respond(ANALYST, { message: "人数由什么构成" }));
+    const events = await converse(agent, ANALYST, { message: "人数由什么构成" });
     assert.deepEqual(
-      ofType(events, "card").map((e) => e.run_id),
-      [card.run_id, handle],
+      exhibitsOf(events).map((e) => e.run_id),
+      [handle],
     );
     const session_id = sessionOf(events);
     const turn = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
     assert.deepEqual(
-      turn.evidence!.map((e) => [e.evidence_id, e.run_id, e.presented]),
+      turn.evidence!.map((e) => [e.evidence_id, e.run_id]),
       [
-        ["E1", card.run_id, true],
-        ["E2", handle, true],
+        ["E1", card.run_id],
+        ["E2", handle],
       ],
     );
     assert.ok(turn.brief!.some((b) => b.kind === "exhibit" && b.evidence_id === "E2"));
@@ -377,7 +406,7 @@ test("an attribution is evidence of its turn: cited, checked, replayed and redac
     const kept = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
     assert.equal(kept.redacted, undefined);
     assert.ok(kept.cards.every((c) => !c.unavailable));
-    await collect(agent.respond(ANALYST, { session_id, message: "继续" }));
+    await converse(agent, ANALYST, { session_id, message: "继续" });
 
     // Losing one dimension's run takes the whole turn, prose included.
     const { run_id } = db
@@ -419,7 +448,6 @@ test(
           const all = await explain(service, admin, {
             run_id: attribution.base_run_id,
             dimensions: [key],
-            top_n: 50,
           });
           const dimension = split(all, key);
           assert.equal(dimension.conservation, "ratio_bennet", key);

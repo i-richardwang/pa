@@ -1,6 +1,11 @@
+import {
+  formatMeasureDelta,
+  formatMeasureValue,
+  HIDDEN_LABEL,
+  type Sign,
+  periodText,
+} from "@pa/kernel/protocol";
 import type { ChartMark, ChartModel, ChartRecordPoint } from "../components/ViewModels.ts";
-import { formatMeasureDelta, formatMeasureValue, HIDDEN_LABEL, type Sign } from "./format.ts";
-import { periodText } from "./period.ts";
 
 export type ReadoutRow = {
   series?: number;

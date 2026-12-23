@@ -44,7 +44,6 @@ export interface StoredTurn {
   blocks?: StoredBlock[];
   /** The viewer the turn ran under; the session's when the turn recorded none. */
   viewer_json: string | null;
-  tool_summary: string;
   /** Exact turn ids included in the prompt that produced this turn. */
   context_turn_ids: number[];
   references: StoredReference[];
@@ -139,7 +138,7 @@ export class AgentSessionStore {
     return (
       this.db
         .prepare(
-          "SELECT * FROM kernel_agent_session WHERE user_id = ? ORDER BY updated_at DESC, id LIMIT 200",
+          "SELECT * FROM kernel_agent_session WHERE user_id = ? ORDER BY updated_at DESC, id",
         )
         .all(userId) as Row[]
     ).map(toSession);
@@ -307,9 +306,9 @@ export class AgentSessionStore {
 
   /**
    * Files a card the model has seen as evidence of the turn. A card keeps one evidence id for the
-   * whole session, however often it is seen again.
+   * whole session, however often it is seen again. `presented` once the answer exhibits it.
    */
-  addEvidence(userId: string, turnId: number, cardId: string, presented: boolean): string {
+  addEvidence(userId: string, turnId: number, cardId: string, presented = false): string {
     return transaction(this.db, () => {
       const ledger = this.row(
         `SELECT max(CASE WHEN ${CARD_ID} = ? THEN r.handle END) AS known,
@@ -397,10 +396,13 @@ export class AgentSessionStore {
       ...(text(row.error_code) && {
         error: { code: String(row.error_code), message: text(row.error_message) ?? "" },
       }),
-      trace: decoded<TraceStep[]>(row.trace_json) ?? [],
+      // Older turns also recorded what the model reasoned, which is not for anyone to read.
+      trace: (decoded<(TraceStep | { kind: "reasoning" })[]>(row.trace_json) ?? []).filter(
+        (step) => step.kind !== "reasoning",
+      ),
       ...(text(row.brief_json) && { blocks: decoded<StoredBlock[]>(row.brief_json) }),
       viewer_json: text(row.viewer_json) ?? null,
-      tool_summary: text(row.tool_summary) ?? "",
+
       context_turn_ids: decoded<number[]>(row.context_turn_ids_json) ?? [],
       references: references.get(Number(row.id)) ?? [],
     }));

@@ -1,5 +1,5 @@
+import { periodText } from "@pa/kernel/protocol";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
-import { periodText } from "@pa/result-view";
 import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 
 // 发布名称由语义包自定，只约定带期次时写成独立的一段；紧跟字母或数字的是摘要，不是日期。

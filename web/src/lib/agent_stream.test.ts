@@ -122,7 +122,7 @@ const turn = (status: AgentTurnView["status"]): AgentTurnView => ({
   cards: [{ run_id: "run_1", unavailable: false, stale_publication: true, payload: validPayload }],
   status,
   trace: [
-    { kind: "reasoning", text: "先看目录" },
+    { kind: "narration", text: "先看目录" },
     {
       kind: "tool",
       call_id: "c1",
@@ -159,7 +159,6 @@ const turn = (status: AgentTurnView["status"]): AgentTurnView => ({
       title: "在职人数",
       trust_badge: "certified",
       row_count: 1,
-      presented: true,
     },
     {
       evidence_id: "E2",
@@ -168,7 +167,6 @@ const turn = (status: AgentTurnView["status"]): AgentTurnView => ({
       title: "在职人数 · 归因拆解",
       trust_badge: "certified",
       row_count: 2,
-      presented: false,
     },
   ],
   proposals: [proposal],
@@ -190,17 +188,16 @@ const done: AgentStreamEvent = { type: "done", session_id: "s1", run_ids: ["run_
 
 describe("parseSseFrames", () => {
   test("解析并校验全部合法事件帧，保留未结束的尾部", () => {
+    const card = { run_id: "run_1", unavailable: false as const, payload: validPayload };
     const { events, rest } = parseSseFrames(
-      'event: session\ndata: {"session_id":"s1","title":"在职人数"}\n\n' +
-        'event: tool_status\ndata: {"call_id":"c1","tool":"analyze","title":"运行分析","status":"running"}\n\n' +
-        `event: card\ndata: ${JSON.stringify({ run_id: "run_1", payload: validPayload })}\n\n` +
+      'event: tool_status\ndata: {"call_id":"c1","tool":"analyze","title":"运行分析","status":"running"}\n\n' +
+        `event: exhibit\ndata: ${JSON.stringify({ evidence_id: "E1", card })}\n\n` +
         'event: text_delta\ndata: {"delta":"你好"}\n\n' +
         "event: done\ndata: {",
     );
     expect(events).toEqual([
-      { type: "session", session_id: "s1", title: "在职人数" },
       { type: "tool_status", call_id: "c1", tool: "analyze", title: "运行分析", status: "running" },
-      { type: "card", run_id: "run_1", payload: validPayload },
+      { type: "exhibit", evidence_id: "E1", card },
       { type: "text_delta", delta: "你好" },
     ]);
     expect(rest).toBe("event: done\ndata: {");
@@ -209,9 +206,8 @@ describe("parseSseFrames", () => {
   test("解析每一种轮次事件及其序号", () => {
     const all: AgentStreamEvent[] = [
       { type: "turn_state", turn_id: 7, status: "running", seq: 1 },
-      { type: "reasoning_delta", delta: "想", seq: 2 },
-      { type: "text_delta", delta: "先查", seq: 3 },
-      { type: "step_classified", kind: "trace", seq: 4 },
+      { type: "text_delta", delta: "先查", seq: 2 },
+      { type: "step_classified", kind: "trace", seq: 3 },
       {
         type: "tool_status",
         call_id: "c1",
@@ -219,18 +215,17 @@ describe("parseSseFrames", () => {
         title: "查询",
         status: "failed",
         duration_ms: 0,
-        seq: 5,
+        seq: 4,
       },
-      { type: "evidence", evidence_id: "E1", run_id: "run_1", seq: 6 },
-      { type: "card", run_id: "run_1", payload: validPayload, seq: 7 },
-      { type: "proposal", proposal, seq: 8 },
-      { type: "step_classified", kind: "brief", blocks: turn("running").brief!, seq: 9 },
-      { type: "exhibit", evidence_id: "E1", card: turn("running").cards[0]!, seq: 10 },
+      { type: "evidence", evidence_id: "E1", run_id: "run_1", seq: 5 },
+      { type: "proposal", proposal, seq: 6 },
+      { type: "step_classified", kind: "brief", blocks: turn("running").brief!, seq: 7 },
+      { type: "exhibit", evidence_id: "E1", card: turn("running").cards[0]!, seq: 8 },
       {
         type: "exhibit",
         evidence_id: "E2",
         card: { run_id: "run_2", unavailable: true, reason: "无权查看" },
-        seq: 11,
+        seq: 9,
       },
       {
         type: "clarification",
@@ -239,17 +234,15 @@ describe("parseSseFrames", () => {
           { label: "月末", prompt: "按月末" },
           { label: "平均", prompt: "按平均" },
         ],
-        seq: 12,
+        seq: 10,
       },
-      { type: "card", run_id: "attr_1", payload: attribution, seq: 13 },
       {
         type: "exhibit",
         evidence_id: "E3",
         card: { run_id: "attr_1", unavailable: false, payload: attribution },
-        seq: 14,
+        seq: 11,
       },
-      { type: "error", code: "AGENT_ERROR", message: "失败", seq: 15 },
-      { type: "session", session_id: "s1", title: "提问" },
+      { type: "error", code: "AGENT_ERROR", message: "失败", seq: 12 },
       { type: "snapshot", turn: turn("completed") },
       done,
     ];
@@ -259,16 +252,16 @@ describe("parseSseFrames", () => {
   test("严格丢弃未知事件、损坏 JSON、字段缺失、类型失配与非法卡片载荷", () => {
     const { events } = parseSseFrames(
       "event: ping\ndata: {}\r\n\r\n" +
-        "event: card\ndata: not-json\r\n\r\n" +
-        'event: session\ndata: {"title":"缺少 session_id"}\r\n\r\n' +
+        "event: exhibit\ndata: not-json\r\n\r\n" +
+        'event: done\ndata: {"run_ids":["缺少 session_id"]}\r\n\r\n' +
         'event: tool_status\ndata: {"call_id":"c1","tool":"analyze","title":"运行","status":"unknown"}\r\n\r\n' +
         'event: tool_status\ndata: {"call_id":"c1","tool":"analyze","title":"运行","status":"failed","duration_ms":-1}\r\n\r\n' +
-        'event: card\ndata: {"run_id":"r1","payload":{"bad":true}}\r\n\r\n' +
+        'event: exhibit\ndata: {"evidence_id":"E1","card":{"run_id":"r1","unavailable":false,"payload":{"bad":true}}}\r\n\r\n' +
         'event: text_delta\ndata: {"type":"error","delta":"mismatch"}\r\n\r\n' +
         'event: done\ndata: {"run_ids":"not-an-array"}\r\n\r\n' +
-        'event: done\r\ndata: {"run_ids":["r1"]}\r\n\r\n',
+        'event: done\r\ndata: {"session_id":"s1","run_ids":["r1"]}\r\n\r\n',
     );
-    expect(events).toEqual([{ type: "done", run_ids: ["r1"] }]);
+    expect(events).toEqual([{ type: "done", session_id: "s1", run_ids: ["r1"] }]);
   });
 });
 

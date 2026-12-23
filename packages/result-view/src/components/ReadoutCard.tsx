@@ -2,11 +2,11 @@ import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
 import { useId } from "react";
 import { themedColor } from "../chart_config.ts";
-import { SIGN_TONE } from "../compiler/format.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
 import { IconButton } from "./IconButton.tsx";
 import { Marker } from "./Marker.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
+import { SIGN_TONE } from "./sign_tone.ts";
 
 const COLUMN_TIERS = [
   "min-w-[172px] max-w-[300px]",

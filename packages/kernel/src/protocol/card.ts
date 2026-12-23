@@ -235,6 +235,7 @@ const QueryComparisonSchema = z.strictObject({
   deltas: z.array(QueryComparisonDeltaSchema),
   overall_delta: z.array(QueryComparisonDeltaSchema).optional(),
   suppressed_delta_count: z.number().int().nonnegative(),
+  /** Marks a stored comparison that holds only the first of its deltas. */
   truncated: z.boolean().optional(),
   /** The `compare_to` slice of a `peer` comparison, kept so an edited card can be compared again. */
   slice: z.record(z.string(), z.unknown()).optional(),
@@ -277,10 +278,11 @@ export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictO
   comparison: QueryComparisonSchema,
 });
 
-/** Candidate filter values of one column of a card, as the card UI receives them. */
+/** Candidate filter values of one column of a card; `truncated` when it holds more than listed. */
 export const DimensionValuesSchema = z.strictObject({
   column: z.string(),
   values: z.array(scalar),
+  truncated: z.boolean(),
 });
 export type DimensionValues = z.infer<typeof DimensionValuesSchema>;
 
@@ -292,7 +294,7 @@ export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject(
   row_count: z.number().int().min(0),
 });
 
-/** Most candidate values a column lists; a list this long may leave some out. */
+/** Most candidate values a column lists. */
 export const MAX_DIMENSION_CANDIDATES = 100;
 
 /** A column of a card's sources that the card may filter on and, when `groupable`, group by. */

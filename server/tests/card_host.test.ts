@@ -4,6 +4,7 @@ import {
   CardHostContextSchema,
   type CrystalBoxPayload,
   DimensionValuesSchema,
+  MAX_DIMENSION_CANDIDATES,
   type QueryComparison,
 } from "@pa/kernel";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -111,7 +112,7 @@ test("切片对照连同它的切片一起沿用；历史运行与版本对比�
 test("卡片候选值按卡片自己的组织范围与来源读取，敏感列、实名列与匿名源的非安全切片一律为空", () =>
   withKernel(async ({ service }) => {
     const values = async (p: Principal, run_id: string, column: string) =>
-      (await service.queries.listCardDimensionValues(p, { run_id, column })).toSorted();
+      (await service.queries.listCardDimensionValues(p, { run_id, column })).values.toSorted();
     const card = ok(await service.queries.runAlgebraicQuery(admin, query));
     assert.deepEqual(await values(admin, card.run_id, "org_name"), ["Org A", "Org B"]);
     assert.deepEqual(await values(admin, card.run_id, "department_id"), ["D10", "D11", "D20"]);
@@ -276,6 +277,20 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
     ]);
   }));
 
+test("候选值恰好列满时不算截断，多出一项才如实标明", () =>
+  withKernel(async ({ service }) => {
+    const { run_id } = ok(await service.queries.runAlgebraicQuery(admin, query));
+    const listing = async (count: number) => {
+      service.queries.dimensionValues = async () =>
+        Array.from({ length: count }, (_, i) => `v${i}`);
+      const input = { run_id, column: "org_name" };
+      const { values, truncated } = await service.queries.listCardDimensionValues(admin, input);
+      return [values.length, truncated];
+    };
+    assert.deepEqual(await listing(MAX_DIMENSION_CANDIDATES), [MAX_DIMENSION_CANDIDATES, false]);
+    assert.deepEqual(await listing(MAX_DIMENSION_CANDIDATES + 1), [MAX_DIMENSION_CANDIDATES, true]);
+  }));
+
 test("/mcp 的 list_dimension_values 只凭本卡片的 widget_token 作答，候选值只走 _meta.payload", () =>
   withKernel(async ({ service, webDir }) => {
     const shown = await call(service, admin, webDir, "query", query);
@@ -289,6 +304,7 @@ test("/mcp 的 list_dimension_values 只凭本卡片的 widget_token 作答，�
     assert.deepEqual(DimensionValuesSchema.parse(listed._meta.payload), {
       column: "org_name",
       values: ["Org A", "Org B"],
+      truncated: false,
     });
     assert.deepEqual(listed.structuredContent, { run_id, column: "org_name", value_count: 2 });
     assert.equal(

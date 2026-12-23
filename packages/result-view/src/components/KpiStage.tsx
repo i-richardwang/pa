@@ -1,21 +1,21 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { LockKeyhole } from "lucide-react";
-import type { CSSProperties } from "react";
-import { comparisonLookup } from "../compiler/crystal_chart.ts";
 import {
   cellText,
+  type CrystalBoxPayload,
   dotted,
   formatMeasureDelta,
   formatMeasureValue,
   HIDDEN_LABEL,
-  SIGN_TONE,
+  periodText,
   signOf,
-} from "../compiler/format.ts";
-import { periodText } from "../compiler/period.ts";
+} from "@pa/kernel/protocol";
+import { LockKeyhole } from "lucide-react";
+import type { CSSProperties } from "react";
+import { comparisonLookup } from "../compiler/crystal_chart.ts";
 import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { ValueCell, drillCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
+import { SIGN_TONE } from "./sign_tone.ts";
 
 /** A figure held back says so in words: at the size of a figure a dash would read as one. */
 function HiddenFigure() {

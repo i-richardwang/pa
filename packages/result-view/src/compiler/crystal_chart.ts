@@ -1,5 +1,6 @@
 import {
   type CrystalBoxPayload,
+  HIDDEN_LABEL,
   type KernelCell,
   type OutputColumn,
   QUANTITY_LABEL,
@@ -25,7 +26,6 @@ import {
   resultShape,
   seriesMark,
 } from "./chart_decision.ts";
-import { HIDDEN_LABEL } from "./format.ts";
 
 export interface CompileCrystalChartOptions {
   /** Override active measure column key. */

@@ -1,6 +1,13 @@
-import type { DiffSummary, QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
+import {
+  type DiffSummary,
+  dotted,
+  formatMeasureDelta,
+  formatMeasureValue,
+  type QueryComparison,
+  type QueryComparisonDelta,
+} from "@pa/kernel/protocol";
 import type { ArtifactDrift } from "@pa/server/console-protocol";
-import { dotted, formatMeasureDelta, formatMeasureValue, SIGN_TONE } from "@pa/result-view";
+import { SIGN_TONE } from "@pa/result-view";
 import { type ReactElement, useState } from "react";
 import { ChangeList } from "./ChangeList";
 import { describeDrift, driftEmptyMessage } from "./drift";

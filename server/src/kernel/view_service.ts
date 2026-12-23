@@ -26,7 +26,7 @@ import {
   relativeClockOf,
   type ResolvedPins,
 } from "../protocol/artifacts.ts";
-import { type BoardSummary, isScalarCard, TILE_ROWS } from "../protocol/boards.ts";
+import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
@@ -381,28 +381,34 @@ export class ViewService {
     };
   }
 
-  /** The save behind a board tile, its pins following the board's preset, and the height it takes. */
+  /**
+   * The save behind a board tile, its pins following the board's preset unless `intent` says
+   * otherwise, and the room it takes.
+   */
   async prepareTile(
     principal: Principal,
-    run_id: string,
-    visibility: KernelArtifactRecord["visibility"],
+    {
+      intent,
+      ...input
+    }: Pick<z.output<typeof saveViewInput>, "intent" | "title" | "description" | "visibility"> & {
+      run_id: string;
+    },
     preset: BoardSummary["preset"],
   ) {
-    const { trust_badge, payload } = this.store.getRun(principal, run_id);
+    const { trust_badge, payload } = this.store.getRun(principal, input.run_id);
     const save = await this.prepareSave(
       principal,
       saveArtifactInput.parse({
-        run_id,
-        visibility,
+        ...input,
         ...pinsForIntent(
-          preset === "dashboard" ? "live" : "snapshot",
+          intent ?? (preset === "dashboard" ? "live" : "snapshot"),
           trust_badge,
           relativeClockOf(payload),
         ),
       }),
     );
     return {
-      rows: isScalarCard(payload) ? TILE_ROWS.compact : TILE_ROWS.standard,
+      size: suggestTileSize(payload),
       save: () => save().value.id,
     };
   }

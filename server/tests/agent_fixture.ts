@@ -7,8 +7,11 @@ import {
   type ProviderMessage,
   type ProviderRequest,
 } from "../src/agent/index.ts";
+import { KernelBoardService } from "../src/kernel/boards.ts";
+import { writeBriefBoard } from "../src/kernel/brief_board.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import type { AgentEvent } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 
@@ -22,7 +25,7 @@ export function scripted(steps: Step[]) {
   const requests: ProviderRequest[] = [];
   const provider: AgentModelProvider = {
     async *streamTurn(request, signal) {
-      requests.push(structuredClone({ messages: request.messages, tools: request.tools }));
+      requests.push(structuredClone(request));
       const step = steps[requests.length - 1];
       if (!step) throw new Error(`unscripted model step ${requests.length}`);
       yield* step(request, signal);
@@ -57,7 +60,22 @@ export async function collect(events: AsyncIterable<AgentEvent>): Promise<AgentE
 }
 export const ofType = <T extends AgentEvent["type"]>(events: AgentEvent[], type: T) =>
   events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type);
-export const sessionOf = (events: AgentEvent[]) => ofType(events, "session")[0]!.session_id;
+export const sessionOf = (events: AgentEvent[]) => ofType(events, "done")[0]!.session_id;
+/** Asks and follows the answer to its end. */
+export async function converse(
+  agent: KernelAgentService,
+  principal: Principal,
+  input: unknown,
+): Promise<AgentEvent[]> {
+  const { turn_id } = await agent.start(principal, input);
+  return collect(agent.follow(principal, turn_id));
+}
+/** The cards the answer showed as it streamed. */
+export const exhibitsOf = (events: AgentEvent[]) =>
+  ofType(events, "exhibit").map(({ card }) => {
+    assert.ok(!card.unavailable);
+    return card;
+  });
 
 export function agentFor(
   service: KernelService,
@@ -65,11 +83,13 @@ export function agentFor(
   provider: AgentModelProvider,
   options: Partial<KernelAgentServiceOptions> = {},
 ) {
+  const boards = new KernelBoardService({ db, kernel: service });
   return new KernelAgentService({
     surface: createKernelToolSurface({ kernel: service }),
     provider,
     db,
     agentContext: (p) => service.cards.agentContext(p),
+    writeBoard: (p, board, envelope) => writeBriefBoard(service, boards, p, board, envelope),
     ...options,
   });
 }

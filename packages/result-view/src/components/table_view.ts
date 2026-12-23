@@ -1,7 +1,11 @@
-import type { CrystalBoxPayload, KernelCell, Scalar } from "@pa/kernel/protocol";
+import {
+  cellText,
+  type CrystalBoxPayload,
+  type KernelCell,
+  type Scalar,
+} from "@pa/kernel/protocol";
 import { useEffect, useMemo, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { cellText } from "../compiler/format.ts";
 import { type TableColumn, tableColumns } from "../compiler/table_columns.ts";
 
 export type Sort = { key: string; direction: "asc" | "desc" };

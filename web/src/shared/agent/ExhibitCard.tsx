@@ -2,6 +2,7 @@ import {
   type AttributionPayload,
   type CardPayload,
   type CrystalBoxPayload,
+  dotted,
   isAttribution,
   type QueryComparisonKind,
 } from "@pa/kernel/protocol";
@@ -10,7 +11,6 @@ import {
   AttributionPanel,
   type CardHighlightCell,
   clockSummary,
-  dotted,
   tableColumns,
   TileCaliber,
   TRUST,

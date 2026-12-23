@@ -257,9 +257,9 @@ function nearest(
 }
 
 /**
- * Checks every figure the prose of a brief states against the evidence of its turn. One that a
- * single figure of the nearest cited card states is bound to that cell; one that evidence states
- * in some other way is bound to the card.
+ * Looks every figure the prose of a brief states up in the card it cites, or in the exhibit beside
+ * it where it cites none. One that a single figure of the card states is bound to that cell, one
+ * that several do to the card. What another card happens to state lends it nothing.
  */
 export function verifyNumbers(
   blocks: readonly BriefBlock[],
@@ -274,14 +274,11 @@ export function verifyNumbers(
     const numbers = statedNumbers(block.markdown).flatMap<VerifiedNumberSpan>((number) => {
       const { start, end } = number;
       const cited = nearest(block.markdown, number, block.citations) ?? beside;
-      const matches = (id: string) => (figures.get(id) ?? []).filter((f) => states(number, f));
-      const near = cited ? matches(cited) : [];
-      if (cited && near.length) {
-        const cell = near.length === 1 ? near[0]!.cell : undefined;
+      const found = cited ? (figures.get(cited) ?? []).filter((f) => states(number, f)) : [];
+      if (cited && found.length) {
+        const cell = found.length === 1 ? found[0]!.cell : undefined;
         return [{ start, end, status: "verified", evidence_id: cited, ...(cell && { cell }) }];
       }
-      const other = [...figures.keys()].find((id) => id !== cited && matches(id).length > 0);
-      if (other) return [{ start, end, status: "verified", evidence_id: other }];
       return number.notable ? [{ start, end, status: "unverified" }] : [];
     });
     return { ...block, numbers };

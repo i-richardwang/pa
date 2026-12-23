@@ -6,7 +6,6 @@ import { TextMarkdown } from "#/ui/index";
 import { EvidenceBadge } from "./EvidenceBadge";
 
 type ToolStep = Extract<TraceStep, { kind: "tool" }>;
-type ShownStep = Exclude<TraceStep, { kind: "reasoning" }>;
 
 const THINKING = "正在思考";
 const ANSWERING = "正在回答";
@@ -17,12 +16,12 @@ const took = (ms: number | undefined): string | undefined =>
   ms === undefined || ms < 1000 ? undefined : `${(ms / 1000).toFixed(1)} 秒`;
 
 /** What the turn is doing, in the reader's words: the tool at work, or else writing or thinking. */
-function progress(trace: readonly ShownStep[], answering: boolean): string {
+function progress(trace: readonly TraceStep[], answering: boolean): string {
   const tool = trace.findLast((s): s is ToolStep => s.kind === "tool" && s.status === "running");
   return tool ? `正在${tool.title}` : answering ? ANSWERING : THINKING;
 }
 
-function Step({ step, turn }: { step: ShownStep; turn: AgentTurnView }): ReactElement {
+function Step({ step, turn }: { step: TraceStep; turn: AgentTurnView }): ReactElement {
   if (step.kind === "narration")
     return <TextMarkdown byModel className="text-2xs text-secondary leading-5" md={step.text} />;
   const { status, title, evidence_id, proposal_id } = step;
@@ -46,10 +45,7 @@ function Step({ step, turn }: { step: ShownStep; turn: AgentTurnView }): ReactEl
   );
 }
 
-/**
- * How the answer was reached, on one quiet line: what goes on while it works, its steps on demand.
- * The model's own reasoning is left out: a draft in no set language, full of internal names.
- */
+/** How the answer was reached, on one quiet line: what goes on while it works, its steps on demand. */
 export function TurnTrace({
   turn,
   answering,
@@ -58,11 +54,10 @@ export function TurnTrace({
   /** Whether the text of a step is being written. */
   answering: boolean;
 }): ReactElement | null {
-  const { trace = [], status } = turn;
+  const { trace: steps = [], status } = turn;
   const running = status === "running";
   const [open, setOpen] = useState(false);
   const id = useId();
-  const steps = trace.filter((step): step is ShownStep => step.kind !== "reasoning");
   if (steps.length === 0) return running ? <Thinking answering={answering} /> : null;
   const total = took(
     steps.reduce((sum, s) => sum + ((s.kind === "tool" && s.duration_ms) || 0), 0),

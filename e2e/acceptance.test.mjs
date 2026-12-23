@@ -410,7 +410,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
 }
 
 async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
-  const anonymous = await fetch(`${baseURL}/api/agent/stream`, {
+  const anonymous = await fetch(`${baseURL}/api/agent/turns`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message: "在职人数是多少？" }),
@@ -660,6 +660,15 @@ async function verifyAttribution(page, mockLlm) {
   await dimensions.nth(1).click();
   assert.equal(await dimensions.nth(1).getAttribute("aria-pressed"), "true");
   assert.notDeepEqual(await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice)), before);
+  // The largest groups come first; the others are one click away and take no request.
+  const expand = button(panel, /^展开全部 \d+ 项$/);
+  for (let i = 0; (await expand.count()) === 0; i++) await dimensions.nth(i).click();
+  assert.equal(await slices.count(), 10);
+  const total = Number(/\d+/.exec(await expand.innerText())[0]);
+  await expand.click();
+  assert.equal(await slices.count(), total);
+  await button(panel, "收起至前 10 项").click();
+  assert.equal(await slices.count(), 10);
   // A rate moves through its groups' own rates and through their weights.
   await switchMeasure(page, panel, /离职率/);
   await panel.locator('[data-conservation="ratio_bennet"]').waitFor();

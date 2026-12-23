@@ -2,13 +2,12 @@ import type { CrystalBoxPayload, RelativeClockSpec } from "@pa/kernel/protocol";
 import {
   type ArtifactView,
   classifyPinIntent,
-  isScalarCard,
   pinnedLogic,
   pinnedStatus,
   pinsForIntent,
   relativeClockOf,
   type SaveIntent,
-  TILE_ROWS,
+  suggestTileSize,
 } from "@pa/server/console-protocol";
 import { clockSummary } from "@pa/result-view";
 import { matches } from "./catalog";
@@ -44,15 +43,6 @@ export function applySaveIntent(
   payload: CrystalBoxPayload,
 ): PinForm {
   return { ...form, ...pinPreset(payload, intent) };
-}
-
-export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
-  if (isScalarCard(payload)) return { w: 4, h: TILE_ROWS.compact };
-  const dimensions = payload.columns.filter((c) => c.role === "dimension").length;
-  const measures = payload.columns.filter((c) => c.role === "measure").length;
-  if (dimensions >= 2 || measures >= 4 || payload.columns.length >= 6)
-    return { w: 12, h: TILE_ROWS.standard };
-  return { w: 6, h: TILE_ROWS.standard };
 }
 
 export function defaultPinForm(payload: CrystalBoxPayload): PinForm {

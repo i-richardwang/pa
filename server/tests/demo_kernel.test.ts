@@ -1635,20 +1635,22 @@ test(
       assert.equal(viewerReset.payload.rows[0]?.organization_name?.value, "产品与技术事业部");
 
       // Governed dimension candidate values: ordered_values, RLS, PII fail-closed, strict_anonymous safe_slice.
-      const levels = await service.queries.listDimensionValues(ADMIN, {
+      const values = async (p: Principal, input: { source_ids: string[]; column: string }) =>
+        (await service.queries.listDimensionValues(p, input)).values;
+      const levels = await values(ADMIN, {
         source_ids: ["employee_snapshot"],
         column: "job_level_band",
       });
       assert.deepEqual(levels, ["初级", "中级", "高级", "专家", "管理"]);
 
-      const cities = await service.queries.listDimensionValues(ADMIN, {
+      const cities = await values(ADMIN, {
         source_ids: ["employee_snapshot"],
         column: "work_location",
       });
       assert.ok(cities.includes("上海"));
       assert.ok(cities.length >= 2);
 
-      const scopedOrgs = await service.queries.listDimensionValues(ANALYST_PRODUCT_TECH, {
+      const scopedOrgs = await values(ANALYST_PRODUCT_TECH, {
         source_ids: ["employee_snapshot"],
         column: "organization_name",
       });
@@ -1656,14 +1658,14 @@ test(
 
       // PII and identity columns fail closed to empty.
       assert.deepEqual(
-        await service.queries.listDimensionValues(DETAIL_ANALYST, {
+        await values(DETAIL_ANALYST, {
           source_ids: ["employee_snapshot"],
           column: "employee_name",
         }),
         [],
       );
       assert.deepEqual(
-        await service.queries.listDimensionValues(ADMIN, {
+        await values(ADMIN, {
           source_ids: ["employee_snapshot"],
           column: "employee_id",
         }),
@@ -1672,20 +1674,20 @@ test(
 
       // Strict anonymous enforces safe_slice_dimensions.
       assert.deepEqual(
-        await service.queries.listDimensionValues(ADMIN, {
+        await values(ADMIN, {
           source_ids: ["q12_survey"],
           column: "work_location",
         }),
         [],
       );
       assert.deepEqual(
-        await service.queries.listDimensionValues(ADMIN, {
+        await values(ADMIN, {
           source_ids: ["employee_snapshot", "q12_survey"],
           column: "work_location",
         }),
         cities,
       );
-      const q12Safe = await service.queries.listDimensionValues(ADMIN, {
+      const q12Safe = await values(ADMIN, {
         source_ids: ["employee_snapshot", "q12_survey"],
         column: "job_family_name",
       });

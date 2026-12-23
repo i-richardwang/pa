@@ -67,13 +67,13 @@ test("a marker alone on its line exhibits the card; inside a sentence it cites i
   );
 });
 
-test("a brief exhibits four cards at most, each once, and drops evidence it never had", () => {
+test("a brief exhibits every card placed on its own line, each once, and drops evidence it never had", () => {
   const ids = ["E1", "E2", "E3", "E4", "E5"];
   const brief = composeBrief(
     `结论。\n${ids.map((id) => `[${id}]`).join("\n")}\n[E1]\n[E9]`,
     known(...ids),
   );
-  assert.deepEqual(outline(brief.blocks), [["E5", "E1"], "E1", "E2", "E3", "E4"]);
+  assert.deepEqual(outline(brief.blocks), [["E1"], ...ids]);
   assert.deepEqual(outline(composeBrief("[E1] [E2]\n正文", known("E1", "E2")).blocks), [
     "E1",
     "E2",
@@ -250,9 +250,11 @@ test("the nearest citation decides which of two matching cards a number belongs 
     "without a citation the card shown next to the text counts",
   );
   const elsewhere = { E1: { ...TABLE, rows: [], comparison: undefined }, E2: TABLE };
-  assert.deepEqual(numbersIn(prose("12.5%", [["E1", 5]]), elsewhere), [
-    { start: 0, end: 5, status: "verified", evidence_id: "E2" },
-  ]);
+  assert.deepEqual(
+    numbersIn(prose("12.5%", [["E1", 5]]), elsewhere),
+    [{ start: 0, end: 5, status: "unverified" }],
+    "a card the text does not point to vouches for nothing",
+  );
 });
 
 const explained = (

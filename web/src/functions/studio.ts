@@ -3,20 +3,22 @@ import {
   type BaselineComparison,
   type CrystalBoxPayload,
   type CsvExportResult,
+  type DimensionValues,
   EntityIdSchema,
   type KernelOrgDirectoryView,
-  type Scalar,
   ViewSpecSchema,
 } from "@pa/kernel/protocol";
-import type {
-  AgentProposal,
-  AgentSessionRecord,
-  AgentSessionView,
-  ArtifactView,
-  CertifiedUnitView,
-  DrilldownPage,
-  OfficialViewSummary,
-  ResolvedPins,
+import {
+  type AgentProposal,
+  type AgentSessionRecord,
+  type AgentSessionView,
+  type ArtifactView,
+  type BoardView,
+  type CertifiedUnitView,
+  crystallizeBriefInput,
+  type DrilldownPage,
+  type OfficialViewSummary,
+  type ResolvedPins,
 } from "@pa/server/console-protocol";
 import { NotFoundError } from "@pa/server/errors";
 import {
@@ -73,7 +75,7 @@ export const listOfficialViewsFn = createServerFn({ method: "GET" })
 /** Candidate values of one filter column, bound to a card and the organization scope it ran under. */
 export const listCardDimensionValuesFn = createServerFn({ method: "POST" })
   .validator(validate(cardDimensionValuesInput))
-  .handler(async ({ data }): Promise<Wire<Scalar[]>> => {
+  .handler(async ({ data }): Promise<Wire<DimensionValues>> => {
     const { runtime, principal, envelope } = await access();
     return wire(await runtime.kernel.queries.listCardDimensionValues(principal, data, envelope));
   });
@@ -235,6 +237,15 @@ export const deleteAgentSessionFn = createServerFn({ method: "POST" })
     if (!(await runtime.agent?.deleteSession(principal, data.id)))
       throw new NotFoundError("会话不存在或已删除");
     return { ok: true };
+  });
+
+/** Keeps parts of a conversation as a board, which the server reads from the conversation itself. */
+export const crystallizeBriefFn = createServerFn({ method: "POST" })
+  .validator(validate(crystallizeBriefInput))
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal, envelope } = await access();
+    if (!runtime.agent) throw new NotFoundError("会话不存在或已删除");
+    return wire(await runtime.agent.crystallizeBrief(principal, data, envelope));
   });
 
 /** Carries out a write the agent proposed, with the user's revisions, as the user. */

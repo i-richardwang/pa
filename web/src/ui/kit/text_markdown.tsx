@@ -1,5 +1,5 @@
+import { periodsInText } from "@pa/kernel/protocol";
 // 禁止引入 rehype-raw 等原生 HTML 渲染插件：文本瓦片跨成员展示，开启原生 HTML 会导致存储型 XSS。
-import { periodsInText } from "@pa/result-view";
 import { createContext, use, type ReactElement, type ReactNode } from "react";
 import Markdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";

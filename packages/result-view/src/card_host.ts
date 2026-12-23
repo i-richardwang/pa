@@ -4,6 +4,7 @@ import type {
   ClockSpec,
   CrystalAgentHandoff,
   CrystalDimensionOption,
+  DimensionValues,
   KernelOrgDirectoryView,
   Scalar,
   ScopedOrgScope,
@@ -53,7 +54,7 @@ export interface CardHost {
   /** The card's sources take only membership filters. */
   membershipOnly?: boolean;
   /** Candidate values of one filterable column, limited to what the card's viewer may see. */
-  listDimensionValues?: (column: string, signal: AbortSignal) => Promise<Scalar[]>;
+  listDimensionValues?: (column: string, signal: AbortSignal) => Promise<DimensionValues>;
   /** Organizations the viewer may narrow the card to. */
   orgDirectory?: KernelOrgDirectoryView;
   /** Metrics that can be added to the card. */

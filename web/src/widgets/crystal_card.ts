@@ -272,9 +272,8 @@ export function createCrystalCard(
     return {
       ...(state.widgetToken !== null && {
         edit: (patch: ViewEditPatch) => void rerunCard(patch),
-        listDimensionValues: async (column: string, signal: AbortSignal) =>
-          (await callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }))
-            .values,
+        listDimensionValues: (column: string, signal: AbortSignal) =>
+          callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }),
         compareBaseline: (signal: AbortSignal) =>
           callCardTool("compare_baseline", deliverBaseline, signal),
         explain,

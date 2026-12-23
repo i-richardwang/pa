@@ -221,7 +221,6 @@ describe("studio_model", () => {
       title: `证据 ${run_id}`,
       trust_badge: "certified" as const,
       row_count: 1,
-      presented: true,
     });
     const items = studioLedger(
       [opened("run_a", 1_000), opened("run_b", 3_000), opened("run_e1", 9_000)],
@@ -250,7 +249,6 @@ describe("studio_model", () => {
           title: "在职人数 · 归因拆解",
           trust_badge: "certified",
           row_count: 2,
-          presented: true,
           at: new Date(1_000).toISOString(),
         },
       ],

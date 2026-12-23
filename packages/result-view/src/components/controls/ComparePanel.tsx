@@ -1,7 +1,6 @@
-import type { CrystalBoxPayload, QueryComparisonKind } from "@pa/kernel/protocol";
+import { type CrystalBoxPayload, periodText, type QueryComparisonKind } from "@pa/kernel/protocol";
 import { Check, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { periodText } from "../../compiler/period.ts";
 import { menuItem } from "../control_kit.tsx";
 import { FilterEditor } from "../FilterControl.tsx";
 import type { PanelProps } from "./control_props.ts";

@@ -2,7 +2,7 @@ import type {
   AttributionPayload,
   BaselineComparison,
   CrystalBoxPayload,
-  Scalar,
+  DimensionValues,
 } from "@pa/kernel/protocol";
 import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -261,7 +261,7 @@ export function fetchAttribution(
 export function fetchCardDimensionValues(
   input: { run_id: string; column: string },
   signal?: AbortSignal,
-): Promise<Scalar[]> {
+): Promise<DimensionValues> {
   return listCardDimensionValuesFn({ data: input, signal });
 }
 

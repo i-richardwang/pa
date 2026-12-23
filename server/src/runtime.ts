@@ -4,6 +4,7 @@ import { createOpenAiCompatibleProvider, KernelAgentService } from "./agent/inde
 import { readConfig, type Config } from "./config.ts";
 import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
 import { createPlatformServices } from "./core/services.ts";
+import { writeBriefBoard } from "./kernel/brief_board.ts";
 import { KernelBoardService } from "./kernel/boards.ts";
 import { deriveWidgetSecret } from "./kernel/mcp.ts";
 import { KernelService } from "./kernel/service.ts";
@@ -56,6 +57,7 @@ export async function openRuntime(config: Config = readConfig()) {
         provider: createOpenAiCompatibleProvider(config.agent),
         db,
         agentContext: (p) => live.cards.agentContext(p),
+        writeBoard: (p, board, envelope) => writeBriefBoard(live, boards, p, board, envelope),
         resolvePrincipal: identity.resolvePrincipal,
         maxSteps: config.agent.maxSteps,
         concurrency: config.agent.concurrency,

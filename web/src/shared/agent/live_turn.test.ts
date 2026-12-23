@@ -12,13 +12,11 @@ const proposal = { id: "p1", turn_id: 2, title: "存为视图", status: "pending
 describe("跟随中的一轮", () => {
   test("步骤文字先留在暂定区，归类后才进入分析过程或成为简报", () => {
     const typing = after(
-      { type: "reasoning_delta", delta: "先查" },
-      { type: "reasoning_delta", delta: "目录" },
       { type: "text_delta", delta: "我先看看" },
       { type: "text_delta", delta: "指标。", seq: 4 },
     );
     expect(typing.tentative).toBe("我先看看指标。");
-    expect(typing.turn.trace).toEqual([{ kind: "reasoning", text: "先查目录" }]);
+    expect(typing.turn.trace).toEqual([]);
     expect(typing.turn.brief).toEqual([]);
     expect(typing.seq).toBe(4);
 
@@ -26,7 +24,7 @@ describe("跟随中的一轮", () => {
     expect(narrated.tentative).toBe("");
     expect(narrated.turn.trace?.at(-1)).toEqual({ kind: "narration", text: "我先看看指标。" });
     const silent = applyTurnEvent(narrated, { type: "step_classified", kind: "trace" });
-    expect(silent.turn.trace).toHaveLength(2);
+    expect(silent.turn.trace).toHaveLength(1);
 
     const blocks = [{ kind: "prose" as const, markdown: "共 12 人", citations: [], numbers: [] }];
     const concluded = applyTurnEvent(
@@ -35,7 +33,7 @@ describe("跟随中的一轮", () => {
     );
     expect(concluded.tentative).toBe("");
     expect(concluded.turn.brief).toEqual(blocks);
-    expect(concluded.turn.trace).toHaveLength(2);
+    expect(concluded.turn.trace).toHaveLength(1);
   });
 
   test("工具步骤原地更新状态，证据与提案记在产生它们的那一步", () => {

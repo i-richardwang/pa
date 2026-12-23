@@ -46,7 +46,6 @@ export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
   options: ComparisonOptions,
-  { maxDeltas = 200 } = {},
 ): QueryComparison {
   let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);
@@ -115,7 +114,6 @@ export function alignComparison(
     });
   }
   const deltas: ReturnType<typeof compare> = [];
-  let truncated = false;
   if (!note) {
     let matched = false;
     let sharedKey = false;
@@ -125,14 +123,7 @@ export function alignComparison(
       if (base !== undefined) sharedKey = true;
       if (!row || !base) continue;
       matched = true;
-      for (const entry of compare(
-        row,
-        base,
-        Object.fromEntries(keys.map((k) => [k, row[k]!.value])),
-      )) {
-        if (deltas.length < maxDeltas) deltas.push(entry);
-        else truncated = true;
-      }
+      deltas.push(...compare(row, base, Object.fromEntries(keys.map((k) => [k, row[k]!.value]))));
     }
     if (!matched)
       note =
@@ -158,6 +149,5 @@ export function alignComparison(
     deltas,
     ...(overall?.length && { overall_delta: overall }),
     suppressed_delta_count,
-    ...(truncated && { truncated }),
   };
 }

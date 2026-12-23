@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { KernelTool, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { AgentProposal, TraceStep } from "../protocol/agent.ts";
-import { type Brief, composeBrief, MarkerFilter, shownBlocks } from "./brief.ts";
+import { type Brief, composeBrief, evidenceIn, MarkerFilter, shownBlocks } from "./brief.ts";
 import { isAccessRevoked, TurnEnd, turnEnds } from "./errors.ts";
 import { ASK_USER, type Clarification, parseClarification } from "./host_tools.ts";
 import { LiveTurn } from "./live_turn.ts";
@@ -50,8 +50,6 @@ interface TurnTask {
   evidence: ReadonlyMap<string, string>;
   page: PageContext;
   proposals: readonly AgentProposal[];
-  /** Figures of the cards shown last, as the user may see them now. */
-  recalled: readonly string[];
 }
 
 /** Tool schema exactly as the MCP transport advertises it, so both agents see the same contract. */
@@ -101,8 +99,8 @@ export class TurnRun {
   private readonly evidence: Map<string, string>;
   private readonly proposals: string[] = [];
   private clarification: Clarification | undefined;
-  /** The last card a query showed, which stands in when the brief cites none. */
-  private lastShown: string | undefined;
+  /** The last card this turn produced, which stands in when the brief cites none. */
+  private latest: string | undefined;
   /** The current step's text, evidence markers included. */
   private text = "";
 
@@ -172,11 +170,12 @@ export class TurnRun {
       const principal = await this.authorize();
       const tools = new Map(surface.modelToolsFor(principal).map((t) => [t.name, t]));
       if (step === 1) messages.push(...(await this.opening(principal, tools.get("catalog"))));
-      // Without tools the last step can only answer from the evidence already gathered.
+      // The last step can only answer from the evidence already gathered.
       const closing = step === maxSteps;
       const calls = await this.stream({
         messages,
-        tools: closing ? [] : [...[...tools.values()].map(providerTool), ASK_USER],
+        tools: [...[...tools.values()].map(providerTool), ASK_USER],
+        toolChoice: closing ? "none" : "auto",
       });
       if (calls.length === 0) {
         if (!this.text.trim() && this.proposals.length === 0) throw turnEnds.emptyReply();
@@ -222,7 +221,7 @@ export class TurnRun {
 
   /** The conversation, headed by what the host looked up in the model's place. */
   private async opening(principal: Principal, catalog?: KernelTool): Promise<ProviderMessage[]> {
-    const { history, page, proposals, recalled } = this.task;
+    const { history, page, proposals } = this.task;
     const outcome = await catalog?.execute(
       principal,
       {},
@@ -231,35 +230,23 @@ export class TurnRun {
     const directory: Directory | undefined = outcome?.ok ? outcome.structured : undefined;
     return [
       { role: "system", content: this.runtime.surface.instructions },
-      ...grounded(
-        history,
-        workspaceBlock(directory),
-        callerBlock(directory, page, proposals, recalled),
-      ),
+      ...grounded(history, workspaceBlock(directory), callerBlock(directory, page, proposals)),
     ];
   }
 
-  /** Streams one step of the model into `text` and the trace, and returns the calls it asks for. */
+  /** Streams one step of the model into `text`, and returns the calls it asks for. */
   private async stream(request: ProviderRequest): Promise<ProviderToolCall[]> {
     this.text = "";
     const markers = new MarkerFilter();
     const calls: ProviderToolCall[] = [];
-    let reasoning = "";
     let truncated = false;
     const show = (delta: string) => delta && this.live.publish({ type: "text_delta", delta });
-    try {
-      for await (const event of this.runtime.provider.streamTurn(request, this.signal)) {
-        if (event.type === "text_delta") {
-          this.text += event.delta;
-          show(markers.push(event.delta));
-        } else if (event.type === "reasoning_delta") {
-          reasoning += event.delta;
-          this.live.publish(event);
-        } else if (event.type === "tool_call") calls.push(event.call);
-        else truncated = true;
-      }
-    } finally {
-      if (reasoning.trim()) this.trace.push({ kind: "reasoning", text: reasoning });
+    for await (const event of this.runtime.provider.streamTurn(request, this.signal)) {
+      if (event.type === "text_delta") {
+        this.text += event.delta;
+        show(markers.push(event.delta));
+      } else if (event.type === "tool_call") calls.push(event.call);
+      else truncated = true;
     }
     show(markers.flush());
     this.signal.throwIfAborted();
@@ -313,19 +300,15 @@ export class TurnRun {
     const { run_id } = outcome.structured;
     if (!tool.card || typeof run_id !== "string")
       return { status: "succeeded", content: outcome.text };
-    const shown = outcome.card !== undefined;
-    const evidence_id = store.addEvidence(userId, turnId, run_id, shown);
+    const evidence_id = store.addEvidence(userId, turnId, run_id);
     this.evidence.set(evidence_id, run_id);
-    if (shown) this.lastShown = evidence_id;
+    this.latest = evidence_id;
     return {
       status: "succeeded",
       content: JSON.stringify({ evidence_id, ...outcome.structured }),
       filed: {
         ids: { evidence_id },
-        announce: () => {
-          this.live.publish({ type: "evidence", evidence_id, run_id });
-          if (shown) this.live.publish({ type: "card", run_id });
-        },
+        announce: () => this.live.publish({ type: "evidence", evidence_id, run_id }),
       },
     };
   }
@@ -386,7 +369,7 @@ export class TurnRun {
     const { content, blocks } = composeBrief(
       this.text,
       (id) => this.evidence.has(id),
-      this.clarification ? undefined : this.lastShown,
+      this.clarification ? undefined : this.latest,
     );
     return {
       content,
@@ -409,21 +392,16 @@ export class TurnRun {
     const { store } = this.runtime;
     const { turnId, userId } = this.task;
     const brief = this.save();
-    const exhibits = new Set(
-      brief.blocks.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : [])),
-    );
-    const cited = brief.blocks.flatMap((b) =>
-      b.kind === "prose" ? b.citations.map((c) => c.evidence_id) : [],
-    );
+    const { exhibited, named } = evidenceIn(brief.blocks);
     // Evidence of an earlier turn that this one cites becomes its own dependency too.
-    for (const id of new Set([...exhibits, ...cited]))
-      store.addEvidence(userId, turnId, this.evidence.get(id)!, exhibits.has(id));
+    for (const id of named)
+      store.addEvidence(userId, turnId, this.evidence.get(id)!, exhibited.has(id));
     const error = end && { code: end.code, message: end.message };
     const status = end?.status ?? "completed";
     const settled = store.settle(turnId, status, error);
 
     // The cards go ahead of the brief that places them, which then never waits for one.
-    for (const evidence_id of exhibits)
+    for (const evidence_id of exhibited)
       this.live.publish({ type: "exhibit", evidence_id, run_id: this.evidence.get(evidence_id)! });
     this.live.publish({ type: "step_classified", kind: "brief", blocks: shownBlocks(brief) });
     if (this.clarification) this.live.publish({ type: "clarification", ...this.clarification });

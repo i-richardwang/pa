@@ -324,7 +324,6 @@ export interface QueryRuntime {
   execute: (ctx: RequestContext, composed: ComposedView, diff?: DiffSummary) => Promise<CardResult>;
   /** The verified run behind one of the caller's cards, without the comparison a card may carry. */
   reference: (cardId: string) => Promise<CrystalBoxPayload>;
-  maxDeltas?: number;
 }
 
 async function ran(
@@ -398,12 +397,12 @@ export async function comparePinnedToLatest(
     pinned,
     latest,
     ...(diff && { diff }),
-    comparison: alignComparison(
-      latest,
-      pinned,
-      { kind: "latest", current_label: "最新口径与数据", reference_label: "锁定版本", diff },
-      { maxDeltas: runtime.maxDeltas },
-    ),
+    comparison: alignComparison(latest, pinned, {
+      kind: "latest",
+      current_label: "最新口径与数据",
+      reference_label: "锁定版本",
+      diff,
+    }),
   };
 }
 
@@ -479,17 +478,12 @@ export async function evaluateQuery(
     payload,
     reference,
     comparison: {
-      ...alignComparison(
-        payload,
-        reference,
-        {
-          kind: compareKind,
-          current_label: peerNames?.current_label ?? label(payload, reference, true),
-          reference_label: peerNames?.reference_label ?? label(reference, payload, false),
-          diff,
-        },
-        { maxDeltas: runtime.maxDeltas },
-      ),
+      ...alignComparison(payload, reference, {
+        kind: compareKind,
+        current_label: peerNames?.current_label ?? label(payload, reference, true),
+        reference_label: peerNames?.reference_label ?? label(reference, payload, false),
+        diff,
+      }),
       ...(typeof kind === "object" && { slice: kind }),
     },
   };

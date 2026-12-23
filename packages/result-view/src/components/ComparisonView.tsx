@@ -1,20 +1,18 @@
-import type {
-  BaselineComparison,
-  QueryComparison,
-  CrystalBoxPayload,
-  OutputColumn,
-  Scalar,
-} from "@pa/kernel/protocol";
-import { useId, useState } from "react";
 import {
+  type BaselineComparison,
   cellLabel,
+  type CrystalBoxPayload,
   formatMeasureDelta,
   formatMeasureValue,
-  SIGN_TONE,
-} from "../compiler/format.ts";
-import { periodText } from "../compiler/period.ts";
+  type OutputColumn,
+  periodText,
+  type QueryComparison,
+  type Scalar,
+} from "@pa/kernel/protocol";
+import { useId, useState } from "react";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { PanelError } from "./PanelError.tsx";
+import { SIGN_TONE } from "./sign_tone.ts";
 
 export function DiffBanner({
   diff,

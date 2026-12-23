@@ -4,6 +4,7 @@ import type {
   BaselineComparison,
   CrystalAgentHandoff,
   CrystalBoxPayload,
+  DimensionValues,
   QueryComparison,
 } from "@pa/kernel/protocol";
 import type { CrystalDrillCell } from "../src/card_host.ts";
@@ -430,7 +431,11 @@ test("观察时点浮层的自定义输入：非法与倒置给出提示不提�
 test("对比控件：同比、环比、切片对照与取消对比都落在 compare_to 上", async () => {
   const { patches, host } = recorder({
     dimensions,
-    listDimensionValues: async (column) => (column === "org_name" ? ["Org A", "Org B", null] : []),
+    listDimensionValues: async (column) => ({
+      column,
+      values: column === "org_name" ? ["Org A", "Org B", null] : [],
+      truncated: false,
+    }),
   });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
   expect(hasPill(container, "对比")).toBe(false);
@@ -543,7 +548,7 @@ test("筛选编辑器：枚举、布尔与宿主取值多选，数值与日期�
     dimensions,
     listDimensionValues: async (column) => {
       asked.push(column);
-      return ["Org A", "Org B"];
+      return { column, values: ["Org A", "Org B"], truncated: false };
     },
   });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
@@ -657,7 +662,7 @@ test("筛选胶囊：可改写、可移除，其余筛选原样保留；严格�
 });
 
 test("宿主取值读取失败时给出原因，读取中显示加载，关闭浮层即中止请求", async () => {
-  const pending = deferred<string[]>();
+  const pending = deferred<DimensionValues>();
   const signals: AbortSignal[] = [];
   const { host } = recorder({
     dimensions,
@@ -1704,7 +1709,7 @@ test("所有查询控件都是卡片自己的浮层：整张卡片没有任何�
     orgDirectory,
     orgHierarchy: ["org_name", "dept_name"],
     availableMetrics: [{ id: "leave_rate", title: "离职率" }],
-    listDimensionValues: async () => ["Org A"],
+    listDimensionValues: async (column) => ({ column, values: ["Org A"], truncated: false }),
   });
   const { container } = render(
     <CrystalBoxCard payload={{ ...sortedCard, param_defs: regroupable.param_defs }} host={host} />,

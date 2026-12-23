@@ -29,7 +29,7 @@ function VerifiedNumber({
       <TooltipTrigger
         render={
           <button
-            aria-description={`已与证据 ${evidence_id} 核对`}
+            aria-description={`对应证据 ${evidence_id}`}
             className="pa-focus cursor-pointer rounded-sm underline decoration-1 decoration-trans-10 underline-offset-[5px] transition-colors hover:bg-blue-weaker hover:text-blue-strong hover:decoration-transparent"
             data-number="verified"
             onBlur={() => hover(undefined)}

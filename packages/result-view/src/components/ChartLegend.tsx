@@ -1,9 +1,8 @@
+import { formatMeasureValue, periodText } from "@pa/kernel/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { inFocus } from "../compiler/chart_render.ts";
-import { formatMeasureValue } from "../compiler/format.ts";
-import { periodText } from "../compiler/period.ts";
 import { listedSeries } from "../compiler/readout.ts";
 import { CHART_CHROME } from "../design_tokens.ts";
 import { Marker } from "./Marker.tsx";

@@ -61,7 +61,7 @@ function evidenceItem(
   { payload }: Extract<AgentCard, { unavailable: false }>,
 ): EvidenceItem {
   const { run_id, title, trust_badge } = payload;
-  const item = { evidence_id, run_id, title, trust_badge, presented: true };
+  const item = { evidence_id, run_id, title, trust_badge };
   return isAttribution(payload)
     ? { ...item, base_run_id: payload.base_run_id, row_count: payload.dimensions.length }
     : { ...item, row_count: payload.rows.length };
@@ -76,15 +76,6 @@ function folded(live: LiveTurn, event: AgentStreamEvent): LiveTurn {
     turn: { ...turn, ...patch },
   });
   switch (event.type) {
-    case "reasoning_delta": {
-      const last = trace.at(-1);
-      return update({
-        trace:
-          last?.kind === "reasoning"
-            ? [...trace.slice(0, -1), { kind: "reasoning", text: last.text + event.delta }]
-            : [...trace, { kind: "reasoning", text: event.delta }],
-      });
-    }
     case "text_delta":
       return { ...live, tentative: live.tentative + event.delta };
     case "step_classified": {
@@ -126,8 +117,6 @@ function folded(live: LiveTurn, event: AgentStreamEvent): LiveTurn {
       return { ...live, turn: event.turn, tentative: "" };
     // The brief already holds the clarification, and exhibits deliver their own cards.
     case "clarification":
-    case "card":
-    case "session":
     case "done":
       return live;
   }

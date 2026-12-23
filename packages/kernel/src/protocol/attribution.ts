@@ -24,9 +24,12 @@ export const attributionTitle = (cardTitle: string): string => cardTitle + TITLE
 export const explainedTitle = ({ title }: Pick<AttributionPayload, "title">): string =>
   title.endsWith(TITLE_SUFFIX) ? title.slice(0, -TITLE_SUFFIX.length) : title;
 
-/** Slices a dimension lists by default and at most; conservation is always checked over all. */
+/**
+ * Slices of a dimension put before a reader or a model at first, and the most a model may ask for.
+ * The payload itself holds every slice.
+ */
 export const DEFAULT_ATTRIBUTION_SLICES = 10;
-export const MAX_ATTRIBUTION_SLICES = 50;
+export const MAX_ATTRIBUTION_SLICES = 200;
 /** Dimensions one attribution breaks its total down by. */
 export const MAX_ATTRIBUTION_DIMENSIONS = 8;
 
@@ -46,6 +49,24 @@ export const CONSERVATION_LABEL: Record<AttributionConservation, string> = {
   additive: "严格加总守恒",
   ratio_bennet: "比率水平+结构守恒",
   non_partitioning: "描述性切片",
+};
+
+/** What the figures of a slice are called wherever they are named. */
+export const SLICE_LABEL = {
+  current: "分组数值",
+  reference: "对照数值",
+  delta: "差值",
+  contribution: "贡献",
+  rate_effect: "水平效应",
+  mix_effect: "结构效应",
+  deviation: "拉动幅度",
+  weight: "权重",
+  reference_weight: "对照权重",
+} as const satisfies Partial<Record<keyof AttributionSlice, string>>;
+/** A share is of the change a comparison shows, or of the total. */
+export const SHARE_LABEL: Record<AttributionMode, string> = {
+  change: "占总变化",
+  structure: "占总量",
 };
 
 export const PROTECTED_REASON = "受隐私保护，不可分解";
@@ -98,6 +119,7 @@ export type AttributionDimension = DimensionName &
         conservation: AttributionConservation;
         /** What the dimension ranks by; `null` where nothing sums. */
         signal: AttributionSignal | null;
+        /** Every slice, largest first; a `truncated` record holds only the first of them. */
         slices: AttributionSlice[];
         total_slices: number;
         truncated: boolean;

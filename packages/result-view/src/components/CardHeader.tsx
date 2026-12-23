@@ -1,4 +1,9 @@
-import { type CrystalBoxPayload, TRUST_BADGE_LABEL, type TrustBadge } from "@pa/kernel/protocol";
+import {
+  type CrystalBoxPayload,
+  periodText,
+  TRUST_BADGE_LABEL,
+  type TrustBadge,
+} from "@pa/kernel/protocol";
 import {
   BookmarkPlus,
   Copy,
@@ -15,7 +20,6 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { periodText } from "../compiler/period.ts";
 import { ActionButton, type Disclosure } from "./ActionButton.tsx";
 import { CaliberDrawer } from "./CaliberDrawer.tsx";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";

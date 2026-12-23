@@ -233,9 +233,9 @@ test("candidate values are recorded against the card or query that asked for the
     const { run_id } = run.payload;
     assert.deepEqual(
       await service.queries.listCardDimensionValues(analystA, { run_id, column: "org_name" }),
-      ["Org A"],
+      { column: "org_name", values: ["Org A"], truncated: false },
     );
-    const values = await service.queries.listDimensionValues(admin, {
+    const { values } = await service.queries.listDimensionValues(admin, {
       source_ids: ["staff"],
       column: "org_name",
     });

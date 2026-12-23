@@ -34,14 +34,15 @@ export type ProviderMessage =
 export interface ProviderRequest {
   messages: readonly ProviderMessage[];
   tools: readonly ProviderTool[];
+  /** `none` has the model answer in text; the tools it may not call still head its cached prompt. */
+  toolChoice?: "auto" | "none";
 }
 
 /**
- * Reasoning and text stream as they arrive; each tool call is emitted once, complete, after them.
- * `truncated` ends a step the model could not finish within its output limit.
+ * Text streams as it arrives; each tool call is emitted once, complete, after it. `truncated` ends
+ * a step the model could not finish within its output limit. What the model reasons is not passed on.
  */
 export type ProviderEvent =
-  | { type: "reasoning_delta"; delta: string }
   | { type: "text_delta"; delta: string }
   | { type: "tool_call"; call: ProviderToolCall }
   | { type: "truncated" };
@@ -191,7 +192,10 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
         model,
         messages: request.messages.map((m) => modelMessage(m, toolNames)),
         allowSystemInMessages: true,
-        ...(request.tools.length > 0 && { tools: toolSet(request.tools) }),
+        ...(request.tools.length > 0 && {
+          tools: toolSet(request.tools),
+          toolChoice: request.toolChoice ?? "auto",
+        }),
         maxRetries: 2,
         abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         // Failures reach the caller through the stream; the default handler would log them as well.
@@ -207,8 +211,6 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
         for await (const part of fullStream) {
           if (part.type === "text-delta") {
             if (part.text) yield { type: "text_delta", delta: part.text };
-          } else if (part.type === "reasoning-delta") {
-            if (part.text) yield { type: "reasoning_delta", delta: part.text };
           } else if (part.type === "tool-input-delta")
             written.set(part.id, (written.get(part.id) ?? "") + part.delta);
           else if (part.type === "tool-call")

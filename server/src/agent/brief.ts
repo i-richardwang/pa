@@ -4,7 +4,6 @@ import type { BriefBlock, CitationSpan } from "../protocol/agent.ts";
 const MARKER = /\[(E\d{1,3})\]/g;
 const MARKER_LINE = /^\s*(?:\[E\d{1,3}\]\s*)+$/;
 const MARKER_START = /\[(?:E\d{0,3})?$/;
-const MAX_EXHIBITS = 4;
 
 /** Takes evidence markers out of text as it streams. */
 export class MarkerFilter {
@@ -35,9 +34,9 @@ export interface Brief {
 }
 
 /**
- * Turns the text of a closing step into its brief. A marker alone on its line shows that card, up
- * to `MAX_EXHIBITS`; any other marker cites in place, and one naming no `known` evidence is dropped.
- * Text that cites nothing shows `fallback`.
+ * Turns the text of a closing step into its brief. A marker alone on its line shows that card, once
+ * in a brief; any other marker cites in place, and one naming no `known` evidence is dropped. Text
+ * that cites nothing shows `fallback`.
  */
 export function composeBrief(
   text: string,
@@ -87,7 +86,7 @@ export function composeBrief(
     if (MARKER_LINE.test(line)) {
       for (const [, id] of line.matchAll(MARKER)) {
         if (!id || !known(id)) continue;
-        if (exhibited.has(id) || exhibited.size >= MAX_EXHIBITS) citeAtEnd(id);
+        if (exhibited.has(id)) citeAtEnd(id);
         else {
           close();
           blocks.push({ kind: "exhibit", evidence_id: id });
@@ -112,6 +111,15 @@ export function composeBrief(
   const cites = exhibited.size > 0 || blocks.some((b) => b.kind === "prose" && b.citations.length);
   if (!cites && fallback) blocks.push({ kind: "exhibit", evidence_id: fallback });
   return { content, blocks };
+}
+
+/** The evidence a brief exhibits, and with what its prose cites. */
+export function evidenceIn(blocks: readonly StoredBlock[]) {
+  const exhibited = new Set(blocks.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : [])));
+  const cited = blocks.flatMap((b) =>
+    b.kind === "prose" ? b.citations.map((c) => c.evidence_id) : [],
+  );
+  return { exhibited, named: new Set([...exhibited, ...cited]) };
 }
 
 /** The blocks of a brief as they are shown. */

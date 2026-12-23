@@ -513,7 +513,7 @@ export class KernelStore {
     return (
       this.db
         .prepare(
-          "SELECT * FROM kernel_artifact WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared') AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC, id LIMIT 200",
+          "SELECT * FROM kernel_artifact WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared') AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC, id",
         )
         .all(principal.userId, pattern) as Row[]
     ).map(toArtifact);

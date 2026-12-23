@@ -1,6 +1,5 @@
-import { periodText } from "@pa/result-view";
 import type { BoardView } from "@pa/server/console-protocol";
-import type { OrgScope } from "@pa/kernel/protocol";
+import { type OrgScope, periodText } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import { orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";

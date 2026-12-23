@@ -1,11 +1,11 @@
 import type { CardPayload, TrustBadge } from "@pa/kernel/protocol";
+import { z } from "zod";
 
 type AgentToolStatus = "running" | "succeeded" | "failed";
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
 
 /** One step of how an assistant turn got to its brief. Never carries tool arguments or results. */
 export type TraceStep =
-  | { kind: "reasoning"; text: string }
   | { kind: "narration"; text: string }
   | {
       kind: "tool";
@@ -37,8 +37,8 @@ export interface EvidenceCell {
 }
 
 /**
- * A number in prose, checked against what the model was shown when the turn is read. A verified one
- * without a `cell` matches the evidence in more than one place, or an attribution, which has none.
+ * A number in prose, looked up in the card it cites when the turn is read. A verified one without a
+ * `cell` matches that card in more than one place, or an attribution, which has none.
  */
 export type VerifiedNumberSpan = { start: number; end: number } & (
   | { status: "verified"; evidence_id: string; cell?: EvidenceCell }
@@ -74,8 +74,6 @@ export interface EvidenceItem {
   trust_badge: TrustBadge;
   /** Rows of a query's card, dimensions of an attribution. */
   row_count: number;
-  /** Whether the user was shown the card, not only the model. */
-  presented: boolean;
 }
 
 export type ProposalEffect = "mutate" | "destructive";
@@ -135,6 +133,7 @@ export interface AgentTurnView {
   /** What the user wrote, or the prose of the brief. */
   content: string;
   created_at: string;
+  /** The cards its brief exhibits or cites. */
   cards: AgentCard[];
   /** Nothing of the turn may be shown under the reader's current permissions. */
   redacted?: boolean;
@@ -160,14 +159,48 @@ export interface AgentTurnReceipt {
   status: TurnStatus;
 }
 
+const turnId = z.int().positive();
+/**
+ * Parts of a conversation's answers to keep as a board, in reading order. They are named, never
+ * quoted: the server reads their text and cards from the session itself.
+ */
+export const crystallizeBriefInput = z.strictObject({
+  session_id: z.uuid(),
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(2000).optional(),
+  preset: z.enum(["dashboard", "report"]),
+  visibility: z.enum(["private", "shared"]),
+  items: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.strictObject({
+          kind: z.literal("prose"),
+          turn_id: turnId,
+          /** Position among the blocks of the turn's brief. */
+          block_index: z.int().min(0),
+        }),
+        z.strictObject({
+          kind: z.literal("exhibit"),
+          turn_id: turnId,
+          evidence_id: z.string().min(1).max(20),
+          save_title: z.string().trim().min(1).max(200).optional(),
+          description: z.string().max(2000).optional(),
+          /** How the saved view follows its data; by default as the board's preset does. */
+          intent: z.enum(["live", "snapshot"]).optional(),
+        }),
+      ]),
+    )
+    .min(1)
+    .max(100),
+});
+export type CrystallizeBriefInput = z.output<typeof crystallizeBriefInput>;
+
 /**
  * Everything an agent turn streams to the browser; tool progress never carries arguments or SQL.
  * The text of a step is provisional until `step_classified` files it as narration of the trace or
  * as the brief, whose blocks then replace it.
  */
 export type AgentEvent =
-  | { type: "session"; session_id: string; title: string }
-  | { type: "reasoning_delta"; delta: string }
   | { type: "text_delta"; delta: string }
   | { type: "step_classified"; kind: "trace" }
   | { type: "step_classified"; kind: "brief"; blocks: BriefBlock[] }
@@ -181,7 +214,6 @@ export type AgentEvent =
       duration_ms?: number;
     }
   | { type: "evidence"; evidence_id: string; run_id: string }
-  | { type: "card"; run_id: string; payload: CardPayload }
   | { type: "exhibit"; evidence_id: string; card: AgentCard }
   | { type: "proposal"; proposal: AgentProposal }
   | { type: "clarification"; question: string; options: ClarificationOption[] }
@@ -189,7 +221,7 @@ export type AgentEvent =
   /** The turn as its session shows it, which replaces everything streamed before. */
   | { type: "snapshot"; turn: AgentTurnView }
   | { type: "error"; code: string; message: string }
-  | { type: "done"; session_id?: string; run_ids: string[] };
+  | { type: "done"; session_id: string; run_ids: string[] };
 
 /** An event of a followed turn; resuming after `seq` continues with the next one. */
 export type AgentStreamEvent = AgentEvent & { seq?: number };

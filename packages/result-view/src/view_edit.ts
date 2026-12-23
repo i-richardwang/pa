@@ -7,6 +7,7 @@ import {
   isSyntheticMetricId,
   isValidIsoDate,
   type KernelOrgDirectoryView,
+  MAX_RESULT_ROWS,
   type OutputColumn,
   regroupable,
   type Scalar,
@@ -289,12 +290,10 @@ export function sortable(payload: CrystalBoxPayload): boolean {
   );
 }
 
-export const LIMIT_MAX = 200;
-
 /** Top N text as a limit: `null` for all rows, `undefined` when it is not a valid count. */
 export function parseLimit(text: string): number | null | undefined {
   const trimmed = text.trim();
   if (!trimmed) return null;
   const value = Number(trimmed);
-  return Number.isInteger(value) && value >= 1 && value <= LIMIT_MAX ? value : undefined;
+  return Number.isInteger(value) && value >= 1 && value <= MAX_RESULT_ROWS ? value : undefined;
 }

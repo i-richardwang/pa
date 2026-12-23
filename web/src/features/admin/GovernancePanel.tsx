@@ -1,4 +1,5 @@
-import { LoadingMark, periodText } from "@pa/result-view";
+import { periodText } from "@pa/kernel/protocol";
+import { LoadingMark } from "@pa/result-view";
 import type { GrantableSensitivity, WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { CopyIcon } from "lucide-react";

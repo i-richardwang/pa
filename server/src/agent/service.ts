@@ -1,16 +1,21 @@
 import { agentHandoff, agentHandoffPrompt, isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
+import type { BriefBoardWriter } from "../kernel/brief_board.ts";
+import type { ExecutionEnvelope } from "../kernel/execution.ts";
 import type { KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
-import type {
-  AgentEvent,
-  AgentProposal,
-  AgentSessionRecord,
-  AgentSessionView,
-  AgentStreamEvent,
-  AgentTurnReceipt,
+import {
+  type AgentEvent,
+  type AgentProposal,
+  type AgentSessionRecord,
+  type AgentSessionView,
+  type AgentStreamEvent,
+  type AgentTurnReceipt,
+  crystallizeBriefInput,
 } from "../protocol/agent.ts";
+import type { BoardView } from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { chosenPieces } from "./crystallize.ts";
 import { AgentRequestError, isAccessRevoked, turnEnds } from "./errors.ts";
 import type { LiveEvent } from "./live_turn.ts";
 import { conversation, MENTION_KINDS, type PageContext } from "./prompt.ts";
@@ -23,8 +28,8 @@ import {
   historyOf,
   type JudgedTurn,
   judgeTurns,
-  recalledEvidence,
   turnView,
+  unavailableCard,
 } from "./transcript.ts";
 
 const DEFAULT_AGENT_MAX_STEPS = 10;
@@ -60,6 +65,8 @@ export interface KernelAgentServiceOptions {
   provider: AgentModelProvider;
   db: SqliteDatabase;
   agentContext: (p: Principal) => Promise<AgentContext>;
+  /** Creates a board of verified pieces with the views it needs: all of it, or nothing. */
+  writeBoard: BriefBoardWriter;
   /** The user as currently authorized. Without it a turn keeps the principal that started it. */
   resolvePrincipal?: (userId: string) => Promise<Principal>;
   maxSteps?: number;
@@ -83,6 +90,7 @@ const notFound = (message: string) => new AgentRequestError(404, "NOT_FOUND", me
 export class KernelAgentService {
   private readonly runtime: TurnRuntime;
   private readonly store: AgentSessionStore;
+  private readonly writeBoard: BriefBoardWriter;
   private readonly resolvePrincipal: KernelAgentServiceOptions["resolvePrincipal"];
   private readonly concurrency: { user: number; total: number };
   private readonly running = new Map<number, TurnRun>();
@@ -98,23 +106,20 @@ export class KernelAgentService {
       leaseMs: options.leaseMs ?? LEASE_MS,
       heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
     };
+    this.writeBoard = options.writeBoard;
     this.resolvePrincipal = options.resolvePrincipal;
     this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   }
 
   /** Starts the turn that answers a question and returns without waiting for it. */
   async start(principal: Principal, rawInput: unknown): Promise<AgentTurnReceipt> {
-    return (await this.launch(principal, rawInput)).receipt;
-  }
-
-  private async launch(principal: Principal, rawInput: unknown) {
     const parsed = agentTurnInput.safeParse(rawInput);
     if (!parsed.success) throw new AgentRequestError(400, "VALIDATION_ERROR", "对话请求格式不正确");
     const { session_id, message, handoff, context = {}, idempotency_key } = parsed.data;
     const { userId } = principal;
     this.reclaim();
     const repeated = idempotency_key && this.store.startedBy(userId, idempotency_key, session_id);
-    if (repeated) return { receipt: repeated };
+    if (repeated) return repeated;
 
     const session = session_id ? this.store.find(userId, session_id) : undefined;
     if (session_id && !session) throw notFound("会话不存在或已删除");
@@ -134,7 +139,7 @@ export class KernelAgentService {
       }),
     };
     const turns = session ? await judgeTurns(this.store, userId, session, live) : [];
-    const { messages, ids } = conversation(historyOf(turns), prompt);
+    const { messages, ids } = conversation(historyOf(turns, live), prompt);
     const recalled = turns.filter((t) => ids.includes(t.turn.id));
 
     const viewerJson = JSON.stringify(live.viewer);
@@ -150,7 +155,7 @@ export class KernelAgentService {
       leaseMs: this.runtime.leaseMs,
       limits: this.concurrency,
     });
-    if (!started) return { receipt };
+    if (!started) return receipt;
     const run = new TurnRun(this.runtime, {
       turnId: receipt.turn_id,
       userId,
@@ -164,11 +169,10 @@ export class KernelAgentService {
       ),
       page,
       proposals: recalled.flatMap((t) => t.proposals),
-      recalled: recalledEvidence(recalled, live),
     });
     this.running.set(receipt.turn_id, run);
     void run.finished.then(() => this.running.delete(receipt.turn_id));
-    return { receipt, run };
+    return receipt;
   }
 
   private current(principal: Principal): Promise<Principal> {
@@ -215,7 +219,13 @@ export class KernelAgentService {
     const judged = turns.find((t) => t.turn.id === turn_id);
     if (!judged) return;
     yield { type: "snapshot", turn: turnView(judged, live, judged === turns.at(-1)) };
-    if (judged.turn.status !== "running") yield doneEvent(session_id, judged);
+    const { clean, turn } = judged;
+    if (turn.status !== "running")
+      yield {
+        type: "done",
+        session_id,
+        run_ids: clean ? turn.references.map((r) => r.card_id) : [],
+      };
   }
 
   /** The events of a running turn, its cards resolved for the reader as they go out. */
@@ -235,70 +245,20 @@ export class KernelAgentService {
     const { covers } = await this.runtime.agentContext(reader);
     if (!covers(run.viewerJson)) return;
     for await (const { seq, event } of run.live.follow(afterSeq, signal)) {
-      const shown = await this.shown(principal, event);
-      if (shown) yield { ...shown, seq };
+      yield { ...(await this.shown(principal, event)), seq };
     }
   }
 
-  private async shown(principal: Principal, event: LiveEvent): Promise<AgentEvent | undefined> {
-    if (event.type !== "card" && event.type !== "exhibit") return event;
-    let live: AgentContext;
+  private async shown(principal: Principal, event: LiveEvent): Promise<AgentEvent> {
+    if (event.type !== "exhibit") return event;
+    const { type, evidence_id, run_id } = event;
     try {
-      live = await this.runtime.agentContext(await this.current(principal));
+      const live = await this.runtime.agentContext(await this.current(principal));
+      return { type, evidence_id, card: await agentCard(live, run_id) };
     } catch (error) {
       if (!isAccessRevoked(error)) throw error;
-      return event.type === "exhibit"
-        ? {
-            type: "exhibit",
-            evidence_id: event.evidence_id,
-            card: {
-              run_id: event.run_id,
-              unavailable: true,
-              reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
-            },
-          }
-        : undefined;
+      return { type, evidence_id, card: unavailableCard(run_id) };
     }
-    const card = await agentCard(live, event.run_id);
-    if (event.type === "exhibit") return { type: "exhibit", evidence_id: event.evidence_id, card };
-    return card.unavailable
-      ? undefined
-      : { type: "card", run_id: card.run_id, payload: card.payload };
-  }
-
-  /**
-   * Starts a turn and streams it in one request, which owns the turn: aborting `signal` or leaving
-   * stops it. Every outcome, refusals included, arrives as events ending in `done`.
-   */
-  async *respond(
-    principal: Principal,
-    rawInput: unknown,
-    signal?: AbortSignal,
-  ): AsyncGenerator<AgentEvent> {
-    let launched: Awaited<ReturnType<KernelAgentService["launch"]>>;
-    try {
-      launched = await this.launch(principal, rawInput);
-    } catch (error) {
-      if (!(error instanceof AgentRequestError)) throw error;
-      yield { type: "error", code: error.code, message: error.message };
-      yield { type: "done", run_ids: [] };
-      return;
-    }
-    const { receipt, run } = launched;
-    const { session_id, title, turn_id } = receipt;
-    const stop = () => run?.stop(turnEnds.cancelled());
-    signal?.addEventListener("abort", stop, { once: true });
-    if (signal?.aborted) stop();
-    try {
-      yield { type: "session", session_id, title };
-      if (run) yield* singleText(this.delivered(principal, run, 0));
-    } finally {
-      signal?.removeEventListener("abort", stop);
-      stop();
-      await run?.finished;
-    }
-    const turn = this.store.turns(principal.userId, session_id).find((t) => t.id === turn_id);
-    yield { type: "done", session_id, run_ids: turn?.references.map((r) => r.card_id) ?? [] };
   }
 
   /** Stops a running turn, which keeps what it has produced, and waits until it has. */
@@ -395,6 +355,21 @@ export class KernelAgentService {
     }
   }
 
+  /** Keeps parts of a session's answers as a board, as its user and under their permissions now. */
+  async crystallizeBrief(
+    principal: Principal,
+    rawInput: unknown,
+    envelope?: ExecutionEnvelope,
+  ): Promise<BoardView> {
+    const parsed = crystallizeBriefInput.safeParse(rawInput);
+    if (!parsed.success) throw new AgentRequestError(400, "VALIDATION_ERROR", "看板请求格式不正确");
+    const { session_id, items, ...board } = parsed.data;
+    const live = await this.runtime.agentContext(principal);
+    const turns = await this.judged(principal, session_id, live);
+    const pieces = chosenPieces(turns, items, live);
+    return this.writeBoard(principal, { ...board, pieces }, envelope);
+  }
+
   dismissProposal(principal: Principal, proposalId: string): AgentProposal {
     this.proposal(principal, proposalId);
     const dismissed = this.store.takeProposal(principal.userId, proposalId, "dismissed");
@@ -427,32 +402,3 @@ const identifiers = (structured: Record<string, unknown>) =>
         typeof entry[1] === "string" && (entry[0].endsWith("_id") || entry[0] === "version"),
     ),
   );
-
-const doneEvent = (session_id: string, { clean, turn }: JudgedTurn): AgentEvent => ({
-  type: "done",
-  session_id,
-  run_ids: clean ? turn.references.map((r) => r.card_id) : [],
-});
-
-/** The events of a turn for a reader that shows one text and a list of cards per turn. */
-async function* singleText(events: AsyncIterable<AgentStreamEvent>): AsyncGenerator<AgentEvent> {
-  const cards = new Set<string>();
-  let written = false;
-  let parted = false;
-  for await (const { seq: _, ...event } of events) {
-    if (event.type === "step_classified") parted = written;
-    else if (event.type === "text_delta") {
-      if (parted) yield { type: "text_delta", delta: "\n\n" };
-      written = true;
-      parted = false;
-      yield event;
-    } else if (event.type === "card") {
-      cards.add(event.run_id);
-      yield event;
-    } else if (event.type === "exhibit" && !event.card.unavailable) {
-      // A card the model showed after having queried it for itself.
-      const { run_id, payload } = event.card;
-      if (!cards.has(run_id)) yield { type: "card", run_id, payload };
-    } else if (event.type === "tool_status" || event.type === "error") yield event;
-  }
-}

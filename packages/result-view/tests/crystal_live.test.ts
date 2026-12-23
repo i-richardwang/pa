@@ -1,7 +1,11 @@
-import { formatMeasureDelta } from "../src/compiler/format.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ClockSpec, CrystalBoxPayload, QueryComparisonDelta } from "@pa/kernel/protocol";
+import {
+  type ClockSpec,
+  type CrystalBoxPayload,
+  formatMeasureDelta,
+  type QueryComparisonDelta,
+} from "@pa/kernel/protocol";
 import {
   clockSummary,
   lastClockPoint,

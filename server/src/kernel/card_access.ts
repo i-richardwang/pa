@@ -251,6 +251,7 @@ export class CardAccess {
     };
     return {
       viewer,
+      publication_version: live.pkg.manifest.vintage,
       covers: (recorded: unknown) => viewerCovers(viewer, recorded),
       resolveCard: (cardId: string) => {
         const card =

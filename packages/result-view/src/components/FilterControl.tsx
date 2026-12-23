@@ -1,9 +1,8 @@
-import {
-  type CrystalBoxPayload,
-  type CrystalDimensionOption,
-  type FilterValue,
-  MAX_DIMENSION_CANDIDATES,
-  type ViewFilter,
+import type {
+  CrystalBoxPayload,
+  CrystalDimensionOption,
+  FilterValue,
+  ViewFilter,
 } from "@pa/kernel/protocol";
 import { ArrowLeft, Check, ChevronRight, Filter, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -70,13 +69,13 @@ function useCandidates(
     const controller = new AbortController();
     setFetched({ column, values: null, error: null, partial: false });
     list(column, controller.signal).then(
-      (values) => {
+      ({ values, truncated }) => {
         if (!controller.signal.aborted)
           setFetched({
             column,
             values: values.filter((v) => v !== null),
             error: null,
-            partial: values.length >= MAX_DIMENSION_CANDIDATES,
+            partial: truncated,
           });
       },
       (error: unknown) => {
@@ -272,9 +271,7 @@ export function FilterEditor({
             )}
             {list.partial && (
               <label className="grid gap-1 text-2xs text-secondary">
-                {list.error
-                  ? "直接输入取值"
-                  : `仅列出前 ${MAX_DIMENSION_CANDIDATES} 项，其余可直接输入`}
+                {list.error ? "直接输入取值" : `仅列出前 ${list.values?.length} 项，其余可直接输入`}
                 <input
                   aria-label={`输入${valueLabel}`}
                   placeholder={FILTER_VALUE_HINT[dimension.scalar]}

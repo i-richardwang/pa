@@ -138,7 +138,6 @@ describe("简报正文与证据", () => {
   test("引用标记定位到同一轮的卡片；没有展示的证据改为直接打开那次运行", async () => {
     const hidden = answered(4, [cardOf("run_b")], { brief: [], cards: [] });
     hidden.evidence![0]!.evidence_id = "E2";
-    hidden.evidence![0]!.presented = false;
     hidden.brief = [
       prose("另见。", {
         citations: [
@@ -286,11 +285,10 @@ describe("一轮的其余部分", () => {
     expect(document.querySelector("[data-trace], [data-exhibit], [data-proposal]")).toBeNull();
   });
 
-  test("分析过程默认收起，展开后列出步骤、证据与用时，不含模型的思考草稿", async () => {
+  test("分析过程默认收起，展开后列出步骤、证据与用时", async () => {
     const turn = answered(2, [cardOf("run_a")], {
       proposals: [proposal()],
       trace: [
-        { kind: "reasoning", text: "先看目录" },
         {
           kind: "tool",
           call_id: "c1",
@@ -315,7 +313,6 @@ describe("一轮的其余部分", () => {
     });
     const { view, press } = await openThread([asked(1, "人数"), turn]);
     await press("分析过程 · 3 步");
-    expect(view.queryByText("先看目录")).toBeNull();
     expect(view.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "查询人数卡片 run_aE1已完成",
       "提议存为视图「上海在职」已完成1.3 秒",
@@ -326,10 +323,7 @@ describe("一轮的其余部分", () => {
   test("分析途中只显示正在做的一步，不展开过程", async () => {
     const { view } = await openThread([asked(1, "人数"), answered(2, [], { status: "running" })]);
     const [turn] = harness.server.followed;
-    await turn!.send(
-      { type: "turn_state", turn_id: 2, status: "running", seq: 1 },
-      { type: "reasoning_delta", delta: "先看目录", seq: 2 },
-    );
+    await turn!.send({ type: "turn_state", turn_id: 2, status: "running", seq: 1 });
     expect(view.getByRole("status").textContent).toBe("正在思考");
     const call = { call_id: "c1", tool: "query", title: "查询数据" };
     await turn!.send({ type: "tool_status", ...call, status: "running", seq: 3 });
@@ -338,7 +332,6 @@ describe("一轮的其余部分", () => {
     expect(view.getByRole("button", { name: "正在思考" })).toBeTruthy();
     await turn!.send({ type: "text_delta", delta: "上海有", seq: 5 });
     expect(view.getByRole("button", { name: "正在回答" })).toBeTruthy();
-    expect(view.queryByText("先看目录")).toBeNull();
   });
 
   test("澄清选项直接提交所选提问；不是最后一轮的选项不可再选", async () => {
@@ -486,13 +479,12 @@ describe("存为看板", () => {
   ];
   async function openDialog(shown = turns) {
     const boards: string[] = [];
-    let saves = 0;
-    harness.server.answers.saveArtifactFn = () => ({ id: `view_${++saves}` });
     const page = await harness.mount(
       <modules.CrystallizeBriefDialog
         onOpenBoard={(id) => boards.push(id)}
         onOpenChange={() => {}}
         open
+        sessionId="s1"
         title="人数简报"
         turns={shown}
       />,
@@ -501,8 +493,10 @@ describe("存为看板", () => {
     return { ...page, boards, piece };
   }
 
-  test("普通与临时配方卡片存为视图，对比卡片默认转为静态摘要，叙述成为文本", async () => {
-    harness.server.answers.createBoardFn = () => ({ id: "board_new", title: "人数简报" });
+  const created = () => ({ id: "board_new", title: "人数简报" });
+
+  test("说明每项内容会变成什么，一次提交所选内容的位置，不提交内容本身", async () => {
+    harness.server.answers.crystallizeBriefFn = created;
     const { view, piece, press, boards } = await openDialog();
     expect(piece("card").map((li) => li.textContent)).toEqual([
       "卡片 run_plain",
@@ -512,49 +506,43 @@ describe("存为看板", () => {
     for (const box of view.getAllByRole("checkbox"))
       expect(box.getAttribute("aria-checked")).toBe("true");
     await press("存为看板");
-    expect(harness.called("saveArtifactFn")).toMatchObject([
-      { run_id: "run_plain", visibility: "private", vintage_mode: "latest" },
-      { run_id: "run_unnamed", title: "临时口径" },
+    expect(harness.called("crystallizeBriefFn")).toEqual([
+      {
+        session_id: "s1",
+        title: "人数简报",
+        preset: "dashboard",
+        visibility: "private",
+        items: [
+          { kind: "prose", turn_id: 2, block_index: 0 },
+          { kind: "exhibit", turn_id: 2, evidence_id: "E1" },
+          { kind: "exhibit", turn_id: 2, evidence_id: "E2" },
+          { kind: "exhibit", turn_id: 2, evidence_id: "E3" },
+        ],
+      },
     ]);
-    const [created] = harness.called("createBoardFn") as {
-      preset: string;
-      tiles: { kind: string; artifact_id?: string; markdown_text?: string }[];
-    }[];
-    expect(created).toMatchObject({
-      title: "人数简报",
-      preset: "dashboard",
-      visibility: "private",
-    });
-    expect(created!.tiles.map((t) => t.artifact_id ?? t.kind)).toEqual([
-      "markdown",
-      "view_1",
-      "view_2",
-      "markdown",
-    ]);
-    expect(created!.tiles[3]!.markdown_text).toContain("对比 2026年10月");
     expect(boards).toEqual(["board_new"]);
   });
 
-  test("可跳过对比卡片与任一内容；建板失败后重试不重复存视图", async () => {
-    harness.server.answers.createBoardFn = () => {
+  test("可跳过任一内容；失败说明原因，重试提交同样的选择", async () => {
+    harness.server.answers.crystallizeBriefFn = () => {
       throw new Error("服务繁忙");
     };
     const { view, press, click, boards } = await openDialog();
     await click(view.getByRole("checkbox", { name: "卡片 run_compared" }));
     await click(view.getByRole("checkbox", { name: "结论在此。" }));
     await press("存为看板");
-    expect(view.getByRole("alert").textContent).toContain("服务繁忙");
+    expect(view.getByRole("alert").textContent).toBe("服务繁忙");
     expect(boards).toEqual([]);
-    harness.server.answers.createBoardFn = () => ({ id: "board_new", title: "人数简报" });
+    harness.server.answers.crystallizeBriefFn = created;
     await press("存为看板");
-    expect(harness.called("saveArtifactFn")).toHaveLength(2);
-    const [attempt] = harness.called("createBoardFn") as { tiles: unknown[] }[];
-    expect(attempt!.tiles).toHaveLength(2);
+    const [first, second] = harness.called("crystallizeBriefFn") as { items: object[] }[];
+    expect(first!.items).toHaveLength(2);
+    expect(second).toEqual(first);
     expect(boards).toEqual(["board_new"]);
   });
 
-  test("归因同样保留为文字摘要，也可以不放入看板；全部不选则不能保存", async () => {
-    harness.server.answers.createBoardFn = () => ({ id: "board_new", title: "人数简报" });
+  test("归因保留为文字摘要，也可以不放入看板；全部不选则不能保存", async () => {
+    harness.server.answers.crystallizeBriefFn = created;
     const { view, piece, press, click } = await openDialog([
       asked(1, "为什么涨"),
       answered(2, [cardOf("run_plain"), attributionOf("attr_a", "run_plain")]),
@@ -566,22 +554,6 @@ describe("存为看板", () => {
     expect(submit.disabled).toBe(true);
     for (const box of boxes) await click(box);
     await press("存为看板");
-    expect(harness.called("saveArtifactFn")).toHaveLength(1);
-    expect(harness.called("createBoardFn")).toMatchObject([
-      {
-        tiles: [{ artifact_id: "view_1" }, { markdown_text: expect.stringContaining("Org A +20") }],
-      },
-    ]);
-  });
-
-  test("某张视图保存失败时指明是哪一张", async () => {
-    const { view, press } = await openDialog();
-    harness.server.answers.saveArtifactFn = ({ run_id }: { run_id: string }) => {
-      if (run_id === "run_unnamed") throw new Error("运行已过期");
-      return { id: "view_1" };
-    };
-    await press("存为看板");
-    expect(view.getByRole("alert").textContent).toBe("存为视图「临时口径」失败：运行已过期");
-    expect(harness.called("createBoardFn")).toEqual([]);
+    expect(harness.called("crystallizeBriefFn")).toHaveLength(1);
   });
 });

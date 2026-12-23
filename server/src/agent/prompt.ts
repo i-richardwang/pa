@@ -4,6 +4,8 @@ import type { ProviderMessage } from "./provider.ts";
 export interface HistoryEntry {
   id: number;
   message: { role: "user" | "assistant"; content: string };
+  /** The data of the cards the answer rests on, given back to the model where it fits. */
+  figures: string;
   /** What survives of the entry once it is folded: identifiers, never figures. */
   summary: string;
 }
@@ -14,16 +16,24 @@ interface Exchange {
 }
 
 const HISTORY_BUDGET = 48000;
-const contentOf = (entries: HistoryEntry[]) => entries.map((e) => e.message.content).join("\n\n");
-const sizeOf = (entries: HistoryEntry[]) =>
-  entries.reduce((total, e) => total + e.message.content.length, 0);
+const FIGURES_OMITTED = "（这一轮所引卡片的数据较多，未放入上下文。需要其中数值时请重新查询。）";
+
+/** Roughly the tokens of a text: one for a CJK character, one for four of anything else. */
+export function weightOf(text: string): number {
+  const wide = text.match(/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/g)?.length ?? 0;
+  return wide + Math.ceil((text.length - wide) / 4);
+}
+const weigh = (entries: readonly HistoryEntry[]) =>
+  entries.reduce((total, e) => total + weightOf(e.message.content), 0);
 
 /**
  * The model's view of a session: strictly alternating user and assistant messages that end with
- * the new `prompt`. A question that never got an answer joins the question after it. Within the
- * budget the most recent whole exchanges survive verbatim; everything older folds into one
- * background block heading the first user message. It carries the original goal and the verified
- * tool identifiers of the folded answers, which stay dependencies of the new answer.
+ * the new `prompt`. A question that never got an answer joins the question after it. One budget
+ * covers what was said and the figures behind it, the newest first: whole exchanges survive
+ * verbatim, with their figures where those fit as well; everything older folds into one background
+ * block heading the first user message. It carries the original goal and the verified tool
+ * identifiers of the folded answers, which stay dependencies of the new answer. Whatever figures
+ * are left out, the model is told so.
  */
 export function conversation(entries: HistoryEntry[], prompt: string, budget = HISTORY_BUDGET) {
   const exchanges: Exchange[] = [];
@@ -34,31 +44,49 @@ export function conversation(entries: HistoryEntry[], prompt: string, budget = H
     else exchanges.push({ asked: [entry], answered: [] });
   }
   const goal = exchanges[0];
-  let remaining = budget - (goal ? sizeOf(goal.asked) : 0);
-  let start = exchanges.length;
-  while (start > 1) {
-    const { asked, answered } = exchanges[start - 1]!;
-    const size = sizeOf(asked) + sizeOf(answered);
-    if (size > remaining) break;
+  let remaining = budget - (goal ? weigh(goal.asked) : 0);
+  const withFigures = new Set<HistoryEntry>();
+  const admit = (said: readonly HistoryEntry[]): boolean => {
+    const size = weigh(said);
+    if (size > remaining) return false;
     remaining -= size;
+    for (const entry of said) {
+      const figures = weightOf(entry.figures);
+      if (figures === 0 || figures > remaining) continue;
+      remaining -= figures;
+      withFigures.add(entry);
+    }
+    return true;
+  };
+  let start = exchanges.length;
+  for (let next = exchanges[start - 1]; start > 1 && next; next = exchanges[start - 1]) {
+    if (!admit([...next.asked, ...next.answered])) break;
     start--;
   }
-  if (goal && start === 1 && sizeOf(goal.answered) <= remaining) start = 0;
+  if (goal && start === 1 && admit(goal.answered)) start = 0;
+  const contentOf = (said: readonly HistoryEntry[]) =>
+    said
+      .flatMap((e) => [
+        e.message.content,
+        ...(e.figures ? [withFigures.has(e) ? e.figures : FIGURES_OMITTED] : []),
+      ])
+      .join("\n\n");
 
   const folded: HistoryEntry[] = [];
   for (const entry of exchanges
     .slice(0, start)
     .flatMap((e) => e.answered)
     .reverse()) {
-    if (!entry.summary || entry.summary.length > remaining) continue;
+    const size = weightOf(entry.summary);
+    if (!entry.summary || size > remaining) continue;
     folded.unshift(entry);
-    remaining -= entry.summary.length;
+    remaining -= size;
   }
   const background =
     goal && start > 0
       ? [
           "<earlier_conversation>",
-          "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。",
+          "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。较早的数值已不在上下文中，需要时请重新查询，不要凭印象引用。",
           `最初的问题：${contentOf(goal.asked)}`,
           ...(folded.length ? ["已验证的工具结果："] : []),
           ...folded.map((e) => `- ${e.summary.replace(/\s+/g, " ")}`),
@@ -163,9 +191,9 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
   ].join(" ");
 
 const HOST_RULES = [
-  "每次 query 与 explain 的结果附带 evidence_id（如 E1）。正文中 [E1] 单独占一行即展示该卡片，写在句内即标注出处，每轮最多展示 4 张；只引用工具实际返回过的编号。",
+  "每次 query 与 explain 的结果附带 evidence_id（如 E1）。正文中 [E1] 单独占一行即展示该卡片，写在句内即标注出处；只引用工具实际返回过的编号。",
   "已用独占一行的 [En] 展示卡片时，直接写关键结论、异常点与因果分析，不要把卡片数据整张手抄成 Markdown 表格；仅在需要跨卡片小规模并排对照时使用紧凑简表。",
-  "正文写给业务读者：指标、分组与月份用中文名称，月份写作「2026年11月」，不写字段名、标识或参数名；归因中的 rate_effect 称「水平效应」，mix_effect 称「结构效应」。",
+  "正文写给业务读者：指标与分组用中文名称，不写字段名、标识或参数名。",
   "定义指标、保存视图、编排看板与认证只会生成提案，由用户确认后才执行；提案生成后说明等待确认即可，不要宣称已完成。",
 ];
 
@@ -184,15 +212,11 @@ export function workspaceBlock(directory: Directory | undefined): string {
   ].join("\n");
 }
 
-/**
- * What may change between two turns: the caller, their own objects, their page, their proposals and
- * the figures of the cards shown last.
- */
+/** What may change between two turns: the caller, their own objects, page and proposals. */
 export function callerBlock(
   directory: Directory | undefined,
   page: PageContext,
   proposals: readonly AgentProposal[],
-  recalled: readonly string[] = [],
 ): string {
   return [
     "<caller>",
@@ -203,9 +227,6 @@ export function callerBlock(
           "本会话已有的写操作提案（待确认或已驳回的不要重复提交，除非用户再次要求）：",
           ...proposals.map(proposalLine),
         ]
-      : []),
-    ...(recalled.length
-      ? ["最近展示过的证据数据（已按当前权限重新核验，无需重复查询或手抄）：", ...recalled]
       : []),
     "</caller>",
   ].join("\n");

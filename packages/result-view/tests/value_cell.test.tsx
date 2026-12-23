@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderHtml } from "./_dom.ts";
-import type { OutputColumn } from "@pa/kernel/protocol";
-import { formatMeasureValue, sharedDecimals } from "../src/compiler/format.ts";
+import { formatMeasureValue, type OutputColumn, sharedDecimals } from "@pa/kernel/protocol";
 import { ValueCell } from "../src/components/ValueCell.tsx";
 
 const column: OutputColumn = {

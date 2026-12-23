@@ -198,7 +198,7 @@ describe("crystal_actions", () => {
   });
 
   test("候选值只从私有 _meta.payload 读取并校验", () => {
-    const values = { column: "level", values: ["P5", "P6", null] };
+    const values = { column: "level", values: ["P5", "P6", null], truncated: true };
     expect(deliverDimensionValues({ _meta: { payload: values } })).toEqual({
       ok: true,
       value: values,

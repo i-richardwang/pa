@@ -33,6 +33,7 @@ import {
   canonical,
   cardContext,
   cardSourceIds,
+  type DimensionValues,
   MAX_DIMENSION_CANDIDATES,
   type Scalar,
 } from "@pa/kernel/protocol";
@@ -248,7 +249,7 @@ export class QueryExecutionService {
       if (typeof input.compare_to === "object")
         this.authored(principal, ctx, input.compare_to?.org_scope);
     };
-    const { runtime, served, refused } = this.runtime(principal, envelope, resolve, { authoring });
+    const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
       const result = await evaluateQuery(runtime, input, !!saved, queryOptions);
       if (!result.ok) return rejected(result.diagnostics, refused());
@@ -313,7 +314,7 @@ export class QueryExecutionService {
     principal: Principal,
     envelope: ExecutionEnvelope,
     resolve: QueryRuntime["resolve"],
-    { authoring, maxDeltas }: { authoring?: () => void; maxDeltas?: number } = {},
+    authoring?: () => void,
   ) {
     const audits = new Map<string, CardAudit>();
     const requests = new Map<string, AuditedView>();
@@ -322,7 +323,6 @@ export class QueryExecutionService {
       diffRuns: (base, run) => this.views.diffRuns(principal, base, run),
       orgDirectory: () => this.publications.getOrgDirectory(principal),
       resolve,
-      maxDeltas,
       asked: (ctx, view) => {
         this.audit.probing(envelope, { kind: "view", view: askedRequest(ctx, view) });
         authoring?.();
@@ -660,16 +660,11 @@ export class QueryExecutionService {
             baseline_run_id: baseline.run_id,
             parent: { id: parent.id, version: parent.version, title: parent.title },
             baseline,
-            comparison: alignComparison(
-              run.payload,
-              baseline,
-              {
-                kind: "baseline",
-                current_label: "当前结果",
-                reference_label: `官方指标「${parent.title}」`,
-              },
-              { maxDeltas: Infinity },
-            ),
+            comparison: alignComparison(run.payload, baseline, {
+              kind: "baseline",
+              current_label: "当前结果",
+              reference_label: `官方指标「${parent.title}」`,
+            }),
           },
           audit: {
             ...executed.audit,
@@ -879,11 +874,8 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<ArtifactComparison>> {
     const saved = this.store.getArtifact(principal, artifactId);
-    const { runtime, served } = this.runtime(
-      principal,
-      envelope,
-      (latest) => this.resolveSaved(principal, saved, latest),
-      { maxDeltas: Infinity },
+    const { runtime, served } = this.runtime(principal, envelope, (latest) =>
+      this.resolveSaved(principal, saved, latest),
     );
     try {
       const compared = await comparePinnedToLatest(runtime);
@@ -908,7 +900,7 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
-  ): Promise<Scalar[]> {
+  ): Promise<DimensionValues> {
     const entry = { action: "list_dimension_values" };
     return this.audit.audited(principal, envelope, entry, async () => {
       const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
@@ -922,7 +914,7 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
-  ): Promise<Scalar[]> {
+  ): Promise<DimensionValues> {
     const entry = {
       action: "list_dimension_values",
       run_id: requestedId(rawInput, "run_id"),
@@ -942,7 +934,7 @@ export class QueryExecutionService {
     sources: readonly string[],
     column: string,
     envelope: ExecutionEnvelope,
-  ): Promise<Audited<Scalar[]>> {
+  ): Promise<Audited<DimensionValues>> {
     const request: AuditRequest = {
       kind: "dimension_values",
       column,
@@ -950,9 +942,12 @@ export class QueryExecutionService {
       ...(org_scope && { org_scope }),
     };
     this.audit.probing(envelope, request);
-    const values = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope);
-    const value = values.slice(0, MAX_DIMENSION_CANDIDATES);
-    return { value, audit: { row_count: value.length, request } };
+    const all = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope);
+    const values = all.slice(0, MAX_DIMENSION_CANDIDATES);
+    return {
+      value: { column, values, truncated: all.length > values.length },
+      audit: { row_count: values.length, request },
+    };
   }
 
   /**

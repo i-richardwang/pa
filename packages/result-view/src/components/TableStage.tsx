@@ -1,7 +1,11 @@
-import type { CrystalBoxPayload, OutputColumn } from "@pa/kernel/protocol";
+import {
+  cellText,
+  type CrystalBoxPayload,
+  type OutputColumn,
+  sharedDecimals,
+} from "@pa/kernel/protocol";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
-import { cellText, sharedDecimals } from "../compiler/format.ts";
 import { scrollPane } from "../scene.ts";
 import { drillUnit, type OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";

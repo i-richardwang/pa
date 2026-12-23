@@ -1,9 +1,8 @@
+import { formatMeasureValue, formatTick, axisPeriods } from "@pa/kernel/protocol";
 import { BLURRED, themedColor } from "../chart_config.ts";
 import type { ChartModel, ChartSeries } from "../components/ViewModels.ts";
 import { CHART_CHROME, FONT_FAMILY } from "../design_tokens.ts";
 import { parseHex } from "./color.ts";
-import { formatMeasureValue, formatTick } from "./format.ts";
-import { axisPeriods } from "./period.ts";
 
 type Option = Record<string, unknown>;
 

@@ -7,7 +7,7 @@ import {
   cardOf,
   comparedCardOf,
 } from "../../../tests/agent_harness";
-import { briefSections, briefTiles, pieceView } from "./brief_board";
+import { briefSections } from "./brief_board";
 
 const prose = (markdown: string, ...cites: string[]): BriefBlock => ({
   kind: "prose",
@@ -55,71 +55,25 @@ describe("简报中可放上看板的内容", () => {
     expect(JSON.stringify(sections)).not.toContain("run_secret");
   });
 
-  test("叙述去掉多余空白，并记下它引用的卡片所在的数据版本", () => {
-    const [first, second] = briefSections(turns).map((s) => s.pieces[0]);
-    expect(first).toMatchObject({ markdown: "第一段。\n\n第二段。", publication: "v0" });
-    expect(second).toMatchObject({ markdown: "同一张卡片。", publication: "v1" });
-  });
-
-  test("动态看板的视图随数据更新，汇报报告的视图锁定；都不带对比", () => {
-    const live = pieceView(unnamed, { preset: "dashboard", visibility: "shared" });
-    expect(live).toMatchObject({
-      run_id: "run_unnamed",
-      title: "临时口径",
-      visibility: "shared",
-      vintage_mode: "latest",
-    });
-    expect(pieceView(plain, { preset: "report", visibility: "private" })).toMatchObject({
-      logic_mode: "pinned",
-      vintage_mode: "pinned",
-      clock_mode: "fixed",
-    });
-  });
-
-  test("瓦片按阅读顺序排布且互不重叠：叙述整行，对比卡片成为静态摘要", () => {
-    const pieces = briefSections(turns).flatMap((s) => s.pieces);
-    const tiles = briefTiles(pieces, (key) => `view-${key}`, "v9");
-    expect(tiles.map((t) => t.kind)).toEqual([
-      "markdown",
-      "artifact",
-      "artifact",
-      "markdown",
-      "markdown",
-    ]);
-    expect(tiles[1]).toMatchObject({ artifact_id: "view-2:1" });
-    expect(tiles[3]).toMatchObject({ authored_publication_version: "v1" });
-    expect((tiles[3] as { markdown_text: string }).markdown_text).toContain("对比 2026年10月");
-    expect(tiles[0]!.layout).toMatchObject({ x: 0, y: 0, w: 12 });
-    const cells = tiles.flatMap(({ layout: { x, y, w, h } }) =>
-      Array.from({ length: w * h }, (_, i) => `${x + (i % w)},${y + Math.floor(i / w)}`),
+  test("每项只记下它在对话中的位置，内容由服务端读取；不可用的卡片没有位置可选", () => {
+    const items = briefSections(turns).flatMap((s) =>
+      s.pieces.map((p) => (p.kind === "unavailable" ? p.reason : p.item)),
     );
-    expect(new Set(cells).size).toBe(cells.length);
-    expect(tiles.every(({ layout: { x, w } }) => x + w <= 12)).toBe(true);
+    expect(items).toEqual([
+      { kind: "prose", turn_id: 2, block_index: 0 },
+      { kind: "exhibit", turn_id: 2, evidence_id: "E1" },
+      { kind: "exhibit", turn_id: 2, evidence_id: "E2" },
+      { kind: "exhibit", turn_id: 2, evidence_id: "E3" },
+      { kind: "prose", turn_id: 4, block_index: 0 },
+      "卡片当前不可查看",
+    ]);
   });
 
-  test("归因不是视图：在看板上成为静态摘要，记下它的数据版本", () => {
-    const pieces = briefSections([
+  test("归因不是视图，单独标出", () => {
+    const [section] = briefSections([
       asked(1, "为什么涨"),
       answered(2, [plain, attributionOf("attr_a", "run_plain")]),
-    ]).flatMap((s) => s.pieces);
-    expect(pieces.map((p) => p.kind)).toEqual(["card", "attribution"]);
-    expect(briefTiles(pieces, () => "view", "v9")[1]).toMatchObject({
-      kind: "markdown",
-      markdown_text: expect.stringContaining("Org A +20"),
-      authored_publication_version: "v1",
-    });
-  });
-
-  test("没有卡片可依据的叙述记为建板时的数据版本", () => {
-    const [section] = briefSections([
-      asked(1, "你好"),
-      answered(2, [], { brief: [prose("您好")] }),
     ]);
-    expect(briefTiles(section!.pieces, () => "", "v9")[0]).toMatchObject({
-      authored_publication_version: "v9",
-    });
-    expect(briefTiles(section!.pieces, () => "", undefined)[0]).not.toHaveProperty(
-      "authored_publication_version",
-    );
+    expect(section!.pieces.map((p) => p.kind)).toEqual(["card", "attribution"]);
   });
 });

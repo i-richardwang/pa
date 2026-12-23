@@ -1,26 +1,28 @@
-import type {
-  AttributionConservation,
-  AttributionDimension,
-  AttributionMode,
-  AttributionPayload,
-  ExplainedDimension,
+import {
+  type AttributionColumnRole,
+  type AttributionConservation,
+  type AttributionDimension,
+  attributionHeadline,
+  type AttributionMode,
+  type AttributionPayload,
+  attributionTable,
+  type AttributionTable,
+  DEFAULT_ATTRIBUTION_SLICES,
+  dimensionSignal,
+  type ExplainedDimension,
+  periodText,
+  SLICE_LABEL,
 } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
 import { useId, useState } from "react";
-import {
-  type AttributionColumnRole,
-  type AttributionTable,
-  attributionHeadline,
-  attributionTable,
-  dimensionSignal,
-} from "../compiler/attribution_table.ts";
-import { SIGN_TONE } from "../compiler/format.ts";
-import { periodText } from "../compiler/period.ts";
 import { Segmented, tag } from "./control_kit.tsx";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { DivergingBar } from "./DivergingBar.tsx";
 import { MeasurePicker } from "./MeasurePicker.tsx";
 import { PanelError } from "./PanelError.tsx";
+import { SIGN_TONE } from "./sign_tone.ts";
+
+const { contribution, rate_effect, mix_effect, deviation, weight } = SLICE_LABEL;
 
 /** How the figures of a dimension are to be read, and for a rate how they come about. */
 const READING: Record<
@@ -28,19 +30,18 @@ const READING: Record<
   Record<AttributionConservation, { reading: string; working?: string }>
 > = {
   change: {
-    additive: { reading: "各分组的贡献相加，等于总变化。" },
+    additive: { reading: `各分组的${contribution}相加，等于总变化。` },
     ratio_bennet: {
-      reading: "贡献是这个分组把整体拉高或拉低了多少，相加等于总变化。",
-      working:
-        "贡献 = 水平效应 + 结构效应。水平效应来自分组自身比率的变化，结构效应来自分组权重的变化。",
+      reading: `${contribution}是这个分组把整体拉高或拉低了多少，相加等于总变化。`,
+      working: `${contribution} = ${rate_effect} + ${mix_effect}。${rate_effect}来自分组自身比率的变化，${mix_effect}来自分组${weight}的变化。`,
     },
     non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的变化。" },
   },
   structure: {
     additive: { reading: "各分组相加，等于总量。" },
     ratio_bennet: {
-      reading: "拉动幅度是这个分组把整体拉高或拉低了多少，各分组正负相抵。",
-      working: "拉动幅度 = 权重 ×（分组比率 − 整体比率）。",
+      reading: `${deviation}是这个分组把整体拉高或拉低了多少，各分组正负相抵。`,
+      working: `${deviation} = ${weight} ×（分组比率 − 整体比率）。`,
     },
     non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的数值。" },
   },
@@ -75,10 +76,13 @@ function columnClass(role: AttributionColumnRole, open: boolean): string {
 function ContributionRows({
   title,
   table,
+  shown,
   open,
 }: {
   title: string;
   table: AttributionTable;
+  /** Rows listed; the scale of the bars is that of all of them, so listing more moves none. */
+  shown: number;
   /** The columns behind the figure are asked for. */
   open: boolean;
 }) {
@@ -114,7 +118,7 @@ function ContributionRows({
         </tr>
       </thead>
       <tbody className={NARROW.body}>
-        {rows.map(({ key, label, status, size, figure: text, sign, cells }) => (
+        {rows.slice(0, shown).map(({ key, label, status, size, figure: text, sign, cells }) => (
           <tr
             key={key}
             data-slice={label}
@@ -188,8 +192,14 @@ function Breakdown({
   several: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState<string>();
   const id = useId();
-  const { conservation, slices, total_slices, truncated } = dimension;
+  const { conservation, slices, total_slices } = dimension;
+  // Asking for every slice of one dimension says nothing about the next.
+  const place = `${attribution.run_id}/${dimension.key}`;
+  const all = expanded === place;
+  const shown = all ? slices.length : Math.min(slices.length, DEFAULT_ATTRIBUTION_SLICES);
+  const more = slices.length > DEFAULT_ATTRIBUTION_SLICES;
   const { reading, working } = READING[attribution.mode][conservation];
   const table = attributionTable(attribution, dimension);
   // Without a working to explain, only a narrow panel has columns left to ask for.
@@ -213,12 +223,24 @@ function Breakdown({
       </p>
       <div id={id} className="space-y-2.5">
         {working && open && <p className="text-secondary">{working}</p>}
-        <ContributionRows title={dimension.title} table={table} open={open} />
+        <ContributionRows title={dimension.title} table={table} shown={shown} open={open} />
       </div>
-      {truncated && (
-        <p className="text-secondary">
-          按大小列出前 {slices.length} 项，共 {total_slices} 项
-          {conservation !== "non_partitioning" && "；加总按全部分组核对"}。
+      {(more || total_slices > shown) && (
+        <p className="flex flex-wrap items-center gap-x-1.5 text-secondary">
+          {total_slices > shown
+            ? `按大小列出前 ${shown} 项，共 ${total_slices} 项${conservation === "non_partitioning" ? "" : "；加总按全部分组核对"}。`
+            : `共 ${total_slices} 项`}
+          {more && (
+            <button
+              type="button"
+              aria-expanded={all}
+              aria-controls={id}
+              onClick={() => setExpanded(all ? undefined : place)}
+              className="cursor-pointer rounded-xs text-primary hover:text-interactive-strong pa-focus"
+            >
+              {all ? `收起至前 ${DEFAULT_ATTRIBUTION_SLICES} 项` : `展开全部 ${slices.length} 项`}
+            </button>
+          )}
         </p>
       )}
     </>

@@ -69,7 +69,6 @@ const block = z.discriminatedUnion("kind", [
 ]);
 
 const traceStep = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("reasoning"), text: z.string() }),
   z.strictObject({ kind: z.literal("narration"), text: z.string() }),
   z.strictObject({
     kind: z.literal("tool"),
@@ -136,7 +135,6 @@ const turn: z.ZodType<AgentTurnView> = z.strictObject({
         title: z.string(),
         trust_badge: TrustBadgeSchema,
         row_count: z.number().int().min(0),
-        presented: z.boolean(),
       }),
     )
     .optional(),
@@ -145,8 +143,6 @@ const turn: z.ZodType<AgentTurnView> = z.strictObject({
 });
 
 const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("session"), session_id: id, title: z.string() }),
-  z.strictObject({ type: z.literal("reasoning_delta"), delta: z.string() }),
   z.strictObject({ type: z.literal("text_delta"), delta: z.string() }),
   z.discriminatedUnion("kind", [
     z.strictObject({ type: z.literal("step_classified"), kind: z.literal("trace") }),
@@ -165,7 +161,6 @@ const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [
     duration_ms: duration,
   }),
   z.strictObject({ type: z.literal("evidence"), evidence_id: id, run_id: id }),
-  z.strictObject({ type: z.literal("card"), run_id: id, payload: CardPayloadSchema }),
   z.strictObject({ type: z.literal("exhibit"), evidence_id: id, card }),
   z.strictObject({ type: z.literal("proposal"), proposal }),
   z.strictObject({ type: z.literal("clarification"), question: z.string(), options }),
@@ -174,7 +169,7 @@ const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("error"), code: id, message: z.string() }),
   z.strictObject({
     type: z.literal("done"),
-    session_id: id.optional(),
+    session_id: id,
     run_ids: z.array(z.string()),
   }),
 ]);

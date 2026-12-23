@@ -77,7 +77,7 @@ const refusedAs = (code: AgentProviderErrorCode, message?: RegExp) => (error: un
   return true;
 };
 
-test("a step streams reasoning and text, then its complete tool calls, from the configured endpoint only", async () => {
+test("a step streams its text, then its complete tool calls, from the configured endpoint only", async () => {
   const ambient = globalThis.fetch;
   globalThis.fetch = (() => assert.fail("only the configured fetch may be used")) as never;
   try {
@@ -102,8 +102,6 @@ test("a step streams reasoning and text, then its complete tool calls, from the 
     const events: ProviderEvent[] = [];
     for await (const event of provider.streamTurn(REQUEST)) events.push(event);
     assert.deepEqual(events, [
-      { type: "reasoning_delta", delta: "先看" },
-      { type: "reasoning_delta", delta: "口径" },
       { type: "text_delta", delta: "你" },
       { type: "text_delta", delta: "好" },
       { type: "tool_call", call: { id: "call_a", name: "query", arguments: '{"clock":"latest"}' } },
@@ -141,6 +139,21 @@ test("a step streams reasoning and text, then its complete tool calls, from the 
   } finally {
     globalThis.fetch = ambient;
   }
+});
+
+test("a step that may only answer sends the same tools and tells the model to call none", async () => {
+  const { provider, sent } = providerOver(async () =>
+    sseResponse(sse(chunk({ content: "好" }, "stop"))),
+  );
+  for (const toolChoice of ["auto", "none"] as const)
+    for await (const _ of provider.streamTurn({ ...REQUEST, toolChoice }));
+  const [open, closing] = sent.map(({ init }) => JSON.parse(String(init.body)));
+  assert.deepEqual([open.tool_choice, closing.tool_choice], ["auto", "none"]);
+  assert.equal(closing.tools.length, REQUEST.tools.length);
+  assert.equal(
+    JSON.stringify({ ...closing, tool_choice: "" }),
+    JSON.stringify({ ...open, tool_choice: "" }),
+  );
 });
 
 test("malformed tool arguments reach the caller as the model wrote them", async () => {

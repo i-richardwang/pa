@@ -12,9 +12,9 @@
 | `kernel_run_comparison` | 两次运行之间的不可变对比记录，其 ID 与运行 ID 同属卡片句柄 |
 | `kernel_attribution`、`kernel_attribution_run` | 一张卡片的不可变归因结果，ID 以 `attr_` 开头，以及它读取的全部运行。`dimension` 指明运行属于哪个维度，为空表示整个归因共用 |
 | `kernel_artifact` | 已存视图、所有者、可见性、必填的视图定义与三项版本策略。逻辑锁为 `{ mode, metrics, params, logic_digest }` |
-| `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局。`authored_publication_version` 记随简报结晶写入的文本所依据的数据版本，其他文本为空 |
-| `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的查看者快照、上下文依赖、运行状态、租约与失败原因。`trace_json` 记过程，`brief_json` 记结论的分块骨架与引用，正文只在 `content` |
-| `kernel_agent_turn_run` | 轮次依赖的运行、对比记录与归因，兼作会话的证据账本。`handle` 是卡片在会话内的编号，`presented` 表示曾向用户展示 |
+| `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局。`authored_publication_version` 记对话存为看板时写入的文本所依据的数据版本。它只由服务端写入，请求不得携带，文字改动后清空 |
+| `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的查看者快照、上下文依赖、运行状态、租约与失败原因。`trace_json` 记叙述与工具步骤，不记模型的思考，`brief_json` 记结论的分块骨架与引用，正文只在 `content` |
+| `kernel_agent_turn_run` | 轮次依赖的运行、对比记录与归因，兼作会话的证据账本。`handle` 是卡片在会话内的编号，`presented` 表示回答以整张卡片展示了它 |
 | `kernel_agent_proposal` | 智能体提出的写操作及其预览、参数、状态与执行结果的标识 |
 | `kernel_audit_log` | 语义操作、合规查阅、账号与密钥变更及审计导出的审计，被拒绝的请求同样入账。一次用户或模型操作只记一行，并标注来源通道与所改动的对象。`request_json` 记下这次问了什么，`source` 标出宿主代为发起的查阅，`proposal_id` 关联所执行的提案 |
 

@@ -107,7 +107,7 @@ export async function previewBoard(
   const tiles: string[] = [];
   for (const tile of input.tiles ?? []) {
     if (tile.run_id) {
-      await kernel.views.prepareTile(p, tile.run_id, visibility, preset);
+      await kernel.views.prepareTile(p, { run_id: tile.run_id, visibility }, preset);
       tiles.push((await kernel.cards.getCrystalPayload(p, tile.run_id)).title);
     } else if (tile.view_id) {
       const view = await kernel.views.getArtifact(p, tile.view_id);

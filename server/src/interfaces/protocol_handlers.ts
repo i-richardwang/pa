@@ -186,15 +186,6 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       runtime,
       true,
     ),
-    handleAgentStream: handler(
-      async (req, rt) => {
-        const { agent, principal } = await agentAccess(req, rt);
-        const input = await readTurnRequest(req);
-        return streamAgentResponse((signal) => agent.respond(principal, input, signal), req.signal);
-      },
-      ["POST"],
-      runtime,
-    ),
     /** Turns that outlive their request: start one, follow its events, stop it. */
     handleAgentTurns: handler(
       async (req, rt) => {
@@ -253,7 +244,6 @@ export const {
   handleHealthz,
   handleReadyz,
   handleMcp,
-  handleAgentStream,
   handleAgentTurns,
   handleWellKnown,
   handleAuth,

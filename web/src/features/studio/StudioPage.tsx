@@ -255,12 +255,15 @@ export function StudioPage({
         onClose={() => setDialog(undefined)}
         sessionId={dialog === "delete" ? sessionId : undefined}
       />
-      <CrystallizeBriefDialog
-        {...dialogProps("brief")}
-        onOpenBoard={openBoard}
-        title={sessionTitle}
-        turns={turns}
-      />
+      {sessionId ? (
+        <CrystallizeBriefDialog
+          {...dialogProps("brief")}
+          onOpenBoard={openBoard}
+          sessionId={sessionId}
+          title={sessionTitle}
+          turns={turns}
+        />
+      ) : null}
       {card ? (
         <>
           <SaveArtifactDialog {...dialogProps("save")} payload={card} />

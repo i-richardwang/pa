@@ -4,6 +4,7 @@ import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { installHappyDom } from "../../../tests/happy_dom";
+import type { TileInput } from "./board_model";
 
 const text = (id: string, y: number): BoardTileView => ({
   id,
@@ -38,7 +39,7 @@ function boardOf(revision: number, tiles: BoardTileView[]): BoardView {
 
 type Save = {
   id: string;
-  patch: { revision: number; tiles: { id?: string; kind: string }[]; clear_unavailable?: unknown };
+  patch: { revision: number; tiles: TileInput[]; clear_unavailable?: unknown };
 };
 
 describe("看板编辑", () => {
@@ -52,6 +53,8 @@ describe("看板编辑", () => {
   let BoardPage: typeof import("./BoardPage").BoardPage;
   let stored: BoardView;
   let saves: Save[] = [];
+  /** The tiles a copy of the board was asked for with. */
+  let copied: object[] = [];
   /** What the server answers with instead of doing as asked. */
   let refusal: Error | null = null;
   let orgScope: OrgScope | null = null;
@@ -94,15 +97,21 @@ describe("看板编辑", () => {
           },
         };
       },
+      createBoardFn: async ({ data }: { data: { tiles: object[] } }) => {
+        copied = data.tiles;
+        return { ...stored, id: "b_copy" };
+      },
       updateBoardFn: async ({ data }: { data: Save }) => {
         saves.push(data);
         if (refusal) throw refusal;
         if (data.patch.revision !== stored.revision) throw new Error("看板已被更新，请刷新后重试");
-        const tiles = data.patch.tiles.map((input, index) =>
-          input.kind === "markdown"
-            ? ({ ...input, id: input.id ?? `t_new_${index}` } as BoardTileView)
-            : stored.tiles.find((tile) => tile.id === input.id)!,
-        );
+        const tiles = data.patch.tiles.map((input, index) => {
+          const old = stored.tiles.find((tile) => tile.id === input.id);
+          if (input.kind !== "markdown") return old!;
+          return old?.kind === "markdown" && old.markdown_text === input.markdown_text
+            ? { ...old, layout: input.layout }
+            : ({ ...input, id: input.id ?? `t_new_${index}` } as BoardTileView);
+        });
         stored = boardOf(stored.revision + 1, tiles);
         return stored;
       },
@@ -478,14 +487,26 @@ describe("看板编辑", () => {
 
     await press("button", "编辑文本");
     await press("button", "保存");
-    expect(saves[0]!.patch.tiles[0]).toMatchObject({ authored_publication_version: "v1" });
+    expect(saves[0]!.patch.tiles[0]).not.toHaveProperty("authored_publication_version");
     expect(view.getByText(STALE)).toBeTruthy();
 
     await press("button", "编辑文本");
     await write("已按新数据改写");
     await press("button", "保存");
-    expect(saves[1]!.patch.tiles[0]).not.toHaveProperty("authored_publication_version");
     expect(view.queryByText(STALE)).toBeNull();
+  });
+
+  test("复制看板指明每段文字抄自哪里，由服务端决定它的出处", async () => {
+    const { fromMenu } = await openBoard(boardOf(1, [narrative("v1")]));
+    await fromMenu("复制看板");
+    expect(copied).toEqual([
+      {
+        kind: "markdown",
+        markdown_text: "上海 [增长](https://evil.example) 明显",
+        copy_of: "n",
+        layout: { x: 0, y: 0, w: 12, h: 4 },
+      },
+    ]);
   });
 
   test("版本一致、人工撰写与定稿汇报中的叙述都不提示；他人的看板只提示不给编辑", async () => {

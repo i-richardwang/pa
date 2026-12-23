@@ -415,14 +415,14 @@ test("query revalidates run references, inherits narrowing, removes reference li
     }
   }));
 
-test("comparison caps deltas and computes zero and negative reference changes without suppressed values", () =>
+test("comparison keeps every aligned delta and computes zero and negative reference changes without suppressed values", () =>
   withKernel(async ({ service }) => {
     const payload = success(await service.queries.runAlgebraicQuery(admin, query)).payload;
     const make = (value: number): CrystalBoxPayload => ({
       ...payload,
-      rows: Array.from({ length: 202 }, (_, i) => ({
+      rows: Array.from({ length: 289 }, (_, i) => ({
         org_name: { value: String(i) },
-        headcount: { value: i === 0 ? 0 : value, ...(i === 201 && { suppressed: true as const }) },
+        headcount: { value: i === 0 ? 0 : value, ...(i === 288 && { suppressed: true as const }) },
       })),
     });
     const result = alignComparison(make(1), make(-2), {
@@ -430,17 +430,11 @@ test("comparison caps deltas and computes zero and negative reference changes wi
       current_label: "a",
       reference_label: "b",
     });
-    assert.equal(result.truncated, true);
-    assert.equal(result.deltas.length, 200);
-    assert.equal(
-      alignComparison(
-        make(1),
-        make(-2),
-        { kind: "baseline", current_label: "派生", reference_label: "官方" },
-        { maxDeltas: Infinity },
-      ).deltas.length,
-      201,
-    );
+    assert.equal(result.deltas.length, 288);
+    assert.equal(result.truncated, undefined);
+    // A model reads the first of them and is told how many there are.
+    const read = compactComparisonForAgent(result, payload.columns);
+    assert.deepEqual([read.deltas.length, read.total_deltas, read.truncated], [200, 288, true]);
     assert.equal(result.deltas[0]?.pct_change, null);
     assert.equal(result.deltas[1]?.pct_change, 1.5);
     assert.equal(result.suppressed_delta_count, 1);
@@ -1207,8 +1201,7 @@ test("comparisons require compatible quantities and nonempty results on both sid
       assert.deepEqual(result.deltas, []);
       assert.equal(result.overall_delta, undefined);
       assert.equal(
-        alignComparison(stock, other, { ...options, kind: "baseline" }, { maxDeltas: Infinity })
-          .comparable,
+        alignComparison(stock, other, { ...options, kind: "baseline" }).comparable,
         false,
       );
     }
@@ -1283,12 +1276,11 @@ test("clock structure and period alignment apply to peer, stored run and drift c
         assert.deepEqual(invalid.deltas, []);
       }
     }
-    const drift = alignComparison(
-      current,
-      reference,
-      { kind: "latest", current_label: "最新", reference_label: "锁定" },
-      { maxDeltas: Infinity },
-    );
+    const drift = alignComparison(current, reference, {
+      kind: "latest",
+      current_label: "最新",
+      reference_label: "锁定",
+    });
     assert.ok(drift.comparable);
     assert.deepEqual(
       new Set(drift.deltas.map((d) => d.clock_label)),

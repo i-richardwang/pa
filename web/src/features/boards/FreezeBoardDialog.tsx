@@ -1,4 +1,4 @@
-import { periodText } from "@pa/result-view";
+import { periodText } from "@pa/kernel/protocol";
 import type { BoardView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useState } from "react";
 import { useCloneFreezeBoardMutation, useFreezeBoardMutation } from "#/queries";

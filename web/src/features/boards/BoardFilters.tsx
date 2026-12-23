@@ -1,5 +1,4 @@
-import { periodText } from "@pa/result-view";
-import type { OrgSelection } from "@pa/kernel/protocol";
+import { type OrgSelection, periodText } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { BuildingIcon, CalendarIcon, DiffIcon, HistoryIcon, XIcon } from "lucide-react";
 import { type ComponentProps, type ReactElement, type ReactNode, useState } from "react";

@@ -5,7 +5,6 @@ import {
   AgentRequestError,
   AgentSessionStore,
   type KernelAgentService,
-  type ProviderEvent,
 } from "../src/agent/index.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -139,13 +138,11 @@ test("a turn outlives its reader, who resumes it after any event", () =>
 
 test("each step of a followed turn is filed as trace or as brief", () =>
   withKernel(async ({ service, db }) => {
-    const think = (delta: string): ProviderEvent => ({ type: "reasoning_delta", delta });
     const { step, release } = paused("共 6 人[E1]。", "\n[E1]");
     const agent = agentFor(
       service,
       db,
-      scripted([() => [think("要先"), think("取数"), say("先查。"), call("query", QUERY)], step])
-        .provider,
+      scripted([() => [say("先查。"), call("query", QUERY)], step]).provider,
     );
     const { turn_id } = await agent.start(analystA, { message: "在职人数" });
     const events: AgentStreamEvent[] = [];
@@ -167,13 +164,11 @@ test("each step of a followed turn is filed as trace or as brief", () =>
         .filter((name, i, all) => !name.endsWith("_delta") || name !== all[i - 1]),
       [
         "running",
-        "reasoning_delta",
         "text_delta",
         "trace",
         "running",
         "succeeded",
         "evidence",
-        "card",
         "text_delta",
         "exhibit",
         "brief",
@@ -196,7 +191,7 @@ test("each step of a followed turn is filed as trace or as brief", () =>
     const { turn } = ofType(events, "snapshot")[0]!;
     assert.deepEqual(
       turn.trace!.map((s) => (s.kind === "tool" ? s.evidence_id : s.text)),
-      ["要先取数", "先查。", "E1"],
+      ["先查。", "E1"],
     );
     const query = turn.trace!.find((s) => s.kind === "tool")!;
     assert.ok(Number.isInteger(query.duration_ms) && query.duration_ms! >= 0);
@@ -213,8 +208,8 @@ test("each step of a followed turn is filed as trace or as brief", () =>
       [["verified", "6"]],
     );
     assert.deepEqual(
-      turn.evidence!.map((e) => [e.evidence_id, e.presented, e.row_count]),
-      [["E1", true, 1]],
+      turn.evidence!.map((e) => [e.evidence_id, e.row_count]),
+      [["E1", 1]],
     );
     assert.deepEqual(
       turn.followups!.map((f) => f.kind === "compare_to" && f.compare_to),
@@ -474,13 +469,12 @@ test("every delivery of a card authorizes it anew", () =>
     const { step, release } = paused("说明。", "[E1]");
     const agent = agentFor(service, db, scripted([() => [call("query", QUERY)], step]).provider);
     const { turn_id } = await agent.start(analystA, { message: "在职人数" });
-    const [card] = ofType(await until(agent.follow(analystA, turn_id), isText), "card");
-    assert.equal(card!.payload.run_id, card!.run_id);
+    const isEvidence = (event: AgentStreamEvent) => event.type === "evidence";
+    const [card] = ofType(await until(agent.follow(analystA, turn_id), isEvidence), "evidence");
 
     db.prepare(REVOKE_RUN).run(card!.run_id);
     release();
     const { events, turn } = await settled(agent, analystA, turn_id);
-    assert.deepEqual(ofType(events, "card"), []);
     for (const { card: shown } of ofType(events, "exhibit")) assert.equal(shown.unavailable, true);
     assert.equal(turn.redacted, true);
     assert.deepEqual([turn.trace, turn.brief, turn.evidence], [[], [], []]);

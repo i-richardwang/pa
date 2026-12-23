@@ -197,7 +197,6 @@ async function explained(
     dimension: { key, title: key },
     current: await side("2026-11"),
     ...(against && { reference: await side(against) }),
-    top_n: 10,
   });
 }
 
@@ -346,7 +345,6 @@ test("an additive change is exactly the sum of its slices, whichever side they a
       ["b", 9],
       ["d", 6],
     ]),
-    10,
   );
   assert.equal(split.conservation, "additive");
   assert.equal(contributions(split), 5);
@@ -375,7 +373,6 @@ test("shares are withheld where the total vanishes or parts of it have both sign
       ["a", 2],
       ["b", 3],
     ]),
-    10,
   );
   assert.deepEqual(
     still.slices.map((s) => s.share),
@@ -386,8 +383,6 @@ test("shares are withheld where the total vanishes or parts of it have both sign
       ["a", 6],
       ["b", 4],
     ]),
-    undefined,
-    10,
   );
   assert.deepEqual(
     whole.slices.map((s) => s.share),
@@ -398,8 +393,6 @@ test("shares are withheld where the total vanishes or parts of it have both sign
       ["a", 6],
       ["b", -4],
     ]),
-    undefined,
-    10,
   );
   assert.deepEqual(
     net.slices.map((s) => [s.contribution, s.share]),
@@ -408,7 +401,7 @@ test("shares are withheld where the total vanishes or parts of it have both sign
       [-4, null],
     ],
   );
-  const nothing = decompose(side(4, [["a", 4]]), side(4, [["a", 4]]), 10);
+  const nothing = decompose(side(4, [["a", 4]]), side(4, [["a", 4]]));
   assert.deepEqual(nothing.signal, { kind: "divergence", value: 0 });
 });
 
@@ -426,7 +419,7 @@ test("a ratio's change splits into rate and mix, exactly, with new and vanished 
     ["gone", 8, 35],
     [null, 2, 5],
   ]);
-  const split = decompose(now, before, 10);
+  const split = decompose(now, before);
   assert.equal(split.conservation, "ratio_bennet");
   close(contributions(split), now.total.value! - before.total.value!);
   for (const s of split.slices) close(s.rate_effect! + s.mix_effect!, s.contribution!);
@@ -458,7 +451,7 @@ test("Bennet parts add up over many random cohorts", () => {
         }).concat([["base", 1, 10]]),
       );
     const [now, before] = [cohort(), cohort()];
-    const split = decompose(now, before, 50);
+    const split = decompose(now, before);
     if (split.conservation !== "ratio_bennet") continue;
     close(contributions(split), now.total.value! - before.total.value!);
   }
@@ -502,7 +495,6 @@ test("slices that sum to nothing are described, never apportioned", () => {
       ["a", 41],
       ["c", 40],
     ]),
-    10,
   );
   assert.equal(split.conservation, "non_partitioning");
   assert.equal(split.signal, null);
@@ -520,21 +512,25 @@ test("slices that sum to nothing are described, never apportioned", () => {
     ],
     [5, 10],
   );
-  assert.equal(decompose(stray, undefined, 10).conservation, "non_partitioning");
+  assert.equal(decompose(stray).conservation, "non_partitioning");
 });
 
-test("the list is cut while the law and the signal cover every slice", () => {
+test("every slice is listed, largest first, and the signal covers them all", () => {
   const rows = Array.from({ length: 12 }, (_, i): [string, number] => [`s${i}`, i + 1]);
-  const split = decompose(side(78, rows), undefined, 3);
+  const split = decompose(side(78, rows));
   assert.equal(split.conservation, "additive");
-  assert.deepEqual([split.slices.length, split.total_slices, split.truncated], [3, 12, true]);
+  assert.deepEqual(
+    split.slices.map((s) => s.current),
+    rows.map(([, n]) => n).toReversed(),
+  );
+  assert.deepEqual([split.total_slices, split.truncated], [12, false]);
   const herfindahl = rows.reduce((t, [, n]) => t + (n / 78) ** 2, 0);
   assert.equal(split.signal?.kind, "concentration");
   close(split.signal.value, (herfindahl - 1 / 12) / (1 - 1 / 12));
 });
 
 const strength = (current: AttributionSide, reference?: AttributionSide) => {
-  const { signal } = decompose(current, reference, 1);
+  const { signal } = decompose(current, reference);
   assert.ok(signal);
   return signal;
 };
@@ -651,8 +647,8 @@ test("few slices do not outrank many that differ, in a ratio or in its change", 
     ["part", 1, 10],
   ]);
   for (const [one, other] of [
-    [decompose(few, undefined, 10), decompose(many, undefined, 10)],
-    [decompose(few, settledFew, 10), decompose(many, settled, 10)],
+    [decompose(few), decompose(many)],
+    [decompose(few, settledFew), decompose(many, settled)],
   ] as const) {
     const ranked = rankDimensions([
       { key: "employment", title: "employment", status: "explained", ...one },
@@ -671,8 +667,6 @@ test("a ratio held whole by one slice is still a ratio, and tells nothing", () =
       ["all", 5, 50],
       ["nobody", 0, 0],
     ]),
-    undefined,
-    10,
   );
   assert.deepEqual([conservation, signal], ["ratio_bennet", { kind: "divergence", value: 0 }]);
 });
