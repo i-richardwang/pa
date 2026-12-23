@@ -41,6 +41,10 @@ export const queryKeys = {
     list: ["agent-sessions", "list"] as const,
     detail: (id: string) => ["agent-sessions", "detail", id] as const,
   },
+  shownCards: {
+    all: ["shown-cards"] as const,
+    detail: (runId: string) => ["shown-cards", runId] as const,
+  },
   boards: {
     all: ["boards"] as const,
     lists: ["boards", "list"] as const,

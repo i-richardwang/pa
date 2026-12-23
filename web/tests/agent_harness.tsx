@@ -12,6 +12,7 @@ import type {
   AgentStreamEvent,
   AgentTurnReceipt,
   AgentTurnView,
+  TurnCard,
 } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -171,39 +172,40 @@ export const asked = (id: number, content: string): AgentTurnView => ({
   role: "user",
   content,
   created_at: "2026-12-01T00:00:00Z",
-  cards: [],
 });
 
-/** An answer that presents each of `cards` as evidence `E1`, `E2`, … and says so in its brief. */
-export function answered(
+/** The cards of every answer a test has made, which the server opens by run. */
+const known = new Map<string, CardPayload>();
+
+export function shownCard(payload: CardPayload): TurnCard {
+  const { run_id, title, trust_badge } = payload;
+  known.set(run_id, payload);
+  return {
+    run_id,
+    title,
+    trust_badge,
+    ...(isAttribution(payload)
+      ? { base_run_id: payload.base_run_id, row_count: payload.dimensions.length }
+      : { row_count: payload.rows.length }),
+  };
+}
+
+/** An answer that shows `cards`. */
+export const answered = (
   id: number,
   cards: readonly CardPayload[],
   patch: Partial<AgentTurnView> = {},
-): AgentTurnView {
-  const evidence = cards.map((card, index) => ({
-    evidence_id: `E${index + 1}`,
-    run_id: card.run_id,
-    title: card.title,
-    trust_badge: card.trust_badge,
-    presented: true,
-    ...(isAttribution(card)
-      ? { base_run_id: card.base_run_id, row_count: card.dimensions.length }
-      : { row_count: card.rows.length }),
-  }));
-  return {
-    id,
-    role: "assistant",
-    content: "",
-    created_at: "2026-12-01T00:00:01Z",
-    status: "completed",
-    cards: cards.map((payload) => ({ run_id: payload.run_id, unavailable: false, payload })),
-    trace: [],
-    evidence,
-    brief: evidence.map(({ evidence_id }) => ({ kind: "exhibit", evidence_id })),
-    proposals: [],
-    ...patch,
-  };
-}
+): AgentTurnView => ({
+  id,
+  role: "assistant",
+  content: "",
+  created_at: "2026-12-01T00:00:01Z",
+  status: "completed",
+  trace: [],
+  cards: cards.map(shownCard),
+  proposals: [],
+  ...patch,
+});
 
 export const sessionOf = (id: string, turns: AgentTurnView[]): AgentSessionView => ({
   id,
@@ -256,6 +258,11 @@ export async function agentHarness() {
     deleteAgentSessionFn: ({ id }: { id: string }) => {
       server.sessions = server.sessions.filter((s) => s.id !== id);
       return { deleted: true };
+    },
+    getShownCardFn: ({ run_id }: { run_id: string }) => {
+      const payload = known.get(run_id);
+      if (!payload) throw new Error("分析结果不存在");
+      return { payload, stale: false };
     },
     listSourcesFn: () => ({ sources: [], publication_version: "v1" }),
     getOrgDirectoryFn: () => ({ organizations: [], departments: [] }),

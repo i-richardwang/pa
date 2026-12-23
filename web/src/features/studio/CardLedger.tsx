@@ -2,7 +2,6 @@ import { clockSummary } from "@pa/result-view";
 import { CheckIcon, ChevronDownIcon, SquareChartGanttIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import { cn } from "#/lib/cn";
-import { EVIDENCE_MARK } from "#/shared/agent/EvidenceBadge";
 import { Button, Menu, MenuItem, MenuPopup, MenuTrigger, PopupSection } from "#/ui/index";
 import type { LedgerItem } from "./studio_model";
 
@@ -20,7 +19,7 @@ function LedgerGroup({
   if (items.length === 0) return null;
   return (
     <PopupSection label={label}>
-      {items.map(({ run_id, base_run_id, title, evidence_id, point }) => (
+      {items.map(({ run_id, base_run_id, title, point }) => (
         <MenuItem
           aria-current={run_id === current || undefined}
           key={run_id}
@@ -28,9 +27,7 @@ function LedgerGroup({
         >
           <span className="min-w-0 flex-1 truncate text-xs">{title}</span>
           {run_id === current ? <CheckIcon aria-hidden="true" /> : null}
-          {evidence_id ? (
-            <span className={EVIDENCE_MARK}>{evidence_id}</span>
-          ) : point ? (
+          {point ? (
             <span className="shrink-0 text-2xs text-tertiary tabular-nums">
               {clockSummary({ kind: "point", at: point }, [])}
             </span>
@@ -48,8 +45,8 @@ function LedgerPopup({
 }: LedgerProps & { current?: string; align: "start" | "end" }): ReactElement {
   return (
     <MenuPopup align={align} aria-label="用到的卡片" width="large">
-      <LedgerGroup {...group} items={items.filter((i) => i.evidence_id)} label="对话引用" />
-      <LedgerGroup {...group} items={items.filter((i) => !i.evidence_id)} label="手动打开" />
+      <LedgerGroup {...group} items={items.filter((i) => i.shown)} label="对话引用" />
+      <LedgerGroup {...group} items={items.filter((i) => !i.shown)} label="手动打开" />
     </MenuPopup>
   );
 }

@@ -36,7 +36,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 20 }, (_, i) => i + 1),
+        Array.from({ length: 21 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
@@ -55,10 +55,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0021_fixture.sql"),
+        join(migrations, "0022_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [21]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [22]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -68,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0022_fixture.sql"),
+        join(migrations, "0023_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -76,7 +76,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 21);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 22);
     } finally {
       db.close();
     }
@@ -195,6 +195,60 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
           .all().length,
         2,
       );
+    } finally {
+      db.close();
+    }
+  }));
+
+test("0021 keeps what older turns said, asked and showed", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 20));
+      db.exec(`INSERT INTO kernel_run(id,user_id,format_version,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,params_json,payload_json,viewer_json,governance_json,view_spec_json,recipe_json,content_key,created_at,expires_at)
+    VALUES('r','a',1,'certified','m','1','v1','{}','{}','{}','{}','{}','{}','{}',NULL,NULL,'1','2099');
+    INSERT INTO kernel_agent_session(id,user_id,title,viewer_json,created_at,updated_at) VALUES('s','a','标题','{}','1','1');`);
+      const insert = db.prepare(
+        "INSERT INTO kernel_agent_turn(session_id,role,content,viewer_json,context_turn_ids_json,trace_json,brief_json,created_at) VALUES('s',?,?,'null','[]',?,?,'1')",
+      );
+      const question = { kind: "clarification", question: "哪个口径？", options: [] };
+      const tool = {
+        kind: "tool",
+        call_id: "c",
+        tool: "query",
+        title: "查询",
+        status: "succeeded",
+      };
+      insert.run("user", "提问", null, null);
+      insert.run(
+        "assistant",
+        "",
+        JSON.stringify([
+          { kind: "reasoning", text: "想" },
+          { kind: "narration", text: "先查。" },
+          { ...tool, evidence_id: "E1" },
+        ]),
+        JSON.stringify([question]),
+      );
+      insert.run("assistant", "说明", "[]", JSON.stringify([{ kind: "prose" }, question]));
+      insert.run("assistant", "回答", "[]", JSON.stringify([{ kind: "prose" }]));
+      db.exec(
+        "INSERT INTO kernel_agent_turn_run(turn_id,run_id,handle,presented) VALUES(2,'r','E1',1)",
+      );
+      assert.deepEqual(await migrateDatabase(db), [21]);
+      const all = (sql: string) =>
+        (db.prepare(sql).all() as Record<string, unknown>[]).map((row) => Object.values(row));
+      assert.deepEqual(all("SELECT content, viewer_json, messages_json FROM kernel_agent_turn"), [
+        ["提问", "null", null],
+        ["哪个口径？", "null", null],
+        ["说明\n\n哪个口径？", "null", null],
+        ["回答", "null", null],
+      ]);
+      assert.deepEqual(
+        all("SELECT trace_json FROM kernel_agent_turn").map(([t]) => JSON.parse(String(t))),
+        [null, [{ kind: "narration", text: "先查。" }, tool], [], []],
+      );
+      assert.deepEqual(all("SELECT run_id, presented FROM kernel_agent_turn_run"), [["r", 1]]);
     } finally {
       db.close();
     }

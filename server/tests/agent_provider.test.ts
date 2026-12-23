@@ -117,6 +117,7 @@ test("a step streams its text, then its complete tool calls, from the configured
     assert.deepEqual(settings, {
       model: "test-model",
       stream: true,
+      stream_options: { include_usage: true },
       tool_choice: "auto",
       reasoning_effort: "low",
     });
@@ -210,6 +211,24 @@ test("a reply cut at the output limit ends the step without words of its own", a
     sseResponse(sse(chunk({ content: "摘要" }, "length"), { choices: [], usage: {} }, "[DONE]")),
   );
   assert.deepEqual(events, [{ type: "text_delta", delta: "摘要" }, { type: "truncated" }]);
+});
+
+test("a step tells how long the endpoint found its request, also when it was cut short", async () => {
+  for (const reason of ["stop", "length"]) {
+    const events = await drain(async () =>
+      sseResponse(
+        sse(
+          chunk({ content: "好" }, reason),
+          { choices: [], usage: { prompt_tokens: 1234, completion_tokens: 5, total_tokens: 1239 } },
+          "[DONE]",
+        ),
+      ),
+    );
+    assert.deepEqual(events.slice(1), [
+      { type: "usage", inputTokens: 1234 },
+      ...(reason === "length" ? [{ type: "truncated" }] : []),
+    ]);
+  }
 });
 
 test("a refused request is retried twice, then reported without the service's own words", async () => {

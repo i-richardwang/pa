@@ -45,11 +45,19 @@ export function lastToolResult(request: ProviderRequest): string {
   assert.ok(message?.role === "tool", JSON.stringify(message));
   return message.content;
 }
-/** A message as the session has it, without the blocks the host puts before it. */
-export const withoutHostBlocks = ({ role, content }: ProviderMessage) => ({
-  role,
-  content: content.replace(/<(workspace|caller)>\n[\s\S]*?\n<\/\1>\n\n/g, ""),
-});
+/** The conversation of a request, without its instructions and the directory that heads it. */
+export function conversationOf({ messages }: ProviderRequest): ProviderMessage[] {
+  const [system, firstUser, asked, directory, ...rest] = messages;
+  assert.ok(system?.role === "system");
+  assert.ok(firstUser?.role === "user");
+  assert.deepEqual(asked, {
+    role: "assistant",
+    content: "",
+    tool_calls: [{ id: "host_catalog", name: "catalog", arguments: "{}" }],
+  });
+  assert.ok(directory?.role === "tool" && directory.tool_call_id === "host_catalog");
+  return [firstUser, ...rest];
+}
 export const runIdFrom = (request: ProviderRequest) =>
   (JSON.parse(lastToolResult(request)) as { run_id: string }).run_id;
 
@@ -70,13 +78,6 @@ export async function converse(
   const { turn_id } = await agent.start(principal, input);
   return collect(agent.follow(principal, turn_id));
 }
-/** The cards the answer showed as it streamed. */
-export const exhibitsOf = (events: AgentEvent[]) =>
-  ofType(events, "exhibit").map(({ card }) => {
-    assert.ok(!card.unavailable);
-    return card;
-  });
-
 export function agentFor(
   service: KernelService,
   db: SqliteDatabase,

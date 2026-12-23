@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { type CrystalBoxPayload, TRUST_BADGE_LABEL } from "@pa/kernel/protocol";
-import type { AgentProposal, AgentTurnView, BriefBlock } from "@pa/server/console-protocol";
+import type { AgentProposal, AgentTurnView } from "@pa/server/console-protocol";
 import { useEffect } from "react";
 import {
   agentHarness,
@@ -12,8 +12,10 @@ import {
   sessionOf,
 } from "../../../tests/agent_harness";
 import type { BriefHost } from "./brief_host";
+import type { AgentCopilot } from "./copilot_context";
 
 let harness: Awaited<ReturnType<typeof agentHarness>>;
+let copilot: AgentCopilot;
 let modules: typeof import("./BriefThread") &
   typeof import("./copilot_context") &
   typeof import("./CrystallizeBriefDialog");
@@ -53,7 +55,9 @@ async function openThread(turns: AgentTurnView[], rerun?: BriefHost["rerun"]) {
     ...(rerun && { rerun }),
   };
   function Thread() {
-    const { selectSession } = modules.useAgentCopilot();
+    const current = modules.useAgentCopilot();
+    const { selectSession } = current;
+    copilot = current;
     useEffect(() => selectSession("s1"), [selectSession]);
     return <modules.BriefThread host={host} />;
   }
@@ -62,117 +66,37 @@ async function openThread(turns: AgentTurnView[], rerun?: BriefHost["rerun"]) {
   return { ...page, opened, visited, exhibit };
 }
 
-const prose = (markdown: string, patch: Partial<Extract<BriefBlock, { kind: "prose" }>> = {}) =>
-  ({ kind: "prose", markdown, citations: [], numbers: [], ...patch }) satisfies BriefBlock;
-const exhibitOf = (evidence_id: string) => ({ kind: "exhibit", evidence_id }) satisfies BriefBlock;
-
-describe("简报正文与证据", () => {
-  const markdown = "Org A 有 1,200 人，占比 77%。";
-  const grounded = prose(markdown, {
-    citations: [{ evidence_id: "E1", offset: markdown.indexOf("，") }],
-    numbers: [
-      {
-        start: markdown.indexOf("1,200"),
-        end: markdown.indexOf("1,200") + 5,
-        status: "verified",
-        evidence_id: "E1",
-        cell: { row_index: 0, col_key: "headcount" },
-      },
-      { start: markdown.indexOf("77%"), end: markdown.indexOf("77%") + 3, status: "unverified" },
-    ],
-  });
-  const turns = [
-    asked(1, "人数"),
-    answered(2, [cardOf("run_a")], { brief: [grounded, exhibitOf("E1")] }),
-  ];
-  /** Every cell lit in the page, with the exhibit that holds it. */
-  const litCells = () =>
-    Array.from(document.querySelectorAll('[data-highlighted-cell="true"]')).map((cell) => [
-      cell.closest<HTMLElement>("[data-exhibit]")!.dataset.exhibit,
-      cell.textContent,
-    ]);
-
-  test("悬停或点击已核对的数字，突出对应证据并指出单元格；移开后复原", async () => {
-    const { view, exhibit, click } = await openThread([
-      turns[0]!,
-      answered(2, [cardOf("run_a"), cardOf("run_b")], {
-        brief: [grounded, exhibitOf("E1"), exhibitOf("E2")],
-      }),
-    ]);
-    // An exhibit goes by its id only where the text calls it by that.
-    expect(exhibit("E1").querySelector("header")!.textContent).toContain("E1");
-    expect(exhibit("E2").querySelector("header")!.textContent).not.toContain("E2");
-    const number = view.getByRole("button", { name: "1,200" });
-    expect(number.dataset.number).toBe("verified");
-    expect(exhibit("E1").dataset.highlighted).toBeUndefined();
-
-    await harness.rtl.act(async () => void harness.rtl.fireEvent.mouseEnter(number));
-    expect(exhibit("E1").dataset.highlighted).toBe("true");
-    expect(exhibit("E1").querySelector("[data-bound-cell]")?.textContent).toBe(
-      "Org A · 在职人数 = 1,200",
-    );
-    expect(litCells()).toEqual([["E1", "1,200"]]);
-    await harness.rtl.act(async () => void harness.rtl.fireEvent.mouseLeave(number));
-    expect(exhibit("E1").dataset.highlighted).toBeUndefined();
-    expect(litCells()).toEqual([]);
-
-    await click(number);
-    expect(document.activeElement).toBe(exhibit("E1"));
-    expect(exhibit("E1").dataset.highlighted).toBe("true");
-    expect(litCells()).toEqual([["E1", "1,200"]]);
-    await harness.rtl.act(async () => exhibit("E1").blur());
-    expect(exhibit("E1").dataset.highlighted).toBeUndefined();
-    expect(litCells()).toEqual([]);
-  });
-
-  test("未核对的数字只作弱提示，不指向任何证据", async () => {
-    const { view, exhibit, click } = await openThread(turns);
-    const number = view.getByRole("button", { name: "77%" });
-    expect(number.dataset.number).toBe("unverified");
-    expect(number.getAttribute("aria-description")).toContain("没有在引用的卡片里直接找到");
-    await click(number);
-    expect(view.getByText("这个数字没有在引用的卡片里直接找到，请以卡片为准")).toBeDefined();
-    expect(exhibit("E1").dataset.highlighted).toBeUndefined();
-  });
-
-  test("引用标记定位到同一轮的卡片；没有展示的证据改为直接打开那次运行", async () => {
-    const hidden = answered(4, [cardOf("run_b")], { brief: [], cards: [] });
-    hidden.evidence![0]!.evidence_id = "E2";
-    hidden.brief = [
-      prose("另见。", {
-        citations: [
-          { evidence_id: "E1", offset: 2 },
-          { evidence_id: "E2", offset: 2 },
-        ],
-      }),
-    ];
-    const { view, exhibit, click, opened } = await openThread([
-      ...turns,
-      asked(3, "还有吗"),
-      hidden,
-    ]);
-    const [first, second] = view.getAllByRole("button", { name: "查看证据 E1" });
-    await click(first!);
-    expect(document.activeElement).toBe(exhibit("E1"));
-    await click(second!);
-    expect(exhibit("E1").dataset.highlighted).toBe("true");
-    expect(opened).toEqual([]);
-    await click(view.getByRole("button", { name: "查看证据 E2" }));
-    expect(opened).toEqual([["run_b", undefined]]);
-  });
-
+describe("回答", () => {
   test("原始 HTML 只作文字，外链与图片不生效，宽表可横向滚动", async () => {
     const text =
       "<img src=x onerror=alert(1)> [外链](https://evil.example/a) ![图](https://evil.example/b)\n\n| 列 |\n| - |\n| 1 |";
-    const { view } = await openThread([asked(1, "?"), answered(2, [], { brief: [prose(text)] })]);
+    const { view } = await openThread([asked(1, "?"), answered(2, [], { content: text })]);
     const brief = view.getByRole("article", { name: "AI 回答" });
     expect(brief.querySelector("img, a, script")).toBeNull();
     expect(brief.textContent).toContain("<img src=x onerror=alert(1)>");
     expect(brief.querySelector("table")?.parentElement?.className).toContain("overflow-x-auto");
   });
+
+  test("依次是过程、卡片、结论、提案与反问", async () => {
+    const { view } = await openThread([
+      asked(1, "人数"),
+      answered(2, [cardOf("run_a")], {
+        content: "结论在此。",
+        trace: [{ kind: "narration", text: "先看目录" }],
+        proposals: [proposal()],
+        clarification: { question: "看哪个范围？", options: [{ label: "上海", prompt: "上海" }] },
+      }),
+    ]);
+    const text = view.getByRole("article", { name: "AI 回答" }).textContent!;
+    const places = ["分析过程", "卡片 run_a", "结论在此。", "存为视图", "看哪个范围"].map((part) =>
+      text.indexOf(part),
+    );
+    expect(places).not.toContain(-1);
+    expect(places).toEqual(places.toSorted((a, b) => a - b));
+  });
 });
 
-describe("证据卡片", () => {
+describe("回答中的卡片", () => {
   test("精调把卡片交给宿主，简报中的卡片保持原样", async () => {
     const card = cardOf("run_a", { can_drilldown: true });
     const { opened, press, exhibit, view } = await openThread([
@@ -182,7 +106,7 @@ describe("证据卡片", () => {
     expect(view.getByRole("img", { name: /AI 看不到/ })).toBeTruthy();
     await press("调整");
     expect(opened.map(([id]) => id)).toEqual(["run_a"]);
-    expect(exhibit("E1").textContent).toContain("卡片 run_a");
+    expect(exhibit("run_a").textContent).toContain("卡片 run_a");
   });
 
   test("同一指标的多张卡片以分组、对比方式与时点相区分", async () => {
@@ -192,7 +116,7 @@ describe("证据卡片", () => {
     whole.columns = whole.columns.filter((c) => c.role === "measure");
     const cards = [cardOf("run_a"), byLevel, whole];
     const { exhibit } = await openThread([asked(1, "人数"), answered(2, cards)]);
-    const slices = ["E1", "E2", "E3"].map(
+    const slices = ["run_a", "run_b", "run_c"].map(
       (id) => exhibit(id).querySelector("[data-exhibit-slice]")?.textContent,
     );
     expect(slices).toEqual(["按组织 · 2026年11月", "按职级 · 环比 · 2026年11月", "2026年11月"]);
@@ -205,7 +129,7 @@ describe("证据卡片", () => {
     const org = coded.columns.find((c) => c.key === "org")!;
     coded.columns = [{ ...org, key: "org_code", title: "组织编码" }, ...coded.columns];
     const { exhibit } = await openThread([asked(1, "人数"), answered(2, [coded])]);
-    expect(exhibit("E1").querySelector("[data-exhibit-slice]")?.textContent).toBe(
+    expect(exhibit("run_a").querySelector("[data-exhibit-slice]")?.textContent).toBe(
       "按组织 · 2026年11月",
     );
   });
@@ -217,75 +141,76 @@ describe("证据卡片", () => {
       answered(2, [cardOf("run_a"), derived]),
     ]);
     const slice = (id: string) => exhibit(id).querySelector("[data-exhibit-slice]")!.textContent;
-    expect(slice("E1")).not.toContain("官方");
-    expect(slice("E2")).toEndWith(TRUST_BADGE_LABEL.derived);
+    expect(slice("run_a")).not.toContain("官方");
+    expect(slice("run_b")).toEndWith(TRUST_BADGE_LABEL.derived);
   });
 
-  test("数据版本已更新时可按最新重跑，新结果在别处打开而不替换证据", async () => {
-    const turn = answered(2, [cardOf("run_a")]);
-    turn.cards = turn.cards.map((card) => ({ ...card, stale_publication: true }) as typeof card);
+  test("数据版本已更新时可按最新重跑，新结果在别处打开而不替换原卡片", async () => {
+    harness.server.answers.getShownCardFn = () => ({ payload: cardOf("run_a"), stale: true });
     harness.server.answers.rerunCardFn = () => cardOf("run_latest");
-    const { opened, press, exhibit } = await openThread([asked(1, "人数"), turn]);
+    const { opened, press, exhibit } = await openThread([
+      asked(1, "人数"),
+      answered(2, [cardOf("run_a")]),
+    ]);
     await press("查看最新结果");
     expect(harness.called("rerunCardFn")).toEqual([{ run_id: "run_a", pin_mode: "latest" }]);
     expect(opened.map(([id]) => id)).toEqual(["run_latest"]);
-    expect(exhibit("E1").textContent).toContain("卡片 run_a");
+    expect(exhibit("run_a").textContent).toContain("卡片 run_a");
   });
 
-  test("归因作为证据直接展示拆解，可切换维度，并能打开它解释的卡片", async () => {
+  test("归因直接展示拆解，可切换维度，并能打开它解释的卡片", async () => {
     const attribution = attributionOf("attr_a", "run_a");
-    const turn = answered(2, [attribution]);
-    turn.cards = turn.cards.map((card) => ({ ...card, stale_publication: true }) as typeof card);
-    const { opened, press, exhibit } = await openThread([asked(1, "为什么涨"), turn]);
-    const shown = exhibit("E1");
-    expect(shown.getAttribute("aria-label")).toBe("证据 E1 · 卡片 run_a · 归因拆解");
+    harness.server.answers.getShownCardFn = () => ({ payload: attribution, stale: true });
+    const { opened, press, exhibit } = await openThread([
+      asked(1, "为什么涨"),
+      answered(2, [attribution]),
+    ]);
+    const shown = exhibit("attr_a");
+    expect(shown.getAttribute("aria-label")).toBe("卡片 · 卡片 run_a · 归因拆解");
     expect(shown.textContent).toContain("1,980 → 2,000");
     expect(shown.querySelector('[data-slice="Org A"]')?.textContent).toContain("+20");
     expect(shown.textContent).toContain("职级：受隐私保护，不可分解");
     expect(shown.textContent).toContain("数据已更新");
-    // Shown as it was cited: neither its measure nor its data can be changed here.
+    // Shown as it was: neither its measure nor its data can be changed here.
     expect(shown.querySelector('[aria-label="归因指标"]')).toBeNull();
     expect(shown.textContent).not.toContain("查看最新结果");
     await press("打开原卡片");
     expect(opened).toEqual([["run_a", undefined]]);
   });
 
-  test("没有展示的归因从引用处打开它解释的卡片", async () => {
-    const turn = answered(2, [attributionOf("attr_a", "run_a")], {
-      cards: [],
-      brief: [prose("见此。", { citations: [{ evidence_id: "E1", offset: 2 }] })],
-    });
-    const { opened, press } = await openThread([asked(1, "为什么涨"), turn]);
-    await press("查看证据 E1");
-    expect(opened).toEqual([["run_a", undefined]]);
-  });
-
-  test("不可用的卡片说明原因", async () => {
-    const turn = answered(2, [cardOf("run_a")], {
-      cards: [{ run_id: "run_a", unavailable: true, reason: "该卡片已过期" }],
-    });
-    const { view } = await openThread([asked(1, "人数"), turn]);
-    expect(view.getByText(/该卡片已过期/).textContent).toBe("E1该卡片已过期");
+  test("打不开的卡片保留标题并说明原因，不影响其余回答", async () => {
+    harness.server.answers.getShownCardFn = () => {
+      throw new Error("该卡片已过期");
+    };
+    const { exhibit, view } = await openThread([
+      asked(1, "人数"),
+      answered(2, [cardOf("run_a")], { content: "结论在此。" }),
+    ]);
+    expect(exhibit("run_a").textContent).toContain("卡片 run_a");
+    expect(exhibit("run_a").textContent).toContain("该卡片已过期");
+    expect(view.getByText("结论在此。")).toBeTruthy();
   });
 });
 
 describe("一轮的其余部分", () => {
-  test("已隐藏的轮次只显示提示，不泄露过程、正文、证据与提案", async () => {
-    const turn = answered(2, [cardOf("run_secret")], {
-      content: "当前账号权限已变更，该历史回复已隐藏",
-      redacted: true,
-      trace: [{ kind: "narration", text: "机密过程" }],
-      brief: [prose("机密正文"), exhibitOf("E1")],
-      proposals: [proposal({ title: "机密提案" })],
+  test("已锁定的对话只说明原因并给出新对话，不能再提问", async () => {
+    const reason = "权限或治理策略已变更，该历史对话已锁定，请开启新对话";
+    harness.server.answers.getAgentSessionFn = () => ({
+      ...sessionOf("s1", []),
+      locked: true,
+      locked_reason: reason,
     });
-    await openThread([asked(1, "人数"), turn]);
-    const notice = document.querySelector('[data-redacted="true"]')!;
-    expect(notice.textContent).toBe("当前账号权限已变更，该历史回复已隐藏");
-    expect(document.body.textContent).not.toMatch(/机密|run_secret/);
-    expect(document.querySelector("[data-trace], [data-exhibit], [data-proposal]")).toBeNull();
+    const { view, press } = await openThread([]);
+    expect(view.getByText(reason)).toBeTruthy();
+    expect(document.querySelector("[data-turn], [data-exhibit]")).toBeNull();
+    await harness.rtl.act(async () => copilot.startTurn("继续"));
+    expect(harness.server.started).toEqual([]);
+    await press("开始新对话");
+    expect(copilot.sessionId).toBeUndefined();
+    expect(view.queryByText(reason)).toBeNull();
   });
 
-  test("分析过程默认收起，展开后列出步骤、证据与用时", async () => {
+  test("分析过程默认收起，展开后列出步骤与用时", async () => {
     const turn = answered(2, [cardOf("run_a")], {
       proposals: [proposal()],
       trace: [
@@ -296,7 +221,6 @@ describe("一轮的其余部分", () => {
           title: "查询人数",
           status: "succeeded",
           duration_ms: 340,
-          evidence_id: "E1",
         },
         {
           kind: "tool",
@@ -309,12 +233,12 @@ describe("一轮的其余部分", () => {
         },
         { kind: "tool", call_id: "c3", tool: "query", title: "再查一次", status: "failed" },
       ],
-      brief: [prose("好了")],
+      content: "好了",
     });
     const { view, press } = await openThread([asked(1, "人数"), turn]);
     await press("分析过程 · 3 步");
     expect(view.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "查询人数卡片 run_aE1已完成",
+      "查询人数已完成",
       "提议存为视图「上海在职」已完成1.3 秒",
       "再查一次未成功",
     ]);
@@ -336,7 +260,6 @@ describe("一轮的其余部分", () => {
 
   test("澄清选项直接提交所选提问；不是最后一轮的选项不可再选", async () => {
     const question = {
-      kind: "clarification" as const,
       question: "看哪个范围？",
       options: [
         { label: "上海", prompt: "只看上海的在职人数" },
@@ -345,9 +268,9 @@ describe("一轮的其余部分", () => {
     };
     const { view } = await openThread([
       asked(1, "人数"),
-      answered(2, [], { brief: [question] }),
+      answered(2, [], { clarification: question }),
       asked(3, "看全国的在职人数"),
-      answered(4, [], { brief: [question] }),
+      answered(4, [], { clarification: question }),
     ]);
     const [old, live] = view.getAllByRole("button", { name: "上海" }) as HTMLButtonElement[];
     expect([old!.disabled, live!.disabled]).toEqual([true, false]);
@@ -396,10 +319,7 @@ describe("一轮的其余部分", () => {
 describe("提案", () => {
   const withProposal = (patch: Partial<AgentProposal>) => [
     asked(1, "存一下"),
-    answered(2, [], {
-      brief: [{ kind: "proposal", proposal_id: "p1" }],
-      proposals: [proposal(patch)],
-    }),
+    answered(2, [], { proposals: [proposal(patch)] }),
   ];
   const settle = (patch: Partial<AgentProposal>) => {
     harness.server.sessions = [sessionOf("s1", withProposal(patch))];
@@ -474,7 +394,7 @@ describe("存为看板", () => {
   const turns = [
     asked(1, "人数如何"),
     answered(2, [cardOf("run_plain"), unnamed, comparedCardOf("run_compared")], {
-      brief: [prose("结论在此。"), exhibitOf("E1"), exhibitOf("E2"), exhibitOf("E3")],
+      content: "结论在此。",
     }),
   ];
   async function openDialog(shown = turns) {
@@ -501,8 +421,8 @@ describe("存为看板", () => {
     expect(piece("card").map((li) => li.textContent)).toEqual([
       "卡片 run_plain",
       "临时口径同时存为我的指标",
+      "卡片 run_compared保留为文字摘要",
     ]);
-    expect(piece("comparison")[0]!.textContent).toBe("卡片 run_compared保留为文字摘要");
     for (const box of view.getAllByRole("checkbox"))
       expect(box.getAttribute("aria-checked")).toBe("true");
     await press("存为看板");
@@ -513,10 +433,10 @@ describe("存为看板", () => {
         preset: "dashboard",
         visibility: "private",
         items: [
-          { kind: "prose", turn_id: 2, block_index: 0 },
-          { kind: "exhibit", turn_id: 2, evidence_id: "E1" },
-          { kind: "exhibit", turn_id: 2, evidence_id: "E2" },
-          { kind: "exhibit", turn_id: 2, evidence_id: "E3" },
+          { kind: "card", turn_id: 2, run_id: "run_plain" },
+          { kind: "card", turn_id: 2, run_id: "run_unnamed" },
+          { kind: "card", turn_id: 2, run_id: "run_compared" },
+          { kind: "prose", turn_id: 2 },
         ],
       },
     ]);
@@ -547,7 +467,7 @@ describe("存为看板", () => {
       asked(1, "为什么涨"),
       answered(2, [cardOf("run_plain"), attributionOf("attr_a", "run_plain")]),
     ]);
-    expect(piece("attribution")[0]!.textContent).toContain("保留为文字摘要");
+    expect(piece("card")[1]!.textContent).toContain("保留为文字摘要");
     const boxes = view.getAllByRole("checkbox");
     for (const box of boxes) await click(box);
     const submit = view.getByRole("button", { name: "存为看板" }) as HTMLButtonElement;

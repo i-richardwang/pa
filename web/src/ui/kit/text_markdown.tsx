@@ -1,10 +1,9 @@
 import { periodsInText } from "@pa/kernel/protocol";
 // 禁止引入 rehype-raw 等原生 HTML 渲染插件：文本瓦片跨成员展示，开启原生 HTML 会导致存储型 XSS。
-import { createContext, use, type ReactElement, type ReactNode } from "react";
-import Markdown, { type Components, type Options } from "react-markdown";
+import type { ReactElement } from "react";
+import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "#/lib/cn";
-import { type MarkRange, remarkMarks } from "./markdown_marks";
 
 const SAFE_PROTOCOL = /^(?:https?:\/\/|mailto:)/i;
 const EXTERNAL_HTTP = /^https?:\/\//i;
@@ -55,19 +54,17 @@ const link = (allowExternal: boolean): Components["a"] =>
     );
   };
 
-/** A place in the text to decorate; `render` receives the text of a range, and nothing at a point. */
-export interface TextMark extends MarkRange {
-  render: (text: ReactNode) => ReactNode;
+interface MdNode {
+  type: string;
+  value?: string;
+  children?: MdNode[];
 }
-const Marks = createContext<readonly TextMark[]>([]);
-
-/** The only source of `span` elements is `remarkMarks`: Markdown has none, and raw HTML stays text. */
-const MarkedText: Components["span"] = ({ node, children }) => {
-  const marks = use(Marks);
-  if (node?.properties.dataKeep) return <span className="whitespace-nowrap">{children}</span>;
-  const mark = marks[Number(node?.properties.dataMark)];
-  return <>{mark ? mark.render(children) : children}</>;
-};
+/** 把正文里 `2026-11` 这类时点写成 2026年11月；代码不属于 `text` 节点，保持原样。 */
+const remarkPeriods = () =>
+  function reword(node: MdNode): void {
+    if (node.type === "text") node.value = periodsInText(node.value ?? "");
+    node.children?.forEach(reword);
+  };
 
 /** Characters a table cell keeps on one line. */
 const SHORT_CELL = 8;
@@ -79,7 +76,6 @@ const lengthOf = (node: HastNode | undefined): number =>
 
 // Sizes follow the font size of the block, so that a tile and a page of prose share one rhythm.
 const components: Components = {
-  span: MarkedText,
   h1: ({ node: _n, ...p }) => (
     <h3 className="mt-6 mb-2 font-medium text-[1.2em] leading-snug" {...p} />
   ),
@@ -148,33 +144,15 @@ export function TextMarkdown({
   md,
   className,
   byModel = false,
-  marks,
 }: {
   md: string;
   className?: string;
-  /** 以 `md` 的字符偏移定位的标注，只作用于解析后的文字，不会改变 Markdown 结构。 */
-  marks?: readonly TextMark[];
   /** 模型写的文字：外部网址只显示文字，`2026-11` 这类时点写成 2026年11月。 */
   byModel?: boolean;
 }): ReactElement {
   if (!md.trim()) {
     return <p className={cn("text-secondary text-xs italic", className)}>（空文本）</p>;
   }
-  const plugins: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
-  if (marks?.length || byModel)
-    plugins.push([
-      remarkMarks,
-      { marks: marks ?? [], source: md, ...(byModel && { reword: periodsInText }) },
-    ]);
-  const markdown = (
-    <Markdown
-      components={byModel ? internalLinksOnly : components}
-      remarkPlugins={plugins}
-      urlTransform={sanitizeMarkdownUrl}
-    >
-      {md}
-    </Markdown>
-  );
   return (
     <div
       className={cn(
@@ -182,7 +160,13 @@ export function TextMarkdown({
         className,
       )}
     >
-      {marks?.length ? <Marks value={marks}>{markdown}</Marks> : markdown}
+      <Markdown
+        components={byModel ? internalLinksOnly : components}
+        remarkPlugins={byModel ? [remarkGfm, remarkPeriods] : [remarkGfm]}
+        urlTransform={sanitizeMarkdownUrl}
+      >
+        {md}
+      </Markdown>
     </div>
   );
 }

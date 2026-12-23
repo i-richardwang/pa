@@ -25,12 +25,15 @@ const RECIPE = {
   title: "在职人数（临时）",
   steps: [HEADCOUNT_UNIT.steps[0], HEADCOUNT_UNIT.steps[1]],
 };
-/** One answer: a certified card, an unnamed recipe and a comparison, each shown after its text. */
+/** One answer: a certified card, an unnamed recipe and a comparison, beside one card only checked. */
 const ANSWER: Step[] = [
   () => [query()],
   () => [call("query", { recipe: RECIPE, clock: "2026-10" })],
-  () => [query({ clock: "2026-11", compare_to: "mom" })],
-  () => [say("人数平稳。\n[E1]\n临时口径如下[E2]。\n[E2]\n环比见下。\n[E3]")],
+  () => [
+    query({ clock: "2026-11", compare_to: "mom" }),
+    query({ clock: "2026-09", present: false }),
+  ],
+  () => [say("人数平稳。\n\n环比见卡片。")],
 ];
 const REQUEST = { title: "人数周报", preset: "dashboard", visibility: "private" } as const;
 
@@ -49,12 +52,11 @@ async function answered(agent: KernelAgentService, message = "人数如何", ses
   const id = sessionOf(events);
   return { session_id: id, turn: (await agent.getSession(analystA, id))!.turns.at(-1)! };
 }
-const prose = ({ id }: AgentTurnView, block_index: number) =>
-  ({ kind: "prose", turn_id: id, block_index }) as const;
-const exhibit = ({ id }: AgentTurnView, evidence_id: string, more: object = {}) => ({
-  kind: "exhibit" as const,
+const prose = ({ id }: AgentTurnView) => ({ kind: "prose", turn_id: id }) as const;
+const card = ({ id, cards }: AgentTurnView, index: number, more: object = {}) => ({
+  kind: "card" as const,
   turn_id: id,
-  evidence_id,
+  run_id: cards![index]!.run_id,
   ...more,
 });
 const texts = ({ tiles }: BoardView) =>
@@ -71,11 +73,10 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
       session_id,
       description: "每周一更新",
       items: [
-        prose(turn, 0),
-        exhibit(turn, "E1", { save_title: "组织人数", description: "口径见说明" }),
-        prose(turn, 2),
-        exhibit(turn, "E2", { intent: "snapshot" }),
-        exhibit(turn, "E3"),
+        prose(turn),
+        card(turn, 0, { save_title: "组织人数", description: "口径见说明" }),
+        card(turn, 1, { intent: "snapshot" }),
+        card(turn, 2),
       ],
     });
     assert.deepEqual(
@@ -84,16 +85,10 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
     );
     assert.deepEqual(
       board.tiles.map((t) => t.kind),
-      ["markdown", "artifact", "markdown", "artifact", "markdown"],
+      ["markdown", "artifact", "artifact", "markdown"],
     );
-    const [first, second, comparison] = texts(board);
-    assert.deepEqual(
-      [first, second],
-      [
-        ["人数平稳。", VINTAGE_1],
-        ["临时口径如下。", VINTAGE_1],
-      ],
-    );
+    const [text, comparison] = texts(board);
+    assert.deepEqual(text, ["人数平稳。\n\n环比见卡片。", VINTAGE_1]);
     assert.match(comparison![0]!, /2026年11月 对比 2026年10月[\s\S]*- Org A · /);
     assert.equal(comparison![1], VINTAGE_1);
     const views = board.tiles.flatMap((t) =>
@@ -120,7 +115,7 @@ test("text no card backs is dated by the data current when the board is made", (
     const agent = agentFor(
       service,
       db,
-      scripted([() => [query()], () => [say("甲。\n[E1]")], () => [say("您好。")]]).provider,
+      scripted([() => [query()], () => [say("甲。")], () => [say("您好。")]]).provider,
     );
     const { session_id, turn } = await answered(agent);
     const { turn: greeting } = await answered(agent, "你好", session_id);
@@ -128,7 +123,7 @@ test("text no card backs is dated by the data current when the board is made", (
     const board = await agent.crystallizeBrief(analystA, {
       ...REQUEST,
       session_id,
-      items: [prose(turn, 0), prose(greeting, 0)],
+      items: [prose(turn), prose(greeting)],
     });
     assert.deepEqual(texts(board), [
       ["甲。", VINTAGE_1],
@@ -142,7 +137,7 @@ test("a board that cannot be written leaves no view or metric behind", () =>
     const { session_id, turn } = await answered(agent);
     const before = written(db);
     // A report holds only locked views; the last of these keeps moving, after the others are saved.
-    const items = [prose(turn, 0), exhibit(turn, "E2"), exhibit(turn, "E1", { intent: "live" })];
+    const items = [prose(turn), card(turn, 1), card(turn, 0, { intent: "live" })];
     const report = { ...REQUEST, session_id, preset: "report" };
     await assert.rejects(agent.crystallizeBrief(analystA, { ...report, items }), /定稿汇报/);
     assert.deepEqual(written(db), before);
@@ -166,25 +161,26 @@ test("a request names content of the caller's own session and can add none of it
     const invalid = refusal("VALIDATION_ERROR", 400);
     for (const items of [
       [],
-      [{ ...prose(turn, 0), markdown: "伪造" }],
-      [{ ...prose(turn, 0), authored_publication_version: "v999" }],
-      [{ ...exhibit(turn, "E3"), summary: "伪造" }],
-      [prose(turn, 0), prose(turn, 0)],
-      [exhibit(turn, "E1"), exhibit(turn, "E1", { save_title: "又一份" })],
+      [{ ...prose(turn), markdown: "伪造" }],
+      [{ ...prose(turn), authored_publication_version: "v999" }],
+      [{ ...card(turn, 2), summary: "伪造" }],
+      [prose(turn), prose(turn)],
+      [card(turn, 0), card(turn, 0, { save_title: "又一份" })],
     ])
       await assert.rejects(ask(items), invalid, JSON.stringify(items));
     const missing = refusal("NOT_FOUND", 404);
+    const { run_id: checked } = db
+      .prepare("SELECT run_id FROM kernel_agent_turn_run ORDER BY rowid DESC LIMIT 1 OFFSET 1")
+      .get() as { run_id: string };
     for (const item of [
-      prose(turn, 1),
-      prose(turn, 99),
-      exhibit(turn, "E9"),
-      { ...prose(turn, 0), turn_id: turn.id - 1 },
-      { ...prose(turn, 0), turn_id: 9999 },
-      exhibit(failed, "E1"),
+      { ...card(turn, 0), run_id: checked },
+      { ...prose(turn), turn_id: turn.id - 1 },
+      { ...prose(turn), turn_id: 9999 },
+      card(failed, 0),
     ])
       await assert.rejects(ask([item]), missing, JSON.stringify(item));
     await assert.rejects(
-      agent.crystallizeBrief(viewerB, { ...REQUEST, session_id, items: [prose(turn, 0)] }),
+      agent.crystallizeBrief(viewerB, { ...REQUEST, session_id, items: [prose(turn)] }),
       missing,
     );
     assert.deepEqual(written(db), before);
@@ -194,8 +190,8 @@ test("an answer its user may no longer read cannot be kept, even its text alone"
   withKernel(async ({ service, db }) => {
     const agent = agentFor(service, db, scripted(ANSWER).provider);
     const { session_id, turn } = await answered(agent);
-    db.prepare(REVOKE_RUN).run(turn.evidence![1]!.run_id);
-    for (const item of [prose(turn, 0), exhibit(turn, "E1")])
+    db.prepare(REVOKE_RUN).run(turn.cards![1]!.run_id);
+    for (const item of [prose(turn), card(turn, 0)])
       await assert.rejects(
         agent.crystallizeBrief(analystA, { ...REQUEST, session_id, items: [item] }),
         refusal("FORBIDDEN", 403),

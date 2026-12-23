@@ -11,8 +11,8 @@ import type {
   TurnStatus,
 } from "../protocol/agent.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
-import type { Brief, StoredBlock } from "./brief.ts";
 import { AgentRequestError, turnEnds } from "./errors.ts";
+import type { ProviderMessage } from "./provider.ts";
 
 type Row = Record<string, unknown>;
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
@@ -20,16 +20,8 @@ const decoded = <T>(value: unknown) =>
   typeof value === "string" ? (JSON.parse(value) as T) : undefined;
 
 export interface StoredSession extends AgentSessionRecord {
-  /** The viewer the session was opened under. */
+  /** Everything the session holds was visible to this viewer. */
   viewer_json: string;
-}
-
-/** A card a turn depends on. */
-interface StoredReference {
-  card_id: string;
-  /** Set once the model has seen the card's figures. */
-  evidence_id?: string;
-  presented: boolean;
 }
 
 export interface StoredTurn {
@@ -40,23 +32,24 @@ export interface StoredTurn {
   status: TurnStatus;
   error?: TurnError;
   trace: TraceStep[];
-  /** Absent on a turn recorded before briefs had blocks. */
-  blocks?: StoredBlock[];
-  /** The viewer the turn ran under; the session's when the turn recorded none. */
-  viewer_json: string | null;
-  /** Exact turn ids included in the prompt that produced this turn. */
-  context_turn_ids: number[];
-  references: StoredReference[];
+  /** What the model was sent and answered; absent on a turn recorded before it was kept. */
+  messages?: ProviderMessage[];
+  /** The size of the conversation once the turn had ended, in tokens. */
+  context_tokens?: number;
+  /** The viewer an older turn recorded for itself. */
+  viewer_json?: string;
+  /** Every card the turn depends on, in the order it came to them. */
+  references: { card_id: string; presented: boolean }[];
 }
 
 interface NewTurn {
   userId: string;
-  /** Opens a new session under this title when `sessionId` is absent. */
+  /** Opens a new session under this title when `session` is absent. */
   title: string;
-  sessionId?: string;
+  /** The session as it was admitted. */
+  session?: StoredSession;
   message: string;
   viewerJson: string;
-  contextTurnIds: readonly number[];
   /** Cards the question itself is about. */
   cardIds: readonly string[];
   idempotencyKey?: string;
@@ -65,8 +58,11 @@ interface NewTurn {
   limits: { user: number; total: number };
 }
 
-interface TurnProgress extends Brief {
+interface TurnProgress {
   trace: readonly TraceStep[];
+  content: string;
+  messages: readonly ProviderMessage[];
+  contextTokens: number;
 }
 
 /** The card a reference `r` stands for; the runs beside it only say what it was made from. */
@@ -74,6 +70,9 @@ const CARD_ID = "coalesce(r.attribution_id, r.comparison_id, r.run_id)";
 const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Far longer than any write takes; an execution still open then lost its process. */
 const EXECUTION_TTL_MS = 10 * 60 * 1000;
+
+const sessionBusy = () =>
+  new AgentRequestError(409, "SESSION_BUSY", "该会话正在生成回复，请稍后重试");
 
 const toSession = (row: Row): AgentSessionRecord => ({
   id: String(row.id),
@@ -105,7 +104,7 @@ const toProposal = (row: Row): AgentProposal => ({
 });
 
 /**
- * Sessions, their turns, the evidence and proposals of each. Every write to a running turn applies
+ * Sessions, their turns, the cards and proposals of each. Every write to a running turn applies
  * only while it still runs, so a turn that was cancelled or reclaimed elsewhere keeps that outcome.
  */
 export class AgentSessionStore {
@@ -185,49 +184,52 @@ export class AgentSessionStore {
 
   /**
    * Records a question and the running turn that answers it, opening a session for them if needed.
-   * `started` is false when `idempotencyKey` had already started the turn.
+   * `questionId` is absent when `idempotencyKey` had already started the turn. A session that moved on
+   * since it was admitted is refused: what it holds now was not judged.
    */
-  begin(turn: NewTurn): { receipt: AgentTurnReceipt; started: boolean } {
+  begin(turn: NewTurn): { receipt: AgentTurnReceipt; questionId?: number } {
     return transaction(this.db, () => {
       const { userId, viewerJson, idempotencyKey } = turn;
-      const repeated = idempotencyKey && this.startedBy(userId, idempotencyKey, turn.sessionId);
-      if (repeated) return { receipt: repeated, started: false };
+      const repeated = idempotencyKey && this.startedBy(userId, idempotencyKey, turn.session?.id);
+      if (repeated) return { receipt: repeated };
       const at = this.at();
-      const sessionId = turn.sessionId ?? randomUUID();
-      if (!turn.sessionId)
+      const sessionId = turn.session?.id ?? randomUUID();
+      if (!turn.session)
         this.db
           .prepare(
             "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
           )
           .run(sessionId, userId, turn.title, viewerJson, at, at);
-      const session = this.row(
-        "UPDATE kernel_agent_session SET updated_at = ? WHERE id = ? AND user_id = ? RETURNING title",
-        at,
-        sessionId,
-        userId,
-      );
-      if (!session) throw new AgentRequestError(404, "NOT_FOUND", "会话不存在或已删除");
+      else if (
+        !this.row(
+          "UPDATE kernel_agent_session SET updated_at = ?, viewer_json = ? WHERE id = ? AND user_id = ? AND viewer_json = ? AND updated_at = ? RETURNING id",
+          at,
+          viewerJson,
+          sessionId,
+          userId,
+          turn.session.viewer_json,
+          turn.session.updated_at,
+        )
+      )
+        throw this.find(userId, sessionId)
+          ? sessionBusy()
+          : new AgentRequestError(404, "NOT_FOUND", "会话不存在或已删除");
       const question = this.row(
-        "INSERT INTO kernel_agent_turn(session_id, role, content, viewer_json, context_turn_ids_json, created_at) VALUES (?, 'user', ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO kernel_agent_turn(session_id, role, content, created_at) VALUES (?, 'user', ?, ?) RETURNING id",
         sessionId,
         turn.message,
-        viewerJson,
-        JSON.stringify(turn.contextTurnIds),
         at,
       )!;
       const questionId = Number(question.id);
       for (const cardId of turn.cardIds) this.retain(userId, questionId, cardId);
       const answer = this.row(
-        "INSERT INTO kernel_agent_turn(session_id, role, content, status, viewer_json, context_turn_ids_json, lease_expires_at, idempotency_key, created_at) VALUES (?, 'assistant', '', 'running', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
+        "INSERT INTO kernel_agent_turn(session_id, role, content, status, lease_expires_at, idempotency_key, created_at) VALUES (?, 'assistant', '', 'running', ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
         sessionId,
-        viewerJson,
-        JSON.stringify([...turn.contextTurnIds, questionId]),
         this.at(turn.leaseMs),
         idempotencyKey ?? null,
         at,
       );
-      if (!answer)
-        throw new AgentRequestError(409, "SESSION_BUSY", "该会话正在生成回复，请稍后重试");
+      if (!answer) throw sessionBusy();
       const running = this.row(
         "SELECT count(*) AS total, sum(s.user_id = ?) AS own FROM kernel_agent_turn t JOIN kernel_agent_session s ON s.id = t.session_id WHERE t.role = 'assistant' AND t.status = 'running'",
         userId,
@@ -241,11 +243,11 @@ export class AgentSessionStore {
       return {
         receipt: {
           session_id: sessionId,
-          title: String(session.title),
+          title: turn.session?.title ?? turn.title,
           turn_id: Number(answer.id),
           status: "running",
         },
-        started: true,
+        questionId,
       };
     });
   }
@@ -271,19 +273,34 @@ export class AgentSessionStore {
       .run(status, code, message, this.at(), JSON.stringify([...held]));
   }
 
-  /** The turn now also holds what `viewerJson` could see. */
+  /** The session of a running turn now also holds what `viewerJson` could see. */
   widen(turnId: number, viewerJson: string): void {
     this.db
-      .prepare("UPDATE kernel_agent_turn SET viewer_json = ? WHERE id = ? AND status = 'running'")
+      .prepare(
+        "UPDATE kernel_agent_session SET viewer_json = ? WHERE id = (SELECT session_id FROM kernel_agent_turn WHERE id = ? AND status = 'running')",
+      )
       .run(viewerJson, turnId);
   }
 
-  saveProgress(turnId: number, { trace, content, blocks }: TurnProgress): void {
+  saveProgress(turnId: number, progress: TurnProgress): void {
     this.db
       .prepare(
-        "UPDATE kernel_agent_turn SET trace_json = ?, content = ?, brief_json = ? WHERE id = ? AND status = 'running'",
+        "UPDATE kernel_agent_turn SET trace_json = ?, content = ?, messages_json = ?, context_tokens = ? WHERE id = ? AND status = 'running'",
       )
-      .run(JSON.stringify(trace), content, JSON.stringify(blocks), turnId);
+      .run(
+        JSON.stringify(progress.trace),
+        progress.content,
+        JSON.stringify(progress.messages),
+        progress.contextTokens,
+        turnId,
+      );
+  }
+
+  /** Replaces what a turn the running one builds on keeps for the model. */
+  saveMessages(turnId: number, messages: readonly ProviderMessage[]): void {
+    this.db
+      .prepare("UPDATE kernel_agent_turn SET messages_json = ? WHERE id = ?")
+      .run(JSON.stringify(messages), turnId);
   }
 
   /** Ends a running turn; false when something else already did. */
@@ -305,46 +322,21 @@ export class AgentSessionStore {
   }
 
   /**
-   * Files a card the model has seen as evidence of the turn. A card keeps one evidence id for the
-   * whole session, however often it is seen again. `presented` once the answer exhibits it.
-   */
-  addEvidence(userId: string, turnId: number, cardId: string, presented = false): string {
-    return transaction(this.db, () => {
-      const ledger = this.row(
-        `SELECT max(CASE WHEN ${CARD_ID} = ? THEN r.handle END) AS known,
-                max(CAST(substr(r.handle, 2) AS INTEGER)) AS last
-         FROM kernel_agent_turn_run r JOIN kernel_agent_turn t ON t.id = r.turn_id
-         WHERE t.session_id = (SELECT session_id FROM kernel_agent_turn WHERE id = ?)`,
-        cardId,
-        turnId,
-      )!;
-      const evidenceId = text(ledger.known) ?? `E${Number(ledger.last ?? 0) + 1}`;
-      this.retain(userId, turnId, cardId, evidenceId, presented);
-      return evidenceId;
-    });
-  }
-
-  /**
    * Makes a turn depend on one of the user's cards, which keeps the card's runs from being purged.
    * A comparison also keeps the run it is measured against, an attribution every run it read.
+   * `presented` once the turn shows the card.
    */
-  retain(
-    userId: string,
-    turnId: number,
-    cardId: string,
-    evidenceId: string | null = null,
-    presented = false,
-  ): void {
-    const values = [turnId, evidenceId, Number(presented), cardId, userId];
+  retain(userId: string, turnId: number, cardId: string, presented = false): void {
+    const values = [turnId, Number(presented), cardId, userId];
     const card = this.row(
-      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, attribution_id, handle, presented)
-       SELECT ?, id, NULL, NULL, ?, ? FROM kernel_run WHERE id = ? AND user_id = ?
+      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, attribution_id, presented)
+       SELECT ?, id, NULL, NULL, ? FROM kernel_run WHERE id = ? AND user_id = ?
        UNION ALL
-       SELECT ?, c.base_run_id, c.id, NULL, ?, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
+       SELECT ?, c.base_run_id, c.id, NULL, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
        UNION ALL
-       SELECT ?, base_run_id, comparison_id, id, ?, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
+       SELECT ?, base_run_id, comparison_id, id, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
        ON CONFLICT(turn_id, coalesce(attribution_id, comparison_id, run_id)) DO UPDATE
-       SET handle = coalesce(handle, excluded.handle), presented = max(presented, excluded.presented)
+       SET presented = max(presented, excluded.presented)
        RETURNING turn_id`,
       ...values,
       ...values,
@@ -359,28 +351,14 @@ export class AgentSessionStore {
   }
 
   turns(userId: string, sessionId: string): StoredTurn[] {
-    const references = new Map<number, StoredReference[]>();
-    // A run that is only the reference side of a comparison is judged with the comparison itself.
     const rows = this.db
       .prepare(
-        `SELECT r.turn_id, ${CARD_ID} AS card_id, r.handle, r.presented
+        `SELECT r.turn_id, ${CARD_ID} AS card_id, r.presented
          FROM kernel_agent_turn_run r JOIN kernel_agent_turn t ON t.id = r.turn_id
-         WHERE t.session_id = ? AND (r.handle IS NOT NULL OR NOT EXISTS (
-           SELECT 1 FROM kernel_agent_turn_run x JOIN kernel_run_comparison c ON c.id = x.comparison_id
-           WHERE x.turn_id = r.turn_id AND c.reference_run_id = r.run_id AND ${CARD_ID} = r.run_id
-         ))
-         ORDER BY r.rowid`,
+         WHERE t.session_id = ? ORDER BY r.rowid`,
       )
       .all(sessionId) as Row[];
-    for (const row of rows) {
-      const list = references.get(Number(row.turn_id)) ?? [];
-      references.set(Number(row.turn_id), list);
-      list.push({
-        card_id: String(row.card_id),
-        ...(text(row.handle) && { evidence_id: text(row.handle) }),
-        presented: Number(row.presented) === 1,
-      });
-    }
+    const references = Map.groupBy(rows, (row) => Number(row.turn_id));
     return (
       this.db
         .prepare(
@@ -396,15 +374,16 @@ export class AgentSessionStore {
       ...(text(row.error_code) && {
         error: { code: String(row.error_code), message: text(row.error_message) ?? "" },
       }),
-      // Older turns also recorded what the model reasoned, which is not for anyone to read.
-      trace: (decoded<(TraceStep | { kind: "reasoning" })[]>(row.trace_json) ?? []).filter(
-        (step) => step.kind !== "reasoning",
-      ),
-      ...(text(row.brief_json) && { blocks: decoded<StoredBlock[]>(row.brief_json) }),
-      viewer_json: text(row.viewer_json) ?? null,
-
-      context_turn_ids: decoded<number[]>(row.context_turn_ids_json) ?? [],
-      references: references.get(Number(row.id)) ?? [],
+      trace: decoded<TraceStep[]>(row.trace_json) ?? [],
+      ...(text(row.messages_json) && {
+        messages: decoded<ProviderMessage[]>(row.messages_json),
+      }),
+      ...(row.context_tokens !== null && { context_tokens: Number(row.context_tokens) }),
+      ...(text(row.viewer_json) && { viewer_json: text(row.viewer_json) }),
+      references: (references.get(Number(row.id)) ?? []).map((r) => ({
+        card_id: String(r.card_id),
+        presented: Number(r.presented) === 1,
+      })),
     }));
   }
 

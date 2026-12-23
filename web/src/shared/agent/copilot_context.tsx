@@ -78,6 +78,8 @@ export interface AgentCopilot {
   failure: string | undefined;
   /** Why the conversation the address names could not be opened. */
   unopened: { error: unknown; retry: () => void } | undefined;
+  /** Why the conversation may be neither read nor continued any more. */
+  locked: string | undefined;
   /** Follows a turn again whose connection was lost for good. */
   reconnect: (() => void) | undefined;
 
@@ -217,12 +219,13 @@ export function AgentCopilotProvider({
       follow(beginLiveTurn({ session_id: sessionId, turn_id: resumable }, ""));
   }, [resumable, sessionId, follow]);
 
+  const locked = session.data?.locked ? (session.data.locked_reason ?? "对话已锁定") : undefined;
   const isRunning = asking !== undefined || live?.turn.status === "running";
   const excluded = page !== undefined && samePage(page, excludedPage);
 
   async function start(prompt: string, attached: Attached = {}): Promise<boolean> {
     const message = prompt.trim();
-    if (!message || isRunning || !enabled) return false;
+    if (!message || isRunning || locked || !enabled) return false;
     const { label: _, ...handles } = (!excluded && page) || { label: "" };
     const { handoff: card, mentions: named = [] } = attached;
     const context = {
@@ -256,7 +259,7 @@ export function AgentCopilotProvider({
   }
 
   async function sendDraft(written = draft): Promise<void> {
-    if (!written.trim() || isRunning) return;
+    if (!written.trim() || isRunning || locked) return;
     setDraft("");
     if (await start(written, { handoff, mentions })) {
       setHandoff(undefined);
@@ -282,8 +285,8 @@ export function AgentCopilotProvider({
   const here = live !== undefined && live.sessionId === sessionId;
   const stored = session.data?.turns;
   const turns = useMemo(
-    () => threadTurns(stored ?? [], here ? live : undefined),
-    [stored, here, live],
+    () => (locked ? [] : threadTurns(stored ?? [], here ? live : undefined)),
+    [locked, stored, here, live],
   );
 
   const copilot: AgentCopilot = {
@@ -309,6 +312,7 @@ export function AgentCopilotProvider({
     runningSessionId: live?.turn.status === "running" ? live.sessionId : undefined,
     isRunningHere: asking ? asking.sessionId === sessionId : here && isRunning,
     failure,
+    locked,
     unopened:
       session.error && turns.length === 0
         ? { error: session.error, retry: () => void session.refetch() }

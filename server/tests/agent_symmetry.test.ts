@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentHandoff, agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   AgentRequestError,
@@ -16,7 +16,7 @@ import {
   streamAgentResponse,
   type AgentModelProvider,
 } from "../src/agent/index.ts";
-import { callerBlock, conversation, weightOf } from "../src/agent/prompt.ts";
+import { HOST_NOTE, questionText } from "../src/agent/context.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService } from "../src/kernel/service.ts";
@@ -35,8 +35,8 @@ import {
   agentFor,
   call,
   collect,
+  conversationOf,
   converse,
-  exhibitsOf,
   lastToolResult,
   ofType,
   REVOKE_RUN,
@@ -47,7 +47,6 @@ import {
   sse,
   sseResponse,
   untilAborted,
-  withoutHostBlocks,
 } from "./agent_fixture.ts";
 import {
   CATALOG,
@@ -139,7 +138,7 @@ test("the agent boundary check flags every privileged import and accepts the all
     'import { createOpenAICompatible } from "@ai-sdk/openai-compatible";',
   ]) {
     assert.deepEqual(boundaryViolations(sample, "provider.ts"), [], sample);
-    for (const file of ["host_tools.ts", "grounding.ts", "runner.ts"])
+    for (const file of ["host_tools.ts", "context.ts", "runner.ts"])
       assert.notDeepEqual(boundaryViolations(sample, file), [], `${file}: ${sample}`);
   }
   const allowed = [
@@ -160,16 +159,14 @@ test("the agent boundary check flags every privileged import and accepts the all
 test("server/src/agent depends only on the tool membrane, principal, config, SQLite and protocol", async () => {
   const files = (await readdir(AGENT_DIR)).filter((f) => f.endsWith(".ts")).sort();
   assert.deepEqual(files, [
-    "brief.ts",
+    "context.ts",
     "crystallize.ts",
     "errors.ts",
     "followups.ts",
-    "grounding.ts",
     "host_tools.ts",
     "http.ts",
     "index.ts",
     "live_turn.ts",
-    "prompt.ts",
     "provider.ts",
     "runner.ts",
     "service.ts",
@@ -281,7 +278,10 @@ test("the model endpoint receives exactly the MCP model tools, schemas and instr
 
       await converse(agent, p, { message: "你好" });
       const request = sent.at(-1)!;
-      assert.deepEqual(request.messages[0], { role: "system", content: surface.instructions });
+      assert.deepEqual(request.messages[0], {
+        role: "system",
+        content: `${surface.instructions}\n${HOST_NOTE}`,
+      });
       const agentTools = new Map(request.tools.map((t) => [t.function.name, t.function]));
       assert.deepEqual(
         [...agentTools.keys()],
@@ -323,37 +323,27 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       [
         "turn_state",
         "text_delta",
-        "step_classified",
+        "narration",
         "catalog:running",
         "catalog:succeeded",
-        "step_classified",
+        "narration",
         "query:running",
         "query:succeeded",
-        "evidence",
+        "card_ref",
         "text_delta",
-        "exhibit",
-        "step_classified",
         "turn_state",
         "snapshot",
         "done",
       ],
     );
-    const [card] = exhibitsOf(events);
-    assert.equal(card!.run_id, runId);
     assert.deepEqual(
-      (card!.payload as CrystalBoxPayload).rows.map((r) => [r.org_name?.value, r.headcount?.value]),
-      [["Org A", 6]],
+      ofType(events, "card_ref").map((c) => [c.run_id, c.row_count]),
+      [[runId, 1]],
     );
-    assert.deepEqual(ofType(events, "done")[0], {
-      type: "done",
-      session_id: sessionOf(events),
-      run_ids: [runId],
-    });
+    assert.deepEqual(events.at(-1), { type: "done", session_id: sessionOf(events) });
     assert.equal(requests.length, 3);
     assert.match(lastToolResult(requests[1]!), /publication_version/);
-    assert.deepEqual(requests[0]!.messages.slice(1).map(withoutHostBlocks), [
-      { role: "user", content: question },
-    ]);
+    assert.deepEqual(conversationOf(requests[0]!), [{ role: "user", content: question }]);
 
     const sessionId = sessionOf(events);
     assert.deepEqual(
@@ -363,24 +353,24 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     assert.deepEqual(agent.listSessions(viewerB), []);
     const reopened = await agent.getSession(analystA, sessionId);
     assert.deepEqual(
-      reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
+      reopened!.turns.map((t) => [t.role, t.content, t.cards?.map((c) => c.run_id)]),
       [
-        ["user", question, []],
+        ["user", question, undefined],
         ["assistant", "Org A 10 月在职 6 人。", [runId]],
       ],
     );
     assert.deepEqual(
       reopened!.turns[1]!.trace!.map((step) =>
-        step.kind === "tool" ? [step.tool, step.status, step.evidence_id] : [step.kind, step.text],
+        step.kind === "tool" ? [step.tool, step.status] : [step.kind, step.text],
       ),
       [
         ["narration", "先查看工作区。"],
-        ["catalog", "succeeded", undefined],
-        ["query", "succeeded", "E1"],
+        ["catalog", "succeeded"],
+        ["query", "succeeded"],
       ],
     );
 
-    // The next turn carries prior text and the referenced run ids, never tool payloads.
+    // The next turn carries the conversation on: calls and results as the model had them.
     const followUp = scripted([() => [say("好的。")]]);
     const next = await converse(agentFor(service, db, followUp.provider), analystA, {
       session_id: sessionId,
@@ -389,10 +379,13 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     assert.equal(ofType(next, "error").length, 0, JSON.stringify(next));
     assert.equal(followUp.requests.length, 1);
     assert.deepEqual(
-      followUp.requests[0]!.messages.slice(1).map((m) => m.role),
-      ["user", "assistant", "user"],
+      conversationOf(followUp.requests[0]!).map((m) => m.role),
+      ["user", "assistant", "tool", "assistant", "tool", "assistant", "user"],
     );
-    assert.match(followUp.requests[0]!.messages[2]!.content, new RegExp(runId));
+    assert.deepEqual(
+      followUp.requests[0]!.messages.slice(0, requests[2]!.messages.length),
+      requests[2]!.messages,
+    );
     assert.equal(sessionOf(next), sessionId);
   }));
 
@@ -415,7 +408,7 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
     assert.equal(requests.length, 3);
     const refusalResults = requests[2]!.messages
       .filter((m) => m.role === "tool")
-      .slice(1)
+      .slice(2)
       .map((m) => JSON.parse(m.content) as { code: string; disposition: string });
     assert.deepEqual(
       refusalResults.map((r) => [r.code, r.disposition]),
@@ -433,7 +426,7 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
     for (const name of PERSON_NAMES) assert.equal(transcript.includes(name), false, name);
   }));
 
-test("card payloads reach the browser but never the model context or the conversation log", () =>
+test("card payloads reach neither the model, the event stream nor the conversation log", () =>
   withKernel(async ({ service, db }) => {
     const MARKER = "payload-only-7f3c";
     const { provider, requests } = scripted([
@@ -464,259 +457,88 @@ test("card payloads reach the browser but never the model context or the convers
     assert.equal(ofType(events, "error").length, 0, JSON.stringify(events));
     assert.equal(requests.length, 2);
     assert.ok(JSON.parse(lastToolResult(requests[1]!)).card_presented);
-    const cards = exhibitsOf(events);
-    assert.equal(cards.length, 1);
-    assert.match(JSON.stringify(cards[0]!.payload), new RegExp(MARKER));
-    assert.equal(JSON.stringify(requests).includes(MARKER), false);
-    assert.equal(persisted(db).includes(MARKER), false);
-    assert.match(persisted(db), new RegExp(cards[0]!.run_id));
+    const [card] = ofType(events, "card_ref");
+    for (const text of [JSON.stringify(events), JSON.stringify(requests), persisted(db)])
+      assert.equal(text.includes(MARKER), false);
+    assert.match(persisted(db), new RegExp(card!.run_id));
+    const live = await service.cards.agentContext(admin);
+    const { payload } = await live.resolveCard(card!.run_id);
+    assert.match(JSON.stringify(payload), new RegExp(MARKER), "the browser opens it by its id");
   }));
 
-test("reopened sessions re-render cards only under the caller's live permissions", () =>
+test("a session belongs to its user, and opens only to who covers all it holds", () =>
   withKernel(async ({ service, db }) => {
-    const { provider } = scripted([() => [call("query", QUERY)], () => [say("完成。")]]);
+    const { provider, requests } = scripted([
+      () => [call("query", QUERY)],
+      () => [say("Org A 10 月在职 6 人。")],
+    ]);
     const agent = agentFor(service, db, provider);
-    const events = await converse(agent, analystA, { message: "Org A 在职人数" });
-    const sessionId = sessionOf(events);
-    const [runId] = ofType(events, "done")[0]!.run_ids;
+    const session_id = sessionOf(await converse(agent, analystA, { message: "Org A 在职人数" }));
+    assert.equal((await agent.getSession(analystA, session_id))!.turns[1]!.cards!.length, 1);
 
-    const live = await agent.getSession(analystA, sessionId);
-    const [card] = live!.turns.flatMap((t) => t.cards);
-    assert.equal(card?.unavailable, false);
-
-    const tightened: Principal = {
-      ...analystA,
-      orgScope: { kind: "scoped", organizations: ["Org B"] },
-    };
-    const revoked = await agent.getSession(tightened, sessionId);
-    assert.deepEqual(
-      revoked!.turns.flatMap((t) => t.cards),
-      [
-        {
-          run_id: runId,
-          unavailable: true,
-          reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
-        },
-      ],
-    );
-    assert.equal(revoked!.turns[1]?.redacted, true);
-    assert.equal(revoked!.turns[1]?.content, "你的权限或数据规则有变化，这段回答已隐藏");
-
-    assert.equal(await agent.getSession(viewerB, sessionId), undefined);
-    assert.equal(await agent.deleteSession(viewerB, sessionId), false);
-    await assert.rejects(
-      agent.start(viewerB, { session_id: sessionId, message: "继续" }),
-      refusal("NOT_FOUND"),
-    );
-    assert.equal(await agent.deleteSession(analystA, sessionId), true);
-    assert.equal(await agent.getSession(analystA, sessionId), undefined);
-    assert.equal(persisted(db), "[[],[],[],[]]");
-  }));
-
-test("moving a user across orgs redacts prior answers and omits them from LLM history", () =>
-  withKernel(async ({ service, db }) => {
-    const first = scripted([() => [call("query", QUERY)], () => [say("Org A 10 月在职 6 人。")]]);
-    const events = await converse(agentFor(service, db, first.provider), analystA, {
-      message: "Org A 10 月在职人数是多少？",
-    });
-    const sessionId = sessionOf(events);
-    const [orgARunId] = ofType(events, "done")[0]!.run_ids;
-
-    // Move the same user account from Org A to Org B.
     const movedToB: Principal = {
       ...analystA,
       orgScope: { kind: "scoped", organizations: ["Org B"] },
     };
-
-    const reopened = await agentFor(service, db, first.provider).getSession(movedToB, sessionId);
-    assert.ok(reopened);
-    assert.equal(reopened.turns[1]?.redacted, true);
-    assert.equal(reopened.turns[1]?.content, "你的权限或数据规则有变化，这段回答已隐藏");
-    assert.equal(reopened.turns[1]?.content.includes("Org A"), false);
-    assert.equal(reopened.turns[1]?.content.includes("6"), false);
-    assert.deepEqual(reopened.turns[1]?.cards, [
-      {
-        run_id: orgARunId,
-        unavailable: true,
-        reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
-      },
-    ]);
-
-    // Continuing the session under Org B never passes the prior Org A answer or run_id to the LLM.
-    const followUp = scripted([() => [say("请告诉我需要查询的当前可见组织指标。")]]);
-    const resumed = await converse(agentFor(service, db, followUp.provider), movedToB, {
-      session_id: sessionId,
-      message: "对比一下现在呢？",
-    });
-    assert.equal(ofType(resumed, "error").length, 0, JSON.stringify(resumed));
-    assert.equal(followUp.requests.length, 1);
-    assert.deepEqual(
-      followUp.requests[0]!.messages.map((m) => m.role),
-      ["system", "user"],
+    const { turns, locked } = (await agent.getSession(movedToB, session_id))!;
+    assert.deepEqual([turns, locked], [[], true]);
+    await assert.rejects(
+      agent.start(movedToB, { session_id, message: "对比一下现在呢？" }),
+      refusal("FORBIDDEN"),
     );
-    const resumedSent = JSON.stringify(followUp.requests[0]!.messages);
-    assert.equal(resumedSent.includes("Org A"), false, resumedSent);
-    assert.equal(resumedSent.includes("在职 6 人"), false, resumedSent);
-    assert.equal(resumedSent.includes(orgARunId!), false, resumedSent);
+    assert.equal(requests.length, 2, "nothing of it reaches a model under other permissions");
 
-    // Reopening under Org B keeps the prior Org A turn redacted while showing the fresh Org B answer.
-    const afterResume = await agentFor(service, db, followUp.provider).getSession(
-      movedToB,
-      sessionId,
+    assert.equal(await agent.getSession(viewerB, session_id), undefined);
+    assert.equal(await agent.deleteSession(viewerB, session_id), false);
+    await assert.rejects(
+      agent.start(viewerB, { session_id, message: "继续" }),
+      refusal("NOT_FOUND"),
     );
-    assert.equal(afterResume?.turns[1]?.redacted, true);
-    assert.equal(afterResume?.turns[3]?.redacted, undefined);
-    assert.equal(afterResume?.turns[3]?.content, "请告诉我需要查询的当前可见组织指标。");
+    assert.equal(await agent.deleteSession(analystA, session_id), true);
+    assert.equal(await agent.getSession(analystA, session_id), undefined);
+    assert.equal(persisted(db), "[[],[],[],[]]");
+  }));
 
-    // When a mid-session card becomes unavailable under live governance, that exchange and later turns taint.
-    const multi = scripted([
-      () => [call("query", QUERY)],
-      () => [say("第一轮安全回答。")],
-      () => [call("query", { ...QUERY, clock: "2026-11" })],
-      () => [say("第二轮基于即将失效卡片的回答。")],
-      () => [say("第三轮延续结论。")],
-    ]);
-    const multiAgent = agentFor(service, db, multi.provider);
-    const t1 = await converse(multiAgent, analystA, { message: "第一轮" });
-    const multiId = sessionOf(t1);
-    const t2 = await converse(multiAgent, analystA, { session_id: multiId, message: "第二轮" });
-    const [run2] = ofType(t2, "done")[0]!.run_ids;
-    await converse(multiAgent, analystA, { session_id: multiId, message: "第三轮" });
-    // Invalidate run2 (simulating governance tightening or run expiry).
-    db.prepare(REVOKE_RUN).run(run2);
-    const partial = await multiAgent.getSession(analystA, multiId);
-    assert.equal(partial?.turns[1]?.redacted, undefined);
-    assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
-    assert.equal(partial?.turns[3]?.redacted, true);
-    assert.equal(partial?.turns[5]?.redacted, true);
-    const nextCheck = scripted([() => [say("好的。")]]);
-    const t4 = await converse(agentFor(service, db, nextCheck.provider), analystA, {
-      session_id: multiId,
-      message: "第四轮",
-    });
-    assert.equal(ofType(t4, "error").length, 0, JSON.stringify(t4));
-    assert.equal(nextCheck.requests.length, 1);
-    // Only turn 1 exchange remains in history; turn 2's user+assistant pair and turn 3 are omitted.
-    assert.deepEqual(
-      nextCheck.requests[0]!.messages.slice(1).map((m) => m.role),
-      ["user", "assistant", "user"],
-    );
-    const nextSent = JSON.stringify(nextCheck.requests[0]!.messages);
-    assert.ok(nextSent.includes("第一轮安全回答"));
-    assert.equal(nextSent.includes("第二轮"), false, nextSent);
-    assert.equal(nextSent.includes("第三轮"), false, nextSent);
-    assert.equal(nextSent.includes(run2!), false, nextSent);
-
-    // Widen (Org A -> All) then narrow back to Org A: turn 2 (All) is redacted while turn 1 stays
-    // visible, and a new turn 3 branching from turn 1 stays visible under Org A yet taints if
-    // the user later moves to Org B.
-    const allOrgs: Principal = { ...analystA, orgScope: { kind: "all" } };
-    const scopeShift = scripted([
+test("a session continued under a wider grant asks for that grant from then on", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider } = scripted([
       () => [say("Org A 结论")],
-      () => [say("全公司机密结论")],
-      () => [say("基于 Org A 的后续结论")],
-    ]);
-    const shiftAgent = agentFor(service, db, scopeShift.provider);
-    const s1 = await converse(shiftAgent, analystA, { message: "看 Org A" });
-    const shiftId = sessionOf(s1);
-    await converse(shiftAgent, allOrgs, { session_id: shiftId, message: "看全公司" });
-    const narrowed = await shiftAgent.getSession(analystA, shiftId);
-    assert.equal(narrowed?.turns[1]?.redacted, undefined);
-    assert.equal(narrowed?.turns[1]?.content, "Org A 结论");
-    assert.equal(narrowed?.turns[3]?.redacted, true);
-    assert.equal(narrowed?.turns[3]?.content.includes("全公司"), false);
-
-    const s3 = await converse(shiftAgent, analystA, {
-      session_id: shiftId,
-      message: "继续看 Org A",
-    });
-    assert.equal(ofType(s3, "error").length, 0, JSON.stringify(s3));
-    const shiftReq3 = JSON.stringify(scopeShift.requests[2]!.messages);
-    assert.ok(shiftReq3.includes("Org A 结论"));
-    assert.equal(shiftReq3.includes("全公司机密结论"), false, shiftReq3);
-
-    const afterBranch = await shiftAgent.getSession(analystA, shiftId);
-    assert.equal(afterBranch?.turns[1]?.redacted, undefined);
-    assert.equal(afterBranch?.turns[3]?.redacted, true);
-    assert.equal(afterBranch?.turns[5]?.redacted, undefined);
-    assert.equal(afterBranch?.turns[5]?.content, "基于 Org A 的后续结论");
-
-    const movedAllOut = await shiftAgent.getSession(movedToB, shiftId);
-    assert.equal(movedAllOut?.turns[1]?.redacted, true);
-    assert.equal(movedAllOut?.turns[3]?.redacted, true);
-    assert.equal(movedAllOut?.turns[5]?.redacted, true);
-
-    // P0-A (branch rejoin): Org A (runA) -> Org B (independent) -> widen to All (rejoin summary
-    // quoting A) -> invalidate runA. Both A and the rejoined summary must be redacted in UI and
-    // excluded from LLM history, while B's independent turn remains visible.
-    const rejoin = scripted([
-      () => [call("query", QUERY)],
-      () => [say("Org A 结果：copied_A_result")],
-      () => [say("Org B 独立结果")],
-      () => [say("汇总：已引用 copied_A_result 与 Org B 独立结果")],
-    ]);
-    const rejoinAgent = agentFor(service, db, rejoin.provider);
-    const r1 = await converse(rejoinAgent, analystA, { message: "查 A" });
-    assert.equal(ofType(r1, "error").length, 0, JSON.stringify(r1));
-    const rejoinId = sessionOf(r1);
-    const [rejoinRunA] = ofType(r1, "done")[0]!.run_ids;
-    const r2 = await converse(rejoinAgent, movedToB, { session_id: rejoinId, message: "查 B" });
-    assert.equal(ofType(r2, "error").length, 0, JSON.stringify(r2));
-    const r3 = await converse(rejoinAgent, allOrgs, {
-      session_id: rejoinId,
-      message: "汇总 A 和 B",
-    });
-    assert.equal(ofType(r3, "error").length, 0, JSON.stringify(r3));
-    const rejoinReq3 = JSON.stringify(rejoin.requests[3]!.messages);
-    assert.ok(rejoinReq3.includes("copied_A_result"));
-    assert.ok(rejoinReq3.includes("Org B 独立结果"));
-
-    // Invalidate Org A's run while still holding All scope.
-    db.prepare(REVOKE_RUN).run(rejoinRunA);
-    const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
-    assert.equal(afterExpire?.turns[1]?.redacted, true);
-    assert.equal(afterExpire?.turns[3]?.redacted, undefined);
-    assert.equal(afterExpire?.turns[3]?.content, "Org B 独立结果");
-    assert.equal(afterExpire?.turns[5]?.redacted, true);
-    assert.equal(afterExpire?.turns[5]?.content.includes("copied_A_result"), false);
-
-    const afterRejoinExpire = scripted([() => [say("只参考了 Org B")]]);
-    const r4 = await converse(agentFor(service, db, afterRejoinExpire.provider), allOrgs, {
-      session_id: rejoinId,
-      message: "继续",
-    });
-    assert.equal(ofType(r4, "error").length, 0, JSON.stringify(r4));
-    assert.equal(afterRejoinExpire.requests.length, 1);
-    const afterRejoinSent = JSON.stringify(afterRejoinExpire.requests[0]!.messages);
-    assert.equal(afterRejoinSent.includes("copied_A_result"), false, afterRejoinSent);
-    assert.equal(afterRejoinSent.includes(rejoinRunA!), false, afterRejoinSent);
-    assert.ok(afterRejoinSent.includes("Org B 独立结果"));
-
-    // P0-A (orphaned user turn): an unanswered user message under Org A (provider failure) never
-    // enters LLM history after moving to Org B.
-    const crashThenResume = scripted([
+      () => [say("全公司结论")],
       () => {
         throw new AgentProviderError("PROVIDER_HTTP_ERROR", "upstream down");
       },
     ]);
-    const orphanEvents = await converse(agentFor(service, db, crashThenResume.provider), analystA, {
-      message: "Org A 机密未完成问题",
-    });
-    assert.equal(ofType(orphanEvents, "error")[0]?.code, "PROVIDER_HTTP_ERROR");
-    const orphanSessionId = sessionOf(orphanEvents);
-    const verifyOrphan = scripted([() => [say("已按 Org B 权限处理")]]);
-    const orphanFollow = await converse(agentFor(service, db, verifyOrphan.provider), movedToB, {
-      session_id: orphanSessionId,
-      message: "Org B 新问题",
-    });
-    assert.equal(ofType(orphanFollow, "error").length, 0, JSON.stringify(orphanFollow));
-    assert.equal(verifyOrphan.requests.length, 1);
-    const orphanSent = JSON.stringify(verifyOrphan.requests[0]!.messages);
-    assert.equal(orphanSent.includes("Org A 机密未完成问题"), false, orphanSent);
-    assert.deepEqual(
-      verifyOrphan.requests[0]!.messages.map((m) => m.role),
-      ["system", "user"],
+    const agent = agentFor(service, db, provider);
+    const allOrgs: Principal = { ...analystA, orgScope: { kind: "all" } };
+    const lockedFor = async (p: Principal, id: string) =>
+      (await agent.getSession(p, id))!.locked === true;
+    const session_id = sessionOf(await converse(agent, analystA, { message: "看 Org A" }));
+    assert.equal(await lockedFor(allOrgs, session_id), false);
+    assert.equal(await lockedFor(analystA, session_id), false, "reading widens nothing");
+    await converse(agent, allOrgs, { session_id, message: "看全公司" });
+    assert.equal(await lockedFor(allOrgs, session_id), false);
+    assert.equal(await lockedFor(analystA, session_id), true);
+
+    // A question alone is as much its session's as an answer is.
+    const orphan = sessionOf(await converse(agent, allOrgs, { message: "未完成的全公司问题" }));
+    assert.equal(await lockedFor(analystA, orphan), true);
+
+    // An older turn that recorded a viewer of its own still answers for it.
+    const legacy = sessionOf(
+      await converse(agentFor(service, db, scripted([() => [say("旧")]]).provider), analystA, {
+        message: "旧会话",
+      }),
     );
+    for (const viewer of [
+      JSON.stringify((await service.cards.agentContext(allOrgs)).viewer),
+      "null",
+    ]) {
+      db.prepare("UPDATE kernel_agent_turn SET viewer_json = ? WHERE session_id = ?").run(
+        viewer,
+        legacy,
+      );
+      assert.equal(await lockedFor(analystA, legacy), true);
+    }
   }));
 
 test("a card handoff reaches the model as its identifiers only", () =>
@@ -740,15 +562,14 @@ test("a card handoff reaches the model as its identifiers only", () =>
     const agent = agentFor(service, db, provider);
     const message = "按职级拆开看";
     const events = await converse(agent, admin, { message, handoff: { run_id: handoff.run_id } });
-    assert.deepEqual(withoutHostBlocks(requests[0]!.messages.at(-1)!), {
-      role: "user",
-      content: `${message}\n\n${agentHandoffPrompt(handoff)}`,
-    });
+    assert.deepEqual(conversationOf(requests[0]!), [
+      { role: "user", content: `${message}\n\n${agentHandoffPrompt(handoff)}` },
+    ]);
     const reopened = await agent.getSession(admin, sessionOf(events));
     assert.deepEqual(
-      reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
+      reopened!.turns.map((t) => [t.role, t.content, t.cards?.map((c) => c.run_id)]),
       [
-        ["user", message, []],
+        ["user", message, undefined],
         ["assistant", "请确认按哪个维度拆分。", []],
       ],
     );
@@ -843,7 +664,7 @@ test("agent events stream as single-line SSE frames and cancellation closes the 
   );
   const events: AgentEvent[] = [
     { type: "text_delta", delta: "好" },
-    { type: "done", session_id: "s1", run_ids: [] },
+    { type: "done", session_id: "s1" },
   ];
   const response = streamAgentResponse(async function* () {
     yield* events;
@@ -1016,17 +837,16 @@ test("the runtime starts boards without a model and adds the agent only when one
   }
 });
 
-test("a run the answer never names stays hidden but still governs history redaction", () =>
+test("a run the answer never shows stays hidden but still governs its session", () =>
   withKernel(async ({ service, db }) => {
     const { provider } = scripted([
-      () => [call("query", { ...QUERY, compare_to: "mom" })],
+      () => [call("query", { ...QUERY, compare_to: "mom", present: false })],
       () => [call("ask_user", { question: "看哪个组织？", options: ORGS })],
     ]);
     const agent = agentFor(service, db, provider);
     const events = await converse(agent, admin, { message: "静默对比" });
-    assert.deepEqual(exhibitsOf(events), []);
-    const ids = ofType(events, "done")[0]!.run_ids;
-    assert.equal(ids.length, 1);
+    assert.deepEqual(ofType(events, "card_ref"), []);
+    const { id } = db.prepare("SELECT id FROM kernel_run_comparison").get() as { id: string };
     const session = sessionOf(events);
     assert.deepEqual((await agent.getSession(admin, session))?.turns.at(-1)?.cards, []);
     db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
@@ -1036,14 +856,14 @@ test("a run the answer never names stays hidden but still governs history redact
         .prepare("SELECT comparison_id FROM kernel_agent_turn_run ORDER BY comparison_id IS NULL")
         .all()
         .map((row) => (row as { comparison_id: string | null }).comparison_id),
-      [ids[0], null],
+      [id, null],
     );
     assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 2);
-    assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, undefined);
+    assert.equal((await agent.getSession(admin, session))?.locked, undefined);
     db.prepare(
       `${REVOKE_RUN.replace("id=?", "id=")}(SELECT reference_run_id FROM kernel_run_comparison WHERE id=?)`,
-    ).run(ids[0]);
-    assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
+    ).run(id);
+    assert.equal((await agent.getSession(admin, session))?.locked, true);
   }));
 
 test("cards a turn references outlive run GC and vintage changes while session locks and live grants remain authoritative", () =>
@@ -1069,7 +889,7 @@ test("cards a turn references outlive run GC and vintage changes while session l
       ofType(events, "snapshot").map((e) => e.turn.content),
       ["已完成。"],
     );
-    const run_id = ofType(events, "done")[0]!.run_ids[0]!;
+    const { run_id } = ofType(events, "card_ref")[0]!;
     for (const handoff of [{ run_id, title: "伪造" }, { run_id: "missing" }])
       await assert.rejects(agent.start(analystA, { message: "继续", session_id, handoff }));
     const stray = await service.queries.runAlgebraicQuery(analystA, { ...QUERY, clock: "2026-11" });
@@ -1086,11 +906,9 @@ test("cards a turn references outlive run GC and vintage changes while session l
     await publish(VINTAGE_2);
     const session = await agent.getSession(analystA, session_id);
     assert.equal(session?.turns.length, 2);
-    assert.deepEqual(session.turns[0]?.cards, []);
-    const card = session.turns[1]?.cards[0];
-    assert.ok(card && !card.unavailable);
-    assert.equal(card.stale_publication, true);
-    assert.equal(card.payload.run_id, run_id);
+    assert.equal(session.turns[1]?.cards?.[0]?.run_id, run_id);
+    const opened = await (await service.cards.agentContext(analystA)).resolveCard(run_id);
+    assert.deepEqual([opened.stale, opened.payload.run_id], [true, run_id]);
 
     // Past its TTL and on an earlier publication, the referenced card still serves every action.
     assert.equal((await service.queries.exportCsv(analystA, { run_id })).row_count, 1);
@@ -1112,15 +930,14 @@ test("cards a turn references outlive run GC and vintage changes while session l
       handoff: { run_id },
     });
     assert.deepEqual(ofType(handed, "error"), []);
-    // A stale card taints nothing: the turn that produced it stays in the model's history.
+    // A stale card locks nothing: the turn that produced it stays in the model's history.
     const context = JSON.stringify(followUp.requests[0]!.messages);
     assert.match(context, new RegExp(run_id));
     assert.match(context, /已完成。/);
     const continued = await agent.getSession(analystA, session_id);
     assert.equal(continued?.turns.length, 4);
-    assert.ok(continued.turns.every((turn) => !turn.redacted));
     const revoked = await agent.getSession({ ...analystA, orgScope: viewerB.orgScope }, session_id);
-    assert.ok(revoked?.turns[1]?.redacted);
+    assert.ok(revoked?.locked);
   }));
 
 test("0015 turns in-place comparisons and agent card snapshots into immutable runs a reopened session still serves", () =>
@@ -1131,7 +948,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
     ]);
     const events = await converse(agentFor(service, db, provider), admin, { message: "环比" });
     const session_id = sessionOf(events);
-    const [cardId] = ofType(events, "done")[0]!.run_ids as [string];
+    const cardId = ofType(events, "card_ref")[0]!.run_id;
     const card = await service.cards.getCrystalPayload(admin, cardId);
     const referenceId = card.comparison!.reference_run_id!;
     type Stored = Record<string, string | number | null>;
@@ -1169,7 +986,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       for (const row of rows("SELECT * FROM kernel_agent_session"))
         insert("kernel_agent_session", row);
       for (const row of rows(
-        "SELECT id, session_id, role, content, viewer_json, context_turn_ids_json, tool_summary, created_at FROM kernel_agent_turn",
+        "SELECT id, session_id, role, content, viewer_json, '[]' AS context_turn_ids_json, tool_summary, created_at FROM kernel_agent_turn",
       ))
         insert("kernel_agent_turn", {
           ...row,
@@ -1204,7 +1021,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19, 20]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19, 20, 21]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);
@@ -1242,10 +1059,10 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       const restored = await upgraded.cards.getCrystalPayload(admin, cardId);
       assert.deepEqual(restored, card);
       const reopened = await agentFor(upgraded, legacy, provider).getSession(admin, session_id);
-      const shown = reopened?.turns.at(-1)?.cards;
-      assert.equal(shown?.length, 1);
-      assert.ok(shown[0] && !shown[0].unavailable);
-      assert.deepEqual(shown[0].payload, card);
+      assert.deepEqual(
+        reopened?.turns.at(-1)?.cards?.map((c) => c.run_id),
+        [cardId],
+      );
       assert.equal(
         (await upgraded.queries.exportCsv(admin, { run_id: cardId })).row_count,
         card.rows.length,
@@ -1259,205 +1076,22 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
     }
   }));
 
-test("a budgeted conversation keeps the goal, previous tool identifiers and complete recent exchanges", () =>
-  withKernel(async ({ service, db }) => {
-    const script = scripted([
-      () => [call("query", QUERY)],
-      () => [say("长".repeat(48000))],
-      () => [say("最近回答")],
-      () => [say("完成")],
-    ]);
-    const agent = agentFor(service, db, script.provider);
-    const first = await converse(agent, analystA, { message: "原始目标" });
-    const session_id = sessionOf(first);
-    for (const message of ["最近问题", "继续"])
-      await converse(agent, analystA, { message, session_id });
-    const history = script.requests.at(-1)!.messages.slice(1).map(withoutHostBlocks);
-    assert.deepEqual(
-      history.map((m) => m.role),
-      ["user", "assistant", "user"],
-    );
-    const [background, question] = history[0]!.content.split("\n</earlier_conversation>\n\n");
-    assert.ok(background?.startsWith("<earlier_conversation>\n"));
-    assert.ok(background.includes("最初的问题：原始目标"));
-    assert.ok(
-      background.includes(`- （相关分析 run_id：E1=${ofType(first, "done")[0]!.run_ids[0]}）`),
-    );
-    assert.equal(question, "最近问题");
-    assert.deepEqual(
-      history.slice(1).map((m) => m.content),
-      ["最近回答", "继续"],
-    );
-    assert.ok(!history.some((m) => m.content.includes("长长")));
-  }));
-
-const entry = (
-  id: number,
-  role: "user" | "assistant",
-  content: string,
-  summary = "",
-  figures = "",
-) => ({ id, message: { role, content }, summary, figures });
-const alternates = (messages: readonly { role: string }[]) =>
-  messages.every((m, i) => m.role === (i % 2 === 0 ? "user" : "assistant")) &&
-  messages.at(-1)?.role === "user";
-
 test("提问中提及的对象按目录写出名称，业务术语也不例外，目录里没有的不提", () => {
   const directory = {
     metrics: [{ id: "headcount", title: "在职人数" }],
     terms: [{ id: "term_1", name: "编制" }],
   };
-  const block = callerBlock(
-    directory,
-    {
-      mentions: [
-        { kind: "metric", id: "headcount" },
-        { kind: "term", id: "term_1" },
-        { kind: "term", id: "term_2" },
-      ],
-    },
-    [],
+  const mentions = [
+    { kind: "metric", id: "headcount" },
+    { kind: "term", id: "term_1" },
+    { kind: "term", id: "term_2" },
+  ] as const;
+  assert.equal(
+    questionText("问题", directory, { mentions }, [], undefined),
+    "问题\n\n用户在提问中提及：指标「在职人数」（metric_id=headcount）、业务术语「编制」（term_id=term_1）",
   );
-  assert.ok(
-    block.includes(
-      "用户在提问中提及：指标「在职人数」（metric_id=headcount）、业务术语「编制」（term_id=term_1）",
-    ),
-  );
-  assert.doesNotMatch(block, /term_2/);
+  assert.equal(questionText("问题", directory, { board_id: "b1" }, [], undefined), "问题");
 });
-
-test("the model conversation alternates strictly, trims whole exchanges and folds the rest once", () => {
-  assert.deepEqual(conversation([], "问题"), {
-    messages: [{ role: "user", content: "问题" }],
-    ids: [],
-  });
-
-  const whole = conversation(
-    [entry(1, "user", "目标"), entry(2, "assistant", "回答一"), entry(3, "user", "没有回复的提问")],
-    "重试",
-  );
-  assert.deepEqual(whole.messages, [
-    { role: "user", content: "目标" },
-    { role: "assistant", content: "回答一" },
-    { role: "user", content: "没有回复的提问\n\n重试" },
-  ]);
-  assert.deepEqual(whole.ids, [1, 2, 3]);
-
-  const stacked = conversation(
-    [
-      entry(1, "user", "第一次失败"),
-      entry(2, "user", "第二次失败"),
-      entry(3, "assistant", "回答"),
-      entry(4, "assistant", "补充"),
-    ],
-    "继续",
-  );
-  assert.deepEqual(stacked.messages, [
-    { role: "user", content: "第一次失败\n\n第二次失败" },
-    { role: "assistant", content: "回答\n\n补充" },
-    { role: "user", content: "继续" },
-  ]);
-
-  const entries = [
-    entry(1, "user", "目标"),
-    entry(2, "assistant", "甲".repeat(60), "define_metric metric_id=m1"),
-    entry(3, "user", "乙".repeat(30)),
-    entry(4, "assistant", "丙".repeat(30), "query\n\n（相关分析 run_id：r1）"),
-    entry(5, "user", "近问"),
-    entry(6, "assistant", "近答"),
-    entry(7, "user", "悬空"),
-  ];
-  const folded = conversation(entries, "新问题", 60);
-  assert.ok(alternates(folded.messages));
-  assert.deepEqual(folded.messages, [
-    {
-      role: "user",
-      content: [
-        "<earlier_conversation>",
-        "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。较早的数值已不在上下文中，需要时请重新查询，不要凭印象引用。",
-        "最初的问题：目标",
-        "已验证的工具结果：",
-        "- define_metric metric_id=m1",
-        "- query （相关分析 run_id：r1）",
-        "</earlier_conversation>",
-        "",
-        "近问",
-      ].join("\n"),
-    },
-    { role: "assistant", content: "近答" },
-    { role: "user", content: "悬空\n\n新问题" },
-  ]);
-  assert.deepEqual(folded.ids, [1, 2, 4, 5, 6, 7]);
-
-  for (let budget = 0; budget <= 200; budget += 5) {
-    const result = conversation(entries, "新问题", budget);
-    assert.ok(alternates(result.messages), `budget ${budget}`);
-    assert.ok(result.messages.at(-1)!.content.endsWith("新问题"));
-    assert.ok(result.messages[0]!.content.includes("目标"));
-    assert.equal(result.messages.filter((m) => m.content.includes("earlier")).length <= 1, true);
-  }
-});
-
-test("one budget covers what was said and the figures behind it, and says which are left out", () => {
-  assert.equal(weightOf("在职人数，共 12 人"), 8, "a wide character weighs as much as four others");
-  const figures = (n: number) => `<evidence id="E${n}">${"0".repeat(380)}</evidence>`;
-  assert.equal(weightOf(figures(1)), 103);
-  const entries = [
-    entry(1, "user", "甲"),
-    entry(2, "assistant", "一", "E1=r1", figures(1)),
-    entry(3, "user", "乙"),
-    entry(4, "assistant", "二", "E2=r2", figures(2)),
-  ];
-  const held = (budget: number) => {
-    const text = JSON.stringify(conversation(entries, "问", budget).messages);
-    return [1, 2].map((n) => text.includes(`id=\\"E${n}\\"`));
-  };
-  assert.deepEqual(held(300), [true, true]);
-  assert.deepEqual(held(150), [false, true], "the newest figures come first");
-  assert.deepEqual(held(50), [false, false]);
-  const cut = conversation(entries, "问", 150);
-  assert.match(cut.messages[1]!.content, /^一\n\n（这一轮所引卡片的数据较多，未放入上下文/);
-  assert.deepEqual(cut.ids, [1, 2, 3, 4], "the answer stays without its figures");
-  const folded = conversation(entries, "问", 3);
-  assert.match(folded.messages[0]!.content, /较早的数值已不在上下文中，需要时请重新查询/);
-});
-
-test("a turn that failed before any answer rejoins the next question instead of orphaning it", () =>
-  withKernel(async ({ service, db }) => {
-    const script = scripted([
-      () => {
-        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "AI 服务暂时不可用，请稍后重试");
-      },
-      () => [say("第一次回答")],
-      () => [say("第二次回答")],
-    ]);
-    const agent = agentFor(service, db, script.provider);
-    const failed = await converse(agent, admin, { message: "离职率怎么样" });
-    assert.deepEqual(
-      ofType(failed, "error").map((e) => e.code),
-      ["PROVIDER_HTTP_ERROR"],
-    );
-    const session_id = sessionOf(failed);
-    await converse(agent, admin, { message: "重试", session_id });
-    await converse(agent, admin, { message: "继续", session_id });
-    assert.deepEqual(
-      script.requests.map((r) => r.messages.slice(1).map(withoutHostBlocks)),
-      [
-        [{ role: "user", content: "离职率怎么样" }],
-        [{ role: "user", content: "离职率怎么样\n\n重试" }],
-        [
-          { role: "user", content: "离职率怎么样\n\n重试" },
-          { role: "assistant", content: "第一次回答" },
-          { role: "user", content: "继续" },
-        ],
-      ],
-    );
-    const view = await agent.getSession(admin, session_id);
-    assert.deepEqual(
-      view!.turns.map((t) => t.role),
-      ["user", "assistant", "user", "assistant", "user", "assistant"],
-    );
-  }));
 
 test("a turn cancelled between tool calls runs no further tool", () =>
   withKernel(async ({ service, db }) => {
@@ -1491,26 +1125,20 @@ test("a turn cancelled between tool calls runs no further tool", () =>
     assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
   }));
 
-test("published governance can redact durable comparisons even after cache GC", () =>
+test("published governance locks a session whose user kept every grant, even after cache GC", () =>
   withKernel(async ({ service, db, publish }) => {
     const script = scripted([
       () => [call("query", { ...QUERY, compare_to: "mom" })],
       () => [say("对照结果。")],
-      () => [say("重新分析。")],
     ]);
     const agent = agentFor(service, db, script.provider);
     const events = await converse(agent, admin, { message: "对照上月" });
     const session_id = sessionOf(events);
     new KernelStore(db, () => new Date(Date.now() + 7 * 86400000)).purgeExpiredRuns();
-    const card = (await agent.getSession(admin, session_id))?.turns[1]?.cards[0];
-    assert.ok(card && !card.unavailable && "comparison" in card.payload);
+    assert.equal((await agent.getSession(admin, session_id))?.turns[1]?.cards?.length, 1);
     const catalog = structuredClone(CATALOG);
     catalog.sources.staff.k_anonymity = 10;
     await publish(VINTAGE_2, { catalog });
-    assert.ok((await agent.getSession(admin, session_id))?.turns[1]?.redacted);
-    await converse(agent, admin, { session_id, message: "继续" });
-    assert.deepEqual(
-      script.requests.at(-1)?.messages.map((m) => m.role),
-      ["system", "user"],
-    );
+    assert.ok((await agent.getSession(admin, session_id))?.locked);
+    await assert.rejects(agent.start(admin, { session_id, message: "继续" }), refusal("FORBIDDEN"));
   }));

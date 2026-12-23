@@ -1,12 +1,7 @@
 import type { AgentEvent } from "../protocol/agent.ts";
 
-/**
- * An event as the running turn keeps it. Cards are kept by id only: each delivery resolves them
- * under its reader's permissions at that moment.
- */
-export type LiveEvent =
-  | Exclude<AgentEvent, { type: "exhibit" | "snapshot" | "done" }>
-  | { type: "exhibit"; evidence_id: string; run_id: string };
+/** What the running turn itself streams; a snapshot and the end are its reader's. */
+export type LiveEvent = Exclude<AgentEvent, { type: "snapshot" | "done" }>;
 
 /**
  * What a running turn has streamed so far. Events number from 1 in the order they happened, and any

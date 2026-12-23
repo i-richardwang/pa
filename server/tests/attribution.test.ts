@@ -17,8 +17,8 @@ import {
   agentFor,
   call,
   converse,
-  exhibitsOf,
   lastToolResult,
+  ofType,
   REVOKE_RUN,
   say,
   scripted,
@@ -343,7 +343,7 @@ test("a dimension whose domain is revoked leaves alone; the card's own revocatio
     await assert.rejects(service.cards.openAttribution(ANALYST, attribution.run_id), forbidden);
   }));
 
-test("an attribution is evidence of its turn: cited, checked, replayed and redacted with it", () =>
+test("an attribution belongs to its session: shown, read back, retained and locked with it", () =>
   withPeople(async ({ service, db }) => {
     const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
     let handle = "";
@@ -353,43 +353,28 @@ test("an attribution is evidence of its turn: cited, checked, replayed and redac
       (request) => {
         const seen = JSON.parse(lastToolResult(request)) as Record<string, unknown>;
         handle = String(seen.run_id);
-        assert.equal(seen.evidence_id, "E2");
-        const { slices } = (
-          seen.dimensions as { key: string; slices: { current: number }[] }[]
-        ).find((d) => d.key === "org_name")!;
-        return [
-          say(`主要来自第一大组织，共 ${slices[0]!.current} 人 [E2]，而不是 987 人。\n\n[E2]`),
-        ];
+        return [say("主要来自第一大组织。")];
       },
-      (request) => {
-        assert.match(JSON.stringify(request.messages), /evidence id=\\"E2\\"/);
+      ({ messages }) => {
+        assert.ok(messages.some((m) => m.role === "tool" && m.content.includes(handle)));
         return [say("好的。")];
       },
     ]);
     const agent = agentFor(service, db, script.provider);
     const events = await converse(agent, ANALYST, { message: "人数由什么构成" });
+    const shown = [
+      [card.run_id, undefined],
+      [handle, card.run_id],
+    ];
     assert.deepEqual(
-      exhibitsOf(events).map((e) => e.run_id),
-      [handle],
+      ofType(events, "card_ref").map((c) => [c.run_id, c.base_run_id]),
+      shown,
     );
     const session_id = sessionOf(events);
     const turn = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
     assert.deepEqual(
-      turn.evidence!.map((e) => [e.evidence_id, e.run_id]),
-      [
-        ["E1", card.run_id],
-        ["E2", handle],
-      ],
-    );
-    assert.ok(turn.brief!.some((b) => b.kind === "exhibit" && b.evidence_id === "E2"));
-    const prose = turn.brief!.find((b) => b.kind === "prose")!;
-    assert.deepEqual(
-      prose.kind === "prose" &&
-        prose.numbers.map((n) => [n.status, "evidence_id" in n && n.evidence_id]),
-      [
-        ["verified", "E2"],
-        ["unverified", false],
-      ],
+      turn.cards!.map((c) => [c.run_id, c.base_run_id]),
+      shown,
     );
     assert.deepEqual(
       turn.followups!.map((f) => [f.kind, f.run_id, f.kind === "group_by" && f.group_by]),
@@ -403,22 +388,18 @@ test("an attribution is evidence of its turn: cited, checked, replayed and redac
     // The turn outlives every lease, and holds all runs of its attribution with it.
     db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
     new KernelStore(db).purgeExpiredRuns();
-    const kept = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
-    assert.equal(kept.redacted, undefined);
-    assert.ok(kept.cards.every((c) => !c.unavailable));
+    assert.equal((await agent.getSession(ANALYST, session_id))!.locked, undefined);
     await converse(agent, ANALYST, { session_id, message: "继续" });
 
-    // Losing one dimension's run takes the whole turn, prose included.
+    // Losing one dimension's run locks the whole session, prose included.
     const { run_id } = db
       .prepare(
         "SELECT run_id FROM kernel_attribution_run WHERE attribution_id = ? AND dimension = 'perf_rating'",
       )
       .get(handle) as { run_id: string };
     db.prepare(REVOKE_RUN).run(run_id);
-    const hidden = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
-    assert.equal(hidden.redacted, true);
-    assert.deepEqual([hidden.evidence, hidden.brief], [[], []]);
-    assert.ok(hidden.cards.every((c) => c.unavailable));
+    const hidden = (await agent.getSession(ANALYST, session_id))!;
+    assert.deepEqual([hidden.locked, hidden.turns], [true, []]);
 
     await agent.deleteSession(ANALYST, session_id);
     new KernelStore(db).purgeExpiredRuns();

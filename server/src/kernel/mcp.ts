@@ -155,96 +155,105 @@ function advertised(schema: z.ZodObject): StandardSchemaWithJSON<unknown, unknow
   return { "~standard": { version, vendor, jsonSchema, validate: (value) => ({ value }) } };
 }
 
-/** The MCP endpoint: registers the kernel tool surface and the Crystal card resource. */
+interface McpOptions {
+  authenticated: boolean;
+  webDir: string;
+  widgetSecret?: string;
+  /** Aborts every call of the server, as the client going away does. */
+  signal?: AbortSignal;
+}
+
+/** An MCP server of the kernel tool surface and the Crystal card resource, for one caller. */
+export function createKernelMcpServer(
+  principal: Principal,
+  deps: SurfaceDeps,
+  { authenticated, webDir, widgetSecret = FALLBACK_WIDGET_SECRET, signal: closed }: McpOptions,
+): McpServer {
+  const { kernel } = deps;
+  const surface = sharedToolSurface(deps);
+  const server = new McpServer({ name: "pa", version }, { instructions: surface.instructions });
+  const securitySchemes = authenticated
+    ? [{ type: "oauth2", scopes: ["mcp"] }]
+    : [{ type: "noauth" }];
+  for (const tool of [...surface.modelToolsFor(principal), ...surface.appTools]) {
+    const inputSchema =
+      tool.visibility === "app"
+        ? tool.inputSchema.extend({
+            widget_token: z.string().optional().describe("已打开分析卡片持有的能力凭证"),
+          })
+        : tool.inputSchema;
+    const config = {
+      title: tool.title,
+      description: tool.description,
+      annotations: tool.annotations,
+      inputSchema: advertised(inputSchema),
+      outputSchema: tool.outputSchema,
+      _meta: toolMeta(tool, securitySchemes),
+    };
+    const reply = (outcome: KernelToolOutcome) =>
+      toCallResult(outcome, tool, (runId) =>
+        signWidgetToken(widgetSecret, principal.userId, runId, SCOPES, Date.now(), kernel.runTtlMs),
+      );
+    const handler = async (input: unknown, { mcpReq }: ServerContext) => {
+      // The transport closes `closed`; the client cancels one call through `mcpReq`.
+      const signal = closed ? AbortSignal.any([closed, mcpReq.signal]) : mcpReq.signal;
+      const envelope: ExecutionEnvelope = { signal, channel: "mcp" };
+      let args = input;
+      if (tool.visibility === "app") {
+        const { widget_token: token, ...rest } =
+          typeof input === "object" && input !== null && !Array.isArray(input)
+            ? (input as Record<string, unknown>)
+            : {};
+        const runId = typeof rest.run_id === "string" ? rest.run_id : "";
+        if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
+          const error = describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
+          return reply(
+            await auditTool(kernel, principal, envelope, tool.name, async () => ({
+              ok: false,
+              error,
+            })),
+          );
+        }
+        args = rest;
+      }
+      return reply(await tool.execute(principal, args, envelope));
+    };
+    if (tool.card) registerAppTool(server, tool.name, config, handler);
+    else server.registerTool(tool.name, config, handler);
+  }
+  registerAppResource(
+    server,
+    "crystal",
+    CRYSTAL_CARD_URI,
+    { _meta: { ui }, description: "透明口径分析结果" },
+    async () => ({
+      contents: [
+        {
+          uri: CRYSTAL_CARD_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: await widgetHtml(join(webDir, "widget", "crystal.html")),
+          _meta: {
+            ui,
+            "openai/widgetDescription": "呈现分析结果、可信等级、口径步骤与数据水位",
+            "openai/widgetPrefersBorder": false,
+            "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
+          },
+        },
+      ],
+    }),
+  );
+  return server;
+}
+
+/** The MCP endpoint. */
 export function serveKernelMcp(
   request: Request,
   principal: Principal,
   deps: SurfaceDeps,
   authenticated: boolean,
   webDir: string,
-  widgetSecret: string = FALLBACK_WIDGET_SECRET,
+  widgetSecret?: string,
 ): Promise<Response> {
-  const { kernel } = deps;
-  const surface = sharedToolSurface(deps);
-  return createMcpHandler(() => {
-    const server = new McpServer({ name: "pa", version }, { instructions: surface.instructions });
-    const securitySchemes = authenticated
-      ? [{ type: "oauth2", scopes: ["mcp"] }]
-      : [{ type: "noauth" }];
-    for (const tool of [...surface.modelToolsFor(principal), ...surface.appTools]) {
-      const inputSchema =
-        tool.visibility === "app"
-          ? tool.inputSchema.extend({
-              widget_token: z.string().optional().describe("已打开分析卡片持有的能力凭证"),
-            })
-          : tool.inputSchema;
-      const config = {
-        title: tool.title,
-        description: tool.description,
-        annotations: tool.annotations,
-        inputSchema: advertised(inputSchema),
-        outputSchema: tool.outputSchema,
-        _meta: toolMeta(tool, securitySchemes),
-      };
-      const reply = (outcome: KernelToolOutcome) =>
-        toCallResult(outcome, tool, (runId) =>
-          signWidgetToken(
-            widgetSecret,
-            principal.userId,
-            runId,
-            SCOPES,
-            Date.now(),
-            kernel.runTtlMs,
-          ),
-        );
-      const handler = async (input: unknown, { mcpReq }: ServerContext) => {
-        // The transport closes `request.signal`; the client cancels one call through `mcpReq`.
-        const signal = AbortSignal.any([request.signal, mcpReq.signal]);
-        const envelope: ExecutionEnvelope = { signal, channel: "mcp" };
-        let args = input;
-        if (tool.visibility === "app") {
-          const { widget_token: token, ...rest } =
-            typeof input === "object" && input !== null && !Array.isArray(input)
-              ? (input as Record<string, unknown>)
-              : {};
-          const runId = typeof rest.run_id === "string" ? rest.run_id : "";
-          if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
-            const error = describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
-            return reply(
-              await auditTool(kernel, principal, envelope, tool.name, async () => ({
-                ok: false,
-                error,
-              })),
-            );
-          }
-          args = rest;
-        }
-        return reply(await tool.execute(principal, args, envelope));
-      };
-      if (tool.card) registerAppTool(server, tool.name, config, handler);
-      else server.registerTool(tool.name, config, handler);
-    }
-    registerAppResource(
-      server,
-      "crystal",
-      CRYSTAL_CARD_URI,
-      { _meta: { ui }, description: "透明口径分析结果" },
-      async () => ({
-        contents: [
-          {
-            uri: CRYSTAL_CARD_URI,
-            mimeType: RESOURCE_MIME_TYPE,
-            text: await widgetHtml(join(webDir, "widget", "crystal.html")),
-            _meta: {
-              ui,
-              "openai/widgetDescription": "呈现分析结果、可信等级、口径步骤与数据水位",
-              "openai/widgetPrefersBorder": false,
-              "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
-            },
-          },
-        ],
-      }),
-    );
-    return server;
-  }).fetch(request);
+  const options = { authenticated, webDir, widgetSecret, signal: request.signal };
+  return createMcpHandler(() => createKernelMcpServer(principal, deps, options)).fetch(request);
 }

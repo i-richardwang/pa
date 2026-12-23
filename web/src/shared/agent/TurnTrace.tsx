@@ -3,7 +3,6 @@ import { ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
 import { TextMarkdown } from "#/ui/index";
-import { EvidenceBadge } from "./EvidenceBadge";
 
 type ToolStep = Extract<TraceStep, { kind: "tool" }>;
 
@@ -24,8 +23,7 @@ function progress(trace: readonly TraceStep[], answering: boolean): string {
 function Step({ step, turn }: { step: TraceStep; turn: AgentTurnView }): ReactElement {
   if (step.kind === "narration")
     return <TextMarkdown byModel className="text-2xs text-secondary leading-5" md={step.text} />;
-  const { status, title, evidence_id, proposal_id } = step;
-  const card = turn.evidence?.find((e) => e.evidence_id === evidence_id);
+  const { status, title, proposal_id } = step;
   const proposal = turn.proposals?.find((p) => p.id === proposal_id);
   const time = took(step.duration_ms);
   return (
@@ -33,8 +31,6 @@ function Step({ step, turn }: { step: TraceStep; turn: AgentTurnView }): ReactEl
       <span className={cn(status === "running" && "pa-shimmer")}>
         {proposal ? `提议${proposal.title}` : title}
       </span>
-      {card ? <span className="min-w-0 break-words text-primary">{card.title}</span> : null}
-      {evidence_id ? <EvidenceBadge evidenceId={evidence_id} /> : null}
       <span
         className={status === "failed" ? "rounded-sm bg-trans-5 px-1.5 text-primary" : "sr-only"}
       >

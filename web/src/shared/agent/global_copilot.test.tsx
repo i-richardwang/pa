@@ -78,7 +78,7 @@ describe("后台轮次", () => {
     );
     await turn!.end();
     expect(copilot.isRunning).toBe(false);
-    expect(view.getByRole("region", { name: "证据 E1 · 卡片 run_a" })).toBeTruthy();
+    expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
     expect(view.getAllByText("上海有多少人")).toHaveLength(1);
     expect(harness.server.followed).toHaveLength(1);
   });
@@ -166,10 +166,7 @@ describe("提问的上下文", () => {
 
   test("停止后可以改了问题再问", async () => {
     harness.server.sessions = [
-      sessionOf("s1", [
-        asked(1, "上海有多少人"),
-        { ...answered(2, []), brief: [], status: "cancelled" },
-      ]),
+      sessionOf("s1", [asked(1, "上海有多少人"), { ...answered(2, []), status: "cancelled" }]),
     ];
     const { press, input } = await openDrawer();
     await harness.rtl.act(async () => copilot.selectSession("s1"));
@@ -187,7 +184,7 @@ describe("提问的上下文", () => {
     await send("上海有多少人");
     const broken = {
       ...answered(2, []),
-      brief: [],
+
       status: "failed" as const,
       error: { code: "PROVIDER_ERROR", message: "AI 服务暂时不可用" },
     };
@@ -250,7 +247,7 @@ describe("提问的上下文", () => {
 });
 
 describe("抽屉", () => {
-  test("在探索页展开当前对话，精调证据则带上那次运行；随后抽屉收起", async () => {
+  test("在探索页展开当前对话，精调卡片则带上那次运行；随后抽屉收起", async () => {
     harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [cardOf("run_a")])])];
     const { press, visited } = await openDrawer();
     await harness.rtl.act(async () => copilot.selectSession("s1"));
@@ -285,7 +282,7 @@ describe("抽屉", () => {
     });
     try {
       harness.server.sessions = [
-        sessionOf("s1", [asked(1, "人数"), { ...answered(2, []), brief: [], status: "cancelled" }]),
+        sessionOf("s1", [asked(1, "人数"), { ...answered(2, []), status: "cancelled" }]),
       ];
       const drawer = await openDrawer(board);
       expect(document.activeElement).not.toBe(drawer.input());

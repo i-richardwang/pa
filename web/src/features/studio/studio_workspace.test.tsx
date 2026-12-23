@@ -69,7 +69,7 @@ test("地址只有会话时读简报，指明卡片时进入精调，两者之�
   harness.server.sessions = [conversation()];
   const { focus, press, view, ledger, choose } = await openStudio({ session: "s1" });
   expect(focus()).toBe("brief");
-  expect(view.getByRole("region", { name: "证据 E1 · 卡片 run_a" })).toBeTruthy();
+  expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
 
   await press("调整");
   expect(focus()).toBe("inspect");
@@ -77,10 +77,10 @@ test("地址只有会话时读简报，指明卡片时进入精调，两者之�
   await press("返回对话");
   expect(focus()).toBe("brief");
   expect(address).toEqual({ session: "s1" });
-  expect(await ledger("用到的卡片（1）")).toEqual([["对话引用", "卡片 run_aE1"]]);
+  expect(await ledger("用到的卡片（1）")).toEqual([["对话引用", "卡片 run_a2026年11月"]]);
   await choose(/卡片 run_a/);
   expect(address).toEqual({ session: "s1", run: "run_a" });
-  // The evidence came with its card, so nothing was fetched again.
+  // The conversation already opened its card, so nothing was fetched again.
   expect(harness.called("getCardFn")).toEqual([]);
 });
 
@@ -102,7 +102,7 @@ test("返回简报后卡片不再是当前页面，此后的提问不带上它�
   expect(harness.server.started[0]).not.toHaveProperty("context");
 });
 
-test("精调产生的新运行并入账本，简报中的证据保持不变", async () => {
+test("精调产生的新运行并入账本，回答中的卡片保持不变", async () => {
   harness.server.sessions = [conversation()];
   harness.server.answers.rerunCardFn = () => cardOf("run_tuned");
   const turn = harness.server.sessions[0]!.turns[1]!;
@@ -114,11 +114,11 @@ test("精调产生的新运行并入账本，简报中的证据保持不变", as
   expect(harness.called("rerunCardFn")).toEqual([{ run_id: "run_a", compare_to: "yoy" }]);
   expect(address).toEqual({ session: "s1", run: "run_tuned" });
   expect(await ledger("卡片 run_tuned")).toEqual([
-    ["对话引用", "卡片 run_aE1"],
+    ["对话引用", "卡片 run_a"],
     ["手动打开", "卡片 run_tuned2026年11月"],
   ]);
   await press("返回对话");
-  expect(view.getByRole("region", { name: "证据 E1 · 卡片 run_a" })).toBeTruthy();
+  expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
 });
 
 test("从卡片请 AI 调整：带上这张卡片回到简报并可直接输入，发送后上下文只用一次", async () => {

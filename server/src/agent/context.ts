@@ -1,0 +1,173 @@
+import type { AgentProposal, ProposalStatus } from "../protocol/agent.ts";
+import type { ProviderMessage } from "./provider.ts";
+import type { StoredTurn } from "./store.ts";
+
+/** What the model reads of one stored turn, which folding may rewrite. */
+export interface TurnMessages {
+  turnId: number;
+  messages: ProviderMessage[];
+}
+
+/** Folding starts above `high` tokens and goes on until `low`, so the prompt then holds still. */
+export interface ContextLimits {
+  high: number;
+  low: number;
+}
+export const CONTEXT_LIMITS: ContextLimits = { high: 80_000, low: 40_000 };
+
+/** The call that heads a session, which the host makes in the model's place. */
+export const HOST_CATALOG = "host_catalog";
+export const HOST_NOTE =
+  "用户消息末尾可能附有宿主写入的当前页面、提及对象与提案状态，用来理解指代。写操作只会生成提案，由用户确认后才执行，提案生成后说明等待确认即可，不要宣称已完成。";
+const UNFINISHED = "（该回复未完成。）";
+/** A result shorter than this is worth no more folded. */
+const FOLDABLE_TOKENS = 200;
+
+/** Roughly the tokens of a text: one for a CJK character, one for four of anything else. */
+function weightOf(text: string): number {
+  const wide = text.match(/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/g)?.length ?? 0;
+  return wide + Math.ceil((text.length - wide) / 4);
+}
+export const weigh = (messages: readonly ProviderMessage[]): number =>
+  messages.reduce(
+    (total, m) =>
+      total +
+      weightOf(m.content) +
+      ("tool_calls" in m ? (m.tool_calls ?? []) : []).reduce(
+        (n, c) => n + weightOf(c.arguments),
+        0,
+      ),
+    0,
+  );
+
+/**
+ * A stored turn as the next one repeats it. One that stopped early may lack results its calls
+ * need, or any conclusion; both are made up here, always in the same words.
+ */
+export function recall({ id, role, content, status, messages }: StoredTurn): TurnMessages {
+  const recalled = [...(messages ?? (content ? [{ role, content }] : []))];
+  if (role === "user" || status === "completed") return { turnId: id, messages: recalled };
+  const asked = recalled.findLastIndex((m) => m.role === "assistant");
+  const step = recalled[asked];
+  if (step?.role === "assistant")
+    for (const { id: tool_call_id } of (step.tool_calls ?? []).slice(recalled.length - asked - 1))
+      recalled.push({ role: "tool", tool_call_id, content: "（未执行）" });
+  const last = recalled.at(-1);
+  if (last?.role !== "assistant" || last.tool_calls)
+    recalled.push({ role: "assistant", content: UNFINISHED });
+  else if (!last.content.endsWith(UNFINISHED))
+    recalled[recalled.length - 1] = { ...last, content: `${last.content}\n\n${UNFINISHED}` };
+  return { turnId: id, messages: recalled };
+}
+
+/** What stands for a folded `query` or `explain` result; nothing for any other result. */
+function folded(message: ProviderMessage, tool: string | undefined): ProviderMessage | undefined {
+  if (message.role !== "tool" || (tool !== "query" && tool !== "explain")) return undefined;
+  if (weightOf(message.content) < FOLDABLE_TOKENS) return undefined;
+  const { run_id } = JSON.parse(message.content) as { run_id?: string };
+  if (!run_id) return undefined;
+  return {
+    ...message,
+    content: `（较早查询结果已折叠，run_id=${run_id}；如需明细数值请重新查询或引用该 run_id）`,
+  };
+}
+
+/**
+ * Folds the oldest results of `turns` in place until the conversation, `tokens` long, is down to
+ * `limits.low`. Calls keep their results, folded or not, and the results of the last step, which
+ * the model has not read yet, stay whole. Returns the new length and the turns it changed.
+ */
+export function fold(turns: readonly TurnMessages[], tokens: number, limits: ContextLimits) {
+  const changed = new Set<TurnMessages>();
+  if (tokens <= limits.high) return { tokens, changed };
+  const last = turns.at(-1)?.messages ?? [];
+  const unread = last.slice(last.findLastIndex((m) => m.role === "assistant"));
+  for (const turn of turns) {
+    let calls: { id: string; name: string }[] = [];
+    for (const [i, message] of turn.messages.entries()) {
+      if (tokens <= limits.low) return { tokens, changed };
+      if (message.role === "assistant") calls = message.tool_calls ?? [];
+      if (message.role !== "tool" || unread.includes(message)) continue;
+      const stub = folded(message, calls.find((c) => c.id === message.tool_call_id)?.name);
+      if (!stub) continue;
+      tokens -= weigh([message]) - weigh([stub]);
+      turn.messages[i] = stub;
+      changed.add(turn);
+    }
+  }
+  return { tokens, changed };
+}
+
+/** A parameterless `catalog` result: everything the caller may see, by id. */
+export type Directory = Readonly<Record<string, unknown>>;
+
+export const MENTION_KINDS = ["metric", "view", "board", "source", "term"] as const;
+type MentionKind = (typeof MENTION_KINDS)[number];
+
+/** Where a question was asked and what it names; only what the directory lists is passed on. */
+export interface PageContext {
+  card?: { run_id: string; title: string };
+  board_id?: string;
+  unit_id?: string;
+  mentions?: readonly { kind: MentionKind; id: string }[];
+}
+
+const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly string[] }> = {
+  metric: { title: "指标", id: "metric_id", lists: ["metrics", "personal_metrics"] },
+  view: { title: "视图", id: "view_id", lists: ["official_views", "saved_views"] },
+  board: { title: "看板", id: "board_id", lists: ["boards"] },
+  source: { title: "数据源", id: "source_id", lists: ["sources"] },
+  term: { title: "业务术语", id: "term_id", lists: ["terms"] },
+};
+
+/** Names an object of the directory; nothing when the directory does not list it. */
+function listed(directory: Directory, kind: MentionKind, id: string): string[] {
+  const { title, id: key, lists } = LISTED[kind];
+  // A business term goes by its name, everything else by its title.
+  const item = lists
+    .flatMap((list) => (directory[list] as { id: string; title?: string; name?: string }[]) ?? [])
+    .find((entry) => entry.id === id);
+  return item ? [`${title}「${item.title ?? item.name}」（${key}=${id}）`] : [];
+}
+
+const PROPOSAL_STATUS: Record<ProposalStatus, string> = {
+  pending: "待用户确认",
+  executing: "正在执行",
+  executed: "已执行",
+  dismissed: "用户已驳回",
+  expired: "已失效",
+};
+const proposalLine = ({ title, tool, status, result, error_message }: AgentProposal) =>
+  [
+    `- ${PROPOSAL_STATUS[status]}：${title}（${tool}）`,
+    ...Object.entries(result ?? {}).map(([key, value]) => `${key}=${value}`),
+    ...(error_message ? [`上次执行失败：${error_message}`] : []),
+  ].join(" ");
+
+/** A question as the model reads it: what the user wrote, then what the host knows beside it. */
+export function questionText(
+  prompt: string,
+  directory: Directory,
+  { card, board_id, unit_id, mentions = [] }: PageContext,
+  proposals: readonly AgentProposal[],
+  newPublication: string | undefined,
+): string {
+  const viewing = [
+    ...(card ? [`卡片「${card.title}」（run_id=${card.run_id}）`] : []),
+    ...(board_id ? listed(directory, "board", board_id) : []),
+    ...(unit_id ? listed(directory, "metric", unit_id) : []),
+  ];
+  const mentioned = mentions.flatMap((m) => listed(directory, m.kind, m.id));
+  const notes = [
+    ...(viewing.length ? [`用户当前页面：${viewing.join("、")}`] : []),
+    ...(mentioned.length ? [`用户在提问中提及：${mentioned.join("、")}`] : []),
+    ...(proposals.length
+      ? [
+          "本会话的写操作提案（待确认或已驳回的不要重复提交，除非用户再次要求）：",
+          ...proposals.map(proposalLine),
+        ]
+      : []),
+    ...(newPublication ? [`数据已更新到 ${newPublication}，需要目录时重新调用 catalog。`] : []),
+  ];
+  return [prompt, ...(notes.length ? [notes.join("\n")] : [])].join("\n\n");
+}

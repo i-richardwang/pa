@@ -1,6 +1,7 @@
 import {
   type AttributionPayload,
   type BaselineComparison,
+  type CardPayload,
   type CrystalBoxPayload,
   type CsvExportResult,
   type DimensionValues,
@@ -127,6 +128,14 @@ export const getCardFn = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
     return wire(await runtime.kernel.cards.getCrystalPayload(principal, data.run_id));
+  });
+/** A card a conversation shows, attributions included, and whether newer data has come out since. */
+export const getShownCardFn = createServerFn({ method: "GET" })
+  .validator(validate(byRunId))
+  .handler(async ({ data }): Promise<Wire<{ payload: CardPayload; stale: boolean }>> => {
+    const { runtime, principal } = await access();
+    const { resolveCard } = await runtime.kernel.cards.agentContext(principal);
+    return wire(await resolveCard(data.run_id));
   });
 
 export const rerunCardFn = createServerFn({ method: "POST" })
@@ -262,7 +271,7 @@ export const dismissAgentProposalFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Wire<AgentProposal>> => {
     const { runtime, principal } = await access();
     if (!runtime.agent) throw new NotFoundError("提案不存在或已删除");
-    return wire(runtime.agent.dismissProposal(principal, data.id));
+    return wire(await runtime.agent.dismissProposal(principal, data.id));
   });
 
 export const archivePersonalMetricFn = createServerFn({ method: "POST" })

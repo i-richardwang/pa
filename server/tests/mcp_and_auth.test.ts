@@ -464,13 +464,10 @@ test("/api/agent/turns answers 503 without a configured model and streams SSE wi
       "query:running",
       "query:succeeded",
     ]);
-    const exhibit = events.find((e) => e.type === "exhibit");
-    assert.ok(exhibit && !exhibit.card.unavailable);
-    const { card } = exhibit;
-    assert.equal(card.payload.trust_badge, "certified");
-    const done = events.at(-1);
-    assert.ok(done?.type === "done");
-    assert.deepEqual(done.run_ids, [card.run_id]);
+    const card = events.find((e) => e.type === "card_ref");
+    assert.ok(card?.type === "card_ref");
+    assert.equal(card.trust_badge, "certified");
+    assert.equal(events.at(-1)?.type, "done");
     const snapshot = events.at(-2);
     assert.ok(snapshot?.type === "snapshot");
     assert.equal(snapshot.turn.content, "Org A 在职 6 人。");
@@ -754,9 +751,10 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       assert.equal((await rpc(base, "tools/list", {}, credential)).status, 401);
     await ctx.internalAdapter.updateUser(user.id, { banExpires: new Date(Date.now() - 60000) });
     assert.equal((await current()).userId, user.id);
-    const resumed = await json(
-      await startTurn(base, { session_id: turn.session_id, message: "再见" }, { cookie }),
-    );
+    // The conversation held under the wider grant stays locked; a new one opens.
+    const { session_id } = turn;
+    await json(await startTurn(base, { session_id, message: "再见" }, { cookie }), 403);
+    const resumed = await json(await startTurn(base, { message: "再见" }, { cookie }));
     const farewell = await sseEvents(await followTurn(base, resumed.turn_id, { cookie }));
     assert.equal(farewell.at(-1)?.type, "done");
 

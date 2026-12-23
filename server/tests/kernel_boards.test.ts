@@ -100,7 +100,7 @@ test("migration 0009 enforces tile shape and cascades board and session deletion
       "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json) VALUES ('s1', 'u1', 'S', '{}')",
     ).run();
     const turn = db.prepare(
-      "INSERT INTO kernel_agent_turn(session_id, role, content, context_turn_ids_json) VALUES ('s1', ?, 'hi', ?)",
+      "INSERT INTO kernel_agent_turn(session_id, role, content, messages_json) VALUES ('s1', ?, 'hi', ?)",
     );
     assert.throws(() => turn.run("system", "[]"));
     assert.throws(() => turn.run("user", "not json"));

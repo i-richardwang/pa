@@ -3,8 +3,11 @@ import { test } from "node:test";
 import {
   AgentRequestError,
   type KernelAgentService,
+  type ProviderEvent,
+  type ProviderMessage,
   type ProviderRequest,
 } from "../src/agent/index.ts";
+import { fold, weigh } from "../src/agent/context.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelStore } from "../src/kernel/store.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
@@ -15,6 +18,7 @@ import {
   agentFor,
   call,
   collect,
+  conversationOf,
   lastToolResult,
   ofType,
   REVOKE_RUN,
@@ -22,14 +26,22 @@ import {
   scripted,
   type Step,
 } from "./agent_fixture.ts";
-import { HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { HEADCOUNT_UNIT, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
-const { admin, analystA, viewerB } = PRINCIPALS;
+const { analystA, viewerB } = PRINCIPALS;
 const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
 const ORG_B: Principal = { ...analystA, orgScope: { kind: "scoped", organizations: ["Org B"] } };
 const DEFINITION = {
   title: "在职人数（自定义）",
   steps: [HEADCOUNT_UNIT.steps[0], HEADCOUNT_UNIT.steps[1]],
+};
+
+const QUESTION = {
+  question: "按哪个口径统计离职率？",
+  options: [
+    { label: "主动离职", prompt: "按主动离职口径统计离职率" },
+    { label: "全部离职", prompt: "按全部离职口径统计离职率" },
+  ],
 };
 
 const refusal = (code: string, status: number) => (error: unknown) => {
@@ -51,27 +63,14 @@ async function ask(
 async function lastTurn(agent: KernelAgentService, p: Principal, session_id: string) {
   return (await agent.getSession(p, session_id))!.turns.at(-1)!;
 }
-const shape = ({ brief }: AgentTurnView) =>
-  brief!.map((b) => (b.kind === "exhibit" ? b.evidence_id : b.kind));
-const evidenceIds = ({ evidence }: AgentTurnView) => evidence!.map((e) => e.evidence_id);
-const runsOf = ({ cards }: AgentTurnView) => cards.map((c) => c.run_id);
-interface Figures {
-  id: string;
-  rows: Record<string, unknown>[];
-  total_rows: number;
-  truncated: boolean;
-}
-/** The cards each earlier answer is read back with, oldest answer first. */
-const recalled = ({ messages }: ProviderRequest): Figures[][] =>
-  messages
-    .filter((m) => m.role === "assistant")
-    .map(({ content }) =>
-      [...content.matchAll(/<evidence id="(E\d+)">(.*)<\/evidence>/g)].map(([, id, body]) => ({
-        id,
-        ...JSON.parse(body!),
-      })),
-    );
-const recalledIds = (request: ProviderRequest) => recalled(request).map((e) => e.map((f) => f.id));
+/** What of an answer is on screen, in reading order. */
+const shape = ({ cards, content, proposals, clarification }: AgentTurnView) => [
+  ...cards!.map(() => "card"),
+  ...(content ? ["prose"] : []),
+  ...proposals!.map(() => "proposal"),
+  ...(clarification ? ["clarification"] : []),
+];
+const runsOf = ({ cards }: AgentTurnView) => cards!.map((c) => c.run_id);
 const json = (request: ProviderRequest) =>
   JSON.parse(lastToolResult(request)) as Record<string, unknown>;
 const count = (db: SqliteDatabase, table: string) =>
@@ -79,212 +78,256 @@ const count = (db: SqliteDatabase, table: string) =>
 const at = (clock: string, more: object = {}) => call("query", { ...QUERY, clock, ...more });
 
 // ---------------------------------------------------------------------------------------------
-// Evidence
+// Cards
 
-test("evidence ids number the cards of a session once, across all its turns", () =>
-  withKernel(async ({ service, db }) => {
-    const steps: Step[] = [
-      () => [at("2026-10")],
-      (request) => {
-        assert.equal(json(request).evidence_id, "E1");
-        return [at("2026-11", { present: false })];
-      },
-      (request) => {
-        assert.equal(json(request).evidence_id, "E2");
-        return [say("十月 6 人[E1]，十一月见 [E2]，另见 [E7]。")];
-      },
-      () => [at("2026-10")],
-      (request) => {
-        assert.equal(json(request).evidence_id, "E1", "the same card keeps its id");
-        return [at("2026-09")];
-      },
-      (request) => {
-        assert.equal(json(request).evidence_id, "E3");
-        return [say("九月如下。\n[E3]\n[E2]")];
-      },
-      () => [say("回看十一月。\n[E2]")],
-    ];
-    const agent = agentFor(service, db, scripted(steps).provider);
-    const first = await ask(agent, analystA, "十月与十一月");
-    assert.equal(first.content, "十月 6 人，十一月见，另见。");
-    assert.deepEqual(shape(first), ["prose"]);
-    assert.deepEqual(evidenceIds(first), ["E1", "E2"]);
-    assert.deepEqual(
-      runsOf(first),
-      first.evidence!.map((e) => e.run_id),
-      "a cited card opens beside the text",
-    );
-    const { session_id } = first;
-    const second = await ask(agent, analystA, "九月呢", session_id);
-    assert.deepEqual(shape(second), ["prose", "E3", "E2"]);
-    assert.deepEqual(evidenceIds(second), ["E1", "E3", "E2"]);
-    assert.equal(runsOf(second).includes(second.evidence![0]!.run_id), false, "E1 went unnamed");
-    const third = await ask(agent, analystA, "再看十一月", session_id);
-    assert.deepEqual(shape(third), ["prose", "E2"]);
-    assert.deepEqual(evidenceIds(third), ["E2"], "an earlier card becomes a dependency");
-    assert.deepEqual(runsOf(third), [third.evidence![0]!.run_id]);
-  }));
-
-test("an answer that names no card shows the last one it produced", () =>
-  withKernel(async ({ service, db }) => {
-    const agent = agentFor(
-      service,
-      db,
-      scripted([
-        () => [at("2026-10")],
-        () => [at("2026-11", { present: false })],
-        () => [say("人数平稳。")],
-        () => [at("2026-09"), at("2026-10")],
-        () => [say("以十月为准[E1]。")],
-        () => [say("同上。")],
-      ]).provider,
-    );
-    const first = await ask(agent, analystA, "趋势");
-    assert.deepEqual(shape(first), ["prose", "E2"], "how MCP would render it plays no part");
-    const { session_id } = first;
-    assert.deepEqual(shape(await ask(agent, analystA, "只核对", session_id)), ["prose"]);
-    assert.deepEqual(shape(await ask(agent, analystA, "为何", session_id)), ["prose"]);
-  }));
-
-test("an answer is read back with the cards it names, as long as its user may see them", () =>
+test("an answer shows the cards its calls presented, or the last one when none was", () =>
   withKernel(async ({ service, db }) => {
     const { provider, requests } = scripted([
-      () => [at("2026-09"), at("2026-08")],
-      () => [say("九月。\n[E1]")],
-      () => [at("2026-10")],
-      () => [say("十月[E3]，九月[E1]。")],
-      () => [at("2026-11")],
-      () => [say("十一月。")],
-      () => [say("好")],
-      () => [say("好")],
-    ]);
-    const agent = agentFor(service, db, provider);
-    const { session_id } = await ask(agent, analystA, "九月");
-    await ask(agent, analystA, "十月", session_id);
-    const november = await ask(agent, analystA, "十一月", session_id);
-    await ask(agent, analystA, "对比", session_id);
-    const [september, october] = recalled(requests.at(-1)!);
-    assert.deepEqual(recalledIds(requests.at(-1)!), [["E1"], ["E3", "E1"], ["E4"]]);
-    assert.deepEqual(
-      october!.find((e) => e.id === "E1"),
-      september![0],
-      "a card named twice reads the same",
-    );
-    const [first] = requests.at(-1)!.messages.filter((m) => m.role === "assistant");
-    assert.ok(first!.content.includes("E2="), "a card left unnamed keeps its identifier");
-
-    db.prepare(REVOKE_RUN).run(november.evidence![0]!.run_id);
-    await ask(agent, analystA, "再对比", session_id);
-    assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /十一月|E4/);
-    assert.deepEqual(recalledIds(requests.at(-1)!), [["E1"], ["E3", "E1"]]);
-  }));
-
-test("each turn repeats the prompt of the one before it, byte for byte, up to its question", () =>
-  withKernel(async ({ service, db }) => {
-    const { provider, requests } = scripted([
+      () => [at("2026-09"), at("2026-08", { present: false })],
+      () => [say("九月。")],
+      () => [at("2026-10", { present: false }), at("2026-11", { present: false })],
+      () => [say("人数平稳。")],
       () => [at("2026-09")],
-      () => [say("九月。\n[E1]")],
-      () => [at("2026-10")],
-      () => [say("十月。\n[E2]")],
-      () => [at("2026-11")],
-      () => [say("十一月。\n[E3]")],
+      () => [call("ask_user", QUESTION)],
+      () => [at("2026-10", { present: false })],
+      () => [call("ask_user", QUESTION)],
       () => [say("好")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const first = await ask(agent, analystA, "九月");
+    const { session_id } = first;
+    const produced = () =>
+      requests.at(-1)!.messages.flatMap((m) => {
+        const { run_id } = m.role === "tool" ? JSON.parse(m.content) : {};
+        return run_id ? [run_id as string] : [];
+      });
+    assert.deepEqual(runsOf(first), produced().slice(0, 1));
+    assert.deepEqual(first.cards![0], {
+      run_id: first.cards![0]!.run_id,
+      title: "在职人数（按组织）",
+      trust_badge: "certified",
+      row_count: 1,
+    });
+    const second = await ask(agent, analystA, "趋势", session_id);
+    assert.deepEqual(runsOf(second), produced().slice(-1));
+    assert.ok(second.followups!.every((f) => f.run_id === runsOf(second)[0]));
+    const third = await ask(agent, analystA, "离职率", session_id);
+    assert.deepEqual(shape(third), ["card", "clarification"]);
+    const fourth = await ask(agent, analystA, "再说", session_id);
+    assert.deepEqual(shape(fourth), ["clarification"], "a question rests on no card of its own");
+    assert.deepEqual(shape(await ask(agent, analystA, "好", session_id)), ["prose"]);
+  }));
+
+// ---------------------------------------------------------------------------------------------
+// The conversation the model reads back
+
+test("each turn repeats the conversation before it, byte for byte, calls and results included", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider, requests } = scripted([
+      () => [say("先查。"), at("2026-09"), call("query", "{not json", "c2")],
+      () => [say("九月。")],
+      () => [call("ask_user", QUESTION)],
       () => [say("好")],
     ]);
     const agent = agentFor(service, db, provider);
     const { session_id } = await ask(agent, analystA, "九月");
-    for (const question of ["十月", "十一月", "对比", "再对比"])
-      await ask(agent, analystA, question, session_id);
-    const openings = requests.filter((r) => r.messages.at(-1)!.role === "user").slice(1);
-    assert.deepEqual(
-      openings.map((r) => r.messages.length),
-      [4, 6, 8, 10],
-    );
-    for (const [i, next] of openings.slice(1).entries()) {
-      const settled = openings[i]!.messages.slice(0, -1);
-      assert.equal(JSON.stringify(next.messages.slice(0, settled.length)), JSON.stringify(settled));
+    await ask(agent, analystA, "离职率", session_id);
+    await ask(agent, analystA, QUESTION.options[0]!.prompt, session_id);
+    for (const [i, next] of requests.slice(1).entries()) {
+      const { messages } = requests[i]!;
+      assert.equal(
+        JSON.stringify(next.messages.slice(0, messages.length)),
+        JSON.stringify(messages),
+      );
     }
-    assert.deepEqual(openings.map(recalledIds), [
-      [["E1"]],
-      [["E1"], ["E2"]],
-      [["E1"], ["E2"], ["E3"]],
-      [["E1"], ["E2"], ["E3"], []],
-    ]);
-  }));
-
-test("a card is read back as its query returned it, stating what it leaves out", () =>
-  withKernel(async ({ service, db }) => {
-    const { provider, requests } = scripted([
-      () => [
-        call("query", {
-          recipe: {
-            title: "部门在职人数",
-            steps: [HEADCOUNT_UNIT.steps[0], { ...HEADCOUNT_UNIT.steps[1], by: ["department_id"] }],
-          },
-          clock: "2026-11",
-        }),
-      ],
-      () => [say("见表。")],
-      () => [say("好")],
-      () => [say("好")],
-    ]);
-    const agent = agentFor(service, db, provider);
-    const { session_id, evidence } = await ask(agent, admin, "部门人数");
-    await ask(agent, admin, "继续", session_id);
-    const projection = () => recalled(requests.at(-1)!)[0]![0]!;
-    const { evidence_id: _, ...returned } = json(requests[1]!);
-    assert.deepEqual({ ...projection(), id: undefined }, { ...returned, id: undefined });
     assert.deepEqual(
-      projection().rows.find((r) => r.department_id === "D21"),
-      { department_id: "D21", headcount: "<suppressed>" },
+      conversationOf(requests.at(-1)!).map((m) =>
+        "tool_calls" in m ? m.tool_calls!.map((c) => c.name).join() : m.role,
+      ),
+      ["user", "query,query", "tool", "tool", "assistant", "user", "ask_user", "tool", "user"],
     );
-    const cells = Array.from({ length: 240 }, (_, i) => ({
-      department_id: { value: `D${i}` },
-      headcount: { value: i },
-    }));
-    db.prepare(
-      "UPDATE kernel_run SET payload_json = json_set(payload_json, '$.rows', json(?)) WHERE id = ?",
-    ).run(JSON.stringify(cells), evidence![0]!.run_id);
-    await ask(agent, admin, "再继续", session_id);
-    const { rows, total_rows, truncated } = projection();
-    assert.deepEqual([rows.length, total_rows, truncated], [200, 240, true]);
   }));
 
-test("one card out of reach hides the whole answer and every answer built on it", () =>
+test("a turn stopped between its calls is read back whole and as unfinished", () =>
   withKernel(async ({ service, db }) => {
     const surface = createKernelToolSurface({ kernel: service });
+    let stop = () => {};
     const { provider, requests } = scripted([
-      () => [say("核对中"), at("2026-10", { present: false })],
-      () => [call("define_metric", DEFINITION)],
-      () => [say("机密结论")],
-      () => [say("机密推论")],
+      () => [at("2026-09", {}), at("2026-10"), call("catalog", {})],
+      () => [say("好")],
       () => [say("好")],
     ]);
-    const agent = agentFor(service, db, provider, { surface });
+    const agent = agentFor(service, db, provider, {
+      surface: {
+        ...surface,
+        modelToolsFor: (p) =>
+          surface.modelToolsFor(p).map((tool) => ({
+            ...tool,
+            async execute(...args) {
+              const outcome = await tool.execute(...args);
+              if (tool.name === "query") stop();
+              return outcome;
+            },
+          })),
+      },
+    });
+    const { turn_id, session_id } = await agent.start(analystA, { message: "九月" });
+    stop = () => void agent.cancel(analystA, turn_id);
+    await collect(agent.follow(analystA, turn_id));
+    stop = () => {};
+    await ask(agent, analystA, "继续", session_id);
+    await ask(agent, analystA, "再继续", session_id);
+    const [, , first, second, third, unfinished] = conversationOf(requests.at(-1)!);
+    assert.match(first!.content, /run_id/);
+    assert.deepEqual([second?.content, third?.content], ["（未执行）", "（未执行）"]);
+    assert.deepEqual(unfinished, { role: "assistant", content: "（该回复未完成。）" });
+  }));
+
+test("a turn recorded before messages were kept reads back as plain text", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider, requests } = scripted([() => [say("第一答")], () => [say("好")]]);
+    const agent = agentFor(service, db, provider);
+    const { session_id } = await ask(agent, analystA, "第一问");
+    db.exec("UPDATE kernel_agent_turn SET messages_json = NULL, context_tokens = NULL");
+    await ask(agent, analystA, "第二问", session_id);
+    const [question, answer, next] = requests.at(-1)!.messages.slice(1);
+    assert.deepEqual(
+      [question, answer],
+      [
+        { role: "user", content: "第一问" },
+        { role: "assistant", content: "第一答" },
+      ],
+    );
+    assert.match(next!.content, /^第二问\n\n数据已更新到 .*重新调用 catalog/);
+  }));
+
+/** Whole and folded results of a request, oldest first. */
+const resultsOf = (request: ProviderRequest) =>
+  conversationOf(request).flatMap((m) =>
+    m.role !== "tool"
+      ? []
+      : m.content.startsWith("（较早查询结果已折叠，run_id=")
+        ? ["折叠"]
+        : ["完整"],
+  );
+
+test("a long conversation folds its oldest results, inside a turn and across turns, and holds still in between", () =>
+  withKernel(async ({ service, db }) => {
+    const used =
+      (inputTokens: number, ...events: ProviderEvent[]): Step =>
+      () => [...events, { type: "usage", inputTokens }];
+    const { provider, requests } = scripted([
+      used(1_000, at("2026-08")),
+      used(2_000, at("2026-09")),
+      // The endpoint finds the conversation far longer than the host's own estimate.
+      used(90_000, at("2026-10")),
+      used(3_000, say("三个月。")),
+      used(3_100, say("好")),
+      used(90_000, say("好")),
+      used(3_000, say("好")),
+      used(3_000, say("好")),
+    ]);
+    const agent = agentFor(service, db, provider, { limits: { high: 50_000, low: 10_000 } });
+    const { session_id } = await ask(agent, analystA, "三个月");
+    assert.deepEqual(resultsOf(requests[2]!), ["完整", "完整"]);
+    assert.deepEqual(resultsOf(requests[3]!), ["折叠", "折叠", "完整"], "the last is not read yet");
+    for (const message of ["一", "二", "三", "四"]) await ask(agent, analystA, message, session_id);
+    assert.deepEqual(requests.slice(4).map(resultsOf), [
+      ["折叠", "折叠", "完整"],
+      ["折叠", "折叠", "完整"],
+      ["折叠", "折叠", "折叠"],
+      ["折叠", "折叠", "折叠"],
+    ]);
+    const prefix = requests[6]!.messages;
+    assert.equal(
+      JSON.stringify(requests[7]!.messages.slice(0, prefix.length)),
+      JSON.stringify(prefix),
+    );
+    for (const { messages } of requests) {
+      const calls = messages.flatMap((m) =>
+        "tool_calls" in m ? m.tool_calls!.map((c) => c.id) : [],
+      );
+      const answered = messages.flatMap((m) => (m.role === "tool" ? [m.tool_call_id] : []));
+      assert.deepEqual(answered, calls);
+    }
+  }));
+
+test("folding stops once the conversation is short enough", () => {
+  const result = (id: string, n: number): ProviderMessage[] => [
+    { role: "assistant", content: "", tool_calls: [{ id, name: "query", arguments: "{}" }] },
+    {
+      role: "tool",
+      tool_call_id: id,
+      content: JSON.stringify({ run_id: id, text: "数".repeat(n) }),
+    },
+  ];
+  const turns = [
+    { turnId: 1, messages: [...result("a", 1000), ...result("b", 1000)] },
+    { turnId: 2, messages: [...result("c", 1000), ...result("d", 1000)] },
+  ];
+  const at = weigh(turns.flatMap((t) => t.messages));
+  assert.deepEqual(fold(turns, at, { high: at, low: 0 }), { tokens: at, changed: new Set() });
+  const { tokens, changed } = fold(turns, at, { high: at - 1, low: at - 1500 });
+  assert.deepEqual([...changed], [turns[0]], "the oldest go first");
+  assert.equal(tokens, weigh(turns.flatMap((t) => t.messages)));
+  assert.match(turns[0]!.messages[1]!.content, /^（较早查询结果已折叠，run_id=a；/);
+  fold(turns, tokens, { high: 0, low: 0 });
+  assert.match(turns[1]!.messages[3]!.content, /数数/, "what the model has not read stays");
+});
+
+test("a publication after the directory was read is told once", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const { provider, requests } = scripted(Array.from({ length: 4 }, () => () => [say("好")]));
+    const agent = agentFor(service, db, provider);
+    const { session_id } = await ask(agent, analystA, "一");
+    await ask(agent, analystA, "二", session_id);
+    await publish(VINTAGE_2);
+    await ask(agent, analystA, "三", session_id);
+    await ask(agent, analystA, "四", session_id);
+    assert.deepEqual(
+      conversationOf(requests.at(-1)!)
+        .filter((m) => m.role === "user")
+        .map((m) => m.content.includes(VINTAGE_2)),
+      [false, false, true, false],
+    );
+  }));
+
+// ---------------------------------------------------------------------------------------------
+// The session gate
+
+test("one card out of reach locks the whole session, for its reader and for the model", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider, requests } = scripted([
+      () => [say("核对中"), at("2026-10", { present: false })],
+      () => [at("2026-11")],
+      () => [call("define_metric", DEFINITION)],
+      () => [say("机密结论")],
+      () => [say("好")],
+    ]);
+    const agent = agentFor(service, db, provider);
     const first = await ask(agent, analystA, "分析并保存");
     const { session_id } = first;
     const [proposal] = first.proposals!;
     assert.equal(proposal?.status, "pending");
-    await ask(agent, analystA, "继续推断", session_id);
+    await ask(agent, analystA, "继续", session_id);
 
-    db.prepare(REVOKE_RUN).run(first.evidence![0]!.run_id);
-    const { turns } = (await agent.getSession(analystA, session_id))!;
-    for (const turn of [turns[1]!, turns[3]!]) {
-      assert.equal(turn.redacted, true);
-      assert.deepEqual(
-        [turn.brief, turn.trace, turn.evidence, turn.proposals, turn.followups],
-        [[], [], [], [], undefined],
-      );
-      assert.ok(turn.cards.every((c) => c.unavailable));
-    }
-    assert.doesNotMatch(JSON.stringify(turns), /机密|核对中|自定义/);
-    await assert.rejects(
-      agent.executeProposal(analystA, proposal!.id),
-      refusal("FORBIDDEN", 403),
-      "what cannot be read cannot be confirmed",
+    const hidden = db.prepare("SELECT run_id FROM kernel_agent_turn_run WHERE presented = 0").get();
+    const { run_id } = hidden as { run_id: string };
+    assert.notEqual(run_id, runsOf(first)[0]);
+    db.prepare(REVOKE_RUN).run(run_id);
+    const { turns, locked, locked_reason } = (await agent.getSession(analystA, session_id))!;
+    assert.deepEqual([turns, locked], [[], true]);
+    assert.equal(locked_reason, "权限或治理策略已变更，该历史对话已锁定，请开启新对话");
+    assert.deepEqual(
+      (await collect(agent.follow(analystA, first.id))).map((e) => e.type),
+      ["done"],
     );
-    await ask(agent, analystA, "还有什么", session_id);
-    assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /机密|核对中|自定义|继续推断/);
+    const forbidden = refusal("FORBIDDEN", 403);
+    await assert.rejects(ask(agent, analystA, "还有什么", session_id), forbidden);
+    await assert.rejects(agent.executeProposal(analystA, proposal!.id), forbidden);
+    await assert.rejects(agent.dismissProposal(analystA, proposal!.id), forbidden);
+    assert.equal(requests.length, 5);
+    assert.equal(await agent.deleteSession(analystA, session_id), true);
   }));
 
 test("a reply without text or cut short fails instead of passing for an answer", () =>
@@ -305,7 +348,7 @@ test("a reply without text or cut short fails instead of passing for an answer",
     const empty = await ask(agent, analystA, "在职人数");
     assert.deepEqual(
       [empty.status, empty.error?.code, shape(empty)],
-      ["failed", "EMPTY_REPLY", ["E1"]],
+      ["failed", "EMPTY_REPLY", ["card"]],
     );
     const cut = await ask(agent, analystA, "展开", empty.session_id);
     assert.deepEqual(
@@ -362,7 +405,7 @@ test("a write becomes a proposal its user carries out once, on their own record"
     assert.equal(done[0]!.status, "executed");
     assert.deepEqual(Object.keys(done[0]!.result!).sort(), ["metric_id", "version"]);
     assert.equal(count(db, "kernel_unit"), before + 1);
-    assert.throws(() => agent.dismissProposal(analystA, id), refusal("CONFLICT", 409));
+    await assert.rejects(agent.dismissProposal(analystA, id), refusal("CONFLICT", 409));
 
     const written = db
       .prepare("SELECT user_id, channel, outcome FROM kernel_audit_log WHERE proposal_id = ?")
@@ -460,8 +503,8 @@ test("a dismissed proposal stays dismissed, and the model is told so", () =>
     const agent = agentFor(service, db, provider);
     const { proposals, session_id } = await ask(agent, analystA, "存成指标");
     const { id } = proposals![0]!;
-    assert.throws(() => agent.dismissProposal(viewerB, id), refusal("NOT_FOUND", 404));
-    assert.equal(agent.dismissProposal(analystA, id).status, "dismissed");
+    await assert.rejects(agent.dismissProposal(viewerB, id), refusal("NOT_FOUND", 404));
+    assert.equal((await agent.dismissProposal(analystA, id)).status, "dismissed");
     await assert.rejects(agent.executeProposal(analystA, id), refusal("CONFLICT", 409));
     await ask(agent, analystA, "换个分析", session_id);
     const told = requests.at(-1)!.messages.at(-1)!.content;
@@ -554,14 +597,6 @@ test("the card a pending proposal saves outlives run cleanup", () =>
 // ---------------------------------------------------------------------------------------------
 // Questions to the user
 
-const QUESTION = {
-  question: "按哪个口径统计离职率？",
-  options: [
-    { label: "主动离职", prompt: "按主动离职口径统计离职率" },
-    { label: "全部离职", prompt: "按全部离职口径统计离职率" },
-  ],
-};
-
 test("a question of its own ends the turn and waits for the user", () =>
   withKernel(async ({ service, db }) => {
     const { provider, requests } = scripted([
@@ -578,10 +613,10 @@ test("a question of its own ends the turn and waits for the user", () =>
     );
     const { turn } = ofType(events, "snapshot")[0]!;
     assert.equal(turn.status, "completed");
-    assert.deepEqual(turn.brief, [{ kind: "clarification", ...QUESTION }]);
+    assert.deepEqual([shape(turn), turn.clarification], [["clarification"], QUESTION]);
     assert.equal(requests.length, 1);
     await ask(agent, analystA, QUESTION.options[0]!.prompt, session_id);
-    assert.match(JSON.stringify(requests[1]!.messages), /已向用户追问：按哪个口径统计离职率/);
+    assert.match(JSON.stringify(requests[1]!.messages), /按哪个口径统计离职率/);
   }));
 
 test("a question beside other calls is put off until their results are read", () =>
@@ -589,14 +624,14 @@ test("a question beside other calls is put off until their results are read", ()
     const { provider } = scripted([
       () => [call("ask_user", QUESTION), at("2026-10")],
       ({ messages }) => {
-        const [asked, read] = messages
+        const [, asked, read] = messages
           .filter((m) => m.role === "tool")
           .map((m) => JSON.parse(m.content) as Record<string, unknown>);
         assert.deepEqual(asked, {
           ok: false,
           message: "`ask_user` 须单独调用，请先读取工具结果后再决定是否追问",
         });
-        assert.equal(read!.evidence_id, "E1");
+        assert.ok(read!.run_id);
         return [call("ask_user", { question: "选哪个？", options: [QUESTION.options[0]] })];
       },
       (request) => {
@@ -605,5 +640,5 @@ test("a question beside other calls is put off until their results are read", ()
       },
     ]);
     const turn = await ask(agentFor(service, db, provider), analystA, "离职率");
-    assert.deepEqual([turn.status, shape(turn)], ["completed", ["prose", "E1"]]);
+    assert.deepEqual([turn.status, shape(turn)], ["completed", ["card", "prose"]]);
   }));

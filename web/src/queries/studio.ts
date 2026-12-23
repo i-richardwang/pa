@@ -21,6 +21,7 @@ import {
   exportCsvFn,
   getAgentSessionFn,
   getCardFn,
+  getShownCardFn,
   getOrgDirectoryFn,
   getStudioContextFn,
   listSourcesFn,
@@ -95,6 +96,14 @@ export function agentSessionQueryOptions(id: string) {
     queryFn: ({ signal }) => getAgentSessionFn({ data: { id }, signal }),
     staleTime: 0,
     gcTime: 0,
+  });
+}
+
+/** A card a conversation names, opened under the reader's own permissions. */
+export function shownCardQueryOptions(runId: string) {
+  return queryOptions({
+    queryKey: queryKeys.shownCards.detail(runId),
+    queryFn: ({ signal }) => getShownCardFn({ data: { run_id: runId }, signal }),
   });
 }
 

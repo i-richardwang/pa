@@ -204,7 +204,7 @@ describe("studio_model", () => {
     expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
   });
 
-  test("账本把手动打开的卡片与对话证据并成一列：按时间倒序，同一次运行只列一行并保留证据编号", () => {
+  test("账本把手动打开的卡片与对话中的卡片并成一列：按时间倒序，同一次运行只列一行并仍算对话中的", () => {
     const opened = (run_id: string, at: number) => ({
       at,
       card: {
@@ -214,27 +214,22 @@ describe("studio_model", () => {
         meta: { ...payload.meta, clock_points: ["2026-11"] },
       },
     });
-    const cited = (evidence_id: string, run_id: string, at: string) => ({
-      evidence_id,
+    const shown = (run_id: string, at: number) => ({
       run_id,
-      at,
-      title: `证据 ${run_id}`,
+      at: new Date(at).toISOString(),
+      title: `对话 ${run_id}`,
       trust_badge: "certified" as const,
       row_count: 1,
     });
     const items = studioLedger(
-      [opened("run_a", 1_000), opened("run_b", 3_000), opened("run_e1", 9_000)],
-      [
-        cited("E1", "run_e1", new Date(2_000).toISOString()),
-        cited("E2", "run_e2", new Date(4_000).toISOString()),
-        cited("E3", "run_e2", new Date(5_000).toISOString()),
-      ],
+      [opened("run_a", 1_000), opened("run_b", 3_000), opened("run_c", 9_000)],
+      [shown("run_c", 2_000), shown("run_d", 4_000)],
     );
-    expect(items.map((i) => [i.run_id, i.evidence_id, i.point, i.title])).toEqual([
-      ["run_e2", "E2", undefined, "证据 run_e2"],
-      ["run_b", undefined, "2026-11", "手动 run_b"],
-      ["run_e1", "E1", "2026-11", "手动 run_e1"],
-      ["run_a", undefined, "2026-11", "手动 run_a"],
+    expect(items.map((i) => [i.run_id, i.shown, i.point, i.title])).toEqual([
+      ["run_d", true, undefined, "对话 run_d"],
+      ["run_b", false, "2026-11", "手动 run_b"],
+      ["run_c", true, "2026-11", "手动 run_c"],
+      ["run_a", false, "2026-11", "手动 run_a"],
     ]);
   });
 
@@ -243,7 +238,6 @@ describe("studio_model", () => {
       [],
       [
         {
-          evidence_id: "E2",
           run_id: "attr_a",
           base_run_id: "run_a",
           title: "在职人数 · 归因拆解",
@@ -253,7 +247,7 @@ describe("studio_model", () => {
         },
       ],
     );
-    expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", evidence_id: "E2" });
+    expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", shown: true });
   });
 
   test("下一步分析对应一次重算：拆分、同环比与官方指标各改一项", () => {

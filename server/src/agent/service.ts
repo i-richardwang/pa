@@ -5,7 +5,6 @@ import type { ExecutionEnvelope } from "../kernel/execution.ts";
 import type { KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
 import {
-  type AgentEvent,
   type AgentProposal,
   type AgentSessionRecord,
   type AgentSessionView,
@@ -15,21 +14,19 @@ import {
 } from "../protocol/agent.ts";
 import type { BoardView } from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { CONTEXT_LIMITS, type ContextLimits, MENTION_KINDS, recall, weigh } from "./context.ts";
 import { chosenPieces } from "./crystallize.ts";
 import { AgentRequestError, isAccessRevoked, turnEnds } from "./errors.ts";
-import type { LiveEvent } from "./live_turn.ts";
-import { conversation, MENTION_KINDS, type PageContext } from "./prompt.ts";
 import type { AgentModelProvider } from "./provider.ts";
 import { TurnRun, type TurnRuntime } from "./runner.ts";
 import { AgentSessionStore, type StoredSession } from "./store.ts";
 import {
+  type AdmittedSession,
   type AgentContext,
-  agentCard,
-  historyOf,
-  type JudgedTurn,
-  judgeTurns,
+  admitSession,
+  SESSION_LOCKED,
+  sessionLocked,
   turnView,
-  unavailableCard,
 } from "./transcript.ts";
 
 const DEFAULT_AGENT_MAX_STEPS = 10;
@@ -70,6 +67,7 @@ export interface KernelAgentServiceOptions {
   /** The user as currently authorized. Without it a turn keeps the principal that started it. */
   resolvePrincipal?: (userId: string) => Promise<Principal>;
   maxSteps?: number;
+  limits?: ContextLimits;
   /** Turns that may run at once, for one user and for everyone. */
   concurrency?: { user: number; total: number };
   leaseMs?: number;
@@ -103,6 +101,7 @@ export class KernelAgentService {
       store: this.store,
       agentContext: options.agentContext,
       maxSteps: options.maxSteps ?? DEFAULT_AGENT_MAX_STEPS,
+      limits: options.limits ?? CONTEXT_LIMITS,
       leaseMs: options.leaseMs ?? LEASE_MS,
       heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
     };
@@ -124,51 +123,48 @@ export class KernelAgentService {
     const session = session_id ? this.store.find(userId, session_id) : undefined;
     if (session_id && !session) throw notFound("会话不存在或已删除");
     const live = await this.runtime.agentContext(principal);
+    const admitted = session && (await this.admit(userId, session, live));
     let prompt = message;
     if (handoff) {
-      const card = await agentCard(live, handoff.run_id);
-      if (card.unavailable || isAttribution(card.payload))
+      const card = await openCard(live, handoff.run_id);
+      if (!card || isAttribution(card))
         throw new AgentRequestError(409, "HANDOFF_UNAVAILABLE", "卡片不可用，请重新运行分析");
-      prompt += `\n\n${agentHandoffPrompt(agentHandoff(card.payload))}`;
+      prompt += `\n\n${agentHandoffPrompt(agentHandoff(card))}`;
     }
-    const viewed = context.run_id ? await agentCard(live, context.run_id) : undefined;
-    const page: PageContext = {
-      ...context,
-      ...(viewed?.unavailable === false && {
-        card: { run_id: viewed.run_id, title: viewed.payload.title },
-      }),
-    };
-    const turns = session ? await judgeTurns(this.store, userId, session, live) : [];
-    const { messages, ids } = conversation(historyOf(turns, live), prompt);
-    const recalled = turns.filter((t) => ids.includes(t.turn.id));
+    const viewed = context.run_id ? await openCard(live, context.run_id) : undefined;
 
     const viewerJson = JSON.stringify(live.viewer);
-    const { receipt, started } = this.store.begin({
+    const { receipt, questionId } = this.store.begin({
       userId,
       title: sessionTitle(message),
-      sessionId: session_id,
+      session,
       message,
       viewerJson,
-      contextTurnIds: ids,
-      cardIds: [handoff?.run_id, page.card?.run_id].filter((card) => card !== undefined),
+      cardIds: [handoff?.run_id, viewed?.run_id].filter((card) => card !== undefined),
       idempotencyKey: idempotency_key,
       leaseMs: this.runtime.leaseMs,
       limits: this.concurrency,
     });
-    if (!started) return receipt;
+    if (questionId === undefined) return receipt;
+    const { turns = [], proposals = [] } = admitted ?? {};
+    const history = turns.map(recall);
+    const last = turns.at(-1);
     const run = new TurnRun(this.runtime, {
       turnId: receipt.turn_id,
       userId,
       principal: () => this.current(principal),
       viewerJson,
-      history: messages,
-      evidence: new Map(
-        recalled.flatMap(({ turn }) =>
-          turn.references.flatMap((r) => (r.evidence_id ? [[r.evidence_id, r.card_id]] : [])),
-        ),
+      history,
+      tokens: last?.context_tokens ?? history.reduce((n, t) => n + weigh(t.messages), 0),
+      questionId,
+      prompt,
+      page: {
+        ...context,
+        ...(viewed && { card: { run_id: viewed.run_id, title: viewed.title } }),
+      },
+      proposals: proposals.filter(
+        (p) => !p.resolved_at || p.resolved_at >= (last?.created_at ?? ""),
       ),
-      page,
-      proposals: recalled.flatMap((t) => t.proposals),
     });
     this.running.set(receipt.turn_id, run);
     void run.finished.then(() => this.running.delete(receipt.turn_id));
@@ -205,59 +201,27 @@ export class KernelAgentService {
     signal?: AbortSignal,
   ): AsyncGenerator<AgentStreamEvent> {
     const run = this.running.get(turn_id);
-    if (run) yield* this.delivered(principal, run, afterSeq, signal);
+    if (run && (await this.readable(principal, session_id)))
+      for await (const { seq, event } of run.live.follow(afterSeq, signal)) yield { ...event, seq };
     if (signal?.aborted) return;
-    let reader: Principal;
-    try {
-      reader = await this.current(principal);
-    } catch (error) {
-      if (isAccessRevoked(error)) return;
-      throw error;
-    }
-    const live = await this.runtime.agentContext(reader);
-    const turns = await this.judged(reader, session_id, live);
-    const judged = turns.find((t) => t.turn.id === turn_id);
-    if (!judged) return;
-    yield { type: "snapshot", turn: turnView(judged, live, judged === turns.at(-1)) };
-    const { clean, turn } = judged;
-    if (turn.status !== "running")
-      yield {
-        type: "done",
-        session_id,
-        run_ids: clean ? turn.references.map((r) => r.card_id) : [],
-      };
+    const readable = await this.readable(principal, session_id);
+    const turn = readable?.session.turns.find((t) => t.id === turn_id);
+    if (readable && turn)
+      yield { type: "snapshot", turn: turnView(turn, readable.session, readable.live) };
+    // The reader of a locked session learns so by reopening it.
+    if (turn?.status !== "running") yield { type: "done", session_id };
   }
 
-  /** The events of a running turn, its cards resolved for the reader as they go out. */
-  private async *delivered(
-    principal: Principal,
-    run: TurnRun,
-    afterSeq: number,
-    signal?: AbortSignal,
-  ): AsyncGenerator<AgentStreamEvent> {
-    let reader: Principal;
-    try {
-      reader = await this.current(principal);
-    } catch (error) {
-      if (isAccessRevoked(error)) return;
-      throw error;
-    }
-    const { covers } = await this.runtime.agentContext(reader);
-    if (!covers(run.viewerJson)) return;
-    for await (const { seq, event } of run.live.follow(afterSeq, signal)) {
-      yield { ...(await this.shown(principal, event)), seq };
-    }
-  }
-
-  private async shown(principal: Principal, event: LiveEvent): Promise<AgentEvent> {
-    if (event.type !== "exhibit") return event;
-    const { type, evidence_id, run_id } = event;
+  /** A session as its user, authorized anew, may read it; undefined when they may not. */
+  private async readable(principal: Principal, sessionId: string) {
     try {
       const live = await this.runtime.agentContext(await this.current(principal));
-      return { type, evidence_id, card: await agentCard(live, run_id) };
+      const stored = this.store.find(principal.userId, sessionId);
+      const session = stored && (await admitSession(this.store, principal.userId, stored, live));
+      return session && { session, live };
     } catch (error) {
-      if (!isAccessRevoked(error)) throw error;
-      return { type, evidence_id, card: unavailableCard(run_id) };
+      if (isAccessRevoked(error)) return undefined;
+      throw error;
     }
   }
 
@@ -285,24 +249,27 @@ export class KernelAgentService {
     return this.store.list(principal.userId);
   }
 
-  private async judged(
-    principal: Principal,
-    sessionId: string,
+  /** The session as its user may read it now, or a refusal of whatever was asked of it. */
+  private async admit(
+    userId: string,
+    session: StoredSession,
     live: AgentContext,
-  ): Promise<JudgedTurn[]> {
-    const session: StoredSession | undefined = this.store.find(principal.userId, sessionId);
-    return session ? judgeTurns(this.store, principal.userId, session, live) : [];
+  ): Promise<AdmittedSession> {
+    const admitted = await admitSession(this.store, userId, session, live);
+    if (!admitted) throw sessionLocked();
+    return admitted;
   }
 
-  /** Reopens a session, re-rendering every referenced card and redacting tainted history. */
+  /** Reopens a session; one its user may no longer read in full comes back locked and empty. */
   async getSession(principal: Principal, sessionId: string): Promise<AgentSessionView | undefined> {
     this.reclaim();
     const session = this.store.find(principal.userId, sessionId);
     if (!session) return undefined;
     const { viewer_json: _, ...record } = session;
     const live = await this.runtime.agentContext(principal);
-    const turns = await judgeTurns(this.store, principal.userId, session, live);
-    return { ...record, turns: turns.map((t) => turnView(t, live, t === turns.at(-1))) };
+    const admitted = await admitSession(this.store, principal.userId, session, live);
+    if (!admitted) return { ...record, turns: [], locked: true, locked_reason: SESSION_LOCKED };
+    return { ...record, turns: admitted.turns.map((t) => turnView(t, admitted, live)) };
   }
 
   async deleteSession(principal: Principal, sessionId: string): Promise<boolean> {
@@ -324,15 +291,11 @@ export class KernelAgentService {
     envelope: { signal?: AbortSignal } = {},
   ): Promise<AgentProposal> {
     const { userId } = principal;
-    const { proposal, sessionId } = this.proposal(principal, proposalId);
-    const live = await this.runtime.agentContext(principal);
-    const turn = (await this.judged(principal, sessionId, live)).find(
-      (t) => t.turn.id === proposal.turn_id,
-    );
+    const proposal = await this.proposal(principal, proposalId);
     const tool = this.runtime.surface
       .modelToolsFor(principal)
       .find((t) => t.name === proposal.tool);
-    if (!turn?.clean || !tool)
+    if (!tool)
       throw new AgentRequestError(403, "FORBIDDEN", "当前账号权限或治理策略已变更，无法执行该提案");
     const input = { ...proposal.input, ...overrides };
     if (tool.classifyEffect(input) !== proposal.effect)
@@ -364,23 +327,27 @@ export class KernelAgentService {
     const parsed = crystallizeBriefInput.safeParse(rawInput);
     if (!parsed.success) throw new AgentRequestError(400, "VALIDATION_ERROR", "看板请求格式不正确");
     const { session_id, items, ...board } = parsed.data;
+    const session = this.store.find(principal.userId, session_id);
+    if (!session) throw notFound("会话不存在或已删除");
     const live = await this.runtime.agentContext(principal);
-    const turns = await this.judged(principal, session_id, live);
-    const pieces = chosenPieces(turns, items, live);
+    const admitted = await this.admit(principal.userId, session, live);
+    const pieces = chosenPieces(admitted, items, live.publication_version);
     return this.writeBoard(principal, { ...board, pieces }, envelope);
   }
 
-  dismissProposal(principal: Principal, proposalId: string): AgentProposal {
-    this.proposal(principal, proposalId);
+  async dismissProposal(principal: Principal, proposalId: string): Promise<AgentProposal> {
+    await this.proposal(principal, proposalId);
     const dismissed = this.store.takeProposal(principal.userId, proposalId, "dismissed");
     if (!dismissed) throw proposalTaken();
     return dismissed;
   }
 
-  private proposal(principal: Principal, proposalId: string) {
+  private async proposal(principal: Principal, proposalId: string): Promise<AgentProposal> {
     const found = this.store.findProposal(principal.userId, proposalId);
-    if (!found) throw notFound("提案不存在或已删除");
-    return found;
+    const session = found && this.store.find(principal.userId, found.sessionId);
+    if (!session) throw notFound("提案不存在或已删除");
+    await this.admit(principal.userId, session, await this.runtime.agentContext(principal));
+    return found.proposal;
   }
 
   /** Ends every turn this process runs, for the database to close after them. */
@@ -390,6 +357,12 @@ export class KernelAgentService {
     await Promise.all(runs.map((run) => run.finished));
   }
 }
+
+const openCard = (live: AgentContext, runId: string) =>
+  live.resolveCard(runId).then(
+    ({ payload }) => payload,
+    () => undefined,
+  );
 
 const proposalTaken = () =>
   new AgentRequestError(409, "CONFLICT", "该提案已处理或正在执行，请刷新后查看");

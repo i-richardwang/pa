@@ -39,12 +39,14 @@ export interface ProviderRequest {
 }
 
 /**
- * Text streams as it arrives; each tool call is emitted once, complete, after it. `truncated` ends
- * a step the model could not finish within its output limit. What the model reasons is not passed on.
+ * Text streams as it arrives; each tool call is emitted once, complete, after it. `usage` tells how
+ * long the endpoint found the request, when it says so. `truncated` ends a step the model could not
+ * finish within its output limit. What the model reasons is not passed on.
  */
 export type ProviderEvent =
   | { type: "text_delta"; delta: string }
   | { type: "tool_call"; call: ProviderToolCall }
+  | { type: "usage"; inputTokens: number }
   | { type: "truncated" };
 
 /** A chat model the built-in agent drives; one call streams one assistant step. */
@@ -178,6 +180,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
     name: PROVIDER_NAME,
     baseURL: config.baseUrl,
     apiKey: config.apiKey,
+    includeUsage: true,
     ...(config.fetch && { fetch: config.fetch }),
   }).chatModel(config.model);
   return {
@@ -221,7 +224,10 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
             });
           else if (part.type === "error") throw part.error;
           else if (part.type === "abort") throw part.reason;
-          else if (part.type === "finish" && part.finishReason === "length") {
+          else if (part.type === "finish") {
+            const { inputTokens } = part.totalUsage;
+            if (inputTokens) yield { type: "usage", inputTokens };
+            if (part.finishReason !== "length") continue;
             yield { type: "truncated" };
             return;
           }

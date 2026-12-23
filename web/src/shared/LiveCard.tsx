@@ -1,5 +1,5 @@
 import { type CrystalAgentHandoff, type CrystalBoxPayload, cardContext } from "@pa/kernel/protocol";
-import { type CardHighlightCell, type CardHost, CrystalBoxCard } from "@pa/result-view";
+import { type CardHost, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { copyText } from "#/lib/clipboard";
@@ -38,7 +38,6 @@ export function LiveCard({
   tools,
   expanded,
   onExpandedChange,
-  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   /** Shows the card an edit produced. */
@@ -54,7 +53,6 @@ export function LiveCard({
   tools?: HTMLElement | null;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
-  highlightedCell?: CardHighlightCell;
 }): ReactElement {
   // A tile reads its catalog only once its controls are asked for.
   const editable = controls ?? (variant !== "tile" || !!expanded);
@@ -150,7 +148,6 @@ export function LiveCard({
         controls={controls}
         tools={tools}
         expanded={expanded}
-        highlightedCell={highlightedCell}
         host={host}
         onExpandedChange={onExpandedChange}
         payload={payload}

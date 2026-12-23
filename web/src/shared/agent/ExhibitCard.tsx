@@ -1,32 +1,28 @@
 import {
   type AttributionPayload,
-  type CardPayload,
   type CrystalBoxPayload,
   dotted,
   isAttribution,
   type QueryComparisonKind,
 } from "@pa/kernel/protocol";
-import type { AgentCard } from "@pa/server/console-protocol";
+import type { TurnCard } from "@pa/server/console-protocol";
 import {
   AttributionPanel,
-  type CardHighlightCell,
   clockSummary,
+  LoadingMark,
   tableColumns,
   TileCaliber,
   TRUST,
 } from "@pa/result-view";
+import { useQuery } from "@tanstack/react-query";
 import { LockKeyholeIcon, Maximize2Icon } from "lucide-react";
-import { memo, type ReactElement, type ReactNode, useState } from "react";
-import { cn } from "#/lib/cn";
+import { type ReactElement, type ReactNode, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { useRerunCardMutation } from "#/queries";
+import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { LiveCard } from "#/shared/LiveCard";
+import { LoadFailure } from "#/shared/LoadFailure";
 import { Button } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
-import { EVIDENCE_MARK } from "./EvidenceBadge";
-import { describeCell, useEvidenceLink } from "./evidence_link";
-
-type Shown = Extract<AgentCard, { unavailable: false }>;
 
 const COMPARED: Record<QueryComparisonKind, string> = {
   yoy: "同比",
@@ -51,13 +47,7 @@ function sliceSummary(payload: CrystalBoxPayload): string {
   ]);
 }
 
-/** The evidence of this exhibit while the prose, or a click in it, singles it out. */
-function useSingledOut(evidenceId: string) {
-  const { active } = useEvidenceLink();
-  return active?.evidence_id === evidenceId ? active : undefined;
-}
-
-/** Leaves the brief for the card. */
+/** Leaves the answer for the card. */
 function OpenCardButton({
   label,
   hint,
@@ -74,67 +64,37 @@ function OpenCardButton({
   );
 }
 
-/** What every exhibit is framed in: the id prose cites it by, and the marks of being cited. */
+/** What every exhibit is framed in, also while its card is on the way. */
 function ExhibitFrame({
-  evidenceId,
-  payload,
+  card: { run_id, title },
   subtitle,
   actions,
   footer,
   children,
 }: {
-  evidenceId: string;
-  payload: CardPayload;
+  card: TurnCard;
   subtitle?: string;
-  actions: ReactNode;
-  footer: ReactNode;
+  actions?: ReactNode;
+  footer?: ReactNode;
   children: ReactNode;
 }): ReactElement {
-  const { release, cited } = useEvidenceLink();
-  const singled = useSingledOut(evidenceId);
-  const highlighted = singled !== undefined;
-  const place = singled?.cell && describeCell(payload, singled.cell);
   return (
     <section
-      aria-label={`证据 ${evidenceId} · ${payload.title}`}
-      className={cn(
-        "group/exhibit flex min-w-0 scroll-my-6 flex-col rounded-xl border border-trans-10 bg-surface-primary outline-none transition-shadow",
-        highlighted && "border-interactive-base shadow-focus-glow",
-      )}
-      data-exhibit={evidenceId}
-      data-highlighted={highlighted || undefined}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) release();
-      }}
-      tabIndex={-1}
+      aria-label={`卡片 · ${title}`}
+      className="group/exhibit flex min-w-0 flex-col rounded-xl border border-trans-10 bg-surface-primary"
+      data-exhibit={run_id}
     >
       <header className="px-4 pt-3 pb-2">
         <div className="flex items-start gap-2">
           <h3
             className="min-w-0 truncate font-medium text-primary text-sm leading-5 pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal"
-            title={payload.title}
+            title={title}
           >
-            {payload.title}
+            {title}
           </h3>
-          {highlighted || cited(evidenceId) ? (
-            <span
-              className={cn(
-                "mt-0.5",
-                EVIDENCE_MARK,
-                highlighted && "bg-blue-weaker text-blue-strong",
-              )}
-            >
-              {evidenceId}
-            </span>
-          ) : null}
           <div className="relative -mr-2 ml-auto flex h-5 shrink-0 items-center">{actions}</div>
         </div>
-        {/* The place of a cited figure takes the line of the slice, so that nothing moves. */}
-        {place ? (
-          <p className="truncate text-2xs text-blue-strong leading-5" data-bound-cell>
-            {place}
-          </p>
-        ) : subtitle ? (
+        {subtitle ? (
           <p
             className="truncate text-2xs text-secondary leading-5 tabular-nums"
             data-exhibit-slice
@@ -154,47 +114,13 @@ function ExhibitFrame({
   );
 }
 
-/** Apart from its frame, so that singling evidence out does not lay the card out again. */
-const ExhibitView = memo(function ExhibitView({
-  payload,
-  host,
-  highlightedCell,
-  tools,
-  expanded,
-  onExpandedChange,
-}: {
-  payload: CrystalBoxPayload;
-  host: BriefHost;
-  /** Where the card shows its own switches. */
-  tools: HTMLElement | null;
-  highlightedCell: CardHighlightCell | undefined;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-}): ReactElement {
-  return (
-    <LiveCard
-      controls={false}
-      expanded={expanded}
-      highlightedCell={highlightedCell}
-      onExpandedChange={onExpandedChange}
-      onPayloadChange={(next) => {
-        onExpandedChange(false);
-        host.inspect(next.run_id, next);
-      }}
-      payload={payload}
-      tools={tools}
-      variant="tile"
-    />
-  );
-});
-
 function QueryExhibit({
-  evidenceId,
+  card,
   payload,
   stale,
   host,
 }: {
-  evidenceId: string;
+  card: TurnCard;
   payload: CrystalBoxPayload;
   stale: boolean;
   host: BriefHost;
@@ -202,7 +128,6 @@ function QueryExhibit({
   const [expanded, setExpanded] = useState(false);
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const rerun = useRerunCardMutation();
-  const highlightedCell = useSingledOut(evidenceId)?.cell;
   const { run_id } = payload;
   return (
     <ExhibitFrame
@@ -239,7 +164,7 @@ function QueryExhibit({
           />
         </>
       }
-      evidenceId={evidenceId}
+      card={card}
       footer={
         stale ? (
           <>
@@ -266,17 +191,20 @@ function QueryExhibit({
           </>
         ) : null
       }
-      payload={payload}
       subtitle={sliceSummary(payload)}
     >
       <div className="flex max-h-96 min-w-0 flex-col overflow-auto px-4 pb-3">
-        <ExhibitView
+        <LiveCard
+          controls={false}
           expanded={expanded}
-          highlightedCell={highlightedCell}
-          host={host}
           onExpandedChange={setExpanded}
+          onPayloadChange={(next) => {
+            setExpanded(false);
+            host.inspect(next.run_id, next);
+          }}
           payload={payload}
           tools={tools}
+          variant="tile"
         />
       </div>
     </ExhibitFrame>
@@ -284,12 +212,12 @@ function QueryExhibit({
 }
 
 function AttributionExhibit({
-  evidenceId,
+  card,
   payload,
   stale,
   host,
 }: {
-  evidenceId: string;
+  card: TurnCard;
   payload: AttributionPayload;
   stale: boolean;
   host: BriefHost;
@@ -303,9 +231,8 @@ function AttributionExhibit({
           onClick={() => host.inspect(payload.base_run_id)}
         />
       }
-      evidenceId={evidenceId}
+      card={card}
       footer={stale ? "数据已更新，这里仍是当时的拆解。" : null}
-      payload={payload}
     >
       <div className="px-4 pt-1 pb-3">
         <AttributionPanel attribution={payload} />
@@ -315,20 +242,27 @@ function AttributionExhibit({
 }
 
 /**
- * A card the brief presents, as it was when the turn cited it. Nothing done to it changes it: every
- * edit opens the run it produced where cards are tuned.
+ * A card an answer shows, as it was in that turn. Nothing done to it changes it: every edit opens
+ * the run it produced where cards are tuned.
  */
-export function ExhibitCard({
-  card: { payload, stale_publication: stale = false },
-  ...exhibit
-}: {
-  evidenceId: string;
-  card: Shown;
-  host: BriefHost;
-}): ReactElement {
+export function ExhibitCard({ card, host }: { card: TurnCard; host: BriefHost }): ReactElement {
+  const { data, error, refetch } = useQuery(shownCardQueryOptions(card.run_id));
+  if (!data)
+    return (
+      <ExhibitFrame card={card}>
+        <div className="px-4 pb-4">
+          {error ? (
+            <LoadFailure error={error} retry={() => void refetch()} />
+          ) : (
+            <LoadingMark className="py-6" />
+          )}
+        </div>
+      </ExhibitFrame>
+    );
+  const { payload, stale } = data;
   return isAttribution(payload) ? (
-    <AttributionExhibit {...exhibit} payload={payload} stale={stale} />
+    <AttributionExhibit card={card} host={host} payload={payload} stale={stale} />
   ) : (
-    <QueryExhibit {...exhibit} payload={payload} stale={stale} />
+    <QueryExhibit card={card} host={host} payload={payload} stale={stale} />
   );
 }
