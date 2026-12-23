@@ -27,7 +27,7 @@ const compared = (payload: CrystalBoxPayload): QueryComparison => {
   return payload.comparison;
 };
 
-test("编辑卡片时省略 compare_to 沿用同比、环比与官方基线，null 才取消对比", () =>
+test("编辑卡片时省略 compare_to 沿用同比、环比与官方指标，null 才取消对比", () =>
   withKernel(async ({ service }) => {
     const rerun = async (run_id: string, edit: Record<string, unknown>) =>
       ok(await service.queries.rerunCard(admin, { run_id, ...edit }));

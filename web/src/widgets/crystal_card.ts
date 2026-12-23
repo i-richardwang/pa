@@ -1,9 +1,10 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import {
   type CardHostContext,
+  type CardPayload,
+  CardPayloadSchema,
   type CrystalAgentHandoff,
-  type CrystalBoxPayload,
-  CrystalBoxPayloadSchema,
+  isAttribution,
 } from "@pa/kernel/protocol";
 import type { CardHost, ViewEditPatch } from "@pa/result-view";
 import { createRequestCoordinator, isAbortError } from "#/lib/request_coordinator";
@@ -13,12 +14,14 @@ import {
   type CrystalActionHost,
   crystalToolError,
   type Delivered,
+  deliverAttribution,
   deliverBaseline,
   deliverCard,
   deliverCsv,
   deliverDimensionValues,
   extractErrorMessage,
   handOffToAgent,
+  refusesCard,
   saveCsv,
   widgetContextFrom,
   widgetTokenFrom,
@@ -31,12 +34,12 @@ import {
   toggleFullscreen,
 } from "./host_shell.ts";
 
-export const SILENT_STATUS = "中间查询已完成（静默模式，未展开卡片）";
+export const SILENT_STATUS = "已完成一步中间查询，结果供回答使用";
 export const WAITING_STATUS = "等待分析结果…";
 export const EXPORTING_NOTICE = "正在导出 CSV…";
 
 type CrystalWidgetState = HostShellState & {
-  payload: CrystalBoxPayload | null;
+  payload: CardPayload | null;
   context: CardHostContext | null;
   /** Authorizes the app tools for the card on screen; without it the card is read-only. */
   widgetToken: string | null;
@@ -93,7 +96,10 @@ export function createCrystalCard(
     show({ payload: null, error: message, status: message });
   }
 
-  /** Calls an app tool for the card on screen; a failed delivery rejects with its message. */
+  /**
+   * Calls an app tool for the card on screen, or for the one behind the attribution on screen; a
+   * failed delivery rejects with its message.
+   */
   async function callCardTool<T>(
     name: string,
     deliver: (result: Awaited<ReturnType<App["callServerTool"]>>) => Delivered<T>,
@@ -102,43 +108,69 @@ export function createCrystalCard(
   ): Promise<T> {
     const { payload, widgetToken } = store.get();
     if (!payload || !widgetToken || !onScreen) throw new Error("卡片已不在当前页面。");
+    const cardId = isAttribution(payload) ? payload.base_run_id : payload.run_id;
     const result = await app.callServerTool(
-      { name, arguments: cardArguments(payload.run_id, widgetToken, extra) },
+      { name, arguments: cardArguments(cardId, widgetToken, extra) },
       { signal: AbortSignal.any([signal, onScreen.signal]) },
     );
     const delivered = deliver(result);
-    if (!delivered.ok) throw new Error(delivered.error);
-    return delivered.value;
+    if (delivered.ok) return delivered.value;
+    // A refused card stays readable, and says why it can do nothing more for as long as it is shown.
+    if (refusesCard(result)) store.set({ widgetToken: null, actionError: delivered.error });
+    throw new Error(delivered.error);
   }
 
-  async function rerunCard(patch: ViewEditPatch): Promise<void> {
+  /** Puts what `ask` answers on screen in place of what is there, which stays until then. */
+  async function replace(
+    ask: (signal: AbortSignal) => Promise<Parameters<typeof show>[0]>,
+    failure: string,
+  ): Promise<void> {
     const handle = reruns.begin();
     if (!handle) return;
     store.set({ busy: true, actionError: null, actionNotice: null });
     try {
-      const next = await callCardTool(
-        "rerun_card",
-        (result) => {
-          const card = deliverCard(result);
-          return card.ok
-            ? {
-                ok: true,
-                value: {
-                  payload: card.value,
-                  context: widgetContextFrom(result),
-                  widgetToken: widgetTokenFrom(result),
-                },
-              }
-            : card;
-        },
-        handle.signal,
-        { ...patch },
-      );
+      const next = await ask(handle.signal);
       if (reruns.isCurrent(handle)) show(next);
     } catch (error) {
       if (isAbortError(error, handle.signal) || !reruns.isCurrent(handle)) return;
-      store.set({ busy: false, actionError: extractErrorMessage(error, "无法按新条件重算卡片。") });
+      store.set({ busy: false, actionError: extractErrorMessage(error, failure) });
     }
+  }
+
+  const rerunCard = (patch: ViewEditPatch) =>
+    replace(
+      (signal) =>
+        callCardTool(
+          "rerun_card",
+          (result) => {
+            const card = deliverCard(result);
+            return card.ok
+              ? {
+                  ok: true,
+                  value: {
+                    payload: card.value,
+                    context: widgetContextFrom(result),
+                    widgetToken: widgetTokenFrom(result),
+                  },
+                }
+              : card;
+          },
+          signal,
+          { ...patch },
+        ),
+      "无法按新条件重算卡片。",
+    );
+
+  const explain = ({ measure }: { measure?: string }, signal: AbortSignal) =>
+    callCardTool("explain_card", deliverAttribution, signal, { measure });
+
+  /** Breaks down another measure of the card behind the attribution on screen. */
+  function explainMeasure(measure: string): void {
+    const { context, widgetToken } = store.get();
+    void replace(
+      async (signal) => ({ payload: await explain({ measure }, signal), context, widgetToken }),
+      "无法完成归因拆解。",
+    );
   }
 
   async function exportCsv(): Promise<void> {
@@ -154,7 +186,7 @@ export function createCrystalCard(
           actionNotice:
             delivery === "host"
               ? `已导出 ${csv.filename}`
-              : "已请求浏览器下载，若沙盒拦截请在 PA Web 控制台导出。",
+              : "已开始下载；没收到可到 PA Web 控制台导出",
         });
     } catch (error) {
       if (isAbortError(error, handle.signal) || !exports.isCurrent(handle)) return;
@@ -173,8 +205,7 @@ export function createCrystalCard(
       const outcome = await handOffToAgent(app, handoff, copyText);
       if (!handoffs.isCurrent(handle)) return;
       store.set({
-        actionNotice:
-          outcome === "sent" ? "已将卡片上下文发送到对话" : "已复制调整上下文，可粘贴到对话中继续",
+        actionNotice: outcome === "sent" ? "已发送到对话" : "已复制，粘贴到对话中即可继续",
       });
     } catch (error) {
       if (!handoffs.isCurrent(handle)) return;
@@ -205,8 +236,8 @@ export function createCrystalCard(
       if (params.isError) return fail(crystalToolError(params, "无法读取分析结果。"));
       if (params._meta?.suppressed_card === true)
         return show({ payload: null, error: null, status: SILENT_STATUS });
-      const parsed = CrystalBoxPayloadSchema.safeParse(params._meta?.payload);
-      if (!parsed.success) return fail("分析结果的数据格式无效。");
+      const parsed = CardPayloadSchema.safeParse(params._meta?.payload);
+      if (!parsed.success) return fail("分析结果无法显示。");
       show({
         payload: parsed.data,
         context: widgetContextFrom(params),
@@ -224,7 +255,7 @@ export function createCrystalCard(
         status: "分析已取消。",
         ...(current.payload && {
           actionError: null,
-          actionNotice: "分析已取消，当前仍是上一次的结果。",
+          actionNotice: "分析已取消，当前仍是上一次的结果",
         }),
       }));
     },
@@ -246,13 +277,14 @@ export function createCrystalCard(
             .values,
         compareBaseline: (signal: AbortSignal) =>
           callCardTool("compare_baseline", deliverBaseline, signal),
+        explain,
         exportCsv: () => void exportCsv(),
       }),
       busy: state.busy,
       feedback: {
         error: state.actionError,
         notice: state.actionNotice,
-        dismiss: () => store.set({ actionError: null }),
+        dismiss: state.widgetToken === null ? undefined : () => store.set({ actionError: null }),
       },
       dimensions: context?.dimensions,
       orgHierarchy: context?.org_hierarchy,
@@ -268,5 +300,5 @@ export function createCrystalCard(
     };
   }
 
-  return { store, lifecycle, host };
+  return { store, lifecycle, host, explainMeasure };
 }

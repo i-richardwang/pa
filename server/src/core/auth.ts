@@ -234,6 +234,8 @@ export function createAuthentication(
     return resolveId(v.key.referenceId);
   }
   return {
+    /** The account as authorized now; rejects one that was removed or suspended. */
+    resolvePrincipal: (userId: string): Promise<Principal> => resolveId(userId),
     async session(headers: Headers) {
       return resolveId(auth ? (await auth.api.getSession({ headers }))?.user.id : undefined);
     },

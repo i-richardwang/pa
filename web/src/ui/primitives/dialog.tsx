@@ -17,7 +17,10 @@ export function DialogClose(props: DialogPrimitive.Close.Props): React.ReactElem
 export const DIALOG_BACKDROP_CLASS =
   "fixed inset-0 z-50 bg-dimmer-color backdrop-grayscale transition-opacity duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0";
 
-export const OVERLAY_CLOSE_INSET_CLASS = "absolute end-2.5 top-2.5";
+export const OVERLAY_CLOSE_INSET_CLASS = "absolute end-2 top-2 md:end-3 md:top-3";
+
+export const OVERLAY_FOOTER_CLASS =
+  "flex shrink-0 flex-col-reverse gap-2 px-6 pt-1 pb-5 sm:flex-row sm:items-center sm:justify-end";
 
 export function OverlayCloseButton(props: React.ComponentProps<typeof Button>): React.ReactElement {
   return <Button size="icon" variant="tertiary" {...props} />;
@@ -38,12 +41,12 @@ export const dialogViewportVariants = cva(
 );
 
 export const dialogPopupVariants = cva(
-  "relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 origin-center flex-col rounded-3xl bg-surface-primary text-primary opacity-[calc(1-0.1*var(--nested-dialogs))] shadow-stage outline-none transition-[scale,opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0 sm:scale-[calc(1-0.1*var(--nested-dialogs))] sm:data-ending-style:translate-y-2.5 sm:data-starting-style:translate-y-2.5",
+  "relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 origin-center flex-col rounded-3xl bg-surface-primary text-primary ring-1 ring-trans-5 opacity-[calc(1-0.1*var(--nested-dialogs))] shadow-stage outline-none transition-[scale,opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0 sm:scale-[calc(1-0.1*var(--nested-dialogs))] sm:data-ending-style:translate-y-2.5 sm:data-starting-style:translate-y-2.5",
   {
     defaultVariants: { variant: "form" },
     variants: {
       variant: {
-        form: "max-w-lg max-sm:max-w-none max-sm:origin-bottom max-sm:rounded-none max-sm:border-t max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4",
+        form: "max-w-lg max-sm:max-w-none max-sm:origin-bottom max-sm:rounded-b-none max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4",
         fullscreen:
           "row-start-1 h-dvh max-h-dvh w-full rounded-none bg-app-background p-3 overflow-auto sm:p-6",
         stage:
@@ -103,10 +106,7 @@ export function DialogHeader({
 }: React.ComponentProps<"div">): React.ReactElement {
   return (
     <div
-      className={cn(
-        "flex h-14 shrink-0 items-center justify-center gap-2 border-b border-trans-10 px-12",
-        className,
-      )}
+      className={cn("flex min-h-14 shrink-0 items-center gap-2 py-2 pr-14 pl-6", className)}
       data-slot="dialog-header"
       {...props}
     >
@@ -122,8 +122,9 @@ export function DialogFooter({
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "flex flex-col-reverse gap-2 px-6 pt-4 pb-6 sm:flex-row sm:justify-end",
-      "has-[[data-slot=dialog-close]]:border-trans-10 has-[[data-slot=dialog-close]]:border-t has-[[data-slot=dialog-close]]:sm:justify-between",
+      OVERLAY_FOOTER_CLASS,
+      // A line sets it off from a panel that has more to scroll to.
+      "pt-3 [[data-overflow-y-end]~&]:shadow-[inset_0_0.5px_0_var(--color-trans-15)]",
       className,
     ),
     "data-slot": "dialog-footer",
@@ -142,7 +143,10 @@ export function DialogTitle({
 }: DialogPrimitive.Title.Props): React.ReactElement {
   return (
     <DialogPrimitive.Title
-      className={cn("min-w-0 truncate pb-0.5 font-book text-xs", className)}
+      className={cn(
+        "line-clamp-2 min-w-0 font-medium text-sm leading-5 [overflow-wrap:anywhere]",
+        className,
+      )}
       data-slot="dialog-title"
       {...props}
     />
@@ -155,7 +159,7 @@ export function DialogDescription({
 }: DialogPrimitive.Description.Props): React.ReactElement {
   return (
     <DialogPrimitive.Description
-      className={cn("text-secondary text-xs", className)}
+      className={cn("text-secondary text-xs leading-5", className)}
       data-slot="dialog-description"
       {...props}
     />
@@ -172,7 +176,7 @@ export function DialogPanel({
 }): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "px-6 pt-5 pb-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-footer])]:pb-5",
+      "px-6 pt-2 pb-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-footer])]:pb-3",
       className,
     ),
     "data-slot": "dialog-panel",

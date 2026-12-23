@@ -1,21 +1,22 @@
 import {
-  ArrowRightIcon,
-  BlocksIcon,
+  BookAIcon,
   BookmarkIcon,
+  ChartColumnIcon,
   FileCheckIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
-  LayoutGridIcon,
   PlusIcon,
   SettingsIcon,
+  SigmaIcon,
   UserIcon,
 } from "lucide-react";
 import type * as React from "react";
-import { SHELL_PATHS } from "./navigation.ts";
+import { NavIcon } from "./nav_icon.tsx";
+import { type NavEntry, SHELL_PATHS } from "./navigation.ts";
 
 export type PaletteItem =
-  | { kind: "action"; id: string; label: string; path?: string; keywords?: readonly string[] }
-  | { kind: "nav"; key: string; path: string; label: string }
+  | { kind: "action"; id: string; label: string; path?: string }
+  | ({ kind: "nav" } & Pick<NavEntry, "key" | "path" | "label" | "icon" | "keywords">)
   | { kind: "settings"; tab?: "account" | "keys"; label?: string }
   | { kind: "view"; id: string; title: string; description: string; domain?: string }
   | { kind: "personal" | "term"; id: string; title: string; description: string }
@@ -23,7 +24,7 @@ export type PaletteItem =
   | { kind: "board"; id: string; title: string; preset: "dashboard" | "report" }
   | { kind: "artifact"; id: string; title: string };
 
-type PaletteGroup = {
+export type PaletteGroup = {
   value: string;
   items: PaletteItem[];
 };
@@ -37,16 +38,18 @@ export type PaletteSources = {
   boards?: ReadonlyArray<{ id: string; title: string; preset: "dashboard" | "report" }> | null;
   artifacts?: ReadonlyArray<{ id: string; title: string }> | null;
   isLoading?: boolean;
+  /** Some list did not load, so finding nothing does not mean there is nothing. */
+  incomplete?: boolean;
 };
 
 export function itemText(item: PaletteItem): string {
   switch (item.kind) {
     case "action":
-      return item.keywords?.length ? `${item.label} ${item.keywords.join(" ")}` : item.label;
+      return item.label;
     case "nav":
-      return `${item.label} ${item.path}`;
+      return [item.label, item.key, ...(item.keywords ?? [])].join(" ");
     case "settings":
-      return item.label ?? (item.tab === "keys" ? "API 密钥 keys" : "账户设置");
+      return `${itemLabel(item)} ${item.tab === "keys" ? "key mcp 接入" : "账号 权限"}`;
     case "view":
       return `${item.title} ${item.id} ${item.domain ?? ""} ${item.description}`.trim();
     case "term":
@@ -65,7 +68,7 @@ export function itemLabel(item: PaletteItem): string {
     case "nav":
       return item.label;
     case "settings":
-      return item.label ?? (item.tab === "keys" ? "API 密钥" : "账户信息");
+      return item.label ?? (item.tab === "keys" ? "API 密钥" : "账户");
     case "view":
     case "term":
     case "personal":
@@ -99,17 +102,18 @@ export function itemIcon(item: PaletteItem): React.ReactElement {
     case "action":
       return <PlusIcon />;
     case "nav":
-      return <ArrowRightIcon />;
+      return <NavIcon name={item.icon} />;
     case "settings":
       if (item.tab === "keys") return <KeyRoundIcon />;
       if (item.tab === "account") return <UserIcon />;
       return <SettingsIcon />;
     case "view":
-      return <LayoutGridIcon />;
+      return <ChartColumnIcon />;
     case "term":
+      return <BookAIcon />;
     case "personal":
     case "unit":
-      return <BlocksIcon />;
+      return <SigmaIcon />;
     case "board":
       return item.preset === "report" ? <FileCheckIcon /> : <LayoutDashboardIcon />;
     case "artifact":
@@ -117,14 +121,13 @@ export function itemIcon(item: PaletteItem): React.ReactElement {
   }
 }
 
-export function itemHint(item: PaletteItem): string {
+/** What kind of object a result is; commands and pages name themselves. */
+export function itemHint(item: PaletteItem): string | null {
   switch (item.kind) {
     case "action":
-      return "快捷操作";
     case "nav":
-      return "页面";
     case "settings":
-      return "设置";
+      return null;
     case "view":
       return "官方视图";
     case "term":
@@ -165,7 +168,7 @@ export function paletteItemPath(item: PaletteItem): string | null {
 
 export function buildPaletteGroups(
   sources: PaletteSources | undefined,
-  navItems: readonly { key: string; path: string; label: string }[],
+  navItems: readonly NavEntry[],
   options: {
     hasAccount?: boolean;
     hasKeys?: boolean;
@@ -174,16 +177,16 @@ export function buildPaletteGroups(
 ): PaletteGroup[] {
   const quickActions: PaletteItem[] = [
     { kind: "action", id: "create", label: "新建看板", path: "/boards?create=true" },
-    {
-      kind: "action",
-      id: "new-analysis",
-      label: "打开探索",
-      path: SHELL_PATHS.studio,
-      keywords: ["studio", "分析", "提问", "对话"],
-    },
-    ...navItems
-      .filter((n) => n.key !== "studio")
-      .map((nav): PaletteItem => ({ kind: "nav", key: nav.key, path: nav.path, label: nav.label })),
+    ...navItems.map(
+      ({ key, path, label, icon, keywords }): PaletteItem => ({
+        kind: "nav",
+        key,
+        path,
+        label,
+        icon,
+        keywords,
+      }),
+    ),
     ...(options.hasAccount ? [{ kind: "settings" as const, tab: "account" as const }] : []),
     ...(options.hasKeys ? [{ kind: "settings" as const, tab: "keys" as const }] : []),
     ...(options.hasSettings && !options.hasAccount && !options.hasKeys
@@ -225,4 +228,39 @@ export function buildPaletteGroups(
     },
   ];
   return rawGroups.filter((group) => group.items.length > 0);
+}
+
+const RECENT_BOARDS = 4;
+
+/** Before a query: the boards one was likely looking for, then what can be started from here. */
+export function idlePaletteGroups(groups: readonly PaletteGroup[]): PaletteGroup[] {
+  const itemsOf = (value: string) => groups.find((group) => group.value === value)?.items ?? [];
+  return [
+    { value: "最近看板", items: itemsOf("看板").slice(0, RECENT_BOARDS) },
+    {
+      value: "快捷操作",
+      items: itemsOf("快捷操作").filter(
+        (item) => item.kind === "action" || (item.kind === "nav" && item.key === "studio"),
+      ),
+    },
+  ].filter((group) => group.items.length > 0);
+}
+
+const foldText = (text: string): string => text.normalize("NFKC").toLowerCase();
+
+/** Items holding every word of the query: names that start with it, names that contain it, the rest. */
+export function searchPalette(items: readonly PaletteItem[], query: string): PaletteItem[] {
+  const phrase = foldText(query.trim());
+  const words = phrase.split(/\s+/).filter(Boolean);
+  const ranked: [PaletteItem[], PaletteItem[], PaletteItem[]] = [[], [], []];
+  for (const item of items) {
+    const label = foldText(itemLabel(item));
+    if (label.startsWith(phrase)) ranked[0].push(item);
+    else if (words.every((word) => label.includes(word))) ranked[1].push(item);
+    else {
+      const text = foldText(itemText(item));
+      if (words.every((word) => text.includes(word))) ranked[2].push(item);
+    }
+  }
+  return ranked.flat();
 }

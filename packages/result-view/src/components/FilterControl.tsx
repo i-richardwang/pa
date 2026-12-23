@@ -26,16 +26,19 @@ import {
 } from "../view_edit.ts";
 import {
   CheckRow,
+  chip,
+  conditionFrame,
   ControlPopup,
   field,
+  ListNote,
   menuItem,
   PopupFooter,
-  pill,
   primaryButton,
   quietButton,
   SearchField,
   Segmented,
 } from "./control_kit.tsx";
+import type { PanelProps } from "./controls/control_props.ts";
 import { LoadingMark } from "./LoadingMark.tsx";
 
 type Candidates = {
@@ -145,7 +148,7 @@ export function FilterEditor({
       <div className="flex flex-col gap-1">
         <p className="px-2 pb-1 font-book text-2xs text-secondary">选择要筛选的列</p>
         {options.length > 8 && <SearchField label="搜索列" value={search} onChange={setSearch} />}
-        <div className="max-h-64 space-y-0.5 overflow-y-auto">
+        <div className="pa-fade-y max-h-64 space-y-0.5 overflow-y-auto">
           {shown.map((option) => (
             <button
               key={option.key}
@@ -160,9 +163,7 @@ export function FilterEditor({
               <ChevronRight className="size-3.5 shrink-0 text-tertiary" />
             </button>
           ))}
-          {shown.length === 0 && (
-            <p className="py-3 text-center text-2xs text-secondary">没有可筛选的列</p>
-          )}
+          {shown.length === 0 && <ListNote>{needle ? "没有匹配的列" : "没有可筛选的列"}</ListNote>}
         </div>
       </div>
     );
@@ -251,7 +252,7 @@ export function FilterEditor({
             {list.values === null ? (
               <LoadingMark className="py-6" />
             ) : visible.length > 0 ? (
-              <div className="max-h-56 space-y-0.5 overflow-y-auto">
+              <div className="pa-fade-y max-h-56 space-y-0.5 overflow-y-auto">
                 {visible.map((value) => (
                   <CheckRow
                     key={`${typeof value}:${value}`}
@@ -267,9 +268,7 @@ export function FilterEditor({
                 ))}
               </div>
             ) : (
-              !list.error && (
-                <p className="py-3 text-center text-2xs text-secondary">暂无可选取值</p>
-              )
+              !list.error && <ListNote>{needle ? "没有匹配的取值" : "暂无可选取值"}</ListNote>
             )}
             {list.partial && (
               <label className="grid gap-1 text-2xs text-secondary">
@@ -289,7 +288,7 @@ export function FilterEditor({
         ) : bounds ? (
           <fieldset
             aria-label={valueLabel}
-            className="m-0 max-h-56 space-y-0.5 overflow-y-auto border-0 p-0"
+            className="m-0 pa-fade-y max-h-56 space-y-0.5 overflow-y-auto border-0 p-0"
           >
             {bounds.map((value) => (
               <button
@@ -300,7 +299,7 @@ export function FilterEditor({
                 onClick={() => setPicked([value])}
               >
                 <span className="truncate">{value}</span>
-                {value === bound && <Check className="size-3.5 shrink-0 text-positive" />}
+                {value === bound && <Check className="size-3.5 shrink-0 text-blue-base" />}
               </button>
             ))}
           </fieldset>
@@ -351,18 +350,22 @@ function FilterChip({
   const edit = host.edit;
   if (!edit)
     return (
-      <span
-        data-filter-chip={filter.column}
-        className={`${pill} bg-surface-secondary text-primary`}
-      >
-        <span className="truncate">{label}</span>
+      <span data-filter-chip={filter.column} className={chip}>
+        <Filter />
+        <span className="truncate text-primary">{label}</span>
       </span>
     );
   return (
-    <span data-filter-chip={filter.column} className="inline-flex max-w-full items-center gap-0.5">
+    <span
+      data-filter-chip={filter.column}
+      className={`inline-flex max-w-full items-center rounded-md ${conditionFrame}`}
+    >
       <ControlPopup
+        plain
         icon={<Filter />}
-        label={label}
+        label="筛选"
+        hideLabel
+        value={label}
         popupLabel={`编辑筛选 ${title}`}
         open={open}
         onOpenChange={setOpen}
@@ -385,7 +388,7 @@ function FilterChip({
         disabled={host.busy}
         aria-label={`移除筛选 ${title}`}
         onClick={() => edit({ filters: filters.filter((_, i) => i !== index) })}
-        className="grid size-5 cursor-pointer place-items-center rounded-full text-secondary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus"
+        className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-tertiary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus"
       >
         <X className="size-3" />
       </button>
@@ -393,44 +396,32 @@ function FilterChip({
   );
 }
 
-/** The view's filters as editable chips, and a pill that adds one. */
-export function FilterControl({ payload, host }: { payload: CrystalBoxPayload; host: CardHost }) {
-  const [open, setOpen] = useState(false);
-  const filters = payload.view_spec.filters ?? [];
-  const edit = host.edit;
-  const texts = filters.map((filter) => JSON.stringify(filter));
+/** The view's filters, each as a chip that edits it. */
+export function FilterChips({ payload, host }: { payload: CrystalBoxPayload; host: CardHost }) {
+  const texts = (payload.view_spec.filters ?? []).map((filter) => JSON.stringify(filter));
+  return texts.map((text, index) => (
+    <FilterChip
+      // Two filters may read alike; the later one is told apart by how many came before it.
+      key={JSON.stringify([text, texts.slice(0, index).filter((t) => t === text).length])}
+      payload={payload}
+      host={host}
+      index={index}
+    />
+  ));
+}
+
+/** Adds one filter to those the view has. */
+export function FilterPanel({ payload, host, edit, close }: PanelProps) {
   return (
-    <>
-      {texts.map((text, index) => (
-        <FilterChip
-          // Two filters may read alike; the later one is told apart by how many came before it.
-          key={JSON.stringify([text, texts.slice(0, index).filter((t) => t === text).length])}
-          payload={payload}
-          host={host}
-          index={index}
-        />
-      ))}
-      {edit && (host.dimensions?.length ?? 0) > 0 && (
-        <ControlPopup
-          icon={<Filter />}
-          label="添加筛选"
-          popupLabel="添加筛选"
-          open={open}
-          onOpenChange={setOpen}
-          disabled={host.busy}
-        >
-          <FilterEditor
-            payload={payload}
-            host={host}
-            applyLabel="应用筛选"
-            onCancel={() => setOpen(false)}
-            onApply={(next) => {
-              setOpen(false);
-              edit({ filters: [...filters, next] });
-            }}
-          />
-        </ControlPopup>
-      )}
-    </>
+    <FilterEditor
+      payload={payload}
+      host={host}
+      applyLabel="应用筛选"
+      onCancel={close}
+      onApply={(next) => {
+        close();
+        edit({ filters: [...(payload.view_spec.filters ?? []), next] });
+      }}
+    />
   );
 }

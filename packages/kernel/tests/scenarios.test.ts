@@ -355,11 +355,15 @@ describe("scenario 5: bi-directional conversion", () => {
     assert.deepEqual(derived.lineage?.parent_id, certified.id);
     const result = await run(derived, VIEWERS.all, clock, registry);
     assert.deepEqual(pick(plain(result.rows), keys), pick(await fx.query(turnoverSql(true)), keys));
-    const summary =
-      "基于《YTD主动离职率 v1》派生 · 仅变更 1 处：+ 新增限定条件：仅保留在「晋升记录」中存在的记录（按 employee_id 匹配）（其余 9 步口径与官方完全一致）";
-    assert.equal(diffUnits(certified, derived, registry).summary, summary);
+    const summary = (key: string) =>
+      `基于官方指标「YTD主动离职率」，新增限定条件：仅保留在「晋升记录」中存在的记录（按 ${key} 匹配）`;
+    assert.equal(diffUnits(certified, derived, registry).summary, summary("employee_id"));
     assert.equal(result.narrative.trust_badge, "derived");
-    assert.equal(result.narrative.diff_from_certified, summary);
+    assert.equal(
+      result.narrative.diff_from_certified,
+      summary("「员工」"),
+      "a reader sees the column by its title",
+    );
   });
 
   test("a crystallized draft becomes a certified unit callable from another graph", async () => {
@@ -415,7 +419,7 @@ describe("scenario 5: bi-directional conversion", () => {
     assert.deepEqual(pick(actual, cols), pick(expected, cols));
     assert.ok(
       result.narrative.steps.some((s) =>
-        s.startsWith("调用官方认证口径《晋升人员保留率 v1》（参数：promo_year = 2024）"),
+        s.startsWith("引用官方指标「晋升人员保留率」（晋升年份为2024）"),
       ),
     );
   });

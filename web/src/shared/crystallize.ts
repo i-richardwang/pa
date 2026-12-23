@@ -1,6 +1,7 @@
 import type { CrystalBoxPayload, KernelCell, Scalar } from "@pa/kernel/protocol";
+import type { CertifiedUnitView } from "@pa/server/console-protocol";
 
-type AssertionDraft = {
+export type AssertionDraft = {
   id: string;
   description: string;
   column: string;
@@ -26,7 +27,7 @@ export function assertionOptions(payload: CrystalBoxPayload) {
       for (const key of keys) row_where[key.key] = cellScalar(row[key.key]);
       options.push({
         id: `${measure.key}_baseline`.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "m_"),
-        description: `${measure.title}与认证时的取值一致`,
+        description: `${measure.title}与发布时的取值一致`,
         column: measure.key,
         row_where,
         expect: value,
@@ -37,15 +38,126 @@ export function assertionOptions(payload: CrystalBoxPayload) {
   return options;
 }
 
-export function suggestUnitId(payload: CrystalBoxPayload): string {
-  const raw = /^view_[0-9a-f]{8}$/.test(payload.unit_id)
+/** Names each number by what sets it apart from the others; what they all share is left out. */
+export function assertionLabels(
+  payload: CrystalBoxPayload,
+  cells: readonly AssertionDraft[],
+): string[] {
+  const [first] = cells;
+  const telling = Object.keys(first?.row_where ?? {}).filter((key) =>
+    cells.some((cell) => cell.row_where[key] !== first?.row_where[key]),
+  );
+  const oneMeasure = cells.every((cell) => cell.column === first?.column);
+  return cells.map((cell) => {
+    const row = telling.map((key) => String(cell.row_where[key] ?? "未分类"));
+    const measure = payload.columns.find((column) => column.key === cell.column)?.title;
+    return (oneMeasure && row.length > 0 ? row : [measure, ...row]).join(" · ");
+  });
+}
+
+/** Expected values as typed, by the position of the number they belong to. */
+export type CheckedValues = Record<number, string>;
+
+/** The position tells apart the numbers of one measure. */
+const checkId = (cell: AssertionDraft, at: number) => `${cell.id}_${at}`;
+
+/** The ticked numbers as the assertions the published metric has to reproduce. */
+export function checkedAssertions(
+  payload: CrystalBoxPayload,
+  cells: readonly AssertionDraft[],
+  checked: CheckedValues,
+) {
+  return cells.flatMap((cell, at) =>
+    checked[at] === undefined
+      ? []
+      : [
+          {
+            ...cell,
+            id: checkId(cell, at),
+            clock: payload.clock,
+            params: payload.params,
+            expect: Number(checked[at]),
+          },
+        ],
+  );
+}
+
+/** What the server made of one assertion. */
+type CheckOutcome = { id: string; passed: boolean; actual?: Scalar; expected: number };
+/** The numbers that did not come out as typed, by position. */
+export type FailedChecks = Record<number, { expected: number; found: string }>;
+
+export function failedChecks(
+  cells: readonly AssertionDraft[],
+  outcomes: readonly CheckOutcome[] = [],
+): FailedChecks {
+  const failed = outcomes.filter((outcome) => !outcome.passed);
+  return Object.fromEntries(
+    cells.flatMap((cell, at) => {
+      const outcome = failed.find(({ id }) => id === checkId(cell, at));
+      if (!outcome) return [];
+      const { expected, actual } = outcome;
+      return [
+        [
+          at,
+          { expected, found: typeof actual === "number" ? `实际算出 ${actual}` : "没有算出数值" },
+        ],
+      ];
+    }),
+  );
+}
+
+export const isNumber = (text: string) => text.trim() !== "" && Number.isFinite(Number(text));
+
+/** The first thing that keeps a metric from being published, as what to do about it. */
+export function publishBlocker({
+  title,
+  id,
+  version,
+  checked,
+  lifts,
+  published,
+}: {
+  title: string;
+  id: string;
+  version: string;
+  checked: CheckedValues;
+  lifts: ReturnType<typeof parseLiftParamDrafts>;
+  published: readonly Pick<CertifiedUnitView, "id" | "version">[];
+}): string | undefined {
+  if (!title.trim()) return "请填写名称";
+  if (!id) return "请填写标识";
+  if (!isUnitId(id)) return "请修改标识";
+  if (!version.trim()) return "请填写版本";
+  if (published.some((unit) => unit.id === id && unit.version === version.trim()))
+    return `标识「${id}」已经有版本 ${version.trim()}，请换一个版本号或标识`;
+  const expected = Object.values(checked);
+  if (expected.length === 0) return "请至少选一个校验用例";
+  if (!expected.every(isNumber)) return "校验用例的数值只能填数字";
+  return lifts.ok ? undefined : lifts.error;
+}
+
+const UNIT_ID = /^[a-z][a-z0-9_]*$/;
+/** What a personal metric is called when nobody named it. */
+const GENERATED_ID = /^m_[0-9a-f]{8}$/;
+const TEMPORARY_VIEW_ID = /^view_[0-9a-f]{8}$/;
+
+export function isUnitId(id: string): boolean {
+  return UNIT_ID.test(id) && !TEMPORARY_VIEW_ID.test(id);
+}
+
+export function suggestUnitId(payload: CrystalBoxPayload, personalId?: string): string {
+  if (GENERATED_ID.test(personalId ?? payload.unit_id))
+    return `${payload.diff?.base.id ?? payload.primary_measure ?? "metric"}_custom`;
+  if (personalId) return `${personalId}_official`;
+  const raw = TEMPORARY_VIEW_ID.test(payload.unit_id)
     ? `${payload.view_spec.metrics.map((m) => m.unit_id).join("_")}_custom`
     : payload.unit_id;
   const base = raw
     .toLowerCase()
     .replace(/[^a-z0-9_]/g, "_")
     .replace(/^[^a-z]+/, "u_");
-  const normalized = /^view_[0-9a-f]{8}$/.test(base) ? "custom_metric" : base || "custom_metric";
+  const normalized = TEMPORARY_VIEW_ID.test(base) ? "custom_metric" : base || "custom_metric";
   return payload.trust_badge === "certified" ? `${normalized}_v2` : normalized;
 }
 
@@ -60,7 +172,7 @@ export const LIFT_PARAM_TYPE_OPTIONS: ReadonlyArray<{
   { value: "year", label: "年份" },
   { value: "month", label: "月份" },
   { value: "date", label: "日期" },
-  { value: "boolean", label: "布尔" },
+  { value: "boolean", label: "是或否" },
 ];
 
 export type LiftParamDraft = {
@@ -80,8 +192,6 @@ type ParsedLiftParam = {
   node_ids?: string[];
 };
 
-const LIFT_IDENT = /^[a-z][a-z0-9_]*$/;
-
 export function parseLiftParamDrafts(
   drafts: readonly LiftParamDraft[],
 ): { ok: true; value: ParsedLiftParam[] } | { ok: false; error: string } {
@@ -91,33 +201,33 @@ export function parseLiftParamDrafts(
     const name = draft.name.trim();
     const title = draft.title.trim();
     const rawValue = draft.valueText.trim();
-    if (!LIFT_IDENT.test(name)) {
-      return { ok: false, error: "参数名必须为小写 ASCII snake_case（如 target_city）" };
+    if (!UNIT_ID.test(name)) {
+      return { ok: false, error: "参数标识只能由小写字母、数字和下划线组成，并以字母开头" };
     }
     if (seen.has(name)) {
-      return { ok: false, error: `参数名「${name}」重复` };
+      return { ok: false, error: `参数标识「${name}」重复` };
     }
     seen.add(name);
     if (!title) {
-      return { ok: false, error: `参数「${name}」缺少中文标题` };
+      return { ok: false, error: `请填写参数「${name}」的名称` };
     }
     let value: Scalar;
     if (draft.type === "number" || draft.type === "year") {
-      if (!rawValue) return { ok: false, error: `参数「${name}」缺少字面量数值` };
+      if (!rawValue) return { ok: false, error: `请填写参数「${title}」现在的取值` };
       const num = Number(rawValue);
       if (!Number.isFinite(num) || (draft.type === "year" && !Number.isInteger(num))) {
         return {
           ok: false,
-          error: `参数「${name}」的字面量不是合法${draft.type === "year" ? "年份整数" : "数值"}`,
+          error: `参数「${title}」的取值不是${draft.type === "year" ? "年份" : "数字"}`,
         };
       }
       value = num;
     } else if (draft.type === "boolean") {
       if (rawValue === "true") value = true;
       else if (rawValue === "false") value = false;
-      else return { ok: false, error: `参数「${name}」的布尔字面量请填写 true 或 false` };
+      else return { ok: false, error: `参数「${title}」的取值只能是 true 或 false` };
     } else {
-      if (!rawValue) return { ok: false, error: `参数「${name}」缺少要提升的字面量原值` };
+      if (!rawValue) return { ok: false, error: `请填写参数「${title}」现在的取值` };
       value = rawValue;
     }
     const nodeIds = draft.nodeIdsText

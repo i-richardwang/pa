@@ -6,6 +6,9 @@ import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { kernelErrors } from "./errors.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 
+/** The version a personal metric is named at. */
+export const FIRST_VERSION = "1";
+
 type Row = Record<string, unknown>;
 const exists = (row: unknown) => row != null;
 function canReadSpace(principal: Principal, space: AnalysisUnit["space"], owner: string): boolean {
@@ -166,7 +169,7 @@ export class UnitRepository {
         ? `${hint}_${randomBytes(3).toString("hex")}`
         : `m_${randomBytes(4).toString("hex")}`;
     } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
-    return { id, version: "1" };
+    return { id, version: FIRST_VERSION };
   }
 
   /** Registers an immutable unit version; a unit id keeps the space of its first version. */

@@ -1,3 +1,9 @@
+import {
+  type AttributionPayload,
+  type AttributionSlice,
+  CONSERVATION_LABEL,
+  ORTHOGONAL_DIMENSIONS_NOTE,
+} from "@pa/kernel/protocol";
 import type {
   DiffSummary,
   QueryComparison,
@@ -104,5 +110,55 @@ export function formatQueryForAgent(
     ...(!rows.length && {
       empty_result_note: `本次查询返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
+  };
+}
+
+/** Attributions list hundreds of figures, so they reach the model without their binary tail. */
+const compactNumber = (value: number) =>
+  Number.isInteger(value) ? value : Number(value.toPrecision(12));
+const compactSlice = ({ key, status, ...figures }: AttributionSlice) => ({
+  key,
+  ...(status !== "active" && { status }),
+  ...Object.fromEntries(
+    Object.entries(figures).flatMap(([name, value]) =>
+      typeof value === "number" ? [[name, compactNumber(value)]] : [],
+    ),
+  ),
+});
+
+export function formatAttributionForAgent(
+  payload: AttributionPayload,
+  extras?: { card_presented?: boolean },
+) {
+  const { dimensions, unexplored, current_total, reference_total, delta, ...head } = payload;
+  const left = (status: "protected" | "skipped") => {
+    const entries = dimensions.flatMap((d) =>
+      d.status === status ? [{ key: d.key, title: d.title, reason: d.reason }] : [],
+    );
+    return entries.length ? { [status]: entries } : {};
+  };
+  return {
+    ok: true,
+    ...head,
+    current_total: compactNumber(current_total),
+    ...(reference_total !== undefined && { reference_total: compactNumber(reference_total) }),
+    ...(delta !== undefined && { delta: compactNumber(delta) }),
+    dimensions: dimensions.flatMap((d) => {
+      if (d.status !== "explained") return [];
+      const { status: _, conservation, signal, slices, ...dimension } = d;
+      return [
+        {
+          ...dimension,
+          conservation: `${conservation}（${CONSERVATION_LABEL[conservation]}）`,
+          ...(signal && { signal: { ...signal, value: compactNumber(signal.value) } }),
+          slices: slices.map(compactSlice),
+        },
+      ];
+    }),
+    ...left("protected"),
+    ...left("skipped"),
+    ...(unexplored.length > 0 && { unexplored }),
+    note: ORTHOGONAL_DIMENSIONS_NOTE,
+    card_presented: extras?.card_presented ?? true,
   };
 }

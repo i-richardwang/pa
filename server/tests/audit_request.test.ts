@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { KernelBoardService } from "../src/kernel/boards.ts";
+import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import type { AuditedView, AuditLogEntry, AuditRequest } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
@@ -270,4 +271,137 @@ test("a refused request is audited with what it asked for", () =>
     assert.deepEqual(viewOf(refusedRerun.request).org_scope, [
       { kind: "scoped", organizations: ["Org B"] },
     ]);
+  }));
+
+test("friction groups what callers could not find on any channel, and never what they searched for", () =>
+  withKernel(async ({ service, db }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const call = (
+      name: string,
+      input: unknown,
+      envelope: { channel: "mcp" | "agent"; source?: "host_grounding" },
+    ) =>
+      surface
+        .modelToolsFor(admin)
+        .find((tool) => tool.name === name)!
+        .execute(admin, input, { ...envelope });
+    const SECRET = "张三丰绩效";
+    const mcp = { channel: "mcp" } as const;
+    const agent = { channel: "agent" } as const;
+    const host = { channel: "agent", source: "host_grounding" } as const;
+
+    for (const envelope of [mcp, mcp, agent, host])
+      await call("query", { metrics: ["headcount_by_org", "attrition_rate"] }, envelope);
+    await call("catalog", { inspect: { metrics: ["attrition_rate"] } }, agent);
+    for (const artifact_id of ["gone", SECRET])
+      await assert.rejects(
+        service.queries.runArtifactCard(admin, { artifact_id }, {}, { channel: "web" }),
+      );
+
+    const nobody = {
+      metrics: ["headcount_by_org"],
+      filters: [{ column: "job_level", op: "eq", value: "P99" }],
+    };
+    const empty = await call("query", nobody, mcp);
+    assert.ok(empty.ok);
+    await call("query", nobody, host);
+
+    for (const envelope of [mcp, agent, host]) {
+      const nothing = await call("lookup", { orgs: { search: SECRET } }, envelope);
+      assert.ok(nothing.ok);
+      // The count stays with the audit entry: a caller reads only the answer.
+      assert.equal(nothing.text.includes("matched"), false);
+      assert.deepEqual(Object.keys(nothing.structured), ["orgs"]);
+    }
+    await call("catalog", { search: SECRET }, agent);
+    await call("catalog", { search: "headcount" }, agent);
+    await call("catalog", {}, agent);
+    await call(
+      "lookup",
+      { orgs: { search: "org a" }, dimensions: [{ column: "job_level", limit: 1 }] },
+      agent,
+    );
+
+    const counts = (action: string) =>
+      service.audit
+        .getAuditOverview(admin, { action })
+        .recent.map((e) => e.row_count)
+        .toReversed();
+    assert.deepEqual(counts("tool.lookup").slice(0, 3), [0, 0, 0]);
+    // Every match counts, not only the ones that fit the answer.
+    assert.ok(counts("tool.lookup")[3]! > 2);
+    const [missed, hit, browsed] = counts("tool.catalog")
+      .filter((n) => n !== undefined)
+      .slice(-3);
+    assert.equal(missed, 0);
+    assert.ok(hit! > 0);
+    assert.equal(browsed, null, "only a search has a match count");
+
+    const { friction } = service.audit.getAuditOverview(admin, {});
+    const bare = <T extends { last_seen: string }>(groups: T[]) =>
+      groups.map(({ last_seen, ...group }) => {
+        assert.match(last_seen, /^\d{4}-\d{2}-\d{2}T/);
+        return group;
+      });
+    const byText = (a: object, b: object) => JSON.stringify(a).localeCompare(JSON.stringify(b));
+    assert.deepEqual(
+      bare(friction.unknown_references).toSorted(byText),
+      [
+        {
+          action: "query",
+          channel: "mcp",
+          error_code: "REFERENCE_UNKNOWN",
+          target: "attrition_rate",
+          count: 2,
+        },
+        {
+          action: "query",
+          channel: "agent",
+          error_code: "REFERENCE_UNKNOWN",
+          target: "attrition_rate",
+          count: 1,
+        },
+        {
+          action: "tool.catalog",
+          channel: "agent",
+          error_code: "REFERENCE_UNKNOWN",
+          target: null,
+          count: 1,
+        },
+        {
+          action: "artifact_run",
+          channel: "web",
+          error_code: "NOT_FOUND",
+          target: "gone",
+          count: 1,
+        },
+        // A target that is not an identifier may be anything a user typed, so it is not repeated.
+        { action: "artifact_run", channel: "web", error_code: "NOT_FOUND", target: null, count: 1 },
+      ].toSorted(byText),
+    );
+    assert.equal(friction.unknown_references[0]!.count, 2, "most frequent first");
+    assert.deepEqual(bare(friction.empty_queries), [
+      { action: "query", channel: "mcp", unit_id: "headcount_by_org", count: 1 },
+    ]);
+    assert.deepEqual(
+      bare(friction.zero_hit_searches).toSorted(byText),
+      [
+        { action: "tool.catalog", channel: "agent", count: 1 },
+        { action: "tool.lookup", channel: "agent", count: 1 },
+        { action: "tool.lookup", channel: "mcp", count: 1 },
+      ].toSorted(byText),
+    );
+    assert.equal(JSON.stringify(friction).includes(SECRET), false);
+
+    // The groups follow the scope the overview is read under.
+    const scoped = service.audit.getAuditOverview(admin, { action: "tool.lookup" }).friction;
+    assert.deepEqual(
+      [scoped.unknown_references, scoped.empty_queries, scoped.zero_hit_searches.length],
+      [[], [], 2],
+    );
+    // The searches left nothing behind in any column of the log.
+    const kept = db
+      .prepare("SELECT * FROM kernel_audit_log WHERE action IN ('tool.lookup', 'tool.catalog')")
+      .all();
+    assert.equal(JSON.stringify(kept).includes(SECRET), false);
   }));

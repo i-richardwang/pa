@@ -122,23 +122,41 @@ function termsFor(deps: CatalogDeps, query?: string) {
     t.name,
     ...t.aliases,
     t.definition,
+    t.context ?? undefined,
     ...t.members,
-  ]).map(({ name, aliases, definition, members }) => ({ name, aliases, definition, members }));
+  ]).map(({ name, aliases, definition, context, members }) => ({
+    name,
+    aliases,
+    definition,
+    ...(context && { context }),
+    members,
+  }));
 }
+
+const DESCRIPTION_CAP = 160;
+/** A description as a listing shows it; `inspect` returns it whole. */
+const brief = (description: string) =>
+  description.length > DESCRIPTION_CAP ? `${description.slice(0, DESCRIPTION_CAP)}…` : description;
+
 function metricIndexItem({
   id,
   version,
   title,
   domain,
+  description,
   primary_measure,
   params,
-}: Pick<WorkspaceUnit, "id" | "version" | "title" | "domain" | "primary_measure" | "params">) {
+}: Pick<
+  WorkspaceUnit,
+  "id" | "version" | "title" | "domain" | "description" | "primary_measure" | "params"
+>) {
   const names = params.filter((p) => p.type !== "dimensions").map((p) => p.name);
   return {
     id,
     version,
     title,
     domain,
+    ...(description && { description: brief(description) }),
     primary_measure: primary_measure === id ? undefined : primary_measure,
     supports_group_by: params.some((p) => p.type === "dimensions"),
     ...(names.length && { params: names }),
@@ -168,11 +186,26 @@ function orgResults(
       [d.department_id, d.department_name, d.organization ?? ""].some((v) => matches(v, search)),
   );
   return {
-    organizations: organizations.slice(0, cap),
-    departments: departments.slice(0, cap),
-    truncated: organizations.length > cap || departments.length > cap,
+    found: {
+      organizations: organizations.slice(0, cap),
+      departments: departments.slice(0, cap),
+      truncated: organizations.length > cap || departments.length > cap,
+    },
+    matched: organizations.length + departments.length,
   };
 }
+
+/** How many entries of any kind a browsed catalog lists. */
+export const catalogSize = (found: Awaited<ReturnType<CatalogService["browseCatalog"]>>) =>
+  [
+    found.official_views,
+    found.metrics,
+    found.sources,
+    found.terms,
+    found.personal_metrics,
+    found.saved_views,
+    found.boards,
+  ].reduce((n, entries) => n + (entries?.length ?? 0), 0);
 
 /** What the caller can find: metrics, views, sources, organizations and candidate values. */
 export class CatalogService {
@@ -235,15 +268,12 @@ export class CatalogService {
       ...metricIndexItem(u),
       status: u.status,
     }));
+    // Published content leads and the caller's own follows, so equal grants share a prompt prefix.
     return {
       ...(include_guide && { guide: buildExploreGuide() }),
       publication_version,
       published_at,
       watermarks,
-      viewer: {
-        ...viewer,
-        visibility_note: "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
-      },
       official_views: select(
         workspace.official_views,
         (v) => v.metrics.map((m) => m.unit_id),
@@ -256,7 +286,6 @@ export class CatalogService {
         default_group_by: group_by,
       })),
       metrics: select(workspace.certified_units, metricKeys, true).map(metricIndexItem),
-      ...(personal_metrics.length && { personal_metrics }),
       sources: select(workspace.sources, (s) => s.columns.flatMap((c) => [c.name, c.title])).map(
         ({ id, title, role, privacy_tier }) => ({
           id,
@@ -265,6 +294,12 @@ export class CatalogService {
           privacy_tier,
         }),
       ),
+      ...(terms.length && { terms }),
+      viewer: {
+        ...viewer,
+        visibility_note: "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
+      },
+      ...(personal_metrics.length && { personal_metrics }),
       saved_views: select(workspace.artifacts).map(
         ({ id, title, visibility, logic_pin: l, vintage_pin: v, clock_pin: c, drift }) => ({
           id,
@@ -289,7 +324,6 @@ export class CatalogService {
           }),
         ),
       }),
-      ...(terms.length && { terms }),
     };
   }
 
@@ -387,7 +421,10 @@ export class CatalogService {
     return result;
   }
 
-  /** Organizations and filter values the caller may use; all probes share one time budget. */
+  /**
+   * Organizations and filter values the caller may use, and how many matched before the limits; all
+   * probes share one time budget.
+   */
   async lookupEntities(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     const { orgs, dimensions } = lookupInput.parse(raw);
     if (!orgs && !dimensions?.length)
@@ -448,9 +485,10 @@ export class CatalogService {
         truncated: matched.length > values.length,
       });
     }
+    const units = orgs && orgResults(await this.publications.getOrgDirectory(principal), orgs);
     return {
-      ...(orgs && { orgs: orgResults(await this.publications.getOrgDirectory(principal), orgs) }),
-      ...(dimensions && { dimensions: results }),
+      found: { ...(units && { orgs: units.found }), ...(dimensions && { dimensions: results }) },
+      matched: results.reduce((n, r) => n + r.total_matched, units?.matched ?? 0),
     };
   }
 

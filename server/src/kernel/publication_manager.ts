@@ -117,9 +117,7 @@ export class PublicationManager {
     } catch (error) {
       this.vintages.delete(vintage);
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
-        throw kernelErrors.conflict(
-          `视图锁定的历史数据版本 ${vintage} 已清理，请用 pin_mode: "latest" 重跑或在看板中升级`,
-        );
+        throw kernelErrors.unreplayable("固定的那份历史数据已清理，升级到最新数据后才能查看");
       throw error;
     }
     const fingerprint = await publicationCacheKey(

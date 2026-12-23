@@ -1,20 +1,29 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, type ReactElement } from "react";
-import { type BoardScope, BoardsListPage, isBoardScope } from "#/features/boards";
+import {
+  BOARDS_TAB_TITLE,
+  type BoardScope,
+  BoardsListPage,
+  BoardsPending,
+  isBoardScope,
+} from "#/features/boards";
 import { boardsQueryOptions } from "#/queries";
 
 type BoardsIndexSearch = { create?: boolean; scope?: BoardScope };
 
 export const Route = createFileRoute("/_app/boards/")({
+  // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
   validateSearch: (search: Record<string, unknown>): BoardsIndexSearch => ({
-    ...(isBoardScope(search.scope) && search.scope !== "all" ? { scope: search.scope } : {}),
-    ...(search.create === true && { create: true }),
+    scope: isBoardScope(search.scope) && search.scope !== "all" ? search.scope : undefined,
+    create: search.create === true || undefined,
   }),
   loaderDeps: ({ search }) => ({ scope: search.scope ?? ("all" as const) }),
   loader: async ({ context, deps }) => {
     await context.queryClient.prefetchQuery(boardsQueryOptions({ scope: deps.scope }));
   },
-  head: () => ({ meta: [{ title: "看板 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: BOARDS_TAB_TITLE }] }),
+  pendingComponent: BoardsPending,
+  pendingMs: 300,
   component: BoardsIndexRoute,
 });
 

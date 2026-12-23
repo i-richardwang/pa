@@ -12,6 +12,7 @@ import {
   summarizeDiff,
   type UnitRegistry,
   unwrapJsonInput,
+  type ViewMetricRef,
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
@@ -22,9 +23,10 @@ import {
   type LogicPin,
   pinnedLogic,
   pinsForIntent,
+  relativeClockOf,
   type ResolvedPins,
 } from "../protocol/artifacts.ts";
-import type { BoardSummary } from "../protocol/boards.ts";
+import { type BoardSummary, isScalarCard, TILE_ROWS } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
@@ -38,6 +40,12 @@ import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import { executionDigest, metricPins, prepareView, viewDrift, visibleView } from "./views.ts";
+
+const TRAILING: Record<"latest" | "last_6_months" | "last_12_months", RelativeClockSpec> = {
+  latest: { kind: "latest" },
+  last_6_months: { kind: "trailing", count: 6, unit: "month" },
+  last_12_months: { kind: "trailing", count: 12, unit: "month" },
+};
 
 function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefined {
   if (raw === undefined) return undefined;
@@ -56,7 +64,9 @@ function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): ClockBinding {
     : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };
 }
 
-function resolveForCopy(registry: UnitRegistry, ref: { unit_id: string; version?: string }) {
+type UnitRef = Pick<ViewMetricRef, "unit_id" | "version">;
+
+function resolveForCopy(registry: UnitRegistry, ref: UnitRef) {
   const unit = registry.resolve(ref.unit_id, ref.version);
   if (!unit) throw kernelErrors.notFound("无法复制视图所引用的指标");
   return unit;
@@ -166,8 +176,9 @@ export class ViewService {
   }
 
   /**
-   * The view `card` ran, as the caller may keep it. A card of another owner's shared view reads
-   * that owner's private metrics; the copy takes its own of each, so it never depends on them.
+   * The view `card` ran, as the caller may keep it: over metrics of their own. A recipe nobody
+   * named becomes a new personal metric. A card of another owner's shared view reads that owner's
+   * private metrics; the copy takes its own of each, so it never depends on them.
    */
   private copyView(
     principal: Principal,
@@ -178,9 +189,18 @@ export class ViewService {
       ...run.view_spec,
       space: visibility === "shared" ? "shared" : "personal",
     };
-    if (!run.governance.artifact_id) return view;
-    const own = this.unitCopier(principal, ctx);
+    if (!run.recipe && !run.governance.artifact_id) return view;
+    const own = run.recipe
+      ? this.recipeNamer(principal, ctx, run.recipe)
+      : this.unitCopier(principal, ctx);
     return { ...view, metrics: view.metrics.map((ref) => ({ ...ref, ...own(ref) })) };
+  }
+
+  /** Registers `recipe` as the first version of a new personal metric, which its references take. */
+  private recipeNamer(principal: Principal, ctx: RequestContext, recipe: AnalysisUnit) {
+    const { id, version } = this.units.personalIdentity(principal.userId, ctx.units);
+    this.units.registerUnit(principal.userId, { ...recipe, id, version }, ctx.units);
+    return (ref: UnitRef): UnitRef => (ref.unit_id === recipe.id ? { unit_id: id, version } : ref);
   }
 
   /**
@@ -189,7 +209,6 @@ export class ViewService {
    * logic digests cover.
    */
   private unitCopier(principal: Principal, ctx: RequestContext) {
-    type UnitRef = { unit_id: string; version?: string };
     const copies = new Map<AnalysisUnit, UnitRef>();
     const own = (ref: UnitRef): UnitRef => {
       const unit = resolveForCopy(ctx.registry, ref);
@@ -275,6 +294,14 @@ export class ViewService {
 
   /** Saves one of the caller's runs as an artifact under three independent pins. */
   async saveViewByIntent(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
+    const change = this.viewChange(principal, raw);
+    return change.action === "archive"
+      ? this.archiveArtifact(principal, change.view_id, envelope)
+      : this.saveArtifact(principal, change.input, envelope);
+  }
+
+  /** What a request by intent changes: a view to archive, or a run to save under its pins. */
+  viewChange(principal: Principal, raw: unknown) {
     const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
       saveViewInput.parse(raw);
     if (action === "archive") {
@@ -283,26 +310,22 @@ export class ViewService {
           "归档不能同时指定 run_id、intent、trailing_window 或 advanced_pins",
         );
       if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
-      return this.archiveArtifact(principal, view_id, envelope);
+      return { action, view_id } as const;
     }
     if (intent === "snapshot" && trailing_window)
       throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
     if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
-    const { trust_badge } = this.store.getRun(principal, run_id);
-    const relative: RelativeClockSpec =
-      trailing_window && trailing_window !== "latest"
-        ? { kind: "trailing", unit: "month", count: trailing_window === "last_6_months" ? 6 : 12 }
-        : { kind: "latest" };
-    return this.saveArtifact(
-      principal,
-      {
+    const { trust_badge, payload } = this.store.getRun(principal, run_id);
+    const relative = trailing_window ? TRAILING[trailing_window] : relativeClockOf(payload);
+    return {
+      action: "save",
+      input: saveArtifactInput.parse({
         ...input,
         run_id,
         ...pinsForIntent(intent ?? "live", trust_badge, relative),
         ...advanced_pins,
-      },
-      envelope,
-    );
+      }),
+    } as const;
   }
 
   async saveArtifact(
@@ -358,23 +381,30 @@ export class ViewService {
     };
   }
 
-  /** The save behind a board tile: pins follow the board's preset; the write returns the view id. */
+  /** The save behind a board tile, its pins following the board's preset, and the height it takes. */
   async prepareTile(
     principal: Principal,
     run_id: string,
     visibility: KernelArtifactRecord["visibility"],
     preset: BoardSummary["preset"],
   ) {
-    const { trust_badge } = this.store.getRun(principal, run_id);
+    const { trust_badge, payload } = this.store.getRun(principal, run_id);
     const save = await this.prepareSave(
       principal,
       saveArtifactInput.parse({
         run_id,
         visibility,
-        ...pinsForIntent(preset === "dashboard" ? "live" : "snapshot", trust_badge),
+        ...pinsForIntent(
+          preset === "dashboard" ? "live" : "snapshot",
+          trust_badge,
+          relativeClockOf(payload),
+        ),
       }),
     );
-    return () => save().value.id;
+    return {
+      rows: isScalarCard(payload) ? TILE_ROWS.compact : TILE_ROWS.standard,
+      save: () => save().value.id,
+    };
   }
 
   async listArtifacts(principal: Principal, search?: string): Promise<ArtifactView[]> {
@@ -414,9 +444,7 @@ export class ViewService {
           if (!("restore" in patch)) {
             if (live.archived_at) throw kernelErrors.conflict("请先恢复已归档的视图");
             if (this.frozenOnBoard(live))
-              throw kernelErrors.conflict(
-                "此视图已作为定格快照用于看板，请先在对应看板中移除后再修改",
-              );
+              throw kernelErrors.conflict("这个视图固定在看板里，请先从看板中移出再修改");
             if (
               live.visibility === "shared" &&
               patch.visibility === "private" &&
@@ -468,9 +496,7 @@ export class ViewService {
       if (live.updated_at !== artifact.updated_at || live.archived_at)
         throw kernelErrors.conflict("视图已变化，请刷新");
       if (this.frozenOnBoard(live))
-        throw kernelErrors.conflict(
-          "此视图已作为定格快照用于看板，请在对应看板中升级以保留其他看板的版本",
-        );
+        throw kernelErrors.conflict("这个视图固定在看板里，请在那份看板中升级");
       return this.upgrade(
         p,
         artifact,
@@ -493,9 +519,7 @@ export class ViewService {
         value: this.work.atomic(() => {
           const live = this.ownedArtifact(principal, artifactId, "只有视图所有者可以归档该视图");
           if (!live.archived_at && this.frozenOnBoard(live))
-            throw kernelErrors.conflict(
-              "此视图已作为定格快照用于看板，请先在对应看板中移除后再归档",
-            );
+            throw kernelErrors.conflict("这个视图固定在看板里，请先从看板中移出再归档");
           const archived = this.store.archiveArtifact(principal, artifactId);
           return this.artifactView(principal, archived, ctx);
         }),
@@ -562,9 +586,7 @@ export class ViewService {
         logic.logic_digest !==
           executionDigest(composed.unit, registry, pkg.catalog, composed.view_spec)
       )
-        throw kernelErrors.conflict(
-          '视图锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请用 pin_mode: "latest" 重跑或在看板中升级',
-        );
+        throw kernelErrors.unreplayable("固定的口径已无法原样重算，升级到最新口径后才能查看");
       const clock =
         trialOrFixed ??
         resolveArtifactClock(
@@ -606,6 +628,8 @@ export class ViewService {
     const base = this.store.getRun(principal, baseRunId);
     const pkg = await this.publications.snapshot();
     const { registry } = await this.cards.contextOf(principal, base, pkg);
-    return summarizeDiff(diffUnits(base.unit, this.store.getRun(principal, runId).unit, registry));
+    return summarizeDiff(
+      diffUnits(base.unit, this.store.getRun(principal, runId).unit, registry, pkg.catalog),
+    );
   }
 }

@@ -8,7 +8,7 @@ export function TextTabs({ className, ...props }: TabsPrimitive.Root.Props): Rea
   return <TabsPrimitive.Root className={className} data-slot="text-tabs" {...props} />;
 }
 
-// panel 用于浮层或右栏的页签行；titlebar 用于标题栏，字号随标题，窄屏下由外层横向滚动，末尾留出渐隐区。
+// panel 用于浮层或右栏的页签行；titlebar 用于标题栏，字号随标题，放不下时由外层横向滚动，末尾留出渐隐区。
 export function TextTabsList({
   className,
   placement = "panel",
@@ -18,7 +18,7 @@ export function TextTabsList({
     <TabsPrimitive.List
       className={cn(
         placement === "titlebar"
-          ? "relative flex h-titlebar w-max shrink-0 items-center space-x-4 px-0.5 text-sm max-md:pr-4 md:text-xs"
+          ? "relative flex h-titlebar w-max shrink-0 items-center space-x-4 pr-4 pl-0.5 text-sm md:text-xs"
           : "relative flex h-[68px] shrink-0 items-center space-x-4 px-6 text-lg md:h-titlebar md:px-0 md:text-xs",
         className,
       )}

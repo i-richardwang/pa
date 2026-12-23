@@ -2,14 +2,17 @@ import { describe, expect, test } from "bun:test";
 import {
   buildDepartmentNameMap,
   buildUsersQueryParams,
-  canSubmitCreateUser,
+  emailProblem,
+  passwordProblem,
   DEFAULT_USER_SORT,
   isDomainGrantableForRole,
   isUserRole,
   NEW_USER_FORM,
   nextUserSort,
+  permittedGrant,
   pruneSensitiveScopesForRole,
   resolveOrgScopeForMode,
+  summarizeSensitiveScopes,
   toggleSensitiveScope,
   USERS_PAGE_SIZE,
   userInitial,
@@ -101,15 +104,16 @@ describe("users_helpers", () => {
     });
   });
 
-  test("canSubmitCreateUser 与目录名称映射辅助函数工作正确", () => {
-    expect(canSubmitCreateUser({ name: "Alice", email: "a@b.com", password: "12345678" })).toBe(
-      true,
-    );
-    expect(canSubmitCreateUser({ name: "   ", email: "a@b.com", password: "12345678" })).toBe(
-      false,
-    );
-    expect(canSubmitCreateUser({ name: "Alice", email: "a@b.com", password: "short" })).toBe(false);
+  test("提交前说出邮箱和密码哪里不对", () => {
+    expect(emailProblem(" ")).toBe("请填写邮箱");
+    expect(emailProblem("someone@")).toBe("请填写有效的邮箱地址");
+    expect(emailProblem(" a@b.com ")).toBeNull();
+    expect(passwordProblem("")).toBe("请填写密码");
+    expect(passwordProblem("short")).toBe("密码至少 8 位");
+    expect(passwordProblem("12345678")).toBeNull();
+  });
 
+  test("目录名称映射", () => {
     const directory = {
       organizations: ["研发中心"],
       departments: [
@@ -151,5 +155,49 @@ describe("users_helpers", () => {
         "analyst",
       ),
     ).toEqual(["restricted_plan", "restricted_compensation"]);
+  });
+
+  test("提交的授权不含角色已隐含或不可持有的权限", () => {
+    const domains = [
+      { id: "restricted_plan" },
+      { id: "restricted_compensation", allowed_roles: ["analyst" as const, "admin" as const] },
+    ];
+    const grant = {
+      orgScope: { kind: "all" as const },
+      allowDrilldown: true,
+      sensitiveScopes: ["restricted_plan", "restricted_compensation"],
+    };
+    expect(permittedGrant({ ...grant, role: "analyst" }, domains)).toEqual({
+      ...grant,
+      role: "analyst",
+    });
+    expect(permittedGrant({ ...grant, role: "viewer" }, domains)).toEqual({
+      ...grant,
+      role: "viewer",
+      allowDrilldown: false,
+      sensitiveScopes: ["restricted_plan"],
+    });
+    expect(permittedGrant({ ...grant, role: "admin" }, domains)).toEqual({
+      ...grant,
+      role: "admin",
+      allowDrilldown: false,
+      sensitiveScopes: [],
+    });
+  });
+
+  test("成员的敏感权限汇总成一行，没有时留空", () => {
+    const domains = [{ id: "restricted_plan", title: "编制计划" }];
+    const user = {
+      implicit_all_sensitivities: false,
+      sensitiveScopes: ["restricted_plan"],
+      allowDrilldown: true,
+    };
+    expect(summarizeSensitiveScopes(user, domains)).toBe("编制计划、实名明细");
+    expect(
+      summarizeSensitiveScopes({ ...user, sensitiveScopes: [], allowDrilldown: false }, domains),
+    ).toBe("");
+    expect(summarizeSensitiveScopes({ ...user, implicit_all_sensitivities: true }, domains)).toBe(
+      "全部",
+    );
   });
 });

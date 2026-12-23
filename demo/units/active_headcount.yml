@@ -1,6 +1,6 @@
 id: active_headcount
 title: 在职人数
-description: 观察时点月末在职员工人数，可按任意组织或人员维度自由分组，支持单期查看与多月趋势。
+description: 月末在职的员工人数，可按组织或人员属性分组，也可查看多月趋势。
 domain: 人员规模
 primary_measure: active_headcount
 version: "1"

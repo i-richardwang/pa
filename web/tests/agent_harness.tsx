@@ -1,0 +1,371 @@
+import { mock } from "bun:test";
+import { resolve } from "node:path";
+import {
+  type AttributionPayload,
+  type CardPayload,
+  type CrystalBoxPayload,
+  isAttribution,
+  PROTECTED_REASON,
+} from "@pa/kernel/protocol";
+import type {
+  AgentSessionView,
+  AgentStreamEvent,
+  AgentTurnReceipt,
+  AgentTurnView,
+} from "@pa/server/console-protocol";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import type { AgentTurnRequest } from "../src/lib/agent_stream";
+import { installHappyDom } from "./happy_dom";
+
+/** A small table: two organizations, a count and a rate. */
+export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
+  const title = patch.title ?? `卡片 ${run_id}`;
+  const measure = (key: string, name: string, quantity: "stock" | "rate") =>
+    ({
+      key,
+      title: name,
+      scalar: "number",
+      role: "measure",
+      quantity,
+      suppressible: true,
+    }) as const;
+  return {
+    run_id,
+    title,
+    view_spec: {
+      id: "view_00000000",
+      title,
+      space: "official",
+      metrics: [{ unit_id: "headcount", version: "1" }],
+      presentation: { default_view: "table" },
+    },
+    trust_badge: "certified",
+    unit_id: "headcount",
+    unit_version: "1",
+    clock: { kind: "point", at: "2026-11" },
+    publication_version: "v1",
+    effective_watermarks: {},
+    columns: [
+      { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+      measure("headcount", "在职人数", "stock"),
+      measure("leave_rate", "离职率", "rate"),
+    ],
+    rows: [
+      { org: { value: "Org A" }, headcount: { value: 1200 }, leave_rate: { value: 0.042 } },
+      { org: { value: "Org B" }, headcount: { value: 800 }, leave_rate: { value: 0.05 } },
+    ],
+    meta: {
+      vintage: "v1",
+      clock_points: ["2026-11"],
+      effective_watermarks: {},
+      censored_counts: [],
+      suppressed_cell_count: 0,
+    },
+    narrative: {
+      title,
+      trust_badge: "certified",
+      caliber: {
+        metrics: [],
+        scope: [],
+        filters: [],
+        time_and_org: "",
+        notices: [],
+        watermarks: [],
+      },
+      effective_dates: {},
+      steps: [],
+    },
+    hybrid_unit: {
+      id: "headcount",
+      title,
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [],
+      steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+      output: "base",
+    },
+    params: {},
+    param_defs: [],
+    can_drilldown: false,
+    ...patch,
+  };
+}
+
+/** The same card against the previous month, with one group moving. */
+export function comparedCardOf(run_id: string): CrystalBoxPayload {
+  return cardOf(run_id, {
+    comparison: {
+      kind: "mom",
+      current_label: "2026-11",
+      reference_label: "2026-10",
+      comparable: true,
+      formula: "current - reference",
+      reference_run_id: "run_reference",
+      reference_clock: { kind: "point", at: "2026-10" },
+      reference_row_count: 2,
+      deltas: [
+        {
+          key_values: { org: "Org A" },
+          measure_key: "headcount",
+          measure_title: "在职人数",
+          quantity: "stock",
+          diff: 20,
+          pct_change: 0.0169,
+          current_value: 1200,
+          reference_value: 1180,
+        },
+      ],
+      suppressed_delta_count: 1,
+    },
+  });
+}
+
+/** What moved the headcount of card `base_run_id`: one group grew, a dimension is protected. */
+export const attributionOf = (run_id: string, base_run_id: string): AttributionPayload => ({
+  run_id,
+  base_run_id,
+  mode: "change",
+  title: `卡片 ${base_run_id} · 归因拆解`,
+  trust_badge: "certified",
+  publication_version: "v1",
+  measure: { key: "headcount", title: "在职人数", quantity: "stock" },
+  measures: [
+    { key: "headcount", title: "在职人数" },
+    { key: "leave_rate", title: "离职率" },
+  ],
+  current_label: "2026-11",
+  reference_label: "2026-10",
+  current_total: 2000,
+  reference_total: 1980,
+  delta: 20,
+  dimensions: [
+    {
+      key: "org",
+      title: "组织",
+      status: "explained",
+      conservation: "additive",
+      signal: { kind: "divergence", value: 8.1 },
+      slices: [
+        {
+          key: "Org A",
+          status: "active",
+          current: 1200,
+          reference: 1180,
+          delta: 20,
+          contribution: 20,
+          share: 1,
+        },
+      ],
+      total_slices: 4,
+      truncated: true,
+    },
+    { key: "job_level", title: "职级", status: "protected", reason: PROTECTED_REASON },
+  ],
+  unexplored: [],
+});
+
+export const asked = (id: number, content: string): AgentTurnView => ({
+  id,
+  role: "user",
+  content,
+  created_at: "2026-12-01T00:00:00Z",
+  cards: [],
+});
+
+/** An answer that presents each of `cards` as evidence `E1`, `E2`, … and says so in its brief. */
+export function answered(
+  id: number,
+  cards: readonly CardPayload[],
+  patch: Partial<AgentTurnView> = {},
+): AgentTurnView {
+  const evidence = cards.map((card, index) => ({
+    evidence_id: `E${index + 1}`,
+    run_id: card.run_id,
+    title: card.title,
+    trust_badge: card.trust_badge,
+    presented: true,
+    ...(isAttribution(card)
+      ? { base_run_id: card.base_run_id, row_count: card.dimensions.length }
+      : { row_count: card.rows.length }),
+  }));
+  return {
+    id,
+    role: "assistant",
+    content: "",
+    created_at: "2026-12-01T00:00:01Z",
+    status: "completed",
+    cards: cards.map((payload) => ({ run_id: payload.run_id, unavailable: false, payload })),
+    trace: [],
+    evidence,
+    brief: evidence.map(({ evidence_id }) => ({ kind: "exhibit", evidence_id })),
+    proposals: [],
+    ...patch,
+  };
+}
+
+export const sessionOf = (id: string, turns: AgentTurnView[]): AgentSessionView => ({
+  id,
+  title: `对话 ${id}`,
+  created_at: "2026-12-01T00:00:00Z",
+  updated_at: "2026-12-01T00:00:00Z",
+  turns,
+});
+
+type Followed = {
+  turnId: number;
+  signal: AbortSignal | undefined;
+  send: (...events: AgentStreamEvent[]) => Promise<void>;
+  end: () => Promise<void>;
+  fail: (error: Error) => Promise<void>;
+};
+
+/** Server functions a test may answer for itself; every other one answers with nothing to show. */
+type Answers = Record<string, (data: never) => unknown>;
+
+/**
+ * The console's agent surfaces over a server the test plays: what it stores, what it is asked, and
+ * the events of every turn that is followed. Restores everything it replaced on `close`.
+ */
+export async function agentHarness() {
+  const file = (path: string) => resolve(import.meta.dir, "../src", path);
+  const served = ["studio", "boards", "session"].map((name) => file(`functions/${name}.ts`));
+  const stream = file("lib/agent_stream.ts");
+  const originals = new Map<string, Record<string, unknown>>();
+  for (const path of [...served, stream]) originals.set(path, { ...(await import(path)) });
+
+  const server = {
+    sessions: [] as AgentSessionView[],
+    calls: [] as { fn: string; data: unknown }[],
+    answers: {} as Answers,
+    started: [] as AgentTurnRequest[],
+    receipt: undefined as AgentTurnReceipt | Error | undefined,
+    cancelled: [] as number[],
+    followed: [] as Followed[],
+  };
+  const defaults: Answers = {
+    getSessionFn: () => ({ principal: null }),
+    getStudioContextFn: () => ({ agent_enabled: true }),
+    listAgentSessionsFn: () => server.sessions.map(({ turns: _, ...record }) => record),
+    getAgentSessionFn: ({ id }: { id: string }) => {
+      const session = server.sessions.find((s) => s.id === id);
+      if (!session) throw new Error("对话不存在");
+      return structuredClone(session);
+    },
+    deleteAgentSessionFn: ({ id }: { id: string }) => {
+      server.sessions = server.sessions.filter((s) => s.id !== id);
+      return { deleted: true };
+    },
+    listSourcesFn: () => ({ sources: [], publication_version: "v1" }),
+    getOrgDirectoryFn: () => ({ organizations: [], departments: [] }),
+    listCertifiedUnitsFn: () => [],
+    listPersonalMetricsFn: () => [],
+    listOfficialViewsFn: () => [],
+    listArtifactsFn: () => [],
+    listBoardsFn: () => [],
+  };
+  const answering = (path: string) =>
+    Object.fromEntries(
+      Object.keys(originals.get(path)!).map((fn) => [
+        fn,
+        async (options?: { data?: unknown }) => {
+          server.calls.push({ fn, data: options?.data });
+          const answer = server.answers[fn] ?? defaults[fn];
+          if (!answer) throw new Error(`未预期的调用：${fn}`);
+          return answer(options?.data as never);
+        },
+      ]),
+    );
+  for (const path of served) mock.module(path, () => answering(path));
+
+  const uninstall = installHappyDom();
+  // Every popup measures itself; happy-dom lays nothing out, so nothing scrolls either.
+  Object.assign(Element.prototype, { scrollIntoView: () => {}, getAnimations: () => [] });
+  Object.assign(globalThis, { CSS: { escape: (text: string) => text } });
+  const rtl = await import("@testing-library/react/pure");
+
+  mock.module(stream, () => ({
+    ...originals.get(stream),
+    startAgentTurn: async (input: AgentTurnRequest) => {
+      server.started.push(input);
+      if (server.receipt instanceof Error) throw server.receipt;
+      return server.receipt;
+    },
+    cancelAgentTurn: async (turnId: number) => void server.cancelled.push(turnId),
+    followAgentTurn: (
+      turnId: number,
+      { signal, onEvent }: { signal?: AbortSignal; onEvent: (event: AgentStreamEvent) => void },
+    ) =>
+      new Promise<void>((done, reject) => {
+        server.followed.push({
+          turnId,
+          signal,
+          send: (...events) =>
+            rtl.act(async () => {
+              for (const event of events) onEvent(event);
+            }),
+          end: () => rtl.act(async () => done()),
+          fail: (error) => rtl.act(async () => reject(error)),
+        });
+      }),
+  }));
+
+  const ui = await import("../src/ui/index");
+  const { AgentCopilotProvider } = await import("../src/shared/agent/copilot_context");
+
+  async function mount(children: ReactNode, enabled = true) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = (content: ReactNode) => (
+      <QueryClientProvider client={client}>
+        <ui.TooltipProvider>
+          <ui.ToastProvider>
+            <AgentCopilotProvider enabled={enabled}>{content}</AgentCopilotProvider>
+          </ui.ToastProvider>
+        </ui.TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = await rtl.act(async () => rtl.render(tree(children)));
+    const view = rtl.within(document.body);
+    return {
+      client,
+      view,
+      show: (content: ReactNode) => rtl.act(async () => rerender(tree(content))),
+      click: (target: Element) =>
+        rtl.act(async () => {
+          rtl.fireEvent.click(target);
+        }),
+      press: (name: string | RegExp) =>
+        rtl.act(async () => {
+          rtl.fireEvent.click(view.getByRole("button", { name }));
+        }),
+      type: (target: Element, value: string) =>
+        rtl.act(async () => {
+          rtl.fireEvent.change(target, { target: { value } });
+        }),
+    };
+  }
+
+  return {
+    server,
+    rtl,
+    mount,
+    called: (fn: string) => server.calls.flatMap((c) => (c.fn === fn ? [c.data] : [])),
+    reset: () => {
+      rtl.cleanup();
+      Object.assign(server, {
+        sessions: [],
+        calls: [],
+        answers: {},
+        started: [],
+        receipt: undefined,
+        cancelled: [],
+        followed: [],
+      });
+    },
+    close: async () => {
+      for (const [path, exports] of originals) mock.module(path, () => exports);
+      await uninstall();
+    },
+  };
+}

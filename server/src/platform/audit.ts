@@ -1,11 +1,16 @@
 import type { Principal } from "./principal.ts";
 
 export type AuditChannel = "mcp" | "agent" | "web";
+/** A call the host makes on its own, without a model or a user asking for it. */
+export type AuditSource = "host_grounding";
 
 /** How one caller action reached the server. */
 export interface ActionEnvelope {
   readonly signal?: AbortSignal;
   readonly channel?: AuditChannel;
+  readonly source?: AuditSource;
+  /** The agent proposal the action carries out. */
+  readonly proposalId?: string;
 }
 
 /** Records account actions in the same trail as analyses, without their services knowing it. */

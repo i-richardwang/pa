@@ -1,14 +1,48 @@
 @import "tailwindcss" source(".");
-/* 须使用可变字重包，静态字重会将令牌中的 420/450/520 取整为 400/500 */
+/* 须使用可变字重包，静态字重会将令牌中的 450/580 取整为 400/600 */
 @import "@fontsource-variable/inter/wght.css";
 @import "@pa/result-view/tokens.css";
 
 /* packages/result-view 在本目录外，须显式声明 @source 才能生成其中用到的 Tailwind 类 */
 @source "../../../packages/result-view/src";
 
+/* 行内框架的高度跟着内容走，窗格若按视口高度设限，两者会一步步互相追赶 */
+:root {
+  --pa-pane-limit: 44rem;
+}
+
 html,
 body {
   background: transparent;
+}
+
+/* 框架只有卡片那么高时会裁掉从卡片里打开的浮层；浮层打开期间撑高框架，但不超过宿主的限制 */
+body:has([data-card-layer="popup"]) .widget-inline {
+  min-height: min(36rem, var(--widget-limit, 36rem));
+}
+
+/* 框架限高时卡片外框保持完整，内容在框内滚动，底边渐隐提示下方还有内容 */
+.widget-limited {
+  display: flex;
+  flex-direction: column;
+}
+
+.widget-limited > article {
+  min-height: 0;
+  overflow-y: auto;
+
+  &::after {
+    @apply pa-more-below;
+    content: "";
+    position: sticky;
+    /* 粘住的位置从内边距以内算起，要越过它才贴到外框 */
+    bottom: calc(var(--spacing) * -5);
+    flex: none;
+    height: 2.5rem;
+    margin: -3.5rem 0 0;
+    background: linear-gradient(to top, var(--surface-primary), transparent);
+    pointer-events: none;
+  }
 }
 
 body {

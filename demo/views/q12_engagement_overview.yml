@@ -1,15 +1,15 @@
 id: q12_engagement_overview
 title: Q12 敬业度总览
-description: 汇总最新一期 Q12 调研的受邀人数、完成作答人数、应答率及核心题项认同度；全部调研指标在强匿名域内聚合，不足 5 人的切片自动隐藏。
+description: 最新一期 Q12 调研的受邀人数、完成作答人数、应答率与核心题项认同度。调研匿名，不足 5 人的分组自动隐藏。
 domain: 组织氛围
 space: official
 metrics:
-  - unit_id: q12_invited
-  - unit_id: q12_responded
-  - unit_id: q12_survey_participation_rate
-  - unit_id: q12_respondents
   - unit_id: q12_q01_favorability
   - unit_id: q12_q12_favorability
+  - unit_id: q12_survey_participation_rate
+  - unit_id: q12_invited
+  - unit_id: q12_responded
+  - unit_id: q12_respondents
 group_by:
   - organization_name
 assertions:

@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { BusinessTerm } from "@pa/server/console-protocol";
 import type { TermMemberOption } from "#/shared/terms";
-import { filterTermMemberOptions, parseTermAliases, resolveTermMembers } from "./term_helpers";
+import {
+  filterTermMemberOptions,
+  linkedFirst,
+  parseTermAliases,
+  resolveTermMembers,
+} from "./term_helpers";
 
 const options: TermMemberOption[] = [
   { id: "leave_type", title: "离职类型", kind: "column", group: "离职记录" },
@@ -17,6 +22,14 @@ describe("term_helpers", () => {
     expect(filterTermMemberOptions(options, "在职").map((o) => o.id)).toEqual(["active_headcount"]);
     expect(filterTermMemberOptions(options, "离职记录").map((o) => o.id)).toEqual(["leave_type"]);
     expect(filterTermMemberOptions(options, " ")).toEqual(options);
+  });
+
+  test("linkedFirst 把已关联的排在前面，其余保持原序", () => {
+    expect(linkedFirst(options, ["active_headcount"]).map((o) => o.id)).toEqual([
+      "active_headcount",
+      "leave_type",
+    ]);
+    expect(linkedFirst(options, [])).toEqual(options);
   });
 
   test("resolveTermMembers 反映成员的名称、类型与下线状态", () => {

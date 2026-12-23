@@ -1,5 +1,4 @@
 import type { ReactElement } from "react";
-import { errorText } from "#/lib/errors";
 import { useArchiveBoardMutation } from "#/queries";
 import {
   AlertDialog,
@@ -11,6 +10,7 @@ import {
   AlertDialogTitle,
   Button,
   toastManager,
+  toastMutationFailure,
 } from "#/ui/index";
 
 /** Confirms before a board leaves the gallery: the console offers no way to restore it. */
@@ -32,8 +32,7 @@ export function ArchiveBoardDialog({
         onClose();
         onArchived?.();
       },
-      onError: (error) =>
-        toastManager.add({ type: "error", title: errorText(error) ?? "归档看板失败" }),
+      onError: (error) => toastMutationFailure("归档看板失败", error),
     });
   }
   return (
@@ -42,13 +41,13 @@ export function ArchiveBoardDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{board ? `归档看板「${board.title}」？` : "归档看板"}</AlertDialogTitle>
           <AlertDialogDescription>
-            归档后看板会从列表中移除，共享成员也无法再打开，且不能在控制台恢复；看板引用的视图不受影响。
+            归档后它会从列表中消失，共享成员也打不开，且无法在控制台恢复。其中的视图不受影响。
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
           <Button loading={archive.isPending} onClick={confirm} variant="primary-destructive">
-            确认归档
+            归档
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

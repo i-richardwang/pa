@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { assertionOptions, liftOptions, parseLiftParamDrafts, suggestUnitId } from "./crystallize";
+import {
+  assertionLabels,
+  assertionOptions,
+  checkedAssertions,
+  failedChecks,
+  isUnitId,
+  liftOptions,
+  parseLiftParamDrafts,
+  publishBlocker,
+  suggestUnitId,
+} from "./crystallize";
 
 const payload = {
   run_id: "run_1",
@@ -37,19 +47,95 @@ const payload = {
 test("合成视图与外部非法标识都生成可用的业务标识", () => {
   for (const unit_id of ["view_deadbeef", "VIEW_DEADBEEF", "42/样例-ID"]) {
     const suggestion = suggestUnitId({ ...payload, unit_id });
-    expect(suggestion).toMatch(/^[a-z][a-z0-9_]*$/);
-    expect(suggestion).not.toMatch(/^view_[0-9a-f]{8}$/);
+    expect(isUnitId(suggestion)).toBe(true);
   }
+  for (const id of ["view_1234abcd", "Headcount", "1_headcount", "在职人数", ""])
+    expect(isUnitId(id)).toBe(false);
 });
 
 test("assertionOptions 跳过被隐藏单元格并以时点与维度定位行", () => {
   expect(assertionOptions(payload)[0]).toEqual({
     id: "headcount_baseline",
-    description: "人数与认证时的取值一致",
+    description: "人数与发布时的取值一致",
     column: "headcount",
     row_where: { period_month: "2026-11", org_name: "Org B" },
     expect: 42,
   });
+});
+
+test("校验用例只写出彼此不同的部分：各行相同的月份与唯一的度量都省去", () => {
+  const row = (org: string | null, headcount: number) => ({
+    period_month: { value: "2026-11" },
+    org_name: { value: org },
+    headcount: { value: headcount },
+  });
+  const labels = (rows: unknown[]) => {
+    const card = { ...payload, rows } as CrystalBoxPayload;
+    return assertionLabels(card, assertionOptions(card));
+  };
+  expect(labels([row("Org A", 1), row(null, 2)])).toEqual(["Org A", "未分类"]);
+  expect(labels([row("Org A", 1)])).toEqual(["人数"]);
+  expect(labels([])).toEqual([]);
+});
+
+test("个人指标的建议标识沿用自己的名字；系统编号没有含义，改用原指标或主要数值", () => {
+  expect(suggestUnitId(payload, "sales_headcount")).toBe("sales_headcount_official");
+  const derived = { ...payload, diff: { base: { id: "active_headcount" } } } as CrystalBoxPayload;
+  expect(suggestUnitId(derived, "m_26c8a81e")).toBe("active_headcount_custom");
+  // Its result card carries the same number as the unit it shows.
+  expect(suggestUnitId({ ...derived, unit_id: "m_26c8a81e" })).toBe("active_headcount_custom");
+  expect(suggestUnitId({ ...payload, primary_measure: "headcount" }, "m_26c8a81e")).toBe(
+    "headcount_custom",
+  );
+});
+
+test("没有对上的数值按填写时的位置找回，说明实际算出多少，不露出断言标识", () => {
+  const card = {
+    ...payload,
+    rows: ["Org A", "Org B", "Org C"].map((org, at) => ({
+      period_month: { value: "2026-11" },
+      org_name: { value: org },
+      headcount: { value: at + 1 },
+    })),
+  } as unknown as CrystalBoxPayload;
+  const cells = assertionOptions(card);
+  const sent = checkedAssertions(card, cells, { 0: "1", 1: "20", 2: "30" });
+  expect(sent.map(({ expect: value }) => value)).toEqual([1, 20, 30]);
+  expect(
+    failedChecks(cells, [
+      { id: sent[0]!.id, passed: true, actual: 1, expected: 1 },
+      { id: sent[1]!.id, passed: false, actual: 2, expected: 20 },
+      { id: sent[2]!.id, passed: false, actual: undefined, expected: 30 },
+    ]),
+  ).toEqual({
+    1: { expected: 20, found: "实际算出 2" },
+    2: { expected: 30, found: "没有算出数值" },
+  });
+  expect(failedChecks(cells)).toEqual({});
+});
+
+test("不能发布时说出第一件要做的事，都齐了才放行", () => {
+  const form = {
+    title: "在职人数",
+    id: "headcount",
+    version: "1",
+    checked: { 0: "42" },
+    lifts: parseLiftParamDrafts([]),
+    published: [{ id: "active_headcount", version: "1" }],
+  };
+  expect(publishBlocker(form)).toBeUndefined();
+  expect(publishBlocker({ ...form, title: " " })).toBe("请填写名称");
+  expect(publishBlocker({ ...form, id: "" })).toBe("请填写标识");
+  expect(publishBlocker({ ...form, id: "上海" })).toBe("请修改标识");
+  expect(publishBlocker({ ...form, version: "" })).toBe("请填写版本");
+  expect(publishBlocker({ ...form, id: "active_headcount" })).toContain("已经有版本 1");
+  expect(publishBlocker({ ...form, id: "active_headcount", version: "2" })).toBeUndefined();
+  expect(publishBlocker({ ...form, checked: {} })).toBe("请至少选一个校验用例");
+  expect(publishBlocker({ ...form, checked: { 0: "abc" } })).toBe("校验用例的数值只能填数字");
+  expect(publishBlocker({ ...form, checked: { 0: "" } })).toBe("校验用例的数值只能填数字");
+  expect(publishBlocker({ ...form, lifts: { ok: false, error: "参数标识重复" } })).toBe(
+    "参数标识重复",
+  );
 });
 
 test("parseLiftParamDrafts 校验参数名、类型值转换与可选节点限定", () => {

@@ -2,7 +2,7 @@
 
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
-import { PanelLeftIcon, SearchIcon } from "lucide-react";
+import { PanelLeftIcon, SearchIcon, XIcon } from "lucide-react";
 import * as React from "react";
 import { cn } from "#/lib/cn";
 import { buttonVariants } from "#/ui/primitives/button";
@@ -134,13 +134,14 @@ function Sidebar({ className, children, ...props }: React.ComponentProps<"div">)
       data-state={state}
     >
       <div
-        className="relative w-[calc(var(--sidebar-width)+var(--sidebar-edge))] bg-transparent transition-[width] duration-200 ease-linear group-data-[state=collapsed]:w-0"
+        className="relative w-[calc(var(--sidebar-width)+var(--sidebar-edge))] bg-transparent transition-[width] duration-200 ease-in-out group-data-[state=collapsed]:w-0"
         data-slot="sidebar-gap"
       />
       <div
         className={cn(
-          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) py-(--sidebar-edge) transition-[left,width] duration-200 ease-linear md:flex",
-          "left-(--sidebar-edge) group-data-[state=collapsed]:left-[calc((var(--sidebar-width)+var(--sidebar-edge))*-1)]",
+          "fixed inset-y-0 left-(--sidebar-edge) z-10 hidden h-svh w-(--sidebar-width) py-(--sidebar-edge) md:flex",
+          // 收起后移出视口的侧栏仍在文档中，延后隐藏使其退出键盘焦点顺序。
+          "transition-[translate,visibility] duration-200 ease-in-out group-data-[state=collapsed]:invisible group-data-[state=collapsed]:translate-x-[calc((100%+var(--sidebar-edge))*-1)]",
           className,
         )}
         data-slot="sidebar-container"
@@ -176,7 +177,8 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<"
       type="button"
       {...props}
     >
-      <PanelLeftIcon />
+      <PanelLeftIcon className="in-data-[mobile=true]:hidden" />
+      <XIcon className="hidden in-data-[mobile=true]:block" />
       <span className="sr-only">收起 / 展开侧栏</span>
     </button>
   );
@@ -206,7 +208,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
       className={cn(
         "relative flex min-h-0 w-full flex-1 flex-col bg-surface-primary",
         "md:my-(--sidebar-edge) md:mr-(--sidebar-edge) md:overflow-hidden md:rounded-xl md:border-0.5 md:border-trans-10 md:shadow-app-section",
-        "transition-[margin] duration-200 ease-linear",
+        "transition-[margin] duration-200 ease-in-out",
         state === "collapsed" ? "md:ml-(--sidebar-edge)" : "md:ml-0",
         className,
       )}
@@ -219,7 +221,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
 function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex flex-col pt-2 pr-2.5 pl-1", className)}
+      className={cn("flex flex-col pt-3 pr-2 pl-3 md:pt-2 md:pr-2.5 md:pl-1", className)}
       data-sidebar="header"
       data-slot="sidebar-header"
       {...props}
@@ -231,7 +233,7 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto pt-1 pr-2.5 pb-12 pl-1",
+        "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto px-2 pt-2 pb-12 md:pr-2.5 md:pl-1",
         className,
       )}
       data-sidebar="content"
@@ -262,7 +264,7 @@ function SidebarGroupLabel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "mt-3 flex shrink-0 items-center py-2 pr-1.5 pl-1 font-book text-tertiary text-xs tracking-[0.0125em]",
+          "mt-3 flex shrink-0 items-center py-2 pr-1.5 pl-2.5 font-book text-tertiary text-xs tracking-[0.0125em]",
           className,
         ),
       },
@@ -299,7 +301,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonClass =
-  "peer/menu-button group/menu-button flex h-8 w-full cursor-pointer items-center gap-0 overflow-hidden rounded-md py-0 pr-2 pl-0.5 text-left text-xs font-normal pa-focus text-gray-stronger transition-colors hover:text-primary disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-secondary dark:hover:text-primary data-active:bg-trans-5 data-active:text-primary [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate [&>span:last-child]:pb-px";
+  "peer/menu-button group/menu-button flex h-10 w-full cursor-pointer items-center gap-0 overflow-hidden rounded-md py-0 pr-2 pl-0.5 text-left text-sm font-normal md:h-8 md:text-xs pa-focus text-gray-stronger transition-colors hover:text-primary disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-secondary dark:hover:text-primary data-active:bg-trans-5 data-active:text-primary [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate [&>span:last-child]:pb-px";
 
 function SidebarMenuButton({
   render,

@@ -15,6 +15,8 @@ const CODE_TO_STATUS: Record<AppErrorCode, number> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  SESSION_BUSY: 409,
+  HANDOFF_UNAVAILABLE: 409,
   LIMIT_EXCEEDED: 413,
   TOO_MANY_REQUESTS: 429,
   INTERNAL_ERROR: 500,
@@ -53,6 +55,14 @@ export class AppClientError extends Error {
     this.diagnostics = payload.diagnostics;
   }
 }
+
+/** What Chrome, Safari and Firefox say when a request never reached the server. */
+const UNREACHED_RE = /^(?:Failed to fetch|Load failed|NetworkError\b.*)$/;
+const UNREACHED_MESSAGE = "网络连接失败，请检查网络后重试";
+
+/** Every message written for people here is Chinese; the rest, and any page, come from elsewhere. */
+const isForPeople = (message: string) =>
+  /\p{Script=Han}/u.test(message) && !/<[a-z!/]/i.test(message);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -116,15 +126,20 @@ export function normalizeAppError(
       return new AppClientError(fromJson.payload, fromJson.status ?? readStatus(rec));
     }
 
+    if (error instanceof TypeError && UNREACHED_RE.test(error.message))
+      return new AppClientError({ code: "INTERNAL_ERROR", message: UNREACHED_MESSAGE }, 500);
+
     const status = readStatus(rec) ?? 500;
     const code = STATUS_TO_CODE[status] ?? "INTERNAL_ERROR";
-    return new AppClientError({ code, message: error.message || fallbackMessage }, status);
+    const message = isForPeople(error.message) ? error.message : fallbackMessage;
+    return new AppClientError({ code, message }, status);
   }
 
   if (typeof error === "string" && error.trim().length > 0) {
     const fromJson = tryParseJsonPayload(error);
     if (fromJson) return new AppClientError(fromJson.payload, fromJson.status);
-    return new AppClientError({ code: "INTERNAL_ERROR", message: error }, 500);
+    const message = isForPeople(error) ? error : fallbackMessage;
+    return new AppClientError({ code: "INTERNAL_ERROR", message }, 500);
   }
 
   return new AppClientError({ code: "INTERNAL_ERROR", message: fallbackMessage }, 500);

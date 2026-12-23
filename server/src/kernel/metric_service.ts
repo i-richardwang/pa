@@ -131,22 +131,38 @@ export class MetricService {
     );
   }
 
+  /** What `defineMetric` would register for the same definition; registers nothing. */
+  async previewMetric(principal: Principal, raw: unknown) {
+    const ctx = await this.contexts.live(principal);
+    const compiled = compileMetric(ctx, raw, (hint) =>
+      this.units.personalIdentity(principal.userId, ctx.units, hint),
+    );
+    return { ...compiled, revised: ctx.registry.resolve(compiled.unit.id) !== undefined };
+  }
+
   /** Promotes one of the admin's personal metrics to an official version. */
   async certifyMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     const entry = { action: "crystallize" };
     return this.audit.audited<CrystallizeResult>(principal, envelope, entry, async () => {
-      certifiersOnly(principal);
-      const { metric_id, version_to_certify, validation_clock, ...input } = certifyInput.parse(raw);
-      const ctx = await this.contexts.live(principal);
-      const unit = requireMetric(ctx, metric_id, version_to_certify);
-      if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
+      const { ctx, unit, input } = await this.certifiable(principal, raw);
+      const { metric_id: _, version_to_certify: __, validation_clock, ...certification } = input;
       return this.seal(
         principal,
         ctx,
-        { ...input, query: unit, validation_clock: validation_clock ?? "latest" },
+        { ...certification, query: unit, validation_clock: validation_clock ?? "latest" },
         envelope,
       );
     });
+  }
+
+  /** The personal metric a certification request names, for an admin who may certify it. */
+  async certifiable(principal: Principal, raw: unknown) {
+    certifiersOnly(principal);
+    const input = certifyInput.parse(raw);
+    const ctx = await this.contexts.live(principal);
+    const unit = requireMetric(ctx, input.metric_id, input.version_to_certify);
+    if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
+    return { ctx, unit, input };
   }
 
   /** Promotes the metric of one of the admin's runs, or a submitted definition, the same way. */
@@ -207,8 +223,8 @@ export class MetricService {
           diagnostic(
             "LIFECYCLE_INVALID",
             "",
-            `单元「${input.id}」的版本 ${input.version} 已存在`,
-            "已认证版本不可变，请递增版本号",
+            `标识「${input.id}」已经有版本 ${input.version}`,
+            "官方版本发布后不能改动，请换一个更大的版本号",
           ),
         ],
         audit,
@@ -257,8 +273,8 @@ export class MetricService {
           diagnostic(
             "LIFECYCLE_INVALID",
             "",
-            `回归断言「${o.id}」未通过：期望 ${o.expected}，实际 ${o.actual === undefined ? "无匹配行" : String(o.actual)}`,
-            "核对口径或断言期望值后再认证",
+            `校验用例「${o.id}」没有对上：期望 ${o.expected}，实际${o.actual === undefined ? "没有对应的行" : ` ${String(o.actual)}`}`,
+            "核对计算方法或期望值后再试",
           ),
         ),
         audit,
@@ -327,10 +343,14 @@ export class MetricService {
       ? ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version)
       : undefined;
     return {
-      assertions: unit.assertions?.map((a) => a.description) ?? [],
+      // Their wording quotes figures of whole organizations, which no scope filters.
+      assertions:
+        principal.orgScope.kind === "all" ? (unit.assertions?.map((a) => a.description) ?? []) : [],
       changes:
         parent && readable(ctx, parent)
-          ? summarizeDiff(diffUnits(parent, unit, ctx.registry)).changes.map((c) => c.description)
+          ? summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)).changes.map(
+              (c) => c.description,
+            )
           : [],
       metric: workspaceUnit(unit),
       caliber: narrateGraph(check.checked).caliber,

@@ -16,6 +16,9 @@ import {
 } from "@floating-ui/react";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 
+/** The margin of a phone page and of an embedded card, whose width a popup there takes up. */
+const GUTTER = 16;
+
 export function CardPopup({
   children,
   label,
@@ -48,7 +51,7 @@ export function CardPopup({
     middleware: [
       offset(6),
       flip({ padding: 8 }),
-      shift({ padding: 8 }),
+      shift({ padding: GUTTER }),
       size({
         padding: 8,
         apply({ availableWidth, availableHeight, elements }) {
@@ -85,14 +88,15 @@ export function CardPopup({
         <FloatingPortal
           root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
         >
-          <FloatingFocusManager context={context} modal={false}>
+          {/* A panel may replace the button that was just pressed; the keyboard stays in the popup. */}
+          <FloatingFocusManager context={context} modal={false} restoreFocus>
             <div
               ref={refs.setFloating}
               data-card-layer="popup"
               style={floatingStyles}
               role="dialog"
               aria-label={label}
-              className={`pa-popup-surface z-[60] overflow-y-auto p-2.5 outline-none ${wide ? "w-[30rem]" : "w-64"}`}
+              className={`pa-popup-surface z-[60] overflow-y-auto p-2.5 outline-none max-[420px]:w-[calc(100vw-2rem)] ${wide ? "w-[30rem]" : "w-64"}`}
               {...getFloatingProps()}
             >
               {children}

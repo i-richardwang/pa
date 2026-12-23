@@ -43,6 +43,15 @@ export const annotated = (p: Phrase, note: string): Phrase => ({
 /** `p` where a suffix or prefix attaches to it as a whole. */
 export const operand = (p: Phrase): string => (p.level === ATOM ? p.text : `（${p.text}）`);
 
+/** Sets words in a row, spaced unless one is Chinese and the other bears its own quotes. */
+function inRow(...words: string[]): string {
+  return words.reduce((text, word) => {
+    const quoted = /[」”）}]$/u.test(text) && /^\p{Script=Han}/u.test(word);
+    const quotes = /\p{Script=Han}$/u.test(text) && /^[「“（{]/u.test(word);
+    return quoted || quotes ? `${text}${word}` : `${text} ${word}`;
+  });
+}
+
 const ARITHMETIC: Partial<Record<BinaryOp, Phrase["level"]>> = {
   "+": SUM,
   "-": SUM,
@@ -69,8 +78,8 @@ export interface Voice {
   param(name: string): string;
   literal(value: string | number | boolean): string;
   operators: Record<BinaryOp, string>;
-  /** Joins a time to the period edge it snaps to, as 「所在」 in 「观察时点所在月初」. */
-  edgeLead(grain: PeriodGrain): string;
+  /** The words before the edge of the period around `time`, as 「观察时点所在」 in 「观察时点所在月初」. */
+  edgeLead(grain: PeriodGrain, time: string, observed: boolean): string;
   /** A wording this register prefers over the literal reading of `e`. */
   shorthand?(e: Expr): Phrase | undefined;
   /** Turns a rendered condition into the qualifier in front of an aggregate. */
@@ -111,8 +120,8 @@ export function expertVoice(names: Names = RAW_NAMES): Voice {
       and: "且",
       or: "或",
     },
-    edgeLead: () => "所在",
-    qualifier: (condition) => `满足 ${condition} 的`,
+    edgeLead: (_grain, time) => `${time}所在`,
+    qualifier: (condition) => inRow("满足", condition, "的"),
     count: (m, where) => (m.column ? `${where}${column(m.column)}非空计数` : `${where}记录数`),
     distinct: (name, where) => `${where}${column(name)}去重计数`,
     average: (name, where) => `${where}${column(name)}平均值`,
@@ -165,7 +174,7 @@ function shiftText(base: string, amount: number, unit: TimeUnit): string {
 export function renderTime(t: TimeExpr, v: Voice = EXPERT): string {
   if (isPeriodEdge(t)) {
     const { edge, grain } = periodEdge(t.kind);
-    return `${renderTime(t.of, v)}${v.edgeLead(grain)}${PERIOD_TEXT[grain][edge]}`;
+    return `${v.edgeLead(grain, renderTime(t.of, v), t.of.kind === "clock")}${PERIOD_TEXT[grain][edge]}`;
   }
   switch (t.kind) {
     case "clock":
@@ -185,6 +194,20 @@ export function renderTime(t: TimeExpr, v: Voice = EXPERT): string {
   }
 }
 
+/** Where a span begins: counted back from the start of the year, a month goes by its own name. */
+function renderFrom(t: TimeExpr, v: Voice): string {
+  if (
+    t.kind === "shift" &&
+    t.unit === "month" &&
+    t.of.kind === "start_of_year" &&
+    t.of.of.kind === "clock" &&
+    t.amount < 0 &&
+    t.amount >= -12
+  )
+    return `上年 ${13 + t.amount} 月`;
+  return renderTime(t, v);
+}
+
 /** The span a binding reads of a source whose own period is `grain`. */
 export function renderBinding(b: TimeBinding, v: Voice = EXPERT, grain?: TimeGrain): string {
   const time = (t: TimeExpr) => renderTime(t, v);
@@ -202,7 +225,7 @@ export function renderBinding(b: TimeBinding, v: Voice = EXPERT, grain?: TimeGra
         if (closes && JSON.stringify(from.of) === JSON.stringify(to.of))
           return `${time(from.of)}${PERIOD_TEXT[period].whole}`;
       }
-      return `${time(from)}至${time(to)}`;
+      return `${renderFrom(from, v)}至${time(to)}`;
     }
     case "latest_on_or_before":
       return `截至${time(b.point)}最新一期`;
@@ -226,19 +249,19 @@ export function phraseOf(e: Expr, v: Voice): Phrase {
       const sign = v.operators[e.op];
       if (ARITHMETIC[e.op] !== undefined)
         return arithmetic(e.op, phraseOf(e.left, v), phraseOf(e.right, v), sign);
-      const body = `${r(e.left)} ${sign} ${r(e.right)}`;
+      const body = inRow(r(e.left), sign, r(e.right));
       return atom(e.op === "or" ? `（${body}）` : body);
     }
     case "unary":
       if (e.op === "not") return atom(`非（${r(e.arg)}）`);
       return atom(`${r(e.arg)}${e.op === "is_null" ? "为空" : "不为空"}`);
     case "in_set":
-      return atom(`${r(e.arg)}属于 {${e.values.map(r).join("、")}}`);
+      return atom(`${r(e.arg)}属于{${e.values.map(r).join("、")}}`);
     case "contains":
-      return atom(`${r(e.arg)}包含 ${r(e.value)}`);
+      return atom(inRow(`${r(e.arg)}包含`, r(e.value)));
     case "case_when":
       return atom(
-        `按条件取值（${e.branches.map((b) => `当 ${r(b.when)} 时取 ${r(b.result)}`).join("；")}${e.else ? `；否则取 ${r(e.else)}` : ""}）`,
+        `按条件取值（${e.branches.map((b) => inRow("当", r(b.when), "时取", r(b.result))).join("；")}${e.else ? `；${inRow("否则取", r(e.else))}` : ""}）`,
       );
     case "coalesce":
       return atom(`依次取首个非空值（${e.args.map(r).join("、")}）`);

@@ -20,6 +20,8 @@ export {
   type InspectRecordsInput,
 } from "./drilldown.ts";
 export { describeKernelError, KernelRequestError, type KernelErrorCode } from "./errors.ts";
+/** The class this server recognizes; a bundle that brings its own copy of the kernel has another. */
+export { KernelError } from "@pa/kernel";
 export type { AuditChannel } from "../platform/audit.ts";
 export type { ExecutionEnvelope } from "./execution.ts";
 export { serveKernelMcp } from "./mcp.ts";
@@ -31,6 +33,7 @@ export {
   certifyInput,
   crystallizeInput,
   discoverInput,
+  explainInput,
   queryInput,
   rerunCardInput,
   saveArtifactInput,

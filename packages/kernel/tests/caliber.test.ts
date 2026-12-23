@@ -101,6 +101,38 @@ test("an upstream sum or difference keeps its grouping inside a product or quoti
   });
 });
 
+test("the time read is worded from the period observed, and named per source when there are several", () => {
+  const time = "during(start_of_year(clock) - 1 month, clock)";
+  const count = { op: "count_distinct", column: "employee_id" };
+  const agg = (from: string, name: string) => ({
+    id: name,
+    op: "aggregate",
+    from,
+    by: ["org_name"],
+    measures: { [name]: count },
+  });
+  const staff = { id: "raw", op: "scan", source: "staff_snapshot", time };
+  const [alone] = caliber([staff, agg("raw", "staff")]).metrics;
+  assert.equal(alone!.time_window, "上年 12 月至观察时点");
+  assert.ok(alone!.source);
+
+  const [survived] = caliber([
+    { id: "promo", op: "scan", source: "promotions", time: "during(start_of_year(clock), clock)" },
+    {
+      id: "seen",
+      op: "attach_survival",
+      from: "promo",
+      source: "employment_survival",
+      time: "at(clock)",
+      entity_col: "employee_id",
+      right_prefix: "now_",
+    },
+    agg("seen", "staying"),
+  ]).metrics;
+  assert.match(survived!.time_window!, /^.+：年初至今；.+：观察月末$/);
+  assert.equal(survived!.source, undefined);
+});
+
 test("a filter on organization-level facts is a population filter worded with the bound value", () => {
   const card = caliber(
     [

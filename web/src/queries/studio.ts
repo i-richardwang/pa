@@ -1,4 +1,9 @@
-import type { BaselineComparison, CrystalBoxPayload, Scalar } from "@pa/kernel/protocol";
+import type {
+  AttributionPayload,
+  BaselineComparison,
+  CrystalBoxPayload,
+  Scalar,
+} from "@pa/kernel/protocol";
 import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,6 +15,9 @@ import {
   compareBaselineFn,
   crystallizeFn,
   deleteAgentSessionFn,
+  dismissAgentProposalFn,
+  executeAgentProposalFn,
+  explainCardFn,
   exportCsvFn,
   getAgentSessionFn,
   getCardFn,
@@ -96,6 +104,8 @@ export function useSaveArtifactMutation() {
     mutationFn: (input: SaveArtifactInput) => saveArtifactFn({ data: input }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all });
+      // Saving the card of an unnamed recipe registers it as a personal metric.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.personalMetrics });
     },
   });
 }
@@ -132,6 +142,38 @@ export function useDeleteAgentSessionMutation() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentSessions.all });
     },
+  });
+}
+
+type ExecuteProposalInput = Parameters<typeof executeAgentProposalFn>[0]["data"];
+
+/**
+ * Confirms a write the agent proposed. Settles only once the conversation is fresh, which is where
+ * its outcome is read from: a write that failed comes back pending, with the reason.
+ */
+export function useExecuteProposalMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (data: ExecuteProposalInput) => executeAgentProposalFn({ data }),
+    onSuccess: ({ status }) => {
+      if (status !== "executed") return;
+      for (const queryKey of [
+        queryKeys.personalMetrics,
+        queryKeys.units,
+        queryKeys.artifacts.all,
+        queryKeys.boards.all,
+      ])
+        void client.invalidateQueries({ queryKey });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.agentSessions.all }),
+  });
+}
+
+export function useDismissProposalMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => dismissAgentProposalFn({ data: { id } }),
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.agentSessions.all }),
   });
 }
 
@@ -205,6 +247,14 @@ export function useRerunCardMutation() {
 /** The certified baseline of a derived card, run under the caller's live grant. */
 export function fetchBaseline(runId: string, signal?: AbortSignal): Promise<BaselineComparison> {
   return compareBaselineFn({ data: { run_id: runId }, signal });
+}
+
+/** The attribution of a card's total or of the change it shows, by the caller's own dimensions. */
+export function fetchAttribution(
+  input: { run_id: string; measure?: string },
+  signal?: AbortSignal,
+): Promise<AttributionPayload> {
+  return explainCardFn({ data: input, signal });
 }
 
 /** Candidate values of one filter column, limited to what the card's viewer may see. */

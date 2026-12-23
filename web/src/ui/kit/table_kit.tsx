@@ -37,7 +37,7 @@ export function ListSegment({
     <button
       aria-pressed={selected}
       className={cn(
-        "inline-flex h-9 min-w-[46px] items-center justify-center whitespace-nowrap rounded-full px-3.5 pb-0.5 md:h-8 md:min-w-[40px] md:cursor-pointer md:rounded-md md:px-[9px]",
+        "inline-flex h-9 min-w-[46px] items-center justify-center whitespace-nowrap rounded-full px-3 pb-0.5 md:h-8 md:min-w-[40px] md:cursor-pointer md:rounded-md md:px-[9px]",
         FOCUS_RING,
         selected
           ? "bg-trans-5 text-primary"
@@ -53,44 +53,25 @@ export function ListSegment({
   );
 }
 
-const DAYS_RANGES = [7, 30, 90] as const;
-
-export function DaysRangeChips({
-  days,
-  onDays,
-}: {
-  days: number;
-  onDays: (days: number) => void;
-}): React.ReactElement {
-  return (
-    <ListSegmentGroup label="时间范围">
-      {DAYS_RANGES.map((r) => (
-        <ListSegment key={r} onClick={() => onDays(r)} selected={days === r}>
-          近 {r} 天
-        </ListSegment>
-      ))}
-    </ListSegmentGroup>
-  );
-}
-
 const ROW_MENU_REVEAL = {
   row: "opacity-0 group-hover/row:opacity-100",
-  tile: "opacity-0 group-hover/tile:opacity-100",
   group: "opacity-0 group-hover:opacity-100",
   always: "",
 } as const;
 
-/** 菜单随哪个悬停容器显现：表格行、看板卡片（`group/tile`）、无名 `group` 容器，或常显。 */
+/** 菜单随哪个悬停容器显现：表格行、无名 `group` 容器，或常显。 */
 export type RowMenuReveal = keyof typeof ROW_MENU_REVEAL;
 
 // 行操作菜单在所属容器悬停、键盘聚焦或菜单展开时显示；粗指针设备上常显。
 export function RowMenu({
   label = "更多操作",
   reveal = "row",
+  className,
   children,
 }: {
   label?: string;
   reveal?: RowMenuReveal;
+  className?: string;
   children: React.ReactNode;
 }): React.ReactElement {
   return (
@@ -98,6 +79,7 @@ export function RowMenu({
       className={cn(
         "flex justify-end focus-within:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100",
         ROW_MENU_REVEAL[reveal],
+        className,
       )}
       data-reveal={reveal}
       data-slot="row-menu"

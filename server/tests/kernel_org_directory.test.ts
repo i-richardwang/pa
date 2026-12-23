@@ -225,6 +225,20 @@ test("the audit overview is admin-only and aggregates the kernel audit log", () 
     assert.equal(overview.recent[0]?.unit_id, "headcount_by_org");
     assert.equal(service.audit.getAuditOverview(admin, { user_id: "admin" }).overview.count, 0);
     assert.throws(() => service.audit.getAuditOverview(admin, { days: 0 }));
+
+    await assert.rejects(
+      service.queries.runAlgebraicQuery(
+        detailD11,
+        { metrics: ["headcount_by_org"], clock: "2026-09" },
+        {},
+        { signal: AbortSignal.abort() },
+      ),
+    );
+    const after = service.audit.getAuditOverview(admin, {});
+    assert.equal(after.recent[0]?.error_code, "ABORTED");
+    assert.deepEqual([after.overview.count, after.overview.errors], [2, 0]);
+    assert.deepEqual(after.error_groups, []);
+    assert.equal(service.audit.getAuditOverview(admin, { outcome: "error" }).recent_total, 0);
   }));
 
 test("a row with no organization under a granted path never passes an organization clause", () =>

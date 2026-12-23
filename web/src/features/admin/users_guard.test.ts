@@ -9,7 +9,7 @@ import {
 } from "./users_guard";
 
 describe("users_guard", () => {
-  test("禁止管理员降低自身角色或封禁当前登录账号", () => {
+  test("禁止管理员降低自身角色或停用当前登录账号", () => {
     expect(guardSelfRoleChange("u_admin", "u_admin", "analyst")).toEqual({
       allowed: false,
       reason: SELF_ROLE_DEMOTION_HINT,

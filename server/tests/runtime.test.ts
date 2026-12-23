@@ -36,7 +36,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 16 }, (_, i) => i + 1),
+        Array.from({ length: 20 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
@@ -55,10 +55,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0017_fixture.sql"),
+        join(migrations, "0021_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [17]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [21]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -68,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0018_fixture.sql"),
+        join(migrations, "0022_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -76,7 +76,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 17);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 21);
     } finally {
       db.close();
     }
@@ -133,6 +133,7 @@ test("config defaults to the demo package, keeps tuning optional and enables the
     model: "model",
     reasoningEffort: undefined,
     maxSteps: 10,
+    concurrency: { user: 2, total: 8 },
   });
 });
 
@@ -430,7 +431,7 @@ test("0016 leaves only self-proving rows: leaf department grants, views that car
         INSERT INTO kernel_audit_log(user_id,action,run_id,outcome) VALUES('u','query','no_view','ok');
       `);
 
-      assert.deepEqual(await migrateDatabase(db), [16]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 16)), [16]);
       const all = (sql: string) =>
         (db.prepare(sql).all() as Record<string, string | number | null>[]).map((row) => ({
           ...row,
@@ -563,7 +564,7 @@ test("0016 writes no audit row when no grant needed rewriting", () =>
       db.exec(
         `INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('leaves','viewer','{"kind":"scoped","department_ids":["z","a"]}')`,
       );
-      assert.deepEqual(await migrateDatabase(db), [16]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 16)), [16]);
       assert.deepEqual(db.prepare("SELECT id FROM kernel_audit_log").all(), []);
       assert.deepEqual(
         JSON.parse(
@@ -610,3 +611,122 @@ test("savepoints isolate inner failures and preserve the original exception on r
     db.close();
   }
 });
+
+test("0018 turns recorded run lists into the session's evidence and keeps every stored turn", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 17));
+      const run = (id: string) =>
+        db.exec(`INSERT INTO kernel_run(id,user_id,trust_badge,unit_id,unit_version,publication_version,unit_json,view_spec_json,clock_json,payload_json,expires_at,viewer_json,governance_json,content_key,format_version)
+          VALUES('${id}','owner','certified','u','1','v1','{}','{}','{}','{}','2099','{}','{}','key_${id}',1)`);
+      for (const id of ["r1", "r2", "base", "reference"]) run(id);
+      db.exec(`INSERT INTO kernel_run_comparison(id,base_run_id,reference_run_id,comparison_json,created_at) VALUES('cmp','base','reference','{}','2026');
+        INSERT INTO kernel_agent_session(id,user_id,title,viewer_json) VALUES('s1','owner','会话','{"viewer_id":"owner"}'),('s2','owner','另一会话','{"viewer_id":"owner"}');`);
+      const turn = (id: number, session: string, role: string, runs: unknown[]) =>
+        db
+          .prepare(
+            "INSERT INTO kernel_agent_turn(id,session_id,role,content,run_ids_json,viewer_json,context_turn_ids_json,tool_summary) VALUES(?,?,?,?,?,?,'[]',?)",
+          )
+          .run(
+            id,
+            session,
+            role,
+            `正文 ${id}`,
+            JSON.stringify(runs),
+            '{"viewer_id":"owner"}',
+            role === "assistant" ? "define_metric metric_id=m1" : null,
+          );
+      turn(1, "s1", "user", []);
+      turn(2, "s1", "assistant", ["r2", { hidden: "r1" }]);
+      turn(3, "s1", "user", []);
+      turn(4, "s1", "assistant", [{ hidden: "r2" }, "cmp"]);
+      turn(5, "s2", "user", []);
+      turn(6, "s2", "assistant", ["r1", "purged"]);
+      for (const [turnId, runId, comparison] of [
+        [2, "r1", null],
+        [2, "r2", null],
+        [4, "r2", null],
+        [4, "base", "cmp"],
+        [4, "reference", null],
+        [6, "r1", null],
+      ] as const)
+        db.prepare(
+          "INSERT INTO kernel_agent_turn_run(turn_id,run_id,comparison_id) VALUES(?,?,?)",
+        ).run(turnId, runId, comparison);
+      db.exec("INSERT INTO kernel_audit_log(user_id,action,outcome) VALUES('owner','query','ok')");
+
+      const read = (sql: string) =>
+        db
+          .prepare(sql)
+          .all()
+          .map((row) => Object.values(row as Record<string, unknown>));
+      const before = read(
+        "SELECT id,session_id,role,content,context_turn_ids_json,tool_summary,created_at FROM kernel_agent_turn ORDER BY id",
+      );
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 18)), [18]);
+      assert.deepEqual(
+        read(
+          "SELECT id,session_id,role,content,context_turn_ids_json,tool_summary,created_at FROM kernel_agent_turn ORDER BY id",
+        ),
+        before,
+      );
+      assert.deepEqual(
+        read(
+          "SELECT turn_id, coalesce(comparison_id, run_id), handle, presented FROM kernel_agent_turn_run ORDER BY turn_id, handle IS NULL, CAST(substr(handle, 2) AS INTEGER)",
+        ),
+        [
+          [2, "r2", "E1", 1],
+          [2, "r1", "E2", 0],
+          [4, "r2", "E1", 0],
+          [4, "cmp", "E3", 1],
+          [4, "reference", null, 0],
+          [6, "r1", "E1", 1],
+        ],
+        "one id per card and session, in the order the session first used them",
+      );
+      assert.deepEqual(
+        read(
+          "SELECT DISTINCT status, trace_json, brief_json, lease_expires_at, error_code FROM kernel_agent_turn",
+        ),
+        [["completed", null, null, null, null]],
+      );
+      assert.deepEqual(
+        read("SELECT id FROM kernel_agent_turn WHERE viewer_json = 'null'"),
+        [[6]],
+        "a turn citing a run that is gone can no longer be judged, so nobody may read it",
+      );
+      assert.deepEqual(read("SELECT proposal_id, source FROM kernel_audit_log"), [[null, null]]);
+      assert.equal(
+        read("SELECT name FROM pragma_table_info('kernel_agent_turn') WHERE name = 'run_ids_json'")
+          .length,
+        0,
+      );
+
+      const begin = (session: string, role: string, status: string, key: string | null = null) =>
+        db
+          .prepare(
+            "INSERT INTO kernel_agent_turn(session_id,role,content,context_turn_ids_json,status,idempotency_key) VALUES(?,?,'','[]',?,?)",
+          )
+          .run(session, role, status, key);
+      begin("s1", "assistant", "running", "k1");
+      begin("s2", "assistant", "running", "k1");
+      assert.throws(() => begin("s1", "assistant", "running"), /UNIQUE/);
+      begin("s1", "assistant", "cancelled");
+      assert.throws(() => begin("s1", "assistant", "completed", "k1"), /UNIQUE/);
+      assert.throws(() => begin("s1", "assistant", "awaiting_approval"), /CHECK/);
+      const propose = (status: string, effect = "mutate") =>
+        db
+          .prepare(
+            "INSERT INTO kernel_agent_proposal(id,session_id,turn_id,user_id,tool_name,effect,title,preview_json,input_json,status,created_at) VALUES(?,'s1',2,'owner','board',?,'标题','[]','{}',?,'2026')",
+          )
+          .run(`${status}_${effect}`, effect, status);
+      propose("pending", "destructive");
+      assert.throws(() => propose("approved"), /CHECK/);
+      assert.throws(() => propose("pending", "read"), /CHECK/);
+      db.exec("DELETE FROM kernel_agent_session WHERE id = 's1'");
+      assert.deepEqual(read("SELECT id FROM kernel_agent_proposal"), []);
+    } finally {
+      db.close();
+    }
+  }));

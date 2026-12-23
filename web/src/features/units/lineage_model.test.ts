@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  LINEAGE_BOX,
   type LineageEdge,
   type LineageNode,
   layoutLineage,
@@ -108,7 +107,21 @@ describe("layoutLineage", () => {
     const boxes = [...position.values()];
     for (const [i, a] of boxes.entries())
       for (const b of boxes.slice(i + 1))
-        expect(a.x !== b.x || Math.abs(a.y - b.y) >= LINEAGE_BOX.height).toBe(true);
+        expect(a.x !== b.x || Math.abs(a.y - b.y) >= a.height).toBe(true);
+  });
+
+  test("各列顶端对齐，当前指标不会被很长的一列推到下方", () => {
+    const views = Array.from({ length: 12 }, (_, i) => node(`v${i}`, 3));
+    const nodes = [node("s", 0), node("root", 1), ...views];
+    const edges: LineageEdge[] = [
+      ["s", "root"],
+      ...views.map((view): LineageEdge => ["root", view.key]),
+    ];
+    const { position } = layoutLineage(nodes, edges);
+    const tops = Map.groupBy(position.values(), ({ x }) => x);
+    const heads = [...tops.values()].map((column) => Math.min(...column.map(({ y }) => y)));
+    expect(heads).toHaveLength(3);
+    expect(new Set(heads).size).toBe(1);
   });
 
   test("跨列的边按列对各走一条走廊，且整段位于节点上方", () => {
@@ -134,21 +147,19 @@ describe("layoutLineage", () => {
     expect(layout.paths.every((path) => !path.d.includes("NaN"))).toBe(true);
   });
 
-  test("没有节点的列不占位，隔着空列的两列按相邻列连线", () => {
-    const nodes = [node("s", 0), node("m", 1), node("b", 4)];
+  test("没有节点的列不占位，隔着空列的两列按相邻列连线，列宽随最长的标题", () => {
+    const nodes = [node("s", 0), node("m", 1), node("入职队列十二个月留存率", 1), node("b", 4)];
     const layout = layoutLineage(nodes, [
       ["s", "m"],
       ["m", "b"],
     ]);
-    expect(layout.columns.map((column) => column.label)).toEqual([
-      "数据源",
-      "基础指标",
-      "引用看板",
-    ]);
-    const xs = ["s", "m", "b"].map((key) => layout.position.get(key)!.x);
-    expect(layout.columns.map((column) => column.x)).toEqual(xs);
-    expect(xs[2]! - xs[1]!).toBe(xs[1]! - xs[0]!);
-    expect(layout.width).toBe(xs[2]! + LINEAGE_BOX.width);
+    expect(layout.columns.map((column) => column.label)).toEqual(["数据源", "基础指标", "看板"]);
+    const boxes = ["s", "m", "b"].map((key) => layout.position.get(key)!);
+    expect(layout.columns.map((column) => column.x)).toEqual(boxes.map((box) => box.x));
+    const [first, second, third] = boxes;
+    expect(second!.width).toBeGreaterThan(first!.width);
+    expect(third!.x - second!.x - second!.width).toBe(second!.x - first!.x - first!.width);
+    expect(layout.width).toBe(third!.x + third!.width);
     expect(layout.paths.every((path) => path.d.includes(" C"))).toBe(true);
   });
 
@@ -174,7 +185,8 @@ describe("layoutLineage", () => {
                 .split(",")
                 .map((point) => Number(point.trim().split(" ")[0])),
         );
-    const right = layout.position.get("r")!.x + LINEAGE_BOX.width;
+    const root = layout.position.get("r")!;
+    const right = root.x + root.width;
     const channel = Math.max(...xs("r", "d1"), ...xs("r", "d2"));
     expect(channel).toBeGreaterThan(right);
     for (const to of ["v", "b"]) {

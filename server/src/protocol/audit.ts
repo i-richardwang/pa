@@ -1,9 +1,10 @@
-import type { Scalar, ViewSpec } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, Scalar, ViewSpec } from "@pa/kernel/protocol";
 
 /**
  * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
- * it produced. Never result rows, narrative, titles or a viewer. A view refused before it composed
- * keeps what had resolved: a metric may lack its version, and the view its `logic_digest`.
+ * it produced. Never result rows, narrative or a viewer, and no title but those a `recipe` spells
+ * out. A view refused before it composed keeps what had resolved: a metric may lack its version,
+ * and the view its `logic_digest`.
  */
 export interface AuditedView {
   /** Each metric at the version it resolved to. */
@@ -21,20 +22,25 @@ export interface AuditedView {
   /** The observation points the clock resolved to, `latest` included. */
   clock_points: string[];
   params: Record<string, unknown>;
+  /** The whole definition of a metric nobody named, which no unit table can look up later. */
+  recipe?: CrystalBoxPayload["hybrid_unit"];
   logic_digest?: string;
+}
+
+export interface AuditedCard {
+  view: AuditedView;
+  /**
+   * The side a comparison was measured against, as the fields in which it differs from `view`;
+   * `null` where it has nothing in a field `view` fills.
+   */
+  reference?: { [K in keyof AuditedView]?: AuditedView[K] | null };
 }
 
 /** What one audited action asked the kernel for. */
 export type AuditRequest =
-  | {
-      kind: "view";
-      view: AuditedView;
-      /**
-       * The side a comparison was measured against, as the fields in which it differs from `view`;
-       * `null` where it has nothing in a field `view` fills.
-       */
-      reference?: { [K in keyof AuditedView]?: AuditedView[K] | null };
-    }
+  | ({ kind: "view" } & AuditedCard)
+  /** A card's total broken down; `dimensions` were named by the caller or are those it tried. */
+  | ({ kind: "attribution"; measure?: string; dimensions?: string[] } & AuditedCard)
   | {
       kind: "records";
       view: AuditedView;
@@ -66,6 +72,10 @@ export interface AuditLogEntry {
   action: string;
   /** Surface the action arrived through; absent for entries recorded before channels existed. */
   channel?: "mcp" | "agent" | "web";
+  /** Set when the host made the call itself rather than a model or a user. */
+  source?: "host_grounding";
+  /** The agent proposal the action carried out once the user confirmed it. */
+  proposal_id?: string;
   /** The board or view the action changed. */
   target_id?: string;
   run_id?: string;
@@ -84,11 +94,31 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+type FrictionGroup = {
+  action: string;
+  channel: AuditLogEntry["channel"] | null;
+  count: number;
+  last_seen: string;
+};
+
+/**
+ * Where callers asked for something the kernel does not have or found nothing, most frequent first.
+ * Groups carry identifiers only: what was typed into a search is never recorded. Calls the host made
+ * on its own are left out.
+ */
+export interface AuditFriction {
+  /** `target` is the metric, view or board that was named, when the entry kept one. */
+  unknown_references: (FrictionGroup & { error_code: string | null; target: string | null })[];
+  empty_queries: (FrictionGroup & { unit_id: string | null })[];
+  zero_hit_searches: FrictionGroup[];
+}
+
 export interface KernelAuditOverview {
   overview: AuditCounts & { active_users: number };
   by_user: (AuditCounts & { user_id: string; user_name?: string; user_email?: string })[];
   by_action: (AuditCounts & { action: string })[];
   error_groups: { action: string; error_code: string | null; count: number; last_seen: string }[];
+  friction: AuditFriction;
   recent: AuditLogEntry[];
   recent_total: number;
 }

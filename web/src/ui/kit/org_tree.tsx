@@ -4,9 +4,9 @@ import type {
   KernelOrgDirectoryView,
   OrgSelection,
 } from "@pa/kernel/protocol";
-import { ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, XIcon } from "lucide-react";
 import type * as React from "react";
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { Alert, AlertTitle } from "#/ui/primitives/alert";
@@ -14,8 +14,8 @@ import { Badge } from "#/ui/primitives/badge";
 import { Button } from "#/ui/primitives/button";
 import { Checkbox } from "#/ui/primitives/checkbox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "#/ui/primitives/empty";
-import { Input } from "#/ui/primitives/input";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
+import { SearchInput } from "./search_input.tsx";
 
 export type OrgDirectory = KernelOrgDirectoryView;
 export type OrgDepartment = KernelOrgDepartment;
@@ -68,12 +68,24 @@ function* visibleRows(
   }
 }
 
+/** Counts the whole directory, which the scrolling list below shows only in part. */
+function TreeHeading({ count, children }: { count: number; children: string }): React.ReactElement {
+  return (
+    <h4 className="font-book text-secondary text-2xs">
+      {children}
+      <span className="ml-1.5 font-normal text-tertiary tabular-nums">{count}</span>
+    </h4>
+  );
+}
+
 type OrgTreeProps = {
   value: OrgSelection;
   onChange: (value: OrgSelection) => void;
   directory?: OrgDirectory | null;
   isLoading?: boolean;
   error?: unknown;
+  /** Loads the directory again after it failed. */
+  onRetry?: () => void;
   pageSize?: number;
   maxHeightClassName?: string;
   className?: string;
@@ -85,12 +97,15 @@ export function OrgTree({
   directory,
   isLoading = false,
   error,
+  onRetry,
   pageSize = DEFAULT_PAGE_SIZE,
   maxHeightClassName,
   className,
 }: OrgTreeProps): React.ReactElement {
   const baseId = useId();
   const [search, setSearch] = useState("");
+  const [unsearchedHeight, setUnsearchedHeight] = useState<number>();
+  const departmentList = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const [extraLimit, setExtraLimit] = useState(0);
   const limit = pageSize + extraLimit;
@@ -196,6 +211,13 @@ export function OrgTree({
       {errMsg ? (
         <Alert variant="error">
           <AlertTitle>{errMsg}</AlertTitle>
+          {onRetry ? (
+            <div className="-my-1 max-sm:col-start-2 max-sm:-ml-3" data-slot="alert-action">
+              <Button onClick={onRetry} size="xs" variant="tertiary">
+                重试
+              </Button>
+            </div>
+          ) : null}
         </Alert>
       ) : null}
 
@@ -210,33 +232,27 @@ export function OrgTree({
       ) : null}
 
       {hasDirectory ? (
-        <div className="relative flex items-center">
-          <SearchIcon
-            aria-hidden="true"
-            className="pointer-events-none absolute start-2.5 z-10 size-3.5 text-tertiary"
-          />
-          <Input
-            aria-label="搜索组织或部门"
-            className="ps-7"
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索组织或部门"
-            size="sm"
-            type="search"
-            value={search}
-          />
-        </div>
+        <SearchInput
+          aria-label="搜索组织或部门"
+          onChange={(e) => {
+            if (!search) setUnsearchedHeight(departmentList.current?.offsetHeight);
+            setSearch(e.target.value);
+          }}
+          placeholder="搜索组织或部门"
+          value={search}
+        />
       ) : null}
 
       {directory?.organizations.length ? (
-        <section aria-label="组织归属" className="flex flex-col gap-1.5">
-          <h4 className="font-book text-secondary text-2xs">组织归属</h4>
+        <section aria-label="组织" className="flex flex-col gap-1.5">
+          <TreeHeading count={directory.organizations.length}>组织</TreeHeading>
           <ScrollArea className="max-h-48" scrollFade>
             <div className="flex flex-col gap-0.5 pr-1">
               {orgs.map((org, idx) => {
                 const inputId = `${baseId}-org-${idx}`;
                 return (
                   <label
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-primary text-xs transition-colors hover:bg-trans-5"
+                    className="flex min-h-7 cursor-pointer items-center gap-2 rounded-md pr-1.5 text-primary text-xs transition-colors hover:bg-trans-5"
                     htmlFor={inputId}
                     key={org}
                   >
@@ -262,52 +278,38 @@ export function OrgTree({
       ) : null}
 
       {byId.size > 0 ? (
-        <section aria-label="部门树" className="flex min-h-0 flex-col gap-1.5">
-          <h4 className="font-book text-secondary text-2xs">部门树</h4>
-          <ScrollArea className={cn("max-h-72", maxHeightClassName)} scrollFade>
+        <section aria-label="部门" className="flex min-h-0 flex-col gap-1.5">
+          <TreeHeading count={byId.size}>部门</TreeHeading>
+          {/* Matches are fewer than departments: the list keeps its height, so what surrounds it stays put. */}
+          <ScrollArea
+            className={cn("max-h-72", maxHeightClassName)}
+            ref={departmentList}
+            scrollFade
+            style={query ? { minHeight: unsearchedHeight } : undefined}
+          >
             <ul className="flex flex-col gap-0.5 pr-1">
               {rows.map(({ dept, depth }) => {
                 const { department_id: id, department_name: name } = dept;
-                const hasChildren = children.has(id);
-                const open = matches ? matches.children.has(id) : expanded.has(id);
+                // Search results come already unfolded.
+                const unfolds = !matches && children.has(id);
+                const open = expanded.has(id);
                 // A selected ancestor already grants this department through its id path.
                 const covered = dept.department_id_path
                   .split("/")
-                  .slice(0, -1)
-                  .some((ancestor) => selectedDepts.has(ancestor));
+                  .some((ancestor) => ancestor !== id && selectedDepts.has(ancestor));
                 const inputId = `${baseId}-dept-${id}`;
                 return (
                   <li
                     className="flex min-h-7 items-center gap-1 rounded-md pr-2 transition-colors hover:bg-trans-5"
                     data-depth={depth}
                     key={id}
-                    style={{ paddingInlineStart: `${depth}rem` }}
+                    style={{ paddingInlineStart: `${depth * 1.5}rem` }}
                   >
-                    {!matches && hasChildren ? (
-                      <Button
-                        aria-expanded={open}
-                        aria-label={`${open ? "收起" : "展开"}${name}`}
-                        className="shrink-0"
-                        onClick={() => toggleExpanded(id)}
-                        size="icon-xs"
-                        variant="tertiary-subtle"
-                      >
-                        {open ? (
-                          <ChevronDownIcon aria-hidden="true" />
-                        ) : (
-                          <ChevronRightIcon aria-hidden="true" />
-                        )}
-                      </Button>
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex size-6 shrink-0 items-center justify-center text-tertiary [&_svg]:size-3.5"
-                      >
-                        {open ? <ChevronDownIcon /> : null}
-                      </span>
-                    )}
                     <label
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-primary text-xs"
+                      className={cn(
+                        "flex min-w-0 cursor-pointer items-center gap-2 py-1 text-primary text-xs",
+                        !unfolds && "flex-1",
+                      )}
                       htmlFor={inputId}
                     >
                       <Checkbox
@@ -317,7 +319,22 @@ export function OrgTree({
                       />
                       <span className="min-w-0 truncate">{name}</span>
                     </label>
-                    {covered ? <Badge className="shrink-0">已含于上级</Badge> : null}
+                    {unfolds ? (
+                      <Button
+                        aria-expanded={open}
+                        aria-label={`${open ? "收起" : "展开"}${name}`}
+                        className="shrink-0"
+                        onClick={() => toggleExpanded(id)}
+                        size="icon-xs"
+                        variant="tertiary-subtle"
+                      >
+                        <ChevronRightIcon
+                          aria-hidden="true"
+                          className={cn("transition-transform", open && "rotate-90")}
+                        />
+                      </Button>
+                    ) : null}
+                    {covered ? <Badge className="ml-auto shrink-0">已含于上级</Badge> : null}
                   </li>
                 );
               })}

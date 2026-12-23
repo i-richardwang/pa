@@ -23,6 +23,7 @@ export interface CallOrigin {
   status: AnalysisUnit["status"];
   primary_measure?: string;
   args: CallNode["args"];
+  params: AnalysisUnit["params"];
 }
 
 /** A node of the call-inlined graph; a `call` node remains as an alias of its callee output. */
@@ -84,6 +85,7 @@ export function linkCalls(
       title,
       status,
       args: node.args,
+      params: callee.params,
       primary_measure: callee.primary_measure,
     };
     const inner = linkCalls(

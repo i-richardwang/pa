@@ -11,40 +11,42 @@ import {
   type ParamDef,
   parseClockShorthand,
 } from "@pa/kernel/protocol";
+import { periodText, spanText } from "./period.ts";
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
 
 type ClockView = Pick<CrystalBoxPayload, "clock" | "meta">;
 
 const RANGE_SEPARATOR = /\s*(?:\.\.|~|至)\s*/;
-const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
 
 export const TREND_MONTHS = [3, 6, 12] as const;
 const CLOCK_EXAMPLES = "2026-11、2026-Q4、2026，或区间 2026-06..2026-11";
 
-/** Clock in capsule form, without the “观察时点” prefix that `clockSummary` carries. */
-export function clockValue({ clock, meta }: ClockView): string {
+const RUN_GRAIN = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
+
+/** What the result is observed at, in words. A run of clocks reads as its two ends. */
+export function clockSummary(clock: ClockSpec, points: readonly string[]): string {
   switch (clock.kind) {
     case "point":
-      return clock.at;
+      return periodText(clock.at);
     case "latest":
-      return meta.clock_points[0] ? `最新（${meta.clock_points[0]}）` : "最新";
-    case "series":
-      return clock.points.length > 3
-        ? `${clock.points[0]} … ${clock.points.at(-1)}（${clock.points.length} 个）`
-        : clock.points.join("、");
-    case "range":
-      return `${clock.from} 至 ${clock.to}（${GRAIN_LABEL[clock.grain]}）`;
+      return points[0] ? `最新 ${periodText(points[0])}` : "最新一期";
+    case "range": {
+      const span = spanText(clock.from, clock.to);
+      // Two months read month by month say so themselves; two dates never do.
+      const told = clock.grain !== "week" && clock.grain === grainOf(clock.from);
+      return told ? span : `${span} · ${RUN_GRAIN[clock.grain]}`;
+    }
+    case "series": {
+      const { points: listed } = clock;
+      const [first = "", last = ""] = [listed[0], listed.at(-1)];
+      const unbroken = listed.every((p, i) => i === 0 || p === shiftMonth(listed[i - 1]!, 1));
+      if (unbroken && listed.length > 2) return spanText(first, last);
+      return listed.length > 3
+        ? `${spanText(first, last)}，共 ${listed.length} 期`
+        : listed.map(periodText).join("、");
+    }
   }
-}
-
-/** Clock as a standalone caption. */
-export function clockSummary(clock: ClockSpec, points: string[]): string {
-  const value = clockValue({ clock, meta: { clock_points: points } } as ClockView);
-  if (clock.kind === "range") return value;
-  return clock.kind === "latest"
-    ? `最新观察时点${points[0] ? ` ${points[0]}` : ""}`
-    : `观察时点 ${value}`;
 }
 
 /** The single point a card is anchored on, or collapses back to from a range or series. */

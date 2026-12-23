@@ -222,4 +222,75 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     expect(queryClient.getQueryCache().getAll()).toEqual([]);
     expect(queryClient.getMutationCache().getAll()).toEqual([]);
   });
+
+  test("翻页期间键盘停在原来的按钮上，连按不会跳过一页，页码随结果更新", async () => {
+    const offsets: (number | undefined)[] = [];
+    const pages = Array.from({ length: 3 }, (_, at) => ({
+      ...pageOne,
+      total_matched: 150,
+      offset: at * 50,
+      limit: 50,
+      has_more: at < 2,
+    }));
+    let settle = () => {};
+    const view = rtl.render(
+      <RecordsSheet
+        fetchRecords={async ({ offset = 0 }) => {
+          offsets.push(offset);
+          if (offset) await new Promise<void>((done) => (settle = done));
+          return pages[offset / 50]!;
+        }}
+        onClose={() => undefined}
+        target={{
+          payload: samplePayload,
+          cell: { coordinates: { organization_name: "研发中心" } },
+        }}
+      />,
+    );
+    await view.findByText("张明");
+    const next = view.getByRole("button", { name: "下一页" });
+    next.focus();
+    rtl.fireEvent.click(next);
+    rtl.fireEvent.click(next);
+    expect(document.activeElement).toBe(next);
+    await rtl.act(async () => settle());
+    expect(offsets).toEqual([0, 50]);
+    expect(document.activeElement).toBe(next);
+    expect((view.getByLabelText("跳至页码") as HTMLInputElement).value).toBe("2");
+  });
+
+  test("读取失败可以重试同一页；没有权限时重试无用，只说明原因", async () => {
+    const answers = [
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      () => Promise.resolve(pageOne),
+      () => Promise.reject({ code: "PII_UNAUTHORIZED", message: "你没有查看实名明细的权限" }),
+    ];
+    const asked: studioQueries.InspectRecordsInput[] = [];
+    const target = {
+      payload: samplePayload,
+      cell: { coordinates: { organization_name: "研发中心" } },
+    };
+    const view = rtl.render(
+      <RecordsSheet
+        fetchRecords={(input) => {
+          asked.push(input);
+          return answers.shift()!();
+        }}
+        onClose={() => undefined}
+        target={target}
+      />,
+    );
+    expect(await view.findByText("网络连接失败，请检查网络后重试")).toBeTruthy();
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("button", { name: "重试" }));
+    });
+    expect(await view.findByText("张明")).toBeTruthy();
+    expect(asked[1]).toEqual(asked[0]!);
+
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("button", { name: "下一页" }));
+    });
+    expect(await view.findByText("你没有查看实名明细的权限")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "重试" })).toBeNull();
+  });
 });

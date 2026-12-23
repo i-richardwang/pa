@@ -5,8 +5,11 @@ import {
   type CrystalBoxPayload,
   DomainSchema,
   IdentSchema,
+  isSyntheticMetricId,
   isSyntheticViewId,
   type KernelDiagnostic,
+  MAX_ATTRIBUTION_DIMENSIONS,
+  MAX_ATTRIBUTION_SLICES,
   ParamTypeSchema,
   ScalarSchema,
   ViewFilterSchema,
@@ -60,11 +63,22 @@ export const querySliceInput = z.strictObject({
   filters: z.array(queryFilterInput).optional(),
   org_scope: orgScopeInput.nullable().describe("组织范围子句须同时满足，null 清除"),
 });
-export const queryInput = querySliceInput.extend({
+const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
+/** A metric's calculation as its author writes it, before it has an identity. */
+export const recipeInput = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  steps: jsonList,
+  output: ident.optional(),
+  params: jsonList.optional().describe("参数定义，本次取值写在 default"),
+  based_on: z.strictObject({ unit_id: ident, version: z.string().optional() }).optional(),
+  primary_measure: ident.optional(),
+});
+const queryFields = querySliceInput.extend({
   clock: querySliceInput.shape.clock.describe(
     "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
   ),
   from: z.string().min(1).optional().describe("官方视图、已存视图或本人的 run_id"),
+  recipe: recipeInput.optional().describe("临时配方，直接计算而不登记指标"),
   pin_mode: z.enum(["pinned", "latest"]).optional(),
   group_by: ViewSpecSchema.shape.group_by,
   sort: z
@@ -78,6 +92,10 @@ export const queryInput = querySliceInput.extend({
     .describe("yoy、mom、baseline、latest（已存视图）、run_id 或对照切片"),
   present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
 });
+export const queryInput = queryFields.refine(
+  ({ recipe, from, metrics }) => !recipe || (from === undefined && metrics === undefined),
+  "recipe 不能与 from 或 metrics 同传",
+);
 
 const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
 export const clockInput = z
@@ -120,7 +138,10 @@ const liftParamInput = z.strictObject({
 const crystallizeFields = z.strictObject({
   run_id: z.string().min(1).optional(),
   query: jsonish.optional(),
-  id: ident.refine((id) => !isSyntheticViewId(id), "请使用业务指标标识"),
+  id: ident.refine(
+    (id) => !isSyntheticViewId(id) && !isSyntheticMetricId(id),
+    "请使用业务指标标识",
+  ),
   primary_measure: ident.optional(),
   title: z.string().min(1).max(200),
   domain: DomainSchema.optional(),
@@ -217,16 +238,27 @@ export const discoverInput = z.strictObject({
 });
 
 export const runIdInput = z.strictObject({ run_id: z.string().min(1) });
+export const explainInput = runIdInput.extend({
+  measure: ident.optional().describe("指标列名，卡片只有一个指标列时可省略"),
+  dimensions: z
+    .array(ident)
+    .min(1)
+    .max(MAX_ATTRIBUTION_DIMENSIONS)
+    .optional()
+    .describe("省略时自动选取可用维度"),
+  top_n: z.number().int().min(1).max(MAX_ATTRIBUTION_SLICES).optional(),
+  present: z.boolean().optional(),
+});
 export const rerunCardInput = z.strictObject({
   ...viewSliceArgs,
-  metrics: queryInput.shape.metrics,
-  sort: queryInput.shape.sort,
-  limit: queryInput.shape.limit,
-  compare_to: queryInput.shape.compare_to
+  metrics: queryFields.shape.metrics,
+  sort: queryFields.shape.sort,
+  limit: queryFields.shape.limit,
+  compare_to: queryFields.shape.compare_to
     .nullable()
-    .describe("省略时沿用卡片已有的同比、环比、官方基线或切片对照，null 取消对比"),
-  pin_mode: queryInput.shape.pin_mode,
-  org_scope: queryInput.shape.org_scope,
+    .describe("省略时沿用卡片已有的同比、环比、官方指标或切片对照，null 取消对比"),
+  pin_mode: queryFields.shape.pin_mode,
+  org_scope: queryFields.shape.org_scope,
   run_id: z.string().min(1),
   clock: z.union([clockInput, z.array(z.string())]).optional(),
   params: paramsInput,

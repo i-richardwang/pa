@@ -15,6 +15,7 @@ import {
   dimensions,
   exact,
   labelled,
+  openMenu,
   openPill,
   orgDirectory,
   pill,
@@ -65,7 +66,7 @@ const pickColumn = async (scope: ParentNode, title: string) => click(button(scop
 
 async function filterEditor(host: CardHost, title: string) {
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
-  const editor = await openPill(container, "添加筛选", "添加筛选");
+  const editor = await openPill(container, "筛选", "添加筛选");
   await pickColumn(editor, title);
   return popup("添加筛选");
 }
@@ -86,6 +87,12 @@ test("候选值触到上限时既可勾选也可直接输入其余取值，两�
   const short = recorder({ dimensions, listDimensionValues: async () => listed.slice(1) });
   const complete = await filterEditor(short.host, "部门");
   expect(complete.querySelector('[aria-label="输入部门取值"]')).toBeNull();
+  await type(labelled(complete, "搜索部门取值"), "不存在");
+  expect(complete.textContent).toContain("没有匹配的取值");
+  cleanup();
+
+  const none = recorder({ dimensions, listDimensionValues: async () => [] });
+  expect((await filterEditor(none.host, "部门")).textContent).toContain("暂无可选取值");
 });
 
 test("候选值读取失败时说明原因，并仍可直接输入取值完成筛选", async () => {
@@ -115,7 +122,9 @@ test("选列按名称或列名搜索；返回选列时搜索词清空；边界�
   ];
   const { patches, host } = recorder({ dimensions: many });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
-  const editor = await openPill(container, "添加筛选", "添加筛选");
+  const editor = await openPill(container, "筛选", "添加筛选");
+  await type(labelled(editor, "搜索列"), "不存在");
+  expect(editor.textContent).toContain("没有匹配的列");
   await type(labelled(editor, "搜索列"), "tenure_");
   expect(editor.textContent).toContain("司龄");
   expect(editor.textContent).not.toContain("部门");
@@ -328,7 +337,7 @@ test("宿主目录里没有的指标以卡片自己的名称出现，不露编�
   expect(menu.textContent).not.toContain("headcount_by_org");
 });
 
-test("只限定一个部门时，组织范围胶囊写出部门名称", () => {
+test("只限定一个部门时，组织范围写出部门名称", () => {
   const { host } = recorder({ orgDirectory });
   const { container } = render(
     <CrystalBoxCard
@@ -342,10 +351,10 @@ test("只限定一个部门时，组织范围胶囊写出部门名称", () => {
       host={host}
     />,
   );
-  expect(pill(container, "平台组")).toBeDefined();
+  expect(pill(container, "组织范围").textContent).toContain("平台组");
 });
 
-test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用", () => {
+test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用，收在菜单里的也不例外", async () => {
   const calls: string[] = [];
   const act = (name: string) => () => void calls.push(name);
   const { container } = render(
@@ -360,8 +369,15 @@ test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用", ()
       }}
     />,
   );
-  for (const name of ["导出 CSV", "添加到看板", "存为视图", "沉淀为官方指标"])
+  for (const name of ["添加到看板", "存为视图"])
     expect((button(container, name) as HTMLButtonElement).disabled, name).toBe(true);
+  const menu = await openMenu(container, "更多操作");
+  for (const name of ["存为官方指标", "导出 CSV"]) {
+    const entry = exact(menu, name) as HTMLButtonElement;
+    expect(entry.disabled, name).toBe(true);
+    await click(entry);
+  }
+  expect(calls).toEqual([]);
 });
 
 test("读取候选值途中返回选列即中止请求", async () => {

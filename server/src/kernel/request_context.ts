@@ -3,6 +3,7 @@ import {
   type GovernancePolicy,
   policyMeet,
   type UnitRegistry,
+  type ViewSpec,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
@@ -19,6 +20,8 @@ import { type Viewers, viewersOf } from "./viewer_adapter.ts";
 export interface RequestContext extends Viewers {
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
+  /** The recipe nobody named that `registry` also resolves. */
+  recipe?: AnalysisUnit;
   pkg: KernelPackage;
   /** `pkg` is a pinned historical publication rather than `current`. */
   historical: boolean;
@@ -31,6 +34,10 @@ export interface RequestContext extends Viewers {
   /** The caller's personal metric ids whose every version is archived: replay-only, never new use. */
   archivedPersonal: ReadonlySet<string>;
 }
+
+/** The recipe nobody named that `view` reads, if any: only the run itself holds its logic. */
+export const recipeOf = ({ recipe }: RequestContext, view: ViewSpec): AnalysisUnit | undefined =>
+  recipe && view.metrics.some((m) => m.unit_id === recipe.id) ? recipe : undefined;
 
 const merged = new WeakMap<
   readonly AnalysisUnit[],
@@ -76,7 +83,8 @@ export class RequestContexts {
    * The caller on `pkg` while `current` is live. A historical publication is read under the meet of
    * its own governance and the live one, so a replay obeys both and never resurrects revoked
    * access, and never offers drilldown. `artifact` adds the units a shared view brings along and
-   * admits the archived metrics it already shows; `latestLogic` resolves units as `current` does.
+   * admits the archived metrics it already shows; `recipe` adds the one an ad-hoc run computes;
+   * `latestLogic` resolves units as `current` does.
    */
   on(
     principal: Principal,
@@ -84,14 +92,18 @@ export class RequestContexts {
     current: KernelPackage,
     {
       artifact,
+      recipe,
       latestLogic = false,
-    }: { artifact?: KernelArtifactRecord; latestLogic?: boolean } = {},
+    }: { artifact?: KernelArtifactRecord; recipe?: AnalysisUnit; latestLogic?: boolean } = {},
   ): RequestContext {
     const historical = pkg !== current;
     const policy = historical ? policyMeet(pkg.policy, current.policy) : pkg.policy;
     const units =
       historical && !latestLogic ? mergedUnits(pkg.units, current.units) : current.units;
     const { registry, quarantined, archivedPersonal } = this.units.loadResolver(principal, units);
+    const resolvable = artifact
+      ? this.units.resolverForArtifact(principal, artifact, units)
+      : registry;
     const shown = new Set(artifact?.view_spec.metrics.map((m) => m.unit_id));
     return {
       pkg,
@@ -99,7 +111,8 @@ export class RequestContexts {
       policy,
       ...viewersOf(principal, policy),
       units,
-      registry: artifact ? this.units.resolverForArtifact(principal, artifact, units) : registry,
+      registry: recipe ? resolvable.overlay(recipe) : resolvable,
+      ...(recipe && { recipe }),
       quarantined,
       archivedPersonal: shown.size
         ? new Set([...archivedPersonal].filter((id) => !shown.has(id)))

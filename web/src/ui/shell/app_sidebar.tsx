@@ -1,17 +1,13 @@
 import {
-  BlocksIcon,
   ChevronDownIcon,
   KeyboardIcon,
   KeyRoundIcon,
-  LayoutDashboardIcon,
   LogOutIcon,
   SettingsIcon,
-  SparklesIcon,
   UserIcon,
 } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { Avatar } from "#/ui/primitives/avatar";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "#/ui/primitives/menu";
 import {
   Sidebar,
@@ -27,7 +23,8 @@ import {
   useSidebar,
 } from "#/ui/primitives/sidebar";
 import { PopupSection } from "#/ui/primitives/surface";
-import { activeNavPath, type NavIconName, visibleNavGroups } from "./navigation.ts";
+import { NavIcon } from "./nav_icon.tsx";
+import { activeNavPath, visibleNavGroups } from "./navigation.ts";
 import { ThemeSwitcher } from "./view_chrome.tsx";
 
 export type ShellUser = {
@@ -50,19 +47,6 @@ export type NavMainGroup = {
   items: readonly NavMainItem[];
 };
 
-function navIconFor(icon: NavIconName): React.ReactElement {
-  switch (icon) {
-    case "studio":
-      return <SparklesIcon />;
-    case "boards":
-      return <LayoutDashboardIcon />;
-    case "units":
-      return <BlocksIcon />;
-    case "admin":
-      return <SettingsIcon />;
-  }
-}
-
 export function buildNavMainGroups(isAdmin: boolean): NavMainGroup[] {
   return visibleNavGroups(isAdmin).map((group) => ({
     id: group.id,
@@ -71,7 +55,7 @@ export function buildNavMainGroups(isAdmin: boolean): NavMainGroup[] {
       key: item.key,
       path: item.path,
       title: item.label,
-      icon: navIconFor(item.icon),
+      icon: <NavIcon name={item.icon} />,
     })),
   }));
 }
@@ -111,7 +95,7 @@ function NavWorkspace({
 
   return (
     <Menu>
-      <MenuTrigger className="pa-focus flex w-min max-w-full cursor-pointer items-center rounded-xl text-left data-popup-open:bg-trans-5 md:rounded-lg md:p-1.5 md:hover:bg-trans-5">
+      <MenuTrigger className="pa-focus flex w-min max-w-full cursor-pointer items-center rounded-xl text-left data-popup-open:bg-trans-5 max-md:-m-1.5 max-md:max-w-[calc(100%+(--spacing(3)))] max-md:p-1.5 md:rounded-lg md:p-1.5 md:hover:bg-trans-5">
         <span className="flex min-w-0 items-center gap-3.5 md:gap-2">
           <span
             aria-hidden="true"
@@ -130,27 +114,21 @@ function NavWorkspace({
           strokeWidth={2}
         />
       </MenuTrigger>
-      <MenuPopup align="start" side="bottom" sideOffset={6} width="flexible">
-        <div className="mb-0.5 flex items-center gap-2.5 rounded-md px-3 py-2">
-          <Avatar shape="square" size="xs" tone="accent">
-            {avatarText}
-          </Avatar>
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate font-book text-primary text-xs">{displayName}</div>
-            <div className="truncate text-3xs text-gray-stronger">{user.email}</div>
-          </div>
+      <MenuPopup align="start" side="bottom" sideOffset={6} width="medium">
+        <div className="flex min-w-0 flex-col gap-0.5 px-3 pt-2 pb-1 md:px-2.5 md:pt-1.5 md:pb-0.5">
+          <span className="font-book text-primary text-sm leading-5 [overflow-wrap:anywhere] md:text-xs">
+            {displayName}
+          </span>
+          <span className="text-tertiary text-xs leading-4 [overflow-wrap:anywhere] md:text-2xs">
+            {user.email}
+          </span>
         </div>
-        <PopupSection label="外观">
-          <div className="px-1.5 py-1">
-            <ThemeSwitcher />
-          </div>
-        </PopupSection>
         {hasSecondaryActions ? (
           <PopupSection>
             {onOpenAccount ? (
               <MenuItem onClick={onOpenAccount}>
                 <UserIcon />
-                账户信息
+                账户
               </MenuItem>
             ) : null}
             {onOpenKeys ? (
@@ -174,6 +152,12 @@ function NavWorkspace({
           </PopupSection>
         ) : null}
         <PopupSection>
+          <div className="flex min-h-10 items-center justify-between gap-3 pr-1.5 pl-3 md:min-h-8 md:pr-0.5 md:pl-2.5">
+            <span className="text-secondary">外观</span>
+            <ThemeSwitcher />
+          </div>
+        </PopupSection>
+        <PopupSection>
           <MenuItem onClick={onSignOut}>
             <LogOutIcon />
             退出登录
@@ -193,7 +177,7 @@ function NavMain({
   pathname: string;
   onNavigate: (path: string) => void;
 }): React.ReactElement {
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { setOpenMobile } = useSidebar();
 
   function handleNavigate(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
     if (
@@ -208,7 +192,7 @@ function NavMain({
     }
     event.preventDefault();
     onNavigate(path);
-    if (isMobile) setOpenMobile(false);
+    setOpenMobile(false);
   }
 
   const activePath = activeNavPath(
@@ -234,10 +218,16 @@ function NavMain({
                         <a href={item.path} onClick={(event) => handleNavigate(event, item.path)} />
                       }
                     >
-                      <span className="mr-0.5 flex size-8 shrink-0 items-center justify-center [&_svg]:size-4">
-                        {item.icon}
+                      {item.icon ? (
+                        <span className="mr-0.5 flex size-8 shrink-0 items-center justify-center">
+                          {item.icon}
+                        </span>
+                      ) : (
+                        <span aria-hidden="true" className="w-2 shrink-0" />
+                      )}
+                      <span className="truncate" title={item.title}>
+                        {item.title}
                       </span>
-                      <span className="truncate">{item.title}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 );
@@ -282,6 +272,12 @@ export function AppSidebar({
 }: AppSidebarProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
   const resolvedGroups = groups ?? buildNavMainGroups(isAdmin);
+  const { setOpenMobile } = useSidebar();
+  // On a phone the sidebar covers the page, so it makes way for whatever is opened from it.
+  const leaveTo = (open: () => void) => () => {
+    setOpenMobile(false);
+    open();
+  };
 
   return (
     <Sidebar {...props}>
@@ -289,10 +285,10 @@ export function AppSidebar({
         <div className="flex items-center gap-0.5">
           <div className="min-w-0 flex-1">
             <NavWorkspace
-              onOpenAccount={onOpenAccount}
-              onOpenKeys={onOpenKeys}
-              onOpenSettings={onOpenSettings}
-              onOpenShortcuts={onOpenShortcuts}
+              onOpenAccount={onOpenAccount && leaveTo(onOpenAccount)}
+              onOpenKeys={onOpenKeys && leaveTo(onOpenKeys)}
+              onOpenSettings={onOpenSettings && leaveTo(onOpenSettings)}
+              onOpenShortcuts={onOpenShortcuts && leaveTo(onOpenShortcuts)}
               onSignOut={onSignOut}
               user={user}
             />
@@ -308,7 +304,11 @@ export function AppSidebar({
             >
               <SidebarTrigger title="收起侧栏" />
             </div>
-            <SidebarSearchButton onClick={onOpenSearch} title="全局搜索" />
+            <SidebarSearchButton
+              className="max-md:hidden"
+              onClick={onOpenSearch}
+              title="全局搜索"
+            />
           </div>
         </div>
       </SidebarHeader>
@@ -324,7 +324,6 @@ export function AppSidebar({
                       key: b.id,
                       path: `/boards/${encodeURIComponent(b.id)}`,
                       title: b.title,
-                      icon: <LayoutDashboardIcon />,
                     })),
                   },
                 ]
@@ -335,8 +334,8 @@ export function AppSidebar({
         />
       </SidebarContent>
       {watermark ? (
-        <div className="mx-3 mb-4 rounded-full bg-trans-5 px-3 py-2 text-2xs text-secondary tabular-nums">
-          最新截止期 · {watermark}
+        <div className="px-4 pt-2 pb-4 text-2xs text-tertiary tabular-nums md:px-3.5 md:pb-2.5">
+          数据截至 {watermark}
         </div>
       ) : null}
     </Sidebar>

@@ -1,5 +1,5 @@
 import { type CrystalAgentHandoff, type CrystalBoxPayload, cardContext } from "@pa/kernel/protocol";
-import { type CardHost, CrystalBoxCard } from "@pa/result-view";
+import { type CardHighlightCell, type CardHost, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { copyText } from "#/lib/clipboard";
@@ -7,6 +7,7 @@ import { errorText } from "#/lib/errors";
 import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
   certifiedUnitsQueryOptions,
+  fetchAttribution,
   fetchBaseline,
   fetchCardDimensionValues,
   orgDirectoryQueryOptions,
@@ -34,8 +35,10 @@ export function LiveCard({
   onCrystallize,
   variant = "default",
   controls,
+  tools,
   expanded,
   onExpandedChange,
+  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   /** Shows the card an edit produced. */
@@ -48,8 +51,10 @@ export function LiveCard({
   onCrystallize?: () => void;
   variant?: "default" | "tile";
   controls?: boolean;
+  tools?: HTMLElement | null;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+  highlightedCell?: CardHighlightCell;
 }): ReactElement {
   // A tile reads its catalog only once its controls are asked for.
   const editable = controls ?? (variant !== "tile" || !!expanded);
@@ -131,6 +136,7 @@ export function LiveCard({
     },
     copyText,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
+    explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     handoff: onAskAgent,
     drilldown: payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined,
     saveView: onSaveView,
@@ -142,7 +148,9 @@ export function LiveCard({
     <>
       <CrystalBoxCard
         controls={controls}
+        tools={tools}
         expanded={expanded}
+        highlightedCell={highlightedCell}
         host={host}
         onExpandedChange={onExpandedChange}
         payload={payload}

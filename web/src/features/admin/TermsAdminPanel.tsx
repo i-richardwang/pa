@@ -3,49 +3,48 @@ import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";
-import { errorText } from "#/lib/errors";
 import {
   certifiedUnitsQueryOptions,
   termsQueryOptions,
   useSetTermArchivedMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import { LoadFailure } from "#/shared/LoadFailure";
+import { buildTermMemberOptions, filterBusinessTerms } from "#/shared/terms";
 import {
-  buildTermMemberOptions,
-  filterBusinessTerms,
-  TERM_MEMBER_KIND_LABELS,
-} from "#/shared/terms";
-import {
-  Alert,
-  AlertTitle,
   Badge,
+  Button,
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
   ListControlSearch,
+  ListScrollBody,
   ListSegment,
   ListSegmentGroup,
   MenuItem,
-  PopupSection,
   RowMenu,
+  RowTitle,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
+  TimeText,
   toastMutationFailure,
   toastWithUndo,
   useSetTitlebarActions,
+  ControlCell,
+  OpenRow,
+  RowOpener,
 } from "#/ui/index";
 import { TermEditorDialog } from "./TermEditorDialog";
 import { formatTermAliases, resolveTermMembers } from "./term_helpers";
-import { formatAdminDateTime } from "./users_guard";
 
 type TermArchiveFilter = "active" | "archived" | "all";
 
 const ARCHIVE_FILTER_OPTIONS: ReadonlyArray<{ value: TermArchiveFilter; label: string }> = [
-  { value: "active", label: "生效中" },
+  { value: "active", label: "使用中" },
   { value: "archived", label: "已归档" },
   { value: "all", label: "全部" },
 ];
@@ -53,7 +52,7 @@ const ARCHIVE_FILTER_OPTIONS: ReadonlyArray<{ value: TermArchiveFilter; label: s
 export function TermsAdminPanel(): ReactElement {
   const [filter, setFilter] = useState<TermArchiveFilter>("active");
   const [keyword, setKeyword] = useState("");
-  const [editorState, setEditorState] = useState<{ open: boolean; term: BusinessTerm | null }>({
+  const [editor, setEditor] = useState<{ open: boolean; term: BusinessTerm | null }>({
     open: false,
     term: null,
   });
@@ -72,12 +71,10 @@ export function TermsAdminPanel(): ReactElement {
     [workspaceQuery.data, unitsQuery.data],
   );
 
-  const error = errorText(termsQuery.error);
-
   useSetTitlebarActions(
     useMemo(
       () => (
-        <HeaderTextAction onClick={() => setEditorState({ open: true, term: null })}>
+        <HeaderTextAction onClick={() => setEditor({ open: true, term: null })}>
           <PlusIcon aria-hidden="true" />
           新建术语
         </HeaderTextAction>
@@ -87,47 +84,30 @@ export function TermsAdminPanel(): ReactElement {
   );
 
   const visibleTerms = useMemo(() => {
-    const allTerms = termsQuery.data ?? [];
-    const byStatus = allTerms.filter((term) => {
-      if (filter === "active") return term.archived_at === null;
-      if (filter === "archived") return term.archived_at !== null;
-      return true;
-    });
+    const byStatus = (termsQuery.data ?? []).filter(
+      (term) => filter === "all" || (term.archived_at === null) === (filter === "active"),
+    );
     return filterBusinessTerms(byStatus, keyword);
   }, [termsQuery.data, filter, keyword]);
 
-  function handleArchive(term: BusinessTerm): void {
+  function setArchived(term: BusinessTerm, archived: boolean): void {
+    const verb = archived ? "归档" : "恢复";
     archiveMutation.mutate(
-      { id: term.id, archived: true },
+      { id: term.id, archived },
       {
         onSuccess: () => {
           toastWithUndo({
-            title: `已归档术语「${term.name}」`,
-            undo: () => archiveMutation.mutateAsync({ id: term.id, archived: false }),
+            title: `已${verb}术语「${term.name}」`,
+            undo: () => archiveMutation.mutateAsync({ id: term.id, archived: !archived }),
           });
         },
-        onError: (reason) => toastMutationFailure("归档术语失败", reason),
-      },
-    );
-  }
-
-  function handleRestore(term: BusinessTerm): void {
-    archiveMutation.mutate(
-      { id: term.id, archived: false },
-      {
-        onSuccess: () => {
-          toastWithUndo({
-            title: `已恢复术语「${term.name}」`,
-            undo: () => archiveMutation.mutateAsync({ id: term.id, archived: true }),
-          });
-        },
-        onError: (reason) => toastMutationFailure("恢复术语失败", reason),
+        onError: (reason) => toastMutationFailure(`${verb}术语失败`, reason),
       },
     );
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <>
       <ListControlBar
         left={
           <ListSegmentGroup label="术语状态">
@@ -146,123 +126,127 @@ export function TermsAdminPanel(): ReactElement {
           <ListControlSearch
             aria-label="搜索业务术语"
             onValueChange={setKeyword}
-            placeholder="搜索术语、别名或定义"
+            placeholder="搜索术语或定义"
             value={keyword}
           />
         }
       />
 
-      {error ? (
-        <Alert variant="error">
-          <AlertTitle>{error}</AlertTitle>
-        </Alert>
-      ) : null}
+      <ListScrollBody>
+        {termsQuery.error ? (
+          <div className="mb-4">
+            <LoadFailure error={termsQuery.error} retry={() => void termsQuery.refetch()} />
+          </div>
+        ) : null}
 
-      {termsQuery.isPending && !termsQuery.data ? (
-        <LoadingMark className="py-16" />
-      ) : visibleTerms.length === 0 ? (
-        <EmptyPanel
-          text={
-            keyword.trim()
-              ? "没有匹配的业务术语"
-              : filter === "archived"
-                ? "没有已归档的业务术语"
-                : "暂无业务术语"
-          }
-        />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-[22%]">规范术语</TableHead>
-              <TableHead className="w-[38%]">定义与语境</TableHead>
-              <TableHead className="w-[24%]">关联成员</TableHead>
-              <TableHead className="w-[11%]">更新时间</TableHead>
-              <TableHead className="w-[5%]" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {visibleTerms.map((term) => {
-              const resolvedMembers = resolveTermMembers(term, memberById);
-              const isArchived = term.archived_at !== null;
-              return (
-                <TableRow key={term.id}>
-                  <TableCell className="whitespace-normal align-top">
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-book text-primary text-xs">{term.name}</span>
-                        {isArchived ? <Badge>已归档</Badge> : null}
-                      </div>
-                      {term.aliases.length > 0 ? (
-                        <span className="text-secondary text-2xs">
-                          也叫：{formatTermAliases(term.aliases)}
-                        </span>
-                      ) : null}
+        {!termsQuery.data ? (
+          termsQuery.isPending ? (
+            <LoadingMark className="py-16" />
+          ) : null
+        ) : visibleTerms.length === 0 ? (
+          <EmptyPanel
+            action={
+              keyword.trim() || filter === "archived" ? null : (
+                <Button onClick={() => setEditor({ open: true, term: null })}>新建术语</Button>
+              )
+            }
+            text={
+              keyword.trim()
+                ? "没有匹配的术语"
+                : filter === "archived"
+                  ? "没有已归档的术语"
+                  : "还没有业务术语"
+            }
+          />
+        ) : (
+          <Table>
+            <TableHeader className="max-md:hidden">
+              <TableRow>
+                <TableHead className="md:w-[28%] xl:w-[22%]">术语</TableHead>
+                <TableHead className="max-md:hidden">定义</TableHead>
+                <TableHead className="w-[24%] max-lg:hidden xl:w-[31%]">关联</TableHead>
+                <TableHead className="w-28 max-md:hidden">更新</TableHead>
+                <TableHead className="w-12" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visibleTerms.map((term) => (
+                <OpenRow key={term.id} onOpen={() => setEditor({ open: true, term })}>
+                  <TableCell className="max-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <RowTitle
+                        description={formatTermAliases(term.aliases)}
+                        title={<RowOpener>{term.name}</RowOpener>}
+                      />
+                      {term.archived_at !== null && filter === "all" ? <Badge>已归档</Badge> : null}
                     </div>
                   </TableCell>
-                  <TableCell className="whitespace-normal align-top text-primary">
-                    <p>{term.definition}</p>
-                    {term.context ? (
-                      <p className="mt-1 text-secondary text-2xs leading-5">语境：{term.context}</p>
-                    ) : null}
+                  <TableCell className="max-w-0 max-md:hidden">
+                    <span
+                      className="line-clamp-2 whitespace-normal text-pretty text-secondary text-xs leading-5"
+                      title={term.context ? `${term.definition}\n${term.context}` : undefined}
+                    >
+                      {term.definition}
+                    </span>
                   </TableCell>
-                  <TableCell className="whitespace-normal align-top">
-                    <div className="flex flex-wrap gap-1">
-                      {resolvedMembers.length > 0 ? (
-                        resolvedMembers.map((member) =>
-                          member.offline ? (
-                            <Badge key={member.id} variant="warning">
-                              {`${member.title} · 已下线`}
-                            </Badge>
-                          ) : (
-                            <Badge key={member.id}>
-                              {member.kind
-                                ? `${TERM_MEMBER_KIND_LABELS[member.kind]} · ${member.title}`
-                                : member.title}
-                            </Badge>
-                          ),
-                        )
-                      ) : (
-                        <span className="text-secondary">—</span>
-                      )}
-                    </div>
+                  <TableCell className="max-w-0 max-lg:hidden">
+                    <TermMembers members={resolveTermMembers(term, memberById)} />
                   </TableCell>
-                  <TableCell className="align-top text-secondary tabular-nums">
-                    {formatAdminDateTime(term.updated_at)}
+                  <TableCell className="text-secondary text-xs tabular-nums max-md:hidden">
+                    <TimeText value={term.updated_at} />
                   </TableCell>
-                  <TableCell className="px-1.5 align-top">
+                  <ControlCell className="w-12 px-1.5">
                     <RowMenu label={`术语操作：${term.name}`}>
-                      <MenuItem onClick={() => setEditorState({ open: true, term })}>
+                      <MenuItem onClick={() => setEditor({ open: true, term })}>
                         <PencilIcon aria-hidden="true" />
-                        编辑术语
+                        编辑
                       </MenuItem>
-                      <PopupSection>
-                        {isArchived ? (
-                          <MenuItem onClick={() => handleRestore(term)}>
-                            <RotateCcwIcon aria-hidden="true" />
-                            恢复术语
-                          </MenuItem>
-                        ) : (
-                          <MenuItem onClick={() => handleArchive(term)}>
-                            <ArchiveIcon aria-hidden="true" />
-                            归档术语
-                          </MenuItem>
-                        )}
-                      </PopupSection>
+                      {term.archived_at !== null ? (
+                        <MenuItem onClick={() => setArchived(term, false)}>
+                          <RotateCcwIcon aria-hidden="true" />
+                          恢复
+                        </MenuItem>
+                      ) : (
+                        <MenuItem onClick={() => setArchived(term, true)}>
+                          <ArchiveIcon aria-hidden="true" />
+                          归档
+                        </MenuItem>
+                      )}
                     </RowMenu>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      )}
+                  </ControlCell>
+                </OpenRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </ListScrollBody>
 
       <TermEditorDialog
-        onOpenChange={(open) => setEditorState((prev) => ({ ...prev, open }))}
-        open={editorState.open}
-        term={editorState.term}
+        onOpenChange={(open) => setEditor((current) => ({ ...current, open }))}
+        open={editor.open}
+        term={editor.term}
       />
+    </>
+  );
+}
+
+function TermMembers({
+  members,
+}: {
+  members: ReturnType<typeof resolveTermMembers>;
+}): ReactElement | null {
+  if (members.length === 0) return null;
+  const offline = members.filter((member) => member.offline).length;
+  const titles = members
+    .filter((member) => !member.offline)
+    .map((member) => member.title)
+    .join("、");
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="truncate text-secondary text-xs" title={titles}>
+        {titles}
+      </span>
+      {offline > 0 ? <Badge variant="warning">{offline} 项已下线</Badge> : null}
     </div>
   );
 }

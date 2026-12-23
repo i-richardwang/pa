@@ -1,5 +1,6 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { UnitOfWork } from "../storage/unit_of_work.ts";
+import { AttributionService } from "./attribution_service.ts";
 import { AuditService } from "./audit_service.ts";
 import { CardAccess } from "./card_access.ts";
 import { CatalogService } from "./catalog_service.ts";
@@ -26,6 +27,7 @@ export class KernelService {
   readonly catalog: CatalogService;
   readonly metrics: MetricService;
   readonly queries: QueryExecutionService;
+  readonly attributions: AttributionService;
   readonly views: ViewService;
   readonly drilldown: DrilldownService;
   /** Admission and time budgets of DuckDB work. */
@@ -71,6 +73,13 @@ export class KernelService {
         runTtlMs: this.runTtlMs,
         maxResultRows: options.maxResultRows ?? DEFAULT_MAX_RESULT_ROWS,
       },
+    );
+    this.attributions = new AttributionService(
+      store,
+      this.cards,
+      this.queries,
+      this.audit,
+      this.gate,
     );
     this.drilldown = new DrilldownService(this.cards, this.audit, instance, this.gate);
     this.catalog = new CatalogService(

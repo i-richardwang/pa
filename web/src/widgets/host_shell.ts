@@ -121,12 +121,13 @@ export function widgetFrame({
     };
   const maxHeight = dims && ("height" in dims ? dims.height : dims.maxHeight);
   return {
+    // 宿主限定了高度时，卡片在自己的框内滚动；仅限定宽度时卡片按内容自然撑高。
+    className: maxHeight === undefined ? "widget-inline" : "widget-inline widget-limited",
     style: {
+      ...(maxHeight !== undefined && { "--widget-limit": `${maxHeight}px` }),
       ...insetPadding(safeAreaInsets, 0),
       maxWidth: dims && ("width" in dims ? dims.width : dims.maxWidth),
       maxHeight,
-      // 只有宿主限定了高度才需要内部滚动；仅限定宽度时卡片按内容自然撑高。
-      overflow: maxHeight === undefined ? undefined : "auto",
     },
   };
 }
@@ -184,9 +185,7 @@ export function exitFullscreen<S extends HostShellState>(
   return setDisplayMode(app, store, "inline");
 }
 
-export function connectFailure(error: unknown): string {
-  return `无法连接到 MCP 客户端：${error instanceof Error ? error.message : String(error)}`;
-}
+export const CONNECT_FAILURE = "无法连接到对话，请刷新页面后重试。";
 
 export async function connectHostShell<S extends HostShellState>(
   app: HostShellLifecycleApp,
@@ -222,9 +221,8 @@ export async function connectHostShell<S extends HostShellState>(
     await handlers.onConnected?.();
     return true;
   } catch (error) {
-    const message = connectFailure(error);
     store.set({ connected: false } as Partial<S>);
-    handlers.onConnectError?.(message, error);
+    handlers.onConnectError?.(CONNECT_FAILURE, error);
     return false;
   }
 }

@@ -1,14 +1,21 @@
-import type { BaselineComparison, CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  type AttributionPayload,
+  type BaselineComparison,
+  type CrystalBoxPayload,
+  explainable,
+} from "@pa/kernel/protocol";
 import { useEffect, useId, useRef, useState } from "react";
-import type { CardHost } from "../card_host.ts";
+import type { CardHighlightCell, CardHost } from "../card_host.ts";
 import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
+import { AttributionSection } from "./AttributionPanel.tsx";
 import { CaliberDrawer } from "./CaliberDrawer.tsx";
 import { CardControls, showsControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader, GovernanceNotes } from "./CardHeader.tsx";
-import { ChartStage, useStage } from "./ChartStage.tsx";
+import { ChartStage, StageSwitches, useStage } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonPanel, DiffBanner } from "./ComparisonView.tsx";
+import { useTableView } from "./table_view.ts";
 
 interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
@@ -18,52 +25,66 @@ interface CrystalBoxCardProps {
   variant?: "default" | "tile";
   /** Whether the query controls are shown; a tile hides them until asked. */
   controls?: boolean;
+  /**
+   * The element of a tile's frame that takes the card's own switches, `null` until it is mounted.
+   * Left out, a tile shows them over its corner when it is pointed at.
+   */
+  tools?: HTMLElement | null;
   /** Controlled full screen, for a frame that offers its own way in. */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+  /** The figure the surface is talking about, lit where the stage shows it. */
+  highlightedCell?: CardHighlightCell;
 }
 
 const BARE_HOST: CardHost = {};
 
-type Baseline = { runId: string; open: boolean; data?: BaselineComparison; error?: string };
+type Panel<T> = { runId: string; open: boolean; loading: boolean; data?: T; error?: string };
 
-/** The certified baseline of a derived card: fetched on first opening, then kept for the run. */
-function useBaseline(payload: CrystalBoxPayload, fetch: CardHost["compareBaseline"]) {
-  const [state, setState] = useState<Baseline | null>(null);
+/** Whether the card reads out any figure: without one there is nothing to break down, export or look up. */
+const showsFigure = ({ rows, columns }: CrystalBoxPayload) => {
+  const measures = columns.filter((c) => c.role === "measure");
+  return rows.some((row) => measures.some((c) => row[c.key]?.value != null));
+};
+
+/** A panel opened on request: fetched on first opening, then kept for the run it is about. */
+function useRunPanel<T>(runId: string, failure: string) {
+  const [state, setState] = useState<Panel<T> | null>(null);
   const request = useRef<AbortController | null>(null);
-  const runId = payload.run_id;
+  const asked = useRef<((signal: AbortSignal) => Promise<T>) | null>(null);
   if (state && state.runId !== runId) setState(null);
   const current = state?.runId === runId ? state : null;
+  const { open = false, loading = false, data, error } = current ?? {};
   // biome-ignore lint/correctness/useExhaustiveDependencies: 在途请求只属于发起它的那次运行，换了运行即中止
   useEffect(() => () => request.current?.abort(), [runId]);
-  const shown = current?.open ?? false;
-  const available =
-    fetch && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
-  function toggle() {
+  /** What is on screen stays until the answer replaces it. */
+  function load(fetch: (signal: AbortSignal) => Promise<T>) {
+    asked.current = fetch;
     request.current?.abort();
-    if (shown || current?.data) {
-      setState({ runId, data: current?.data, open: !shown });
-      return;
-    }
-    if (!fetch) return;
     const controller = new AbortController();
     request.current = controller;
-    setState({ runId, open: true });
-    fetch(controller.signal).then(
-      (data) => {
-        if (!controller.signal.aborted) setState({ runId, open: true, data });
+    const { signal } = controller;
+    setState({ runId, open: true, loading: true, data });
+    fetch(signal).then(
+      (next) => {
+        if (!signal.aborted) setState({ runId, open: true, loading: false, data: next });
       },
-      (error: unknown) => {
-        if (!controller.signal.aborted)
-          setState({
-            runId,
-            open: true,
-            error: error instanceof Error && error.message ? error.message : "无法运行官方基线。",
-          });
+      (reason: unknown) => {
+        if (signal.aborted) return;
+        const error = reason instanceof Error && reason.message ? reason.message : failure;
+        setState({ runId, open: true, loading: false, data, error });
       },
     );
   }
-  return { available, shown, current, toggle };
+  function toggle(fetch: (signal: AbortSignal) => Promise<T>) {
+    if (!open && !data) return load(fetch);
+    request.current?.abort();
+    setState({ runId, open: !open, loading: false, data });
+  }
+  const retry = () => {
+    if (asked.current) load(asked.current);
+  };
+  return { open, loading, data, error, load, toggle, retry };
 }
 
 /**
@@ -75,12 +96,16 @@ export function CrystalBoxCard({
   host = BARE_HOST,
   variant = "default",
   controls,
+  tools,
   expanded,
   onExpandedChange,
+  highlightedCell,
 }: CrystalBoxCardProps) {
   const root = useRef<HTMLElement>(null);
   const baselinePanelId = useId();
+  const attributionPanelId = useId();
   const stage = useStage(payload);
+  const table = useTableView(payload);
   const [selfExpanded, setSelfExpanded] = useState(false);
   const hosted = host.fullscreen;
   // 全屏只切换同一节点的布局，卡片内的视图、度量、排序、搜索与读数都留在原处。
@@ -90,26 +115,48 @@ export function CrystalBoxCard({
   const toggleFullscreen = hosted ? hosted.toggle : () => setOverlay(!overlay);
   const isTile = variant === "tile" && !fullscreen;
   const fill = isTile || fullscreen;
-  const baseline = useBaseline(payload, host.compareBaseline);
+  const { compareBaseline, explain, dimensions = [] } = host;
+  const baseline = useRunPanel<BaselineComparison>(
+    payload.run_id,
+    "官方指标暂时算不出来，请重试。",
+  );
+  const comparesBaseline =
+    compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
+  const attribution = useRunPanel<AttributionPayload>(payload.run_id, "无法完成归因拆解。");
+  const readable = showsFigure(payload);
+  const explains = readable && explain && explainable(payload, { dimensions });
+  const numbers = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+  /** The measure being read, or the first one: an attribution breaks down one at a time. */
+  const measure = (numbers.find((c) => c.key === stage.choices.measureKey) ?? numbers[0])?.key;
 
   useModalSurface(overlay, root);
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
 
-  // A tile's KPI already carries its difference, so the panel below would only repeat it.
-  const inlineDelta =
-    isTile && payload.comparison?.comparable && stage.presentation.shown === "kpi";
+  const { shown, compiled } = stage.presentation;
+  const origin = (payload.diff?.changed || comparesBaseline) && (
+    <DiffBanner
+      diff={payload.diff}
+      baselineOpen={baseline.open}
+      baselinePanelId={baselinePanelId}
+      busy={host.busy}
+      onCompareBaseline={comparesBaseline ? () => baseline.toggle(compareBaseline) : undefined}
+    />
+  );
+  // A figure carries its difference and names what it is held against.
+  const inlineDelta = shown === "kpi" && !!payload.comparison?.comparable;
+  const controlled = (controls ?? !isTile) && showsControls(payload, host);
   const layout = overlay
-    ? "fixed inset-0 z-40 flex flex-col gap-3 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
+    ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
     : isTile
       ? "flex h-full min-h-0 flex-col gap-2"
-      : `flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
+      : `flex flex-col gap-4 rounded-xl border border-trans-10 bg-surface-primary p-4 sm:p-5 ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
   return (
     <article
       ref={root}
       aria-busy={!!host.busy}
-      data-trust={isTile ? payload.trust_badge : undefined}
+      data-trust={payload.trust_badge}
       data-stage-kind={decideStage(resultShape(payload))}
-      className={`${layout} text-primary`}
+      className={`group/card ${layout} text-primary`}
       {...(overlay && {
         role: "dialog",
         "aria-modal": true,
@@ -120,39 +167,87 @@ export function CrystalBoxCard({
       {!isTile && (
         <CardHeader
           payload={payload}
-          host={host}
+          host={readable ? host : { ...host, exportCsv: undefined }}
           fullscreen={fullscreen}
           onToggleFullscreen={toggleFullscreen}
+          onCopyTable={
+            readable && host.copyText && shown === "table"
+              ? () => void table.copy(host.copyText!)
+              : undefined
+          }
+          attribution={
+            explains
+              ? {
+                  open: attribution.open,
+                  panelId: attributionPanelId,
+                  toggle: () => attribution.toggle((signal) => explain({ measure }, signal)),
+                }
+              : undefined
+          }
+        >
+          {origin}
+        </CardHeader>
+      )}
+      {isTile && origin}
+      <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
+      {controlled && (
+        <CardControls payload={payload} host={host}>
+          {!isTile && readable && <StageSwitches stage={stage} />}
+        </CardControls>
+      )}
+      <ChartStage
+        payload={payload}
+        host={host}
+        compact={isTile}
+        fill={fill}
+        switched={controlled}
+        tools={tools}
+        stage={stage}
+        table={table}
+        highlightedCell={highlightedCell}
+      />
+      <GovernanceNotes
+        payload={payload}
+        starred={shown === "chart" ? compiled?.chart.censored : undefined}
+      />
+      {payload.comparison && !(isTile && inlineDelta) && (
+        <ComparisonPanel
+          payload={payload}
+          comparison={payload.comparison}
+          named={
+            inlineDelta ||
+            (shown === "chart" && !!compiled?.chart.comparison && !compiled.deltaOnly)
+          }
         />
       )}
-      <ActionFeedback feedback={host.feedback} />
-      {(payload.diff?.changed || baseline.available) && (
-        <DiffBanner
-          diff={payload.diff}
-          baselineOpen={baseline.shown}
-          baselinePanelId={baselinePanelId}
-          busy={host.busy}
-          onCompareBaseline={baseline.available ? baseline.toggle : undefined}
-        />
-      )}
-      {(controls ?? !isTile) && showsControls(payload, host) && (
-        <CardControls payload={payload} host={host} />
-      )}
-      <ChartStage payload={payload} host={host} compact={isTile} fill={fill} stage={stage} />
-      <GovernanceNotes payload={payload} />
-      {payload.comparison && !inlineDelta && (
-        <ComparisonPanel payload={payload} comparison={payload.comparison} />
-      )}
-      {baseline.shown && (
+      {baseline.open && (
         <BaselinePanel
           id={baselinePanelId}
           payload={payload}
-          baseline={baseline.current?.data}
-          loading={!baseline.current?.data && !baseline.current?.error}
-          error={baseline.current?.error}
+          baseline={baseline.data}
+          loading={baseline.loading}
+          error={baseline.error}
+          onRetry={baseline.retry}
         />
       )}
-      {!isTile && <CaliberDrawer payload={payload} />}
+      {!isTile && explains && attribution.open && (
+        <AttributionSection
+          id={attributionPanelId}
+          attribution={attribution.data}
+          loading={attribution.loading}
+          error={attribution.error}
+          onRetry={attribution.retry}
+          onMeasure={(measure) => attribution.load((signal) => explain({ measure }, signal))}
+        />
+      )}
+      {!isTile && (
+        <CaliberDrawer
+          payload={payload}
+          copyText={host.copyText}
+          recordsElsewhere={payload.can_drilldown && !host.drilldown && readable}
+          receipt={table.notice || host.feedback?.notice}
+        />
+      )}
     </article>
   );
 }

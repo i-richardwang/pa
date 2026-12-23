@@ -111,7 +111,7 @@ function installHappyDom(): {
   };
 }
 
-describe("MonthPickerDialog", () => {
+describe("MonthPicker", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
   let picker: typeof import("./month-picker.tsx");
@@ -143,97 +143,43 @@ describe("MonthPickerDialog", () => {
     await dom.teardown();
   });
 
-  test("单月选择器可切换年份并点击月份提交并关闭", () => {
-    const { MonthPickerDialog } = picker;
-    let selected = "2026-08";
-    let closed = false;
-
+  test("停在选中的年份，切换年份后点月份即提交", () => {
+    const changes: string[] = [];
     const { baseElement } = rtl.render(
-      <MonthPickerDialog
-        current="2026-08"
-        label="选择月份"
-        onOpenChange={(next) => {
-          if (!next) closed = true;
-        }}
-        onValueChange={(next) => {
-          selected = next;
-        }}
-        open
-        value={selected}
+      <picker.MonthPicker
+        latest="2026-08"
+        onValueChange={(next) => changes.push(next)}
+        value="2025-08"
       />,
     );
     const view = rtl.within(baseElement);
-
-    expect(view.getByText("2026年")).toBeTruthy();
-    expect(view.getByRole("button", { name: "8月" }).getAttribute("aria-pressed")).toBe("true");
-
-    rtl.fireEvent.click(view.getByRole("button", { name: "上一年" }));
     expect(view.getByText("2025年")).toBeTruthy();
-
+    expect(view.getByRole("button", { name: "8月" }).getAttribute("aria-pressed")).toBe("true");
+    rtl.fireEvent.click(view.getByRole("button", { name: "上一年" }));
     rtl.fireEvent.click(view.getByRole("button", { name: "3月" }));
-    expect(selected).toBe("2025-03");
-    expect(closed).toBe(true);
+    expect(changes).toEqual(["2024-03"]);
   });
 
-  test("单月选择器输入框仅提交合法 YYYY-MM，非法值标记 aria-invalid 并在失焦后恢复", () => {
-    const { MonthPickerDialog } = picker;
+  test("未选月份时停在最新数据所在年份，更晚的月份不可选，选定后可恢复默认", () => {
     const changes: string[] = [];
-
-    const { baseElement } = rtl.render(
-      <MonthPickerDialog
-        label="选择月份"
-        onOpenChange={() => {}}
+    const panel = (value: string) => (
+      <picker.MonthPicker
+        latest="2023-11"
         onValueChange={(next) => changes.push(next)}
-        open
-        value="2026-08"
-      />,
-    );
-    const view = rtl.within(baseElement);
-
-    const input = view.getByLabelText("选择月份", { selector: "input" }) as HTMLInputElement;
-    rtl.fireEvent.change(input, { target: { value: "2026-13" } });
-    expect(input.getAttribute("aria-invalid")).toBe("true");
-    expect(changes).toEqual([]);
-
-    rtl.fireEvent.blur(input);
-    expect(input.value).toBe("2026-08");
-
-    rtl.fireEvent.change(input, { target: { value: "2025-11" } });
-    expect(input.getAttribute("aria-invalid")).toBeNull();
-    expect(changes).toEqual(["2025-11"]);
-  });
-
-  test("未选月份时停在默认时点所在年份并标出该月，选定后可恢复默认", () => {
-    const { MonthPickerDialog } = picker;
-    const changes: string[] = [];
-    let open = true;
-    const dialog = (value: string) => (
-      <MonthPickerDialog
-        current="2023-11"
-        label="观察月份"
-        onOpenChange={(next) => {
-          open = next;
-        }}
-        onValueChange={(next) => changes.push(next)}
-        open
         value={value}
       />
     );
-    const { baseElement, rerender } = rtl.render(dialog(""));
+    const { baseElement, rerender } = rtl.render(panel(""));
     const view = rtl.within(baseElement);
     expect(view.getByText("2023年")).toBeTruthy();
     expect(view.getByRole("button", { name: "11月" }).getAttribute("aria-pressed")).toBe("false");
     expect(view.queryByRole("button", { name: "恢复默认时点" })).toBeNull();
-    // 数字键盘没有连字符，手机上将无法输入 YYYY-MM。
-    expect(view.getByLabelText("观察月份", { selector: "input" }).getAttribute("inputmode")).toBe(
-      null,
-    );
+    for (const name of ["12月", "下一年"])
+      expect((view.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
 
-    rerender(dialog("2022-05"));
-    expect(view.getByText("2022年")).toBeTruthy();
+    rerender(panel("2023-05"));
     rtl.fireEvent.click(view.getByRole("button", { name: "恢复默认时点" }));
     expect(changes).toEqual([""]);
-    expect(open).toBe(false);
   });
 });
 

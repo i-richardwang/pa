@@ -5,7 +5,7 @@ import { useId } from "react";
 import { cn } from "#/lib/cn";
 
 const CHECKBOX =
-  "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-trans-10 bg-trans-5 text-white outline-none hover:border-trans-15 hover:bg-primary/7 focus-visible:outline-[1.5px] focus-visible:outline-interactive-base focus-visible:outline-offset-2 md:size-4 md:rounded-[5px] data-checked:border-trans-blue data-checked:bg-interactive-strong data-checked:shadow-checkbox data-indeterminate:border-trans-blue data-indeterminate:bg-interactive-strong data-indeterminate:shadow-checkbox data-disabled:cursor-default data-disabled:opacity-30 [&_svg]:size-4 md:[&_svg]:size-3";
+  "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-trans-10 bg-trans-5 text-white outline-none hover:border-trans-15 hover:bg-primary/7 focus-visible:outline-[1.5px] focus-visible:outline-interactive-base focus-visible:outline-offset-2 md:size-4 md:rounded-[5px] data-checked:border-trans-blue data-checked:bg-interactive-strong data-checked:shadow-checkbox data-indeterminate:border-trans-blue data-indeterminate:bg-interactive-strong data-indeterminate:shadow-checkbox data-disabled:cursor-default data-disabled:opacity-60 [&_svg]:size-4 md:[&_svg]:size-3";
 
 export function Checkbox({
   className,
@@ -36,7 +36,7 @@ export function CheckboxField({
   return (
     <span
       className={cn(
-        "inline-flex max-w-full items-center gap-2 text-primary [&:has([data-disabled])>label]:cursor-default [&:has([data-disabled])>label]:opacity-30",
+        "inline-flex max-w-full items-center gap-2 text-primary [&:has([data-disabled])>label]:cursor-default [&:has([data-disabled])>label]:text-secondary",
         className,
       )}
       data-slot="checkbox-field"

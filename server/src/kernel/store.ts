@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  ATTRIBUTION_ID_PREFIX,
+  type AttributionPayload,
+  AttributionPayloadSchema,
+  isAttributionId,
   parseUnit,
   TrustBadgeSchema,
   ViewSpecSchema,
@@ -10,18 +14,25 @@ import {
 } from "@pa/kernel";
 import { canonical } from "@pa/kernel/protocol";
 import { z } from "zod";
-import type { AuditChannel } from "../platform/audit.ts";
+import type { AuditChannel, AuditSource } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 import type {
   AuditCounts,
+  AuditFriction,
   AuditLogEntry,
   AuditRequest,
   KernelAuditOverview,
 } from "../protocol/audit.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
-import type { KernelArtifactRecord, KernelRunRecord, RunGovernanceSnapshot } from "./records.ts";
+import type {
+  AttributionMember,
+  AttributionRecord,
+  KernelArtifactRecord,
+  KernelRunRecord,
+  RunGovernanceSnapshot,
+} from "./records.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
 
 /**
@@ -39,6 +50,8 @@ export interface KernelAuditEntry {
   user_id: string;
   action: string;
   channel?: AuditChannel;
+  source?: AuditSource;
+  proposal_id?: string;
   /** The board or view an action changed. */
   target_id?: string;
   run_id?: string;
@@ -67,24 +80,38 @@ export interface AuditFilter {
 type Row = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
+/** An entry that failed. One its user called off is recorded as an error but is not a failure. */
+const FAILED = "outcome = 'error' AND error_code IS NOT 'ABORTED'";
+
 function auditScope(filter: AuditFilter): { where: string; args: string[] } {
   const predicates = ["created_at >= ?"];
   const args = [filter.since];
-  for (const key of ["user_id", "action", "outcome"] as const) {
+  for (const key of ["user_id", "action"] as const) {
     const value = filter[key];
     if (value !== undefined) {
       predicates.push(`${key} = ?`);
       args.push(value);
     }
   }
+  if (filter.outcome) predicates.push(filter.outcome === "ok" ? "outcome = 'ok'" : FAILED);
   return { where: predicates.join(" AND "), args };
 }
+
+const FRICTION_GROUPS = 50;
+/** What a failed entry named: a metric that never resolved, else its unit, view or board; free text yields nothing. */
+const FRICTION_TARGET = `(
+  SELECT CASE WHEN id GLOB '*[^A-Za-z0-9_-]*' THEN NULL ELSE id END FROM (SELECT coalesce(
+    (SELECT json_extract(m.value, '$.unit_id') FROM json_each(request_json, '$.view.metrics') m
+     WHERE json_extract(m.value, '$.version') IS NULL LIMIT 1),
+    unit_id, target_id) AS id))`;
 
 const auditEntry = (r: Row): AuditLogEntry => ({
   id: Number(r.id),
   user_id: String(r.user_id),
   action: String(r.action),
   ...(text(r.channel) && { channel: text(r.channel) as AuditChannel }),
+  ...(text(r.source) && { source: text(r.source) as AuditSource }),
+  ...(text(r.proposal_id) && { proposal_id: text(r.proposal_id) }),
   ...(text(r.target_id) && { target_id: text(r.target_id) }),
   ...(text(r.run_id) && { run_id: text(r.run_id) }),
   ...(text(r.unit_id) && { unit_id: text(r.unit_id), unit_version: text(r.unit_version) }),
@@ -179,6 +206,7 @@ function decodeRun(row: Row): KernelRunRecord | undefined {
     user_id: String(row.user_id),
     trust_badge: row.trust_badge as TrustBadge,
     unit: parseUnit(JSON.parse(String(row.unit_json))),
+    ...(text(row.recipe_json) && { recipe: parseUnit(JSON.parse(String(row.recipe_json))) }),
     clock: JSON.parse(String(row.clock_json)) as ClockSpec,
     params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
     publication_version: String(row.publication_version),
@@ -190,9 +218,13 @@ function decodeRun(row: Row): KernelRunRecord | undefined {
   };
 }
 
-// Conversation turns keep the runs they reference past their TTL.
-const RETAINED =
-  "(expires_at > ? OR EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id))";
+// An attribution lives as long as the card it explains is leased, or a conversation turn cites it.
+const LIVE_ATTRIBUTION = `(EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.attribution_id = a.id)
+  OR EXISTS (SELECT 1 FROM kernel_run b WHERE b.id = a.base_run_id AND b.expires_at > ?))`;
+// Conversation turns keep the runs they reference past their TTL, and attributions the runs they read.
+const RETAINED = `(expires_at > ? OR EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id)
+  OR EXISTS (SELECT 1 FROM kernel_attribution_run m JOIN kernel_attribution a ON a.id = m.attribution_id
+    WHERE m.run_id = kernel_run.id AND ${LIVE_ATTRIBUTION}))`;
 
 /** Kernel persistence. Every statement is parameterized; employee-level records are never stored. */
 export class KernelStore {
@@ -205,14 +237,12 @@ export class KernelStore {
   }
 
   private nextPurge = 0;
-  /** Deletes expired runs no conversation turn references; their comparisons go with them. */
+  /** Deletes expired runs nothing retains, with their comparisons and the attributions of them. */
   purgeExpiredRuns() {
     const now = this.now();
-    this.db
-      .prepare(
-        "DELETE FROM kernel_run WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id)",
-      )
-      .run(now.toISOString());
+    const at = now.toISOString();
+    this.db.prepare(`DELETE FROM kernel_attribution AS a WHERE NOT ${LIVE_ATTRIBUTION}`).run(at);
+    this.db.prepare(`DELETE FROM kernel_run WHERE NOT ${RETAINED}`).run(at, at);
     this.nextPurge = now.getTime() + 60_000;
   }
 
@@ -221,7 +251,7 @@ export class KernelStore {
     if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     const inserted = this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, format_version, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
+        "INSERT INTO kernel_run(id, user_id, format_version, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, recipe_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
       )
       .get(
         run.id,
@@ -238,6 +268,7 @@ export class KernelStore {
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
         JSON.stringify(run.view_spec),
+        run.recipe ? JSON.stringify(run.recipe) : null,
         run.content_key,
         this.now().toISOString(),
         run.expires_at,
@@ -265,7 +296,7 @@ export class KernelStore {
     return row ? decodeRun(row) : undefined;
   }
 
-  /** Extends the lease of a run a new card is measured against: purging it would take the card along. */
+  /** Extends the lease of a run something new is made from: purging it would take that along. */
   leaseRunById(userId: string, runId: string, expiresAt: string): void {
     this.db
       .prepare("UPDATE kernel_run SET expires_at = max(expires_at, ?) WHERE user_id = ? AND id = ?")
@@ -297,18 +328,21 @@ export class KernelStore {
     return run;
   }
   findRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
+    if (isAttributionId(cardId))
+      throw kernelErrors.validation("该句柄是归因结果而非卡片，请改用它的 base_run_id");
     const now = this.now().toISOString();
     const own = this.db.prepare(
       `SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND ${RETAINED}`,
     );
-    const row = own.get(cardId, principal.userId, now) as Row | undefined | null;
+    const held = (id: string) => own.get(id, principal.userId, now, now) as Row | undefined | null;
+    const row = held(cardId);
     if (row) return decodeRun(row);
     const compared = this.db
       .prepare("SELECT * FROM kernel_run_comparison WHERE id = ?")
       .get(cardId) as Row | undefined | null;
     if (!compared) return;
-    const base = own.get(String(compared.base_run_id), principal.userId, now) as Row | undefined;
-    if (!base || !own.get(String(compared.reference_run_id), principal.userId, now)) return;
+    const base = held(String(compared.base_run_id));
+    if (!base || !held(String(compared.reference_run_id))) return;
     const run = decodeRun(base);
     if (!run) return;
     return {
@@ -320,6 +354,65 @@ export class KernelStore {
         run_id: cardId,
         comparison: JSON.parse(String(compared.comparison_json)) as QueryComparison,
       },
+    };
+  }
+
+  /**
+   * Stores the attribution of `card` with every run it read and returns its handle; an equal one
+   * of the same user is shared.
+   */
+  recordAttribution(
+    card: KernelRunRecord,
+    payload: Omit<AttributionPayload, "run_id">,
+    members: readonly AttributionMember[],
+  ): string {
+    const json = canonical(payload);
+    return transaction(this.db, () => {
+      const row = this.db
+        .prepare(
+          "INSERT INTO kernel_attribution(id, user_id, base_run_id, comparison_id, measure_key, attribution_json, content_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) DO UPDATE SET id = id RETURNING id",
+        )
+        .get(
+          `${ATTRIBUTION_ID_PREFIX}${randomUUID()}`,
+          card.user_id,
+          card.run_id,
+          card.reference_run_id ? card.id : null,
+          payload.measure.key,
+          json,
+          createHash("sha256")
+            .update(canonical([payload, members]))
+            .digest("hex"),
+          this.now().toISOString(),
+        ) as Row;
+      const id = String(row.id);
+      const member = this.db.prepare(
+        "INSERT OR IGNORE INTO kernel_attribution_run(attribution_id, dimension, run_id) VALUES (?, ?, ?)",
+      );
+      for (const { dimension, run_id } of members) member.run(id, dimension, run_id);
+      return id;
+    });
+  }
+
+  /** The caller's own retained attribution; anything else is indistinguishable from missing. */
+  getAttribution(principal: Principal, id: string): AttributionRecord {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM kernel_attribution AS a WHERE a.id = ? AND a.user_id = ? AND ${LIVE_ATTRIBUTION}`,
+      )
+      .get(id, principal.userId, this.now().toISOString()) as Row | undefined | null;
+    if (!row) throw kernelErrors.notFound("归因结果不存在或已过期，请重新拆解");
+    const body = JSON.parse(String(row.attribution_json)) as object;
+    const payload = AttributionPayloadSchema.safeParse({ ...body, run_id: id });
+    if (!payload.success) throw new Error(`Stored attribution ${id} is malformed`);
+    const members = this.db
+      .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
+      .all(id) as Row[];
+    return {
+      payload: payload.data,
+      members: members.map((m) => ({
+        dimension: text(m.dimension) ?? null,
+        run_id: String(m.run_id),
+      })),
     };
   }
 
@@ -478,8 +571,7 @@ export class KernelStore {
    */
   auditOverview(filter: AuditFilter & { limit: number; offset: number }): KernelAuditOverview {
     const { where, args } = auditScope(filter);
-    const counts =
-      "count(*) AS count, count(*) FILTER (WHERE outcome = 'error') AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms";
+    const counts = `count(*) AS count, count(*) FILTER (WHERE ${FAILED}) AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms`;
     const grouped = <K extends "user_id" | "action">(key: K) => {
       const others = auditScope({ ...filter, [key]: undefined });
       const groups = this.db
@@ -518,7 +610,7 @@ export class KernelStore {
       error_groups: (
         this.db
           .prepare(
-            `SELECT action, error_code, count(*) AS count, max(created_at) AS last_seen FROM kernel_audit_log WHERE ${where} AND outcome = 'error' GROUP BY action, error_code ORDER BY count DESC, last_seen DESC, action`,
+            `SELECT action, error_code, count(*) AS count, max(created_at) AS last_seen FROM kernel_audit_log WHERE ${where} AND ${FAILED} GROUP BY action, error_code ORDER BY count DESC, last_seen DESC, action`,
           )
           .all(...args) as Row[]
       ).map((r) => ({
@@ -527,8 +619,52 @@ export class KernelStore {
         count: Number(r.count),
         last_seen: String(r.last_seen),
       })),
+      friction: this.auditFriction(filter),
       recent,
       recent_total: Number(overview.count),
+    };
+  }
+
+  private auditFriction(filter: AuditFilter): AuditFriction {
+    const { where, args } = auditScope(filter);
+    const grouped = <K extends "error_code" | "target" | "unit_id">(
+      predicate: string,
+      ...keys: K[]
+    ) => {
+      const columns = ["action", "channel", ...keys].join(", ");
+      const groups = this.db
+        .prepare(
+          `SELECT ${columns}, count(*) AS count, max(created_at) AS last_seen
+           FROM (SELECT *, ${FRICTION_TARGET} AS target FROM kernel_audit_log)
+           WHERE ${where} AND source IS NOT 'host_grounding' AND ${predicate}
+           GROUP BY ${columns} ORDER BY count DESC, last_seen DESC, ${columns} LIMIT ${FRICTION_GROUPS}`,
+        )
+        .all(...args) as Row[];
+      return groups.map((r) => ({
+        ...(Object.fromEntries(keys.map((k) => [k, text(r[k]) ?? null])) as Record<
+          K,
+          string | null
+        >),
+        action: String(r.action),
+        channel: (text(r.channel) as AuditChannel | undefined) ?? null,
+        count: Number(r.count),
+        last_seen: String(r.last_seen),
+      }));
+    };
+    const empty = "outcome = 'ok' AND row_count = 0";
+    return {
+      unknown_references: grouped(
+        "outcome = 'error' AND error_code IN ('REFERENCE_UNKNOWN', 'NOT_FOUND')",
+        "error_code",
+        "target",
+      ),
+      empty_queries: grouped(
+        `${empty} AND action IN ('query', 'tool.query', 'artifact_run')`,
+        "unit_id",
+      ),
+      zero_hit_searches: grouped(
+        `${empty} AND action IN ('tool.lookup', 'list_dimension_values', 'tool.catalog')`,
+      ),
     };
   }
 
@@ -546,12 +682,14 @@ export class KernelStore {
   audit(entry: KernelAuditEntry): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_audit_log(user_id, action, channel, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_audit_log(user_id, action, channel, source, proposal_id, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         entry.user_id,
         entry.action,
         entry.channel ?? null,
+        entry.source ?? null,
+        entry.proposal_id ?? null,
         entry.target_id ?? null,
         entry.run_id ?? null,
         entry.unit_id ?? null,

@@ -19,9 +19,12 @@ import { openSqlite } from "./storage/sqlite.ts";
 export async function openRuntime(config: Config = readConfig()) {
   configureProtocolLocale();
   const db = await openSqlite(join(config.serverDataDir, "app.db"));
-  let kernel: KernelService | undefined, accounts: Accounts | undefined;
+  let kernel: KernelService | undefined,
+    accounts: Accounts | undefined,
+    agent: KernelAgentService | undefined;
   async function close() {
     try {
+      await agent?.close();
       kernel?.close();
     } finally {
       accounts?.db.close();
@@ -46,23 +49,26 @@ export async function openRuntime(config: Config = readConfig()) {
     const governance = live.catalog.governance();
     const platforms = createPlatformServices(db, governance, accounts, live.audit);
     const boards = new KernelBoardService({ db, kernel: live });
+    const identity = createAuthentication(config, db, governance, accounts?.auth);
+    if (config.agent)
+      agent = new KernelAgentService({
+        surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms }),
+        provider: createOpenAiCompatibleProvider(config.agent),
+        db,
+        agentContext: (p) => live.cards.agentContext(p),
+        resolvePrincipal: identity.resolvePrincipal,
+        maxSteps: config.agent.maxSteps,
+        concurrency: config.agent.concurrency,
+      });
     return {
       db,
       config,
       kernel: live,
       widgetSecret: deriveWidgetSecret(config.authSecret),
       boards,
-      agent: config.agent
-        ? new KernelAgentService({
-            surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms }),
-            provider: createOpenAiCompatibleProvider(config.agent),
-            db,
-            agentContext: (p) => live.cards.agentContext(p),
-            maxSteps: config.agent.maxSteps,
-          })
-        : undefined,
+      agent,
       auth: accounts?.auth,
-      identity: createAuthentication(config, db, governance, accounts?.auth),
+      identity,
       ...platforms,
       close,
     };

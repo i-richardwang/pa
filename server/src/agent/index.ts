@@ -1,3 +1,4 @@
+export { AgentRequestError } from "./errors.ts";
 export { formatSseEvent, streamAgentResponse } from "./http.ts";
 export {
   AgentProviderError,
@@ -11,11 +12,5 @@ export {
   type ProviderTool,
   type ProviderToolCall,
 } from "./provider.ts";
-export {
-  agentTurnInput,
-  DEFAULT_AGENT_MAX_STEPS,
-  KernelAgentService,
-  type AgentTurnInput,
-  type KernelAgentServiceOptions,
-} from "./runner.ts";
-export { AgentSessionStore, type StoredAgentSession } from "./store.ts";
+export { KernelAgentService, type KernelAgentServiceOptions } from "./service.ts";
+export { AgentSessionStore } from "./store.ts";

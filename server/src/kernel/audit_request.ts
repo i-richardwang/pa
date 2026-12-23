@@ -2,21 +2,27 @@ import {
   type AnalysisUnit,
   type ClockSpec,
   type ComposedView,
+  formatHybridUnit,
   KernelError,
   resolveUnitClock,
   type ViewSpec,
 } from "@pa/kernel";
 import type { AuditedView, AuditRequest } from "../protocol/audit.ts";
 import type { KernelRunRecord } from "./records.ts";
-import type { RequestContext } from "./request_context.ts";
+import { recipeOf, type RequestContext } from "./request_context.ts";
 
 type ViewRequest = Extract<AuditRequest, { kind: "view" }>;
+
+interface AskedLogic {
+  recipe?: AnalysisUnit;
+  logic_digest?: string;
+}
 
 function auditedView(
   view: ViewSpec,
   clock_points: string[],
   params: Record<string, unknown>,
-  logic_digest?: string,
+  { recipe, logic_digest }: AskedLogic,
 ): AuditedView {
   return {
     metrics: view.metrics.map(({ unit_id, version, as, measures }) => ({
@@ -32,6 +38,7 @@ function auditedView(
     ...(view.limit !== undefined && { limit: view.limit }),
     clock_points,
     params,
+    ...(recipe && { recipe: formatHybridUnit(recipe, { include_assertions: false }) }),
     ...(logic_digest && { logic_digest }),
   };
 }
@@ -55,7 +62,7 @@ export function askedRequest(ctx: RequestContext, view: ViewSpec): AuditedView {
   const units = view.metrics.map((ref) => ctx.registry.resolve(ref.unit_id, ref.version));
   const metrics = view.metrics.map((ref, i) => ({ ...ref, version: units[i]?.version }));
   const points = pointsOf(ctx, units[0], view.clock ?? { kind: "latest" });
-  return auditedView({ ...view, metrics }, points, {});
+  return auditedView({ ...view, metrics }, points, {}, { recipe: recipeOf(ctx, view) });
 }
 
 /** A composed view as its audit entry keeps it, under the params it runs with. */
@@ -66,7 +73,7 @@ export function composedRequest(
   logic_digest: string,
 ): AuditedView {
   const points = pointsOf(ctx, unit, view_spec.clock ?? { kind: "latest" });
-  return auditedView(view_spec, points, params, logic_digest);
+  return auditedView(view_spec, points, params, { recipe: recipeOf(ctx, view_spec), logic_digest });
 }
 
 /** The view an audit entry's request is about, when it is about one view's run. */
@@ -75,8 +82,9 @@ export const requestedView = (request?: AuditRequest): AuditedView | undefined =
 
 /** A stored run as an audit entry keeps it. */
 export function runRequest(run: KernelRunRecord): AuditedView {
-  const { view_spec, payload, params, governance } = run;
-  return auditedView(view_spec, payload.meta.clock_points, params, governance.logic_digest);
+  const { view_spec, payload, params, recipe, governance } = run;
+  const { logic_digest } = governance;
+  return auditedView(view_spec, payload.meta.clock_points, params, { recipe, logic_digest });
 }
 
 /** `view` measured against `reference`: the reference is kept as what differs from the view. */

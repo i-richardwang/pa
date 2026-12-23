@@ -19,7 +19,7 @@ export function Textarea({
       className={
         cn(
           !unstyled &&
-            "pa-focus-within relative inline-flex w-full rounded-[10px] border border-trans-10 text-primary transition duration-200 ease-in-out not-has-disabled:hover:border-trans-15 has-aria-invalid:border-negative md:rounded-lg in-[[data-slot=field]]:rounded-none in-[[data-slot=field]]:border-0 in-[[data-slot=field]]:shadow-none!",
+            "pa-focus-within pa-invalid-within relative inline-flex w-full rounded-[10px] border border-trans-10 text-primary transition duration-200 ease-in-out not-has-disabled:hover:border-trans-15 md:rounded-lg in-[[data-slot=field]:has([data-slot=field-label])]:rounded-none in-[[data-slot=field]:has([data-slot=field-label])]:border-0 in-[[data-slot=field]:has([data-slot=field-label])]:shadow-none!",
           className,
         ) || undefined
       }
@@ -33,7 +33,7 @@ export function Textarea({
         ref={ref}
         render={(defaultProps: React.ComponentProps<"textarea">) => (
           <textarea
-            className="field-sizing-content min-h-17.5 w-full rounded-[inherit] bg-transparent px-3 py-[calc(--spacing(2)-1px)] outline-none placeholder:text-input-placeholder disabled:cursor-not-allowed disabled:text-disabled disabled:placeholder:text-disabled in-[[data-slot=field]]:px-0 in-[[data-slot=field]]:py-0"
+            className="field-sizing-content min-h-17.5 w-full resize-none max-md:text-base rounded-[inherit] bg-transparent px-3 py-[calc(--spacing(2)-1px)] outline-none placeholder:text-input-placeholder disabled:cursor-not-allowed disabled:text-disabled disabled:placeholder:text-disabled in-[[data-slot=field]:has([data-slot=field-label])]:px-0 in-[[data-slot=field]:has([data-slot=field-label])]:py-0 md:in-[[data-slot=field]:has([data-slot=field-label])]:text-sm"
             data-slot="textarea"
             {...mergeProps(defaultProps, props)}
           />

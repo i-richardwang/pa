@@ -761,7 +761,10 @@ class GraphCompiler {
       : plan.horizon.flag
         ? `(SELECT * EXCLUDE (${maturity}), ${maturity} AS ${quoteIdent(plan.horizon.flag)} FROM ${guard})`
         : `(SELECT * EXCLUDE (${maturity}) FROM ${guard} WHERE ${maturity})`;
-    const equality = type === "full" ? "IS NOT DISTINCT FROM" : "=";
+    // Aggregated rows hold NULL as one group of its own; in entity rows it is an unknown key.
+    const grouped = c.input_types[0]?.layer === "cohort" && c.input_types[1]?.layer === "cohort";
+    const aligned = type === "full" || (grouped && (type === "left" || type === "inner"));
+    const equality = aligned ? "IS NOT DISTINCT FROM" : "=";
     const conds = keys.map((p) => `l.${quoteIdent(p.left)} ${equality} r.${quoteIdent(p.right)}`);
     if (plan.align_clock) conds.push(`l.${CLOCK_POINT_SAFE} = r.${CLOCK_POINT_SAFE}`);
     const on = conds.length ? conds.join(" AND ") : "TRUE";

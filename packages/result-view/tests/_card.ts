@@ -99,13 +99,13 @@ export const derived: CrystalBoxPayload = {
   diff: {
     base: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
     changed: true,
-    summary: "基于《在职人数（按组织） v3》派生 · 仅变更 1 处",
+    summary: "基于「在职人数（按组织） v3」派生 · 仅变更 1 处",
     changes: [
       {
         change: "added",
         category: "filter",
         node_id: "p5_only",
-        description: "+ 新增限定条件：「职级」 等于 “P5”",
+        description: "+ 新增限定条件：「职级」等于“P5”",
       },
     ],
     unchanged_steps: 2,
@@ -208,13 +208,17 @@ export const button = (scope: ParentNode, text: string) => {
   return found;
 };
 
-/** A control pill, found by the name it shows before its value. */
+const controls = (scope: ParentNode) =>
+  Array.from(scope.querySelectorAll<HTMLButtonElement>('[aria-label="查询控件"] button'));
+/** Whether the view is set to something of this name, so that a chip of its own shows it. */
+export const hasPill = (scope: ParentNode, label: string) =>
+  controls(scope).some((b) => b.querySelector("span")?.textContent === label);
+
+/** A control chip, found by the name it gives before its value. */
 export const pill = (scope: ParentNode, label: string) => {
-  const found = Array.from(scope.querySelectorAll('[aria-label="查询控件"] button')).find(
-    (b) => b.querySelector("span")?.textContent === label,
-  );
+  const found = controls(scope).find((b) => b.querySelector("span")?.textContent === label);
   if (!found) throw new Error(`pill ${label} not found`);
-  return found as HTMLButtonElement;
+  return found;
 };
 
 export const popup = (label: string) => {
@@ -238,7 +242,7 @@ export const exact = (scope: ParentNode, text: string) => {
   return found;
 };
 
-// 点击后让出一拍，宿主的异步应答（候选值、官方基线）在同一个 act 里落定。
+// 点击后让出一拍，宿主的异步应答（候选值、官方指标）在同一个 act 里落定。
 export const click = (target: Element) =>
   act(async () => {
     fireEvent.click(target);
@@ -253,10 +257,43 @@ export const pressEscape = () =>
     fireEvent.keyDown(document.body, { key: "Escape" });
   });
 
+/** Opens the panel of a condition: from its chip, or from 「添加」 while it is not set. */
 export async function openPill(scope: ParentNode, label: string, popupLabel: string) {
-  await click(pill(scope, label));
+  if (hasPill(scope, label)) await click(pill(scope, label));
+  else {
+    await click(pill(scope, "添加"));
+    await click(button(popup("添加条件"), label));
+  }
   return popup(popupLabel);
 }
+
+/** Opens a menu by its label and gives its entries by name. */
+export async function openMenu(scope: ParentNode, label: string) {
+  await click(labelled(scope, label));
+  const menu = document.querySelector<HTMLElement>(`[role="menu"][aria-label="${label}"]`);
+  if (!menu) throw new Error(`menu ${label} not open`);
+  return menu;
+}
+
+/** An action of the card's header, which names two of them, and lists the rest unless it is one. */
+export async function choose(scope: ParentNode, name: string) {
+  const alone = scope.querySelector(`button[aria-label="${name}"]`);
+  if (alone) return click(alone);
+  await click(exact(await openMenu(scope, "更多操作"), name));
+}
+
+const PICKER = '[aria-label^="切换指标"]';
+/** The measure on stage, by the picker that says so. */
+export const measureOf = (scope: ParentNode) => scope.querySelector(PICKER)?.textContent;
+export async function pickMeasure(scope: ParentNode, title: string) {
+  const picker = scope.querySelector(PICKER);
+  if (!picker) throw new Error("measure picker not found");
+  await click(exact(await openMenu(scope, picker.getAttribute("aria-label")!), title));
+}
+
+/** One of the presentations a result can be switched to. */
+export const presentation = (scope: ParentNode, name: string) =>
+  labelled(labelled(scope, "视图切换"), name) as HTMLButtonElement;
 
 export function recorder(host: CardHost = {}) {
   const patches: ViewEditPatch[] = [];

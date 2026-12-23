@@ -219,7 +219,7 @@ describe("OrgTree 9 层部门树", () => {
 
     const level9Row = view.getByText("第9层部门").closest("li");
     expect(level9Row?.getAttribute("data-depth")).toBe("8");
-    expect(level9Row?.style.paddingInlineStart).toBe("8rem");
+    expect(level9Row?.style.paddingInlineStart).toBe("12rem");
 
     rtl.fireEvent.click(view.getByRole("button", { name: "收起第1层部门" }));
     expect(view.queryByText("第2层部门")).toBeNull();
@@ -240,13 +240,22 @@ describe("OrgTree 9 层部门树", () => {
     const view = rtl.within(container);
 
     const searchInput = view.getByLabelText("搜索组织或部门");
+    const list = view
+      .getByLabelText("部门")
+      .querySelector<HTMLElement>("[data-slot=scroll-area-viewport]")?.parentElement;
+    if (!list) throw new Error("缺少部门列表");
+    Object.defineProperty(list, "offsetHeight", { configurable: true, value: 240 });
     rtl.fireEvent.change(searchInput, { target: { value: "dept_9" } });
+    expect(list.style.minHeight).toBe("240px");
 
     expect(view.getByText("第1层部门")).toBeTruthy();
     expect(view.getByText("第5层部门")).toBeTruthy();
     expect(view.getByText("第9层部门")).toBeTruthy();
     expect(view.queryByText("职能支持部")).toBeNull();
     expect(view.getByText("未找到匹配的组织")).toBeTruthy();
+
+    rtl.fireEvent.change(searchInput, { target: { value: "" } });
+    expect(list.style.minHeight).toBe("");
     await rtl.act(() => Promise.resolve());
   });
 

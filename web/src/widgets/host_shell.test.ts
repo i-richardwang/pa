@@ -4,9 +4,10 @@ import type {
   McpUiHostCapabilities,
   McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-with-deps";
+import type { CSSProperties } from "react";
 import {
   applyHostContext,
-  connectFailure,
+  CONNECT_FAILURE,
   connectHostShell,
   createHostStore,
   EMPTY_SAFE_AREA_INSETS,
@@ -69,22 +70,26 @@ describe("host_shell", () => {
     ).toEqual({ paddingTop: 16, paddingRight: 16, paddingBottom: 16, paddingLeft: 16 });
   });
 
-  test("内联外框遵守宿主的宽高上限与安全区；只有限定高度时才内部滚动", () => {
+  test("内联外框遵守宿主的宽高上限与安全区；只有限定高度时卡片才在框内滚动", () => {
     const insets = { top: 10, right: 0, bottom: 20, left: 4 };
     const frame = (containerDimensions?: McpUiHostContext["containerDimensions"]) =>
       widgetFrame({ displayMode: "inline", safeAreaInsets: insets, containerDimensions });
     expect(frame({ width: 320, maxHeight: 480 })).toEqual({
+      className: "widget-inline widget-limited",
       style: {
+        "--widget-limit": "480px",
         paddingTop: 10,
         paddingRight: 0,
         paddingBottom: 20,
         paddingLeft: 4,
         maxWidth: 320,
         maxHeight: 480,
-        overflow: "auto",
-      },
+      } as CSSProperties,
     });
-    expect(frame({ maxWidth: 640 }).style).toMatchObject({ maxWidth: 640, overflow: undefined });
+    expect(frame({ maxWidth: 640 })).toMatchObject({
+      className: "widget-inline",
+      style: { maxWidth: 640 },
+    });
     expect(frame().style).toMatchObject({ maxWidth: undefined, maxHeight: undefined });
   });
 
@@ -138,11 +143,6 @@ describe("host_shell", () => {
 
     await expect(exitFullscreen(fakeApp("fullscreen"), store)).rejects.toThrow("退出全屏");
     expect(store.get().displayMode).toBe("fullscreen");
-  });
-
-  test("连接失败提示包含错误原因", () => {
-    expect(connectFailure(new Error("timeout"))).toBe("无法连接到 MCP 客户端：timeout");
-    expect(connectFailure("boom")).toBe("无法连接到 MCP 客户端：boom");
   });
 
   test("connectHostShell 在握手前注册所有生命周期事件并在 teardown 时清理", async () => {
@@ -213,7 +213,7 @@ describe("host_shell", () => {
     expect(teardownCalled).toBe(true);
   });
 
-  test("connectHostShell 在连接失败时通过 onConnectError 上报原因", async () => {
+  test("connectHostShell 在连接失败时给读者固定说法，原始原因另行交出", async () => {
     const fakeApp: HostShellLifecycleApp = {
       onteardown: undefined,
       addEventListener() {},
@@ -224,17 +224,17 @@ describe("host_shell", () => {
       getHostCapabilities: () => undefined,
     };
     const store = createHostStore({ ...HOST_SHELL_INITIAL });
-    let captured = "";
+    let captured: string[] = [];
 
     const ok = await connectHostShell(fakeApp, store, {
-      onConnectError: (message) => {
-        captured = message;
+      onConnectError: (message, error) => {
+        captured = [message, (error as Error).message];
       },
     });
 
     expect(ok).toBe(false);
     expect(store.get().connected).toBe(false);
-    expect(captured).toBe("无法连接到 MCP 客户端：handshake failed");
+    expect(captured).toEqual([CONNECT_FAILURE, "handshake failed"]);
   });
 });
 

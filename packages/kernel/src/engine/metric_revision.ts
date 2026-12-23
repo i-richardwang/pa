@@ -77,7 +77,7 @@ export function compileMetricRevision(input: MetricRevisionInput, env: RevisionE
   }
   let diff: DiffSummary | undefined;
   if (parent) {
-    diff = summarizeDiff(diffUnits(parent, unit, env.registry));
+    diff = summarizeDiff(diffUnits(parent, unit, env.registry, env.catalog));
     if (!diff.changed)
       throw new KernelError([
         diagnostic(

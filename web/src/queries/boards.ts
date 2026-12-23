@@ -76,8 +76,11 @@ function useBoardMutation<T, R extends { id: string }>(
         void queryClient.invalidateQueries({ queryKey: queryKeys.boards.tileRuns(board.id) });
       await Promise.all([
         refresh(board.id),
+        // A view saved with a tile may register a personal metric along with it.
         ...(invalidatesArtifacts
-          ? [queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all })]
+          ? [queryKeys.artifacts.all, queryKeys.personalMetrics].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey }),
+            )
           : []),
       ]);
     },

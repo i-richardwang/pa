@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  describeAccountClaims,
   describeOAuthScope,
-  formatDateTime,
+  describeRedirectTarget,
   parseOAuthConsentParams,
   summarizeOrgScope,
 } from "./auth_format";
@@ -67,12 +68,27 @@ describe("OAuth 权限翻译与参数解析", () => {
   });
 });
 
-describe("账户权限与日期格式化", () => {
-  test("汇总全公司、受限组织与空组织范围", () => {
-    expect(summarizeOrgScope({ kind: "all" })).toEqual({ kind: "all", label: "全公司" });
+test("授权去向：网址只看主机，本地应用连同协议一起显示，读不懂的原样显示", () => {
+  expect(describeRedirectTarget("https://app.example.com/callback?x=1")).toBe("app.example.com");
+  expect(describeRedirectTarget("http://127.0.0.1:33418/callback")).toBe(
+    "这台电脑上的程序（127.0.0.1:33418）",
+  );
+  expect(describeRedirectTarget("editor://vendor.extension/oauth")).toBe(
+    "editor://vendor.extension",
+  );
+  expect(describeRedirectTarget("not a url")).toBe("not a url");
+});
+
+test("账号信息用已知名称说明，未知字段保留原名", () => {
+  expect(describeAccountClaims(["email", "department"])).toBe("读取账号信息：邮箱、department");
+});
+
+describe("账户权限", () => {
+  test("汇总全部组织、受限组织与空组织范围", () => {
+    expect(summarizeOrgScope({ kind: "all" })).toEqual({ kind: "all", label: "全部组织" });
     expect(summarizeOrgScope({ kind: "scoped" })).toEqual({
       kind: "empty",
-      label: "未授权（暂无可查组织范围，请联系管理员开通）",
+      label: "未开通，请联系管理员",
     });
     expect(
       summarizeOrgScope({
@@ -86,12 +102,6 @@ describe("账户权限与日期格式化", () => {
       departments: ["dept_1"],
     });
   });
-
-  test("空日期与非法日期显示兜底文案", () => {
-    expect(formatDateTime(null, "未使用")).toBe("未使用");
-    expect(formatDateTime("not-a-date", "永不过期")).toBe("永不过期");
-    expect(formatDateTime("2026-05-01T08:30:00.000Z")).toMatch(/2026/);
-  });
 });
 
 test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛错", () => {
@@ -103,7 +113,7 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
       <LoginPage redirect="/studio?unit=active_headcount" />
     </QueryClientProvider>,
   );
-  expect(loginHtml).toContain("欢迎");
+  expect(loginHtml).toContain("登录 PA 人员分析");
   expect(loginHtml).toContain("邮箱");
   expect(loginHtml).toContain("密码");
   expect(loginHtml).toContain("登录");
@@ -113,7 +123,6 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
       <ConsentPage searchStr="?client_id=unverified" />
     </QueryClientProvider>,
   );
-  expect(consentHtml).toContain("授权客户端访问 PA");
   expect(consentHtml).toContain("授权请求无效或已过期");
   expect(consentHtml).not.toContain("unverified");
 });

@@ -1,32 +1,35 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, LockKeyhole } from "lucide-react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, MarkPointComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
-import { chartMarkerClass, focusedColor, legendRowClass, themedColor } from "../chart_config.ts";
+import type { CardHighlightCell } from "../card_host.ts";
 import {
   chartOption,
   focusPatch,
-  inFocus,
+  legendLatest,
+  namesFit,
   pinPatch,
-  plotRect,
-  referenceFill,
   type RenderState,
   type Viewport,
 } from "../compiler/chart_render.ts";
-import { formatMeasureValue } from "../compiler/format.ts";
 import { readoutModel, type ReadoutModel } from "../compiler/readout.ts";
-import { CHART_CHROME } from "../design_tokens.ts";
-import { FLOW_CHART_HEIGHT, scrollPane, type ViewScene } from "../scene.ts";
+import { FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT } from "../scene.ts";
 import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
 import { drillUnit } from "../view_edit.ts";
-import { PlotSlab } from "./PlotSlab.tsx";
+import { ChartLegend } from "./ChartLegend.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
-import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
 echarts.use([
@@ -44,10 +47,26 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 export function applyPin(
   instance: Pick<echarts.ECharts, "dispatchAction"> | null,
   pinned: number | null,
+  seriesIndex = 0,
 ): void {
   if (!instance) return;
   if (pinned === null) instance.dispatchAction({ type: "hideTip" });
-  else instance.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: pinned });
+  else instance.dispatchAction({ type: "showTip", seriesIndex, dataIndex: pinned });
+}
+
+/** A drawn point, by its series and its category. */
+type Mark = { series: number; index: number };
+
+/** Where a chart draws a figure of its card; charts draw no overall row. */
+function markOf({ records }: ChartModel, cell: CardHighlightCell | undefined): Mark | undefined {
+  if (cell?.row_index === undefined) return undefined;
+  for (const [series, points] of (records?.points ?? []).entries()) {
+    const index = points.findIndex(
+      (point) => point?.row === cell.row_index && point?.column === cell.col_key,
+    );
+    if (index >= 0) return { series, index };
+  }
+  return undefined;
 }
 
 const READOUT_OFFSET = 24;
@@ -104,10 +123,13 @@ type ReadoutSource = {
 export function subscribeReadout(
   instance: ReadoutSource | null,
   onIndex: (index: number | null) => void,
+  /** Whether the pointer is being moved by the card rather than by its reader. */
+  ignored: () => boolean = () => false,
 ): (() => void) | undefined {
   if (!instance) return;
   let lastIndex: number | null = null;
   const report = (...args: unknown[]) => {
+    if (ignored()) return;
     const params = args[0] as
       | { dataIndex?: number; axesInfo?: { axisDim: string; value: number }[] }
       | undefined;
@@ -158,130 +180,6 @@ export function watchLabelClicks(
     event?.event?.stopPropagation();
     onUnit(unit);
   });
-}
-
-const COLLAPSED_LEGEND_ITEMS = 8;
-
-/**
- * One entry per current series. Comparison references are not listed one by one: a single neutral
- * key names what the dashed lines or outlined bars stand for, whichever series they belong to, and
- * a series lights up with its reference.
- */
-function LegendRow({
-  chart,
-  dark,
-  scene,
-  focused,
-  expanded,
-  onFocus,
-  onToggleExpanded,
-}: {
-  chart: ChartModel;
-  dark: boolean;
-  scene: ViewScene;
-  focused: number | null;
-  expanded: boolean;
-  onFocus: (index: number | null) => void;
-  onToggleExpanded: () => void;
-}) {
-  const { latest, comparison } = chart;
-  const items = chart.series.flatMap((item, index) =>
-    item.pair === undefined ? [{ item, index }] : [],
-  );
-  const reference = chart.series.find((item) => item.pair !== undefined);
-  const neutral = themedColor(CHART_CHROME.reference.light, dark);
-  if (items.length < 2 && !reference) return null;
-  const latestOf = (index: number) =>
-    latest ? chart.series[index]?.values[latest.index] : undefined;
-
-  const crowded = items.length > COLLAPSED_LEGEND_ITEMS;
-  const visibleItems = !crowded || expanded ? items : items.slice(0, COLLAPSED_LEGEND_ITEMS);
-  const hiddenCount = items.length - visibleItems.length;
-
-  return (
-    <div
-      className={`${legendRowClass(scene, latest !== undefined)}${
-        crowded && expanded ? " max-h-32 overflow-y-auto" : ""
-      }`}
-      data-slot="chart-legend"
-    >
-      {latest && (
-        <p className="hidden text-secondary text-xs pointer-coarse:col-span-2 pointer-coarse:block">
-          {latest.label}
-        </p>
-      )}
-      {reference && comparison && (
-        <span
-          className="grid min-w-0 grid-cols-[7px_1fr] gap-x-1.5 text-secondary text-xs pointer-coarse:gap-x-2.5 pointer-coarse:text-sm"
-          data-legend="reference"
-        >
-          <span
-            aria-hidden="true"
-            className={`${chartMarkerClass()} ${reference.mark === "bar" ? "rounded-xs border" : "rounded-none [mask-image:repeating-linear-gradient(90deg,black_0_3px,transparent_3px_5px)] [mask-position:center] [mask-repeat:no-repeat] [mask-size:100%_2px]"}`}
-            style={
-              reference.mark === "bar"
-                ? { backgroundColor: referenceFill(neutral), borderColor: neutral }
-                : { backgroundColor: neutral }
-            }
-          />
-          <span className="truncate">对照 · {comparison.reference}</span>
-        </span>
-      )}
-      {visibleItems.map(({ item, index: i }) => (
-        <button
-          className="group grid min-w-0 cursor-pointer grid-cols-[7px_1fr] grid-rows-1 gap-x-1.5 gap-y-0.5 rounded-sm border-0 bg-transparent p-0 text-left text-xs tabular-nums pa-focus pointer-coarse:gap-x-2.5 pointer-coarse:text-sm"
-          key={i}
-          onBlur={() => onFocus(null)}
-          onFocus={() => onFocus(i)}
-          onMouseEnter={() => onFocus(i)}
-          onMouseLeave={() => onFocus(null)}
-          type="button"
-        >
-          <span
-            aria-hidden="true"
-            className={`${chartMarkerClass()} row-span-2 ${item.mark === "bar" ? "rounded-xs" : ""}`}
-            style={{
-              backgroundColor: themedColor(
-                focusedColor(item.color, inFocus(chart, i, focused)),
-                dark,
-              ),
-            }}
-          />
-          <span
-            className={`truncate group-hover:text-primary ${
-              focused === i ? "text-primary" : "text-secondary"
-            }`}
-          >
-            {items.length === 1 && comparison ? comparison.current : item.name}
-          </span>
-          {latestOf(i) != null && (
-            <span className="col-start-2 hidden truncate font-book text-base text-primary pointer-coarse:block">
-              {formatMeasureValue(latestOf(i) as number, item)}
-            </span>
-          )}
-        </button>
-      ))}
-      {crowded && (
-        <button
-          aria-expanded={expanded}
-          className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm border-0 bg-transparent px-1 text-gray-stronger text-xs hover:bg-trans-5 pa-focus"
-          onClick={onToggleExpanded}
-          type="button"
-        >
-          {expanded ? (
-            <>
-              收起图例
-              <ChevronUp aria-hidden="true" className="size-3" />
-            </>
-          ) : (
-            <>
-              其余 {hiddenCount} 项<ChevronDown aria-hidden="true" className="size-3" />
-            </>
-          )}
-        </button>
-      )}
-    </div>
-  );
 }
 
 // 仅按 present 布尔值驱动进出动画，最新值存入 ref 避免对象引用变化反复触发 effect
@@ -348,7 +246,7 @@ function ReadoutLayer({
     <div
       ref={card}
       data-readout={pinned ? "pinned" : "hover"}
-      className={`absolute top-0 left-0 z-10 max-h-full max-w-full overflow-auto transition-opacity motion-reduce:transition-none ${
+      className={`absolute top-0 left-0 z-10 flex max-h-full max-w-full transition-opacity motion-reduce:transition-none ${
         open ? "opacity-100" : "opacity-0"
       } ${pinned ? "" : "pointer-events-none"}`}
       style={{ transitionDuration: `${READOUT_FADE}ms` }}
@@ -367,41 +265,57 @@ function ReadoutLayer({
 
 type ViewChartCanvasProps = {
   chart: ChartModel;
-  scene: ViewScene;
-  /** The container sets the height: the chart takes all of it instead of its own. */
+  /** The chart takes the height its container sets, or its own in one that only sets a limit. */
   fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
   /** Answers a category label that names an organization unit. */
   onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
+  highlightedCell?: CardHighlightCell;
+  /** Chooses which series are drawn; it stands at the end of the legend that names them. */
+  seriesPicker?: ReactNode;
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
   const dark = useDarkTheme();
-  if (props.chart.layout === "rank")
-    return (
-      <div className={`w-full ${scrollPane(props.fill ?? false)}`}>
-        <PlotSlab scene={props.scene} frame="rank">
-          <RankRows
-            chart={props.chart}
-            dark={dark}
-            onPointClick={props.onPointClick}
-            onLabelClick={props.onLabelClick}
-            labelClickTitle={props.labelClickTitle}
-          />
-        </PlotSlab>
-      </div>
-    );
-  return <EChartSurface {...props} dark={dark} />;
+  if (props.chart.layout === "rank") return <RankRows {...props} dark={dark} />;
+  if (props.chart.temporal) return <EChartSurface {...props} dark={dark} />;
+  return <CategoryCanvas {...props} dark={dark} />;
+}
+
+/** Categories side by side while each has room for its name, and one below the other otherwise. */
+function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
+  const { chart, dark } = props;
+  // In rows every figure is a bar, whatever stands for it among columns.
+  const rows = { ...chart, series: chart.series.map((s) => ({ ...s, mark: "bar" as const })) };
+  const frame = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [focused, setFocused] = useState<number | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    if (frame.current) return observeElementSize(frame.current, (size) => setWidth(size.width));
+  }, []);
+  return (
+    <div ref={frame} className={props.fill ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
+      {namesFit(chart, width) ? (
+        <EChartSurface {...props} />
+      ) : (
+        <>
+          <ChartLegend chart={rows} dark={dark} focused={focused} onFocus={setFocused} />
+          <RankRows {...props} chart={rows} focused={focused} />
+        </>
+      )}
+    </div>
+  );
 }
 
 function EChartSurface({
   chart,
-  scene,
   onPointClick,
   onLabelClick,
   dark,
   fill = false,
+  highlightedCell,
+  seriesPicker,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -422,7 +336,6 @@ function EChartSurface({
   );
 
   const [pinned, setPinnedState] = useState<Readout | null>(null);
-  const [legendExpanded, setLegendExpanded] = useState(false);
 
   const [prevChart, setPrevChart] = useState(chart);
   if (prevChart !== chart) {
@@ -431,16 +344,19 @@ function EChartSurface({
     setCardFocus(null);
     setIndex(null);
     setPinnedState(null);
-    setLegendExpanded(false);
   }
 
   const setPinned = (next: Readout | null) => {
     setCardFocus(null);
     setPinnedState(next);
   };
-  const focused = legendFocus ?? (pinned ? cardFocus : null);
   const hover: Readout | null = index === null ? null : { index };
   const readout = pinned ?? hover;
+  const mark = useMemo(() => markOf(chart, highlightedCell), [chart, highlightedCell]);
+  // What the reader does in the chart goes before what the text around it points at.
+  const guide = readout ? undefined : mark;
+  const guided = guide && chart.series.length > 1 ? guide.series : null;
+  const focused = legendFocus ?? (pinned ? cardFocus : guided);
   useOutsidePress(pinned !== null, block, () => setPinned(null));
   useEscapeLayer("readout", pinned !== null, block, () => setPinned(null));
 
@@ -465,10 +381,19 @@ function EChartSurface({
 
   const pinnedIndex = pinned?.index ?? null;
   // 整图重建只跟随图形、主题与尺寸；焦点与固定读数各自以补丁叠加，重建后按当前值补上。
-  const overlay = useRef({ focused, pinnedIndex });
-  overlay.current = { focused, pinnedIndex };
+  const overlay = useRef({ focused, pinnedIndex, guide, reading: readout !== null });
+  overlay.current = { focused, pinnedIndex, guide, reading: readout !== null };
   const appliedFocus = useRef<number | null>(null);
   const appliedPin = useRef<number | null>(null);
+  const appliedGuide = useRef<Mark | undefined>(undefined);
+  const guiding = useRef(false);
+  const pointAt = useCallback((current: echarts.ECharts, at: Mark | undefined) => {
+    guiding.current = true;
+    if (at) applyPin(current, at.index, at.series);
+    // `hideTip` would leave the axis pointer drawn.
+    else current.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" });
+    guiding.current = false;
+  }, []);
   const labelAction = onLabelClick !== undefined;
   type EChartOption = Parameters<echarts.ECharts["setOption"]>[0];
   useEffect(() => {
@@ -476,7 +401,6 @@ function EChartSurface({
     if (!current || !viewport) return;
     const state: RenderState = {
       dark,
-      scene,
       viewport,
       labelAction,
       reducedMotion:
@@ -491,14 +415,13 @@ function EChartSurface({
       current.setOption(pinPatch(true) as EChartOption);
       applyPin(current, active.pinnedIndex);
     }
-  }, [chart, dark, scene, viewport, labelAction]);
+    if (active.guide) pointAt(current, active.guide);
+  }, [chart, dark, viewport, labelAction, pointAt]);
   useEffect(() => {
     if (!viewport || appliedFocus.current === focused) return;
-    instance.current?.setOption(
-      focusPatch(chart, focused, { dark, scene, viewport }) as EChartOption,
-    );
+    instance.current?.setOption(focusPatch(chart, focused, { dark, viewport }) as EChartOption);
     appliedFocus.current = focused;
-  }, [chart, dark, scene, viewport, focused]);
+  }, [chart, dark, viewport, focused]);
   useEffect(() => {
     const current = instance.current;
     if (!current || appliedPin.current === pinnedIndex) return;
@@ -506,8 +429,15 @@ function EChartSurface({
     applyPin(current, pinnedIndex);
     appliedPin.current = pinnedIndex;
   }, [pinnedIndex]);
+  useEffect(() => {
+    const current = instance.current;
+    if (!current || appliedGuide.current === guide) return;
+    // Once the reader points at the chart, the pointer is theirs and is not taken away.
+    if (guide || !overlay.current.reading) pointAt(current, guide);
+    appliedGuide.current = guide;
+  }, [guide, pointAt]);
 
-  useEffect(() => subscribeReadout(instance.current, setIndex), []);
+  useEffect(() => subscribeReadout(instance.current, setIndex, () => guiding.current), []);
 
   useEffect(() => {
     const el = container.current;
@@ -542,31 +472,28 @@ function EChartSurface({
     });
   };
 
-  const protectedCells = chart.series.some((item) => item.suppressed?.some(Boolean));
+  const latest = useMemo(
+    () => (viewport ? legendLatest(chart, viewport) : undefined),
+    [chart, viewport],
+  );
   return (
     <div
       ref={block}
       className={fill ? "relative flex min-h-0 w-full flex-1 flex-col" : "relative w-full"}
     >
-      <LegendRow
+      <ChartLegend
         chart={chart}
+        latest={latest}
         dark={dark}
-        expanded={legendExpanded}
         focused={focused}
         onFocus={setLegendFocus}
-        onToggleExpanded={() => setLegendExpanded((open) => !open)}
-        scene={scene}
+        picker={seriesPicker}
       />
       <div
         data-slot="chart-canvas"
-        className={
-          fill
-            ? `relative w-full flex-1 ${scene === "tile" ? "min-h-28" : "min-h-64"}`
-            : "relative w-full"
-        }
-        style={fill ? undefined : { height: FLOW_CHART_HEIGHT }}
+        className={fill ? "relative min-h-28 w-full flex-1" : "relative w-full"}
+        style={fill ? { flexBasis: TILE_CHART_HEIGHT } : { height: FLOW_CHART_HEIGHT }}
       >
-        <PlotSlab scene={scene} rect={plotRect(scene)} frame="plot" />
         {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和固定读数是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
         <div
@@ -577,21 +504,6 @@ function EChartSurface({
           ref={container}
         />
       </div>
-      {(chart.censored?.length || protectedCells) && (
-        <div className="shrink-0 space-y-0.5 px-4 pt-1 text-2xs text-secondary">
-          {chart.censored?.length ? (
-            <p data-censored="true">
-              * {chart.censored.join("、")} 观察窗未满，已排除未满期样本，数值仍会变化
-            </p>
-          ) : null}
-          {protectedCells && (
-            <p data-governance="protected" className="flex items-center gap-1">
-              <LockKeyhole className="size-3 shrink-0" />
-              锁标处{SUPPRESSED_TITLE}
-            </p>
-          )}
-        </div>
-      )}
       <ReadoutLayer
         card={card}
         pointer={pointer}

@@ -1,0 +1,145 @@
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { resolve } from "node:path";
+import type { BoardSummary } from "@pa/server/console-protocol";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { installHappyDom } from "../../../tests/happy_dom";
+import type { BoardScope } from "./board_model";
+
+const summary = (index: number, over: Partial<BoardSummary> = {}): BoardSummary =>
+  ({
+    id: `b_${index}`,
+    title: `看板 ${String(index).padStart(2, "0")}`,
+    description: null,
+    preset: "dashboard",
+    visibility: "private",
+    owner: "self",
+    archived: false,
+    has_drift: false,
+    tile_count: 1,
+    updated_at: `2026-11-01T00:00:${String(59 - index).padStart(2, "0")}Z`,
+    ...over,
+  }) as BoardSummary;
+
+describe("看板列表", () => {
+  const boardsFnPath = resolve(import.meta.dir, "../../functions/boards.ts");
+  let original: Record<string, unknown>;
+  let teardown: () => Promise<void>;
+  let rtl: typeof import("@testing-library/react/pure");
+  let ui: typeof import("#/ui/index");
+  let BoardsListPage: typeof import("./BoardsListPage").BoardsListPage;
+  let boards: BoardSummary[] = [];
+  let refusal: Error | null = null;
+
+  beforeAll(async () => {
+    original = { ...(await import(boardsFnPath)) };
+    mock.module(boardsFnPath, () => ({
+      ...original,
+      listBoardsFn: async ({ data }: { data: { search?: string } }) => {
+        if (refusal) throw refusal;
+        return boards.filter(({ title }) => title.includes(data.search ?? ""));
+      },
+    }));
+    teardown = installHappyDom();
+    rtl = await import("@testing-library/react/pure");
+    ui = await import("#/ui/index");
+    ({ BoardsListPage } = await import("./BoardsListPage"));
+  });
+
+  afterEach(() => {
+    rtl.cleanup();
+    boards = [];
+    refusal = null;
+  });
+
+  afterAll(async () => {
+    mock.module(boardsFnPath, () => original);
+    await teardown();
+  });
+
+  async function openList(scope: BoardScope = "all") {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await rtl.act(async () =>
+      rtl.render(
+        <QueryClientProvider client={client}>
+          <ui.TooltipProvider>
+            <ui.ToastProvider>
+              <ui.ShellChromeProvider>
+                <BoardsListPage onNavigateBoard={() => {}} onScopeChange={() => {}} scope={scope} />
+              </ui.ShellChromeProvider>
+            </ui.ToastProvider>
+          </ui.TooltipProvider>
+        </QueryClientProvider>,
+      ),
+    );
+    const view = rtl.within(document.body);
+    const press = (name: string | RegExp) =>
+      rtl.act(async () => {
+        rtl.fireEvent.click(view.getByRole("button", { name }));
+      });
+    const titles = () =>
+      view.queryAllByRole("link", { name: /^看板/ }).map((link) => link.textContent);
+    return { view, press, titles };
+  }
+
+  test("一块看板都没有时只给新建入口；某个范围为空时仍能换到别的范围", async () => {
+    const { view } = await openList();
+    expect(view.getByText("还没有看板")).toBeTruthy();
+    expect(view.queryByRole("searchbox")).toBeNull();
+    rtl.cleanup();
+
+    const mine = await openList("mine");
+    expect(mine.view.getByText("还没有自己的看板")).toBeTruthy();
+    expect(mine.view.getByRole("button", { name: "团队共享" })).toBeTruthy();
+  });
+
+  test("没有匹配时一步回到全部看板，搜索词一并清空", async () => {
+    boards = [summary(1), summary(2)];
+    const { view, press, titles } = await openList();
+    const search = view.getByRole("searchbox") as HTMLInputElement;
+    await rtl.act(async () => {
+      rtl.fireEvent.change(search, { target: { value: "没有这个" } });
+    });
+    expect(await view.findByText("没有匹配的看板")).toBeTruthy();
+    await press("清空搜索");
+    expect(titles()).toEqual(["看板 01", "看板 02"]);
+    expect(search.value).toBe("");
+  });
+
+  test("读取失败不说成没有看板，重试后恢复", async () => {
+    refusal = new Error("服务暂时不可用");
+    boards = [summary(1)];
+    const { view, press, titles } = await openList();
+    expect(view.getByText("服务暂时不可用")).toBeTruthy();
+    expect(view.queryByText("还没有看板")).toBeNull();
+    refusal = null;
+    await press("重试");
+    expect(titles()).toEqual(["看板 01"]);
+  });
+
+  test("有更新的看板就在名称旁标出，并能只看这些", async () => {
+    boards = [summary(1), summary(2, { has_drift: true })];
+    const { view, press, titles } = await openList();
+    const row = view.getByRole("link", { name: "看板 02" }).closest("tr")!;
+    expect(rtl.within(row).getByText("有更新")).toBeTruthy();
+    await press(/^有更新/);
+    expect(titles()).toEqual(["看板 02"]);
+  });
+
+  test("翻页后从新一页的开头看起", async () => {
+    boards = Array.from({ length: 30 }, (_, index) => summary(index));
+    const { press, titles } = await openList();
+    const body = document.querySelector('[data-slot="list-scroll-body"]')!;
+    body.scrollTop = 400;
+    const first = titles();
+    await press(/下一页/);
+    expect(titles().some((title) => first.includes(title))).toBe(false);
+    expect(body.scrollTop).toBe(0);
+  });
+
+  test("只有自己的看板才给归档", async () => {
+    boards = [summary(1), summary(2, { owner: "shared", visibility: "shared" })];
+    const { view } = await openList();
+    expect(view.getAllByRole("button", { name: /^看板操作/ })).toHaveLength(1);
+    expect(view.getByText("他人共享")).toBeTruthy();
+  });
+});

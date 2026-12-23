@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactView } from "@pa/server/console-protocol";
+import { changeText } from "#/shared/ChangeList";
 import { artifactLogicLabel, isUnitsTab, pinSummary } from "./units_model";
 
 const artifact = {
@@ -31,6 +32,14 @@ const artifact = {
 } as unknown as ArtifactView;
 
 describe("units_model", () => {
+  test("changeText 去掉差异行首的符号，正文里的加减号不动", () => {
+    expect(changeText("+ 新增限定条件：「工作地点」等于“上海”")).toBe(
+      "新增限定条件：「工作地点」等于“上海”",
+    );
+    expect(changeText("~ 公式：A + B")).toBe("公式：A + B");
+    expect(changeText("-5 到 5")).toBe("-5 到 5");
+  });
+
   test("pinSummary 依次列出逻辑、数据与时点三个锁定，多指标视图展示业务指标名称而非合成 ID", () => {
     expect(pinSummary(artifact)).toBe("active_headcount@1.0.0 · 最新数据 · 2026-11");
     const multiView = {

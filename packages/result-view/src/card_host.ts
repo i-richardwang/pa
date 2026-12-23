@@ -1,4 +1,5 @@
 import type {
+  AttributionPayload,
   BaselineComparison,
   ClockSpec,
   CrystalAgentHandoff,
@@ -31,6 +32,12 @@ export interface ViewEditPatch {
 
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
 
+/** One figure of a card singled out from outside it; without `row_index`, of its overall row. */
+export interface CardHighlightCell {
+  row_index?: number;
+  col_key: string;
+}
+
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {
   /** Re-runs the card with the patch applied; the host then shows the new card. */
@@ -57,6 +64,8 @@ export interface CardHost {
   copyText?: (text: string) => Promise<boolean>;
   /** Runs the certified baseline of a derived card. */
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
+  /** Breaks down one measure of the card, or the change it shows, by the available dimensions. */
+  explain?: (input: { measure?: string }, signal: AbortSignal) => Promise<AttributionPayload>;
   handoff?: (context: CrystalAgentHandoff) => void;
   /**
    * Full screen owned by the surface, which then sizes the card; without `toggle` there is none.

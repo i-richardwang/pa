@@ -40,6 +40,17 @@ const DOM_GLOBALS = [
   "Range",
 ] as const;
 
+const ANALYST: PrincipalView = {
+  userId: "u_analyst",
+  name: "林清",
+  email: "linqing@example.com",
+  role: "analyst",
+  orgScope: { kind: "scoped", organizations: ["研发中心"], department_ids: ["dept_ai"] },
+  allowDrilldown: false,
+  sensitiveScopes: ["restricted_plan"],
+  sensitivity_domain_meta: { restricted_plan: { title: "受限指标" } },
+};
+
 function installHappyDom(): {
   resetBody: () => void;
   teardown: () => Promise<void>;
@@ -151,7 +162,7 @@ function installHappyDom(): {
 
 test("认证错误优先显示结构化与已知原因，429 按状态提示，未知英文消息回退页面提示", async () => {
   const { resolveAuthErrorMessage } = await import("./auth_format");
-  const fallback = "提交失败，请重试。";
+  const fallback = "提交失败，请重试";
   for (const [body, status, expected] of [
     [{ code: "EMAIL_NOT_VERIFIED", message: "Email not verified" }, 403, "请先验证邮箱后再登录"],
     [
@@ -161,6 +172,7 @@ test("认证错误优先显示结构化与已知原因，429 按状态提示，�
     ],
     [{ message: "Too many requests. Please try again later." }, 429, "请求次数过多，请稍后重试"],
     [{ code: "UNKNOWN_REASON", message: "Unknown reason" }, 400, fallback],
+    [null, 502, "服务暂时不可用，请稍后重试"],
     [{ error: { code: "FORBIDDEN", message: "请求来源未获授权" } }, 403, "请求来源未获授权"],
   ] as const) {
     expect(resolveAuthErrorMessage(body, fallback, status)).toBe(expected);
@@ -176,6 +188,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   const keysFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
 
+  let principalImpl: PrincipalView | null = null;
   let publicClientImpl: (opts: { data: { client_id: string; oauth_query: string } }) => Promise<{
     client_id: string;
     client_name?: string;
@@ -224,6 +237,11 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
     mock.module(sessionFnPath, () => ({
       ...originalSessionExports,
+      getSessionFn: async () => ({
+        principal: principalImpl,
+        authenticated: principalImpl !== null,
+        authEnabled: true,
+      }),
       getPublicOAuthClientFn: (opts: { data: { client_id: string; oauth_query: string } }) =>
         publicClientImpl(opts),
     }));
@@ -313,6 +331,37 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(fetchCalls[0]?.init?.credentials).toBe("include");
   });
 
+  test("LoginPage 提交前指出缺少或无效的凭据，聚焦对应字段，改动后提示消失", () => {
+    const { LoginPage } = authMod;
+    let requests = 0;
+    globalThis.fetch = (async () => {
+      requests += 1;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const { container } = renderWithQuery(<LoginPage />);
+    const view = rtl.within(container);
+    const email = view.getByLabelText("邮箱");
+    const password = view.getByLabelText("密码");
+    const submit = () => rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
+
+    rtl.act(() => password.focus());
+    submit();
+    expect(view.getByRole("alert").textContent).toBe("请填写邮箱");
+    expect(email.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(email);
+
+    rtl.fireEvent.change(email, { target: { value: "someone" } });
+    expect(view.queryByRole("alert")).toBeNull();
+    submit();
+    expect(view.getByRole("alert").textContent).toBe("请填写有效的邮箱地址");
+
+    rtl.fireEvent.change(email, { target: { value: "someone@example.com" } });
+    submit();
+    expect(view.getByRole("alert").textContent).toBe("请填写密码");
+    expect(document.activeElement).toBe(password);
+    expect(requests).toBe(0);
+  });
+
   test("LoginPage 阻止恶意 redirect 并展示中文登录错误", async () => {
     const { LoginPage } = authMod;
     const navigated: string[] = [];
@@ -390,7 +439,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const consent = renderWithQuery(<ConsentPage searchStr={`?${oauthParams}`} />);
     const consentView = rtl.within(consent.container);
     await rtl.waitFor(() => {
-      expect(consentView.getByText("默认应用")).toBeTruthy();
+      expect(consentView.getByRole("heading").textContent).toContain("默认应用");
     });
     rtl.fireEvent.click(consentView.getByRole("button", { name: "允许访问" }));
     await rtl.waitFor(() => {
@@ -403,6 +452,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
   test("ConsentPage 展示服务端已校验的 client_id、redirect_uri、claims 与中文权限说明，并提交授权决定", async () => {
     const { ConsentPage } = authMod;
     const verifiedCalls: Array<{ client_id: string; oauth_query: string }> = [];
+    principalImpl = ANALYST;
     publicClientImpl = async ({ data }) => {
       verifiedCalls.push(data);
       return {
@@ -435,17 +485,24 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const view = rtl.within(container);
 
     await rtl.waitFor(() => {
-      expect(view.getByText("Claude Desktop")).toBeTruthy();
+      expect(view.getByRole("heading").textContent).toBe("允许「Claude Desktop」访问 PA？");
+    });
+    await rtl.waitFor(() => {
+      expect(view.getByText(/linqing@example\.com/)).toBeTruthy();
     });
     expect(verifiedCalls).toEqual([{ client_id: "mcp_client_01", oauth_query: oauthParams }]);
+    const details = view.getByRole("button", { name: "请求详情" });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    rtl.fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
     expect(view.getByText("mcp_client_01")).toBeTruthy();
     expect(view.getByText("https://client.example.test/cb")).toBeTruthy();
     expect(view.getByText("按你的数据权限使用 PA 分析工具")).toBeTruthy();
     expect(view.getByText("在本次会话结束后继续访问")).toBeTruthy();
     expect(view.getByText("确认你的账号身份")).toBeTruthy();
     expect(view.getByText("读取账号资料")).toBeTruthy();
-    expect(view.getByText("email")).toBeTruthy();
-    expect(view.getByText("department")).toBeTruthy();
+    expect(view.getByText("读取账号信息：邮箱、department")).toBeTruthy();
+    expect(view.getByText("client.example.test")).toBeTruthy();
 
     const allowButton = view.getByRole("button", { name: "允许访问" }) as HTMLButtonElement;
     expect(allowButton.disabled).toBe(false);
@@ -457,7 +514,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(consentPosts).toEqual([{ accept: true, oauth_query: oauthParams }]);
   });
 
-  test("ConsentPage 拒绝渲染未签名请求中的 client_id 并禁用授权按钮", () => {
+  test("ConsentPage 不显示未签名请求中的任何内容，也不提供授权操作", () => {
     const { ConsentPage } = authMod;
     const { container } = renderWithQuery(
       <ConsentPage searchStr="?client_id=unverified_client&redirect_uri=https://evil.example/cb" />,
@@ -467,10 +524,71 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(view.getByText("授权请求无效或已过期")).toBeTruthy();
     expect(container.textContent).not.toContain("unverified_client");
     expect(container.textContent).not.toContain("evil.example");
-    expect((view.getByRole("button", { name: "允许访问" }) as HTMLButtonElement).disabled).toBe(
-      true,
+    expect(view.queryAllByRole("button")).toEqual([]);
+  });
+
+  test("ConsentPage 连不上服务时可重试，应用收到结果后本页改为收尾说明", async () => {
+    const { ConsentPage } = authMod;
+    let reachable = false;
+    publicClientImpl = async ({ data }) => {
+      if (!reachable) throw Object.assign(new Error("Bad Gateway"), { status: 502 });
+      return { client_id: data.client_id, client_name: "桌面应用" };
+    };
+    globalThis.fetch = (async () =>
+      Response.json({ url: "desktop-app://oauth/cb?code=abc" })) as unknown as typeof fetch;
+
+    const oauthParams = new URLSearchParams({
+      client_id: "mcp_client_02",
+      redirect_uri: "desktop-app://oauth/cb",
+      scope: "mcp",
+      sig: "valid_sig",
+    }).toString();
+    const { container } = renderWithQuery(
+      <ConsentPage onRedirect={() => {}} searchStr={`?${oauthParams}`} />,
     );
-    expect((view.getByRole("button", { name: "拒绝" }) as HTMLButtonElement).disabled).toBe(true);
+    const view = rtl.within(container);
+
+    const retry = await view.findByRole("button", { name: "重试" });
+    expect(view.getByRole("heading").textContent).toBe("暂时无法验证授权请求");
+    expect(container.textContent).not.toContain("Bad Gateway");
+
+    reachable = true;
+    rtl.fireEvent.click(retry);
+    rtl.fireEvent.click(await view.findByRole("button", { name: "允许访问" }));
+
+    expect(await view.findByText("已允许「桌面应用」访问 PA")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "允许访问" })).toBeNull();
+    expect(view.getByRole("button", { name: "应用没有打开？再试一次" })).toBeTruthy();
+  });
+
+  test("ApiKeysDialog 读取失败可重试，没有名称时不提交并指出原因", async () => {
+    const { ApiKeysDialog } = authMod;
+    let reachable = false;
+    let created = 0;
+    listApiKeysImpl = async () => {
+      if (!reachable) throw Object.assign(new Error("fetch failed"), { status: 503 });
+      return [];
+    };
+    createApiKeyImpl = async () => {
+      created += 1;
+      throw new Error("不应提交");
+    };
+
+    const { baseElement } = renderWithQuery(<ApiKeysDialog onOpenChange={() => {}} open />);
+    const view = rtl.within(baseElement);
+
+    const retry = await view.findByRole("button", { name: "重试" });
+    expect(view.queryByText("还没有密钥")).toBeNull();
+    expect(baseElement.textContent).not.toContain("fetch failed");
+    reachable = true;
+    rtl.fireEvent.click(retry);
+    expect(await view.findByText("还没有密钥")).toBeTruthy();
+
+    rtl.fireEvent.click(view.getByRole("button", { name: "新建密钥" }));
+    await view.findByLabelText("名称");
+    rtl.fireEvent.click(view.getByRole("button", { name: "创建密钥" }));
+    expect(await view.findByText("请填写名称")).toBeTruthy();
+    expect(created).toBe(0);
   });
 
   test("ApiKeysDialog 强制勾选一次性密钥保存确认，并通过 AlertDialog 二次确认吊销", async () => {
@@ -523,9 +641,11 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     await rtl.waitFor(() => {
       expect(view.getByText("桌面客户端")).toBeTruthy();
     });
-    expect(view.getByText("未使用")).toBeTruthy();
-    expect(view.getByText("永不过期")).toBeTruthy();
-    expect(view.getByText("已过期")).toBeTruthy();
+    const rows = view.getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("未使用");
+    expect(rows[0]!.textContent).toContain("永不过期");
+    expect(rows[1]!.textContent).toContain("已过期");
 
     // 新建密钥流程：验证一次性密钥展示与勾选确认锁
     rtl.fireEvent.click(view.getByRole("button", { name: "新建密钥" }));
@@ -557,6 +677,9 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     await rtl.waitFor(() => {
       expect(view.queryByText("pa_new01_super_secret_one_time_value")).toBeNull();
     });
+    // 创建是同一个对话框里的一步，完成后回到列表，新密钥已在其中
+    expect(view.getAllByRole("dialog")).toHaveLength(1);
+    expect(await view.findByText("自动化脚本")).toBeTruthy();
 
     // 吊销流程：必须先经 AlertDialog 二次确认
     rtl.fireEvent.click(view.getByRole("button", { name: "吊销 桌面客户端" }));
@@ -571,7 +694,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
     // 再次打开并确认吊销
     rtl.fireEvent.click(view.getByRole("button", { name: "吊销 桌面客户端" }));
-    const confirmRevokeButton = await view.findByRole("button", { name: "确认吊销" });
+    const confirmRevokeButton = await view.findByRole("button", { name: "吊销密钥" });
     rtl.fireEvent.click(confirmRevokeButton);
 
     await rtl.waitFor(() => {
@@ -579,34 +702,21 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     });
   });
 
-  test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", async () => {
+  test("AccountDialog 展示当前用户的角色、组织范围与敏感域，只列本角色能做的事", async () => {
     const { AccountDialog } = authMod;
-    const principal: PrincipalView = {
-      userId: "u_analyst",
-      name: "林清",
-      email: "linqing@example.com",
-      role: "analyst",
-      orgScope: {
-        kind: "scoped",
-        organizations: ["研发中心"],
-        department_ids: ["dept_ai"],
-      },
-      allowDrilldown: false,
-      sensitiveScopes: ["restricted_plan"],
-      sensitivity_domain_meta: { restricted_plan: { title: "受限指标" } },
-    };
-
     const { baseElement } = renderWithQuery(
-      <AccountDialog onOpenChange={() => {}} open principal={principal} />,
+      <AccountDialog onOpenChange={() => {}} open principal={ANALYST} />,
     );
     const view = rtl.within(baseElement);
 
     await rtl.act(() => Promise.resolve());
-    expect(view.getAllByText("林清").length).toBeGreaterThan(0);
-    expect(view.getAllByText("linqing@example.com").length).toBeGreaterThan(0);
-    expect(view.getAllByText("分析师").length).toBeGreaterThan(0);
-    expect(view.getByText("研发中心")).toBeTruthy();
-    expect(view.getByText("dept_ai")).toBeTruthy();
-    expect(view.getByText("受限指标")).toBeTruthy();
+    expect(view.getByText("林清")).toBeTruthy();
+    expect(view.getByText("linqing@example.com")).toBeTruthy();
+    const fact = (label: string) => view.getByText(label).parentElement?.textContent;
+    expect(fact("角色")).toBe("角色分析师");
+    expect(fact("组织范围")).toBe("组织范围研发中心、dept_ai");
+    expect(fact("敏感域")).toBe("敏感域受限指标");
+    expect(fact("实名明细")).toBe("实名明细未开通");
+    expect(baseElement.textContent).not.toContain("管理账号与权限");
   });
 });

@@ -17,7 +17,7 @@ function StudioRoute(): ReactElement {
   const navigate = useNavigate();
   return (
     <StudioPage
-      onOpenBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
+      onNavigate={useCallback((href) => void navigate({ href }), [navigate])}
       onSearchChange={useCallback(
         (update) =>
           void navigate({

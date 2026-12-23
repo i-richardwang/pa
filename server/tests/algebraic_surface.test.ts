@@ -47,6 +47,17 @@ test("catalog search expands term references, inspect is selective and lookup re
           definition: "正式员工数",
           members: [unit_id, "staff"],
           member_status: {},
+          context: "月末统计，不含实习生",
+          archived_at: null,
+          updated_at: "",
+        },
+        {
+          id: "bare",
+          name: "编制",
+          aliases: [],
+          definition: "计划人数",
+          members: [],
+          member_status: {},
           context: null,
           archived_at: null,
           updated_at: "",
@@ -85,7 +96,32 @@ test("catalog search expands term references, inspect is selective and lookup re
       map.sources.map((s) => s.id),
       ["staff"],
     );
-    assert.equal(map.terms?.[0]?.name, "规模");
+    assert.deepEqual(map.terms, [
+      {
+        name: "规模",
+        aliases: ["规模口径", "人员统计"],
+        definition: "正式员工数",
+        context: "月末统计，不含实习生",
+        members: [unit_id, "staff"],
+      },
+    ]);
+    const byContext = await service.catalog.browseCatalog(
+      analystA,
+      { search: "实习生" },
+      { terms },
+    );
+    assert.deepEqual(
+      byContext.terms?.map((t) => t.name),
+      ["规模"],
+    );
+    const bare = await service.catalog.inspectCatalog(
+      analystA,
+      { inspect: { terms: "编制" } },
+      { terms },
+    );
+    assert.deepEqual(bare.terms, [
+      { name: "编制", aliases: [], definition: "计划人数", members: [] },
+    ]);
     const details = await service.catalog.inspectCatalog(
       analystA,
       { inspect: { sources: ["staff"], terms: "规模口径" }, include_guide: true },
@@ -106,7 +142,7 @@ test("catalog search expands term references, inspect is selective and lookup re
       { views: ["missing"] },
     ])
       await assert.rejects(service.catalog.inspectCatalog(analystA, { inspect }), unknown);
-    const lookup = await service.catalog.lookupEntities(analystA, {
+    const { found: lookup } = await service.catalog.lookupEntities(analystA, {
       orgs: { search: "org a" },
       dimensions: [
         { column: "job_level", search: "p", limit: 1 },
@@ -127,11 +163,11 @@ test("catalog search expands term references, inspect is selective and lookup re
     assert.deepEqual(values[1]?.values, ["Org A"]);
     assert.match(values[2]?.note ?? "", /catalog/);
     assert.ok(values.slice(2).every((d) => !d.values.length));
-    const d = await service.catalog.lookupEntities(admin, {
+    const { found: d } = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "department_id", sources: ["staff"] }],
     });
     assert.ok(!d.dimensions![0]!.values.includes("D21"));
-    const survival = await service.catalog.lookupEntities(admin, {
+    const { found: survival } = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "is_active" }, { column: "is_active", sources: ["survival"] }],
     });
     for (const result of survival.dimensions!) {
@@ -496,6 +532,22 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
       board_id,
     });
     assert.equal(frozen.preset, "report");
+    const trend = success(
+      await service.queries.runAlgebraicQuery(admin, { ...query, clock: "last_6_months" }),
+    ).payload.run_id;
+    const [moving] = (
+      await manageBoard(service, admin, boards, {
+        action: "create",
+        title: "趋势",
+        tiles: [{ run_id: trend }],
+      })
+    ).tiles;
+    assert.ok(moving?.kind === "artifact" && moving.available);
+    assert.deepEqual(moving.artifact.clock_pin.relative, {
+      kind: "trailing",
+      count: 6,
+      unit: "month",
+    });
     const updated = await manageBoard(service, admin, boards, {
       action: "add_tile",
       board_id,
@@ -653,6 +705,59 @@ test("definition pins calls, certification rejects incorrect assertions, and bas
     assert.equal(comparison.comparison.deltas[0]?.diff, -2);
   }));
 
+test("catalog lists published content before the caller's own and shortens long descriptions", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const terms = {
+      listActive: () => [
+        {
+          id: "t",
+          name: "规模",
+          aliases: [],
+          definition: "正式员工数",
+          members: [],
+          member_status: {},
+          context: null,
+          archived_at: null,
+          updated_at: "",
+        },
+      ],
+    };
+    const long = "按月末快照统计。".repeat(30);
+    const described = (title: string, description: string) =>
+      service.metrics.defineMetric(admin, { ...draft, title, description });
+    const { metric_id } = success(await described("长说明", long));
+    success(await described("刚好", "数".repeat(160)));
+    const map = await service.catalog.browseCatalog(
+      admin,
+      { include_guide: true },
+      { boards, terms },
+    );
+    assert.deepEqual(Object.keys(map), [
+      "guide",
+      "publication_version",
+      "published_at",
+      "watermarks",
+      "official_views",
+      "metrics",
+      "sources",
+      "terms",
+      "viewer",
+      "personal_metrics",
+      "saved_views",
+      "boards",
+    ]);
+    assert.equal(map.metrics[0]?.description, HEADCOUNT_UNIT.description);
+    assert.deepEqual(
+      map.personal_metrics?.map((m) => m.description),
+      [`${long.slice(0, 160)}…`, "数".repeat(160)],
+    );
+    const inspected = await service.catalog.inspectCatalog(admin, {
+      inspect: { metrics: [metric_id] },
+    });
+    assert.equal((inspected.metrics as { description: string }[])[0]?.description, long);
+  }));
+
 test("query schema stays compact, disjoint-dimension comparisons fail safe, labels disambiguate and empty lookup rejects", () =>
   withKernel(async ({ service }) => {
     const surface = createKernelToolSurface({ kernel: service });
@@ -675,7 +780,17 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
       }),
     ).length;
     assert.ok(length < 2200, `certify_metric schema size ${length}`);
-    assert.ok(schemaLen < 4500, `expected compact query schema < 4500 chars, got ${schemaLen}`);
+    const explain = surface.modelToolsFor(admin).find((t) => t.name === "explain")!;
+    assert.deepEqual(Object.keys(explain.inputSchema.shape), [
+      "run_id",
+      "measure",
+      "dimensions",
+      "top_n",
+      "present",
+    ]);
+    const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
+    assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
+    assert.ok(schemaLen < 5300, `expected compact query schema < 5300 chars, got ${schemaLen}`);
 
     await assert.rejects(
       service.catalog.lookupEntities(admin, {}),
@@ -1200,7 +1315,7 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
     const sensitive = { ...query, metrics: [perf.metric_id] };
     async function visible(p: typeof analystA) {
       const map = await service.catalog.browseCatalog(p, {});
-      const lookup = await service.catalog.lookupEntities(p, {
+      const { found: lookup } = await service.catalog.lookupEntities(p, {
         dimensions: ["org_name", "perf_rating"].map((column) => ({ column, sources: ["staff"] })),
       });
       const result = success(

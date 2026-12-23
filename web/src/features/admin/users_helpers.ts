@@ -2,6 +2,7 @@ import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type {
   AdminUser,
   AdminUsersListQuery,
+  AuthorizationGrant,
   GrantableSensitivity,
 } from "@pa/server/console-protocol";
 import type { SortState } from "#/ui/index";
@@ -17,6 +18,17 @@ export const DEFAULT_USER_SORT: NonNullable<SortState<UserSortKey>> = {
   key: "created_at",
   dir: "desc",
 };
+
+/** Orders the member list offers by name; clicking a column head reverses its direction. */
+export const USER_SORT_OPTIONS: ReadonlyArray<
+  NonNullable<SortState<UserSortKey>> & { label: string }
+> = [
+  { ...DEFAULT_USER_SORT, label: "最近加入" },
+  { key: "name", dir: "asc", label: "按姓名" },
+  { key: "email", dir: "asc", label: "按邮箱" },
+  { key: "role", dir: "asc", label: "按角色" },
+  { key: "banned", dir: "desc", label: "已停用在前" },
+];
 
 export const ORG_SCOPE_MODE_OPTIONS = [
   { value: "all", label: "全部组织" },
@@ -72,6 +84,18 @@ export function buildDepartmentNameMap(
   );
 }
 
+/** What a member may see beyond the ordinary data, in one line; empty when nothing. */
+export function summarizeSensitiveScopes(
+  user: Pick<AdminUser, "implicit_all_sensitivities" | "sensitiveScopes" | "allowDrilldown">,
+  domains: readonly GrantableSensitivity[],
+): string {
+  if (user.implicit_all_sensitivities) return "全部";
+  const titles = user.sensitiveScopes.map(
+    (id) => domains.find((domain) => domain.id === id)?.title ?? id,
+  );
+  return [...titles, ...(user.allowDrilldown ? ["实名明细"] : [])].join("、");
+}
+
 export function toggleSensitiveScope(
   selectedScopes: readonly string[],
   domainId: string,
@@ -106,17 +130,27 @@ export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {
   return null;
 }
 
-export interface CreateUserForm {
+/** The grant as the server accepts it: nothing the role implies or may not hold. */
+export function permittedGrant(
+  { role, orgScope, allowDrilldown, sensitiveScopes }: AuthorizationGrant,
+  domains: readonly GrantableSensitivity[],
+): AuthorizationGrant {
+  return {
+    role,
+    orgScope,
+    allowDrilldown: role === "analyst" && allowDrilldown,
+    sensitiveScopes:
+      role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, domains, role),
+  };
+}
+
+export interface CreateUserForm extends AuthorizationGrant {
   name: string;
   email: string;
   password: string;
-  role: UserRole;
-  orgScope: OrgScope;
-  allowDrilldown: boolean;
-  sensitiveScopes: string[];
 }
 
-/** 新建用户对话框每次打开的初始表单：最小权限，不继承上一次填写的任何授权。 */
+/** 新建成员对话框每次打开的初始表单：最小权限，不继承上一次填写的任何授权。 */
 export const NEW_USER_FORM: CreateUserForm = {
   name: "",
   email: "",
@@ -127,12 +161,13 @@ export const NEW_USER_FORM: CreateUserForm = {
   sensitiveScopes: [],
 };
 
-export function canSubmitCreateUser(input: {
-  name: string;
-  email: string;
-  password: string;
-}): boolean {
-  return Boolean(
-    input.name.trim() && input.email.trim() && input.password.length >= MIN_PASSWORD_LENGTH,
-  );
+/** What is wrong with an address before the server is asked; it has the last word. */
+export function emailProblem(value: string): string | null {
+  if (!value.trim()) return "请填写邮箱";
+  return /^\S+@\S+\.\S+$/.test(value.trim()) ? null : "请填写有效的邮箱地址";
+}
+
+export function passwordProblem(value: string): string | null {
+  if (!value) return "请填写密码";
+  return value.length < MIN_PASSWORD_LENGTH ? `密码至少 ${MIN_PASSWORD_LENGTH} 位` : null;
 }

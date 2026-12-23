@@ -2,10 +2,10 @@
 
 PA 是面向组织和人才数据的语义分析服务。用指标定义计算方法，用视图组织一次分析，用看板编排日常经营与定稿汇报。控制台、内置 AI 助手和 MCP 客户端共用语义内核与查看者权限。公开仓库只附带确定性生成的虚构 Demo。
 
-- 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，也可以把当前分析交给 AI 助手。
+- 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，用「归因拆解」查看一个数字或变化由哪些分组构成，也可以把当前分析交给 AI 助手。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
 - 在 `/units` 查看指标公式、断言、从数据源到看板的血缘、已存视图、业务术语和数据源。
-- 管理员在 `/admin` 管理成员、术语、治理与发布、审计与用量。
+- 管理员在 `/admin` 管理成员与权限、数据与发布、业务术语，并查阅使用记录。
 
 ## 本地启动
 
@@ -52,10 +52,10 @@ node --env-file=.env web/serve.js
 | `web/src` | TanStack Start SSR 控制台（探索、看板、指标字典、系统管理）、Server Functions、协议路由与单文件 MCP App 卡片。各功能在 `features/`，共用的领域模型与组件在 `shared/`，设计系统在 `ui/` |
 | `server/src/kernel` | 发布、目录、指标、查询、视图、看板、审计与受控明细下钻等域服务，以及模型工具注册表、卡片动作与 MCP 会话 |
 | `server/src/protocol` | 经 `@pa/server/console-protocol` 导出的控制台线上合同：账号、术语、审计、看板、已存视图、工作区与对话 |
-| `server/src/agent` | 内置 AI 助手：仅使用内核模型工具与指令，经 `/api/agent/stream` 以 SSE 推送 |
+| `server/src/agent` | 内置 AI 助手：使用内核模型工具与指令，另有一个向用户追问的交互工具。轮次在后台运行，正文引用证据卡片，写操作形成待确认的提案 |
 | `server/src/platform` | 各服务共用的底层约定：主体与组织授权、组织目录、敏感域授予规则、审计接口、包内路径约束与平台错误 |
 | `server/src/core` | 账户与 OAuth、成员授权、API Key 与业务术语 |
-| `server/src/interfaces` | `/mcp`、`/api/agent/stream`、OAuth 与探针协议处理器 |
+| `server/src/interfaces` | `/mcp`、`/api/agent/`、OAuth 与探针协议处理器。`POST /api/agent/turns` 发起轮次，`GET …/turns/:id/stream` 以 SSE 跟随并按事件编号续读，`POST …/turns/:id/cancel` 停止，`POST /api/agent/stream` 在一次请求内完成整轮 |
 | `server/src/storage` | SQLite 连接、事务单元与顺序迁移 |
 | `server/src/cli` | 创建账户、签发密钥、校验语义包与写入 Demo 看板的命令 |
 
@@ -84,7 +84,7 @@ docker compose ps
 
 在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
 
-模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`define_metric` 创建个人指标，`query` 执行分析，`save_view` 保存或归档视图。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
+模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，也可用 `recipe` 直接计算未登记的配方，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 创建个人指标，`save_view` 保存或归档视图，并把其中未登记的配方登记为个人指标。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 
 ## 语义包
 
@@ -94,7 +94,7 @@ docker compose ps
 bun run validate-package <package-dir> --data-dir <publication-dir>
 ```
 
-内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 对话。留空时仍能直接查询。
+内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 对话，其他页面可用 `Cmd/Ctrl+J` 唤起 AI 助手。留空时仍能直接查询。
 
 ## 深入阅读
 

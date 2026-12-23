@@ -1,9 +1,17 @@
-import { type ArtifactView, classifyPinIntent } from "@pa/server/console-protocol";
+import { type ArtifactView, classifyPinIntent, relativeClockOf } from "@pa/server/console-protocol";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { ChevronDownIcon, LockIcon, RefreshCwIcon } from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
+import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
+import {
+  ChoiceCards,
+  ChoiceLine,
+  type ChoiceOption,
+  UPDATE_OPTIONS,
+  VISIBILITY_OPTIONS,
+} from "#/shared/Choice";
 import {
   applySaveIntent,
   defaultPinForm,
@@ -14,11 +22,9 @@ import {
 import {
   Alert,
   AlertTitle,
-  Badge,
   Button,
   Dialog,
   DialogClose,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogPanel,
@@ -28,61 +34,29 @@ import {
   FieldLabel,
   Form,
   Input,
-  RadioField,
-  RadioGroup,
-  SheetSection,
   Textarea,
   toastManager,
 } from "#/ui/index";
 
-type RelativeKind = "latest" | "trailing_3" | "trailing_6" | "trailing_12";
+type MovingWindow = PinForm["relative"];
 
-const RELATIVE_OPTIONS: ReadonlyArray<{ value: RelativeKind; label: string }> = [
-  { value: "latest", label: "始终取最新月份" },
-  { value: "trailing_3", label: "滚动近 3 个月" },
-  { value: "trailing_6", label: "滚动近 6 个月" },
-  { value: "trailing_12", label: "滚动近 12 个月" },
+const COMMON_WINDOWS: readonly MovingWindow[] = [
+  { kind: "latest" },
+  ...[3, 6, 12].map((count) => ({ kind: "trailing", count, unit: "month" }) as const),
 ];
 
-function relativeKindOf(rel: PinForm["relative"]): RelativeKind {
-  if (rel.kind === "latest") return "latest";
-  if (rel.count <= 3) return "trailing_3";
-  if (rel.count <= 6) return "trailing_6";
-  return "trailing_12";
+function windowLabel(window: MovingWindow): string {
+  if (window.kind === "latest") return "最新月";
+  return window.unit === "year" ? `近 ${window.count} 年同月` : `近 ${window.count} 月`;
 }
 
-function relativeOf(kind: RelativeKind): PinForm["relative"] {
-  if (kind === "latest") return { kind: "latest" };
-  const count = kind === "trailing_3" ? 3 : kind === "trailing_6" ? 6 : 12;
-  return { kind: "trailing", count, unit: "month" };
-}
+/** What opens below the fold is brought into sight. */
+const reveal = (node: HTMLElement | null) => node?.scrollIntoView({ block: "nearest" });
 
-function PinChoice<V extends string>({
-  legend,
-  hint,
-  value,
-  options,
-  onChange,
-}: {
-  legend: string;
-  hint: string;
-  value: V;
-  options: Record<V, string>;
-  onChange: (value: V) => void;
-}): ReactElement {
-  return (
-    <SheetSection title={legend}>
-      <RadioGroup<V> layout="wrap" onValueChange={onChange} value={value}>
-        {(Object.keys(options) as V[]).map((key) => (
-          <RadioField key={key} label={options[key]} value={key} />
-        ))}
-      </RadioGroup>
-      <p className="text-2xs text-secondary leading-5">{hint}</p>
-    </SheetSection>
-  );
-}
+const choicesOf = <V extends string>(labels: Record<V, string>): ChoiceOption<V>[] =>
+  (Object.keys(labels) as V[]).map((value) => ({ value, label: labels[value] }));
 
-/** 存为视图: two natural save intents (动态追踪 vs 定格快照) with full 3-pin controls under Advanced. */
+/** Saves a card as a view that keeps up with its data or stays as it is; each pin is one step away. */
 export function SaveArtifactDialog({
   payload,
   open,
@@ -96,7 +70,7 @@ export function SaveArtifactDialog({
 }): ReactElement {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-xl">
+      <DialogPopup className="sm:max-w-lg">
         {open ? (
           <SaveArtifactForm
             key={payload.run_id}
@@ -126,7 +100,10 @@ function SaveArtifactForm({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const error = errorText(save.error);
   const intent = classifyPinIntent(form, payload.trust_badge);
-  const relativeKind = relativeKindOf(form.relative);
+  // The window the card itself covers is a choice even when it is not a common one.
+  const windows = new Map(
+    [...COMMON_WINDOWS, relativeClockOf(payload)].map((window) => [windowLabel(window), window]),
+  );
   const canFollowLogic = payload.trust_badge === "certified";
 
   function patch(next: Partial<PinForm>): void {
@@ -138,7 +115,7 @@ function SaveArtifactForm({
     if (save.isPending) return;
     try {
       const artifact = await save.mutateAsync(saveArtifactInput(payload.run_id, form));
-      toastManager.add({ type: "success", title: `已保存视图「${artifact.title}」` });
+      toastManager.add({ type: "success", title: `已存为视图「${artifact.title}」` });
       onDone(artifact);
     } catch {
       // The inline alert renders the failure.
@@ -149,9 +126,6 @@ function SaveArtifactForm({
     <>
       <DialogHeader>
         <DialogTitle>存为视图</DialogTitle>
-        <DialogDescription>
-          选择保存方式：日常看板推荐动态追踪，定稿汇报推荐定格快照。视图可在指标字典中反复打开或加入看板。
-        </DialogDescription>
       </DialogHeader>
       <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
         <DialogPanel className="grid gap-4">
@@ -161,7 +135,7 @@ function SaveArtifactForm({
             </Alert>
           ) : null}
           <Field>
-            <FieldLabel htmlFor={`${fieldId}-title`}>视图名称</FieldLabel>
+            <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
             <Input
               id={`${fieldId}-title`}
               maxLength={200}
@@ -172,6 +146,7 @@ function SaveArtifactForm({
           <Field>
             <FieldLabel htmlFor={`${fieldId}-description`}>说明（可选）</FieldLabel>
             <Textarea
+              className="[&_textarea]:min-h-10"
               id={`${fieldId}-description`}
               maxLength={2000}
               onChange={(event) => patch({ description: event.target.value })}
@@ -180,117 +155,62 @@ function SaveArtifactForm({
             />
           </Field>
 
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-book text-primary text-xs">更新方式</span>
-              {intent === "custom" ? <Badge>自定义更新规则</Badge> : null}
-            </div>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <button
-                aria-pressed={intent === "live"}
-                className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors pa-focus ${
-                  intent === "live"
-                    ? "border-interactive-base bg-surface-secondary"
-                    : "border-trans-10 hover:bg-trans-5"
-                }`}
-                onClick={() => setForm((cur) => applySaveIntent(cur, "live", payload))}
-                type="button"
-              >
-                <span className="flex items-center gap-1.5 font-book text-primary text-xs">
-                  <RefreshCwIcon aria-hidden="true" className="size-3.5 text-secondary" />
-                  动态追踪
-                </span>
-                <span className="text-2xs text-secondary leading-5">
-                  {canFollowLogic
-                    ? "随每月新数据自动滚动更新，跟随最新官方口径，适合日常经营看板。"
-                    : "保留当前定制逻辑，随每月新数据自动滚动更新，适合日常经营看板。"}
-                </span>
-              </button>
-              <button
-                aria-pressed={intent === "snapshot"}
-                className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors pa-focus ${
-                  intent === "snapshot"
-                    ? "border-interactive-base bg-surface-secondary"
-                    : "border-trans-10 hover:bg-trans-5"
-                }`}
-                onClick={() => setForm((cur) => applySaveIntent(cur, "snapshot", payload))}
-                type="button"
-              >
-                <span className="flex items-center gap-1.5 font-book text-primary text-xs">
-                  <LockIcon aria-hidden="true" className="size-3.5 text-secondary" />
-                  定格快照
-                </span>
-                <span className="text-2xs text-secondary leading-5">
-                  永久锁定此刻口径、数据版本与时点，以后打开结果完全一致，适合定稿汇报。
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <PinChoice
-            hint="共享后，团队成员可在看板中使用；每个人仍只能看到自己权限内的数据。"
-            legend="可见范围"
+          <ChoiceCards
+            label="更新方式"
+            onChange={(next) => setForm((current) => applySaveIntent(current, next, payload))}
+            options={UPDATE_OPTIONS}
+            value={intent === "custom" ? undefined : intent}
+          />
+          <ChoiceLine
+            label="谁能看"
             onChange={(visibility) => patch({ visibility })}
-            options={{ private: "仅自己", shared: "团队共享" }}
+            options={VISIBILITY_OPTIONS}
             value={form.visibility}
           />
 
-          <div className="border-trans-10 border-t pt-3">
+          <div className="flex flex-col gap-4">
             <button
               aria-controls={advancedId}
               aria-expanded={advancedOpen}
-              className="inline-flex cursor-pointer items-center gap-1 font-book text-secondary text-xs hover:text-primary pa-focus"
+              className="pa-focus -ml-1 inline-flex cursor-pointer items-center gap-1 self-start rounded-md px-1 text-secondary text-xs hover:text-primary"
               onClick={() => setAdvancedOpen((v) => !v)}
               type="button"
             >
-              高级设置（独立控制逻辑、数据版本与观察时点）
-              <ChevronDownIcon
+              分别设置口径、数据和月份
+              <ChevronRightIcon
                 aria-hidden="true"
-                className={`size-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`}
+                className={cn("size-3 transition-transform", advancedOpen && "rotate-90")}
               />
             </button>
             {advancedOpen ? (
-              <div
-                className="mt-3 grid gap-4 rounded-lg border border-trans-10 bg-surface-secondary p-3"
-                id={advancedId}
-              >
+              <div className="flex scroll-mb-6 flex-col gap-4" id={advancedId} ref={reveal}>
                 {canFollowLogic ? (
-                  <PinChoice
-                    hint="锁定时按保存时的逻辑版本重放；跟随时自动采用官方指标的最新认证版本。"
-                    legend="逻辑"
+                  <ChoiceLine
+                    label="口径"
                     onChange={(logic_mode) => patch({ logic_mode })}
-                    options={PIN_LABELS.logic}
+                    options={choicesOf(PIN_LABELS.logic)}
                     value={form.logic_mode}
                   />
-                ) : (
-                  <p className="text-2xs text-secondary leading-5">
-                    当前为派生/自定义分析，将固定保存此刻的计算逻辑；认证为官方指标后可支持跟随升级。
-                  </p>
-                )}
-                <PinChoice
-                  hint="锁定时从保存时的不可变数据发布回放；最新时读取当前发布。"
-                  legend="数据版本"
+                ) : null}
+                <ChoiceLine
+                  label="数据"
                   onChange={(vintage_mode) => patch({ vintage_mode })}
-                  options={PIN_LABELS.vintage}
+                  options={choicesOf(PIN_LABELS.vintage)}
                   value={form.vintage_mode}
                 />
-                <PinChoice
-                  hint="固定时始终查看保存时的观察时点；相对时点随数据水位滚动。"
-                  legend="观察时点"
+                <ChoiceLine
+                  label="月份"
                   onChange={(clock_mode) => patch({ clock_mode })}
-                  options={PIN_LABELS.clock}
+                  options={choicesOf(PIN_LABELS.clock)}
                   value={form.clock_mode}
                 />
                 {form.clock_mode === "relative" ? (
-                  <RadioGroup<RelativeKind>
-                    layout="wrap"
-                    onValueChange={(kind) => patch({ relative: relativeOf(kind) })}
-                    value={relativeKind}
-                  >
-                    {RELATIVE_OPTIONS.map((option) => (
-                      <RadioField key={option.value} label={option.label} value={option.value} />
-                    ))}
-                  </RadioGroup>
+                  <ChoiceLine
+                    label="时间范围"
+                    onChange={(label) => patch({ relative: windows.get(label)! })}
+                    options={Array.from(windows.keys(), (label) => ({ value: label, label }))}
+                    value={windowLabel(form.relative)}
+                  />
                 ) : null}
               </div>
             ) : null}
@@ -299,7 +219,7 @@ function SaveArtifactForm({
         <DialogFooter>
           <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
           <Button loading={save.isPending} type="submit" variant="primary">
-            保存视图
+            存为视图
           </Button>
         </DialogFooter>
       </Form>

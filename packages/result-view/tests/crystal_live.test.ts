@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ClockSpec, CrystalBoxPayload, QueryComparisonDelta } from "@pa/kernel/protocol";
 import {
-  clockValue,
+  clockSummary,
   lastClockPoint,
   parseClockText,
   parseParamText,
@@ -47,18 +47,39 @@ test("单点与最新时点按最后观察月展开为近 N 月区间，跨年�
   });
 });
 
-test("区间与序列折回最后一个已解析时点，胶囊文案不重复“观察时点”前缀", () => {
+test("区间与序列折回最后一个已解析时点", () => {
   const range = view({ kind: "range", from: "2026-06", to: "2026-11", grain: "month" }, [
     "2026-06",
     "2026-11",
   ]);
   assert.equal(lastClockPoint(range), "2026-11");
-  assert.equal(clockValue(range), "2026-06 至 2026-11（按月）");
   assert.equal(
     lastClockPoint(view({ kind: "series", points: ["2026-01", "2026-02"] }, [])),
     "2026-02",
   );
-  assert.equal(clockValue(view({ kind: "latest" }, ["2026-11"])), "最新（2026-11）");
+});
+
+test("观察时点写成人话：同年只写一次年份；粒度与端点写法不同时才说明", () => {
+  const range = (from: string, to: string, grain: "week" | "month" | "quarter" | "year") =>
+    clockSummary({ kind: "range", from, to, grain }, []);
+  assert.equal(range("2026-06", "2026-11", "month"), "2026年6月 – 11月");
+  assert.equal(range("2025-12", "2026-02", "month"), "2025年12月 – 2026年2月");
+  assert.equal(range("2025-Q3", "2026-Q4", "quarter"), "2025年 Q3 – 2026年 Q4");
+  assert.equal(range("2026-01", "2026-12", "quarter"), "2026年1月 – 12月 · 按季");
+  assert.equal(range("2026-10-04", "2026-10-25", "week"), "2026年10月4日 – 10月25日 · 按周");
+  assert.equal(range("2026-10-04", "2026-11-25", "month"), "2026年10月4日 – 11月25日 · 按月");
+
+  assert.equal(clockSummary({ kind: "point", at: "2026-11" }, []), "2026年11月");
+  assert.equal(clockSummary({ kind: "latest" }, ["2026-11"]), "最新 2026年11月");
+  assert.equal(clockSummary({ kind: "latest" }, []), "最新一期");
+
+  const series = (...points: string[]) => clockSummary({ kind: "series", points }, []);
+  assert.equal(series("2026-09", "2026-10", "2026-11"), "2026年9月 – 11月");
+  assert.equal(series("2025-11", "2026-11"), "2025年11月、2026年11月");
+  assert.equal(
+    series("2025-05", "2025-08", "2025-11", "2026-02"),
+    "2025年5月 – 2026年2月，共 4 期",
+  );
 });
 
 test("观察时点与参数输入先修剪再校验，非法输入返回中文提示而不提交", () => {
@@ -138,7 +159,7 @@ test("日期参数须是真实存在的日期", () => {
     assert.equal(parseParamText(def, bad).ok, false, bad);
 });
 
-test("基线差值对比率使用百分点，其余指标沿用原单位并附带相对变化", () => {
+test("差值对比率只用百分点，其余指标沿用原单位并附带相对变化", () => {
   const entry = (patch: Partial<QueryComparisonDelta>): QueryComparisonDelta => ({
     key_values: {},
     measure_key: "m",
@@ -154,13 +175,13 @@ test("基线差值对比率使用百分点，其余指标沿用原单位并附�
     {
       diff: "−1.9 pp",
       sign: -1,
-      change: "−19.9%",
+      change: null,
     },
   );
   assert.deepEqual(formatMeasureDelta(entry({ diff: 1642.25, pct_change: 0.5 })), {
     diff: "+1,642.25",
     sign: 1,
-    change: "+50%",
+    change: "+50.0%",
   });
   assert.deepEqual(formatMeasureDelta(entry({ diff: -166, pct_change: null })), {
     diff: "−166",

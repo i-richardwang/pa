@@ -15,6 +15,10 @@ export const GRID_COLUMNS = 12;
 /** The three tile heights, in grid rows. */
 export const TILE_ROWS = { compact: 4, standard: 8, spacious: 12 } as const;
 
+/** A card of figures alone, which a compact tile holds. */
+export const isScalarCard = ({ rows, columns }: Pick<CrystalBoxPayload, "rows" | "columns">) =>
+  rows.length === 1 && columns.every((c) => c.role === "measure");
+
 /**
  * Where a new tile lands: beside the last tile of the bottom-most row when it fits there, else at
  * the left edge. Either way it rests on what its columns already hold, so no other tile moves.
@@ -54,9 +58,15 @@ export interface BoardSummary {
   updated_at: string;
 }
 
+export interface MarkdownTile {
+  markdown_text: string;
+  /** The publication the text was written against; absent once a person has written or edited it. */
+  authored_publication_version?: string;
+}
+
 type TileBase = { id: string; layout: TileLayout; position: number };
 export type BoardTileView =
-  | (TileBase & { kind: "markdown"; markdown_text: string })
+  | (TileBase & { kind: "markdown" } & MarkdownTile)
   | (TileBase & {
       kind: "artifact";
       available: true;

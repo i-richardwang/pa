@@ -34,6 +34,15 @@ export const boardInput = z
     message: "add_tile 须指定至少一个瓦片",
   });
 
+/** A board request that names everything its action needs. */
+export function boardChange(raw: unknown) {
+  const input = boardInput.parse(raw);
+  if (input.action !== "create" && !input.board_id)
+    throw kernelErrors.validation("须指定 board_id");
+  if (input.action === "create" && !input.title) throw kernelErrors.validation("须指定看板标题");
+  return input;
+}
+
 export async function manageBoard(
   kernel: KernelService,
   p: Principal,
@@ -41,12 +50,10 @@ export async function manageBoard(
   raw: unknown,
   envelope: ExecutionEnvelope = {},
 ) {
-  const input = boardInput.parse(raw);
+  const input = boardChange(raw);
   const { action, board_id: id, title, description } = input;
-  if (action !== "create" && !id) throw kernelErrors.validation("须指定 board_id");
   if (action === "archive") return boards.archive(p, id!, envelope);
   if (action === "freeze_report") return boards.freezeAsReport(p, id!, envelope);
-  if (action === "create" && !title) throw kernelErrors.validation("须指定看板标题");
   const entry = action === "create" ? { action: "board_create" } : { action: "board_update" };
   return kernel.audit.audited(p, envelope, { ...entry, target_id: id }, async () => {
     const board = action === "add_tile" ? await boards.get(p, id!) : undefined;
@@ -54,7 +61,7 @@ export async function manageBoard(
     const preset = board?.preset ?? input.preset ?? "dashboard",
       visibility = board?.visibility ?? input.visibility ?? "private";
     const additions = input.tiles ?? [];
-    const saves = new Map<string, () => string>();
+    const saves = new Map<string, Awaited<ReturnType<typeof kernel.views.prepareTile>>>();
     for (const t of additions) {
       if (t.run_id)
         saves.set(t.run_id, await kernel.views.prepareTile(p, t.run_id, visibility, preset));
@@ -70,8 +77,14 @@ export async function manageBoard(
             markdown_text: t.markdown,
             size: { w, h: TILE_ROWS.compact },
           };
-        const artifact_id = t.view_id ?? saves.get(t.run_id!)!();
-        return { kind: "artifact", artifact_id, size: { w, h: TILE_ROWS.standard } };
+        if (t.view_id)
+          return {
+            kind: "artifact",
+            artifact_id: t.view_id,
+            size: { w, h: TILE_ROWS.standard },
+          };
+        const { rows, save } = saves.get(t.run_id!)!;
+        return { kind: "artifact", artifact_id: save(), size: { w, h: rows } };
       });
       return boards.addTiles(p, board ?? { title: title!, description, preset, visibility }, tiles);
     });

@@ -11,6 +11,7 @@ import { manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { ForbiddenError, UnauthorizedError } from "../src/platform/errors.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import {
   CATALOG,
   filteredHeadcount,
@@ -122,6 +123,14 @@ test("unit registries reuse parsed versions and refresh on a personal write with
         ),
       );
       assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
+      // Assertions quote whole-organization figures, so a scoped reader gets none of them.
+      const assertions = async (p: Principal) =>
+        (await service.metrics.inspectMetric(p, "headcount_by_org")).assertions;
+      assert.ok((await assertions({ ...analystA, orgScope: { kind: "all" } })).length > 0);
+      assert.deepEqual(
+        await assertions({ ...analystA, orgScope: { kind: "scoped", organizations: ["Org A"] } }),
+        [],
+      );
     } finally {
       service.close();
     }
@@ -375,7 +384,7 @@ test("board clones have independent snapshots, revisions prevent lost edits and 
     await publish(VINTAGE_2);
     await assert.rejects(
       service.queries.upgradeArtifact(admin, copy.artifact.id),
-      /已作为定格快照用于看板/,
+      /这个视图固定在看板里/,
     );
     const upgraded = await boards.batchUpgradeDrift(admin, clone.id);
     assert.equal(upgraded.summary.upgraded, 1);

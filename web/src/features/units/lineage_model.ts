@@ -1,6 +1,6 @@
-const COLUMNS = ["数据源", "基础指标", "复合与派生指标", "官方视图", "引用看板"] as const;
+const COLUMNS = ["数据源", "基础指标", "衍生指标", "官方视图", "看板"] as const;
 
-export type LineageTarget = { kind: "source" | "metric" | "view" | "board"; id: string };
+type LineageTarget = { kind: "source" | "metric" | "view" | "board"; id: string };
 export type LineageNode = { key: string; title: string; column: number; target: LineageTarget };
 export type LineageEdge = readonly [from: string, to: string];
 
@@ -105,15 +105,27 @@ function orderRows(
   return row;
 }
 
-export const LINEAGE_BOX = { width: 152, height: 32 };
-const GAP = 48;
-const PITCH = 40;
+const BOX = { height: 28, padding: 8, border: 1, narrowest: 64, widest: 240 };
+const GAP = 24;
+const PITCH = 36;
 const HEADER = 28;
-const LANE = 8;
+const LANE = 7;
 const BEND = 6;
 
+const FULL_WIDTH = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uff60\u3000-\u303f]/;
+
+/** Width of a title at 12px, on the generous side so that it is not cut. */
+function textWidth(title: string): number {
+  let width = 0;
+  for (const char of title) width += FULL_WIDTH.test(char) ? 12 : /[\s·.]/.test(char) ? 4 : 7.5;
+  return width;
+}
+
+type Placed = { x: number; y: number; width: number; height: number };
+
 /**
- * Pixel geometry of the graph. Only columns holding nodes take room, each centred on the tallest.
+ * Pixel geometry of the graph. Only columns holding nodes take room, each as wide as its longest
+ * title. They share a top edge, so the metric is in view beside a column too long to be.
  * An edge between neighbouring columns is a curve. Edges that skip columns travel above the nodes,
  * each pair of columns in a corridor lane of its own, so no edge runs behind a node of a column it
  * skips. Edges within a column turn back inside a channel at its right, which every other edge
@@ -126,21 +138,25 @@ export function layoutLineage(
   width: number;
   height: number;
   columns: { label: string; x: number }[];
-  position: Map<string, { x: number; y: number }>;
+  position: Map<string, Placed>;
   paths: { from: string; to: string; d: string }[];
 } {
   const row = orderRows(nodes, edges);
   const columnOf = new Map(nodes.map((n) => [n.key, n.column]));
   const placed = edges.filter(([from, to]) => columnOf.has(from) && columnOf.has(to));
   const columns = COLUMNS.flatMap((label, column) => {
-    const size = nodes.filter((n) => n.column === column).length;
+    const members = nodes.filter((n) => n.column === column);
+    if (!members.length) return [];
     const loops = placed.some((edge) => edge.every((key) => columnOf.get(key) === column));
-    return size ? [{ label, column, size, channel: loops ? 2 * LANE : 0, x: 0 }] : [];
+    const text = Math.max(...members.map((n) => textWidth(n.title)), textWidth(label));
+    const box = Math.ceil(text) + 2 * (BOX.padding + BOX.border);
+    const width = Math.min(Math.max(box, BOX.narrowest), BOX.widest);
+    return [{ label, column, size: members.length, width, channel: loops ? 2 * LANE : 0, x: 0 }];
   });
-  let width = 0;
+  let end = 0;
   for (const column of columns) {
-    column.x = width;
-    width += LINEAGE_BOX.width + column.channel + GAP;
+    column.x = end;
+    end += column.width + column.channel + GAP;
   }
   const last = columns.at(-1);
   const rankOf = (key: string) => columns.findIndex((c) => c.column === columnOf.get(key));
@@ -150,9 +166,10 @@ export function layoutLineage(
   const top = HEADER + lanes.length * LANE + (lanes.length ? LANE : 0);
   const tallest = Math.max(...columns.map((c) => c.size), 1);
   const position = new Map(
-    nodes.map((n) => {
-      const { x, size } = columns[rankOf(n.key)]!;
-      return [n.key, { x, y: top + (row.get(n.key)! + (tallest - size) / 2) * PITCH }];
+    nodes.map((n): [string, Placed] => {
+      const { x, width } = columns[rankOf(n.key)]!;
+      const y = top + row.get(n.key)! * PITCH;
+      return [n.key, { x, y, width, height: BOX.height }];
     }),
   );
 
@@ -160,9 +177,9 @@ export function layoutLineage(
     const [from, to] = edge;
     const a = position.get(from)!;
     const b = position.get(to)!;
-    const x1 = a.x + LINEAGE_BOX.width;
-    const y1 = a.y + LINEAGE_BOX.height / 2;
-    const y2 = b.y + LINEAGE_BOX.height / 2;
+    const x1 = a.x + a.width;
+    const y1 = a.y + a.height / 2;
+    const y2 = b.y + b.height / 2;
     if (span(edge) === 0) {
       const trunk = x1 + LANE;
       const turn = y2 > y1 ? BEND : -BEND;
@@ -192,8 +209,8 @@ export function layoutLineage(
   });
 
   return {
-    width: last ? last.x + LINEAGE_BOX.width + last.channel : 0,
-    height: top + tallest * PITCH,
+    width: last ? last.x + last.width + last.channel : 0,
+    height: top + tallest * PITCH - (PITCH - BOX.height),
     columns: columns.map(({ label, x }) => ({ label, x })),
     position,
     paths,

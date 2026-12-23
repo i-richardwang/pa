@@ -1,26 +1,30 @@
 import { OrgScopeSchema, type OrgScope } from "@pa/kernel/protocol";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type ReactElement, useCallback } from "react";
-import { BoardPage } from "#/features/boards";
+import { BOARDS_TAB_TITLE, BoardPage, BoardsPending } from "#/features/boards";
 import { boardQueryOptions } from "#/queries";
+
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export const Route = createFileRoute("/_app/boards/$boardId")({
   validateSearch: (
     s: Record<string, unknown>,
   ): { org?: OrgScope; month?: string; latest?: boolean; compare?: "yoy" | "mom" } => {
-    const org = s.org !== undefined ? OrgScopeSchema.safeParse(s.org) : null;
+    // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
+    const month = typeof s.month === "string" && MONTH_RE.test(s.month) ? s.month : undefined;
     return {
-      ...(org?.success && { org: org.data }),
-      ...(typeof s.month === "string" &&
-        /^\d{4}-(0[1-9]|1[0-2])$/.test(s.month) && { month: s.month }),
-      ...(s.latest === true && { latest: true }),
-      ...(s.compare === "yoy" || s.compare === "mom" ? { compare: s.compare } : {}),
+      org: OrgScopeSchema.safeParse(s.org).data,
+      month,
+      latest: s.latest === true || undefined,
+      compare: s.compare === "yoy" || s.compare === "mom" ? s.compare : undefined,
     };
   },
   loader: async ({ context, params }) => {
     await context.queryClient.prefetchQuery(boardQueryOptions(params.boardId));
   },
-  head: () => ({ meta: [{ title: "看板 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: BOARDS_TAB_TITLE }] }),
+  pendingComponent: BoardsPending,
+  pendingMs: 300,
   component: BoardDetailRoute,
 });
 
@@ -33,15 +37,17 @@ function BoardDetailRoute(): ReactElement {
     (artifactId: string) => void navigate({ to: "/studio", search: { artifact: artifactId } }),
     [navigate],
   );
+  const openBoard = useCallback(
+    (id: string) => void navigate({ to: "/boards/$boardId", params: { boardId: id }, search: {} }),
+    [navigate],
+  );
   return (
     <BoardPage
       boardId={boardId}
-      viewport={{
-        org: search.org ?? null,
-        month: search.month ?? null,
-        latest: !!search.latest,
-        compare: search.compare,
-      }}
+      key={boardId}
+      onNavigateList={toList}
+      onOpenArtifactInStudio={openArtifactInStudio}
+      onOpenBoard={openBoard}
       onViewportChange={(v) =>
         void navigate({
           to: "/boards/$boardId",
@@ -55,12 +61,12 @@ function BoardDetailRoute(): ReactElement {
           },
         })
       }
-      onOpenBoard={(id) =>
-        void navigate({ to: "/boards/$boardId", params: { boardId: id }, search: {} })
-      }
-      key={boardId}
-      onNavigateList={toList}
-      onOpenArtifactInStudio={openArtifactInStudio}
+      viewport={{
+        org: search.org ?? null,
+        month: search.month ?? null,
+        latest: !!search.latest,
+        compare: search.compare,
+      }}
     />
   );
 }

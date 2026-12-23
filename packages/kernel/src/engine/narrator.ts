@@ -4,7 +4,6 @@ import { ExprSchema, exprColumns, measureColumns, nodeInputs, primaryInput } fro
 import type {
   AnalysisUnit,
   AttachSurvivalNode,
-  CallNode,
   DeriveNode,
   JoinNode,
   MeasureSpec,
@@ -15,6 +14,7 @@ import type { ParamDef } from "../protocol/schema_primitives.ts";
 import type { HorizonGuard, TimeBinding, TimeExpr } from "./temporal.ts";
 import { CLOCK_LABEL } from "./expr_check.ts";
 import type { CheckedGraph, CheckedNode } from "./check_context.ts";
+import type { CallOrigin } from "./linker.ts";
 import { own, type ExecutionMeta, type NarrativeReport } from "../protocol/types.ts";
 import type { RelationType } from "./types.ts";
 import {
@@ -60,14 +60,18 @@ function attributionText(node: JoinNode, L: RelationType, R: RelationType): stri
   if (!a) return "";
   if (a.mode === "left") return `；组织归属以左侧「${L.org_context ?? "左侧"}」口径为准`;
   if (a.mode === "right") return `；组织归属以右侧「${R.org_context ?? "右侧"}」口径为准`;
-  return `；组织归属显式指定为「${a.context_label}」（字段「${a.org_column}」）`;
+  const name = a.org_column ?? "";
+  const title = (own(L.columns, name) ?? own(R.columns, name))?.title ?? name;
+  return `；组织归属显式指定为「${a.context_label}」（字段「${title}」）`;
 }
 
-function titleOf(c: CheckedNode | undefined): string {
-  if (!c) return "";
-  if (c.node.label) return c.node.label;
-  if (c.scan) return c.scan.source.title;
-  return c.node.id;
+/** What a step yields, named after the nearest step, metric or source that has a name. */
+function titleOf(c: CheckedNode | undefined, byId: ReadonlyMap<string, CheckedNode>): string {
+  for (let at = c; at; at = byId.get(primaryInput(at.node) ?? "")) {
+    const title = at.node.label ?? at.callee?.title ?? at.scan?.source.title;
+    if (title) return title;
+  }
+  return "上一步结果";
 }
 
 /** Viewer scope, pseudonymization and PII withholding applied at a source read. */
@@ -147,13 +151,11 @@ function attachStep(
 function selectText(c: CheckedNode, node: SelectNode, n: Voice, final: boolean): string {
   const input = Object.keys(c.input_types[0]?.columns ?? {});
   const covers = input.every((col) => node.columns.some((x) => x.column === col));
-  const cols = node.columns.map((col) =>
-    col.as && col.as !== col.column
-      ? final && covers
-        ? `${n.column(col.column).text}→「${col.title ?? col.as}」`
-        : `${n.column(col.column).text}（重命名为「${col.title ?? col.as}」）`
-      : n.column(col.column).text,
-  );
+  const cols = node.columns.map((col) => {
+    const { text } = n.column(col.column);
+    // A new name nobody gave a title to is only how later steps refer to the column.
+    return col.title && text !== `「${col.title}」` ? `${text}（显示为「${col.title}」）` : text;
+  });
   return `${final && covers ? "输出字段" : "保留输出字段"}：${cols.join("、")}`;
 }
 
@@ -192,8 +194,7 @@ function nodeSteps(
       ];
     case "join": {
       const [L, R] = c.input_types as [RelationType, RelationType];
-      const right = byId.get(node.right);
-      const rightTitle = titleOf(right?.alias_of ? byId.get(right.alias_of) : right);
+      const rightTitle = titleOf(byId.get(node.right), byId);
       const steps = [
         `${label}${renderJoinHead(node, rightTitle, n)}${attributionText(node, L, R)}`,
       ];
@@ -246,16 +247,17 @@ function foldable(g: CheckedGraph, c: CheckedNode, next: CheckedNode | undefined
   );
 }
 
-function argText(args: CallNode["args"]): string {
-  const entries = Object.entries(args);
-  if (!entries.length) return "";
-  return `（参数：${entries
-    .map(([k, v]) => {
-      if (v.kind === "dimensions") return `${k} = [${v.columns.join("、") || "整体"}]`;
-      const asExpr = ExprSchema.safeParse(v);
-      return `${k} = ${asExpr.success ? renderExpr(asExpr.data) : renderTime(v as TimeExpr)}`;
-    })
-    .join("，")}）`;
+/** A call in reader words: the metric it uses and what each of its parameters was given. */
+function callText({ title, status, args, params }: CallOrigin, n: Voice): string {
+  const given = Object.entries(args).map(([name, value]) => {
+    const label = params.find((p) => p.name === name)?.title ?? name;
+    if (value.kind === "dimensions")
+      return `${label}为${value.columns.length ? columnsText(value.columns, n) : "整体"}`;
+    const expr = ExprSchema.safeParse(value);
+    return `${label}为${expr.success ? renderExpr(expr.data, n) : renderTime(value as TimeExpr, n)}`;
+  });
+  const kind = status === "certified" ? "官方指标" : "指标";
+  return `引用${kind}「${title}」${given.length ? `（${given.join("，")}）` : ""}`;
 }
 
 /** Deterministic plain-Chinese caliber narrative of a checked graph and optional run metadata. */
@@ -287,9 +289,8 @@ export function narrateGraph(
     }
     const origin = c.origin;
     if (origin && origin.call_id !== currentCall) {
-      steps.push(
-        `调用${origin.status === "certified" ? "官方认证" : ""}口径《${origin.title} v${origin.version}》${argText(origin.args)}：`,
-      );
+      const columns = byId.get(origin.call_id)?.type.columns ?? {};
+      steps.push(`${callText(origin, voiceFor([columns], g.param_defs))}：`);
     }
     currentCall = origin?.call_id;
     const prefix = origin ? "  · " : "";
@@ -320,13 +321,9 @@ export function narrateGraph(
 }
 
 /** One-line Chinese diff summary between a certified base and a derived unit. */
-export function renderDiffSummary(
-  base: Pick<AnalysisUnit, "title" | "version">,
-  changes: string[],
-  unchanged: number,
-): string {
-  const head = `基于《${base.title} v${base.version}》派生`;
-  if (!changes.length) return `${head} · 口径与官方完全一致`;
-  const count = changes.length === 1 ? "仅变更 1 处" : `共变更 ${changes.length} 处`;
-  return `${head} · ${count}：${changes.join("；")}（其余 ${unchanged} 步口径与官方完全一致）`;
+export function renderDiffSummary(base: Pick<AnalysisUnit, "title">, changes: string[]): string {
+  const head = `基于官方指标「${base.title}」`;
+  if (!changes.length) return `${head}，口径完全一致`;
+  const count = changes.length === 1 ? "" : `改动 ${changes.length} 处：`;
+  return `${head}，${count}${changes.map((c) => c.replace(/^[+~-] /, "")).join("；")}`;
 }

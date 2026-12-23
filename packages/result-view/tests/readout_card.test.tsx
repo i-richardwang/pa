@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
-import { chartMarkerClass } from "../src/chart_config.ts";
 import type { Sign } from "../src/compiler/format.ts";
 import type { ReadoutModel } from "../src/compiler/readout.ts";
 import { READOUT_RECORDS_ACTION, ReadoutCard } from "../src/components/ReadoutCard.tsx";
@@ -26,15 +25,20 @@ test("读数卡使用共享浮层背景和卡片档模糊，不另加底色和�
 test("只有一个读数时值大、名称小；多个系列时名称在左、值在右", async () => {
   const sole = await card({ header: "2026-07", rows: rows(1) });
   expect(sole).toContain("text-lg");
-  expect(sole).toContain("text-tertiary");
-  expect(sole).not.toContain("min-content");
-  expect(sole).toContain(chartMarkerClass("lead"));
+  expect(sole).not.toContain("grid-cols-[12px");
 
   const many = await card({ header: "2026-07", rows: rows(2) });
-  expect(many).toContain("grid-cols-[12px_1fr_min-content]");
+  expect(many).toContain("grid-cols-[12px_minmax(0,1fr)_auto]");
   expect(many).not.toContain("text-lg");
   expect(many).toContain("text-secondary");
-  expect(many).toContain(chartMarkerClass("row"));
+});
+
+test("读数的标记与系列在图里的画法一致：折线是短线，柱是方块，点是菱形", async () => {
+  const markOf = async (mark: "line" | "bar" | "point") =>
+    await card({ header: "", rows: rows(2).map((row) => ({ ...row, mark })) });
+  expect(await markOf("line")).toContain("h-0.5");
+  expect(await markOf("bar")).toContain("rounded-[2px]");
+  expect(await markOf("point")).toContain("rotate-45");
 });
 
 test("每栏 17 行，最多四栏，卡片宽度随栏数变化", async () => {
@@ -50,10 +54,11 @@ test("每栏 17 行，最多四栏，卡片宽度随栏数变化", async () => {
 });
 
 test("没有标题时不渲染标题行", async () => {
-  expect(await card({ header: "", rows: rows(2) })).not.toContain("pt-3");
+  expect(await card({ header: "2026-07", rows: rows(2) })).toContain("pt-2.5");
+  expect(await card({ header: "", rows: rows(2) })).not.toContain("pt-2.5");
 });
 
-test("当期、对照与差值并排显示", async () => {
+test("当期值旁写出对照值、差值与相对变化", async () => {
   const html = await card({
     header: "2026-07",
     rows: [
@@ -67,16 +72,15 @@ test("当期、对照与差值并排显示", async () => {
     ],
   });
   expect(html).toContain("−200");
-  expect(html).toContain("1,200");
-  expect(html).toContain("(−16.7%)");
-  expect(html).toContain(chartMarkerClass("row"));
+  expect(html).toContain("对照 1,200");
+  expect(html).toContain("−16.7%");
   expect(html).toContain("background-color: #3b6fdb");
   expect(html).toContain('data-delta-sign="-1"');
   expect(html).toContain("text-chart-negative");
   expect(html).not.toContain("text-chart-positive");
 });
 
-test("差值按方向着色：上升、下降与持平各用语义色", async () => {
+test("差值按方向着色：上升与下降各用方向色，持平不着色", async () => {
   const toneOf = async (sign: Sign) =>
     (
       await card({
@@ -90,7 +94,7 @@ test("差值按方向着色：上升、下降与持平各用语义色", async ()
           },
         ],
       })
-    ).match(/whitespace-nowrap (text-[a-z-]+)" data-delta-sign/)?.[1];
+    ).match(/(text-(?:chart-positive|chart-negative|primary|secondary))" data-delta-sign/)?.[1];
   expect(await toneOf(1)).toBe("text-chart-positive");
   expect(await toneOf(0)).toBe("text-primary");
   expect(await toneOf(-1)).toBe("text-chart-negative");
@@ -211,10 +215,4 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
     expect(queryByRole("button", { name: /系列0/ })).toBeNull();
   }
   cleanup();
-});
-
-test("系列读数行的圆点至少跨两行，单行读数高 26px", () => {
-  const html = renderHtml(<ReadoutCard model={{ header: "", rows: rows(2) }} dark={false} />);
-  expect(html).toMatch(/grid-row:\s*span 2/);
-  expect(html).toContain("gap-y-0.5 py-1");
 });

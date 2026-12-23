@@ -26,6 +26,10 @@ function readAgentConfig(env: Record<string, string | undefined>) {
       .optional()
       .parse(env.PA_AGENT_REASONING_EFFORT || undefined),
     maxSteps: positive.max(50).parse(env.PA_AGENT_MAX_STEPS || 10),
+    concurrency: {
+      user: positive.parse(env.PA_AGENT_USER_CONCURRENCY || 2),
+      total: positive.parse(env.PA_AGENT_CONCURRENCY || 8),
+    },
   };
 }
 export function readConfig(env: Record<string, string | undefined> = process.env) {

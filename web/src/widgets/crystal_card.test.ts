@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { App } from "@modelcontextprotocol/ext-apps";
-import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { AttributionPayload, CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import { createCrystalCard, WAITING_STATUS } from "./crystal_card.ts";
 
 const payload: CrystalBoxPayload = {
@@ -50,6 +50,24 @@ const payload: CrystalBoxPayload = {
   params: {},
   param_defs: [],
   can_drilldown: false,
+};
+
+const attribution: AttributionPayload = {
+  run_id: "attr_1",
+  base_run_id: "run_a",
+  mode: "structure",
+  title: "派生在职人数 · 归因拆解",
+  trust_badge: "derived",
+  publication_version: "v1",
+  measure: { key: "hc", title: "人数" },
+  measures: [
+    { key: "hc", title: "人数" },
+    { key: "rate", title: "离职率" },
+  ],
+  current_label: "2026-11",
+  current_total: 3,
+  dimensions: [],
+  unexplored: [],
 };
 
 type ToolResult = Awaited<ReturnType<App["callServerTool"]>>;
@@ -111,7 +129,13 @@ const outcome = (promise: Promise<unknown>) =>
     (error: Error) => error.name,
   );
 
-const TOKEN_CAPABILITIES = ["edit", "listDimensionValues", "compareBaseline", "exportCsv"] as const;
+const TOKEN_CAPABILITIES = [
+  "edit",
+  "listDimensionValues",
+  "compareBaseline",
+  "explain",
+  "exportCsv",
+] as const;
 
 describe("crystal_card", () => {
   test("没有卡片凭证时不提供任何须服务端授权的能力，其余能力保留", () => {
@@ -139,7 +163,7 @@ describe("crystal_card", () => {
     const view_spec = { ...payload.view_spec, org_scope: [org_scope] };
     await calls[0]!.answer(delivery("run_b", "tok_b", { view_spec }));
     expect(state()).toMatchObject({ busy: false, widgetToken: "tok_b", delivery: 1 });
-    expect(state().payload?.view_spec.org_scope).toEqual([org_scope]);
+    expect(state().payload).toMatchObject({ view_spec: { org_scope: [org_scope] } });
     expect(runId()).toBe("run_b");
   });
 
@@ -154,6 +178,22 @@ describe("crystal_card", () => {
     await calls[1]!.answer({ isError: true, content: [{ type: "text", text: "无权访问" }] });
     expect(state()).toMatchObject({ busy: false, actionError: "无权访问" });
     expect(runId()).toBe("run_a");
+  });
+
+  test("凭证过期后卡片留在屏幕上只读：说明一直都在，只剩交回对话的入口", async () => {
+    const { lifecycle, host, calls, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    host().edit!({ limit: 1 });
+    const text = JSON.stringify({ code: "FORBIDDEN", message: "这张卡片已过期" });
+    await calls[0]!.answer({ isError: true, content: [{ type: "text", text }] });
+    expect(runId()).toBe("run_a");
+    for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
+    expect(host().handoff).toBeDefined();
+    expect(host().feedback).toMatchObject({ error: "这张卡片已过期", dismiss: undefined });
+
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    expect(host().feedback?.error).toBeNull();
+    expect(host().edit).toBeInstanceOf(Function);
   });
 
   test("换卡时中止旧卡片的候选值、基线对比、重算与导出", async () => {
@@ -183,6 +223,39 @@ describe("crystal_card", () => {
     expect(calls[4]!.signal.aborted).toBe(false);
     reader.abort();
     expect(await next).toBe("AbortError");
+  });
+
+  test("归因拆解沿用卡片凭证；对话直接送来的归因可以上屏，换指标时向它解释的卡片重新要", async () => {
+    const { lifecycle, host, calls, state, explainMeasure } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const { signal } = new AbortController();
+    const inline = host().explain!({ measure: "hc" }, signal);
+    expect(calls[0]).toMatchObject({
+      name: "explain_card",
+      arguments: { run_id: "run_a", widget_token: "tok_a", measure: "hc" },
+    });
+    await calls[0]!.answer({ content: [], _meta: { payload: attribution } });
+    expect(await inline).toEqual(attribution);
+    expect(state().payload?.run_id).toBe("run_a");
+
+    lifecycle.onToolResult({
+      content: [],
+      _meta: { payload: attribution, widget_token: "tok_a" },
+    });
+    expect(state()).toMatchObject({ payload: attribution, delivery: 2, error: null });
+    explainMeasure("rate");
+    expect(calls[1]).toMatchObject({
+      name: "explain_card",
+      arguments: { run_id: "run_a", widget_token: "tok_a", measure: "rate" },
+    });
+    expect(state()).toMatchObject({ busy: true, payload: attribution });
+    const next = { ...attribution, run_id: "attr_2", measure: { key: "rate", title: "离职率" } };
+    await calls[1]!.answer({ content: [], _meta: { payload: next } });
+    expect(state()).toMatchObject({ busy: false, payload: next, widgetToken: "tok_a" });
+
+    explainMeasure("hc");
+    await calls[2]!.answer({ isError: true, content: [{ type: "text", text: "无权访问" }] });
+    expect(state()).toMatchObject({ busy: false, payload: next, actionError: "无权访问" });
   });
 
   test("宿主拆除组件时中止全部请求，此后不再发出新请求", async () => {
@@ -217,7 +290,7 @@ describe("crystal_card", () => {
       clock: payload.clock,
       params: {},
     };
-    const sent = "已将卡片上下文发送到对话";
+    const sent = "已发送到对话";
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
     host().handoff!(handoff);
     host().handoff!(handoff);
@@ -251,7 +324,7 @@ describe("crystal_card", () => {
     lifecycle.onToolCancelled();
     expect(runId()).toBe("run_a");
     expect(host().busy).toBe(false);
-    expect(host().feedback?.notice).toBe("分析已取消，当前仍是上一次的结果。");
+    expect(host().feedback?.notice).toBe("分析已取消，当前仍是上一次的结果");
     // The edit ended with the new analysis; a read of the card that stays on screen goes on.
     expect(calls.map((call) => call.signal.aborted)).toEqual([false, true]);
     await calls[0]!.answer({ content: [], _meta: { payload: { column: "org", values: ["A"] } } });

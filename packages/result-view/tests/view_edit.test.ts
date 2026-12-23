@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type {
-  CrystalBoxPayload,
-  CrystalDimensionOption,
-  ScalarType,
-  ViewFilter,
-} from "@pa/kernel/protocol";
 import {
   activeGroupBy,
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+  regroupable,
+  type ScalarType,
+  type ViewFilter,
+} from "@pa/kernel/protocol";
+import {
   buildFilter,
   columnTitle,
   drillPatch,
@@ -23,7 +24,6 @@ import {
   parseFilterValue,
   parseFilterValues,
   parseLimit,
-  regroupable,
   sortable,
   upsertViewFilter,
 } from "../src/view_edit.ts";
@@ -228,6 +228,7 @@ test("指标名依次取目录、卡片口径、单指标卡片的标题，最�
     view_spec: { ...payload.view_spec, metrics: [ref, { unit_id: "rate" }] },
   };
   assert.equal(metricTitle({ unit_id: "rate" }, pair), "rate");
+  assert.equal(metricTitle({ unit_id: "metric_0a1b2c3d" }, pair), "临时配方");
 });
 
 test("组织范围标签：未限定、单个组织或部门写名称，其余报数，多层子句写成交集", () => {

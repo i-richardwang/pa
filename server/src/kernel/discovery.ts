@@ -99,7 +99,12 @@ export function visibleSources(ctx: Pick<RequestContext, "pkg" | "analysisFor" |
 }
 export function unknownReference(): never {
   throw new KernelError([
-    diagnostic("REFERENCE_UNKNOWN", "", "对象不存在或当前账号不可见", "请用 catalog 核对可见对象"),
+    diagnostic(
+      "REFERENCE_UNKNOWN",
+      "",
+      "这项内容不存在，或你没有查看权限",
+      "请用 catalog 核对可见对象",
+    ),
   ]);
 }
 export function readable(ctx: RequestContext, u: AnalysisUnit) {

@@ -171,3 +171,21 @@ export interface NarrativeReport {
   effective_dates: Record<string, string>;
   steps: string[];
 }
+
+/** What each kind of computation step does, for readers of a step its author left unnamed. */
+export const STEP_TITLE = {
+  scan: "读取数据",
+  filter: "筛选",
+  dedupe: "去重",
+  join: "关联",
+  union: "合并",
+  attach_survival: "核对在职状态",
+  derive: "计算",
+  aggregate: "汇总",
+  window: "逐期计算",
+  safe_ratio: "计算比率",
+  survey_summarize: "汇总问卷",
+  sort_limit: "排序并截取",
+  select: "整理结果",
+  call: "引用指标",
+};

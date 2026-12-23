@@ -1,6 +1,6 @@
 id: headcount_plan_overview
 title: 部门编制达成总览
-description: 观察月份按一级组织与部门对齐当月计划编制与月末实际在职人数，计算编制缺口（计划编制 − 实际在职）与编制使用率（实际在职 ÷ 计划编制）；依赖受限编制敏感域（restricted_plan），支持多月趋势向量化。
+description: 各部门当月计划编制与月末在职人数的对照，含编制缺口（计划 − 在职）与编制使用率（在职 ÷ 计划）。编制数据仅对获授权的成员开放。
 domain: 编制计划
 space: official
 metrics:
@@ -11,7 +11,6 @@ metrics:
   - unit_id: headcount_plan_utilization
 group_by:
   - organization_name
-  - department_id
   - department_name
 assertions:
   - id: engineering_gap_2026_11
@@ -20,7 +19,7 @@ assertions:
       kind: point
       at: 2026-11
     row_where:
-      department_id: engineering
+      department_name: 工程研发
     column: headcount_gap
     expect: 47
   - id: engineering_plan_2026_11
@@ -29,7 +28,7 @@ assertions:
       kind: point
       at: 2026-11
     row_where:
-      department_id: engineering
+      department_name: 工程研发
     column: planned_headcount
     expect: 637
   - id: sales_utilization_2026_11
@@ -38,7 +37,7 @@ assertions:
       kind: point
       at: 2026-11
     row_where:
-      department_id: sales
+      department_name: 销售
     column: utilization_rate
     expect: 0.922118
     tolerance: 0.0001
@@ -48,6 +47,6 @@ assertions:
       kind: point
       at: 2026-11
     row_where:
-      department_id: finance
+      department_name: 财务
     column: actual_headcount
     expect: 77

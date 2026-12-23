@@ -50,6 +50,11 @@ const titlebarActionsSlot = createShellSlot<React.ReactNode>();
 export const useTitlebarActions = titlebarActionsSlot.useValue;
 export const useSetTitlebarActions = titlebarActionsSlot.usePublish;
 
+// 页面自己的标题，如可切换对象的下拉。取代标题栏里的导航名称与面包屑。
+const titlebarTitleSlot = createShellSlot<React.ReactNode>();
+export const useTitlebarTitle = titlebarTitleSlot.useValue;
+export const useSetTitlebarTitle = titlebarTitleSlot.usePublish;
+
 // 页面子模块的文字页签，显示在标题栏标题之后。
 const titlebarTabsSlot = createShellSlot<React.ReactNode>();
 export const useTitlebarTabs = titlebarTabsSlot.useValue;
@@ -73,14 +78,14 @@ export function ShellChromeProvider({
 }): React.ReactElement {
   return (
     <titlebarActionsSlot.Provider>
-      <titlebarTabsSlot.Provider>
-        <detailCrumbSlot.Provider>{children}</detailCrumbSlot.Provider>
-      </titlebarTabsSlot.Provider>
+      <titlebarTitleSlot.Provider>
+        <titlebarTabsSlot.Provider>
+          <detailCrumbSlot.Provider>{children}</detailCrumbSlot.Provider>
+        </titlebarTabsSlot.Provider>
+      </titlebarTitleSlot.Provider>
     </titlebarActionsSlot.Provider>
   );
 }
-
-const MAIN_CARD_BODY_INSET = "px-4 pt-0 pb-4" as const;
 
 export function ListPageBody({
   children,
@@ -91,7 +96,7 @@ export function ListPageBody({
 }): React.ReactElement {
   return (
     <div
-      className={cn("flex min-h-0 w-full flex-1 flex-col", MAIN_CARD_BODY_INSET, className)}
+      className={cn("flex min-h-0 w-full flex-1 flex-col px-4", className)}
       data-slot="list-page-body"
     >
       {children}
@@ -108,7 +113,7 @@ export function ListScrollBody({
 }): React.ReactElement {
   return (
     <div
-      className={cn("min-h-0 flex-1 overflow-y-auto pt-5", className)}
+      className={cn("min-h-0 flex-1 overflow-y-auto pt-5 pb-10", className)}
       data-slot="list-scroll-body"
     >
       {children}
@@ -116,20 +121,57 @@ export function ListScrollBody({
   );
 }
 
+/** A page read from top to bottom: boards use the full measure, prose the narrow one. */
+export function DocumentColumn({
+  measure = "wide",
+  children,
+  className,
+}: {
+  measure?: "wide" | "prose";
+  children: React.ReactNode;
+  className?: string;
+}): React.ReactElement {
+  return (
+    <div
+      className={cn(
+        "mx-auto flex w-full flex-col px-4 md:px-6",
+        measure === "wide" ? "max-w-[1180px]" : "max-w-[832px]",
+        className,
+      )}
+      data-slot="document-column"
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Filters on the left, search on the right. A page with neither shows no bar. On a phone the search
+ * has the first row to itself; the filters follow, and what stood beside the search closes their row.
+ */
 export function ListControlBar({
   left,
   right,
 }: {
   left?: React.ReactNode;
   right?: React.ReactNode;
-}): React.ReactElement {
+}): React.ReactElement | null {
+  if (!left && !right) return null;
   return (
     <nav
-      className="flex shrink-0 flex-row items-center justify-between gap-2 rounded-xl border-0.5 border-trans-10 bg-surface-secondary p-2.5 dark:border-trans-5"
+      className="flex shrink-0 flex-row items-center justify-between gap-2 rounded-xl border-0.5 border-trans-10 bg-surface-secondary p-2.5 max-md:flex-wrap max-md:justify-start max-md:gap-x-0 max-md:[&_[data-slot=select-trigger]]:gap-1 max-md:[&_[data-slot=select-trigger]]:px-2 max-md:border-0 max-md:bg-transparent max-md:p-0 dark:border-trans-5"
       data-slot="list-control-bar"
     >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{left}</div>
-      {right ? <div className="flex shrink-0 items-center gap-2">{right}</div> : null}
+      {left ? (
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 max-md:contents">
+          {left}
+        </div>
+      ) : null}
+      {right ? (
+        <div className="ml-auto flex shrink-0 items-center gap-2 max-md:contents max-md:[&>:not(label)]:ml-auto max-md:[&>label]:order-first max-md:[&>label]:basis-full">
+          {right}
+        </div>
+      ) : null}
     </nav>
   );
 }
@@ -193,7 +235,7 @@ export function ListControlSearch({
       <input
         aria-label={ariaLabel}
         autoComplete="off"
-        className="w-full min-w-0 bg-transparent pb-0.5 text-primary leading-tight outline-none placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
+        className="w-full min-w-0 bg-transparent pb-0.5 text-primary leading-tight outline-none max-md:text-base placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
         onChange={(e) => onValueChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}

@@ -1,12 +1,13 @@
-import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
-import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/console-protocol";
+import type {
+  AdminUser,
+  AuthorizationGrant,
+  GrantableSensitivity,
+  PrincipalView,
+} from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
-import { ROLE_LABELS } from "#/shared/labels";
 import {
-  Alert,
-  AlertTitle,
   Button,
   Dialog,
   DialogClose,
@@ -17,14 +18,13 @@ import {
   DialogPopup,
   DialogTitle,
   Field,
+  FieldError,
   FieldLabel,
   Form,
+  FormError,
+  Hint,
   Input,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
+  PasswordInput,
   Sheet,
   SheetDescription,
   SheetHeader,
@@ -34,22 +34,22 @@ import {
   SheetTitle,
   toastManager,
 } from "#/ui/index";
-import { OrgScopeFields, SensitiveScopesEditor } from "./UserPermissionFields";
+import { AccessFields, RoleSelect } from "./UserPermissionFields";
 import {
   guardSelfRoleChange,
   isSelfAccount,
   SELF_ROLE_DEMOTION_HINT,
-  USER_ROLE_OPTIONS,
   type UserRole,
 } from "./users_guard";
 import {
-  canSubmitCreateUser,
   type CreateUserForm,
-  isUserRole,
-  MIN_PASSWORD_LENGTH,
+  emailProblem,
   NEW_USER_FORM,
+  passwordProblem,
+  permittedGrant,
   pruneSensitiveScopesForRole,
 } from "./users_helpers";
+import type { OrgDirectoryState } from "./UserPermissionFields";
 
 export function CreateUserDialog({
   open,
@@ -59,17 +59,19 @@ export function CreateUserDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  directory: KernelOrgDirectoryView | undefined;
+  directory: OrgDirectoryState;
   sensitivities: readonly GrantableSensitivity[];
 }): ReactElement {
-  const idPrefix = useId();
+  const id = useId();
   const createMutation = useCreateUserMutation();
   const { reset } = createMutation;
 
   const [form, setForm] = useState(NEW_USER_FORM);
-  const { name, email, password, role, orgScope, allowDrilldown, sensitiveScopes } = form;
-  const change = (patch: Partial<CreateUserForm>) =>
+  const { name, email, password, ...grant } = form;
+  const change = (patch: Partial<CreateUserForm>) => {
+    reset();
     setForm((current) => ({ ...current, ...patch }));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -85,139 +87,88 @@ export function CreateUserDialog({
         name: name.trim(),
         email: email.trim(),
         password,
-        role,
-        orgScope,
-        allowDrilldown: role === "analyst" && allowDrilldown,
-        sensitiveScopes:
-          role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
+        ...permittedGrant(grant, sensitivities),
       });
-      toastManager.add({ type: "success", title: `已创建用户「${created.name}」` });
+      toastManager.add({ type: "success", title: `已创建成员「${created.name}」` });
       onOpenChange(false);
     } catch {
-      // Inline error alert renders mutation failure.
+      // The form shows why it was turned down.
     }
   }
 
   const error = errorText(createMutation.error);
-  const canSubmit = canSubmitCreateUser({ name, email, password });
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>新建用户</DialogTitle>
-          <DialogDescription className="sr-only">
-            创建成员账号并分配初始角色与数据权限
-          </DialogDescription>
+          <DialogTitle>新建成员</DialogTitle>
+          <DialogDescription className="sr-only">创建账号并设置可查看的数据</DialogDescription>
         </DialogHeader>
         <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-          <DialogPanel className="grid gap-5">
-            {error ? (
-              <Alert variant="error">
-                <AlertTitle>{error}</AlertTitle>
-              </Alert>
-            ) : null}
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor={`${idPrefix}-name`}>姓名</FieldLabel>
-                <Input
-                  id={`${idPrefix}-name`}
-                  maxLength={300}
-                  onChange={(event) => change({ name: event.target.value })}
-                  placeholder="显示名称"
-                  required
-                  value={name}
+          <DialogPanel>
+            <SheetSection>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field validate={(value) => (String(value).trim() ? null : "请填写姓名")}>
+                  <FieldLabel htmlFor={`${id}-name`}>姓名</FieldLabel>
+                  <Input
+                    id={`${id}-name`}
+                    maxLength={300}
+                    onChange={(event) => change({ name: event.target.value })}
+                    value={name}
+                  />
+                  <FieldError />
+                </Field>
+                <Field validate={(value) => emailProblem(String(value))}>
+                  <FieldLabel htmlFor={`${id}-email`}>邮箱</FieldLabel>
+                  <Input
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    id={`${id}-email`}
+                    inputMode="email"
+                    onChange={(event) => change({ email: event.target.value })}
+                    value={email}
+                  />
+                  <FieldError />
+                </Field>
+                <Field className="relative" validate={(value) => passwordProblem(String(value))}>
+                  <FieldLabel htmlFor={`${id}-password`}>初始密码（至少 8 位）</FieldLabel>
+                  <PasswordInput
+                    autoComplete="new-password"
+                    id={`${id}-password`}
+                    maxLength={128}
+                    onChange={(event) => change({ password: event.target.value })}
+                    value={password}
+                  />
+                  <FieldError />
+                </Field>
+                <RoleSelect
+                  onChange={(next) =>
+                    change({
+                      role: next,
+                      sensitiveScopes: pruneSensitiveScopesForRole(
+                        grant.sensitiveScopes,
+                        sensitivities,
+                        next,
+                      ),
+                    })
+                  }
+                  role={grant.role}
                 />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={`${idPrefix}-email`}>邮箱</FieldLabel>
-                <Input
-                  id={`${idPrefix}-email`}
-                  onChange={(event) => change({ email: event.target.value })}
-                  placeholder="name@example.com"
-                  required
-                  type="email"
-                  value={email}
-                />
-              </Field>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor={`${idPrefix}-password`}>初始密码（至少 8 位）</FieldLabel>
-                <Input
-                  autoComplete="new-password"
-                  id={`${idPrefix}-password`}
-                  maxLength={128}
-                  minLength={MIN_PASSWORD_LENGTH}
-                  onChange={(event) => change({ password: event.target.value })}
-                  required
-                  type="password"
-                  value={password}
-                />
-              </Field>
-
-              <div className="flex flex-col justify-center">
-                <Select
-                  items={USER_ROLE_OPTIONS}
-                  onValueChange={(next) => {
-                    if (isUserRole(next))
-                      setForm((current) => ({
-                        ...current,
-                        role: next,
-                        sensitiveScopes: pruneSensitiveScopesForRole(
-                          current.sensitiveScopes,
-                          sensitivities,
-                          next,
-                        ),
-                      }));
-                  }}
-                  value={role}
-                >
-                  <SelectTrigger label="角色">
-                    <SelectValue>{ROLE_LABELS[role]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {USER_ROLE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
               </div>
-            </div>
-
-            <OrgScopeFields
-              directory={directory}
-              label="组织范围"
-              maxHeightClassName="max-h-56"
-              onChange={(next) => change({ orgScope: next })}
-              orgScope={orgScope}
-            />
-
-            <SheetSection title="敏感域与实名权限">
-              <SensitiveScopesEditor
-                domains={sensitivities}
-                idPrefix={idPrefix}
-                onChange={(next) => change({ sensitiveScopes: next })}
-                role={role}
-                allowDrilldown={allowDrilldown}
-                onDrilldownChange={(next) => change({ allowDrilldown: next })}
-                selectedScopes={sensitiveScopes}
-              />
             </SheetSection>
+            <AccessFields
+              directory={directory}
+              domains={sensitivities}
+              grant={grant}
+              onChange={change}
+            />
           </DialogPanel>
+          <FormError>{error}</FormError>
           <DialogFooter>
             <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-            <Button
-              disabled={!canSubmit}
-              loading={createMutation.isPending}
-              type="submit"
-              variant="primary"
-            >
-              创建用户
+            <Button loading={createMutation.isPending} type="submit" variant="primary">
+              创建成员
             </Button>
           </DialogFooter>
         </Form>
@@ -234,58 +185,52 @@ export function EditAuthorizationSheet({
   onClose,
 }: {
   user: AdminUser | null;
-  directory: KernelOrgDirectoryView | undefined;
+  directory: OrgDirectoryState;
   sensitivities: readonly GrantableSensitivity[];
   currentPrincipal: PrincipalView;
   onClose: () => void;
 }): ReactElement {
-  const idPrefix = useId();
   const updateMutation = useUpdateUserAuthMutation();
   const { reset } = updateMutation;
-
-  const [role, setRole] = useState<UserRole>("viewer");
-  const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
-  const [allowDrilldown, setAllowDrilldown] = useState(false);
-  const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
-
-  const isSelf = user ? isSelfAccount(user.id, currentPrincipal.userId) : false;
+  const [grant, setGrant] = useState<AuthorizationGrant>(NEW_USER_FORM);
+  const change = (patch: Partial<AuthorizationGrant>) => {
+    reset();
+    setGrant((current) => ({ ...current, ...patch }));
+  };
 
   useEffect(() => {
     if (!user) return;
     reset();
-    setRole(user.role);
-    setOrgScope(user.orgScope);
-    setAllowDrilldown(user.role === "analyst" && user.allowDrilldown);
-    setSensitiveScopes(user.role === "admin" ? [] : user.sensitiveScopes);
+    const { role, orgScope } = user;
+    setGrant({
+      role,
+      orgScope,
+      allowDrilldown: role === "analyst" && user.allowDrilldown,
+      sensitiveScopes: role === "admin" ? [] : user.sensitiveScopes,
+    });
   }, [user, reset]);
 
-  function handleRoleChange(nextRole: UserRole): void {
-    if (!user) return;
-    const guard = guardSelfRoleChange(user.id, currentPrincipal.userId, nextRole);
-    if (!guard.allowed) return;
-    setRole(nextRole);
-    setSensitiveScopes((current) => pruneSensitiveScopesForRole(current, sensitivities, nextRole));
+  const selfId = currentPrincipal.userId;
+  const isSelf = user ? isSelfAccount(user.id, selfId) : false;
+
+  function changeRole(next: UserRole): void {
+    if (!user || !guardSelfRoleChange(user.id, selfId, next).allowed) return;
+    change({
+      role: next,
+      sensitiveScopes: pruneSensitiveScopesForRole(grant.sensitiveScopes, sensitivities, next),
+    });
   }
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (!user || updateMutation.isPending) return;
-    const guard = guardSelfRoleChange(user.id, currentPrincipal.userId, role);
-    if (!guard.allowed) return;
-
+    if (!guardSelfRoleChange(user.id, selfId, grant.role).allowed) return;
     try {
-      await updateMutation.mutateAsync({
-        id: user.id,
-        role,
-        orgScope,
-        allowDrilldown: role === "analyst" && allowDrilldown,
-        sensitiveScopes:
-          role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
-      });
-      toastManager.add({ type: "success", title: `已更新「${user.name}」的权限配置` });
+      await updateMutation.mutateAsync({ id: user.id, ...permittedGrant(grant, sensitivities) });
+      toastManager.add({ type: "success", title: `已更新「${user.name}」的权限` });
       onClose();
     } catch {
-      // Inline error alert renders mutation failure.
+      // The form shows why it was turned down.
     }
   }
 
@@ -293,86 +238,40 @@ export function EditAuthorizationSheet({
 
   return (
     <Sheet onOpenChange={(open) => !open && onClose()} open={user != null}>
-      <SheetPopup side="right">
+      <SheetPopup className="max-w-xl" side="right">
         <SheetHeader>
-          <SheetTitle>编辑权限</SheetTitle>
-          {user ? (
-            <SheetDescription>
-              {user.name} · {user.email}
-            </SheetDescription>
-          ) : null}
+          <SheetTitle>{user?.name}</SheetTitle>
+          <SheetDescription>
+            {user?.email}
+            {user?.banned ? " · 账号已停用，权限在恢复后生效" : null}
+          </SheetDescription>
         </SheetHeader>
         {user ? (
           <Form
             className="flex min-h-0 flex-1 flex-col"
             onSubmit={(event) => void handleSubmit(event)}
           >
-            <SheetPanel className="flex flex-col gap-5">
-              {error ? (
-                <Alert variant="error">
-                  <AlertTitle>{error}</AlertTitle>
-                </Alert>
-              ) : null}
-
-              <SheetSection title="角色">
-                <Select
-                  disabled={isSelf}
-                  items={USER_ROLE_OPTIONS}
-                  onValueChange={(next) => {
-                    if (isUserRole(next)) {
-                      handleRoleChange(next);
-                    }
-                  }}
-                  value={role}
-                >
-                  <SelectTrigger disabled={isSelf} label="账号角色">
-                    <SelectValue>{ROLE_LABELS[role]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {USER_ROLE_OPTIONS.map((option) => (
-                      <SelectItem
-                        disabled={isSelf && option.value !== "admin"}
-                        key={option.value}
-                        value={option.value}
-                      >
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                {isSelf ? (
-                  <p className="text-secondary text-2xs">{SELF_ROLE_DEMOTION_HINT}</p>
-                ) : null}
+            <SheetPanel>
+              <SheetSection>
+                <RoleSelect disabled={isSelf} onChange={changeRole} role={grant.role} />
+                {isSelf ? <Hint>{SELF_ROLE_DEMOTION_HINT}</Hint> : null}
               </SheetSection>
-
-              <OrgScopeFields
+              <AccessFields
                 directory={directory}
-                label="授权范围"
-                maxHeightClassName="max-h-72"
-                onChange={setOrgScope}
-                orgScope={orgScope}
+                domains={sensitivities}
+                grant={grant}
+                onChange={change}
               />
-
-              <SheetSection title="敏感域与实名权限">
-                <SensitiveScopesEditor
-                  domains={sensitivities}
-                  idPrefix={idPrefix}
-                  onChange={setSensitiveScopes}
-                  role={role}
-                  allowDrilldown={allowDrilldown}
-                  onDrilldownChange={setAllowDrilldown}
-                  selectedScopes={sensitiveScopes}
-                />
-              </SheetSection>
             </SheetPanel>
-            <div className="flex shrink-0 items-center justify-end gap-2 border-trans-10 border-t px-6 py-4">
+            <FormError>{error}</FormError>
+            <DialogFooter className="mt-auto border-trans-10 border-t-0.5 pt-4">
               <Button onClick={onClose} variant="tertiary">
                 取消
               </Button>
               <Button loading={updateMutation.isPending} type="submit" variant="primary">
                 保存权限
               </Button>
-            </div>
+            </DialogFooter>
           </Form>
         ) : null}
       </SheetPopup>

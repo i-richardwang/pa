@@ -1,7 +1,8 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { BarChart3, Check, Grid3X3, Hash, SlidersHorizontal, Table2 } from "lucide-react";
+import { Copy, Diff, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { CardHost } from "../card_host.ts";
+import { createPortal } from "react-dom";
+import type { CardHighlightCell, CardHost } from "../card_host.ts";
 import {
   DEFAULT_TOP_CATEGORIES,
   DEFAULT_TREND_SERIES,
@@ -17,13 +18,19 @@ import {
   scopeChoices,
 } from "../compiler/stage_presentation.ts";
 import { drillPatch, orgDrill } from "../view_edit.ts";
+import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
-import { CheckRow, field, pillButton, quietButton, SearchField } from "./control_kit.tsx";
+import { CheckRow, chipButton, field, ListNote, quietButton, SearchField } from "./control_kit.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
 import { KpiStage } from "./KpiStage.tsx";
+import { IconButton } from "./IconButton.tsx";
 import { MatrixStage } from "./MatrixStage.tsx";
+import { MeasurePicker } from "./MeasurePicker.tsx";
+import { Receipt } from "./Receipt.tsx";
 import { TableStage } from "./TableStage.tsx";
+import type { TableView } from "./table_view.ts";
 import { drillCell } from "./ValueCell.tsx";
+import { viewOption, ViewSwitch } from "./ViewSwitch.tsx";
 
 function SeriesPicker({
   allSeries,
@@ -41,7 +48,7 @@ function SeriesPicker({
     : allSeries;
   return (
     <CardPopup
-      className={pillButton}
+      className={`${chipButton} -mx-1.5 -my-1`}
       label="选择趋势对比项"
       trigger={
         <>
@@ -63,7 +70,7 @@ function SeriesPicker({
         onChange={setKeyword}
         className={`${field} mb-2`}
       />
-      <div className="max-h-56 space-y-0.5 overflow-y-auto">
+      <div className="pa-fade-y max-h-56 space-y-0.5 overflow-y-auto">
         {visible.map((name) => {
           const checked = selectedSeries.includes(name);
           return (
@@ -83,26 +90,18 @@ function SeriesPicker({
             </CheckRow>
           );
         })}
-        {visible.length === 0 && (
-          <p className="py-3 text-center text-2xs text-secondary">没有匹配项</p>
-        )}
+        {visible.length === 0 && <ListNote>没有匹配项</ListNote>}
       </div>
     </CardPopup>
   );
 }
-
-const MODE = {
-  kpi: { label: "指标卡", icon: Hash },
-  chart: { label: "图表", icon: BarChart3 },
-  table: { label: "表格", icon: Table2 },
-} as const;
 
 const UNDRAWABLE: Record<NonNullable<CompiledCrystalChart["undrawable"]>, string> = {
   no_readings: "所选指标没有可绘制的数值，已展示表格。",
   one_clock: "所选指标或对比项只有一个时点有数值，画不成趋势，已展示表格。",
 };
 
-/** 磁贴随框架压缩；全屏时舞台保住可读高度，放不下的部分由卡片滚动。图表的下限含图例、开关与脚注。 */
+/** 瓦片随框架压缩；全屏时舞台保住可读高度，放不下的部分由卡片滚动。图表的下限含图例、开关与脚注。 */
 const FULLSCREEN_FLOOR: Record<StagePresentation["shown"], string> = {
   empty: "",
   kpi: "",
@@ -141,25 +140,126 @@ export function useStage(payload: CrystalBoxPayload): Stage {
   };
 }
 
+const deltaLabel = (deltaOnly: boolean) => (deltaOnly ? "分组对比" : "显示差值");
+
+/** Whether a chart of both sides can draw their difference instead, and does. */
+const deltaOnlyOf = ({ mode, compiled }: StagePresentation) =>
+  mode === "chart" ? compiled?.deltaOnly : undefined;
+
+/** The switches that change only how the rows on screen are read. */
+export function StageSwitches({ stage: { presentation, choose } }: { stage: Stage }) {
+  const { modes, mode, compiled } = presentation;
+  const deltaOnly = deltaOnlyOf(presentation);
+  return (
+    <>
+      {deltaOnly !== undefined && (
+        <button
+          type="button"
+          onClick={() => choose({ deltaOnly: !deltaOnly })}
+          className={chipButton}
+        >
+          {deltaLabel(deltaOnly)}
+        </button>
+      )}
+      <ViewSwitch
+        modes={modes}
+        mode={mode}
+        matrix={!compiled}
+        onChange={(next) => choose({ mode: next })}
+      />
+    </>
+  );
+}
+
 /**
- * The result itself: a KPI, a chart or a table, with the switches that only change how the same
- * rows are read. Nothing here asks the host for a new result except an organization drill.
+ * What a tile lends its frame: the switches side by side, or behind one button where a finger
+ * keeps them on screen for good and they would stand in the way of the title.
+ */
+function TileSwitches({ stage, onCopy }: { stage: Stage; onCopy?: () => void }) {
+  const { presentation, choose } = stage;
+  const { modes, mode, compiled } = presentation;
+  const deltaOnly = deltaOnlyOf(presentation);
+  const entries: MenuEntry[] = [
+    ...(modes.length > 1 ? modes : []).map((option) => {
+      const { label, icon: Icon } = viewOption(option, !compiled);
+      return {
+        key: option,
+        label,
+        icon: <Icon />,
+        checked: option === mode,
+        onSelect: () => choose({ mode: option }),
+      };
+    }),
+    ...(deltaOnly === undefined
+      ? []
+      : [
+          {
+            key: "delta",
+            label: deltaLabel(deltaOnly),
+            icon: <Diff />,
+            onSelect: () => choose({ deltaOnly: !deltaOnly }),
+          },
+        ]),
+    ...(onCopy ? [{ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy }] : []),
+  ];
+  const { icon: Current } = viewOption(mode, !compiled);
+  const folds = entries.length > 1;
+  return (
+    <>
+      <div className={`flex items-center ${folds ? "pointer-coarse:hidden" : ""}`}>
+        <StageSwitches stage={stage} />
+        {onCopy && (
+          <IconButton label="复制表格" onClick={onCopy}>
+            <Copy />
+          </IconButton>
+        )}
+      </div>
+      {folds && (
+        <div className="hidden pointer-coarse:block">
+          <CardMenu
+            label="显示方式"
+            title="显示方式"
+            align="end"
+            className="grid size-7 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
+            trigger={<Current />}
+            entries={entries}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * The result itself: a KPI, a chart or a table, with what picks among its measures and series.
+ * Nothing here asks the host for a new result except an organization drill.
  */
 export function ChartStage({
   payload,
   host,
   compact,
   fill,
+  switched = false,
+  tools,
   stage,
+  table,
+  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
   compact: boolean;
   fill: boolean;
+  /** The switches stand among the card's controls already. */
+  switched?: boolean;
+  /** Where a tile's frame shows the switches; `undefined` leaves them on the stage itself. */
+  tools?: HTMLElement | null;
   stage: Stage;
+  table: TableView;
+  highlightedCell?: CardHighlightCell;
 }) {
   const { presentation, choices, choose } = stage;
   const { modes, mode, shown, compiled, matrix } = presentation;
+  const { copyText, edit, feedback } = host;
 
   const busy = !!host.busy;
   const onDrill = payload.can_drilldown && !busy ? host.drilldown : undefined;
@@ -168,104 +268,102 @@ export function ChartStage({
     drill && host.edit
       ? (value: string) => host.edit?.(drillPatch(payload, drill, value))
       : undefined;
-  const measureOptions = compiled?.measureOptions ?? matrix?.measureOptions ?? [];
+  const drawing = mode === "chart";
+  const measureOptions = (drawing && (compiled?.measureOptions ?? matrix?.measureOptions)) || [];
   const activeMeasureKey = compiled?.activeMeasureKey ?? matrix?.activeMeasure.key;
+  const measure = payload.columns.find((c) => c.key === activeMeasureKey);
+  // Several measures drawn together are named by the legend.
+  const plotted = new Set(
+    compiled?.chart.records?.points.flatMap((points) => points.flatMap((p) => p?.column ?? [])),
+  );
   const floor = compact ? "min-h-0" : FULLSCREEN_FLOOR[shown];
   const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
 
   if (shown === "empty")
     return (
-      <div className={frame}>
-        <p className="py-6 text-center text-secondary text-xs">当前条件下没有结果</p>
+      <div className={`${frame} ${fill ? "justify-center" : ""}`}>
+        <p className="py-6 text-center text-secondary text-xs">
+          当前条件下没有结果
+          {edit && !!payload.view_spec.filters?.length && "，可以移除筛选条件再看"}
+        </p>
       </div>
     );
-  const ChartIcon = compiled ? BarChart3 : Grid3X3;
+
+  const seriesPicker = drawing && compiled?.allSeriesNames && compiled.selectedSeriesNames && (
+    <SeriesPicker
+      allSeries={compiled.allSeriesNames}
+      selectedSeries={compiled.selectedSeriesNames}
+      onChange={(selectedSeries) => choose({ selectedSeries })}
+    />
+  );
+  const picker =
+    drawing &&
+    measure &&
+    (measureOptions.length > 1 ? (
+      <MeasurePicker
+        options={measureOptions}
+        active={measure}
+        onChange={(measureKey) => choose({ measureKey, deltaOnly: undefined })}
+      />
+    ) : (
+      // The title often names the only measure already.
+      plotted.size < 2 &&
+      !payload.title.includes(measure.title) && (
+        <span className="truncate text-secondary text-xs">{measure.title}</span>
+      )
+    ));
+  const search = shown === "table" && table.search && (
+    <SearchField
+      label="筛选表内数据"
+      placeholder="筛选表内数据"
+      value={table.search.value}
+      onChange={table.search.onChange}
+      className="h-7 w-44 min-w-0 rounded-md border border-trans-10 bg-transparent px-2 text-primary text-xs placeholder:text-tertiary pa-focus"
+    />
+  );
+  // A tile keeps its switches in its frame, out of the way until they are reached for.
+  const lent = compact && (
+    <TileSwitches
+      stage={stage}
+      onCopy={shown === "table" && copyText ? () => void table.copy(copyText) : undefined}
+    />
+  );
+  // The legend carries the picker; a choice that cannot be drawn has none, and is still to be undone.
+  const strayPicker = shown !== "chart" && seriesPicker;
+  const switches = !compact &&
+    !switched &&
+    (modes.length > 1 || deltaOnlyOf(presentation) !== undefined) && (
+      <StageSwitches stage={stage} />
+    );
   return (
-    <div className={`${frame} ${fill ? "gap-2" : "space-y-2"}`}>
-      {(modes.length > 1 || measureOptions.length > 0) && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-1">
-            {mode === "chart" &&
-              measureOptions.map((m) => (
-                <button
-                  key={m.key}
-                  type="button"
-                  aria-pressed={m.key === activeMeasureKey}
-                  onClick={() => choose({ measureKey: m.key, deltaOnly: undefined })}
-                  className={`${pillButton} aria-pressed:border-trans-20 aria-pressed:bg-surface-secondary aria-pressed:font-book aria-pressed:text-primary`}
-                >
-                  {m.key === activeMeasureKey && <Check />}
-                  {m.title}
-                </button>
-              ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {mode === "chart" && compiled?.deltaOnly !== undefined && (
-              <button
-                type="button"
-                aria-pressed={compiled.deltaOnly}
-                onClick={() => choose({ deltaOnly: !compiled.deltaOnly })}
-                className={pillButton}
-              >
-                {compiled.deltaOnly ? "分组对比" : "显示差值"}
-              </button>
-            )}
-            {mode === "chart" && compiled?.allSeriesNames && compiled.selectedSeriesNames && (
-              <SeriesPicker
-                allSeries={compiled.allSeriesNames}
-                selectedSeries={compiled.selectedSeriesNames}
-                onChange={(selectedSeries) => choose({ selectedSeries })}
-              />
-            )}
-            {mode === "chart" && compiled?.totalCategories && (
-              <button
-                type="button"
-                onClick={() => choose({ showAllCategories: !choices.showAllCategories })}
-                className={pillButton}
-              >
-                {choices.showAllCategories
-                  ? `收起为前 ${DEFAULT_TOP_CATEGORIES} 项`
-                  : `展示全部 ${compiled.totalCategories} 项（当前前 ${compiled.shownCategories} 项）`}
-              </button>
-            )}
-            {modes.length > 1 && (
-              <fieldset
-                aria-label="视图切换"
-                className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
-              >
-                {modes.map((option) => {
-                  const Icon = option === "chart" ? ChartIcon : MODE[option].icon;
-                  const label = option === "chart" && !compiled ? "透视表" : MODE[option].label;
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      aria-pressed={mode === option}
-                      onClick={() => choose({ mode: option })}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-secondary hover:text-primary aria-pressed:bg-surface-primary aria-pressed:font-book aria-pressed:text-primary pa-focus"
-                    >
-                      <Icon className="size-3.5" />
-                      <span className={compact ? "sr-only" : undefined}>{label}</span>
-                    </button>
-                  );
-                })}
-              </fieldset>
-            )}
-          </div>
+    <div className={`relative ${frame} ${fill ? "" : "space-y-3"}`}>
+      {compact && tools && createPortal(lent, tools)}
+      {compact && tools === undefined && (
+        <div className="pointer-events-none absolute top-0 right-0 z-20 flex items-center rounded-md bg-surface-primary opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/card:pointer-events-auto group-hover/card:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
+          {lent}
         </div>
       )}
-      {mode === "chart" &&
+      {(picker || strayPicker || search || switches) && (
+        <div
+          className={`flex min-h-7 shrink-0 items-center gap-2 ${fill ? "mb-2" : ""}`}
+          data-slot="stage-row"
+        >
+          <div className="flex min-w-0 flex-1 items-center">{picker || search}</div>
+          {strayPicker}
+          {switches}
+        </div>
+      )}
+      {drawing &&
         compiled?.deltaOnly &&
         choices.deltaOnly === undefined &&
         (compiled.totalCategories ?? compiled.chart.categories.length) >
           MAX_GROUPED_BAR_CATEGORIES && (
-          <p className="shrink-0 text-2xs text-secondary" data-chart-hint="delta">
+          <p className="shrink-0 pb-1.5 text-2xs text-secondary" data-chart-hint="delta">
             分组超过 {MAX_GROUPED_BAR_CATEGORIES} 项，
-            {compiled.rankedByDelta ? "已改为按差值大小排列" : "已改为显示差值，仍按视图的排序排列"}
-            ；可切回“分组对比”。
+            {compiled.rankedByDelta ? "按差值大小排列" : "显示差值，仍按视图的排序排列"}
           </p>
         )}
-      {mode === "chart" && compiled?.undrawable && (
+      {drawing && compiled?.undrawable && (
         <p
           className="shrink-0 py-2 text-center text-xs text-secondary"
           data-chart-hint="undrawable"
@@ -274,7 +372,13 @@ export function ChartStage({
         </p>
       )}
       {shown === "kpi" ? (
-        <KpiStage payload={payload} compact={compact} fill={fill} onDrill={onDrill} />
+        <KpiStage
+          payload={payload}
+          compact={compact}
+          fill={fill}
+          onDrill={onDrill}
+          highlightedCell={highlightedCell}
+        />
       ) : shown === "chart" && compiled ? (
         <div
           data-stage="chart"
@@ -284,7 +388,8 @@ export function ChartStage({
           <ViewChartCanvas
             chart={compiled.chart}
             fill={fill}
-            scene={compact ? "tile" : "card"}
+            highlightedCell={highlightedCell}
+            seriesPicker={seriesPicker}
             onLabelClick={compiled.categoryColumn === drill?.column ? onDrillGroup : undefined}
             labelClickTitle={drill ? `下钻查看下级${drill.next.title}` : undefined}
             onPointClick={
@@ -296,12 +401,29 @@ export function ChartStage({
                 : undefined
             }
           />
+          {compiled.totalCategories !== undefined && (
+            <p className="flex shrink-0 items-center gap-1.5 pt-1.5 text-2xs text-secondary">
+              {choices.showAllCategories
+                ? `共 ${compiled.totalCategories} 项`
+                : `前 ${compiled.shownCategories} 项，共 ${compiled.totalCategories} 项`}
+              <button
+                type="button"
+                onClick={() => choose({ showAllCategories: !choices.showAllCategories })}
+                className="cursor-pointer rounded-xs text-primary hover:text-interactive-strong pa-focus"
+              >
+                {choices.showAllCategories
+                  ? `收起为前 ${DEFAULT_TOP_CATEGORIES} 项`
+                  : `展示全部 ${compiled.totalCategories} 项`}
+              </button>
+            </p>
+          )}
         </div>
       ) : shown === "matrix" && matrix ? (
         <MatrixStage
           payload={payload}
           matrix={matrix}
           fill={fill}
+          highlightedCell={highlightedCell}
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
@@ -310,11 +432,18 @@ export function ChartStage({
         <TableStage
           payload={payload}
           fill={fill}
+          tile={compact}
+          view={table}
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
-          copyText={host.copyText}
+          highlightedCell={highlightedCell}
         />
+      )}
+      {compact && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-1 z-30 flex justify-center">
+          <Receipt>{table.notice || feedback?.notice}</Receipt>
+        </div>
       )}
     </div>
   );

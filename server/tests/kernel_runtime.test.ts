@@ -113,7 +113,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 16 }, (_, i) => i + 1),
+      Array.from({ length: 20 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -123,10 +123,13 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(tables, [
+      "kernel_agent_proposal",
       "kernel_agent_session",
       "kernel_agent_turn",
       "kernel_agent_turn_run",
       "kernel_artifact",
+      "kernel_attribution",
+      "kernel_attribution_run",
       "kernel_audit_log",
       "kernel_board",
       "kernel_board_tile",
@@ -165,13 +168,24 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(indexes, [
+      "kernel_agent_proposal_turn",
+      "kernel_agent_proposal_user",
       "kernel_agent_session_user",
+      "kernel_agent_turn_idempotency",
+      "kernel_agent_turn_one_running",
+      "kernel_agent_turn_run_attribution",
       "kernel_agent_turn_run_card",
       "kernel_agent_turn_run_comparison",
+      "kernel_agent_turn_run_handle",
       "kernel_agent_turn_run_run",
       "kernel_agent_turn_session",
       "kernel_artifact_owner",
       "kernel_artifact_visibility",
+      "kernel_attribution_base",
+      "kernel_attribution_comparison",
+      "kernel_attribution_content",
+      "kernel_attribution_run_member",
+      "kernel_attribution_run_run",
       "kernel_audit_log_action",
       "kernel_audit_log_created",
       "kernel_audit_log_user",
@@ -410,7 +424,7 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
     ]);
     assert.ok(derived.diff?.changed);
     assert.equal(derived.diff?.changes.length, 1);
-    assert.match(derived.diff?.summary ?? "", /基于《在职人数（按组织） v1》派生 · 仅变更 1 处/);
+    assert.match(derived.diff?.summary ?? "", /^基于官方指标「在职人数（按组织）」，新增/);
 
     const draft = ok(
       await defineAndQuery(
@@ -1390,7 +1404,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
     assert.deepEqual(frozen.meta.clock_points, ["2026-10"]);
 
     await rm(join(dir, "data", "versions", VINTAGE_1), { recursive: true, force: true });
-    await rejectsWith(runArtifact(pinned), 409, "CONFLICT", /pin_mode: "latest".*看板/);
+    await rejectsWith(runArtifact(pinned), 409, "CONFLICT", /历史数据已清理/);
     const recovered = await runArtifact(pinned, { vintage_override: "latest" });
     assert.equal(recovered.publication_version, VINTAGE_2);
   }));
@@ -1468,6 +1482,8 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       "certify_metric",
       "compare_baseline",
       "define_metric",
+      "explain",
+      "explain_card",
       "export_csv",
       "list_dimension_values",
       "lookup",
@@ -1478,13 +1494,21 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     assert.equal(tools.has("inspect_records"), false);
     for (const tool of tools.values())
       assert.equal((tool.inputSchema as { type: string }).type, "object");
-    for (const name of ["rerun_card", "compare_baseline", "export_csv", "list_dimension_values"]) {
+    for (const name of [
+      "rerun_card",
+      "compare_baseline",
+      "explain_card",
+      "export_csv",
+      "list_dimension_values",
+    ]) {
       const meta = tools.get(name)?._meta as Record<string, unknown>;
       assert.equal(meta["openai/widgetAccessible"], true, name);
       assert.deepEqual(meta.ui, { visibility: ["app"] }, name);
     }
-    const cardMeta = tools.get("query")?._meta as { ui: { resourceUri: string } };
-    assert.equal(cardMeta.ui.resourceUri, "ui://pa/crystal.html");
+    for (const name of ["query", "explain"]) {
+      const cardMeta = tools.get(name)?._meta as { ui: { resourceUri: string } };
+      assert.equal(cardMeta.ui.resourceUri, "ui://pa/crystal.html", name);
+    }
 
     const discovered = await call(analystA, "catalog", {});
     assert.equal(discovered.structuredContent.publication_version, VINTAGE_1);
@@ -1759,7 +1783,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
       }),
       409,
       "CONFLICT",
-      /pin_mode: "latest".*看板/,
+      /口径已无法原样重算/,
     );
   }));
 
@@ -1837,7 +1861,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
       // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
       assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
     } finally {
@@ -1934,7 +1958,10 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      assert.deepEqual(
+        await migrateDatabase(upgradedDb),
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      );
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),

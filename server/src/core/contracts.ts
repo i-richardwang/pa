@@ -1,6 +1,7 @@
 import { KernelError } from "@pa/kernel";
 import { APIError } from "better-auth";
 import { z } from "zod";
+import { AgentRequestError } from "../agent/index.ts";
 import { KernelRequestError } from "../kernel/errors.ts";
 import { isAbort } from "../kernel/execution.ts";
 import { codeOfStatus, ForbiddenError, PlatformError } from "../platform/errors.ts";
@@ -39,6 +40,8 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
         diagnostics: e.diagnostics,
       },
     };
+  if (e instanceof AgentRequestError)
+    return { status: e.status, error: { code: e.code, message: e.message } };
   if (e instanceof PlatformError)
     return {
       status: e.status,

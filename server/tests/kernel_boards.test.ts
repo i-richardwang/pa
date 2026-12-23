@@ -99,7 +99,7 @@ test("migration 0009 enforces tile shape and cascades board and session deletion
       "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json) VALUES ('s1', 'u1', 'S', '{}')",
     ).run();
     const turn = db.prepare(
-      "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, context_turn_ids_json) VALUES ('s1', ?, 'hi', ?, '[]')",
+      "INSERT INTO kernel_agent_turn(session_id, role, content, context_turn_ids_json) VALUES ('s1', ?, 'hi', ?)",
     );
     assert.throws(() => turn.run("system", "[]"));
     assert.throws(() => turn.run("user", "not json"));
@@ -212,7 +212,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
         tiles: [{ kind: "artifact", artifact_id: personal, layout: layout() }],
       }),
       409,
-      /共享看板不能包含私有视图《私有卡片》/,
+      /共享看板不能包含私有视图「私有卡片」/,
     );
     const privateBoard = await boards.create(admin, {
       title: "草稿",
@@ -223,7 +223,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
       409,
       /共享看板不能包含私有视图/,
     );
-    await rejectsWith(service.views.archiveArtifact(admin, personal), 409, /定格快照用于看板/);
+    await rejectsWith(service.views.archiveArtifact(admin, personal), 409, /这个视图固定在看板里/);
 
     const board = await boards.create(admin, {
       title: "团队看板",
@@ -300,7 +300,7 @@ test("one unavailable tile can be dropped by name while the others stay protecte
       { tiles: [], clear_unavailable: [droppedTile] },
       { tiles: [{ kind: "markdown", markdown_text: "替换", layout: layout() }] },
     ])
-      await rejectsWith(boards.update(admin, board.id, patch), 409, /不可用视图/);
+      await rejectsWith(boards.update(admin, board.id, patch), 409, /有视图已不可用/);
     assert.equal((await boards.get(admin, board.id)).tiles.length, 2);
 
     const updated = await boards.update(admin, board.id, {
@@ -391,14 +391,22 @@ test("a pin that the board refuses leaves neither a saved view nor a board behin
         board: target,
       });
 
-    await rejectsWith(pin({ ...existing(board), revision: board.revision + 1 }), 409, /并发修改/);
+    await rejectsWith(
+      pin({ ...existing(board), revision: board.revision + 1 }),
+      409,
+      /刚在别处改过/,
+    );
     await rejectsWith(pin(existing(full)), 400, /最多容纳 100 个瓦片/);
     const live = { vintage_mode: "latest" };
-    await rejectsWith(pin(existing(report), live), 409, /定格快照/);
+    await rejectsWith(pin(existing(report), live), 409, /只能放固定不变的视图/);
     await rejectsWith(pin(existing(theirs)), 403);
     await rejectsWith(pin(existing({ id: "missing", revision: 1 })), 404);
     await rejectsWith(pin({ kind: "new", title: "共享", visibility: "shared" }), 409, /私有视图/);
-    await rejectsWith(pin({ kind: "new", title: "定稿", preset: "report" }, live), 409, /定格快照/);
+    await rejectsWith(
+      pin({ kind: "new", title: "定稿", preset: "report" }, live),
+      409,
+      /只能放固定不变的视图/,
+    );
     await assert.rejects(pin({ kind: "new", title: " " }));
     db.exec(
       "CREATE TRIGGER refuse_tile BEFORE INSERT ON kernel_board_tile BEGIN SELECT RAISE(ABORT, 'blocked'); END",
@@ -643,14 +651,18 @@ test("report boards enforce fully locked tiles on create and update", () =>
         tiles: [{ kind: "artifact", artifact_id: live, layout: layout() }],
       }),
       409,
-      /定格快照/,
+      /只能放固定不变的视图/,
     );
     const dashboard = await boards.create(admin, {
       title: "动态看板",
       preset: "dashboard",
       tiles: [{ kind: "artifact", artifact_id: live, layout: layout() }],
     });
-    await rejectsWith(boards.update(admin, dashboard.id, { preset: "report" }), 409, /定格快照/);
+    await rejectsWith(
+      boards.update(admin, dashboard.id, { preset: "report" }),
+      409,
+      /只能放固定不变的视图/,
+    );
 
     const report = await boards.create(admin, {
       title: "合规定稿",
@@ -666,7 +678,7 @@ test("report boards enforce fully locked tiles on create and update", () =>
         ],
       }),
       409,
-      /定格快照/,
+      /只能放固定不变的视图/,
     );
   }));
 
@@ -1539,7 +1551,7 @@ test("a view shown on a live board keeps what that board relies on", () =>
       ["改名", "shared"],
       [artifactRecord(service, admin, locked).title, "private"],
     ] as const)
-      await rejectsWith(change(locked, title, visibility), 409, /定格快照用于看板/);
+      await rejectsWith(change(locked, title, visibility), 409, /这个视图固定在看板里/);
     await boards.archive(admin, evidence.id);
     assert.equal((await change(locked, "改名", "private")).title, "改名");
 
@@ -1653,5 +1665,72 @@ test("the queries of one board action share one time budget", () =>
       service.catalog.lookupEntities(admin, {
         dimensions: [{ column: "org_name" }, { column: "job_level" }],
       }),
+    );
+  }));
+
+test("a crystallized paragraph keeps the publication it was written against until a person rewrites it", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const written = {
+      kind: "markdown" as const,
+      markdown_text: "Org A 在职 7 人",
+      authored_publication_version: VINTAGE_1,
+      layout: layout(),
+    };
+    const board = await boards.create(admin, {
+      title: "简报看板",
+      tiles: [
+        written,
+        { kind: "markdown", markdown_text: "人工备注", layout: layout(0, 4) },
+        { kind: "artifact", artifact_id: await saveArtifact(service, admin), layout: layout(0, 8) },
+      ],
+    });
+    const authored = (tiles: readonly BoardTileView[]) =>
+      tiles.flatMap((t) =>
+        t.kind === "markdown" ? [[t.markdown_text, t.authored_publication_version]] : [],
+      );
+    assert.deepEqual(authored(board.tiles), [
+      ["Org A 在职 7 人", VINTAGE_1],
+      ["人工备注", undefined],
+    ]);
+    assert.equal("authored_publication_version" in board.tiles[1]!, false);
+
+    // Moving a tile keeps its authorship, and so does the frozen copy of the board.
+    const [prose, note, card] = board.tiles;
+    const kept = [
+      { id: note!.id, kind: "retain" as const, layout: layout(0, 4) },
+      { id: card!.id, kind: "retain" as const, layout: layout(0, 8) },
+    ];
+    await rejectsWith(boards.update(admin, board.id, { tiles: kept }), 400, /保留的视图/);
+    const rest = [
+      { id: note!.id, kind: "markdown" as const, markdown_text: "人工备注", layout: layout(0, 4) },
+      kept[1]!,
+    ];
+    const moved = await boards.update(admin, board.id, {
+      tiles: [{ ...written, id: prose!.id, layout: layout(6) }, ...rest],
+    });
+    assert.deepEqual(authored(moved.tiles)[0], ["Org A 在职 7 人", VINTAGE_1]);
+    const frozen = await boards.cloneFreeze(admin, board.id);
+    assert.deepEqual(authored(frozen.tiles), authored(moved.tiles));
+
+    // An edit by hand arrives without the version, which clears it.
+    const { authored_publication_version: _, ...edited } = written;
+    const rewritten = await boards.update(admin, board.id, {
+      tiles: [{ ...edited, id: prose!.id, markdown_text: "Org A 在职 8 人" }, ...rest],
+    });
+    assert.deepEqual(authored(rewritten.tiles)[0], ["Org A 在职 8 人", undefined]);
+    await assert.rejects(
+      boards.create(admin, {
+        title: "x",
+        tiles: [
+          {
+            kind: "artifact",
+            artifact_id: "a",
+            layout: layout(),
+            authored_publication_version: VINTAGE_1,
+          },
+        ],
+      }),
+      /authored_publication_version/,
     );
   }));

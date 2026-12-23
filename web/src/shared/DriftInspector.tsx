@@ -1,11 +1,12 @@
 import type { DiffSummary, QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
 import type { ArtifactDrift } from "@pa/server/console-protocol";
-import { formatMeasureDelta, formatMeasureValue, SIGN_TONE } from "@pa/result-view";
-import type { ReactElement } from "react";
+import { dotted, formatMeasureDelta, formatMeasureValue, SIGN_TONE } from "@pa/result-view";
+import { type ReactElement, useState } from "react";
+import { ChangeList } from "./ChangeList";
 import { describeDrift, driftEmptyMessage } from "./drift";
 import {
-  Badge,
-  EmptyPanel,
+  Button,
+  MetaList,
   SheetSection,
   Table,
   TableBody,
@@ -15,13 +16,97 @@ import {
   TableRow,
 } from "#/ui/index";
 
-function deltaKey(entry: QueryComparisonDelta, overall: boolean): string {
-  return JSON.stringify([overall, entry.key_values, entry.measure_key, entry.clock_label]);
+type DeltaRow = { key: string; group: string; entry: QueryComparisonDelta };
+
+function deltaRows({ overall_delta = [], deltas }: QueryComparison): DeltaRow[] {
+  const row = (entry: QueryComparisonDelta, overall: boolean): DeltaRow => {
+    const values = Object.values(entry.key_values).map((value) =>
+      value === null ? "未分类" : String(value),
+    );
+    // A month both sides share tells the row apart; two different ones stand by their own values.
+    const shared = entry.clock_label === entry.reference_clock_label ? entry.clock_label : null;
+    return {
+      key: JSON.stringify([overall, entry.key_values, entry.measure_key, entry.clock_label]),
+      group: dotted([shared, ...(overall || !values.length ? ["整体"] : values)].filter(Boolean)),
+      entry,
+    };
+  };
+  return [...overall_delta.map((d) => row(d, true)), ...deltas.map((d) => row(d, false))];
+}
+
+/** Whether the two sides stand at different months, as after new data arrived. */
+const movedClock = (entry: QueryComparisonDelta) =>
+  entry.clock_label !== entry.reference_clock_label;
+
+/** The pair of months every row shares, said once beside the title instead of in each row. */
+function sharedMonths(rows: readonly DeltaRow[]): string | null {
+  const first = rows[0]?.entry;
+  if (!first?.reference_clock_label || !first.clock_label || !movedClock(first)) return null;
+  const same = rows.every(
+    ({ entry }) =>
+      entry.reference_clock_label === first.reference_clock_label &&
+      entry.clock_label === first.clock_label,
+  );
+  return same ? `${first.reference_clock_label} → ${first.clock_label}` : null;
+}
+
+function DeltaTable({
+  rows,
+  dated,
+}: {
+  rows: readonly DeltaRow[];
+  /** Whether each row states its own months. */
+  dated: boolean;
+}): ReactElement {
+  const named = new Set(rows.map(({ entry }) => entry.measure_key)).size > 1;
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-full pl-0">分组</TableHead>
+          <TableHead className="text-right">当前</TableHead>
+          <TableHead className="text-right">最新</TableHead>
+          <TableHead className="pr-0 text-right">变化</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="text-xs">
+        {rows.map(({ key, group, entry }) => {
+          const delta = formatMeasureDelta(entry);
+          const side = (value: number, clock: string | undefined) => (
+            <TableCell className="py-2 text-right tabular-nums">
+              {formatMeasureValue(value, entry)}
+              {dated && clock && movedClock(entry) ? (
+                <span className="block text-2xs text-secondary">{clock}</span>
+              ) : null}
+            </TableCell>
+          );
+          return (
+            <TableRow key={key}>
+              <TableCell className="wrap-anywhere w-full min-w-24 whitespace-normal break-keep py-2 pl-0">
+                {group}
+                {named ? (
+                  <span className="block text-2xs text-secondary">{entry.measure_title}</span>
+                ) : null}
+              </TableCell>
+              {side(entry.reference_value, entry.reference_clock_label)}
+              {side(entry.current_value, entry.clock_label)}
+              <TableCell className={`py-2 pr-0 text-right tabular-nums ${SIGN_TONE[delta.sign]}`}>
+                {delta.diff}
+                {delta.change ? (
+                  <span className="text-2xs max-sm:block sm:ml-1.5">{delta.change}</span>
+                ) : null}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
 }
 
 /**
- * How a saved view lags the latest logic and data: the state of each pin, the structural change
- * between the two logic versions, and every comparable cell's value under both.
+ * How a saved view lags the latest logic and data: which of them moved on, the structural change
+ * between the two logic versions, and every comparable value that differs.
  */
 export function DriftInspector({
   drift,
@@ -32,94 +117,64 @@ export function DriftInspector({
   comparison: QueryComparison;
   diff?: DiffSummary;
 }): ReactElement {
+  const [showSame, setShowSame] = useState(false);
   const lines = describeDrift(drift);
-  const { deltas, overall_delta = [], suppressed_delta_count } = comparison;
+  const drifted = lines.filter((line) => line.drifted);
   const emptyMessage = driftEmptyMessage(comparison);
-  const rows = [...overall_delta, ...deltas];
-  const allIdentical = emptyMessage === null && rows.every((entry) => entry.diff === 0);
+  const rows = deltaRows(comparison);
+  const changed = rows.filter(({ entry }) => entry.diff !== 0);
+  const same = rows.length - changed.length;
+  const shown = showSame ? rows : changed;
+  const months = sharedMonths(shown);
+  const { suppressed_delta_count: hidden } = comparison;
 
   return (
-    <>
-      <SheetSection title="锁定状态">
-        <ul className="flex flex-col gap-1.5 text-xs">
-          {lines.map((line) => (
-            <li className="flex items-center gap-2" key={line.label}>
-              <Badge variant={line.drifted ? "warning" : "neutral"}>{line.label}</Badge>
-              <span className="text-primary">{line.detail}</span>
-            </li>
-          ))}
-        </ul>
-        {diff?.changed ? (
-          <p className="text-secondary text-2xs leading-5">结构变化：{diff.summary}</p>
-        ) : null}
+    <div>
+      <SheetSection>
+        <MetaList
+          items={(drifted.length ? drifted : lines).map((line) => ({
+            label: line.label,
+            value: <span title={line.versions}>{line.detail}</span>,
+          }))}
+        />
       </SheetSection>
-
-      <SheetSection title={`取值变化（最新 − 锁定）`}>
+      {diff?.changed ? (
+        <SheetSection title="口径变化">
+          <ChangeList
+            changes={diff.changes.flatMap((c) => (c.group_with ? [] : [c.description]))}
+          />
+        </SheetSection>
+      ) : null}
+      <SheetSection
+        action={months ? <span className="text-secondary text-xs">{months}</span> : null}
+        title="数值变化"
+      >
         {emptyMessage !== null ? (
-          <EmptyPanel text={emptyMessage} />
+          <p className="text-secondary text-xs">{emptyMessage}</p>
         ) : (
           <>
-            {allIdentical ? (
-              <p className="text-secondary text-2xs">所有可比单元格取值完全一致。</p>
+            {changed.length === 0 ? (
+              <p className="text-secondary text-xs">数值没有变化</p>
+            ) : (
+              <DeltaTable dated={!months} rows={shown} />
+            )}
+            {changed.length > 0 && same > 0 ? (
+              <Button
+                aria-expanded={showSame}
+                className="-ml-3 self-start md:-ml-2.5"
+                onClick={() => setShowSame(!showSame)}
+                size="xs"
+                variant="tertiary-subtle"
+              >
+                {showSame ? "只看有变化的" : `显示没有变化的 ${same} 行`}
+              </Button>
             ) : null}
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>维度</TableHead>
-                  <TableHead>指标</TableHead>
-                  <TableHead className="text-right">锁定</TableHead>
-                  <TableHead className="text-right">最新</TableHead>
-                  <TableHead className="text-right">变化</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((entry, index) => {
-                  const delta = formatMeasureDelta(entry);
-                  return (
-                    <TableRow key={deltaKey(entry, index < overall_delta.length)}>
-                      <TableCell className="max-w-48 truncate text-secondary">
-                        {index < overall_delta.length
-                          ? "整体"
-                          : Object.values(entry.key_values)
-                              .map((value) => (value === null ? "未分类" : String(value)))
-                              .join(" · ") || "—"}
-                      </TableCell>
-                      <TableCell>{entry.measure_title}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {entry.reference_clock_label && (
-                          <span className="block text-secondary">
-                            {entry.reference_clock_label}
-                          </span>
-                        )}
-                        {formatMeasureValue(entry.reference_value, entry)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {entry.clock_label && (
-                          <span className="block text-secondary">{entry.clock_label}</span>
-                        )}
-                        {formatMeasureValue(entry.current_value, entry)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        <span className={SIGN_TONE[delta.sign]}>
-                          {delta.diff}
-                          {delta.change && (
-                            <span className="ml-1 text-2xs">（{delta.change}）</span>
-                          )}
-                        </span>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
           </>
         )}
-        {suppressed_delta_count > 0 ? (
-          <p className="text-secondary text-2xs">
-            另有 {suppressed_delta_count} 个单元格因最小样本量保护未计算差值。
-          </p>
+        {hidden > 0 && emptyMessage === null ? (
+          <p className="text-secondary text-xs">另有 {hidden} 个数值因人数过少隐藏。</p>
         ) : null}
       </SheetSection>
-    </>
+    </div>
   );
 }

@@ -4,12 +4,21 @@ import { nextTileLayout } from "@pa/server/console-protocol";
 import {
   artifactBlockReason,
   batchUpgradeToast,
+  boardRowTracks,
+  driftedParts,
+  driftedTiles,
+  edgeSpeed,
   EMPTY_VIEWPORT,
   filterBoards,
   isArtifactFullyLocked,
   latestWatermarkOf,
+  narrowViewHeight,
+  onlyOrgName,
+  orgScopeSize,
   placeTile,
+  ROW_PITCH,
   readingOrder,
+  rowAt,
   settleTiles,
   shiftTile,
   type TileInput,
@@ -17,6 +26,8 @@ import {
   tileRunInput,
   toTileInputs,
   undoTiles,
+  viewHeight,
+  viewportSize,
 } from "./board_model";
 
 const layout = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
@@ -153,11 +164,103 @@ describe("board_model", () => {
     );
     expect(
       artifactBlockReason(unlockedShared, { sharedBoard: false, reportBoard: true }),
-    ).toContain("定格快照");
+    ).toContain("固定不变");
     expect(
       artifactBlockReason(unlockedShared, { sharedBoard: true, reportBoard: false }),
     ).toBeNull();
   });
+});
+
+describe("看板行高", () => {
+  const framed = `minmax(${ROW_PITCH}px, auto)`;
+
+  test("只有文字的行随内容收缩，与视图同处的行保持固定高度", () => {
+    expect(
+      boardRowTracks([
+        { kind: "markdown", layout: layout(0, 0, 12, 2) },
+        { kind: "artifact", layout: layout(0, 2, 6, 2) },
+        { kind: "markdown", layout: layout(6, 2, 6, 3) },
+      ]),
+    ).toBe(["auto", "auto", framed, framed, "auto"].join(" "));
+    expect(boardRowTracks([])).toBe("");
+  });
+
+  test("拖动落点按实际行高换算，超出最后一行时按标准行高继续", () => {
+    const tracks = [80, 0, 52, 52];
+    expect([0, 79, 80, 131, 132, 183].map((y) => rowAt(y, tracks))).toEqual([0, 0, 2, 2, 3, 3]);
+    expect([184, 184 + ROW_PITCH].map((y) => rowAt(y, tracks))).toEqual([4, 5]);
+    expect(rowAt(-10, tracks)).toBe(0);
+  });
+});
+
+test("视图高度只由自己的行数决定；手机上窄视图沿用，宽视图给足换行的空间", () => {
+  // Four rows less the gutter that `boardRowTracks` counts into the last one.
+  expect(viewHeight({ h: 4 })).toBe(4 * ROW_PITCH - 20);
+  expect(narrowViewHeight({ w: 3, h: 4 })).toBe(viewHeight({ h: 4 }));
+  expect(narrowViewHeight({ w: 12, h: 4 })).toBeGreaterThan(viewHeight({ h: 4 }));
+  expect(narrowViewHeight({ w: 3, h: 12 })).toBe(narrowViewHeight({ w: 12, h: 12 }));
+});
+
+test("拖到页面上下边缘才滚动，越靠边越快，出了边缘不再加速", () => {
+  const speed = (y: number) => edgeSpeed(y, 100, 900);
+  expect(speed(500)).toBe(0);
+  expect(speed(870)).toBeGreaterThan(0);
+  expect(speed(890)).toBeGreaterThan(speed(870));
+  expect(speed(2000)).toBe(speed(900));
+  expect(speed(110)).toBe(-speed(890));
+});
+
+test("只选一个组织或部门时给出名称，其余交给数量", () => {
+  const departments: Parameters<typeof onlyOrgName>[1] = [
+    {
+      department_id: "d1",
+      department_name: "数据分析",
+      department_id_path: "/d1",
+      organization: "产品与技术事业部",
+      parent_id: null,
+    },
+  ];
+  const scoped = (scope: { organizations?: string[]; department_ids?: string[] }) =>
+    onlyOrgName({ kind: "scoped", ...scope }, departments);
+  expect(scoped({ organizations: ["企业职能中心"] })).toBe("企业职能中心");
+  expect(scoped({ department_ids: ["d1"] })).toBe("数据分析");
+  expect(scoped({ department_ids: ["unknown"] })).toBeNull();
+  expect(scoped({ organizations: ["甲", "乙"] })).toBeNull();
+  expect(onlyOrgName(null)).toBeNull();
+});
+
+test("更新提示写明变的是口径还是数据", () => {
+  const view = (logic: string, vintage: string) =>
+    ({
+      artifact: { drift: { logic: { status: logic }, vintage: { status: vintage } } },
+    }) as Parameters<typeof driftedParts>[0][number];
+  expect(driftedParts([view("drifted", "current")])).toBe("口径");
+  expect(driftedParts([view("following", "drifted")])).toBe("数据");
+  expect(driftedParts([view("drifted", "current"), view("current", "drifted")])).toBe("口径和数据");
+});
+
+test("筛选数量按条件计，未选任何组织不算一个条件", () => {
+  const org = { kind: "scoped" as const, organizations: ["a"], department_ids: ["b", "c"] };
+  expect(orgScopeSize(null)).toBe(0);
+  expect(orgScopeSize({ kind: "scoped" })).toBe(0);
+  expect(orgScopeSize(org)).toBe(3);
+  expect(viewportSize(EMPTY_VIEWPORT)).toBe(0);
+  expect(viewportSize({ ...EMPTY_VIEWPORT, org: { kind: "scoped" } })).toBe(0);
+  expect(viewportSize({ org, month: "2026-10", compare: "yoy", latest: true })).toBe(4);
+});
+
+test("待升级的只有可用且已变化的视图", () => {
+  const view = (id: string, available: boolean, has_drift: boolean) =>
+    ({ id, kind: "artifact", available, has_drift, layout: layout(0, 0, 6, 2) }) as BoardTileView;
+  const text = { id: "t", kind: "markdown", markdown_text: "", layout: layout(0, 2, 6, 2) };
+  expect(
+    driftedTiles([
+      view("a", true, true),
+      view("b", true, false),
+      view("c", false, true),
+      text as BoardTileView,
+    ]).map(({ id }) => id),
+  ).toEqual(["a"]);
 });
 
 describe("看板压实网格", () => {
@@ -418,7 +521,7 @@ test("批量升级提示区分全部成功、部分失败与全部失败，并�
     }),
   ).toEqual({
     type: "warning",
-    title: "已升级 2 张视图（其中 1 张已复制为独立副本后升级，原视图不受影响），1 张未能升级",
+    title: "已升级 2 张视图（其中 1 张先复制再升级，原视图不变），1 张未能升级",
     description: "离职率：升级后的卡片无法运行",
   });
   expect(

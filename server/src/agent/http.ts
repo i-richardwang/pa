@@ -1,17 +1,21 @@
-import type { AgentEvent } from "../protocol/agent.ts";
+import type { AgentStreamEvent } from "../protocol/agent.ts";
 
-/** One `text/event-stream` frame; the event name mirrors `type` for `EventSource` listeners. */
-export function formatSseEvent(event: AgentEvent): string {
-  return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+/**
+ * One `text/event-stream` frame. The event name mirrors `type` for `EventSource` listeners, and the
+ * id is what they send back as `Last-Event-ID`.
+ */
+export function formatSseEvent({ seq, ...event }: AgentStreamEvent): string {
+  const id = seq === undefined ? "" : `id: ${seq}\n`;
+  return `${id}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
 /**
  * Streams agent events as SSE. `events` runs under a signal that aborts with `upstream` or when the
  * client drops the response body. A generator cannot be closed while a step of it is pending, so
- * the abort must come first: it ends that step, and the turn then persists what it produced.
+ * the abort must come first: it ends that step.
  */
 export function streamAgentResponse(
-  events: (signal: AbortSignal) => AsyncIterable<AgentEvent>,
+  events: (signal: AbortSignal) => AsyncIterable<AgentStreamEvent>,
   upstream?: AbortSignal,
 ): Response {
   const dropped = new AbortController();

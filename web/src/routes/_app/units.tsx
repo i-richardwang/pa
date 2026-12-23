@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useMemo } from "react";
 import { isUnitsTab, type UnitsNavigation, UnitsPage, type UnitsTab } from "#/features/units";
@@ -13,44 +14,43 @@ import {
 type UnitsSearch = { term?: string; tab?: UnitsTab };
 
 export const Route = createFileRoute("/_app/units")({
-  validateSearch: (search: Record<string, unknown>): UnitsSearch =>
-    isUnitsTab(search.tab) && search.tab !== "certified"
-      ? {
-          tab: search.tab,
-          ...(search.tab === "terms" && typeof search.term === "string" && { term: search.term }),
-        }
-      : {},
-  loaderDeps: ({ search }) => ({ tab: search.tab ?? ("certified" as const) }),
-  loader: async ({ context: { queryClient }, deps }) => {
-    if (deps.tab === "artifacts") await queryClient.prefetchQuery(artifactsQueryOptions);
-    else if (deps.tab === "sources") await queryClient.prefetchQuery(workspaceQueryOptions);
-    else if (deps.tab === "personal") {
-      await Promise.all([
-        queryClient.prefetchQuery(personalMetricsQueryOptions),
-        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
-      ]);
-    } else if (deps.tab === "terms") {
-      await Promise.all([
-        queryClient.prefetchQuery(visibleTermsQueryOptions),
-        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
-        queryClient.prefetchQuery(workspaceQueryOptions),
-      ]);
-    } else if (deps.tab === "views") {
-      await Promise.all([
-        queryClient.prefetchQuery(officialViewsQueryOptions),
-        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
-        queryClient.prefetchQuery(workspaceQueryOptions),
-      ]);
-    } else {
-      await Promise.all([
-        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
-        queryClient.prefetchQuery(workspaceQueryOptions),
-      ]);
-    }
+  // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
+  validateSearch: (search: Record<string, unknown>): UnitsSearch => {
+    const tab = isUnitsTab(search.tab) && search.tab !== "certified" ? search.tab : undefined;
+    return {
+      tab,
+      term: tab === "terms" && typeof search.term === "string" ? search.term : undefined,
+    };
   },
-  head: () => ({ meta: [{ title: "指标字典 · PA 人员分析" }] }),
+  loaderDeps: ({ search }) => ({ tab: search.tab ?? ("certified" as const), term: search.term }),
+  loader: async ({ context: { queryClient }, deps }) => {
+    const loaded = prefetchTab(queryClient, deps.tab);
+    // In the browser a tab opens at once and shows its own progress; the server sends it filled in,
+    // and the page of a term needs the term's name for its title.
+    if (typeof document === "undefined" || deps.term) await loaded;
+    const terms = deps.term && queryClient.getQueryData(visibleTermsQueryOptions.queryKey);
+    return { term: terms ? terms.find((term) => term.id === deps.term)?.name : undefined };
+  },
+  head: ({ loaderData }) => ({
+    meta: [{ title: [loaderData?.term, "指标字典", "PA 人员分析"].filter(Boolean).join(" · ") }],
+  }),
   component: UnitsRoute,
 });
+
+/** Asks for everything the list of a tab and the details behind it read. */
+async function prefetchTab(client: QueryClient, tab: UnitsTab): Promise<void> {
+  const units = () => client.prefetchQuery(certifiedUnitsQueryOptions);
+  const sources = () => client.prefetchQuery(workspaceQueryOptions);
+  const reads: Record<UnitsTab, () => Promise<void>[]> = {
+    views: () => [client.prefetchQuery(officialViewsQueryOptions), units(), sources()],
+    certified: () => [units(), sources()],
+    personal: () => [client.prefetchQuery(personalMetricsQueryOptions), units()],
+    artifacts: () => [client.prefetchQuery(artifactsQueryOptions)],
+    terms: () => [client.prefetchQuery(visibleTermsQueryOptions), units(), sources()],
+    sources: () => [sources()],
+  };
+  await Promise.all(reads[tab]());
+}
 
 function UnitsRoute(): ReactElement {
   const { tab, term } = Route.useSearch();
@@ -63,6 +63,7 @@ function UnitsRoute(): ReactElement {
         void navigate({ to: "/studio", search: { metrics: unitIds.join(",") } }),
       forkUnit: (fork) => void navigate({ to: "/studio", search: { fork } }),
       openArtifact: (artifact) => void navigate({ to: "/studio", search: { artifact } }),
+      openStudio: () => void navigate({ to: "/studio", search: {} }),
       openBoard: (boardId) =>
         void navigate({ to: "/boards/$boardId", params: { boardId }, search: {} }),
     }),

@@ -1,5 +1,5 @@
-import { KernelError } from "@pa/kernel";
 import {
+  type AttributionPayload,
   type BaselineComparison,
   type CrystalBoxPayload,
   type CsvExportResult,
@@ -9,6 +9,7 @@ import {
   ViewSpecSchema,
 } from "@pa/kernel/protocol";
 import type {
+  AgentProposal,
   AgentSessionRecord,
   AgentSessionView,
   ArtifactView,
@@ -24,7 +25,9 @@ import {
   artifactRunInput,
   crystallizeInput,
   cardDimensionValuesInput,
+  explainInput,
   inspectRecordsInput,
+  KernelError,
   rerunCardInput,
   saveArtifactInput,
   upgradeTarget,
@@ -138,6 +141,12 @@ export const compareBaselineFn = createServerFn({ method: "POST" })
     const { runtime, principal, envelope } = await access();
     return wire(await runtime.kernel.queries.compareBaseline(principal, data, envelope));
   });
+export const explainCardFn = createServerFn({ method: "POST" })
+  .validator(validate(explainInput.pick({ run_id: true, measure: true })))
+  .handler(async ({ data }): Promise<Wire<AttributionPayload>> => {
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.kernel.attributions.explain(principal, data, envelope));
+  });
 
 /** Real-name records behind one cell: served to the authorized console only, never to an agent. */
 export const inspectRecordsFn = createServerFn({ method: "POST" })
@@ -223,9 +232,26 @@ export const deleteAgentSessionFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal } = await access();
-    if (!runtime.agent?.deleteSession(principal, data.id))
+    if (!(await runtime.agent?.deleteSession(principal, data.id)))
       throw new NotFoundError("会话不存在或已删除");
     return { ok: true };
+  });
+
+/** Carries out a write the agent proposed, with the user's revisions, as the user. */
+export const executeAgentProposalFn = createServerFn({ method: "POST" })
+  .validator(validate(byId.extend({ overrides: z.record(z.string(), z.unknown()).optional() })))
+  .handler(async ({ data }): Promise<Wire<AgentProposal>> => {
+    const { runtime, principal, envelope } = await access();
+    if (!runtime.agent) throw new NotFoundError("提案不存在或已删除");
+    return wire(await runtime.agent.executeProposal(principal, data.id, data.overrides, envelope));
+  });
+
+export const dismissAgentProposalFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }): Promise<Wire<AgentProposal>> => {
+    const { runtime, principal } = await access();
+    if (!runtime.agent) throw new NotFoundError("提案不存在或已删除");
+    return wire(runtime.agent.dismissProposal(principal, data.id));
   });
 
 export const archivePersonalMetricFn = createServerFn({ method: "POST" })

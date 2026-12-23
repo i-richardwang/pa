@@ -1,6 +1,6 @@
 import type { ArtifactDrift } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
-import { Button } from "#/ui/index";
+import { Button, Hint } from "#/ui/index";
 import { driftTargets } from "./drift";
 
 export type UpgradeTarget = "logic" | "vintage" | "both";
@@ -13,6 +13,7 @@ export function DriftUpgradeActions({
   onUpgrade,
 }: {
   drift: ArtifactDrift;
+  /** What else the upgrade touches. */
   note: string;
   /** The upgrade in flight. */
   pending: UpgradeTarget | null;
@@ -20,22 +21,25 @@ export function DriftUpgradeActions({
 }): ReactElement | null {
   const { logic, vintage } = driftTargets(drift);
   if (!logic && !vintage) return null;
-  const action = (target: UpgradeTarget, label: string) => (
+  const both = logic && vintage;
+  const action = (target: UpgradeTarget, label: string, main: boolean) => (
     <Button
       disabled={pending !== null}
       loading={pending === target}
       onClick={() => onUpgrade(target)}
-      variant={target === "both" ? "primary" : "secondary"}
+      variant={main ? "primary" : "tertiary"}
     >
       {label}
     </Button>
   );
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <p className="mr-auto text-2xs text-secondary">{note}</p>
-      {logic ? action("logic", "升级逻辑") : null}
-      {vintage ? action("vintage", "升级数据") : null}
-      {logic && vintage ? action("both", "全部升级") : null}
+    <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+      <Hint className="mr-auto text-pretty">{note}</Hint>
+      <div className="flex items-center gap-1.5">
+        {logic ? action("logic", both ? "只升级口径" : "升级口径", !both) : null}
+        {vintage ? action("vintage", both ? "只升级数据" : "升级数据", !both) : null}
+        {both ? action("both", "全部升级", true) : null}
+      </div>
     </div>
   );
 }

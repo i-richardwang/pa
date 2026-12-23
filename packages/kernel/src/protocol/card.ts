@@ -8,7 +8,7 @@ import {
   ParamDefSchema,
   type ParamDef,
 } from "./schema_primitives.ts";
-import { ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
+import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
 import { z } from "zod";
 import { HybridUnitSchema } from "./hybrid_shape.ts";
 import { DiffSummarySchema, type DiffSummary } from "./diff.ts";
@@ -109,12 +109,12 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
   const params = Object.keys(handoff.params).length ? JSON.stringify(handoff.params) : "无";
   return [
     "请基于这张 PA 分析卡片继续调整分析结构：",
-    `- 卡片：《${handoff.title}》（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} v${handoff.unit_version}）`,
+    `- 卡片：「${handoff.title}」（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} ${versionLabel({ unit_id: handoff.unit_id, version: handoff.unit_version })}）`,
     `- run_id：${handoff.run_id}`,
     `- 观察时钟：${JSON.stringify(handoff.clock)}`,
     ...(handoff.org_scope ? [`- 组织范围 org_scope：${JSON.stringify(handoff.org_scope)}`] : []),
     `- 参数：${params}`,
-    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
+    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请用 query 的 recipe 提交配方；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
   ].join("\n");
 }
 
@@ -328,7 +328,7 @@ export interface CardSourceMeta {
 }
 
 /** What a card's query controls may offer, derived from the sources its viewer can read. */
-interface CardContext {
+export interface CardContext {
   dimensions: CrystalDimensionOption[];
   /** Organization levels from coarse to fine; grouping by one can drill into the next. */
   org_hierarchy: readonly string[];
@@ -441,3 +441,22 @@ export const CardHostContextSchema: z.ZodType<CardHostContext> = z.strictObject(
   org_directory: KernelOrgDirectoryViewSchema,
   available_metrics: z.array(z.strictObject({ id: z.string(), title: z.string() })),
 });
+
+/** Grouping columns a card ran with: its view's, or a certified metric's dimensions parameter. */
+export function activeGroupBy(payload: CrystalBoxPayload): string[] {
+  if (payload.view_spec.group_by !== undefined) return [...payload.view_spec.group_by];
+  const param = payload.param_defs.find((p) => p.type === "dimensions");
+  const raw = param && (payload.params[param.name] ?? param.default);
+  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === "string");
+  return payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+}
+
+/**
+ * Whether the card's grouping can be edited. A single metric takes another grouping only through
+ * its dimensions parameter; without one its grouping is part of its definition.
+ */
+export function regroupable(payload: CrystalBoxPayload): boolean {
+  return (
+    payload.view_spec.metrics.length > 1 || payload.param_defs.some((p) => p.type === "dimensions")
+  );
+}

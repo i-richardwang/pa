@@ -1,12 +1,18 @@
 import {
+  type AttributionPayload,
+  type CardPayload,
   type CheckedGraph,
   type CrystalBoxPayload,
+  isAttributionId,
+  KernelError,
   suppressionSubsumes,
   typeCheck,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
+import { formatAttributionForAgent, formatQueryForAgent } from "./agent_format.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
+import { visibleSources } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { KernelRunRecord } from "./records.ts";
@@ -56,11 +62,12 @@ export class CardAccess {
 
   /**
    * The context `principal` reads `run`'s view in: the run's own publication when
-   * `allowHistorical`, else the live one, with the units of the shared view the run came from.
+   * `allowHistorical`, else the live one, with the units of the shared view the run came from or
+   * the recipe it computed.
    */
   async contextOf(
     principal: Principal,
-    run: Pick<KernelRunRecord, "publication_version" | "governance">,
+    run: Pick<KernelRunRecord, "publication_version" | "governance" | "recipe">,
     current: KernelPackage,
     { allowHistorical = true, fallbackToCurrent = false } = {},
   ): Promise<RequestContext> {
@@ -70,7 +77,7 @@ export class CardAccess {
       ? await this.publicationOf(run.publication_version, current, fallbackToCurrent)
       : current;
     return {
-      ...this.contexts.on(principal, pkg, current, { artifact }),
+      ...this.contexts.on(principal, pkg, current, { artifact, recipe: run.recipe }),
       ...(artifactId && { artifactId }),
     };
   }
@@ -164,6 +171,56 @@ export class CardAccess {
     return { run, ctx, checked: check.checked };
   }
 
+  /**
+   * One of the caller's attributions as far as they may still read it. Whatever it explains must
+   * still be covered, or it is refused as a whole; a dimension is judged on its own runs and leaves
+   * alone, counted in `redacted_dimensions`. A dimension that never ran shows only its name, which
+   * needs its column to still be visible.
+   */
+  async openAttribution(
+    principal: Principal,
+    id: string,
+    given?: RequestContext,
+  ): Promise<AttributionPayload> {
+    const { payload, members } = this.store.getAttribution(principal, id);
+    const live = given ?? (await this.contexts.live(principal));
+    const admit = (runId: string) =>
+      this.admit(principal, this.store.getRun(principal, runId), live.pkg, true);
+    const runsOf = new Map<string, string[]>();
+    for (const { dimension, run_id } of members)
+      if (dimension === null) await admit(run_id);
+      else runsOf.set(dimension, [...(runsOf.get(dimension) ?? []), run_id]);
+    const columns = new Set(visibleSources(live).flatMap((s) => s.columns.map((c) => c.name)));
+    const readable = async ({ key, status }: { key: string; status?: string }) => {
+      if (!columns.has(key)) return false;
+      const runs = runsOf.get(key) ?? [];
+      if (!runs.length && (status === "explained" || status === "protected")) return false;
+      try {
+        for (const run of runs) await admit(run);
+        return true;
+      } catch (error) {
+        if (error instanceof KernelError || error instanceof KernelRequestError) return false;
+        throw error;
+      }
+    };
+    const kept = async <T extends { key: string }>(entries: T[]) => {
+      const verdicts = await Promise.all(entries.map(readable));
+      return entries.filter((_, i) => verdicts[i]);
+    };
+    const [dimensions, unexplored] = [
+      await kept(payload.dimensions),
+      await kept(payload.unexplored),
+    ];
+    const redacted =
+      payload.dimensions.length + payload.unexplored.length - dimensions.length - unexplored.length;
+    return {
+      ...payload,
+      dimensions,
+      unexplored,
+      ...(redacted && { redacted_dimensions: redacted }),
+    };
+  }
+
   /** The verified payload of one of the caller's cards, and whether newer data is published. */
   async resolveCard(
     principal: Principal,
@@ -178,14 +235,37 @@ export class CardAccess {
     return (await this.resolveCard(principal, cardId)).payload;
   }
 
-  /** What a conversation may still show: every card and recorded scope judged in one context. */
+  /**
+   * What a conversation may still show: every card and recorded scope judged in one context. It
+   * serves one request and is then dropped, since it resolves each card only once. An attribution
+   * that lost a dimension is refused as a whole here, because the prose around it may speak of it.
+   */
   async agentContext(principal: Principal) {
     const live = await this.contexts.live(principal);
     const viewer = live.viewerFor(WHOLE_GRANT);
+    const cards = new Map<string, Promise<{ payload: CardPayload; stale: boolean }>>();
+    const attribution = async (id: string) => {
+      const payload = await this.openAttribution(principal, id, live);
+      if (payload.redacted_dimensions) throw kernelErrors.forbidden(REVOKED);
+      return { payload, stale: payload.publication_version !== live.pkg.manifest.vintage };
+    };
     return {
       viewer,
       covers: (recorded: unknown) => viewerCovers(viewer, recorded),
-      resolveCard: (cardId: string) => this.resolveCard(principal, cardId, live),
+      resolveCard: (cardId: string) => {
+        const card =
+          cards.get(cardId) ??
+          (isAttributionId(cardId)
+            ? attribution(cardId)
+            : this.resolveCard(principal, cardId, live));
+        cards.set(cardId, card);
+        return card;
+      },
+      /** A card as the model saw it. */
+      modelView: (payload: CrystalBoxPayload) => formatQueryForAgent(payload),
+      attributionView: (payload: AttributionPayload) => formatAttributionForAgent(payload),
+      /** The sources the caller reads, which decide what a card admits next. */
+      sources: () => visibleSources(live),
     };
   }
 }

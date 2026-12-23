@@ -3,6 +3,7 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 import {
   DIALOG_BACKDROP_CLASS,
+  OVERLAY_FOOTER_CLASS,
   dialogPopupVariants,
   dialogViewportVariants,
 } from "#/ui/primitives/dialog";
@@ -27,7 +28,7 @@ export function AlertDialogPopup({
         data-slot="alert-dialog-viewport"
       >
         <AlertDialogPrimitive.Popup
-          className={cn(dialogPopupVariants({ variant: "form" }), "max-w-md", className)}
+          className={cn(dialogPopupVariants({ variant: "form" }), "max-w-[400px]", className)}
           data-slot="alert-dialog-popup"
           {...props}
         />
@@ -42,7 +43,7 @@ export function AlertDialogHeader({
 }: React.ComponentProps<"div">): React.ReactElement {
   return (
     <div
-      className={cn("flex flex-col gap-2 p-6 text-left", className)}
+      className={cn("flex flex-col gap-1.5 px-6 pt-5 pb-4 text-left", className)}
       data-slot="alert-dialog-header"
       {...props}
     />
@@ -55,7 +56,7 @@ export function AlertDialogFooter({
 }: React.ComponentProps<"div">): React.ReactElement {
   return (
     <div
-      className={cn("flex flex-col-reverse gap-2 px-6 py-4 sm:flex-row sm:justify-end", className)}
+      className={cn(OVERLAY_FOOTER_CLASS, className)}
       data-slot="alert-dialog-footer"
       {...props}
     />
@@ -68,7 +69,7 @@ export function AlertDialogTitle({
 }: AlertDialogPrimitive.Title.Props): React.ReactElement {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("font-medium text-lg leading-none", className)}
+      className={cn("font-medium text-sm leading-5", className)}
       data-slot="alert-dialog-title"
       {...props}
     />
@@ -81,7 +82,7 @@ export function AlertDialogDescription({
 }: AlertDialogPrimitive.Description.Props): React.ReactElement {
   return (
     <AlertDialogPrimitive.Description
-      className={cn("text-secondary text-xs", className)}
+      className={cn("text-secondary text-xs leading-5", className)}
       data-slot="alert-dialog-description"
       {...props}
     />

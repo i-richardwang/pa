@@ -1,5 +1,16 @@
-import { setTimeout as delay } from "node:timers/promises";
-import { z } from "zod";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import {
+  APICallError,
+  InvalidResponseDataError,
+  JSONParseError,
+  jsonSchema,
+  type ModelMessage,
+  RetryError,
+  streamText,
+  type ToolSet,
+  tool,
+  TypeValidationError,
+} from "ai";
 
 export interface ProviderTool {
   name: string;
@@ -25,10 +36,15 @@ export interface ProviderRequest {
   tools: readonly ProviderTool[];
 }
 
-/** Text streams as it arrives; each tool call is emitted once, complete, after the text. */
+/**
+ * Reasoning and text stream as they arrive; each tool call is emitted once, complete, after them.
+ * `truncated` ends a step the model could not finish within its output limit.
+ */
 export type ProviderEvent =
+  | { type: "reasoning_delta"; delta: string }
   | { type: "text_delta"; delta: string }
-  | { type: "tool_call"; call: ProviderToolCall };
+  | { type: "tool_call"; call: ProviderToolCall }
+  | { type: "truncated" };
 
 /** A chat model the built-in agent drives; one call streams one assistant step. */
 export interface AgentModelProvider {
@@ -65,196 +81,156 @@ export interface OpenAiProviderConfig {
 }
 
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
+/** Names the provider in the SDK; its camel case form keys `providerOptions`. */
+const PROVIDER_NAME = "agent";
 
-/** Payloads of a `text/event-stream` body; comments and non-data fields are skipped. */
-async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let data: string[] = [];
-  let finished = false;
-  try {
-    while (!finished) {
-      const chunk = await reader.read();
-      finished = chunk.done;
-      buffer += finished ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = finished ? "" : (lines.pop() ?? "");
-      for (const raw of lines) {
-        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-        if (line === "") {
-          if (data.length) yield data.join("\n");
-          data = [];
-        } else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
-      }
-    }
-    if (data.length) yield data.join("\n");
-  } finally {
-    // An early exit leaves the response body open; cancelling releases the connection.
-    if (!finished) await reader.cancel().catch(() => undefined);
-  }
-}
-
-const toolCallDeltaSchema = z.object({
-  index: z.number().int().min(0),
-  id: z.string().nullable().optional(),
-  function: z
-    .object({
-      name: z.string().nullable().optional(),
-      arguments: z.string().nullable().optional(),
-    })
-    .nullable()
-    .optional(),
-});
-
-const chatChunkSchema = z.object({
-  error: z.object({ message: z.string().nullable().optional() }).nullable().optional(),
-  choices: z
-    .array(
-      z.object({
-        finish_reason: z.string().nullable().optional(),
-        delta: z
-          .object({
-            content: z.string().nullable().optional(),
-            tool_calls: z.array(toolCallDeltaSchema).nullable().optional(),
-          })
-          .nullable()
-          .optional(),
-      }),
-    )
-    .nullable()
-    .optional(),
-});
-
-type ChatChunk = z.infer<typeof chatChunkSchema>;
-
-function wireMessage(message: ProviderMessage): Record<string, unknown> {
-  if (message.role === "assistant" && message.tool_calls?.length)
+function modelMessage(
+  message: ProviderMessage,
+  toolNames: ReadonlyMap<string, string>,
+): ModelMessage {
+  if (message.role === "tool")
     return {
-      role: "assistant",
-      content: message.content || null,
-      tool_calls: message.tool_calls.map((call) => ({
-        id: call.id,
-        type: "function",
-        function: { name: call.name, arguments: call.arguments },
-      })),
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: message.tool_call_id,
+          toolName: toolNames.get(message.tool_call_id) ?? "",
+          output: { type: "text", value: message.content },
+        },
+      ],
     };
-  return message.role === "tool"
-    ? { role: "tool", tool_call_id: message.tool_call_id, content: message.content }
-    : { role: message.role, content: message.content };
+  if (message.role !== "assistant" || !message.tool_calls?.length)
+    return { role: message.role, content: message.content };
+  return {
+    role: "assistant",
+    content: [
+      ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+      ...message.tool_calls.map((call) => ({
+        type: "tool-call" as const,
+        toolCallId: call.id,
+        toolName: call.name,
+        // Sent as the model wrote it; the SDK quotes text that is not JSON.
+        input: call.arguments.trim() || "{}",
+      })),
+    ],
+  };
 }
 
-/** OpenAI-compatible `/chat/completions` client streaming with `stream: true`. */
+/** Tools without `execute`: the SDK reports their calls and the agent's own loop runs them. */
+const toolSet = (tools: readonly ProviderTool[]): ToolSet =>
+  Object.fromEntries(
+    tools.map(({ name, description, parameters }) => [
+      name,
+      tool({ description, inputSchema: jsonSchema(parameters) }),
+    ]),
+  );
+
+/**
+ * Arguments of a call as the model wrote them. A gateway that streams none of their text delivers
+ * them only as the SDK's parsed input, where an empty object may also stand for nothing written.
+ */
+export function callArguments(written: string | undefined, input: unknown): string {
+  if (written !== undefined) return written;
+  if (typeof input === "string") return input;
+  return input && typeof input === "object" && Object.keys(input).length > 0
+    ? JSON.stringify(input)
+    : "";
+}
+
+const excerpt = (text: string | undefined) => text?.slice(0, 500);
+
+const UNAVAILABLE = "AI 服务暂时不可用，请稍后重试";
+const UNREADABLE = "AI 服务返回的内容无法识别";
+
+function providerError(error: unknown): AgentProviderError {
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  // A connection lost under an accepted response surfaces as a failed call of a successful status.
+  const accepted =
+    APICallError.isInstance(cause) && cause.statusCode !== undefined && cause.statusCode < 400;
+  if (InvalidResponseDataError.isInstance(cause) || accepted)
+    return new AgentProviderError("STREAM_TRUNCATED", "回答中途断开了", excerpt(cause.message));
+  if (JSONParseError.isInstance(cause))
+    return new AgentProviderError("PROVIDER_PROTOCOL_ERROR", UNREADABLE, excerpt(cause.text));
+  if (TypeValidationError.isInstance(cause))
+    return new AgentProviderError(
+      "PROVIDER_PROTOCOL_ERROR",
+      UNREADABLE,
+      excerpt(JSON.stringify(cause.value)),
+    );
+  if (APICallError.isInstance(cause))
+    return new AgentProviderError(
+      "PROVIDER_HTTP_ERROR",
+      UNAVAILABLE,
+      excerpt(`HTTP ${cause.statusCode ?? "—"} ${cause.responseBody ?? cause.message}`),
+    );
+  return new AgentProviderError(
+    "PROVIDER_HTTP_ERROR",
+    UNAVAILABLE,
+    excerpt(cause instanceof Error ? cause.message : String(cause)),
+  );
+}
+
+/** Streams one assistant step from an OpenAI-compatible `/chat/completions` endpoint. */
 export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): AgentModelProvider {
-  const send = config.fetch ?? fetch;
+  const model = createOpenAICompatible({
+    name: PROVIDER_NAME,
+    baseURL: config.baseUrl,
+    apiKey: config.apiKey,
+    ...(config.fetch && { fetch: config.fetch }),
+  }).chatModel(config.model);
   return {
     async *streamTurn(request, signal) {
       const timeout = AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-      const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      const timedOut = () => timeout.aborted && !signal?.aborted;
+      const toolNames = new Map(
+        request.messages.flatMap((m) =>
+          m.role === "assistant" ? (m.tool_calls ?? []).map((c) => [c.id, c.name] as const) : [],
+        ),
+      );
+      const { fullStream } = streamText({
+        model,
+        messages: request.messages.map((m) => modelMessage(m, toolNames)),
+        allowSystemInMessages: true,
+        ...(request.tools.length > 0 && { tools: toolSet(request.tools) }),
+        maxRetries: 2,
+        abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        // Failures reach the caller through the stream; the default handler would log them as well.
+        onError: () => {},
+        ...(config.reasoningEffort !== undefined && {
+          providerOptions: { [PROVIDER_NAME]: { reasoningEffort: config.reasoningEffort } },
+        }),
+      });
+      const written = new Map<string, string>();
+      const calls: ProviderToolCall[] = [];
+      // A failure arrives as a part, or is thrown when the connection drops under the response.
       try {
-        let response: Response;
-        for (let attempt = 0; ; attempt++) {
-          response = await send(`${config.baseUrl}/chat/completions`, {
-            method: "POST",
-            signal: abort,
-            headers: {
-              authorization: `Bearer ${config.apiKey}`,
-              "content-type": "application/json",
-              accept: "text/event-stream",
-            },
-            body: JSON.stringify({
-              model: config.model,
-              stream: true,
-              messages: request.messages.map(wireMessage),
-              ...(request.tools.length > 0 && {
-                tools: request.tools.map((tool) => ({
-                  type: "function",
-                  function: {
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: tool.parameters,
-                  },
-                })),
-              }),
-              ...(config.reasoningEffort !== undefined && {
-                reasoning_effort: config.reasoningEffort,
-              }),
-            }),
-          });
-          if (![429, 502, 503, 504].includes(response.status) || attempt >= 2) break;
-          await response.body?.cancel();
-          await delay(200 * 2 ** attempt, undefined, { signal: abort });
-        }
-        if (!response.ok || !response.body)
-          throw new AgentProviderError(
-            "PROVIDER_HTTP_ERROR",
-            `模型服务暂时不可用（HTTP ${response.status}）`,
-            (await response.text().catch(() => "")).slice(0, 500),
-          );
-        const calls = new Map<number, ProviderToolCall>();
-        let completed = false,
-          truncated = false;
-        for await (const data of sseData(response.body)) {
-          if (data === "[DONE]") {
-            completed = true;
-            break;
-          }
-          let raw: unknown;
-          try {
-            raw = JSON.parse(data);
-          } catch {
-            throw new AgentProviderError(
-              "PROVIDER_PROTOCOL_ERROR",
-              "模型服务返回了无法解析的流式数据",
-              data.slice(0, 500),
-            );
-          }
-          const parsedChunk = chatChunkSchema.safeParse(raw);
-          if (!parsedChunk.success)
-            throw new AgentProviderError(
-              "PROVIDER_PROTOCOL_ERROR",
-              "模型服务返回了不符合协议格式的流式数据",
-              data.slice(0, 500),
-            );
-          const chunk: ChatChunk = parsedChunk.data;
-          if (chunk.error)
-            throw new AgentProviderError(
-              "PROVIDER_HTTP_ERROR",
-              "模型服务在生成过程中返回错误",
-              chunk.error.message?.slice(0, 500),
-            );
-          const choice = chunk.choices?.[0];
-          if (choice?.finish_reason === "length") truncated = true;
-          if (choice?.finish_reason !== undefined && choice.finish_reason !== null)
-            completed = true;
-          const delta = choice?.delta;
-          if (delta?.content) yield { type: "text_delta", delta: delta.content };
-          for (const part of delta?.tool_calls ?? []) {
-            const call = calls.get(part.index) ?? { id: "", name: "", arguments: "" };
-            calls.set(part.index, {
-              id: part.id || call.id,
-              name: call.name + (part.function?.name ?? ""),
-              arguments: call.arguments + (part.function?.arguments ?? ""),
+        for await (const part of fullStream) {
+          if (part.type === "text-delta") {
+            if (part.text) yield { type: "text_delta", delta: part.text };
+          } else if (part.type === "reasoning-delta") {
+            if (part.text) yield { type: "reasoning_delta", delta: part.text };
+          } else if (part.type === "tool-input-delta")
+            written.set(part.id, (written.get(part.id) ?? "") + part.delta);
+          else if (part.type === "tool-call")
+            calls.push({
+              id: part.toolCallId,
+              name: part.toolName,
+              arguments: callArguments(written.get(part.toolCallId), part.input),
             });
+          else if (part.type === "error") throw part.error;
+          else if (part.type === "abort") throw part.reason;
+          else if (part.type === "finish" && part.finishReason === "length") {
+            yield { type: "truncated" };
+            return;
           }
         }
-        if (!completed && !signal?.aborted) {
-          if (timedOut())
-            throw new AgentProviderError("PROVIDER_TIMEOUT", "模型服务响应超时，请稍后重试");
-          throw new AgentProviderError("STREAM_TRUNCATED", "模型响应流意外中断，请重试");
-        }
-        if (truncated) {
-          yield { type: "text_delta", delta: "\n\n（已达到模型输出长度上限，回复被截断。）" };
-          return;
-        }
-        for (const [index, call] of [...calls].sort(([a], [b]) => a - b))
-          yield { type: "tool_call", call: { ...call, id: call.id || `call_${index}` } };
       } catch (error) {
-        if (timedOut())
-          throw new AgentProviderError("PROVIDER_TIMEOUT", "模型服务响应超时，请稍后重试");
-        throw error;
+        signal?.throwIfAborted();
+        throw timeout.aborted
+          ? new AgentProviderError("PROVIDER_TIMEOUT", "AI 服务响应超时，请稍后重试")
+          : providerError(error);
       }
+      for (const call of calls) yield { type: "tool_call", call };
     },
   };
 }

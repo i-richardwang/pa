@@ -71,6 +71,7 @@ import {
   runIdInput,
   type UpgradeTarget,
 } from "./inputs.ts";
+import { compileRecipe } from "./metric_definition.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
   baselineView,
@@ -84,11 +85,11 @@ import {
   viewDerivedDiff,
 } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
-import type { RequestContext, RequestContexts } from "./request_context.ts";
+import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
 import { type KernelStore, PAYLOAD_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
 import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
-import { executionDigest, prepareView, viewSummary, visibleView } from "./views.ts";
+import { executionDigest, newViewId, prepareView, viewSummary, visibleView } from "./views.ts";
 
 function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
@@ -183,7 +184,7 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<QueryResult>> {
     const input = queryInput.parse(unwrapJsonInput(raw, "input"));
-    const { from, present: _, ...overrides } = input;
+    const { from, recipe: submitted, present: _, ...overrides } = input;
     const { hostContext, ...queryOptions } = options ?? {};
     const ctx = await this.contexts.live(principal);
     const described = (payload: CrystalBoxPayload) =>
@@ -221,6 +222,17 @@ export class QueryExecutionService {
     const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
     const resolve = async (latest: boolean) => {
       if (saved) return this.resolveSaved(principal, saved, latest);
+      if (submitted) {
+        const recipe = compileRecipe(ctx, submitted, queryOptions.params);
+        const { id: unit_id, title } = recipe;
+        const view: ViewSpec = {
+          id: newViewId(),
+          title,
+          space: "personal",
+          metrics: [{ unit_id }],
+        };
+        return { ctx: this.contexts.on(principal, ctx.pkg, ctx.pkg, { recipe }), view };
+      }
       if (prior) {
         const allowHistorical = !!queryOptions.rerun && !latest;
         return {
@@ -325,7 +337,7 @@ export class QueryExecutionService {
         const run = this.store.getRun(principal, cardId);
         requests.set(run.run_id, runRequest(run));
         const payload = await this.cards.getCrystalPayload(principal, run.run_id);
-        this.store.leaseRunById(principal.userId, run.run_id, this.leaseEnd());
+        this.lease(principal, run.run_id);
         return payload;
       },
     };
@@ -349,6 +361,11 @@ export class QueryExecutionService {
     return new Date(this.now().getTime() + this.limits.runTtlMs).toISOString();
   }
 
+  /** Extends the lease of a run that something new is made from. */
+  lease(principal: Principal, runId: string): void {
+    this.store.leaseRunById(principal.userId, runId, this.leaseEnd());
+  }
+
   /** The card of a run: the run itself, or the recorded comparison of it against its reference. */
   private compared(payload: CrystalBoxPayload, comparison?: QueryComparison): CrystalBoxPayload {
     if (!comparison) return payload;
@@ -361,8 +378,8 @@ export class QueryExecutionService {
 
   /**
    * Identity of a run as a value: equal keys promise equal payloads, so the key covers everything a
-   * payload is computed from, the view's `org_scope` included. The id of a view nobody named is
-   * random and stays out.
+   * payload is computed from, the view's `org_scope` and an unnamed recipe in full included. The
+   * id of a view nobody named is random and stays out.
    */
   private contentKey(
     ctx: RequestContext,
@@ -382,6 +399,7 @@ export class QueryExecutionService {
           ctx.artifactId ?? null,
           checked.params,
           checked.suppression,
+          recipeOf(ctx, view) ?? null,
           { ...view, id: isSyntheticViewId(view.id) ? null : view.id },
         ]),
       )
@@ -391,9 +409,10 @@ export class QueryExecutionService {
   /**
    * Runs a composed view as an immutable run of the caller. An equal run the caller already holds
    * is returned as is, without touching DuckDB. A view of one whole metric is described by that
-   * metric: its identity, recipe and parameters under their own names.
+   * metric: its identity, recipe and parameters under their own names. The action that runs it
+   * records it.
    */
-  private async executeCard(
+  async executeCard(
     principal: Principal,
     ctx: RequestContext,
     composed: ComposedView,
@@ -512,11 +531,19 @@ export class QueryExecutionService {
       view_spec,
       trust_badge: payload.trust_badge,
       unit,
+      recipe: recipeOf(ctx, view_spec),
       clock,
       params: result.checked.params,
       publication_version: manifest.vintage,
       payload,
-      viewer: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: canDrill } },
+      // Only what the run read has to stay granted for it to stay readable.
+      viewer: {
+        ...viewer,
+        capabilities: {
+          pii_drilldown: canDrill,
+          sensitivities: outputSensitivity(result.checked),
+        },
+      },
       governance: {
         logic_digest,
         ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
@@ -613,9 +640,8 @@ export class QueryExecutionService {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
         const { run, ctx, stale } = await this.openCard(principal, run_id, envelope);
         if (run.trust_badge !== "derived")
-          throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
-        if (stale)
-          throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
+          throw kernelErrors.validation("只有在官方指标上改出来的结果，才能对比官方指标");
+        if (stale) throw kernelErrors.conflict("这张卡片用的是较早的数据，请先查看最新结果再对比");
         const { view } = baselineView(ctx, run.view_spec);
         const composed = prepareView(ctx, view, run.clock);
         const ref = view.metrics[0]!;
@@ -624,7 +650,7 @@ export class QueryExecutionService {
         const executed = await this.executeCard(principal, ctx, composed, undefined, envelope);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
-            "官方基线无法在当前权限与治理策略下运行",
+            "按你的权限，官方指标在这个范围里算不出结果",
             executed.value.diagnostics,
           );
         const baseline = executed.value.payload;
@@ -639,8 +665,8 @@ export class QueryExecutionService {
               baseline,
               {
                 kind: "baseline",
-                current_label: "当前派生",
-                reference_label: `官方 v${parent.version}《${parent.title}》`,
+                current_label: "当前结果",
+                reference_label: `官方指标「${parent.title}」`,
               },
               { maxDeltas: Infinity },
             ),

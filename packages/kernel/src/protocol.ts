@@ -10,3 +10,4 @@ export * from "./protocol/org.ts";
 export * from "./protocol/card.ts";
 export * from "./protocol/comparison.ts";
 export * from "./protocol/csv.ts";
+export * from "./protocol/attribution.ts";

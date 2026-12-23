@@ -1,8 +1,9 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
 import {
+  type AttributionPayload,
   type BaselineComparison,
   type CardHostContext,
-  type CrystalBoxPayload,
+  type CardPayload,
   type CsvExportResult,
   type DimensionValues,
   DimensionValuesSchema,
@@ -18,24 +19,36 @@ import type { ExecutionEnvelope } from "./execution.ts";
 import {
   cardDimensionValuesInput,
   certifyInput,
+  explainInput,
   queryInput,
   rerunCardInput,
   saveViewInput,
 } from "./inputs.ts";
-import { type CatalogDeps, catalogInput, lookupInput } from "./catalog_service.ts";
+import { type CatalogDeps, catalogInput, catalogSize, lookupInput } from "./catalog_service.ts";
 import { defineInput } from "./metric_definition.ts";
 import type { KernelBoardService } from "./boards.ts";
 import type { KernelService } from "./service.ts";
-import { formatQueryForAgent } from "./agent_format.ts";
+import { formatAttributionForAgent, formatQueryForAgent } from "./agent_format.ts";
 import { boardInput, manageBoard } from "./board_actions.ts";
+import {
+  previewBoard,
+  previewCertification,
+  previewDefinition,
+  previewView,
+  type WritePreview,
+} from "./write_previews.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。改变计算逻辑才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
 /** `model` tools serve any agent; `app` tools serve only card UIs and never reach a model. */
 export type KernelToolVisibility = "model" | "app";
+
+/** What a call does to stored state, from least to most grave. */
+const EFFECTS = ["read", "mutate", "destructive"] as const;
+export type KernelToolEffect = (typeof EFFECTS)[number];
 
 export interface KernelToolAnnotations {
   readOnlyHint: boolean;
@@ -43,6 +56,11 @@ export interface KernelToolAnnotations {
   destructiveHint: boolean;
   openWorldHint: boolean;
 }
+
+/** A write described for approval, or why it would be refused. */
+export type KernelToolProposal =
+  | ({ ok: true } & WritePreview)
+  | { ok: false; error: DescribedKernelError };
 
 /**
  * A tool call result. `text` and `structured` may enter a model context; `card` and `data` are
@@ -54,10 +72,12 @@ export type KernelToolOutcome =
       structured: Record<string, unknown>;
       text: string;
       /** The card the call shows, with what its controls may offer its viewer. */
-      card?: { payload: CrystalBoxPayload; context?: CardHostContext };
+      card?: { payload: CardPayload; context?: CardHostContext };
       /** What an open card asked for besides a card. */
-      data?: DimensionValues | BaselineComparison | CsvExportResult;
+      data?: DimensionValues | BaselineComparison | CsvExportResult | AttributionPayload;
       referencedRuns?: string[];
+      /** How many entries a search matched, kept with the call's audit entry only. */
+      matched?: number;
     }
   | { ok: false; error: DescribedKernelError };
 
@@ -67,11 +87,15 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   readonly description: string;
   readonly adminOnly?: boolean;
   readonly visibility: KernelToolVisibility;
+  /** Every effect some call of the tool has; `annotations` follow from them. */
+  readonly effects: readonly KernelToolEffect[];
   readonly annotations: KernelToolAnnotations;
   readonly inputSchema: I;
   readonly outputSchema: z.ZodType<Record<string, unknown>>;
   /** Renders the Crystal card resource with the `card` of the tool's outcome. */
   readonly card?: { resourceUri: string; invoking: string; invoked: string };
+  /** The effect of a call with `input`; one the tool would refuse counts as its gravest. */
+  classifyEffect(input: unknown): KernelToolEffect;
   /**
    * Validates `input` against `inputSchema` and resolves failures to the steering
    * `{ code, disposition, next_action }` error; only the caller's own cancellation throws. Each
@@ -82,6 +106,15 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
     input: unknown,
     envelope?: ExecutionEnvelope,
   ): Promise<KernelToolOutcome>;
+  /**
+   * Describes what `execute` would do with `input` and changes nothing. Fails with the same
+   * steering errors, and only a failure leaves an audit entry.
+   */
+  propose(
+    principal: Principal,
+    input: unknown,
+    envelope?: ExecutionEnvelope,
+  ): Promise<KernelToolProposal>;
 }
 
 export interface KernelToolSurface {
@@ -105,6 +138,15 @@ const queryOutput = z.looseObject({
   truncated: z.boolean(),
   can_drilldown: z.boolean(),
 });
+const explainOutput = z.looseObject({
+  ok: z.literal(true),
+  run_id: z.string(),
+  base_run_id: z.string(),
+  mode: z.enum(["change", "structure"]),
+  measure: jsonObject,
+  current_total: z.number(),
+  dimensions: z.array(jsonObject),
+});
 const cardOutput = z.strictObject({
   run_id: z.string(),
   title: z.string(),
@@ -122,20 +164,28 @@ const dimensionValuesSummary = z.strictObject({
   column: z.string(),
   value_count: z.number(),
 });
+const attributionSummary = z.strictObject({
+  run_id: z.string(),
+  base_run_id: z.string(),
+  dimension_count: z.number(),
+});
 const csvSummary = z.strictObject({
   run_id: z.string(),
   filename: z.string(),
   row_count: z.number(),
 });
 
-function annotations(readOnly: boolean, destructive = false): KernelToolAnnotations {
+function annotationsFromEffects(effects: readonly KernelToolEffect[]): KernelToolAnnotations {
+  const readOnlyHint = effects.every((e) => e === "read");
   return {
-    readOnlyHint: readOnly,
-    idempotentHint: readOnly,
-    destructiveHint: destructive,
+    readOnlyHint,
+    idempotentHint: readOnlyHint,
+    destructiveHint: effects.includes("destructive"),
     openWorldHint: false,
   };
 }
+const archiving = ({ action }: { action?: string }): KernelToolEffect =>
+  action === "archive" ? "destructive" : "mutate";
 
 const cardSummary = (card: { run_id: string; title: string; trust_badge: string }) =>
   cardOutput.parse({ run_id: card.run_id, title: card.title, trust_badge: card.trust_badge });
@@ -153,7 +203,11 @@ const diagnosed = (diagnostics: KernelDiagnostic[]): KernelToolOutcome => ({
 /** Defines tools over `kernel`; every call of one leaves an audit entry, a refused one included. */
 function toolDefiner(kernel: KernelService) {
   return function defineTool<I extends z.ZodObject>(
-    tool: Omit<KernelTool<I>, "execute"> & {
+    tool: Omit<KernelTool<I>, "annotations" | "classifyEffect" | "execute" | "propose"> & {
+      /** Tells the calls of a tool with several effects apart. */
+      effectOf?: (input: z.infer<I>) => KernelToolEffect;
+      /** Describes a call that writes; a tool that only reads has none. */
+      preview?: (principal: Principal, input: z.infer<I>) => Promise<WritePreview>;
       run: (
         principal: Principal,
         input: z.infer<I>,
@@ -161,20 +215,45 @@ function toolDefiner(kernel: KernelService) {
       ) => Promise<KernelToolOutcome>;
     },
   ): KernelTool {
-    const { run, ...definition } = tool;
+    const { run, effectOf, preview, ...definition } = tool;
+    const { effects, inputSchema } = definition;
+    const gravest = EFFECTS.findLast((e) => effects.includes(e))!;
     return {
       ...definition,
+      annotations: annotationsFromEffects(effects),
+      classifyEffect: (input) => {
+        if (!effectOf) return gravest;
+        const parsed = inputSchema.safeParse(input);
+        return parsed.success ? effectOf(parsed.data as z.infer<I>) : gravest;
+      },
       execute: (principal, input, envelope = {}) =>
         auditTool(kernel, principal, envelope, definition.name, async () => {
           try {
             envelope.signal?.throwIfAborted();
-            const parsed = definition.inputSchema.parse(input) as z.infer<I>;
+            const parsed = inputSchema.parse(input) as z.infer<I>;
             return await run(principal, parsed, envelope);
           } catch (error) {
             if (envelope.signal?.aborted) throw error;
             return { ok: false, error: describeKernelError(error) };
           }
         }),
+      propose: async (principal, input, envelope = {}) => {
+        let proposal: KernelToolProposal;
+        try {
+          envelope.signal?.throwIfAborted();
+          const parsed = inputSchema.parse(input) as z.infer<I>;
+          const described = preview && (await preview(principal, parsed));
+          proposal = { ok: true, ...(described ?? { title: definition.title, details: [] }) };
+        } catch (error) {
+          if (envelope.signal?.aborted) throw error;
+          proposal = { ok: false, error: describeKernelError(error) };
+        }
+        if (!proposal.ok) {
+          const refused = proposal;
+          await auditTool(kernel, principal, envelope, definition.name, async () => refused);
+        }
+        return proposal;
+      },
     };
   };
 }
@@ -194,9 +273,19 @@ export function auditTool(
     entry,
     async () => {
       const value = await execute();
-      if (!value.ok) return { value, audit: { outcome: "error", error_code: value.error.code } };
+      if (!value.ok) {
+        const { code, diagnostics } = value.error;
+        const error_code = code === "KERNEL_DIAGNOSTICS" ? (diagnostics?.[0]?.code ?? code) : code;
+        return { value, audit: { outcome: "error", error_code } };
+      }
       const { run_id } = value.structured;
-      return { value, audit: { run_id: typeof run_id === "string" ? run_id : undefined } };
+      return {
+        value,
+        audit: {
+          run_id: typeof run_id === "string" ? run_id : undefined,
+          row_count: value.matched,
+        },
+      };
     },
   );
 }
@@ -217,31 +306,34 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 配 unfold 展开配方，run_id 查看专家步骤，include_guide 获取语法。",
       visibility: "model",
-      annotations: annotations(true),
+      effects: ["read"],
       inputSchema: catalogInput,
       outputSchema: z.looseObject({}),
       run: async (p, input) => {
-        const result =
+        if (
           input.inspect ||
           (input.include_guide && input.search === undefined && input.domain === undefined)
-            ? await service.catalog.inspectCatalog(p, input, deps)
-            : await service.catalog.browseCatalog(p, input, deps);
-        return {
-          ...replied(result),
-          ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
-        };
+        )
+          return {
+            ...replied(await service.catalog.inspectCatalog(p, input, deps)),
+            ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
+          };
+        const found = await service.catalog.browseCatalog(p, input, deps);
+        return { ...replied(found), ...(input.search && { matched: catalogSize(found) }) };
       },
     }),
     defineTool({
       name: "lookup",
-      title: "查找组织与维度取值",
+      title: "查找组织与筛选值",
       description: "在账号授权范围内查找组织、部门和合法筛选值，可用 search 过滤。",
       visibility: "model",
-      annotations: annotations(true),
+      effects: ["read"],
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
-      run: async (p, input, envelope) =>
-        replied(await service.catalog.lookupEntities(p, input, envelope)),
+      run: async (p, input, envelope) => {
+        const { found, matched } = await service.catalog.lookupEntities(p, input, envelope);
+        return { ...replied(found), matched };
+      },
     }),
     defineTool({
       name: "define_metric",
@@ -249,9 +341,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "静态编译 Strict-Op Hybrid steps 并发布个人草稿。based_on 指定官方父指标以生成派生及差异。传已有个人 metric_id 可新增版本。",
       visibility: "model",
-      annotations: annotations(false),
+      effects: ["mutate"],
       inputSchema: defineInput,
       outputSchema: z.looseObject({ metric_id: z.string(), version: z.string() }),
+      preview: (p, input) => previewDefinition(service, p, input),
       run: async (p, input, envelope) => {
         const result = await service.metrics.defineMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
@@ -259,11 +352,11 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     }),
     defineTool({
       name: "query",
-      title: "查询并展示分析卡片",
+      title: "查询数据",
       description:
-        "用 metrics 或 from 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。模型内联最多 200 行。",
+        "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。模型内联最多 200 行。",
       visibility: "model",
-      annotations: annotations(true),
+      effects: ["read"],
       inputSchema: queryInput,
       outputSchema: queryOutput,
       card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在查询", invoked: "查询完成" },
@@ -288,14 +381,38 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       },
     }),
     defineTool({
+      name: "explain",
+      title: "归因拆解",
+      description:
+        "把单时点卡片的总量按维度拆成构成，对比卡片则拆解两侧差值，返回各维度的贡献、分异或集中度与守恒方式。每个维度各自拆解同一总量，不可相加。",
+      visibility: "model",
+      effects: ["read"],
+      inputSchema: explainInput,
+      outputSchema: explainOutput,
+      card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在拆解", invoked: "拆解完成" },
+      run: async (p, input, envelope) => {
+        const payload = await service.attributions.explain(p, input, envelope);
+        const present = input.present !== false;
+        const structured = formatAttributionForAgent(payload, { card_presented: present });
+        return {
+          ok: true,
+          structured,
+          text: JSON.stringify(structured),
+          ...(present && { card: { payload } }),
+        };
+      },
+    }),
+    defineTool({
       name: "save_view",
       title: "保存或归档视图",
       description:
-        "按 run_id 保存。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
+        "按 run_id 保存，临时配方随之登记为个人指标。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
       visibility: "model",
-      annotations: annotations(false, true),
+      effects: ["mutate", "destructive"],
+      effectOf: archiving,
       inputSchema: saveViewInput,
       outputSchema: z.looseObject({ view_id: z.string() }),
+      preview: (p, input) => previewView(service, p, input),
       run: async (p, input, envelope) => {
         const view = await service.views.saveViewByIntent(p, input, envelope);
         return replied({ view_id: view.id, view });
@@ -309,9 +426,11 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             description:
               "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 自动保存，也可填 view_id 或 markdown，按 width 自动排版。",
             visibility: "model",
-            annotations: annotations(false, true),
+            effects: ["mutate", "destructive"],
+            effectOf: archiving,
             inputSchema: boardInput,
             outputSchema: z.looseObject({ board_id: z.string() }),
+            preview: (p, input) => previewBoard(service, p, boards, input),
             run: async (p, input, envelope) => {
               const board = await manageBoard(service, p, boards, input, envelope);
               return replied({ board_id: board.id, board });
@@ -321,14 +440,15 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       : []),
     defineTool({
       name: "certify_metric",
-      title: "认证官方指标",
+      title: "存为官方指标",
       description:
         "将个人 metric_id 提升为不可变官方版本。指定 primary_measure 并通过实测回归断言，多行断言须用 row_where。时钟支持 latest、年月、日期、月份区间、时点数组或 ClockSpec，不接受 last_N_*。",
       visibility: "model",
       adminOnly: true,
-      annotations: annotations(false),
+      effects: ["mutate"],
       inputSchema: certifyInput,
       outputSchema: z.looseObject({ unit_id: z.string() }),
+      preview: (p, input) => previewCertification(service, p, input),
       run: async (p, input, envelope) => {
         const result = await service.metrics.certifyMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
@@ -342,7 +462,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "按卡片原 run_id 覆盖观察时钟、参数、指标、分组、筛选、排序、条数、组织范围或对照后重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
-      annotations: annotations(false),
+      effects: ["read"],
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input, envelope) => {
@@ -367,7 +487,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "按卡片 run_id 及其组织范围列出一个筛选维度的候选取值，受敏感域、强匿名安全切片与最小样本量保护。",
       visibility: "app",
-      annotations: annotations(true),
+      effects: ["read"],
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,
       run: async (principal, input, envelope) => {
@@ -386,10 +506,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     }),
     defineTool({
       name: "compare_baseline",
-      title: "对比官方基线",
-      description: "以派生结果的观察时钟与共有参数重跑其官方认证口径，返回并排基线与数值差异。",
+      title: "对比官方指标",
+      description: "以派生结果的观察时钟与共有参数重跑其官方指标，返回并排结果与数值差异。",
       visibility: "app",
-      annotations: annotations(false),
+      effects: ["read"],
       inputSchema: runIdArgs,
       outputSchema: baselineSummary,
       run: async (principal, input, envelope) => {
@@ -403,8 +523,30 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             delta_count: comparison.comparison.deltas.length,
             suppressed_delta_count: comparison.comparison.suppressed_delta_count,
           }),
-          text: "已生成官方基线对比。",
+          text: "已生成与官方指标的对比。",
           data: comparison,
+        };
+      },
+    }),
+    defineTool({
+      name: "explain_card",
+      title: "拆解卡片总量",
+      description: "按可用维度拆解卡片某个指标列的总量，或对比卡片的差值，返回完整归因结果。",
+      visibility: "app",
+      effects: ["read"],
+      inputSchema: explainInput.pick({ run_id: true, measure: true }),
+      outputSchema: attributionSummary,
+      run: async (principal, input, envelope) => {
+        const attribution = await service.attributions.explain(principal, input, envelope);
+        return {
+          ok: true,
+          structured: attributionSummary.parse({
+            run_id: attribution.run_id,
+            base_run_id: attribution.base_run_id,
+            dimension_count: attribution.dimensions.length,
+          }),
+          text: "已生成归因拆解。",
+          data: attribution,
         };
       },
     }),
@@ -413,7 +555,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       title: "导出 CSV",
       description: "导出卡片的聚合结果；被最小样本量隐藏的单元格导出为“—”。",
       visibility: "app",
-      annotations: annotations(true),
+      effects: ["read"],
       inputSchema: runIdArgs,
       outputSchema: csvSummary,
       run: async (principal, input, envelope) => {

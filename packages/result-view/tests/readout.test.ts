@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatMeasureValue, formatMeasureDelta } from "../src/compiler/format.ts";
-import { readoutModel } from "../src/compiler/readout.ts";
+import { listedSeries, readoutModel } from "../src/compiler/readout.ts";
 import type { ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
 import { labelled } from "./_model.ts";
 
@@ -32,18 +32,18 @@ test("四舍五入为零的数值与差值不带正负号", () => {
     assert.equal(formatMeasureDelta({ quantity, diff: 0.006, pct_change: null }).diff, "+0.01");
     assert.equal(formatMeasureDelta({ quantity, diff: -3, pct_change: null }).diff, "−3");
   }
-  assert.equal(formatMeasureValue(-0.0004, { quantity: "rate" }), "0%");
+  assert.equal(formatMeasureValue(-0.0004, { quantity: "rate" }), "0.0%");
   assert.equal(formatMeasureValue(-0.0006, { quantity: "rate" }), "−0.1%");
   for (const tiny of [0.0004, -0.0004, 0, -0])
     assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: tiny, pct_change: tiny }), {
-      diff: "0 pp",
+      diff: "0.0 pp",
       sign: 0,
-      change: "0%",
+      change: null,
     });
   assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.0006, pct_change: 0.0006 }), {
     diff: "−0.1 pp",
     sign: -1,
-    change: "+0.1%",
+    change: null,
   });
   assert.equal(formatMeasureValue(Number.NaN, { quantity: "stock" }), "—");
   assert.equal(
@@ -110,10 +110,35 @@ test("对比读数只列当期系列，并携带对照值、差值、相对变�
   assert.deepEqual(rows[0]![0]!.compared, {
     reference: "1,000",
     diff: "+100",
-    change: "+10%",
+    change: "+10.0%",
     sign: 1,
   });
   assert.equal(rows[1]![0]!.compared?.sign, -1);
   assert.equal(rows[1]![0]!.compared?.diff, "−100");
   assert.deepEqual(rows[2]![0]!.compared, { reference: "—", diff: "—", change: null, sign: 0 });
+});
+
+test("没有固有次序的分组按最近的取值从高到低列出，缺值的排在最后，下标仍指向原系列", () => {
+  const chart: ChartModel = {
+    form: "line",
+    layout: "cartesian",
+    categories: labelled("A", "B", "C"),
+    axes: [{ title: "人数" }],
+    series: [
+      reading({ name: "甲", values: [9, 9, 1] }),
+      reading({ name: "乙", values: [null, null, null] }),
+      reading({ name: "丙", values: [1, 5, null] }),
+      reading({ name: "甲 · 对照", values: [8, 8, 8], pair: 0 }),
+    ],
+  };
+  assert.deepEqual(listedSeries(chart), [0, 1, 2]);
+  assert.deepEqual(listedSeries({ ...chart, ranked: true }), [2, 0, 1]);
+  assert.deepEqual(
+    readoutModel({ ...chart, ranked: true }, 0).rows.map(({ name, series }) => [name, series]),
+    [
+      ["丙", 2],
+      ["甲", 0],
+      ["乙", 1],
+    ],
+  );
 });

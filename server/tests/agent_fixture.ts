@@ -1,0 +1,105 @@
+import { strict as assert } from "node:assert";
+import {
+  KernelAgentService,
+  type AgentModelProvider,
+  type KernelAgentServiceOptions,
+  type ProviderEvent,
+  type ProviderMessage,
+  type ProviderRequest,
+} from "../src/agent/index.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import { createKernelToolSurface } from "../src/kernel/tools.ts";
+import type { AgentEvent } from "../src/protocol/index.ts";
+import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+
+/** One model step: the events it streams for a request, as they come if it waits for something. */
+export type Step = (
+  request: ProviderRequest,
+  signal?: AbortSignal,
+) => Iterable<ProviderEvent> | AsyncIterable<ProviderEvent>;
+
+export function scripted(steps: Step[]) {
+  const requests: ProviderRequest[] = [];
+  const provider: AgentModelProvider = {
+    async *streamTurn(request, signal) {
+      requests.push(structuredClone({ messages: request.messages, tools: request.tools }));
+      const step = steps[requests.length - 1];
+      if (!step) throw new Error(`unscripted model step ${requests.length}`);
+      yield* step(request, signal);
+    },
+  };
+  return { provider, requests };
+}
+
+export const say = (delta: string): ProviderEvent => ({ type: "text_delta", delta });
+export const call = (name: string, args: unknown, id = `call_${name}`): ProviderEvent => ({
+  type: "tool_call",
+  call: { id, name, arguments: typeof args === "string" ? args : JSON.stringify(args) },
+});
+
+export function lastToolResult(request: ProviderRequest): string {
+  const message = request.messages.at(-1);
+  assert.ok(message?.role === "tool", JSON.stringify(message));
+  return message.content;
+}
+/** A message as the session has it, without the blocks the host puts before it. */
+export const withoutHostBlocks = ({ role, content }: ProviderMessage) => ({
+  role,
+  content: content.replace(/<(workspace|caller)>\n[\s\S]*?\n<\/\1>\n\n/g, ""),
+});
+export const runIdFrom = (request: ProviderRequest) =>
+  (JSON.parse(lastToolResult(request)) as { run_id: string }).run_id;
+
+export async function collect(events: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
+  const out: AgentEvent[] = [];
+  for await (const event of events) out.push(event);
+  return out;
+}
+export const ofType = <T extends AgentEvent["type"]>(events: AgentEvent[], type: T) =>
+  events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type);
+export const sessionOf = (events: AgentEvent[]) => ofType(events, "session")[0]!.session_id;
+
+export function agentFor(
+  service: KernelService,
+  db: SqliteDatabase,
+  provider: AgentModelProvider,
+  options: Partial<KernelAgentServiceOptions> = {},
+) {
+  return new KernelAgentService({
+    surface: createKernelToolSurface({ kernel: service }),
+    provider,
+    db,
+    agentContext: (p) => service.cards.agentContext(p),
+    ...options,
+  });
+}
+
+/** Chunks of a model response as the `data:` lines of its stream. */
+export const sse = (...chunks: unknown[]) =>
+  chunks.map((c) => `data: ${typeof c === "string" ? c : JSON.stringify(c)}\n\n`).join("");
+
+/** A model endpoint's answer, delivered in pieces that split frames and characters. */
+export function sseResponse(text: string, chunkBytes = 7): Response {
+  const bytes = new TextEncoder().encode(text);
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += chunkBytes)
+          controller.enqueue(bytes.slice(i, i + chunkBytes));
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+/** Makes a stored run unopenable for everyone: it now needs a sensitivity nobody is granted. */
+export const REVOKE_RUN =
+  "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.capabilities.sensitivities',json('[\"revoked\"]')) WHERE id=?";
+
+export const untilAborted = (signal: AbortSignal | undefined) =>
+  new Promise<never>((_, reject) => {
+    const abort = () => reject(signal!.reason);
+    if (signal!.aborted) abort();
+    else signal!.addEventListener("abort", abort, { once: true });
+  });

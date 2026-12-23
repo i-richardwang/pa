@@ -39,6 +39,10 @@ export type ChartRecordPoint = { row: number; column: string };
 export type ChartModel = {
   form: "line" | "bar";
   layout: "cartesian" | "rank";
+  /** The categories are clock points in their order. */
+  temporal?: boolean;
+  /** The series are groups without an order of their own, so they are listed by their latest value. */
+  ranked?: boolean;
   categories: ChartCategory[];
   categoryTitle?: string;
   /** Current series first, then the comparison reference of each that has one. */

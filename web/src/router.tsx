@@ -1,15 +1,29 @@
 import { configureProtocolLocale } from "@pa/kernel/protocol";
-import { QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { createRouter as createTanStackRouter, type RouterOptions } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
-import { queryDefaults } from "./queries";
+import { isUnauthorizedError } from "./lib/errors";
+import { queryDefaults, queryKeys } from "./queries";
 import { routeTree } from "./routeTree.gen";
 
 type SsrQueryClient = Parameters<typeof setupRouterSsrQueryIntegration>[0]["queryClient"];
 
 export function getRouter() {
   configureProtocolLocale();
-  const queryClient = new QueryClient({ defaultOptions: queryDefaults });
+  // A refused request may mean the session has ended: ask again, and the app route acts on it.
+  const checkSession = (error: unknown) => {
+    if (isUnauthorizedError(error))
+      void queryClient.invalidateQueries({ queryKey: queryKeys.session });
+  };
+  const queryClient: QueryClient = new QueryClient({
+    defaultOptions: queryDefaults,
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        if (query.queryKey[0] !== queryKeys.session[0]) checkSession(error);
+      },
+    }),
+    mutationCache: new MutationCache({ onError: checkSession }),
+  });
   const router = createTanStackRouter({
     routeTree,
     context: { queryClient },

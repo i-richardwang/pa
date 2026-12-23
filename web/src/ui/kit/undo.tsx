@@ -3,6 +3,7 @@ import { toastManager } from "#/ui/primitives/toast";
 
 const UNDO_TIMEOUT_MS = 5000;
 
+/** Offers to take a change back, and returns the notice's id so that its page can withdraw the offer. */
 export function toastWithUndo({
   title,
   undo,
@@ -13,7 +14,7 @@ export function toastWithUndo({
   undo: () => Promise<unknown>;
   actionLabel?: string;
   timeout?: number;
-}): void {
+}): string {
   const toast = toastManager.add({
     type: "success",
     title,
@@ -26,6 +27,7 @@ export function toastWithUndo({
       },
     },
   });
+  return toast;
 }
 
 export function toastMutationFailure(title: string, reason: unknown): void {
