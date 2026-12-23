@@ -1,4 +1,4 @@
-import { ISO_DATE_RE, ISO_MONTH_RE, ISO_QUARTER_RE, ISO_YEAR_RE } from "@pa/kernel/protocol";
+import { ISO_DATE_RE, ISO_MONTH_RE, ISO_QUARTER_RE, ISO_YEAR_RE } from "./schema_primitives.ts";
 
 /** A clock point split where it is read: its year, and the rest once the year is known. */
 type Period = { year: string; rest: string };

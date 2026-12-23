@@ -28,6 +28,9 @@ export const isSyntheticMetricId = (id: string) => /^metric_[0-9a-f]{8}$/.test(i
 export const versionLabel = ({ unit_id, version }: { unit_id: string; version: string }) =>
   isSyntheticMetricId(unit_id) ? "临时版" : `v${version}`;
 
+/** Most rows a result may hold. A query with more is refused, never cut. */
+export const MAX_RESULT_ROWS = 10_000;
+
 /** A saved or running view as it crosses the wire. */
 export const ViewSpecSchema = z.strictObject({
   id: ident,
@@ -48,7 +51,7 @@ export const ViewSpecSchema = z.strictObject({
   org_scope: z.array(ScopedOrgScopeSchema).min(1).optional(),
   clock: ClockSpecSchema.optional(),
   sort: z.array(OrderSpecSchema).optional(),
-  limit: z.number().int().min(1).max(200).optional(),
+  limit: z.number().int().min(1).max(MAX_RESULT_ROWS).optional(),
   presentation: ViewPresentationSchema.optional(),
 });
 export type ViewSpec = z.infer<typeof ViewSpecSchema>;

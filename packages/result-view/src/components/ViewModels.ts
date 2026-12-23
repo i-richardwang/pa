@@ -49,7 +49,7 @@ export type ChartModel = {
   series: ChartSeries[];
   axes: ChartAxis[];
   comparison?: { current: string; reference: string };
-  /** `sum` totals an additive measure; `benchmark` is the overall level groups are read against. */
+  /** `sum` is an additive measure over every group; `benchmark` is a level groups are read against. */
   total?: { value: number; label: string; kind: "sum" | "benchmark" };
   latest?: { index: number; label: string };
   records?: { points: (ChartRecordPoint | null)[][] };

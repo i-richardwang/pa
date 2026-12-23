@@ -163,8 +163,8 @@ function BoardCanvas({
         visibility: "private",
         tiles: toTileInputs(board.tiles).flatMap((tile) => {
           if (tile.kind === "retain") return [];
-          const { id: _, ...content } = tile;
-          return [content];
+          const { id, ...content } = tile;
+          return [content.kind === "markdown" ? { ...content, copy_of: id } : content];
         }),
       },
       {

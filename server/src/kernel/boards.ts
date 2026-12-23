@@ -42,6 +42,7 @@ import type { KernelService } from "./service.ts";
 import { hasDrift } from "./views.ts";
 
 const MAX_TILES = 100;
+const MAX_TEXT = 30_000;
 const entityId = z.string().min(1).max(200);
 
 const tileSize = {
@@ -63,8 +64,7 @@ export const tileLayout = z
 const artifactTile = { kind: z.literal("artifact"), artifact_id: entityId, layout: tileLayout };
 const markdownTile = {
   kind: z.literal("markdown"),
-  markdown_text: z.string().trim().min(1).max(30000),
-  authored_publication_version: z.string().min(1).max(200).optional(),
+  markdown_text: z.string().trim().min(1).max(MAX_TEXT),
   layout: tileLayout,
 };
 const preset = z.enum(["dashboard", "report"]);
@@ -78,7 +78,11 @@ export const boardCreateInput = z.strictObject({
   visibility: visibility.default("private"),
   tiles: z
     .array(
-      z.discriminatedUnion("kind", [z.strictObject(artifactTile), z.strictObject(markdownTile)]),
+      z.discriminatedUnion("kind", [
+        z.strictObject(artifactTile),
+        /** `copy_of` names the tile the text was copied from, word for word. */
+        z.strictObject({ ...markdownTile, copy_of: entityId.optional() }),
+      ]),
     )
     .max(MAX_TILES)
     .default([]),
@@ -181,9 +185,12 @@ type TileInput = TileContent & { id?: string; layout: TileLayout };
 /** A tile to add: what it shows and how large; the board decides where it lands. */
 export type NewTile = TileContent & { size: Pick<TileLayout, "w" | "h"> };
 
-type BoardTarget =
-  | { id: string; revision: number }
-  | Omit<z.input<typeof boardCreateInput>, "tiles">;
+type BoardCreateTile = z.output<typeof boardCreateInput>["tiles"][number];
+type BoardDraft = Omit<z.output<typeof boardCreateInput>, "tiles">;
+type BoardPatch = Omit<z.output<typeof boardUpdateInput>, "tiles"> & {
+  tiles?: readonly (TileInput | { kind: "retain"; id: string; layout: TileLayout })[];
+};
+type BoardTarget = { id: string; revision: number } | BoardDraft;
 
 export interface KernelBoardServiceOptions {
   db: SqliteDatabase;
@@ -275,7 +282,7 @@ export class KernelBoardService {
           `SELECT * FROM kernel_board WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared')
              AND (? <> 'mine' OR owner_id = ?) AND (? <> 'shared' OR visibility = 'shared')
              AND instr(lower(title), lower(?)) > 0
-           ORDER BY updated_at DESC, id LIMIT 200`,
+           ORDER BY updated_at DESC, id`,
         )
         .all(principal.userId, scope, principal.userId, scope, search ?? "") as Record<
         string,
@@ -325,13 +332,40 @@ export class KernelBoardService {
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
     return this.kernel.audit.audited(principal, envelope, { action: "board_create" }, async () => {
-      const id = this.createRecord(principal, rawInput);
+      const { tiles, ...board } = boardCreateInput.parse(rawInput);
+      const id = this.createRecord(
+        principal,
+        board,
+        tiles.map((tile) => (tile.kind === "markdown" ? this.textTile(principal, tile) : tile)),
+      );
       return { value: await this.get(principal, id), audit: { target_id: id } };
     });
   }
-  private createRecord(principal: Principal, rawInput: unknown) {
-    const input = boardCreateInput.parse(rawInput);
-    this.checkTiles(principal, input.tiles, input.visibility, input.preset);
+  /** Text as asked for; a true copy of a tile the caller may read keeps the publication of that one. */
+  private textTile(
+    principal: Principal,
+    { copy_of, ...tile }: Extract<BoardCreateTile, { kind: "markdown" }>,
+  ): TileInput {
+    const row = copy_of
+      ? (this.db
+          .prepare(
+            `SELECT t.authored_publication_version FROM kernel_board_tile t
+             JOIN kernel_board b ON b.id = t.board_id
+             WHERE t.id = ? AND t.markdown_text = ?
+               AND (b.owner_id = ? OR (b.visibility = 'shared' AND b.archived_at IS NULL))`,
+          )
+          .get(copy_of, tile.markdown_text, principal.userId) as
+          | Record<string, unknown>
+          | undefined)
+      : undefined;
+    const authored = row?.authored_publication_version;
+    return typeof authored === "string"
+      ? { ...tile, authored_publication_version: authored }
+      : tile;
+  }
+
+  private createRecord(principal: Principal, input: BoardDraft, tiles: readonly TileInput[]) {
+    this.checkTiles(principal, tiles, input.visibility, input.preset);
     const id = randomUUID();
     const at = this.now().toISOString();
     this.kernel.work.atomic(() => {
@@ -349,7 +383,7 @@ export class KernelBoardService {
           at,
           at,
         );
-      this.writeTiles(id, input.tiles, new Map(), at);
+      this.writeTiles(id, tiles, new Map(), at);
     });
     return id;
   }
@@ -394,11 +428,7 @@ export class KernelBoardService {
       throw kernelErrors.conflict("有视图已不可用，请先移出再保存");
   }
 
-  private updateRecord(
-    principal: Principal,
-    boardId: string,
-    input: z.output<typeof boardUpdateInput>,
-  ) {
+  private updateRecord(principal: Principal, boardId: string, input: BoardPatch) {
     const board = this.owned(principal, boardId);
     const existing = this.tilesOf([board.id]).get(board.id) ?? [];
     const nextVisibility = input.visibility ?? board.visibility;
@@ -411,8 +441,15 @@ export class KernelBoardService {
       if (new Set(ids).size !== ids.length) throw kernelErrors.validation("瓦片 id 不能重复");
     }
     const tiles = input.tiles?.map((t): TileInput => {
-      if (t.kind !== "retain") return t;
       const old = existing.find((o) => o.id === t.id);
+      // Only text left as it was keeps the publication it was written against.
+      if (
+        t.kind === "markdown" &&
+        old?.kind === "markdown" &&
+        t.markdown_text === old.markdown_text
+      )
+        return { ...old, layout: t.layout };
+      if (t.kind !== "retain") return t;
       if (old?.kind !== "artifact") throw kernelErrors.validation("保留的视图必须属于当前看板");
       return { id: old.id, kind: "artifact", artifact_id: old.artifact_id, layout: t.layout };
     });
@@ -470,11 +507,13 @@ export class KernelBoardService {
         : [];
     if (tiles.length + additions.length > MAX_TILES)
       throw kernelErrors.validation(`看板最多容纳 ${MAX_TILES} 个瓦片`);
+    if (additions.some((t) => t.kind === "markdown" && t.markdown_text.length > MAX_TEXT))
+      throw kernelErrors.validation(`一段文字最多 ${MAX_TEXT} 字，请拆开后再放入看板`);
     for (const { size, ...tile } of additions)
       tiles.push({ ...tile, layout: nextTileLayout(tiles, size) });
     return "id" in target
       ? this.updateRecord(principal, target.id, { revision: target.revision, tiles })
-      : this.createRecord(principal, { ...target, tiles });
+      : this.createRecord(principal, target, tiles);
   }
 
   /** Saves one of the caller's runs as a view and shows it on a board: both happen, or neither. */
@@ -638,7 +677,7 @@ export class KernelBoardService {
 
   /**
    * Runs an artifact tile for the viewport; the board and the artifact's pins stay unchanged.
-   * `compare_to` adds the reference period when it can run and leaves the card as is otherwise.
+   * `compare_to` adds the reference period, or the reason it cannot run.
    */
   async runTile(
     principal: Principal,

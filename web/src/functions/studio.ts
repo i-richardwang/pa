@@ -1,22 +1,25 @@
 import {
   type AttributionPayload,
   type BaselineComparison,
+  type CardPayload,
   type CrystalBoxPayload,
   type CsvExportResult,
+  type DimensionValues,
   EntityIdSchema,
   type KernelOrgDirectoryView,
-  type Scalar,
   ViewSpecSchema,
 } from "@pa/kernel/protocol";
-import type {
-  AgentProposal,
-  AgentSessionRecord,
-  AgentSessionView,
-  ArtifactView,
-  CertifiedUnitView,
-  DrilldownPage,
-  OfficialViewSummary,
-  ResolvedPins,
+import {
+  type AgentProposal,
+  type AgentSessionRecord,
+  type AgentSessionView,
+  type ArtifactView,
+  type BoardView,
+  type CertifiedUnitView,
+  crystallizeBriefInput,
+  type DrilldownPage,
+  type OfficialViewSummary,
+  type ResolvedPins,
 } from "@pa/server/console-protocol";
 import { NotFoundError } from "@pa/server/errors";
 import {
@@ -73,7 +76,7 @@ export const listOfficialViewsFn = createServerFn({ method: "GET" })
 /** Candidate values of one filter column, bound to a card and the organization scope it ran under. */
 export const listCardDimensionValuesFn = createServerFn({ method: "POST" })
   .validator(validate(cardDimensionValuesInput))
-  .handler(async ({ data }): Promise<Wire<Scalar[]>> => {
+  .handler(async ({ data }): Promise<Wire<DimensionValues>> => {
     const { runtime, principal, envelope } = await access();
     return wire(await runtime.kernel.queries.listCardDimensionValues(principal, data, envelope));
   });
@@ -125,6 +128,14 @@ export const getCardFn = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
     return wire(await runtime.kernel.cards.getCrystalPayload(principal, data.run_id));
+  });
+/** A card a conversation shows, attributions included, and whether newer data has come out since. */
+export const getShownCardFn = createServerFn({ method: "GET" })
+  .validator(validate(byRunId))
+  .handler(async ({ data }): Promise<Wire<{ payload: CardPayload; stale: boolean }>> => {
+    const { runtime, principal } = await access();
+    const { resolveCard } = await runtime.kernel.cards.agentContext(principal);
+    return wire(await resolveCard(data.run_id));
   });
 
 export const rerunCardFn = createServerFn({ method: "POST" })
@@ -237,6 +248,15 @@ export const deleteAgentSessionFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+/** Keeps parts of a conversation as a board, which the server reads from the conversation itself. */
+export const crystallizeBriefFn = createServerFn({ method: "POST" })
+  .validator(validate(crystallizeBriefInput))
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal, envelope } = await access();
+    if (!runtime.agent) throw new NotFoundError("会话不存在或已删除");
+    return wire(await runtime.agent.crystallizeBrief(principal, data, envelope));
+  });
+
 /** Carries out a write the agent proposed, with the user's revisions, as the user. */
 export const executeAgentProposalFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ overrides: z.record(z.string(), z.unknown()).optional() })))
@@ -251,7 +271,7 @@ export const dismissAgentProposalFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Wire<AgentProposal>> => {
     const { runtime, principal } = await access();
     if (!runtime.agent) throw new NotFoundError("提案不存在或已删除");
-    return wire(runtime.agent.dismissProposal(principal, data.id));
+    return wire(await runtime.agent.dismissProposal(principal, data.id));
   });
 
 export const archivePersonalMetricFn = createServerFn({ method: "POST" })

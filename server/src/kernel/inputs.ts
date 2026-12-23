@@ -3,6 +3,7 @@ import {
   type AssertionOutcome,
   ClockSpecSchema,
   type CrystalBoxPayload,
+  DEFAULT_ATTRIBUTION_SLICES,
   DomainSchema,
   IdentSchema,
   isSyntheticMetricId,
@@ -23,7 +24,6 @@ import type { ExecutionGateOptions } from "./execution.ts";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_RUN_TTL_MS = DAY_MS;
-export const DEFAULT_MAX_RESULT_ROWS = 10_000;
 
 const ident = IdentSchema;
 const clockShorthandSchema = z.union([
@@ -246,7 +246,13 @@ export const explainInput = runIdInput.extend({
     .max(MAX_ATTRIBUTION_DIMENSIONS)
     .optional()
     .describe("省略时自动选取可用维度"),
-  top_n: z.number().int().min(1).max(MAX_ATTRIBUTION_SLICES).optional(),
+  top_n: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_ATTRIBUTION_SLICES)
+    .optional()
+    .describe(`每个维度返回的分组数，默认 ${DEFAULT_ATTRIBUTION_SLICES}，卡片始终含全部分组`),
   present: z.boolean().optional(),
 });
 export const rerunCardInput = z.strictObject({

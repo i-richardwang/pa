@@ -1,4 +1,4 @@
-import { periodText } from "@pa/result-view";
+import { periodText } from "@pa/kernel/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createFileRoute,

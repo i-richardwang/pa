@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelRow } from "@pa/kernel";
+import { AgentSessionStore } from "../src/agent/store.ts";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
@@ -99,7 +100,7 @@ test("migration 0009 enforces tile shape and cascades board and session deletion
       "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json) VALUES ('s1', 'u1', 'S', '{}')",
     ).run();
     const turn = db.prepare(
-      "INSERT INTO kernel_agent_turn(session_id, role, content, context_turn_ids_json) VALUES ('s1', ?, 'hi', ?)",
+      "INSERT INTO kernel_agent_turn(session_id, role, content, messages_json) VALUES ('s1', ?, 'hi', ?)",
     );
     assert.throws(() => turn.run("system", "[]"));
     assert.throws(() => turn.run("user", "not json"));
@@ -195,6 +196,28 @@ test("boards support owner-only CRUD with stable tile identity and grid-checked 
     assert.equal(archived.archived, true);
     assert.deepEqual(await boards.list(admin), []);
     await rejectsWith(boards.update(admin, board.id, { title: "x" }), 409, /已归档/);
+  }));
+
+test("lists of views, boards and conversations hold every entry, however many there are", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    await saveArtifact(service, admin);
+    await boards.create(admin, { title: "周报" });
+    const copies = (table: string) => {
+      const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[])
+        .map((c) => c.name)
+        .filter((name) => name !== "id");
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+        INSERT INTO ${table}(id,${columns}) SELECT 'copy_' || i,${columns} FROM ${table}, n`);
+    };
+    copies("kernel_artifact");
+    copies("kernel_board");
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201)
+      INSERT INTO kernel_agent_session(id,user_id,title,viewer_json)
+      SELECT 'session_' || i,'${admin.userId}','对话','{}' FROM n`);
+    assert.equal((await service.views.listArtifacts(admin)).length, 201);
+    assert.equal((await boards.list(admin)).length, 201);
+    assert.equal(new AgentSessionStore(db).list(admin.userId).length, 201);
   }));
 
 test("shared boards hold only shared artifacts and never disclose tiles a viewer cannot read", () =>
@@ -1668,23 +1691,21 @@ test("the queries of one board action share one time budget", () =>
     );
   }));
 
-test("a crystallized paragraph keeps the publication it was written against until a person rewrites it", () =>
+test("text written by the server keeps its publication until a person rewrites it, and no request can claim one", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
-    const written = {
-      kind: "markdown" as const,
-      markdown_text: "Org A 在职 7 人",
-      authored_publication_version: VINTAGE_1,
-      layout: layout(),
-    };
-    const board = await boards.create(admin, {
-      title: "简报看板",
-      tiles: [
-        written,
-        { kind: "markdown", markdown_text: "人工备注", layout: layout(0, 4) },
-        { kind: "artifact", artifact_id: await saveArtifact(service, admin), layout: layout(0, 8) },
+    const written = { kind: "markdown" as const, markdown_text: "Org A 在职 7 人" };
+    const size = { w: 6, h: 4 };
+    const id = boards.addTiles(
+      admin,
+      { title: "简报看板", preset: "dashboard", visibility: "private" },
+      [
+        { ...written, authored_publication_version: VINTAGE_1, size },
+        { kind: "markdown", markdown_text: "人工备注", size },
+        { kind: "artifact", artifact_id: await saveArtifact(service, admin), size },
       ],
-    });
+    );
+    const board = await boards.get(admin, id);
     const authored = (tiles: readonly BoardTileView[]) =>
       tiles.flatMap((t) =>
         t.kind === "markdown" ? [[t.markdown_text, t.authored_publication_version]] : [],
@@ -1713,23 +1734,50 @@ test("a crystallized paragraph keeps the publication it was written against unti
     const frozen = await boards.cloneFreeze(admin, board.id);
     assert.deepEqual(authored(frozen.tiles), authored(moved.tiles));
 
-    // An edit by hand arrives without the version, which clears it.
-    const { authored_publication_version: _, ...edited } = written;
+    // A copy keeps it as long as it is one, of a tile its author may read.
+    const copyOf = async (principal: Principal, markdown_text: string) => {
+      const copy = await boards.create(principal, {
+        title: "副本",
+        tiles: [{ kind: "markdown", markdown_text, copy_of: prose!.id, layout: layout() }],
+      });
+      return authored(copy.tiles)[0]![1];
+    };
+    assert.equal(await copyOf(admin, written.markdown_text), VINTAGE_1);
+    assert.equal(await copyOf(admin, "Org A 在职 9 人"), undefined);
+    assert.equal(await copyOf(viewerB, written.markdown_text), undefined);
+
+    const added = boards.addTiles(admin, { id, revision: moved.revision }, [
+      { kind: "markdown", markdown_text: "补充", size },
+    ]);
+    const extended = await boards.get(admin, added);
+    assert.deepEqual(authored(extended.tiles), [...authored(moved.tiles), ["补充", undefined]]);
+
+    // The same words in a tile of their own are a person's, and so is every edit.
+    const retyped = await boards.update(admin, board.id, {
+      tiles: [
+        { ...written, id: prose!.id, layout: layout(6) },
+        { ...written, layout: layout(0, 12) },
+        ...rest,
+      ],
+    });
+    assert.deepEqual(authored(retyped.tiles).slice(0, 2), [
+      ["Org A 在职 7 人", VINTAGE_1],
+      ["Org A 在职 7 人", undefined],
+    ]);
+    const edited = { ...written, id: prose!.id, layout: layout() };
     const rewritten = await boards.update(admin, board.id, {
-      tiles: [{ ...edited, id: prose!.id, markdown_text: "Org A 在职 8 人" }, ...rest],
+      tiles: [{ ...edited, markdown_text: "Org A 在职 8 人" }, ...rest],
     });
     assert.deepEqual(authored(rewritten.tiles)[0], ["Org A 在职 8 人", undefined]);
+    const claimed = { ...edited, authored_publication_version: VINTAGE_1 };
+    await assert.rejects(
+      boards.update(admin, board.id, { tiles: [claimed, ...rest] }),
+      /authored_publication_version/,
+    );
     await assert.rejects(
       boards.create(admin, {
         title: "x",
-        tiles: [
-          {
-            kind: "artifact",
-            artifact_id: "a",
-            layout: layout(),
-            authored_publication_version: VINTAGE_1,
-          },
-        ],
+        tiles: [{ ...written, layout: layout(), authored_publication_version: VINTAGE_1 }],
       }),
       /authored_publication_version/,
     );

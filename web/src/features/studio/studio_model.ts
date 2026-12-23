@@ -7,7 +7,7 @@ import {
 import { classifyPinIntent, type ResolvedPins } from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
 import type { CardFollowup } from "#/shared/agent/brief_host";
-import type { LedgerEvidence } from "#/shared/agent/live_turn";
+import type { ConversationCard } from "#/shared/agent/live_turn";
 import { pinIntentBadge } from "#/shared/saved_view";
 
 export type StudioSearch = {
@@ -128,35 +128,35 @@ export interface LedgerItem {
   title: string;
   trust_badge: CrystalBoxPayload["trust_badge"];
   at: number;
-  /** The id the conversation cites the run by; absent for a run only the user has made. */
-  evidence_id?: string;
+  /** Whether the conversation shows it, rather than only its reader having opened it. */
+  shown: boolean;
   /** Latest observation point of a run opened here. */
   point?: string;
 }
 
 /**
  * Every run of the workspace, newest first and each once: the cards opened or tuned by hand and
- * the evidence of the conversation.
+ * those the conversation shows.
  */
 export function studioLedger(
   opened: readonly { card: CrystalBoxPayload; at: number }[],
-  evidence: readonly LedgerEvidence[],
+  conversation: readonly ConversationCard[],
 ): LedgerItem[] {
   const items = new Map<string, LedgerItem>();
-  for (const { run_id, base_run_id, title, trust_badge, evidence_id, at } of evidence)
-    if (!items.has(run_id))
-      items.set(run_id, {
-        run_id,
-        ...(base_run_id && { base_run_id }),
-        title,
-        trust_badge,
-        evidence_id,
-        at: Date.parse(at),
-      });
+  for (const { row_count: _, at, ...card } of conversation)
+    items.set(card.run_id, { ...card, shown: true, at: Date.parse(at) });
   for (const { card, at } of opened) {
     const { run_id, title, trust_badge, meta } = card;
     const point = meta.clock_points.at(-1);
-    items.set(run_id, { at, ...items.get(run_id), run_id, title, trust_badge, point });
+    items.set(run_id, {
+      at,
+      shown: false,
+      ...items.get(run_id),
+      run_id,
+      title,
+      trust_badge,
+      point,
+    });
   }
   return [...items.values()].sort((a, b) => b.at - a.at);
 }

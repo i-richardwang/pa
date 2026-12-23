@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ClarificationOption } from "../protocol/agent.ts";
+import type { Clarification } from "../protocol/agent.ts";
 import type { ProviderTool } from "./provider.ts";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -31,8 +31,6 @@ export const ASK_USER: ProviderTool = {
     "口径、范围或时间存在会改变结论的歧义，且工具结果无法消除时，向用户提出一个问题并给出 2–6 个可直接选择的选项。须单独调用，调用后本轮结束。",
   parameters,
 };
-
-export type Clarification = { question: string; options: ClarificationOption[] };
 
 /** The question of an `ask_user` call, or what is wrong with it. */
 export function parseClarification(

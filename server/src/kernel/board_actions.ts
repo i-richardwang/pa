@@ -63,8 +63,10 @@ export async function manageBoard(
     const additions = input.tiles ?? [];
     const saves = new Map<string, Awaited<ReturnType<typeof kernel.views.prepareTile>>>();
     for (const t of additions) {
-      if (t.run_id)
-        saves.set(t.run_id, await kernel.views.prepareTile(p, t.run_id, visibility, preset));
+      if (t.run_id) {
+        const { run_id } = t;
+        saves.set(run_id, await kernel.views.prepareTile(p, { run_id, visibility }, preset));
+      }
       if (t.view_id)
         boards.checkArtifact(await kernel.views.getArtifact(p, t.view_id), visibility, preset);
     }
@@ -83,8 +85,8 @@ export async function manageBoard(
             artifact_id: t.view_id,
             size: { w, h: TILE_ROWS.standard },
           };
-        const { rows, save } = saves.get(t.run_id!)!;
-        return { kind: "artifact", artifact_id: save(), size: { w, h: rows } };
+        const { size, save } = saves.get(t.run_id!)!;
+        return { kind: "artifact", artifact_id: save(), size: { ...size, w } };
       });
       return boards.addTiles(p, board ?? { title: title!, description, preset, visibility }, tiles);
     });

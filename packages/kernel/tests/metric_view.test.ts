@@ -763,7 +763,7 @@ test("view ordering rejects unknown, unprojected and pre-alias columns and inval
       () => compose([{ ...population, as: "size" }], { sort: [{ column, direction: "asc" }] }),
       /REFERENCE_UNKNOWN/,
     );
-  for (const limit of [0, 201, 1.5])
+  for (const limit of [0, 10_001, 1.5])
     assert.throws(() => compose([population], { limit }), /PARAM_INVALID/);
   assert.equal(compose([population], { limit: 200 }).view_spec.limit, 200);
   assert.ok(

@@ -132,7 +132,6 @@ test("the tool surface keeps app-only card tools out of every model-visible list
     assert.ok(surface.appTools.every((t) => t.visibility === "app"));
     assert.equal(surface.instructions, KERNEL_AGENT_INSTRUCTIONS);
     for (const rule of [
-      "先调用 catalog",
       "绝不编数",
       "disposition=retry_with_fix",
       "disposition=stop_and_explain",
@@ -613,6 +612,7 @@ test("a tool's outcome says what it carries, and every channel reads that instea
       assert.ok(outcome.data, name);
     }
     assert.deepEqual(carried.list_dimension_values.data, {
+      truncated: false,
       column: "org_name",
       values: ["Org A", "Org B"],
     });

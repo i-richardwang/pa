@@ -1,8 +1,8 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type CrystalBoxPayload, MAX_RESULT_ROWS } from "@pa/kernel/protocol";
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
 import { resultShape } from "../../compiler/chart_decision.ts";
-import { columnTitle, LIMIT_MAX, parseLimit } from "../../view_edit.ts";
+import { columnTitle, parseLimit } from "../../view_edit.ts";
 import {
   field,
   menuItem,
@@ -12,6 +12,8 @@ import {
   Segmented,
 } from "../control_kit.tsx";
 import type { ControlProps, PanelProps } from "./control_props.ts";
+
+const LIMIT_RANGE = `1–${MAX_RESULT_ROWS}`;
 
 export function sortSummary({ payload, host }: ControlProps): string | undefined {
   const { sort: [sort] = [], limit } = payload.view_spec;
@@ -93,7 +95,7 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
           <input
             className={field}
             inputMode="numeric"
-            placeholder={`1–${LIMIT_MAX}`}
+            placeholder={LIMIT_RANGE}
             aria-invalid={parsed === undefined}
             aria-describedby={parsed === undefined ? hintId : undefined}
             value={limit}
@@ -103,7 +105,7 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
       )}
       {parsed === undefined && (
         <p id={hintId} role="alert" className="text-2xs text-negative">
-          请输入 1–{LIMIT_MAX} 的整数，留空看全部
+          请输入 {LIMIT_RANGE} 的整数，留空看全部
         </p>
       )}
       <PopupFooter>

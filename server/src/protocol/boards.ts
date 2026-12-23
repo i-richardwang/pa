@@ -16,8 +16,20 @@ export const GRID_COLUMNS = 12;
 export const TILE_ROWS = { compact: 4, standard: 8, spacious: 12 } as const;
 
 /** A card of figures alone, which a compact tile holds. */
-export const isScalarCard = ({ rows, columns }: Pick<CrystalBoxPayload, "rows" | "columns">) =>
+const isScalarCard = ({ rows, columns }: Pick<CrystalBoxPayload, "rows" | "columns">) =>
   rows.length === 1 && columns.every((c) => c.role === "measure");
+
+/** The tile a card needs: figures alone take little room, wide tables a full row. */
+export function suggestTileSize(
+  payload: Pick<CrystalBoxPayload, "rows" | "columns">,
+): Pick<TileLayout, "w" | "h"> {
+  if (isScalarCard(payload)) return { w: 4, h: TILE_ROWS.compact };
+  const { columns } = payload;
+  const dimensions = columns.filter((c) => c.role === "dimension").length;
+  const measures = columns.filter((c) => c.role === "measure").length;
+  const wide = dimensions >= 2 || measures >= 4 || columns.length >= 6;
+  return { w: wide ? GRID_COLUMNS : 6, h: TILE_ROWS.standard };
+}
 
 /**
  * Where a new tile lands: beside the last tile of the bottom-most row when it fits there, else at

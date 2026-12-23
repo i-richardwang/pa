@@ -889,7 +889,13 @@ test("a sort on the observation point is the published order", async () => {
     });
   const rows = async (order: string[]) => {
     const series: ClockSpec = { kind: "series", points: ["2026-08", "2026-09"] };
-    const res = await executeUnit({ ...ctx, clock: series, unit: metric(order) });
+    const published = { ...manifest, watermarks: { ...manifest.watermarks, ladder: "2026-09" } };
+    const res = await executeUnit({
+      ...ctx,
+      manifest: published,
+      clock: series,
+      unit: metric(order),
+    });
     if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
     return res.result.rows.map(
       (r) => `${String(r.__clock_label?.value).slice(-1)}${r.unit?.value}`,

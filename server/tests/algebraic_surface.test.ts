@@ -325,7 +325,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     assert.equal(top.payload.overall_row, undefined);
     assert.equal(top.comparison?.deltas[0]?.diff, -1);
     assert.equal(
-      (await service.cards.getCrystalPayload(admin, top.comparison!.reference_run_id)).rows.length,
+      (await service.cards.getCrystalPayload(admin, top.comparison!.reference_run_id!)).rows.length,
       2,
     );
     const before = db.prepare("SELECT count(*) AS n FROM kernel_run").get();
@@ -351,7 +351,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     assert.equal(narrowed.payload.rows.length, 1);
     const reference = await service.cards.getCrystalPayload(
       admin,
-      narrowed.comparison!.reference_run_id,
+      narrowed.comparison!.reference_run_id!,
     );
     assert.equal(reference.comparison, undefined);
     assert.deepEqual(reference.rows, top.payload.rows);
@@ -415,14 +415,14 @@ test("query revalidates run references, inherits narrowing, removes reference li
     }
   }));
 
-test("comparison caps deltas and computes zero and negative reference changes without suppressed values", () =>
+test("comparison keeps every aligned delta and computes zero and negative reference changes without suppressed values", () =>
   withKernel(async ({ service }) => {
     const payload = success(await service.queries.runAlgebraicQuery(admin, query)).payload;
     const make = (value: number): CrystalBoxPayload => ({
       ...payload,
-      rows: Array.from({ length: 202 }, (_, i) => ({
+      rows: Array.from({ length: 289 }, (_, i) => ({
         org_name: { value: String(i) },
-        headcount: { value: i === 0 ? 0 : value, ...(i === 201 && { suppressed: true as const }) },
+        headcount: { value: i === 0 ? 0 : value, ...(i === 288 && { suppressed: true as const }) },
       })),
     });
     const result = alignComparison(make(1), make(-2), {
@@ -430,17 +430,11 @@ test("comparison caps deltas and computes zero and negative reference changes wi
       current_label: "a",
       reference_label: "b",
     });
-    assert.equal(result.truncated, true);
-    assert.equal(result.deltas.length, 200);
-    assert.equal(
-      alignComparison(
-        make(1),
-        make(-2),
-        { kind: "baseline", current_label: "派生", reference_label: "官方" },
-        { maxDeltas: Infinity },
-      ).deltas.length,
-      201,
-    );
+    assert.equal(result.deltas.length, 288);
+    assert.equal(result.truncated, undefined);
+    // A model reads the first of them and is told how many there are.
+    const read = compactComparisonForAgent(result, payload.columns);
+    assert.deepEqual([read.deltas.length, read.total_deltas, read.truncated], [200, 288, true]);
     assert.equal(result.deltas[0]?.pct_change, null);
     assert.equal(result.deltas[1]?.pct_change, 1.5);
     assert.equal(result.suppressed_delta_count, 1);
@@ -1207,8 +1201,7 @@ test("comparisons require compatible quantities and nonempty results on both sid
       assert.deepEqual(result.deltas, []);
       assert.equal(result.overall_delta, undefined);
       assert.equal(
-        alignComparison(stock, other, { ...options, kind: "baseline" }, { maxDeltas: Infinity })
-          .comparable,
+        alignComparison(stock, other, { ...options, kind: "baseline" }).comparable,
         false,
       );
     }
@@ -1237,7 +1230,34 @@ test("comparisons require compatible quantities and nonempty results on both sid
       ...payload,
       rows: payload.rows.map((r) => ({ ...r, headcount: { value: null } })),
     };
-    assert.equal(alignComparison(payload, missingValue, options).note, undefined);
+    const unvalued = alignComparison(payload, missingValue, options);
+    assert.equal(unvalued.comparable, false);
+    assert.match(unvalued.note!, /至少有一侧为空/);
+  }));
+
+test("the agent hears which groups a comparison leaves out and when a source ends before the clock", () =>
+  withKernel(async ({ service }) => {
+    const run = success(
+      await service.queries.runAlgebraicQuery(admin, { ...query, compare_to: "mom" }),
+    );
+    const { comparison, columns } = run.payload;
+    const whole = compactComparisonForAgent(comparison!, columns);
+    assert.equal("coverage_note" in whole, false);
+    assert.equal("unmatched_current_count" in whole, false);
+    const partial = compactComparisonForAgent(
+      { ...comparison!, unmatched_current_count: 2, ambiguous_key_count: 1 },
+      columns,
+    );
+    assert.equal(partial.unmatched_current_count, 2);
+    assert.equal(partial.ambiguous_key_count, 1);
+    assert.match(partial.coverage_note!, /不等于整体变化/);
+
+    const empty = { ...run.payload, rows: [] };
+    const note = (effective_watermarks: Record<string, string>) =>
+      formatQueryForAgent({ ...empty, effective_watermarks }).empty_result_note!;
+    const [clock] = empty.meta.clock_points;
+    assert.doesNotMatch(note({ staff: clock! }), /仅截至/);
+    assert.match(note({ staff: "2020-01", leavers: clock! }), /staff 仅截至 2020-01，早于观察时点/);
   }));
 
 test("clock structure and period alignment apply to peer, stored run and drift comparisons", () =>
@@ -1283,12 +1303,11 @@ test("clock structure and period alignment apply to peer, stored run and drift c
         assert.deepEqual(invalid.deltas, []);
       }
     }
-    const drift = alignComparison(
-      current,
-      reference,
-      { kind: "latest", current_label: "最新", reference_label: "锁定" },
-      { maxDeltas: Infinity },
-    );
+    const drift = alignComparison(current, reference, {
+      kind: "latest",
+      current_label: "最新",
+      reference_label: "锁定",
+    });
     assert.ok(drift.comparable);
     assert.deepEqual(
       new Set(drift.deltas.map((d) => d.clock_label)),

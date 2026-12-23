@@ -8,6 +8,7 @@ import {
   type BoardListInput,
   type BoardUpdateInput,
   createBoardFn,
+  crystallizeBriefFn,
   freezeBoardFn,
   getBoardFn,
   listBoardsFn,
@@ -19,6 +20,7 @@ import {
 import { queryKeys } from "./keys_factory";
 
 type PinRunInput = Parameters<typeof pinRunFn>[0]["data"];
+type CrystallizeBriefInput = Parameters<typeof crystallizeBriefFn>[0]["data"];
 type TileUpgradeInput = Parameters<typeof upgradeTilePinFn>[0]["data"];
 type TileRunInput = Parameters<typeof runTileFn>[0]["data"];
 
@@ -101,6 +103,13 @@ export function useUpdateBoardMutation() {
 export function usePinRunMutation() {
   return useBoardMutation((input: PinRunInput) => pinRunFn({ data: input }), {
     edits: ({ board }) => (board.kind === "existing" ? board.id : undefined),
+    invalidatesArtifacts: true,
+  });
+}
+
+export function useCrystallizeBriefMutation() {
+  return useBoardMutation((data: CrystallizeBriefInput) => crystallizeBriefFn({ data }), {
+    edits: () => undefined,
     invalidatesArtifacts: true,
   });
 }

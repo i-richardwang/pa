@@ -1,4 +1,4 @@
-import type { ClockSpec } from "@pa/kernel/protocol";
+import { type ClockSpec, periodText, spanText } from "@pa/kernel/protocol";
 import { Check } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import {
@@ -9,7 +9,6 @@ import {
   trailingMonths,
   yearToDate,
 } from "../../compiler/crystal_live.ts";
-import { periodText, spanText } from "../../compiler/period.ts";
 import { chipButton, field, menuItem, primaryButton } from "../control_kit.tsx";
 import type { PanelProps } from "./control_props.ts";
 

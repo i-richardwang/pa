@@ -325,8 +325,7 @@ function signalOf(
  */
 export function decompose(
   current: AttributionSide,
-  reference: AttributionSide | undefined,
-  topN: number,
+  reference?: AttributionSide,
 ): Pick<ExplainedDimension, "conservation" | "signal" | "slices" | "total_slices" | "truncated"> {
   const sides = reference ? [current, reference] : [current];
   const conservation: AttributionConservation = sides.every(ratioHolds)
@@ -339,13 +338,12 @@ export function decompose(
     : conservation === "ratio_bennet"
       ? ratioChange(current, reference)
       : change(current, reference, conservation === "additive");
-  const ranked = all.toSorted((a, b) => sizeOf(b) - sizeOf(a) || byKey(keyOf(a.key), keyOf(b.key)));
   return {
     conservation,
     signal: signalOf(all, conservation, reference !== undefined),
-    slices: ranked.slice(0, topN),
-    total_slices: ranked.length,
-    truncated: ranked.length > topN,
+    slices: all.toSorted((a, b) => sizeOf(b) - sizeOf(a) || byKey(keyOf(a.key), keyOf(b.key))),
+    total_slices: all.length,
+    truncated: false,
   };
 }
 
@@ -407,9 +405,8 @@ export function attributeDimension(input: {
   dimension: { key: string; title: string };
   current: MeasuredSide;
   reference?: MeasuredSide;
-  top_n: number;
 }): AttributionDimension {
-  const { dimension, current, reference, top_n } = input;
+  const { dimension, current, reference } = input;
   const runs = [current.run, ...(reference ? [reference.run] : [])];
   const withheld = { ...dimension, status: "protected" as const, reason: PROTECTED_REASON };
   if (runs.some(suppressed)) return withheld;
@@ -420,7 +417,7 @@ export function attributeDimension(input: {
       ...reading(row, columns),
     })),
   });
-  const split = decompose(side(current), reference && side(reference), top_n);
+  const split = decompose(side(current), reference && side(reference));
   const mayDrop = runs.some((r) => r.suppression.gates.some((g) => g.having_min_support));
   if (mayDrop && split.conservation === "non_partitioning") return withheld;
   return { ...dimension, status: "explained", ...split };

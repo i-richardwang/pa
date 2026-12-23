@@ -1,20 +1,19 @@
-import type {
-  BaselineComparison,
-  QueryComparison,
-  CrystalBoxPayload,
-  OutputColumn,
-  Scalar,
-} from "@pa/kernel/protocol";
-import { useId, useState } from "react";
 import {
+  type BaselineComparison,
   cellLabel,
+  comparisonGaps,
+  type CrystalBoxPayload,
   formatMeasureDelta,
   formatMeasureValue,
-  SIGN_TONE,
-} from "../compiler/format.ts";
-import { periodText } from "../compiler/period.ts";
+  type OutputColumn,
+  periodText,
+  type QueryComparison,
+  type Scalar,
+} from "@pa/kernel/protocol";
+import { useId, useState } from "react";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { PanelError } from "./PanelError.tsx";
+import { SIGN_TONE } from "./sign_tone.ts";
 
 export function DiffBanner({
   diff,
@@ -110,6 +109,7 @@ function ComparisonTable({
     ...deltas.map((d) => ({ d, overall: false, delta: formatMeasureDelta(d) })),
   ];
   const relative = rows.some(({ delta }) => delta.change !== null);
+  const gaps = comparison.comparable && comparisonGaps(comparison, currentLabel, referenceLabel);
   return (
     <>
       {!comparison.comparable && (
@@ -173,7 +173,12 @@ function ComparisonTable({
         </div>
       )}
       {comparison.truncated && <p className="text-secondary">仅显示前 {deltas.length} 项差值。</p>}
-      {suppressed > 0 && (
+      {gaps && (
+        <p data-comparison-gaps className="text-secondary">
+          {gaps}
+        </p>
+      )}
+      {comparison.comparable && suppressed > 0 && (
         <p data-baseline="suppressed" className="text-secondary">
           另有 {suppressed} 个单元格因最小样本量保护未计算差值。
         </p>
@@ -226,6 +231,7 @@ export function ComparisonPanel({
       >
         <span className="truncate">
           {title}明细{!named && `：${sides}`}
+          {c.comparable && comparisonGaps(c) && "（部分未对比）"}
         </span>
       </DisclosureButton>
       {open && (

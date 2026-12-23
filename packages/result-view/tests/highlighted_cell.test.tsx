@@ -94,7 +94,7 @@ test("没有行号的单元格属于整体行；表里没有的列不突出任�
   expect(lit()).toEqual([]);
 });
 
-test("排行突出所引数值的那一行，整体对应合计行，另一指标的数值不突出", () => {
+test("排行突出所引数值的那一行，整体对应末尾的整体行，另一指标的数值不突出", () => {
   const ranked = {
     ...wide,
     overall_row: { headcount: { value: 120 }, leave_rate: { value: 0.07 } },
@@ -112,7 +112,7 @@ test("排行突出所引数值的那一行，整体对应合计行，另一指�
   const footer = container.querySelector("tbody tr:last-child")!;
   footer.getBoundingClientRect = () => rect(180, 210, 0, 200);
   single({ col_key: "headcount" });
-  expect(texts(lit())).toEqual(["合计120"]);
+  expect(texts(lit())).toEqual(["整体120"]);
   expect(scrolled.at(-1)).toEqual([pane, { top: 110, left: 0, behavior: "smooth" }]);
   single({ row_index: 9, col_key: "leave_rate" });
   expect(lit()).toEqual([]);

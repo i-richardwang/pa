@@ -327,7 +327,12 @@ describe("crystal_card", () => {
     expect(host().feedback?.notice).toBe("分析已取消，当前仍是上一次的结果");
     // The edit ended with the new analysis; a read of the card that stays on screen goes on.
     expect(calls.map((call) => call.signal.aborted)).toEqual([false, true]);
-    await calls[0]!.answer({ content: [], _meta: { payload: { column: "org", values: ["A"] } } });
+    await calls[0]!.answer({
+      content: [],
+      _meta: {
+        payload: { column: "org", values: ["A"], truncated: false },
+      },
+    });
     expect(await values).toBe("answered");
   });
 });

@@ -7,8 +7,11 @@ import {
   type ProviderMessage,
   type ProviderRequest,
 } from "../src/agent/index.ts";
+import { KernelBoardService } from "../src/kernel/boards.ts";
+import { writeBriefBoard } from "../src/kernel/brief_board.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import type { AgentEvent } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 
@@ -22,7 +25,7 @@ export function scripted(steps: Step[]) {
   const requests: ProviderRequest[] = [];
   const provider: AgentModelProvider = {
     async *streamTurn(request, signal) {
-      requests.push(structuredClone({ messages: request.messages, tools: request.tools }));
+      requests.push(structuredClone(request));
       const step = steps[requests.length - 1];
       if (!step) throw new Error(`unscripted model step ${requests.length}`);
       yield* step(request, signal);
@@ -42,11 +45,19 @@ export function lastToolResult(request: ProviderRequest): string {
   assert.ok(message?.role === "tool", JSON.stringify(message));
   return message.content;
 }
-/** A message as the session has it, without the blocks the host puts before it. */
-export const withoutHostBlocks = ({ role, content }: ProviderMessage) => ({
-  role,
-  content: content.replace(/<(workspace|caller)>\n[\s\S]*?\n<\/\1>\n\n/g, ""),
-});
+/** The conversation of a request, without its instructions and the directory that heads it. */
+export function conversationOf({ messages }: ProviderRequest): ProviderMessage[] {
+  const [system, firstUser, asked, directory, ...rest] = messages;
+  assert.ok(system?.role === "system");
+  assert.ok(firstUser?.role === "user");
+  assert.deepEqual(asked, {
+    role: "assistant",
+    content: "",
+    tool_calls: [{ id: "host_catalog", name: "catalog", arguments: "{}" }],
+  });
+  assert.ok(directory?.role === "tool" && directory.tool_call_id === "host_catalog");
+  return [firstUser, ...rest];
+}
 export const runIdFrom = (request: ProviderRequest) =>
   (JSON.parse(lastToolResult(request)) as { run_id: string }).run_id;
 
@@ -57,19 +68,29 @@ export async function collect(events: AsyncIterable<AgentEvent>): Promise<AgentE
 }
 export const ofType = <T extends AgentEvent["type"]>(events: AgentEvent[], type: T) =>
   events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type);
-export const sessionOf = (events: AgentEvent[]) => ofType(events, "session")[0]!.session_id;
-
+export const sessionOf = (events: AgentEvent[]) => ofType(events, "done")[0]!.session_id;
+/** Asks and follows the answer to its end. */
+export async function converse(
+  agent: KernelAgentService,
+  principal: Principal,
+  input: unknown,
+): Promise<AgentEvent[]> {
+  const { turn_id } = await agent.start(principal, input);
+  return collect(agent.follow(principal, turn_id));
+}
 export function agentFor(
   service: KernelService,
   db: SqliteDatabase,
   provider: AgentModelProvider,
   options: Partial<KernelAgentServiceOptions> = {},
 ) {
+  const boards = new KernelBoardService({ db, kernel: service });
   return new KernelAgentService({
     surface: createKernelToolSurface({ kernel: service }),
     provider,
     db,
     agentContext: (p) => service.cards.agentContext(p),
+    writeBoard: (p, board, envelope) => writeBriefBoard(service, boards, p, board, envelope),
     ...options,
   });
 }

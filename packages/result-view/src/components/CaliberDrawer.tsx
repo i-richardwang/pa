@@ -2,13 +2,14 @@ import {
   type CaliberCard,
   type CaliberFormulaRef,
   type CrystalBoxPayload,
+  dotted,
+  periodsInText,
+  periodText,
   TRUST_BADGE_LABEL,
   versionLabel,
 } from "@pa/kernel/protocol";
 import { type ReactNode, useId, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { dotted } from "../compiler/format.ts";
-import { periodsInText, periodText } from "../compiler/period.ts";
 import { quietButton, tag } from "./control_kit.tsx";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { Receipt } from "./Receipt.tsx";

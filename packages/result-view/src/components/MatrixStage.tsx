@@ -1,8 +1,7 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type CrystalBoxPayload, formatMeasureDelta, sharedDecimals } from "@pa/kernel/protocol";
 import { type CSSProperties, useMemo, useState } from "react";
 import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
-import { formatMeasureDelta, sharedDecimals } from "../compiler/format.ts";
 import { scrollPane } from "../scene.ts";
 import type { OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";

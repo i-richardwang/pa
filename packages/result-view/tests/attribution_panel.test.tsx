@@ -240,6 +240,50 @@ describe("归因面板", () => {
     });
   });
 
+  test("分组超过 10 项时先列前 10 项，可就地展开全部，切换维度后回到前 10 项", async () => {
+    const parts = (count: number) =>
+      Array.from({ length: count }, (_, i): AttributionSlice => {
+        const part = { current: count - i, contribution: count - i, share: (count - i) / 100 };
+        return { key: `组 ${i + 1}`, status: "active", ...part };
+      });
+    const { container } = render(
+      <AttributionPanel
+        attribution={{
+          ...headcount,
+          dimensions: [
+            explained("org_name", "组织", parts(25)),
+            explained("job_family", "岗位序列", parts(12)),
+            explained("city", "城市", parts(10)),
+            // A record that kept only the first slices has no more to list.
+            explained("band", "职级", parts(10), { total_slices: 14, truncated: true }),
+          ],
+        }}
+      />,
+    );
+    const listed = () => container.querySelectorAll("[data-slice]").length;
+    const more = button(container, "展开全部 25 项");
+    expect(listed()).toBe(10);
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).toContain("按大小列出前 10 项，共 25 项；加总按全部分组核对。");
+    const width = slice(container, "组 10").bar?.style.width;
+    await click(more);
+    expect(listed()).toBe(25);
+    expect(slice(container, "组 10").bar?.style.width).toBe(width);
+    expect(container.textContent).not.toContain("按大小列出");
+    await click(button(container, "收起至前 10 项"));
+    expect(listed()).toBe(10);
+    await click(button(container, "展开全部 25 项"));
+    await click(button(container, "岗位序列"));
+    expect(listed()).toBe(10);
+    expect(button(container, "展开全部 12 项")).toBeDefined();
+    await click(button(container, "城市"));
+    expect(listed()).toBe(10);
+    expect(container.textContent).not.toMatch(/展开全部|按大小列出/);
+    await click(button(container, "职级"));
+    expect(container.textContent).toContain("按大小列出前 10 项，共 14 项");
+    expect(container.textContent).not.toContain("展开全部");
+  });
+
   test("比率总量：先说一句人话，水平效应、结构效应与权重在「怎么算的」里展开", async () => {
     const { container } = render(<AttributionPanel attribution={leaveRate} />);
     expect(container.textContent).toContain("4.0% → 5.0%");

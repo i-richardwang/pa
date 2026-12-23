@@ -11,7 +11,7 @@ import { BriefThread } from "#/shared/agent/BriefThread";
 import { useAgentCopilot, useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { CrystallizeBriefDialog } from "#/shared/agent/CrystallizeBriefDialog";
 import { DeleteSessionDialog } from "#/shared/agent/DeleteSessionDialog";
-import { evidenceLedger } from "#/shared/agent/live_turn";
+import { conversationCards } from "#/shared/agent/live_turn";
 import { SessionSwitcher, useSessionTitle } from "#/shared/agent/SessionSwitcher";
 import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
 import { LiveCard } from "#/shared/LiveCard";
@@ -133,13 +133,13 @@ export function StudioPage({
     [tune, on],
   );
   const ledger = useMemo(
-    () => studioLedger(cards.entries, evidenceLedger(turns)),
+    () => studioLedger(cards.entries, conversationCards(turns)),
     [cards.entries, turns],
   );
 
   const pins = current?.pins ?? null;
   const begun = sessionId !== undefined || turns.length > 0;
-  const saved = sessionId !== undefined && turns.length > 0;
+  const saved = sessionId !== undefined && (turns.length > 0 || copilot.locked !== undefined);
   const [hasBack, hasForward] = [cards.back !== undefined, cards.forward !== undefined];
   useSetTitlebarTitle(
     useMemo(
@@ -164,10 +164,7 @@ export function StudioPage({
     ),
   );
   const reading = agentEnabled && !inspecting;
-  const boardable = useMemo(
-    () => briefSections(turns).some((s) => s.pieces.some((p) => p.kind !== "unavailable")),
-    [turns],
-  );
+  const boardable = useMemo(() => briefSections(turns).length > 0, [turns]);
   useSetTitlebarActions(
     useMemo(
       () =>
@@ -255,12 +252,15 @@ export function StudioPage({
         onClose={() => setDialog(undefined)}
         sessionId={dialog === "delete" ? sessionId : undefined}
       />
-      <CrystallizeBriefDialog
-        {...dialogProps("brief")}
-        onOpenBoard={openBoard}
-        title={sessionTitle}
-        turns={turns}
-      />
+      {sessionId ? (
+        <CrystallizeBriefDialog
+          {...dialogProps("brief")}
+          onOpenBoard={openBoard}
+          sessionId={sessionId}
+          title={sessionTitle}
+          turns={turns}
+        />
+      ) : null}
       {card ? (
         <>
           <SaveArtifactDialog {...dialogProps("save")} payload={card} />

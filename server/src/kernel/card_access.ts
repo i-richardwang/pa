@@ -9,7 +9,6 @@ import {
   typeCheck,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
-import { formatAttributionForAgent, formatQueryForAgent } from "./agent_format.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { visibleSources } from "./discovery.ts";
@@ -251,6 +250,7 @@ export class CardAccess {
     };
     return {
       viewer,
+      publication_version: live.pkg.manifest.vintage,
       covers: (recorded: unknown) => viewerCovers(viewer, recorded),
       resolveCard: (cardId: string) => {
         const card =
@@ -261,9 +261,6 @@ export class CardAccess {
         cards.set(cardId, card);
         return card;
       },
-      /** A card as the model saw it. */
-      modelView: (payload: CrystalBoxPayload) => formatQueryForAgent(payload),
-      attributionView: (payload: AttributionPayload) => formatAttributionForAgent(payload),
       /** The sources the caller reads, which decide what a card admits next. */
       sources: () => visibleSources(live),
     };

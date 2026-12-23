@@ -2,28 +2,30 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { KernelTool, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { AgentProposal, TraceStep } from "../protocol/agent.ts";
-import { type Brief, composeBrief, MarkerFilter, shownBlocks } from "./brief.ts";
-import { isAccessRevoked, TurnEnd, turnEnds } from "./errors.ts";
-import { ASK_USER, type Clarification, parseClarification } from "./host_tools.ts";
-import { LiveTurn } from "./live_turn.ts";
+import type { AgentProposal, Clarification, TraceStep } from "../protocol/agent.ts";
 import {
-  callerBlock,
+  type ContextLimits,
   type Directory,
-  grounded,
+  fold,
+  HOST_CATALOG,
+  HOST_NOTE,
   type PageContext,
-  workspaceBlock,
-} from "./prompt.ts";
+  questionText,
+  type TurnMessages,
+  weigh,
+} from "./context.ts";
+import { isAccessRevoked, TurnEnd, turnEnds } from "./errors.ts";
+import { ASK_USER, parseClarification } from "./host_tools.ts";
+import { LiveTurn } from "./live_turn.ts";
 import {
   AgentProviderError,
   type AgentModelProvider,
   type ProviderMessage,
-  type ProviderRequest,
   type ProviderTool,
   type ProviderToolCall,
 } from "./provider.ts";
 import type { AgentSessionStore } from "./store.ts";
-import type { AgentContext } from "./transcript.ts";
+import { type AgentContext, turnCard } from "./transcript.ts";
 
 /** What every turn of the service runs with. */
 export interface TurnRuntime {
@@ -32,6 +34,7 @@ export interface TurnRuntime {
   store: AgentSessionStore;
   agentContext: (p: Principal) => Promise<AgentContext>;
   maxSteps: number;
+  limits: ContextLimits;
   /** How long a turn outlives its last heartbeat, and how often it beats. */
   leaseMs: number;
   heartbeatMs: number;
@@ -42,16 +45,16 @@ interface TurnTask {
   userId: string;
   /** The user as currently authorized; rejects once the account may not act at all. */
   principal: () => Promise<Principal>;
-  /** The viewer the turn was recorded under. */
+  /** The viewer the session is recorded under. */
   viewerJson: string;
-  /** The session so far, ending with the question. */
-  history: readonly ProviderMessage[];
-  /** The cards of that history by evidence id, which the answer may cite again. */
-  evidence: ReadonlyMap<string, string>;
+  /** The turns before the question, and their size in tokens. */
+  history: readonly TurnMessages[];
+  tokens: number;
+  questionId: number;
+  prompt: string;
   page: PageContext;
+  /** Proposals the model does not know the state of. */
   proposals: readonly AgentProposal[];
-  /** Figures of the cards shown last, as the user may see them now. */
-  recalled: readonly string[];
 }
 
 /** Tool schema exactly as the MCP transport advertises it, so both agents see the same contract. */
@@ -82,7 +85,7 @@ const unavailableTool = (name: string) => ({
 });
 
 /**
- * One assistant turn, from its question to its brief. It starts on construction and belongs to no
+ * One assistant turn, from its question to its answer. It starts on construction and belongs to no
  * request: whoever wants to see it follows `live`. It drives the same model-visible tools, with the
  * same instructions, as any external MCP agent; a call that would write becomes a proposal, and
  * app-only tools and card payloads never reach the model.
@@ -91,26 +94,34 @@ export class TurnRun {
   readonly live = new LiveTurn();
   /** Settles, and never rejects, once the turn's outcome is stored and `live` has ended. */
   readonly finished: Promise<void>;
-  /** Everything the turn holds was visible to this viewer. */
-  viewerJson: string;
 
+  /** Everything the session holds was visible to this viewer. */
+  private viewerJson: string;
   private readonly runtime: TurnRuntime;
   private readonly task: TurnTask;
   private readonly controller = new AbortController();
   private readonly trace: TraceStep[] = [];
-  private readonly evidence: Map<string, string>;
-  private readonly proposals: string[] = [];
-  private clarification: Clarification | undefined;
-  /** The last card a query showed, which stands in when the brief cites none. */
-  private lastShown: string | undefined;
-  /** The current step's text, evidence markers included. */
+  private readonly question: TurnMessages;
+  private readonly answered: TurnMessages;
+  /** The conversation so far as the model reads it, without its instructions. */
+  private readonly turns: readonly TurnMessages[];
+  private tokens: number;
+  private proposed = false;
+  private asking: Clarification | undefined;
+  /** The last card this turn produced, shown in the end when it chose to show none. */
+  private lastCard: string | undefined;
+  private shown = false;
+  /** The current step's text. */
   private text = "";
 
   constructor(runtime: TurnRuntime, task: TurnTask) {
     this.runtime = runtime;
     this.task = task;
     this.viewerJson = task.viewerJson;
-    this.evidence = new Map(task.evidence);
+    this.tokens = task.tokens;
+    this.question = { turnId: task.questionId, messages: [] };
+    this.answered = { turnId: task.turnId, messages: [] };
+    this.turns = [...task.history, this.question, this.answered];
     this.finished = this.run().catch(() => {});
   }
 
@@ -167,39 +178,40 @@ export class TurnRun {
 
   private async answer(): Promise<void> {
     const { surface, maxSteps } = this.runtime;
-    const messages: ProviderMessage[] = [];
     for (let step = 1; step <= maxSteps; step++) {
-      const principal = await this.authorize();
+      const { principal, live } = await this.authorize();
       const tools = new Map(surface.modelToolsFor(principal).map((t) => [t.name, t]));
-      if (step === 1) messages.push(...(await this.opening(principal, tools.get("catalog"))));
-      // Without tools the last step can only answer from the evidence already gathered.
+      if (step === 1) await this.open(principal, live, tools.get("catalog"));
+      // The last step can only answer from what has been gathered.
       const closing = step === maxSteps;
-      const calls = await this.stream({
-        messages,
-        tools: closing ? [] : [...[...tools.values()].map(providerTool), ASK_USER],
-      });
+      const calls = await this.stream([...tools.values()].map(providerTool), closing);
       if (calls.length === 0) {
-        if (!this.text.trim() && this.proposals.length === 0) throw turnEnds.emptyReply();
+        if (!this.text.trim() && !this.proposed) throw turnEnds.emptyReply();
         return;
       }
       if (closing) throw turnEnds.stepLimit(maxSteps);
-      messages.push({ role: "assistant", content: this.text, tool_calls: calls });
+      this.append(this.answered, { role: "assistant", content: this.text, tool_calls: calls });
       this.fileNarration();
       for (const call of calls) {
         this.signal.throwIfAborted();
         const content = await this.call(principal, tools.get(call.name), call, calls.length === 1);
-        if (this.clarification) return;
-        messages.push({ role: "tool", tool_call_id: call.id, content });
+        this.append(this.answered, { role: "tool", tool_call_id: call.id, content });
         this.save();
       }
+      if (this.asking) return;
     }
   }
 
+  private append(turn: TurnMessages, ...messages: ProviderMessage[]): void {
+    turn.messages.push(...messages);
+    this.tokens += weigh(messages);
+  }
+
   /**
-   * Re-reads the user before each step. A user who no longer covers what the turn already holds
+   * Re-reads the user before each step. A user who no longer covers what the session already holds
    * ends it, so nothing gathered under wider permissions reaches a prompt under narrower ones.
    */
-  private async authorize(): Promise<Principal> {
+  private async authorize(): Promise<{ principal: Principal; live: AgentContext }> {
     this.signal.throwIfAborted();
     this.renew();
     let principal: Principal;
@@ -209,71 +221,121 @@ export class TurnRun {
       if (isAccessRevoked(error)) throw turnEnds.permissionChanged();
       throw error;
     }
-    const { covers, viewer } = await this.runtime.agentContext(principal);
-    if (!covers(this.viewerJson)) throw turnEnds.permissionChanged();
-    const viewerJson = JSON.stringify(viewer);
+    const live = await this.runtime.agentContext(principal);
+    if (!live.covers(this.viewerJson)) throw turnEnds.permissionChanged();
+    const viewerJson = JSON.stringify(live.viewer);
     if (viewerJson !== this.viewerJson) {
       this.runtime.store.widen(this.task.turnId, viewerJson);
       this.viewerJson = viewerJson;
     }
     this.signal.throwIfAborted();
-    return principal;
+    return { principal, live };
   }
 
-  /** The conversation, headed by what the host looked up in the model's place. */
-  private async opening(principal: Principal, catalog?: KernelTool): Promise<ProviderMessage[]> {
-    const { history, page, proposals, recalled } = this.task;
-    const outcome = await catalog?.execute(
-      principal,
-      {},
-      { signal: this.signal, channel: "agent", source: "host_grounding" },
+  /**
+   * Puts the question to the model. The host reads the directory in its place to head a new
+   * session, and again whenever the page or a mention has to be checked against it.
+   */
+  private async open(
+    principal: Principal,
+    { publication_version }: AgentContext,
+    catalog?: KernelTool,
+  ): Promise<void> {
+    const { history, prompt, page, proposals } = this.task;
+    const first = history.length === 0;
+    const outcome =
+      first || page.board_id || page.unit_id || page.mentions?.length
+        ? await catalog?.execute(
+            principal,
+            {},
+            { signal: this.signal, channel: "agent", source: "host_grounding" },
+          )
+        : undefined;
+    const directory: Directory = outcome?.ok ? outcome.structured : {};
+    // The directory a session opened with stays as it was; a later publication is told once.
+    const told = history
+      .flatMap((turn) => turn.messages)
+      .some(
+        (m) =>
+          (m.role === "user" || (m.role === "tool" && m.tool_call_id === HOST_CATALOG)) &&
+          m.content.includes(publication_version),
+      );
+    const content = questionText(
+      prompt,
+      directory,
+      page,
+      proposals,
+      first || told ? undefined : publication_version,
     );
-    const directory: Directory | undefined = outcome?.ok ? outcome.structured : undefined;
-    return [
-      { role: "system", content: this.runtime.surface.instructions },
-      ...grounded(
-        history,
-        workspaceBlock(directory),
-        callerBlock(directory, page, proposals, recalled),
-      ),
-    ];
+    this.append(this.question, { role: "user", content });
+    this.runtime.store.saveMessages(this.question.turnId, this.question.messages);
+    // Placed after the opening question so every provider sees `user` first, just like an external agent.
+    if (first && outcome?.ok) {
+      this.append(
+        this.answered,
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: HOST_CATALOG, name: "catalog", arguments: "{}" }],
+        },
+        { role: "tool", tool_call_id: HOST_CATALOG, content: outcome.text },
+      );
+      this.save();
+    }
   }
 
-  /** Streams one step of the model into `text` and the trace, and returns the calls it asks for. */
-  private async stream(request: ProviderRequest): Promise<ProviderToolCall[]> {
+  /** Streams one step of the model into `text`, and returns the calls it asks for. */
+  private async stream(tools: ProviderTool[], closing: boolean): Promise<ProviderToolCall[]> {
     this.text = "";
-    const markers = new MarkerFilter();
+    this.fold();
     const calls: ProviderToolCall[] = [];
-    let reasoning = "";
     let truncated = false;
-    const show = (delta: string) => delta && this.live.publish({ type: "text_delta", delta });
-    try {
-      for await (const event of this.runtime.provider.streamTurn(request, this.signal)) {
-        if (event.type === "text_delta") {
-          this.text += event.delta;
-          show(markers.push(event.delta));
-        } else if (event.type === "reasoning_delta") {
-          reasoning += event.delta;
-          this.live.publish(event);
-        } else if (event.type === "tool_call") calls.push(event.call);
-        else truncated = true;
-      }
-    } finally {
-      if (reasoning.trim()) this.trace.push({ kind: "reasoning", text: reasoning });
+    const request = {
+      messages: [
+        {
+          role: "system" as const,
+          content: `${this.runtime.surface.instructions}\n${HOST_NOTE}`,
+        },
+        ...this.turns.flatMap((turn) => turn.messages),
+        ...(closing
+          ? [
+              {
+                role: "user" as const,
+                content:
+                  "已达到本轮工具调用步数上限，请直接基于已有工具结果总结回答并说明尚未完成的部分，不要再调用工具。",
+              },
+            ]
+          : []),
+      ],
+      tools: [...tools, ASK_USER],
+      toolChoice: closing ? ("none" as const) : ("auto" as const),
+    };
+    for await (const event of this.runtime.provider.streamTurn(request, this.signal)) {
+      if (event.type === "text_delta") {
+        this.text += event.delta;
+        this.live.publish(event);
+      } else if (event.type === "tool_call") calls.push(event.call);
+      else if (event.type === "usage") this.tokens = event.inputTokens;
+      else truncated = true;
     }
-    show(markers.flush());
     this.signal.throwIfAborted();
     if (truncated) throw turnEnds.truncatedReply();
     return calls;
   }
 
+  /** Keeps the conversation within the model's reach; what it folds stays folded. */
+  private fold(): void {
+    const { tokens, changed } = fold(this.turns, this.tokens, this.runtime.limits);
+    this.tokens = tokens;
+    for (const { turnId, messages } of changed) this.runtime.store.saveMessages(turnId, messages);
+  }
+
   /** Text beside tool calls says what the model is doing, not what it concludes. */
   private fileNarration(): void {
-    const markers = new MarkerFilter();
-    const text = (markers.push(this.text) + markers.flush()).trim();
+    const text = this.text.trim();
     if (text) this.trace.push({ kind: "narration", text });
     this.text = "";
-    this.live.publish({ type: "step_classified", kind: "trace" });
+    this.live.publish({ type: "narration" });
     this.save();
   }
 
@@ -285,19 +347,25 @@ export class TurnRun {
     alone: boolean,
   ): Promise<string> {
     const input = toolArguments(raw);
-    if (name === ASK_USER.name) return this.ask(input, alone);
+    if (name === ASK_USER.name) return this.clarify(input, alone);
     const step = { call_id, tool: name, title: tool?.title ?? name };
     this.live.publish({ type: "tool_status", ...step, status: "running" });
     const started = performance.now();
-    const { status, content, filed } = !tool
-      ? { status: "failed" as const, content: JSON.stringify(unavailableTool(name)) }
+    const { status, content, proposal_id, announce }: CallResult = !tool
+      ? { status: "failed", content: JSON.stringify(unavailableTool(name)) }
       : tool.classifyEffect(input) === "read"
         ? await this.read(principal, tool, input)
         : await this.propose(principal, tool, input);
     const duration_ms = Math.max(0, Math.round(performance.now() - started));
-    this.trace.push({ kind: "tool", ...step, status, duration_ms, ...filed?.ids });
+    this.trace.push({
+      kind: "tool",
+      ...step,
+      status,
+      duration_ms,
+      ...(proposal_id && { proposal_id }),
+    });
     this.live.publish({ type: "tool_status", ...step, status, duration_ms });
-    filed?.announce();
+    announce?.();
     return content;
   }
 
@@ -311,22 +379,18 @@ export class TurnRun {
     if (!outcome.ok) return { status: "failed", content: JSON.stringify(outcome.error) };
     for (const cardId of outcome.referencedRuns ?? []) store.retain(userId, turnId, cardId);
     const { run_id } = outcome.structured;
-    if (!tool.card || typeof run_id !== "string")
-      return { status: "succeeded", content: outcome.text };
-    const shown = outcome.card !== undefined;
-    const evidence_id = store.addEvidence(userId, turnId, run_id, shown);
-    this.evidence.set(evidence_id, run_id);
-    if (shown) this.lastShown = evidence_id;
+    const { card } = outcome;
+    if (tool.card && typeof run_id === "string") {
+      store.retain(userId, turnId, run_id, card !== undefined);
+      this.lastCard = run_id;
+      this.shown ||= card !== undefined;
+    }
     return {
       status: "succeeded",
-      content: JSON.stringify({ evidence_id, ...outcome.structured }),
-      filed: {
-        ids: { evidence_id },
-        announce: () => {
-          this.live.publish({ type: "evidence", evidence_id, run_id });
-          if (shown) this.live.publish({ type: "card", run_id });
-        },
-      },
+      content: outcome.text,
+      ...(card && {
+        announce: () => this.live.publish({ type: "card_ref", ...turnCard(card.payload) }),
+      }),
     };
   }
 
@@ -351,7 +415,7 @@ export class TurnRun {
       input: input as Record<string, unknown>,
     });
     const proposal_id = proposal.id;
-    this.proposals.push(proposal_id);
+    this.proposed = true;
     return {
       status: "succeeded",
       content: JSON.stringify({
@@ -361,15 +425,13 @@ export class TurnRun {
         status: "pending_user_confirmation",
         message: "尚未执行，已生成提案等待用户确认，请勿宣称已完成保存或重复提交。",
       }),
-      filed: {
-        ids: { proposal_id },
-        announce: () => this.live.publish({ type: "proposal", proposal }),
-      },
+      proposal_id,
+      announce: () => this.live.publish({ type: "proposal", proposal }),
     };
   }
 
   /** Accepts a question for the user, which ends the turn, or tells the model why it cannot. */
-  private ask(input: unknown, alone: boolean): string {
+  private clarify(input: unknown, alone: boolean): string {
     if (!alone)
       return JSON.stringify({
         ok: false,
@@ -377,56 +439,32 @@ export class TurnRun {
       });
     const parsed = parseClarification(input);
     if (!parsed.ok) return JSON.stringify(parsed);
-    this.clarification = parsed.clarification;
-    return "";
+    this.asking = parsed.clarification;
+    return "已向用户提出该问题，等待其回答。";
   }
 
-  /** The brief as it stands, which `text` belongs to unless tool calls follow it. */
-  private brief(): Brief {
-    const { content, blocks } = composeBrief(
-      this.text,
-      (id) => this.evidence.has(id),
-      this.clarification ? undefined : this.lastShown,
-    );
-    return {
-      content,
-      blocks: [
-        ...blocks,
-        ...this.proposals.map((proposal_id) => ({ kind: "proposal" as const, proposal_id })),
-        ...(this.clarification ? [{ kind: "clarification" as const, ...this.clarification }] : []),
-      ],
-    };
-  }
-
-  private save(): Brief {
-    const brief = this.brief();
-    this.runtime.store.saveProgress(this.task.turnId, { trace: this.trace, ...brief });
-    return brief;
+  private save(): void {
+    this.runtime.store.saveProgress(this.task.turnId, {
+      trace: this.trace,
+      content: this.text.trim() && this.text,
+      messages: this.answered.messages,
+      contextTokens: this.tokens,
+    });
   }
 
   /** Stores how the turn ended before anyone is told. */
   private conclude(end: TurnEnd | undefined): void {
     const { store } = this.runtime;
     const { turnId, userId } = this.task;
-    const brief = this.save();
-    const exhibits = new Set(
-      brief.blocks.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : [])),
-    );
-    const cited = brief.blocks.flatMap((b) =>
-      b.kind === "prose" ? b.citations.map((c) => c.evidence_id) : [],
-    );
-    // Evidence of an earlier turn that this one cites becomes its own dependency too.
-    for (const id of new Set([...exhibits, ...cited]))
-      store.addEvidence(userId, turnId, this.evidence.get(id)!, exhibits.has(id));
+    if (this.text.trim()) this.append(this.answered, { role: "assistant", content: this.text });
+    this.save();
+    if (this.lastCard && !this.shown && !this.asking)
+      store.retain(userId, turnId, this.lastCard, true);
     const error = end && { code: end.code, message: end.message };
     const status = end?.status ?? "completed";
     const settled = store.settle(turnId, status, error);
 
-    // The cards go ahead of the brief that places them, which then never waits for one.
-    for (const evidence_id of exhibits)
-      this.live.publish({ type: "exhibit", evidence_id, run_id: this.evidence.get(evidence_id)! });
-    this.live.publish({ type: "step_classified", kind: "brief", blocks: shownBlocks(brief) });
-    if (this.clarification) this.live.publish({ type: "clarification", ...this.clarification });
+    if (this.asking) this.live.publish({ type: "clarification", ...this.asking });
     if (error && settled) this.live.publish({ type: "error", ...error });
     this.live.publish({
       type: "turn_state",
@@ -439,6 +477,7 @@ export class TurnRun {
 interface CallResult {
   status: "succeeded" | "failed";
   content: string;
-  /** What the call added to the turn, announced after its status. */
-  filed?: { ids: { evidence_id: string } | { proposal_id: string }; announce: () => void };
+  proposal_id?: string;
+  /** Tells the readers what the call added to the turn, after its status. */
+  announce?: () => void;
 }

@@ -1,11 +1,12 @@
-import type {
-  AttributionPayload,
-  AttributionSlice,
-  ExplainedDimension,
-  QuantityKind,
-  Scalar,
-} from "@pa/kernel/protocol";
+import {
+  type AttributionPayload,
+  type AttributionSlice,
+  type ExplainedDimension,
+  SHARE_LABEL,
+  SLICE_LABEL,
+} from "./attribution.ts";
 import { formatContribution, formatMeasureValue, type Sign } from "./format.ts";
+import type { QuantityKind, Scalar } from "./types.ts";
 
 interface AttributionRow {
   key: string;
@@ -79,7 +80,7 @@ export function attributionTable(
     ...(slices.some((s) => s.share !== null)
       ? [
           {
-            title: change ? "占总变化" : "占总量",
+            title: SHARE_LABEL[mode],
             role: "share" as const,
             cell: (s: AttributionSlice) => percent(s.share),
           },
@@ -96,7 +97,7 @@ export function attributionTable(
       : ratio
         ? [
             {
-              title: "分组数值",
+              title: SLICE_LABEL.current,
               role: "values" as const,
               cell: (s: AttributionSlice) => value(s.current),
             },
@@ -105,12 +106,12 @@ export function attributionTable(
     ...(change && ratio
       ? [
           {
-            title: "水平效应",
+            title: SLICE_LABEL.rate_effect,
             role: "working" as const,
             cell: (s: AttributionSlice) => part(s.rate_effect),
           },
           {
-            title: "结构效应",
+            title: SLICE_LABEL.mix_effect,
             role: "working" as const,
             cell: (s: AttributionSlice) => part(s.mix_effect),
           },
@@ -119,7 +120,7 @@ export function attributionTable(
     ...(ratio
       ? [
           {
-            title: "权重",
+            title: SLICE_LABEL.weight,
             role: "working" as const,
             cell: (s: AttributionSlice) =>
               change ? span(percent(s.reference_weight), percent(s.weight)) : percent(s.weight),
@@ -133,11 +134,11 @@ export function attributionTable(
   return {
     figure: change
       ? conservation === "non_partitioning"
-        ? "差值"
-        : "贡献"
+        ? SLICE_LABEL.delta
+        : SLICE_LABEL.contribution
       : ratio
-        ? "拉动幅度"
-        : "分组数值",
+        ? SLICE_LABEL.deviation
+        : SLICE_LABEL.current,
     signed,
     columns: columns.map(({ title, role }) => ({ title, role })),
     rows: slices.map((slice) => {

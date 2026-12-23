@@ -1,10 +1,10 @@
 import type { AgentTurnView, BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
-import { isSyntheticMetricId } from "@pa/kernel/protocol";
+import { isAttribution, isSyntheticMetricId } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
-import { useCreateBoardMutation, useSaveArtifactMutation, workspaceQueryOptions } from "#/queries";
+import { shownCardQueryOptions, useCrystallizeBriefMutation } from "#/queries";
 import {
   ChoiceCards,
   ChoiceLine,
@@ -31,7 +31,7 @@ import {
   Textarea,
   toastManager,
 } from "#/ui/index";
-import { type BriefPiece, briefSections, briefTiles, pieceView } from "./brief_board";
+import { type BriefPiece, briefSections } from "./brief_board";
 
 const [LIVE, SNAPSHOT] = UPDATE_OPTIONS;
 /** A board keeps up with its data or stays as it is, and its kind follows from that. */
@@ -51,29 +51,21 @@ const excerpt = (markdown: string) => {
   return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line;
 };
 
-/** What becomes of a piece on the board, where that is not simply the card itself. */
-function pieceNote(piece: BriefPiece): string | undefined {
-  switch (piece.kind) {
-    case "unavailable":
-      return "无法放入看板";
-    case "comparison":
-    case "attribution":
-      return "保留为文字摘要";
-    case "prose":
-      return "文字";
-    case "card":
-      return piece.payload.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id))
-        ? "同时存为我的指标"
-        : undefined;
-  }
+/** What becomes of a card on the board, where that is not simply the card itself. */
+function CardNote({ runId }: { runId: string }): ReactElement | null {
+  const { data } = useQuery(shownCardQueryOptions(runId));
+  if (!data) return null;
+  const { payload } = data;
+  // A saved view replays one side only, and an attribution is no view: a board can only tell them.
+  if (isAttribution(payload) || payload.comparison) return <PieceNote>保留为文字摘要</PieceNote>;
+  return payload.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id)) ? (
+    <PieceNote>同时存为我的指标</PieceNote>
+  ) : null;
 }
 
-const pieceName = (piece: BriefPiece): string =>
-  piece.kind === "prose"
-    ? excerpt(piece.markdown)
-    : piece.kind === "unavailable"
-      ? piece.reason
-      : piece.payload.title;
+const PieceNote = ({ children }: { children: string }): ReactElement => (
+  <span className="shrink-0 text-2xs text-tertiary leading-5">{children}</span>
+);
 
 function PieceRow({
   piece,
@@ -84,34 +76,34 @@ function PieceRow({
   chosen: boolean;
   onChoose: (chosen: boolean) => void;
 }): ReactElement {
-  const available = piece.kind !== "unavailable";
-  const note = pieceNote(piece);
   const id = useId();
   return (
     <li className="flex items-start gap-2.5 py-1.5" data-piece={piece.kind}>
       <Checkbox
-        checked={available && chosen}
+        checked={chosen}
         className="mt-0.5"
-        disabled={!available}
         id={id}
         onCheckedChange={(next) => onChoose(next === true)}
       />
       <label
         className={cn(
-          "min-w-0 flex-1 text-xs leading-5",
-          available ? "cursor-pointer" : "text-secondary",
+          "min-w-0 flex-1 cursor-pointer text-xs leading-5",
           piece.kind === "prose" && "line-clamp-2 text-secondary",
         )}
         htmlFor={id}
       >
-        {pieceName(piece)}
+        {piece.kind === "prose" ? excerpt(piece.markdown) : piece.card.title}
       </label>
-      {note ? <span className="shrink-0 text-2xs text-tertiary leading-5">{note}</span> : null}
+      {piece.kind === "prose" ? (
+        <PieceNote>文字</PieceNote>
+      ) : (
+        <CardNote runId={piece.card.run_id} />
+      )}
     </li>
   );
 }
 
-/** Turns the briefs of a conversation into a board of its own: cards as saved views, prose as text. */
+/** Turns the answers of a conversation into a board of its own: cards as saved views, prose as text. */
 export function CrystallizeBriefDialog({
   open,
   onOpenChange,
@@ -119,6 +111,7 @@ export function CrystallizeBriefDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
   onOpenBoard: (boardId: string) => void;
@@ -133,71 +126,53 @@ export function CrystallizeBriefDialog({
 }
 
 function CrystallizeBriefForm({
+  sessionId,
   title: sessionTitle,
   turns,
   onOpenBoard,
   onDone,
 }: {
+  sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
   onOpenBoard: (boardId: string) => void;
   onDone: () => void;
 }): ReactElement {
   const field = useId();
-  const workspace = useQuery(workspaceQueryOptions);
-  const save = useSaveArtifactMutation();
-  const create = useCreateBoardMutation();
+  const crystallize = useCrystallizeBriefMutation();
   const sections = useMemo(() => briefSections(turns), [turns]);
   const [title, setTitle] = useState(sessionTitle);
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<BoardVisibility>("private");
   const [preset, setPreset] = useState<BoardPreset>("dashboard");
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
-  const [progress, setProgress] = useState<string>();
-  const [failure, setFailure] = useState<string>();
-  /** Views saved so far, by what they were saved as: trying again after a failure reuses them. */
-  const saved = useRef(new Map<string, string>());
+  const busy = crystallize.isPending;
+  const failure = crystallize.error && (errorText(crystallize.error) ?? "请稍后重试");
 
-  const chosen = sections
+  const items = sections
     .flatMap((section) => section.pieces)
-    .filter((piece) => piece.kind !== "unavailable" && !left.has(piece.key));
-  const busy = progress !== undefined;
+    .flatMap((piece) => (left.has(piece.key) ? [] : [piece.item]));
 
-  async function submit(event: FormEvent): Promise<void> {
+  function submit(event: FormEvent): void {
     event.preventDefault();
-    if (busy || !title.trim() || chosen.length === 0) return;
-    setFailure(undefined);
-    const viewKey = (key: string) => `${key}:${preset}:${visibility}`;
-    const cards = chosen.flatMap((piece) => (piece.kind === "card" ? [piece] : []));
-    let step = "";
-    try {
-      for (const [index, { key, payload }] of cards.entries()) {
-        if (saved.current.has(viewKey(key))) continue;
-        setProgress(`正在存视图 ${index + 1}/${cards.length}`);
-        step = `存为视图「${payload.title}」失败：`;
-        const view = await save.mutateAsync(pieceView(payload, { preset, visibility }));
-        saved.current.set(viewKey(key), view.id);
-      }
-      setProgress("正在创建看板");
-      step = "";
-      const board = await create.mutateAsync({
+    if (busy || !title.trim() || items.length === 0) return;
+    crystallize.mutate(
+      {
+        session_id: sessionId,
         title: title.trim(),
         ...(description.trim() && { description: description.trim() }),
         preset,
         visibility,
-        tiles: briefTiles(
-          chosen,
-          (key) => saved.current.get(viewKey(key))!,
-          workspace.data?.publication_version,
-        ),
-      });
-      toastManager.add({ type: "success", title: `已存为看板「${board.title}」` });
-      onDone();
-      onOpenBoard(board.id);
-    } catch (error) {
-      setFailure(`${step}${errorText(error) ?? "请稍后重试"}`);
-      setProgress(undefined);
-    }
+        items,
+      },
+      {
+        onSuccess: (board) => {
+          toastManager.add({ type: "success", title: `已存为看板「${board.title}」` });
+          onDone();
+          onOpenBoard(board.id);
+        },
+      },
+    );
   }
 
   return (
@@ -205,7 +180,7 @@ function CrystallizeBriefForm({
       <DialogHeader>
         <DialogTitle>存为看板</DialogTitle>
       </DialogHeader>
-      <Form className="contents" onSubmit={(event) => void submit(event)}>
+      <Form className="contents" onSubmit={submit}>
         <DialogPanel className="grid gap-4">
           {failure ? (
             <Alert variant="error">
@@ -276,14 +251,9 @@ function CrystallizeBriefForm({
           </div>
         </DialogPanel>
         <DialogFooter>
-          {progress ? (
-            <span aria-live="polite" className="mr-auto text-2xs text-secondary">
-              {progress}
-            </span>
-          ) : null}
           <DialogClose render={<Button disabled={busy} variant="tertiary" />}>取消</DialogClose>
           <Button
-            disabled={!title.trim() || chosen.length === 0}
+            disabled={!title.trim() || items.length === 0}
             loading={busy}
             type="submit"
             variant="primary"

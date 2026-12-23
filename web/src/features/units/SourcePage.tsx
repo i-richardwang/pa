@@ -1,4 +1,4 @@
-import { periodText } from "@pa/result-view";
+import { periodText } from "@pa/kernel/protocol";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { SparklesIcon } from "lucide-react";

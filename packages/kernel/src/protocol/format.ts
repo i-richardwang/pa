@@ -1,10 +1,5 @@
-import type {
-  KernelCell,
-  OutputColumn,
-  QuantityKind,
-  QueryComparisonDelta,
-  Scalar,
-} from "@pa/kernel/protocol";
+import type { QueryComparisonDelta } from "./card.ts";
+import type { KernelCell, OutputColumn, QuantityKind, Scalar } from "./types.ts";
 import { periodText } from "./period.ts";
 
 /** What a cell below the anonymity threshold reads as. */
@@ -84,13 +79,6 @@ export function cellText(cell: KernelCell | undefined, column: OutputColumn): st
 }
 
 export type Sign = -1 | 0 | 1;
-
-/** Text color of a difference by its direction. */
-export const SIGN_TONE: Record<Sign, string> = {
-  [-1]: "text-chart-negative",
-  0: "text-primary",
-  1: "text-chart-positive",
-};
 
 /** Direction of a signed figure as it reads, so one that rounds to zero has none. */
 export function signOf(text: string): Sign {

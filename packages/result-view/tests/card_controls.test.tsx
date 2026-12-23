@@ -2,7 +2,9 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import {
   type CrystalBoxPayload,
+  type DimensionValues,
   MAX_DIMENSION_CANDIDATES,
+  type Scalar,
   type ViewFilter,
 } from "@pa/kernel/protocol";
 import type { CardHost } from "../src/card_host.ts";
@@ -64,6 +66,10 @@ test("卡片转为忙碌时打开的浮层与就地编辑就此关闭，恢复�
 
 const pickColumn = async (scope: ParentNode, title: string) => click(button(scope, title));
 
+const listing =
+  (values: Scalar[], truncated = false) =>
+  async (column: string): Promise<DimensionValues> => ({ column, values, truncated });
+
 async function filterEditor(host: CardHost, title: string) {
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
   const editor = await openPill(container, "筛选", "添加筛选");
@@ -71,9 +77,9 @@ async function filterEditor(host: CardHost, title: string) {
   return popup("添加筛选");
 }
 
-test("候选值触到上限时既可勾选也可直接输入其余取值，两者合并去重后提交", async () => {
+test("候选值未列全时既可勾选也可直接输入其余取值，两者合并去重后提交", async () => {
   const listed = Array.from({ length: MAX_DIMENSION_CANDIDATES }, (_, i) => `城市${i}`);
-  const { patches, host } = recorder({ dimensions, listDimensionValues: async () => listed });
+  const { patches, host } = recorder({ dimensions, listDimensionValues: listing(listed, true) });
   const editor = await filterEditor(host, "部门");
   expect(editor.textContent).toContain(`仅列出前 ${MAX_DIMENSION_CANDIDATES} 项`);
   await click(button(editor, "城市7"));
@@ -84,14 +90,14 @@ test("候选值触到上限时既可勾选也可直接输入其余取值，两�
   ]);
   cleanup();
 
-  const short = recorder({ dimensions, listDimensionValues: async () => listed.slice(1) });
+  const short = recorder({ dimensions, listDimensionValues: listing(listed) });
   const complete = await filterEditor(short.host, "部门");
   expect(complete.querySelector('[aria-label="输入部门取值"]')).toBeNull();
   await type(labelled(complete, "搜索部门取值"), "不存在");
   expect(complete.textContent).toContain("没有匹配的取值");
   cleanup();
 
-  const none = recorder({ dimensions, listDimensionValues: async () => [] });
+  const none = recorder({ dimensions, listDimensionValues: listing([]) });
   expect((await filterEditor(none.host, "部门")).textContent).toContain("暂无可选取值");
 });
 
@@ -302,10 +308,10 @@ test("数量无效时以可见的中文提示说明，按回车也不提交", as
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
   const menu = await openPill(container, "排序", "排序与前 N 项");
   expect(menu.querySelector('[role="alert"]')).toBeNull();
-  for (const bad of ["0", "201", "abc", "1.5"]) {
+  for (const bad of ["0", "10001", "abc", "1.5"]) {
     await type(menu.querySelector("input")!, bad);
     const alert = menu.querySelector('[role="alert"]')!;
-    expect(alert.textContent).toBe("请输入 1–200 的整数，留空看全部");
+    expect(alert.textContent).toBe("请输入 1–10000 的整数，留空看全部");
     expect(menu.querySelector("input")!.getAttribute("aria-describedby")).toBe(alert.id);
     await submit(menu);
   }
@@ -381,7 +387,7 @@ test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用，�
 });
 
 test("读取候选值途中返回选列即中止请求", async () => {
-  const pending = deferred<never[]>();
+  const pending = deferred<DimensionValues>();
   const signals: AbortSignal[] = [];
   const { host } = recorder({
     dimensions,

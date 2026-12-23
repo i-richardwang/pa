@@ -150,17 +150,17 @@ test("card replay supports ranking, limit and comparison, and dimension probes u
     assert.equal(replay.payload.rows.length, 1);
     assert.equal(replay.payload.comparison?.reference_row_count, 2);
     const dimensions = { source_ids: ["leavers", "staff"], column: "department_id" };
-    assert.deepEqual((await service.queries.listDimensionValues(admin, dimensions)).sort(), [
+    assert.deepEqual((await service.queries.listDimensionValues(admin, dimensions)).values.sort(), [
       "D10",
       "D11",
       "D20",
     ]);
-    assert.deepEqual((await service.queries.listDimensionValues(analystA, dimensions)).sort(), [
-      "D10",
-      "D11",
-    ]);
-    const values = (source_ids: string[], column: string) =>
-      service.queries.listDimensionValues(admin, { source_ids, column });
+    assert.deepEqual(
+      (await service.queries.listDimensionValues(analystA, dimensions)).values.sort(),
+      ["D10", "D11"],
+    );
+    const values = async (source_ids: string[], column: string) =>
+      (await service.queries.listDimensionValues(admin, { source_ids, column })).values;
     assert.deepEqual(await values(["pulse"], "dept_path"), []);
     const staffPaths = await values(["staff"], "dept_path");
     assert.ok(staffPaths.length > 0);
@@ -181,7 +181,7 @@ test("dimension probes read the whole history of process events", () =>
           source_ids: ["leavers"],
           column: "leave_type",
         })
-      ).sort(),
+      ).values.sort(),
       ["involuntary", "voluntary"],
     );
   }));

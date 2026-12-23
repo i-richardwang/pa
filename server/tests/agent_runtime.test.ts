@@ -5,7 +5,6 @@ import {
   AgentRequestError,
   AgentSessionStore,
   type KernelAgentService,
-  type ProviderEvent,
 } from "../src/agent/index.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -15,13 +14,13 @@ import {
   agentFor,
   call,
   collect,
+  conversationOf,
   ofType,
   REVOKE_RUN,
   say,
   scripted,
   type Step,
   untilAborted,
-  withoutHostBlocks,
 } from "./agent_fixture.ts";
 import { PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
@@ -120,7 +119,7 @@ test("a turn outlives its reader, who resumes it after any event", () =>
     assert.equal(textOf(before) + textOf(rest), "先查。先说一半，再说完。");
     assert.deepEqual(
       live.map((e) => (e.type === "turn_state" ? e.status : e.type)),
-      ["text_delta", "exhibit", "step_classified", "completed"],
+      ["text_delta", "completed"],
     );
     assert.deepEqual(
       rest.slice(-2).map((e) => e.type),
@@ -137,15 +136,13 @@ test("a turn outlives its reader, who resumes it after any event", () =>
     assert.deepEqual(turn, await answerOf(agent, analystA, receipt.session_id));
   }));
 
-test("each step of a followed turn is filed as trace or as brief", () =>
+test("a followed turn streams its steps, its cards by name and then what it came to", () =>
   withKernel(async ({ service, db }) => {
-    const think = (delta: string): ProviderEvent => ({ type: "reasoning_delta", delta });
-    const { step, release } = paused("共 6 人[E1]。", "\n[E1]");
+    const { step, release } = paused("共 6 人", "。");
     const agent = agentFor(
       service,
       db,
-      scripted([() => [think("要先"), think("取数"), say("先查。"), call("query", QUERY)], step])
-        .provider,
+      scripted([() => [say("先查。"), call("query", QUERY)], step]).provider,
     );
     const { turn_id } = await agent.start(analystA, { message: "在职人数" });
     const events: AgentStreamEvent[] = [];
@@ -153,50 +150,28 @@ test("each step of a followed turn is filed as trace or as brief", () =>
       if (isText(event)) release();
       events.push(event);
     }
-    const [evidence] = ofType(events, "evidence");
     assert.deepEqual(
       events
-        .map((e) =>
-          e.type === "step_classified"
-            ? e.kind
-            : e.type === "tool_status" || e.type === "turn_state"
-              ? e.status
-              : e.type,
-        )
+        .map((e) => (e.type === "tool_status" || e.type === "turn_state" ? e.status : e.type))
         // How many pieces a text arrives in depends on how fast its reader is.
         .filter((name, i, all) => !name.endsWith("_delta") || name !== all[i - 1]),
       [
         "running",
-        "reasoning_delta",
         "text_delta",
-        "trace",
+        "narration",
         "running",
         "succeeded",
-        "evidence",
-        "card",
+        "card_ref",
         "text_delta",
-        "exhibit",
-        "brief",
         "completed",
         "snapshot",
         "done",
       ],
     );
-    assert.equal(textOf(events).includes("[E1]"), false);
-    const brief = events.find((e) => e.type === "step_classified" && e.kind === "brief");
-    assert.ok(brief?.type === "step_classified" && brief.kind === "brief");
-    assert.deepEqual(
-      brief.blocks.map((b) => b.kind),
-      ["prose", "exhibit"],
-    );
-    const [exhibit] = ofType(events, "exhibit");
-    assert.ok(exhibit && !exhibit.card.unavailable);
-    assert.equal(exhibit.card.run_id, evidence!.run_id);
-
     const { turn } = ofType(events, "snapshot")[0]!;
     assert.deepEqual(
-      turn.trace!.map((s) => (s.kind === "tool" ? s.evidence_id : s.text)),
-      ["要先取数", "先查。", "E1"],
+      turn.trace!.map((s) => (s.kind === "tool" ? s.tool : s.text)),
+      ["先查。", "query"],
     );
     const query = turn.trace!.find((s) => s.kind === "tool")!;
     assert.ok(Number.isInteger(query.duration_ms) && query.duration_ms! >= 0);
@@ -205,17 +180,9 @@ test("each step of a followed turn is filed as trace or as brief", () =>
       [undefined, query.duration_ms],
       "only a call that has ended took any time",
     );
-    const [prose] = turn.brief!;
-    assert.ok(prose?.kind === "prose");
-    assert.deepEqual(prose.citations, [{ evidence_id: "E1", offset: 5 }]);
-    assert.deepEqual(
-      prose.numbers.map((n) => [n.status, prose.markdown.slice(n.start, n.end)]),
-      [["verified", "6"]],
-    );
-    assert.deepEqual(
-      turn.evidence!.map((e) => [e.evidence_id, e.presented, e.row_count]),
-      [["E1", true, 1]],
-    );
+    const [{ type: _, seq, ...card }] = ofType(events, "card_ref") as [AgentStreamEvent];
+    assert.ok(seq);
+    assert.deepEqual([turn.content, turn.cards], ["共 6 人。", [card]]);
     assert.deepEqual(
       turn.followups!.map((f) => f.kind === "compare_to" && f.compare_to),
       ["yoy", "mom"],
@@ -418,7 +385,7 @@ test("each step runs under the user's permissions of that moment; narrower ones 
       const { status, error, trace } = await answerOf(agent, analystA, session_id);
       assert.deepEqual([status, error?.code], ["failed", "PERMISSION_CHANGED"]);
       assert.equal(trace?.length, 2, "what it had gathered stays readable to who could see it");
-      assert.equal((await answerOf(agent, ORG_B, session_id)).redacted, true);
+      assert.equal((await agent.getSession(ORG_B, session_id))?.locked, true);
       assert.equal(requests.length, 1, "nothing reached the model again");
     }
 
@@ -460,36 +427,38 @@ test("a turn that gains permissions midway is readable only with them", () =>
     ]);
     const agent = agentFor(service, db, provider, { resolvePrincipal: async () => current });
     const { session_id, turn_id } = await agent.start(analystA, { message: "在职人数" });
-    assert.equal((await settled(agent, analystA, turn_id)).turn.redacted, undefined);
+    assert.equal((await settled(agent, analystA, turn_id)).turn.status, "completed");
     const results = requests[2]!.messages.flatMap((m) =>
-      m.role === "tool" ? [(JSON.parse(m.content) as { rows: unknown[] }).rows.length] : [],
+      m.role === "tool" && m.tool_call_id !== "host_catalog"
+        ? [(JSON.parse(m.content) as { rows: unknown[] }).rows.length]
+        : [],
     );
     assert.deepEqual(results, [1, 2]);
-    assert.equal((await answerOf(agent, wider, session_id)).redacted, undefined);
-    assert.equal((await answerOf(agent, analystA, session_id)).redacted, true);
+    assert.equal((await agent.getSession(wider, session_id))?.locked, undefined);
+    assert.equal((await agent.getSession(analystA, session_id))?.locked, true);
   }));
 
-test("every delivery of a card authorizes it anew", () =>
+test("a session locked while its turn runs shows neither the turn nor what it came to", () =>
   withKernel(async ({ service, db }) => {
-    const { step, release } = paused("说明。", "[E1]");
+    const { step, release } = paused();
     const agent = agentFor(service, db, scripted([() => [call("query", QUERY)], step]).provider);
-    const { turn_id } = await agent.start(analystA, { message: "在职人数" });
-    const [card] = ofType(await until(agent.follow(analystA, turn_id), isText), "card");
-    assert.equal(card!.payload.run_id, card!.run_id);
+    const { turn_id, session_id } = await agent.start(analystA, { message: "在职人数" });
+    const isCard = (event: AgentStreamEvent) => event.type === "card_ref";
+    const [card] = ofType(await until(agent.follow(analystA, turn_id), isCard), "card_ref");
 
     db.prepare(REVOKE_RUN).run(card!.run_id);
+    assert.deepEqual(await collect(agent.follow(analystA, turn_id)), [
+      { type: "done", session_id },
+    ]);
     release();
-    const { events, turn } = await settled(agent, analystA, turn_id);
-    assert.deepEqual(ofType(events, "card"), []);
-    for (const { card: shown } of ofType(events, "exhibit")) assert.equal(shown.unavailable, true);
-    assert.equal(turn.redacted, true);
-    assert.deepEqual([turn.trace, turn.brief, turn.evidence], [[], [], []]);
+    await idle(db);
+    assert.deepEqual((await agent.getSession(analystA, session_id))?.turns, []);
   }));
 
 // ---------------------------------------------------------------------------------------------
 // What the host looks up in the model's place
 
-test("the directory is looked up by the host and precedes the conversation without posing as a tool call", () =>
+test("a session opens with the directory, which the host asks for once in the model's place", () =>
   withKernel(async ({ service, db }) => {
     const { provider, requests } = scripted([
       () => [say("第一答")],
@@ -502,37 +471,26 @@ test("the directory is looked up by the host and precedes the conversation witho
     const { session_id } = first;
     const second = await agent.start(analystA, { message: "第二问", session_id });
     await settled(agent, analystA, second.turn_id);
-    const twin: Principal = { ...analystA, userId: "analyst_twin" };
-    await settled(agent, twin, (await agent.start(twin, { message: "第一问" })).turn_id);
+    const page = { context: { unit_id: "headcount_by_org" }, session_id };
+    const third = await agent.start(analystA, { message: "第三问", ...page });
+    await settled(agent, analystA, third.turn_id);
 
-    const [one, two, other] = requests.map((r) => r.messages);
-    for (const messages of [one!, two!])
-      assert.ok(messages.every((m) => m.role !== "tool" && !("tool_calls" in m)));
-    assert.deepEqual(two!.slice(1).map(withoutHostBlocks), [
+    assert.deepEqual(conversationOf(requests[1]!), [
       { role: "user", content: "第一问" },
       { role: "assistant", content: "第一答" },
       { role: "user", content: "第二问" },
     ]);
-    const block = (text: string, name: string) =>
-      new RegExp(`<${name}>\\n([\\s\\S]*?)\\n</${name}>`).exec(text)?.[1];
-    const workspace = block(one![1]!.content, "workspace")!;
-    assert.equal(block(two![1]!.content, "workspace"), workspace);
-    assert.equal(block(other![1]!.content, "workspace"), workspace, "shared by equal grants");
-    assert.match(workspace, /无需再调用无参 `catalog`/);
-    const published = JSON.parse(workspace.split("\n").at(-1)!) as Record<string, unknown>;
-    assert.ok(published.publication_version && published.metrics && published.sources);
-    for (const personal of ["viewer", "personal_metrics", "saved_views", "boards"])
-      assert.equal(personal in published, false, personal);
-    assert.match(block(one![1]!.content, "caller")!, /"viewer"/);
-    assert.equal(block(two![1]!.content, "caller"), undefined, "only the newest question has it");
-    assert.ok(two!.at(-1)!.content.startsWith("<caller>"));
-
+    const directory = JSON.parse(requests[2]!.messages[3]!.content) as Record<string, unknown>;
+    for (const part of ["publication_version", "viewer", "metrics", "sources"])
+      assert.ok(directory[part], part);
+    assert.match(conversationOf(requests[2]!).at(-1)!.content, /当前页面：指标「.+」/);
     assert.deepEqual(
       db
         .prepare("SELECT action, channel, source FROM kernel_audit_log ORDER BY id")
         .all()
         .map((row) => Object.values(row as Record<string, unknown>)),
-      Array(3).fill(["tool.catalog", "agent", "host_grounding"]),
+      Array(2).fill(["tool.catalog", "agent", "host_grounding"]),
+      "read again only to check a page or a mention",
     );
   }));
 
@@ -546,7 +504,7 @@ test("the page a question comes from is described only as far as its user may se
     const ask = async (context: object) => {
       const { turn_id, session_id } = await agent.start(analystA, { message: "解释", context });
       await settled(agent, analystA, turn_id);
-      return { session_id, sent: requests.at(-1)!.messages.at(-1)!.content };
+      return { session_id, sent: conversationOf(requests.at(-1)!).at(-1)!.content };
     };
     const own = await ask({
       run_id: run.payload.run_id,
@@ -567,7 +525,7 @@ test("the page a question comes from is described only as far as its user may se
 
     // The card asked about is a dependency of the turn from then on.
     db.prepare(REVOKE_RUN).run(run.payload.run_id);
-    assert.equal((await answerOf(agent, analystA, own.session_id)).redacted, true);
+    assert.equal((await agent.getSession(analystA, own.session_id))?.locked, true);
   }));
 
 test("a store never ends the running turns of a database it opens", () =>

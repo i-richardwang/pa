@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload, QueryComparison } from "./card.ts";
+import type { AlignedComparison, CrystalBoxPayload, QueryComparison } from "./card.ts";
 import type { KernelRow, QuantityKind, Scalar } from "./types.ts";
 export const QUANTITY_LABEL: Record<QuantityKind, string> = {
   stock: "存量",
@@ -26,28 +26,73 @@ const measures = (p: CrystalBoxPayload) =>
 const dimensions = (p: CrystalBoxPayload) =>
   p.columns.filter((c) => c.role === "dimension").map((c) => c.key);
 
+/** The rows of `p` by projected key; `hidden` counts those whose own key is protected. */
 function indexRows(p: CrystalBoxPayload, keys: string[], byIndex: boolean) {
-  const index = new Map<string, KernelRow | null>();
+  const index = new Map<string, KernelRow[]>();
+  let hidden = 0;
   const points = byIndex ? new Map(p.meta.clock_points.map((label, i) => [label, i])) : undefined;
   const clocked = p.columns.some((c) => c.role === "clock");
   for (const row of p.rows) {
-    if (keys.some((k) => !row[k] || row[k]?.suppressed)) continue;
+    if (keys.some((k) => row[k]?.suppressed)) {
+      hidden++;
+      continue;
+    }
+    if (keys.some((k) => !row[k])) continue;
     const label = row.__clock_label?.value;
     const clock = points ? points.get(String(label)) : label;
     if (clocked && (clock == null || row.__clock_label?.suppressed)) continue;
     const key = JSON.stringify([...keys.map((k) => row[k]?.value), clock]);
-    // Ambiguous projected keys cannot support a one-to-one comparison.
-    index.set(key, index.has(key) ? null : row);
+    index.set(key, [...(index.get(key) ?? []), row]);
   }
-  return index;
+  return { index, hidden };
+}
+
+/**
+ * Whether a top-N limit may have cut `p`, at any clock point. A group missing from such a side is
+ * not known to be absent from the data.
+ */
+function capped({ rows, view_spec: { limit } }: CrystalBoxPayload): boolean {
+  if (limit === undefined) return false;
+  const shown = new Map<Scalar | undefined, number>();
+  return rows.some((row) => {
+    const clock = row.__clock_label?.value;
+    const count = (shown.get(clock) ?? 0) + 1;
+    shown.set(clock, count);
+    return count >= limit;
+  });
+}
+
+type ComparisonGaps = Pick<
+  QueryComparison,
+  | "unmatched_current_count"
+  | "unmatched_reference_count"
+  | "ambiguous_key_count"
+  | "unpaired_value_count"
+>;
+
+/**
+ * What a comparison read but could not subtract, in one sentence; nothing when it covers every row.
+ * A row on one side only is not called new or gone: protection withholds whole rows too.
+ */
+export function comparisonGaps(
+  gaps: ComparisonGaps,
+  current = "当前",
+  reference = "对照",
+): string | undefined {
+  const parts = [
+    gaps.unmatched_current_count && `${gaps.unmatched_current_count} 项仅${current}有`,
+    gaps.unmatched_reference_count && `${gaps.unmatched_reference_count} 项仅${reference}有`,
+    gaps.unpaired_value_count && `${gaps.unpaired_value_count} 个数值有一侧为空`,
+    gaps.ambiguous_key_count && `${gaps.ambiguous_key_count} 行分组重复`,
+  ].filter(Boolean);
+  return parts.length ? `另有 ${parts.join("、")}，未计算差值。` : undefined;
 }
 
 export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
   options: ComparisonOptions,
-  { maxDeltas = 200 } = {},
-): QueryComparison {
+): AlignedComparison {
   let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);
   const referenceDims = dimensions(reference);
@@ -83,6 +128,7 @@ export function alignComparison(
       note = `两侧观察期数不同（${points.length} 期 vs ${base.length} 期），无法按次序逐期对齐对比`;
   }
   let suppressed_delta_count = 0;
+  let unpaired_value_count = 0;
   function compare(row: KernelRow, base: KernelRow, key_values: Record<string, Scalar>) {
     return pairs.flatMap(({ m, other }) => {
       const a = row[m.key],
@@ -91,7 +137,10 @@ export function alignComparison(
         suppressed_delta_count++;
         return [];
       }
-      if (typeof a?.value !== "number" || typeof b?.value !== "number") return [];
+      if (typeof a?.value !== "number" || typeof b?.value !== "number") {
+        unpaired_value_count++;
+        return [];
+      }
       const diff = a.value - b.value;
       return [
         {
@@ -115,25 +164,35 @@ export function alignComparison(
     });
   }
   const deltas: ReturnType<typeof compare> = [];
-  let truncated = false;
+  const gaps: ComparisonGaps = {};
   if (!note) {
     let matched = false;
     let sharedKey = false;
+    let ambiguous = 0;
+    let currentOnly = 0;
+    let referenceOnly = 0;
+    const rows = indexRows(current, keys, alignClockByIndex);
     const refs = indexRows(reference, keys, alignClockByIndex);
-    for (const [key, row] of indexRows(current, keys, alignClockByIndex)) {
-      const base = refs.get(key);
-      if (base !== undefined) sharedKey = true;
-      if (!row || !base) continue;
-      matched = true;
-      for (const entry of compare(
-        row,
-        base,
-        Object.fromEntries(keys.map((k) => [k, row[k]!.value])),
-      )) {
-        if (deltas.length < maxDeltas) deltas.push(entry);
-        else truncated = true;
+    for (const key of new Set([...rows.index.keys(), ...refs.index.keys()])) {
+      const [row, ...moreRows] = rows.index.get(key) ?? [];
+      const [base, ...moreBases] = refs.index.get(key) ?? [];
+      if (row && base) sharedKey = true;
+      // Repeated projected keys cannot support a one-to-one comparison.
+      if (moreRows.length || moreBases.length)
+        ambiguous += moreRows.length + moreBases.length + Number(!!row) + Number(!!base);
+      else if (!base) currentOnly++;
+      else if (!row) referenceOnly++;
+      else {
+        matched = true;
+        deltas.push(...compare(row, base, Object.fromEntries(keys.map((k) => [k, row[k]!.value]))));
       }
     }
+    // Rows under a hidden key cannot be told apart, so the two sides may hold the same ones.
+    suppressed_delta_count += Math.max(rows.hidden, refs.hidden) * pairs.length;
+    if (currentOnly && !capped(reference)) gaps.unmatched_current_count = currentOnly;
+    if (referenceOnly && !capped(current)) gaps.unmatched_reference_count = referenceOnly;
+    if (ambiguous) gaps.ambiguous_key_count = ambiguous;
+    if (unpaired_value_count) gaps.unpaired_value_count = unpaired_value_count;
     if (!matched)
       note =
         keys.length && !sharedKey
@@ -144,6 +203,12 @@ export function alignComparison(
     !note && current.overall_row && reference.overall_row
       ? compare(current.overall_row, reference.overall_row, {})
       : undefined;
+  if (!note && !deltas.length)
+    note = !gaps.unpaired_value_count
+      ? "可对齐的数值都受最小样本量保护而隐藏，无法计算差值"
+      : suppressed_delta_count
+        ? "可对齐的数值受最小样本量保护或有一侧为空，无法计算差值"
+        : "可对齐的数值至少有一侧为空，无法计算差值";
   return {
     ...options,
     comparable: !note,
@@ -158,6 +223,6 @@ export function alignComparison(
     deltas,
     ...(overall?.length && { overall_delta: overall }),
     suppressed_delta_count,
-    ...(truncated && { truncated }),
+    ...gaps,
   };
 }

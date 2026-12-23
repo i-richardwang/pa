@@ -76,11 +76,14 @@ const boardAction = async (page, name) => {
   await button(page, "看板操作").click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 };
-/** Opens one of the cards a conversation has used, the newest where several go by `name`. */
-const openUsedCard = async (page, name) => {
+/** Opens a card the conversation shows or, failing that, one opened by hand; the newest first. */
+const openUsedCard = async (page, name, group) => {
   await page.getByRole("button", { name: /^用到的卡片/ }).click();
   const used = page.getByRole("menu", { name: "用到的卡片" });
-  await used.getByRole("menuitem", { name }).first().click();
+  const listed = group
+    ? used.locator('[data-slot="popup-section"]').filter({ hasText: group })
+    : used;
+  await listed.getByRole("menuitem", { name }).first().click();
 };
 /** Opens the menu a conversation keeps its less frequent actions in, and picks one. */
 const sessionAction = async (page, name) => {
@@ -202,10 +205,10 @@ const MODEL_TURNS = {
     () => ({ text: "先核对目录中的官方口径。", calls: [["catalog", {}]] }),
     () => ({ calls: [["query", { recipe: derivedRecipe, limit: 5, compare_to: "mom" }]] }),
     ([, analyzed]) => {
-      assert.equal(analyzed.evidence_id, "E1", JSON.stringify(analyzed).slice(0, 400));
+      assert.ok(analyzed.run_id, JSON.stringify(analyzed).slice(0, 400));
       const top = analyzed.rows.reduce((a, b) => (b.active_headcount > a.active_headcount ? b : a));
       return {
-        text: `上海在职人数最多的组织是${top.organization_name}，共 ${top.active_headcount} 人 [E1]。\n\n[E1]\n\n${agentAnswerText}`,
+        text: `上海在职人数最多的组织是${top.organization_name}，共 ${top.active_headcount} 人。\n\n${agentAnswerText}`,
       };
     },
   ],
@@ -214,9 +217,9 @@ const MODEL_TURNS = {
     ([{ run_id }]) => ({
       calls: [["save_view", { run_id, intent: "live", title: "助手草拟的视图名" }]],
     }),
-    ([{ evidence_id }, proposed]) => {
+    ([, proposed]) => {
       assert.equal(proposed.status, "pending_user_confirmation", JSON.stringify(proposed));
-      return { text: `最新一期如下，保存视图等待你确认。\n\n[${evidence_id}]` };
+      return { text: "最新一期如下，保存视图等待你确认。" };
     },
   ],
   [ASK_DRIVERS]: [
@@ -226,9 +229,7 @@ const MODEL_TURNS = {
       const [dimension] = explained.dimensions ?? [];
       assert.ok(dimension?.slices.length, JSON.stringify(explained).slice(0, 400));
       const points = (explained.delta * 100).toFixed(2);
-      return {
-        text: `${attributionLead}${points} 个百分点，按${dimension.title}拆解如下 [${explained.evidence_id}]。\n\n[${explained.evidence_id}]`,
-      };
+      return { text: `${attributionLead}${points} 个百分点，按${dimension.title}拆解如上。` };
     },
   ],
   [ASK_UNKNOWN]: [
@@ -256,12 +257,24 @@ async function startMockOpenAiServer() {
     const chunks = [];
     for await (const part of req) chunks.push(part);
     const { messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    prompt = messages.findLast((m) => m.role === "user").content;
-    // An answered turn comes back as text, so the tool messages all belong to the turn in progress.
-    const results = messages.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content));
-    const steps = Object.entries(MODEL_TURNS).find(([question]) => prompt.endsWith(question))?.[1];
-    const asked = messages.filter((m) => m.role === "assistant" && m.tool_calls).length;
-    assert.ok(steps?.[asked], `No scripted step ${asked} for: ${prompt.slice(-200)}`);
+    assert.equal(messages[1]?.role, "user", "First non-system message must be a user message");
+    const asking = messages.findLastIndex((m) => m.role === "user");
+    prompt = messages[asking].content;
+    // Earlier turns come back with their own calls and results, and the host's opening catalog call
+    // heads the first turn without counting as a model step.
+    const turn = messages
+      .slice(asking + 1)
+      .filter(
+        (m) =>
+          m.tool_call_id !== "host_catalog" &&
+          !(m.role === "assistant" && m.tool_calls?.[0]?.id === "host_catalog"),
+      );
+    const results = turn.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content));
+    const steps = Object.entries(MODEL_TURNS).find(([question]) =>
+      prompt.startsWith(question),
+    )?.[1];
+    const asked = turn.filter((m) => m.role === "assistant" && m.tool_calls).length;
+    assert.ok(steps?.[asked], `No scripted step ${asked} for: ${prompt.slice(0, 200)}`);
     const { text = "", calls = [], hold } = steps[asked](results);
 
     res.writeHead(200, {
@@ -304,7 +317,7 @@ async function startMockOpenAiServer() {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     getRequestCount: () => requestCount,
-    /** The newest user message, headed by what the host says of the caller. */
+    /** The newest user message, with what the host adds of the page and the objects named. */
     getPrompt: () => prompt,
     release: () => release(),
     close: () => {
@@ -410,7 +423,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
 }
 
 async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
-  const anonymous = await fetch(`${baseURL}/api/agent/stream`, {
+  const anonymous = await fetch(`${baseURL}/api/agent/turns`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message: "在职人数是多少？" }),
@@ -427,7 +440,7 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await chat.getByLabel("向 AI 助手提问").fill(ASK_DERIVED);
   await button(chat, "发送").click();
 
-  // The answer is read as a brief: how it was reached, folded, then prose tied to its evidence.
+  // The answer reads from how it was reached, folded, over its card to what it concludes.
   await chat.getByText(agentAnswerText).waitFor();
   const brief = chat.getByRole("article", { name: "AI 回答" });
   const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步$/ });
@@ -437,27 +450,13 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await brief.locator("[data-trace]").getByText("查询数据").waitFor();
   await trace.click();
 
-  const exhibit = chat.getByRole("region", { name: `证据 E1 · ${derivedCardTitle}` });
-  await exhibit.waitFor();
-  assert.equal(await exhibit.locator("[data-bound-cell]").count(), 0);
-  const stated = brief.locator('[data-number="verified"]').first();
-  const figure = (await stated.innerText()).trim();
-  await stated.click();
-  await exhibit.locator("[data-bound-cell]").waitFor();
-  assert.equal(await exhibit.getAttribute("data-highlighted"), "true");
-  assert.ok(
-    (await exhibit.locator("[data-bound-cell]").innerText()).replaceAll(",", "").includes(figure),
-    "A verified figure must point at the cell that holds it",
+  const exhibit = chat.getByRole("region", { name: `卡片 · ${derivedCardTitle}` });
+  await readyCard(exhibit).waitFor();
+  const [cardTop, proseTop] = await Promise.all(
+    [exhibit, brief.getByText(agentAnswerText)].map(async (part) => (await part.boundingBox()).y),
   );
-  // The chart marks the figure without a readout nobody asked for; the table lights its cell.
-  assert.equal(await exhibit.locator("[data-readout]").count(), 0);
-  await button(exhibit, "表格").click();
-  const lit = exhibit.locator('[data-highlighted-cell="true"]');
-  await lit.waitFor();
-  assert.equal((await lit.innerText()).replaceAll(",", "").trim(), figure);
-  assert.equal(await brief.locator('[data-number="unverified"]').count(), 0);
-  await brief.getByRole("button", { name: "查看证据 E1" }).first().click();
-  assert.ok(await exhibit.evaluate((el) => el.contains(document.activeElement)));
+  assert.ok(cardTop < proseTop, "The card must come before what is concluded from it");
+  assert.doesNotMatch(await brief.innerText(), /\[?E\d\]?|run_|call_/);
 
   // Reading a conversation names it in the address; adjusting its card names the card's run as well.
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("session"));
@@ -492,17 +491,17 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await readyCard(stage).locator('section[data-comparison="mom"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
 
-  // The conversation still presents the card it cited: an edit is another card, listed beside it.
+  // The conversation still presents the card it showed: an edit is another card, listed beside it.
   await button(await openControl(page, stage, /^对比/, "选择对比方式"), "无对比").click();
   await withoutControl(page, stage, /^对比/);
   assert.notEqual(new URL(page.url()).searchParams.get("run"), presentedRun);
   await button(page, "返回对话").click();
   await exhibit.waitFor();
   assert.equal(new URL(page.url()).searchParams.has("run"), false);
-  await openUsedCard(page, /月$/);
+  await openUsedCard(page, derivedCardTitle, "手动打开");
   await withoutControl(page, stage, /^对比/);
   await button(page, "返回对话").click();
-  await openUsedCard(page, /E1$/);
+  await openUsedCard(page, derivedCardTitle, "对话引用");
   await page.waitForURL((url) => url.searchParams.get("run") === presentedRun);
 
   // Nobody has named the assistant's recipe yet: its user does so by saving the card as a view.
@@ -615,8 +614,11 @@ async function verifyProposalAndCrystallize(page, session) {
   await sessionAction(page, "存为看板");
   const dialog = page.getByRole("dialog", { name: "存为看板" });
   await dialog.getByLabel("名称", { exact: true }).fill(briefBoardTitle);
-  const comparison = dialog.locator('[data-piece="comparison"]').first();
-  await comparison.getByText("保留为文字摘要").waitFor();
+  const comparison = dialog
+    .locator('[data-piece="card"]')
+    .filter({ hasText: "保留为文字摘要" })
+    .first();
+  await comparison.waitFor();
   assert.ok(await comparison.getByRole("checkbox").isChecked());
   await assertNoNativeControls(dialog, "Save as board dialog");
   const pieces = await dialog.locator("[data-piece]").count();
@@ -660,6 +662,15 @@ async function verifyAttribution(page, mockLlm) {
   await dimensions.nth(1).click();
   assert.equal(await dimensions.nth(1).getAttribute("aria-pressed"), "true");
   assert.notDeepEqual(await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice)), before);
+  // The largest groups come first; the others are one click away and take no request.
+  const expand = button(panel, /^展开全部 \d+ 项$/);
+  for (let i = 0; (await expand.count()) === 0; i++) await dimensions.nth(i).click();
+  assert.equal(await slices.count(), 10);
+  const total = Number(/\d+/.exec(await expand.innerText())[0]);
+  await expand.click();
+  assert.equal(await slices.count(), total);
+  await button(panel, "收起至前 10 项").click();
+  assert.equal(await slices.count(), 10);
   // A rate moves through its groups' own rates and through their weights.
   await switchMeasure(page, panel, /离职率/);
   await panel.locator('[data-conservation="ratio_bennet"]').waitFor();
@@ -679,20 +690,19 @@ async function verifyAttribution(page, mockLlm) {
   const chat = page.getByRole("region", { name: "AI 对话" });
   await chat.getByLabel("向 AI 助手提问").fill(ASK_DRIVERS);
   await button(chat, "发送").click();
-  const exhibit = chat.getByRole("region", { name: /^证据 E2 · .*归因拆解$/ });
+  const exhibit = chat.getByRole("region", { name: /^卡片 · .*归因拆解$/ });
   await exhibit.locator('[data-conservation="ratio_bennet"]').waitFor();
   assert.ok((await exhibit.locator("[data-slice]").count()) > 0);
   const brief = chat.getByRole("article", { name: "AI 回答" });
   await brief.getByText(attributionLead).waitFor();
-  // The stated change is checked against the attribution, and leads back to it.
-  await brief.locator('[data-number="verified"]').first().click();
-  assert.equal(await exhibit.getAttribute("data-highlighted"), "true");
-  assert.equal(await brief.locator('[data-number="unverified"]').count(), 0);
   await assertNoNativeControls(exhibit, "Attribution exhibit");
 
   await sessionAction(page, "存为看板");
   const dialog = page.getByRole("dialog", { name: "存为看板" });
-  await dialog.locator('[data-piece="attribution"]').getByText("保留为文字摘要").waitFor();
+  await dialog
+    .locator('[data-piece="card"]')
+    .filter({ hasText: /归因拆解.*保留为文字摘要/ })
+    .waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
@@ -1731,7 +1741,12 @@ async function verifyMcpAndWidget(
   assert.match(resource.result.contents[0].text, /<!doctype html>/i);
 
   // Verify the built MCP widget carries _meta.widget_token on tool calls and omits drilldown UI.
-  const crystalHtml = await readFile(new URL("../web/dist/widget/crystal.html", import.meta.url));
+  const crystalHtml = resource.result.contents[0].text;
+  assert.equal(
+    crystalHtml,
+    await readFile(new URL("../web/dist/widget/crystal.html", import.meta.url), "utf8"),
+    "An external host must receive the widget as it was built",
+  );
   await page.route("**/test-widget-host", (route) =>
     route.fulfill({ contentType: "text/html", body: "<!doctype html><main></main>" }),
   );
@@ -1748,6 +1763,7 @@ async function verifyMcpAndWidget(
   await page.evaluate(
     ({ meta, exportedMeta }) => {
       window.__widgetToolCalls = [];
+      window.__widgetHandshake = [];
       const frame = document.createElement("iframe");
       frame.title = "crystal";
       frame.style.width = "720px";
@@ -1755,6 +1771,8 @@ async function verifyMcpAndWidget(
       addEventListener("message", async (e) => {
         if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
         const send = (msg) => e.source.postMessage({ jsonrpc: "2.0", ...msg }, e.origin);
+        if (/^ui\/(initialize|notifications\/initialized)$/.test(e.data.method))
+          window.__widgetHandshake.push(e.data);
         if (e.data.method === "ui/initialize") {
           send({
             id: e.data.id,
@@ -1792,6 +1810,20 @@ async function verifyMcpAndWidget(
   );
   const widget = page.frameLocator('iframe[title="crystal"]');
   await widget.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  // The MCP App handshake: the widget introduces itself, and shows a card only once both agreed.
+  const handshake = await page.evaluate(() => window.__widgetHandshake);
+  assert.deepEqual(
+    handshake.map(({ jsonrpc, method }) => [jsonrpc, method]),
+    [
+      ["2.0", "ui/initialize"],
+      ["2.0", "ui/notifications/initialized"],
+    ],
+  );
+  const { protocolVersion, appInfo, appCapabilities } = handshake[0].params;
+  assert.match(protocolVersion, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(appInfo.name && appInfo.version, JSON.stringify(appInfo));
+  assert.deepEqual(appCapabilities.availableDisplayModes, ["inline", "fullscreen"]);
+  await widget.locator('article[aria-busy="false"][data-trust="certified"]').waitFor();
   await widget.locator('section[data-comparison="mom"] > button').click();
   await widget.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
   const views = widget.getByRole("group", { name: "视图切换" });
@@ -2326,13 +2358,13 @@ async function main() {
     console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与固定视图");
 
     const session = await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
-    console.log("✓ AI 对话 · 过程、证据与数字核对、调整卡片、基线对比、认证和指标上下游");
+    console.log("✓ AI 对话 · 过程、卡片与结论、调整卡片、基线对比、认证和指标上下游");
 
     const briefBoard = await verifyProposalAndCrystallize(admin, session);
     console.log("✓ AI 提案确认执行，对话存为看板");
 
     await verifyAttribution(admin, mockLlm);
-    console.log("✓ 归因拆解 · 卡片内加总与比率两种守恒、维度与指标切换，AI 归因证据与数字核对");
+    console.log("✓ 归因拆解 · 卡片内加总与比率两种守恒、维度与指标切换，AI 归因卡片");
 
     await verifyGlobalCopilot(admin, mockLlm, dashboard);
     console.log("✓ AI 助手 · 页面上下文、@ 引用、跨页面续答、指标交接与探索页展开");

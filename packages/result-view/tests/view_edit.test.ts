@@ -410,7 +410,7 @@ test("列表输入接受中英文逗号与顿号并去重，任一项非法则�
   assert.equal(parseFilterValues("date", "2026-10-01, 明天"), undefined);
 });
 
-test("排序与前 N 项只对分组行有意义；数量须为 1 到 200 的整数", () => {
+test("排序与前 N 项只对分组行有意义；数量不超过结果的行数上限", () => {
   assert.equal(sortable(card()), true);
   const single = card({ rows: card().rows.slice(0, 1) });
   assert.equal(sortable(single), false);
@@ -428,6 +428,6 @@ test("排序与前 N 项只对分组行有意义；数量须为 1 到 200 的整
   assert.equal(parseLimit(""), null);
   assert.equal(parseLimit("  "), null);
   assert.equal(parseLimit(" 10 "), 10);
-  assert.equal(parseLimit("200"), 200);
-  for (const text of ["0", "201", "1.5", "-3", "十"]) assert.equal(parseLimit(text), undefined);
+  assert.equal(parseLimit("10000"), 10_000);
+  for (const text of ["0", "10001", "1.5", "-3", "十"]) assert.equal(parseLimit(text), undefined);
 });

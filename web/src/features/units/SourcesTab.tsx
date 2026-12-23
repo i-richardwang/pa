@@ -1,4 +1,4 @@
-import { periodText } from "@pa/result-view";
+import { periodText } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useMemo, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";

@@ -76,7 +76,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
   const copilot = useAgentCopilot();
   const { draft, setDraft, mentions, handoff, page, pageExcluded, isRunning, isRunningHere } =
     copilot;
-  const { focusKey, claimFocus, runningSessionId } = copilot;
+  const { focusKey, claimFocus, runningSessionId, locked } = copilot;
   const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   /** Where the `@` that opened the picker stands in the draft. */
@@ -187,8 +187,15 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
             setTypedAt(at);
             setPicking(true);
           }}
+          disabled={locked !== undefined}
           onKeyDown={handleKeyDown}
-          placeholder={handoff ? "想怎么调整这张卡片？" : "问一个人员分析问题"}
+          placeholder={
+            locked
+              ? "对话已锁定，请开启新对话"
+              : handoff
+                ? "想怎么调整这张卡片？"
+                : "问一个人员分析问题"
+          }
           ref={input}
           rows={2}
           unstyled
@@ -226,7 +233,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
             <Button
               aria-label="发送"
               circular
-              disabled={!draft.trim() || isRunning}
+              disabled={!draft.trim() || isRunning || locked !== undefined}
               onClick={send}
               size="icon-sm"
               title="发送"

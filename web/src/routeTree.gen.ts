@@ -24,7 +24,6 @@ import { Route as AppUnitsRouteImport } from './routes/_app/units'
 import { Route as AppBoardsIndexRouteImport } from './routes/_app/boards.index'
 import { Route as AppBoardsBoardIdRouteImport } from './routes/_app/boards.$boardId'
 import { Route as ApiAgentSplatRouteImport } from './routes/api.agent.$'
-import { Route as ApiAgentStreamRouteImport } from './routes/api.agent.stream'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 
 const IndexRoute = IndexRouteImport.update({
@@ -101,11 +100,6 @@ const ApiAgentSplatRoute = ApiAgentSplatRouteImport.update({
   path: '/api/agent/$',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiAgentStreamRoute = ApiAgentStreamRouteImport.update({
-  id: '/api/agent/stream',
-  path: '/api/agent/stream',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
@@ -126,7 +120,6 @@ export interface FileRoutesByFullPath {
   '/units': typeof AppUnitsRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
-  '/api/agent/stream': typeof ApiAgentStreamRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/boards/': typeof AppBoardsIndexRoute
 }
@@ -144,7 +137,6 @@ export interface FileRoutesByTo {
   '/units': typeof AppUnitsRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
-  '/api/agent/stream': typeof ApiAgentStreamRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/boards': typeof AppBoardsIndexRoute
 }
@@ -164,7 +156,6 @@ export interface FileRoutesById {
   '/_app/units': typeof AppUnitsRoute
   '/_app/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
-  '/api/agent/stream': typeof ApiAgentStreamRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/_app/boards/': typeof AppBoardsIndexRoute
 }
@@ -184,7 +175,6 @@ export interface FileRouteTypes {
     | '/units'
     | '/boards/$boardId'
     | '/api/agent/$'
-    | '/api/agent/stream'
     | '/api/auth/$'
     | '/boards/'
   fileRoutesByTo: FileRoutesByTo
@@ -202,7 +192,6 @@ export interface FileRouteTypes {
     | '/units'
     | '/boards/$boardId'
     | '/api/agent/$'
-    | '/api/agent/stream'
     | '/api/auth/$'
     | '/boards'
   id:
@@ -221,7 +210,6 @@ export interface FileRouteTypes {
     | '/_app/units'
     | '/_app/boards/$boardId'
     | '/api/agent/$'
-    | '/api/agent/stream'
     | '/api/auth/$'
     | '/_app/boards/'
   fileRoutesById: FileRoutesById
@@ -236,7 +224,6 @@ export interface RootRouteChildren {
   ReadyzRoute: typeof ReadyzRoute
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
   ApiAgentSplatRoute: typeof ApiAgentSplatRoute
-  ApiAgentStreamRoute: typeof ApiAgentStreamRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -347,13 +334,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAgentSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/agent/stream': {
-      id: '/api/agent/stream'
-      path: '/api/agent/stream'
-      fullPath: '/api/agent/stream'
-      preLoaderRoute: typeof ApiAgentStreamRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -394,7 +374,6 @@ const rootRouteChildren: RootRouteChildren = {
   ReadyzRoute: ReadyzRoute,
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
   ApiAgentSplatRoute: ApiAgentSplatRoute,
-  ApiAgentStreamRoute: ApiAgentStreamRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axisPeriods, periodsInText, periodText, spanText } from "../src/compiler/period.ts";
+import { axisPeriods, periodsInText, periodText, spanText } from "../src/protocol/period.ts";
 
 test("时点按写法写成人话，认不出的原样保留", () => {
   assert.equal(periodText("2026-11"), "2026年11月");

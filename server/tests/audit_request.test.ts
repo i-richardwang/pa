@@ -177,7 +177,7 @@ test("record and candidate probes are audited by coordinates and column, never b
         source_ids: ["staff"],
         column: "perf_rating",
       }),
-      [],
+      { column: "perf_rating", values: [], truncated: false },
     );
 
     db.exec("DELETE FROM kernel_run");

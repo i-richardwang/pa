@@ -47,15 +47,15 @@ node --env-file=.env web/serve.js
 
 | 工作区 / 模块 | 职责 |
 | --- | --- |
-| `packages/kernel` | 语义内核。`src/engine` 负责语义包加载与校验、逻辑图类型检查、DuckDB 执行、隐私保护与叙述，`src/protocol` 是经 `@pa/kernel/protocol` 导出的语义与结果卡线上合同 |
+| `packages/kernel` | 语义内核。`src/engine` 负责语义包加载与校验、逻辑图类型检查、DuckDB 执行、隐私保护与叙述，`src/protocol` 是经 `@pa/kernel/protocol` 导出的语义与结果卡线上合同，以及数值、时点与归因的统一读法 |
 | `packages/result-view` | CrystalBox 结果卡的图形编译、渲染与设计令牌，通过 `CardHost` 接入控制台和 MCP App |
 | `web/src` | TanStack Start SSR 控制台（探索、看板、指标字典、系统管理）、Server Functions、协议路由与单文件 MCP App 卡片。各功能在 `features/`，共用的领域模型与组件在 `shared/`，设计系统在 `ui/` |
 | `server/src/kernel` | 发布、目录、指标、查询、视图、看板、审计与受控明细下钻等域服务，以及模型工具注册表、卡片动作与 MCP 会话 |
 | `server/src/protocol` | 经 `@pa/server/console-protocol` 导出的控制台线上合同：账号、术语、审计、看板、已存视图、工作区与对话 |
-| `server/src/agent` | 内置 AI 助手：使用内核模型工具与指令，另有一个向用户追问的交互工具。轮次在后台运行，正文引用证据卡片，写操作形成待确认的提案 |
+| `server/src/agent` | 内置 AI 助手：使用内核模型工具与指令，另有一个向用户追问的交互工具。指令、工具与展示卡片的方式和 MCP 相同。轮次在后台运行，写操作形成待确认的提案 |
 | `server/src/platform` | 各服务共用的底层约定：主体与组织授权、组织目录、敏感域授予规则、审计接口、包内路径约束与平台错误 |
 | `server/src/core` | 账户与 OAuth、成员授权、API Key 与业务术语 |
-| `server/src/interfaces` | `/mcp`、`/api/agent/`、OAuth 与探针协议处理器。`POST /api/agent/turns` 发起轮次，`GET …/turns/:id/stream` 以 SSE 跟随并按事件编号续读，`POST …/turns/:id/cancel` 停止，`POST /api/agent/stream` 在一次请求内完成整轮 |
+| `server/src/interfaces` | `/mcp`、`/api/agent/`、OAuth 与探针协议处理器。`POST /api/agent/turns` 发起轮次，`GET …/turns/:id/stream` 以 SSE 跟随并按事件编号续读，`POST …/turns/:id/cancel` 停止 |
 | `server/src/storage` | SQLite 连接、事务单元与顺序迁移 |
 | `server/src/cli` | 创建账户、签发密钥、校验语义包与写入 Demo 看板的命令 |
 

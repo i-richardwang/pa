@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
-import { type AgentModelProvider, KernelAgentService } from "../src/agent/index.ts";
+import type { AgentModelProvider } from "../src/agent/index.ts";
 import { readConfig } from "../src/config.ts";
 import { type Accounts, localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
 import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
@@ -16,7 +16,7 @@ import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { AgentEvent } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { call as callTool, say, scripted, untilAborted } from "./agent_fixture.ts";
+import { agentFor, call as callTool, say, scripted, untilAborted } from "./agent_fixture.ts";
 import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
@@ -118,14 +118,11 @@ async function fixture(
         : undefined;
       const agent =
         options.provider &&
-        new KernelAgentService({
+        agentFor(service, db, options.provider, {
           surface: createKernelToolSurface({
             kernel: service,
             boards: new KernelBoardService({ db, kernel: service }),
           }),
-          provider: options.provider,
-          db,
-          agentContext: (p) => service.cards.agentContext(p),
           resolvePrincipal: (userId) => identity.resolvePrincipal(userId),
         });
       const { identity, services, handlers } = protocolFixture(
@@ -138,7 +135,6 @@ async function fixture(
       handle = async (request, peer) => {
         const { pathname } = new URL(request.url);
         if (pathname === "/mcp") return handlers.handleMcp(request, peer);
-        if (pathname === "/api/agent/stream") return handlers.handleAgentStream(request, peer);
         if (pathname.startsWith("/api/agent/")) return handlers.handleAgentTurns(request, peer);
         if (pathname.startsWith("/.well-known/")) return handlers.handleWellKnown(request, peer);
         if (pathname.startsWith("/api/auth/")) return handlers.handleAuth(request, peer);
@@ -201,21 +197,30 @@ async function rpcResult(response: Response) {
 const toolCall = async (base: string, name: string, args: unknown, token?: string) =>
   rpcResult(await rpc(base, "tools/call", { name, arguments: args }, token));
 
-/** Parses an SSE body, checking each frame's event name mirrors its payload type. */
+/** Parses SSE text, checking each frame's event name mirrors its payload type. */
+const frames = (text: string) =>
+  text
+    .split("\n\n")
+    .filter(Boolean)
+    .map((frame) => {
+      const fields = Object.fromEntries(
+        frame
+          .split("\n")
+          .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]),
+      );
+      const event = JSON.parse(fields.data!) as AgentEvent;
+      assert.equal(fields.event, event.type);
+      return { id: fields.id === undefined ? undefined : Number(fields.id), event };
+    });
 async function sseEvents(response: Response): Promise<AgentEvent[]> {
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
-  const frames = (await response.text()).split("\n\n").filter(Boolean);
-  return frames.map((frame) => {
-    const [eventLine, dataLine] = frame.split("\n");
-    const event = JSON.parse(dataLine!.replace(/^data: /, "")) as AgentEvent;
-    assert.equal(eventLine, `event: ${event.type}`);
-    return event;
-  });
+  return frames(await response.text()).map(({ event }) => event);
 }
-function agentTurn(base: string, body: unknown, headers: Record<string, string> = {}) {
-  return post(base, "/api/agent/stream", body, { Accept: "text/event-stream", ...headers });
-}
+const startTurn = (base: string, body: unknown, headers: Record<string, string> = {}) =>
+  post(base, "/api/agent/turns", body, headers);
+const followTurn = (base: string, turnId: number, headers: Record<string, string> = {}) =>
+  fetch(`${base}/api/agent/turns/${turnId}/stream`, { headers });
 
 async function oauthToken(base: string, cookie: string) {
   const metadata = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
@@ -413,9 +418,9 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
     const put = await fetch(`${base}/mcp`, { method: "PUT", headers: { Origin: base } });
     assert.equal(put.status, 405);
     assert.equal(put.headers.get("allow"), "GET, POST, DELETE");
-    assert.equal((await fetch(`${base}/api/agent/stream`)).status, 405);
+    assert.equal((await fetch(`${base}/api/agent/turns`, { method: "PUT" })).status, 405);
 
-    const oversized = await post(base, "/api/agent/stream", "x".repeat(REQUEST_BODY_LIMIT + 1));
+    const oversized = await post(base, "/api/agent/turns", "x".repeat(REQUEST_BODY_LIMIT + 1));
     assert.equal(oversized.status, 413);
     assert.equal((await oversized.json()).error.code, "LIMIT_EXCEEDED");
 
@@ -424,9 +429,9 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
     assert.equal((await post(base, "/api/auth/sign-in/email", {})).status, 404);
   }));
 
-test("/api/agent/stream answers 503 without a configured model and streams SSE with one", async () => {
+test("/api/agent/turns answers 503 without a configured model and streams SSE with one", async () => {
   await fixture({ secure: false }, async ({ base }) => {
-    const unavailable = await agentTurn(base, { message: "现在有多少人？" });
+    const unavailable = await startTurn(base, { message: "现在有多少人？" });
     assert.equal(unavailable.status, 503);
     assert.equal(unavailable.headers.get("cache-control"), "no-store");
     const body = await unavailable.json();
@@ -440,18 +445,16 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     () => [say("Org A 在职 6 人。")],
   ]);
   await fixture({ secure: false, provider }, async ({ base, db }) => {
-    const wrongType = await post(base, "/api/agent/stream", "message=hi", {
+    const wrongType = await post(base, "/api/agent/turns", "message=hi", {
       "Content-Type": "text/plain",
     });
     assert.equal(wrongType.status, 415);
     assert.equal((await wrongType.json()).error.code, "VALIDATION_ERROR");
 
-    const stream = await agentTurn(base, { message: "Org A 现在有多少人？" });
+    const started = await json(await startTurn(base, { message: "Org A 现在有多少人？" }));
+    const stream = await followTurn(base, started.turn_id);
     assert.equal(stream.headers.get("cache-control"), "no-cache, no-store, no-transform");
     const events = await sseEvents(stream);
-    const types = events.map((e) => e.type);
-    assert.equal(types[0], "session");
-    assert.equal(types.at(-1), "done");
     const statuses = events.flatMap((e) =>
       e.type === "tool_status" ? [`${e.tool}:${e.status}`] : [],
     );
@@ -461,16 +464,13 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
       "query:running",
       "query:succeeded",
     ]);
-    const card = events.find((e) => e.type === "card");
-    assert.ok(card?.type === "card");
-    assert.equal(card.payload.trust_badge, "certified");
-    const done = events.at(-1);
-    assert.ok(done?.type === "done");
-    assert.deepEqual(done.run_ids, [card.run_id]);
-    assert.equal(
-      events.flatMap((e) => (e.type === "text_delta" ? [e.delta] : [])).join(""),
-      "先查看工作区。\n\nOrg A 在职 6 人。",
-    );
+    const card = events.find((e) => e.type === "card_ref");
+    assert.ok(card?.type === "card_ref");
+    assert.equal(card.trust_badge, "certified");
+    assert.equal(events.at(-1)?.type, "done");
+    const snapshot = events.at(-2);
+    assert.ok(snapshot?.type === "snapshot");
+    assert.equal(snapshot.turn.content, "Org A 在职 6 人。");
 
     // The model saw exactly the MCP model tools and never an app-only drilldown surface.
     assert.deepEqual(
@@ -483,13 +483,8 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     ]);
     assert.doesNotMatch(persisted, /Person \d\d/);
 
-    const session = events[0];
-    assert.ok(session?.type === "session");
-    const malformed = await sseEvents(await agentTurn(base, { session_id: session.session_id }));
-    assert.deepEqual(
-      malformed.map((e) => e.type),
-      ["error", "done"],
-    );
+    const malformed = await startTurn(base, { session_id: started.session_id });
+    assert.equal((await json(malformed, 400)).error.code, "VALIDATION_ERROR");
   });
 });
 
@@ -506,20 +501,6 @@ test("a turn started over HTTP outlives its connection, resumes by event id and 
       await untilAborted(signal);
     },
   ]);
-  const frames = (text: string) =>
-    text
-      .split("\n\n")
-      .filter(Boolean)
-      .map((frame) => {
-        const fields = Object.fromEntries(
-          frame
-            .split("\n")
-            .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]),
-        );
-        const event = JSON.parse(fields.data!) as AgentEvent;
-        assert.equal(fields.event, event.type);
-        return { id: fields.id === undefined ? undefined : Number(fields.id), event };
-      });
   return fixture({ secure: false, provider }, async ({ base }) => {
     const turns = `${base}/api/agent/turns`;
     const start = (input: object) => post(base, "/api/agent/turns", input);
@@ -667,16 +648,16 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
     }
 
     // The agent route is a browser surface: only the session cookie authorizes it.
-    assert.equal((await agentTurn(base, { message: "你好" })).status, 401);
+    assert.equal((await startTurn(base, { message: "你好" })).status, 401);
     assert.equal(
-      (await agentTurn(base, { message: "你好" }, { Authorization: `Bearer ${key.key}` })).status,
+      (await startTurn(base, { message: "你好" }, { Authorization: `Bearer ${key.key}` })).status,
       401,
     );
-    const turn = await sseEvents(await agentTurn(base, { message: "你好" }, { cookie }));
-    const session = turn[0];
-    assert.ok(session?.type === "session");
+    const turn = await json(await startTurn(base, { message: "你好" }, { cookie }));
+    assert.equal((await followTurn(base, turn.turn_id)).status, 401);
+    await sseEvents(await followTurn(base, turn.turn_id, { cookie }));
 
-    // Sessions belong to their owner: another account cannot continue them.
+    // Sessions belong to their owner: another account can neither continue nor follow them.
     const second = await services.users.create(principal, {
       name: "Second caller",
       email: "second@example.com",
@@ -693,17 +674,15 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       .getSetCookie()
       .map((c) => c.split(";")[0])
       .join("; ");
-    const hijack = await sseEvents(
-      await agentTurn(
+    for (const hijack of [
+      await startTurn(
         base,
-        { session_id: session.session_id, message: "继续" },
+        { session_id: turn.session_id, message: "继续" },
         { cookie: secondCookie },
       ),
-    );
-    assert.deepEqual(
-      hijack.map((e) => (e.type === "error" ? e.code : e.type)),
-      ["NOT_FOUND", "done"],
-    );
+      await followTurn(base, turn.turn_id, { cookie: secondCookie }),
+    ])
+      assert.equal((await json(hijack, 404)).error.code, "NOT_FOUND");
 
     // Banning blocks sign-in, then lifting it restores access.
     await services.users.setBanned(principal, second.id, true);
@@ -767,15 +746,17 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       banExpires: new Date(Date.now() + 60000),
     });
     await assert.rejects(current(), UnauthorizedError);
-    assert.equal((await agentTurn(base, { message: "你好" }, { cookie })).status, 401);
+    assert.equal((await startTurn(base, { message: "你好" }, { cookie })).status, 401);
     for (const credential of [key.key, token])
       assert.equal((await rpc(base, "tools/list", {}, credential)).status, 401);
     await ctx.internalAdapter.updateUser(user.id, { banExpires: new Date(Date.now() - 60000) });
     assert.equal((await current()).userId, user.id);
-    const resumed = await sseEvents(
-      await agentTurn(base, { session_id: session.session_id, message: "再见" }, { cookie }),
-    );
-    assert.equal(resumed.at(-1)?.type, "done");
+    // The conversation held under the wider grant stays locked; a new one opens.
+    const { session_id } = turn;
+    await json(await startTurn(base, { session_id, message: "再见" }, { cookie }), 403);
+    const resumed = await json(await startTurn(base, { message: "再见" }, { cookie }));
+    const farewell = await sseEvents(await followTurn(base, resumed.turn_id, { cookie }));
+    assert.equal(farewell.at(-1)?.type, "done");
 
     await services.users.setBanned(localAdmin, user.id, true, "Disabled");
     assert.equal((await rpc(base, "tools/list", {}, key.key)).status, 401);

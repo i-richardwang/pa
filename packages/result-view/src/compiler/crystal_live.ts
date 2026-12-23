@@ -10,8 +10,9 @@ import {
   isValidIsoDate,
   type ParamDef,
   parseClockShorthand,
+  periodText,
+  spanText,
 } from "@pa/kernel/protocol";
-import { periodText, spanText } from "./period.ts";
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
 

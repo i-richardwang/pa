@@ -1,4 +1,5 @@
 import { DuckDBInstance } from "@duckdb/node-api";
+import { MAX_RESULT_ROWS } from "@pa/kernel/protocol";
 import { UnitOfWork } from "../storage/unit_of_work.ts";
 import { AttributionService } from "./attribution_service.ts";
 import { AuditService } from "./audit_service.ts";
@@ -6,11 +7,7 @@ import { CardAccess } from "./card_access.ts";
 import { CatalogService } from "./catalog_service.ts";
 import { DrilldownService } from "./drilldown.ts";
 import { ExecutionGate } from "./execution.ts";
-import {
-  DEFAULT_MAX_RESULT_ROWS,
-  DEFAULT_RUN_TTL_MS,
-  type KernelServiceOptions,
-} from "./inputs.ts";
+import { DEFAULT_RUN_TTL_MS, type KernelServiceOptions } from "./inputs.ts";
 import { MetricService } from "./metric_service.ts";
 import { PublicationManager } from "./publication_manager.ts";
 import { QueryExecutionService } from "./query_service.ts";
@@ -71,7 +68,7 @@ export class KernelService {
       now,
       {
         runTtlMs: this.runTtlMs,
-        maxResultRows: options.maxResultRows ?? DEFAULT_MAX_RESULT_ROWS,
+        maxResultRows: options.maxResultRows ?? MAX_RESULT_ROWS,
       },
     );
     this.attributions = new AttributionService(

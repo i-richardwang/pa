@@ -1,14 +1,14 @@
-import { ChevronRight, LockKeyhole } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import type { CardHighlightCell } from "../card_host.ts";
-import { focusedColor, themedColor } from "../chart_config.ts";
-import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
 import {
   formatMeasureDelta,
   formatMeasureValue,
   HIDDEN_LABEL,
   sharedDecimals,
-} from "../compiler/format.ts";
+} from "@pa/kernel/protocol";
+import { ChevronRight, LockKeyhole } from "lucide-react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import type { CardHighlightCell } from "../card_host.ts";
+import { focusedColor, themedColor } from "../chart_config.ts";
+import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
 import { scrollPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { drillUnit } from "../view_edit.ts";

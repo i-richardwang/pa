@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   alignComparison,
+  type AlignedComparison,
   type BaselineComparison,
   type CheckedGraph,
   type ClockSpec,
@@ -16,12 +17,12 @@ import {
   executeUnit,
   formatHybridUnit,
   isSyntheticViewId,
+  type KernelDiagnostic,
   KernelError,
   type KernelRow,
   type OutputColumn,
   parseUnit,
   pinUnitCalls,
-  type QueryComparison,
   resultTooLarge,
   safeSliceDimensions,
   typeCheck,
@@ -33,6 +34,7 @@ import {
   canonical,
   cardContext,
   cardSourceIds,
+  type DimensionValues,
   MAX_DIMENSION_CANDIDATES,
   type Scalar,
 } from "@pa/kernel/protocol";
@@ -81,6 +83,7 @@ import {
   type QueryOptions,
   type QueryResult,
   type QueryRuntime,
+  unavailablePeriod,
   replayedComparison,
   viewDerivedDiff,
 } from "./query.ts";
@@ -248,7 +251,7 @@ export class QueryExecutionService {
       if (typeof input.compare_to === "object")
         this.authored(principal, ctx, input.compare_to?.org_scope);
     };
-    const { runtime, served, refused } = this.runtime(principal, envelope, resolve, { authoring });
+    const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
       const result = await evaluateQuery(runtime, input, !!saved, queryOptions);
       if (!result.ok) return rejected(result.diagnostics, refused());
@@ -313,7 +316,7 @@ export class QueryExecutionService {
     principal: Principal,
     envelope: ExecutionEnvelope,
     resolve: QueryRuntime["resolve"],
-    { authoring, maxDeltas }: { authoring?: () => void; maxDeltas?: number } = {},
+    authoring?: () => void,
   ) {
     const audits = new Map<string, CardAudit>();
     const requests = new Map<string, AuditedView>();
@@ -322,7 +325,6 @@ export class QueryExecutionService {
       diffRuns: (base, run) => this.views.diffRuns(principal, base, run),
       orgDirectory: () => this.publications.getOrgDirectory(principal),
       resolve,
-      maxDeltas,
       asked: (ctx, view) => {
         this.audit.probing(envelope, { kind: "view", view: askedRequest(ctx, view) });
         authoring?.();
@@ -367,7 +369,7 @@ export class QueryExecutionService {
   }
 
   /** The card of a run: the run itself, or the recorded comparison of it against its reference. */
-  private compared(payload: CrystalBoxPayload, comparison?: QueryComparison): CrystalBoxPayload {
+  private compared(payload: CrystalBoxPayload, comparison?: AlignedComparison): CrystalBoxPayload {
     if (!comparison) return payload;
     return {
       ...payload,
@@ -660,16 +662,11 @@ export class QueryExecutionService {
             baseline_run_id: baseline.run_id,
             parent: { id: parent.id, version: parent.version, title: parent.title },
             baseline,
-            comparison: alignComparison(
-              run.payload,
-              baseline,
-              {
-                kind: "baseline",
-                current_label: "当前结果",
-                reference_label: `官方指标「${parent.title}」`,
-              },
-              { maxDeltas: Infinity },
-            ),
+            comparison: alignComparison(run.payload, baseline, {
+              kind: "baseline",
+              current_label: "当前结果",
+              reference_label: `官方指标「${parent.title}」`,
+            }),
           },
           audit: {
             ...executed.audit,
@@ -728,7 +725,7 @@ export class QueryExecutionService {
    * Replays an artifact with each pin resolved independently: by default every pin follows its own
    * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, each override wins, and a
    * trial `clock` replaces the clock pin for this run only. `compare_to` shows the card against the
-   * same view one period earlier; a reference period that cannot run leaves the card uncompared.
+   * same view one period earlier; when that period cannot run, the card says why instead.
    */
   async runArtifactCard(
     principal: Principal,
@@ -798,9 +795,11 @@ export class QueryExecutionService {
       };
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;
-      // The card stands uncompared; the entry says what it asked for, not the refused reference.
+      // The entry says what the card asked for, not the refused reference.
       if (view) this.audit.probing(envelope, { kind: "view", view });
-      return executed;
+      const { payload } = executed.value;
+      const comparison = unavailablePeriod(payload, compareTo, error);
+      return { ...executed, value: { ok: true, payload: { ...payload, comparison } } };
     }
   }
 
@@ -879,11 +878,8 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<ArtifactComparison>> {
     const saved = this.store.getArtifact(principal, artifactId);
-    const { runtime, served } = this.runtime(
-      principal,
-      envelope,
-      (latest) => this.resolveSaved(principal, saved, latest),
-      { maxDeltas: Infinity },
+    const { runtime, served } = this.runtime(principal, envelope, (latest) =>
+      this.resolveSaved(principal, saved, latest),
     );
     try {
       const compared = await comparePinnedToLatest(runtime);
@@ -908,7 +904,7 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
-  ): Promise<Scalar[]> {
+  ): Promise<DimensionValues> {
     const entry = { action: "list_dimension_values" };
     return this.audit.audited(principal, envelope, entry, async () => {
       const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
@@ -922,7 +918,7 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
-  ): Promise<Scalar[]> {
+  ): Promise<DimensionValues> {
     const entry = {
       action: "list_dimension_values",
       run_id: requestedId(rawInput, "run_id"),
@@ -942,7 +938,7 @@ export class QueryExecutionService {
     sources: readonly string[],
     column: string,
     envelope: ExecutionEnvelope,
-  ): Promise<Audited<Scalar[]>> {
+  ): Promise<Audited<DimensionValues>> {
     const request: AuditRequest = {
       kind: "dimension_values",
       column,
@@ -950,9 +946,12 @@ export class QueryExecutionService {
       ...(org_scope && { org_scope }),
     };
     this.audit.probing(envelope, request);
-    const values = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope);
-    const value = values.slice(0, MAX_DIMENSION_CANDIDATES);
-    return { value, audit: { row_count: value.length, request } };
+    const all = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope);
+    const values = all.slice(0, MAX_DIMENSION_CANDIDATES);
+    return {
+      value: { column, values, truncated: all.length > values.length },
+      audit: { row_count: values.length, request },
+    };
   }
 
   /**
@@ -977,6 +976,8 @@ export class QueryExecutionService {
     const budgeted = this.gate.budgeted(envelope);
     const counts = new Map<Scalar, number>();
     const ordered = new Set<string>();
+    let answered = false;
+    let refusal: KernelDiagnostic[] | undefined;
     for (const { id, spec, vis } of sources) {
       if (!spec || !vis || !Object.hasOwn(catalog.sources, id)) continue;
       const col = spec.columns[column];
@@ -995,15 +996,18 @@ export class QueryExecutionService {
         continue;
       if (col.ordered_values?.length && vis.privacy_tier !== "strict_anonymous") {
         for (const value of col.ordered_values) ordered.add(value);
+        answered = true;
         continue;
       }
       const probe = spec;
-      const time =
-        probe.role === "entity_event" || probe.role === "process_event"
-          ? ({ mode: "all_history" } as const)
-          : ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const);
+      const anonymous = vis.privacy_tier === "strict_anonymous";
+      // A card may look back to groups since dissolved, so every period offers its values. Anonymous
+      // answers stay with the latest wave: pooled waves would lift a small group over the threshold.
+      const time = anonymous
+        ? ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const)
+        : ({ mode: "all_history" } as const);
       const unit = parseUnit(
-        vis.privacy_tier === "strict_anonymous"
+        anonymous
           ? {
               id: "dim_values_probe",
               title: "维度候选取值",
@@ -1057,7 +1061,11 @@ export class QueryExecutionService {
           require_aggregated: true,
         }),
       );
-      if (!run.ok) continue;
+      if (!run.ok) {
+        refusal ??= run.diagnostics;
+        continue;
+      }
+      answered = true;
       for (const entry of run.result.rows.flatMap((row) => {
         const cell = row[column];
         const count = row.n;
@@ -1073,6 +1081,8 @@ export class QueryExecutionService {
       }))
         counts.set(entry.value, (counts.get(entry.value) ?? 0) + entry.count);
     }
+    if (refusal && !answered)
+      throw kernelErrors.diagnostics("当前权限与治理策略下无法列出候选取值", refusal);
     return [
       ...ordered,
       ...[...counts]

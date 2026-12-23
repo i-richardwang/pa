@@ -1,10 +1,8 @@
-import { isAttribution } from "@pa/kernel/protocol";
 import type {
-  AgentCard,
   AgentStreamEvent,
   AgentTurnView,
-  EvidenceItem,
   TraceStep,
+  TurnCard,
 } from "@pa/server/console-protocol";
 
 /** A turn as far as it has been followed. */
@@ -12,7 +10,7 @@ export interface LiveTurn {
   sessionId: string;
   question: string;
   turn: AgentTurnView;
-  /** Text of the step in progress, not yet filed as narration or as the brief. */
+  /** Text of the step in progress, which is the answer unless it is filed as narration. */
   tentative: string;
   /** Last event received; following again continues after it. */
   seq: number;
@@ -30,11 +28,9 @@ export function beginLiveTurn(
       role: "assistant",
       content: "",
       created_at: new Date().toISOString(),
-      cards: [],
       status: "running",
       trace: [],
-      brief: [],
-      evidence: [],
+      cards: [],
       proposals: [],
     },
     tentative: "",
@@ -47,48 +43,24 @@ const replaceBy = <T, K extends keyof T>(items: readonly T[] = [], item: T, key:
     ? items.map((i) => (i[key] === item[key] ? item : i))
     : [...items, item];
 
-/** Attaches what a call produced to its step: the server announces it right after the call ends. */
-function produced(
-  trace: readonly TraceStep[] = [],
-  ids: { evidence_id?: string; proposal_id?: string },
-): TraceStep[] {
+/** Attaches a proposal to its step: the server announces it right after the call ends. */
+function proposed(trace: readonly TraceStep[] = [], proposal_id: string): TraceStep[] {
   const last = trace.findLastIndex((s) => s.kind === "tool" && s.status === "succeeded");
-  return trace.map((step, i) => (i === last ? { ...step, ...ids } : step));
-}
-
-function evidenceItem(
-  evidence_id: string,
-  { payload }: Extract<AgentCard, { unavailable: false }>,
-): EvidenceItem {
-  const { run_id, title, trust_badge } = payload;
-  const item = { evidence_id, run_id, title, trust_badge, presented: true };
-  return isAttribution(payload)
-    ? { ...item, base_run_id: payload.base_run_id, row_count: payload.dimensions.length }
-    : { ...item, row_count: payload.rows.length };
+  return trace.map((step, i) => (i === last ? { ...step, proposal_id } : step));
 }
 
 function folded(live: LiveTurn, event: AgentStreamEvent): LiveTurn {
   const { turn } = live;
-  const { trace = [], evidence = [] } = turn;
+  const { trace = [] } = turn;
   const update = (patch: Partial<AgentTurnView>, rest: Partial<LiveTurn> = {}): LiveTurn => ({
     ...live,
     ...rest,
     turn: { ...turn, ...patch },
   });
   switch (event.type) {
-    case "reasoning_delta": {
-      const last = trace.at(-1);
-      return update({
-        trace:
-          last?.kind === "reasoning"
-            ? [...trace.slice(0, -1), { kind: "reasoning", text: last.text + event.delta }]
-            : [...trace, { kind: "reasoning", text: event.delta }],
-      });
-    }
     case "text_delta":
       return { ...live, tentative: live.tentative + event.delta };
-    case "step_classified": {
-      if (event.kind === "brief") return update({ brief: event.blocks }, { tentative: "" });
+    case "narration": {
       const text = live.tentative.trim();
       return update(
         { trace: text ? [...trace, { kind: "narration", text }] : trace },
@@ -105,31 +77,28 @@ function folded(live: LiveTurn, event: AgentStreamEvent): LiveTurn {
           : [...trace, { kind: "tool", call_id, tool, title, ...state }],
       });
     }
-    case "evidence":
-      return update({ trace: produced(trace, { evidence_id: event.evidence_id }) });
-    case "exhibit":
-      if (event.card.unavailable) return live;
-      return update({
-        cards: replaceBy(turn.cards, event.card, "run_id"),
-        evidence: replaceBy(evidence, evidenceItem(event.evidence_id, event.card), "evidence_id"),
-      });
+    case "card_ref": {
+      const { type: _, seq: _seq, ...card } = event;
+      return update({ cards: replaceBy(turn.cards, card, "run_id") });
+    }
     case "proposal":
       return update({
-        trace: produced(trace, { proposal_id: event.proposal.id }),
+        trace: proposed(trace, event.proposal.id),
         proposals: replaceBy(turn.proposals, event.proposal, "id"),
       });
+    case "clarification": {
+      const { question, options } = event;
+      return update({ clarification: { question, options } });
+    }
     case "turn_state":
       return update({ status: event.status });
     case "error":
       return update({ error: { code: event.code, message: event.message } });
     case "snapshot":
       return { ...live, turn: event.turn, tentative: "" };
-    // The brief already holds the clarification, and exhibits deliver their own cards.
-    case "clarification":
-    case "card":
-    case "session":
+    // A turn its reader may no longer follow ends without a word on how.
     case "done":
-      return live;
+      return turn.status === "running" ? update({ status: "failed" }) : live;
   }
 }
 
@@ -159,23 +128,20 @@ export function threadTurns(
     role: "user",
     content: live.question,
     created_at,
-    cards: [],
   };
   return [...stored, asked, live.turn];
 }
 
-export type LedgerEvidence = EvidenceItem & {
-  /** When the turn that first cited it was asked. */
+export type ConversationCard = TurnCard & {
+  /** When the turn that first showed it was asked. */
   at: string;
 };
 
-/** Every piece of evidence a conversation may still show, each once, in the order it was found. */
-export function evidenceLedger(turns: readonly AgentTurnView[]): LedgerEvidence[] {
-  const items = new Map<string, LedgerEvidence>();
-  for (const turn of turns)
-    if (!turn.redacted)
-      for (const item of turn.evidence ?? [])
-        if (!items.has(item.evidence_id))
-          items.set(item.evidence_id, { ...item, at: turn.created_at });
+/** Every card a conversation shows, each once, in the order it was found. */
+export function conversationCards(turns: readonly AgentTurnView[]): ConversationCard[] {
+  const items = new Map<string, ConversationCard>();
+  for (const { cards = [], created_at } of turns)
+    for (const card of cards)
+      if (!items.has(card.run_id)) items.set(card.run_id, { ...card, at: created_at });
   return [...items.values()];
 }

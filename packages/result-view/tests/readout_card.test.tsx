@@ -1,6 +1,6 @@
+import type { Sign } from "@pa/kernel/protocol";
 import { expect, test } from "bun:test";
 import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
-import type { Sign } from "../src/compiler/format.ts";
 import type { ReadoutModel } from "../src/compiler/readout.ts";
 import { READOUT_RECORDS_ACTION, ReadoutCard } from "../src/components/ReadoutCard.tsx";
 

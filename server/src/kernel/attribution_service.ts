@@ -8,7 +8,6 @@ import {
   attributionTotal,
   clockRangeLabel,
   type ComposedView,
-  DEFAULT_ATTRIBUTION_SLICES,
   diagnostic,
   extractRatioSpec,
   isAttributionId,
@@ -183,8 +182,9 @@ export class AttributionService {
   }
 
   /**
-   * Explains one of the caller's cards. The handle of an attribution alone reopens it; with
-   * anything else asked, the card behind it is explained anew.
+   * Explains one of the caller's cards, every slice of each dimension included; `top_n` concerns
+   * only what a model reads of it. The handle of an attribution alone reopens it; with anything
+   * else asked, or slices its record lacks, the card behind it is explained anew.
    */
   async explain(
     principal: Principal,
@@ -207,18 +207,15 @@ export class AttributionService {
         ...(dimensions && { dimensions }),
       };
       this.audit.probing(envelope, asked);
-      if (prior && !input.measure && !dimensions && !top_n) {
+      const lacking =
+        top_n !== undefined &&
+        prior?.dimensions.some((d) => d.status === "explained" && d.truncated);
+      if (prior && !input.measure && !dimensions && !lacking) {
         const value = await this.cards.openAttribution(principal, run_id);
         return { value, audit: { publication_version: value.publication_version, request: asked } };
       }
       try {
-        return await this.broken(
-          principal,
-          cardId,
-          { measure, dimensions, top_n },
-          asked,
-          envelope,
-        );
+        return await this.broken(principal, cardId, { measure, dimensions }, asked, envelope);
       } finally {
         // Every member run notes its own view as asked for; a failure is still about this request.
         this.audit.probing(envelope, asked);
@@ -229,7 +226,7 @@ export class AttributionService {
   private async broken(
     principal: Principal,
     cardId: string,
-    input: { measure?: string; dimensions?: string[]; top_n?: number },
+    input: { measure?: string; dimensions?: string[] },
     asked: AttributionRequest,
     envelope: ExecutionEnvelope,
   ): Promise<Audited<AttributionPayload>> {
@@ -241,7 +238,7 @@ export class AttributionService {
     const { chosen, unexplored } = this.dimensions(base, reference, current.run, input.dimensions);
     const dimensions: AttributionDimension[] = [];
     for (const dimension of chosen)
-      dimensions.push(await work.dimension(dimension, current, before, input.top_n));
+      dimensions.push(await work.dimension(dimension, current, before));
     const { payload } = base.run;
     const { comparison, publication_version } = payload;
     const body = {
@@ -429,7 +426,6 @@ class Attributor {
     dimension: { key: string; title: string },
     current: Total,
     reference: Total | undefined,
-    top_n = DEFAULT_ATTRIBUTION_SLICES,
   ): Promise<AttributionDimension> {
     const split = async (side: Total): Promise<MeasuredSide> => ({
       total: side.total,
@@ -441,7 +437,6 @@ class Attributor {
         dimension,
         current: await split(current),
         ...(reference && { reference: await split(reference) }),
-        top_n,
       });
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;

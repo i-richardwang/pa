@@ -9,6 +9,7 @@ import {
   ViewSpecSchema,
   type ClockSpec,
   type CrystalBoxPayload,
+  type AlignedComparison,
   type QueryComparison,
   type TrustBadge,
 } from "@pa/kernel";
@@ -304,7 +305,7 @@ export class KernelStore {
   }
 
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
-  recordComparison(baseRunId: string, comparison: QueryComparison): string {
+  recordComparison(baseRunId: string, comparison: AlignedComparison): string {
     const json = canonical(comparison);
     const row = this.db
       .prepare(
@@ -513,7 +514,7 @@ export class KernelStore {
     return (
       this.db
         .prepare(
-          "SELECT * FROM kernel_artifact WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared') AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC, id LIMIT 200",
+          "SELECT * FROM kernel_artifact WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared') AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC, id",
         )
         .all(principal.userId, pattern) as Row[]
     ).map(toArtifact);
