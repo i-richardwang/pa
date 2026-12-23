@@ -423,9 +423,9 @@ test("describeError maps validation, auth, kernel and platform failures to conso
     { status: 409, error: { code: "CONFLICT", message: "该邮箱已被注册，请改用其他邮箱" } },
   );
   for (const [code, message] of [
-    ["PASSWORD_TOO_SHORT", "密码过短，请增加密码长度"],
-    ["INVALID_NAME_LENGTH", "API 密钥名称长度不符合要求"],
-    ["UNKNOWN_REASON", "认证请求参数无效"],
+    ["PASSWORD_TOO_SHORT", "密码太短，请换一个更长的"],
+    ["INVALID_NAME_LENGTH", "名称最多 32 个字"],
+    ["UNKNOWN_REASON", "请求有误，请刷新后重试"],
   ])
     assert.deepEqual(
       describeError(new APIError("BAD_REQUEST", { code, message: "Invalid request" })),

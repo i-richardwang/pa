@@ -331,7 +331,7 @@ test("a turn whose process stopped renewing it fails; one still renewed is left 
     const failed = await answerOf(after, analystA, session_id);
     assert.deepEqual(
       [failed.status, failed.error],
-      ["failed", { code: "INTERRUPTED", message: "服务重启或连接异常导致任务中断" }],
+      ["failed", { code: "INTERRUPTED", message: "服务刚刚重启，回答中断了" }],
     );
     // What the lost process still writes comes too late.
     release();

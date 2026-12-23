@@ -24,11 +24,19 @@ import {
   diagnostic,
   KernelError,
   own,
+  STEP_TITLE,
   type KernelDiagnostic,
   type Scalar,
 } from "../protocol/types.ts";
 import type { ViewerContext } from "./types.ts";
-import { renderBinding, renderExpr, renderMeasure } from "./wording.ts";
+import {
+  expertVoice,
+  renderBinding,
+  renderExpr,
+  renderMeasure,
+  UNIT_TEXT,
+  type Voice,
+} from "./wording.ts";
 
 function lifecycleError(message: string, suggestion: string, node_id = ""): KernelError {
   return new KernelError([diagnostic("LIFECYCLE_INVALID", node_id, message, suggestion)]);
@@ -57,7 +65,7 @@ export class UnitRegistry implements UnitResolver {
     const unit = parseUnit(input);
     if ((unit.status === "certified") !== (unit.space === "certified"))
       throw lifecycleError(
-        `单元《${unit.title}》的状态「${unit.status}」与空间「${unit.space}」不匹配`,
+        `单元「${unit.title}」的状态「${unit.status}」与空间「${unit.space}」不匹配`,
         "认证单元只能位于 certified 空间，草稿与派生单元只能位于 personal / project 空间",
       );
     const floating = unit.nodes.find((n) => n.op === "call" && !n.version);
@@ -182,7 +190,7 @@ function pinCalls(
         diagnostic(
           "LIFECYCLE_INVALID",
           n.id,
-          `认证单元只能调用认证口径，《${callee.title}》仍是${callee.status === "draft" ? "草稿" : "派生"}`,
+          `认证单元只能调用认证口径，「${callee.title}」仍是${callee.status === "draft" ? "草稿" : "派生"}`,
           "请先结晶被调用单元，或把其步骤直接并入本单元",
         ),
       );
@@ -312,28 +320,66 @@ export function crystallize(draft: AnalysisUnit, options: CrystallizeOptions): L
 
 const REFINING = new Set(["filter", "select", "derive", "dedupe", "attach_survival"]);
 
-function nodeTitle(n: GraphNode | undefined, fallback: string): string {
-  if (!n) return fallback;
-  return n.label ?? rootSource(n) ?? n.id;
+/** Words a diff for people: names resolve to titles and a step is called by what it does. */
+interface ReaderVoice extends Voice {
+  source(id: string): string;
 }
+
+function nodeTitle(n: GraphNode | undefined, fallback: string, voice?: ReaderVoice): string {
+  if (!n) return fallback;
+  if (n.label) return n.label;
+  const source = rootSource(n);
+  if (!voice) return source ?? n.id;
+  return source ? voice.source(source) : STEP_TITLE[n.op];
+}
+
+/** A column goes by its title where every source that has one of that name agrees on it. */
+function readerVoice(catalog: Catalog, units: readonly AnalysisUnit[]): ReaderVoice {
+  const titles = new Map<string, Set<string>>();
+  for (const { columns } of Object.values(catalog.sources))
+    for (const [name, { title }] of Object.entries(columns))
+      titles.set(name, (titles.get(name) ?? new Set()).add(title ?? name));
+  const params = new Map(units.flatMap((u) => u.params.map((p) => [p.name, p.title] as const)));
+  const voice = expertVoice({
+    column: (name) => {
+      const known = [...(titles.get(name) ?? [])];
+      return `「${known.length === 1 ? known[0] : name}」`;
+    },
+    param: (name) => `参数「${params.get(name) ?? name}」`,
+  });
+  return { ...voice, source: (id) => own(catalog.sources, id)?.title ?? id };
+}
+const columnName = (name: string, voice?: Voice) => (voice ? voice.column(name).text : name);
+const defaultText = ({ type, default: value }: ParamDef, voice?: Voice) =>
+  voice && type === "dimensions" && Array.isArray(value)
+    ? value.map((name) => columnName(String(name), voice)).join("、") || "整体"
+    : JSON.stringify(value);
+const paramName = (name: string, voice?: Voice) => (voice ? voice.param(name) : `param(${name})`);
 
 /** `branch`: right-branch nodes added with a join; their predicates qualify its description. */
 function addedDescription(
   n: GraphNode,
   byId: Map<string, GraphNode>,
-  branch: GraphNode[] = [],
+  branch: GraphNode[],
+  voice?: ReaderVoice,
 ): { category: DiffCategory; text: string } {
   switch (n.op) {
     case "filter":
-      return { category: "filter", text: `+ 新增限定条件：${renderExpr(n.predicate)}` };
+      return { category: "filter", text: `+ 新增限定条件：${renderExpr(n.predicate, voice)}` };
     case "join": {
-      const right = nodeTitle(byId.get(n.right), n.right);
+      const right = nodeTitle(byId.get(n.right), n.right, voice);
       const keyParts = [
-        ...(n.on_param ? [`param(${n.on_param})`] : []),
-        ...n.on.map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`)),
+        ...(n.on_param ? [paramName(n.on_param, voice)] : []),
+        ...n.on.map((p) =>
+          p.left === p.right
+            ? columnName(p.left, voice)
+            : `${columnName(p.left, voice)}=${columnName(p.right, voice)}`,
+        ),
       ];
       const matchText = keyParts.length ? `按 ${keyParts.join("、")} 匹配` : "按观察时点对齐";
-      const preds = branch.flatMap((b) => (b.op === "filter" ? [renderExpr(b.predicate)] : []));
+      const preds = branch.flatMap((b) =>
+        b.op === "filter" ? [renderExpr(b.predicate, voice)] : [],
+      );
       const where = preds.length ? `（条件：${preds.join(" 且 ")}）` : "";
       if (n.join_type === "semi")
         return {
@@ -350,12 +396,14 @@ function addedDescription(
     case "attach_survival":
       return {
         category: "join",
-        text: `+ 按「${n.entity_col}」补充存续流「${n.source}」的状态${n.horizon_guard ? `（观测期 ${n.horizon_guard.amount} ${n.horizon_guard.unit}）` : ""}`,
+        text: `+ 按${voice ? columnName(n.entity_col, voice) : `「${n.entity_col}」`}补充存续流「${voice?.source(n.source) ?? n.source}」的状态${n.horizon_guard ? `（观测期 ${n.horizon_guard.amount} ${UNIT_TEXT[n.horizon_guard.unit]}）` : ""}`,
       };
     case "select": {
       const items = [
-        ...(n.columns_param ? [`param(${n.columns_param})`] : []),
-        ...n.columns.map((c) => (c.as ? `${c.column} → ${c.as}` : c.column)),
+        ...(n.columns_param ? [paramName(n.columns_param, voice)] : []),
+        ...n.columns.map((c) =>
+          c.as && !voice ? `${c.column} → ${c.as}` : columnName(c.column, voice),
+        ),
       ];
       return { category: "node", text: `+ 裁剪输出字段：${items.join("、")}` };
     }
@@ -363,11 +411,11 @@ function addedDescription(
       return {
         category: "derive",
         text: `+ 新增计算字段：${Object.entries(n.columns)
-          .map(([k, d]) => `「${d.title ?? k}」= ${renderExpr(d.expr)}`)
+          .map(([k, d]) => `「${d.title ?? k}」= ${renderExpr(d.expr, voice)}`)
           .join("；")}`,
       };
     default:
-      return { category: "node", text: `+ 新增步骤「${nodeTitle(n, n.id)}」` };
+      return { category: "node", text: `+ 新增步骤「${nodeTitle(n, n.id, voice)}」` };
   }
 }
 
@@ -378,9 +426,14 @@ const readerOf = (n: GraphNode) =>
 const cubeOf = (n: GraphNode) =>
   n.op === "aggregate" || n.op === "survey_summarize" ? n : undefined;
 
-function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): UnitDiffEntry[] {
+function modifiedEntries(
+  a: GraphNode,
+  b: GraphNode,
+  rawAfter: GraphNode,
+  voice?: ReaderVoice,
+): UnitDiffEntry[] {
   const id = a.id;
-  const title = nodeTitle(a, id);
+  const title = nodeTitle(a, id, voice);
   const entry = (category: DiffCategory, description: string): UnitDiffEntry => ({
     change: "modified",
     category,
@@ -389,11 +442,17 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
     before: a,
     after: rawAfter,
   });
-  if (a.op !== b.op) return [entry("node", `~ 步骤「${title}」类型改为 ${b.op}`)];
+  if (a.op !== b.op)
+    return [
+      entry("node", `~ 步骤「${title}」类型改为${voice ? `「${STEP_TITLE[b.op]}」` : ` ${b.op}`}`),
+    ];
   const out: UnitDiffEntry[] = [];
   if (a.op === "filter" && b.op === "filter" && canonical(a.predicate) !== canonical(b.predicate))
     out.push(
-      entry("filter", `~ 修改限定条件：${renderExpr(a.predicate)} → ${renderExpr(b.predicate)}`),
+      entry(
+        "filter",
+        `~ 修改限定条件：${renderExpr(a.predicate, voice)} → ${renderExpr(b.predicate, voice)}`,
+      ),
     );
   if (
     a.op === "survey_summarize" &&
@@ -402,32 +461,45 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
   )
     out.push(
       !a.where && b.where
-        ? { ...entry("filter", `+ 新增问卷切片条件：${renderExpr(b.where)}`), change: "added" }
+        ? {
+            ...entry("filter", `+ 新增问卷切片条件：${renderExpr(b.where, voice)}`),
+            change: "added",
+          }
         : a.where && !b.where
-          ? { ...entry("filter", `- 移除问卷切片条件：${renderExpr(a.where)}`), change: "removed" }
+          ? {
+              ...entry("filter", `- 移除问卷切片条件：${renderExpr(a.where, voice)}`),
+              change: "removed",
+            }
           : entry(
               "filter",
-              `~ 修改问卷切片条件：${renderExpr(a.where!)} → ${renderExpr(b.where!)}`,
+              `~ 修改问卷切片条件：${renderExpr(a.where!, voice)} → ${renderExpr(b.where!, voice)}`,
             ),
     );
   const [ia, ib] = [nodeInputs(a), nodeInputs(b)];
   if (canonical(ia) !== canonical(ib))
     out.push(
-      entry("node", `~ 「${title}」的上游改为「${ib.join("、")}」（原为「${ia.join("、")}」）`),
+      entry(
+        "node",
+        voice
+          ? `~ 「${title}」所用的数据有调整`
+          : `~ 「${title}」的上游改为「${ib.join("、")}」（原为「${ia.join("、")}」）`,
+      ),
     );
   const [ra, rb] = [readerOf(a), readerOf(b)];
   if (ra && rb && canonical(ra.time) !== canonical(rb.time))
     out.push(
       entry(
         "time_binding",
-        `~ 调整「${title}」时间口径：${renderBinding(ra.time)} → ${renderBinding(rb.time)}`,
+        `~ 调整「${title}」时间口径：${renderBinding(ra.time, voice)} → ${renderBinding(rb.time, voice)}`,
       ),
     );
   const [ca, cb] = [cubeOf(a), cubeOf(b)];
   if (ca && cb) {
     const groupText = (c: typeof ca) =>
-      [...(c.group_by_param ? [`param(${c.group_by_param})`] : []), ...c.group_by].join("、") ||
-      "整体";
+      [
+        ...(c.group_by_param ? [paramName(c.group_by_param, voice)] : []),
+        ...c.group_by.map((name) => columnName(name, voice)),
+      ].join("、") || "整体";
     if (
       canonical(ca.group_by) !== canonical(cb.group_by) ||
       ca.group_by_param !== cb.group_by_param
@@ -437,14 +509,14 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
       const old = own(ca.measures, k);
       if (!old)
         out.push({
-          ...entry("measure", `+ 新增指标「${m.title ?? k}」= ${renderMeasure(m)}`),
+          ...entry("measure", `+ 新增指标「${m.title ?? k}」= ${renderMeasure(m, voice)}`),
           change: "added",
         });
       else if (canonical(old) !== canonical(m))
         out.push(
           entry(
             "measure",
-            `~ 修改指标「${m.title ?? k}」：${renderMeasure(old)} → ${renderMeasure(m)}`,
+            `~ 修改指标「${m.title ?? k}」：${renderMeasure(old, voice)} → ${renderMeasure(m, voice)}`,
           ),
         );
     }
@@ -460,7 +532,9 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
     out.push(
       entry(
         "org_attribution",
-        `~ 「${title}」组织归属：${a.org_attribution?.mode ?? "未声明"} → ${b.org_attribution?.mode ?? "未声明"}`,
+        voice
+          ? `~ 「${title}」的组织归属方式有调整`
+          : `~ 「${title}」组织归属：${a.org_attribution?.mode ?? "未声明"} → ${b.org_attribution?.mode ?? "未声明"}`,
       ),
     );
   const rest = (n: GraphNode) =>
@@ -500,20 +574,29 @@ export function summarizeDiff(diff: UnitDiff): DiffSummary {
   };
 }
 
-export function derivedSummary(unit: AnalysisUnit, registry: UnitResolver): string | undefined {
+export function derivedSummary(
+  unit: AnalysisUnit,
+  registry: UnitResolver,
+  catalog: Catalog,
+): string | undefined {
   if (unit.status !== "derived" || !unit.lineage) return undefined;
   const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
   return parent
-    ? diffUnits(parent, unit, registry).summary
+    ? diffUnits(parent, unit, registry, catalog).summary
     : unit.lineage.patch_summary?.join("，");
 }
 
-/** Structural diff of two units in unfolded canonical form plus a one-line Chinese summary. */
+/**
+ * Structural diff of two units in unfolded canonical form plus a one-line Chinese summary. With a
+ * `catalog` it is worded for readers; without one it names columns as the units do.
+ */
 export function diffUnits(
   baseUnit: AnalysisUnit,
   derivedUnit: AnalysisUnit,
   registry: UnitResolver,
+  catalog?: Catalog,
 ): UnitDiff {
+  const voice = catalog && readerVoice(catalog, [baseUnit, derivedUnit]);
   const base = unfold(baseUnit, registry);
   const derived = unfold(derivedUnit, registry);
   const baseById = new Map(base.nodes.map((n) => [n.id, n]));
@@ -563,7 +646,7 @@ export function diffUnits(
         change: "removed",
         category: "node",
         node_id: a.id,
-        description: `- 删除步骤「${nodeTitle(a, a.id)}」`,
+        description: `- 删除步骤「${nodeTitle(a, a.id, voice)}」`,
         before: a,
       });
       continue;
@@ -580,13 +663,13 @@ export function diffUnits(
     const strip = (n: GraphNode) => canonical({ ...n, label: undefined });
     if (strip(a) === strip(comparable)) continue;
     touchedBase.add(a.id);
-    baseModEntries.push(...modifiedEntries(a, comparable, b));
+    baseModEntries.push(...modifiedEntries(a, comparable, b, voice));
   }
   const entries: UnitDiffEntry[] = [];
   for (const n of added) {
     const join = absorbedBy.get(n.id);
     const branch = added.filter((x) => absorbedBy.get(x.id) === n.id);
-    const d = addedDescription(n, derivedById, branch);
+    const d = addedDescription(n, derivedById, branch, voice);
     const rewired = rewiredBy.get(n.id);
     const parent = primaryInput(n);
     const baseParent = parent ? through(parent) : undefined;
@@ -596,7 +679,7 @@ export function diffUnits(
     const partial =
       !!rewired?.length && allParentConsumers.size > 1 && rewired.length < allParentConsumers.size;
     const scopeNote = partial
-      ? `（仅作用于「${rewired!.map((r) => nodeTitle(baseById.get(r.node_id), r.node_id)).join("、")}」）`
+      ? `（仅作用于「${rewired!.map((r) => nodeTitle(baseById.get(r.node_id), r.node_id, voice)).join("、")}」）`
       : "";
     entries.push({
       change: "added",
@@ -614,7 +697,7 @@ export function diffUnits(
       change: "modified",
       category: "output",
       node_id: derived.output,
-      description: `~ 输出改为「${nodeTitle(derivedById.get(derived.output), derived.output)}」`,
+      description: `~ 输出改为「${nodeTitle(derivedById.get(derived.output), derived.output, voice)}」`,
       before: base.output,
       after: derived.output,
     });
@@ -634,7 +717,7 @@ export function diffUnits(
         change: "modified",
         category: "param",
         node_id: "",
-        description: `~ 参数「${p.title}」默认值：${JSON.stringify(old.default)} → ${JSON.stringify(p.default)}`,
+        description: `~ 参数「${p.title}」默认值：${defaultText(old, voice)} → ${defaultText(p, voice)}`,
         before: old,
         after: p,
       });
@@ -648,15 +731,13 @@ export function diffUnits(
         description: `- 删除参数「${p.title}」`,
         before: p,
       });
-  const unchanged = base.nodes.length - touchedBase.size;
   return {
     base: { id: baseUnit.id, version: baseUnit.version, title: baseUnit.title },
     entries,
-    unchanged_steps: unchanged,
+    unchanged_steps: base.nodes.length - touchedBase.size,
     summary: renderDiffSummary(
       baseUnit,
       entries.flatMap((e) => (e.group_with ? [] : [e.description])),
-      unchanged,
     ),
   };
 }

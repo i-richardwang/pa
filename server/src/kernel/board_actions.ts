@@ -61,7 +61,7 @@ export async function manageBoard(
     const preset = board?.preset ?? input.preset ?? "dashboard",
       visibility = board?.visibility ?? input.visibility ?? "private";
     const additions = input.tiles ?? [];
-    const saves = new Map<string, () => string>();
+    const saves = new Map<string, Awaited<ReturnType<typeof kernel.views.prepareTile>>>();
     for (const t of additions) {
       if (t.run_id)
         saves.set(t.run_id, await kernel.views.prepareTile(p, t.run_id, visibility, preset));
@@ -77,8 +77,14 @@ export async function manageBoard(
             markdown_text: t.markdown,
             size: { w, h: TILE_ROWS.compact },
           };
-        const artifact_id = t.view_id ?? saves.get(t.run_id!)!();
-        return { kind: "artifact", artifact_id, size: { w, h: TILE_ROWS.standard } };
+        if (t.view_id)
+          return {
+            kind: "artifact",
+            artifact_id: t.view_id,
+            size: { w, h: TILE_ROWS.standard },
+          };
+        const { rows, save } = saves.get(t.run_id!)!;
+        return { kind: "artifact", artifact_id: save(), size: { w, h: rows } };
       });
       return boards.addTiles(p, board ?? { title: title!, description, preset, visibility }, tiles);
     });

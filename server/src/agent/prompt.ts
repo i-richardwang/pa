@@ -112,7 +112,7 @@ export interface PageContext {
   unit_id?: string;
   mentions?: readonly { kind: MentionKind; id: string }[];
 }
-export const MENTION_KINDS = ["metric", "view", "board", "source"] as const;
+export const MENTION_KINDS = ["metric", "view", "board", "source", "term"] as const;
 type MentionKind = (typeof MENTION_KINDS)[number];
 
 const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly string[] }> = {
@@ -120,15 +120,19 @@ const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly s
   view: { title: "视图", id: "view_id", lists: ["official_views", "saved_views"] },
   board: { title: "看板", id: "board_id", lists: ["boards"] },
   source: { title: "数据源", id: "source_id", lists: ["sources"] },
+  term: { title: "业务术语", id: "term_id", lists: ["terms"] },
 };
+
+/** A business term goes by its name, everything else by its title. */
+type ListedObject = { id: string; title?: string; name?: string };
 
 /** Names an object of the directory; nothing when the caller's directory does not list it. */
 function listed(directory: Directory, kind: MentionKind, id: string): string[] {
   const { title, id: key, lists } = LISTED[kind];
   const item = lists
-    .flatMap((list) => (directory[list] as { id: string; title: string }[] | undefined) ?? [])
+    .flatMap((list) => (directory[list] as ListedObject[] | undefined) ?? [])
     .find((entry) => entry.id === id);
-  return item ? [`${title}「${item.title}」（${key}=${id}）`] : [];
+  return item ? [`${title}「${item.title ?? item.name}」（${key}=${id}）`] : [];
 }
 
 function pageLines(page: PageContext, directory: Directory): string[] {
@@ -161,6 +165,7 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
 const HOST_RULES = [
   "每次 query 与 explain 的结果附带 evidence_id（如 E1）。正文中 [E1] 单独占一行即展示该卡片，写在句内即标注出处，每轮最多展示 4 张；只引用工具实际返回过的编号。",
   "已用独占一行的 [En] 展示卡片时，直接写关键结论、异常点与因果分析，不要把卡片数据整张手抄成 Markdown 表格；仅在需要跨卡片小规模并排对照时使用紧凑简表。",
+  "正文写给业务读者：指标、分组与月份用中文名称，月份写作「2026年11月」，不写字段名、标识或参数名；归因中的 rate_effect 称「水平效应」，mix_effect 称「结构效应」。",
   "定义指标、保存视图、编排看板与认证只会生成提案，由用户确认后才执行；提案生成后说明等待确认即可，不要宣称已完成。",
 ];
 

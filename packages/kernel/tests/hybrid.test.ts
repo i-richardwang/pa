@@ -824,7 +824,10 @@ describe("lossless round-trip with DuckDB parity", () => {
     const derived = promotedTurnover(certified);
     const result = await assertRoundTripParity(derived, VIEWERS.all, NOV, registry);
     assert.equal(result.narrative.trust_badge, "derived");
-    assert.match(diffUnits(certified, derived, registry).summary, /仅变更 1 处/);
+    assert.match(
+      diffUnits(certified, derived, registry).summary,
+      /^基于官方指标「[^」]+」，新增限定条件/,
+    );
     await assertRoundTripParity(
       registry.resolve("promoted_retention")!,
       VIEWERS.all,

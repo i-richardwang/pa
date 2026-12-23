@@ -5,6 +5,7 @@ import {
   classifyPinIntent,
   isArtifactFullyLocked,
   pinsForIntent,
+  relativeClockOf,
 } from "../src/protocol/index.ts";
 
 const BADGES = ["certified", "derived", "draft"] as const;
@@ -43,6 +44,21 @@ test("each save intent sets the pins it is read back from, whatever the trust ba
   const live = pinsForIntent("live", "certified", relative);
   assert.ok("relative_clock" in live);
   assert.deepEqual(live.relative_clock, relative);
+});
+
+test("a live view moves by the window its card covers, whichever way the periods were asked for", () => {
+  const months = (count: number) =>
+    Array.from({ length: count }, (_, i) => `2026-${String(i + 1).padStart(2, "0")}`);
+  const windows = [
+    [["2026-11"], { kind: "latest" }],
+    [months(11), { kind: "trailing", count: 11, unit: "month" }],
+    [["2024-11", "2025-11", "2026-11"], { kind: "trailing", count: 3, unit: "year" }],
+    [["2024", "2025"], { kind: "trailing", count: 2, unit: "year" }],
+    [["2026-Q1", "2026-Q2", "2026-Q3"], { kind: "trailing", count: 9, unit: "month" }],
+    [["2026-01", "2026-11"], { kind: "latest" }],
+  ] as const;
+  for (const [points, window] of windows)
+    assert.deepEqual(relativeClockOf({ meta: { clock_points: [...points] } } as never), window);
 });
 
 test("an artifact is fully locked only when logic, data and clock are all pinned", () => {

@@ -1,6 +1,6 @@
 id: q12_invited
 title: Q12 调研受邀人数
-description: 基于强匿名 Q12 调研投放记录（k = 5），按安全切片维度统计最新一期受邀人数；样本量不足 5 人的切片自动隐藏。
+description: 最新一期 Q12 调研的受邀人数。调研匿名，不足 5 人的分组自动隐藏。
 domain: 组织氛围
 primary_measure: invited
 version: "1"

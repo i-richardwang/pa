@@ -360,14 +360,18 @@ test("next steps are read off the card: unused groupings and comparisons it does
       ],
     });
     assert.ok(metric.ok, JSON.stringify(metric));
-    const next = async (input: object, metrics: unknown[] = [metric.metric_id]) => {
+    const next = async (
+      input: object,
+      metrics: unknown[] = [metric.metric_id],
+      explained = false,
+    ) => {
       const result = await service.queries.runAlgebraicQuery(analystA, {
         metrics,
         clock: "2026-10",
         ...input,
       });
       assert.ok(result.ok, JSON.stringify(result));
-      const followups = legalFollowups(result.payload, sources);
+      const followups = legalFollowups(result.payload, sources, explained);
       assert.ok(followups.length <= 4);
       assert.ok(followups.every((f) => f.run_id === result.payload.run_id && f.prompt));
       return followups.map((f) =>
@@ -375,6 +379,11 @@ test("next steps are read off the card: unused groupings and comparisons it does
       );
     };
     assert.deepEqual(await next({}), ["department_id", "dept_path", "explain", "yoy"]);
+    assert.deepEqual(
+      await next({}, undefined, true),
+      ["department_id", "dept_path", "yoy", "mom"],
+      "an attribution the answer already gave is not offered again",
+    );
     assert.deepEqual(await next({ group_by: ["department_id"] }), [
       "dept_path",
       "employee_type",

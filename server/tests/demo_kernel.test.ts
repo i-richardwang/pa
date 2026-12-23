@@ -753,6 +753,9 @@ test(
       assert.equal(voluntary.total_matched, 9);
       assert.equal(voluntary.rows.length, 9);
       assert.ok(voluntary.rows.every((r) => r.leave_type === "主动离职"));
+      // A department is named among the first columns and identified by the last ones.
+      const shown = voluntary.columns.map((c) => c.key);
+      assert.deepEqual(shown.slice(-2), ["department_id", "department_id_path"]);
       // The attrition cohort lists each new hire once, however often they later left.
       const newHires = await recordsOf("new_hire_90d_attrition", "客户解决方案事业部");
       assert.equal(newHires.total_matched, 226);

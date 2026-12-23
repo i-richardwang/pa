@@ -212,7 +212,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
         tiles: [{ kind: "artifact", artifact_id: personal, layout: layout() }],
       }),
       409,
-      /共享看板不能包含私有视图《私有卡片》/,
+      /共享看板不能包含私有视图「私有卡片」/,
     );
     const privateBoard = await boards.create(admin, {
       title: "草稿",
@@ -223,7 +223,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
       409,
       /共享看板不能包含私有视图/,
     );
-    await rejectsWith(service.views.archiveArtifact(admin, personal), 409, /定格快照用于看板/);
+    await rejectsWith(service.views.archiveArtifact(admin, personal), 409, /这个视图固定在看板里/);
 
     const board = await boards.create(admin, {
       title: "团队看板",
@@ -300,7 +300,7 @@ test("one unavailable tile can be dropped by name while the others stay protecte
       { tiles: [], clear_unavailable: [droppedTile] },
       { tiles: [{ kind: "markdown", markdown_text: "替换", layout: layout() }] },
     ])
-      await rejectsWith(boards.update(admin, board.id, patch), 409, /不可用视图/);
+      await rejectsWith(boards.update(admin, board.id, patch), 409, /有视图已不可用/);
     assert.equal((await boards.get(admin, board.id)).tiles.length, 2);
 
     const updated = await boards.update(admin, board.id, {
@@ -391,14 +391,22 @@ test("a pin that the board refuses leaves neither a saved view nor a board behin
         board: target,
       });
 
-    await rejectsWith(pin({ ...existing(board), revision: board.revision + 1 }), 409, /并发修改/);
+    await rejectsWith(
+      pin({ ...existing(board), revision: board.revision + 1 }),
+      409,
+      /刚在别处改过/,
+    );
     await rejectsWith(pin(existing(full)), 400, /最多容纳 100 个瓦片/);
     const live = { vintage_mode: "latest" };
-    await rejectsWith(pin(existing(report), live), 409, /定格快照/);
+    await rejectsWith(pin(existing(report), live), 409, /只能放固定不变的视图/);
     await rejectsWith(pin(existing(theirs)), 403);
     await rejectsWith(pin(existing({ id: "missing", revision: 1 })), 404);
     await rejectsWith(pin({ kind: "new", title: "共享", visibility: "shared" }), 409, /私有视图/);
-    await rejectsWith(pin({ kind: "new", title: "定稿", preset: "report" }, live), 409, /定格快照/);
+    await rejectsWith(
+      pin({ kind: "new", title: "定稿", preset: "report" }, live),
+      409,
+      /只能放固定不变的视图/,
+    );
     await assert.rejects(pin({ kind: "new", title: " " }));
     db.exec(
       "CREATE TRIGGER refuse_tile BEFORE INSERT ON kernel_board_tile BEGIN SELECT RAISE(ABORT, 'blocked'); END",
@@ -643,14 +651,18 @@ test("report boards enforce fully locked tiles on create and update", () =>
         tiles: [{ kind: "artifact", artifact_id: live, layout: layout() }],
       }),
       409,
-      /定格快照/,
+      /只能放固定不变的视图/,
     );
     const dashboard = await boards.create(admin, {
       title: "动态看板",
       preset: "dashboard",
       tiles: [{ kind: "artifact", artifact_id: live, layout: layout() }],
     });
-    await rejectsWith(boards.update(admin, dashboard.id, { preset: "report" }), 409, /定格快照/);
+    await rejectsWith(
+      boards.update(admin, dashboard.id, { preset: "report" }),
+      409,
+      /只能放固定不变的视图/,
+    );
 
     const report = await boards.create(admin, {
       title: "合规定稿",
@@ -666,7 +678,7 @@ test("report boards enforce fully locked tiles on create and update", () =>
         ],
       }),
       409,
-      /定格快照/,
+      /只能放固定不变的视图/,
     );
   }));
 
@@ -1539,7 +1551,7 @@ test("a view shown on a live board keeps what that board relies on", () =>
       ["改名", "shared"],
       [artifactRecord(service, admin, locked).title, "private"],
     ] as const)
-      await rejectsWith(change(locked, title, visibility), 409, /定格快照用于看板/);
+      await rejectsWith(change(locked, title, visibility), 409, /这个视图固定在看板里/);
     await boards.archive(admin, evidence.id);
     assert.equal((await change(locked, "改名", "private")).title, "改名");
 

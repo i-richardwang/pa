@@ -1,7 +1,10 @@
 import {
   type ClockBinding,
   type ClockSpec,
+  type CrystalBoxPayload,
   isSyntheticViewId,
+  pointToDate,
+  pointToStartDate,
   type RelativeClockSpec,
   type TrustBadge,
   type UnitDiff,
@@ -123,6 +126,23 @@ export function isArtifactFullyLocked(artifact: ArtifactPinModes) {
     artifact.vintage_pin.mode === snapshotPins.vintage_mode &&
     artifact.clock_pin.mode === snapshotPins.clock_mode
   );
+}
+
+const monthOrdinal = (date: string) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
+
+/**
+ * The moving window a live view of a card shows: a trend keeps the span it covers, in months or in
+ * the same month of successive years. Periods without a regular step have no window to move.
+ */
+export function relativeClockOf({ meta }: Pick<CrystalBoxPayload, "meta">): RelativeClockSpec {
+  const points = meta.clock_points;
+  const ends = points.map((p) => monthOrdinal(pointToDate(p)));
+  const steps = new Set(ends.slice(1).map((end, i) => end - ends[i]!));
+  if (steps.size === 1 && steps.has(12))
+    return { kind: "trailing", count: Math.min(points.length, 10), unit: "year" };
+  if (!steps.size || [...steps].some((step) => step > 3)) return { kind: "latest" };
+  const span = ends.at(-1)! - monthOrdinal(pointToStartDate(points[0]!)) + 1;
+  return { kind: "trailing", count: Math.min(span, 60), unit: "month" };
 }
 
 export function pinsForIntent(

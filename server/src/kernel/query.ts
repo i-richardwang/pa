@@ -79,10 +79,14 @@ function parseFilter(f: z.infer<typeof queryFilterInput>) {
   return parsed.data;
 }
 
+const TITLE_METRICS = 2;
+
 function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
-  return metrics
+  const named = metrics
+    .slice(0, TITLE_METRICS)
     .map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id)
     .join("、");
+  return metrics.length > TITLE_METRICS ? `${named} 等 ${metrics.length} 项` : named;
 }
 
 export interface QueryOptions {
@@ -237,8 +241,8 @@ function derivation(ctx: RequestContext, ref: ViewSpec["metrics"][number]) {
   const unit = ctx.registry.resolve(ref.unit_id, ref.version);
   if (unit?.status !== "derived" || !unit.lineage) return;
   const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
-  if (parent.status !== "certified") invalid("派生指标缺少官方基线");
-  return { parent, diff: summarizeDiff(diffUnits(parent, unit, ctx.registry)) };
+  if (parent.status !== "certified") invalid("这个指标没有可以对比的官方指标");
+  return { parent, diff: summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)) };
 }
 export function viewDerivedDiff(ctx: RequestContext, view: ViewSpec) {
   const diffs: DiffSummary[] = [];
@@ -247,7 +251,7 @@ export function viewDerivedDiff(ctx: RequestContext, view: ViewSpec) {
     if (unit?.status !== "derived" || !unit.lineage) continue;
     const parent = ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
     if (parent?.status !== "certified" || !readable(ctx, parent)) continue;
-    diffs.push(summarizeDiff(diffUnits(parent, unit, ctx.registry)));
+    diffs.push(summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)));
   }
   return diffs.length === 1 ? diffs[0] : undefined;
 }
@@ -463,7 +467,7 @@ export async function evaluateQuery(
   }
   const compareKind = typeof kind === "object" ? "peer" : kind === "baseline" ? kind : "run";
   function label(side: CrystalBoxPayload, other: CrystalBoxPayload, isCurrent: boolean) {
-    if (compareKind === "baseline") return `${side.title}（${isCurrent ? "派生" : "官方基线"}）`;
+    if (compareKind === "baseline") return `${side.title}（${isCurrent ? "当前" : "官方指标"}）`;
     if (side.title !== other.title) return side.title;
     const clock = clockRangeLabel(side.meta.clock_points);
     const qualifier =

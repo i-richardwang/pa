@@ -13,7 +13,7 @@ import type { HistoryEntry } from "./prompt.ts";
 import type { AgentSessionStore, StoredSession, StoredTurn } from "./store.ts";
 
 const CARD_UNAVAILABLE = "无法在当前权限与治理策略下验证该卡片，请重新运行分析";
-const TURN_REDACTED = "无法在当前权限与治理策略下验证该历史回复，内容已隐藏";
+const TURN_REDACTED = "你的权限或数据规则有变化，这段回答已隐藏";
 
 /** The caller's current permissions over what a conversation recorded, for one request. */
 export interface AgentContext {
@@ -166,7 +166,14 @@ export function turnView(judged: JudgedTurn, live: AgentContext, last: boolean):
       main && {
         followups: isAttribution(main.payload)
           ? attributionFollowups(main.payload)
-          : legalFollowups(main.payload, live.sources()),
+          : legalFollowups(
+              main.payload,
+              live.sources(),
+              evidence.some(
+                ({ payload }) =>
+                  isAttribution(payload) && payload.base_run_id === main.payload.run_id,
+              ),
+            ),
       }),
   };
 }

@@ -139,9 +139,19 @@ async function inspectRunRecords(
   if (cell === "suppressed") throw unavailable("该单元格低于隐私保护阈值，已隐藏");
   if (cell !== "visible") throw unavailable("单元格坐标无法与结果列对齐，拒绝下钻");
 
+  // The codes of a department come after everything else where its name is there to read.
+  const codes = new Set(
+    checked.nodes.flatMap(({ scan }) => {
+      const org = scan?.source.org_scope;
+      return org?.dept_label_column && readable.has(org.dept_label_column)
+        ? [org.dept_id_column, org.dept_path_column]
+        : [];
+    }),
+  );
   const columns: DrilldownColumn[] = Object.entries(pre.type.columns)
     .filter(([name]) => readable.has(name))
-    .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }));
+    .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }))
+    .toSorted((a, b) => Number(codes.has(a.key)) - Number(codes.has(b.key)));
   if (!columns.length) throw unavailable("没有当前账号可查看的明细字段");
 
   const coordinates = Object.fromEntries(
@@ -285,7 +295,7 @@ export class DrilldownService {
       this.audit.probing(envelope, request);
       const { run, ctx, live, stale } = await this.cards.open(principal, run_id);
       if (!live.viewerFor(WHOLE_GRANT).capabilities.pii_drilldown) throw kernelErrors.pii();
-      if (stale) throw kernelErrors.stale(run.publication_version, live.pkg.manifest.vintage);
+      if (stale) throw kernelErrors.stale();
       const { page, sensitivity } = await this.gate.run(envelope, (signal) =>
         inspectRunRecords(this.instance, ctx, run, parsed.data, signal),
       );

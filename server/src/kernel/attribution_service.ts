@@ -124,7 +124,7 @@ function sideOf({ run, ctx }: OpenCard, measure: string): Side {
     if (!found) continue;
     if (!metric.params.some((p) => p.type === "dimensions"))
       refuse(
-        `《${metric.title}》的分组固定在指标定义里，没有可供拆解的维度`,
+        `「${metric.title}」的分组固定在指标定义里，没有可供拆解的维度`,
         "请改用可以选择分组维度的指标",
       );
     const of = (unit: AnalysisUnit): ViewSpec => ({
@@ -350,7 +350,7 @@ export class AttributionService {
       .toSorted((a, b) => place(a.key) - place(b.key));
     if (!candidates.length)
       refuse(
-        `《${base.run.payload.title}》没有可供拆解的维度`,
+        `「${base.run.payload.title}」没有可供拆解的维度`,
         "它的数据源没有当前账号可分组的维度，或这些维度已被筛选固定为单个取值",
       );
     if (!asked)

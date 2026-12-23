@@ -192,13 +192,11 @@ test("a step without tools offers none", async () => {
   assert.deepEqual([body.tools, body.tool_choice], [undefined, undefined]);
 });
 
-test("a reply cut at the output limit says so and ends the step", async () => {
+test("a reply cut at the output limit ends the step without words of its own", async () => {
   const events = await drain(async () =>
     sseResponse(sse(chunk({ content: "摘要" }, "length"), { choices: [], usage: {} }, "[DONE]")),
   );
-  assert.deepEqual(events[0], { type: "text_delta", delta: "摘要" });
-  assert.ok(events[1]?.type === "text_delta" && events[1].delta.includes("截断"));
-  assert.deepEqual(events.slice(2), [{ type: "truncated" }]);
+  assert.deepEqual(events, [{ type: "text_delta", delta: "摘要" }, { type: "truncated" }]);
 });
 
 test("a refused request is retried twice, then reported without the service's own words", async () => {
@@ -218,10 +216,11 @@ test("a refused request is retried twice, then reported without the service's ow
       return new Response("x".repeat(2000), { status: 502, headers: soon });
     }),
     (error: unknown) => {
-      refusedAs("PROVIDER_HTTP_ERROR", /HTTP 502/)(error);
+      refusedAs("PROVIDER_HTTP_ERROR")(error);
       const { message, detail } = error as AgentProviderError;
-      assert.equal(message.includes("xxx"), false);
-      assert.equal(detail?.length, 500);
+      assert.doesNotMatch(message, /xxx|502/);
+      assert.match(detail!, /^HTTP 502 x+$/);
+      assert.equal(detail!.length, 500);
       return true;
     },
   );
@@ -247,6 +246,20 @@ test("a broken stream maps to its own provider error", async () => {
       refusedAs(code),
       title,
     );
+  const { promise: reading, resolve: read } = Promise.withResolvers<void>();
+  const dropped = new ReadableStream({
+    start: (stream) => {
+      stream.enqueue(new TextEncoder().encode(sse(chunk({ content: "半截" }))));
+      void reading.then(() => stream.error(new TypeError("terminated")));
+    },
+  });
+  await assert.rejects(async () => {
+    const { provider } = providerOver(async () => new Response(dropped));
+    for await (const event of provider.streamTurn(REQUEST)) {
+      assert.deepEqual(event, { type: "text_delta", delta: "半截" });
+      read();
+    }
+  }, refusedAs("STREAM_TRUNCATED"));
   assert.deepEqual(
     await drain(async () => sseResponse(sse(chunk({ content: "完整" }), chunk({}, "stop")))),
     [{ type: "text_delta", delta: "完整" }],

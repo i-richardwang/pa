@@ -532,6 +532,22 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
       board_id,
     });
     assert.equal(frozen.preset, "report");
+    const trend = success(
+      await service.queries.runAlgebraicQuery(admin, { ...query, clock: "last_6_months" }),
+    ).payload.run_id;
+    const [moving] = (
+      await manageBoard(service, admin, boards, {
+        action: "create",
+        title: "趋势",
+        tiles: [{ run_id: trend }],
+      })
+    ).tiles;
+    assert.ok(moving?.kind === "artifact" && moving.available);
+    assert.deepEqual(moving.artifact.clock_pin.relative, {
+      kind: "trailing",
+      count: 6,
+      unit: "month",
+    });
     const updated = await manageBoard(service, admin, boards, {
       action: "add_tile",
       board_id,

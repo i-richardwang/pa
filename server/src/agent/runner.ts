@@ -162,7 +162,7 @@ export class TurnRun {
     if (cause instanceof TurnEnd) return cause;
     return cause instanceof AgentProviderError
       ? new TurnEnd("failed", cause.code, cause.message)
-      : new TurnEnd("failed", "AGENT_ERROR", "智能体运行失败，请稍后重试");
+      : new TurnEnd("failed", "AGENT_ERROR", "回答时出错了");
   }
 
   private async answer(): Promise<void> {

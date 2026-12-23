@@ -143,7 +143,7 @@ function reader(params: Params) {
         and: "且",
         or: "或",
       },
-      edgeLead: (grain) => (grain === "week" ? "当" : ""),
+      edgeLead: (grain, time, observed) => `${observed ? "" : time}${grain === "week" ? "当" : ""}`,
       shorthand(e) {
         if (
           e.kind === "binary" &&
@@ -230,7 +230,8 @@ function reader(params: Params) {
       spans.set(w.source, (spans.get(w.source) ?? new Set()).add(span(w)));
     return {
       ...(spans.size && {
-        source: [...spans.keys()].join("、"),
+        // Several sources are each named with the time read of them.
+        ...(spans.size === 1 && { source: [...spans.keys()][0] }),
         time_window: [...spans]
           .map(([source, texts]) => (spans.size > 1 ? `${source}：` : "") + [...texts].join("、"))
           .join("；"),

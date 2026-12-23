@@ -33,19 +33,27 @@ const RETRY_LATER_ACTION =
 const NARROW_ACTION =
   "查询超出时间预算：请缩小时间范围、减少分组维度或增加筛选条件后重试，不要原样重试。";
 
-/** Request failure with a stable machine code; `diagnostics` carry kernel self-healing hints. */
+const REPIN_ACTION = '请用 pin_mode: "latest" 重跑，或在看板中升级该视图后再继续。';
+
+/**
+ * Request failure with a stable machine code; `diagnostics` carry kernel self-healing hints. The
+ * message is shown to people as it stands, so what only a tool caller can do goes to `nextAction`.
+ */
 export class KernelRequestError extends PlatformError {
   readonly code: KernelErrorCode;
   readonly diagnostics?: KernelDiagnostic[];
+  readonly nextAction?: string;
   constructor(
     status: number,
     code: KernelErrorCode,
     message: string,
     diagnostics?: KernelDiagnostic[],
+    nextAction?: string,
   ) {
     super(status, message);
     this.code = code;
     this.diagnostics = diagnostics;
+    this.nextAction = nextAction;
   }
 }
 
@@ -62,11 +70,14 @@ export const kernelErrors = {
     ),
   notFound: (message: string) => new KernelRequestError(404, "NOT_FOUND", message),
   conflict: (message: string) => new KernelRequestError(409, "CONFLICT", message),
-  stale: (runVersion: string, activeVersion: string) =>
+  /** A view whose pinned logic or data can no longer be replayed as it was. */
+  unreplayable: (message: string) =>
+    new KernelRequestError(409, "CONFLICT", message, undefined, REPIN_ACTION),
+  stale: () =>
     new KernelRequestError(
       409,
       "STALE_PUBLICATION",
-      `该结果基于数据版本 ${runVersion}，当前已发布 ${activeVersion}；请重新运行分析后再下钻`,
+      "数据已更新，这个结果是用较早的数据算的，请重新查询后再看明细",
     ),
   diagnostics: (message: string, diagnostics: KernelDiagnostic[]) =>
     new KernelRequestError(422, "KERNEL_DIAGNOSTICS", message, diagnostics),
@@ -150,7 +161,7 @@ export function describeKernelError(error: unknown): DescribedKernelError {
           ? STOP_ACTION
           : normalized?.length
             ? RETRY_ACTION
-            : "请按上述报错原因调整参数或重新运行后再继续。",
+            : (error.nextAction ?? "请按上述报错原因调整参数或重新运行后再继续。"),
       message: error.message,
       ...(normalized && { diagnostics: normalized }),
     };

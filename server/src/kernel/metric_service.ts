@@ -223,8 +223,8 @@ export class MetricService {
           diagnostic(
             "LIFECYCLE_INVALID",
             "",
-            `单元「${input.id}」的版本 ${input.version} 已存在`,
-            "已认证版本不可变，请递增版本号",
+            `标识「${input.id}」已经有版本 ${input.version}`,
+            "官方版本发布后不能改动，请换一个更大的版本号",
           ),
         ],
         audit,
@@ -273,8 +273,8 @@ export class MetricService {
           diagnostic(
             "LIFECYCLE_INVALID",
             "",
-            `回归断言「${o.id}」未通过：期望 ${o.expected}，实际 ${o.actual === undefined ? "无匹配行" : String(o.actual)}`,
-            "核对口径或断言期望值后再认证",
+            `校验用例「${o.id}」没有对上：期望 ${o.expected}，实际${o.actual === undefined ? "没有对应的行" : ` ${String(o.actual)}`}`,
+            "核对计算方法或期望值后再试",
           ),
         ),
         audit,
@@ -343,10 +343,14 @@ export class MetricService {
       ? ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version)
       : undefined;
     return {
-      assertions: unit.assertions?.map((a) => a.description) ?? [],
+      // Their wording quotes figures of whole organizations, which no scope filters.
+      assertions:
+        principal.orgScope.kind === "all" ? (unit.assertions?.map((a) => a.description) ?? []) : [],
       changes:
         parent && readable(ctx, parent)
-          ? summarizeDiff(diffUnits(parent, unit, ctx.registry)).changes.map((c) => c.description)
+          ? summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)).changes.map(
+              (c) => c.description,
+            )
           : [],
       metric: workspaceUnit(unit),
       caliber: narrateGraph(check.checked).caliber,

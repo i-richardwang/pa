@@ -39,7 +39,7 @@ const SCOPES = [
   "list_dimension_values",
 ] as const;
 type WidgetScope = (typeof SCOPES)[number];
-const WIDGET_TOKEN_FORBIDDEN = "该操作仅限已打开的分析卡片发起，缺少有效卡片凭证";
+const WIDGET_TOKEN_FORBIDDEN = "这张卡片已过期，请在对话里重新查询";
 
 /** Derives a process-stable MCP widget capability secret from `authSecret`, or random in open mode. */
 export function deriveWidgetSecret(authSecret?: string): string {

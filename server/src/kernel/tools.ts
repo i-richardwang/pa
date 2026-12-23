@@ -324,7 +324,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     }),
     defineTool({
       name: "lookup",
-      title: "查找组织与维度取值",
+      title: "查找组织与筛选值",
       description: "在账号授权范围内查找组织、部门和合法筛选值，可用 search 过滤。",
       visibility: "model",
       effects: ["read"],
@@ -352,7 +352,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     }),
     defineTool({
       name: "query",
-      title: "查询并展示分析卡片",
+      title: "查询数据",
       description:
         "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。模型内联最多 200 行。",
       visibility: "model",
@@ -440,7 +440,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       : []),
     defineTool({
       name: "certify_metric",
-      title: "认证官方指标",
+      title: "存为官方指标",
       description:
         "将个人 metric_id 提升为不可变官方版本。指定 primary_measure 并通过实测回归断言，多行断言须用 row_where。时钟支持 latest、年月、日期、月份区间、时点数组或 ClockSpec，不接受 last_N_*。",
       visibility: "model",
@@ -506,8 +506,8 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     }),
     defineTool({
       name: "compare_baseline",
-      title: "对比官方基线",
-      description: "以派生结果的观察时钟与共有参数重跑其官方认证口径，返回并排基线与数值差异。",
+      title: "对比官方指标",
+      description: "以派生结果的观察时钟与共有参数重跑其官方指标，返回并排结果与数值差异。",
       visibility: "app",
       effects: ["read"],
       inputSchema: runIdArgs,
@@ -523,7 +523,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             delta_count: comparison.comparison.deltas.length,
             suppressed_delta_count: comparison.comparison.suppressed_delta_count,
           }),
-          text: "已生成官方基线对比。",
+          text: "已生成与官方指标的对比。",
           data: comparison,
         };
       },

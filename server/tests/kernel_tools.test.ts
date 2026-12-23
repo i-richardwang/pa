@@ -341,8 +341,8 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     assert.equal(comparison.derived_run_id, derived.run_id);
     assert.equal(comparison.comparison.kind, "baseline");
     assert.equal(comparison.comparison.reference_run_id, comparison.baseline_run_id);
-    assert.equal(comparison.comparison.reference_label, "官方 v1《在职人数（按组织）》");
-    assert.equal(comparison.comparison.current_label, "当前派生");
+    assert.equal(comparison.comparison.reference_label, "官方指标「在职人数（按组织）」");
+    assert.equal(comparison.comparison.current_label, "当前结果");
     assert.notEqual(comparison.baseline_run_id, derived.run_id);
     assert.deepEqual(comparison.parent, {
       id: "headcount_by_org",
@@ -427,7 +427,7 @@ test("alignComparison aligns identical key sets only and reports pct_change agai
     { org: { value: "C" }, rate: { value: 0.3 } },
     { org: { value: "D" }, rate: { value: 0.4 } },
   ]);
-  const options = { kind: "baseline" as const, current_label: "当前派生", reference_label: "官方" };
+  const options = { kind: "baseline" as const, current_label: "当前结果", reference_label: "官方" };
   const { deltas, suppressed_delta_count } = alignComparison(derived, baseline, options);
   assert.equal(suppressed_delta_count, 1);
   assert.deepEqual(
@@ -909,9 +909,8 @@ test("/mcp interrupts a call when its client drops the response or the request e
         () => new Promise<void>((resolve) => (release = resolve)),
       );
       const aborted = () =>
-        service.audit
-          .getAuditOverview(admin, { outcome: "error" })
-          .recent.filter((a) => a.error_code === "ABORTED").length;
+        service.audit.getAuditOverview(admin).recent.filter((a) => a.error_code === "ABORTED")
+          .length;
       const recorded = async (total: number) => {
         for (let i = 0; i < 200 && aborted() < total; i++)
           await new Promise((resolve) => setTimeout(resolve, 5));

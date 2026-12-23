@@ -202,7 +202,11 @@ export function viewDrift(
     artifact_id: artifact.id,
     logic:
       !following && !sameVersions
-        ? { ...logic, status: "drifted", diff: diffUnits(pinned.unit, latest.unit, registry) }
+        ? {
+            ...logic,
+            status: "drifted",
+            diff: diffUnits(pinned.unit, latest.unit, registry, catalog),
+          }
         : { ...logic, status: following ? "following" : "current" },
     ...(!following && {
       closure: {

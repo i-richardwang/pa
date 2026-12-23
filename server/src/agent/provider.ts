@@ -6,7 +6,6 @@ import {
   jsonSchema,
   type ModelMessage,
   RetryError,
-  StreamProviderError,
   streamText,
   type ToolSet,
   tool,
@@ -141,37 +140,33 @@ export function callArguments(written: string | undefined, input: unknown): stri
 
 const excerpt = (text: string | undefined) => text?.slice(0, 500);
 
+const UNAVAILABLE = "AI 服务暂时不可用，请稍后重试";
+const UNREADABLE = "AI 服务返回的内容无法识别";
+
 function providerError(error: unknown): AgentProviderError {
   const cause = RetryError.isInstance(error) ? error.lastError : error;
-  if (InvalidResponseDataError.isInstance(cause))
-    return new AgentProviderError(
-      "STREAM_TRUNCATED",
-      "模型响应流意外中断，请重试",
-      excerpt(cause.message),
-    );
+  // A connection lost under an accepted response surfaces as a failed call of a successful status.
+  const accepted =
+    APICallError.isInstance(cause) && cause.statusCode !== undefined && cause.statusCode < 400;
+  if (InvalidResponseDataError.isInstance(cause) || accepted)
+    return new AgentProviderError("STREAM_TRUNCATED", "回答中途断开了", excerpt(cause.message));
   if (JSONParseError.isInstance(cause))
-    return new AgentProviderError(
-      "PROVIDER_PROTOCOL_ERROR",
-      "模型服务返回了无法解析的流式数据",
-      excerpt(cause.text),
-    );
+    return new AgentProviderError("PROVIDER_PROTOCOL_ERROR", UNREADABLE, excerpt(cause.text));
   if (TypeValidationError.isInstance(cause))
     return new AgentProviderError(
       "PROVIDER_PROTOCOL_ERROR",
-      "模型服务返回了不符合协议格式的流式数据",
+      UNREADABLE,
       excerpt(JSON.stringify(cause.value)),
     );
   if (APICallError.isInstance(cause))
     return new AgentProviderError(
       "PROVIDER_HTTP_ERROR",
-      cause.statusCode === undefined
-        ? "模型服务暂时不可用"
-        : `模型服务暂时不可用（HTTP ${cause.statusCode}）`,
-      excerpt(cause.responseBody ?? cause.message),
+      UNAVAILABLE,
+      excerpt(`HTTP ${cause.statusCode ?? "—"} ${cause.responseBody ?? cause.message}`),
     );
   return new AgentProviderError(
     "PROVIDER_HTTP_ERROR",
-    StreamProviderError.isInstance(cause) ? "模型服务在生成过程中返回错误" : "模型服务暂时不可用",
+    UNAVAILABLE,
     excerpt(cause instanceof Error ? cause.message : String(cause)),
   );
 }
@@ -207,29 +202,33 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
       });
       const written = new Map<string, string>();
       const calls: ProviderToolCall[] = [];
-      for await (const part of fullStream) {
-        if (part.type === "text-delta") {
-          if (part.text) yield { type: "text_delta", delta: part.text };
-        } else if (part.type === "reasoning-delta") {
-          if (part.text) yield { type: "reasoning_delta", delta: part.text };
-        } else if (part.type === "tool-input-delta")
-          written.set(part.id, (written.get(part.id) ?? "") + part.delta);
-        else if (part.type === "tool-call")
-          calls.push({
-            id: part.toolCallId,
-            name: part.toolName,
-            arguments: callArguments(written.get(part.toolCallId), part.input),
-          });
-        else if (part.type === "abort" || part.type === "error") {
-          signal?.throwIfAborted();
-          if (timeout.aborted)
-            throw new AgentProviderError("PROVIDER_TIMEOUT", "模型服务响应超时，请稍后重试");
-          throw providerError(part.type === "error" ? part.error : part.reason);
-        } else if (part.type === "finish" && part.finishReason === "length") {
-          yield { type: "text_delta", delta: "\n\n（已达到模型输出长度上限，回复被截断。）" };
-          yield { type: "truncated" };
-          return;
+      // A failure arrives as a part, or is thrown when the connection drops under the response.
+      try {
+        for await (const part of fullStream) {
+          if (part.type === "text-delta") {
+            if (part.text) yield { type: "text_delta", delta: part.text };
+          } else if (part.type === "reasoning-delta") {
+            if (part.text) yield { type: "reasoning_delta", delta: part.text };
+          } else if (part.type === "tool-input-delta")
+            written.set(part.id, (written.get(part.id) ?? "") + part.delta);
+          else if (part.type === "tool-call")
+            calls.push({
+              id: part.toolCallId,
+              name: part.toolName,
+              arguments: callArguments(written.get(part.toolCallId), part.input),
+            });
+          else if (part.type === "error") throw part.error;
+          else if (part.type === "abort") throw part.reason;
+          else if (part.type === "finish" && part.finishReason === "length") {
+            yield { type: "truncated" };
+            return;
+          }
         }
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw timeout.aborted
+          ? new AgentProviderError("PROVIDER_TIMEOUT", "AI 服务响应超时，请稍后重试")
+          : providerError(error);
       }
       for (const call of calls) yield { type: "tool_call", call };
     },

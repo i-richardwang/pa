@@ -73,7 +73,7 @@ function metricParams(unit: AnalysisUnit, ref: ViewMetricRef, groupBy?: string[]
   )
     reject(
       "PARAM_INVALID",
-      `《${unit.title}》的分组参数不明确`,
+      `「${unit.title}」的分组参数不明确`,
       "指标只声明一个 dimensions 参数，分组统一在视图 group_by 中指定",
     );
   if (groupBy && dims[0]) params[dims[0].name] = groupBy;
@@ -223,19 +223,19 @@ function injectFilters(
       const missing = unreached.flatMap((c) => c.reads.map((r) => `「${sourceOf(r).title}」`));
       reject(
         "REFERENCE_UNKNOWN",
-        `指标《${unit.title}》由多个事实来源合成，其中${[...new Set(missing)].join("、")}无法按「${f.column}」筛选，只筛选其余来源会得到口径不一致的结果`,
+        `指标「${unit.title}」由多个事实来源合成，其中${[...new Set(missing)].join("、")}无法按「${f.column}」筛选，只筛选其余来源会得到口径不一致的结果`,
         "请改用所有来源共有的字段，或把该字段设为分组维度后按输出切片",
       );
     } else if (targets.some((t) => t))
       reject(
         "REFERENCE_UNKNOWN",
-        `「${f.column}」在指标《${unit.title}》中是关联补充或派生出的结果列，或在去重、窗口计算前已被舍弃，不能用于筛选人群`,
+        `「${f.column}」在指标「${unit.title}」中是关联补充或派生出的结果列，或在去重、窗口计算前已被舍弃，不能用于筛选人群`,
         "请把它设为分组维度后按输出切片，或改用主队列的来源字段",
       );
     else
       reject(
         "REFERENCE_UNKNOWN",
-        `指标《${unit.title}》不支持按「${f.column}」筛选`,
+        `指标「${unit.title}」不支持按「${f.column}」筛选`,
         "请选用主队列字段或汇总输出维度",
       );
   }
@@ -357,8 +357,8 @@ export function composeView(input: ComposeInput): ComposedView {
       reject(
         "PARAM_INVALID",
         dimension
-          ? `《${unit.title}》的输出分组与视图不一致`
-          : `《${unit.title}》固定分组维度为 ${JSON.stringify(dimensions)}`,
+          ? `「${unit.title}」的输出分组与视图不一致`
+          : `「${unit.title}」固定分组维度为 ${JSON.stringify(dimensions)}`,
         dimension ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
       );
     const projected = checked.output_columns.filter(
@@ -370,11 +370,11 @@ export function composeView(input: ComposeInput): ComposedView {
           unit.primary_measure === c.key),
     );
     if (!projected.length && !whole)
-      reject("GRAPH_INVALID", `《${unit.title}》没有可展示的度量列`, "请保留至少一个汇总指标");
+      reject("GRAPH_INVALID", `「${unit.title}」没有可展示的度量列`, "请保留至少一个汇总指标");
     if (ref.as && projected.length !== 1)
       reject(
         "PARAM_INVALID",
-        `《${unit.title}》没有唯一可重命名的主指标`,
+        `「${unit.title}」没有唯一可重命名的主指标`,
         "请指定 primary_measure 或移除 as",
       );
     const id = `m_${i}`;
@@ -491,7 +491,7 @@ export function composeView(input: ComposeInput): ComposedView {
   if (!check.ok) throw new KernelError(check.diagnostics);
   const diff =
     status === "derived"
-      ? refs.flatMap(({ unit }) => derivedSummary(unit, registry) ?? []).join("；")
+      ? refs.flatMap(({ unit }) => derivedSummary(unit, registry, catalog) ?? []).join("；")
       : undefined;
   return {
     ...meta,

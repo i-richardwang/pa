@@ -17,12 +17,13 @@ const MAX_EXPLAINED = 3;
 
 /**
  * Next steps `payload` admits, read off its own shape and the sources its viewer can read: groupings
- * it does not use yet, in catalog order, an attribution, and comparisons it does not show. A card
- * that admits fewer offers fewer.
+ * it does not use yet, in catalog order, an attribution unless it was `explained` already, and
+ * comparisons it does not show. A card that admits fewer offers fewer.
  */
 export function legalFollowups(
   payload: CrystalBoxPayload,
   sources: readonly CardSourceMeta[],
+  explained = false,
 ): LegalFollowup[] {
   const { run_id, title } = payload;
   const kind = payload.comparison?.kind;
@@ -41,22 +42,23 @@ export function legalFollowups(
           group_by: [d.key],
         }))
     : [];
-  const attribution: LegalFollowup[] = explainable(payload, context)
-    ? [
-        {
-          kind: "explain",
-          run_id,
-          label: "归因拆解",
-          prompt: `拆解「${title}」${kind ? "的变化由哪些维度驱动" : "由哪些维度构成"}`,
-        },
-      ]
-    : [];
+  const attribution: LegalFollowup[] =
+    !explained && explainable(payload, context)
+      ? [
+          {
+            kind: "explain",
+            run_id,
+            label: "归因拆解",
+            prompt: `拆解「${title}」${kind ? "的变化由哪些维度驱动" : "由哪些维度构成"}`,
+          },
+        ]
+      : [];
   const comparisons: LegalFollowup[] = [];
   if (payload.trust_badge === "derived" && kind !== "baseline")
     comparisons.push({
       kind: "baseline",
       run_id,
-      label: "对比官方基线",
+      label: "对比官方指标",
       prompt: `把「${title}」与官方口径对比`,
     });
   for (const [compare_to, label, prompt] of [

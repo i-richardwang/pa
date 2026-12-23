@@ -452,7 +452,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
   const unit = checked.unit;
   const diff =
     unit.status === "derived"
-      ? (derivedSummary(unit, input.registry) ?? input.diff_from_certified)
+      ? (derivedSummary(unit, input.registry, input.catalog) ?? input.diff_from_certified)
       : undefined;
   const audit: AuditRecord = {
     audit_id: randomUUID(),

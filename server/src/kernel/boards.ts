@@ -199,7 +199,7 @@ type PreparedUpgrade = Awaited<ReturnType<KernelService["queries"]["runUpgraded"
   upgradedId?: string;
 };
 
-const UNAVAILABLE_TILE = "该卡片已归档或当前账号无权访问";
+const UNAVAILABLE_TILE = "这个视图已归档，或你没有查看权限";
 
 function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boolean {
   return (
@@ -391,7 +391,7 @@ export class KernelBoardService {
     const ids = artifactIds(dropped);
     const visible = await this.kernel.views.describeArtifacts(principal, ids);
     if (ids.some((id) => !visible.has(id)))
-      throw kernelErrors.conflict("请先刷新看板，或明确清理不可用视图");
+      throw kernelErrors.conflict("有视图已不可用，请先移出再保存");
   }
 
   private updateRecord(
@@ -448,7 +448,7 @@ export class KernelBoardService {
           principal.userId,
           input.revision ?? board.revision,
         );
-      if (!updated) throw kernelErrors.conflict("看板已发生并发修改，请刷新后重试");
+      if (!updated) throw kernelErrors.conflict("看板刚在别处改过，请用最新内容再试一次");
       if (tiles) {
         this.db.prepare("DELETE FROM kernel_board_tile WHERE board_id = ?").run(board.id);
         this.writeTiles(board.id, tiles, known, at);
@@ -573,7 +573,7 @@ export class KernelBoardService {
           {},
           budgeted,
         ),
-        `卡片《${artifact.title}》无法在当前权限与治理策略下运行，无法定稿`,
+        `卡片「${artifact.title}」无法在当前权限与治理策略下运行，无法定稿`,
       );
       copies.set(artifact.id, { artifact, card: await this.kernel.cards.open(principal, run_id) });
     }
@@ -581,7 +581,7 @@ export class KernelBoardService {
     this.kernel.work.atomic(() => {
       const liveBoard = this.owned(principal, boardId);
       if (liveBoard.revision !== board.revision)
-        throw kernelErrors.conflict("看板在定稿期间发生并发修改，请刷新后重试");
+        throw kernelErrors.conflict("看板刚在别处改过，请用最新内容再试一次");
 
       if (clone) {
         this.db
@@ -611,7 +611,7 @@ export class KernelBoardService {
           currentArtifact.archived_at ||
           !sameArtifactPins(currentArtifact, artifact)
         )
-          throw kernelErrors.conflict("看板视图在定稿期间发生并发修改或已归档，请刷新后重试");
+          throw kernelErrors.conflict("看板里的视图刚在别处改过，请用最新内容再试一次");
         const frozen = this.kernel.views.freezeCopy(principal, artifact, card, board);
         this.db
           .prepare(
@@ -757,7 +757,7 @@ export class KernelBoardService {
         const [{ id }] = tiles as [(typeof tiles)[number]];
         const { artifact } = this.artifactTile(principal, boardId, id);
         if (artifact.id !== artifactId)
-          throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
+          throw kernelErrors.conflict("看板里的视图刚在别处改过，请用最新内容再试一次");
         const tileIds = tiles.map((tile) => tile.id);
         const upgrade = await this.kernel.queries.runUpgraded(
           principal,
@@ -801,7 +801,7 @@ export class KernelBoardService {
           "UPDATE kernel_board SET revision=revision+1,updated_at=? WHERE id=? AND owner_id=? AND revision=? RETURNING id",
         )
         .get(this.now().toISOString(), board.id, principal.userId, board.revision);
-      if (!row) throw kernelErrors.conflict("看板在升级期间发生并发修改，请刷新后重试");
+      if (!row) throw kernelErrors.conflict("看板刚在别处改过，请用最新内容再试一次");
       for (const change of changes) this.applyUpgrade(principal, board.id, change);
     });
   }
@@ -813,11 +813,11 @@ export class KernelBoardService {
     for (const id of tileIds) {
       const tile = tiles.get(id);
       if (tile?.kind !== "artifact" || tile.artifact_id !== artifact.id)
-        throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
+        throw kernelErrors.conflict("看板里的视图刚在别处改过，请用最新内容再试一次");
     }
     const live = this.kernel.views.findArtifact(principal, artifact.id);
     if (!live || live.archived_at || !sameArtifactPins(live, artifact))
-      throw kernelErrors.conflict("卡片锁定状态在升级期间发生并发修改，请刷新后重试");
+      throw kernelErrors.conflict("看板里的视图刚在别处改过，请用最新内容再试一次");
     const upgrading = JSON.stringify(tileIds);
     const shownElsewhere =
       this.db
@@ -946,14 +946,14 @@ export class KernelBoardService {
     boardPreset: BoardPreset,
   ) {
     if ("archived" in artifact ? artifact.archived : artifact.archived_at)
-      throw kernelErrors.conflict(`视图《${artifact.title}》已归档，不能放入看板`);
+      throw kernelErrors.conflict(`视图「${artifact.title}」已归档，不能放入看板`);
     if (boardVisibility === "shared" && artifact.visibility === "private")
       throw kernelErrors.conflict(
-        `共享看板不能包含私有视图《${artifact.title}》；请先将该视图另存为团队共享，或将看板设为仅自己可见`,
+        `共享看板不能包含私有视图「${artifact.title}」；请先将该视图另存为团队共享，或将看板设为仅自己可见`,
       );
     if (boardPreset === "report" && !isArtifactFullyLocked(artifact))
       throw kernelErrors.conflict(
-        "定稿汇报只能包含「定格快照」视图（口径、数据版本与观察时点均锁定）；请在探索页以定格快照保存，或在经营看板整理后使用「冻结为汇报」",
+        "定稿汇报只能放固定不变的视图，可以先加到经营看板，再用「冻结为定稿汇报」",
       );
   }
 

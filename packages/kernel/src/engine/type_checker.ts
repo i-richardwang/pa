@@ -281,7 +281,7 @@ export function typeCheck(input: CheckInput): CheckResult {
       if (primary && own(result.type.columns, primary)?.role !== "measure")
         at(ctx, node.id)(
           "GRAPH_INVALID",
-          `被调用指标《${callee.title}》的主指标「${primary}」不是输出中的度量列`,
+          `被调用指标「${callee.title}」的主指标「${primary}」不是输出中的度量列`,
           "请修正被调用指标的 primary_measure",
         );
       const population = alias_of

@@ -424,7 +424,7 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
     ]);
     assert.ok(derived.diff?.changed);
     assert.equal(derived.diff?.changes.length, 1);
-    assert.match(derived.diff?.summary ?? "", /基于《在职人数（按组织） v1》派生 · 仅变更 1 处/);
+    assert.match(derived.diff?.summary ?? "", /^基于官方指标「在职人数（按组织）」，新增/);
 
     const draft = ok(
       await defineAndQuery(
@@ -1404,7 +1404,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
     assert.deepEqual(frozen.meta.clock_points, ["2026-10"]);
 
     await rm(join(dir, "data", "versions", VINTAGE_1), { recursive: true, force: true });
-    await rejectsWith(runArtifact(pinned), 409, "CONFLICT", /pin_mode: "latest".*看板/);
+    await rejectsWith(runArtifact(pinned), 409, "CONFLICT", /历史数据已清理/);
     const recovered = await runArtifact(pinned, { vintage_override: "latest" });
     assert.equal(recovered.publication_version, VINTAGE_2);
   }));
@@ -1783,7 +1783,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
       }),
       409,
       "CONFLICT",
-      /pin_mode: "latest".*看板/,
+      /口径已无法原样重算/,
     );
   }));
 

@@ -80,16 +80,20 @@ export interface AuditFilter {
 type Row = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
+/** An entry that failed. One its user called off is recorded as an error but is not a failure. */
+const FAILED = "outcome = 'error' AND error_code IS NOT 'ABORTED'";
+
 function auditScope(filter: AuditFilter): { where: string; args: string[] } {
   const predicates = ["created_at >= ?"];
   const args = [filter.since];
-  for (const key of ["user_id", "action", "outcome"] as const) {
+  for (const key of ["user_id", "action"] as const) {
     const value = filter[key];
     if (value !== undefined) {
       predicates.push(`${key} = ?`);
       args.push(value);
     }
   }
+  if (filter.outcome) predicates.push(filter.outcome === "ok" ? "outcome = 'ok'" : FAILED);
   return { where: predicates.join(" AND "), args };
 }
 
@@ -567,8 +571,7 @@ export class KernelStore {
    */
   auditOverview(filter: AuditFilter & { limit: number; offset: number }): KernelAuditOverview {
     const { where, args } = auditScope(filter);
-    const counts =
-      "count(*) AS count, count(*) FILTER (WHERE outcome = 'error') AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms";
+    const counts = `count(*) AS count, count(*) FILTER (WHERE ${FAILED}) AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms`;
     const grouped = <K extends "user_id" | "action">(key: K) => {
       const others = auditScope({ ...filter, [key]: undefined });
       const groups = this.db
@@ -607,7 +610,7 @@ export class KernelStore {
       error_groups: (
         this.db
           .prepare(
-            `SELECT action, error_code, count(*) AS count, max(created_at) AS last_seen FROM kernel_audit_log WHERE ${where} AND outcome = 'error' GROUP BY action, error_code ORDER BY count DESC, last_seen DESC, action`,
+            `SELECT action, error_code, count(*) AS count, max(created_at) AS last_seen FROM kernel_audit_log WHERE ${where} AND ${FAILED} GROUP BY action, error_code ORDER BY count DESC, last_seen DESC, action`,
           )
           .all(...args) as Row[]
       ).map((r) => ({

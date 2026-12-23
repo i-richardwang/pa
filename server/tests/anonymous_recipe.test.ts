@@ -13,7 +13,7 @@ import type { CardResult } from "../src/kernel/inputs.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import type { AuditRequest } from "../src/protocol/index.ts";
+import { type AuditRequest, TILE_ROWS } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   filteredHeadcount,
@@ -72,7 +72,7 @@ test("a recipe is computed without registering a metric, and an equal recipe is 
     assert.equal(first.trust_badge, "derived");
     assert.equal(first.diff?.base.id, HEADCOUNT_UNIT.id);
     assert.equal(first.diff.changed, true);
-    assert.ok(first.narrative.steps.includes(`调用口径《${derived.title} 临时版》：`));
+    assert.ok(first.narrative.steps.includes(`引用指标「${derived.title}」：`));
 
     const again = card(await ask(service, { ...derived, steps: JSON.stringify(derived.steps) }));
     assert.equal(again.run_id, first.run_id);
@@ -307,6 +307,27 @@ test("saving a recipe's card names the metric in the same transaction and keeps 
     assert.ok(drift.comparison.deltas.every((d) => d.diff === 0));
     // The card on screen is still the run it was.
     assert.equal((await service.cards.resolveCard(admin, run_id)).payload.unit_id, unit_id);
+  }));
+
+test("a tile of figures alone is compact, one with a chart keeps the standard height", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const grouped = card(await ask(service, derived));
+    const total = card(
+      await ask(service, {
+        title: "总人数",
+        steps: [HEADCOUNT_UNIT.steps[0], { ...HEADCOUNT_UNIT.steps[1], by: [] }],
+      }),
+    );
+    const figures = await manageBoard(service, admin, boards, {
+      action: "create",
+      title: "数字与图",
+      tiles: [{ run_id: total.run_id }, { run_id: grouped.run_id }],
+    });
+    assert.deepEqual(
+      figures.tiles.map((t) => t.layout.h),
+      [TILE_ROWS.compact, TILE_ROWS.standard],
+    );
   }));
 
 test("board tiles take a recipe's run and name its metric", () =>

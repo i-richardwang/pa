@@ -640,9 +640,8 @@ export class QueryExecutionService {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
         const { run, ctx, stale } = await this.openCard(principal, run_id, envelope);
         if (run.trust_badge !== "derived")
-          throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
-        if (stale)
-          throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
+          throw kernelErrors.validation("只有在官方指标上改出来的结果，才能对比官方指标");
+        if (stale) throw kernelErrors.conflict("这张卡片用的是较早的数据，请先查看最新结果再对比");
         const { view } = baselineView(ctx, run.view_spec);
         const composed = prepareView(ctx, view, run.clock);
         const ref = view.metrics[0]!;
@@ -651,7 +650,7 @@ export class QueryExecutionService {
         const executed = await this.executeCard(principal, ctx, composed, undefined, envelope);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
-            "官方基线无法在当前权限与治理策略下运行",
+            "按你的权限，官方指标在这个范围里算不出结果",
             executed.value.diagnostics,
           );
         const baseline = executed.value.payload;
@@ -666,8 +665,8 @@ export class QueryExecutionService {
               baseline,
               {
                 kind: "baseline",
-                current_label: "当前派生",
-                reference_label: `官方 v${parent.version}《${parent.title}》`,
+                current_label: "当前结果",
+                reference_label: `官方指标「${parent.title}」`,
               },
               { maxDeltas: Infinity },
             ),

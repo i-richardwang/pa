@@ -289,6 +289,10 @@ test("capacity failures tell the model to wait and a timeout tells it to narrow"
   assert.match(describeKernelError(kernelErrors.busy()).next_action, /不要修改入参/);
   assert.match(describeKernelError(kernelErrors.timeout(30_000)).message, /30 秒/);
   assert.match(describeKernelError(kernelErrors.timeout(30_000)).next_action, /不要原样重试/);
+  // The message is shown to people; how a tool caller recovers stands apart from it.
+  const gone = describeKernelError(kernelErrors.unreplayable("固定的那份历史数据已清理"));
+  assert.equal(gone.message, "固定的那份历史数据已清理");
+  assert.match(gone.next_action, /pin_mode: "latest"/);
 });
 
 test("a saturated kernel refuses the queries it cannot admit and serves them once it is free", () =>

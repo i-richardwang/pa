@@ -256,7 +256,7 @@ export const rerunCardInput = z.strictObject({
   limit: queryFields.shape.limit,
   compare_to: queryFields.shape.compare_to
     .nullable()
-    .describe("省略时沿用卡片已有的同比、环比、官方基线或切片对照，null 取消对比"),
+    .describe("省略时沿用卡片已有的同比、环比、官方指标或切片对照，null 取消对比"),
   pin_mode: queryFields.shape.pin_mode,
   org_scope: queryFields.shape.org_scope,
   run_id: z.string().min(1),

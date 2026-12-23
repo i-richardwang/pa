@@ -1,6 +1,6 @@
 id: hire_cohort_company_retention
 title: 入职队列 12 个月公司留存率
-description: 按指定入职年份构建入职队列，通过全局在职存续流与 12 个月观测期保护（自动排除未满 12 个月样本），按分组维度（默认按入职组织）统计满 12 个月时仍在公司在职的比例。
+description: 指定年份入职的员工中，满 12 个月时仍在公司的比例。入职未满 12 个月的不计入，默认按入职组织分组。
 domain: 人员流动
 primary_measure: company_retention_rate
 version: "1"

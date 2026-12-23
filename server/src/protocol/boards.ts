@@ -15,6 +15,10 @@ export const GRID_COLUMNS = 12;
 /** The three tile heights, in grid rows. */
 export const TILE_ROWS = { compact: 4, standard: 8, spacious: 12 } as const;
 
+/** A card of figures alone, which a compact tile holds. */
+export const isScalarCard = ({ rows, columns }: Pick<CrystalBoxPayload, "rows" | "columns">) =>
+  rows.length === 1 && columns.every((c) => c.role === "measure");
+
 /**
  * Where a new tile lands: beside the last tile of the bottom-most row when it fits there, else at
  * the left edge. Either way it rests on what its columns already hold, so no other tile moves.

@@ -27,14 +27,14 @@ export class TurnEnd extends Error {
 
 export const turnEnds = {
   cancelled: () => new TurnEnd("cancelled", "ABORTED", "已停止生成"),
-  interrupted: () => new TurnEnd("failed", "INTERRUPTED", "服务重启或连接异常导致任务中断"),
+  interrupted: () => new TurnEnd("failed", "INTERRUPTED", "服务刚刚重启，回答中断了"),
   permissionChanged: () =>
-    new TurnEnd("failed", "PERMISSION_CHANGED", "账号权限已变更，本轮已停止，请重新提问"),
+    new TurnEnd("failed", "PERMISSION_CHANGED", "账号权限刚刚变更，这次回答已停止"),
   stepLimit: (steps: number) =>
-    new TurnEnd("failed", "STEP_LIMIT", `本轮已达到 ${steps} 步上限，请缩小问题范围后继续`),
-  emptyReply: () => new TurnEnd("failed", "EMPTY_REPLY", "模型没有给出回复，请重试"),
+    new TurnEnd("failed", "STEP_LIMIT", `分析了 ${steps} 步还没有得出结论，请缩小问题范围`),
+  emptyReply: () => new TurnEnd("failed", "EMPTY_REPLY", "没有得到回答"),
   truncatedReply: () =>
-    new TurnEnd("failed", "REPLY_TRUNCATED", "回复超过模型输出长度上限，内容不完整"),
+    new TurnEnd("failed", "REPLY_TRUNCATED", "回答太长，没有写完，请缩小问题范围"),
 };
 
 /** Whether re-resolving a principal failed because the account lost access, not from a fault. */

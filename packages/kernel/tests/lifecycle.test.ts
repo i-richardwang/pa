@@ -315,7 +315,7 @@ describe("unfold", () => {
     assert.ok(ok.ok);
     if (!ok.ok) return;
     const steps = narrateGraph(ok.checked).steps;
-    assert.ok(steps.some((s) => s.startsWith("调用官方认证口径《晋升人员保留率 v1》")));
+    assert.ok(steps.some((s) => s.startsWith("引用官方指标「晋升人员保留率」")));
     assert.ok(
       steps.some((s) => s.startsWith("  · 【晋升队列】读取「晋升记录」：取2025 年全年的记录")),
     );
@@ -345,8 +345,42 @@ describe("diffUnits", () => {
     );
     assert.equal(
       diff.summary,
-      "基于《YTD主动离职率 v1》派生 · 仅变更 1 处：+ 新增限定条件：「org_name」 等于 “Org A”（其余 9 步口径与官方完全一致）",
+      "基于官方指标「YTD主动离职率」，新增限定条件：「org_name」等于“Org A”",
     );
+  });
+
+  test("a diff read under a catalog names columns by their titles where its sources agree", () => {
+    const derived = structuredClone(certified);
+    const voluntary = derived.nodes.find((n) => n.id === "voluntary")!;
+    assert.ok(voluntary.op === "filter");
+    voluntary.predicate = eq(col("org_name"), lit("Org A"));
+    const catalog = structuredClone(fx.catalog);
+    const sources = Object.values(catalog.sources).filter((s) => s.columns.org_name);
+    assert.ok(sources.length > 1);
+    const described = () =>
+      diffUnits(certified, derived, registry, catalog).entries[0]!.description;
+
+    for (const source of sources) source.columns.org_name!.title = "组织名称";
+    assert.match(described(), /→ 「组织名称」等于“Org A”$/);
+    sources[0]!.columns.org_name!.title = "归属组织";
+    assert.match(described(), /→ 「org_name」等于“Org A”$/);
+  });
+
+  test("a diff read under a catalog calls an unnamed step by what it does, never by its id", () => {
+    const derived = structuredClone(certified);
+    derived.nodes.push({
+      id: "top",
+      op: "sort_limit",
+      input: derived.output,
+      order_by: [{ column: "org_name", direction: "asc" }],
+      limit: 3,
+    });
+    derived.output = "top";
+    const added = (catalog?: typeof fx.catalog) =>
+      diffUnits(certified, derived, registry, catalog).entries.find((e) => e.change === "added")!
+        .description;
+    assert.equal(added(), "+ 新增步骤「top」");
+    assert.equal(added(fx.catalog), "+ 新增步骤「排序并截取」");
   });
 
   test("diffs measures, grouping, org attribution, derives and params structurally", () => {
@@ -384,15 +418,15 @@ describe("diffUnits", () => {
         ["modified", "param", ""],
       ],
     );
-    assert.ok(diff.summary.startsWith("基于《组织结构健康度与 eNPS v1》派生 · 共变更 5 处："));
-    assert.ok(diff.summary.endsWith(`（其余 ${parent.nodes.length - 3} 步口径与官方完全一致）`));
+    assert.ok(diff.summary.startsWith("基于官方指标「组织结构健康度与 eNPS」，改动 5 处："));
+    assert.equal(diff.unchanged_steps, parent.nodes.length - 3);
   });
 
   test("identical units diff to an unchanged summary", () => {
     const same = structuredClone(certified);
     const diff = diffUnits(certified, same, registry);
     assert.deepEqual(diff.entries, []);
-    assert.equal(diff.summary, "基于《YTD主动离职率 v1》派生 · 口径与官方完全一致");
+    assert.equal(diff.summary, "基于官方指标「YTD主动离职率」，口径完全一致");
   });
 });
 
@@ -415,11 +449,11 @@ describe("narrateGraph", () => {
     assert.equal(report.steps[0], "观察时点：2026-09");
     assert.equal(
       report.steps[1],
-      "读取「员工月末快照」：取观察月末的记录；默认纳入规则：「员工类型」 等于 “regular”；按查看者权限限定为部门 10 及其下级；个人标识已在读取边界做会话级不可逆假名化，仅用于关联、去重与计数；实名字段已按权限移除",
+      "读取「员工月末快照」：取观察月末的记录；默认纳入规则：「员工类型」等于“regular”；按查看者权限限定为部门 10 及其下级；个人标识已在读取边界做会话级不可逆假名化，仅用于关联、去重与计数；实名字段已按权限移除",
     );
     assert.ok(
       report.steps.includes(
-        "【部门 eNPS】左关联「enps」（按「部门」匹配）；组织归属以左侧「月末快照组织」口径为准",
+        "【部门 eNPS】左关联「eNPS 匿名问卷」（按「部门」匹配）；组织归属以左侧「月末快照组织」口径为准",
       ),
     );
     assert.ok(

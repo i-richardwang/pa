@@ -109,7 +109,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
   const params = Object.keys(handoff.params).length ? JSON.stringify(handoff.params) : "无";
   return [
     "请基于这张 PA 分析卡片继续调整分析结构：",
-    `- 卡片：《${handoff.title}》（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} ${versionLabel({ unit_id: handoff.unit_id, version: handoff.unit_version })}）`,
+    `- 卡片：「${handoff.title}」（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} ${versionLabel({ unit_id: handoff.unit_id, version: handoff.unit_version })}）`,
     `- run_id：${handoff.run_id}`,
     `- 观察时钟：${JSON.stringify(handoff.clock)}`,
     ...(handoff.org_scope ? [`- 组织范围 org_scope：${JSON.stringify(handoff.org_scope)}`] : []),

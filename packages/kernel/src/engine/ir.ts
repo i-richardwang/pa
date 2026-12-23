@@ -1116,7 +1116,7 @@ export function instantiateCall(
         diagnostic(
           "REFERENCE_UNKNOWN",
           call.id,
-          `被调用单元《${callee.title}》没有参数「${name}」`,
+          `被调用单元「${callee.title}」没有参数「${name}」`,
           `可用参数：${[...defs.keys()].join("、") || "（无）"}`,
         ),
       );
@@ -1284,7 +1284,7 @@ function missingArg(call: CallNode, callee: AnalysisUnit, name: string): KernelD
   return diagnostic(
     "PARAM_INVALID",
     call.id,
-    `调用《${callee.title}》时参数「${name}」缺失或类型不匹配`,
+    `调用「${callee.title}」时参数「${name}」缺失或类型不匹配`,
     `请在 args 中为「${name}」传入合法值`,
   );
 }

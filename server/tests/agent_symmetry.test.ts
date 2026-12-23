@@ -15,7 +15,7 @@ import {
   streamAgentResponse,
   type AgentModelProvider,
 } from "../src/agent/index.ts";
-import { conversation } from "../src/agent/prompt.ts";
+import { callerBlock, conversation } from "../src/agent/prompt.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService } from "../src/kernel/service.ts";
@@ -489,10 +489,7 @@ test("reopened sessions re-render cards only under the caller's live permissions
       ],
     );
     assert.equal(revoked!.turns[1]?.redacted, true);
-    assert.equal(
-      revoked!.turns[1]?.content,
-      "无法在当前权限与治理策略下验证该历史回复，内容已隐藏",
-    );
+    assert.equal(revoked!.turns[1]?.content, "你的权限或数据规则有变化，这段回答已隐藏");
 
     assert.equal(await agent.getSession(viewerB, sessionId), undefined);
     assert.equal(await agent.deleteSession(viewerB, sessionId), false);
@@ -528,10 +525,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const reopened = await agentFor(service, db, first.provider).getSession(movedToB, sessionId);
     assert.ok(reopened);
     assert.equal(reopened.turns[1]?.redacted, true);
-    assert.equal(
-      reopened.turns[1]?.content,
-      "无法在当前权限与治理策略下验证该历史回复，内容已隐藏",
-    );
+    assert.equal(reopened.turns[1]?.content, "你的权限或数据规则有变化，这段回答已隐藏");
     assert.equal(reopened.turns[1]?.content.includes("Org A"), false);
     assert.equal(reopened.turns[1]?.content.includes("6"), false);
     assert.deepEqual(reopened.turns[1]?.cards, [
@@ -826,7 +820,7 @@ test("turns stop at the step limit, surface model failures and steer malformed t
     const failing = scripted([
       function* () {
         yield say("部分回答");
-        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "模型服务暂时不可用（HTTP 503）");
+        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "AI 服务暂时不可用，请稍后重试");
       },
     ]);
     const agent = agentFor(service, db, failing.provider);
@@ -1347,6 +1341,30 @@ const alternates = (messages: readonly { role: string }[]) =>
   messages.every((m, i) => m.role === (i % 2 === 0 ? "user" : "assistant")) &&
   messages.at(-1)?.role === "user";
 
+test("提问中提及的对象按目录写出名称，业务术语也不例外，目录里没有的不提", () => {
+  const directory = {
+    metrics: [{ id: "headcount", title: "在职人数" }],
+    terms: [{ id: "term_1", name: "编制" }],
+  };
+  const block = callerBlock(
+    directory,
+    {
+      mentions: [
+        { kind: "metric", id: "headcount" },
+        { kind: "term", id: "term_1" },
+        { kind: "term", id: "term_2" },
+      ],
+    },
+    [],
+  );
+  assert.ok(
+    block.includes(
+      "用户在提问中提及：指标「在职人数」（metric_id=headcount）、业务术语「编制」（term_id=term_1）",
+    ),
+  );
+  assert.doesNotMatch(block, /term_2/);
+});
+
 test("the model conversation alternates strictly, trims whole exchanges and folds the rest once", () => {
   assert.deepEqual(conversation([], "问题"), {
     messages: [{ role: "user", content: "问题" }],
@@ -1423,7 +1441,7 @@ test("a turn that failed before any answer rejoins the next question instead of 
   withKernel(async ({ service, db }) => {
     const script = scripted([
       () => {
-        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "模型服务暂时不可用（HTTP 503）");
+        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "AI 服务暂时不可用，请稍后重试");
       },
       () => [say("第一次回答")],
       () => [say("第二次回答")],

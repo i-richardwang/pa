@@ -18,8 +18,8 @@ export interface WritePreview {
 
 const detail = (label: string, value: string | undefined): ProposalDetail[] =>
   value ? [{ label, value }] : [];
-const VISIBILITY = { private: "仅自己可见", shared: "共享给有权限的成员" };
-const PRESET = { dashboard: "实时看板", report: "定稿报告" };
+const VISIBILITY = { private: "仅自己", shared: "团队共享" };
+const PRESET = { dashboard: "经营看板", report: "定稿汇报" };
 
 export async function previewDefinition(
   kernel: KernelService,
@@ -27,14 +27,22 @@ export async function previewDefinition(
   input: { metric_id?: string },
 ): Promise<WritePreview> {
   const { result, unit, revised } = await kernel.metrics.previewMetric(p, input);
+  const { metrics } = result.caliber_preview;
   return {
     title: `${revised ? "修订" : "新建"}个人指标「${result.title}」`,
     details: [
       ...detail("业务域", result.domain),
       ...detail("说明", unit.description),
-      ...result.caliber_preview.metrics.flatMap((m) => detail(m.title, m.formula)),
-      ...detail("时间与组织", result.caliber_preview.time_and_org),
-      ...detail("相对官方口径", result.diff?.changes.map((c) => c.description).join("；")),
+      ...detail(
+        "计算方式",
+        metrics
+          .map((m) => (metrics.length > 1 ? `${m.title}：${m.formula}` : m.formula))
+          .join("\n"),
+      ),
+      ...detail(
+        "与官方的差别",
+        result.diff?.changes.map((c) => c.description.replace(/^[+~-] /, "")).join("\n"),
+      ),
     ],
   };
 }
@@ -48,7 +56,10 @@ export async function previewView(
   if (change.action === "archive") {
     const view = await kernel.views.getArtifact(p, change.view_id);
     if (view.owner !== "self") throw kernelErrors.forbidden("只有视图所有者可以归档该视图");
-    return { title: `归档视图「${view.title}」`, details: [] };
+    return {
+      title: `归档视图「${view.title}」`,
+      details: detail("影响", "不再出现在列表里，也不能再添加到看板。"),
+    };
   }
   const { input: save } = change;
   await kernel.views.prepareSave(p, save);
@@ -56,14 +67,14 @@ export async function previewView(
   const title = save.title ?? payload.title;
   const live = save.vintage_mode === "latest" && save.clock_mode === "relative";
   return {
-    title: `保存视图「${title}」`,
+    title: `存为视图「${title}」`,
     details: [
-      ...detail("来源卡片", payload.title),
-      ...detail("数据与时间", live ? "跟随最新发布" : "固定在当前结果"),
-      ...detail("可见范围", VISIBILITY[save.visibility]),
+      ...(payload.title === title ? [] : detail("来自卡片", payload.title)),
+      ...detail("更新方式", live ? "随数据更新" : "固定不变"),
+      ...detail("谁能看", VISIBILITY[save.visibility]),
       ...detail("说明", save.description),
       ...(payload.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id))
-        ? detail("附带登记", "临时配方将登记为个人指标")
+        ? detail("同时", "把这张卡片的计算方法存为我的指标")
         : []),
     ],
   };
@@ -78,9 +89,19 @@ export async function previewBoard(
   const input = boardChange(raw);
   const board = input.action === "create" ? undefined : await boards.get(p, input.board_id!);
   if (board && board.owner !== "self") throw kernelErrors.forbidden("只有看板所有者可以修改看板");
-  if (input.action === "archive") return { title: `归档看板「${board!.title}」`, details: [] };
+  if (input.action === "archive")
+    return {
+      title: `归档看板「${board!.title}」`,
+      details: detail(
+        "影响",
+        "从列表中消失，共享成员也打不开，且无法在控制台恢复。其中的视图不受影响。",
+      ),
+    };
   if (input.action === "freeze_report")
-    return { title: `将看板「${board!.title}」定稿为报告`, details: [] };
+    return {
+      title: `把看板「${board!.title}」冻结为定稿汇报`,
+      details: detail("影响", "口径、数据和时点都不再变化，且无法改回经营看板。"),
+    };
   const preset = board?.preset ?? input.preset ?? "dashboard";
   const visibility = board?.visibility ?? input.visibility ?? "private";
   const tiles: string[] = [];
@@ -98,7 +119,7 @@ export async function previewBoard(
     title: board ? `向看板「${board.title}」添加 ${tiles.length} 项` : `新建看板「${input.title}」`,
     details: [
       ...detail("类型", PRESET[preset]),
-      ...detail("可见范围", VISIBILITY[visibility]),
+      ...detail("谁能看", VISIBILITY[visibility]),
       ...detail("说明", input.description),
       ...detail("内容", tiles.join("、")),
     ],
@@ -112,12 +133,12 @@ export async function previewCertification(
 ): Promise<WritePreview> {
   const { unit, input } = await kernel.metrics.certifiable(p, raw);
   return {
-    title: `认证官方指标「${input.title}」`,
+    title: `存为官方指标「${input.title}」`,
     details: [
-      ...detail("指标标识", `${input.id}@${input.version}`),
-      ...detail("来源个人指标", `${unit.title}（${unit.id}@${unit.version}）`),
+      ...detail("业务标识", input.id),
+      ...detail("来自我的指标", unit.title),
       ...detail("业务域", input.domain),
-      ...detail("回归断言", input.assertions.map((a) => a.description).join("；")),
+      ...detail("校验用例", input.assertions.map((a) => a.description).join("\n")),
     ],
   };
 }
