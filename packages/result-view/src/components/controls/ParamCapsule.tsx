@@ -2,7 +2,7 @@ import type { ParamDef } from "@pa/kernel/protocol";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { type ParsedInput, paramPlaceholder, parseParamText } from "../../compiler/crystal_live.ts";
 import { useEscapeLayer } from "../../theme/dismiss.ts";
-import { pill, pillButton } from "../control_kit.tsx";
+import { chip, chipButton, conditionFrame } from "../control_kit.tsx";
 
 function displayParam(value: unknown): string {
   if (Array.isArray(value)) return value.length ? value.join("、") : "整体";
@@ -10,7 +10,7 @@ function displayParam(value: unknown): string {
   return String(value);
 }
 
-/** A scalar parameter edited in place: the pill turns into its own one-line form. */
+/** A scalar parameter edited in place: the chip turns into its own one-line form. */
 export function ParamCapsule({
   def,
   value,
@@ -26,16 +26,16 @@ export function ParamCapsule({
   const [draft, setDraft] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const hintId = useId();
-  const pillRef = useRef<HTMLButtonElement>(null);
+  const chipRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   if (editing && disabled) setEditing(false);
   const active = editing && onSubmit !== undefined && !disabled;
-  // The pill and its form replace each other, so focus is handed from the one to the other.
+  // The chip and its form replace each other, so focus is handed from the one to the other.
   const cancelled = useRef(false);
   useEffect(() => {
     if (active) inputRef.current?.focus();
-    else if (cancelled.current) pillRef.current?.focus();
+    else if (cancelled.current) chipRef.current?.focus();
     cancelled.current = false;
   }, [active]);
   const cancel = () => {
@@ -47,7 +47,7 @@ export function ParamCapsule({
   if (!active)
     return (
       <button
-        ref={pillRef}
+        ref={chipRef}
         type="button"
         disabled={!onSubmit || disabled}
         onClick={() => {
@@ -55,7 +55,7 @@ export function ParamCapsule({
           setHint(null);
           setEditing(true);
         }}
-        className={pillButton}
+        className={onSubmit ? `${chipButton} ${conditionFrame}` : chipButton}
       >
         <span>{def.title}</span> <span className="text-primary tabular-nums">{shown}</span>
       </button>
@@ -64,7 +64,7 @@ export function ParamCapsule({
     <form
       ref={formRef}
       data-card-layer="inline"
-      className={`${pill} h-auto min-h-6 flex-wrap`}
+      className={`${chip} h-auto min-h-7 flex-wrap bg-trans-5`}
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
         const parsed: ParsedInput<unknown> = parseParamText(def, draft);

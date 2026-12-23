@@ -73,13 +73,12 @@ test("tokens.css and design_tokens.ts define the same values", async () => {
 });
 
 test("the series palette feeds serialized options in order", () => {
-  assert.equal(CHART_SERIES.length, 12);
+  assert.equal(new Set(CHART_SERIES.map((pair) => pair.light)).size, CHART_SERIES.length);
   assert.deepEqual(
     CHART_SERIES.map((_, i) => seriesColorAt(i)),
     CHART_SERIES.map((pair) => pair.light),
   );
-  assert.equal(seriesColorAt(0), "#3564cf");
-  assert.equal(seriesColorAt(CHART_SERIES.length), "#3564cf");
+  assert.equal(seriesColorAt(CHART_SERIES.length), CHART_SERIES[0]!.light);
 });
 
 test("dark color map covers exactly the pairs that differ", () => {
@@ -124,5 +123,25 @@ test("all series and semantic marks have WCAG contrast of at least 3:1", () => {
         pair[theme],
       );
     }
+  }
+});
+
+test("方向色是一对不同色相，两个主题下都不借用绿与红", () => {
+  const hue = (hex: string) => {
+    const [r, g, b] = hex
+      .slice(1)
+      .match(/../g)!
+      .map((v) => Number.parseInt(v, 16)) as [number, number, number];
+    const max = Math.max(r, g, b);
+    const span = max - Math.min(r, g, b);
+    const turn =
+      max === r ? ((g - b) / span + 6) % 6 : max === g ? (b - r) / span + 2 : (r - g) / span + 4;
+    return turn * 60;
+  };
+  for (const theme of ["light", "dark"] as const) {
+    const up = hue(UI_TOKENS["chart-positive"][theme]);
+    const down = hue(UI_TOKENS["chart-negative"][theme]);
+    assert.ok(up > 200 && up < 240, `${up}`);
+    assert.ok(down > 15 && down < 45, `${down}`);
   }
 });

@@ -1,21 +1,20 @@
 import type { ViewMetricRef } from "@pa/kernel/protocol";
-import { ArrowDown, ArrowUp, ListPlus, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { metricTitle } from "../../view_edit.ts";
 import {
-  ControlPopup,
   field,
+  ListNote,
   menuItem,
   PopupFooter,
   primaryButton,
   quietButton,
   SearchField,
 } from "../control_kit.tsx";
-import type { EditControlProps } from "./control_props.ts";
+import type { PanelProps } from "./control_props.ts";
 
-export function MetricsControl({ payload, host, edit }: EditControlProps) {
-  const [open, setOpen] = useState(false);
-  const [refs, setRefs] = useState<ViewMetricRef[]>([]);
+export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
+  const [refs, setRefs] = useState<ViewMetricRef[]>(payload.view_spec.metrics);
   const [needle, setNeedle] = useState("");
   const available = host.availableMetrics ?? [];
   const title = (ref: ViewMetricRef) => metricTitle(ref, payload, available);
@@ -35,22 +34,7 @@ export function MetricsControl({ payload, host, edit }: EditControlProps) {
   const step =
     "grid size-5 cursor-pointer place-items-center rounded-sm text-secondary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-30 pa-focus";
   return (
-    <ControlPopup
-      icon={<ListPlus />}
-      label="指标"
-      value={String(payload.view_spec.metrics.length)}
-      popupLabel="增减指标"
-      open={open}
-      onOpenChange={(next) => {
-        if (next) {
-          setRefs(payload.view_spec.metrics);
-          setNeedle("");
-        }
-        setOpen(next);
-      }}
-      disabled={host.busy}
-      wide
-    >
+    <>
       <ul className="m-0 list-none space-y-0.5 p-0">
         {refs.map((ref, i) => (
           <li key={ref.as ?? ref.unit_id} className="flex items-center gap-1 px-2 py-1 text-xs">
@@ -91,7 +75,7 @@ export function MetricsControl({ payload, host, edit }: EditControlProps) {
         onChange={setNeedle}
         className={`${field} mt-2`}
       />
-      <div className="mt-1 max-h-48 space-y-0.5 overflow-y-auto">
+      <div className="mt-1 pa-fade-y max-h-48 space-y-0.5 overflow-y-auto">
         {addable.map((metric) => (
           <button
             key={metric.id}
@@ -104,24 +88,24 @@ export function MetricsControl({ payload, host, edit }: EditControlProps) {
           </button>
         ))}
         {addable.length === 0 && (
-          <p className="py-3 text-center text-2xs text-secondary">没有可添加的指标</p>
+          <ListNote>{query ? "没有匹配的指标可添加" : "没有可添加的指标"}</ListNote>
         )}
       </div>
       <PopupFooter note={`共 ${refs.length} 项指标`}>
-        <button type="button" className={quietButton} onClick={() => setOpen(false)}>
+        <button type="button" className={quietButton} onClick={close}>
           取消
         </button>
         <button
           type="button"
           className={primaryButton}
           onClick={() => {
-            setOpen(false);
+            close();
             edit({ metrics: refs });
           }}
         >
           更新指标
         </button>
       </PopupFooter>
-    </ControlPopup>
+    </>
   );
 }

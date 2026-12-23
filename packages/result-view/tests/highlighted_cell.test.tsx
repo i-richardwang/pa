@@ -8,10 +8,13 @@ import { asTable, base, click, exact, pointCard, trend, wide } from "./_card.ts"
 
 // Whichever test loads echarts first may do so without a DOM, and echarts looks for one only then.
 const { domSupported } = echarts.env;
+/** Every window of a run shares one prototype, so what a test puts on it is taken off again. */
+let restoreScrollTo = () => {};
 beforeEach(() => {
   echarts.env.domSupported = true;
 });
 afterEach(async () => {
+  restoreScrollTo();
   await cleanup();
   echarts.env.domSupported = domSupported;
 });
@@ -20,7 +23,9 @@ afterEach(async () => {
 function open(payload: CrystalBoxPayload, highlightedCell?: CardHighlightCell) {
   const view = render(<CrystalBoxCard payload={payload} highlightedCell={highlightedCell} />);
   const scrolled: [Element, ScrollToOptions][] = [];
-  Object.defineProperty(window.HTMLElement.prototype, "scrollTo", {
+  const { prototype } = window.HTMLElement;
+  restoreScrollTo = () => void Reflect.deleteProperty(prototype, "scrollTo");
+  Object.defineProperty(prototype, "scrollTo", {
     configurable: true,
     value(this: Element, options: ScrollToOptions) {
       scrolled.push([this, options]);

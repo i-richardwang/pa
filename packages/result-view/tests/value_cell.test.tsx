@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderHtml } from "./_dom.ts";
 import type { OutputColumn } from "@pa/kernel/protocol";
+import { formatMeasureValue, sharedDecimals } from "../src/compiler/format.ts";
 import { ValueCell } from "../src/components/ValueCell.tsx";
 
 const column: OutputColumn = {
@@ -27,4 +28,16 @@ test("缺失单元格与空值单元格同样以次要色显示占位符，且�
   const present = await renderHtml(<ValueCell cell={{ value: 0 }} column={column} />);
   expect(present).not.toContain("text-tertiary");
   expect(present).toContain(">0<");
+});
+
+test("同一列的数按最长的小数位补齐；整数列与比率不受影响", () => {
+  const column = (values: (number | null)[], quantity: "duration" | "rate" = "duration") => {
+    const decimals = sharedDecimals(values);
+    return values.map((value) => formatMeasureValue(value, { quantity }, decimals));
+  };
+  expect(column([39.89, 40.3, 39.9, 41, null])).toEqual(["39.89", "40.30", "39.90", "41.00", "—"]);
+  expect(column([40.5, 41])).toEqual(["40.5", "41.0"]);
+  expect(column([222, 1078])).toEqual(["222", "1,078"]);
+  expect(column([40.001, 41])).toEqual(["40", "41"]);
+  expect(column([0.0825, 0.09], "rate")).toEqual(["8.3%", "9.0%"]);
 });

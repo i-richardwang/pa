@@ -3,10 +3,11 @@ export type TokenPair = { readonly light: string; readonly dark: string };
 
 // 须与 tokens.css 中同名语义变量解析后的值一致（由 design_tokens.test.ts 校验）。
 export const UI_TOKENS: Record<string, TokenPair> = {
-  "chart-positive": { light: "#08795c", dark: "#54d5a4" },
-  "chart-negative": { light: "#c03850", dark: "#ff8595" },
+  // 涨与跌的方向色：系统不知道升高是好是坏，因此不用绿与红。
+  "chart-positive": { light: "#2563d9", dark: "#5c9eff" },
+  "chart-negative": { light: "#bd5510", dark: "#ea7a40" },
   "chart-reference": { light: "#687789", dark: "#a3b3ca" },
-  "chart-benchmark": { light: "#93600d", dark: "#edbd69" },
+  "chart-benchmark": { light: "#4c4c4c", dark: "#d1d1d1" },
   primary: { light: "#191919", dark: "#fafafb" },
   secondary: { light: "#767676", dark: "#9e9e9e" },
   tertiary: { light: "#aaaaaa", dark: "#767676" },
@@ -24,7 +25,7 @@ export const UI_TOKENS: Record<string, TokenPair> = {
   "surface-control": { light: "#ffffffcc", dark: "#ffffff0a" },
   "surface-control-hover": { light: "#00000005", dark: "#ffffff12" },
   "surface-elevated": { light: "#ffffff", dark: "#232323" },
-  "bg-popover": { light: "#ffffffbf", dark: "#272727bf" },
+  "bg-popover": { light: "#fffffffa", dark: "#272727fa" },
   "bg-modal": { light: "#ffffffcc", dark: "#1e1e1ebf" },
   "dimmer-color": { light: "#0a0a0a1a", dark: "#0e0e0e80" },
   "trans-2": { light: "#00000005", dark: "#ffffff08" },
@@ -38,6 +39,7 @@ export const UI_TOKENS: Record<string, TokenPair> = {
   "interactive-weak": { light: "#7eaff7", dark: "#1b66ba" },
   "interactive-base": { light: "#5695f1", dark: "#307edf" },
   "interactive-strong": { light: "#307edf", dark: "#5695f1" },
+  "on-interactive": { light: "#ffffff", dark: "#ffffff" },
   "blue-base": { light: "#438ae8", dark: "#438ae8" },
   "blue-weaker": { light: "#e9f1fe", dark: "#1b2936" },
   "blue-strong": { light: "#174d80", dark: "#bdd5fa" },
@@ -52,30 +54,28 @@ export const UI_TOKENS: Record<string, TokenPair> = {
   "shadow-color": { light: "rgba(25, 25, 25, 0.12)", dark: "rgba(0, 0, 0, 0.4)" },
 };
 
+// 顺序即可区分性：前四色两两可分，八色相邻可分（含红绿色觉异常），且都不低于 3:1。
 export const CHART_SERIES: readonly TokenPair[] = [
-  { light: "#3564cf", dark: "#80aaff" },
-  { light: "#098477", dark: "#53d0bf" },
-  { light: "#ad580c", dark: "#f9b468" },
-  { light: "#8252bb", dark: "#c4a3ff" },
-  { light: "#bf4167", dark: "#ff96b0" },
-  { light: "#127499", dark: "#70c8f2" },
-  { light: "#647822", dark: "#c0d574" },
-  { light: "#b34231", dark: "#ff9986" },
-  { light: "#5560a6", dark: "#a4aafa" },
-  { light: "#8e6371", dark: "#e9acc2" },
-  { light: "#377745", dark: "#8bd58f" },
-  { light: "#925122", dark: "#e4af83" },
+  { light: "#478df5", dark: "#5c9eff" },
+  { light: "#e07238", dark: "#ea7a40" },
+  { light: "#16a384", dark: "#37b696" },
+  { light: "#8552d3", dark: "#905fe1" },
+  { light: "#b58913", dark: "#c3972a" },
+  { light: "#e85d95", dark: "#f2669e" },
+  { light: "#099acf", dark: "#2eabe1" },
+  { light: "#3da454", dark: "#52b766" },
 ];
 export const CHART_CHROME = {
   axisText: UI_TOKENS.secondary,
+  labelText: UI_TOKENS.primary,
   reference: UI_TOKENS["chart-reference"],
-  gridLine: UI_TOKENS["trans-10"],
-  gridEdge: UI_TOKENS["trans-15"],
+  gridLine: { light: "#f1f1f1", dark: "#262626" },
+  baseLine: { light: "#dadada", dark: "#3d3d3d" },
   zeroLine: UI_TOKENS["gray-weak"],
   surface: UI_TOKENS["surface-primary"],
 
   pointerBand: { light: "rgba(0, 0, 0, 0.04)", dark: "rgba(255, 255, 255, 0.06)" },
-  pointerLine: UI_TOKENS.secondary,
+  pointerLine: UI_TOKENS["gray-weak"],
 
   blurred: { light: "#dedede", dark: "#4c4c4c" },
 } as const satisfies Record<string, TokenPair>;

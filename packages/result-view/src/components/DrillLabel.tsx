@@ -23,9 +23,10 @@ export function DrillLabel({
       className="group inline-flex cursor-pointer items-center gap-0.5 rounded-xs text-primary hover:text-interactive-base pa-focus"
     >
       <span>{label}</span>
+      {/* Hangs in the gutter: a name that stops answering must not move its column. */}
       <ChevronRight
         aria-hidden="true"
-        className="size-3 text-tertiary opacity-0 transition-opacity group-hover:opacity-100"
+        className="-mr-3.5 size-3 shrink-0 text-tertiary opacity-0 transition-opacity group-hover:opacity-100"
       />
     </button>
   );

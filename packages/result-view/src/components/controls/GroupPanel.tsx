@@ -1,50 +1,36 @@
 import { activeGroupBy } from "@pa/kernel/protocol";
-import { Check, Layers, Plus } from "lucide-react";
+import { Check, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { columnTitle } from "../../view_edit.ts";
-import {
-  ControlPopup,
-  menuItem,
-  PopupFooter,
-  primaryButton,
-  quietButton,
-} from "../control_kit.tsx";
-import type { EditControlProps } from "./control_props.ts";
+import { menuItem, PopupFooter, primaryButton, quietButton } from "../control_kit.tsx";
+import type { ControlProps, PanelProps } from "./control_props.ts";
 
 const MAX_GROUP_DIMENSIONS = 3;
 
-export function GroupControl({ payload, host, edit }: EditControlProps) {
-  const [open, setOpen] = useState(false);
+export const groupSummary = ({ payload, host }: ControlProps) =>
+  activeGroupBy(payload)
+    .map((key) => columnTitle(key, host.dimensions, payload.columns))
+    .join(" × ") || undefined;
+
+export function GroupPanel({ payload, host, edit, close }: PanelProps) {
   const current = useMemo(() => activeGroupBy(payload), [payload]);
   const [draft, setDraft] = useState<string[] | null>(null);
   const options = (host.dimensions ?? []).filter((d) => d.groupable);
-  const title = (key: string) => columnTitle(key, host.dimensions, payload.columns);
   const commit = (group_by: string[]) => {
-    setOpen(false);
+    close();
     edit({ group_by });
   };
   const stacking = draft !== null;
   // Crossed columns always show their order; a single one is marked by its name instead.
   const order = draft ?? (current.length > 1 ? current : []);
   return (
-    <ControlPopup
-      icon={<Layers />}
-      label="分组"
-      value={current.length ? current.map(title).join(" × ") : "整体"}
-      popupLabel="选择分组维度"
-      open={open}
-      onOpenChange={(next) => {
-        setDraft(null);
-        setOpen(next);
-      }}
-      disabled={host.busy}
-    >
-      <p className="px-2 pb-1.5 text-2xs text-tertiary">点名称立即切换，点右侧 + 可叠加交叉</p>
+    <>
+      <p className="px-2 pb-1.5 text-2xs text-secondary">点名称切换，点右侧 + 交叉分组</p>
       <button type="button" className={menuItem} onClick={() => commit([])}>
         整体（不分组）
-        {current.length === 0 && !stacking && <Check className="size-3.5 text-positive" />}
+        {current.length === 0 && !stacking && <Check className="size-3.5 text-blue-base" />}
       </button>
-      <div className="mt-1 max-h-56 space-y-0.5 overflow-y-auto border-trans-10 border-t pt-1">
+      <div className="mt-1 pa-fade-y max-h-56 space-y-0.5 overflow-y-auto border-trans-10 border-t pt-1">
         {options.map((option) => {
           const position = order.indexOf(option.key);
           const sole = !stacking && current.length === 1 && current[0] === option.key;
@@ -52,7 +38,7 @@ export function GroupControl({ payload, host, edit }: EditControlProps) {
             <div key={option.key} className="flex items-center gap-1 pr-1">
               <button type="button" className={menuItem} onClick={() => commit([option.key])}>
                 <span className="truncate">{option.title}</span>
-                {sole && <Check className="size-3.5 shrink-0 text-positive" />}
+                {sole && <Check className="size-3.5 shrink-0 text-blue-base" />}
               </button>
               <button
                 type="button"
@@ -65,7 +51,7 @@ export function GroupControl({ payload, host, edit }: EditControlProps) {
                     return base.length >= MAX_GROUP_DIMENSIONS ? base : [...base, option.key];
                   })
                 }
-                className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border border-trans-15 text-2xs text-secondary hover:text-primary aria-pressed:border-interactive-base aria-pressed:bg-interactive-base aria-pressed:text-surface-primary pa-focus"
+                className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border border-trans-15 text-2xs text-secondary hover:text-primary aria-pressed:border-interactive-base aria-pressed:bg-interactive-base aria-pressed:text-on-interactive pa-focus"
               >
                 {position >= 0 ? position + 1 : <Plus className="size-3" />}
               </button>
@@ -83,6 +69,6 @@ export function GroupControl({ payload, host, edit }: EditControlProps) {
           </button>
         </PopupFooter>
       )}
-    </ControlPopup>
+    </>
   );
 }

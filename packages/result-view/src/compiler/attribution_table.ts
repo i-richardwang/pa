@@ -18,12 +18,15 @@ interface AttributionRow {
   cells: string[];
 }
 
+/** `share` and `values` account for the figure; `working` is how it was arrived at. */
+export type AttributionColumnRole = "share" | "values" | "working";
+
 /** One dimension as a table: the figure its bars draw, then the columns that account for it. */
 export interface AttributionTable {
   figure: string;
   /** The figure is a difference, read by its sign. */
   signed: boolean;
-  columns: string[];
+  columns: { title: string; role: AttributionColumnRole }[];
   rows: AttributionRow[];
 }
 
@@ -48,15 +51,15 @@ export function attributionHeadline({
     : { total: current };
 }
 
-/** A dimension with the figure it ranks by, whose size alone matters. */
-export function dimensionLabel(
-  { title, signal }: Pick<ExplainedDimension, "title" | "signal">,
+/** Why a dimension stands where it does among the others, by the figure whose size ranks it. */
+export function dimensionSignal(
+  { signal }: Pick<ExplainedDimension, "signal">,
   quantity: QuantityKind | undefined,
-): string {
-  if (!signal) return title;
+): string | undefined {
+  if (!signal) return undefined;
   return signal.kind === "concentration"
-    ? `${title} · 集中度 ${percent(signal.value)}`
-    : `${title} · 分异 ${formatContribution(signal.value, quantity).text.replace(/^\+/, "")}`;
+    ? `集中度 ${percent(signal.value)}`
+    : `分组间差异 ${formatContribution(signal.value, quantity).text.replace(/^\+/, "")}`;
 }
 
 export function attributionTable(
@@ -68,17 +71,16 @@ export function attributionTable(
   const value = (v: Scalar | undefined) => formatMeasureValue(v, { quantity });
   const part = (v: number | undefined) =>
     v === undefined ? "—" : formatContribution(v, quantity).text;
-  const columns: { title: string; cell: (slice: AttributionSlice) => string }[] = [
-    ...(change && ratio
-      ? [
-          { title: "水平效应", cell: (s: AttributionSlice) => part(s.rate_effect) },
-          { title: "结构效应", cell: (s: AttributionSlice) => part(s.mix_effect) },
-        ]
-      : []),
+  const columns: {
+    title: string;
+    role: AttributionColumnRole;
+    cell: (slice: AttributionSlice) => string;
+  }[] = [
     ...(slices.some((s) => s.share !== null)
       ? [
           {
             title: change ? "占总变化" : "占总量",
+            role: "share" as const,
             cell: (s: AttributionSlice) => percent(s.share),
           },
         ]
@@ -87,16 +89,38 @@ export function attributionTable(
       ? [
           {
             title: "对照 → 当前",
+            role: "values" as const,
             cell: (s: AttributionSlice) => span(value(s.reference), value(s.current)),
           },
         ]
       : ratio
-        ? [{ title: "分组数值", cell: (s: AttributionSlice) => value(s.current) }]
+        ? [
+            {
+              title: "分组数值",
+              role: "values" as const,
+              cell: (s: AttributionSlice) => value(s.current),
+            },
+          ]
         : []),
+    ...(change && ratio
+      ? [
+          {
+            title: "水平效应",
+            role: "working" as const,
+            cell: (s: AttributionSlice) => part(s.rate_effect),
+          },
+          {
+            title: "结构效应",
+            role: "working" as const,
+            cell: (s: AttributionSlice) => part(s.mix_effect),
+          },
+        ]
+      : []),
     ...(ratio
       ? [
           {
             title: "权重",
+            role: "working" as const,
             cell: (s: AttributionSlice) =>
               change ? span(percent(s.reference_weight), percent(s.weight)) : percent(s.weight),
           },
@@ -115,7 +139,7 @@ export function attributionTable(
         ? "拉动幅度"
         : "分组数值",
     signed,
-    columns: columns.map((c) => c.title),
+    columns: columns.map(({ title, role }) => ({ title, role })),
     rows: slices.map((slice) => {
       const size = sizeOf(slice);
       const drawn =

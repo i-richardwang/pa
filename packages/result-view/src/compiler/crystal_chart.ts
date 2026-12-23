@@ -239,6 +239,7 @@ function plot(
   return {
     form: series.every((s) => s.mark === "bar") || !temporal ? "bar" : "line",
     layout: "cartesian",
+    ...(temporal && { temporal }),
     categories,
     series: all,
     axes: axesOf(drafts),
@@ -386,18 +387,21 @@ function compileGroupedTrend(
   return {
     categoryColumn: clockKey,
     ...trendGap(populated.size),
-    chart: plot(
-      payload,
-      clocks.map(clockCategory),
-      groups.map(({ label }, i) => ({
-        name: label,
-        column: active,
-        axis: 0,
-        mark: seriesMark("trend", active.quantity, 0),
-        rows: rows[i]!,
-      })),
-      true,
-    ),
+    chart: {
+      ...plot(
+        payload,
+        clocks.map(clockCategory),
+        groups.map(({ label }, i) => ({
+          name: label,
+          column: active,
+          axis: 0,
+          mark: seriesMark("trend", active.quantity, 0),
+          rows: rows[i]!,
+        })),
+        true,
+      ),
+      ...(!dim.ordered_values?.length && { ranked: true }),
+    },
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
     ...(crowded && {
@@ -587,6 +591,9 @@ export function compileCrystalMatrix(
   }
 
   if (colGroups.size < 2 || colGroups.size > MAX_MATRIX_COLUMNS) return null;
+  // Where the groups of one dimension each belong to a single group of the other, nothing crosses.
+  const nested = cells.size === colGroups.size || cells.size === rowGroups.size;
+  if (rowGroups.size > 1 && nested) return null;
 
   const columns = colDim.ordered_values?.length
     ? [...colGroups.values()].toSorted(byDeclared(colDim))

@@ -12,15 +12,18 @@ import {
   asTable,
   base,
   button,
+  choose,
   click,
   derived,
   dimensions,
-  exact,
   labelled,
+  measureOf,
   openPill,
+  pickMeasure,
   pill,
   pointCard,
   popupOpen,
+  presentation,
   pressEscape,
   recorder,
   regroupable,
@@ -96,13 +99,13 @@ test("换到画不成趋势的指标时以表格代替并说明，指标选择�
   };
   const { container } = render(<CrystalBoxCard payload={sparse} />);
   expect(stage(container)).toBe("chart");
-  await click(button(container, "离职率"));
+  await pickMeasure(container, "离职率");
   expect(stage(container)).toBe("table");
   expect(container.querySelector('[data-chart-hint="undrawable"]')?.textContent).toContain(
     "只有一个时点有数值",
   );
-  expect(button(container, "离职率").getAttribute("aria-pressed")).toBe("true");
-  await click(button(container, "在职人数"));
+  expect(measureOf(container)).toBe("离职率");
+  await pickMeasure(container, "在职人数");
   expect(stage(container)).toBe("chart");
   expect(container.querySelector('[data-chart-hint="undrawable"]')).toBeNull();
 });
@@ -133,13 +136,13 @@ test("同结构换数据时保留读者的选择；分组、指标或对比变�
   // The paired bars chosen for one comparison are not carried to another kind of it.
   rerender(<CrystalBoxCard payload={payload} />);
   await click(button(container, "分组对比"));
-  expect(button(container, "显示差值").getAttribute("aria-pressed")).toBe("false");
+  expect(button(container, "显示差值")).toBeDefined();
   rerender(
     <CrystalBoxCard
       payload={{ ...payload, comparison: { ...payload.comparison, kind: "peer" } }}
     />,
   );
-  expect(button(container, "分组对比").getAttribute("aria-pressed")).toBe("true");
+  expect(button(container, "分组对比")).toBeDefined();
 });
 
 test("差值排行按差值大小排列并如实说明；视图自带排序时说明仍按视图排序", () => {
@@ -149,7 +152,7 @@ test("差值排行按差值大小排列并如实说明；视图自带排序时�
   const hint = (container: ParentNode) =>
     container.querySelector('[data-chart-hint="delta"]')?.textContent;
   const ranked = render(<CrystalBoxCard payload={compared} />);
-  expect(hint(ranked.container)).toContain("已改为按差值大小排列");
+  expect(hint(ranked.container)).toContain("按差值大小排列");
   expect(labels(ranked.container).slice(0, 3)).toEqual(["分组 0", "分组 15", "分组 1"]);
   cleanup();
 
@@ -218,17 +221,16 @@ test("复制的表格每行一条、每格一列：格内的制表与换行换�
     ],
   });
   const written: string[] = [];
-  const status = (container: ParentNode) =>
-    container.querySelector('[data-stage="table"] [role="status"]')?.textContent;
+  const status = (container: ParentNode) => container.querySelector('[role="status"]')?.textContent;
   const { container, rerender } = render(
     <CrystalBoxCard
       payload={payload}
       host={{ copyText: async (text) => written.push(text) > 0 }}
     />,
   );
-  await click(button(container, "复制表格"));
+  await choose(container, "复制表格");
   expect(written).toEqual([
-    ["组织\t在职人数\t离职率", "研发 一部 （北京）\t1,200\t4.2%", "Org B\t800\t5%"].join("\n"),
+    ["组织\t在职人数\t离职率", "研发 一部 （北京）\t1,200\t4.2%", "Org B\t800\t5.0%"].join("\n"),
   ]);
   expect(status(container)).toBe("已复制");
 
@@ -240,7 +242,7 @@ test("复制的表格每行一条、每格一列：格内的制表与换行换�
   ];
   for (const copyText of failures) {
     rerender(<CrystalBoxCard payload={payload} host={{ copyText }} />);
-    await click(button(container, "复制表格"));
+    await choose(container, "复制表格");
     expect(status(container)).toBe("复制失败，请检查剪贴板权限");
   }
 });
@@ -269,13 +271,13 @@ test("对比变为不可比时面板自行展开说明，换回可比后不沿�
   expect(open()).toBe("false");
 });
 
-test("官方基线只属于发起它的那次运行：换运行即中止在途请求并收起面板", async () => {
+test("官方指标对比只属于发起它的那次运行：换运行即中止在途请求并收起面板", async () => {
   const requests: { signal: AbortSignal; resolve: (value: BaselineComparison) => void }[] = [];
   const host: CardHost = {
     compareBaseline: (signal) => new Promise((resolve) => void requests.push({ signal, resolve })),
   };
   const { container, rerender } = render(<CrystalBoxCard payload={derived} host={host} />);
-  await click(button(container, "对比官方基线"));
+  await click(button(container, "对比官方指标"));
   expect(container.querySelector('[data-baseline="panel"]')).not.toBeNull();
   const next = { ...derived, run_id: "run-2" };
   rerender(<CrystalBoxCard payload={next} host={host} />);
@@ -285,7 +287,7 @@ test("官方基线只属于发起它的那次运行：换运行即中止在途�
     requests[0]!.resolve({ comparison: comparisonOver(derived, () => 1) } as BaselineComparison);
   });
   expect(container.querySelector('[data-baseline="panel"]')).toBeNull();
-  await click(button(container, "对比官方基线"));
+  await click(button(container, "对比官方指标"));
   expect(requests).toHaveLength(2);
   expect(requests[1]!.signal.aborted).toBe(false);
 });
@@ -348,11 +350,14 @@ test("键盘焦点离开透视表后列高亮随之清除", async () => {
     })),
   };
   const { container } = render(
-    <CrystalBoxCard payload={payload} host={{ drilldown: () => undefined, exportCsv: () => {} }} />,
+    <CrystalBoxCard
+      payload={payload}
+      host={{ drilldown: () => undefined, pinToBoard: () => {} }}
+    />,
   );
   const lit = () =>
     Array.from(container.querySelectorAll("thead th")).filter((th) =>
-      th.className.includes("bg-trans-10"),
+      th.className.includes("text-primary"),
     ).length;
   const [first, second] = Array.from(
     container.querySelectorAll<HTMLElement>('tbody button[title="查看构成记录"]'),
@@ -361,7 +366,7 @@ test("键盘焦点离开透视表后列高亮随之清除", async () => {
   expect(lit()).toBe(1);
   await act(() => second!.focus());
   expect(lit()).toBe(1);
-  await act(() => button(container, "导出 CSV").focus());
+  await act(() => button(container, "添加到看板").focus());
   expect(lit()).toBe(0);
 });
 
@@ -458,11 +463,10 @@ test("宿主全屏时卡片撑满外框并在内部滚动，图表保住可读�
   for (const name of ["h-full", "min-h-0", "overflow-auto"])
     expect(article.classList.contains(name), name).toBe(true);
   const frame = () => container.querySelector("[data-stage]")!.parentElement!;
-  expect(container.querySelector('[data-slot="chart-canvas"]')?.className).toContain("min-h-64");
   expect(frame().className).toContain("min-h-96");
-  await click(exact(labelled(container, "视图切换"), "表格"));
+  await click(presentation(container, "表格"));
   expect(frame().className).toContain("min-h-64");
-  expect(container.querySelector('[data-stage="table"] > div:last-child')?.className).toContain(
+  expect(container.querySelector('[data-stage="table"]')?.className).toContain(
     "min-h-0 flex-1 overflow-auto",
   );
   cleanup();

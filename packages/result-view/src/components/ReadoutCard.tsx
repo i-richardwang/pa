@@ -1,14 +1,15 @@
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
 import { useId } from "react";
-import { chartMarkerClass, themedColor } from "../chart_config.ts";
+import { themedColor } from "../chart_config.ts";
 import { SIGN_TONE } from "../compiler/format.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
 import { IconButton } from "./IconButton.tsx";
+import { Marker } from "./Marker.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
 
 const COLUMN_TIERS = [
-  "min-w-[200px] max-w-[300px]",
+  "min-w-[172px] max-w-[300px]",
   "min-w-[400px] max-w-[500px]",
   "min-w-[600px] max-w-[700px]",
   "min-w-[800px] max-w-[900px]",
@@ -25,67 +26,44 @@ function columnCount(rows: number): number {
   return Math.min(COLUMN_TIERS.length, Math.max(1, Math.ceil(rows / ROWS_PER_COLUMN)));
 }
 
-// 圆点至少跨两行：第二行为空行，与 gap-y-0.5 一起把单行读数撑到 26px。
-function Marker({ color, sole }: { color?: string; sole: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={chartMarkerClass(sole ? "lead" : "row")}
-      style={{
-        gridRow: "span 2",
-        ...(color ? { backgroundColor: color } : {}),
-      }}
-    />
-  );
-}
-
-function ComparisonReading({ row }: { row: ReadoutRow }) {
-  const compared = row.compared!;
-  return (
-    <div className="grid grid-cols-[12px_1fr] gap-x-1.5 py-1 text-xs">
-      <Marker color={row.color} sole={false} />
-      <span className="truncate text-secondary">{row.name}</span>
-      <div className="col-start-2 mt-1 grid grid-cols-3 gap-3 text-right text-2xs tabular-nums">
-        <div className="whitespace-nowrap">
-          <span className="block text-secondary">当期</span>
-          {row.value}
-        </div>
-        <div className="whitespace-nowrap">
-          <span className="block text-secondary">对照</span>
-          {compared.reference}
-        </div>
-        <div
-          className={`whitespace-nowrap ${SIGN_TONE[compared.sign]}`}
-          data-delta-sign={compared.sign}
-        >
-          <span className="block text-secondary">差值</span>
-          {compared.diff}
-          {compared.change && <span className="ml-1">({compared.change})</span>}
-        </div>
-      </div>
-    </div>
-  );
-}
 function SoleRow({ row }: { row: ReadoutRow }) {
   return (
-    <div className="grid grid-cols-[12px_auto] gap-x-1.5 gap-y-0.5 py-1">
-      <Marker color={row.color} sole />
-      <span title={row.value} className="truncate font-book text-lg text-primary tabular-nums">
+    <div className="py-1">
+      <span
+        title={row.value}
+        className="block truncate font-medium text-lg text-primary leading-6 tabular-nums"
+      >
         {row.value}
       </span>
-      <span className="truncate text-tertiary text-xs">{row.name}</span>
+      <span className="block truncate text-secondary text-xs">{row.name}</span>
     </div>
   );
 }
 
+/** A series and its reading; a compared one says below what it is read against. */
 function SeriesRow({ row }: { row: ReadoutRow }) {
+  const { compared } = row;
   return (
-    <div className="grid grid-cols-[12px_1fr_min-content] grid-rows-1 gap-x-1.5 gap-y-0.5 py-1">
-      <Marker color={row.color} sole={false} />
-      <span className="truncate text-secondary text-xs">{row.name}</span>
-      <span title={row.value} className="truncate text-right text-primary text-xs tabular-nums">
+    <div className="grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-1.5 py-1 text-xs tabular-nums">
+      {row.color ? <Marker color={row.color} mark={row.mark ?? "bar"} /> : <span />}
+      <span className="truncate text-secondary">{row.name}</span>
+      <span title={row.value} className="truncate pl-3 text-right font-book text-primary">
         {row.value}
       </span>
+      {compared && (
+        <>
+          <span className="col-start-2 truncate text-2xs text-secondary">
+            对照 {compared.reference}
+          </span>
+          <span
+            className={`pl-3 text-right text-2xs ${SIGN_TONE[compared.sign]}`}
+            data-delta-sign={compared.sign}
+          >
+            {compared.diff}
+            {compared.change && `（${compared.change}）`}
+          </span>
+        </>
+      )}
     </div>
   );
 }
@@ -133,7 +111,7 @@ export function ReadoutCard({
     : "block";
   return (
     <div
-      className={`pa-popup-surface pa-popup-surface-card relative flex flex-col overflow-hidden ${COLUMN_TIERS[columns - 1]}`}
+      className={`pa-popup-surface pa-popup-surface-card relative flex max-h-full flex-col overflow-y-auto overflow-x-hidden ${COLUMN_TIERS[columns - 1]}`}
     >
       {pinned && onClose && (
         <div className="absolute top-1.5 right-1.5">
@@ -144,7 +122,7 @@ export function ReadoutCard({
       )}
       {model.header && (
         <div
-          className={`truncate px-4 pt-3 pb-0.5 text-primary text-xs ${
+          className={`truncate px-3.5 pt-2.5 text-2xs text-secondary ${
             pinned && onClose ? "pr-10" : ""
           }`.trim()}
         >
@@ -152,15 +130,9 @@ export function ReadoutCard({
         </div>
       )}
       <div className="flex flex-col divide-y-0.5 divide-trans-15">
-        <div className={`flex flex-col px-4 py-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
+        <div className={`flex flex-col px-3.5 pt-1 pb-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
           {rows.map(({ key, row, open }) => {
-            const body = row.compared ? (
-              <ComparisonReading row={row} />
-            ) : sole ? (
-              <SoleRow row={row} />
-            ) : (
-              <SeriesRow row={row} />
-            );
+            const body = sole && !row.compared ? <SoleRow row={row} /> : <SeriesRow row={row} />;
             if (!pinned) {
               return (
                 <div key={key} title={row.suppressed ? SUPPRESSED_TITLE : undefined}>
@@ -207,13 +179,13 @@ export function ReadoutCard({
           })}
         </div>
         {!pinned && onRowClick && model.rows.some((row) => row.point) && (
-          <p className="px-4 py-2 text-2xs text-secondary">点击固定读数后可查看明细</p>
+          <p className="px-3.5 py-2 text-2xs text-secondary">点击固定读数后可查看明细</p>
         )}
         {showHint && (
           <div
             id={hintId}
             data-slot="readout-hint"
-            className="flex items-center gap-1.5 px-4 py-2 text-2xs text-tertiary"
+            className="flex items-center gap-1.5 px-3.5 py-2 text-2xs text-secondary"
           >
             <ListIcon aria-hidden="true" className="size-3 shrink-0 text-tertiary" />
             点击系列查看构成记录

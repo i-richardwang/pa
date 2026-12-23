@@ -1,17 +1,23 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { CardPopup } from "./CardPopup.tsx";
 
-/** The one pill every card control and governance mark is drawn as. */
-export const pill =
-  "inline-flex h-6 max-w-full items-center gap-1 rounded-full border border-trans-10 px-2 text-2xs text-secondary [&_svg]:size-3 [&_svg]:shrink-0";
-export const pillButton = `${pill} cursor-pointer enabled:hover:bg-trans-5 disabled:cursor-default disabled:opacity-50 pa-focus`;
+/** What the card is set to, one condition at a time: quiet text that answers a pointer. */
+export const chip =
+  "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
+export const chipButton = `${chip} cursor-pointer enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 pa-focus`;
+/** Marks a condition the reader can change; one that is only stated goes without. */
+export const conditionFrame =
+  "border border-trans-10 bg-surface-control shadow-control hover:border-trans-15 dark:border-trans-5 dark:hover:border-trans-10";
+/** A short word about the text it stands beside. */
+export const tag =
+  "inline-flex h-[18px] max-w-full shrink-0 items-center rounded-sm bg-trans-5 px-1.5 text-2xs text-secondary";
 export const menuItem =
   "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-primary hover:bg-trans-5 disabled:cursor-default disabled:opacity-45 pa-focus";
 export const field =
   "w-full min-w-0 rounded-md border border-trans-10 bg-surface-primary px-2 py-1.5 text-xs text-primary placeholder:text-tertiary pa-focus aria-invalid:border-negative";
 export const primaryButton =
-  "cursor-pointer rounded-md bg-interactive-base px-2.5 py-1 font-book text-2xs text-surface-primary disabled:cursor-default disabled:opacity-50 pa-focus";
+  "cursor-pointer rounded-md bg-surface-inverse px-2.5 py-1 font-book text-2xs text-inverse transition-opacity enabled:hover:opacity-85 disabled:cursor-default disabled:bg-trans-5 disabled:text-trans-25 pa-focus";
 export const quietButton =
   "cursor-pointer rounded-md px-1.5 py-1 text-2xs text-secondary hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
 
@@ -36,34 +42,45 @@ export function SearchField({
       placeholder={placeholder}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className={className}
+      className={`${className} [&::-webkit-search-cancel-button]:appearance-none`}
     />
   );
 }
 
-/** A pill that opens a popup: icon, what it controls, and the value it currently holds. */
+/** Stands in for the rows of a list that has none to show, and says which kind of none it is. */
+export function ListNote({ children }: { children: ReactNode }) {
+  return <p className="py-3 text-center text-2xs text-secondary">{children}</p>;
+}
+
+/** A chip that opens a popup: icon, what it controls, and the value it currently holds. */
 export function ControlPopup({
   icon,
   label,
+  hideLabel,
   value,
   popupLabel,
   open,
   onOpenChange,
   disabled,
   wide,
+  plain = false,
   children,
 }: {
   icon?: ReactNode;
   label: string;
+  /** The value speaks for itself: the label is left to screen readers, always or where room is short. */
+  hideLabel?: boolean | "narrow";
   value?: string;
   popupLabel: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   disabled?: boolean;
   wide?: boolean;
+  /** Without the frame of a condition: what it opens sets none yet, or stands in a frame already. */
+  plain?: boolean;
   children: ReactNode;
 }) {
-  // A pill disabled with its popup open closes it for good, not just until it is enabled again.
+  // A chip disabled with its popup open closes it for good, not just until it is enabled again.
   const close = useRef(onOpenChange);
   close.current = onOpenChange;
   useEffect(() => {
@@ -75,14 +92,23 @@ export function ControlPopup({
       onOpenChange={onOpenChange}
       disabled={disabled}
       wide={wide}
-      className={pillButton}
+      className={plain ? chipButton : `${chipButton} ${conditionFrame}`}
       label={popupLabel}
       trigger={
         <>
           {icon}
-          <span>{label}</span>
+          <span
+            className={
+              hideLabel === "narrow"
+                ? "sr-only @3xl:not-sr-only @3xl:truncate"
+                : hideLabel
+                  ? "sr-only"
+                  : "truncate"
+            }
+          >
+            {label}
+          </span>
           {value && <span className="truncate text-primary tabular-nums">{value}</span>}
-          <ChevronDown className={`transition-transform ${open ? "rotate-180" : ""}`} />
         </>
       }
     >
@@ -99,7 +125,7 @@ export function Segmented<T extends string>({
 }: {
   label: string;
   value: T;
-  options: readonly { value: T; label: string }[];
+  options: readonly { value: T; label: string; title?: string }[];
   onChange: (value: T) => void;
 }) {
   return (
@@ -109,8 +135,9 @@ export function Segmented<T extends string>({
           key={option.value}
           type="button"
           aria-pressed={option.value === value}
+          title={option.title}
           onClick={() => onChange(option.value)}
-          className="cursor-pointer rounded-md border border-trans-10 px-2 py-1 text-2xs text-secondary hover:bg-trans-5 aria-pressed:border-trans-20 aria-pressed:bg-surface-secondary aria-pressed:font-book aria-pressed:text-primary pa-focus"
+          className="cursor-pointer rounded-md px-2 py-1 text-secondary text-xs hover:text-primary aria-pressed:bg-trans-5 aria-pressed:font-book aria-pressed:text-primary pa-focus"
         >
           {option.label}
         </button>
@@ -125,7 +152,7 @@ function CheckBox({ checked }: { checked: boolean }) {
       aria-hidden="true"
       className={`grid size-3.5 shrink-0 place-items-center rounded-xs border ${
         checked
-          ? "border-interactive-base bg-interactive-base text-surface-primary"
+          ? "border-interactive-base bg-interactive-base text-on-interactive"
           : "border-trans-20"
       }`}
     >

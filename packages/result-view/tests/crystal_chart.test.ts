@@ -245,6 +245,14 @@ test("compileCrystalChart sorts multi-clock series legends by ordered_values", (
     compiled.chart.series.map((s) => s.name),
     ["初级", "高级"],
   );
+  assert.equal(compiled.chart.ranked, undefined);
+
+  const [clock, level, measure] = payload.columns;
+  const unordered = compileCrystalChart({
+    ...payload,
+    columns: [clock!, { ...level!, ordered_values: undefined }, measure!],
+  });
+  assert.equal(unordered?.chart.ranked, true);
 });
 
 test("compileCrystalChart defaults to primary_measure when multiple measures exist", () => {
@@ -605,10 +613,33 @@ test("compileCrystalMatrix pivots 2D cross-tab respecting ordered_values and pre
   assert.equal(sorted?.rows[0]?.cells[2]?.rowIndex, 0);
 });
 
+test("一个维度从属于另一个时没有交叉可看，不画矩阵；只剩一个上级分组时仍可并排比较", () => {
+  const dimension = { role: "dimension", scalar: "string", suppressible: false } as const;
+  const cell = (org: string, dept: string, people: number) => ({
+    org: { value: org },
+    dept: { value: dept },
+    people: { value: people },
+  });
+  const rows = [cell("研发", "平台", 3), cell("研发", "算法", 2), cell("运营", "客服", 1)];
+  const matrixOf = (shown: typeof rows, order: ("org" | "dept")[] = ["org", "dept"]) =>
+    compileCrystalMatrix(
+      basePayload({
+        columns: [
+          ...order.map((key) => ({ ...dimension, key, title: key })),
+          { key: "people", title: "人数", role: "measure", scalar: "number", suppressible: false },
+        ],
+        rows: shown,
+      }),
+    );
+  assert.equal(matrixOf(rows), null);
+  assert.equal(matrixOf(rows, ["dept", "org"]), null);
+  assert.equal(matrixOf(rows.slice(0, 2))?.rows.length, 1);
+  assert.equal(matrixOf([...rows, cell("运营", "平台", 1)])?.rows.length, 2);
+});
+
 test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时保留行序和下钻索引", () => {
   const rows = ["B", "C", "A"].map((value, i) => ({
     org: { value },
-    band: { value: ["低", "高", "低"][i]! },
     people: { value: i + 1 },
     hires: { value: [3, 1, 2][i]! },
   }));
@@ -639,7 +670,10 @@ test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时�
         view_spec: sortedView(column, direction),
       });
       const chart = compileCrystalChart(payload)!.chart;
-      const matrix = compileCrystalMatrix({ ...payload, columns: matrixColumns })!;
+      const crossed = sorted.flatMap((row) =>
+        ["低", "高"].map((value) => ({ ...row, band: { value } })),
+      );
+      const matrix = compileCrystalMatrix({ ...payload, columns: matrixColumns, rows: crossed })!;
       const labels = sorted.map((r) => r.org.value);
       assert.deepEqual(labelsOf(chart), labels);
       assert.deepEqual(
@@ -647,8 +681,12 @@ test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时�
         labels,
       );
       assert.deepEqual(
-        matrix.rows.map((r) => r.cells.find((c) => c.cell)?.rowIndex),
-        [0, 1, 2],
+        matrix.rows.map((r) => r.cells.map((c) => c.rowIndex)),
+        [
+          [0, 1],
+          [2, 3],
+          [4, 5],
+        ],
       );
       assert.deepEqual(
         chart.records?.points[0]?.map((p) => p?.row),

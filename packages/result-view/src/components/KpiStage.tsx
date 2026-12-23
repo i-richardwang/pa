@@ -1,16 +1,42 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { LockKeyhole } from "lucide-react";
+import type { CSSProperties } from "react";
 import { comparisonLookup } from "../compiler/crystal_chart.ts";
 import {
+  cellText,
+  dotted,
   formatMeasureDelta,
   formatMeasureValue,
   HIDDEN_LABEL,
   SIGN_TONE,
   signOf,
 } from "../compiler/format.ts";
+import { periodText } from "../compiler/period.ts";
 import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
-import { ValueCell, drillCell } from "./ValueCell.tsx";
+import { ValueCell, drillCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
+
+/** A figure held back says so in words: at the size of a figure a dash would read as one. */
+function HiddenFigure() {
+  return (
+    <span
+      data-suppressed="true"
+      title={SUPPRESSED_TITLE}
+      className="inline-flex items-center gap-1.5 font-normal text-lg text-secondary tracking-normal"
+    >
+      <LockKeyhole className="size-4" />
+      {HIDDEN_LABEL}
+    </span>
+  );
+}
+
+/** Upper bound of a figure's width in em, for the medium weight with tabular digits. */
+const figureWidth = (text: string) =>
+  [...text].reduce(
+    (sum, char) => sum + (/[.,\s]/.test(char) ? 0.32 : char === "%" || char > "\u2e80" ? 1 : 0.66),
+    0,
+  );
 
 export function KpiStage({
   payload,
@@ -38,70 +64,120 @@ export function KpiStage({
   const group = payload.columns.filter(
     (c) => c.role === "dimension" || (payload.rows.length > 1 && c.role === "clock"),
   );
+  const count = payload.rows.length * measures.length;
+  const sole = count === 1;
+  const size = sole
+    ? "text-[length:min(var(--text-4xl),var(--pa-figure-fit))]"
+    : count <= 4 && !compact
+      ? "text-[length:min(var(--text-3xl),var(--pa-figure-fit))]"
+      : "text-[length:min(var(--text-2xl),var(--pa-figure-fit))]";
+  // A figure cut short reads as another figure, so all of them shrink together until the widest
+  // fits its column. Text wraps instead.
+  const widest = Math.max(
+    1,
+    ...payload.rows.flatMap((row) =>
+      measures.map((c) =>
+        typeof row[c.key]?.value === "number" ? figureWidth(cellText(row[c.key], c)) : 0,
+      ),
+    ),
+  );
+  const fit = { "--pa-figure-fit": `${(100 / widest).toFixed(2)}cqi` } as CSSProperties;
+  // Several measures of a group stand under its name, so no label is cut short at the measure.
+  const headed = group.length > 0 && measures.length > 1;
+  // Figures start under the title and leave the rest of a tall frame below them, as a list does;
+  // full screen has nothing beside them, so a lone one takes the middle.
+  const grid = `grid ${
+    sole
+      ? fill && !compact
+        ? "content-center text-center"
+        : "content-start"
+      : compact
+        ? "content-start grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-x-4 gap-y-3"
+        : "content-start grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-6 gap-y-5"
+  }`;
+  const groupOf = (row: CrystalBoxPayload["rows"][number]) =>
+    group.map((c) => cellText(row[c.key], c)).join(" · ");
+  // Several figures in a tile keep the change beside the figure, which leaves room for more rows.
+  const beside = compact && !sole;
+  const figures = (row: CrystalBoxPayload["rows"][number], rowIndex: number) =>
+    measures.map((column) => {
+      const cell = row[column.key];
+      const entry = lookup(row, column.key);
+      const delta = entry && formatMeasureDelta(entry);
+      // The relative change stands in only where it reads in the difference's direction.
+      const relative = delta?.change && signOf(delta.change) === delta.sign;
+      const change = entry && delta && (
+        <span title={delta.diff} className={`mr-1 font-book ${SIGN_TONE[delta.sign]}`}>
+          {relative ? delta.change : delta.diff}
+        </span>
+      );
+      const name = dotted([groupOf(row), column.title].filter(Boolean));
+      const lit =
+        highlightedCell?.col_key === column.key && (highlightedCell.row_index ?? 0) === rowIndex;
+      return (
+        <div
+          key={JSON.stringify([rowIndex, column.key])}
+          ref={lit ? revealed : undefined}
+          data-highlighted-cell={lit || undefined}
+          className={`@container relative min-w-0 ${lit ? `${REVEALED} rounded-lg bg-blue-weaker/60 p-2 ring-1 ring-interactive-base/60 ring-inset` : ""}`}
+        >
+          {/* A lone figure under a title of the same name goes without a second one. */}
+          <p
+            className={
+              sole && payload.title.includes(name) ? "sr-only" : "truncate text-secondary text-xs"
+            }
+            title={name}
+          >
+            {headed ? column.title : name}
+          </p>
+          <div
+            className={`mt-0.5 font-medium leading-tight tracking-tight tabular-nums ${size} ${beside ? "flex flex-wrap items-baseline gap-x-2" : ""}`}
+            style={fit}
+          >
+            {cell?.suppressed ? (
+              <HiddenFigure />
+            ) : (
+              <ValueCell
+                column={column}
+                cell={cell}
+                onDrill={onDrill ? () => onDrill(drillCell(row, payload)) : undefined}
+              />
+            )}
+            {beside && change && <span className="text-xs tracking-normal">{change}</span>}
+          </div>
+          {change && (
+            <p className={`text-secondary text-xs tabular-nums ${beside ? "" : "mt-1"}`}>
+              {!beside && change}
+              {/* A narrow column breaks before what the figure is held against, not inside it. */}
+              <span className="inline-block">
+                较{" "}
+                {periodText(
+                  (shifted && entry.reference_clock_label) ||
+                    payload.comparison?.reference_label ||
+                    "对照",
+                )}{" "}
+                的 {formatMeasureValue(entry.reference_value, column)}
+              </span>
+            </p>
+          )}
+        </div>
+      );
+    });
+  if (headed)
+    return (
+      <div data-stage="kpi" className={`pa-fade-both space-y-5 py-1 ${scrollPane(fill)}`}>
+        {payload.rows.map((row, rowIndex) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 行的次序就是它在这次结果里的身份，分组名可能重复
+          <section key={rowIndex} data-group={groupOf(row)}>
+            <h3 className="mb-2 truncate font-book text-primary text-xs">{groupOf(row)}</h3>
+            <div className={grid}>{figures(row, rowIndex)}</div>
+          </section>
+        ))}
+      </div>
+    );
   return (
-    <div
-      data-stage="kpi"
-      className={`grid content-start grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3 ${scrollPane(fill)}`}
-    >
-      {payload.rows.flatMap((row, rowIndex) =>
-        measures.map((column) => {
-          const cell = row[column.key];
-          const entry = lookup(row, column.key);
-          const delta = entry && formatMeasureDelta(entry);
-          // The badge shows the relative change only where it reads in the difference's direction.
-          const relative =
-            entry?.quantity !== "rate" && delta?.change && signOf(delta.change) === delta.sign;
-          const label = group.map((c) =>
-            row[c.key]?.suppressed ? HIDDEN_LABEL : formatMeasureValue(row[c.key]?.value, c),
-          );
-          const lit =
-            highlightedCell?.col_key === column.key &&
-            (highlightedCell.row_index ?? 0) === rowIndex;
-          return (
-            <div
-              key={JSON.stringify([rowIndex, ...label, column.key])}
-              ref={lit ? revealed : undefined}
-              data-highlighted-cell={lit || undefined}
-              className={`group relative min-w-0 py-2 ${lit ? `${REVEALED} rounded-lg bg-blue-weaker/60 px-2 ring-1 ring-interactive-base/60 ring-inset` : ""}`}
-            >
-              <div className="flex flex-wrap justify-between gap-1 text-secondary text-xs">
-                <span>{[...label, column.title].join(" · ")}</span>
-                {onDrill && cell?.value != null && !cell.suppressed && (
-                  <button
-                    type="button"
-                    className="cursor-pointer rounded-sm text-2xs opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100 pa-focus"
-                    onClick={() => onDrill(drillCell(row, payload))}
-                  >
-                    查看明细 ↗
-                  </button>
-                )}
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                <div
-                  className={`font-medium tabular-nums tracking-tight ${compact ? "text-3xl" : "text-4xl"}`}
-                >
-                  <ValueCell column={column} cell={cell} />
-                </div>
-                {entry && delta && (
-                  <span
-                    title={delta.diff}
-                    className={`rounded-md bg-trans-5 px-1.5 py-0.5 font-medium text-xs tabular-nums ${delta.sign === 0 ? "text-secondary" : SIGN_TONE[delta.sign]}`}
-                  >
-                    {relative ? delta.change : delta.diff}
-                  </span>
-                )}
-              </div>
-              {entry && (
-                <div className="mt-1 text-secondary text-xs tabular-nums">
-                  对照 ·{" "}
-                  {(shifted && entry.reference_clock_label) || payload.comparison?.reference_label}{" "}
-                  {formatMeasureValue(entry.reference_value, column)}
-                </div>
-              )}
-            </div>
-          );
-        }),
-      )}
+    <div data-stage="kpi" className={`pa-fade-both ${grid} py-1 ${scrollPane(fill)}`}>
+      {payload.rows.flatMap(figures)}
     </div>
   );
 }

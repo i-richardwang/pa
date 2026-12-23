@@ -1,138 +1,220 @@
-import {
-  type AttributionConservation,
-  type AttributionDimension,
-  type AttributionMode,
-  type AttributionPayload,
-  CONSERVATION_LABEL,
-  type ExplainedDimension,
-  ORTHOGONAL_DIMENSIONS_NOTE,
+import type {
+  AttributionConservation,
+  AttributionDimension,
+  AttributionMode,
+  AttributionPayload,
+  ExplainedDimension,
 } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
-import { useState } from "react";
-import { RANK_ROW } from "../chart_config.ts";
+import { useId, useState } from "react";
 import {
+  type AttributionColumnRole,
   type AttributionTable,
   attributionHeadline,
   attributionTable,
-  dimensionLabel,
+  dimensionSignal,
 } from "../compiler/attribution_table.ts";
 import { SIGN_TONE } from "../compiler/format.ts";
-import { pill, Segmented } from "./control_kit.tsx";
+import { periodText } from "../compiler/period.ts";
+import { Segmented, tag } from "./control_kit.tsx";
+import { DisclosureButton } from "./Disclosure.tsx";
+import { DivergingBar } from "./DivergingBar.tsx";
+import { MeasurePicker } from "./MeasurePicker.tsx";
+import { PanelError } from "./PanelError.tsx";
 
-/** How the figures of a dimension are to be read. */
-const READING: Record<AttributionMode, Record<AttributionConservation, string>> = {
+/** How the figures of a dimension are to be read, and for a rate how they come about. */
+const READING: Record<
+  AttributionMode,
+  Record<AttributionConservation, { reading: string; working?: string }>
+> = {
   change: {
-    additive: "各分组的贡献之和等于总变化。",
-    ratio_bennet:
-      "贡献 = 水平效应（分组自身比率的变化）+ 结构效应（分组权重的变化），各分组之和等于总变化。",
-    non_partitioning: "各分组的数值不能相加成总量，这里只并列各自的变化。",
+    additive: { reading: "各分组的贡献相加，等于总变化。" },
+    ratio_bennet: {
+      reading: "贡献是这个分组把整体拉高或拉低了多少，相加等于总变化。",
+      working:
+        "贡献 = 水平效应 + 结构效应。水平效应来自分组自身比率的变化，结构效应来自分组权重的变化。",
+    },
+    non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的变化。" },
   },
   structure: {
-    additive: "各分组的数值之和等于总量。",
-    ratio_bennet:
-      "拉动幅度 = 权重 ×（分组比率 − 整体比率），表示分组把整体拉高或拉低多少，各分组正负相抵。",
-    non_partitioning: "各分组的数值不能相加成总量，这里只并列各自的数值。",
+    additive: { reading: "各分组相加，等于总量。" },
+    ratio_bennet: {
+      reading: "拉动幅度是这个分组把整体拉高或拉低了多少，各分组正负相抵。",
+      working: "拉动幅度 = 权重 ×（分组比率 − 整体比率）。",
+    },
+    non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的数值。" },
   },
 };
 const SLICE_BADGE = { new: "新增", vanished: "消失" } as const;
+const BAR = 10;
+/** Beyond the figure and its bar; more than these need the wider of the two stacking widths. */
+const MANY_COLUMNS = 3;
 
-function ContributionRows({ title, table }: { title: string; table: AttributionTable }) {
+/**
+ * A panel too narrow for its columns sets a row in two lines, the name over its bar and the figure
+ * over its share, and keeps the other columns for a third line that is asked for. No column is ever
+ * cut off: with the working open there are more of them, and the lines stack sooner. The rows share
+ * the columns of the table, so that all bars start from one line.
+ */
+const NARROW = {
+  table: "pa-stacked:grid pa-stacked:grid-cols-[minmax(0,1fr)_auto] pa-stacked:gap-x-4",
+  body: "pa-stacked:contents",
+  row: "pa-stacked:col-span-2 pa-stacked:grid pa-stacked:grid-cols-subgrid",
+  name: "pa-stacked:col-start-1 pa-stacked:row-start-1 pa-stacked:w-auto pa-stacked:pr-0",
+  bar: "pa-stacked:col-start-1 pa-stacked:row-start-2 pa-stacked:min-w-0 pa-stacked:self-center",
+  figure: "pa-stacked:col-start-2 pa-stacked:row-start-1 pa-stacked:pl-0",
+  share: "pa-stacked:col-start-2 pa-stacked:row-start-2 pa-stacked:pl-0",
+  others: "pa-stacked:col-span-2 pa-stacked:row-start-3 hidden pa-stacked:block",
+} as const;
+
+function columnClass(role: AttributionColumnRole, open: boolean): string {
+  if (role === "share") return NARROW.share;
+  return role === "working" && !open ? "hidden" : "pa-stacked:hidden";
+}
+
+function ContributionRows({
+  title,
+  table,
+  open,
+}: {
+  title: string;
+  table: AttributionTable;
+  /** The columns behind the figure are asked for. */
+  open: boolean;
+}) {
   const { figure, signed, columns, rows } = table;
   const sizes = rows.map((r) => r.size ?? 0);
   const extent = Math.max(...sizes.map(Math.abs)) || 1;
-  const diverging = signed || sizes.some((v) => v < 0);
-  const origin = diverging ? 50 : 0;
-  const number = "whitespace-nowrap pl-3 text-right";
+  const diverging = sizes.some((v) => v < 0);
+  const number = "whitespace-nowrap pl-4 text-right";
+  const others = columns.flatMap(({ role }, i) => (role === "share" ? [] : [i]));
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full table-auto tabular-nums">
-        <thead className="text-secondary">
-          <tr>
-            <th className="whitespace-nowrap pb-1.5 text-left font-normal">{title}</th>
-            <th />
-            <th className={`pb-1.5 font-normal ${number}`}>{figure}</th>
-            {columns.map((column) => (
-              <th key={column} className={`pb-1.5 font-normal ${number}`}>
-                {column}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ key, label, status, size, figure: text, sign, cells }) => {
-            const length = (Math.abs(size ?? 0) / extent) * (100 - origin);
-            const negative = (size ?? 0) < 0;
-            return (
-              <tr key={key} data-slice={label} className="border-trans-10 border-t">
-                <td className="w-1 py-1.5 pr-3">
-                  <span className="flex items-center gap-1.5">
-                    <span className="max-w-[min(25vw,10rem)] truncate" title={label}>
-                      {label}
-                    </span>
-                    {status !== "active" && (
-                      <span data-slice-status={status} className={`${pill} h-5 shrink-0 px-1.5`}>
-                        {SLICE_BADGE[status]}
-                      </span>
-                    )}
+    <table
+      data-columns={open && columns.length > MANY_COLUMNS ? "many" : undefined}
+      className={`w-full table-auto tabular-nums ${NARROW.table}`}
+    >
+      <thead className={`text-secondary ${NARROW.body}`}>
+        <tr className={NARROW.row}>
+          <th className={`whitespace-nowrap pb-1 text-left font-normal ${NARROW.name}`}>
+            <span className="block truncate">{title}</span>
+          </th>
+          <th className="pa-stacked:hidden" />
+          <th className={`pb-1 font-normal pa-stacked:pb-0 ${number} ${NARROW.figure}`}>
+            {figure}
+          </th>
+          {columns.map((column) => (
+            <th
+              key={column.title}
+              data-column={column.role}
+              className={`pb-1 font-normal ${number} ${columnClass(column.role, open)}`}
+            >
+              {column.title}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody className={NARROW.body}>
+        {rows.map(({ key, label, status, size, figure: text, sign, cells }) => (
+          <tr
+            key={key}
+            data-slice={label}
+            className={`hover:bg-trans-2 pa-stacked:py-1.5 ${NARROW.row}`}
+          >
+            <td className={`w-1 py-2 pr-4 pa-stacked:py-0 ${NARROW.name}`}>
+              <span className="flex w-max items-center gap-1.5 pa-stacked:w-auto">
+                <span
+                  className="max-w-[clamp(10rem,28cqw,20rem)] truncate pa-stacked:max-w-none"
+                  title={label}
+                >
+                  {label}
+                </span>
+                {status !== "active" && (
+                  <span data-slice-status={status} className={tag}>
+                    {SLICE_BADGE[status]}
                   </span>
-                </td>
-                <td aria-hidden="true" className="relative w-full min-w-20">
-                  {diverging && (
-                    <span className="absolute inset-y-0 left-1/2 z-1 border-gray-weak border-l" />
-                  )}
-                  {length > 0 && (
-                    <span
-                      data-bar={negative ? "negative" : "positive"}
-                      className={`absolute top-1/2 -translate-y-1/2 ${
-                        negative
-                          ? "bg-chart-negative"
-                          : signed
-                            ? "bg-chart-positive"
-                            : "bg-blue-base"
-                      }`}
-                      style={{
-                        borderRadius: RANK_ROW.radius,
-                        height: RANK_ROW.bar,
-                        left: `${negative ? origin - length : origin}%`,
-                        width: `${length}%`,
-                      }}
-                    />
-                  )}
-                </td>
-                <td className={`font-book ${number} ${signed ? SIGN_TONE[sign] : "text-primary"}`}>
-                  {text}
-                </td>
-                {cells.map((cell, i) => (
-                  <td key={columns[i]} className={`text-secondary ${number}`}>
-                    {cell}
-                  </td>
+                )}
+              </span>
+            </td>
+            <td aria-hidden="true" className={`w-full min-w-20 ${NARROW.bar}`}>
+              <DivergingBar
+                value={size ?? 0}
+                extent={extent}
+                diverging={diverging}
+                color={
+                  signed || (size ?? 0) < 0
+                    ? `var(--chart-${(size ?? 0) < 0 ? "negative" : "positive"})`
+                    : "var(--blue-base)"
+                }
+                thickness={BAR}
+              />
+            </td>
+            <td
+              className={`font-book ${number} ${NARROW.figure} ${signed ? SIGN_TONE[sign] : "text-primary"}`}
+            >
+              {text}
+            </td>
+            {cells.map((cell, i) => (
+              <td
+                key={columns[i]!.title}
+                className={`text-secondary ${number} ${columnClass(columns[i]!.role, open)}`}
+              >
+                {cell}
+              </td>
+            ))}
+            {open && others.length > 0 && (
+              <td data-line="others" className={`pt-0.5 text-2xs text-secondary ${NARROW.others}`}>
+                {others.map((i) => (
+                  <span key={columns[i]!.title} className="mr-3 inline-block">
+                    {columns[i]!.title} {cells[i]}
+                  </span>
                 ))}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+              </td>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
 function Breakdown({
   attribution,
   dimension,
+  several,
 }: {
   attribution: AttributionPayload;
   dimension: ExplainedDimension;
+  /** Whether other dimensions break down the same figure. */
+  several: boolean;
 }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
   const { conservation, slices, total_slices, truncated } = dimension;
+  const { reading, working } = READING[attribution.mode][conservation];
+  const table = attributionTable(attribution, dimension);
+  // Without a working to explain, only a narrow panel has columns left to ask for.
+  const values = table.columns.some(({ role }) => role === "values");
   return (
     <>
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary">
-        <span data-conservation={conservation} className={`${pill} text-primary`}>
-          {CONSERVATION_LABEL[conservation]}
-        </span>
-        {READING[attribution.mode][conservation]}
+      <p
+        data-conservation={conservation}
+        className="flex flex-wrap items-center gap-x-2 text-secondary leading-5"
+      >
+        {reading}
+        {attribution.measure.quantity === "rate" && <span>pp 即百分点。</span>}
+        {several && <span data-note="orthogonal">不同维度之间不能相加。</span>}
+        {(working || values) && (
+          <span className={working ? undefined : "hidden pa-stacked:inline"}>
+            <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
+              {working ? "怎么算的" : attribution.mode === "change" ? "两期数值" : "分组数值"}
+            </DisclosureButton>
+          </span>
+        )}
       </p>
-      <ContributionRows title={dimension.title} table={attributionTable(attribution, dimension)} />
+      <div id={id} className="space-y-2.5">
+        {working && open && <p className="text-secondary">{working}</p>}
+        <ContributionRows title={dimension.title} table={table} open={open} />
+      </div>
       {truncated && (
         <p className="text-secondary">
           按大小列出前 {slices.length} 项，共 {total_slices} 项
@@ -197,9 +279,13 @@ export function AttributionPanel({
   const dimension = explained.find((d) => d.key === chosen) ?? explained[0];
   const { total, change } = attributionHeadline(attribution);
   return (
-    <div className="flex min-w-0 flex-col gap-2.5 text-xs">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="text-secondary">{measure.title}</span>
+    <div className="@container flex min-w-0 flex-col gap-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+        {onMeasure && measures.length > 1 ? (
+          <MeasurePicker options={measures} active={measure} onChange={onMeasure} />
+        ) : (
+          <span className="text-secondary">{measure.title}</span>
+        )}
         <strong className="font-medium text-base text-primary tabular-nums">{total}</strong>
         {change && (
           <strong className={`font-medium text-base tabular-nums ${SIGN_TONE[change.sign]}`}>
@@ -207,30 +293,30 @@ export function AttributionPanel({
           </strong>
         )}
         <span className="text-secondary">
-          {reference_label ? `${reference_label} → ${current_label}` : current_label}
+          {reference_label
+            ? `${periodText(reference_label)} → ${periodText(current_label)}`
+            : periodText(current_label)}
         </span>
       </div>
-      {onMeasure && measures.length > 1 && (
-        <Segmented
-          label="归因指标"
-          value={measure.key}
-          options={measures.map(({ key, title }) => ({ value: key, label: title }))}
-          onChange={onMeasure}
-        />
-      )}
-      <p className="text-secondary">{ORTHOGONAL_DIMENSIONS_NOTE}</p>
       {dimension ? (
         <>
-          <Segmented
-            label="分解维度，按分异或集中程度排序"
-            value={dimension.key}
-            options={explained.map((d) => ({
-              value: d.key,
-              label: dimensionLabel(d, measure.quantity),
-            }))}
-            onChange={setChosen}
+          {explained.length > 1 && (
+            <Segmented
+              label="拆解维度，按分组间差异或集中程度排序"
+              value={dimension.key}
+              options={explained.map((d) => ({
+                value: d.key,
+                label: d.title,
+                title: dimensionSignal(d, measure.quantity),
+              }))}
+              onChange={setChosen}
+            />
+          )}
+          <Breakdown
+            attribution={attribution}
+            dimension={dimension}
+            several={explained.length > 1}
           />
-          <Breakdown attribution={attribution} dimension={dimension} />
         </>
       ) : (
         <p className="text-primary">没有可以展示的分解维度。</p>
@@ -246,12 +332,14 @@ export function AttributionSection({
   attribution,
   loading,
   error,
+  onRetry,
   onMeasure,
 }: {
   id: string;
   attribution?: AttributionPayload;
   loading: boolean;
   error?: string;
+  onRetry: () => void;
   onMeasure: (measure: string) => void;
 }) {
   return (
@@ -260,18 +348,14 @@ export function AttributionSection({
       aria-label="归因拆解"
       aria-busy={loading}
       data-attribution="panel"
-      className="shrink-0 space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
+      className="shrink-0 space-y-2 border-trans-10 border-t pt-3 text-xs"
     >
       {loading && (
         <p role="status" className="text-secondary">
           正在按维度拆解…
         </p>
       )}
-      {error && (
-        <p role="alert" className="text-negative">
-          {error}
-        </p>
-      )}
+      {error && <PanelError message={error} onRetry={onRetry} />}
       {attribution && <AttributionPanel attribution={attribution} onMeasure={onMeasure} />}
     </section>
   );

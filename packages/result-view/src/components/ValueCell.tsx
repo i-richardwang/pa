@@ -7,10 +7,13 @@ export const SUPPRESSED_TITLE = "样本量低于隐私保护阈值，已隐藏";
 export function ValueCell({
   cell,
   column,
+  decimals,
   onDrill,
 }: {
   cell: KernelCell | undefined;
   column: OutputColumn;
+  /** Shared with the figures above and below. */
+  decimals?: number;
   onDrill?: () => void;
 }) {
   if (cell?.suppressed)
@@ -26,7 +29,7 @@ export function ValueCell({
       </span>
     );
   const empty = cell?.value === null || cell?.value === undefined;
-  const text = formatMeasureValue(cell?.value ?? null, column);
+  const text = formatMeasureValue(cell?.value ?? null, column, decimals);
   if (!onDrill || empty) return <span className={empty ? "text-tertiary" : undefined}>{text}</span>;
   return (
     <button

@@ -1,12 +1,16 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { useMemo, useState } from "react";
+import { type CSSProperties, useMemo, useState } from "react";
 import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
+import { formatMeasureDelta, sharedDecimals } from "../compiler/format.ts";
 import { scrollPane } from "../scene.ts";
 import type { OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
 import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
+
+/** Share of the hue in the lightest and the strongest cell; the figure stays readable on both. */
+const HEAT = { from: 6, span: 40 } as const;
 
 export function MatrixStage({
   payload,
@@ -27,37 +31,43 @@ export function MatrixStage({
 }) {
   const revealed = useRevealedCell<HTMLTableCellElement>(highlightedCell);
   const [hover, setHover] = useState<string | null>(null);
-  const { extent, signed } = useMemo(() => {
-    let extent = 0,
-      signed = false;
-    for (const row of matrix.rows)
-      for (const { cell } of row.cells) {
-        if (!cell?.suppressed && typeof cell?.value === "number") {
-          extent = Math.max(extent, Math.abs(cell.value));
-          signed ||= cell.value < 0;
-        }
-      }
-    return { extent, signed };
-  }, [matrix]);
+  const extent = useMemo(
+    () =>
+      matrix.rows.reduce(
+        (max, row) =>
+          row.cells.reduce(
+            (most, { cell }) =>
+              !cell?.suppressed && typeof cell?.value === "number"
+                ? Math.max(most, Math.abs(cell.value))
+                : most,
+            max,
+          ),
+        0,
+      ),
+    [matrix],
+  );
+  const decimals = sharedDecimals(matrix.rows.flatMap((r) => r.cells.map((e) => e.cell?.value)));
   const drillOf = (column: string) => (orgDrill?.column === column ? orgDrill : undefined);
   return (
-    <div data-stage="matrix" className={`rounded-lg border border-trans-10 ${scrollPane(fill)}`}>
+    <div data-stage="matrix" className={`pa-fade-both ${scrollPane(fill)}`}>
       <table
         onMouseLeave={() => setHover(null)}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setHover(null);
         }}
-        className="w-full border-collapse text-xs tabular-nums"
+        className="w-full border-separate border-spacing-0.5 text-xs tabular-nums"
       >
-        <thead className="sticky top-0 z-10 bg-surface-secondary">
+        <thead className="sticky top-0 z-10">
           <tr>
-            <th className="sticky left-0 z-20 bg-surface-secondary px-3 py-2 text-left font-book text-secondary">
-              {matrix.rowDim.title} \ {matrix.colDim.title}
+            <th className="sticky left-0 z-20 whitespace-nowrap bg-surface-primary py-1.5 pr-3 text-left font-normal text-secondary">
+              {matrix.rowDim.title}
+              <span className="px-1 text-tertiary">/</span>
+              {matrix.colDim.title}
             </th>
             {matrix.columns.map((category) => (
               <th
                 key={category.key}
-                className={`whitespace-nowrap px-3 py-2 text-right font-book text-secondary ${hover === category.key ? "bg-trans-10" : ""}`}
+                className={`whitespace-nowrap bg-surface-primary px-2 py-1.5 text-center font-normal ${hover === category.key ? "text-primary" : "text-secondary"}`}
               >
                 <DrillLabel
                   cell={category}
@@ -71,11 +81,8 @@ export function MatrixStage({
         </thead>
         <tbody>
           {matrix.rows.map((r) => (
-            <tr
-              key={r.category.key}
-              className="group/row border-trans-10 border-t hover:bg-surface-secondary"
-            >
-              <td className="sticky left-0 bg-surface-primary group-hover/row:bg-surface-secondary px-3 py-1.5 text-left font-book text-primary">
+            <tr key={r.category.key} className="group/row">
+              <td className="sticky left-0 z-1 whitespace-nowrap bg-surface-primary py-2 pr-3 text-left text-primary">
                 <DrillLabel
                   cell={r.category}
                   label={r.category.label}
@@ -86,14 +93,15 @@ export function MatrixStage({
               {r.cells.map((entry, colIdx) => {
                 const sourceRow = entry.rowIndex >= 0 ? payload.rows[entry.rowIndex] : undefined;
                 const v = entry.cell?.suppressed ? null : entry.cell?.value;
-                const hue = signed
-                  ? Number(v) < 0
-                    ? "chart-negative"
-                    : "chart-positive"
-                  : "interactive-strong";
+                // Tinted by its size and by its direction as it reads: what shows as zero has none.
+                const sign =
+                  typeof v === "number"
+                    ? formatMeasureDelta({ ...matrix.activeMeasure, diff: v, pct_change: null })
+                        .sign
+                    : 0;
                 const heat =
-                  typeof v === "number" && v !== 0
-                    ? `color-mix(in oklab,var(--${hue}) ${5 + 26 * Math.sqrt(Math.abs(v) / extent)}%, transparent)`
+                  typeof v === "number" && sign !== 0
+                    ? `color-mix(in oklab,var(--chart-${sign < 0 ? "negative" : "positive"}) ${HEAT.from + HEAT.span * Math.sqrt(Math.abs(v) / extent)}%, transparent)`
                     : undefined;
                 const col = matrix.columns[colIdx]!.key;
                 const lit =
@@ -107,20 +115,17 @@ export function MatrixStage({
                     onMouseEnter={() => setHover(col)}
                     onFocus={() => setHover(col)}
                     style={
-                      {
-                        "--heat": heat,
-                        backgroundColor: "var(--heat)",
-                        // A ring is a shadow too, so a lit cell goes without the tint of its column.
-                        boxShadow:
-                          hover === col && !lit ? "inset 0 0 0 100vmax var(--trans-5)" : undefined,
-                      } as React.CSSProperties
+                      heat
+                        ? ({ "--heat": heat, backgroundColor: "var(--heat)" } as CSSProperties)
+                        : undefined
                     }
                     key={col}
-                    className={`whitespace-nowrap px-3 py-1.5 text-right text-primary ${lit ? `${REVEALED} ring-2 ring-interactive-base/70 ring-inset` : ""}`}
+                    className={`whitespace-nowrap rounded-xs px-2 py-2 text-center text-primary hover:ring-1 hover:ring-trans-25 hover:ring-inset ${heat ? "" : "bg-trans-2"} ${lit ? `${REVEALED} ring-2 ring-interactive-base/70 ring-inset` : ""}`}
                   >
                     <ValueCell
                       cell={entry.cell}
                       column={matrix.activeMeasure}
+                      decimals={decimals}
                       onDrill={
                         onDrill && sourceRow
                           ? () => onDrill(drillCell(sourceRow, payload))

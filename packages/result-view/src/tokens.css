@@ -1,8 +1,8 @@
 :root {
-  --chart-positive: light-dark(#08795c, #54d5a4);
-  --chart-negative: light-dark(#c03850, #ff8595);
+  --chart-positive: light-dark(#2563d9, #5c9eff);
+  --chart-negative: light-dark(#bd5510, #ea7a40);
   --chart-reference: light-dark(#687789, #a3b3ca);
-  --chart-benchmark: light-dark(#93600d, #edbd69);
+  --chart-benchmark: light-dark(#4c4c4c, #d1d1d1);
 
   color-scheme: light dark;
 
@@ -63,7 +63,7 @@
   --surface-control: light-dark(#ffffffcc, #ffffff0a);
   --surface-control-hover: light-dark(#00000005, #ffffff12);
   --surface-elevated: light-dark(var(--gray-0), var(--gray-90));
-  --bg-popover: light-dark(#ffffffbf, #272727bf);
+  --bg-popover: light-dark(#fffffffa, #272727fa);
   --bg-modal: light-dark(#ffffffcc, #1e1e1ebf);
   --dimmer-color: light-dark(#0a0a0a1a, #0e0e0e80);
 
@@ -79,6 +79,7 @@
   --interactive-weak: light-dark(var(--blue-35), var(--blue-65));
   --interactive-base: light-dark(var(--blue-45), var(--blue-55));
   --interactive-strong: light-dark(var(--blue-55), var(--blue-45));
+  --on-interactive: var(--gray-0);
   --blue-base: var(--blue-50);
   --blue-weaker: light-dark(var(--blue-10), var(--blue-90));
   --blue-strong: light-dark(var(--blue-75), var(--blue-20));
@@ -122,7 +123,7 @@
   --color-chart-reference: var(--chart-reference);
   --color-chart-benchmark: var(--chart-benchmark);
 
-  /* Inter Variable 须排在静态 Inter 之前，否则 420 / 450 / 520 字重会退化为 400 / 500；须与 design_tokens.ts 的 FONT_FAMILY 一致 */
+  /* Inter Variable 须排在静态 Inter 之前，否则 450 / 580 字重会退化为 400 / 600；须与 design_tokens.ts 的 FONT_FAMILY 一致 */
   --font-sans:
     "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
@@ -150,9 +151,10 @@
   --text-4xl--line-height: 44px;
 
   --font-weight-*: initial;
-  --font-weight-normal: 420;
+  /* 中文字体只有整百字重，401 至 500 都取 500，501 至 600 都取 600：正文与标题取整百值，中西文粗细才一致 */
+  --font-weight-normal: 400;
   --font-weight-book: 450;
-  --font-weight-medium: 520;
+  --font-weight-medium: 500;
   --font-weight-semibold: 580;
   --font-weight-bold: 700;
 
@@ -187,6 +189,7 @@
   --color-interactive-weak: var(--interactive-weak);
   --color-interactive-base: var(--interactive-base);
   --color-interactive-strong: var(--interactive-strong);
+  --color-on-interactive: var(--on-interactive);
   --color-highlight: var(--blue-base);
   --color-highlight-surface: var(--blue-weaker);
   --color-blue-base: var(--blue-base);
@@ -224,17 +227,18 @@
 /* 放在 components 层，使调用处可用 Tailwind 工具类覆盖圆角和宽度 */
 @layer components {
   .pa-popup-surface {
-    --popup-blur: var(--blur-lg);
     border: 0;
     border-radius: var(--radius-xl);
     background-color: var(--bg-popover);
     color: var(--primary);
     box-shadow: var(--shadow-popover-glow);
-    backdrop-filter: blur(var(--popup-blur));
+    backdrop-filter: blur(var(--blur-lg));
   }
 
+  /* 读数浮层压在图上，底下的线与数字不能透出来 */
   .pa-popup-surface-card {
-    --popup-blur: var(--blur-sm);
+    background-color: var(--surface-elevated);
+    backdrop-filter: none;
   }
 }
 
@@ -251,6 +255,105 @@
   &:has(:focus-visible) {
     border-color: var(--interactive-base) !important;
     box-shadow: var(--shadow-focus-glow);
+  }
+}
+
+/* 滚动区底边的渐隐，滚到底即消失；内容没有溢出或浏览器不支持滚动时间线时不出现。
+   它随滚动位置变化而非自行播放，所以不受「减少动态效果」限制 */
+@utility pa-more-below {
+  opacity: 0;
+  @supports (animation-timeline: scroll()) {
+    animation: pa-more-below linear both !important;
+    animation-timeline: scroll(nearest block) !important;
+  }
+}
+
+@keyframes pa-more-below {
+  from,
+  90% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* 自身撑高的滚动窗格最高到这里；视口高度随内容变化的界面须改成固定值，否则两者互相追赶 */
+:root {
+  --pa-pane-limit: min(70dvh, 44rem);
+}
+
+/* 滚动窗格还有内容的右边与底边渐隐，滚到头即消失；没有溢出的方向时间线不生效，不出现渐隐 */
+@property --pa-fade-right {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --pa-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@utility pa-fade-x {
+  @supports (animation-timeline: scroll()) {
+    mask-image: linear-gradient(to left, transparent, #000 var(--pa-fade-right));
+    animation: pa-fade-right linear both !important;
+    animation-timeline: scroll(self inline) !important;
+  }
+}
+
+@utility pa-fade-y {
+  @supports (animation-timeline: scroll()) {
+    mask-image: linear-gradient(to top, transparent, #000 var(--pa-fade-bottom));
+    animation: pa-fade-bottom linear both !important;
+    animation-timeline: scroll(self block) !important;
+  }
+}
+
+@utility pa-fade-both {
+  @supports (animation-timeline: scroll()) {
+    mask-image:
+      linear-gradient(to left, transparent, #000 var(--pa-fade-right)),
+      linear-gradient(to top, transparent, #000 var(--pa-fade-bottom));
+    mask-composite: intersect;
+    animation:
+      pa-fade-right linear both,
+      pa-fade-bottom linear both !important;
+    animation-timeline: scroll(self inline), scroll(self block) !important;
+  }
+}
+
+/* 归因行放不下全部列时改成两行排；展开计算过程后列更多，要更宽才摆得开。 */
+@custom-variant pa-stacked {
+  @container (width < 36rem) {
+    @slot;
+  }
+  @container (width < 56rem) {
+    &:where([data-columns="many"], [data-columns="many"] *) {
+      @slot;
+    }
+  }
+}
+
+@keyframes pa-fade-right {
+  from,
+  90% {
+    --pa-fade-right: 2.5rem;
+  }
+  to {
+    --pa-fade-right: 0px;
+  }
+}
+
+@keyframes pa-fade-bottom {
+  from,
+  90% {
+    --pa-fade-bottom: 2rem;
+  }
+  to {
+    --pa-fade-bottom: 0px;
   }
 }
 

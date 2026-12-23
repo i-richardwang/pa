@@ -5,7 +5,6 @@ import {
   type AttributionPayload,
   AttributionPayloadSchema,
   type AttributionSlice,
-  ORTHOGONAL_DIMENSIONS_NOTE,
   PROTECTED_REASON,
 } from "@pa/kernel/protocol";
 import { AttributionCard } from "../src/components/AttributionCard.tsx";
@@ -18,6 +17,8 @@ import {
   dimensions as catalog,
   exact,
   labelled,
+  measureOf,
+  pickMeasure,
   pointCard,
   regroupable,
   trend,
@@ -178,14 +179,24 @@ const slice = (scope: ParentNode, name: string) => {
   const row = scope.querySelector<HTMLElement>(`[data-slice="${name}"]`);
   if (!row) throw new Error(`slice ${name} not found`);
   return {
-    cells: Array.from(row.querySelectorAll("td"), (c) => c.textContent),
+    cells: Array.from(row.querySelectorAll("td:not([data-line])"), (c) => c.textContent),
+    /** The columns a narrow panel puts on a line of their own once they are asked for. */
+    others: row.querySelector("[data-line]")?.textContent,
     bar: row.querySelector<HTMLElement>("[data-bar]"),
     badge: row.querySelector("[data-slice-status]")?.textContent,
   };
 };
+/** The columns of a wide panel; the working behind a figure is hidden until it is asked for. */
 const headers = (scope: ParentNode) =>
-  Array.from(scope.querySelectorAll("th"), (c) => c.textContent).filter(Boolean);
-const conservation = (scope: ParentNode) => scope.querySelector("[data-conservation]")?.textContent;
+  Array.from(scope.querySelectorAll("th"))
+    .filter((th) => th.textContent && !th.classList.contains("hidden"))
+    .map((th) => th.textContent);
+/** The columns that stay where the card is narrow. */
+const essential = (scope: ParentNode) =>
+  Array.from(scope.querySelectorAll("th[data-column]"))
+    .filter((th) => !/(?:^|\s)(?:pa-stacked:)?hidden(?:\s|$)/.test(th.className))
+    .map((th) => th.textContent);
+const reading = (scope: ParentNode) => scope.querySelector<HTMLElement>("[data-conservation]");
 
 test("测试用的归因结果都符合协议", () => {
   for (const payload of [headcount, leaveRate])
@@ -193,18 +204,30 @@ test("测试用的归因结果都符合协议", () => {
 });
 
 describe("归因面板", () => {
-  test("可加总量：先给出两侧总量与差值，再按分组列出正负贡献", () => {
+  test("可加总量：先给出两侧总量与差值，再按分组列出正负贡献", async () => {
     const { container } = render(<AttributionPanel attribution={headcount} />);
     expect(container.textContent).toContain("2,000 → 2,100");
     expect(container.textContent).toContain("+100");
-    expect(container.textContent).toContain("2025-11 → 2026-11");
-    expect(container.textContent).toContain(ORTHOGONAL_DIMENSIONS_NOTE);
-    expect(conservation(container)).toBe("严格加总守恒");
+    expect(container.textContent).toContain("2025年11月 → 2026年11月");
+    // Every dimension accounts for the whole by itself; adding them up would count it twice.
+    expect(container.querySelector('[data-note="orthogonal"]')?.textContent).toContain(
+      "维度之间不能相加",
+    );
+    expect(reading(container)?.dataset.conservation).toBe("additive");
+    expect(reading(container)?.textContent).toStartWith("各分组的贡献相加，等于总变化。");
+    // Nothing is cut off where the panel is narrow: the other columns wait for a line of their own.
+    expect(essential(container)).toEqual(["占总变化"]);
+    expect(slice(container, "Org A").others).toBeUndefined();
+    const more = button(container, "两期数值");
+    expect(more.parentElement!.className).toBe("hidden pa-stacked:inline");
+    await click(more);
+    expect(slice(container, "Org A").others).toBe("对照 → 当前 1,200 → 1,400");
     expect(headers(container)).toEqual(["组织", "贡献", "占总变化", "对照 → 当前"]);
+    expect(labelled(container, "拆解维度，按分组间差异或集中程度排序")).toBeDefined();
 
     const [grown, shrunk] = [slice(container, "Org A"), slice(container, "Org B")];
-    expect(grown.cells).toEqual(["Org A", "", "+200", "200%", "1,200 → 1,400"]);
-    expect(shrunk.cells).toEqual(["Org B", "", "−150", "−150%", "750 → 600"]);
+    expect(grown.cells).toEqual(["Org A", "", "+200", "200.0%", "1,200 → 1,400"]);
+    expect(shrunk.cells).toEqual(["Org B", "", "−150", "−150.0%", "750 → 600"]);
     // Bars start at the middle and reach its edge at the largest contribution.
     expect(grown.bar?.dataset.bar).toBe("positive");
     expect([grown.bar?.style.left, grown.bar?.style.width]).toEqual(["50%", "50%"]);
@@ -213,38 +236,46 @@ describe("归因面板", () => {
     expect(slice(container, "Org C").badge).toBe("新增");
     expect(slice(container, "—")).toMatchObject({
       badge: "消失",
-      cells: ["—消失", "", "−50", "−50%", "50 → —"],
+      cells: ["—消失", "", "−50", "−50.0%", "50 → —"],
     });
   });
 
-  test("比率总量：贡献拆成水平效应与结构效应，并给出权重的变化", () => {
+  test("比率总量：先说一句人话，水平效应、结构效应与权重在「怎么算的」里展开", async () => {
     const { container } = render(<AttributionPanel attribution={leaveRate} />);
-    expect(container.textContent).toContain("4% → 5%");
-    expect(container.textContent).toContain("+1 pp");
-    expect(conservation(container)).toBe("比率水平+结构守恒");
-    expect(button(container, "组织").textContent).toBe("组织 · 分异 7.68 pp");
+    expect(container.textContent).toContain("4.0% → 5.0%");
+    expect(container.textContent).toContain("+1.00 pp");
+    expect(reading(container)?.dataset.conservation).toBe("ratio_bennet");
+    expect(reading(container)?.textContent).not.toMatch(/守恒|水平效应|结构效应/);
+    expect(essential(container)).toEqual(["占总变化"]);
+    const how = button(container, "怎么算的");
+    expect(how.getAttribute("aria-expanded")).toBe("false");
+    await click(how);
+    expect(document.getElementById(how.getAttribute("aria-controls")!)?.textContent).toContain(
+      "贡献 = 水平效应 + 结构效应",
+    );
     expect(headers(container)).toEqual([
       "组织",
       "贡献",
-      "水平效应",
-      "结构效应",
       "占总变化",
       "对照 → 当前",
+      "水平效应",
+      "结构效应",
       "权重",
     ]);
     expect(slice(container, "Org A").cells.slice(2)).toEqual([
       "+1.25 pp",
+      "125.0%",
+      "5.0% → 6.0%",
       "+0.85 pp",
-      "+0.4 pp",
-      "125%",
-      "5% → 6%",
-      "60% → 70%",
+      "+0.40 pp",
+      "60.0% → 70.0%",
     ]);
+    expect(slice(container, "Org A").others).toContain("水平效应 +0.85 pp");
     expect(slice(container, "Org C").cells).toContain("−0.25 pp");
     expect(slice(container, "Org C").badge).toBe("新增");
   });
 
-  test("比率的构成：条形是把整体拉高或拉低的幅度", () => {
+  test("比率的构成：条形是把整体拉高或拉低的幅度", async () => {
     const { reference_label: _, reference_total: __, delta: ___, ...point } = leaveRate;
     const pull = (key: string, current: number, deviation: number): AttributionSlice => ({
       key,
@@ -268,8 +299,16 @@ describe("归因面板", () => {
         }}
       />,
     );
+    await click(button(container, "怎么算的"));
     expect(headers(container)).toEqual(["组织", "拉动幅度", "占总量", "分组数值", "权重"]);
-    expect(slice(container, "Org B").cells).toEqual(["Org B", "", "−1 pp", "30%", "3%", "50%"]);
+    expect(slice(container, "Org B").cells).toEqual([
+      "Org B",
+      "",
+      "−1.00 pp",
+      "30.0%",
+      "3.0%",
+      "50.0%",
+    ]);
     expect(slice(container, "Org B").bar?.dataset.bar).toBe("negative");
   });
 
@@ -309,21 +348,29 @@ describe("归因面板", () => {
         }}
       />,
     );
-    expect(conservation(container)).toBe("描述性切片");
-    expect(headers(container)).toEqual(["组织", "差值", "对照 → 当前"]);
-    expect(container.textContent).toContain("不能相加成总量");
+    expect(reading(container)?.dataset.conservation).toBe("non_partitioning");
+    expect(reading(container)?.textContent).toContain("不能相加成总量");
+    expect(Array.from(container.querySelectorAll("th"), (th) => th.textContent)).toEqual([
+      "组织",
+      "",
+      "差值",
+      "对照 → 当前",
+    ]);
+    // One dimension has no other to be added up with.
+    expect(container.querySelector('[data-note="orthogonal"]')).toBeNull();
     // A group without both sides has no difference, rather than one of its whole value.
     expect(slice(container, "Org C").cells.slice(2)).toEqual(["—", "— → 29"]);
     expect(slice(container, "Org C").bar).toBeNull();
-    expect(exact(container, "组织")).toBeDefined();
+    // Nothing to choose between either: the table already names the one dimension.
+    expect(container.querySelector('[aria-label^="拆解维度"]')).toBeNull();
   });
 
-  test("一次只看一个维度，标出分异或集中度；受保护、跳过与未拆解的维度如实列出", async () => {
+  test("一次只看一个维度，排序依据在提示里；受保护、跳过与未拆解的维度如实列出", async () => {
     const { container } = render(<AttributionPanel attribution={headcount} />);
-    expect(labelled(container, "分解维度，按分异或集中程度排序")).toBeDefined();
-    expect(button(container, "组织").textContent).toBe("组织 · 分异 175");
-    expect(button(container, "组织").getAttribute("aria-pressed")).toBe("true");
-    await click(button(container, "岗位序列 · 集中度 62%"));
+    expect(exact(container, "组织").title).toBe("分组间差异 175");
+    expect(exact(container, "组织").getAttribute("aria-pressed")).toBe("true");
+    expect(exact(container, "岗位序列").title).toBe("集中度 62.0%");
+    await click(exact(container, "岗位序列"));
     expect(container.querySelector('[data-slice="Org A"]')).toBeNull();
     expect(slice(container, "技术").cells).toContain("+50");
     expect(container.textContent).toContain("按大小列出前 1 项，共 14 项；加总按全部分组核对。");
@@ -356,7 +403,7 @@ describe("归因面板", () => {
 
   test("只有可以改指标的界面才给出指标切换", async () => {
     const fixed = render(<AttributionPanel attribution={headcount} />);
-    expect(fixed.container.querySelector('[aria-label="归因指标"]')).toBeNull();
+    expect(measureOf(fixed.container)).toBeUndefined();
     const asked: string[] = [];
     const { container } = render(
       <AttributionCard
@@ -367,7 +414,7 @@ describe("归因面板", () => {
     );
     expect(container.querySelector("h2")?.textContent).toBe(headcount.title);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("无权访问");
-    await click(exact(labelled(container, "归因指标"), "离职率"));
+    await pickMeasure(container, "离职率");
     expect(asked).toEqual(["leave_rate"]);
   });
 });
@@ -417,12 +464,12 @@ describe("卡片上的归因拆解", () => {
     expect(asked).toHaveLength(1);
 
     answer = deferred();
-    await click(exact(labelled(container, "归因指标"), "离职率"));
+    await pickMeasure(panel()!, "离职率");
     expect(asked.at(-1)).toEqual({ measure: "leave_rate" });
     expect(panel()?.textContent).toContain("+200");
     answer.resolve(leaveRate);
     await click(container);
-    expect(conservation(panel()!)).toBe("比率水平+结构守恒");
+    expect(reading(panel()!)?.dataset.conservation).toBe("ratio_bennet");
   });
 
   test("拆解读者正在看的指标", async () => {
@@ -460,13 +507,12 @@ describe("卡片上的归因拆解", () => {
       },
     };
     const { container } = render(<CrystalBoxCard payload={compared} host={{ ...host, explain }} />);
-    await click(exact(container, "离职率"));
-    expect(exact(container, "离职率").getAttribute("aria-pressed")).toBe("true");
+    await pickMeasure(container, "离职率");
     await click(button(container, "归因拆解"));
     expect(asked).toEqual([{ measure: "leave_rate" }]);
   });
 
-  test("失败时显示原因，再次展开重新计算；换了运行即中止在途请求并收起", async () => {
+  test("失败时显示原因，可就地重试；换了运行即中止在途请求并收起", async () => {
     const signals: AbortSignal[] = [];
     let answer: () => Promise<AttributionPayload> = () => Promise.reject(new Error("查询超时"));
     const explain = (_: { measure?: string }, signal: AbortSignal) => {
@@ -479,9 +525,8 @@ describe("卡片上的归因拆解", () => {
     const { container, rerender } = render(card("run-1"));
     await click(button(container, "归因拆解"));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("查询超时");
-    await click(button(container, "收起归因"));
     answer = () => new Promise(() => {});
-    await click(button(container, "归因拆解"));
+    await click(button(container, "重试"));
     expect(signals).toHaveLength(2);
     expect(signals[1]!.aborted).toBe(false);
     expect(container.querySelector('[role="alert"]')).toBeNull();

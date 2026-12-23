@@ -6,7 +6,8 @@ export interface ControlProps {
   host: CardHost;
 }
 
-/** A control that is only shown where the host takes edits. */
-export interface EditControlProps extends ControlProps {
+/** The editor of one condition: mounted when its popup opens, and closed with the edit it makes. */
+export interface PanelProps extends ControlProps {
   edit: NonNullable<CardHost["edit"]>;
+  close: () => void;
 }
