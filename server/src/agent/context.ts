@@ -8,12 +8,22 @@ export interface TurnMessages {
   messages: ProviderMessage[];
 }
 
-/** Folding starts above `high` tokens and goes on until `low`, so the prompt then holds still. */
+/**
+ * Folding starts above `high` tokens and goes on until `low`, so the prompt then holds still. A
+ * conversation still above `max` is not sent.
+ */
 export interface ContextLimits {
   high: number;
   low: number;
+  max: number;
 }
-export const CONTEXT_LIMITS: ContextLimits = { high: 80_000, low: 40_000 };
+/** The limits of a model's context window, which also has to hold its reply. */
+export function contextLimits(windowTokens: number): ContextLimits {
+  const reserve = Math.min(16_000, Math.floor(windowTokens * 0.15));
+  const max = windowTokens - reserve;
+  return { high: Math.floor(max * 0.72), low: Math.floor(max * 0.36), max };
+}
+export const CONTEXT_LIMITS = contextLimits(128_000);
 
 /** The call that heads a session, which the host makes in the model's place. */
 export const HOST_CATALOG = "host_catalog";
@@ -60,16 +70,25 @@ export function recall({ id, role, content, status, messages }: StoredTurn): Tur
   return { turnId: id, messages: recalled };
 }
 
-/** What stands for a folded `query` or `explain` result; nothing for any other result. */
+/** The run a `query` or `explain` result names; a refusal names none. */
+function runIn(content: string): string | undefined {
+  const { run_id } = JSON.parse(content) as { run_id?: unknown };
+  return typeof run_id === "string" && run_id ? run_id : undefined;
+}
+
+/**
+ * What stands for a folded result; nothing for one that stays: the directory that heads the
+ * session, and whatever is too short. A stand-in is itself too short to be folded again.
+ */
 function folded(message: ProviderMessage, tool: string | undefined): ProviderMessage | undefined {
-  if (message.role !== "tool" || (tool !== "query" && tool !== "explain")) return undefined;
+  if (message.role !== "tool" || message.tool_call_id === HOST_CATALOG) return undefined;
   if (weightOf(message.content) < FOLDABLE_TOKENS) return undefined;
-  const { run_id } = JSON.parse(message.content) as { run_id?: string };
-  if (!run_id) return undefined;
-  return {
-    ...message,
-    content: `（较早查询结果已折叠，run_id=${run_id}；如需明细数值请重新查询或引用该 run_id）`,
-  };
+  const run_id = tool === "query" || tool === "explain" ? runIn(message.content) : undefined;
+  const content = run_id
+    ? `（较早查询结果已折叠，run_id=${run_id}；如需明细数值请重新查询或引用该 run_id）`
+    : `（较早 ${tool ?? "工具"} 结果已折叠；如需内容请重新调用）`;
+  // The model may have made up a tool name of any length.
+  return weightOf(content) < FOLDABLE_TOKENS ? { ...message, content } : undefined;
 }
 
 /**
@@ -77,7 +96,11 @@ function folded(message: ProviderMessage, tool: string | undefined): ProviderMes
  * `limits.low`. Calls keep their results, folded or not, and the results of the last step, which
  * the model has not read yet, stay whole. Returns the new length and the turns it changed.
  */
-export function fold(turns: readonly TurnMessages[], tokens: number, limits: ContextLimits) {
+export function fold(
+  turns: readonly TurnMessages[],
+  tokens: number,
+  limits: Pick<ContextLimits, "high" | "low">,
+) {
   const changed = new Set<TurnMessages>();
   if (tokens <= limits.high) return { tokens, changed };
   const last = turns.at(-1)?.messages ?? [];

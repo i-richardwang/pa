@@ -11,9 +11,8 @@ import {
 import { LockKeyhole } from "lucide-react";
 import type { CSSProperties } from "react";
 import { comparisonLookup } from "../compiler/crystal_chart.ts";
-import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
+import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
-import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { ValueCell, drillCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 
@@ -43,15 +42,12 @@ export function KpiStage({
   compact,
   fill,
   onDrill,
-  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   compact: boolean;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
-  highlightedCell?: CardHighlightCell;
 }) {
-  const revealed = useRevealedCell<HTMLDivElement>(highlightedCell);
   // A shifted clock names its own reference point; any other reference is named by its label.
   const shifted = payload.comparison?.kind === "yoy" || payload.comparison?.kind === "mom";
   const lookup = comparisonLookup(payload);
@@ -112,15 +108,8 @@ export function KpiStage({
         </span>
       );
       const name = dotted([groupOf(row), column.title].filter(Boolean));
-      const lit =
-        highlightedCell?.col_key === column.key && (highlightedCell.row_index ?? 0) === rowIndex;
       return (
-        <div
-          key={JSON.stringify([rowIndex, column.key])}
-          ref={lit ? revealed : undefined}
-          data-highlighted-cell={lit || undefined}
-          className={`@container relative min-w-0 ${lit ? `${REVEALED} rounded-lg bg-blue-weaker/60 p-2 ring-1 ring-interactive-base/60 ring-inset` : ""}`}
-        >
+        <div key={JSON.stringify([rowIndex, column.key])} className="@container relative min-w-0">
           {/* A lone figure under a title of the same name goes without a second one. */}
           <p
             className={

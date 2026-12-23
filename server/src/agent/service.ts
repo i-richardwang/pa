@@ -156,6 +156,7 @@ export class KernelAgentService {
       viewerJson,
       history,
       tokens: last?.context_tokens ?? history.reduce((n, t) => n + weigh(t.messages), 0),
+      publication: turns.findLast((t) => t.publication_version)?.publication_version,
       questionId,
       prompt,
       page: {

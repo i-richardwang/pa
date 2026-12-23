@@ -15,7 +15,7 @@ import {
   weigh,
 } from "./context.ts";
 import { isAccessRevoked, TurnEnd, turnEnds } from "./errors.ts";
-import { ASK_USER, parseClarification } from "./host_tools.ts";
+import { ASK_USER, parseClarification, toolArguments } from "./host_tools.ts";
 import { LiveTurn } from "./live_turn.ts";
 import {
   AgentProviderError,
@@ -50,6 +50,8 @@ interface TurnTask {
   /** The turns before the question, and their size in tokens. */
   history: readonly TurnMessages[];
   tokens: number;
+  /** The publication the model last knew to be current, if any turn recorded one. */
+  publication: string | undefined;
   questionId: number;
   prompt: string;
   page: PageContext;
@@ -65,16 +67,6 @@ function providerTool(tool: KernelTool): ProviderTool {
     unrepresentable: "any",
   });
   return { name: tool.name, description: tool.description, parameters };
-}
-
-/** Malformed JSON is passed through so the membrane reports it as its own validation error. */
-function toolArguments(raw: string): unknown {
-  if (raw.trim() === "") return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
-  }
 }
 
 const unavailableTool = (name: string) => ({
@@ -106,11 +98,10 @@ export class TurnRun {
   /** The conversation so far as the model reads it, without its instructions. */
   private readonly turns: readonly TurnMessages[];
   private tokens: number;
+  /** The publication this turn began on, once the question has been put to the model. */
+  private publication: string | undefined;
   private proposed = false;
   private asking: Clarification | undefined;
-  /** The last card this turn produced, shown in the end when it chose to show none. */
-  private lastCard: string | undefined;
-  private shown = false;
   /** The current step's text. */
   private text = "";
 
@@ -253,22 +244,17 @@ export class TurnRun {
         : undefined;
     const directory: Directory = outcome?.ok ? outcome.structured : {};
     // The directory a session opened with stays as it was; a later publication is told once.
-    const told = history
-      .flatMap((turn) => turn.messages)
-      .some(
-        (m) =>
-          (m.role === "user" || (m.role === "tool" && m.tool_call_id === HOST_CATALOG)) &&
-          m.content.includes(publication_version),
-      );
+    const known = this.task.publication;
     const content = questionText(
       prompt,
       directory,
       page,
       proposals,
-      first || told ? undefined : publication_version,
+      known !== undefined && known !== publication_version ? publication_version : undefined,
     );
     this.append(this.question, { role: "user", content });
     this.runtime.store.saveMessages(this.question.turnId, this.question.messages);
+    this.publication = publication_version;
     // Placed after the opening question so every provider sees `user` first, just like an external agent.
     if (first && outcome?.ok) {
       this.append(
@@ -280,8 +266,8 @@ export class TurnRun {
         },
         { role: "tool", tool_call_id: HOST_CATALOG, content: outcome.text },
       );
-      this.save();
     }
+    this.save();
   }
 
   /** Streams one step of the model into `text`, and returns the calls it asks for. */
@@ -323,11 +309,16 @@ export class TurnRun {
     return calls;
   }
 
-  /** Keeps the conversation within the model's reach; what it folds stays folded. */
+  /**
+   * Keeps the conversation within the model's reach; what it folds stays folded. One that folding
+   * cannot bring there ends the turn before the model is asked.
+   */
   private fold(): void {
-    const { tokens, changed } = fold(this.turns, this.tokens, this.runtime.limits);
+    const { limits } = this.runtime;
+    const { tokens, changed } = fold(this.turns, this.tokens, limits);
     this.tokens = tokens;
     for (const { turnId, messages } of changed) this.runtime.store.saveMessages(turnId, messages);
+    if (tokens > limits.max) throw turnEnds.contextOverflow();
   }
 
   /** Text beside tool calls says what the model is doing, not what it concludes. */
@@ -382,8 +373,6 @@ export class TurnRun {
     const { card } = outcome;
     if (tool.card && typeof run_id === "string") {
       store.retain(userId, turnId, run_id, card !== undefined);
-      this.lastCard = run_id;
-      this.shown ||= card !== undefined;
     }
     return {
       status: "succeeded",
@@ -449,6 +438,7 @@ export class TurnRun {
       content: this.text.trim() && this.text,
       messages: this.answered.messages,
       contextTokens: this.tokens,
+      publicationVersion: this.publication,
     });
   }
 
@@ -458,8 +448,6 @@ export class TurnRun {
     const { turnId, userId } = this.task;
     if (this.text.trim()) this.append(this.answered, { role: "assistant", content: this.text });
     this.save();
-    if (this.lastCard && !this.shown && !this.asking)
-      store.retain(userId, turnId, this.lastCard, true);
     const error = end && { code: end.code, message: end.message };
     const status = end?.status ?? "completed";
     const settled = store.settle(turnId, status, error);

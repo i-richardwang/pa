@@ -82,6 +82,14 @@ export function BriefThread({
       !(last?.status === "failed" || last?.status === "cancelled")
     )
       return undefined;
+    if (last.error?.code === "CONTEXT_OVERFLOW")
+      return {
+        label: "开始新对话",
+        onClick: () => {
+          copilot.selectSession(undefined);
+          copilot.focusComposer();
+        },
+      };
     // Asked the same way it would end the same way, or its reader has thought better of it.
     return last.status === "cancelled" || REVISED.has(last.error?.code ?? "")
       ? {

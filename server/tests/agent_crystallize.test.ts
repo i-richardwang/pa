@@ -110,7 +110,7 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
     assert.ok(board.tiles.every(({ layout: { x, w } }) => x + w <= 12));
   }));
 
-test("text no card backs is dated by the data current when the board is made", () =>
+test("text no card backs is dated by the data its turn ran on, not by what is current since", () =>
   withKernel(async ({ service, db, publish }) => {
     const agent = agentFor(
       service,
@@ -127,8 +127,15 @@ test("text no card backs is dated by the data current when the board is made", (
     });
     assert.deepEqual(texts(board), [
       ["甲。", VINTAGE_1],
-      ["您好。", VINTAGE_2],
+      ["您好。", VINTAGE_1],
     ]);
+    db.exec("UPDATE kernel_agent_turn SET publication_version = NULL");
+    const unknown = await agent.crystallizeBrief(analystA, {
+      ...REQUEST,
+      session_id,
+      items: [prose(greeting)],
+    });
+    assert.deepEqual(texts(unknown), [["您好。", VINTAGE_2]], "an older turn recorded none");
   }));
 
 test("a board that cannot be written leaves no view or metric behind", () =>
