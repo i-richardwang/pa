@@ -6,7 +6,7 @@ import {
   explainable,
 } from "@pa/kernel/protocol";
 import { useEffect, useId, useRef, useState } from "react";
-import type { CardHighlightCell, CardHost } from "../card_host.ts";
+import type { CardHost } from "../card_host.ts";
 import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
@@ -34,8 +34,6 @@ interface CrystalBoxCardProps {
   /** Controlled full screen, for a frame that offers its own way in. */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
-  /** The figure the surface is talking about, lit where the stage shows it. */
-  highlightedCell?: CardHighlightCell;
 }
 
 const BARE_HOST: CardHost = {};
@@ -100,7 +98,6 @@ export function CrystalBoxCard({
   tools,
   expanded,
   onExpandedChange,
-  highlightedCell,
 }: CrystalBoxCardProps) {
   const root = useRef<HTMLElement>(null);
   const baselinePanelId = useId();
@@ -206,7 +203,6 @@ export function CrystalBoxCard({
         tools={tools}
         stage={stage}
         table={table}
-        highlightedCell={highlightedCell}
       />
       <GovernanceNotes
         payload={payload}

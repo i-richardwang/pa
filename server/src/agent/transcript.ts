@@ -1,8 +1,8 @@
 import { type CardPayload, type CardSourceMeta, isAttribution } from "@pa/kernel/protocol";
 import type { AgentProposal, AgentTurnView, TurnCard } from "../protocol/agent.ts";
-import { AgentRequestError } from "./errors.ts";
+import { AgentRequestError, isCardRefused } from "./errors.ts";
 import { attributionFollowups, legalFollowups } from "./followups.ts";
-import { ASK_USER, parseClarification } from "./host_tools.ts";
+import { ASK_USER, parseClarification, toolArguments } from "./host_tools.ts";
 import type { AgentSessionStore, StoredSession, StoredTurn } from "./store.ts";
 
 export const SESSION_LOCKED = "权限或治理策略已变更，该历史对话已锁定，请开启新对话";
@@ -44,8 +44,9 @@ export async function admitSession(
   try {
     for (const { card_id } of turns.flatMap((t) => t.references))
       cards.set(card_id, (await live.resolveCard(card_id)).payload);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (isCardRefused(error)) return undefined;
+    throw error;
   }
   return { turns, cards, proposals: store.proposals(userId, session.id) };
 }
@@ -62,12 +63,15 @@ export const turnCard = (payload: CardPayload): TurnCard => ({
 export const presentedCards = (turn: StoredTurn, { cards }: AdmittedSession): CardPayload[] =>
   turn.references.flatMap(({ card_id, presented }) => (presented && cards.get(card_id)) || []);
 
-/** The question a finished turn ended with, which its last call holds. */
+/**
+ * The question a finished turn ended with, which its last call holds. A turn may also end on a call
+ * the host refused, so what the host accepts is asked of it again: a valid question, on its own.
+ */
 function clarificationOf({ status, messages = [] }: StoredTurn) {
   const last = messages.findLast((m) => m.role === "assistant");
-  const call = last?.role === "assistant" ? last.tool_calls?.[0] : undefined;
-  if (status !== "completed" || call?.name !== ASK_USER.name) return undefined;
-  const parsed = parseClarification(JSON.parse(call.arguments));
+  const [call, ...others] = (last?.role === "assistant" && last.tool_calls) || [];
+  if (status !== "completed" || call?.name !== ASK_USER.name || others.length) return undefined;
+  const parsed = parseClarification(toolArguments(call.arguments));
   return parsed.ok ? parsed.clarification : undefined;
 }
 

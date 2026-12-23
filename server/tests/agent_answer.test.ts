@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { KernelError } from "@pa/kernel";
 import {
   AgentRequestError,
   type KernelAgentService,
@@ -7,7 +8,8 @@ import {
   type ProviderMessage,
   type ProviderRequest,
 } from "../src/agent/index.ts";
-import { fold, weigh } from "../src/agent/context.ts";
+import { contextLimits, fold, HOST_CATALOG, weigh } from "../src/agent/context.ts";
+import { kernelErrors } from "../src/kernel/errors.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelStore } from "../src/kernel/store.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
@@ -80,7 +82,7 @@ const at = (clock: string, more: object = {}) => call("query", { ...QUERY, clock
 // ---------------------------------------------------------------------------------------------
 // Cards
 
-test("an answer shows the cards its calls presented, or the last one when none was", () =>
+test("an answer shows the cards its calls presented and no other", () =>
   withKernel(async ({ service, db }) => {
     const { provider, requests } = scripted([
       () => [at("2026-09"), at("2026-08", { present: false })],
@@ -108,14 +110,27 @@ test("an answer shows the cards its calls presented, or the last one when none w
       trust_badge: "certified",
       row_count: 1,
     });
+    assert.ok(first.followups!.every((f) => f.run_id === runsOf(first)[0]));
     const second = await ask(agent, analystA, "趋势", session_id);
-    assert.deepEqual(runsOf(second), produced().slice(-1));
-    assert.ok(second.followups!.every((f) => f.run_id === runsOf(second)[0]));
+    assert.deepEqual([shape(second), second.followups], [["prose"], undefined]);
+    const silent = produced().slice(-2);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT run_id, presented FROM kernel_agent_turn_run WHERE turn_id = ? ORDER BY rowid",
+        )
+        .all(second.id)
+        .map((row) => Object.values(row as object)),
+      silent.map((run_id) => [run_id, 0]),
+      "what it only checked is kept with it",
+    );
     const third = await ask(agent, analystA, "离职率", session_id);
     assert.deepEqual(shape(third), ["card", "clarification"]);
     const fourth = await ask(agent, analystA, "再说", session_id);
-    assert.deepEqual(shape(fourth), ["clarification"], "a question rests on no card of its own");
+    assert.deepEqual(shape(fourth), ["clarification"]);
     assert.deepEqual(shape(await ask(agent, analystA, "好", session_id)), ["prose"]);
+    db.prepare(REVOKE_RUN).run(silent[1]!);
+    assert.equal((await agent.getSession(analystA, session_id))?.locked, true);
   }));
 
 // ---------------------------------------------------------------------------------------------
@@ -188,7 +203,9 @@ test("a turn recorded before messages were kept reads back as plain text", () =>
     const { provider, requests } = scripted([() => [say("第一答")], () => [say("好")]]);
     const agent = agentFor(service, db, provider);
     const { session_id } = await ask(agent, analystA, "第一问");
-    db.exec("UPDATE kernel_agent_turn SET messages_json = NULL, context_tokens = NULL");
+    db.exec(
+      "UPDATE kernel_agent_turn SET messages_json = NULL, context_tokens = NULL, publication_version = NULL",
+    );
     await ask(agent, analystA, "第二问", session_id);
     const [question, answer, next] = requests.at(-1)!.messages.slice(1);
     assert.deepEqual(
@@ -198,7 +215,7 @@ test("a turn recorded before messages were kept reads back as plain text", () =>
         { role: "assistant", content: "第一答" },
       ],
     );
-    assert.match(next!.content, /^第二问\n\n数据已更新到 .*重新调用 catalog/);
+    assert.equal(next!.content, "第二问", "what data it was answered on is not known");
   }));
 
 /** Whole and folded results of a request, oldest first. */
@@ -227,7 +244,9 @@ test("a long conversation folds its oldest results, inside a turn and across tur
       used(3_000, say("好")),
       used(3_000, say("好")),
     ]);
-    const agent = agentFor(service, db, provider, { limits: { high: 50_000, low: 10_000 } });
+    const agent = agentFor(service, db, provider, {
+      limits: { high: 50_000, low: 10_000, max: 100_000 },
+    });
     const { session_id } = await ask(agent, analystA, "三个月");
     assert.deepEqual(resultsOf(requests[2]!), ["完整", "完整"]);
     assert.deepEqual(resultsOf(requests[3]!), ["折叠", "折叠", "完整"], "the last is not read yet");
@@ -275,19 +294,102 @@ test("folding stops once the conversation is short enough", () => {
   assert.match(turns[1]!.messages[3]!.content, /数数/, "what the model has not read stays");
 });
 
-test("a publication after the directory was read is told once", () =>
+test("the limits leave room for the reply in a window of any size", () => {
+  assert.deepEqual(contextLimits(128_000), { max: 112_000, high: 80_640, low: 40_320 });
+  assert.deepEqual(contextLimits(32_000), { max: 27_200, high: 19_584, low: 9_792 });
+  assert.equal(contextLimits(200_000).max, 184_000);
+});
+
+test("any long result that was read folds, the directory that heads the session never does", () => {
+  const long = "数".repeat(1000);
+  const run = (tool: string, content: string, id = `c_${tool}`): ProviderMessage[] => [
+    { role: "assistant", content: "", tool_calls: [{ id, name: tool, arguments: "{}" }] },
+    { role: "tool", tool_call_id: id, content },
+  ];
+  const madeUp = "x".repeat(2000);
+  const messages = [
+    ...run("catalog", long, HOST_CATALOG),
+    ...run("catalog", long),
+    ...run("lookup", long),
+    ...run("query", JSON.stringify({ code: "KERNEL_DIAGNOSTICS", message: long })),
+    ...run("explain", JSON.stringify({ run_id: "attr_1", text: long })),
+    ...run("board", '{"ok":true}'),
+    ...run(madeUp, long),
+    { role: "tool" as const, tool_call_id: "stray", content: long },
+    { role: "assistant" as const, content: "好" },
+  ];
+  const turns = [
+    { turnId: 1, messages },
+    { turnId: 2, messages: [] },
+  ];
+  const { tokens } = fold(turns, weigh(messages), { high: 0, low: 0 });
+  assert.equal(tokens, weigh(messages));
+  const again = (tool: string) => `（较早 ${tool} 结果已折叠；如需内容请重新调用）`;
+  assert.deepEqual(
+    messages.flatMap((m) => (m.role === "tool" ? [m.content] : [])),
+    [
+      long,
+      again("catalog"),
+      again("lookup"),
+      again("query"),
+      "（较早查询结果已折叠，run_id=attr_1；如需明细数值请重新查询或引用该 run_id）",
+      '{"ok":true}',
+      long,
+      again("工具"),
+    ],
+  );
+  assert.equal(fold(turns, tokens, { high: 0, low: 0 }).changed.size, 0, "once is enough");
+});
+
+test("a conversation folding cannot shorten enough ends before the model is asked", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider, requests } = scripted([
+      () => [at("2026-10"), { type: "usage", inputTokens: 90_000 }],
+      () => [say("好")],
+    ]);
+    const agent = agentFor(service, db, provider, {
+      limits: { high: 50_000, low: 10_000, max: 80_000 },
+    });
+    const cut = await ask(agent, analystA, "十月");
+    const overflow = { code: "CONTEXT_OVERFLOW", message: "当前对话过长，请开启新对话" };
+    assert.deepEqual([cut.status, cut.error, shape(cut)], ["failed", overflow, ["card"]]);
+    const next = await ask(agent, analystA, "继续", cut.session_id);
+    assert.deepEqual([next.status, next.error], ["failed", overflow]);
+    assert.equal(requests.length, 1);
+    assert.equal((await ask(agent, analystA, "换个对话")).status, "completed");
+  }));
+
+test("data published while a turn runs is told to the next one", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const { provider, requests } = scripted([
+      async function* () {
+        await publish(VINTAGE_2);
+        yield say("好");
+      },
+      () => [say("好")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const { session_id } = await ask(agent, analystA, "一");
+    await ask(agent, analystA, "二", session_id);
+    assert.match(
+      requests.at(-1)!.messages.at(-1)!.content,
+      /^二\n\n数据已更新到 .*重新调用 catalog/,
+    );
+  }));
+
+test("a publication after the directory was read is told once, whatever the user writes", () =>
   withKernel(async ({ service, db, publish }) => {
     const { provider, requests } = scripted(Array.from({ length: 4 }, () => () => [say("好")]));
     const agent = agentFor(service, db, provider);
     const { session_id } = await ask(agent, analystA, "一");
-    await ask(agent, analystA, "二", session_id);
+    await ask(agent, analystA, `${VINTAGE_2} 什么时候发布？`, session_id);
     await publish(VINTAGE_2);
     await ask(agent, analystA, "三", session_id);
     await ask(agent, analystA, "四", session_id);
     assert.deepEqual(
       conversationOf(requests.at(-1)!)
         .filter((m) => m.role === "user")
-        .map((m) => m.content.includes(VINTAGE_2)),
+        .map((m) => m.content.includes(`数据已更新到 ${VINTAGE_2}`)),
       [false, false, true, false],
     );
   }));
@@ -328,6 +430,40 @@ test("one card out of reach locks the whole session, for its reader and for the 
     await assert.rejects(agent.dismissProposal(analystA, proposal!.id), forbidden);
     assert.equal(requests.length, 5);
     assert.equal(await agent.deleteSession(analystA, session_id), true);
+  }));
+
+test("only a refused card locks a session; a fault in opening one is reported as such", () =>
+  withKernel(async ({ service, db }) => {
+    let failure: unknown;
+    const agent = agentFor(
+      service,
+      db,
+      scripted([() => [at("2026-10")], () => [say("好")]]).provider,
+      {
+        agentContext: async (p) => {
+          const live = await service.cards.agentContext(p);
+          return {
+            ...live,
+            resolveCard: (id) => (failure ? Promise.reject(failure) : live.resolveCard(id)),
+          };
+        },
+      },
+    );
+    const { session_id } = await ask(agent, analystA, "十月");
+    for (failure of [
+      kernelErrors.forbidden("权限已变更"),
+      kernelErrors.notFound("已过期"),
+      kernelErrors.conflict("已清理"),
+      new KernelError([]),
+    ])
+      assert.equal((await agent.getSession(analystA, session_id))?.locked, true, String(failure));
+    for (failure of [new Error("database disk image is malformed"), kernelErrors.busy()]) {
+      const same = (error: unknown) => error === failure;
+      await assert.rejects(agent.getSession(analystA, session_id), same);
+      await assert.rejects(agent.start(analystA, { message: "继续", session_id }), same);
+    }
+    failure = undefined;
+    assert.equal((await agent.getSession(analystA, session_id))?.locked, undefined);
   }));
 
 test("a reply without text or cut short fails instead of passing for an answer", () =>
@@ -641,4 +777,23 @@ test("a question beside other calls is put off until their results are read", ()
     ]);
     const turn = await ask(agentFor(service, db, provider), analystA, "离职率");
     assert.deepEqual([turn.status, shape(turn)], ["completed", ["card", "prose"]]);
+  }));
+
+test("a question the host refused is not shown, even when the turn ends on it", () =>
+  withKernel(async ({ service, db }) => {
+    for (const refused of [
+      [call("ask_user", "{not json")],
+      [call("ask_user", { question: "选哪个？" })],
+      [call("ask_user", QUESTION), at("2026-10", { present: false })],
+    ]) {
+      const agent = agentFor(
+        service,
+        db,
+        scripted([() => [call("define_metric", DEFINITION)], () => refused, () => []]).provider,
+      );
+      const { session_id } = await ask(agent, analystA, "存成指标");
+      const turn = await lastTurn(agent, analystA, session_id);
+      assert.deepEqual([turn.status, shape(turn)], ["completed", ["proposal"]]);
+      assert.equal(turn.clarification, undefined);
+    }
   }));

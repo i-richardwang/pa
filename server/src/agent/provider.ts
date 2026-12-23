@@ -11,6 +11,7 @@ import {
   tool,
   TypeValidationError,
 } from "ai";
+import { CONTEXT_OVERFLOW } from "./errors.ts";
 
 export interface ProviderTool {
   name: string;
@@ -55,6 +56,7 @@ export interface AgentModelProvider {
 }
 
 export type AgentProviderErrorCode =
+  | "CONTEXT_OVERFLOW"
   | "PROVIDER_HTTP_ERROR"
   | "PROVIDER_TIMEOUT"
   | "PROVIDER_PROTOCOL_ERROR"
@@ -145,6 +147,9 @@ const excerpt = (text: string | undefined) => text?.slice(0, 500);
 
 const UNAVAILABLE = "AI 服务暂时不可用，请稍后重试";
 const UNREADABLE = "AI 服务返回的内容无法识别";
+/** How OpenAI-compatible services word a request longer than the model's context window. */
+const TOO_LONG =
+  /context.{0,40}exceed|exceed.{0,80}context|maximum context length|prompt is too long|\binput\b.{0,80}too long|too many tokens|exceeded model token limit|prompt exceeds max length|range of input length|exceeds the maximum number of tokens/i;
 
 function providerError(error: unknown): AgentProviderError {
   const cause = RetryError.isInstance(error) ? error.lastError : error;
@@ -161,12 +166,14 @@ function providerError(error: unknown): AgentProviderError {
       UNREADABLE,
       excerpt(JSON.stringify(cause.value)),
     );
-  if (APICallError.isInstance(cause))
-    return new AgentProviderError(
-      "PROVIDER_HTTP_ERROR",
-      UNAVAILABLE,
-      excerpt(`HTTP ${cause.statusCode ?? "—"} ${cause.responseBody ?? cause.message}`),
-    );
+  if (APICallError.isInstance(cause)) {
+    const refusal = cause.responseBody ?? cause.message;
+    const detail = excerpt(`HTTP ${cause.statusCode ?? "—"} ${refusal}`);
+    // Only a 400 speaks of the request; a rate limit counts tokens in much the same words.
+    return cause.statusCode === 400 && TOO_LONG.test(refusal)
+      ? new AgentProviderError("CONTEXT_OVERFLOW", CONTEXT_OVERFLOW, detail)
+      : new AgentProviderError("PROVIDER_HTTP_ERROR", UNAVAILABLE, detail);
+  }
   return new AgentProviderError(
     "PROVIDER_HTTP_ERROR",
     UNAVAILABLE,

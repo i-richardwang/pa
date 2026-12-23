@@ -110,12 +110,7 @@ test("分组多到写不下名称时改成横条：每组写出名称，对照�
   const measured = spyOn(HTMLElement.prototype, "getBoundingClientRect");
   const at = (width: number) => {
     measured.mockReturnValue({ width, height: 300 } as DOMRect);
-    return render(
-      <ViewChartCanvas
-        chart={chart}
-        highlightedCell={{ row_index: 1, col_key: "active_headcount" }}
-      />,
-    );
+    return render(<ViewChartCanvas chart={chart} />);
   };
   const wide = at(900);
   expect(wide.container.querySelector("table")).toBeNull();
@@ -124,7 +119,6 @@ test("分组多到写不下名称时改成横条：每组写出名称，对照�
   const rows = Array.from(container.querySelectorAll("tbody tr"));
   expect(rows).toHaveLength(names.length);
   expect(rows[0]!.textContent).toBe("工程研发2025年11月 90在职人数 100");
-  expect(rows.map((row) => row.hasAttribute("data-highlighted-cell")).indexOf(true)).toBe(1);
   // Both bars of a row are held against the largest figure of the whole list.
   const widths = Array.from(rows[1]!.querySelectorAll<HTMLElement>("[data-bar]"), (bar) =>
     Number.parseFloat(bar.style.width),

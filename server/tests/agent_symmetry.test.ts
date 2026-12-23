@@ -790,16 +790,23 @@ test("the agent is configured only by a complete model endpoint", () => {
     apiKey: "test-key",
     model: "test-model",
     reasoningEffort: undefined,
+    contextWindow: 128_000,
     maxSteps: 10,
     concurrency: { user: 2, total: 8 },
   });
   const tuned = readConfig({
     ...env,
     PA_AGENT_MAX_STEPS: "4",
+    PA_AGENT_CONTEXT_WINDOW: "32000",
     PA_AGENT_USER_CONCURRENCY: "1",
     PA_AGENT_CONCURRENCY: "3",
   }).agent;
-  assert.deepEqual([tuned?.maxSteps, tuned?.concurrency], [4, { user: 1, total: 3 }]);
+  assert.deepEqual(
+    [tuned?.maxSteps, tuned?.contextWindow, tuned?.concurrency],
+    [4, 32_000, { user: 1, total: 3 }],
+  );
+  for (const window of ["7999", "8000.5", "128k"])
+    assert.throws(() => readConfig({ ...env, PA_AGENT_CONTEXT_WINDOW: window }), window);
   assert.throws(() => readConfig({ ...env, PA_AGENT_MAX_STEPS: "51" }));
   assert.throws(() => readConfig({ ...env, PA_AGENT_BASE_URL: "ftp://llm.example.test" }));
 });
@@ -1029,7 +1036,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19, 20, 21]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19, 20, 21, 22]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);
