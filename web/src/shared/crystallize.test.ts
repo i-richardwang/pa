@@ -111,6 +111,11 @@ test("没有对上的数值按填写时的位置找回，说明实际算出多�
     1: { expected: 20, found: "实际算出 2" },
     2: { expected: 30, found: "没有算出数值" },
   });
+  expect(
+    failedChecks(cells, [
+      { id: sent[0]!.id, passed: false, expected: 1, detail: "row_where 命中 2 行" },
+    ]),
+  ).toEqual({ 0: { expected: 1, found: "对应的结果不止一行，无法核对" } });
   expect(failedChecks(cells)).toEqual({});
 });
 

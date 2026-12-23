@@ -1,5 +1,6 @@
 import {
   alignComparison,
+  type AlignedComparison,
   clockRangeLabel,
   diagnostic,
   diffFrames,
@@ -293,7 +294,7 @@ type EvaluatedQuery =
   | {
       ok: true;
       payload: CrystalBoxPayload;
-      comparison?: QueryComparison;
+      comparison?: AlignedComparison;
       reference?: CrystalBoxPayload;
     }
   | Extract<CardResult, { ok: false }>;
@@ -362,6 +363,41 @@ export async function comparePeriod(
       current_label: clockRangeLabel(payload.meta.clock_points) || payload.title,
       reference_label: clockRangeLabel(reference.meta.clock_points) || reference.title,
     }),
+  };
+}
+
+/**
+ * The comparison of a card whose reference period was refused with `error`. No reference ran, so it
+ * names none, and it belongs to this reply alone: it is never recorded.
+ */
+export function unavailablePeriod(
+  { meta, clock, title }: CrystalBoxPayload,
+  kind: "yoy" | "mom",
+  error: KernelError,
+): QueryComparison {
+  let reference: ClockSpec | undefined;
+  try {
+    reference = shiftComparisonClock(meta.clock_points, kind, clock);
+  } catch (shift) {
+    if (!(shift instanceof KernelError)) throw shift;
+  }
+  const points =
+    reference?.kind === "point"
+      ? [String(reference.at)]
+      : reference?.kind === "series"
+        ? reference.points.map(String)
+        : [];
+  return {
+    kind,
+    current_label: clockRangeLabel(meta.clock_points) || title,
+    reference_label: clockRangeLabel(points) || (kind === "yoy" ? "去年同期" : "上一期"),
+    comparable: false,
+    note: `对照期无法计算：${error.diagnostics.map((d) => d.message).join("；")}`,
+    formula: "current - reference",
+    ...(reference && { reference_clock: reference }),
+    reference_row_count: 0,
+    deltas: [],
+    suppressed_delta_count: 0,
   };
 }
 

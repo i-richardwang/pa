@@ -603,7 +603,7 @@ describe("clock shorthand and comparisons", () => {
       { label: "2024-Q1", date: "2024-03-31" },
       { label: "2024", date: "2024-12-31" },
     ]);
-    assert.throws(() => shiftComparisonClock(["2024"], "mom"), /CLOCK_INVALID.*yoy/);
+    assert.throws(() => shiftComparisonClock(["2024"], "mom"), /CLOCK_INVALID.*仅支持同比/);
     for (const points of [[], ["2024-Q0"], ["2025-01", "2025-02-29"], ["2024-13"]])
       assert.throws(() => shiftComparisonClock(points, "mom"), invalid);
   });

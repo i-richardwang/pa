@@ -223,6 +223,9 @@ test("a comparison in words lists its largest part and counts the rest", () =>
     assert.equal(summary.match(/^- /gm)!.length, 8);
     assert.match(summary, /另有 3 项变化未列出。/);
     assert.match(summary, /1 项因保护规则隐藏。/);
+    assert.doesNotMatch(summary, /未计算差值/);
+    const partial = comparisonSummary(payload, { ...comparison, unmatched_reference_count: 2 });
+    assert.match(partial, /另有 2 项仅对照有，未计算差值。/);
     const apart = { ...comparison, deltas: [], overall_delta: undefined, comparable: false };
     const { note: _, ...unexplained } = apart;
     assert.match(comparisonSummary(payload as CrystalBoxPayload, unexplained), /两侧无法逐行对比/);

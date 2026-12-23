@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { CrystalBoxPayloadSchema } from "@pa/kernel";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError, KernelRequestError, kernelErrors } from "../src/kernel/errors.ts";
 import { type ExecutionEnvelope, ExecutionGate } from "../src/kernel/execution.ts";
@@ -137,7 +138,7 @@ test("a comparison is an immutable record over two runs and its card restores wh
     );
     assert.ok(compared.ok && compared.comparison);
     const card = compared.payload.run_id;
-    const reference = compared.comparison.reference_run_id;
+    const reference = compared.comparison.reference_run_id!;
     assert.equal(new Set([base, card, reference]).size, 3);
     assert.deepEqual(compared.payload, {
       ...plain.payload,
@@ -398,7 +399,7 @@ test("every action leaves one audit entry naming its channel and target", () =>
     ]);
   }));
 
-test("a tile compares one reference period and shows the card alone when that period cannot run", () =>
+test("a tile compares one reference period and says why when that period cannot run", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
     const ran = await service.queries.runAlgebraicQuery(admin, query);
@@ -419,7 +420,7 @@ test("a tile compares one reference period and shows the card alone when that pe
     assert.equal(runs(), before + 1);
     const reference = await service.cards.getCrystalPayload(
       admin,
-      compared.payload.comparison.reference_run_id,
+      compared.payload.comparison.reference_run_id!,
     );
     assert.deepEqual(reference.meta.clock_points, ["2026-09"]);
     assert.equal(reference.comparison, undefined);
@@ -429,10 +430,20 @@ test("a tile compares one reference period and shows the card alone when that pe
     );
     assert.equal(runs(), before + 1);
 
-    // A year has no month-over-month reference: the card is shown uncompared.
+    // A year has no month-over-month reference: the card stands and names the reason.
+    const comparisons = count(db, "kernel_run_comparison");
     const yearly = await boards.runTile(admin, { ...ref, clock: "2025", compare_to: "mom" });
     assert.deepEqual(yearly.payload.meta.clock_points, ["2025"]);
-    assert.equal(yearly.payload.comparison, undefined);
+    const missing = CrystalBoxPayloadSchema.parse(yearly.payload).comparison!;
+    assert.equal(missing.comparable, false);
+    assert.match(missing.note!, /^对照期无法计算：.*年份粒度仅支持同比/);
+    assert.equal(missing.reference_run_id, undefined);
+    assert.deepEqual(missing.deltas, []);
+    assert.equal(count(db, "kernel_run_comparison"), comparisons);
+    assert.equal(
+      (await service.cards.getCrystalPayload(admin, yearly.payload.run_id)).comparison,
+      undefined,
+    );
     assert.deepEqual(
       audits(db)
         .slice(-3)

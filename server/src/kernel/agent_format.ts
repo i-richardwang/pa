@@ -2,9 +2,11 @@ import {
   type AttributionPayload,
   type AttributionSlice,
   CONSERVATION_LABEL,
+  comparisonGaps,
   DEFAULT_ATTRIBUTION_SLICES,
   ORTHOGONAL_DIMENSIONS_NOTE,
   SHARE_LABEL,
+  pointToDate,
   SLICE_LABEL,
 } from "@pa/kernel/protocol";
 import type {
@@ -21,6 +23,9 @@ import type {
 const QUERY_ROW_CAP = 200;
 const EMPTY_RESULT_GUIDANCE =
   "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。";
+/** A one-sided group is not proof of a new or dissolved one, and its change is in no delta. */
+const COMPARISON_GAPS_GUIDANCE =
+  "差值未覆盖全部分组，逐项相加不等于整体变化。仅一侧出现的分组可能是新增或撤销，也可能因样本量保护或组织权限而未输出，须核实后再下结论。";
 const SUPPRESSED_SENTINEL = "<suppressed>";
 
 function compactRow(row: KernelRow, columns: OutputColumn[]): Record<string, Scalar> {
@@ -65,10 +70,23 @@ export function compactComparisonForAgent(comparison: QueryComparison, columns: 
       empty_reference_note: `对照侧返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
     ...(diff && { diff: compactDiff(diff) }),
+    ...(comparisonGaps(meta) && { coverage_note: COMPARISON_GAPS_GUIDANCE }),
     deltas: deltas.slice(0, QUERY_ROW_CAP).map(compact),
     ...(deltas.length > QUERY_ROW_CAP && { total_deltas: deltas.length, truncated: true }),
     ...(overall_delta && { overall_delta: overall_delta.map(compact) }),
   };
+}
+
+/** Why a result may hold no rows; data that ends before the clock comes ahead of the filters. */
+function emptyResultNote({ meta, effective_watermarks }: CrystalBoxPayload): string {
+  const last = meta.clock_points.map(pointToDate).toSorted().at(-1);
+  const behind = Object.entries(effective_watermarks).filter(
+    ([, mark]) => last !== undefined && pointToDate(mark) < last,
+  );
+  const unpublished = behind.length
+    ? `${behind.map(([source, mark]) => `${source} 仅截至 ${mark}`).join("、")}，早于观察时点，相应时段可能尚无数据。`
+    : "";
+  return `本次查询返回 0 行。${unpublished}${EMPTY_RESULT_GUIDANCE}`;
 }
 
 export function formatQueryForAgent(
@@ -113,7 +131,7 @@ export function formatQueryForAgent(
     can_drilldown,
     card_presented: extras?.card_presented ?? true,
     ...(!rows.length && {
-      empty_result_note: `本次查询返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
+      empty_result_note: emptyResultNote(payload),
     }),
   };
 }

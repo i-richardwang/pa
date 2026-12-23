@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   alignComparison,
+  type AlignedComparison,
   type BaselineComparison,
   type CheckedGraph,
   type ClockSpec,
@@ -16,12 +17,12 @@ import {
   executeUnit,
   formatHybridUnit,
   isSyntheticViewId,
+  type KernelDiagnostic,
   KernelError,
   type KernelRow,
   type OutputColumn,
   parseUnit,
   pinUnitCalls,
-  type QueryComparison,
   resultTooLarge,
   safeSliceDimensions,
   typeCheck,
@@ -82,6 +83,7 @@ import {
   type QueryOptions,
   type QueryResult,
   type QueryRuntime,
+  unavailablePeriod,
   replayedComparison,
   viewDerivedDiff,
 } from "./query.ts";
@@ -367,7 +369,7 @@ export class QueryExecutionService {
   }
 
   /** The card of a run: the run itself, or the recorded comparison of it against its reference. */
-  private compared(payload: CrystalBoxPayload, comparison?: QueryComparison): CrystalBoxPayload {
+  private compared(payload: CrystalBoxPayload, comparison?: AlignedComparison): CrystalBoxPayload {
     if (!comparison) return payload;
     return {
       ...payload,
@@ -723,7 +725,7 @@ export class QueryExecutionService {
    * Replays an artifact with each pin resolved independently: by default every pin follows its own
    * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, each override wins, and a
    * trial `clock` replaces the clock pin for this run only. `compare_to` shows the card against the
-   * same view one period earlier; a reference period that cannot run leaves the card uncompared.
+   * same view one period earlier; when that period cannot run, the card says why instead.
    */
   async runArtifactCard(
     principal: Principal,
@@ -793,9 +795,11 @@ export class QueryExecutionService {
       };
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;
-      // The card stands uncompared; the entry says what it asked for, not the refused reference.
+      // The entry says what the card asked for, not the refused reference.
       if (view) this.audit.probing(envelope, { kind: "view", view });
-      return executed;
+      const { payload } = executed.value;
+      const comparison = unavailablePeriod(payload, compareTo, error);
+      return { ...executed, value: { ok: true, payload: { ...payload, comparison } } };
     }
   }
 
@@ -972,6 +976,8 @@ export class QueryExecutionService {
     const budgeted = this.gate.budgeted(envelope);
     const counts = new Map<Scalar, number>();
     const ordered = new Set<string>();
+    let answered = false;
+    let refusal: KernelDiagnostic[] | undefined;
     for (const { id, spec, vis } of sources) {
       if (!spec || !vis || !Object.hasOwn(catalog.sources, id)) continue;
       const col = spec.columns[column];
@@ -990,15 +996,18 @@ export class QueryExecutionService {
         continue;
       if (col.ordered_values?.length && vis.privacy_tier !== "strict_anonymous") {
         for (const value of col.ordered_values) ordered.add(value);
+        answered = true;
         continue;
       }
       const probe = spec;
-      const time =
-        probe.role === "entity_event" || probe.role === "process_event"
-          ? ({ mode: "all_history" } as const)
-          : ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const);
+      const anonymous = vis.privacy_tier === "strict_anonymous";
+      // A card may look back to groups since dissolved, so every period offers its values. Anonymous
+      // answers stay with the latest wave: pooled waves would lift a small group over the threshold.
+      const time = anonymous
+        ? ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const)
+        : ({ mode: "all_history" } as const);
       const unit = parseUnit(
-        vis.privacy_tier === "strict_anonymous"
+        anonymous
           ? {
               id: "dim_values_probe",
               title: "维度候选取值",
@@ -1052,7 +1061,11 @@ export class QueryExecutionService {
           require_aggregated: true,
         }),
       );
-      if (!run.ok) continue;
+      if (!run.ok) {
+        refusal ??= run.diagnostics;
+        continue;
+      }
+      answered = true;
       for (const entry of run.result.rows.flatMap((row) => {
         const cell = row[column];
         const count = row.n;
@@ -1068,6 +1081,8 @@ export class QueryExecutionService {
       }))
         counts.set(entry.value, (counts.get(entry.value) ?? 0) + entry.count);
     }
+    if (refusal && !answered)
+      throw kernelErrors.diagnostics("当前权限与治理策略下无法列出候选取值", refusal);
     return [
       ...ordered,
       ...[...counts]

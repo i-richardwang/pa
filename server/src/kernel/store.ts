@@ -9,6 +9,7 @@ import {
   ViewSpecSchema,
   type ClockSpec,
   type CrystalBoxPayload,
+  type AlignedComparison,
   type QueryComparison,
   type TrustBadge,
 } from "@pa/kernel";
@@ -304,7 +305,7 @@ export class KernelStore {
   }
 
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
-  recordComparison(baseRunId: string, comparison: QueryComparison): string {
+  recordComparison(baseRunId: string, comparison: AlignedComparison): string {
     const json = canonical(comparison);
     const row = this.db
       .prepare(

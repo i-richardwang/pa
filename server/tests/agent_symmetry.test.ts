@@ -1133,7 +1133,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
     const session_id = sessionOf(events);
     const [cardId] = ofType(events, "done")[0]!.run_ids as [string];
     const card = await service.cards.getCrystalPayload(admin, cardId);
-    const referenceId = card.comparison!.reference_run_id;
+    const referenceId = card.comparison!.reference_run_id!;
     type Stored = Record<string, string | number | null>;
     const read = (from: SqliteDatabase, sql: string, ...args: string[]) =>
       (from.prepare(sql).all(...args) as Stored[]).map((row) => ({ ...row }));

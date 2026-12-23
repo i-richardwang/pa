@@ -45,6 +45,27 @@ test("两侧是同一个月时月份属于分组名称，标题旁不写", () =>
   expect(count([delta("Org A", same)], "2026年11月")).toBe(1);
 });
 
+test("只出现在一个版本里的分组如实说明，两个版本齐全时不提", () => {
+  const html = (patch: Partial<QueryComparison>) =>
+    renderToStaticMarkup(
+      <DriftInspector
+        comparison={
+          {
+            comparable: true,
+            suppressed_delta_count: 0,
+            deltas: [delta("Org A", ["2026年11月", "2026年11月"])],
+            ...patch,
+          } as unknown as QueryComparison
+        }
+        drift={drift}
+      />,
+    );
+  expect(html({ unmatched_current_count: 1, unmatched_reference_count: 2 })).toContain(
+    "另有 1 项仅最新版本有、2 项仅锁定版本有，未计算差值。",
+  );
+  expect(html({})).not.toContain("未计算差值");
+});
+
 test("口径变化逐条列出，不带差异行首的符号，也不重复所属关联的步骤", () => {
   const change = (description: string, group_with?: string) => ({ description, group_with });
   const html = renderToStaticMarkup(

@@ -398,6 +398,23 @@ class GraphCompiler {
       .join(", ");
   }
 
+  /**
+   * `order` made total over the rows of `rel`: its other columns break ties, grouping columns first
+   * and pseudonyms last, since a pseudonym's order changes with every run's salt.
+   */
+  totalOrder(order: OrderSpec[], rel: RelationType): OrderSpec[] {
+    const placed = new Set(order.map((o) => o.column));
+    const rank = ({ role, identity }: ColumnType) =>
+      identity?.class === "join_only_pseudonym" ? 2 : role === "dimension" ? 0 : 1;
+    return [
+      ...order,
+      ...Object.entries(rel.columns)
+        .filter(([column]) => !placed.has(column))
+        .toSorted(([, a], [, b]) => rank(a) - rank(b))
+        .map(([column]): OrderSpec => ({ column, direction: "asc" })),
+    ];
+  }
+
   private partition(cols: string[], alias: string, clocked: boolean): string {
     const all = [...(clocked ? [CLOCK_POINT] : []), ...cols.filter((c) => c !== CLOCK_POINT)];
     return all.length
@@ -859,7 +876,8 @@ class GraphCompiler {
 
   sortLimit(c: CheckedNode, node: SortLimitNode): string {
     if (!node.limit) return `SELECT i.* FROM ${this.from(node.input, false)}`;
-    const order = this.order(node.order_by, c.input_types[0]!, "i");
+    const input = c.input_types[0]!;
+    const order = this.order(this.totalOrder(node.order_by, input), input, "i");
     if (c.type.clocked)
       return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (PARTITION BY i.${quoteIdent(CLOCK_POINT)} ORDER BY ${order}) <= ${node.limit}`;
     return `SELECT i.* FROM ${this.from(node.input, false)} ORDER BY ${order} LIMIT ${node.limit}`;
@@ -1227,7 +1245,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
       rel.clocked && !order.some((o) => isClock(o.column))
         ? [{ column: CLOCK_POINT, direction: "asc" }]
         : [];
-    return gc.order([...clock, ...order], rel, "o");
+    return gc.order(gc.totalOrder([...clock, ...order], rel), rel, "o");
   };
   const main = statement(g, salt, (gc) => {
     const needed = gc.ancestors([outputId]);

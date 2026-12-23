@@ -537,7 +537,8 @@ async function verifyRegressions(
             continue;
           }
           const assertion = unit.assertions?.find((a) => a.id === outcome.id);
-          const actual = outcome.actual === undefined ? "无匹配行" : String(outcome.actual);
+          const actual =
+            outcome.detail ?? (outcome.actual === undefined ? "无匹配行" : String(outcome.actual));
           const note = assertion?.description ? `；口径说明：${assertion.description}` : "";
           report.issues.push({
             scope: `${scope} · 断言 ${outcome.id}`,

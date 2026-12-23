@@ -1,4 +1,5 @@
 import {
+  comparisonGaps,
   type DiffSummary,
   dotted,
   formatMeasureDelta,
@@ -134,6 +135,7 @@ export function DriftInspector({
   const shown = showSame ? rows : changed;
   const months = sharedMonths(shown);
   const { suppressed_delta_count: hidden } = comparison;
+  const gaps = comparisonGaps(comparison, "最新版本", "锁定版本");
 
   return (
     <div>
@@ -178,6 +180,7 @@ export function DriftInspector({
             ) : null}
           </>
         )}
+        {gaps && emptyMessage === null ? <p className="text-secondary text-xs">{gaps}</p> : null}
         {hidden > 0 && emptyMessage === null ? (
           <p className="text-secondary text-xs">另有 {hidden} 个数值因人数过少隐藏。</p>
         ) : null}

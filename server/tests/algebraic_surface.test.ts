@@ -325,7 +325,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     assert.equal(top.payload.overall_row, undefined);
     assert.equal(top.comparison?.deltas[0]?.diff, -1);
     assert.equal(
-      (await service.cards.getCrystalPayload(admin, top.comparison!.reference_run_id)).rows.length,
+      (await service.cards.getCrystalPayload(admin, top.comparison!.reference_run_id!)).rows.length,
       2,
     );
     const before = db.prepare("SELECT count(*) AS n FROM kernel_run").get();
@@ -351,7 +351,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     assert.equal(narrowed.payload.rows.length, 1);
     const reference = await service.cards.getCrystalPayload(
       admin,
-      narrowed.comparison!.reference_run_id,
+      narrowed.comparison!.reference_run_id!,
     );
     assert.equal(reference.comparison, undefined);
     assert.deepEqual(reference.rows, top.payload.rows);
@@ -1230,7 +1230,34 @@ test("comparisons require compatible quantities and nonempty results on both sid
       ...payload,
       rows: payload.rows.map((r) => ({ ...r, headcount: { value: null } })),
     };
-    assert.equal(alignComparison(payload, missingValue, options).note, undefined);
+    const unvalued = alignComparison(payload, missingValue, options);
+    assert.equal(unvalued.comparable, false);
+    assert.match(unvalued.note!, /至少有一侧为空/);
+  }));
+
+test("the agent hears which groups a comparison leaves out and when a source ends before the clock", () =>
+  withKernel(async ({ service }) => {
+    const run = success(
+      await service.queries.runAlgebraicQuery(admin, { ...query, compare_to: "mom" }),
+    );
+    const { comparison, columns } = run.payload;
+    const whole = compactComparisonForAgent(comparison!, columns);
+    assert.equal("coverage_note" in whole, false);
+    assert.equal("unmatched_current_count" in whole, false);
+    const partial = compactComparisonForAgent(
+      { ...comparison!, unmatched_current_count: 2, ambiguous_key_count: 1 },
+      columns,
+    );
+    assert.equal(partial.unmatched_current_count, 2);
+    assert.equal(partial.ambiguous_key_count, 1);
+    assert.match(partial.coverage_note!, /不等于整体变化/);
+
+    const empty = { ...run.payload, rows: [] };
+    const note = (effective_watermarks: Record<string, string>) =>
+      formatQueryForAgent({ ...empty, effective_watermarks }).empty_result_note!;
+    const [clock] = empty.meta.clock_points;
+    assert.doesNotMatch(note({ staff: clock! }), /仅截至/);
+    assert.match(note({ staff: "2020-01", leavers: clock! }), /staff 仅截至 2020-01，早于观察时点/);
   }));
 
 test("clock structure and period alignment apply to peer, stored run and drift comparisons", () =>

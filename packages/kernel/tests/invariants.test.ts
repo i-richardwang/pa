@@ -1237,6 +1237,75 @@ describe("6 · permission monotonicity", () => {
   });
 });
 
+describe("events past the watermark", () => {
+  const events = (source: string, time: unknown, params: unknown[] = []) =>
+    compileHybridUnit({
+      id: "event_count",
+      params,
+      steps: [
+        { id: "s", op: "scan", source, time },
+        { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+      ],
+    });
+  const at = (point: string): ClockSpec => ({ kind: "point", at: point });
+  const YTD = "during(start_of_year(clock), clock)";
+
+  test("a period nobody has published is refused, for event and process sources alike", () => {
+    for (const source of ["terminations", "offers"]) {
+      for (const clock of [at("2027-03"), { kind: "series", points: ["2026-12", "2027-01"] }])
+        rejectsOnly(events(source, YTD), "CLOCK_INVALID", { clock: clock as ClockSpec });
+      for (const time of [
+        "at('2027-01-05')",
+        "during('2027-01', '2027-03')",
+        "during(clock, clock + 3 month)",
+      ])
+        rejectsOnly(events(source, time), "CLOCK_INVALID", { clock: at("2026-12") });
+    }
+    const { watermarks } = fx.manifest;
+    const unmarked = {
+      ...fx.manifest,
+      watermarks: Object.fromEntries(
+        Object.entries(watermarks).filter(([source]) => source !== "terminations"),
+      ),
+    };
+    rejectsOnly(events("terminations", YTD), "CLOCK_INVALID", { manifest: unmarked });
+  });
+
+  test("published periods, whole histories and a named year still under way are read", () => {
+    const year = [{ name: "y", type: "year", title: "年份", default: 2026 }];
+    const november: PublicationManifest = {
+      ...fx.manifest,
+      watermarks: { ...fx.manifest.watermarks, terminations: "2026-11-30" },
+    };
+    const named = events(
+      "terminations",
+      "during(start_of_year(param(y)), end_of_year(param(y)))",
+      year,
+    );
+    assert.ok(check(events("terminations", YTD), { clock: at("2026-12") }).ok);
+    for (const clock of [at("2026-11"), at("2027-03")])
+      for (const time of ["all_history", "latest_on_or_before(clock)"])
+        assert.ok(check(events("terminations", time), { clock, manifest: november }).ok, time);
+    assert.ok(check(named, { clock: at("2026-11"), manifest: november }).ok);
+    // Seen from a later point the same year claims a December nobody has published.
+    rejectsOnly(named, "CLOCK_INVALID", { clock: at("2027-01"), manifest: november });
+    rejectsOnly(named, "CLOCK_INVALID", {
+      clock: at("2026-11"),
+      manifest: november,
+      params: { y: 2027 },
+    });
+    assert.ok(check(named, { clock: at("2027-01"), manifest: november, params: { y: 2025 } }).ok);
+  });
+
+  test("a bound that leaves the calendar is reported instead of passing unchecked", () => {
+    const far = Array.from({ length: 9 }).reduce<string>((time) => `${time} + 1200 year`, "clock");
+    for (const source of ["terminations", "staff_snapshot"])
+      rejectsOnly(events(source, `during(clock, ${far})`), "CLOCK_INVALID", {
+        clock: at("2026-11"),
+      });
+  });
+});
+
 describe("7 · diff completeness", () => {
   test("distinct derived units always produce distinct structured diffs", () => {
     const registry = new UnitRegistry();

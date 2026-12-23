@@ -992,10 +992,11 @@ test("治理图层 · 未满观察窗的时点进入 censored，最新读数落�
   assert.deepEqual(chart.latest, { index: 1, label: "2026-09" });
 });
 
-test("治理图层 · 排行的整体参照：可加量给合计，其余量纲（含未标注）给整体基准", () => {
-  const ranked = (quantity: QuantityKind | undefined) =>
+test("治理图层 · 排行的整体参照：可加量列全时给合计、只列出一部分时给整体，其余量纲（含未标注）给整体基准", () => {
+  const ranked = (quantity: QuantityKind | undefined, limit?: number) =>
     compileCrystalChart(
       basePayload({
+        view_spec: { ...basePayload({}).view_spec, ...(limit === undefined ? {} : { limit }) },
         columns: [orgColumn, measureColumn("m", "指标", quantity)],
         rows: ["A", "B", "C"].map((value, i) => ({ org: { value }, m: { value: 3 - i } })),
         overall_row: { org: { value: null }, m: { value: 6 } },
@@ -1003,6 +1004,7 @@ test("治理图层 · 排行的整体参照：可加量给合计，其余量纲�
     )!.chart.total;
   assert.deepEqual(ranked("stock"), { value: 6, label: "合计", kind: "sum" });
   assert.deepEqual(ranked("flow"), { value: 6, label: "合计", kind: "sum" });
+  assert.deepEqual(ranked("stock", 3), { value: 6, label: "整体", kind: "sum" });
   for (const quantity of ["rate", "duration", "ordinal", undefined] as const)
     assert.deepEqual(ranked(quantity), { value: 6, label: "整体基准", kind: "benchmark" });
 });

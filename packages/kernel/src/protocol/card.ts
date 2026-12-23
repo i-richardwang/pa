@@ -220,27 +220,38 @@ const QueryComparisonDeltaSchema = z.strictObject({
   reference_value: z.number(),
 });
 export type QueryComparisonDelta = z.infer<typeof QueryComparisonDeltaSchema>;
-const QueryComparisonSchema = z.strictObject({
+export const QueryComparisonSchema = z.strictObject({
   kind: z.enum(["yoy", "mom", "baseline", "latest", "run", "peer"]),
   current_label: z.string(),
   reference_label: z.string(),
   comparable: z.boolean(),
   note: z.string().optional(),
   formula: z.literal("current - reference"),
-  reference_run_id: z.string().min(1),
-  reference_clock: ClockSpecSchema,
+  /** Left out when the reference could not run; `note` says why. */
+  reference_run_id: z.string().min(1).optional(),
+  reference_clock: ClockSpecSchema.optional(),
   reference_row_count: z.number().int().nonnegative(),
   reference_publication_version: z.string().min(1).optional(),
   diff: z.union([DiffSummarySchema, z.array(DiffSummarySchema)]).optional(),
   deltas: z.array(QueryComparisonDeltaSchema),
   overall_delta: z.array(QueryComparisonDeltaSchema).optional(),
   suppressed_delta_count: z.number().int().nonnegative(),
+  /** Aligned rows only one side holds; left out where a top-N limit may have cut the other side. */
+  unmatched_current_count: z.number().int().positive().optional(),
+  unmatched_reference_count: z.number().int().positive().optional(),
+  /** Rows of both sides under a group key that is not unique on one of them. */
+  ambiguous_key_count: z.number().int().positive().optional(),
+  /** Values of matched rows without a number on both sides. */
+  unpaired_value_count: z.number().int().positive().optional(),
   /** Marks a stored comparison that holds only the first of its deltas. */
   truncated: z.boolean().optional(),
   /** The `compare_to` slice of a `peer` comparison, kept so an edited card can be compared again. */
   slice: z.record(z.string(), z.unknown()).optional(),
 });
 export type QueryComparison = z.infer<typeof QueryComparisonSchema>;
+/** A comparison whose reference ran, the only kind that is recorded. */
+export type AlignedComparison = QueryComparison &
+  Required<Pick<QueryComparison, "reference_run_id" | "reference_clock">>;
 export type QueryComparisonKind = QueryComparison["kind"];
 
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */

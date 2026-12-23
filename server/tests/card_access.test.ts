@@ -1,7 +1,9 @@
 import { strict as assert } from "node:assert";
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DuckDBInstance } from "@duckdb/node-api";
+import { defineCatalog, extractPolicy } from "@pa/kernel";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -12,6 +14,8 @@ import {
   filteredHeadcount,
   HEADCOUNT_UNIT,
   PRINCIPALS,
+  seal,
+  VINTAGE_1,
   VINTAGE_2,
   withKernel,
 } from "./kernel_fixture.ts";
@@ -99,7 +103,7 @@ test("a comparison card opens only while its reference run does", () =>
     // The reference now reads as recorded under a wider grant than its owner holds.
     db.prepare(
       "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.org_clauses',json('[]')) WHERE id=?",
-    ).run(compared.payload.comparison!.reference_run_id);
+    ).run(compared.payload.comparison!.reference_run_id!);
     for (const act of [
       () => service.cards.getCrystalPayload(analystA, run_id),
       () => service.queries.exportCsv(analystA, { run_id }),
@@ -224,6 +228,59 @@ test("an archived personal metric is closed to queries from its old cards but no
       const queried = await service.queries.runAlgebraicQuery(analystA, { from: view.id, clock });
       assert.ok(queried.ok, JSON.stringify(queried));
     }
+  }));
+
+test("candidate values say so when governance refuses every source, and list what the others allow", () =>
+  withKernel(async ({ service, publish }) => {
+    const personal = { entity: "employee", class: "reference_key", person_entity: true } as const;
+    const policy = extractPolicy(defineCatalog(CATALOG));
+    policy.sources.staff!.columns.job_level!.personal_identity = personal;
+    policy.sources.leavers!.columns.department_id!.personal_identity = personal;
+    await publish(VINTAGE_2, { catalog: CATALOG, policy });
+    const list = (source_ids: string[], column: string) =>
+      service.queries.listDimensionValues(admin, { source_ids, column });
+    await assert.rejects(list(["staff"], "job_level"), (error: KernelRequestError) => {
+      refused(422, "KERNEL_DIAGNOSTICS")(error);
+      assert.match(error.message, /无法列出候选取值/);
+      assert.ok(error.diagnostics?.length);
+      return true;
+    });
+    await assert.rejects(list(["leavers"], "department_id"), refused(422, "KERNEL_DIAGNOSTICS"));
+    assert.deepEqual((await list(["leavers", "staff"], "department_id")).values, [
+      "D10",
+      "D11",
+      "D20",
+    ]);
+  }));
+
+test("candidate values reach groups that no longer exist, still under the sample threshold", () =>
+  withKernel(async ({ service, dir }) => {
+    const version = join(dir, "data", "versions", VINTAGE_1);
+    const staff = join(version, "staff.parquet");
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    const once = (department: string, ids: string) =>
+      `SELECT * REPLACE ('${department}' AS department_id, '/1/${department}/' AS dept_path)
+       FROM read_parquet('${staff}') WHERE snapshot_month = DATE '2026-10-01' AND employee_id IN (${ids})`;
+    try {
+      await conn.run(
+        `COPY (SELECT * FROM read_parquet('${staff}') WHERE snapshot_month <> DATE '2026-09-01'
+         UNION ALL SELECT * REPLACE (DATE '2026-09-01' AS snapshot_month)
+         FROM (${once("D90", "'E01','E02','E03'")} UNION ALL ${once("D91", "'E06'")}))
+         TO '${staff}.next' (FORMAT parquet)`,
+      );
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
+    await rename(`${staff}.next`, staff);
+    await seal(version);
+    const { values } = await service.queries.listDimensionValues(admin, {
+      source_ids: ["staff"],
+      column: "department_id",
+    });
+    assert.ok(values.includes("D90"), JSON.stringify(values));
+    assert.ok(!values.includes("D91"), JSON.stringify(values));
   }));
 
 test("candidate values are recorded against the card or query that asked for them", () =>

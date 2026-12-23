@@ -15,13 +15,16 @@ import { defaultPhysicalType, exprColumns, type ColumnSpec } from "./ir.ts";
 import { sameStructure, sourcePolicy } from "./policy.ts";
 import { sourcePolicyIssues, type ColumnPolicy, type SourcePolicy } from "./policy_validate.ts";
 import {
+  classifyTimeExpr,
   evalTimeExpr,
   namesDay,
   periodStart,
+  timeExprParams,
   watermarkDate,
   type TimeBinding,
 } from "./temporal.ts";
 import { pointToStartDate } from "../protocol/clock.ts";
+import { isValidIsoDate } from "../protocol/schema_primitives.ts";
 import type { ScopedOrgScope } from "../protocol/org.ts";
 import type { RlsPlan, ScanPlan } from "./check_context.ts";
 import {
@@ -332,11 +335,18 @@ export function readSource(
   return { columns, withheld, plan, sensitivity, piiImplicit, org_tainted };
 }
 
-/** `at(t)` / `during(from, to)` on state or survival past its watermark would fabricate status. */
+const isEvent = (role: SourceSpec["role"]) => role === "entity_event" || role === "process_event";
+
+/**
+ * `at(t)` / `during(from, to)` past a source's watermark would fabricate status, or report events
+ * nobody has published yet as none. Events in a window named outright, such as the current hire
+ * year, are complete as of the observation point, so only that part must be published.
+ */
 export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: TimeBinding) {
+  const events = isEvent(source.role);
   if (
     (time.mode !== "at" && time.mode !== "during") ||
-    (source.role !== "entity_state" && source.role !== "entity_survival")
+    (source.role !== "entity_state" && source.role !== "entity_survival" && !events)
   )
     return;
   const mark = own(ctx.manifest.watermarks, source.id);
@@ -346,19 +356,45 @@ export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: T
       `「${source.title}」缺少数据水位线，无法判定观察时点的状态`,
       "请先发布该数据源的水位线",
     );
+  const bounds =
+    time.mode === "at"
+      ? [{ expr: time.point, edge: "end" as const }]
+      : [
+          { expr: time.from, edge: "start" as const },
+          { expr: time.to, edge: "end" as const },
+        ];
+  // `checkBinding` has reported a bound it cannot place in time.
+  const placed = ({ expr }: (typeof bounds)[number]) =>
+    classifyTimeExpr(expr) !== "event_rel" &&
+    timeExprParams(expr).every((param) => own(ctx.timeEnds, param) !== undefined);
+  if (!bounds.every(placed)) return;
   const period = (v: string) => periodStart(v, source.time_grain);
   const through = period(watermarkDate(mark));
-  const bounds = time.mode === "at" ? [time.point] : [time.from, time.to];
-  const at = (clock: string) => ({ clock, params: ctx.timeEnds, paramStarts: ctx.timeStarts });
+  const needed = (clock: string, { expr, edge }: (typeof bounds)[number]) => {
+    const at = { clock, params: ctx.timeEnds, paramStarts: ctx.timeStarts };
+    const day = evalTimeExpr(expr, at, edge);
+    if (!isValidIsoDate(day)) throw new RangeError(`Time bound out of range: ${day}`);
+    const accrues = events && time.mode === "during" && edge === "end";
+    return accrues && classifyTimeExpr(expr) !== "clock_rel" && clock < day ? clock : day;
+  };
   let late: (typeof ctx.points)[number] | undefined;
   try {
-    late = ctx.points.find((p) =>
-      bounds.some((b) => period(evalTimeExpr(b, at(p.date), "end")) > through),
-    );
+    late = ctx.points.find((p) => bounds.some((b) => period(needed(p.date, b)) > through));
   } catch {
-    return;
+    return fail(
+      "CLOCK_INVALID",
+      `「${source.title}」的读取时段无法换算为有效日期，不能核对数据是否已发布`,
+      "请检查时间表达式中的平移幅度与参数取值",
+    );
   }
-  if (late)
+  if (!late) return;
+  if (events)
+    fail(
+      "CLOCK_INVALID",
+      `「${source.title}」数据仅截至 ${mark}，观察时点 ${late.label} 要读取的时段尚未全部发布`,
+      `请改用不晚于 ${mark} 的观察时点或时段`,
+    );
+  else
     fail(
       "CLOCK_INVALID",
       `「${source.title}」数据仅截至 ${mark}，无法在观察时点 ${late.label} 判定状态`,

@@ -1,6 +1,7 @@
 import {
   type AttributionPayload,
   type BaselineComparison,
+  comparisonGaps,
   type CrystalBoxPayload,
   explainable,
 } from "@pa/kernel/protocol";
@@ -144,6 +145,7 @@ export function CrystalBoxCard({
   );
   // A figure carries its difference and names what it is held against.
   const inlineDelta = shown === "kpi" && !!payload.comparison?.comparable;
+  const compared = isTile && inlineDelta && !comparisonGaps(payload.comparison!);
   const controlled = (controls ?? !isTile) && showsControls(payload, host);
   const layout = overlay
     ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
@@ -210,7 +212,7 @@ export function CrystalBoxCard({
         payload={payload}
         starred={shown === "chart" ? compiled?.chart.censored : undefined}
       />
-      {payload.comparison && !(isTile && inlineDelta) && (
+      {payload.comparison && !compared && (
         <ComparisonPanel
           payload={payload}
           comparison={payload.comparison}

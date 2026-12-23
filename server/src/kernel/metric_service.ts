@@ -273,7 +273,7 @@ export class MetricService {
           diagnostic(
             "LIFECYCLE_INVALID",
             "",
-            `校验用例「${o.id}」没有对上：期望 ${o.expected}，实际${o.actual === undefined ? "没有对应的行" : ` ${String(o.actual)}`}`,
+            `校验用例「${o.id}」没有对上：期望 ${o.expected}，${o.detail ?? `实际${o.actual === undefined ? "没有对应的行" : ` ${String(o.actual)}`}`}`,
             "核对计算方法或期望值后再试",
           ),
         ),

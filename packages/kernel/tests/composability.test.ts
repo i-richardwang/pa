@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { defineCatalog } from "../src/engine/catalog.ts";
-import { executeUnit, verifyInvariants } from "../src/engine/executor.ts";
+import { executeUnit, verifyAssertions, verifyInvariants } from "../src/engine/executor.ts";
 import { extractPolicy } from "../src/engine/policy.ts";
 import { KernelError } from "../src/protocol/types.ts";
 import { logicDigest } from "../src/engine/digest.ts";
@@ -723,6 +723,99 @@ describe("algebraic unit invariants", () => {
       ),
       ["GRAPH_INVALID"],
     );
+  });
+
+  test("a check says which cells it left out, and never settles on one of several rows", async () => {
+    const sources = fx.catalog.sources;
+    const guarded = defineCatalog({
+      sources: { ...sources, staff_snapshot: { ...sources.staff_snapshot!, k_anonymity: 5 } },
+    });
+    const table = (id: string, rest: object) => ({
+      id,
+      description: id,
+      clock: NOV,
+      scope: "table",
+      ...rest,
+    });
+    const point = (id: string, rest: object) => ({
+      id,
+      description: id,
+      clock: NOV,
+      column: "one",
+      expect: 1,
+      ...rest,
+    });
+    const u = compileHybridUnit({
+      id: "honest",
+      title: "校验的诚实性",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "by_dept",
+          op: "aggregate",
+          from: "s",
+          by: ["org_name", "department_id"],
+          measures: { hc: { op: "count_distinct", column: "employee_id", quantity: "stock" } },
+        },
+        {
+          id: "out",
+          op: "derive",
+          from: "by_dept",
+          cols: {
+            one: { expr: "1" },
+            sparse: { expr: "CASE WHEN department_id = 'D10' THEN NULL ELSE 1 END" },
+          },
+        },
+      ],
+      assertions: [
+        point("unique_row", { row_where: { department_id: "D10" } }),
+        point("several_rows", { row_where: { org_name: "Org A" } }),
+        point("no_row", { row_where: { department_id: "D99" } }),
+      ],
+      invariants: [
+        table("hidden_sum", { op: "sum", column: "hc", min: 0 }),
+        table("hidden_min", { op: "min", column: "hc", min: 5 }),
+        table("sparse_sum", { op: "sum", column: "sparse", expect: 4 }),
+        table("whole_sum", { op: "sum", column: "one", expect: 5 }),
+      ],
+    });
+    const input = {
+      instance: fx.instance,
+      unit: u,
+      catalog: guarded,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      manifest: fx.manifest,
+    };
+    const invariants = await verifyInvariants(input);
+    assert.ok(invariants.ok, JSON.stringify(!invariants.ok && invariants.diagnostics));
+    const [hiddenSum, hiddenMin, sparse, whole] = invariants.outcomes;
+    assert.deepEqual(
+      invariants.outcomes.map((o) => o.passed),
+      [false, true, true, true],
+      JSON.stringify(invariants.outcomes),
+    );
+    assert.match(hiddenSum!.detail, /1 个隐藏单元格，合计不完整/);
+    assert.match(hiddenMin!.detail, /跳过 1 个隐藏单元格/);
+    assert.match(sparse!.detail, /sum\(sparse\) = 4（跳过 1 个空值）/);
+    assert.doesNotMatch(whole!.detail, /跳过/);
+
+    const assertions = await verifyAssertions(input);
+    assert.ok(assertions.ok, JSON.stringify(!assertions.ok && assertions.diagnostics));
+    assert.deepEqual(
+      assertions.outcomes.map((o) => [o.id, o.passed, o.actual]),
+      [
+        ["unique_row", true, 1],
+        ["several_rows", false, undefined],
+        ["no_row", false, undefined],
+      ],
+    );
+    assert.match(assertions.outcomes[1]!.detail!, /命中 3 行/);
+    assert.equal(assertions.outcomes[2]!.detail, undefined);
   });
 
   test("row-polymorphic select projects param(group_by) cleanly across direct runs and op: call", async () => {

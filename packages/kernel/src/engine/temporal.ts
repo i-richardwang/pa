@@ -290,7 +290,7 @@ export function shiftComparisonClock(
       throw clockError("对比时钟需要有效的年份、季度、月份或日期");
     if (weekly) return shiftDate(point, kind === "yoy" ? -52 * 7 : -7, "day");
     if (ISO_YEAR_RE.test(point) && kind === "mom")
-      throw clockError("年份粒度仅支持同比（yoy），不支持环比（mom）");
+      throw clockError("年份粒度仅支持同比，不支持环比", "请改用 yoy，或换用月份、季度时点");
     const start = pointToStartDate(point);
     if (ISO_QUARTER_RE.test(point))
       return labelFor(shiftDate(start, kind === "yoy" ? -12 : -3, "month"), "quarter");

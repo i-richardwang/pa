@@ -677,7 +677,7 @@ export class KernelBoardService {
 
   /**
    * Runs an artifact tile for the viewport; the board and the artifact's pins stay unchanged.
-   * `compare_to` adds the reference period when it can run and leaves the card as is otherwise.
+   * `compare_to` adds the reference period, or the reason it cannot run.
    */
   async runTile(
     principal: Principal,

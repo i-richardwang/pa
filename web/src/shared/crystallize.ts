@@ -83,7 +83,13 @@ export function checkedAssertions(
 }
 
 /** What the server made of one assertion. */
-type CheckOutcome = { id: string; passed: boolean; actual?: Scalar; expected: number };
+type CheckOutcome = {
+  id: string;
+  passed: boolean;
+  actual?: Scalar;
+  expected: number;
+  detail?: string;
+};
 /** The numbers that did not come out as typed, by position. */
 export type FailedChecks = Record<number, { expected: number; found: string }>;
 
@@ -96,13 +102,14 @@ export function failedChecks(
     cells.flatMap((cell, at) => {
       const outcome = failed.find(({ id }) => id === checkId(cell, at));
       if (!outcome) return [];
-      const { expected, actual } = outcome;
-      return [
-        [
-          at,
-          { expected, found: typeof actual === "number" ? `实际算出 ${actual}` : "没有算出数值" },
-        ],
-      ];
+      const { expected, actual, detail } = outcome;
+      const found =
+        typeof actual === "number"
+          ? `实际算出 ${actual}`
+          : detail
+            ? "对应的结果不止一行，无法核对"
+            : "没有算出数值";
+      return [[at, { expected, found }]];
     }),
   );
 }

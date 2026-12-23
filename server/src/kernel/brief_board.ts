@@ -4,6 +4,7 @@ import {
   attributionTable,
   type CardPayload,
   cellLabel,
+  comparisonGaps,
   CONSERVATION_LABEL,
   type CrystalBoxPayload,
   formatMeasureDelta,
@@ -91,13 +92,17 @@ export function comparisonSummary(
     return `- ${name}：${formatMeasureValue(delta.current_value, column)}（${[diff, change].filter(Boolean).join("，")}）`;
   });
   const rest = deltas.length - lines.length;
+  const gaps = comparable && comparisonGaps(comparison);
   return [
     `**${title}**`,
     `${periodText(current_label)} 对比 ${periodText(reference_label)} · 观察时点 ${meta.clock_points.map(periodText).join("、")}`,
     ...(comparable ? [] : [note ?? "两侧无法逐行对比"]),
     ...(lines.length ? [lines.join("\n")] : []),
     ...(rest > 0 ? [`另有 ${rest} 项变化未列出。`] : []),
-    ...(suppressed_delta_count > 0 ? [`${suppressed_delta_count} 项因保护规则隐藏。`] : []),
+    ...(gaps ? [gaps] : []),
+    ...(comparable && suppressed_delta_count > 0
+      ? [`${suppressed_delta_count} 项因保护规则隐藏。`]
+      : []),
   ].join("\n\n");
 }
 

@@ -271,6 +271,72 @@ test("对比变为不可比时面板自行展开说明，换回可比后不沿�
   expect(open()).toBe("false");
 });
 
+test("未能逐项对比的分组如实说明，全部对上时不提", async () => {
+  const at = (patch: Partial<QueryComparison>) => ({
+    ...pointCard,
+    comparison: comparisonOver(pointCard, () => 5, patch),
+  });
+  const { container, rerender } = render(<CrystalBoxCard payload={at({})} />);
+  const toggle = () => container.querySelector("[data-comparison] > button")!;
+  const gaps = () => container.querySelector("[data-comparison-gaps]");
+  await click(toggle());
+  expect(toggle().textContent).not.toContain("部分未对比");
+  expect(gaps()).toBeNull();
+  rerender(
+    <CrystalBoxCard payload={at({ unmatched_current_count: 2, unpaired_value_count: 1 })} />,
+  );
+  expect(toggle().textContent).toContain("部分未对比");
+  expect(gaps()?.textContent).toMatch(/另有 2 项仅.+有、1 个数值有一侧为空，未计算差值。/);
+});
+
+test("磁贴的对照期算不出时，数值照常显示并说明原因", () => {
+  const failed: QueryComparison = {
+    kind: "mom",
+    current_label: "2025",
+    reference_label: "上一期",
+    comparable: false,
+    note: "对照期无法计算：年份粒度仅支持同比，不支持环比",
+    formula: "current - reference",
+    reference_row_count: 0,
+    suppressed_delta_count: 0,
+    deltas: [],
+  };
+  const kpi = {
+    ...pointCard,
+    columns: pointCard.columns.slice(1),
+    rows: [{ headcount: { value: 1200 }, leave_rate: { value: 0.042 } }],
+  };
+  for (const payload of [kpi, pointCard]) {
+    const { container } = render(
+      <CrystalBoxCard payload={{ ...payload, comparison: failed }} variant="tile" />,
+    );
+    expect(container.querySelector("[data-comparison]")?.textContent).toContain(failed.note!);
+    expect(container.querySelector("[data-stage]")).not.toBeNull();
+    cleanup();
+  }
+});
+
+test("指标卡磁贴只有在对比覆盖不全时才展开对比面板", () => {
+  const kpi = {
+    ...pointCard,
+    columns: pointCard.columns.slice(1),
+    rows: [{ headcount: { value: 1200 }, leave_rate: { value: 0.042 } }],
+  };
+  const panel = (patch: Partial<QueryComparison>) => {
+    const { container } = render(
+      <CrystalBoxCard
+        payload={{ ...kpi, comparison: { ...comparisonOver(pointCard, () => 5), ...patch } }}
+        variant="tile"
+      />,
+    );
+    const shown = container.querySelector("[data-comparison]") !== null;
+    cleanup();
+    return shown;
+  };
+  expect(panel({})).toBe(false);
+  expect(panel({ unpaired_value_count: 1 })).toBe(true);
+});
+
 test("官方指标对比只属于发起它的那次运行：换运行即中止在途请求并收起面板", async () => {
   const requests: { signal: AbortSignal; resolve: (value: BaselineComparison) => void }[] = [];
   const host: CardHost = {

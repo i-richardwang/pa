@@ -269,12 +269,19 @@ function orderedClocks(payload: CrystalBoxPayload, clockKey: string): string[] {
   return [...new Set([...payload.meta.clock_points, ...present])].filter((c) => present.has(c));
 }
 
-/** The overall level a ranking is read against: a sum for additive measures, else a benchmark. */
-function overallOf(payload: CrystalBoxPayload, measure: OutputColumn): ChartModel["total"] {
+/**
+ * The overall level a ranking is read against: a figure of its own for additive measures, else a
+ * benchmark. It covers every group, so it is the bars' sum only when `complete`: none is left out.
+ */
+function overallOf(
+  payload: CrystalBoxPayload,
+  measure: OutputColumn,
+  complete: boolean,
+): ChartModel["total"] {
   const value = numericOf(payload.overall_row?.[measure.key]);
   if (value === null) return undefined;
   return measure.quantity === "stock" || measure.quantity === "flow"
-    ? { value, label: "合计", kind: "sum" }
+    ? { value, label: complete ? "合计" : "整体", kind: "sum" }
     : { value, label: "整体基准", kind: "benchmark" };
 }
 
@@ -504,7 +511,8 @@ function compileCategorical(
   if (form === "comparison_bars") return { chart, ...picker };
 
   const lead = chart.series[0]!;
-  const overall = compared ? undefined : overallOf(payload, active);
+  const complete = !truncated && payload.view_spec.limit === undefined;
+  const overall = compared ? undefined : overallOf(payload, active, complete);
   const series: ChartSeries =
     form === "delta_rank"
       ? {

@@ -490,6 +490,8 @@ export interface AssertionOutcome {
   passed: boolean;
   actual: Scalar | undefined;
   expected: number;
+  /** Why the assertion is undecidable, when it is not simply a different figure. */
+  detail?: string;
 }
 
 /** Re-runs a unit's regression assertions; each assertion fixes its own clock and params. */
@@ -502,7 +504,13 @@ export async function verifyAssertions(
   for (const a of input.unit.assertions ?? []) {
     const run = await executeUnit({ ...input, clock: a.clock, params: a.params });
     if (!run.ok) return run;
-    const row = run.result.rows.find((r) => matches(r, a));
+    const matched = run.result.rows.filter((r) => matches(r, a));
+    if (matched.length > 1) {
+      const detail = `row_where 命中 ${matched.length} 行，无法确定核对哪一行；请补充条件使其唯一`;
+      outcomes.push({ id: a.id, passed: false, actual: undefined, expected: a.expect, detail });
+      continue;
+    }
+    const [row] = matched;
     const actual = row ? own(row, a.column)?.value : undefined;
     const passed =
       typeof actual === "number" && Math.abs(actual - a.expect) <= (a.tolerance ?? 1e-9);
@@ -764,6 +772,7 @@ export async function verifyInvariants(
 
     // Table-scoped invariant
     let actual: number;
+    let skipped = "";
     if (inv.op === "row_count") {
       actual = res.rows.length;
     } else {
@@ -779,9 +788,18 @@ export async function verifyInvariants(
       }
       let badValue: string | undefined;
       const nums: number[] = [];
+      let suppressedCount = 0;
+      let nullCount = 0;
       for (const row of res.rows) {
         const cell = own(row, colName);
-        if (!cell || cell.suppressed || cell.value === null) continue;
+        if (cell?.suppressed) {
+          suppressedCount++;
+          continue;
+        }
+        if (!cell || cell.value === null) {
+          nullCount++;
+          continue;
+        }
         if (typeof cell.value !== "number" || !Number.isFinite(cell.value)) {
           badValue = String(cell.value);
           break;
@@ -797,12 +815,26 @@ export async function verifyInvariants(
         });
         continue;
       }
+      const left = [
+        ...(suppressedCount ? [`${suppressedCount} 个隐藏单元格`] : []),
+        ...(nullCount ? [`${nullCount} 个空值`] : []),
+      ].join("、");
+      if (left) skipped = `（跳过 ${left}）`;
       if (!nums.length) {
         outcomes.push({
           id: inv.id,
           passed: false,
           scope: "table",
-          detail: `列「${colName}」无有效非空数值，无法计算 ${inv.op}`,
+          detail: `列「${colName}」无有效非空数值，无法计算 ${inv.op}${skipped}`,
+        });
+        continue;
+      }
+      if (inv.op === "sum" && suppressedCount) {
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "table",
+          detail: `列「${colName}」有 ${left}，合计不完整，无法核对`,
         });
         continue;
       }
@@ -838,7 +870,7 @@ export async function verifyInvariants(
       id: inv.id,
       passed,
       scope: "table",
-      detail: `${inv.op}${inv.column ? `(${inv.column})` : ""} = ${actual}，${boundText}`,
+      detail: `${inv.op}${inv.column ? `(${inv.column})` : ""} = ${actual}${skipped}，${boundText}`,
     });
   }
   return { ok: true, outcomes };
