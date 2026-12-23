@@ -5,7 +5,7 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 - 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，用「归因拆解」查看一个数字或变化由哪些分组构成，也可以把当前分析交给 AI 助手。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
 - 在 `/units` 查看指标公式、断言、从数据源到看板的血缘、已存视图、业务术语和数据源。
-- 管理员在 `/admin` 管理成员、术语、治理与发布、审计与用量。
+- 管理员在 `/admin` 管理成员与权限、数据与发布、业务术语，并查阅使用记录。
 
 ## 本地启动
 
@@ -94,7 +94,7 @@ docker compose ps
 bun run validate-package <package-dir> --data-dir <publication-dir>
 ```
 
-内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 简报，其他页面可用 `Cmd/Ctrl+J` 唤起 AI 副驾。留空时仍能直接查询。
+内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 对话，其他页面可用 `Cmd/Ctrl+J` 唤起 AI 助手。留空时仍能直接查询。
 
 ## 深入阅读
 

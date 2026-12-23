@@ -26,7 +26,7 @@ const derivedCardTitle = "上海在职人数";
 const crystallizedUnitId = "shanghai_active_headcount";
 const crystallizedUnitTitle = "上海在职人数（验收积木）";
 const agentAnswerText = "已完成上海地区在职人数派生分析，并展示与官方全量口径的基线对比。";
-const briefBoardTitle = "验收简报看板";
+const briefBoardTitle = "验收对话看板";
 const proposedViewTitle = "验收提案视图";
 const ASK_DERIVED = "请帮我查看上海在职人数并与官方口径对比";
 const ASK_PROPOSAL = "给出最新一期并帮我存成视图";
@@ -59,8 +59,42 @@ const APP_TOOLS = [
 
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
+/** The dictionary row of the asset called `title`. */
+const assetRow = (page, title) => page.getByRole("row").filter({ has: button(page, title) });
+/** Picks an action from a dictionary row's menu, which shows while the row is hovered. */
+async function rowAction(page, row, name) {
+  await row.hover();
+  await row.getByRole("button", { name: /操作：/ }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 /** A CrystalBox card that finished (re)computing inside `scope`. */
 const readyCard = (scope) => scope.locator('article[aria-busy="false"]').first();
+
+/** Opens the menu a board keeps its less frequent actions in, and picks one. */
+const boardAction = async (page, name) => {
+  await button(page, "看板操作").click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+};
+/** Opens one of the cards a conversation has used, the newest where several go by `name`. */
+const openUsedCard = async (page, name) => {
+  await page.getByRole("button", { name: /^用到的卡片/ }).click();
+  const used = page.getByRole("menu", { name: "用到的卡片" });
+  await used.getByRole("menuitem", { name }).first().click();
+};
+/** Opens the menu a conversation keeps its less frequent actions in, and picks one. */
+const sessionAction = async (page, name) => {
+  await button(page, "对话操作").click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+};
+const offersFreezing = async (page) => {
+  await button(page, "看板操作").click();
+  await page.getByRole("menuitem", { name: "看板设置" }).waitFor();
+  const offered = await page.getByRole("menuitem", { name: "冻结为定稿汇报" }).count();
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  return offered === 1;
+};
 
 /** One query control of the finished card inside `scope`, by the name its pill shows. */
 const controlPill = (scope, name) =>
@@ -72,6 +106,53 @@ async function openControl(page, scope, name, popup) {
   const dialog = page.getByRole("dialog", { name: popup, exact: true });
   await dialog.waitFor();
   return dialog;
+}
+
+/** Opens a query control the view is not set to yet, which the card offers under 「添加」. */
+async function addControl(page, scope, name, popup) {
+  const offers = await openControl(page, scope, /^添加$/, "添加条件");
+  await button(offers, name).click();
+  const dialog = page.getByRole("dialog", { name: popup, exact: true });
+  await dialog.waitFor();
+  return dialog;
+}
+
+/** Waits for the finished card to go without a query control: one that is unset takes no room. */
+const withoutControl = (page, scope, name) =>
+  readyCard(scope)
+    .getByRole("region", { name: "查询控件" })
+    .filter({ hasNot: page.getByRole("button", { name }) })
+    .waitFor();
+
+/** The finished card inside `scope`, of the trust its caliber has. */
+const trustedCard = (scope, trust) =>
+  scope.locator(`article[aria-busy="false"][data-trust="${trust}"]`).first();
+
+/** Opens the menu a card keeps its less frequent actions in. */
+async function cardMenu(page, card) {
+  await button(card, "更多操作").click();
+  const menu = page.getByRole("menu", { name: "更多操作" });
+  await menu.waitFor();
+  return menu;
+}
+/** Runs an action of the card, be it named in its header or kept in its menu. */
+async function cardAction(page, card, name) {
+  if ((await button(card, name).count()) > 0) return button(card, name).click();
+  await (await cardMenu(page, card)).getByRole("menuitem", { name, exact: true }).click();
+}
+async function offersCardAction(page, card, name) {
+  if ((await button(card, name).count()) > 0) return true;
+  if ((await button(card, "更多操作").count()) === 0) return false;
+  const menu = await cardMenu(page, card);
+  const offered = await menu.getByRole("menuitem", { name, exact: true }).count();
+  await button(card, "更多操作").click();
+  await menu.waitFor({ state: "hidden" });
+  return offered > 0;
+}
+/** Reads another measure in `scope`, picked from the menu under the name of the current one. */
+async function switchMeasure(page, scope, name) {
+  await scope.getByRole("button", { name: /^切换指标/ }).click();
+  await page.getByRole("menuitemradio", { name }).click();
 }
 
 /** The card may never fall back to a native control, on any surface. */
@@ -246,28 +327,27 @@ async function login(page, path, email) {
 
 async function verifyUnitsStudioAndDrilldown(page) {
   await page.getByRole("tablist", { name: "指标字典" }).waitFor();
-  const unitRow = page.getByRole("row").filter({ hasText: "active_headcount@1" });
-  await button(unitRow, "运行").click();
+  await rowAction(page, assetRow(page, "在职人数"), "查看数据");
   await page.waitForURL(
     (url) => url.pathname === "/studio" && url.searchParams.get("unit") === "active_headcount",
   );
   const stage = page.getByRole("region", { name: "探索结果" });
   const card = readyCard(stage);
   await card.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
-  await card.locator('[data-trust="certified"]').waitFor();
+  await trustedCard(stage, "certified").waitFor();
 
   const drawer = button(card, "口径说明");
   assert.equal(await drawer.getAttribute("aria-expanded"), "false");
   await drawer.click();
-  await card.getByText("指标公式", { exact: true }).waitFor();
-  const expert = button(card, "专家血缘与计算配方");
+  await card.getByText("数据截至", { exact: true }).waitFor();
+  const expert = button(card, "计算过程与标识");
   assert.equal(await expert.getAttribute("aria-expanded"), "false");
   await expert.click();
-  await button(card, "查看计算配方").click();
+  await button(card, "计算配方").click();
   await card.locator("pre").filter({ hasText: "active_headcount" }).waitFor();
   await drawer.click();
   const download = page.waitForEvent("download");
-  await button(card, "导出 CSV").click();
+  await cardAction(page, card, "导出 CSV");
   assert.match((await download).suggestedFilename(), /\.csv$/);
 
   // Switch to table view so real-name drilldown cells are guaranteed to be exercised (no silent skip).
@@ -285,13 +365,13 @@ async function verifyUnitsStudioAndDrilldown(page) {
     (await sheet.locator("tbody tr").count()) > 0,
     "Drilldown sheet must render employee rows",
   );
-  await sheet.getByText(/共 \d+ 条/).waitFor();
-  await sheet.getByText(/本次查阅已记入/).waitFor();
+  await sheet.getByText(/共 [\d,]+ 条/).waitFor();
+  await sheet.getByText(/每次查阅都会记入/).waitFor();
   await sheet.locator("thead button").first().click();
   await sheet.locator('th[aria-sort="ascending"]').waitFor();
   await sheet.getByLabel("跳至页码").fill("2");
-  await button(sheet, "跳转").click();
-  await button(sheet, "上一页").waitFor();
+  await sheet.getByLabel("跳至页码").press("Enter");
+  await sheet.locator('button[aria-label="上一页"]:enabled').waitFor();
   await sheet.getByLabel("搜索明细").fill("no-such-record-00000");
   await sheet.getByText("没有匹配「no-such-record-00000」的记录").waitFor();
   await sheet.getByLabel("搜索明细").clear();
@@ -299,35 +379,30 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
 
-  await button(stage, "存为视图").click();
+  await cardAction(page, readyCard(stage), "存为视图");
   const dialog = page.getByRole("dialog", { name: "存为视图" });
-  await dialog.getByLabel("视图名称").fill(savedTitle);
-  // Default save intent must be 动态追踪 (matching the dialog's own guidance), then switch to 定格快照 for report board checks.
-  const dynamicBtn = dialog.getByRole("button", { name: /动态追踪/ });
-  assert.equal(
-    await dynamicBtn.getAttribute("aria-pressed"),
-    "true",
-    "SaveArtifactDialog must default to 动态追踪",
+  await dialog.getByLabel("名称", { exact: true }).fill(savedTitle);
+  // A view keeps up with its data unless told to stay as it is, which a report board needs.
+  assert.ok(
+    await dialog.getByRole("radio", { name: "随数据更新", exact: true }).isChecked(),
+    "A saved view must keep up with its data by default",
   );
-  await dialog.getByRole("button", { name: /定格快照/ }).click();
-  const advancedToggle = dialog.getByRole("button", { name: /高级设置/ });
-  await advancedToggle.click();
-  await dialog.getByText("锁定当前逻辑版本", { exact: true }).waitFor();
-  await dialog.getByText("锁定当前数据发布", { exact: true }).waitFor();
+  await dialog.getByRole("radio", { name: "固定不变", exact: true }).click();
+  await button(dialog, "分别设置口径、数据和月份").click();
+  for (const fixed of ["固定为现在的口径", "固定为现在的数据", "固定为现在的月份"])
+    assert.ok(await dialog.getByRole("radio", { name: fixed }).isChecked(), fixed);
   await dialog.getByRole("radio", { name: "团队共享" }).click();
-  await button(dialog, "保存视图").click();
+  await button(dialog, "存为视图").click();
   await dialog.waitFor({ state: "hidden" });
 
   await page.goto("/units?tab=artifacts");
   const artifactRow = page.getByRole("row").filter({ hasText: savedTitle });
-  await artifactRow.getByText(/定格快照/).waitFor();
+  await artifactRow.getByText(/固定不变/).waitFor();
   await button(artifactRow, savedTitle).click();
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   await readyCard(stage).getByRole("heading").first().waitFor();
-  const modePill = stage.getByRole("button", { name: /定格快照/ });
-  await modePill.waitFor();
-  await modePill.click();
-  await page.getByText("已存视图更新规则", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /^固定不变/ }).click();
+  await page.getByRole("dialog", { name: "更新方式" }).getByText("口径", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
 
   await page.goto("/units?tab=sources");
@@ -347,19 +422,19 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   const stage = page.getByRole("region", { name: "探索结果" });
   await chat.waitFor();
 
-  await chat.getByRole("heading", { name: "从官方预设视图快速开始" }).waitFor();
+  await chat.getByRole("region", { name: "官方视图" }).getByRole("button").first().waitFor();
 
   await chat.getByLabel("向 AI 助手提问").fill(ASK_DERIVED);
   await button(chat, "发送").click();
 
   // The answer is read as a brief: how it was reached, folded, then prose tied to its evidence.
   await chat.getByText(agentAnswerText).waitFor();
-  const brief = chat.getByRole("article", { name: "AI 简报" });
-  const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步 · [\d.]+m?s$/ });
+  const brief = chat.getByRole("article", { name: "AI 回答" });
+  const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步$/ });
   assert.equal(await trace.getAttribute("aria-expanded"), "false");
   await trace.click();
   await brief.getByText("先核对目录中的官方口径。").waitFor();
-  await brief.locator("[data-trace]").getByText("查询并展示分析卡片").waitFor();
+  await brief.locator("[data-trace]").getByText("查询数据").waitFor();
   await trace.click();
 
   const exhibit = chat.getByRole("region", { name: `证据 E1 · ${derivedCardTitle}` });
@@ -384,38 +459,30 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await brief.getByRole("button", { name: "查看证据 E1" }).first().click();
   assert.ok(await exhibit.evaluate((el) => el.contains(document.activeElement)));
 
-  // Reading a brief names its conversation; tuning its card names the card's run as well.
+  // Reading a conversation names it in the address; adjusting its card names the card's run as well.
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("session"));
   const answeredSession = new URL(page.url()).searchParams.get("session");
   assert.equal(new URL(page.url()).searchParams.has("run"), false);
 
-  // A narrow exhibit keeps its title readable by shortening the action, never by dropping it.
-  const desktop = page.viewportSize();
-  const tune = button(exhibit, "在探索中精调");
-  await tune.getByText("在探索中精调").waitFor();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await tune.getByText("在探索中精调").waitFor({ state: "hidden" });
-  await tune.waitFor();
-  await page.setViewportSize(desktop);
-  await tune.click();
+  await button(exhibit, "调整").click();
   await page.waitForURL((url) => url.searchParams.has("run"));
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
   const presentedRun = new URL(page.url()).searchParams.get("run");
   const derivedCard = readyCard(stage);
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
-  await derivedCard.locator('[data-trust="derived"]').waitFor();
+  await trustedCard(stage, "derived").waitFor();
 
   await derivedCard.locator('section[data-comparison="mom"] > button').click();
   await derivedCard.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
   // Compare derived card against its certified baseline and verify real delta rows render.
-  await button(derivedCard, "对比官方基线").click();
+  await button(derivedCard, "对比官方指标").click();
   const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
   await baselinePanel.locator("tbody tr").first().waitFor();
   assert.ok(
     (await baselinePanel.locator("tbody tr").count()) > 0,
     "Baseline comparison panel must render numeric delta rows",
   );
-  await baselinePanel.getByText(/官方 v1《在职人数》/).waitFor();
+  await baselinePanel.getByText(/官方指标「在职人数」/).waitFor();
 
   // Editing the card keeps both the conversation and the comparison the assistant asked for.
   const clockMenu = await openControl(page, stage, /^观察时点/, "选择观察时点");
@@ -425,24 +492,25 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await readyCard(stage).locator('section[data-comparison="mom"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
 
-  // The brief still presents the card it cited: an edit is another run of the same ledger.
+  // The conversation still presents the card it cited: an edit is another card, listed beside it.
   await button(await openControl(page, stage, /^对比/, "选择对比方式"), "无对比").click();
-  await controlPill(stage, /^对比\s*无$/).waitFor();
+  await withoutControl(page, stage, /^对比/);
   assert.notEqual(new URL(page.url()).searchParams.get("run"), presentedRun);
-  const ledger = page.getByRole("region", { name: "证据与运行账本" });
-  await ledger.getByRole("button", { name: /手动$/ }).waitFor();
-  await button(stage, "返回简报").click();
+  await button(page, "返回对话").click();
   await exhibit.waitFor();
   assert.equal(new URL(page.url()).searchParams.has("run"), false);
-  await ledger.getByRole("button", { name: /E1$/ }).click();
+  await openUsedCard(page, /月$/);
+  await withoutControl(page, stage, /^对比/);
+  await button(page, "返回对话").click();
+  await openUsedCard(page, /E1$/);
   await page.waitForURL((url) => url.searchParams.get("run") === presentedRun);
 
   // Nobody has named the assistant's recipe yet: its user does so by saving the card as a view.
-  assert.equal(await button(stage, "沉淀为官方指标").count(), 0);
-  await button(stage, "存为视图").click();
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为官方指标"), false);
+  await cardAction(page, readyCard(stage), "存为视图");
   const saveDialog = page.getByRole("dialog", { name: "存为视图" });
-  await saveDialog.getByLabel("视图名称").fill(derivedCardTitle);
-  await button(saveDialog, "保存视图").click();
+  await saveDialog.getByLabel("名称", { exact: true }).fill(derivedCardTitle);
+  await button(saveDialog, "存为视图").click();
   await saveDialog.waitFor({ state: "hidden" });
   await page.goto("/units?tab=artifacts");
   await button(
@@ -454,69 +522,69 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
 
   // Admin crystallizes the derived card into an official certified metric: AI assist closes the modal cleanly,
   // and publishing waits for an explicit business identifier.
-  await button(stage, "沉淀为官方指标").click();
-  const assistDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
-  await button(assistDialog, "让 AI 助手辅助起草").click();
+  await cardAction(page, readyCard(stage), "存为官方指标");
+  const assistDialog = page.getByRole("dialog", { name: "存为官方指标" });
+  await button(assistDialog, "让 AI 起草").click();
   await assistDialog.waitFor({ state: "hidden" });
   assert.ok(
-    (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("沉淀为官方指标"),
-    "AI assist must close modal and prefill the Studio chat composer",
+    (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("存为官方指标"),
+    "Asking the assistant to draft must close the dialog and prefill the composer",
   );
   await chat.locator("[data-context-chip]").filter({ hasText: derivedCardTitle }).waitFor();
-  await button(chat, "查看卡片").click();
+  await openUsedCard(page, new RegExp(derivedCardTitle));
 
-  await button(stage, "沉淀为官方指标").click();
-  const crystDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
-  await crystDialog.getByLabel("指标名称").fill(crystallizedUnitTitle);
-  await crystDialog.getByLabel("所属业务域").fill("区域专题");
-  await crystDialog.getByLabel("口径说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
-  const idField = crystDialog.getByLabel("指标标识（小写字母、数字与下划线）");
+  await cardAction(page, readyCard(stage), "存为官方指标");
+  const crystDialog = page.getByRole("dialog", { name: "存为官方指标" });
+  await crystDialog.getByLabel("名称", { exact: true }).fill(crystallizedUnitTitle);
+  await crystDialog.getByLabel("业务域", { exact: true }).fill("区域专题");
+  await crystDialog.getByLabel("说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
+  const idField = crystDialog.getByLabel("标识", { exact: true });
   assert.equal(await idField.inputValue(), "", "the identifier must never be silently defaulted");
-  assert.ok(await button(crystDialog, "认证并发布").isDisabled());
+  assert.ok(await button(crystDialog, "发布").isDisabled());
   await idField.fill("view_1234abcd");
-  assert.ok(await button(crystDialog, "认证并发布").isDisabled());
+  assert.ok(await button(crystDialog, "发布").isDisabled());
   await crystDialog.getByRole("button", { name: /采用建议/ }).click();
   assert.doesNotMatch(await idField.inputValue(), /^view_[0-9a-f]{8}$/);
   await idField.fill(crystallizedUnitId);
-  await button(crystDialog, "认证并发布").click();
+  await button(crystDialog, "发布").click();
   await crystDialog.waitFor({ state: "hidden" });
 
   await page.goto("/units");
-  // Verify Metric Dictionary detail hides raw AST nodes by default and surfaces linked Official Views.
-  const hcUnitRow = page
-    .getByRole("row")
-    .filter({ has: page.getByText("active_headcount@1", { exact: true }) });
-  await button(hcUnitRow, "详情").click();
-  await page.getByText("口径依赖与关联视图", { exact: true }).waitFor();
-  const techToggle = page.getByRole("button", { name: /技术计算步骤（专家）/ });
+  // The details of a metric keep its technical steps folded and draw what is built on it.
+  await button(page, "在职人数").click();
+  const headcount = page.getByRole("dialog", { name: "在职人数", exact: true });
+  await headcount.getByRole("heading", { name: "上下游", exact: true }).waitFor();
+  const techToggle = button(headcount, "技术步骤");
   assert.equal(await techToggle.getAttribute("aria-expanded"), "false");
   await techToggle.click();
   assert.equal(await techToggle.getAttribute("aria-expanded"), "true");
 
-  await page.locator('svg[aria-label="指标血缘图"]').waitFor();
+  await headcount.locator('svg[aria-label="上下游关系图"]').waitFor();
   await page.keyboard.press("Escape");
 
-  // A metric reached through the lineage of an official view is shown under its own title.
+  // Whatever is reached from an official view has a page of its own, and the way back is kept.
   await page.goto("/units?tab=views");
   const viewTitle = "部门编制达成总览";
   await button(page, viewTitle).click();
   const planView = page.getByRole("dialog", { name: viewTitle, exact: true });
-  await button(planView, "在职人数").first().click();
-  const lineage = planView.locator('svg[aria-label="指标血缘图"]');
+  await button(planView, "在职人数").click();
+  const lineage = headcount.locator('svg[aria-label="上下游关系图"]');
   const outside = "年末编制达成率";
   await button(lineage, outside).hover();
   await lineage.locator("button.opacity-40").first().waitFor();
   await button(lineage, outside).click();
   const metric = page.getByRole("dialog", { name: outside, exact: true });
-  await button(metric, `返回官方视图「${viewTitle}」`).click();
+  await button(metric, "返回「在职人数」").click();
+  await button(headcount, `返回「${viewTitle}」`).click();
   await planView.waitFor();
   await page.keyboard.press("Escape");
 
   await page.goto("/units");
-  await button(page, "区域专题").click();
-  const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
-  await newUnitRow.waitFor();
-  await newUnitRow.getByText(`${crystallizedUnitId}@1`).waitFor();
+  await page.getByRole("combobox", { name: "业务域" }).click();
+  await page.getByRole("option", { name: "区域专题", exact: true }).click();
+  await button(page, "在职人数").waitFor({ state: "detached" });
+  await rowAction(page, assetRow(page, crystallizedUnitTitle), "查看数据");
+  await page.waitForURL((url) => url.searchParams.get("unit") === crystallizedUnitId);
   return answeredSession;
 }
 
@@ -529,31 +597,33 @@ async function verifyProposalAndCrystallize(page, session) {
   await button(chat, "发送").click();
   await chat.getByText("最新一期如下，保存视图等待你确认。").waitFor();
   const proposal = chat.locator("[data-proposal]");
-  await proposal.getByText("待确认的更改").waitFor();
+  await proposal.getByText("待确认", { exact: true }).waitFor();
   assert.equal(await proposal.getAttribute("data-proposal"), "pending");
   await page.reload();
   await button(proposal, "修改文字").click();
   await proposal.getByLabel("标题").fill(proposedViewTitle);
-  await button(proposal, "确认执行").click();
-  await proposal.getByText("已执行").waitFor();
+  await button(proposal, "存为视图").click();
+  await proposal.getByText("已完成").waitFor();
   await button(proposal, "打开视图").click();
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   const stage = page.getByRole("region", { name: "探索结果" });
   await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
-  await button(stage, "返回简报").click();
+  await button(page, "返回对话").click();
 
   // The whole conversation becomes a board: prose stays text and cards become live views. A
   // comparison cannot replay as one, so it is told in words.
-  await button(chat, "结晶为看板").click();
-  const dialog = page.getByRole("dialog", { name: "结晶为看板" });
-  await dialog.getByLabel("看板名称").fill(briefBoardTitle);
-  await dialog.getByText("对比卡片（不可存为动态视图）").waitFor();
-  assert.ok(await dialog.getByRole("radio", { name: "转为静态摘要瓦片" }).isChecked());
-  await assertNoNativeControls(dialog, "Crystallize dialog");
+  await sessionAction(page, "存为看板");
+  const dialog = page.getByRole("dialog", { name: "存为看板" });
+  await dialog.getByLabel("名称", { exact: true }).fill(briefBoardTitle);
+  const comparison = dialog.locator('[data-piece="comparison"]').first();
+  await comparison.getByText("保留为文字摘要").waitFor();
+  assert.ok(await comparison.getByRole("checkbox").isChecked());
+  await assertNoNativeControls(dialog, "Save as board dialog");
   const pieces = await dialog.locator("[data-piece]").count();
-  await button(dialog, `生成看板（${pieces} 项）`).click();
+  await button(dialog, "存为看板").click();
   await page.waitForURL(/\/boards\/[^/?]+$/);
-  await page.getByRole("heading", { name: briefBoardTitle }).first().waitFor();
+  // The notice names the board too, and shows while the conversation is still on screen.
+  await page.getByRole("heading", { name: briefBoardTitle, exact: true }).waitFor();
   await readyCard(page.getByRole("region", { name: derivedCardTitle })).waitFor();
   await page.getByText(agentAnswerText).waitFor();
   assert.equal(await page.locator("[data-board-grid] > section").count(), pieces);
@@ -574,17 +644,16 @@ async function verifyAttribution(page, mockLlm) {
   const stage = page.getByRole("region", { name: "探索结果" });
   await page.goto(`/studio?metrics=active_headcount,${turnoverRate}`);
   await readyCard(stage).getByRole("heading").first().waitFor();
-  await button(await openControl(page, stage, /^对比/, "选择对比方式"), "同比").click();
+  await button(await addControl(page, stage, "对比", "选择对比方式"), "同比").click();
   await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
   await button(readyCard(stage), "归因拆解").click();
 
   // Headcount sums up; its groups' changes are therefore the change itself.
   const panel = stage.getByRole("region", { name: "归因拆解" });
-  const law = panel.locator("[data-conservation]");
-  await law.getByText("严格加总守恒").waitFor();
-  await panel.getByText(/各为 100%/).waitFor();
+  await panel.locator('[data-conservation="additive"]').waitFor();
+  await panel.getByText(/维度之间不能相加/).waitFor();
   assert.ok((await panel.locator("[data-slice] [data-bar]").count()) > 0);
-  const dimensions = panel.getByRole("group", { name: /^分解维度/ }).getByRole("button");
+  const dimensions = panel.getByRole("group", { name: /^拆解维度/ }).getByRole("button");
   assert.ok((await dimensions.count()) > 1, "An attribution must offer more than one dimension");
   const slices = panel.locator("[data-slice]");
   const before = await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice));
@@ -592,11 +661,9 @@ async function verifyAttribution(page, mockLlm) {
   assert.equal(await dimensions.nth(1).getAttribute("aria-pressed"), "true");
   assert.notDeepEqual(await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice)), before);
   // A rate moves through its groups' own rates and through their weights.
-  await panel
-    .getByRole("group", { name: "归因指标" })
-    .getByRole("button", { name: /离职率/ })
-    .click();
-  await law.getByText("比率水平+结构守恒").waitFor();
+  await switchMeasure(page, panel, /离职率/);
+  await panel.locator('[data-conservation="ratio_bennet"]').waitFor();
+  await button(panel, "怎么算的").click();
   await panel.getByRole("columnheader", { name: "水平效应" }).waitFor();
   await panel.getByRole("columnheader", { name: "结构效应" }).waitFor();
   await assertNoNativeControls(panel, "Attribution panel");
@@ -613,9 +680,9 @@ async function verifyAttribution(page, mockLlm) {
   await chat.getByLabel("向 AI 助手提问").fill(ASK_DRIVERS);
   await button(chat, "发送").click();
   const exhibit = chat.getByRole("region", { name: /^证据 E2 · .*归因拆解$/ });
-  await exhibit.locator("[data-conservation]").getByText("比率水平+结构守恒").waitFor();
+  await exhibit.locator('[data-conservation="ratio_bennet"]').waitFor();
   assert.ok((await exhibit.locator("[data-slice]").count()) > 0);
-  const brief = chat.getByRole("article", { name: "AI 简报" });
+  const brief = chat.getByRole("article", { name: "AI 回答" });
   await brief.getByText(attributionLead).waitFor();
   // The stated change is checked against the attribution, and leads back to it.
   await brief.locator('[data-number="verified"]').first().click();
@@ -623,9 +690,9 @@ async function verifyAttribution(page, mockLlm) {
   assert.equal(await brief.locator('[data-number="unverified"]').count(), 0);
   await assertNoNativeControls(exhibit, "Attribution exhibit");
 
-  await button(chat, "结晶为看板").click();
-  const dialog = page.getByRole("dialog", { name: "结晶为看板" });
-  await dialog.getByText("归因拆解（不可存为动态视图）").waitFor();
+  await sessionAction(page, "存为看板");
+  const dialog = page.getByRole("dialog", { name: "存为看板" });
+  await dialog.locator('[data-piece="attribution"]').getByText("保留为文字摘要").waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
@@ -637,7 +704,7 @@ async function verifyAttribution(page, mockLlm) {
 async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await page.goto("/boards");
   await page.getByRole("link", { name: dashboard.title }).first().waitFor();
-  const drawer = page.getByRole("complementary", { name: "AI 副驾" });
+  const drawer = page.getByRole("complementary", { name: "AI 助手" });
   const composer = drawer.getByLabel("向 AI 助手提问");
   const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
   assert.equal(await drawer.count(), 0);
@@ -651,7 +718,7 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await drawer.locator("[data-context-chip]").filter({ hasText: dashboard.title }).waitFor();
   await composer.click();
   await page.keyboard.type("@");
-  const picker = page.getByRole("dialog", { name: "引用指标、视图、看板或数据源" });
+  const picker = page.getByRole("dialog", { name: "引用指标、视图、看板、业务术语或数据源" });
   await picker.getByLabel("搜索要引用的对象").fill("在职人数");
   await picker
     .getByRole("option", { name: /^在职人数/ })
@@ -676,18 +743,15 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await page.waitForURL((url) => url.pathname === "/units");
   await button(drawer, "停止生成").waitFor();
   await drawer.getByText(heldLead).waitFor();
-  await button(drawer, "收起 AI 副驾").click();
-  await button(page, "AI 副驾（正在分析）").waitFor();
+  await button(drawer, "收起 AI 助手").click();
+  await button(page, "AI 助手（正在分析）").waitFor();
   mockLlm.release();
-  await button(page, "AI 副驾").click();
+  await button(page, "AI 助手").click();
   await drawer.getByText(heldLead + heldRest).waitFor();
   await button(drawer, "停止生成").waitFor({ state: "detached" });
 
   // A metric is handed over from its sheet, which would otherwise keep the drawer out of reach.
-  const row = page
-    .getByRole("row")
-    .filter({ has: page.getByText("active_headcount@1", { exact: true }) });
-  await button(row, "详情").click();
+  await button(page, "在职人数").click();
   await page.getByRole("dialog", { name: "在职人数", exact: true }).waitFor();
   await button(page, "向 AI 提问").click();
   await page.getByRole("dialog", { name: "在职人数", exact: true }).waitFor({ state: "hidden" });
@@ -715,18 +779,31 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
 /** What the agent ran into and what its user confirmed are told apart from what people did by hand. */
 async function verifyFrictionAndProvenance(page) {
   await page.goto("/admin?tab=audit");
-  await page.getByRole("heading", { name: "分析缺口与摩擦" }).waitFor();
-  const unknown = page.getByRole("region", { name: "未知引用" }).getByRole("row");
+  const calls = page.getByRole("row");
+  await calls.filter({ hasText: "经提案确认" }).first().waitFor();
+  await calls.filter({ hasText: "提问时自动查询" }).first().waitFor();
+
+  await button(page, "没找到的内容").click();
+  const unknown = page.getByRole("region", { name: "目录里没有" }).getByRole("row");
   await unknown.filter({ hasText: unknownMetric }).filter({ hasText: "AI 助手" }).waitFor();
-  const unmatched = page.getByRole("region", { name: "零命中搜索" }).getByRole("row");
+  const unmatched = page.getByRole("region", { name: "没搜到" }).getByRole("row");
   await unmatched.filter({ hasText: "查找成员" }).filter({ hasText: "AI 助手" }).waitFor();
   assert.ok(
     !(await page.locator("main").innerText()).includes(unmatchedSearch),
     "The audit log must never hold what was searched for",
   );
-  const calls = page.getByRole("row");
-  await calls.filter({ hasText: "经提案确认" }).first().waitFor();
-  await calls.filter({ hasText: "宿主预接地" }).first().waitFor();
+}
+
+/** A reason the kernel gives reaches the reader through the built server, not as a fault of it. */
+async function verifyReadableFailure(page, errors) {
+  const before = errors.length;
+  await Promise.all([
+    page.waitForEvent("console", (message) => message.type() === "error"),
+    page.goto("/studio?unit=no_such_metric"),
+  ]);
+  await page.getByRole("alert").getByText("找不到这张卡片").waitFor();
+  const reported = errors.splice(before);
+  assert.ok(reported.length > 0 && reported.every((entry) => /\b422\b/.test(entry)), `${reported}`);
 }
 
 async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
@@ -752,10 +829,7 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   const hcCard = readyCard(stage);
   await hcCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await button(await openControl(page, stage, /^观察时点/, "选择观察时点"), "近 6 月").click();
-  await readyCard(stage)
-    .getByText(/至.*按月/)
-    .first()
-    .waitFor();
+  await controlPill(stage, /^观察时点.* – /).waitFor();
   const chartStage = readyCard(stage).locator('[data-stage="chart"]');
   const chartSvg = chartStage.locator('[data-slot="chart-canvas"] svg').first();
   await chartSvg.waitFor();
@@ -801,12 +875,12 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   // A popup opened in full screen takes the first Escape; the second leaves full screen.
   await preview
     .getByRole("region", { name: "查询控件" })
-    .getByRole("button", { name: /^对比/ })
+    .getByRole("button", { name: /^观察时点/ })
     .click();
-  const compareMenu = page.getByRole("dialog", { name: "选择对比方式", exact: true });
-  await compareMenu.waitFor();
+  const clockMenu = page.getByRole("dialog", { name: "选择观察时点", exact: true });
+  await clockMenu.waitFor();
   await page.keyboard.press("Escape");
-  await compareMenu.waitFor({ state: "hidden" });
+  await clockMenu.waitFor({ state: "hidden" });
   await preview.waitFor();
   await button(preview, "图表").click();
   await page.keyboard.press("Escape");
@@ -830,21 +904,31 @@ async function verifyStudioQueryControls(page, mockLlm) {
 
   // 1. Official Views tab on /units -> launch official preset view into /studio?view=...
   await page.goto("/units?tab=views");
-  const overviewCard = page.locator("article").filter({ hasText: "年初至今离职率总览" });
-  await overviewCard.waitFor();
-  await button(overviewCard, "打开视图").click();
+  await rowAction(page, assetRow(page, "年初至今离职率总览"), "打开视图");
   await page.waitForURL(
     (url) => url.pathname === "/studio" && url.searchParams.get("view") === "ytd_turnover_overview",
   );
   const viewCard = readyCard(stage);
   await viewCard.getByRole("heading", { name: "年初至今离职率总览", exact: true }).waitFor();
-  await viewCard.locator('[data-trust="certified"]').waitFor();
+  // A wide card keeps its whole title beside the actions and the description on a row below both.
+  const header = await viewCard.locator("header").evaluate((node) => {
+    const title = node.querySelector("h2");
+    const action = node.querySelector("button").getBoundingClientRect();
+    return {
+      whole: title.scrollWidth <= title.clientWidth,
+      beside: action.top < title.getBoundingClientRect().bottom,
+      below: node.querySelector("p").getBoundingClientRect().top >= action.bottom - 4,
+    };
+  });
+  assert.deepEqual(header, { whole: true, beside: true, below: true });
+  await trustedCard(stage, "certified").waitFor();
 
   // 2. Chinese dimension picker (zero snake_case typing!): switch to 职级 -> stays certified.
-  const pick = async (name, popup) => openControl(page, stage, name, popup);
+  const pick = (name, popup) => openControl(page, stage, name, popup);
+  const add = (name, popup) => addControl(page, stage, name, popup);
   await button(await pick(/^分组/, "选择分组维度"), "职级").click();
   await controlPill(stage, /^分组\s*职级$/).waitFor();
-  await readyCard(stage).locator('[data-trust="certified"]').waitFor();
+  await trustedCard(stage, "certified").waitFor();
 
   // 3. 2D cross-tab matrix: add 事业部（一级组织） alongside 职级 -> renders 透视表 matrix stage.
   const crossing = await pick(/^分组/, "选择分组维度");
@@ -865,7 +949,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await stage.locator('[data-stage="matrix"]').waitFor({ state: "detached" });
 
   const addFilter = async (column) => {
-    const editor = await pick("添加筛选", "添加筛选");
+    const editor = await add("筛选", "添加筛选");
     await editor.getByText("选择要筛选的列", { exact: true }).waitFor();
     await button(editor, column).click();
     return editor;
@@ -884,49 +968,45 @@ async function verifyStudioQueryControls(page, mockLlm) {
     .click();
   await controlPill(stage, /返回事业部/).waitFor();
   await controlPill(stage, /^分组\s*部门$/).waitFor();
-  await readyCard(stage).getByText("客户解决方案事业部 · 按部门").waitFor();
+  const drilled = readyCard(stage).locator('[data-filter-chip="organization_name"]');
+  await drilled.filter({ hasText: "客户解决方案事业部" }).waitFor();
   await controlPill(stage, /返回事业部/).click();
   await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
-  await readyCard(stage).locator('[data-filter-chip="organization_name"]').waitFor({
-    state: "detached",
-  });
+  await drilled.waitFor({ state: "detached" });
   await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
 
   // 5. The organization control narrows the active card, then resets cleanly back to full grant.
-  const orgs = await pick("全部可见组织", "选择组织范围");
+  const orgs = await add("组织范围", "选择组织范围");
   await button(orgs, "产品与技术事业部").click();
   await button(orgs, "应用范围").click();
   await controlPill(stage, "产品与技术事业部").waitFor();
   await button(await pick("产品与技术事业部", "选择组织范围"), "清除组织范围").click();
-  await controlPill(stage, "全部可见组织").waitFor();
+  await withoutControl(page, stage, /^组织范围/);
 
   // An organization named on a chart's axis is a way down, just as its name in a table row is.
-  await button(await pick(/^对比/, "选择对比方式"), "同比").click();
+  await button(await add("对比", "选择对比方式"), "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await button(readyCard(stage).getByRole("group", { name: "视图切换" }), "图表").click();
   await readyCard(stage)
     .locator('[data-stage="chart"] svg text')
     .filter({ hasText: /^客户解决/ })
     .click();
-  await readyCard(stage).getByText("客户解决方案事业部 · 按部门").waitFor();
+  await drilled.filter({ hasText: "客户解决方案事业部" }).waitFor();
   await controlPill(stage, /返回事业部/).click();
   await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
   await button(await pick(/^对比/, "选择对比方式"), "无对比").click();
-  await controlPill(stage, /^对比\s*无$/).waitFor();
+  await withoutControl(page, stage, /^对比/);
 
   // 6. Visual clock picker popover works cleanly (no raw string typing).
   await button(await pick(/^观察时点/, "选择观察时点"), "近 3 月").click();
-  await readyCard(stage)
-    .getByText(/至.*按月/)
-    .first()
-    .waitFor();
+  await controlPill(stage, /^观察时点.* – /).waitFor();
 
   assert.equal(await page.getByRole("main").count(), 1);
-  await button(await pick(/^对比/, "选择对比方式"), "同比").click();
+  await button(await add("对比", "选择对比方式"), "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
   // Over several clocks a row limit would cut through the groups, so only an order is offered.
-  const sorting = await pick(/^排序/, "排序");
+  const sorting = await add("排序", "排序");
   assert.equal(await sorting.getByLabel("前 N 项（留空看全部）").count(), 0);
   await sorting
     .getByRole("group", { name: "排序列" })
@@ -940,24 +1020,26 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
   await page.waitForURL((url) => url.searchParams.has("run"));
   await button(page, "后退").click();
-  await controlPill(stage, /^排序$/).waitFor();
+  await withoutControl(page, stage, /^排序/);
   await button(page, "前进").click();
   await controlPill(stage, /^排序.*在职人数降序$/).waitFor();
   await button(await pick(/^对比/, "选择对比方式"), "无对比").click();
-  await controlPill(stage, /^对比\s*无$/).waitFor();
+  await withoutControl(page, stage, /^对比/);
   await readyCard(stage).locator("[data-comparison]").waitFor({ state: "detached" });
 
-  // 7. Multi-metric composition in Studio catalog (available alongside Agent chat!).
-  const catalog = page.getByRole("region", { name: "指标与视图目录" });
+  // 7. Several metrics are ticked in the catalog, which opens over the card and then steps aside.
+  await button(page, "指标目录").click();
+  const catalog = page.getByRole("region", { name: "指标目录" });
   await catalog.getByRole("tab", { name: /^指标/ }).click();
   await catalog.getByRole("heading", { name: "我的指标" }).waitFor();
   await catalog.getByRole("checkbox", { name: "勾选组合指标 在职人数", exact: true }).click();
   await catalog.getByRole("checkbox", { name: "勾选组合指标 在职 FTE", exact: true }).click();
   await button(catalog, "组合查看（2 项）").click();
+  await catalog.waitFor({ state: "detached" });
   const composedCard = readyCard(stage);
   await composedCard.getByRole("heading", { name: /在职人数、在职 FTE/ }).waitFor();
-  await composedCard.locator('[data-trust="certified"]').waitFor();
-  const metrics = await pick(/^指标\s*2$/, "增减指标");
+  await trustedCard(stage, "certified").waitFor();
+  const metrics = await pick(/^指标\s*2 项$/, "增减指标");
   await button(metrics, "移除 在职 FTE").click();
   await button(metrics, "更新指标").click();
   await composedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
@@ -974,15 +1056,15 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await controlPill(stage, "移除筛选 年龄").last().click();
   await stage.locator('[data-filter-chip="age"]').nth(1).waitFor({ state: "detached" });
   assert.match(await stage.locator('[data-filter-chip="age"]').innerText(), /30/);
-  await button(stage, "让 AI 助手调整").click();
+  await button(stage, "让 AI 调整").click();
   const chat = page.getByRole("region", { name: "AI 对话" });
   await chat.locator("[data-context-chip]").filter({ hasText: "调整卡片" }).waitFor();
   await button(chat, "移除卡片上下文").click();
-  // The brief has the canvas, so the card is not the page a question would speak of.
+  // The conversation has the canvas, so the card is not the page a question would speak of.
   await chat.locator("[data-context-chip]").waitFor({ state: "detached" });
-  assert.equal(await chat.getByRole("button", { name: /页面上下文/ }).count(), 0);
-  await button(chat, "查看卡片").click();
-  await stage.locator('[data-filter-chip="age"]').waitFor();
+  assert.equal(await chat.getByRole("button", { name: /页面上下文|当前页面/ }).count(), 0);
+  await openUsedCard(page, /在职人数/);
+  await stage.locator('[data-filter-chip="age"]').first().waitFor();
 
   // A date column takes a range filter as a typed, validated date, never as a number.
   await page.goto("/studio?unit=monthly_leavers");
@@ -1031,13 +1113,10 @@ async function verifyPalette(page, dashboardTitle, dashboardId) {
   );
   await button(page.getByRole("region", { name: "近 12 个月人员流动" }), "口径说明").click();
   const caliber = page.getByRole("dialog", { name: "口径说明" });
-  const ref = caliber
-    .locator("section")
-    .filter({ has: page.getByText("指标公式", { exact: true }) })
-    .getByRole("button", { name: "当月入职人数", exact: true });
+  const ref = button(caliber, "当月入职人数").first();
   await ref.click();
   assert.equal(await ref.getAttribute("aria-expanded"), "true");
-  await caliber.getByText("v1", { exact: true }).first().waitFor();
+  assert.equal(await caliber.getByText(/^v\d+$/).count(), 0, "A caliber is read without versions");
   await page.keyboard.press("Escape");
 }
 
@@ -1078,7 +1157,8 @@ async function verifyConsent(page, base) {
   const location = res.headers().location ?? (await res.json()).url;
   assert.equal(new URL(location, base).pathname, "/consent");
   await page.goto(location);
-  await page.getByText("Acceptance client").first().waitFor();
+  await page.getByRole("heading", { name: /Acceptance client/ }).waitFor();
+  await page.getByText("请求详情", { exact: true }).click();
   await page.getByText(client.client_id).first().waitFor();
   await page.getByText(redirect).first().waitFor();
   assert.ok(await button(page, "允许访问").isEnabled());
@@ -1086,10 +1166,9 @@ async function verifyConsent(page, base) {
 
 async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.goto("/boards");
-  await page.getByRole("link", { name: dashboard.title }).first().waitFor();
-  await page.getByRole("link", { name: report.title }).waitFor();
-
-  await page.getByRole("link", { name: dashboard.title }).click();
+  const listed = (title) => page.getByRole("row").getByRole("link", { name: title });
+  await listed(report.title).waitFor();
+  await listed(dashboard.title).click();
   await page.waitForURL(`/boards/${dashboard.id}`);
   const tile = page.getByRole("region", { name: "各组织在职人数" });
   await tile.getByRole("heading", { name: "各组织在职人数" }).waitFor();
@@ -1105,7 +1184,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     "Executive board tile must not repeat publication vintage pill on every tile",
   );
   await page
-    .getByText(/^数据截止 \d{4}-\d{2}/)
+    .getByText(/^数据截至 \d{4}年\d{1,2}月/)
     .first()
     .waitFor();
   assert.equal(
@@ -1114,9 +1193,9 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     "Executive board must never expose raw publication SHA hashes",
   );
   assert.equal(
-    await page.getByRole("switch", { name: "预览最新数据" }).count(),
+    await button(page, "预览最新数据").count(),
     0,
-    "Live operating board without drift must not show a redundant latest-preview switch",
+    "Live operating board without drift must not offer a redundant latest preview",
   );
 
   assert.equal(
@@ -1125,33 +1204,36 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
       .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length),
     12,
   );
-  await page.getByRole("switch", { name: "同比" }).click();
+  const filters = page.getByRole("group", { name: "筛选" });
+  await button(filters, "同比").click();
   await page.waitForURL((url) => url.searchParams.get("compare") === "yoy");
   await readyCard(tile).waitFor();
-  await button(page, "演示模式").click();
+  await boardAction(page, "演示");
   await button(page, "退出演示 · Esc").waitFor();
   await page.keyboard.press("Escape");
-  await button(page, "演示模式").waitFor();
-  await page.getByRole("switch", { name: "同比" }).click();
+  await button(page, "退出演示 · Esc").waitFor({ state: "detached" });
+  await button(filters, "同比").click();
   await page.waitForURL((url) => !url.searchParams.has("compare"));
 
-  await button(page, "默认时点").click();
+  await filters.getByRole("button", { name: /^时点/ }).click();
   const month = page.getByRole("dialog", { name: "观察月份" });
-  await month.getByRole("textbox").fill("2026-10");
+  await month.getByRole("button", { name: "10月", exact: true }).click();
   await page.waitForURL((url) => url.searchParams.get("month") === "2026-10");
-  await page.keyboard.press("Escape");
-  await tile.getByText("观察时点 2026-10", { exact: true }).waitFor();
+  await tile.getByText("2026年10月", { exact: true }).first().waitFor();
   await page
     .getByRole("region", { name: "近 12 个月人员流动" })
-    .getByText(/2025-11.*2026-10/)
+    .getByText(/2025年11月.*2026年10月/)
     .first()
     .waitFor();
-  await button(page, "观察月：2026-10").click();
+  await filters.getByRole("button", { name: /^时点.*2026年10月/ }).click();
   await button(month, "恢复默认时点").click();
   await month.waitFor({ state: "hidden" });
   await page.waitForURL((url) => !url.searchParams.has("month"));
 
+  // Reading offers no layout tools; editing brings them, and leaving takes them away again.
   const drag = tile.getByRole("button", { name: "拖动 各组织在职人数" });
+  assert.equal(await drag.count(), 0);
+  await button(page, "编辑").click();
   const before = await tile.evaluate((el) => getComputedStyle(el).gridColumn);
   const handle = await drag.boundingBox();
   assert.ok(handle);
@@ -1169,18 +1251,20 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
         .gridColumn === before,
     { before },
   );
+  await button(page, "完成").click();
+  await drag.waitFor({ state: "detached" });
 
   // Board settings dialog updates board description cleanly.
-  await button(page, "看板设置").click();
+  await boardAction(page, "看板设置");
   const settingsDialog = page.getByRole("dialog", { name: "看板设置", exact: true });
-  await settingsDialog.getByLabel("看板简介（可选）").fill("管理层月度组织效能经营总览");
-  await button(settingsDialog, "保存设置").click();
+  await settingsDialog.getByLabel("说明（可选）").fill("管理层月度组织效能经营总览");
+  await button(settingsDialog, "保存").click();
   await settingsDialog.waitFor({ state: "hidden" });
   await page.getByText("管理层月度组织效能经营总览").waitFor();
 
-  // The tile menu reveals with its own tile's hover and hides again once the pointer leaves.
+  // A tile's actions reveal with its own hover and hide again once the pointer leaves.
   const tileMenuOpacity = () =>
-    tile.locator('[data-slot="row-menu"]').evaluate((el) => getComputedStyle(el).opacity);
+    tile.locator('[data-slot="tile-actions"]').evaluate((el) => getComputedStyle(el).opacity);
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement?.blur());
   assert.equal(await tileMenuOpacity(), "0");
@@ -1218,7 +1302,8 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.getByRole("menuitem", { name: "导出 CSV" }).click();
   assert.match((await tileCsvDownload).suggestedFilename(), /\.csv$/);
 
-  await button(page, "添加视图").first().click();
+  await button(page, "编辑").click();
+  await button(page, "添加视图").click();
   const addDialog = page.getByRole("dialog", { name: "添加视图" });
   await addDialog.getByRole("tab", { name: /已存视图/ }).click();
   await addDialog.getByLabel("搜索视图或指标").fill("验收卡片");
@@ -1233,22 +1318,24 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await readyCard(studioStage).waitFor();
   await button(studioStage, "添加到看板").click();
   const pinDialog = page.getByRole("dialog", { name: "添加到看板" });
-  await pinDialog.getByLabel("视图标题").fill(pinnedTitle);
-  await pinDialog.getByRole("button", { name: new RegExp(dashboard.title) }).click();
-  await button(pinDialog, "确认添加").click();
+  await pinDialog.getByLabel("名称", { exact: true }).fill(pinnedTitle);
+  await pinDialog.getByRole("combobox", { name: "看板", exact: true }).click();
+  await page.getByRole("option", { name: dashboard.title, exact: true }).click();
+  await button(pinDialog, "添加").click();
   await pinDialog.waitFor({ state: "hidden" });
 
   await page.goto(`/boards/${dashboard.id}`);
   const pinnedTile = page.getByRole("region", { name: pinnedTitle });
   await readyCard(pinnedTile).waitFor();
-  const orderBefore = await page.locator("section[aria-label] > header > h3").allInnerTexts();
+  const orderBefore = await page.locator("section[aria-label] > header h3").allInnerTexts();
   const idxBefore = orderBefore.indexOf(pinnedTitle);
   assert.ok(idxBefore > 0, "Pinned tile should start after existing tiles");
-  await pinnedTile.getByRole("button", { name: `卡片操作：${pinnedTitle}` }).click();
+  await button(page, "编辑").click();
+  await button(pinnedTile, `调整布局：${pinnedTitle}`).click();
   await page.getByRole("menuitem", { name: "前移" }).click();
   await page.waitForFunction(
     ({ title, expectedIdx }) => {
-      const titles = [...document.querySelectorAll("section[aria-label] > header > h3")].map((el) =>
+      const titles = [...document.querySelectorAll("section[aria-label] > header h3")].map((el) =>
         el.textContent?.trim(),
       );
       return titles.indexOf(title) === expectedIdx;
@@ -1257,15 +1344,16 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   );
   await page.reload();
   await readyCard(page.getByRole("region", { name: pinnedTitle })).waitFor();
-  const orderAfterReload = await page.locator("section[aria-label] > header > h3").allInnerTexts();
+  const orderAfterReload = await page.locator("section[aria-label] > header h3").allInnerTexts();
   assert.equal(
     orderAfterReload.indexOf(pinnedTitle),
     idxBefore - 1,
     "Reordered board tile position must persist across reload",
   );
 
+  await button(page, "编辑").click();
   await button(page, "添加文本").click();
-  const textDialog = page.getByRole("dialog", { name: "添加文本说明" });
+  const textDialog = page.getByRole("dialog", { name: "添加文本" });
   await textDialog
     .getByLabel("内容（支持 Markdown）")
     .fill('**验收文本**\n\n<img src="x" onerror="window.__pwned = true">');
@@ -1279,17 +1367,20 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.reload();
   await readyCard(page.getByRole("region", { name: savedTitle })).waitFor();
 
-  // Report board shows 口径与数据已锁定 + 预览最新数据 toggle and only permits fully locked cards in 已存视图 tab.
+  // Report board says its data is fixed, can preview the latest, and only permits fully locked cards in 已存视图 tab.
   await page.goto(`/boards/${report.id}`);
   await page.getByText("定稿汇报").first().waitFor();
-  await page.getByText("口径与数据已锁定").first().waitFor();
+  await page.getByText("数据已固定").first().waitFor();
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
-  assert.equal(await button(page, "冻结为汇报").count(), 0);
-  await page.getByRole("switch", { name: "预览最新数据" }).click();
+  assert.equal(await offersFreezing(page), false);
+  await button(page, "预览最新数据").click();
+  await page.waitForURL((url) => url.searchParams.has("latest"));
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
-  await button(page, "重置").click();
+  await button(page, "预览最新数据").click();
+  await page.waitForURL((url) => !url.searchParams.has("latest"));
 
-  await button(page, "添加视图").first().click();
+  await button(page, "编辑").click();
+  await button(page, "添加视图").click();
   const reportAddDialog = page.getByRole("dialog", { name: "添加视图" });
   await reportAddDialog.getByRole("tab", { name: /已存视图/ }).click();
   const unlockedChoice = reportAddDialog.getByRole("button", { name: /各组织在职人数/ }).first();
@@ -1321,7 +1412,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const freezeBoardUrl = new URL(page.url()).pathname;
   await page.getByText("看板还是空的").waitFor();
 
-  // Direct 1-click Official View add right inside the new empty board (no Studio round-trip!).
+  // An empty board opens ready to edit: an official view goes in without a round trip to Studio.
   await button(page, "添加视图").first().click();
   const pickOfficialDialog = page.getByRole("dialog", { name: "添加视图" });
   await pickOfficialDialog
@@ -1343,43 +1434,42 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await pickLiveDialog.waitFor({ state: "hidden" });
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
-  await button(page, "冻结为汇报").click();
+  await button(page, "完成").click();
+  await boardAction(page, "冻结为定稿汇报");
   const freezeDialog = page.getByRole("dialog", { name: "冻结为定稿汇报", exact: true });
-  assert.ok(
-    await freezeDialog.getByRole("radio", { name: "另存为定稿汇报副本（推荐）" }).isChecked(),
-  );
-  await button(freezeDialog, "冻结").click();
+  assert.ok(await freezeDialog.getByRole("radio", { name: "另存为一份汇报" }).isChecked());
+  await button(freezeDialog, "另存为定稿").click();
   await page.waitForURL((url) => url.pathname !== freezeBoardUrl);
   await freezeDialog.waitFor({ state: "hidden" });
   await page.getByText("定稿汇报").first().waitFor();
-  assert.equal(await button(page, "冻结为汇报").count(), 0);
+  assert.equal(await offersFreezing(page), false);
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
   // Original seeded dynamic dashboard still remains live (not mutated).
   await page.goto(`/boards/${dashboard.id}`);
   await page.getByText("经营看板").first().waitFor();
-  assert.equal(await button(page, "冻结为汇报").count(), 1);
+  assert.equal(await offersFreezing(page), true);
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
   // Artifacts catalog retains the original live artifact AND contains the new COW frozen copy with clean mode badges.
   await page.goto("/units?tab=artifacts");
   const headcountArtifacts = page.getByRole("row").filter({ hasText: "各组织在职人数" });
   await headcountArtifacts.nth(1).waitFor();
-  await headcountArtifacts.filter({ hasText: "动态追踪" }).first().waitFor();
+  await headcountArtifacts.filter({ hasText: "随数据更新" }).first().waitFor();
   await headcountArtifacts
-    .filter({ hasText: /定格快照/ })
+    .filter({ hasText: /固定不变/ })
     .first()
     .waitFor();
 
   // Archive the temporary frozen board cleanly.
   await page.goto(freezeBoardUrl);
-  await button(page, "归档").click();
+  await boardAction(page, "归档");
   const archiveDialog = page.getByRole("alertdialog", { name: /^归档看板「.+」？$/ });
   await button(archiveDialog, "取消").click();
   await archiveDialog.waitFor({ state: "hidden" });
   assert.equal(new URL(page.url()).pathname, freezeBoardUrl);
-  await button(page, "归档").click();
-  await button(archiveDialog, "确认归档").click();
+  await boardAction(page, "归档");
+  await button(archiveDialog, "归档").click();
   await page.waitForURL("/boards");
   await page.getByRole("link", { name: dashboard.title }).first().waitFor();
   assert.equal(await page.getByRole("link", { name: "验收冻结画布", exact: true }).count(), 0);
@@ -1395,17 +1485,17 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
 
   const adminRow = admin.getByRole("row").filter({ hasText: adminEmail });
   await adminRow.getByRole("button", { name: /成员操作/ }).click();
-  const selfBanItem = admin.getByRole("menuitem", { name: /不能封禁当前登录账号/ });
+  const selfBanItem = admin.getByRole("menuitem", { name: "不能停用自己的账号" });
   await selfBanItem.waitFor();
   assert.equal(
     await selfBanItem.getAttribute("aria-disabled"),
     "true",
-    "Admin must not be able to ban themselves",
+    "Admin must not be able to deactivate themselves",
   );
   await admin.keyboard.press("Escape");
 
-  await button(admin, "新建用户").click();
-  const dialog = admin.getByRole("dialog", { name: "新建用户" });
+  await button(admin, "新建成员").click();
+  const dialog = admin.getByRole("dialog", { name: "新建成员" });
   await dialog.getByLabel("姓名").fill("验收成员");
   await dialog.getByLabel("邮箱").fill(viewerEmail);
   await dialog.getByLabel(/初始密码/).fill(password);
@@ -1419,12 +1509,8 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
     "allowDrilldown must be disabled for viewer role",
   );
 
-  const scopeSelect = dialog.getByRole("combobox").filter({ hasText: /组织/ }).first();
-  if (!(await scopeSelect.innerText()).includes("全部组织")) {
-    await scopeSelect.click();
-    await admin.getByRole("option", { name: "全部组织" }).click();
-  }
-  await button(dialog, "创建用户").click();
+  await dialog.getByRole("radio", { name: "全部组织" }).click();
+  await button(dialog, "创建成员").click();
   await dialog.waitFor({ state: "hidden" });
   await admin.getByText(viewerEmail).waitFor();
 
@@ -1435,22 +1521,29 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   assert.equal(await viewer.locator('a[href="/admin"]').count(), 0);
 
   await admin.goto("/admin?tab=governance");
-  await admin.getByRole("heading", { name: "数据源水位" }).waitFor();
-  await admin.getByText("员工月末快照").first().waitFor();
-  await admin.getByText("隔离异常单元").waitFor();
+  await admin.getByRole("heading", { name: /^数据截至/ }).waitFor();
+  await admin
+    .getByRole("region", { name: "数据源" })
+    .getByRole("row", { name: /员工月末快照/ })
+    .waitFor();
 
   await admin.goto("/admin?tab=terms");
   await admin.getByText("月末在职人数").first().waitFor();
 
   await admin.goto("/admin?tab=audit");
-  await admin.getByRole("heading", { name: "调用明细" }).waitFor();
-  await admin
-    .getByRole("cell", { name: /^(分析|存为视图)$/ })
-    .first()
-    .waitFor();
+  await button(admin, "概览").click();
+  const actions = admin.getByRole("region", { name: "动作分布" });
+  await actions.getByRole("row").nth(1).waitFor();
+  // The ranking shows its first rows and the rest on request.
+  const allActions = actions.getByRole("button", { name: /^显示全部/ });
+  if (await allActions.count()) await allActions.click();
+  await button(actions, "存为视图").click();
+  // An action of the overview opens the entries narrowed to it.
+  await admin.getByRole("combobox", { name: "动作" }).filter({ hasText: "存为视图" }).waitFor();
+  await admin.getByRole("row").filter({ hasText: "存为视图" }).first().waitFor();
 
   const auditCsv = admin.waitForEvent("download");
-  await button(admin, "导出当前审计明细 CSV").click();
+  await button(admin, "导出 CSV").click();
   assert.match((await auditCsv).suggestedFilename(), /csv$/);
   await admin.goto("/units?tab=views");
   for (const name of ["官方视图", "官方指标", "我的指标", "已存视图", "业务术语", "数据源"]) {
@@ -1459,12 +1552,12 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.goto("/admin?tab=users");
   const viewerRow = admin.getByRole("row").filter({ hasText: viewerEmail });
   await viewerRow.getByRole("button", { name: /成员操作/ }).click();
-  await admin.getByRole("menuitem", { name: "封禁账号" }).click();
+  await admin.getByRole("menuitem", { name: "停用账号" }).click();
   const banAlert = admin.getByRole("alertdialog");
   await banAlert.waitFor();
-  await button(banAlert, "确认封禁").click();
+  await button(banAlert, "停用账号").click();
   await banAlert.waitFor({ state: "hidden" });
-  await viewerRow.getByText("已封禁").waitFor();
+  await viewerRow.getByText("已停用").waitFor();
 
   await viewer.goto(boardPath);
   await viewer.waitForURL(/\/login\?redirect=/);
@@ -1715,10 +1808,14 @@ async function verifyMcpAndWidget(
     await widget.locator("[data-drill-hint]").innerText(),
     "实名明细需在 PA Web 控制台查看",
   );
-  for (const action of ["添加到看板", "存为视图", "沉淀为官方指标"])
-    assert.equal(await button(widget, action).count(), 0, `MCP widget must not offer ${action}`);
+  for (const action of ["添加到看板", "存为视图", "存为官方指标"])
+    assert.equal(
+      await offersCardAction(widget, widget, action),
+      false,
+      `MCP widget must not offer ${action}`,
+    );
   const widgetDownload = page.waitForEvent("download");
-  await button(widget, "导出 CSV").click();
+  await cardAction(widget, widget, "导出 CSV");
   assert.match((await widgetDownload).suggestedFilename(), /\.csv$/);
   const calls = await page.evaluate(() => window.__widgetToolCalls);
   assert.equal(calls.length, 1);
@@ -1752,13 +1849,14 @@ async function verifyMcpAndWidget(
   });
   // The widget's query controls are the card's own: the same pills and popups as the web console.
   const pick = (name, popup) => openControl(widget, widget, name, popup);
+  const add = (name, popup) => addControl(widget, widget, name, popup);
   const remove = widget.getByRole("button", { name: /移除筛选/ });
   await remove.click();
   await remove.waitFor({ state: "detached" });
   await button(await pick(/^分组/, "选择分组维度"), "事业部（一级组织）").click();
   await controlPill(widget, /^分组\s*事业部（一级组织）$/).waitFor();
   await button(await pick(/^分组/, "选择分组维度"), "整体（不分组）").click();
-  await controlPill(widget, /^分组\s*整体$/).waitFor();
+  await withoutControl(page, widget, /^分组/);
   assert.equal(reruns.length, 3);
   for (const [i, edit] of [
     { filters: [] },
@@ -1783,7 +1881,11 @@ async function verifyMcpAndWidget(
   assert.deepEqual(await labels.allTextContents(), orgs);
   await button(views, "图表").click();
   await widget.locator('[data-stage="chart"]').waitFor();
-  assert.deepEqual(await labels.allTextContents(), [...orgs, "合计"]);
+  const ranked = await widget.locator('[data-stage="chart"] tbody tr').allInnerTexts();
+  assert.deepEqual(
+    ranked.map((row) => row.split(/\s/)[0]),
+    [...orgs, "合计"],
+  );
   await button(views, "表格").click();
   const caliber = button(widget, "口径说明");
   await caliber.click();
@@ -1821,17 +1923,17 @@ async function verifyMcpAndWidget(
   assert.deepEqual(reruns.at(-1).args.sort, [{ column: "active_headcount", direction: "desc" }]);
   assert.equal(reruns.at(-1).args.limit, 3);
   assert.equal(reruns.at(-1).meta.payload.rows.length, 3);
-  await button(await pick(/^对比/, "选择对比方式"), "同比").click();
+  await button(await add("对比", "选择对比方式"), "同比").click();
   await widget.locator('section[data-comparison="yoy"]').waitFor();
   assert.equal(reruns.at(-1).args.compare_to, "yoy");
   await button(widget, "显示差值").click();
   await button(widget, "分组对比").waitFor();
   await button(await pick(/^排序.*前 3 项$/, "排序与前 N 项"), "清除排序与限制").click();
-  await controlPill(widget, /^排序$/).waitFor();
+  await withoutControl(page, widget, /^排序/);
 
   // A filter picks from governed candidates the widget asks the server for, bound to this card.
   const toolCallsBefore = (await page.evaluate(() => window.__widgetToolCalls)).length;
-  const location = await pick("添加筛选", "添加筛选");
+  const location = await add("筛选", "添加筛选");
   await button(location, "工作地点").click();
   await button(location, "上海").click();
   await button(location, "应用筛选").click();
@@ -1897,7 +1999,7 @@ async function verifyMcpAndWidget(
   );
   await widget.locator('article[aria-busy="true"] [data-chart-form="line"]').waitFor();
   await showCard(silent.result._meta);
-  await widget.getByText("中间查询已完成（静默模式，未展开卡片）").waitFor();
+  await widget.getByText("已完成一步中间查询，结果供回答使用").waitFor();
   assert.equal(await widget.getByRole("alert").count(), 0);
 
   // A card is explained in place under its own token; an attribution the model asked for stands
@@ -1909,8 +2011,7 @@ async function verifyMcpAndWidget(
     compare_to: "yoy",
   });
   await button(widget, "归因拆解").click();
-  const law = widget.locator("[data-conservation]");
-  await law.getByText("严格加总守恒").waitFor();
+  await widget.locator('[data-conservation="additive"]').waitFor();
   const lastCall = () => page.evaluate(() => window.__widgetToolCalls.at(-1));
   const token = { run_id: explained.payload.run_id, widget_token: explained.widget_token };
   const inline = await lastCall();
@@ -1926,11 +2027,8 @@ async function verifyMcpAndWidget(
   await widget
     .getByRole("heading", { name: attribution._meta.payload.title, exact: true })
     .waitFor();
-  await widget
-    .getByRole("group", { name: "归因指标" })
-    .getByRole("button", { name: /离职率/ })
-    .click();
-  await law.getByText("比率水平+结构守恒").waitFor();
+  await switchMeasure(widget, widget, /离职率/);
+  await widget.locator('[data-conservation="ratio_bennet"]').waitFor();
   const switched = await lastCall();
   assert.equal(switched.name, "explain_card");
   assert.equal(switched.arguments.run_id, explained.payload.run_id);
@@ -2025,7 +2123,7 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
   assert.equal(current.publication_version, v2);
   assert.equal(current.comparison.reference_publication_version, plan.publication_version);
   const delta = current.comparison.deltas.find(
-    (d) => d.measure_key === "planned_headcount" && d.key_values.department_id === "engineering",
+    (d) => d.measure_key === "planned_headcount" && d.key_values.department_name === "工程研发",
   );
   assert.deepEqual([delta.current_value, delta.reference_value, delta.diff], [647, 637, 10]);
   await call("save_view", { action: "archive", view_id: snapshot.view_id });
@@ -2037,8 +2135,8 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
   await readyCard(healthTile).waitFor();
 
   // Both locked report tiles must detect the upstream vintage drift.
-  const gapDriftBtn = gapTile.getByRole("button", { name: /可升级/ });
-  const healthDriftBtn = healthTile.getByRole("button", { name: /可升级/ });
+  const gapDriftBtn = gapTile.getByRole("button", { name: /有更新/ });
+  const healthDriftBtn = healthTile.getByRole("button", { name: /有更新/ });
   await gapDriftBtn.waitFor();
   await healthDriftBtn.waitFor();
 
@@ -2094,7 +2192,7 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
   await stale.first().waitFor();
   const notices = await stale.count();
   await button(stale.first(), "编辑文本").click();
-  const editor = page.getByRole("dialog", { name: "编辑文本说明" });
+  const editor = page.getByRole("dialog", { name: "编辑文本" });
   await editor.getByLabel("内容（支持 Markdown）").fill("已按新版数据复核。");
   await button(editor, "保存").click();
   await editor.waitFor({ state: "hidden" });
@@ -2225,23 +2323,24 @@ async function main() {
 
     await login(admin, "/units", adminEmail);
     await verifyUnitsStudioAndDrilldown(admin);
-    console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与定格快照");
+    console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与固定视图");
 
     const session = await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
-    console.log("✓ AI 简报 · 过程、证据与数字核对、精调分叉、基线对比、认证和指标血缘");
+    console.log("✓ AI 对话 · 过程、证据与数字核对、调整卡片、基线对比、认证和指标上下游");
 
     const briefBoard = await verifyProposalAndCrystallize(admin, session);
-    console.log("✓ AI 提案确认执行，简报结晶为看板");
+    console.log("✓ AI 提案确认执行，对话存为看板");
 
     await verifyAttribution(admin, mockLlm);
     console.log("✓ 归因拆解 · 卡片内加总与比率两种守恒、维度与指标切换，AI 归因证据与数字核对");
 
     await verifyGlobalCopilot(admin, mockLlm, dashboard);
-    console.log("✓ AI 副驾 · 页面上下文、@ 引用、跨页面续答、指标交接与探索页展开");
+    console.log("✓ AI 助手 · 页面上下文、@ 引用、跨页面续答、指标交接与探索页展开");
 
     await verifyFrictionAndProvenance(admin);
-    console.log("✓ 分析缺口与摩擦、提案与宿主调用来源");
+    console.log("✓ 使用记录 · 没找到的内容、经提案确认与自动查询的来源");
 
+    await verifyReadableFailure(admin, errors);
     await verifyDeterministicCapsulesAndTrend(admin, mockLlm);
     console.log(
       "✓ Deterministic parameter capsule (right-censoring) + 6-month trend ECharts (0 LLM)",
@@ -2263,7 +2362,7 @@ async function main() {
 
     const boardPath = `/boards/${dashboard.id}`;
     await verifyAdminAndViewer(admin, viewer, boardPath);
-    console.log("✓ 系统管理 · 角色权限、治理与发布、业务术语、审计 CSV 和访问控制");
+    console.log("✓ 系统管理 · 角色权限、数据与发布、业务术语、使用记录导出和访问控制");
 
     await verifyMcpAndWidget(
       admin,
