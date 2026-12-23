@@ -610,6 +610,14 @@ test("turns stop at the step limit, surface model failures and steer malformed t
       JSON.stringify(opening!.tools),
       "and keeps the prompt prefix it has been cached under",
     );
+    assert.equal(closing!.messages.at(-1)?.role, "user");
+    assert.match(closing!.messages.at(-1)!.content, /步数上限.*不要再调用工具/);
+    const stored = db
+      .prepare(
+        "SELECT messages_json FROM kernel_agent_turn WHERE role = 'assistant' ORDER BY id DESC LIMIT 1",
+      )
+      .get() as { messages_json: string | null };
+    assert.doesNotMatch(stored.messages_json ?? "", /步数上限/);
     assert.equal(limited.at(-1)?.type, "done");
 
     const malformed = scripted([() => [call("query", "{not json")], () => [say("参数有误。")]]);

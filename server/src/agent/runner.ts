@@ -297,6 +297,15 @@ export class TurnRun {
           content: `${this.runtime.surface.instructions}\n${HOST_NOTE}`,
         },
         ...this.turns.flatMap((turn) => turn.messages),
+        ...(closing
+          ? [
+              {
+                role: "user" as const,
+                content:
+                  "已达到本轮工具调用步数上限，请直接基于已有工具结果总结回答并说明尚未完成的部分，不要再调用工具。",
+              },
+            ]
+          : []),
       ],
       tools: [...tools, ASK_USER],
       toolChoice: closing ? ("none" as const) : ("auto" as const),
