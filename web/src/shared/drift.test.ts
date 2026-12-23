@@ -3,7 +3,7 @@ import type { ArtifactDrift } from "@pa/server/console-protocol";
 import { describeDrift, driftEmptyMessage, driftTargets } from "./drift";
 
 describe("drift", () => {
-  test("describeDrift 标出逻辑、数据与依赖漂移", () => {
+  test("describeDrift 标出口径、数据与依赖的变化", () => {
     const drift = {
       artifact_id: "a1",
       logic: {
@@ -17,7 +17,7 @@ describe("drift", () => {
       clock: { mode: "fixed", resolved: { kind: "latest" } },
     } as unknown as ArtifactDrift;
     expect(describeDrift(drift).map((line) => [line.label, line.drifted])).toEqual([
-      ["逻辑", true],
+      ["口径", true],
       ["数据", false],
       ["依赖", true],
     ]);
@@ -39,13 +39,13 @@ describe("drift", () => {
     ).toBe("两侧指标量纲不同");
     expect(
       driftEmptyMessage({ comparable: false, deltas: [], suppressed_delta_count: 0 }),
-    ).toContain("输出列或维度结构已变化");
+    ).toContain("已经变化");
     expect(
       driftEmptyMessage({ comparable: true, deltas: [], suppressed_delta_count: 2 }),
-    ).toContain("少于最小样本量而隐藏");
+    ).toContain("已隐藏");
     expect(
       driftEmptyMessage({ comparable: true, deltas: [], suppressed_delta_count: 0 }),
-    ).toContain("没有可对齐的共同维度行");
+    ).toContain("没有相同的分组");
     expect(
       driftEmptyMessage({
         comparable: true,

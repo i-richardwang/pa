@@ -1,121 +1,111 @@
-import type { TraceStep, TurnStatus } from "@pa/server/console-protocol";
-import {
-  BrainIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  CircleAlertIcon,
-  LoaderIcon,
-  MessageSquareTextIcon,
-} from "lucide-react";
-import { type ReactElement, type ReactNode, useId, useState } from "react";
-import { Badge, TextMarkdown } from "#/ui/index";
+import type { AgentTurnView, TraceStep } from "@pa/server/console-protocol";
+import { ChevronRightIcon } from "lucide-react";
+import { type ReactElement, useId, useState } from "react";
+import { cn } from "#/lib/cn";
+import { TextMarkdown } from "#/ui/index";
 import { EvidenceBadge } from "./EvidenceBadge";
 
-const TOOL_STATE = {
-  running: { icon: <LoaderIcon className="animate-spin" />, label: "进行中" },
-  succeeded: { icon: <CheckIcon className="text-positive" />, label: "已完成" },
-  failed: { icon: <CircleAlertIcon className="text-negative" />, label: "未成功" },
-} as const;
+type ToolStep = Extract<TraceStep, { kind: "tool" }>;
+type ShownStep = Exclude<TraceStep, { kind: "reasoning" }>;
 
-const took = (ms: number): string => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
+const THINKING = "正在思考";
+const ANSWERING = "正在回答";
+const TOOL_STATE = { running: "进行中", succeeded: "已完成", failed: "未成功" } as const;
 
-/** How long the tools of a trace took together; none for a trace recorded without durations. */
-function totalDuration(trace: readonly TraceStep[]): number | undefined {
-  const timed = trace.flatMap((s) =>
-    s.kind === "tool" && s.duration_ms !== undefined ? [s.duration_ms] : [],
-  );
-  return timed.length ? timed.reduce((total, ms) => total + ms, 0) : undefined;
+/** A wait worth telling, in seconds; anything shorter was none. */
+const took = (ms: number | undefined): string | undefined =>
+  ms === undefined || ms < 1000 ? undefined : `${(ms / 1000).toFixed(1)} 秒`;
+
+/** What the turn is doing, in the reader's words: the tool at work, or else writing or thinking. */
+function progress(trace: readonly ShownStep[], answering: boolean): string {
+  const tool = trace.findLast((s): s is ToolStep => s.kind === "tool" && s.status === "running");
+  return tool ? `正在${tool.title}` : answering ? ANSWERING : THINKING;
 }
 
-function StepRow({ icon, children }: { icon: ReactNode; children: ReactNode }): ReactElement {
-  return (
-    <li className="flex items-start gap-2 text-2xs text-secondary leading-5">
-      <span aria-hidden="true" className="mt-1 flex shrink-0 text-tertiary [&_svg]:size-3">
-        {icon}
-      </span>
-      <div className="min-w-0 flex-1">{children}</div>
-    </li>
-  );
-}
-
-function Step({ step }: { step: TraceStep }): ReactElement {
-  if (step.kind === "reasoning")
-    return (
-      <StepRow icon={<BrainIcon />}>
-        <p className="whitespace-pre-wrap text-tertiary">{step.text.trim()}</p>
-      </StepRow>
-    );
+function Step({ step, turn }: { step: ShownStep; turn: AgentTurnView }): ReactElement {
   if (step.kind === "narration")
-    return (
-      <StepRow icon={<MessageSquareTextIcon />}>
-        <TextMarkdown allowExternalLinks={false} md={step.text} />
-      </StepRow>
-    );
-  const { icon, label } = TOOL_STATE[step.status];
+    return <TextMarkdown byModel className="text-2xs text-secondary leading-5" md={step.text} />;
+  const { status, title, evidence_id, proposal_id } = step;
+  const card = turn.evidence?.find((e) => e.evidence_id === evidence_id);
+  const proposal = turn.proposals?.find((p) => p.id === proposal_id);
+  const time = took(step.duration_ms);
   return (
-    <StepRow icon={icon}>
-      <span className="flex flex-wrap items-center gap-1">
-        {step.title}
-        <span className="sr-only">{label}</span>
-        {step.evidence_id ? <EvidenceBadge evidenceId={step.evidence_id} /> : null}
-        {step.proposal_id ? <Badge>提案</Badge> : null}
-        {step.duration_ms === undefined ? null : (
-          <span className="text-tertiary tabular-nums">{took(step.duration_ms)}</span>
-        )}
+    <p className="flex min-w-0 flex-wrap items-center gap-x-2">
+      <span className={cn(status === "running" && "pa-shimmer")}>
+        {proposal ? `提议${proposal.title}` : title}
       </span>
-    </StepRow>
+      {card ? <span className="min-w-0 break-words text-primary">{card.title}</span> : null}
+      {evidence_id ? <EvidenceBadge evidenceId={evidence_id} /> : null}
+      <span
+        className={status === "failed" ? "rounded-sm bg-trans-5 px-1.5 text-primary" : "sr-only"}
+      >
+        {TOOL_STATE[status]}
+      </span>
+      {time ? <span className="text-tertiary tabular-nums">{time}</span> : null}
+    </p>
   );
 }
 
-/** How the answer was reached: open while the turn works, folded once it has concluded. */
+/**
+ * How the answer was reached, on one quiet line: what goes on while it works, its steps on demand.
+ * The model's own reasoning is left out: a draft in no set language, full of internal names.
+ */
 export function TurnTrace({
-  trace,
-  status,
+  turn,
+  answering,
 }: {
-  trace: readonly TraceStep[];
-  status: TurnStatus | undefined;
+  turn: AgentTurnView;
+  /** Whether the text of a step is being written. */
+  answering: boolean;
 }): ReactElement | null {
+  const { trace = [], status } = turn;
   const running = status === "running";
-  const [chosen, setChosen] = useState<boolean>();
+  const [open, setOpen] = useState(false);
   const id = useId();
-  if (trace.length === 0 && !running) return null;
-  const open = chosen ?? running;
-  const current = trace.findLast((s) => s.kind === "tool" && s.status === "running");
-  const steps = [...trace.entries()];
-  const total = totalDuration(trace);
+  const steps = trace.filter((step): step is ShownStep => step.kind !== "reasoning");
+  if (steps.length === 0) return running ? <Thinking answering={answering} /> : null;
+  const total = took(
+    steps.reduce((sum, s) => sum + ((s.kind === "tool" && s.duration_ms) || 0), 0),
+  );
   return (
-    <div className="rounded-lg border border-trans-10" data-trace>
+    <div className="text-2xs text-secondary leading-5" data-trace>
       <button
         aria-controls={id}
         aria-expanded={open}
-        className="pa-focus flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-2xs text-secondary hover:text-primary"
-        onClick={() => setChosen(!open)}
+        className="pa-focus group/trace -ml-1 flex max-w-full cursor-pointer items-center gap-1 rounded-md px-1 text-left hover:text-primary"
+        onClick={() => setOpen(!open)}
+        title={total && `查询用时 ${total}`}
         type="button"
       >
+        <span aria-live="polite" className={cn("min-w-0 truncate", running && "pa-shimmer")}>
+          {running ? progress(steps, answering) : `分析过程 · ${steps.length} 步`}
+        </span>
         <ChevronRightIcon
           aria-hidden="true"
-          className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+          className={cn(
+            "size-3 shrink-0 text-tertiary transition-transform motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
         />
-        <span aria-live="polite" className="min-w-0 flex-1 truncate">
-          {running
-            ? `正在分析${current?.kind === "tool" ? ` · ${current.title}` : "…"}`
-            : [
-                "分析过程",
-                `${trace.length} 步`,
-                ...(total === undefined ? [] : [took(total)]),
-              ].join(" · ")}
-        </span>
       </button>
-      {open && trace.length > 0 ? (
-        <ol className="flex flex-col gap-1.5 border-trans-10 border-t px-3 py-2" id={id}>
-          {steps.map(([position, step]) => (
-            <Step
-              key={step.kind === "tool" ? step.call_id : `${step.kind}-${position}`}
-              step={step}
-            />
+      {open ? (
+        <ol className="mt-2 flex flex-col gap-2 border-trans-10 border-l pl-3.5" id={id}>
+          {[...steps.entries()].map(([position, step]) => (
+            <li key={step.kind === "tool" ? step.call_id : `${step.kind}-${position}`}>
+              <Step step={step} turn={turn} />
+            </li>
           ))}
         </ol>
       ) : null}
     </div>
+  );
+}
+
+/** Stands where the trace will be until the turn has taken its first step. */
+export function Thinking({ answering = false }: { answering?: boolean }): ReactElement {
+  return (
+    <p className="text-2xs text-secondary leading-5" role="status">
+      <span className="pa-shimmer">{answering ? ANSWERING : THINKING}</span>
+    </p>
   );
 }

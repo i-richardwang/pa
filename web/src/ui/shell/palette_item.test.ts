@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
-import { activeNavPath, routeTitle, visibleNavGroups, visibleNavItems } from "./navigation.ts";
+import { activeNavPath, routeTitle, visibleNavItems } from "./navigation.ts";
 import {
   buildPaletteGroups,
+  idlePaletteGroups,
   itemHint,
   itemLabel,
   itemText,
   type PaletteItem,
   paletteItemPath,
+  searchPalette,
 } from "./palette_item.tsx";
 import { buildPaletteSources } from "./palette_sources.ts";
 
@@ -72,7 +74,14 @@ test("命令面板按快捷操作、官方指标、看板、已存视图分组�
     hasKeys: true,
   });
   expect(groups.map((g) => g.value)).toEqual(["快捷操作", "官方指标"]);
-  expect(groups[0]?.items.some((i) => i.kind === "action" && i.label === "打开探索")).toBe(true);
+  expect(groups[0]?.items.map(itemLabel)).toEqual([
+    "新建看板",
+    "看板",
+    "探索",
+    "指标字典",
+    "账户",
+    "API 密钥",
+  ]);
   expect(groups[1]?.items[0]).toEqual({
     kind: "unit",
     id: "active_headcount",
@@ -83,7 +92,6 @@ test("命令面板按快捷操作、官方指标、看板、已存视图分组�
 
 test("导航为看板、探索、指标字典，系统管理仅管理员可见", () => {
   expect(visibleNavItems(false).map((item) => item.label)).toEqual(["看板", "探索", "指标字典"]);
-  expect(visibleNavGroups(false).some((g) => g.id === "admin")).toBe(false);
   expect(visibleNavItems(true).map((item) => item.path)).toEqual([
     "/boards",
     "/studio",
@@ -98,7 +106,9 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
   expect(activeNavPath("/studio?unit=x", paths)).toBe("/studio");
 
   expect(routeTitle("/units", visibleNavItems(false))).toBe("指标字典");
-  expect(routeTitle("/missing", visibleNavItems(false))).toBe("探索");
+  // 成员看不到系统管理的入口，打开它的网址时标题仍说出这是哪一页。
+  expect(routeTitle("/admin")).toBe("系统管理");
+  expect(routeTitle("/missing")).toBe("");
 });
 
 test("个人指标与业务术语可检索且跳转到对应对象", () => {
@@ -117,4 +127,41 @@ test("个人指标与业务术语可检索且跳转到对应对象", () => {
   expect(itemText(terms[0]!)).toContain("员工");
   expect(paletteItemPath(terms[0]!)).toBe("/units?tab=terms&term=term%201");
   expect(paletteItemPath(personal[0]!)).toBe("/studio?unit=metric_id");
+});
+
+test("空输入只列最近四个看板与可以开始的事，看板为空时不留空标题", () => {
+  const boards = Array.from({ length: 6 }, (_, i) => ({
+    id: `b${i}`,
+    title: `看板 ${i}`,
+    preset: "dashboard" as const,
+  }));
+  const idle = (sources: Parameters<typeof buildPaletteGroups>[0]) =>
+    idlePaletteGroups(buildPaletteGroups(sources, visibleNavItems(true), { hasKeys: true })).map(
+      ({ value, items }) => [value, items.map(itemLabel)],
+    );
+  expect(idle({ boards, views: [{ id: "v", title: "总览", description: "" }] })).toEqual([
+    ["最近看板", ["看板 0", "看板 1", "看板 2", "看板 3"]],
+    ["快捷操作", ["新建看板", "探索"]],
+  ]);
+  expect(idle({ boards: null })).toEqual([["快捷操作", ["新建看板", "探索"]]]);
+});
+
+test("搜索按名称开头、名称包含、说明命中排序，多个词须同时命中", () => {
+  const unit = (id: string, title: string, description = ""): PaletteItem => ({
+    kind: "unit",
+    id,
+    title,
+    description,
+  });
+  const items = [
+    unit("tenure", "平均司龄", "按离职率口径的在职员工计算"),
+    unit("ytd_rate", "年初至今离职率"),
+    unit("rate", "离职率"),
+    unit("ENPS", "员工净推荐值"),
+  ];
+  const found = (query: string) => searchPalette(items, query).map(itemLabel);
+  expect(found("离职率")).toEqual(["离职率", "年初至今离职率", "平均司龄"]);
+  expect(found(" 离职率  年初 ")).toEqual(["年初至今离职率"]);
+  expect(found("ｅｎｐｓ")).toEqual(["员工净推荐值"]);
+  expect(found("不存在")).toEqual([]);
 });

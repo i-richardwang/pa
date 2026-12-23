@@ -16,7 +16,6 @@ const classOf = (reveal?: RowMenuReveal) =>
 test("行菜单随声明的悬停容器显现，键盘聚焦、菜单展开与粗指针始终可见", () => {
   const hover: Record<RowMenuReveal, string | null> = {
     row: "group-hover/row:opacity-100",
-    tile: "group-hover/tile:opacity-100",
     group: "group-hover:opacity-100",
     always: null,
   };

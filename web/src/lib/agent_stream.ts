@@ -14,7 +14,7 @@ const RECONNECT_DELAYS_MS = [400, 1000, 2000, 4000];
 /** How often a turn that another process runs is read again. */
 const SNAPSHOT_POLL_MS = 1500;
 
-export type MentionKind = "metric" | "view" | "board" | "source";
+export type MentionKind = "metric" | "view" | "board" | "source" | "term";
 
 /** What the page and the user point the turn at; the server checks every id before using it. */
 interface AgentTurnContext {

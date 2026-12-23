@@ -2,23 +2,21 @@ import type { ReactElement } from "react";
 import { cn } from "#/lib/cn";
 import { useEvidenceLink } from "./evidence_link";
 
-/** `[E1]`, wherever evidence is named: hovering singles it out, clicking goes to its exhibit. */
-export function EvidenceBadge({
-  evidenceId,
-  className,
-}: {
-  evidenceId: string;
-  className?: string;
-}): ReactElement {
+/** The mark a piece of evidence goes by, in prose, in a step and on its exhibit alike. */
+export const EVIDENCE_MARK =
+  "inline-flex h-4 shrink-0 items-center rounded-[5px] bg-trans-5 px-1 font-book text-3xs text-secondary leading-none tabular-nums";
+
+/** `E1`, wherever evidence is named: hovering singles it out, clicking goes to its exhibit. */
+export function EvidenceBadge({ evidenceId }: { evidenceId: string }): ReactElement {
   const { active, hover, reveal } = useEvidenceLink();
   const ref = { evidence_id: evidenceId };
   return (
     <button
       aria-label={`查看证据 ${evidenceId}`}
       className={cn(
-        "pa-focus mx-0.5 cursor-pointer rounded px-0.5 font-mono text-[0.85em] text-blue-strong tabular-nums hover:bg-trans-5 dark:text-blue-base",
-        active?.evidence_id === evidenceId && "bg-trans-5",
-        className,
+        "pa-focus mr-px ml-0.5 cursor-pointer align-[0.1em] transition-colors hover:bg-blue-weaker hover:text-blue-strong",
+        EVIDENCE_MARK,
+        active?.evidence_id === evidenceId && "bg-blue-weaker text-blue-strong",
       )}
       data-citation={evidenceId}
       onBlur={() => hover(undefined)}
@@ -28,7 +26,7 @@ export function EvidenceBadge({
       onMouseLeave={() => hover(undefined)}
       type="button"
     >
-      [{evidenceId}]
+      {evidenceId}
     </button>
   );
 }

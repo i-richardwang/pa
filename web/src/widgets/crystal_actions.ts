@@ -40,27 +40,42 @@ export type BrowserDownload = {
   url: Pick<typeof URL, "createObjectURL" | "revokeObjectURL">;
 };
 
+/** PA words what its readers see in Chinese; any other text comes from the code or the network. */
+const forReaders = (text: string) => /\p{Script=Han}/u.test(text);
+
+/** What a failed kernel tool call says: its error envelope, or plain text. */
+function failureOf(result: ToolResult): unknown {
+  const raw = result.content?.find((block) => block.type === "text")?.text?.trim();
+  try {
+    return JSON.parse(raw ?? "");
+  } catch {
+    return raw;
+  }
+}
+
+/** Whether the card may no longer act: its token ran out, or its reader lost access to it. */
+export function refusesCard(result: ToolResult): boolean {
+  const failure = result.isError && failureOf(result);
+  return isRecord(failure) && failure.code === "FORBIDDEN";
+}
+
 /**
  * User-facing message of a failed kernel tool call: the diagnostics' own Chinese messages when
  * present, since the envelope `message` is phrased for calling agents.
  */
 export function crystalToolError(result: ToolResult, fallback: string): string {
-  const raw = result.content?.find((block) => block.type === "text")?.text?.trim();
-  if (!raw) return fallback;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return raw;
-  }
+  const parsed = failureOf(result);
+  if (typeof parsed === "string") return forReaders(parsed) ? parsed : fallback;
   if (!isRecord(parsed)) return fallback;
   const diagnostics = Array.isArray(parsed.diagnostics)
     ? parsed.diagnostics.flatMap((d) =>
-        isRecord(d) && typeof d.message === "string" && d.message.trim() ? [d.message.trim()] : [],
+        isRecord(d) && typeof d.message === "string" && forReaders(d.message)
+          ? [d.message.trim()]
+          : [],
       )
     : [];
   if (diagnostics.length) return [...new Set(diagnostics)].join("；");
-  return typeof parsed.message === "string" && parsed.message.trim()
+  return typeof parsed.message === "string" && forReaders(parsed.message)
     ? parsed.message.trim()
     : fallback;
 }
@@ -78,19 +93,29 @@ function deliver<T>(
 }
 
 export const deliverCard = (result: ToolResult): Delivered<CrystalBoxPayload> =>
-  deliver(result, CrystalBoxPayloadSchema, "无法按新条件重算卡片。", "重算结果的数据格式无效。");
+  deliver(
+    result,
+    CrystalBoxPayloadSchema,
+    "无法按新条件重算卡片。",
+    "重算后的结果无法显示，请重试。",
+  );
 
 export const deliverBaseline = (result: ToolResult): Delivered<BaselineComparison> =>
-  deliver(result, BaselineComparisonSchema, "无法运行官方基线。", "官方基线对比的数据格式无效。");
+  deliver(
+    result,
+    BaselineComparisonSchema,
+    "官方指标暂时算不出来，请重试。",
+    "官方指标对比无法显示，请重试。",
+  );
 
 export const deliverAttribution = (result: ToolResult): Delivered<AttributionPayload> =>
-  deliver(result, AttributionPayloadSchema, "无法完成归因拆解。", "归因结果的数据格式无效。");
+  deliver(result, AttributionPayloadSchema, "无法完成归因拆解。", "归因结果无法显示，请重试。");
 
 export const deliverCsv = (result: ToolResult): Delivered<CsvExportResult> =>
-  deliver(result, CsvExportResultSchema, "导出 CSV 失败。", "导出内容的数据格式无效。");
+  deliver(result, CsvExportResultSchema, "导出 CSV 失败。", "导出内容不完整，请重新导出。");
 
 export const deliverDimensionValues = (result: ToolResult): Delivered<DimensionValues> =>
-  deliver(result, DimensionValuesSchema, "无法加载候选值。", "候选值的数据格式无效。");
+  deliver(result, DimensionValuesSchema, "无法加载候选值。", "候选值无法显示，请重试。");
 
 /** Reads the per-run widget capability token delivered exclusively through private `_meta`. */
 export function widgetTokenFrom(result: ToolResult): string | null {
@@ -114,9 +139,8 @@ export function cardArguments(
 }
 
 export function extractErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim();
-  if (typeof error === "string" && error.trim()) return error.trim();
-  return fallback;
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return forReaders(text) ? text.trim() : fallback;
 }
 
 async function sendPrompt(host: CrystalActionHost, text: string): Promise<boolean> {
@@ -137,7 +161,8 @@ export async function handOffToAgent(
 ): Promise<"sent" | "copied"> {
   const text = agentHandoffPrompt(handoff);
   if (await sendPrompt(host, text)) return "sent";
-  if (!(await copy(text))) throw new Error("当前客户端无法发送消息，也无法写入剪贴板。");
+  if (!(await copy(text)))
+    throw new Error("这里不能发送消息，也不能复制。请直接在对话里说明想怎么调整。");
   return "copied";
 }
 

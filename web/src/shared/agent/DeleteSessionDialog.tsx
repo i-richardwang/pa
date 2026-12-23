@@ -1,6 +1,7 @@
-import type { ReactElement } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactElement, useRef } from "react";
 import { errorText } from "#/lib/errors";
-import { useDeleteAgentSessionMutation } from "#/queries";
+import { agentSessionsQueryOptions, useDeleteAgentSessionMutation } from "#/queries";
 import {
   AlertDialog,
   AlertDialogDescription,
@@ -23,6 +24,10 @@ export function DeleteSessionDialog({
 }): ReactElement {
   const { forgetSession } = useAgentCopilot();
   const { mutate, isPending, error, reset } = useDeleteAgentSessionMutation();
+  const { data: sessions } = useQuery({ ...agentSessionsQueryOptions, enabled: false });
+  // Kept while the dialog leaves, by when nothing is to be deleted any more.
+  const title = useRef<string>(undefined);
+  if (sessionId) title.current = sessions?.find((s) => s.id === sessionId)?.title;
   const close = () => {
     reset();
     onClose();
@@ -31,8 +36,11 @@ export function DeleteSessionDialog({
     <AlertDialog onOpenChange={(open) => !open && close()} open={sessionId !== undefined}>
       <AlertDialogPopup>
         <AlertDialogHeader>
-          <AlertDialogTitle>删除对话？</AlertDialogTitle>
-          <AlertDialogDescription>对话和其中的卡片将永久删除。</AlertDialogDescription>
+          <AlertDialogTitle>删除这段对话？</AlertDialogTitle>
+          <AlertDialogDescription>
+            {title.current ? `「${title.current}」的` : ""}
+            问答记录将永久删除，无法恢复。已存下的视图和看板不受影响。
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {error ? (
           <p className="px-6 text-negative text-xs" role="alert">
@@ -57,7 +65,7 @@ export function DeleteSessionDialog({
             }}
             variant="primary-destructive"
           >
-            确认删除
+            删除
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

@@ -1,33 +1,44 @@
 import type { QueryComparison } from "@pa/kernel/protocol";
 import type { ArtifactDrift } from "@pa/server/console-protocol";
 
-type DriftLine = { label: string; detail: string; drifted: boolean };
+type DriftLine = {
+  label: string;
+  detail: string;
+  drifted: boolean;
+  /** The versions behind the sentence, for whoever has to trace them. */
+  versions?: string;
+};
 
 /** Logic, closure and vintage drift as reader-facing lines; the clock never counts as drift. */
 export function describeDrift(drift: ArtifactDrift): DriftLine[] {
   if ("status" in drift) return [{ label: "状态", detail: drift.message, drifted: false }];
+  const { logic, vintage, closure } = drift;
   const lines: DriftLine[] = [
     {
-      label: "逻辑",
+      label: "口径",
       detail:
-        drift.logic.status === "following"
-          ? `跟随官方指标 · 当前 ${drift.logic.latest_version}`
-          : drift.logic.status === "drifted"
-            ? `锁定 ${drift.logic.resolved_version} · 官方已升级至 ${drift.logic.latest_version}`
-            : `锁定 ${drift.logic.resolved_version} · 已是最新`,
-      drifted: drift.logic.status === "drifted",
+        logic.status === "following"
+          ? "跟随官方口径"
+          : logic.status === "drifted"
+            ? "口径有新版本"
+            : "已是最新",
+      drifted: logic.status === "drifted",
+      versions: `${logic.resolved_version} → ${logic.latest_version}`,
     },
     {
       label: "数据",
       detail:
-        drift.vintage.status === "drifted"
-          ? `锁定 ${drift.vintage.resolved_vintage} · 已有新发布 ${drift.vintage.current_vintage}`
-          : `读取 ${drift.vintage.resolved_vintage}`,
-      drifted: drift.vintage.status === "drifted",
+        vintage.status === "drifted"
+          ? "有新发布的数据"
+          : vintage.status === "following"
+            ? "始终读取最新数据"
+            : "已是最新",
+      drifted: vintage.status === "drifted",
+      versions: `${vintage.resolved_vintage} → ${vintage.current_vintage}`,
     },
   ];
-  if (drift.closure?.status === "drifted") {
-    lines.push({ label: "依赖", detail: "引用的指标或数据源定义已变化", drifted: true });
+  if (closure?.status === "drifted") {
+    lines.push({ label: "依赖", detail: "引用的指标或数据源定义有变化", drifted: true });
   }
   return lines;
 }
@@ -49,17 +60,14 @@ export function driftEmptyMessage(
   >,
 ): string | null {
   if (!data.comparable) {
-    return (
-      data.note ??
-      "锁定版本与最新版本的输出列或维度结构已变化，无法逐格比对（请查看上方结构变化后按需升级）"
-    );
+    return data.note ?? "结果的列或维度已经变化，无法逐项比较";
   }
   if (data.overall_delta?.length) return null;
   if (data.deltas.length === 0 && data.suppressed_delta_count > 0) {
-    return "可比单元格均因少于最小样本量而隐藏，未计算差值";
+    return "人数过少的结果已隐藏，没有可比较的数值";
   }
   if (data.deltas.length === 0) {
-    return "锁定版本与最新版本之间没有可对齐的共同维度行";
+    return "两个版本没有相同的分组，无法比较";
   }
   return null;
 }

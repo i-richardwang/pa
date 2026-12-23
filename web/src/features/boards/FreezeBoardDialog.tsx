@@ -1,5 +1,6 @@
+import { periodText } from "@pa/result-view";
 import type { BoardView } from "@pa/server/console-protocol";
-import { type ReactElement, useState } from "react";
+import { type FormEvent, type ReactElement, useState } from "react";
 import { useCloneFreezeBoardMutation, useFreezeBoardMutation } from "#/queries";
 import {
   Button,
@@ -11,6 +12,11 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
+  Field,
+  FieldError,
+  FieldLabel,
+  Form,
+  Hint,
   Input,
   RadioField,
   RadioGroup,
@@ -22,6 +28,7 @@ import {
 export function FreezeBoardDialog({
   board,
   asOf,
+  filtered,
   open,
   onOpenChange,
   onOpenBoard,
@@ -29,6 +36,8 @@ export function FreezeBoardDialog({
   board: BoardView;
   /** The latest data period, which names the copy. */
   asOf: string | null;
+  /** Whether the page lays conditions over the views, which a frozen board does not keep. */
+  filtered: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenBoard: (id: string) => void;
@@ -38,14 +47,12 @@ export function FreezeBoardDialog({
       <DialogPopup className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>冻结为定稿汇报</DialogTitle>
-          <DialogDescription>
-            每张视图将锁定当前的口径版本、数据发布与观察时点，确保后续随时复现同一份汇报口径。
-          </DialogDescription>
         </DialogHeader>
         {open ? (
           <FreezeForm
             asOf={asOf}
             board={board}
+            filtered={filtered}
             onDone={() => onOpenChange(false)}
             onOpenBoard={onOpenBoard}
           />
@@ -58,11 +65,13 @@ export function FreezeBoardDialog({
 function FreezeForm({
   board,
   asOf,
+  filtered,
   onDone,
   onOpenBoard,
 }: {
   board: BoardView;
   asOf: string | null;
+  filtered: boolean;
   onDone: () => void;
   onOpenBoard: (id: string) => void;
 }): ReactElement {
@@ -70,10 +79,12 @@ function FreezeForm({
   const clone = useCloneFreezeBoardMutation();
   const [mode, setMode] = useState<"clone" | "in_place">("clone");
   const [copyTitle, setCopyTitle] = useState<string>();
-  const title = copyTitle ?? `${board.title.slice(0, 180)} · ${asOf ?? "最新"} 定稿`;
+  const title =
+    copyTitle ?? `${board.title.slice(0, 180)} · ${asOf ? periodText(asOf) : "最新"}定稿`;
   const onError = (reason: unknown) => toastMutationFailure("冻结失败", reason);
 
-  function submit(): void {
+  function submit(event: FormEvent): void {
+    event.preventDefault();
     if (mode === "in_place") {
       freeze.mutate(board.id, {
         onSuccess: () => {
@@ -85,13 +96,13 @@ function FreezeForm({
       return;
     }
     clone.mutate(
-      { id: board.id, title },
+      { id: board.id, title: title.trim() },
       {
         onSuccess: (copy) => {
           onDone();
           toastManager.add({
             type: "success",
-            title: "已另存为定稿汇报副本，原经营看板保持不变",
+            title: "已另存为定稿汇报，原看板不变",
           });
           onOpenBoard(copy.id);
         },
@@ -101,33 +112,39 @@ function FreezeForm({
   }
 
   return (
-    <>
-      <DialogPanel className="grid gap-3 text-xs">
-        <RadioGroup<"clone" | "in_place"> onValueChange={setMode} value={mode}>
-          <RadioField label="另存为定稿汇报副本（推荐）" value="clone" />
+    <Form className="contents" onSubmit={submit}>
+      <DialogPanel className="grid gap-4 text-xs">
+        <DialogDescription>
+          口径、数据和时点固定在现在，之后不再变化。{filtered ? "页面上的筛选不会带入。" : null}
+        </DialogDescription>
+        <RadioGroup<"clone" | "in_place"> className="gap-3" onValueChange={setMode} value={mode}>
+          <RadioField label="另存为一份汇报" value="clone" />
           {mode === "clone" ? (
-            <Input
-              aria-label="副本标题"
-              maxLength={200}
-              onChange={(event) => setCopyTitle(event.target.value)}
-              value={title}
-            />
+            <Field
+              className="ml-6 w-auto"
+              validate={(value) => (String(value).trim() ? null : "请填写汇报名称")}
+            >
+              <FieldLabel>汇报名称</FieldLabel>
+              <Input
+                maxLength={200}
+                onChange={(event) => setCopyTitle(event.target.value)}
+                value={title}
+              />
+              <FieldError />
+            </Field>
           ) : null}
-          <RadioField label="原地冻结当前看板 · 当前看板将停止自动更新" value="in_place" />
+          <RadioField label="直接冻结当前看板" value="in_place" />
+          {mode === "in_place" ? (
+            <Hint className="ml-6">这块看板会变成定稿汇报，不能再改回经营看板。</Hint>
+          ) : null}
         </RadioGroup>
-        <p className="text-secondary">按已保存的视图定稿，临时视口设置仅供预览。</p>
       </DialogPanel>
       <DialogFooter>
         <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-        <Button
-          disabled={mode === "clone" && !title.trim()}
-          loading={freeze.isPending || clone.isPending}
-          onClick={submit}
-          variant="primary"
-        >
-          冻结
+        <Button loading={freeze.isPending || clone.isPending} type="submit" variant="primary">
+          {mode === "clone" ? "另存为定稿" : "冻结当前看板"}
         </Button>
       </DialogFooter>
-    </>
+    </Form>
   );
 }

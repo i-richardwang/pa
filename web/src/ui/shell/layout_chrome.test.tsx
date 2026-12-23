@@ -200,17 +200,17 @@ describe("ShellChromeProvider 交互", () => {
     const view = rtl.within(baseElement);
 
     rtl.fireEvent.keyDown(window, { key: "[" });
-    expect(view.queryByTitle("打开侧栏")).toBeNull();
+    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(true);
     rtl.fireEvent.keyDown(window, { key: "b", metaKey: true });
-    expect(view.getByTitle("打开侧栏")).toBeTruthy();
+    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(false);
 
     rtl.fireEvent.keyDown(window, { key: "b", ctrlKey: true });
-    expect(view.queryByTitle("打开侧栏")).toBeNull();
+    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(true);
     // 带 Shift 的组合属于浏览器，外壳不响应。
     rtl.fireEvent.keyDown(window, { key: "K", metaKey: true, shiftKey: true });
     rtl.fireEvent.keyDown(window, { key: "B", metaKey: true, shiftKey: true });
     expect(paletteEvents).toEqual([]);
-    expect(view.queryByTitle("打开侧栏")).toBeNull();
+    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(true);
     rtl.fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(paletteEvents).toEqual([true]);
     const search = view.getByLabelText("全局搜索");
@@ -225,7 +225,7 @@ describe("ShellChromeProvider 交互", () => {
     expect(paletteEvents).toEqual([true, false]);
 
     rtl.fireEvent.keyDown(window, { key: "?" });
-    expect(view.getByText("打开快捷键说明")).toBeTruthy();
+    expect(view.getByText("快捷键说明")).toBeTruthy();
     await rtl.act(() => Promise.resolve());
   });
 
@@ -248,8 +248,9 @@ describe("ShellChromeProvider 交互", () => {
       );
       const view = rtl.within(container);
       expect(view.getByRole("alert")).toBeTruthy();
-      expect(view.getByText("页面渲染出错")).toBeTruthy();
+      expect(view.getByText("页面出错了")).toBeTruthy();
       expect(view.getByText("渲染测试异常")).toBeTruthy();
+      expect(view.getByText("返回看板").getAttribute("href")).toBe("/boards");
 
       shouldThrow = false;
       rtl.fireEvent.click(view.getByRole("button", { name: "重试" }));
@@ -260,7 +261,7 @@ describe("ShellChromeProvider 交互", () => {
   });
 });
 
-test("SSR 安全：无 window 环境下导入统一 ui barrel 并渲染 AppShell 不抛错", async () => {
+test("SSR 安全：无 window 环境下导入统一 ui barrel 并渲染 AppShell 不抛错，有页签的页面先留出那一行", async () => {
   expect(typeof window).toBe("undefined");
   const ui = await import("../index.ts");
   const html = renderToStaticMarkup(
@@ -281,4 +282,22 @@ test("SSR 安全：无 window 环境下导入统一 ui barrel 并渲染 AppShell
   expect(html).toContain("Alice");
   expect(html).toContain("系统管理");
   expect(html).toContain("暂无看板");
+  expect(html).not.toContain('data-slot="titlebar-tabs"');
+
+  const tabbed = renderToStaticMarkup(
+    <ui.TooltipProvider>
+      <ui.ToastProvider>
+        <ui.AppShell
+          onNavigate={() => {}}
+          onSignOut={() => {}}
+          pathname="/admin"
+          tabbed
+          user={{ email: "alice@example.com", name: "Alice", role: "admin" }}
+        >
+          <p>成员</p>
+        </ui.AppShell>
+      </ui.ToastProvider>
+    </ui.TooltipProvider>,
+  );
+  expect(tabbed).toContain('data-slot="titlebar-tabs"');
 });

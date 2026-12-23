@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArchiveIcon, BadgeCheckIcon, PlayIcon } from "lucide-react";
+import { ArchiveIcon, BadgeCheckIcon, PlayIcon, SparklesIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
-import { errorText } from "#/lib/errors";
 import {
   certifiedUnitsQueryOptions,
   personalMetricsQueryOptions,
@@ -9,7 +8,10 @@ import {
   useAssetMutation,
   useRunQueryMutation,
 } from "#/queries";
+import { useAgentCopilot } from "#/shared/agent/copilot_context";
+import { changeText } from "#/shared/ChangeList";
 import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
+import { matches } from "#/shared/catalog";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -20,112 +22,144 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
-  EmptyPanel,
+  MenuItem,
+  RowMenu,
+  Table,
+  TableBody,
+  TableHead,
+  TableHeader,
+  TableRow,
   toastManager,
+  toastMutationFailure,
+  ControlCell,
 } from "#/ui/index";
-import { MetricDetails } from "./AssetDetails";
-import { QueryState } from "./QueryState";
-import type { UnitsNavigation } from "./units_model";
+import { AssetSheet } from "./AssetSheet";
+import { ListTab, LongTextCell, NameHead, AssetRow, type TabFrame, WIDE_ONLY } from "./list_kit";
+import { type AssetPage, UNSEEN_METRIC_TITLE, type UnitsNavigation } from "./units_model";
 
 type PersonalMetric = { id: string; version: string; title: string };
 
-function failure(reason: unknown): void {
-  toastManager.add({ type: "error", title: errorText(reason) ?? "操作失败" });
-}
-
 /** The caller's own metrics: drafts and derivations of official ones, with what each changed. */
 export function PersonalTab({
-  keyword,
+  frame,
   navigation,
 }: {
-  keyword: string;
+  frame: TabFrame;
   navigation: UnitsNavigation;
-}): ReactElement | null {
+}): ReactElement {
   const query = useQuery(personalMetricsQueryOptions);
   const certified = useQuery(certifiedUnitsQueryOptions);
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
+  const copilot = useAgentCopilot();
   const run = useRunQueryMutation();
   const change = useAssetMutation();
-  const [detail, setDetail] = useState<string>();
+  const [page, setPage] = useState<AssetPage>();
   const [certifying, setCertifying] = useState<PersonalMetric>();
   const [archiving, setArchiving] = useState<PersonalMetric>();
-  if (!query.data) return <QueryState error={query.error} pending={query.isPending} />;
 
-  const needle = keyword.trim().toLowerCase();
-  const rows = query.data.filter(
-    (m) => !needle || `${m.title} ${m.id} ${m.description ?? ""}`.toLowerCase().includes(needle),
+  /** Opens at once and fills in when the numbers to publish it against have been computed. */
+  function certify(metric: PersonalMetric): void {
+    setCertifying(metric);
+    run.mutate(
+      { metrics: [{ unit_id: metric.id, version: metric.version }] },
+      {
+        onError: (reason) => {
+          setCertifying(undefined);
+          toastMutationFailure("无法计算这项指标", reason);
+        },
+      },
+    );
+  }
+
+  const rows = (query.data ?? []).filter((metric) =>
+    matches(frame.keyword, metric.title, metric.id, metric.description),
   );
   const titleOf = (id: string) =>
-    [...query.data, ...(certified.data ?? [])].find((u) => u.id === id)?.title;
+    [...(query.data ?? []), ...(certified.data ?? [])].find((unit) => unit.id === id)?.title;
 
   return (
-    <div className="flex flex-col gap-3">
-      {rows.length === 0 ? (
-        <EmptyPanel
-          description="在探索中基于官方指标派生或调整口径后，新口径会保存为你的个人指标。"
-          text={needle ? "没有匹配的个人指标" : "还没有个人指标"}
-        />
-      ) : null}
-      {rows.map((m) => (
-        <article
-          className="flex flex-wrap items-center gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 text-xs"
-          key={m.id}
-        >
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                className="h-auto px-0 py-0 text-left text-sm"
-                onClick={() => setDetail(m.id)}
-                size="xs"
-                variant="tertiary"
-              >
-                {m.title}
-              </Button>
-              <Badge>{m.status === "derived" ? "派生" : "草稿"}</Badge>
-            </div>
-            <span className="font-mono text-2xs text-tertiary">
-              {m.id}@{m.version}
-            </span>
-            {m.lineage ? (
-              <p className="text-2xs text-secondary leading-5">
-                派生自「{titleOf(m.lineage.parent_id) ?? "已不可见的指标"}」 v
-                {m.lineage.parent_version}
-                {m.lineage.patch_summary?.length ? `：${m.lineage.patch_summary.join("；")}` : null}
-              </p>
-            ) : null}
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button onClick={() => navigation.runUnit(m.id)} size="xs" variant="secondary">
-              <PlayIcon aria-hidden="true" />
-              运行
+    <>
+      <ListTab
+        empty={{
+          text: "还没有自己的指标",
+          description: "在探索中调整官方指标的口径后，会保存在这里。",
+          action: (
+            <Button onClick={navigation.openStudio} variant="secondary">
+              打开探索
             </Button>
-            {admin ? (
-              <Button
-                disabled={run.isPending}
-                onClick={() =>
-                  run.mutate(
-                    { metrics: [{ unit_id: m.id, version: m.version }] },
-                    { onSuccess: () => setCertifying(m), onError: failure },
-                  )
-                }
-                size="xs"
-                variant="tertiary"
-              >
-                <BadgeCheckIcon aria-hidden="true" />
-                转正认证
-              </Button>
-            ) : null}
-            <Button onClick={() => setArchiving(m)} size="xs" variant="tertiary">
-              <ArchiveIcon aria-hidden="true" />
-              归档
-            </Button>
-          </div>
-        </article>
-      ))}
-      {detail ? (
-        <MetricDetails close={() => setDetail(undefined)} id={detail} navigation={navigation} />
+          ),
+        }}
+        frame={frame}
+        noun="指标"
+        query={query}
+        shown={rows.length}
+        total={query.data?.length ?? 0}
+        unit="项指标"
+      >
+        <Table>
+          <TableHeader className="max-lg:hidden">
+            <TableRow>
+              <NameHead>指标</NameHead>
+              <TableHead className={WIDE_ONLY}>基于</TableHead>
+              <TableHead className="p-0" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((metric) => {
+              const mention = { kind: "metric", id: metric.id, title: metric.title } as const;
+              return (
+                <AssetRow
+                  description={
+                    metric.lineage?.patch_summary?.map(changeText).join("；") || metric.description
+                  }
+                  key={metric.id}
+                  mark={metric.status === "derived" ? null : <Badge>草稿</Badge>}
+                  onOpen={() => setPage(mention)}
+                  title={metric.title}
+                >
+                  <LongTextCell
+                    text={
+                      metric.lineage && (titleOf(metric.lineage.parent_id) ?? UNSEEN_METRIC_TITLE)
+                    }
+                  />
+                  <ControlCell>
+                    <RowMenu label={`指标操作：${metric.title}`}>
+                      <MenuItem onClick={() => navigation.runUnit(metric.id)}>
+                        <PlayIcon aria-hidden="true" />
+                        查看数据
+                      </MenuItem>
+                      {copilot.enabled ? (
+                        <MenuItem
+                          onClick={() => {
+                            copilot.addMention(mention);
+                            copilot.openCopilot();
+                          }}
+                        >
+                          <SparklesIcon aria-hidden="true" />向 AI 提问
+                        </MenuItem>
+                      ) : null}
+                      {admin ? (
+                        <MenuItem disabled={run.isPending} onClick={() => certify(metric)}>
+                          <BadgeCheckIcon aria-hidden="true" />
+                          存为官方指标
+                        </MenuItem>
+                      ) : null}
+                      <MenuItem onClick={() => setArchiving(metric)}>
+                        <ArchiveIcon aria-hidden="true" />
+                        归档
+                      </MenuItem>
+                    </RowMenu>
+                  </ControlCell>
+                </AssetRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </ListTab>
+      {page ? (
+        <AssetSheet close={() => setPage(undefined)} navigation={navigation} root={page} />
       ) : null}
-      {certifying && run.data ? (
+      {certifying ? (
         <CrystallizeDialog
           onOpenChange={() => setCertifying(undefined)}
           open
@@ -136,9 +170,9 @@ export function PersonalTab({
       <AlertDialog onOpenChange={(open) => !open && setArchiving(undefined)} open={!!archiving}>
         <AlertDialogPopup>
           <AlertDialogHeader>
-            <AlertDialogTitle>归档个人指标「{archiving?.title}」？</AlertDialogTitle>
+            <AlertDialogTitle>归档「{archiving?.title}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              归档后它不再出现在指标字典与探索的指标列表中，也不能在控制台恢复；已保存的视图与看板仍按原口径回放。
+              归档后不能在控制台恢复。已保存的视图和看板不受影响。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -150,11 +184,11 @@ export function PersonalTab({
                 change.mutate(
                   { id: archiving.id, action: "archivePersonal" },
                   {
-                    onError: failure,
+                    onError: (reason) => toastMutationFailure("归档失败", reason),
                     onSuccess: () => {
                       toastManager.add({
                         type: "success",
-                        title: `已归档个人指标「${archiving.title}」`,
+                        title: `已归档「${archiving.title}」`,
                       });
                       setArchiving(undefined);
                     },
@@ -163,11 +197,11 @@ export function PersonalTab({
               }
               variant="primary-destructive"
             >
-              确认归档
+              归档
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-    </div>
+    </>
   );
 }

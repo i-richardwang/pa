@@ -180,6 +180,22 @@ describe("crystal_card", () => {
     expect(runId()).toBe("run_a");
   });
 
+  test("凭证过期后卡片留在屏幕上只读：说明一直都在，只剩交回对话的入口", async () => {
+    const { lifecycle, host, calls, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    host().edit!({ limit: 1 });
+    const text = JSON.stringify({ code: "FORBIDDEN", message: "这张卡片已过期" });
+    await calls[0]!.answer({ isError: true, content: [{ type: "text", text }] });
+    expect(runId()).toBe("run_a");
+    for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
+    expect(host().handoff).toBeDefined();
+    expect(host().feedback).toMatchObject({ error: "这张卡片已过期", dismiss: undefined });
+
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    expect(host().feedback?.error).toBeNull();
+    expect(host().edit).toBeInstanceOf(Function);
+  });
+
   test("换卡时中止旧卡片的候选值、基线对比、重算与导出", async () => {
     const { lifecycle, host, calls, state, runId } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
@@ -274,7 +290,7 @@ describe("crystal_card", () => {
       clock: payload.clock,
       params: {},
     };
-    const sent = "已将卡片上下文发送到对话";
+    const sent = "已发送到对话";
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
     host().handoff!(handoff);
     host().handoff!(handoff);
@@ -308,7 +324,7 @@ describe("crystal_card", () => {
     lifecycle.onToolCancelled();
     expect(runId()).toBe("run_a");
     expect(host().busy).toBe(false);
-    expect(host().feedback?.notice).toBe("分析已取消，当前仍是上一次的结果。");
+    expect(host().feedback?.notice).toBe("分析已取消，当前仍是上一次的结果");
     // The edit ended with the new analysis; a read of the card that stays on screen goes on.
     expect(calls.map((call) => call.signal.aborted)).toEqual([false, true]);
     await calls[0]!.answer({ content: [], _meta: { payload: { column: "org", values: ["A"] } } });

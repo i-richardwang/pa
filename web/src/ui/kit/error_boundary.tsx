@@ -1,8 +1,61 @@
-import { TriangleAlertIcon } from "lucide-react";
+import { FileQuestionIcon, TriangleAlertIcon } from "lucide-react";
 import * as React from "react";
 import { getErrorMessage } from "#/lib/errors";
 import { EmptyPanel } from "#/ui/kit/empty_panel";
 import { Button } from "#/ui/primitives/button";
+
+/** A page that could not be shown. The way back loads afresh, which also clears what broke it. */
+export function PageFailure({
+  error,
+  retry,
+  title = "页面出错了",
+  description,
+  retryLabel = "重试",
+}: {
+  error: unknown;
+  retry: () => void;
+  title?: string;
+  description?: string;
+  retryLabel?: string;
+}): React.ReactElement {
+  return (
+    <div className="flex min-h-[70svh] flex-1 flex-col" data-slot="error-boundary" role="alert">
+      <EmptyPanel
+        action={
+          <div className="flex items-center gap-2">
+            <Button onClick={retry} variant="primary">
+              {retryLabel}
+            </Button>
+            <Button render={<a href="/boards" />} variant="tertiary">
+              返回看板
+            </Button>
+          </div>
+        }
+        description={
+          description ?? getErrorMessage(error, "请先重试。如果仍然出错，返回看板或稍后再来。")
+        }
+        icon={<TriangleAlertIcon className="text-negative" />}
+        text={title}
+      />
+    </div>
+  );
+}
+
+/** Stands in for an address that names no page. */
+export function PageNotFound(): React.ReactElement {
+  return (
+    <EmptyPanel
+      action={
+        <Button render={<a href="/boards" />} variant="primary">
+          返回看板
+        </Button>
+      }
+      description="网址可能有误，或内容已被移走。"
+      icon={<FileQuestionIcon />}
+      text="找不到这个页面"
+    />
+  );
+}
 
 type ErrorBoundaryFallbackProps = {
   error: Error;
@@ -59,22 +112,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       return this.props.fallback;
     }
 
-    const description =
-      this.props.description ?? getErrorMessage(error, "发生意外错误，请重试或刷新页面。");
-
     return (
-      <div className="flex min-h-0 flex-1 flex-col" data-slot="error-boundary" role="alert">
-        <EmptyPanel
-          action={
-            <Button onClick={this.reset} variant="primary">
-              {this.props.retryLabel ?? "重试"}
-            </Button>
-          }
-          description={description}
-          icon={<TriangleAlertIcon className="text-negative" />}
-          text={this.props.title ?? "页面渲染出错"}
-        />
-      </div>
+      <PageFailure
+        description={this.props.description}
+        error={error}
+        retry={this.reset}
+        retryLabel={this.props.retryLabel}
+        title={this.props.title}
+      />
     );
   }
 }

@@ -21,6 +21,7 @@ import {
   deliverDimensionValues,
   extractErrorMessage,
   handOffToAgent,
+  refusesCard,
   saveCsv,
   widgetContextFrom,
   widgetTokenFrom,
@@ -33,7 +34,7 @@ import {
   toggleFullscreen,
 } from "./host_shell.ts";
 
-export const SILENT_STATUS = "中间查询已完成（静默模式，未展开卡片）";
+export const SILENT_STATUS = "已完成一步中间查询，结果供回答使用";
 export const WAITING_STATUS = "等待分析结果…";
 export const EXPORTING_NOTICE = "正在导出 CSV…";
 
@@ -113,8 +114,10 @@ export function createCrystalCard(
       { signal: AbortSignal.any([signal, onScreen.signal]) },
     );
     const delivered = deliver(result);
-    if (!delivered.ok) throw new Error(delivered.error);
-    return delivered.value;
+    if (delivered.ok) return delivered.value;
+    // A refused card stays readable, and says why it can do nothing more for as long as it is shown.
+    if (refusesCard(result)) store.set({ widgetToken: null, actionError: delivered.error });
+    throw new Error(delivered.error);
   }
 
   /** Puts what `ask` answers on screen in place of what is there, which stays until then. */
@@ -183,7 +186,7 @@ export function createCrystalCard(
           actionNotice:
             delivery === "host"
               ? `已导出 ${csv.filename}`
-              : "已请求浏览器下载，若沙盒拦截请在 PA Web 控制台导出。",
+              : "已开始下载；没收到可到 PA Web 控制台导出",
         });
     } catch (error) {
       if (isAbortError(error, handle.signal) || !exports.isCurrent(handle)) return;
@@ -202,8 +205,7 @@ export function createCrystalCard(
       const outcome = await handOffToAgent(app, handoff, copyText);
       if (!handoffs.isCurrent(handle)) return;
       store.set({
-        actionNotice:
-          outcome === "sent" ? "已将卡片上下文发送到对话" : "已复制调整上下文，可粘贴到对话中继续",
+        actionNotice: outcome === "sent" ? "已发送到对话" : "已复制，粘贴到对话中即可继续",
       });
     } catch (error) {
       if (!handoffs.isCurrent(handle)) return;
@@ -235,7 +237,7 @@ export function createCrystalCard(
       if (params._meta?.suppressed_card === true)
         return show({ payload: null, error: null, status: SILENT_STATUS });
       const parsed = CardPayloadSchema.safeParse(params._meta?.payload);
-      if (!parsed.success) return fail("分析结果的数据格式无效。");
+      if (!parsed.success) return fail("分析结果无法显示。");
       show({
         payload: parsed.data,
         context: widgetContextFrom(params),
@@ -253,7 +255,7 @@ export function createCrystalCard(
         status: "分析已取消。",
         ...(current.payload && {
           actionError: null,
-          actionNotice: "分析已取消，当前仍是上一次的结果。",
+          actionNotice: "分析已取消，当前仍是上一次的结果",
         }),
       }));
     },
@@ -282,7 +284,7 @@ export function createCrystalCard(
       feedback: {
         error: state.actionError,
         notice: state.actionNotice,
-        dismiss: () => store.set({ actionError: null }),
+        dismiss: state.widgetToken === null ? undefined : () => store.set({ actionError: null }),
       },
       dimensions: context?.dimensions,
       orgHierarchy: context?.org_hierarchy,

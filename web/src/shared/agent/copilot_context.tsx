@@ -14,7 +14,6 @@ import {
   useState,
 } from "react";
 import {
-  type AgentTurnRequest,
   cancelAgentTurn,
   followAgentTurn,
   type MentionKind,
@@ -23,12 +22,19 @@ import {
 import { errorText } from "#/lib/errors";
 import { randomUuid } from "#/lib/uuid";
 import { agentSessionQueryOptions, queryKeys } from "#/queries";
+import { isGone } from "#/shared/PageFailure";
 import { applyTurnEvent, beginLiveTurn, type LiveTurn, threadTurns } from "./live_turn";
 
 export interface Mention {
   kind: MentionKind;
   id: string;
   title: string;
+}
+
+/** What a message was composed with beside its text. */
+interface Attached {
+  handoff?: CrystalAgentHandoff;
+  mentions?: readonly Mention[];
 }
 
 /** What the page on screen shows, by handle; the server reads it again under the caller's grant. */
@@ -70,11 +76,16 @@ export interface AgentCopilot {
   /** Whether it runs in the conversation on screen. */
   isRunningHere: boolean;
   failure: string | undefined;
+  /** Why the conversation the address names could not be opened. */
+  unopened: { error: unknown; retry: () => void } | undefined;
   /** Follows a turn again whose connection was lost for good. */
   reconnect: (() => void) | undefined;
 
   startTurn: (prompt: string) => void;
-  sendDraft: () => void;
+  /** Asks a question of the conversation again, about the card and objects it was asked about. */
+  retryTurn: (question: string) => void;
+  /** Sends the message being written, or `text` in its place, with all that is attached to it. */
+  sendDraft: (text?: string) => void;
   cancelTurn: () => void;
 
   draft: string;
@@ -148,6 +159,8 @@ export function AgentCopilotProvider({
   const [focusKey, setFocusKey] = useState(0);
 
   const subscription = useRef<AbortController>(undefined);
+  /** The last question that reached the server, which keeps its text only. */
+  const asked = useRef<{ sessionId: string; question: string; attached: Attached }>(undefined);
   const selected = useRef(sessionId);
   selected.current = sessionId;
   useEffect(() => () => subscription.current?.abort(), []);
@@ -207,14 +220,11 @@ export function AgentCopilotProvider({
   const isRunning = asking !== undefined || live?.turn.status === "running";
   const excluded = page !== undefined && samePage(page, excludedPage);
 
-  async function start(
-    prompt: string,
-    composed: Pick<AgentTurnRequest, "handoff"> & { mentions?: readonly Mention[] } = {},
-  ): Promise<boolean> {
+  async function start(prompt: string, attached: Attached = {}): Promise<boolean> {
     const message = prompt.trim();
     if (!message || isRunning || !enabled) return false;
     const { label: _, ...handles } = (!excluded && page) || { label: "" };
-    const { handoff: card, mentions: named = [] } = composed;
+    const { handoff: card, mentions: named = [] } = attached;
     const context = {
       ...handles,
       ...(named.length > 0 && { mentions: named.map(({ kind, id }) => ({ kind, id })) }),
@@ -224,12 +234,13 @@ export function AgentCopilotProvider({
     setAsking({ question: message, sessionId });
     try {
       const receipt = await startAgentTurn({
-        ...(sessionId && { session_id: sessionId }),
+        ...(sessionId && !isGone(session.error) && { session_id: sessionId }),
         message,
         idempotency_key: randomUuid(),
         ...(card && { handoff: { run_id: card.run_id } }),
         ...(Object.values(context).some((v) => v !== undefined) && { context }),
       });
+      asked.current = { sessionId: receipt.session_id, question: message, attached };
       if (selected.current === sessionId) setSessionId(receipt.session_id);
       follow(beginLiveTurn(receipt, message));
       refresh(receipt.session_id);
@@ -244,9 +255,8 @@ export function AgentCopilotProvider({
     }
   }
 
-  async function sendDraft(): Promise<void> {
-    if (!draft.trim() || isRunning) return;
-    const written = draft;
+  async function sendDraft(written = draft): Promise<void> {
+    if (!written.trim() || isRunning) return;
     setDraft("");
     if (await start(written, { handoff, mentions })) {
       setHandoff(undefined);
@@ -298,7 +308,11 @@ export function AgentCopilotProvider({
     isRunning,
     runningSessionId: live?.turn.status === "running" ? live.sessionId : undefined,
     isRunningHere: asking ? asking.sessionId === sessionId : here && isRunning,
-    failure: failure ?? errorText(session.error) ?? undefined,
+    failure,
+    unopened:
+      session.error && turns.length === 0
+        ? { error: session.error, retry: () => void session.refetch() }
+        : undefined,
     reconnect:
       lostTurn?.sessionId !== sessionId || sessionId === undefined
         ? undefined
@@ -308,7 +322,12 @@ export function AgentCopilotProvider({
             refresh(sessionId);
           },
     startTurn: (prompt) => void start(prompt),
-    sendDraft: () => void sendDraft(),
+    retryTurn: (question) => {
+      const last = asked.current;
+      const same = last?.sessionId === sessionId && last?.question === question;
+      void start(question, same ? last?.attached : undefined);
+    },
+    sendDraft: (text) => void sendDraft(text),
     cancelTurn: () => {
       if (live?.turn.status !== "running") return;
       cancelAgentTurn(live.turn.id).catch((error: unknown) =>

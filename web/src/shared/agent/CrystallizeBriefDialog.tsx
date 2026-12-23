@@ -2,17 +2,23 @@ import type { AgentTurnView, BoardPreset, BoardVisibility } from "@pa/server/con
 import { isSyntheticMetricId } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } from "react";
+import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation, useSaveArtifactMutation, workspaceQueryOptions } from "#/queries";
 import {
+  ChoiceCards,
+  ChoiceLine,
+  type ChoiceOption,
+  UPDATE_OPTIONS,
+  VISIBILITY_OPTIONS,
+} from "#/shared/Choice";
+import {
   Alert,
   AlertTitle,
-  Badge,
   Button,
   Checkbox,
   Dialog,
   DialogClose,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogPanel,
@@ -22,25 +28,52 @@ import {
   FieldLabel,
   Form,
   Input,
-  RadioField,
-  RadioGroup,
   Textarea,
   toastManager,
 } from "#/ui/index";
 import { type BriefPiece, briefSections, briefTiles, pieceView } from "./brief_board";
 
+const [LIVE, SNAPSHOT] = UPDATE_OPTIONS;
+/** A board keeps up with its data or stays as it is, and its kind follows from that. */
+const PRESET_OPTIONS: readonly ChoiceOption<BoardPreset>[] = [
+  { ...LIVE, value: "dashboard" },
+  { ...SNAPSHOT, value: "report" },
+];
+
 /** Characters of a paragraph shown to tell it from the others. */
 const EXCERPT_CHARS = 90;
 const excerpt = (markdown: string) => {
   const line = markdown
-    .replace(/[#>*`|_-]+/g, " ")
+    .replace(/^[\s>#*+|-]+/gm, " ")
+    .replace(/[*`|_]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line;
 };
 
-/** What a piece that can only be told as text is called. */
-const STATIC_PIECE = { comparison: "对比卡片", attribution: "归因拆解" } as const;
+/** What becomes of a piece on the board, where that is not simply the card itself. */
+function pieceNote(piece: BriefPiece): string | undefined {
+  switch (piece.kind) {
+    case "unavailable":
+      return "无法放入看板";
+    case "comparison":
+    case "attribution":
+      return "保留为文字摘要";
+    case "prose":
+      return "文字";
+    case "card":
+      return piece.payload.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id))
+        ? "同时存为我的指标"
+        : undefined;
+  }
+}
+
+const pieceName = (piece: BriefPiece): string =>
+  piece.kind === "prose"
+    ? excerpt(piece.markdown)
+    : piece.kind === "unavailable"
+      ? piece.reason
+      : piece.payload.title;
 
 function PieceRow({
   piece,
@@ -51,57 +84,29 @@ function PieceRow({
   chosen: boolean;
   onChoose: (chosen: boolean) => void;
 }): ReactElement {
-  const row = "flex items-start gap-2.5 rounded-lg border border-trans-10 px-3 py-2 text-xs";
-  if (piece.kind === "unavailable")
-    return (
-      <li className={`${row} text-secondary`} data-piece={piece.kind}>
-        <span className="min-w-0 flex-1">
-          [{piece.evidence_id}] {piece.reason}
-        </span>
-        <Badge>不会放入看板</Badge>
-      </li>
-    );
-  if (piece.kind === "comparison" || piece.kind === "attribution") {
-    const name = STATIC_PIECE[piece.kind];
-    return (
-      <li className={`${row} flex-col`} data-piece={piece.kind}>
-        <span className="flex w-full flex-wrap items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-primary">
-            [{piece.evidence_id}] {piece.payload.title}
-          </span>
-          <Badge className="max-w-none" variant="warning">
-            {name}（不可存为动态视图）
-          </Badge>
-        </span>
-        <RadioGroup<"summary" | "skip">
-          aria-label={`${name}的处理方式：${piece.payload.title}`}
-          layout="wrap"
-          onValueChange={(value) => onChoose(value === "summary")}
-          value={chosen ? "summary" : "skip"}
-        >
-          <RadioField label="转为静态摘要瓦片" value="summary" />
-          <RadioField label="跳过" value="skip" />
-        </RadioGroup>
-      </li>
-    );
-  }
-  const name =
-    piece.kind === "card"
-      ? `[${piece.evidence_id}] ${piece.payload.title}`
-      : excerpt(piece.markdown);
-  const unnamed =
-    piece.kind === "card" &&
-    piece.payload.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id));
+  const available = piece.kind !== "unavailable";
+  const note = pieceNote(piece);
+  const id = useId();
   return (
-    <li className={row} data-piece={piece.kind}>
+    <li className="flex items-start gap-2.5 py-1.5" data-piece={piece.kind}>
       <Checkbox
-        aria-label={name}
-        checked={chosen}
+        checked={available && chosen}
         className="mt-0.5"
+        disabled={!available}
+        id={id}
         onCheckedChange={(next) => onChoose(next === true)}
       />
-      <span className="min-w-0 flex-1 text-primary leading-5">{name}</span>
-      <Badge>{piece.kind === "prose" ? "叙述" : unnamed ? "视图 · 同时登记指标" : "视图"}</Badge>
+      <label
+        className={cn(
+          "min-w-0 flex-1 text-xs leading-5",
+          available ? "cursor-pointer" : "text-secondary",
+          piece.kind === "prose" && "line-clamp-2 text-secondary",
+        )}
+        htmlFor={id}
+      >
+        {pieceName(piece)}
+      </label>
+      {note ? <span className="shrink-0 text-2xs text-tertiary leading-5">{note}</span> : null}
     </li>
   );
 }
@@ -168,8 +173,8 @@ function CrystallizeBriefForm({
     try {
       for (const [index, { key, payload }] of cards.entries()) {
         if (saved.current.has(viewKey(key))) continue;
-        setProgress(`正在保存视图 ${index + 1}/${cards.length}`);
-        step = `保存视图「${payload.title}」失败：`;
+        setProgress(`正在存视图 ${index + 1}/${cards.length}`);
+        step = `存为视图「${payload.title}」失败：`;
         const view = await save.mutateAsync(pieceView(payload, { preset, visibility }));
         saved.current.set(viewKey(key), view.id);
       }
@@ -186,7 +191,7 @@ function CrystallizeBriefForm({
           workspace.data?.publication_version,
         ),
       });
-      toastManager.add({ type: "success", title: `已生成看板「${board.title}」` });
+      toastManager.add({ type: "success", title: `已存为看板「${board.title}」` });
       onDone();
       onOpenBoard(board.id);
     } catch (error) {
@@ -198,10 +203,7 @@ function CrystallizeBriefForm({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>结晶为看板</DialogTitle>
-        <DialogDescription>
-          卡片存为视图并放上新看板，叙述作为文本保留。原对话与其中的证据不受影响。
-        </DialogDescription>
+        <DialogTitle>存为看板</DialogTitle>
       </DialogHeader>
       <Form className="contents" onSubmit={(event) => void submit(event)}>
         <DialogPanel className="grid gap-4">
@@ -211,7 +213,7 @@ function CrystallizeBriefForm({
             </Alert>
           ) : null}
           <Field>
-            <FieldLabel htmlFor={`${field}-title`}>看板名称</FieldLabel>
+            <FieldLabel htmlFor={`${field}-title`}>名称</FieldLabel>
             <Input
               id={`${field}-title`}
               maxLength={200}
@@ -221,8 +223,9 @@ function CrystallizeBriefForm({
             />
           </Field>
           <Field>
-            <FieldLabel htmlFor={`${field}-description`}>看板简介（可选）</FieldLabel>
+            <FieldLabel htmlFor={`${field}-description`}>说明（可选）</FieldLabel>
             <Textarea
+              className="[&_textarea]:min-h-10"
               id={`${field}-description`}
               maxLength={2000}
               onChange={(event) => setDescription(event.target.value)}
@@ -230,48 +233,47 @@ function CrystallizeBriefForm({
               value={description}
             />
           </Field>
-          <RadioGroup<BoardPreset>
-            aria-label="看板类型"
-            layout="wrap"
-            onValueChange={setPreset}
+          <ChoiceCards
+            label="更新方式"
+            onChange={setPreset}
+            options={PRESET_OPTIONS}
             value={preset}
-          >
-            <RadioField label="动态追踪看板（随最新数据更新）" value="dashboard" />
-            <RadioField label="定格汇报报告（锁定口径与数据）" value="report" />
-          </RadioGroup>
-          <RadioGroup<BoardVisibility>
-            aria-label="可见范围"
-            layout="wrap"
-            onValueChange={setVisibility}
+          />
+          <ChoiceLine
+            label="谁能看"
+            onChange={setVisibility}
+            options={VISIBILITY_OPTIONS}
             value={visibility}
-          >
-            <RadioField label="仅自己" value="private" />
-            <RadioField label="团队共享" value="shared" />
-          </RadioGroup>
-          {sections.map(({ turnId, question, pieces }) => (
-            <section aria-label={question} className="flex flex-col gap-1.5" key={turnId}>
-              <h3 className="truncate text-2xs text-secondary" title={question}>
-                {question}
-              </h3>
-              <ul className="flex flex-col gap-1.5">
-                {pieces.map((piece) => (
-                  <PieceRow
-                    chosen={!left.has(piece.key)}
-                    key={piece.key}
-                    onChoose={(keep) =>
-                      setLeft((current) => {
-                        const next = new Set(current);
-                        if (keep) next.delete(piece.key);
-                        else next.add(piece.key);
-                        return next;
-                      })
-                    }
-                    piece={piece}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))}
+          />
+          <div className="flex flex-col gap-2">
+            <h3 className="text-secondary text-xs">放入看板的内容</h3>
+            {sections.map(({ turnId, question, pieces }) => (
+              <section aria-label={question} key={turnId}>
+                {sections.length > 1 ? (
+                  <h4 className="truncate pt-1 font-medium text-xs leading-6" title={question}>
+                    {question}
+                  </h4>
+                ) : null}
+                <ul>
+                  {pieces.map((piece) => (
+                    <PieceRow
+                      chosen={!left.has(piece.key)}
+                      key={piece.key}
+                      onChoose={(keep) =>
+                        setLeft((current) => {
+                          const next = new Set(current);
+                          if (keep) next.delete(piece.key);
+                          else next.add(piece.key);
+                          return next;
+                        })
+                      }
+                      piece={piece}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
         </DialogPanel>
         <DialogFooter>
           {progress ? (
@@ -286,7 +288,7 @@ function CrystallizeBriefForm({
             type="submit"
             variant="primary"
           >
-            生成看板（{chosen.length} 项）
+            存为看板
           </Button>
         </DialogFooter>
       </Form>

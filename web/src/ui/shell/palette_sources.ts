@@ -13,12 +13,14 @@ export function buildPaletteSources({
   boards,
   artifacts,
   isLoading,
+  incomplete = false,
 }: {
   views?: readonly OfficialViewSummary[];
   units?: readonly CertifiedUnitView[];
   boards?: readonly BoardSummary[];
   artifacts?: readonly ArtifactView[];
   isLoading: boolean;
+  incomplete?: boolean;
 }): PaletteSources {
   return {
     views:
@@ -38,5 +40,6 @@ export function buildPaletteSources({
       boards?.map((board) => ({ id: board.id, title: board.title, preset: board.preset })) ?? null,
     artifacts: artifacts?.map((artifact) => ({ id: artifact.id, title: artifact.title })) ?? null,
     isLoading,
+    incomplete,
   };
 }

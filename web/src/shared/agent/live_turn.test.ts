@@ -7,7 +7,7 @@ const begun = () => beginLiveTurn({ session_id: "s1", turn_id: 2 }, "上海有�
 const after = (...events: AgentStreamEvent[]) => events.reduce(applyTurnEvent, begun());
 const tool = (call_id: string, status: "running" | "succeeded" | "failed") =>
   ({ type: "tool_status", call_id, tool: "query", title: "运行查询", status }) as const;
-const proposal = { id: "p1", turn_id: 2, title: "保存视图", status: "pending" } as AgentProposal;
+const proposal = { id: "p1", turn_id: 2, title: "存为视图", status: "pending" } as AgentProposal;
 
 describe("跟随中的一轮", () => {
   test("步骤文字先留在暂定区，归类后才进入分析过程或成为简报", () => {

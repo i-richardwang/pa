@@ -1,448 +1,288 @@
-import type { CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
 import { clockSummary, LoadingMark, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
   DownloadIcon,
   ExternalLinkIcon,
-  GitCompareArrowsIcon,
-  GripVerticalIcon,
+  EyeOffIcon,
   Maximize2Icon,
-  PencilIcon,
   SlidersHorizontalIcon,
-  Trash2Icon,
-  TriangleAlertIcon,
 } from "lucide-react";
-import { type CSSProperties, type ReactElement, type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
+import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
 import { LiveCard } from "#/shared/LiveCard";
+import { mayPass } from "#/shared/LoadFailure";
 import { useCardExportCsv } from "#/shared/use_card_export_csv";
-import {
-  Alert,
-  AlertTitle,
-  Badge,
-  Button,
-  MenuItem,
-  PopupSection,
-  RowMenu,
-  TextMarkdown,
-  ToggleGroup,
-  ToggleGroupItem,
-  toastManager,
-} from "#/ui/index";
-import {
-  type BoardViewport,
-  TILE_HEIGHTS,
-  TILE_WIDTHS,
-  tileGridStyle,
-  tileRunInput,
-} from "./board_model";
+import { Badge, Button, MenuItem, RowMenu, toastManager } from "#/ui/index";
+import { BoardText } from "./BoardText";
+import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
+import { TILE_TOOLS_CLEARANCE, type TileEditing, TileFrame, TileTools } from "./TileFrame";
 
-export type TileActions = {
-  onDrag: (
-    tile: BoardTileView,
-    e: React.PointerEvent<HTMLButtonElement>,
-    phase: "start" | "move" | "end" | "cancel",
-  ) => void;
-  onHeight: (tile: BoardTileView, h: number) => void;
-  onResize: (tile: BoardTileView, w: number) => void;
-  onMove: (tile: BoardTileView, direction: "prev" | "next") => void;
-  onRemove: (tile: BoardTileView) => void;
-  onEditText: (tile: Extract<BoardTileView, { kind: "markdown" }>) => void;
-  onCompare: (tile: Extract<BoardTileView, { kind: "artifact"; available: true }>) => void;
-  onOpenInStudio: (artifactId: string) => void;
-};
+/** A box of fixed size around one view: on the grid it never asks for more rows than it was given. */
+const VIEW_FRAME = "border border-trans-10 bg-surface-primary lg:contain-size";
 
-function TileFrame({
-  tile,
-  title,
-  trustBadge,
-  meta,
-  badges,
-  quickActions,
-  menuExtras,
-  editable,
-  canMovePrev,
-  canMoveNext,
-  actions,
-  fill = false,
-  children,
-}: {
-  tile: BoardTileView;
-  title: string;
-  trustBadge?: TrustBadge;
-  meta?: ReactNode;
-  badges?: ReactNode;
-  quickActions?: ReactNode;
-  menuExtras?: ReactNode;
-  editable: boolean;
-  canMovePrev: boolean;
-  canMoveNext: boolean;
-  actions: TileActions;
-  /** The content sizes itself to the tile, which then needs a height where the grid sets none. */
-  fill?: boolean;
-  children: ReactNode;
-}): ReactElement {
-  const placement = tileGridStyle(tile.layout);
-  const simple = tile.kind === "markdown" && /^(?:#{1,3}|>) /.test(tile.markdown_text);
-  const showMenu = editable || Boolean(menuExtras);
-  return (
-    <section
-      aria-label={title}
-      className={
-        "group/tile relative flex min-h-0 min-w-0 flex-col rounded-xl lg:[grid-column:var(--tile-col)] lg:[grid-row:var(--tile-row)] " +
-        (simple ? "" : "border border-trans-10 bg-surface-primary") +
-        (fill ? " max-lg:h-88" : "")
-      }
-      style={
-        { "--tile-col": placement.gridColumn, "--tile-row": placement.gridRow } as CSSProperties
-      }
-    >
-      <header
-        className={
-          simple
-            ? editable
-              ? "absolute right-1 top-0 flex opacity-0 focus-within:opacity-100 group-hover/tile:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100"
-              : "hidden"
-            : "flex items-center gap-2 px-3.5 py-2"
-        }
-      >
-        {editable && (
-          <button
-            type="button"
-            aria-label={`拖动 ${title}`}
-            className="pa-focus hidden shrink-0 cursor-grab touch-none rounded text-tertiary hover:text-primary active:cursor-grabbing lg:inline-flex"
-            onPointerDown={(e) => actions.onDrag(tile, e, "start")}
-            onPointerMove={(e) => actions.onDrag(tile, e, "move")}
-            onPointerUp={(e) => actions.onDrag(tile, e, "end")}
-            onPointerCancel={(e) => actions.onDrag(tile, e, "cancel")}
-          >
-            <GripVerticalIcon aria-hidden="true" className="size-3.5" />
-          </button>
-        )}
-        {trustBadge ? (
-          <span
-            aria-label={TRUST[trustBadge].label}
-            className={`size-2 shrink-0 rounded-full ${TRUST[trustBadge].dot}`}
-            role="img"
-            title={TRUST[trustBadge].label}
-          />
-        ) : null}
-        <h3 hidden={simple} className="min-w-0 flex-1 truncate font-medium text-primary text-xs">
-          {title}
-        </h3>
-        {meta}
-        {badges}
-        {quickActions}
-        {showMenu ? (
-          <RowMenu label={`卡片操作：${title}`} reveal="tile">
-            {menuExtras}
-            {editable && tile.kind === "markdown" ? (
-              <MenuItem onClick={() => actions.onEditText(tile)}>
-                <PencilIcon aria-hidden="true" />
-                编辑文本
-              </MenuItem>
-            ) : null}
-            {editable ? (
-              <PopupSection>
-                <MenuItem disabled={!canMovePrev} onClick={() => actions.onMove(tile, "prev")}>
-                  <ArrowUpIcon aria-hidden="true" />
-                  前移
-                </MenuItem>
-                <MenuItem disabled={!canMoveNext} onClick={() => actions.onMove(tile, "next")}>
-                  <ArrowDownIcon aria-hidden="true" />
-                  后移
-                </MenuItem>
-              </PopupSection>
-            ) : null}
-            {editable ? (
-              <PopupSection>
-                <div className="flex flex-col gap-1 px-2 py-1">
-                  <span className="text-2xs text-tertiary">卡片高度</span>
-                  <ToggleGroup
-                    aria-label="卡片高度"
-                    grow
-                    onValueChange={(h) => h && actions.onHeight(tile, Number(h))}
-                    size="small"
-                    value={String(tile.layout.h)}
-                  >
-                    {TILE_HEIGHTS.map((option) => (
-                      <ToggleGroupItem key={option.h} value={String(option.h)}>
-                        {option.label}
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                  <span className="text-2xs text-tertiary">卡片宽度</span>
-                  <ToggleGroup
-                    aria-label="卡片宽度"
-                    grow
-                    onValueChange={(w) => w && actions.onResize(tile, Number(w))}
-                    size="small"
-                    value={String(tile.layout.w)}
-                  >
-                    {TILE_WIDTHS.map((option) => (
-                      <ToggleGroupItem
-                        aria-label={option.label}
-                        key={option.w}
-                        title={option.label}
-                        value={String(option.w)}
-                      >
-                        {option.short}
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                </div>
-              </PopupSection>
-            ) : null}
-            {editable ? (
-              <PopupSection>
-                <MenuItem onClick={() => actions.onRemove(tile)}>
-                  <Trash2Icon aria-hidden="true" />
-                  移出看板
-                </MenuItem>
-              </PopupSection>
-            ) : null}
-          </RowMenu>
-        ) : null}
-      </header>
-      <div
-        className={`min-h-0 min-w-0 flex-1 overflow-auto px-3 pb-2 ${fill ? "flex flex-col" : ""}`}
-      >
-        {children}
-      </div>
-    </section>
-  );
-}
+/**
+ * On a narrow screen a view stands as tall as what it shows, up to a limit past which it scrolls.
+ * Until there is something to show, it holds that limit.
+ */
+const NARROW_VIEW =
+  "max-lg:max-h-(--narrow-height) max-lg:not-has-[[data-stage]]:h-(--narrow-height)";
 
-/** A text tile. One the agent wrote opens no outside links and ages with the data it was based on. */
-function MarkdownContent({
-  tile,
-  publication,
-  onEdit,
-}: {
-  tile: Extract<BoardTileView, { kind: "markdown" }>;
-  publication: string | undefined;
-  onEdit: (() => void) | undefined;
-}): ReactElement {
-  const authored = tile.authored_publication_version;
-  return (
-    <>
-      {authored && publication && authored !== publication ? (
-        <div
-          className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-yellow-base/20 bg-yellow-base/8 px-2.5 py-1 text-2xs text-yellow-strong"
-          data-slot="stale-narrative"
-          role="note"
-        >
-          <span className="min-w-0 flex-1">此段叙述撰写于旧数据版本，对应图表已更新</span>
-          {onEdit ? (
-            <Button onClick={onEdit} size="xs" variant="tertiary">
-              编辑文本
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      <TextMarkdown
-        allowExternalLinks={authored === undefined}
-        className="px-1 py-0.5 text-xs leading-6"
-        md={tile.markdown_text}
-      />
-    </>
-  );
-}
+/** The frame of a text being edited. It reaches further out on the left, around the handle there. */
+const TEXT_FRAME =
+  "before:pointer-events-none before:absolute before:-inset-y-2 before:-right-2 before:-left-2 before:rounded-xl before:border before:border-trans-15 before:border-dashed lg:before:-left-4.5";
 
-export function BoardTile({
-  boardId,
-  tile,
-  publication,
-  viewport,
-  editable,
-  canMovePrev,
-  canMoveNext,
-  actions,
-}: {
+type BoardTileProps = {
   boardId: string;
   tile: BoardTileView;
   /** The publication the charts of a live board read now; none on a report, whose charts are fixed. */
   publication: string | undefined;
   viewport: BoardViewport;
-  editable: boolean;
-  canMovePrev: boolean;
-  canMoveNext: boolean;
-  actions: TileActions;
-}): ReactElement {
+  /** Present while the board is being edited. */
+  editing: TileEditing | null;
+  /** Rewrites a text; absent for anyone who may not change the board. */
+  onRewrite?: (tile: TextTile) => void;
+  onCompare: (tile: ViewTile) => void;
+  onOpenInStudio: (artifactId: string) => void;
+};
+
+export function BoardTile(props: BoardTileProps): ReactElement {
+  const { tile, editing, onRewrite } = props;
   if (tile.kind === "markdown") {
+    const rewrite = onRewrite && (() => onRewrite(tile));
     return (
       <TileFrame
-        actions={actions}
-        canMoveNext={canMoveNext}
-        canMovePrev={canMovePrev}
-        editable={editable}
+        className={editing ? TEXT_FRAME : undefined}
+        editing={editing}
         tile={tile}
         title="文本"
       >
-        <MarkdownContent
-          onEdit={editable ? () => actions.onEditText(tile) : undefined}
-          publication={publication}
+        {editing ? (
+          <TileTools
+            className="absolute -top-1 right-0 z-10 rounded-md bg-surface-primary"
+            editing={editing}
+            onRewrite={rewrite}
+            tile={tile}
+            title="文本"
+          />
+        ) : null}
+        <BoardText
+          onRewrite={editing ? undefined : rewrite}
+          publication={props.publication}
           tile={tile}
         />
       </TileFrame>
     );
   }
   if (!tile.available) {
+    const title = "不可用的视图";
     return (
       <TileFrame
-        actions={actions}
-        canMoveNext={canMoveNext}
-        canMovePrev={canMovePrev}
-        editable={editable}
+        className={cn(VIEW_FRAME, "border-dashed max-lg:h-28")}
+        editing={editing}
         tile={tile}
-        title="不可用的视图"
+        title={title}
       >
-        <div className="flex h-full items-center justify-center gap-2 p-4 text-secondary text-xs">
-          <TriangleAlertIcon aria-hidden="true" className="size-4" />
+        {editing ? (
+          <TileTools
+            className="absolute top-2 right-2"
+            editing={editing}
+            tile={tile}
+            title={title}
+          />
+        ) : null}
+        <div className="flex h-full flex-col items-center justify-center gap-2 text-balance p-6 text-center text-secondary text-xs">
+          <EyeOffIcon aria-hidden="true" className="size-4 text-tertiary" />
           {tile.message}
         </div>
       </TileFrame>
     );
   }
+  return <ViewTileContent {...props} tile={tile} />;
+}
+
+function TileHeader({
+  title,
+  editing,
+  mark,
+  caption,
+  children,
+}: {
+  title: string;
+  /** The editing tools stand beside the title alone, so that a narrow view keeps its caption. */
+  editing: boolean;
+  /** What the view waits for. It stays clear of the actions that float over the title. */
+  mark: ReactNode;
+  caption: string | null;
+  children: ReactNode;
+}): ReactElement {
   return (
-    <ArtifactTile
-      actions={actions}
-      boardId={boardId}
-      canMoveNext={canMoveNext}
-      canMovePrev={canMovePrev}
-      editable={editable}
-      tile={tile}
-      viewport={viewport}
-    />
+    <header className="flex shrink-0 items-start gap-2 px-4 pt-3 pb-2">
+      <div className="min-w-0 flex-1">
+        <h3
+          className={cn(
+            "truncate font-medium text-primary text-sm leading-5",
+            editing && TILE_TOOLS_CLEARANCE,
+          )}
+          title={title}
+        >
+          {title}
+        </h3>
+        <div className="flex h-4 items-center gap-1.5">
+          {caption ? (
+            <p className="truncate text-2xs text-secondary leading-4 tabular-nums">{caption}</p>
+          ) : null}
+          {mark}
+        </div>
+      </div>
+      {children}
+    </header>
   );
 }
 
-function ArtifactTile({
+function ViewTileContent({
   boardId,
   tile,
   viewport,
-  editable,
-  canMovePrev,
-  canMoveNext,
-  actions,
-}: {
-  boardId: string;
-  tile: Extract<BoardTileView, { kind: "artifact"; available: true }>;
-  viewport: BoardViewport;
-  editable: boolean;
-  canMovePrev: boolean;
-  canMoveNext: boolean;
-  actions: TileActions;
-}): ReactElement {
+  editing,
+  onCompare,
+  onOpenInStudio,
+}: BoardTileProps & { tile: ViewTile }): ReactElement {
   const run = useQuery(tileRunQueryOptions(tileRunInput(boardId, tile.id, viewport)));
   const { exporting, exportCsv } = useCardExportCsv({
     onExported: (title) => toastManager.add({ type: "success", title }),
-    onFailed: (title) => toastManager.add({ type: "error", title }),
+    onFailed: (description) =>
+      toastManager.add({ type: "error", title: "导出 CSV 失败", description }),
   });
   // A re-run from the card's own controls replaces this tile's card until the viewport changes.
   const [edited, setEdited] = useState<{ base: string; payload: CrystalBoxPayload } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  /** Where the card shows its own switches; it shows none while the board is being edited. */
+  const [tools, setTools] = useState<HTMLElement | null>(null);
   const error = errorText(run.error);
   const base = run.data?.payload.run_id ?? null;
   const payload = base ? (edited?.base === base ? edited.payload : run.data?.payload) : undefined;
+  const { title } = tile.artifact;
+  const caption = payload
+    ? [
+        clockSummary(payload.clock, payload.meta.clock_points),
+        payload.trust_badge === "certified" ? null : TRUST[payload.trust_badge].label,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : null;
 
   return (
-    <TileFrame
-      actions={actions}
-      badges={
-        tile.has_drift ? (
-          <Badge
-            render={
-              <button
-                className="pa-focus cursor-pointer"
-                onClick={() => actions.onCompare(tile)}
-                type="button"
-              />
-            }
-            variant="warning"
-          >
-            <GitCompareArrowsIcon aria-hidden="true" />
-            可升级
-          </Badge>
-        ) : null
-      }
-      canMoveNext={canMoveNext}
-      canMovePrev={canMovePrev}
-      editable={editable}
-      fill
-      menuExtras={
-        <>
-          {payload ? (
-            <MenuItem onClick={() => setExpanded(true)}>
-              <Maximize2Icon aria-hidden="true" />
-              放大查看
-            </MenuItem>
-          ) : null}
-          <MenuItem onClick={() => setControlsOpen((open) => !open)}>
-            <SlidersHorizontalIcon aria-hidden="true" />
-            {controlsOpen ? "收起筛选控件" : "调整时点与维度"}
-          </MenuItem>
-          {payload ? (
-            <MenuItem disabled={exporting} onClick={() => exportCsv(payload.run_id)}>
-              <DownloadIcon aria-hidden="true" />
-              导出 CSV
-            </MenuItem>
-          ) : null}
-          <MenuItem onClick={() => actions.onOpenInStudio(tile.artifact.id)}>
-            <ExternalLinkIcon aria-hidden="true" />
-            在探索中打开
-          </MenuItem>
-        </>
-      }
-      meta={
-        payload ? (
-          <span className="hidden max-w-1/3 truncate text-2xs text-secondary tabular-nums sm:inline">
-            {clockSummary(payload.clock, payload.meta.clock_points)}
-          </span>
-        ) : null
-      }
-      quickActions={
-        payload ? (
-          <>
-            <TileCaliber payload={payload} />
-            <Button
-              aria-label={`放大查看：${tile.artifact.title}`}
-              className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tile:opacity-100"
-              onClick={() => setExpanded(true)}
-              size="icon-xs"
-              title="放大查看"
-              variant="tertiary"
+    <TileFrame className={cn(VIEW_FRAME, NARROW_VIEW)} editing={editing} tile={tile} title={title}>
+      <TileHeader
+        caption={caption}
+        editing={editing !== null}
+        mark={
+          tile.has_drift ? (
+            <Badge
+              className="h-4 px-1.5 text-2xs md:h-4 md:px-1.5 md:text-2xs"
+              render={
+                <button
+                  aria-label={`有更新，查看变化：${title}`}
+                  className="pa-focus relative shrink-0 after:absolute after:-inset-2"
+                  onClick={() => onCompare(tile)}
+                  type="button"
+                />
+              }
+              variant="warning"
             >
-              <Maximize2Icon aria-hidden="true" className="size-3.5" />
-            </Button>
-          </>
-        ) : null
-      }
-      tile={tile}
-      title={tile.artifact.title}
-      trustBadge={payload?.trust_badge}
-    >
-      {error ? (
-        <Alert variant="error">
-          <AlertTitle>{error}</AlertTitle>
-        </Alert>
-      ) : !payload || !base ? (
-        <LoadingMark className="py-10" />
-      ) : (
-        <LiveCard
-          controls={controlsOpen || undefined}
-          expanded={expanded}
-          onExpandedChange={setExpanded}
-          onPayloadChange={(next) => setEdited({ base, payload: next })}
-          payload={payload}
-          variant="tile"
-        />
-      )}
+              有更新
+            </Badge>
+          ) : null
+        }
+        title={title}
+      >
+        {editing ? (
+          <TileTools
+            className="absolute top-2 right-2"
+            editing={editing}
+            tile={tile}
+            title={title}
+          />
+        ) : (
+          <div
+            className="absolute top-2.5 right-2 flex h-5.5 shrink-0 items-center rounded-md bg-surface-primary pl-1 opacity-0 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:-mt-1.5 pointer-coarse:-mr-2 [&_button]:text-secondary group-hover/tile:opacity-100 has-data-popup-open:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
+            data-slot="tile-actions"
+          >
+            <div className="flex items-center" ref={setTools} />
+            {payload ? (
+              <>
+                <TileCaliber payload={payload} />
+                <Button
+                  aria-label={`放大查看：${title}`}
+                  className="pointer-coarse:hidden"
+                  onClick={() => setExpanded(true)}
+                  size="icon-xs"
+                  title="放大查看"
+                  variant="tertiary"
+                >
+                  <Maximize2Icon aria-hidden="true" className="size-3.5" />
+                </Button>
+              </>
+            ) : null}
+            <RowMenu label={`卡片操作：${title}`} reveal="always">
+              {payload ? (
+                <MenuItem onClick={() => setExpanded(true)}>
+                  <Maximize2Icon aria-hidden="true" />
+                  放大查看
+                </MenuItem>
+              ) : null}
+              <MenuItem onClick={() => setControlsOpen((open) => !open)}>
+                <SlidersHorizontalIcon aria-hidden="true" />
+                {controlsOpen ? "收起筛选" : "调整时点与维度"}
+              </MenuItem>
+              {payload ? (
+                <MenuItem disabled={exporting} onClick={() => exportCsv(payload.run_id)}>
+                  <DownloadIcon aria-hidden="true" />
+                  导出 CSV
+                </MenuItem>
+              ) : null}
+              <MenuItem onClick={() => onOpenInStudio(tile.artifact.id)}>
+                <ExternalLinkIcon aria-hidden="true" />
+                在探索中打开
+              </MenuItem>
+            </RowMenu>
+          </div>
+        )}
+      </TileHeader>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto px-4 pb-3">
+        {error ? (
+          <div className="m-auto flex max-w-72 flex-col items-center gap-2 text-balance text-center text-secondary text-xs">
+            <p role="alert">{error}</p>
+            {mayPass(run.error) ? (
+              <Button
+                loading={run.isFetching}
+                onClick={() => void run.refetch()}
+                size="xs"
+                variant="tertiary"
+              >
+                重试
+              </Button>
+            ) : null}
+          </div>
+        ) : !payload || !base ? (
+          <LoadingMark className="m-auto" />
+        ) : (
+          <LiveCard
+            controls={controlsOpen || undefined}
+            expanded={expanded}
+            onExpandedChange={setExpanded}
+            onPayloadChange={(next) => setEdited({ base, payload: next })}
+            payload={payload}
+            tools={tools}
+            variant="tile"
+          />
+        )}
+      </div>
     </TileFrame>
   );
 }

@@ -23,7 +23,8 @@ export function ScrollArea({
     >
       <ScrollAreaPrimitive.Viewport
         className={cn(
-          "pa-focus min-h-0 flex-1 rounded-[inherit] data-has-overflow-y:overscroll-y-contain data-has-overflow-x:overscroll-x-contain",
+          // 须自成定位容器，否则内容里绝对定位的元素（如 sr-only）归根元素所有，把它撑出可滚动的空白。
+          "pa-focus relative min-h-0 flex-1 rounded-[inherit] data-has-overflow-y:overscroll-y-contain data-has-overflow-x:overscroll-x-contain",
           scrollFade &&
             "mask-t-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-y-start)))] mask-b-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-y-end)))] mask-l-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-x-start)))] mask-r-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-x-end)))] [--fade-size:1.5rem]",
           scrollbarGutter && "data-has-overflow-y:pe-2.5 data-has-overflow-x:pb-2.5",

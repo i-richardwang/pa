@@ -1,69 +1,57 @@
 import { agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
-import type { ResolvedPins } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { MessageSquareTextIcon, SparklesIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
-import { cn } from "#/lib/cn";
-import { errorText } from "#/lib/errors";
-import { createRequestCoordinator } from "#/lib/request_coordinator";
-import {
-  orgDirectoryQueryOptions,
-  sessionQueryOptions,
-  studioContextQueryOptions,
-  useOpenCardMutation,
-  useRerunCardMutation,
-} from "#/queries";
+import { usePageTitle } from "#/lib/page_title";
+import { sessionQueryOptions, studioContextQueryOptions, useRerunCardMutation } from "#/queries";
+import { AgentComposer } from "#/shared/agent/AgentComposer";
+import { briefSections } from "#/shared/agent/brief_board";
 import type { BriefHost } from "#/shared/agent/brief_host";
+import { BriefThread } from "#/shared/agent/BriefThread";
 import { useAgentCopilot, useRegisterPageContext } from "#/shared/agent/copilot_context";
+import { CrystallizeBriefDialog } from "#/shared/agent/CrystallizeBriefDialog";
+import { DeleteSessionDialog } from "#/shared/agent/DeleteSessionDialog";
 import { evidenceLedger } from "#/shared/agent/live_turn";
+import { SessionSwitcher, useSessionTitle } from "#/shared/agent/SessionSwitcher";
 import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
 import { LiveCard } from "#/shared/LiveCard";
+import { LoadFailure } from "#/shared/LoadFailure";
+import { PageFailure } from "#/shared/PageFailure";
 import {
-  Alert,
-  AlertTitle,
-  Button,
-  ListControlCategory,
+  DocumentColumn,
   toastManager,
   toastMutationFailure,
+  useSetTitlebarActions,
+  useSetTitlebarTitle,
 } from "#/ui/index";
-import { BriefFocus } from "./BriefFocus";
-import { OfficialViewGrid } from "./OfficialViewGrid";
-import { PinsLine } from "./PinsLine";
+import { Catalog, CATALOG_START, CatalogSheet, type CatalogState } from "./Catalog";
+import { OfficialViews } from "./OfficialViews";
 import { PinToBoardDialog } from "./PinToBoardDialog";
-import { QuickLauncher } from "./QuickLauncher";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
-import { type RailTab, StudioRail } from "./StudioRail";
+import { CardTitle, StudioActions } from "./StudioTitlebar";
 import {
-  cardLaunch,
   certifiable,
   crystallizeAssistPrompt,
   followupEdit,
-  inheritableOrgScope,
   studioLedger,
   type StudioSearch,
   type StudioTarget,
-  studioTarget,
-  targetKey,
-  targetSearch,
 } from "./studio_model";
+import { useSessionAddress } from "./use_session_address";
+import { useStableActions } from "./use_stable_actions";
+import { useStudioCards } from "./use_studio_cards";
 
-const FORK_PROMPT = "请基于这张官方指标派生一个新分析：";
+const FORK_PROMPT = "请基于这项官方指标派生一个新指标：";
 
-/** One card Studio has shown. Cards edited from one another share a `lineage`. */
-type Entry = {
-  card: CrystalBoxPayload;
-  pins: ResolvedPins | null;
-  lineage: number;
-  at: number;
-};
+/** The column a conversation is read in; its composer shares it. */
+const COLUMN = "mx-auto w-full max-w-3xl md:px-6";
 
-const HISTORY_LIMIT = 30;
+type StudioDialog = "save" | "board" | "certify" | "brief" | "delete";
 
 /**
  * One workspace for two operators: the conversation with the agent and the cards tuned by hand,
  * over one ledger of runs. The address decides which has the canvas: a card it names is inspected,
- * and without one the brief is read.
+ * and without one the conversation is read, or the catalog where there is no agent.
  */
 export function StudioPage({
   search,
@@ -75,355 +63,215 @@ export function StudioPage({
   onNavigate: (href: string) => void;
 }): ReactElement {
   const copilot = useAgentCopilot();
-  const { enabled: agentEnabled, sessionId, selectSession, turns, focusKey } = copilot;
+  const { enabled: agentEnabled, sessionId, turns, asking, focusKey } = copilot;
   const context = useQuery(studioContextQueryOptions);
   const session = useQuery(sessionQueryOptions);
-  const orgDirectory = useQuery(orgDirectoryQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
-  const contextReady = context.data !== undefined;
-  const open = useOpenCardMutation();
-  const [launches] = useState(createRequestCoordinator);
+  const sessionTitle = useSessionTitle();
+  const [dialog, setDialog] = useState<StudioDialog>();
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalog, setCatalog] = useState<CatalogState>(CATALOG_START);
+  const { mutateAsync: tune } = useRerunCardMutation();
 
-  // The page is its history: the card on screen is the entry at `index`.
-  const [history, setHistory] = useState<{ entries: Entry[]; index: number }>({
-    entries: [],
-    index: -1,
-  });
-  const current = history.entries[history.index];
-  const card = current?.card;
-  const lineages = useRef(0);
-  /** Key of the target on screen, so that the page's own address changes launch nothing. */
-  const shown = useRef<string | null>(null);
-
-  const target = studioTarget(search);
-  const inspecting = target !== null || !agentEnabled;
-  const [tab, setTab] = useState<RailTab>(() =>
-    target && target.kind !== "run" && target.kind !== "fork" ? "catalog" : "work",
-  );
-  const [dialog, setDialog] = useState<"save" | "board" | "crystallize" | null>(null);
-  // While the brief has the canvas, the card stays in the history but is no longer the page.
-  useRegisterPageContext(
-    inspecting && card ? { label: `卡片「${card.title}」`, run_id: card.run_id } : undefined,
-  );
-
-  function address(next: StudioTarget): void {
-    shown.current = targetKey(next);
-    onSearchChange((prev) => targetSearch(next, prev.session));
-  }
-  function show(entry: Omit<Entry, "at">): void {
-    setHistory((h) => {
-      const entries = [...h.entries.slice(0, h.index + 1), { ...entry, at: Date.now() }].slice(
-        -HISTORY_LIMIT,
-      );
-      return { entries, index: entries.length - 1 };
-    });
-  }
-  /** Whatever else comes on screen abandons the launch in flight, whose answer is then dropped. */
-  function abandonLaunch(): void {
-    launches.invalidate();
-    open.reset();
-  }
-  /** Shows a card as the newest entry and points the address at its run. */
-  function record(entry: Pick<Entry, "card" | "pins">, lineage = ++lineages.current): void {
-    abandonLaunch();
-    show({ ...entry, lineage });
-    address({ kind: "run", id: entry.card.run_id });
-  }
-  function launch(next: StudioTarget, then?: (payload: CrystalBoxPayload) => void): void {
-    const handle = launches.begin();
-    if (!handle) return;
-    open.mutate(
-      {
-        launch: cardLaunch(next, inheritableOrgScope(card?.view_spec.org_scope, orgDirectory.data)),
-        signal: handle.signal,
-      },
-      {
-        onSuccess: ({ payload, pins }) => {
-          if (!launches.isCurrent(handle)) return;
-          show({ card: payload, pins, lineage: ++lineages.current });
-          then?.(payload);
-        },
-      },
-    );
-  }
-  function start(next: StudioTarget): void {
-    address(next);
-    launch(next);
-  }
-  function go(index: number): void {
-    const entry = history.entries[index];
-    if (!entry) return;
-    abandonLaunch();
-    setHistory({ ...history, index });
-    address({ kind: "run", id: entry.card.run_id });
-  }
-  /** Opens a run of the ledger, from the page's own history when it is still there. */
-  function openRun(runId: string, payload?: CrystalBoxPayload): void {
-    const index = history.entries.findLastIndex((entry) => entry.card.run_id === runId);
-    if (index >= 0) go(index);
-    else if (payload) record({ card: payload, pins: null });
-    else start({ kind: "run", id: runId });
-  }
-
-  /** Gives the canvas to a conversation, or to a new one. */
-  function readBrief(id: string | undefined): void {
-    abandonLaunch();
-    onSearchChange(() => (id ? { session: id } : {}));
-  }
   /** Puts a card at the center of the next message. */
   function askAbout(payload: CrystalBoxPayload, draft?: string): void {
     copilot.attachHandoff(agentHandoff(payload));
     if (draft !== undefined) copilot.setDraft(draft);
     copilot.focusComposer();
   }
-
-  // An address the page did not write itself (a link, the launcher of another page, the browser's
-  // history) names a target to open.
-  const followAddress = useRef<(key: string | null, ready: boolean) => void>(() => {});
-  followAddress.current = (key, ready) => {
-    if (!target) shown.current = null;
-    if (!target || key === shown.current) return;
-    if (target.kind === "fork" && !ready) return;
-    shown.current = key;
-    if (target.kind === "fork") {
-      launch(target, (payload) => {
-        if (agentEnabled) askAbout(payload, FORK_PROMPT);
-      });
-      return;
-    }
-    if (target.kind !== "run") setTab("catalog");
-    launch(target);
-  };
-  const addressKey = target ? targetKey(target) : null;
-  useEffect(() => followAddress.current(addressKey, contextReady), [addressKey, contextReady]);
-  // Leaving the page abandons its launch and forgets the target, so that a remount opens it again.
-  useEffect(
-    () => () => {
-      launches.invalidate();
-      shown.current = null;
+  const cards = useStudioCards({
+    search,
+    onSearchChange,
+    ready: context.data !== undefined,
+    onForked: (payload) => {
+      if (agentEnabled) askAbout(payload, FORK_PROMPT);
     },
-    [launches],
+  });
+  useSessionAddress(search, onSearchChange);
+  const { addressed: inspecting, current } = cards;
+  const card = current?.card;
+  // While the brief has the canvas, the card stays in the history but is no longer the page.
+  useRegisterPageContext(
+    inspecting && card ? { label: `卡片「${card.title}」`, run_id: card.run_id } : undefined,
   );
 
-  // The conversation is shared with every page. An address changed from outside decides which one is
-  // open, unless it only names a card; otherwise the address follows the conversation.
-  const lastAddressed = useRef<string>(undefined);
-  /** The conversation the page itself last put in its address, or found there. */
-  const addressed = useRef<string>(undefined);
-  const syncSession = useRef(() => {});
-  syncSession.current = () => {
-    const moved = lastAddressed.current !== search.session;
-    lastAddressed.current = search.session;
-    if (moved && search.session !== addressed.current && (search.session || !target)) {
-      addressed.current = search.session;
-      if (search.session) setTab("work");
-      if (search.session !== sessionId) selectSession(search.session);
-    } else if (agentEnabled && search.session !== sessionId) {
-      addressed.current = sessionId;
-      onSearchChange((prev) => ({ ...prev, session: sessionId }));
-    }
-  };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 地址与会话的变化就是对齐的时机
-  useEffect(() => syncSession.current(), [search.session, sessionId, agentEnabled]);
+  usePageTitle(inspecting ? card?.title : sessionId && sessionTitle);
 
-  // Asking for the composer, from the shortcut or from a card, brings the brief back.
-  const followFocus = useRef(() => {});
-  followFocus.current = () => {
-    if (inspecting) readBrief(sessionId);
-  };
+  const on = useStableActions({
+    open: cards.start,
+    openRun: cards.openRun,
+    navigate: onNavigate,
+    leave: () => cards.leave(sessionId),
+    readSession: (id: string) => cards.leave(id),
+    newSession: () => {
+      cards.leave(undefined);
+      copilot.selectSession(undefined);
+      copilot.focusComposer();
+    },
+    back: () => cards.back?.(),
+    forward: () => cards.forward?.(),
+  });
+
+  // Asking for the composer, from the shortcut or from a card, brings the conversation back.
   const focused = useRef(focusKey);
   useEffect(() => {
     if (focused.current === focusKey) return;
     focused.current = focusKey;
-    followFocus.current();
-  }, [focusKey]);
+    if (inspecting) on.leave();
+  }, [focusKey, inspecting, on]);
 
-  const actions = useRef({ openRun, onNavigate });
-  actions.current = { openRun, onNavigate };
-  const { mutateAsync: tune } = useRerunCardMutation();
   const host = useMemo<BriefHost>(
     () => ({
-      inspect: (runId, payload) => actions.current.openRun(runId, payload),
-      navigate: (href) => actions.current.onNavigate(href),
+      inspect: on.openRun,
+      navigate: on.navigate,
       rerun: (followup) =>
         tune({ input: followupEdit(followup) }).then(
-          (next) => actions.current.openRun(next.run_id, next),
+          (next) => on.openRun(next.run_id, next),
           (reason: unknown) => toastMutationFailure("重算失败", reason),
         ),
     }),
-    [tune],
+    [tune, on],
   );
   const ledger = useMemo(
-    () => studioLedger(history.entries, evidenceLedger(turns)),
-    [history.entries, turns],
+    () => studioLedger(cards.entries, evidenceLedger(turns)),
+    [cards.entries, turns],
   );
 
-  const launching = open.isPending ? open.variables.launch : undefined;
-  const launchingId = !launching
-    ? null
-    : launching.kind === "run"
-      ? launching.run_id
-      : launching.kind === "artifact"
-        ? launching.input.artifact_id
-        : (launching.input.from ??
-          (launching.input.metrics?.length === 1 && typeof launching.input.metrics[0] === "string"
-            ? launching.input.metrics[0]
-            : "compose"));
-  const launchError = open.error ? (errorText(open.error) ?? "无法打开视图") : null;
-  const startView = (id: string) => start({ kind: "view", id });
+  const pins = current?.pins ?? null;
+  const begun = sessionId !== undefined || turns.length > 0;
+  const saved = sessionId !== undefined && turns.length > 0;
+  const [hasBack, hasForward] = [cards.back !== undefined, cards.forward !== undefined];
+  useSetTitlebarTitle(
+    useMemo(
+      () =>
+        inspecting ? (
+          <CardTitle
+            backLabel={!agentEnabled ? "返回目录" : begun ? "返回对话" : "返回探索"}
+            card={card}
+            ledger={ledger}
+            onBack={hasBack ? on.back : undefined}
+            onForward={hasForward ? on.forward : undefined}
+            onLeave={on.leave}
+            onOpenRun={on.openRun}
+            pins={pins}
+          />
+        ) : agentEnabled ? (
+          <h1 className="-ml-2 flex min-w-0">
+            <SessionSwitcher onOpen={on.readSession} />
+          </h1>
+        ) : null,
+      [inspecting, agentEnabled, begun, card, pins, ledger, hasBack, hasForward, on],
+    ),
+  );
+  const reading = agentEnabled && !inspecting;
+  const boardable = useMemo(
+    () => briefSections(turns).some((s) => s.pieces.some((p) => p.kind !== "unavailable")),
+    [turns],
+  );
+  useSetTitlebarActions(
+    useMemo(
+      () =>
+        reading || inspecting ? (
+          <StudioActions
+            ledger={reading ? ledger : []}
+            onCatalog={() => setCatalogOpen(true)}
+            onDeleteSession={reading && saved ? () => setDialog("delete") : undefined}
+            onNewSession={agentEnabled && (inspecting || begun) ? on.newSession : undefined}
+            onOpenRun={on.openRun}
+            onSaveAsBoard={reading && boardable ? () => setDialog("brief") : undefined}
+          />
+        ) : null,
+      [reading, inspecting, agentEnabled, begun, saved, boardable, ledger, on],
+    ),
+  );
+
+  const dialogProps = (name: StudioDialog) => ({
+    open: dialog === name,
+    onOpenChange: (open: boolean) => setDialog(open ? name : undefined),
+  });
+  const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
+  const catalogProps = {
+    state: catalog,
+    onState: setCatalog,
+    onOpen: (target: StudioTarget) => cards.start(target),
+  };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 bg-app-background p-3 lg:flex-row lg:p-5">
-      <aside
-        className={cn(
-          "flex shrink-0 flex-col overflow-hidden rounded-xl border border-trans-10 bg-surface-primary lg:h-full lg:w-80",
-          // Above the canvas on a narrow screen, where a brief needs the height more than its index.
-          agentEnabled && tab === "work" ? "max-lg:h-56" : "max-lg:h-96",
-        )}
-      >
-        {context.isPending ? (
-          <LoadingMark className="py-16" />
-        ) : (
-          <StudioRail
-            catalog={
-              <QuickLauncher
-                onComposeMetrics={(ids) =>
-                  start(ids.length === 1 ? { kind: "unit", id: ids[0]! } : { kind: "metrics", ids })
-                }
-                onRun={(id) => start({ kind: "unit", id })}
-                onRunArtifact={(id) => start({ kind: "artifact", id })}
-                onRunView={startView}
-                runningId={launchingId}
-              />
-            }
-            current={inspecting ? card?.run_id : undefined}
-            ledger={ledger}
-            onOpenRun={(runId) => openRun(runId)}
-            onOpenSession={readBrief}
-            onTab={setTab}
-            tab={tab}
-          />
-        )}
-      </aside>
-
+    <>
       {context.isPending ? (
         <LoadingMark className="py-24" />
-      ) : !inspecting ? (
-        <BriefFocus
-          cardTitle={card?.title}
-          host={host}
-          onInspect={() => go(history.index)}
-          onRunView={startView}
-        />
-      ) : (
-        <section
-          aria-label="探索结果"
-          className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto"
-        >
-          {current || agentEnabled ? (
-            <div className="flex flex-wrap items-center gap-1 text-xs text-secondary">
-              {agentEnabled ? (
-                <Button onClick={() => readBrief(sessionId)} size="xs" variant="secondary">
-                  <MessageSquareTextIcon aria-hidden="true" />
-                  {sessionId ? "返回简报" : "AI 对话"}
-                </Button>
-              ) : null}
-              {current ? (
-                <>
-                  <Button
-                    disabled={history.index <= 0}
-                    onClick={() => go(history.index - 1)}
-                    size="xs"
-                    variant="tertiary"
-                  >
-                    后退
-                  </Button>
-                  <Button
-                    disabled={history.index + 1 >= history.entries.length}
-                    onClick={() => go(history.index + 1)}
-                    size="xs"
-                    variant="tertiary"
-                  >
-                    前进
-                  </Button>
-                  <ListControlCategory
-                    aria-label="探索历史"
-                    onValueChange={(v) => go(+v)}
-                    options={history.entries.map((entry, i) => ({
-                      value: String(i),
-                      label: [i + 1, entry.card.title, entry.card.meta.clock_points.at(-1)].join(
-                        " · ",
-                      ),
-                    }))}
-                    value={String(history.index)}
-                  />
-                  {current.pins ? (
-                    <span className="ml-auto">
-                      <PinsLine card={current.card} pins={current.pins} />
-                    </span>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-          ) : null}
-          {launchError ? (
-            <Alert variant="error">
-              <AlertTitle>{launchError}</AlertTitle>
-            </Alert>
-          ) : null}
-          {open.isPending && !current ? <LoadingMark className="py-24" /> : null}
-          {current ? (
-            <LiveCard
-              busy={open.isPending}
-              key={current.lineage}
-              onAskAgent={() =>
-                agentEnabled
-                  ? askAbout(current.card)
-                  : toastManager.add({
-                      type: "info",
-                      title: "未配置内置 AI 助手，无法在探索页内追问",
-                    })
-              }
-              onCrystallize={
-                isAdmin && certifiable(current.card) ? () => setDialog("crystallize") : undefined
-              }
-              onPayloadChange={(next) =>
-                record({ card: next, pins: current.pins }, current.lineage)
-              }
-              onPinToBoard={() => setDialog("board")}
-              onSaveView={() => setDialog("save")}
-              payload={current.card}
-            />
-          ) : !open.isPending ? (
-            <section className="flex flex-col gap-4 rounded-xl border border-trans-10 bg-surface-primary p-5">
-              <p className="flex items-start gap-3 text-secondary text-xs leading-5">
-                <SparklesIcon aria-hidden="true" className="size-5 shrink-0" />
-                选择官方视图，或在目录中勾选多个指标组合分析。
-              </p>
-              <OfficialViewGrid onRun={startView} />
-            </section>
-          ) : null}
+      ) : inspecting ? (
+        <section aria-label="探索结果" className="min-h-0 flex-1 overflow-y-auto">
+          <DocumentColumn className="min-h-full gap-4 pt-2 pb-8">
+            {!cards.failure ? null : current ? (
+              <LoadFailure error={cards.failure} retry={cards.retry} />
+            ) : (
+              <PageFailure
+                error={cards.failure}
+                leave={{ label: "打开指标目录", onClick: () => setCatalogOpen(true) }}
+                noun="这张卡片"
+                retry={cards.retry}
+              />
+            )}
+            {current ? (
+              <LiveCard
+                busy={cards.opening}
+                key={current.lineage}
+                onAskAgent={agentEnabled ? () => askAbout(current.card) : undefined}
+                onCrystallize={
+                  isAdmin && certifiable(current.card) ? () => setDialog("certify") : undefined
+                }
+                onPayloadChange={cards.amend}
+                onPinToBoard={() => setDialog("board")}
+                onSaveView={() => setDialog("save")}
+                payload={current.card}
+              />
+            ) : cards.opening ? (
+              <LoadingMark className="py-24" />
+            ) : null}
+          </DocumentColumn>
         </section>
+      ) : agentEnabled ? (
+        <section aria-label="AI 对话" className="flex min-h-0 flex-1 flex-col">
+          <BriefThread
+            className={COLUMN}
+            empty={
+              asking === undefined ? (
+                <OfficialViews onRun={(id) => cards.start({ kind: "view", id })} />
+              ) : null
+            }
+            host={host}
+          />
+          <AgentComposer className={`${COLUMN} px-4 pt-1 pb-5`} />
+        </section>
+      ) : (
+        <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pt-4">
+          <Catalog {...catalogProps} />
+        </div>
       )}
+
+      <CatalogSheet {...catalogProps} onOpenChange={setCatalogOpen} open={catalogOpen} />
+      <DeleteSessionDialog
+        onClose={() => setDialog(undefined)}
+        sessionId={dialog === "delete" ? sessionId : undefined}
+      />
+      <CrystallizeBriefDialog
+        {...dialogProps("brief")}
+        onOpenBoard={openBoard}
+        title={sessionTitle}
+        turns={turns}
+      />
       {card ? (
         <>
-          <SaveArtifactDialog
-            onOpenChange={(next) => setDialog(next ? "save" : null)}
-            open={dialog === "save"}
-            payload={card}
-          />
-          <PinToBoardDialog
-            onOpenBoard={(id) => onNavigate(`/boards/${encodeURIComponent(id)}`)}
-            onOpenChange={(next) => setDialog(next ? "board" : null)}
-            open={dialog === "board"}
-            payload={card}
-          />
+          <SaveArtifactDialog {...dialogProps("save")} payload={card} />
+          <PinToBoardDialog {...dialogProps("board")} onOpenBoard={openBoard} payload={card} />
           {isAdmin ? (
             <CrystallizeDialog
+              {...dialogProps("certify")}
               onAskAiAssist={
                 agentEnabled
                   ? () => {
-                      setDialog(null);
+                      setDialog(undefined);
                       askAbout(card, crystallizeAssistPrompt(card));
                       toastManager.add({
                         type: "info",
@@ -432,13 +280,11 @@ export function StudioPage({
                     }
                   : undefined
               }
-              onOpenChange={(next) => setDialog(next ? "crystallize" : null)}
-              open={dialog === "crystallize"}
               payload={card}
             />
           ) : null}
         </>
       ) : null}
-    </div>
+    </>
   );
 }

@@ -17,6 +17,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as DotwellKnownSplatRouteImport } from './routes/[.]well-known.$'
+import { Route as AppSplatRouteImport } from './routes/_app/$'
 import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppStudioRouteImport } from './routes/_app/studio'
 import { Route as AppUnitsRouteImport } from './routes/_app/units'
@@ -64,6 +65,11 @@ const DotwellKnownSplatRoute = DotwellKnownSplatRouteImport.update({
   id: '/.well-known/$',
   path: '/.well-known/$',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppSplatRoute = AppSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => AppRoute,
 } as any)
 const AppAdminRoute = AppAdminRouteImport.update({
   id: '/admin',
@@ -114,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/mcp': typeof McpRoute
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
+  '/$': typeof AppSplatRoute
   '/admin': typeof AppAdminRoute
   '/studio': typeof AppStudioRoute
   '/units': typeof AppUnitsRoute
@@ -131,6 +138,7 @@ export interface FileRoutesByTo {
   '/mcp': typeof McpRoute
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
+  '/$': typeof AppSplatRoute
   '/admin': typeof AppAdminRoute
   '/studio': typeof AppStudioRoute
   '/units': typeof AppUnitsRoute
@@ -150,6 +158,7 @@ export interface FileRoutesById {
   '/mcp': typeof McpRoute
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
+  '/_app/$': typeof AppSplatRoute
   '/_app/admin': typeof AppAdminRoute
   '/_app/studio': typeof AppStudioRoute
   '/_app/units': typeof AppUnitsRoute
@@ -169,6 +178,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/readyz'
     | '/.well-known/$'
+    | '/$'
     | '/admin'
     | '/studio'
     | '/units'
@@ -186,6 +196,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/readyz'
     | '/.well-known/$'
+    | '/$'
     | '/admin'
     | '/studio'
     | '/units'
@@ -204,6 +215,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/readyz'
     | '/.well-known/$'
+    | '/_app/$'
     | '/_app/admin'
     | '/_app/studio'
     | '/_app/units'
@@ -286,6 +298,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DotwellKnownSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/$': {
+      id: '/_app/$'
+      path: '/$'
+      fullPath: '/$'
+      preLoaderRoute: typeof AppSplatRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/admin': {
       id: '/_app/admin'
       path: '/admin'
@@ -346,6 +365,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppSplatRoute: typeof AppSplatRoute
   AppAdminRoute: typeof AppAdminRoute
   AppStudioRoute: typeof AppStudioRoute
   AppUnitsRoute: typeof AppUnitsRoute
@@ -354,6 +374,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppSplatRoute: AppSplatRoute,
   AppAdminRoute: AppAdminRoute,
   AppStudioRoute: AppStudioRoute,
   AppUnitsRoute: AppUnitsRoute,

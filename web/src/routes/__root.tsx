@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
 import "#/styles/app.css";
-import { EmptyPanel, ErrorBoundary, ToastProvider, TooltipProvider } from "#/ui/index";
+import { ErrorBoundary, PageNotFound, ToastProvider, TooltipProvider } from "#/ui/index";
 
 // 与 @pa/result-view theme_store.ts 同步：仅显式偏好写入 data-theme 与 colorScheme，
 // 跟随系统时清理 data-theme 并声明 light dark，既防深色首屏闪烁又不破坏 system 偏好检测。
@@ -32,8 +32,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootNotFound(): ReactElement {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-surface-primary p-6">
-      <EmptyPanel description="请求的页面不存在或已被移除。" text="页面未找到" />
+    <div className="flex min-h-svh items-center justify-center bg-surface-primary p-6">
+      <PageNotFound />
     </div>
   );
 }

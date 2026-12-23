@@ -1,19 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { EyeIcon, EyeOffIcon } from "lucide-react";
-import {
-  type FormEvent,
-  type ReactElement,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
-import { cn } from "#/lib/cn";
+import { type FormEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
 import { queryKeys } from "#/queries";
-import { Alert, AlertTitle, Avatar, Button, Form, Input } from "#/ui/index";
+import { Button, Field, FieldError, FieldLabel, Input, PasswordInput } from "#/ui/index";
+import { AuthFrame } from "./AuthFrame";
 import { resolveAuthErrorMessage } from "./auth_format";
 import { sanitizeRedirect } from "./redirect";
 
@@ -28,64 +18,21 @@ type SignInResponse = {
   url?: string;
 };
 
-function LoginFloatingField({
-  label,
-  type,
-  value,
-  onChange,
-  autoComplete,
-  inputRef,
-  required,
-  trailing,
-}: {
-  label: string;
-  type: "email" | "password" | "text";
-  value: string;
-  onChange: (value: string) => void;
-  autoComplete?: string;
-  inputRef?: RefObject<HTMLInputElement | null>;
-  required?: boolean;
-  trailing?: ReactNode;
-}): ReactElement {
-  const id = useId();
-  const [focused, setFocused] = useState(false);
-  const raised = focused || value.length > 0;
+type LoginError = { message: string; field?: "email" | "password" };
 
+/** What is missing before asking the server; the browser's own bubbles do not follow the theme. */
+function missingCredential(email: string, password: string): LoginError | null {
+  if (!email.trim()) return { field: "email", message: "请填写邮箱" };
+  if (!email.includes("@")) return { field: "email", message: "请填写有效的邮箱地址" };
+  if (!password) return { field: "password", message: "请填写密码" };
+  return null;
+}
+
+function LoginFieldError({ children }: { children: string }): ReactElement {
   return (
-    <div className="relative w-full">
-      <div
-        className={cn(
-          "flex h-13 w-full items-center rounded-lg border bg-surface-primary transition-colors",
-          focused ? "border-highlight shadow-[0_0_0_1px_var(--blue-base)]" : "border-trans-15",
-        )}
-      >
-        <Input
-          autoComplete={autoComplete}
-          className="h-full min-w-0 flex-1 bg-transparent px-4 text-base text-primary outline-none"
-          id={id}
-          onBlur={() => setFocused(false)}
-          onChange={(event) => onChange(event.target.value)}
-          onFocus={() => setFocused(true)}
-          ref={inputRef}
-          required={required}
-          type={type}
-          unstyled
-          value={value}
-        />
-        {trailing}
-      </div>
-      <label
-        className={cn(
-          "pointer-events-none absolute left-3 bg-surface-primary px-1.5 transition-all",
-          raised
-            ? cn("top-0 -translate-y-1/2 text-2xs", focused ? "text-highlight" : "text-secondary")
-            : "top-1/2 -translate-y-1/2 text-base text-secondary",
-        )}
-        htmlFor={id}
-      >
-        {label}
-      </label>
-    </div>
+    <FieldError match role="alert">
+      {children}
+    </FieldError>
   );
 }
 
@@ -93,10 +40,11 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
   const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoginError | null>(null);
   const [pending, setPending] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const errorId = useId();
 
   useEffect(() => {
     emailRef.current?.focus();
@@ -105,6 +53,12 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (pending) return;
+    const missing = missingCredential(email, password);
+    if (missing) {
+      setError(missing);
+      (missing.field === "email" ? emailRef : passwordRef).current?.focus();
+      return;
+    }
     setPending(true);
     setError(null);
 
@@ -127,7 +81,9 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
 
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
-        setError(resolveAuthErrorMessage(body, "登录失败，请检查邮箱与密码。", response.status));
+        setError({
+          message: resolveAuthErrorMessage(body, "登录失败，请检查邮箱与密码", response.status),
+        });
         setPending(false);
         return;
       }
@@ -151,75 +107,62 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
         window.location.assign(target);
       }
     } catch (caught) {
-      setError(parseAppErrorPayload(caught)?.message ?? "登录失败，请检查网络连接后重试。");
+      setError({
+        message: parseAppErrorPayload(caught)?.message ?? "登录失败，请检查网络连接后重试",
+      });
       setPending(false);
     }
   }
 
   return (
-    <main className="flex min-h-svh w-full flex-col items-center justify-center bg-app-background px-6 py-10">
-      <section
-        aria-labelledby="login-heading"
-        className="w-full max-w-[400px] rounded-xl border border-trans-10 bg-surface-primary p-8 shadow-login"
-      >
-        <Avatar aria-hidden="true" className="mb-6" size="lg" tone="ink">
-          PA
-        </Avatar>
-        <h1 className="mb-2 text-2xl leading-9 font-medium text-primary" id="login-heading">
-          欢迎
-        </h1>
-        <p className="mb-6 text-xs leading-5 text-secondary">登录 PA 人员分析工作区以继续。</p>
-
-        <Form className="flex w-full flex-col gap-4" onSubmit={handleSubmit}>
-          <LoginFloatingField
+    <AuthFrame title="登录 PA 人员分析">
+      <form className="mt-8 flex flex-col gap-3" noValidate onSubmit={handleSubmit}>
+        <Field>
+          <FieldLabel>邮箱</FieldLabel>
+          <Input
+            aria-describedby={error && !error.field ? errorId : undefined}
+            aria-invalid={error?.field === "email" || undefined}
+            autoCapitalize="none"
             autoComplete="username"
-            inputRef={emailRef}
-            label="邮箱"
-            onChange={setEmail}
-            required
+            onChange={(event) => {
+              setEmail(event.target.value);
+              setError(null);
+            }}
+            ref={emailRef}
             type="email"
             value={email}
           />
-          <LoginFloatingField
+          {error?.field === "email" ? <LoginFieldError>{error.message}</LoginFieldError> : null}
+        </Field>
+        <Field className="relative">
+          <FieldLabel>密码</FieldLabel>
+          <PasswordInput
+            aria-describedby={error && !error.field ? errorId : undefined}
+            aria-invalid={error?.field === "password" || undefined}
             autoComplete="current-password"
-            label="密码"
-            onChange={setPassword}
-            required
-            trailing={
-              <button
-                aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                aria-pressed={showPassword}
-                className="pa-focus flex size-13 shrink-0 cursor-pointer items-center justify-center rounded-r-[7px] text-secondary transition-colors hover:text-primary"
-                onClick={() => setShowPassword((visible) => !visible)}
-                type="button"
-              >
-                {showPassword ? (
-                  <EyeOffIcon aria-hidden="true" className="size-5" />
-                ) : (
-                  <EyeIcon aria-hidden="true" className="size-5" />
-                )}
-              </button>
-            }
-            type={showPassword ? "text" : "password"}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              setError(null);
+            }}
+            ref={passwordRef}
             value={password}
           />
-
-          {error ? (
-            <Alert variant="error">
-              <AlertTitle>{error}</AlertTitle>
-            </Alert>
-          ) : null}
-
-          <Button
-            className="mt-2 h-13 w-full rounded-lg text-base font-normal"
-            loading={pending}
-            type="submit"
-            variant="primary"
-          >
-            登录
-          </Button>
-        </Form>
-      </section>
-    </main>
+          {error?.field === "password" ? <LoginFieldError>{error.message}</LoginFieldError> : null}
+        </Field>
+        {error && !error.field ? (
+          <p className="text-negative text-xs leading-5" id={errorId} role="alert">
+            {error.message}
+          </p>
+        ) : null}
+        <Button
+          className="mt-3 h-11 w-full text-sm md:h-11"
+          loading={pending}
+          type="submit"
+          variant="primary"
+        >
+          登录
+        </Button>
+      </form>
+    </AuthFrame>
   );
 }

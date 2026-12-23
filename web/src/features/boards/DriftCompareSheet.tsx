@@ -1,14 +1,12 @@
-import type { BoardTileView } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { errorText } from "#/lib/errors";
 import { tileDriftQueryOptions, useUpgradeTileMutation } from "#/queries";
 import { DriftInspector } from "#/shared/DriftInspector";
 import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeActions";
+import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Alert,
-  AlertTitle,
+  Hint,
   Sheet,
   SheetDescription,
   SheetHeader,
@@ -18,9 +16,7 @@ import {
   toastManager,
   toastMutationFailure,
 } from "#/ui/index";
-import { COPY_ON_UPGRADE } from "./board_model";
-
-type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
+import { UPGRADE_CONSEQUENCE, type ViewTile } from "./board_model";
 
 /**
  * Pinned and latest runs of one tile side by side, as per-cell deltas. The board's owner may
@@ -33,7 +29,7 @@ export function DriftCompareSheet({
   onClose,
 }: {
   boardId: string;
-  tile: ArtifactTile | null;
+  tile: ViewTile | null;
   canUpgrade: boolean;
   onClose: () => void;
 }): ReactElement {
@@ -44,11 +40,9 @@ export function DriftCompareSheet({
           <SheetTitle>版本对比</SheetTitle>
           <SheetDescription>{tile?.artifact.title}</SheetDescription>
         </SheetHeader>
-        <SheetPanel className="flex flex-col gap-5">
-          {tile ? (
-            <DriftBody boardId={boardId} canUpgrade={canUpgrade} onDone={onClose} tile={tile} />
-          ) : null}
-        </SheetPanel>
+        {tile ? (
+          <DriftBody boardId={boardId} canUpgrade={canUpgrade} onDone={onClose} tile={tile} />
+        ) : null}
       </SheetPopup>
     </Sheet>
   );
@@ -61,14 +55,15 @@ function DriftBody({
   onDone,
 }: {
   boardId: string;
-  tile: ArtifactTile;
+  tile: ViewTile;
   canUpgrade: boolean;
   onDone: () => void;
 }): ReactElement {
   const comparison = useQuery(tileDriftQueryOptions(boardId, tile.id));
   const upgrade = useUpgradeTileMutation();
-  const error = errorText(comparison.error);
-  const data = comparison.data;
+  const { data, error } = comparison;
+  // What can no longer be replayed has nothing to compare, and an upgrade is the way out of that.
+  const drift = data?.drift ?? tile.artifact.drift;
 
   function runUpgrade(target: UpgradeTarget): void {
     upgrade.mutate(
@@ -77,8 +72,8 @@ function DriftBody({
         onSuccess: ({ copied }) => {
           toastManager.add({
             type: "success",
-            title: `已升级视图《${tile.artifact.title}》`,
-            ...(copied && { description: "已复制为独立副本后升级，原视图不受影响。" }),
+            title: `已升级「${tile.artifact.title}」`,
+            ...(copied && { description: "已先复制一份再升级，原视图不变。" }),
           });
           onDone();
         },
@@ -87,28 +82,34 @@ function DriftBody({
     );
   }
 
-  if (error) {
+  if (!data && !error)
     return (
-      <Alert variant="error">
-        <AlertTitle>{error}</AlertTitle>
-      </Alert>
+      <SheetPanel>
+        <LoadingMark className="py-16" />
+      </SheetPanel>
     );
-  }
-  if (!data) return <LoadingMark className="py-16" />;
 
   return (
     <>
-      <DriftInspector comparison={data.comparison} diff={data.diff} drift={data.drift} />
-      {canUpgrade ? (
-        <DriftUpgradeActions
-          drift={data.drift}
-          note={COPY_ON_UPGRADE}
-          onUpgrade={runUpgrade}
-          pending={upgrade.isPending ? upgrade.variables.target : null}
-        />
-      ) : (
-        <p className="text-secondary text-2xs">只有看板所有者可以升级锁定版本。</p>
-      )}
+      <SheetPanel>
+        {data ? (
+          <DriftInspector comparison={data.comparison} diff={data.diff} drift={drift} />
+        ) : (
+          <LoadFailure error={error} retry={() => void comparison.refetch()} />
+        )}
+      </SheetPanel>
+      <footer className="shrink-0 border-trans-10 border-t-0.5 px-6 py-3 empty:hidden">
+        {canUpgrade ? (
+          <DriftUpgradeActions
+            drift={drift}
+            note={UPGRADE_CONSEQUENCE}
+            onUpgrade={runUpgrade}
+            pending={upgrade.isPending ? upgrade.variables.target : null}
+          />
+        ) : (
+          <Hint>只有看板的创建者可以升级。</Hint>
+        )}
+      </footer>
     </>
   );
 }

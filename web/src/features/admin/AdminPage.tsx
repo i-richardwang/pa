@@ -3,14 +3,11 @@ import type { GrantableSensitivity } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
 import { useMemo, type ReactElement, useCallback } from "react";
-import { errorText } from "#/lib/errors";
 import { governanceQueryOptions, orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
 import {
-  Alert,
-  AlertTitle,
+  Button,
   EmptyPanel,
   ListPageBody,
-  ListScrollBody,
   TextTab,
   TextTabs,
   TextTabsList,
@@ -24,9 +21,9 @@ import { UsersPanel } from "./UsersPanel";
 
 export const ADMIN_TABS = [
   { value: "users", label: "成员与权限" },
-  { value: "governance", label: "治理与发布" },
+  { value: "governance", label: "数据与发布" },
   { value: "terms", label: "业务术语" },
-  { value: "audit", label: "审计与用量" },
+  { value: "audit", label: "使用记录" },
 ] as const;
 
 export type AdminTab = (typeof ADMIN_TABS)[number]["value"];
@@ -38,11 +35,13 @@ export function isAdminTab(value: unknown): value is AdminTab {
 type AdminPageProps = {
   tab: AdminTab;
   onTabChange: (tab: AdminTab) => void;
+  /** Where someone without the rights to this page goes instead. */
+  onLeave: () => void;
 };
 
 const NO_SENSITIVITIES: readonly GrantableSensitivity[] = [];
 
-export function AdminPage({ tab, onTabChange }: AdminPageProps): ReactElement {
+export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactElement {
   const sessionQuery = useQuery(sessionQueryOptions);
   const principal = sessionQuery.data?.principal ?? null;
   const isAdmin = principal?.role === "admin";
@@ -97,6 +96,11 @@ export function AdminPage({ tab, onTabChange }: AdminPageProps): ReactElement {
     return (
       <ListPageBody className="justify-center">
         <EmptyPanel
+          action={
+            <Button onClick={onLeave} variant="primary">
+              返回看板
+            </Button>
+          }
           description="如需访问，请联系管理员开通权限。"
           icon={<ShieldAlertIcon />}
           text="仅管理员可访问系统管理"
@@ -105,34 +109,30 @@ export function AdminPage({ tab, onTabChange }: AdminPageProps): ReactElement {
     );
   }
 
-  const contextError = errorText(directoryQuery.error) ?? errorText(governanceQuery.error);
-
   return (
     <ListPageBody>
-      <ListScrollBody className="pt-4">
-        <div className="outline-none" {...panelProps}>
-          {contextError && tab === "users" ? (
-            <Alert className="mb-4" variant="error">
-              <AlertTitle>{contextError}</AlertTitle>
-            </Alert>
-          ) : null}
-
-          {tab === "users" ? (
-            <UsersPanel
-              authEnabled={sessionQuery.data?.authEnabled ?? false}
-              currentPrincipal={principal}
-              directory={directoryQuery.data}
-              sensitivities={governanceQuery.data?.grantable_sensitivities ?? NO_SENSITIVITIES}
-            />
-          ) : tab === "governance" ? (
-            <GovernancePanel />
-          ) : tab === "terms" ? (
-            <TermsAdminPanel />
-          ) : (
-            <AuditUsagePanel />
-          )}
-        </div>
-      </ListScrollBody>
+      <div className="flex min-h-0 flex-1 flex-col outline-none" {...panelProps}>
+        {tab === "users" ? (
+          <UsersPanel
+            authEnabled={sessionQuery.data?.authEnabled ?? false}
+            currentPrincipal={principal}
+            directory={{
+              data: directoryQuery.data,
+              isLoading: directoryQuery.isFetching,
+              error: directoryQuery.error,
+              retry: () => void directoryQuery.refetch(),
+            }}
+            grantsQuery={governanceQuery}
+            sensitivities={governanceQuery.data?.grantable_sensitivities ?? NO_SENSITIVITIES}
+          />
+        ) : tab === "governance" ? (
+          <GovernancePanel />
+        ) : tab === "terms" ? (
+          <TermsAdminPanel />
+        ) : (
+          <AuditUsagePanel />
+        )}
+      </div>
     </ListPageBody>
   );
 }

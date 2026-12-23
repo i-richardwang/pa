@@ -136,6 +136,7 @@ describe("卡片请求的取消与取代", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
   let LiveCard: typeof import("#/shared/LiveCard").LiveCard;
+  let ShellChrome: typeof import("../../../tests/shell_chrome").ShellChrome;
   let StudioPage: typeof import("./StudioPage").StudioPage;
   let AgentCopilotProvider: typeof import("#/shared/agent/copilot_context").AgentCopilotProvider;
 
@@ -218,6 +219,7 @@ describe("卡片请求的取消与取代", () => {
     dom = installHappyDom();
     rtl = await import("@testing-library/react/pure");
     ({ LiveCard } = await import("#/shared/LiveCard"));
+    ({ ShellChrome } = await import("../../../tests/shell_chrome"));
     ({ StudioPage } = await import("./StudioPage"));
     ({ AgentCopilotProvider } = await import("#/shared/agent/copilot_context"));
   });
@@ -351,7 +353,9 @@ describe("卡片请求的取消与取代", () => {
       address = search;
       return (
         <AgentCopilotProvider enabled={false}>
-          <StudioPage onNavigate={() => {}} onSearchChange={setSearch} search={search} />
+          <ShellChrome>
+            <StudioPage onNavigate={() => {}} onSearchChange={setSearch} search={search} />
+          </ShellChrome>
         </AgentCopilotProvider>
       );
     }
@@ -361,14 +365,15 @@ describe("卡片请求的取消与取代", () => {
         rtl.render(strict ? <React.StrictMode>{page}</React.StrictMode> : page),
       );
       expect(requests.length).toBeGreaterThan(0);
-      const title = () => view.queryByRole("heading", { name: /^卡片 / })?.textContent;
+      const title = () => view.queryByRole("heading", { level: 1, name: /^卡片 / })?.textContent;
       const launch = async (id: string) => {
+        await press("指标目录");
         const [button] = await view.findAllByRole("button", { name: new RegExp(`官方 ${id}`) });
         await rtl.act(async () => {
           rtl.fireEvent.click(button!);
         });
       };
-      const press = (name: string) =>
+      const press = (name: string): Promise<void> =>
         rtl.act(async () => {
           rtl.fireEvent.click(view.getByRole("button", { name }));
         });

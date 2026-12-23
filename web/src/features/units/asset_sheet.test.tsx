@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { installHappyDom } from "../../../tests/happy_dom";
 import type { AgentCopilot } from "#/shared/agent/copilot_context";
-import type { UnitsNavigation } from "./units_model";
+import type { AssetPage, UnitsNavigation } from "./units_model";
 
 const TITLES: Record<string, string> = {
   headcount: "在职人数",
@@ -20,12 +20,35 @@ const VIEW = {
   metrics: [
     { unit_id: "turnover", version: "1" },
     { unit_id: "headcount", version: "1" },
+    { unit_id: "unseen_metric", version: "1" },
   ],
 } as OfficialViewSummary;
 
+const ORG_HEALTH: AssetPage = { kind: "view", id: VIEW.id, title: VIEW.title };
+const TURNOVER: AssetPage = { kind: "metric", id: "turnover", title: "离职率" };
+
 const inspect = (id: string) => ({
   metric: { id, version: "1", title: TITLES[id], params: [], node_ids: [] },
-  caliber: { headline: TITLES[id], sections: [] },
+  caliber: {
+    headline: TITLES[id],
+    metrics: [
+      {
+        key: id,
+        title: TITLES[id],
+        formula: UPSTREAM[id]?.map((ref) => `「${TITLES[ref]}」`).join(" ÷ ") ?? "员工人数",
+        refs: (UPSTREAM[id] ?? []).map((ref) => ({
+          unit_id: ref,
+          title: TITLES[ref],
+          summary: "员工人数",
+        })),
+      },
+    ],
+    scope: ["全公司"],
+    filters: [],
+    time_and_org: "观察时点 2026-11",
+    notices: ["样本不足时隐藏"],
+    watermarks: [{ source: "人员月快照", through: "2026-11" }],
+  },
   assertions: [],
   changes: [],
   sources: ["staff"],
@@ -41,62 +64,54 @@ const inspect = (id: string) => ({
   boards: [],
 });
 
-describe("指标详情抽屉", () => {
+describe("字典详情抽屉", () => {
   const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
-  const originals = new Map<string, Record<string, unknown>>();
+  let original: Record<string, unknown>;
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
-  let MetricDetails: typeof import("./AssetDetails").MetricDetails;
+  let AssetSheet: typeof import("./AssetSheet").AssetSheet;
   let agent: typeof import("#/shared/agent/copilot_context");
   let copilot: AgentCopilot;
 
   beforeAll(async () => {
-    for (const path of [studioFnPath, "@pa/result-view"])
-      originals.set(path, { ...(await import(path)) });
+    original = { ...(await import(studioFnPath)) };
     mock.module(studioFnPath, () => ({
-      ...originals.get(studioFnPath),
+      ...original,
+      listOfficialViewsFn: async () => [VIEW],
       inspectMetricFn: async ({ data }: { data: { unit_id: string } }) => inspect(data.unit_id),
       listCertifiedUnitsFn: async () =>
         Object.entries(TITLES).map(([id, title]) => ({ id, title })),
-      listSourcesFn: async () => ({ sources: [{ id: "staff", title: "人员月快照" }] }),
-    }));
-    // The caliber text is covered in its own package.
-    mock.module("@pa/result-view", () => ({
-      ...originals.get("@pa/result-view"),
-      ReaderCaliber: () => null,
+      listSourcesFn: async () => ({
+        sources: [{ id: "staff", title: "人员月快照", columns: [], dimensions: [] }],
+      }),
     }));
     teardown = installHappyDom();
     rtl = await import("@testing-library/react/pure");
-    ({ MetricDetails } = await import("./AssetDetails"));
+    ({ AssetSheet } = await import("./AssetSheet"));
     agent = await import("#/shared/agent/copilot_context");
   });
 
   afterEach(() => rtl.cleanup());
 
   afterAll(async () => {
-    for (const [path, exports] of originals) mock.module(path, () => exports);
+    mock.module(studioFnPath, () => original);
     await teardown();
   });
 
-  function Details({ id, view }: { id: string; view?: OfficialViewSummary }) {
+  function Details({ root }: { root: AssetPage }) {
     copilot = agent.useAgentCopilot();
     const [open, setOpen] = useState(true);
     return open ? (
-      <MetricDetails
-        close={() => setOpen(false)}
-        id={id}
-        navigation={{} as UnitsNavigation}
-        view={view}
-      />
+      <AssetSheet close={() => setOpen(false)} navigation={{} as UnitsNavigation} root={root} />
     ) : null;
   }
-  async function openDetails(id: string, view?: OfficialViewSummary) {
+  async function openDetails(root: AssetPage) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await rtl.act(async () =>
       rtl.render(
         <QueryClientProvider client={client}>
           <agent.AgentCopilotProvider enabled>
-            <Details id={id} view={view} />
+            <Details root={root} />
           </agent.AgentCopilotProvider>
         </QueryClientProvider>,
       ),
@@ -116,37 +131,62 @@ describe("指标详情抽屉", () => {
     };
   }
 
-  test("从官方视图点到视图之外的指标时改用该指标的标题，并能返回视图", async () => {
-    const { page, graph, heading, click } = await openDetails("turnover", VIEW);
+  test("从官方视图翻到指标、再沿上下游翻下去，每页用自己的标题并能逐级退回", async () => {
+    const { page, graph, heading, click } = await openDetails(ORG_HEALTH);
     expect(heading()).toBe("组织健康度");
     expect(page.getByText("规模与流动")).toBeTruthy();
+    expect(page.queryByRole("button", { name: /^返回/ })).toBeNull();
 
-    await click(graph().getByRole("button", { name: "离职人数" }));
-    expect(heading()).toBe("离职人数");
+    await click(page.getByRole("button", { name: "离职率" }));
+    expect(heading()).toBe("离职率");
+    expect(document.activeElement?.textContent).toBe("离职率");
     expect(page.queryByText("规模与流动")).toBeNull();
 
-    await click(page.getByRole("button", { name: "返回官方视图「组织健康度」" }));
-    expect(heading()).toBe("组织健康度");
-
-    // A metric of the same view keeps the view's framing and moves its selected tab.
-    await click(graph().getByRole("button", { name: "在职人数" }));
-    expect(heading()).toBe("组织健康度");
-    expect(page.queryByRole("button", { name: /^返回/ })).toBeNull();
-    const [tab] = page.getAllByRole("button", { name: "在职人数" });
-    expect(tab!.getAttribute("aria-pressed")).toBe("true");
-  });
-
-  test("直接打开的指标可沿血缘逐级走下去再退回", async () => {
-    const { page, graph, heading, click } = await openDetails("turnover");
     await click(graph().getByRole("button", { name: "离职人数" }));
     expect(heading()).toBe("离职人数");
-    await click(page.getByRole("button", { name: "返回上一指标" }));
+    await click(page.getByRole("button", { name: "返回「离职率」" }));
+    expect(heading()).toBe("离职率");
+    await click(page.getByRole("button", { name: "返回「组织健康度」" }));
+    expect(heading()).toBe("组织健康度");
+  });
+
+  test("新的一页从头读起，返回的页停在离开时的位置", async () => {
+    const { page, graph, click } = await openDetails(TURNOVER);
+    const scroller = () => document.querySelector("[data-slot=scroll-area-viewport]")!;
+    scroller().scrollTop = 120;
+    await click(graph().getByRole("button", { name: "离职人数" }));
+    expect(scroller().scrollTop).toBe(0);
+    await click(page.getByRole("button", { name: "返回「离职率」" }));
+    expect(scroller().scrollTop).toBe(120);
+  });
+
+  test("翻回已经看过的页时退到那一页，不把路径越走越长", async () => {
+    const { page, graph, heading, click } = await openDetails(TURNOVER);
+    await click(graph().getByRole("button", { name: "离职人数" }));
+    await click(graph().getByRole("button", { name: "离职率" }));
     expect(heading()).toBe("离职率");
     expect(page.queryByRole("button", { name: /^返回/ })).toBeNull();
   });
 
+  test("看不到的指标只说明看不到，不露出标识也不能点；内容不存在时不留空白页", async () => {
+    const { page } = await openDetails(ORG_HEALTH);
+    expect(page.getByText("已不可见的指标").closest("button")).toBeNull();
+    expect(page.queryByText("unseen_metric")).toBeNull();
+    rtl.cleanup();
+
+    const gone = await openDetails({ kind: "view", id: "gone", title: "已下线的视图" });
+    expect(gone.page.getByText("找不到这项内容")).toBeTruthy();
+  });
+
+  test("公式里引用的指标可以直接打开", async () => {
+    const { page, heading, click } = await openDetails(TURNOVER);
+    const formula = page.getByText("计算方式").closest("section")!;
+    await click(rtl.within(formula).getByRole("button", { name: "在职人数" }));
+    expect(heading()).toBe("在职人数");
+  });
+
   test("换到另一指标的血缘图后，上一张图里悬停的节点不再高亮", async () => {
-    const { graph, click } = await openDetails("turnover");
+    const { graph, click } = await openDetails(TURNOVER);
     const dimmed = () => document.querySelectorAll("foreignObject button.opacity-40").length;
     const leavers = graph().getByRole("button", { name: "离职人数" });
     await rtl.act(async () => {
@@ -157,14 +197,14 @@ describe("指标详情抽屉", () => {
     expect(dimmed()).toBe(0);
   });
 
-  test("向 AI 提问把当前指标作为引用交给副驾并收起抽屉，按钮与快捷键一致", async () => {
+  test("向 AI 提问把当前指标作为引用交给 AI 助手并收起抽屉，按钮与快捷键一致", async () => {
     const asking = [
       (page: Awaited<ReturnType<typeof openDetails>>) =>
         page.click(page.page.getByRole("button", { name: "向 AI 提问" })),
       () => rtl.act(async () => copilot.toggleCopilot()),
     ];
     for (const ask of asking) {
-      const details = await openDetails("turnover");
+      const details = await openDetails(TURNOVER);
       await details.click(details.graph().getByRole("button", { name: "离职人数" }));
       expect(copilot.page).toMatchObject({ label: "指标「离职人数」", unit_id: "leavers" });
       await ask(details);

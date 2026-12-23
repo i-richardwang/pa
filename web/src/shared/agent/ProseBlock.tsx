@@ -1,11 +1,17 @@
 import type { BriefBlock, VerifiedNumberSpan } from "@pa/server/console-protocol";
 import type { ReactElement, ReactNode } from "react";
-import { cn } from "#/lib/cn";
-import { TextMarkdown, type TextMark, Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/index";
+import {
+  Explained,
+  TextMarkdown,
+  type TextMark,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
+} from "#/ui/index";
 import { EvidenceBadge } from "./EvidenceBadge";
 import { describeCell, useEvidenceLink } from "./evidence_link";
 
-const UNVERIFIED = "该数值未在当前证据表投影中直接命中，请以卡片为准";
+const UNVERIFIED = "这个数字没有在引用的卡片里直接找到，请以卡片为准";
 
 function VerifiedNumber({
   number: { evidence_id, cell },
@@ -24,7 +30,7 @@ function VerifiedNumber({
         render={
           <button
             aria-description={`已与证据 ${evidence_id} 核对`}
-            className="pa-focus cursor-pointer rounded-sm underline decoration-positive/40 decoration-1 underline-offset-4 hover:bg-positive/8 hover:decoration-positive"
+            className="pa-focus cursor-pointer rounded-sm underline decoration-1 decoration-trans-10 underline-offset-[5px] transition-colors hover:bg-blue-weaker hover:text-blue-strong hover:decoration-transparent"
             data-number="verified"
             onBlur={() => hover(undefined)}
             onClick={(event) => reveal(ref, event.currentTarget)}
@@ -44,31 +50,21 @@ function VerifiedNumber({
 
 function UnverifiedNumber({ children }: { children: ReactNode }): ReactElement {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            aria-description={UNVERIFIED}
-            className="pa-focus cursor-help rounded-sm underline decoration-dotted decoration-trans-25 underline-offset-4"
-            data-number="unverified"
-            type="button"
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipPopup>{UNVERIFIED}</TooltipPopup>
-    </Tooltip>
+    <Explained
+      className="decoration-yellow-base underline-offset-[5px]"
+      data-number="unverified"
+      reason={UNVERIFIED}
+    >
+      {children}
+    </Explained>
   );
 }
 
 /** A paragraph of the brief, each figure and citation in it tied to the card it came from. */
 export function ProseBlock({
   block: { markdown, citations, numbers },
-  className,
 }: {
   block: Extract<BriefBlock, { kind: "prose" }>;
-  className?: string;
 }): ReactElement {
   const marks: TextMark[] = [
     ...numbers.map((number) => ({
@@ -87,12 +83,5 @@ export function ProseBlock({
       render: () => <EvidenceBadge evidenceId={evidence_id} />,
     })),
   ];
-  return (
-    <TextMarkdown
-      allowExternalLinks={false}
-      className={cn("text-xs leading-6", className)}
-      marks={marks}
-      md={markdown}
-    />
-  );
+  return <TextMarkdown byModel className="text-sm leading-6" marks={marks} md={markdown} />;
 }

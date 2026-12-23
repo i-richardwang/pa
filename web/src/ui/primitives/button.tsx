@@ -53,11 +53,11 @@ export const buttonVariants = cva(
           PLAIN_DISABLED,
         ),
         "tertiary-subtle": cn(
-          "text-secondary hover:bg-trans-5 active:bg-trans-5 data-popup-open:bg-trans-5 md:hover:text-primary",
+          "text-secondary hover:bg-trans-5 active:bg-trans-5 data-popup-open:bg-trans-5 md:not-data-loading:hover:text-primary *:data-[slot=loading-mark]:text-secondary",
           PLAIN_DISABLED,
         ),
         "tertiary-more-subtle": cn(
-          "text-tertiary data-popup-open:bg-trans-5 md:hover:bg-trans-5 md:hover:text-primary md:active:bg-trans-10",
+          "text-tertiary data-popup-open:bg-trans-5 md:hover:bg-trans-5 md:not-data-loading:hover:text-primary md:active:bg-trans-10 *:data-[slot=loading-mark]:text-tertiary",
           PLAIN_DISABLED,
         ),
         "primary-destructive": cn(

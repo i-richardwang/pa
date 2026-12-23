@@ -1,0 +1,105 @@
+import { useQuery } from "@tanstack/react-query";
+import { PlayIcon, SparklesIcon } from "lucide-react";
+import { type ReactElement, useState } from "react";
+import { officialViewsQueryOptions } from "#/queries";
+import { useAgentCopilot } from "#/shared/agent/copilot_context";
+import { filterOfficialViews } from "#/shared/catalog";
+import {
+  MenuItem,
+  RowMenu,
+  Table,
+  TableBody,
+  TableHead,
+  TableHeader,
+  TableRow,
+  ControlCell,
+} from "#/ui/index";
+import { AssetSheet } from "./AssetSheet";
+import {
+  DomainCell,
+  DomainHead,
+  ListTab,
+  NameHead,
+  AssetRow,
+  type TabFrame,
+  TextCell,
+  useDomainFilter,
+  WIDE_ONLY,
+} from "./list_kit";
+import type { AssetPage, UnitsNavigation } from "./units_model";
+
+export function ViewsTab({
+  frame,
+  navigation,
+}: {
+  frame: TabFrame;
+  navigation: UnitsNavigation;
+}): ReactElement {
+  const views = useQuery(officialViewsQueryOptions);
+  const copilot = useAgentCopilot();
+  const [page, setPage] = useState<AssetPage>();
+  const domain = useDomainFilter(views.data);
+  const rows = filterOfficialViews(domain.within(views.data ?? []), frame.keyword);
+
+  return (
+    <>
+      <ListTab
+        filter={domain.control}
+        frame={frame}
+        narrowing={domain.narrowing}
+        noun="官方视图"
+        query={views}
+        shown={rows.length}
+        total={views.data?.length ?? 0}
+      >
+        <Table>
+          <TableHeader className="max-sm:hidden">
+            <TableRow>
+              <NameHead>视图</NameHead>
+              <TableHead className={WIDE_ONLY}>包含指标</TableHead>
+              <DomainHead />
+              <TableHead className="p-0" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((view) => {
+              const mention = { kind: "view", id: view.id, title: view.title } as const;
+              return (
+                <AssetRow
+                  description={view.description}
+                  key={view.id}
+                  onOpen={() => setPage(mention)}
+                  title={view.title}
+                >
+                  <TextCell className={WIDE_ONLY}>{view.metrics.length} 项</TextCell>
+                  <DomainCell domain={view.domain} />
+                  <ControlCell>
+                    <RowMenu label={`视图操作：${view.title}`}>
+                      <MenuItem onClick={() => navigation.runView(view.id)}>
+                        <PlayIcon aria-hidden="true" />
+                        打开视图
+                      </MenuItem>
+                      {copilot.enabled ? (
+                        <MenuItem
+                          onClick={() => {
+                            copilot.addMention(mention);
+                            copilot.openCopilot();
+                          }}
+                        >
+                          <SparklesIcon aria-hidden="true" />向 AI 提问
+                        </MenuItem>
+                      ) : null}
+                    </RowMenu>
+                  </ControlCell>
+                </AssetRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </ListTab>
+      {page ? (
+        <AssetSheet close={() => setPage(undefined)} navigation={navigation} root={page} />
+      ) : null}
+    </>
+  );
+}

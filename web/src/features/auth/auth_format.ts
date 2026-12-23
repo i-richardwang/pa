@@ -10,17 +10,31 @@ const OAUTH_SCOPE_TITLES: Record<string, string> = {
   email: "读取邮箱地址",
 };
 
-const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
 export function describeOAuthScope(scope: string): string {
   return OAUTH_SCOPE_TITLES[scope] ?? scope;
+}
+
+const ACCOUNT_CLAIM_TITLES: Record<string, string> = {
+  name: "姓名",
+  email: "邮箱",
+  picture: "头像",
+};
+
+export function describeAccountClaims(claims: readonly string[]): string {
+  return `读取账号信息：${claims.map((claim) => ACCOUNT_CLAIM_TITLES[claim] ?? claim).join("、")}`;
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Whom the answer goes to: the host for a web address, otherwise the app scheme as well. A loopback
+ * address says little by itself, so it is named for what it is.
+ */
+export function describeRedirectTarget(redirectUri: string): string {
+  if (!URL.canParse(redirectUri)) return redirectUri;
+  const { protocol, host, hostname } = new URL(redirectUri);
+  if (LOOPBACK_HOSTS.has(hostname)) return `这台电脑上的程序（${host}）`;
+  return /^https?:$/.test(protocol) ? host : `${protocol}//${host}`;
 }
 
 type ParsedOAuthConsentParams = {
@@ -67,13 +81,6 @@ export function parseOAuthConsentParams(searchStr: string): ParsedOAuthConsentPa
   };
 }
 
-export function formatDateTime(iso: string | null | undefined, emptyLabel = "—"): string {
-  if (!iso) return emptyLabel;
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return emptyLabel;
-  return DATE_TIME_FORMATTER.format(parsed);
-}
-
 type OrgScopeSummary =
   | { kind: "all"; label: string }
   | { kind: "empty"; label: string }
@@ -84,7 +91,7 @@ export function summarizeOrgScope(
   directory?: KernelOrgDirectoryView,
 ): OrgScopeSummary {
   if (scope.kind === "all") {
-    return { kind: "all", label: "全公司" };
+    return { kind: "all", label: "全部组织" };
   }
   const organizations = scope.organizations ?? [];
   const departmentNameById = new Map(
@@ -94,7 +101,7 @@ export function summarizeOrgScope(
     (deptId) => departmentNameById.get(deptId) ?? deptId,
   );
   if (organizations.length === 0 && departments.length === 0) {
-    return { kind: "empty", label: "未授权（暂无可查组织范围，请联系管理员开通）" };
+    return { kind: "empty", label: "未开通，请联系管理员" };
   }
   return { kind: "scoped", organizations, departments };
 }
@@ -116,5 +123,7 @@ export function resolveAuthErrorMessage(
     if (mapped) return mapped;
   }
   if (status === 429) return authStatusMessage(429) ?? fallbackMessage;
+  // What the fallback asks to correct is not what went wrong.
+  if (status !== undefined && status >= 500) return "服务暂时不可用，请稍后重试";
   return fallbackMessage;
 }

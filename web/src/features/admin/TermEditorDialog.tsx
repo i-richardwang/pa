@@ -1,6 +1,6 @@
 import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
+import { type FormEvent, type ReactElement, type ReactNode, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import {
   certifiedUnitsQueryOptions,
@@ -24,14 +24,23 @@ import {
   DialogPopup,
   DialogTitle,
   Field,
+  FieldError,
   FieldLabel,
   Form,
+  FormError,
   Input,
   ScrollArea,
+  SearchInput,
+  SheetSection,
   Textarea,
   toastManager,
 } from "#/ui/index";
-import { filterTermMemberOptions, formatTermAliases, parseTermAliases } from "./term_helpers";
+import {
+  filterTermMemberOptions,
+  formatTermAliases,
+  linkedFirst,
+  parseTermAliases,
+} from "./term_helpers";
 
 type TermEditorDialogProps = {
   open: boolean;
@@ -67,13 +76,12 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
     [selectedMembers, editing],
   );
   const filteredOptions = useMemo(
-    () => filterTermMemberOptions(options, memberSearch),
-    [options, memberSearch],
+    () => filterTermMemberOptions(linkedFirst(options, editing?.members ?? []), memberSearch),
+    [options, editing, memberSearch],
   );
 
   const aliases = useMemo(() => parseTermAliases(aliasesText), [aliasesText]);
   const pending = createMutation.isPending || updateMutation.isPending;
-  const canSubmit = Boolean(name.trim() && definition.trim() && offlineMembers.length === 0);
 
   function toggleMember(memberId: string, checked: boolean): void {
     setSelectedMembers((current) =>
@@ -87,7 +95,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!canSubmit || pending) return;
+    if (pending || offlineMembers.length > 0) return;
     const fields = {
       name: name.trim(),
       definition: definition.trim(),
@@ -98,16 +106,14 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
     try {
       const saved = editing
         ? await updateMutation.mutateAsync({ id: editing.id, patch: fields })
-        : await createMutation.mutateAsync({
-            ...fields,
-          });
+        : await createMutation.mutateAsync(fields);
       toastManager.add({
         type: "success",
         title: editing ? `已更新术语「${saved.name}」` : `已创建术语「${saved.name}」`,
       });
       onOpenChange(false);
     } catch {
-      // The inline alert renders the mutation error.
+      // The form shows why it was turned down.
     }
   }
 
@@ -115,163 +121,181 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-lg">
+      <DialogPopup className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{editing ? `编辑术语：「${editing.name}」` : "新建业务术语"}</DialogTitle>
-          <DialogDescription className="sr-only">
-            维护业务术语的定义、别名与关联成员
-          </DialogDescription>
+          <DialogTitle>{editing ? `编辑「${editing.name}」` : "新建术语"}</DialogTitle>
+          <DialogDescription className="sr-only">术语的定义、叫法与关联内容</DialogDescription>
         </DialogHeader>
-        <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-          <DialogPanel className="grid gap-5">
-            {displayError ? (
-              <Alert variant="error">
-                <AlertTitle>{displayError}</AlertTitle>
-              </Alert>
-            ) : null}
+        <Form
+          className="contents"
+          onChange={() => {
+            createMutation.reset();
+            updateMutation.reset();
+          }}
+          onSubmit={(event) => void handleSubmit(event)}
+        >
+          <DialogPanel>
+            <SheetSection>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field validate={(value) => (String(value).trim() ? null : "请填写术语")}>
+                  <FieldLabel htmlFor={`${fieldPrefix}-name`}>术语</FieldLabel>
+                  <Input
+                    id={`${fieldPrefix}-name`}
+                    maxLength={300}
+                    onChange={(event) => setName(event.target.value)}
+                    value={name}
+                  />
+                  <FieldError />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor={`${fieldPrefix}-aliases`}>
+                    其他叫法（可选，用顿号分隔）
+                  </FieldLabel>
+                  <Input
+                    id={`${fieldPrefix}-aliases`}
+                    onChange={(event) => setAliasesText(event.target.value)}
+                    value={aliasesText}
+                  />
+                </Field>
+                <Field
+                  className="sm:col-span-2"
+                  validate={(value) => (String(value).trim() ? null : "请填写定义")}
+                >
+                  <FieldLabel htmlFor={`${fieldPrefix}-definition`}>定义</FieldLabel>
+                  <Textarea
+                    id={`${fieldPrefix}-definition`}
+                    maxLength={8000}
+                    onChange={(event) => setDefinition(event.target.value)}
+                    rows={3}
+                    value={definition}
+                  />
+                  <FieldError />
+                </Field>
+                <Field className="sm:col-span-2">
+                  <FieldLabel htmlFor={`${fieldPrefix}-context`}>适用范围与例外（可选）</FieldLabel>
+                  <Textarea
+                    id={`${fieldPrefix}-context`}
+                    maxLength={8000}
+                    onChange={(event) => setContext(event.target.value)}
+                    rows={2}
+                    value={context}
+                  />
+                </Field>
+              </div>
+            </SheetSection>
 
-            <Field>
-              <FieldLabel htmlFor={`${fieldPrefix}-name`}>规范术语</FieldLabel>
-              <Input
-                id={`${fieldPrefix}-name`}
-                maxLength={300}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="例如：核心骨干、主动离职"
-                required
-                value={name}
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor={`${fieldPrefix}-definition`}>业务定义</FieldLabel>
-              <Textarea
-                id={`${fieldPrefix}-definition`}
-                maxLength={8000}
-                onChange={(event) => setDefinition(event.target.value)}
-                placeholder="描述该术语的业务口径"
-                required
-                rows={3}
-                value={definition}
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor={`${fieldPrefix}-context`}>适用语境（可选）</FieldLabel>
-              <Textarea
-                id={`${fieldPrefix}-context`}
-                maxLength={8000}
-                onChange={(event) => setContext(event.target.value)}
-                placeholder="补充容易混淆的边界条件、适用场景或排除项"
-                rows={2}
-                value={context}
-              />
-            </Field>
-
-            <div className="flex flex-col gap-2">
-              <Field>
-                <FieldLabel htmlFor={`${fieldPrefix}-aliases`}>其他叫法（可选）</FieldLabel>
-                <Input
-                  id={`${fieldPrefix}-aliases`}
-                  onChange={(event) => setAliasesText(event.target.value)}
-                  placeholder="用顿号或逗号分隔多个叫法"
-                  value={aliasesText}
-                />
-              </Field>
-              {aliases.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
-                  {aliases.map((alias) => (
-                    <Badge key={alias}>{alias}</Badge>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-
-            <fieldset className="flex min-w-0 flex-col gap-2">
-              <legend className="font-book text-primary text-xs">
-                关联公开数据源、字段或官方指标（可选）
-              </legend>
-
+            <SheetSection
+              action={
+                selectedMembers.length > 0 ? (
+                  <span className="text-secondary text-xs tabular-nums">
+                    已选 {selectedMembers.length} 项
+                  </span>
+                ) : null
+              }
+              title="关联的指标与数据（可选）"
+            >
               {offlineMembers.length > 0 ? (
                 <Alert variant="warning">
-                  <AlertTitle>存在已下线的关联成员，请取消勾选后再保存。</AlertTitle>
+                  <AlertTitle>
+                    {offlineMembers.length} 项关联内容已下线，移除后才能保存。
+                  </AlertTitle>
+                  <div className="-my-1 max-sm:col-start-2 max-sm:-ml-3" data-slot="alert-action">
+                    <Button
+                      onClick={() =>
+                        setSelectedMembers((current) =>
+                          current.filter((id) => !offlineMembers.includes(id)),
+                        )
+                      }
+                      size="xs"
+                      variant="tertiary"
+                    >
+                      全部移除
+                    </Button>
+                  </div>
                 </Alert>
               ) : null}
-
-              <Input
-                aria-label="搜索关联成员"
+              <SearchInput
+                aria-label="搜索关联内容"
                 onChange={(event) => setMemberSearch(event.target.value)}
-                placeholder="搜索数据源、字段或官方指标名称"
-                size="sm"
-                type="search"
+                placeholder="搜索指标、数据源或字段"
                 value={memberSearch}
               />
-
-              <ScrollArea className="max-h-52 rounded-md border border-trans-10" scrollFade>
-                <div className="flex flex-col gap-0.5 p-1">
-                  {offlineMembers.map((memberId) => {
-                    const inputId = `${fieldPrefix}-offline-${memberId}`;
-                    return (
-                      <label
-                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-trans-5"
-                        htmlFor={inputId}
-                        key={`offline:${memberId}`}
-                      >
-                        <Checkbox
-                          aria-label="取消已下线关联成员"
-                          checked
-                          id={inputId}
-                          onCheckedChange={() => toggleMember(memberId, false)}
-                        />
-                        <span className="min-w-0 flex-1 truncate text-primary text-xs">
-                          {memberId}
-                        </span>
-                        <Badge variant="warning">已下线</Badge>
-                      </label>
-                    );
-                  })}
-
-                  {filteredOptions.map((option) => {
-                    const inputId = `${fieldPrefix}-member-${option.id}`;
-                    return (
-                      <label
-                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-trans-5"
-                        htmlFor={inputId}
-                        key={option.id}
-                      >
-                        <Checkbox
-                          aria-label={`关联${option.title}`}
-                          checked={selectedMembers.includes(option.id)}
-                          id={inputId}
-                          onCheckedChange={(next) => toggleMember(option.id, Boolean(next))}
-                        />
-                        <span className="min-w-0 flex-1 truncate text-primary text-xs">
-                          {option.title}
-                        </span>
-                        <span className="hidden max-w-32 truncate text-secondary text-2xs sm:inline">
-                          {option.group}
-                        </span>
-                        <Badge>{TERM_MEMBER_KIND_LABELS[option.kind]}</Badge>
-                      </label>
-                    );
-                  })}
-
-                  {filteredOptions.length === 0 ? (
-                    <p className="px-2 py-6 text-center text-secondary text-xs">
-                      {workspaceQuery.isPending ? "正在加载目录…" : "没有匹配的成员"}
-                    </p>
-                  ) : null}
-                </div>
+              <ScrollArea className="-mx-2 h-52 w-auto" scrollFade>
+                {offlineMembers.map((id) => (
+                  <MemberOption
+                    checked
+                    id={`${fieldPrefix}-offline-${id}`}
+                    key={`offline:${id}`}
+                    note={<Badge variant="warning">已下线</Badge>}
+                    onCheckedChange={() => toggleMember(id, false)}
+                    title={id}
+                  />
+                ))}
+                {filteredOptions.map((option) => (
+                  <MemberOption
+                    checked={selectedMembers.includes(option.id)}
+                    id={`${fieldPrefix}-member-${option.id}`}
+                    key={option.id}
+                    note={
+                      option.kind === "column"
+                        ? `${option.group} · 字段`
+                        : TERM_MEMBER_KIND_LABELS[option.kind]
+                    }
+                    onCheckedChange={(next) => toggleMember(option.id, next)}
+                    title={option.title}
+                  />
+                ))}
+                {filteredOptions.length === 0 ? (
+                  <p className="px-2 py-6 text-center text-secondary text-xs">
+                    {workspaceQuery.isPending || unitsQuery.isPending
+                      ? "正在加载…"
+                      : workspaceQuery.isError || unitsQuery.isError
+                        ? "可关联的内容没能加载，关闭后重新打开再试。"
+                        : "没有匹配的内容"}
+                  </p>
+                ) : null}
               </ScrollArea>
-            </fieldset>
+            </SheetSection>
           </DialogPanel>
+          <FormError>{displayError}</FormError>
           <DialogFooter>
             <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-            <Button disabled={!canSubmit} loading={pending} type="submit" variant="primary">
-              保存术语
+            <Button
+              disabled={offlineMembers.length > 0}
+              loading={pending}
+              type="submit"
+              variant="primary"
+            >
+              {editing ? "保存" : "创建术语"}
             </Button>
           </DialogFooter>
         </Form>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function MemberOption({
+  id,
+  title,
+  note,
+  checked,
+  onCheckedChange,
+}: {
+  id: string;
+  title: string;
+  note: ReactNode;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}): ReactElement {
+  return (
+    <label
+      className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-trans-5"
+      htmlFor={id}
+    >
+      <Checkbox checked={checked} id={id} onCheckedChange={onCheckedChange} />
+      <span className="min-w-0 flex-1 truncate text-primary text-sm">{title}</span>
+      <span className="max-w-[45%] shrink-0 truncate text-secondary text-xs">{note}</span>
+    </label>
   );
 }

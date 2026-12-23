@@ -5,23 +5,25 @@ import {
   isAttribution,
   type QueryComparisonKind,
 } from "@pa/kernel/protocol";
-import { type AgentCard, TILE_ROWS } from "@pa/server/console-protocol";
+import type { AgentCard } from "@pa/server/console-protocol";
 import {
   AttributionPanel,
   type CardHighlightCell,
   clockSummary,
+  dotted,
+  tableColumns,
   TileCaliber,
   TRUST,
 } from "@pa/result-view";
-import { LockKeyholeIcon, Maximize2Icon, RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
+import { LockKeyholeIcon, Maximize2Icon } from "lucide-react";
 import { memo, type ReactElement, type ReactNode, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useRerunCardMutation } from "#/queries";
 import { LiveCard } from "#/shared/LiveCard";
-import { suggestTileSize } from "#/shared/saved_view";
 import { Button } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
+import { EVIDENCE_MARK } from "./EvidenceBadge";
 import { describeCell, useEvidenceLink } from "./evidence_link";
 
 type Shown = Extract<AgentCard, { unavailable: false }>;
@@ -36,13 +38,17 @@ const COMPARED: Record<QueryComparisonKind, string> = {
 };
 
 /** What tells apart two exhibits of one metric: its grouping, its comparison and its clock. */
-function sliceSummary({ columns, comparison, clock, meta }: CrystalBoxPayload): string {
-  const groups = columns.filter((c) => c.role === "dimension").map((c) => c.title);
-  return [
+function sliceSummary(payload: CrystalBoxPayload): string {
+  const { comparison, clock, meta, trust_badge } = payload;
+  const groups = tableColumns(payload)
+    .filter(({ column, code }) => column.role === "dimension" && !code)
+    .map(({ column }) => column.title);
+  return dotted([
     ...(groups.length ? [`按${groups.join("、")}`] : []),
     ...(comparison ? [COMPARED[comparison.kind]] : []),
     clockSummary(clock, meta.clock_points),
-  ].join(" · ");
+    ...(trust_badge === "certified" ? [] : [TRUST[trust_badge].label]),
+  ]);
 }
 
 /** The evidence of this exhibit while the prose, or a click in it, singles it out. */
@@ -51,19 +57,19 @@ function useSingledOut(evidenceId: string) {
   return active?.evidence_id === evidenceId ? active : undefined;
 }
 
-/** Leaves the brief for the card. The icon speaks for itself where the title needs the room. */
-function OpenCardButton({ label, onClick }: { label: string; onClick: () => void }): ReactElement {
+/** Leaves the brief for the card. */
+function OpenCardButton({
+  label,
+  hint,
+  onClick,
+}: {
+  label: string;
+  hint: string;
+  onClick: () => void;
+}): ReactElement {
   return (
-    <Button
-      aria-label={label}
-      className="px-1.5 md:px-1.5 @sm:px-2.5"
-      onClick={onClick}
-      size="xs"
-      title={label}
-      variant="tertiary"
-    >
-      <SlidersHorizontalIcon aria-hidden="true" className="size-3.5" />
-      <span className="hidden @sm:inline">{label}</span>
+    <Button className="text-secondary" onClick={onClick} size="xs" title={hint} variant="tertiary">
+      {label}
     </Button>
   );
 }
@@ -84,17 +90,16 @@ function ExhibitFrame({
   footer: ReactNode;
   children: ReactNode;
 }): ReactElement {
-  const { release } = useEvidenceLink();
+  const { release, cited } = useEvidenceLink();
   const singled = useSingledOut(evidenceId);
   const highlighted = singled !== undefined;
   const place = singled?.cell && describeCell(payload, singled.cell);
-  const { label, dot } = TRUST[payload.trust_badge];
   return (
     <section
       aria-label={`证据 ${evidenceId} · ${payload.title}`}
       className={cn(
-        "flex min-w-0 scroll-my-4 flex-col rounded-xl border border-trans-10 bg-surface-primary outline-none transition-shadow",
-        highlighted && "ring-2 ring-interactive-base/60",
+        "group/exhibit flex min-w-0 scroll-my-6 flex-col rounded-xl border border-trans-10 bg-surface-primary outline-none transition-shadow",
+        highlighted && "border-interactive-base shadow-focus-glow",
       )}
       data-exhibit={evidenceId}
       data-highlighted={highlighted || undefined}
@@ -103,46 +108,45 @@ function ExhibitFrame({
       }}
       tabIndex={-1}
     >
-      {/* The container is the header alone: around the card it would hold in its full screen. */}
-      <header className="@container px-3.5 py-2">
-        <div className="flex items-center gap-2">
-          <span className="shrink-0 font-mono text-2xs text-blue-strong tabular-nums dark:text-blue-base">
-            [{evidenceId}]
-          </span>
-          <span
-            aria-label={label}
-            className={`size-2 shrink-0 rounded-full ${dot}`}
-            role="img"
-            title={label}
-          />
-          <div className="min-w-0 flex-1">
-            <h3 className="truncate font-medium text-primary text-xs" title={payload.title}>
-              {payload.title}
-            </h3>
-            {subtitle ? (
-              <p
-                className="truncate text-2xs text-secondary tabular-nums"
-                data-exhibit-slice
-                title={subtitle}
-              >
-                {subtitle}
-              </p>
-            ) : null}
-          </div>
-          {actions}
+      <header className="px-4 pt-3 pb-2">
+        <div className="flex items-start gap-2">
+          <h3
+            className="min-w-0 truncate font-medium text-primary text-sm leading-5 pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal"
+            title={payload.title}
+          >
+            {payload.title}
+          </h3>
+          {highlighted || cited(evidenceId) ? (
+            <span
+              className={cn(
+                "mt-0.5",
+                EVIDENCE_MARK,
+                highlighted && "bg-blue-weaker text-blue-strong",
+              )}
+            >
+              {evidenceId}
+            </span>
+          ) : null}
+          <div className="relative -mr-2 ml-auto flex h-5 shrink-0 items-center">{actions}</div>
         </div>
+        {/* The place of a cited figure takes the line of the slice, so that nothing moves. */}
+        {place ? (
+          <p className="truncate text-2xs text-blue-strong leading-5" data-bound-cell>
+            {place}
+          </p>
+        ) : subtitle ? (
+          <p
+            className="truncate text-2xs text-secondary leading-5 tabular-nums"
+            data-exhibit-slice
+            title={subtitle}
+          >
+            {subtitle}
+          </p>
+        ) : null}
       </header>
-      {place ? (
-        <p
-          className="mx-3.5 mb-1.5 self-start rounded-full bg-blue-weaker px-2.5 py-0.5 text-2xs text-blue-strong dark:text-blue-base"
-          data-bound-cell
-        >
-          {place}
-        </p>
-      ) : null}
       {children}
       {footer ? (
-        <footer className="flex flex-wrap items-center gap-x-3 gap-y-1 border-trans-10 border-t px-3.5 py-1.5 text-2xs text-secondary">
+        <footer className="flex flex-wrap items-center gap-x-1 gap-y-1 px-4 pb-3 text-2xs text-secondary">
           {footer}
         </footer>
       ) : null}
@@ -155,11 +159,14 @@ const ExhibitView = memo(function ExhibitView({
   payload,
   host,
   highlightedCell,
+  tools,
   expanded,
   onExpandedChange,
 }: {
   payload: CrystalBoxPayload;
   host: BriefHost;
+  /** Where the card shows its own switches. */
+  tools: HTMLElement | null;
   highlightedCell: CardHighlightCell | undefined;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
@@ -175,6 +182,7 @@ const ExhibitView = memo(function ExhibitView({
         host.inspect(next.run_id, next);
       }}
       payload={payload}
+      tools={tools}
       variant="tile"
     />
   );
@@ -192,56 +200,64 @@ function QueryExhibit({
   host: BriefHost;
 }): ReactElement {
   const [expanded, setExpanded] = useState(false);
+  const [tools, setTools] = useState<HTMLElement | null>(null);
   const rerun = useRerunCardMutation();
   const highlightedCell = useSingledOut(evidenceId)?.cell;
   const { run_id } = payload;
-  const compact = suggestTileSize(payload).h === TILE_ROWS.compact;
   return (
     <ExhibitFrame
       actions={
         <>
-          <TileCaliber payload={payload} />
-          <Button
-            aria-label={`放大查看：${payload.title}`}
-            onClick={() => setExpanded(true)}
-            size="icon-xs"
-            title="放大查看"
-            variant="tertiary"
-          >
-            <Maximize2Icon aria-hidden="true" className="size-3.5" />
-          </Button>
-          <OpenCardButton label="在探索中精调" onClick={() => host.inspect(run_id, payload)} />
+          <div className="absolute top-0 right-full flex h-5 items-center bg-surface-primary pl-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/exhibit:opacity-100 has-data-popup-open:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:pl-0 pointer-coarse:opacity-100">
+            {payload.can_drilldown ? (
+              <span
+                aria-label="实名明细只有你能看到，AI 看不到"
+                className="p-1 text-tertiary pointer-coarse:hidden"
+                role="img"
+                title="实名明细只有你能看到，AI 看不到"
+              >
+                <LockKeyholeIcon aria-hidden="true" className="size-3.5" />
+              </span>
+            ) : null}
+            <div className="flex items-center" ref={setTools} />
+            <TileCaliber payload={payload} />
+            <Button
+              aria-label={`放大查看：${payload.title}`}
+              className="text-secondary pointer-coarse:hidden"
+              onClick={() => setExpanded(true)}
+              size="icon-xs"
+              title="放大查看"
+              variant="tertiary"
+            >
+              <Maximize2Icon aria-hidden="true" className="size-3.5" />
+            </Button>
+          </div>
+          <OpenCardButton
+            hint="打开这张卡片，更换分组、时间或指标"
+            label="调整"
+            onClick={() => host.inspect(run_id, payload)}
+          />
         </>
       }
       evidenceId={evidenceId}
       footer={
-        stale || payload.can_drilldown ? (
+        stale ? (
           <>
-            {payload.can_drilldown ? (
-              <span className="inline-flex items-center gap-1">
-                <LockKeyholeIcon aria-hidden="true" className="size-3" />
-                实名明细 · AI 不可见
-              </span>
-            ) : null}
-            {stale ? (
-              <span className="ml-auto inline-flex items-center gap-1">
-                数据版本已更新
-                <Button
-                  loading={rerun.isPending}
-                  onClick={() =>
-                    rerun.mutate(
-                      { input: { run_id, pin_mode: "latest" } },
-                      { onSuccess: (next) => host.inspect(next.run_id, next) },
-                    )
-                  }
-                  size="xs"
-                  variant="tertiary"
-                >
-                  <RefreshCwIcon aria-hidden="true" className="size-3" />
-                  按最新重跑
-                </Button>
-              </span>
-            ) : null}
+            数据已更新，这里仍是当时的结果。
+            <Button
+              className="text-blue-strong"
+              loading={rerun.isPending}
+              onClick={() =>
+                rerun.mutate(
+                  { input: { run_id, pin_mode: "latest" } },
+                  { onSuccess: (next) => host.inspect(next.run_id, next) },
+                )
+              }
+              size="xs"
+              variant="tertiary"
+            >
+              查看最新结果
+            </Button>
             {rerun.error ? (
               <p className="w-full text-negative" role="alert">
                 {errorText(rerun.error)}
@@ -253,15 +269,14 @@ function QueryExhibit({
       payload={payload}
       subtitle={sliceSummary(payload)}
     >
-      <div
-        className={cn("flex min-w-0 flex-col overflow-auto px-3 pb-2", compact ? "h-44" : "h-96")}
-      >
+      <div className="flex max-h-96 min-w-0 flex-col overflow-auto px-4 pb-3">
         <ExhibitView
           expanded={expanded}
           highlightedCell={highlightedCell}
           host={host}
           onExpandedChange={setExpanded}
           payload={payload}
+          tools={tools}
         />
       </div>
     </ExhibitFrame>
@@ -282,13 +297,17 @@ function AttributionExhibit({
   return (
     <ExhibitFrame
       actions={
-        <OpenCardButton label="打开原卡片" onClick={() => host.inspect(payload.base_run_id)} />
+        <OpenCardButton
+          hint="打开被拆解的卡片"
+          label="打开原卡片"
+          onClick={() => host.inspect(payload.base_run_id)}
+        />
       }
       evidenceId={evidenceId}
-      footer={stale ? "数据版本已更新，这里仍是引用时的拆解。" : null}
+      footer={stale ? "数据已更新，这里仍是当时的拆解。" : null}
       payload={payload}
     >
-      <div className="px-3.5 pt-1 pb-3">
+      <div className="px-4 pt-1 pb-3">
         <AttributionPanel attribution={payload} />
       </div>
     </ExhibitFrame>

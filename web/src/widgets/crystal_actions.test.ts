@@ -113,6 +113,13 @@ describe("crystal_actions", () => {
       ),
     ).toBe("分析结果不存在");
     expect(crystalToolError(textResult("纯文本错误"), "兜底")).toBe("纯文本错误");
+    // What the code or the network says is not for the reader, however it arrives.
+    for (const technical of [
+      "Internal error: ECONNREFUSED 127.0.0.1:5432",
+      JSON.stringify({ message: "fetch failed" }),
+      JSON.stringify({ message: "x", diagnostics: [{ message: "Unexpected token" }] }),
+    ])
+      expect(crystalToolError(textResult(technical), "兜底")).toBe("兜底");
     expect(crystalToolError({ isError: true, content: [] }, "兜底")).toBe("兜底");
   });
 
@@ -120,7 +127,7 @@ describe("crystal_actions", () => {
     expect(deliverCard({ _meta: { payload } })).toEqual({ ok: true, value: payload });
     expect(deliverCard({ structuredContent: payload as never })).toEqual({
       ok: false,
-      error: "重算结果的数据格式无效。",
+      error: "重算后的结果无法显示，请重试。",
     });
     expect(deliverCard(textResult(JSON.stringify({ message: "无权访问" })))).toEqual({
       ok: false,
@@ -134,8 +141,8 @@ describe("crystal_actions", () => {
       comparison: {
         kind: "baseline",
         comparable: true,
-        current_label: "当前派生",
-        reference_label: "官方 v1《在职人数》",
+        current_label: "当前结果",
+        reference_label: "官方指标「在职人数」",
         formula: "current - reference",
         reference_run_id: "run-base",
         reference_clock: payload.clock,
@@ -230,16 +237,19 @@ describe("crystal_actions", () => {
     expect(widgetContextFrom({})).toBeNull();
   });
 
-  test("异常消息优先，空消息回退", () => {
+  test("写给读者的异常消息优先，空消息与技术性消息回退", () => {
+    expect(extractErrorMessage(new Error("MCP error -32001: Request timed out"), "默认")).toBe(
+      "默认",
+    );
     expect(extractErrorMessage(new Error(" 超时 "), "默认")).toBe("超时");
     expect(extractErrorMessage("  ", "默认")).toBe("默认");
     expect(extractErrorMessage(null, "默认")).toBe("默认");
   });
 
-  test("让 AI 助手调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
+  test("让 AI 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
     const prompt = agentHandoffPrompt(handoff);
     expect(prompt).toContain("run_id：run-2");
-    expect(prompt).toContain("《派生在职人数》（基于官方派生 · headcount_derived v1）");
+    expect(prompt).toContain("「派生在职人数」（基于官方派生 · headcount_derived v1）");
     expect(prompt).toContain('观察时钟：{"kind":"point","at":"2026-11"}');
     expect(prompt).toContain('参数：{"hire_year":2025}');
 
@@ -276,9 +286,7 @@ describe("crystal_actions", () => {
     expect(await handOffToAgent(silent, handoff, clipboard)).toBe("copied");
     expect(copied).toEqual([prompt, prompt, prompt]);
     expect(sent.length).toBe(1);
-    await expect(handOffToAgent(silent, handoff, async () => false)).rejects.toThrow(
-      "无法写入剪贴板",
-    );
+    await expect(handOffToAgent(silent, handoff, async () => false)).rejects.toThrow("也不能复制");
   });
 
   test("导出 CSV 优先走宿主下载桥，否则以带 BOM 的 Blob 触发浏览器下载", async () => {

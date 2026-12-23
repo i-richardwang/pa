@@ -108,7 +108,7 @@ const proposal: AgentProposal = {
   turn_id: 7,
   tool: "save_view",
   effect: "mutate",
-  title: "保存视图",
+  title: "存为视图",
   preview: [{ label: "标题", value: "在职人数" }],
   input: { run_id: "run_1" },
   status: "pending",

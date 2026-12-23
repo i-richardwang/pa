@@ -88,7 +88,7 @@ describe("简报中可放上看板的内容", () => {
     ]);
     expect(tiles[1]).toMatchObject({ artifact_id: "view-2:1" });
     expect(tiles[3]).toMatchObject({ authored_publication_version: "v1" });
-    expect((tiles[3] as { markdown_text: string }).markdown_text).toContain("对比 2026-10");
+    expect((tiles[3] as { markdown_text: string }).markdown_text).toContain("对比 2026年10月");
     expect(tiles[0]!.layout).toMatchObject({ x: 0, y: 0, w: 12 });
     const cells = tiles.flatMap(({ layout: { x, y, w, h } }) =>
       Array.from({ length: w * h }, (_, i) => `${x + (i % w)},${y + Math.floor(i / w)}`),

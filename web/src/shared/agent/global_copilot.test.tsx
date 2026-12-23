@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { agentHandoff } from "@pa/kernel/protocol";
 import { agentHarness, answered, asked, cardOf, sessionOf } from "../../../tests/agent_harness";
 import type { AgentCopilot, PageContext } from "./copilot_context";
 
@@ -62,7 +63,7 @@ describe("后台轮次", () => {
     expect(copilot.isRunning).toBe(true);
 
     await goTo({ label: "指标「在职人数」", unit_id: "headcount" });
-    await press("收起 AI 副驾");
+    await press("收起 AI 助手");
     expect(turn!.signal?.aborted).toBe(false);
     await turn!.send({ type: "text_delta", delta: "正在汇总", seq: 2 });
     await harness.rtl.act(async () => copilot.openCopilot());
@@ -144,12 +145,73 @@ describe("后台轮次", () => {
 });
 
 describe("提问的上下文", () => {
+  test("开场的问题针对当前页面；移除页面后改为通用问题", async () => {
+    const { view, press } = await openDrawer(board);
+    expect(view.getByRole("heading").textContent).toBe("想了解这个看板的什么？");
+    await press("移除页面上下文");
+    expect(view.getByRole("heading").textContent).toBe("想了解哪方面的人员情况？");
+  });
+
+  test("带着卡片开场时问的是这张卡片，点选的问题连同卡片一起送出", async () => {
+    harness.server.receipt = receipt(2);
+    const { view, press } = await openDrawer(board);
+    await harness.rtl.act(async () => copilot.attachHandoff(agentHandoff(cardOf("run_a"))));
+    expect(view.getByRole("heading").textContent).toBe("想了解这张卡片的什么？");
+    await press("这张卡片说明了什么？");
+    expect(harness.server.started).toMatchObject([
+      { message: "这张卡片说明了什么？", handoff: { run_id: "run_a" } },
+    ]);
+    expect(copilot.handoff).toBeUndefined();
+  });
+
+  test("停止后可以改了问题再问", async () => {
+    harness.server.sessions = [
+      sessionOf("s1", [
+        asked(1, "上海有多少人"),
+        { ...answered(2, []), brief: [], status: "cancelled" },
+      ]),
+    ];
+    const { press, input } = await openDrawer();
+    await harness.rtl.act(async () => copilot.selectSession("s1"));
+    await press("修改问题");
+    expect(input().value).toBe("上海有多少人");
+    expect(document.activeElement).toBe(input());
+    expect(harness.server.started).toEqual([]);
+  });
+
+  test("没有得到回答的一轮可以重试，仍针对当时的卡片与引用", async () => {
+    harness.server.receipt = receipt(2);
+    const { press, send } = await openDrawer();
+    const mention = { kind: "metric", id: "headcount", title: "在职人数" } as const;
+    await harness.rtl.act(async () => copilot.addMention(mention));
+    await send("上海有多少人");
+    const broken = {
+      ...answered(2, []),
+      brief: [],
+      status: "failed" as const,
+      error: { code: "PROVIDER_ERROR", message: "AI 服务暂时不可用" },
+    };
+    harness.server.sessions = [sessionOf("s1", [asked(1, "上海有多少人"), broken])];
+    const [turn] = harness.server.followed;
+    await turn!.send(
+      { type: "turn_state", turn_id: 2, status: "failed", seq: 1 },
+      { type: "snapshot", turn: broken, seq: 2 },
+    );
+    await turn!.end();
+    harness.server.receipt = receipt(4);
+    await press("重试");
+    const [first, again] = harness.server.started;
+    expect(again).toMatchObject({ session_id: "s1", message: "上海有多少人" });
+    expect(again!.context).toEqual(first!.context);
+    expect(again!.idempotency_key).not.toBe(first!.idempotency_key);
+  });
+
   test("当前页面随提问带上，可移除并恢复；换页后以新页面为准", async () => {
     harness.server.receipt = receipt(2);
     const { view, goTo, press, send } = await openDrawer(board);
     expect(view.getByText("看板「经营总览」")).toBeTruthy();
     await press("移除页面上下文");
-    await press("恢复页面上下文：看板「经营总览」");
+    await press("附上当前页面：看板「经营总览」");
     await press("移除页面上下文");
     await goTo({ label: "指标「在职人数」", unit_id: "headcount" });
     await send("怎么算的");
@@ -174,7 +236,11 @@ describe("提问的上下文", () => {
     await typeAt("对比 ");
     await typeAt("对比 @");
     const options = await view.findAllByRole("option");
-    expect(options.map((o) => o.textContent)).toEqual(["在职人数官方指标", "经营总览看板"]);
+    expect(options.map((o) => o.textContent)).toEqual(["在职人数", "经营总览"]);
+    expect(view.getAllByRole("group").map((g) => g.firstElementChild?.textContent)).toEqual([
+      "官方指标",
+      "看板",
+    ]);
     await harness.rtl.act(async () => void harness.rtl.fireEvent.click(options[0]!));
     expect(input().value).toBe("对比 ");
     expect(copilot.mentions).toEqual([{ kind: "metric", id: "headcount", title: "在职人数" }]);
@@ -188,7 +254,7 @@ describe("抽屉", () => {
     harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [cardOf("run_a")])])];
     const { press, visited } = await openDrawer();
     await harness.rtl.act(async () => copilot.selectSession("s1"));
-    await press("在探索中精调");
+    await press("调整");
     expect(copilot.open).toBe(false);
     await harness.rtl.act(async () => copilot.openCopilot());
     await press("在探索页展开");
@@ -211,12 +277,40 @@ describe("抽屉", () => {
     expect(copilot.open).toBe(false);
   });
 
+  test("触屏上不自动弹出键盘，发送后收起，只有要改问题时才打开", async () => {
+    const media = window.matchMedia;
+    window.matchMedia = (query) => ({
+      ...media.call(window, query),
+      matches: /coarse/.test(query),
+    });
+    try {
+      harness.server.sessions = [
+        sessionOf("s1", [asked(1, "人数"), { ...answered(2, []), brief: [], status: "cancelled" }]),
+      ];
+      const drawer = await openDrawer(board);
+      expect(document.activeElement).not.toBe(drawer.input());
+      await drawer.type(drawer.input(), "看看在职人数");
+      drawer.input().focus();
+      await harness.rtl.act(async () => {
+        harness.rtl.fireEvent.keyDown(drawer.input(), { key: "Enter" });
+      });
+      expect(document.activeElement).not.toBe(drawer.input());
+      await harness.rtl.act(async () => copilot.selectSession("s1"));
+      await drawer.press("修改问题");
+      expect(document.activeElement).toBe(drawer.input());
+    } finally {
+      window.matchMedia = media;
+    }
+  });
+
   test("删除当前对话须确认，之后回到新对话", async () => {
     harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [])])];
     const { press, view } = await openDrawer();
     await harness.rtl.act(async () => copilot.selectSession("s1"));
-    await press("删除当前对话");
-    await press("确认删除");
+    await press("对话 s1");
+    await press("删除对话：对话 s1");
+    expect(view.getByRole("alertdialog").textContent).toContain("「对话 s1」的问答记录将永久删除");
+    await press("删除");
     expect(harness.called("deleteAgentSessionFn")).toEqual([{ id: "s1" }]);
     expect(copilot.sessionId).toBeUndefined();
     expect(view.queryByText("人数")).toBeNull();

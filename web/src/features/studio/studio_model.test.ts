@@ -138,7 +138,7 @@ describe("studio_model", () => {
     expect(inheritableOrgScope(visible, undefined)).toBeNull();
   });
 
-  test("resolvedPinsBadge 以业务状态呈现动态追踪、定格快照与自定义规则", () => {
+  test("resolvedPinsBadge 以业务状态呈现随数据更新、固定不变与自定义更新", () => {
     const metaStage = {
       trust_badge: "certified" as const,
       meta: { clock_points: ["2026-11"] },
@@ -152,7 +152,7 @@ describe("studio_model", () => {
         } as Parameters<typeof resolvedPinsBadge>[0],
         metaStage,
       ),
-    ).toEqual({ label: "动态追踪", tone: "neutral" });
+    ).toEqual({ label: "随数据更新", tone: "neutral" });
     expect(
       resolvedPinsBadge(
         {
@@ -162,7 +162,7 @@ describe("studio_model", () => {
         } as Parameters<typeof resolvedPinsBadge>[0],
         metaStage,
       ),
-    ).toEqual({ label: "定格快照 · 2026-11", tone: "success" });
+    ).toEqual({ label: "固定不变 · 2026年11月", tone: "success" });
     expect(
       resolvedPinsBadge(
         {
@@ -172,7 +172,7 @@ describe("studio_model", () => {
         } as Parameters<typeof resolvedPinsBadge>[0],
         metaStage,
       ),
-    ).toEqual({ label: "自定义规则", tone: "neutral" });
+    ).toEqual({ label: "自定义更新", tone: "neutral" });
     expect(
       resolvedPinsBadge(
         {
@@ -182,7 +182,7 @@ describe("studio_model", () => {
         },
         { trust_badge: "draft", meta: { clock_points: [] } },
       ).label,
-    ).toBe("动态追踪");
+    ).toBe("随数据更新");
   });
 
   test("certifiable 只放行具名的非官方指标，临时配方须先保存命名", () => {
@@ -258,7 +258,7 @@ describe("studio_model", () => {
     expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", evidence_id: "E2" });
   });
 
-  test("下一步分析对应一次重算：拆分、同环比与官方基线各改一项", () => {
+  test("下一步分析对应一次重算：拆分、同环比与官方指标各改一项", () => {
     const step = { run_id: "r1", label: "", prompt: "" };
     expect(followupEdit({ ...step, kind: "group_by", group_by: ["level"] })).toEqual({
       run_id: "r1",

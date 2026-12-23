@@ -1,9 +1,10 @@
 import { Autocomplete as AutocompletePrimitive } from "@base-ui/react/autocomplete";
 import { Dialog as CommandDialogPrimitive } from "@base-ui/react/dialog";
-import { SearchIcon } from "lucide-react";
+import { SearchIcon, XIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useRef } from "react";
 import { cn } from "#/lib/cn";
+import { Button } from "#/ui/primitives/button";
 import { DIALOG_BACKDROP_CLASS } from "#/ui/primitives/dialog";
 
 export const CommandDialog: typeof CommandDialogPrimitive.Root = CommandDialogPrimitive.Root;
@@ -42,12 +43,12 @@ export function CommandDialogPopup({
         data-slot="command-dialog-backdrop"
       />
       <CommandDialogPrimitive.Viewport
-        className="fixed inset-0 z-50 flex flex-col items-center px-4 pt-[12%] pb-4"
+        className="fixed inset-0 z-50 flex flex-col items-center px-4 pt-[12vh] pb-4 max-md:pt-4"
         data-slot="command-dialog-viewport"
       >
         <CommandDialogPrimitive.Popup
           className={cn(
-            "relative flex max-h-[76%] min-h-0 w-[600px] max-w-full flex-col rounded-2xl bg-bg-modal shadow-popover-glow outline-none backdrop-blur-lg transition-[scale,opacity] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
+            "relative flex max-h-[76vh] min-h-0 w-[600px] max-w-full flex-col rounded-2xl bg-bg-modal shadow-popover-glow outline-none backdrop-blur-lg transition-[scale,opacity] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
             className,
           )}
           data-slot="command-dialog-popup"
@@ -76,7 +77,10 @@ export function Command({
   );
 }
 
-/** `compact` fits a popover instead of a dialog. */
+/**
+ * `compact` fits a popover instead of a dialog. A dialog also closes from here on a phone, where
+ * there is no Esc key and little backdrop to tap.
+ */
 export function CommandInput({
   className,
   placeholder = "跳转至",
@@ -87,12 +91,12 @@ export function CommandInput({
     <div
       className={cn(
         "group flex shrink-0 items-center",
-        compact ? "h-10 gap-2 px-3" : "h-16 gap-2.5 px-5",
+        compact ? "h-10 gap-2 pr-1.5 pl-3" : "h-16 gap-2.5 pr-3.5 pl-5 max-md:h-14 max-md:pl-4",
       )}
     >
       <SearchIcon
         aria-hidden="true"
-        className={cn("shrink-0 text-tertiary", compact ? "size-4" : "size-6")}
+        className={cn("shrink-0 text-tertiary", compact ? "size-4" : "size-6 max-md:size-5")}
         strokeWidth={1.6}
       />
       <AutocompletePrimitive.Input
@@ -100,13 +104,28 @@ export function CommandInput({
         autoFocus
         className={cn(
           "min-w-0 grow border-0 bg-transparent text-primary leading-tight placeholder:text-tertiary focus:outline-hidden",
-          compact ? "text-base md:text-xs" : "pb-0.5 text-xl",
+          compact ? "text-base md:text-xs" : "pb-0.5 text-xl max-md:text-base",
           className,
         )}
         placeholder={placeholder}
         spellCheck={false}
         {...props}
       />
+      <AutocompletePrimitive.Clear
+        aria-label="清除"
+        className="text-secondary data-popup-open:not-hover:bg-transparent"
+        render={<Button size={compact ? "icon-xs" : "icon-sm"} variant="tertiary" />}
+      >
+        <XIcon aria-hidden="true" />
+      </AutocompletePrimitive.Clear>
+      {compact ? null : (
+        <CommandDialogPrimitive.Close
+          className="-mr-1.5 -ml-1.5 md:hidden"
+          render={<Button variant="tertiary" />}
+        >
+          取消
+        </CommandDialogPrimitive.Close>
+      )}
     </div>
   );
 }
@@ -117,7 +136,7 @@ export function CommandPanel({
 }: React.ComponentProps<"div">): React.ReactElement {
   return (
     <div
-      className={cn("flex-1 overflow-y-auto border-trans-10 border-t p-2", className)}
+      className={cn("pa-fade-y flex-1 overflow-y-auto border-trans-10 border-t p-2", className)}
       data-slot="command-panel"
       {...props}
     />
@@ -136,6 +155,32 @@ export function CommandList({
     />
   );
 }
+
+export function CommandGroup(props: AutocompletePrimitive.Group.Props): React.ReactElement {
+  return (
+    <AutocompletePrimitive.Group
+      className="flex flex-col not-first:mt-1"
+      data-slot="command-group"
+      {...props}
+    />
+  );
+}
+
+export function CommandGroupLabel({
+  className,
+  ...props
+}: AutocompletePrimitive.GroupLabel.Props): React.ReactElement {
+  return (
+    <AutocompletePrimitive.GroupLabel
+      className={cn("px-3.5 pt-2 pb-1 text-tertiary text-xs", className)}
+      data-slot="command-group-label"
+      {...props}
+    />
+  );
+}
+
+export const CommandCollection: typeof AutocompletePrimitive.Collection =
+  AutocompletePrimitive.Collection;
 
 export function CommandEmpty({
   className,
@@ -189,7 +234,7 @@ export function CommandKbd({
   return (
     <kbd
       className={cn(
-        "hidden h-5 min-w-5 shrink-0 items-center justify-center gap-1 rounded-md bg-trans-5 px-1 text-center text-2xs text-current/60 md:inline-flex",
+        "hidden h-5 min-w-5 shrink-0 items-center justify-center gap-1 rounded-md bg-trans-5 px-1 text-center font-sans text-2xs text-current/60 md:inline-flex",
         className,
       )}
       data-slot="command-kbd"

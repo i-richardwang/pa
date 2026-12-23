@@ -1,6 +1,5 @@
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { BlockedHint } from "#/ui/primitives/hint";
 
 export const POPUP_SURFACE =
   "flex flex-col overflow-hidden rounded-[20px] bg-bg-popover text-primary shadow-popover-glow backdrop-blur-lg focus:outline-hidden md:rounded-[14px]";
@@ -37,23 +36,18 @@ function PopupSeparator(): React.ReactElement {
 // 分隔线贴在分组之前，首个分组自动隐藏分隔线。
 export function PopupSection({
   label,
-  blocked,
   children,
 }: {
   label?: React.ReactNode;
-  blocked?: React.ReactNode;
   children: React.ReactNode;
 }): React.ReactElement {
   return (
     <div className="[&:first-child>[data-slot=popup-separator]]:hidden" data-slot="popup-section">
       <PopupSeparator />
       {label ? (
-        <div className="flex min-w-0 items-center gap-1">
-          <p className={cn(POPUP_GROUP_LABEL, "min-w-0 truncate")} data-slot="popup-group-label">
-            {label}
-          </p>
-          {blocked ? <BlockedHint reason={blocked} /> : null}
-        </div>
+        <p className={cn(POPUP_GROUP_LABEL, "min-w-0 truncate")} data-slot="popup-group-label">
+          {label}
+        </p>
       ) : null}
       {children}
     </div>

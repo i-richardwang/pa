@@ -7,6 +7,15 @@ import {
   normalizeAppError,
 } from "./errors.ts";
 
+test("请求没有到达服务器时说明是网络问题，各浏览器的说法都认得", () => {
+  for (const text of [
+    "Failed to fetch",
+    "Load failed",
+    "NetworkError when attempting to fetch resource.",
+  ])
+    expect(errorText(new TypeError(text))).toBe("网络连接失败，请检查网络后重试");
+});
+
 test("规范化服务端 describeError 包装结构与扁平 AppErrorPayload", () => {
   const fromDescribe = normalizeAppError({
     status: 400,
@@ -57,4 +66,11 @@ test("普通错误与未知值返回可读文案", () => {
   expect(errorText(null)).toBeNull();
   expect(errorText(new Error("网络超时"))).toBe("网络超时");
   expect(getErrorMessage(undefined, "默认提示")).toBe("默认提示");
+});
+
+test("浏览器、代理与运行时的英文原文不上屏", () => {
+  expect(errorText(new TypeError("Failed to fetch"))).toBe("网络连接失败，请检查网络后重试");
+  expect(errorText(new Error("Internal server error"))).toBe("请求失败，请稍后重试");
+  expect(getErrorMessage(new TypeError("x is not a function"), "默认提示")).toBe("默认提示");
+  expect(getErrorMessage("Bad Gateway", "默认提示")).toBe("默认提示");
 });

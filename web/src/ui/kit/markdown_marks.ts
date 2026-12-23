@@ -81,9 +81,18 @@ interface Placement {
  * Remark plugin that wraps ranges of the source in, and puts points as, `span` elements carrying
  * `data-mark`, the index of their mark. Only parsed text is touched, so a mark can neither open nor
  * break Markdown syntax. A range the rendered text does not show as one piece is left unmarked; a
- * point always lands, at the latest after the text it follows.
+ * point always lands, at the latest after the text it follows. `reword` rephrases the text between
+ * marks, code excepted.
  */
-export function remarkMarks({ marks, source }: { marks: readonly MarkRange[]; source: string }) {
+export function remarkMarks({
+  marks,
+  source,
+  reword = (text) => text,
+}: {
+  marks: readonly MarkRange[];
+  source: string;
+  reword?: (text: string) => string;
+}) {
   return (root: MdNode): void => {
     const leaves = leavesOf(root, source);
     const placements = new Map<MdNode, Placement>();
@@ -121,11 +130,10 @@ export function remarkMarks({ marks, source }: { marks: readonly MarkRange[]; so
 
     const rebuild = (node: MdNode): MdNode[] => {
       if (node.children) node.children = node.children.flatMap(rebuild);
-      const placed = placements.get(node);
-      if (!placed) return [node];
-      const { inside, around, after } = placed;
+      const { inside, around, after } = placements.get(node) ?? { inside: [], after: [] };
+      if (node.type === "text" && !inside.length) node.value = reword(node.value ?? "");
       const shown = inside.length
-        ? splitText(node.value ?? "", inside)
+        ? keepTogether(splitText(node.value ?? "", inside, reword))
         : [around === undefined ? node : markNode(around, [node])];
       return [...shown, ...after.map((mark) => markNode(mark, []))];
     };
@@ -142,10 +150,14 @@ const markNode = (mark: number, children: MdNode[]): MdNode => ({
 });
 
 /** `value` with its marks in place; a point falling inside a range moves to the end of it. */
-function splitText(value: string, marks: Placement["inside"]): MdNode[] {
+function splitText(
+  value: string,
+  marks: Placement["inside"],
+  reword: (text: string) => string,
+): MdNode[] {
   const nodes: MdNode[] = [];
   const text = (from: number, to: number): MdNode[] =>
-    from < to ? [{ type: "text", value: value.slice(from, to) }] : [];
+    from < to ? [{ type: "text", value: reword(value.slice(from, to)) }] : [];
   let done = 0;
   const ranges = marks.filter((m) => m.start < m.end).sort((a, b) => a.start - b.start);
   const points = marks
@@ -163,4 +175,48 @@ function splitText(value: string, marks: Placement["inside"]): MdNode[] {
     done = end;
   }
   return [...nodes, ...text(done, value.length)];
+}
+
+const textNode = (value: string): MdNode => ({ type: "text", value });
+
+/** Punctuation that must not end a line, and punctuation that must not begin one. */
+const OPENING = /[（(「『“‘《【〈［±+\-−≈~<>≤≥]+$/;
+const CLOSING = /^[，。、；：？！…,.;:?!）)」』”’》】〉］]+/;
+/** What a point refers to ends right before it, so it stays with the last of it. */
+const LAST_CHARACTER = /\S\s*$/u;
+
+/**
+ * Holds each mark on one line with the punctuation it touches. A mark is likely to be rendered as a
+ * control, beside which a browser breaks lines without regard to punctuation.
+ */
+function keepTogether(nodes: MdNode[]): MdNode[] {
+  const out: MdNode[] = [];
+  /** The piece still open at its end; only a point goes past the punctuation that closes it. */
+  let piece: MdNode[] | undefined;
+  for (const node of nodes) {
+    const isPoint = node.children?.length === 0;
+    if (node.type === "text") {
+      const value = node.value ?? "";
+      const held = piece ? (CLOSING.exec(value)?.[0] ?? "") : "";
+      if (held) piece?.push(textNode(held));
+      if (held.length === value.length) continue;
+      out.push(textNode(value.slice(held.length)));
+      piece = undefined;
+    } else if (piece && (isPoint || piece.at(-1)?.type !== "text")) piece.push(node);
+    else {
+      const before = out.at(-1)?.type === "text" ? out.pop()?.value : undefined;
+      const held = (before && (isPoint ? LAST_CHARACTER : OPENING).exec(before)?.[0]) || "";
+      if (before && before.length > held.length)
+        out.push(textNode(before.slice(0, before.length - held.length)));
+      piece = held ? [textNode(held), node] : [node];
+      out.push({
+        type: "mark",
+        data: { hName: "span", hProperties: { dataKeep: true } },
+        children: piece,
+      });
+    }
+  }
+  return out.flatMap((node) =>
+    node.type !== "text" && node.children?.length === 1 ? node.children : [node],
+  );
 }

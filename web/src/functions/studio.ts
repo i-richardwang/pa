@@ -1,4 +1,3 @@
-import { KernelError } from "@pa/kernel";
 import {
   type AttributionPayload,
   type BaselineComparison,
@@ -28,6 +27,7 @@ import {
   cardDimensionValuesInput,
   explainInput,
   inspectRecordsInput,
+  KernelError,
   rerunCardInput,
   saveArtifactInput,
   upgradeTarget,

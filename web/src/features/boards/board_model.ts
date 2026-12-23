@@ -11,7 +11,11 @@ import {
   type TileLayout,
   type WorkspaceSource,
 } from "@pa/server/console-protocol";
-import type { OrgScope } from "@pa/kernel/protocol";
+import type { KernelOrgDepartment, OrgScope } from "@pa/kernel/protocol";
+import { driftTargets } from "#/shared/drift";
+
+export type TextTile = Extract<BoardTileView, { kind: "markdown" }>;
+export type ViewTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
 
 export const TILE_HEIGHTS = [
   { h: TILE_ROWS.compact, label: "紧凑" },
@@ -59,6 +63,59 @@ export function filterBoards(
   return boards.filter(
     (board) => (preset === "all" || board.preset === preset) && (!driftOnly || board.has_drift),
   );
+}
+
+/** Height of one grid row in pixels, the gutter beneath a tile included. */
+export const ROW_PITCH = 52;
+
+/**
+ * The board's row tracks. Rows a view stands on keep the full pitch and give way only to text beside
+ * it that needs more; rows holding nothing but text shrink to that text, whatever height was saved.
+ */
+export function boardRowTracks(tiles: readonly Pick<BoardTileView, "kind" | "layout">[]): string {
+  const rows = Math.max(0, ...tiles.map(({ layout }) => layout.y + layout.h));
+  const framed = new Array<boolean>(rows).fill(false);
+  for (const { kind, layout } of tiles)
+    if (kind !== "markdown") framed.fill(true, layout.y, layout.y + layout.h);
+  return framed.map((full) => (full ? `minmax(${ROW_PITCH}px, auto)` : "auto")).join(" ");
+}
+
+/** The grid row at `offset` pixels from the top, given the heights the tracks were laid out with. */
+export function rowAt(offset: number, tracks: readonly number[]): number {
+  let bottom = 0;
+  for (const [row, height] of tracks.entries()) {
+    bottom += height;
+    if (offset < bottom) return row;
+  }
+  return tracks.length + Math.floor((offset - bottom) / ROW_PITCH);
+}
+
+/** How close to an edge of the page a dragged tile makes it scroll, in pixels. */
+const EDGE = 60;
+
+/** Pixels a millisecond to scroll for a pointer at `y`: faster the further it is into an edge. */
+export function edgeSpeed(y: number, top: number, bottom: number): number {
+  const past = Math.max(0, y - (bottom - EDGE)) - Math.max(0, top + EDGE - y);
+  return Math.min(Math.max(past / EDGE, -1), 1);
+}
+
+/** The gutter beneath a tile, which its last row includes. */
+const GUTTER = 20;
+
+/** The height a view keeps, however tall the text beside it makes their rows. */
+export function viewHeight({ h }: Pick<TileLayout, "h">): number {
+  return h * ROW_PITCH - GUTTER;
+}
+
+/** The tallest a view stands on a narrow screen. */
+const NARROW_HEIGHT = 352;
+
+/**
+ * The height of a view on a narrow screen, where every view takes the whole width. One laid out no
+ * wider than that keeps its own height; a wider one wraps its content and needs the room.
+ */
+export function narrowViewHeight({ w, h }: Pick<TileLayout, "w" | "h">): number {
+  return w <= 4 ? Math.min(viewHeight({ h }), NARROW_HEIGHT) : NARROW_HEIGHT;
 }
 
 /** CSS grid placement of a tile on the 12-column board. */
@@ -212,10 +269,21 @@ export function undoTiles(
   });
 }
 
-export function orgScopeFilterLabel(scope: OrgScope | null): string {
-  if (!scope || scope.kind === "all") return "全部组织";
-  const count = (scope.organizations?.length ?? 0) + (scope.department_ids?.length ?? 0);
-  return count === 0 ? "全部组织" : `已选 ${count} 个组织/部门`;
+/** How many organizations and departments a board is narrowed to. */
+export function orgScopeSize(scope: OrgScope | null): number {
+  if (scope?.kind !== "scoped") return 0;
+  return (scope.organizations?.length ?? 0) + (scope.department_ids?.length ?? 0);
+}
+
+/** The name of the only organization or department in a scope; none for a wider or unknown one. */
+export function onlyOrgName(
+  scope: OrgScope | null,
+  departments: readonly KernelOrgDepartment[] = [],
+): string | null {
+  if (scope?.kind !== "scoped" || orgScopeSize(scope) !== 1) return null;
+  const { organizations = [], department_ids = [] } = scope;
+  const department = departments.find(({ department_id }) => department_id === department_ids[0]);
+  return organizations[0] ?? department?.department_name ?? null;
 }
 
 /** What every tile of an open board is run under; empty fields fall back to the tile's pins. */
@@ -228,6 +296,11 @@ export type BoardViewport = {
 
 export const EMPTY_VIEWPORT: BoardViewport = { org: null, month: null, latest: false };
 
+/** How many conditions a viewport lays over the views as saved. */
+export function viewportSize({ org, month, compare, latest }: BoardViewport): number {
+  return [orgScopeSize(org) > 0, month, compare, latest].filter(Boolean).length;
+}
+
 export { isArtifactFullyLocked };
 
 export function artifactBlockReason(
@@ -238,7 +311,7 @@ export function artifactBlockReason(
     return "私有视图不能放入团队共享看板";
   }
   if (reportBoard && !isArtifactFullyLocked(artifact)) {
-    return "定稿汇报仅允许添加「定格快照」视图（逻辑、数据版本与观察时点均锁定）";
+    return "定稿汇报只能放入固定不变的视图";
   }
   return null;
 }
@@ -254,9 +327,27 @@ export function tileRunInput(boardId: string, tileId: string, viewport: BoardVie
   };
 }
 
-/** Why an upgrade may leave the saved view alone and move the tile to a copy of it. */
-export const COPY_ON_UPGRADE =
-  "他人共享、或还用于其他看板与瓦片的视图，会先复制为独立副本再升级，原视图不受影响。";
+/** The views whose metric or data has moved on since they were pinned. */
+export function driftedTiles(tiles: readonly BoardTileView[]): ViewTile[] {
+  return tiles.filter(
+    (tile): tile is ViewTile => tile.kind === "artifact" && tile.available && tile.has_drift,
+  );
+}
+
+/** What has moved on under some views: their metrics, their data, or both. */
+export function driftedParts(views: readonly Pick<ViewTile, "artifact">[]): string {
+  const targets = views.map(({ artifact }) => driftTargets(artifact.drift));
+  return [
+    targets.some(({ logic }) => logic) && "口径",
+    targets.some(({ vintage }) => vintage) && "数据",
+  ]
+    .filter(Boolean)
+    .join("和");
+}
+
+/** An upgrade overwrites the pins it moves, and there is no way back to them. */
+export const UPGRADE_CONSEQUENCE =
+  "升级后显示最新的结果，不能退回。他人共享或别处也在用的视图会先复制一份，原视图不变。";
 
 /** One toast for a batch upgrade: what moved, what was copied first, and what stayed and why. */
 export function batchUpgradeToast({ summary, failures }: BoardBatchUpgrade): {
@@ -266,7 +357,7 @@ export function batchUpgradeToast({ summary, failures }: BoardBatchUpgrade): {
 } {
   const upgraded =
     summary.copied > 0
-      ? `已升级 ${summary.upgraded} 张视图（其中 ${summary.copied} 张已复制为独立副本后升级，原视图不受影响）`
+      ? `已升级 ${summary.upgraded} 张视图（其中 ${summary.copied} 张先复制再升级，原视图不变）`
       : `已升级 ${summary.upgraded} 张视图`;
   if (summary.skipped === 0) return { type: "success", title: upgraded };
   return {

@@ -12,6 +12,7 @@ import {
   cellLabel,
   formatMeasureDelta,
   formatMeasureValue,
+  periodText,
 } from "@pa/result-view";
 import type { EvidenceCell } from "@pa/server/console-protocol";
 import { createContext, use } from "react";
@@ -29,6 +30,8 @@ export interface EvidenceLink {
   reveal: (ref: EvidenceRef, from: Element) => void;
   /** Ends what `reveal` singled out, once its exhibit has lost the focus. */
   release: () => void;
+  /** Whether anything on screen calls the evidence by its id. */
+  cited: (evidenceId: string) => boolean;
   /** The card of a piece of evidence, when the conversation shows it. */
   cardOf: (evidenceId: string) => CardPayload | undefined;
 }
@@ -38,6 +41,7 @@ export const EvidenceLinkContext = createContext<EvidenceLink>({
   hover: () => {},
   reveal: () => {},
   release: () => {},
+  cited: () => false,
   cardOf: () => undefined,
 });
 export const useEvidenceLink = (): EvidenceLink => use(EvidenceLinkContext);
@@ -88,7 +92,7 @@ export function comparisonSummary(payload: CrystalBoxPayload): string {
   const rest = deltas.length - lines.length;
   return [
     `**${title}**`,
-    `${current_label} 对比 ${reference_label} · 观察时点 ${meta.clock_points.join("、")}`,
+    `${periodText(current_label)} 对比 ${periodText(reference_label)} · 观察时点 ${meta.clock_points.map(periodText).join("、")}`,
     ...(comparable ? [] : [note ?? "两侧无法逐行对比"]),
     ...(lines.length ? [lines.join("\n")] : []),
     ...(rest > 0 ? [`另有 ${rest} 项变化未列出。`] : []),
@@ -101,7 +105,9 @@ const SUMMARY_SLICES = 3;
 
 /** An attribution as text: a board replays queries, and an attribution is not one. */
 export function attributionSummary(payload: AttributionPayload): string {
-  const { title, measure, current_label, reference_label, dimensions } = payload;
+  const { title, measure, dimensions } = payload;
+  const current = periodText(payload.current_label);
+  const reference = payload.reference_label && periodText(payload.reference_label);
   const { total, change } = attributionHeadline(payload);
   const lines = dimensions.map((dimension) => {
     if (dimension.status !== "explained") return `- ${dimension.title}：${dimension.reason}`;
@@ -116,7 +122,7 @@ export function attributionSummary(payload: AttributionPayload): string {
   });
   return [
     `**${title}**`,
-    `${measure.title} ${total}${change ? `（${change.text}）` : ""} · ${reference_label ? `${current_label} 对比 ${reference_label}` : current_label}`,
+    `${measure.title} ${total}${change ? `（${change.text}）` : ""} · ${reference ? `${current} 对比 ${reference}` : current}`,
     ...(lines.length ? [lines.join("\n")] : []),
     ORTHOGONAL_DIMENSIONS_NOTE,
   ].join("\n\n");

@@ -12,7 +12,9 @@ describe("数字在卡片中的位置", () => {
     expect(describeCell(card, { row_index: 0, col_key: "headcount" })).toBe(
       "Org A · 在职人数 = 1,200",
     );
-    expect(describeCell(card, { row_index: 1, col_key: "leave_rate" })).toBe("Org B · 离职率 = 5%");
+    expect(describeCell(card, { row_index: 1, col_key: "leave_rate" })).toBe(
+      "Org B · 离职率 = 5.0%",
+    );
     expect(describeCell(card, { col_key: "headcount" })).toBe("整体 · 在职人数 = 2,000");
   });
 
@@ -36,7 +38,7 @@ describe("对比卡片的静态摘要", () => {
   test("写明标题、两侧时期、变化与隐藏项数", () => {
     const summary = comparisonSummary(comparedCardOf("run_a"));
     expect(summary).toContain("**卡片 run_a**");
-    expect(summary).toContain("2026-11 对比 2026-10 · 观察时点 2026-11");
+    expect(summary).toContain("2026年11月 对比 2026年10月 · 观察时点 2026年11月");
     expect(summary).toMatch(/- Org A · 在职人数：1,200（\+20.*1\.7%）/);
     expect(summary).toContain("1 项因保护规则隐藏");
   });
@@ -58,7 +60,7 @@ test("归因的静态摘要：写明总量与差值、各维度的主要分组�
   const summary = attributionSummary(attributionOf("attr_a", "run_a"));
   expect(summary.split("\n\n")).toEqual([
     "**卡片 run_a · 归因拆解**",
-    "在职人数 1,980 → 2,000（+20） · 2026-11 对比 2026-10",
+    "在职人数 1,980 → 2,000（+20） · 2026年11月 对比 2026年10月",
     "- 组织（严格加总守恒，贡献）：Org A +20；另有 3 个分组\n- 职级：受隐私保护，不可分解",
     ORTHOGONAL_DIMENSIONS_NOTE,
   ]);

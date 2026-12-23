@@ -74,7 +74,9 @@ const selectTriggerVariants = cva(
       size: {
         sm: "min-h-8 gap-2 rounded-lg px-2.5 md:min-h-7 md:gap-1.5 md:rounded-md md:px-2",
         default: "min-h-9 gap-2.5 rounded-[10px] px-3 md:min-h-8 md:gap-2 md:rounded-lg md:px-2.5",
-        field: "min-h-12 gap-2.5 rounded-[10px] px-3.5 md:min-h-10 md:gap-2 md:rounded-lg md:px-3",
+        // 与带标签的 Field 同一副外框，同排摆放时高度一致。
+        field:
+          "min-h-14 gap-2 rounded-lg px-3 py-[7px] bg-transparent! shadow-none! dark:border-trans-10! dark:not-data-disabled:hover:border-trans-15!",
       },
       variant: {
         outline:
@@ -120,17 +122,15 @@ export function SelectTrigger({
           {children}
         </span>
       ) : (
-        <>
+        <span className="flex min-w-0 grow flex-col gap-1">
           <span
-            className="flex shrink-0 grow items-center truncate"
+            className="truncate text-2xs text-tertiary group-focus-visible:text-highlight"
             data-slot="select-trigger-label"
           >
             {label}
           </span>
-          <span className="flex min-w-0 shrink items-center justify-end pb-0.5 md:pb-px">
-            {children}
-          </span>
-        </>
+          <span className="flex h-5 min-w-0 items-center pb-0.5 text-sm">{children}</span>
+        </span>
       )}
       <SelectPrimitive.Icon data-slot="select-icon">
         <ChevronsUpDownIcon className={selectTriggerIconClassName} />

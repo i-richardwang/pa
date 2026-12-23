@@ -8,7 +8,6 @@ import {
   artifactMetricSummary,
   artifactModeBadge,
   defaultPinForm,
-  defaultRelativeClock,
   filterArtifacts,
   saveArtifactInput,
 } from "./saved_view";
@@ -26,6 +25,7 @@ const payload = {
   unit_version: "1.0.0",
   title: "在职人数",
   clock: { kind: "latest" },
+  meta: { clock_points: ["2026-11"] },
   columns: [
     { key: "period_month", title: "月份", scalar: "string", role: "clock", suppressible: false },
     { key: "org_name", title: "组织", scalar: "string", role: "dimension", suppressible: false },
@@ -74,7 +74,7 @@ const artifact = {
 } as unknown as ArtifactView;
 
 describe("saved_view", () => {
-  test("saveArtifactInput 默认动态追踪，仅在相对时点模式下携带 relative_clock", () => {
+  test("saveArtifactInput 默认随数据更新，仅在相对时点模式下携带 relative_clock", () => {
     const form = defaultPinForm(payload);
     expect(saveArtifactInput("run_1", form)).toEqual({
       run_id: "run_1",
@@ -102,19 +102,13 @@ describe("saved_view", () => {
     ).toEqual({ kind: "trailing", count: 12, unit: "month" });
   });
 
-  test("applySaveIntent 与 classifyPinIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
+  test("applySaveIntent 与 classifyPinIntent 支持随数据更新与固定不变双意图及自动匹配相对时钟", () => {
     const certifiedPayload = {
       ...payload,
       trust_badge: "certified" as const,
       clock: { kind: "range" as const, from: "2026-06", to: "2026-11", grain: "month" as const },
       meta: { clock_points: ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"] },
     } as unknown as CrystalBoxPayload;
-    expect(defaultRelativeClock(certifiedPayload)).toEqual({
-      kind: "trailing",
-      count: 6,
-      unit: "month",
-    });
-
     const base = defaultPinForm(certifiedPayload);
     const dynamic = applySaveIntent(base, "live", certifiedPayload);
     expect(dynamic.logic_mode).toBe("follow");
@@ -199,7 +193,7 @@ describe("saved_view", () => {
       ...artifact,
       clock_pin: { ...artifact.clock_pin, mode: "relative" as const },
     };
-    expect(artifactModeBadge(rolling).label).toBe("自定义规则");
+    expect(artifactModeBadge(rolling).label).toBe("自定义更新");
     expect(
       artifactModeBadge({
         ...rolling,
@@ -208,14 +202,14 @@ describe("saved_view", () => {
           metrics: [{ unit_id: "active_headcount", version: "1.0.0", status: "derived" }],
         },
       }).label,
-    ).toBe("动态追踪");
-    expect(artifactModeBadge(artifact)).toEqual({ label: "自定义规则", tone: "neutral" });
+    ).toBe("随数据更新");
+    expect(artifactModeBadge(artifact)).toEqual({ label: "自定义更新", tone: "neutral" });
     expect(
       artifactModeBadge({
         ...artifact,
         vintage_pin: { ...artifact.vintage_pin, mode: "pinned" },
       }),
-    ).toEqual({ label: "定格快照 · 2026-11", tone: "success" });
+    ).toEqual({ label: "固定不变 · 2026年11月", tone: "success" });
     expect(
       artifactModeBadge({
         ...artifact,
@@ -223,7 +217,7 @@ describe("saved_view", () => {
         vintage_pin: { ...artifact.vintage_pin, mode: "latest" },
         clock_pin: { ...artifact.clock_pin, mode: "relative" },
       }),
-    ).toEqual({ label: "动态追踪", tone: "neutral" });
+    ).toEqual({ label: "随数据更新", tone: "neutral" });
   });
 
   test("artifactHasDrift 只看逻辑、数据与依赖，不看时点", () => {

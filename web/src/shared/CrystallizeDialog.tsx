@@ -1,30 +1,28 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDownIcon, PlusIcon, SparklesIcon, Trash2Icon } from "lucide-react";
-import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } from "react";
+import { SparklesIcon } from "lucide-react";
+import {
+  type FormEvent,
+  type ReactElement,
+  type RefObject,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { errorText } from "#/lib/errors";
 import {
   certifiedUnitsQueryOptions,
-  useCrystallizeMutation,
   useCertifyMetricMutation,
-  workspaceQueryOptions,
+  useCrystallizeMutation,
 } from "#/queries";
 import {
-  assertionOptions,
-  LIFT_PARAM_TYPE_OPTIONS,
-  liftOptions,
-  type LiftParamDraft,
-  type LiftParamScalarType,
-  parseLiftParamDrafts,
-  suggestUnitId,
-} from "./crystallize";
-import { resolveDimensionTitle } from "./catalog";
-import {
   Alert,
+  AlertDescription,
   AlertTitle,
-  Badge,
   Button,
-  CheckboxField,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -38,45 +36,66 @@ import {
   Form,
   Hint,
   Input,
-  ListControlCategory,
   Select,
   SelectItem,
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  SheetSection,
   Textarea,
   toastManager,
 } from "#/ui/index";
+import { CrystallizeChecks } from "./CrystallizeChecks";
+import { CrystallizeParams } from "./CrystallizeParams";
+import {
+  assertionLabels,
+  assertionOptions,
+  type CheckedValues,
+  checkedAssertions,
+  type FailedChecks,
+  failedChecks,
+  isUnitId,
+  type LiftParamDraft,
+  liftOptions,
+  parseLiftParamDrafts,
+  publishBlocker,
+  suggestUnitId,
+} from "./crystallize";
 
-const UNIT_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
-
-const TYPE_LABELS = Object.fromEntries(
-  LIFT_PARAM_TYPE_OPTIONS.map((opt) => [opt.value, opt.label]),
-) as Record<LiftParamScalarType, string>;
+type CrystallizeProps = {
+  /** The named metric being promoted; without one the card's own recipe is. */
+  personal?: { id: string; version: string };
+  payload: CrystalBoxPayload;
+  onAskAiAssist?: () => void;
+};
 
 /**
- * 沉淀为官方指标 (admin only): promotes a derived/draft analysis to an immutable certified
- * metric with domain placement, live regression assertion verification, and optional AI assist.
+ * Publishes an analysis as an official metric (administrators only). A published version is
+ * immutable, so it is checked against numbers the administrator vouches for first. The numbers may
+ * still be computing when it opens.
  */
 export function CrystallizeDialog({
-  personal,
-  payload,
   open,
   onOpenChange,
   onAskAiAssist,
-}: {
-  personal?: { id: string; version: string };
-  payload: CrystalBoxPayload;
+  payload,
+  personal,
+}: Omit<CrystallizeProps, "payload"> & {
+  payload: CrystalBoxPayload | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onAskAiAssist?: () => void;
 }): ReactElement {
+  const nameField = useRef<HTMLInputElement>(null);
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-xl">
-        {open ? (
+      <DialogPopup className="sm:max-w-xl" initialFocus={nameField}>
+        <DialogHeader>
+          <DialogTitle>存为官方指标</DialogTitle>
+        </DialogHeader>
+        {!open ? null : !payload ? (
+          <LoadingMark className="pt-6 pb-16" />
+        ) : (
           <CrystallizeForm
-            personal={personal}
             key={payload.run_id}
             onAskAiAssist={
               onAskAiAssist
@@ -86,10 +105,12 @@ export function CrystallizeDialog({
                   }
                 : undefined
             }
+            nameField={nameField}
             onDone={() => onOpenChange(false)}
             payload={payload}
+            personal={personal}
           />
-        ) : null}
+        )}
       </DialogPopup>
     </Dialog>
   );
@@ -98,100 +119,70 @@ export function CrystallizeDialog({
 function CrystallizeForm({
   personal,
   payload,
+  nameField,
   onDone,
   onAskAiAssist,
-}: {
-  personal?: { id: string; version: string };
-  payload: CrystalBoxPayload;
+}: CrystallizeProps & {
+  nameField: RefObject<HTMLInputElement | null>;
   onDone: () => void;
-  onAskAiAssist?: () => void;
 }): ReactElement {
   const fieldId = useId();
-  const advancedId = useId();
-  const rowSeq = useRef(0);
   const fromCard = useCrystallizeMutation();
   const certify = useCertifyMetricMutation();
-  const crystallize = personal ? certify : fromCard;
+  const publish = personal ? certify : fromCard;
   const units = useQuery(certifiedUnitsQueryOptions);
-  const workspace = useQuery(workspaceQueryOptions);
-  const cells = useMemo(() => assertionOptions(payload), [payload]);
-  const suggested = cells[0];
-  const measures = payload.columns.filter((c) => c.role === "measure");
-  const [primary, setPrimary] = useState(payload.primary_measure ?? measures[0]?.key);
-  const [selected, setSelected] = useState<Record<number, string>>(
-    (): Record<number, string> => (suggested ? { 0: String(suggested.expect) } : {}),
-  );
-  const candidates = useMemo(() => liftOptions(payload), [payload]);
-  const existingDomains = useMemo(() => {
-    const set = new Set<string>();
-    for (const u of units.data ?? []) {
-      if (u.domain?.trim()) set.add(u.domain.trim());
-    }
-    return [...set];
-  }, [units.data]);
 
+  const measures = payload.columns.filter((column) => column.role === "measure");
+  const cells = useMemo(() => assertionOptions(payload), [payload]);
+  const labels = useMemo(() => assertionLabels(payload, cells), [payload, cells]);
+  const candidates = useMemo(() => liftOptions(payload), [payload]);
+  const domains = useMemo(
+    () => [...new Set((units.data ?? []).flatMap((unit) => unit.domain?.trim() || []))],
+    [units.data],
+  );
+
+  const [title, setTitle] = useState(payload.title);
+  const [domain, setDomain] = useState(
+    () => units.data?.find((unit) => unit.id === payload.diff?.base.id)?.domain ?? "",
+  );
+  const [description, setDescription] = useState(payload.description ?? "");
   // The identifier is permanent once published, so the administrator types or accepts it.
   const [unitId, setUnitId] = useState("");
-  const suggestedId = personal ? `${personal.id}_official` : suggestUnitId(payload);
-  const [title, setTitle] = useState(payload.title);
-  const [domain, setDomain] = useState(() => {
-    const parentId = payload.diff?.base.id;
-    const parentDomain = parentId ? units.data?.find((u) => u.id === parentId)?.domain : undefined;
-    return parentDomain ?? "";
-  });
-  const [description, setDescription] = useState(payload.description ?? "");
+  const suggestedId = suggestUnitId(payload, personal?.id);
   const [version, setVersion] = useState("1");
-
-  const [liftDrafts, setLiftDrafts] = useState<LiftParamDraft[]>([]);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<string[]>([]);
-
-  const parsedLifts = useMemo(() => parseLiftParamDrafts(liftDrafts), [liftDrafts]);
-  const stepTitle = (id: string) =>
-    payload.hybrid_unit.steps.find((step) => step.id === id)?.label ?? id;
-  const sources = workspace.data?.sources ?? [];
-
-  const validId = UNIT_ID_PATTERN.test(unitId) && !/^view_[0-9a-f]{8}$/.test(unitId);
-  const canSubmit = Boolean(
-    suggested &&
-      validId &&
-      title.trim() &&
-      version.trim() &&
-      Object.keys(selected).length > 0 &&
-      Object.values(selected).every((s) => s.trim() && Number.isFinite(Number(s))) &&
-      parsedLifts.ok,
+  const [primary, setPrimary] = useState(payload.primary_measure ?? measures[0]?.key);
+  const [checked, setChecked] = useState<CheckedValues>(
+    (): CheckedValues => (cells[0] ? { 0: String(cells[0].expect) } : {}),
   );
-  const error = errorText(crystallize.error);
+  const [liftDrafts, setLiftDrafts] = useState<LiftParamDraft[]>([]);
+  const [rejection, setRejection] = useState<{ messages: string[]; failed: FailedChecks }>();
 
-  function addLiftParam(): void {
-    rowSeq.current += 1;
-    setLiftDrafts((current) => [
-      ...current,
-      {
-        key: `lift-${rowSeq.current}`,
-        name: "",
-        type: "string",
-        title: "",
-        valueText: "",
-        nodeIdsText: "",
-      },
-    ]);
-  }
+  const lifts = useMemo(() => parseLiftParamDrafts(liftDrafts), [liftDrafts]);
+  const validId = isUnitId(unitId);
+  const blocker = publishBlocker({
+    title,
+    id: unitId,
+    version,
+    checked,
+    lifts,
+    published: units.data ?? [],
+  });
+  const canSubmit = cells.length > 0 && !blocker;
+  const error = errorText(publish.error);
 
-  function updateLiftParam(key: string, patch: Partial<LiftParamDraft>): void {
-    setLiftDrafts((current) =>
-      current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
-    );
-  }
-
-  function removeLiftParam(key: string): void {
-    setLiftDrafts((current) => current.filter((item) => item.key !== key));
-  }
+  const refusal = useRef<HTMLDivElement>(null);
+  // Publishing is asked for at the bottom of the form, and refused at its top.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只以新的失败为时机
+  useEffect(() => {
+    refusal.current?.scrollIntoView({ block: "nearest" });
+  }, [error, rejection]);
+  // The form may take the place of the loading mark, after the dialog has settled its focus.
+  useEffect(() => nameField.current?.focus(), [nameField]);
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!suggested || !canSubmit || !parsedLifts.ok || crystallize.isPending) return;
-    setDiagnostics([]);
+    if (!canSubmit || !lifts.ok || publish.isPending) return;
+    setRejection(undefined);
     try {
       const fields = {
         id: unitId,
@@ -199,21 +190,9 @@ function CrystallizeForm({
         ...(domain.trim() && { domain: domain.trim() }),
         ...(description.trim() && { description: description.trim() }),
         version: version.trim(),
-        ...(parsedLifts.value.length > 0 && { lift_params: parsedLifts.value }),
+        ...(lifts.value.length > 0 && { lift_params: lifts.value }),
         primary_measure: primary,
-        assertions: cells.flatMap((cell, i) =>
-          selected[i] === undefined
-            ? []
-            : [
-                {
-                  ...cell,
-                  id: `${cell.id}_${i}`,
-                  clock: payload.clock,
-                  params: payload.params,
-                  expect: Number(selected[i]),
-                },
-              ],
-        ),
+        assertions: checkedAssertions(payload, cells, checked),
         validation_clock: payload.clock,
       };
       const result = personal
@@ -224,14 +203,17 @@ function CrystallizeForm({
           })
         : await fromCard.mutateAsync({ ...fields, run_id: payload.run_id });
       if (!result.ok) {
-        setDiagnostics(result.diagnostics.map((d) => d.message));
+        const failed = failedChecks(cells, result.assertion_outcomes);
+        const wrong = Object.entries(failed).map(
+          ([at, { expected, found }]) => `「${labels[Number(at)]}」填的是 ${expected}，${found}`,
+        );
+        setRejection({
+          messages: wrong.length ? wrong : result.diagnostics.map(({ message }) => message),
+          failed,
+        });
         return;
       }
-      toastManager.add({
-        type: "success",
-        title: `已认证为官方指标「${result.title}」`,
-        description: `${result.unit_id}@${result.version}`,
-      });
+      toastManager.add({ type: "success", title: `已发布官方指标「${result.title}」` });
       onDone();
     } catch {
       // The inline alert renders the failure.
@@ -239,80 +221,78 @@ function CrystallizeForm({
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>沉淀为官方指标</DialogTitle>
-        <DialogDescription>
-          认证后所有有权限的成员都能在指标字典中直接调用。系统会自动用当前数据核验回归基线，全部通过才会发布。
-        </DialogDescription>
-      </DialogHeader>
-      <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-        <DialogPanel className="grid gap-4">
-          {error ? (
-            <Alert variant="error">
-              <AlertTitle>{error}</AlertTitle>
-            </Alert>
-          ) : null}
-          {diagnostics.length > 0 ? (
-            <Alert variant="error">
-              <AlertTitle>{diagnostics.join("；")}</AlertTitle>
-            </Alert>
-          ) : null}
-          {!suggested ? (
-            <Alert variant="warning">
-              <AlertTitle>这张卡片没有可用作回归基线的数值单元格，无法认证。</AlertTitle>
-            </Alert>
-          ) : null}
-
-          {onAskAiAssist ? (
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-secondary px-3 py-2 text-2xs text-secondary">
-              <span>不确定如何抽取参数或编写回归断言？</span>
-              <Button onClick={onAskAiAssist} size="xs" type="button" variant="secondary">
-                <SparklesIcon aria-hidden="true" />让 AI 助手辅助起草
+    <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
+      <DialogPanel>
+        <SheetSection>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <DialogDescription>发布后，有权限的成员都能在指标字典里使用它。</DialogDescription>
+            {onAskAiAssist ? (
+              <Button
+                className="-mx-3 md:-mx-2.5"
+                onClick={onAskAiAssist}
+                size="xs"
+                type="button"
+                variant="tertiary"
+              >
+                <SparklesIcon aria-hidden="true" />让 AI 起草
               </Button>
-            </div>
+            ) : null}
+          </div>
+          {error || rejection ? (
+            <Alert className="scroll-my-6" ref={refusal} variant="error">
+              <AlertTitle>尚未发布</AlertTitle>
+              <AlertDescription className="gap-1">
+                {(error ? [error] : (rejection?.messages ?? [])).map((message) => (
+                  <span key={message}>{message}</span>
+                ))}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {cells.length === 0 ? (
+            <Alert variant="warning">
+              <AlertTitle>这张卡片没有可以核对的数值，不能发布为官方指标。</AlertTitle>
+            </Alert>
           ) : null}
 
-          <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-            <Field>
-              <FieldLabel htmlFor={`${fieldId}-title`}>指标名称</FieldLabel>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field className="sm:col-span-2">
+              <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
               <Input
                 id={`${fieldId}-title`}
                 maxLength={200}
                 onChange={(event) => setTitle(event.target.value)}
+                ref={nameField}
                 value={title}
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor={`${fieldId}-domain`}>所属业务域</FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-domain`}>业务域</FieldLabel>
               <Input
                 id={`${fieldId}-domain`}
                 maxLength={60}
                 onChange={(event) => setDomain(event.target.value)}
-                placeholder="如：人员规模"
                 value={domain}
               />
             </Field>
           </div>
-          {existingDomains.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1 -mt-2">
-              {existingDomains.map((item) => (
+          {domains.length > 0 ? (
+            <div className="-mx-3 -mt-1.5 flex flex-wrap items-center md:-mx-2.5">
+              {domains.map((name) => (
                 <Button
-                  aria-pressed={domain === item}
-                  key={item}
-                  onClick={() => setDomain(item)}
+                  aria-pressed={domain === name}
+                  key={name}
+                  onClick={() => setDomain(name)}
                   size="xs"
                   type="button"
-                  variant={domain === item ? "secondary" : "tertiary"}
+                  variant={domain === name ? "secondary" : "tertiary-subtle"}
                 >
-                  {item}
+                  {name}
                 </Button>
               ))}
             </div>
           ) : null}
-
           <Field>
-            <FieldLabel htmlFor={`${fieldId}-description`}>口径说明（可选）</FieldLabel>
+            <FieldLabel htmlFor={`${fieldId}-description`}>说明（可选）</FieldLabel>
             <Textarea
               id={`${fieldId}-description`}
               maxLength={2000}
@@ -321,15 +301,34 @@ function CrystallizeForm({
               value={description}
             />
           </Field>
-
-          <div className="grid gap-x-4 gap-y-1.5 sm:grid-cols-[2fr_1fr]">
-            <Field>
-              <FieldLabel htmlFor={`${fieldId}-id`}>指标标识（小写字母、数字与下划线）</FieldLabel>
+          {measures.length > 1 ? (
+            <Select
+              items={measures.map(({ key, title: label }) => ({ value: key, label }))}
+              onValueChange={(next) => next && setPrimary(next)}
+              value={primary}
+            >
+              <SelectTrigger label="主要数值">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {measures.map((measure) => (
+                  <SelectItem key={measure.key} value={measure.key}>
+                    {measure.title}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          ) : null}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field className="sm:col-span-2">
+              <FieldLabel htmlFor={`${fieldId}-id`}>标识</FieldLabel>
               <Input
+                aria-describedby={`${fieldId}-id-note`}
                 aria-invalid={unitId !== "" && !validId ? true : undefined}
+                autoComplete="off"
                 id={`${fieldId}-id`}
                 onChange={(event) => setUnitId(event.target.value.trim())}
-                placeholder={suggestedId}
+                spellCheck={false}
                 value={unitId}
               />
             </Field>
@@ -342,215 +341,61 @@ function CrystallizeForm({
                 value={version}
               />
             </Field>
-            {validId ? (
-              <Hint className="sm:col-span-2">
-                标识发布后不可修改，将作为指标字典、看板与 API 中的永久名称。
-              </Hint>
-            ) : (
-              <p
-                className="flex flex-wrap items-center gap-2 text-2xs text-secondary sm:col-span-2"
-                role={unitId ? "alert" : undefined}
+          </div>
+          <div className="-mt-1.5 flex min-h-7 flex-wrap items-center gap-x-2">
+            <Hint id={`${fieldId}-id-note`} role={unitId && !validId ? "alert" : undefined}>
+              {unitId && !validId
+                ? "标识只能由小写字母、数字和下划线组成，以字母开头，且不能是临时视图的标识。"
+                : "标识发布后不能修改。"}
+            </Hint>
+            {validId ? null : (
+              <Button
+                className="-ml-3 md:-ml-2.5"
+                onClick={() => setUnitId(suggestedId)}
+                size="xs"
+                type="button"
+                variant="tertiary"
               >
-                {unitId
-                  ? "临时视图标识或格式无效，请使用小写字母开头的业务标识。"
-                  : "请填写业务标识：发布后不可修改。"}
-                <Button onClick={() => setUnitId(suggestedId)} size="xs" type="button">
-                  采用建议 {suggestedId}
-                </Button>
-              </p>
+                采用建议 {suggestedId}
+              </Button>
             )}
           </div>
-
-          {measures.length > 1 ? (
-            <div className="flex items-center gap-2 text-secondary text-xs">
-              主要度量
-              <ListControlCategory
-                aria-label="主要度量"
-                onValueChange={setPrimary}
-                options={measures.map((m) => ({ value: m.key, label: m.title }))}
-                value={primary ?? ""}
-              />
-            </div>
-          ) : null}
-          <section
-            aria-labelledby={`${fieldId}-assertions`}
-            className="flex max-h-52 flex-col gap-2 overflow-auto rounded-xl bg-surface-secondary p-3 text-xs"
-          >
-            <h4 className="font-book text-secondary" id={`${fieldId}-assertions`}>
-              回归断言 · 勾选单元格并核对期望值
-            </h4>
-            {cells.map((c, i) => (
-              <div
-                className="flex items-center justify-between gap-2"
-                key={c.id + JSON.stringify(c.row_where)}
-              >
-                <CheckboxField
-                  checked={selected[i] !== undefined}
-                  label={`${measures.find((m) => m.key === c.column)?.title ?? "指标"} · ${
-                    Object.entries(c.row_where)
-                      .map(([k, v]) => `${resolveDimensionTitle(k, sources)} ${v}`)
-                      .join("，") || "整体"
-                  } = ${c.expect}`}
-                  onCheckedChange={(checked) => {
-                    const next = { ...selected };
-                    if (checked) next[i] = String(c.expect);
-                    else delete next[i];
-                    setSelected(next);
-                  }}
-                />
-                {selected[i] !== undefined ? (
-                  <Input
-                    aria-label={`回归基线期望值 ${i + 1}`}
-                    className="w-28 shrink-0 bg-surface-primary"
-                    inputMode="decimal"
-                    onChange={(e) => setSelected({ ...selected, [i]: e.target.value })}
-                    size="sm"
-                    value={selected[i]}
-                  />
-                ) : null}
-              </div>
-            ))}
-          </section>
-          <div className="border-trans-10 border-t pt-3">
-            <Button
-              aria-controls={advancedId}
-              aria-expanded={advancedOpen}
-              onClick={() => setAdvancedOpen((v) => !v)}
-              size="xs"
-              type="button"
-              variant="tertiary"
-            >
-              高级设置 · 把固定取值提升为参数
-              {liftDrafts.length > 0 ? <Badge>{liftDrafts.length}</Badge> : null}
-              <ChevronDownIcon
-                aria-hidden="true"
-                className={`size-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`}
-              />
-            </Button>
-            {advancedOpen ? (
-              <div className="mt-3 flex flex-col gap-2" id={advancedId}>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-2xs text-secondary leading-5">
-                    勾选计算步骤里的固定取值，它会成为使用者可调的参数，原值作为默认值。
-                  </p>
-                  <Button onClick={addLiftParam} size="xs" type="button" variant="secondary">
-                    <PlusIcon aria-hidden="true" />
-                    添加参数
-                  </Button>
-                </div>
-                {candidates.map((c) => (
-                  <CheckboxField
-                    checked={liftDrafts.some((d) => d.key === c.key)}
-                    className="text-xs"
-                    key={c.key}
-                    label={
-                      <>
-                        {stepTitle(c.nodeIdsText)} 中的「{c.valueText}」
-                        <span className="ml-1.5 text-2xs text-tertiary">{TYPE_LABELS[c.type]}</span>
-                      </>
-                    }
-                    onCheckedChange={(checked) =>
-                      checked ? setLiftDrafts([...liftDrafts, c]) : removeLiftParam(c.key)
-                    }
-                  />
-                ))}
-                {liftDrafts.map((item) => (
-                  <div
-                    className="grid gap-2 rounded-md border border-trans-10 bg-trans-5 p-2.5"
-                    key={item.key}
-                  >
-                    <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                      <Input
-                        aria-label="参数名"
-                        onChange={(event) =>
-                          updateLiftParam(item.key, { name: event.target.value })
-                        }
-                        placeholder="参数名（如 target_city）"
-                        size="sm"
-                        value={item.name}
-                      />
-                      <Input
-                        aria-label="参数标题"
-                        onChange={(event) =>
-                          updateLiftParam(item.key, { title: event.target.value })
-                        }
-                        placeholder="中文标题（如 目标城市）"
-                        size="sm"
-                        value={item.title}
-                      />
-                      <Button
-                        aria-label="移除参数"
-                        onClick={() => removeLiftParam(item.key)}
-                        size="icon-xs"
-                        type="button"
-                        variant="tertiary"
-                      >
-                        <Trash2Icon aria-hidden="true" />
-                      </Button>
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-[120px_1fr_1fr]">
-                      <Select
-                        items={LIFT_PARAM_TYPE_OPTIONS}
-                        onValueChange={(next) => {
-                          if (next && next in TYPE_LABELS) {
-                            updateLiftParam(item.key, { type: next as LiftParamScalarType });
-                          }
-                        }}
-                        value={item.type}
-                      >
-                        <SelectTrigger label="参数类型">
-                          <SelectValue>{TYPE_LABELS[item.type]}</SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {LIFT_PARAM_TYPE_OPTIONS.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                      <Input
-                        aria-label="字面量原值"
-                        onChange={(event) =>
-                          updateLiftParam(item.key, { valueText: event.target.value })
-                        }
-                        placeholder="原字面量值（如 上海）"
-                        size="sm"
-                        value={item.valueText}
-                      />
-                      <Input
-                        aria-label="限定计算步骤（可选）"
-                        onChange={(event) =>
-                          updateLiftParam(item.key, { nodeIdsText: event.target.value })
-                        }
-                        placeholder="限定计算步骤（可选，逗号分隔）"
-                        size="sm"
-                        value={item.nodeIdsText}
-                      />
-                    </div>
-                  </div>
-                ))}
-                {!parsedLifts.ok ? (
-                  <p className="text-2xs text-negative" role="alert">
-                    {parsedLifts.error}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-          <Button
-            disabled={!canSubmit}
-            loading={crystallize.isPending}
-            type="submit"
-            variant="primary"
-          >
-            认证并发布
-          </Button>
-        </DialogFooter>
-      </Form>
-    </>
+        </SheetSection>
+        {cells.length > 0 ? (
+          <CrystallizeChecks
+            cells={cells}
+            checked={checked}
+            failed={rejection?.failed ?? NONE_FAILED}
+            labels={labels}
+            onChecked={setChecked}
+          />
+        ) : null}
+        <CrystallizeParams
+          candidates={candidates}
+          drafts={liftDrafts}
+          onDrafts={setLiftDrafts}
+          stepTitle={(id) => payload.hybrid_unit.steps.find((step) => step.id === id)?.label ?? id}
+        />
+      </DialogPanel>
+      <DialogFooter>
+        {cells.length > 0 && blocker ? (
+          <Hint className="max-sm:order-last sm:mr-auto" id={`${fieldId}-blocker`} role="status">
+            {blocker}
+          </Hint>
+        ) : null}
+        <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+        <Button
+          aria-describedby={blocker ? `${fieldId}-blocker` : undefined}
+          disabled={!canSubmit}
+          loading={publish.isPending}
+          type="submit"
+          variant="primary"
+        >
+          发布
+        </Button>
+      </DialogFooter>
+    </Form>
   );
 }
+
+const NONE_FAILED: FailedChecks = {};

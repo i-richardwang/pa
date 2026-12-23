@@ -1,6 +1,6 @@
 import "./widget.css";
 import { configureProtocolLocale, isAttribution } from "@pa/kernel/protocol";
-import { applyDocumentTheme, AttributionCard, CrystalBoxCard } from "@pa/result-view";
+import { applyDocumentTheme, AttributionCard, CrystalBoxCard, LoadingMark } from "@pa/result-view";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { copyText } from "#/lib/clipboard";
@@ -34,10 +34,11 @@ function HostedCrystalWidget() {
   }, [notice]);
 
   const frame = widgetFrame(state);
+  const awaiting = !state.error && (state.busy || state.status === WAITING_STATUS);
   if (!state.payload)
     return (
       <div {...frame}>
-        <p
+        <div
           role={state.error ? "alert" : "status"}
           className={
             state.status === SILENT_STATUS
@@ -45,8 +46,10 @@ function HostedCrystalWidget() {
               : `rounded-xl border border-trans-10 bg-surface-primary px-4 py-8 text-center text-xs ${state.error ? "text-negative" : "text-secondary"}`
           }
         >
-          {state.status || WAITING_STATUS}
-        </p>
+          {awaiting && <LoadingMark className="mb-3" decorative />}
+          <p>{state.status || WAITING_STATUS}</p>
+          {state.error && <p className="mt-1 text-secondary">可以在对话里让 AI 重试或换个范围。</p>}
+        </div>
       </div>
     );
   return (

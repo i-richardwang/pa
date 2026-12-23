@@ -8,14 +8,14 @@ export type RoleFilterValue = "all" | UserRole;
 const roleOption = (value: UserRole) => ({ value, label: ROLE_LABELS[value] });
 
 export const ROLE_FILTER_OPTIONS: ReadonlyArray<{ value: RoleFilterValue; label: string }> = [
-  { value: "all", label: "全部" },
+  { value: "all", label: "全部角色" },
   ...(["admin", "analyst", "viewer"] as const).map(roleOption),
 ];
 
 export const USER_ROLE_OPTIONS = (["viewer", "analyst", "admin"] as const).map(roleOption);
 
-export const SELF_ROLE_DEMOTION_HINT = "不能修改自己的管理员角色";
-export const SELF_BAN_HINT = "不能封禁当前登录账号";
+export const SELF_ROLE_DEMOTION_HINT = "不能修改自己的角色";
+export const SELF_BAN_HINT = "不能停用自己的账号";
 
 export function isSelfAccount(userId: string, currentUserId: string): boolean {
   return userId === currentUserId;
@@ -64,24 +64,4 @@ export function summarizeUserOrgScope(
     return { kind: "empty", text: "未授权" };
   }
   return { kind: "scoped", text: labels.join("、") };
-}
-
-const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-export function formatAdminDateTime(iso: string | null | undefined, emptyLabel = "—"): string {
-  if (!iso) return emptyLabel;
-  // SQLite CURRENT_TIMESTAMP returns "YYYY-MM-DD HH:MM:SS" in UTC without timezone indicator.
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(iso)
-    ? `${iso.replace(" ", "T")}Z`
-    : iso;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return DATE_TIME_FORMATTER.format(parsed);
 }

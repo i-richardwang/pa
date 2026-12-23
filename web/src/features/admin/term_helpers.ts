@@ -11,6 +11,18 @@ export function formatTermAliases(aliases: readonly string[]): string {
   return aliases.join("、");
 }
 
+/** Offers what a term already links before everything else, so that editing starts from it. */
+export function linkedFirst(
+  options: readonly TermMemberOption[],
+  linked: readonly string[],
+): TermMemberOption[] {
+  const isLinked = new Set(linked);
+  return [
+    ...options.filter((option) => isLinked.has(option.id)),
+    ...options.filter((option) => !isLinked.has(option.id)),
+  ];
+}
+
 export function filterTermMemberOptions(
   options: readonly TermMemberOption[],
   keyword: string,

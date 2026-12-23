@@ -98,12 +98,13 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "@pa/kernel/protocol",
     "@pa/server/console-protocol",
   ]),
+  // The kernel itself comes through the server, whose errors are told by class: the console bundle
+  // would bring a second copy of it.
   functions: new Set<GuardedTarget>([
     "functions",
     "lib",
     "@pa/kernel/protocol",
     "@pa/server/console-protocol",
-    "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
@@ -1214,6 +1215,13 @@ function runSelfTest(): void {
       `import { executeUnit } from "@pa/kernel";`,
     ).violations.some((v) => v.rule === "layer-dag"),
     "features -> @pa/kernel root rejected",
+  );
+  assertSelfTest(
+    analyzeFile(
+      "web/src/functions/demo.ts",
+      `import { KernelError } from "@pa/kernel";`,
+    ).violations.some((v) => v.rule === "layer-dag"),
+    "functions -> @pa/kernel root rejected",
   );
   assertSelfTest(
     analyzeFile(

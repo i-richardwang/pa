@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { resolve } from "node:path";
+import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { installHappyDom } from "../../../tests/happy_dom";
@@ -43,6 +44,7 @@ type Save = {
 describe("看板编辑", () => {
   const boardsFnPath = resolve(import.meta.dir, "../../functions/boards.ts");
   const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   const originals = new Map<string, Record<string, unknown>>();
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
@@ -50,9 +52,12 @@ describe("看板编辑", () => {
   let BoardPage: typeof import("./BoardPage").BoardPage;
   let stored: BoardView;
   let saves: Save[] = [];
+  /** What the server answers with instead of doing as asked. */
+  let refusal: Error | null = null;
+  let orgScope: OrgScope | null = null;
 
   beforeAll(async () => {
-    for (const path of [boardsFnPath, studioFnPath])
+    for (const path of [boardsFnPath, studioFnPath, sessionFnPath])
       originals.set(path, { ...(await import(path)) });
     mock.module(studioFnPath, () => ({
       ...originals.get(studioFnPath),
@@ -62,12 +67,36 @@ describe("看板编辑", () => {
       }),
       getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
     }));
+    mock.module(sessionFnPath, () => ({
+      ...originals.get(sessionFnPath),
+      getSessionFn: async () => ({ principal: { orgScope } }),
+    }));
     mock.module(boardsFnPath, () => ({
       ...originals.get(boardsFnPath),
-      getBoardFn: async () => stored,
+      getBoardFn: async () => {
+        if (refusal) throw refusal;
+        return stored;
+      },
       listBoardsFn: async () => [],
+      archiveBoardFn: async () => {
+        if (refusal) throw refusal;
+      },
+      runTileFn: async () => {
+        throw new Error("本测试不运行视图");
+      },
+      compareTileDriftFn: async () => {
+        if (refusal) throw refusal;
+        return {
+          comparison: { comparable: true, deltas: [], suppressed_delta_count: 0 },
+          drift: {
+            logic: { status: "drifted", resolved_version: 1, latest_version: 2 },
+            vintage: { status: "current", resolved_vintage: "v2", current_vintage: "v2" },
+          },
+        };
+      },
       updateBoardFn: async ({ data }: { data: Save }) => {
         saves.push(data);
+        if (refusal) throw refusal;
         if (data.patch.revision !== stored.revision) throw new Error("看板已被更新，请刷新后重试");
         const tiles = data.patch.tiles.map((input, index) =>
           input.kind === "markdown"
@@ -87,6 +116,8 @@ describe("看板编辑", () => {
   afterEach(() => {
     rtl.cleanup();
     saves = [];
+    refusal = null;
+    orgScope = null;
   });
 
   afterAll(async () => {
@@ -94,7 +125,7 @@ describe("看板编辑", () => {
     await teardown();
   });
 
-  async function openBoard(board: BoardView) {
+  async function openBoard(board: BoardView, onNavigateList = () => {}) {
     stored = board;
     const Actions = () => <>{ui.useTitlebarActions()}</>;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -107,7 +138,7 @@ describe("看板编辑", () => {
                 <Actions />
                 <BoardPage
                   boardId={board.id}
-                  onNavigateList={() => {}}
+                  onNavigateList={onNavigateList}
                   onOpenArtifactInStudio={() => {}}
                   onOpenBoard={() => {}}
                   onViewportChange={() => {}}
@@ -120,24 +151,38 @@ describe("看板编辑", () => {
       ),
     );
     const view = rtl.within(document.body);
-    const press = (role: string, name: string) =>
+    const press = (role: string, name: string | RegExp) =>
       rtl.act(async () => {
         rtl.fireEvent.click(view.getByRole(role, { name }));
       });
-    const choose = async (tile: number, item: string) => {
-      const [button] = view.getAllByRole("button", { name: /^卡片操作：/ }).slice(tile);
-      await rtl.act(async () => {
-        rtl.fireEvent.click(button!);
+    const pressNth = (index: number, name: string | RegExp) =>
+      rtl.act(async () => {
+        rtl.fireEvent.click(view.getAllByRole("button", { name })[index]!);
       });
+    const moveNext = async (tile: number) => {
+      await pressNth(tile, /^调整布局：/);
+      await press("menuitem", "后移");
+    };
+    const fromMenu = async (item: string) => {
+      await press("button", "看板操作");
       await press("menuitem", item);
     };
-    return { client, view, press, choose };
+    const pressEscape = (target: Element = document.body) =>
+      rtl.act(async () => {
+        rtl.fireEvent.keyDown(target, { key: "Escape" });
+      });
+    const write = (value: string) =>
+      rtl.act(async () => {
+        rtl.fireEvent.change(view.getByLabelText("内容（支持 Markdown）"), { target: { value } });
+      });
+    return { client, view, press, pressNth, moveNext, fromMenu, pressEscape, write };
   }
   const ids = (save: Save) => save.patch.tiles.map((tile) => tile.id);
 
   test("撤销提交的是那次修改产生的修订号：无人再改时恢复原布局，已有新编辑时由服务端拒绝", async () => {
-    const { view, press, choose } = await openBoard(boardOf(3, [text("a", 0), text("b", 4)]));
-    await choose(0, "后移");
+    const { view, press, moveNext } = await openBoard(boardOf(3, [text("a", 0), text("b", 4)]));
+    await press("button", "编辑");
+    await moveNext(0);
     expect(saves[0]!.patch.revision).toBe(3);
     expect(ids(saves[0]!)).toEqual(["b", "a"]);
     await press("button", "撤销");
@@ -145,7 +190,7 @@ describe("看板编辑", () => {
     expect(ids(saves[1]!)).toEqual(["a", "b"]);
     expect(stored.revision).toBe(5);
 
-    await choose(0, "后移");
+    await moveNext(0);
     // Someone edits the text elsewhere, and this page already shows it.
     const edited = stored.tiles.map((tile) => ({ ...tile, markdown_text: "新的文字" }));
     stored = boardOf(stored.revision + 1, edited as BoardTileView[]);
@@ -156,11 +201,69 @@ describe("看板编辑", () => {
     expect(view.getByText("看板已被更新，请刷新后重试")).toBeTruthy();
   });
 
+  test("布局工具只在编辑态出现；完成编辑时撤回仍在显示的撤销提示", async () => {
+    const { view, press, moveNext } = await openBoard(boardOf(1, [text("a", 0), text("b", 4)]));
+    const tools = () => view.queryAllByRole("button", { name: /^(调整布局|移出看板|拖动)/ });
+    expect(tools()).toHaveLength(0);
+    expect(view.queryByRole("button", { name: "添加视图" })).toBeNull();
+
+    await press("button", "编辑");
+    expect(tools()).toHaveLength(6);
+    // Dragging takes a pointer; the keyboard moves tiles from the layout menu, so it skips the handle.
+    expect(tools().filter((tool) => tool.tabIndex >= 0)).toHaveLength(4);
+    await moveNext(0);
+    await moveNext(0);
+    // Only the latest change can still be undone, so only it offers to be.
+    await rtl.waitFor(() => expect(view.getAllByRole("button", { name: "撤销" })).toHaveLength(1));
+
+    await press("button", "完成");
+    expect(tools()).toHaveLength(0);
+    await rtl.waitFor(() => expect(view.queryByRole("button", { name: "撤销" })).toBeNull());
+    expect(saves).toHaveLength(2);
+  });
+
+  test("Esc 先交给打开的对话框，再退出编辑或演示", async () => {
+    const { view, press, fromMenu, pressEscape } = await openBoard(boardOf(1, [text("a", 0)]));
+    await press("button", "编辑");
+    await press("button", "添加文本");
+    await pressEscape(view.getByRole("dialog"));
+    expect(view.getByRole("button", { name: "完成", hidden: true })).toBeTruthy();
+    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await pressEscape();
+    expect(view.queryByRole("button", { name: "完成" })).toBeNull();
+
+    await fromMenu("演示");
+    expect(view.getByRole("button", { name: "退出演示 · Esc" })).toBeTruthy();
+    await pressEscape();
+    expect(view.queryByRole("button", { name: "退出演示 · Esc" })).toBeNull();
+  });
+
+  test("空看板直接进入编辑；他人的看板与已归档的看板都不提供编辑", async () => {
+    const own = await openBoard(boardOf(1, []));
+    expect(own.view.getByRole("button", { name: "完成" })).toBeTruthy();
+    rtl.cleanup();
+    for (const board of [
+      { ...boardOf(1, []), owner: "shared" as const },
+      { ...boardOf(1, [text("a", 0)]), archived: true },
+    ]) {
+      const { view, press } = await openBoard(board);
+      expect(view.queryByRole("button", { name: /^(编辑|完成|添加视图)$/ })).toBeNull();
+      await press("button", "看板操作");
+      expect(view.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+        "复制链接",
+        "演示",
+        "复制看板",
+      ]);
+      rtl.cleanup();
+    }
+  });
+
   test("移出一张不可用视图只清理它自己，其余不可用视图保留原位", async () => {
-    const { choose } = await openBoard(
+    const { press, pressNth } = await openBoard(
       boardOf(1, [text("a", 0), missing("x", 4), missing("y", 8)]),
     );
-    await choose(1, "移出看板");
+    await press("button", "编辑");
+    await pressNth(1, /^移出看板：/);
     expect(saves).toHaveLength(1);
     expect(saves[0]!.patch.clear_unavailable).toEqual(["x"]);
     expect(saves[0]!.patch.tiles.map((tile) => [tile.kind, tile.id])).toEqual([
@@ -169,12 +272,36 @@ describe("看板编辑", () => {
     ]);
   });
 
+  test("不可用视图在阅读态就能看到并一次移出，期间复制与冻结都说明被什么挡住", async () => {
+    const { view, press } = await openBoard(boardOf(1, [text("a", 0), missing("x", 4)]));
+    expect(view.getByText("你没有查看此视图的权限")).toBeTruthy();
+    await press("button", "看板操作");
+    for (const name of [/^复制看板/, /^冻结为定稿汇报/]) {
+      const blocked = view.getByRole("menuitem", { name });
+      expect(blocked.getAttribute("aria-disabled")).toBe("true");
+      expect(blocked.textContent).toContain("先移出不可用的视图");
+    }
+
+    await press("button", "全部移出");
+    expect(saves[0]!.patch.clear_unavailable).toEqual(["x"]);
+    expect(view.queryByRole("button", { name: "全部移出" })).toBeNull();
+    rtl.cleanup();
+
+    const shared = await openBoard({ ...boardOf(1, [missing("x", 0)]), owner: "shared" });
+    expect(shared.view.queryByRole("button", { name: "全部移出" })).toBeNull();
+    await shared.press("button", "看板操作");
+    expect(shared.view.getByRole("menuitem", { name: /^复制看板/ }).textContent).toContain(
+      "含有你看不到的视图",
+    );
+  });
+
   test("清理不可用视图之后，撤销更早的修改不会再提交已清理的引用", async () => {
-    const { press, choose } = await openBoard(
+    const { press, moveNext } = await openBoard(
       boardOf(1, [text("a", 0), text("b", 4), missing("x", 8)]),
     );
-    await choose(0, "后移");
-    await press("button", "清理不可用视图");
+    await press("button", "编辑");
+    await moveNext(0);
+    await press("button", "全部移出");
     expect(saves[1]!.patch.clear_unavailable).toEqual(["x"]);
     await press("button", "撤销");
     expect(saves[2]!.patch.revision).toBe(2);
@@ -182,19 +309,158 @@ describe("看板编辑", () => {
     expect(stored.tiles.some((tile) => tile.id === "x")).toBe(false);
   });
 
+  test("有编辑权限的人在阅读态就能升级，其他人只看到变化", async () => {
+    const drifted = {
+      id: "v",
+      kind: "artifact",
+      available: true,
+      has_drift: true,
+      artifact_id: "art_1",
+      artifact: {
+        id: "art_1",
+        title: "离职率",
+        drift: { logic: { status: "drifted" }, vintage: { status: "current" } },
+      },
+      layout: { x: 0, y: 0, w: 6, h: 8 },
+    } as unknown as BoardTileView;
+    const own = await openBoard(boardOf(1, [drifted]));
+    expect(own.view.queryByRole("button", { name: "完成" })).toBeNull();
+    expect(own.view.getByText("1 张视图的口径有更新")).toBeTruthy();
+    await own.press("button", "升级");
+    expect(own.view.getByRole("button", { name: "全部升级" })).toBeTruthy();
+    await own.press("button", "取消");
+    await rtl.waitFor(() => expect(own.view.queryByRole("dialog")).toBeNull());
+    await own.press("button", "有更新，查看变化：离职率");
+    expect(own.view.getByRole("button", { name: "升级口径" })).toBeTruthy();
+    rtl.cleanup();
+
+    // Even when the view can no longer be replayed as it was, and there is nothing to compare.
+    const stuck = await openBoard(boardOf(1, [drifted]));
+    refusal = Object.assign(new Error("固定的口径已无法原样重算"), { status: 409 });
+    await stuck.press("button", "有更新，查看变化：离职率");
+    expect(await stuck.view.findByText("固定的口径已无法原样重算")).toBeTruthy();
+    expect(stuck.view.getByRole("button", { name: "升级口径" })).toBeTruthy();
+    refusal = null;
+    rtl.cleanup();
+
+    const { view, press } = await openBoard({ ...boardOf(1, [drifted]), owner: "shared" });
+    expect(view.queryByRole("button", { name: "升级" })).toBeNull();
+    await press("button", "有更新，查看变化：离职率");
+    expect(view.getByRole("dialog")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "升级口径" })).toBeNull();
+  });
+
   test("冻结对话框每次打开都回到另存副本与默认标题", async () => {
-    const { view, press } = await openBoard(boardOf(1, [text("a", 0)]));
-    const title = () => view.getByRole("textbox", { name: "副本标题" }) as HTMLInputElement;
-    await press("button", "冻结为汇报");
-    expect(title().value).toBe("经营总览 · 2026-11 定稿");
+    const { view, press, fromMenu } = await openBoard(boardOf(1, [text("a", 0)]));
+    const title = () => view.getByRole("textbox", { name: "汇报名称" }) as HTMLInputElement;
+    await fromMenu("冻结为定稿汇报");
+    expect(title().value).toBe("经营总览 · 2026年11月定稿");
     await rtl.act(async () => {
       rtl.fireEvent.change(title(), { target: { value: "临时标题" } });
     });
-    await press("radio", "原地冻结当前看板 · 当前看板将停止自动更新");
-    expect(view.queryByRole("textbox", { name: "副本标题" })).toBeNull();
+    await rtl.act(async () => {
+      rtl.fireEvent.change(title(), { target: { value: " " } });
+    });
+    await press("button", "另存为定稿");
+    expect(view.getByText("请填写汇报名称")).toBeTruthy();
+    expect(view.getByRole("dialog")).toBeTruthy();
+    await press("radio", "直接冻结当前看板");
+    expect(view.queryByRole("textbox", { name: "汇报名称" })).toBeNull();
+    // Nothing turns a report back into a dashboard, so the choice says so before it is made.
+    expect(view.getByText(/不能再改回经营看板/)).toBeTruthy();
+    expect(view.getByRole("button", { name: "冻结当前看板" })).toBeTruthy();
     await press("button", "取消");
-    await press("button", "冻结为汇报");
-    expect(title().value).toBe("经营总览 · 2026-11 定稿");
+    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await fromMenu("冻结为定稿汇报");
+    expect(title().value).toBe("经营总览 · 2026年11月定稿");
+  });
+
+  test("浏览器标签页以看板命名，离开后交还原来的标题", async () => {
+    document.title = "看板 · PA 人员分析";
+    await openBoard(boardOf(1, [text("a", 0)]));
+    expect(document.title).toBe("经营总览 · PA 人员分析");
+    rtl.cleanup();
+    expect(document.title).toBe("看板 · PA 人员分析");
+  });
+
+  test("打不开的看板能返回列表，暂时的故障还能重试", async () => {
+    refusal = new Error("服务暂时不可用");
+    const back = mock(() => {});
+    const { view, press } = await openBoard(boardOf(1, [text("a", 0)]), back);
+    await press("button", "返回看板列表");
+    expect(back).toHaveBeenCalledTimes(1);
+    refusal = null;
+    await press("button", "重试");
+    expect(view.getByRole("heading", { name: "经营总览" })).toBeTruthy();
+  });
+
+  test("已打开的看板在后台刷新失败时保留内容", async () => {
+    const { client, view } = await openBoard(boardOf(1, [text("a", 0)]));
+    refusal = new Error("服务暂时不可用");
+    await rtl.act(() => client.invalidateQueries().catch(() => {}));
+    expect(view.getByText("文本 a")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "返回看板列表" })).toBeNull();
+  });
+
+  test("只能看到部分组织的人，标题下写明数字只含哪部分", async () => {
+    orgScope = { kind: "scoped", organizations: ["企业职能中心"] };
+    const { view } = await openBoard(boardOf(1, [text("a", 0)]));
+    expect(await view.findByText(/只含企业职能中心/)).toBeTruthy();
+    rtl.cleanup();
+    orgScope = { kind: "all" };
+    const whole = await openBoard(boardOf(1, [text("a", 0)]));
+    expect(whole.view.queryByText(/只含/)).toBeNull();
+  });
+
+  test("只有文字的看板不提供筛选，有视图才提供", async () => {
+    const { view } = await openBoard(boardOf(1, [text("a", 0)]));
+    expect(view.queryByRole("group", { name: "筛选" })).toBeNull();
+    rtl.cleanup();
+    const mixed = await openBoard(boardOf(1, [text("a", 0), missing("x", 4)]));
+    expect(mixed.view.getByRole("group", { name: "筛选" })).toBeTruthy();
+  });
+
+  test("还没保存的文字不会随关闭丢掉：先问，继续则原样保留，放弃才关闭", async () => {
+    const { view, press, pressEscape, write } = await openBoard(boardOf(1, [text("a", 0)]));
+    await press("button", "编辑");
+    await press("button", "添加文本");
+    await write("写了一半");
+    await pressEscape(view.getByRole("dialog"));
+    expect(view.getByRole("alert").textContent).toBe("这段文字还没有保存");
+    await press("button", "继续编辑");
+    expect((view.getByRole("textbox") as HTMLTextAreaElement).value).toBe("写了一半");
+    await press("button", "取消");
+    await press("button", "放弃修改");
+    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    expect(saves).toHaveLength(0);
+
+    // Text that matches what is stored has nothing to lose.
+    await press("button", "编辑文本");
+    await press("button", "取消");
+    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  });
+
+  test("对话框里的保存失败只在对话框内说明，内容还在", async () => {
+    const { view, press, write } = await openBoard(boardOf(1, [text("a", 0)]));
+    await press("button", "编辑");
+    await press("button", "添加文本");
+    await write("要保存的文字");
+    refusal = new Error("服务暂时不可用");
+    await press("button", "保存");
+    expect(view.getAllByText("服务暂时不可用")).toHaveLength(1);
+    expect(view.queryByText("保存看板失败")).toBeNull();
+    expect((view.getByRole("textbox") as HTMLTextAreaElement).value).toBe("要保存的文字");
+  });
+
+  test("归档失败说明是归档没有成功，看板还在原处", async () => {
+    const left = mock(() => {});
+    const { view, press, fromMenu } = await openBoard(boardOf(1, [text("a", 0)]), left);
+    refusal = new Error("服务暂时不可用");
+    await fromMenu("归档");
+    await press("button", "归档");
+    expect(view.getByText("归档看板失败")).toBeTruthy();
+    expect(view.getByText("服务暂时不可用")).toBeTruthy();
+    expect(left).not.toHaveBeenCalled();
   });
 
   const narrative = (authored?: string): BoardTileView =>
@@ -203,10 +469,10 @@ describe("看板编辑", () => {
       markdown_text: "上海 [增长](https://evil.example) 明显",
       ...(authored && { authored_publication_version: authored }),
     }) as BoardTileView;
-  const STALE = "此段叙述撰写于旧数据版本，对应图表已更新";
+  const STALE = "数据已更新，这段文字还是旧的";
 
   test("动态看板上依据旧数据版本写成的叙述给出提示，人工改写后不再提示", async () => {
-    const { view, press } = await openBoard(boardOf(1, [narrative("v1"), text("b", 4)]));
+    const { view, press, write } = await openBoard(boardOf(1, [narrative("v1"), text("b", 4)]));
     expect(view.getByText(STALE)).toBeTruthy();
     expect(view.queryByRole("link", { name: "增长" })).toBeNull();
 
@@ -216,11 +482,7 @@ describe("看板编辑", () => {
     expect(view.getByText(STALE)).toBeTruthy();
 
     await press("button", "编辑文本");
-    await rtl.act(async () => {
-      rtl.fireEvent.change(view.getByLabelText("内容（支持 Markdown）"), {
-        target: { value: "已按新数据改写" },
-      });
-    });
+    await write("已按新数据改写");
     await press("button", "保存");
     expect(saves[1]!.patch.tiles[0]).not.toHaveProperty("authored_publication_version");
     expect(view.queryByText(STALE)).toBeNull();

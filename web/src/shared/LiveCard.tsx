@@ -35,6 +35,7 @@ export function LiveCard({
   onCrystallize,
   variant = "default",
   controls,
+  tools,
   expanded,
   onExpandedChange,
   highlightedCell,
@@ -50,6 +51,7 @@ export function LiveCard({
   onCrystallize?: () => void;
   variant?: "default" | "tile";
   controls?: boolean;
+  tools?: HTMLElement | null;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   highlightedCell?: CardHighlightCell;
@@ -146,6 +148,7 @@ export function LiveCard({
     <>
       <CrystalBoxCard
         controls={controls}
+        tools={tools}
         expanded={expanded}
         highlightedCell={highlightedCell}
         host={host}

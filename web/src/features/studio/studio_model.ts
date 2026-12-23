@@ -32,12 +32,8 @@ const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact", "fork", "sess
 export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
   const pick = (value: unknown) =>
     typeof value === "string" && value.trim() && value.length <= 600 ? value.trim() : undefined;
-  const result: StudioSearch = {};
-  for (const key of SEARCH_KEYS) {
-    const value = pick(search[key]);
-    if (value) result[key] = value;
-  }
-  return result;
+  // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
+  return Object.fromEntries(SEARCH_KEYS.map((key) => [key, pick(search[key])]));
 }
 
 const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
@@ -184,7 +180,7 @@ export const certifiable = ({ trust_badge, view_spec }: CrystalBoxPayload): bool
 
 export function crystallizeAssistPrompt(payload: CrystalBoxPayload): string {
   return [
-    `请帮我把当前分析《${payload.title}》沉淀为官方指标：`,
+    `请帮我把当前分析「${payload.title}」存为官方指标：`,
     "1. 建议规范的英文 snake_case 标识、主度量列（primary_measure）、所属业务域（domain）与清晰的中文口径说明；",
     "2. 检查步骤中是否有适合提升为可调参数（lift_params）的字面量；",
     "3. 给出 1–2 条回归断言建议，待我确认后再调用 certify_metric 认证。",

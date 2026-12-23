@@ -10,18 +10,19 @@ type ShellRoutePath = (typeof SHELL_PATHS)[ShellRouteKey];
 
 export type NavIconName = ShellRouteKey;
 
-type NavEntry = {
+export type NavEntry = {
   key: ShellRouteKey;
   path: ShellRoutePath;
   label: string;
   icon: NavIconName;
+  /** Other words people search for it by. */
+  keywords?: readonly string[];
   adminOnly?: boolean;
 };
 
 type NavGroup = {
   id: string;
   label: string;
-  adminOnly: boolean;
   items: readonly NavEntry[];
 };
 
@@ -29,18 +30,16 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
   {
     id: "workspace",
     label: "",
-    adminOnly: false,
     items: [
       { key: "boards", path: SHELL_PATHS.boards, label: "看板", icon: "boards" },
-      { key: "studio", path: SHELL_PATHS.studio, label: "探索", icon: "studio" },
+      {
+        key: "studio",
+        path: SHELL_PATHS.studio,
+        label: "探索",
+        icon: "studio",
+        keywords: ["分析", "提问", "对话"],
+      },
       { key: "units", path: SHELL_PATHS.units, label: "指标字典", icon: "units" },
-    ],
-  },
-  {
-    id: "admin",
-    label: "管理",
-    adminOnly: true,
-    items: [
       {
         key: "admin",
         path: SHELL_PATHS.admin,
@@ -65,21 +64,21 @@ const SHELL_SHORTCUTS = [
     key: "b",
     primaryModifier: true,
     withinEditable: false,
-    description: "收起 / 展开侧栏",
+    description: "收起或展开侧栏",
   },
   {
     id: "toggle_copilot",
     key: "j",
     primaryModifier: true,
     withinEditable: true,
-    description: "打开 / 收起 AI 副驾",
+    description: "打开或收起 AI 助手",
   },
   {
     id: "shortcuts_help",
     key: "?",
     primaryModifier: false,
     withinEditable: false,
-    description: "打开快捷键说明",
+    description: "快捷键说明",
   },
 ] as const;
 
@@ -97,7 +96,7 @@ function normalizePathname(pathname: string): string {
 }
 
 export function visibleNavGroups(isAdmin: boolean): NavGroup[] {
-  return SHELL_NAV_GROUPS.filter((group) => !group.adminOnly || isAdmin).map((group) => ({
+  return SHELL_NAV_GROUPS.map((group) => ({
     ...group,
     items: group.items.filter((item) => !item.adminOnly || isAdmin),
   }));
@@ -122,10 +121,11 @@ export function activeNavPath(pathname: string, paths: readonly string[]): strin
     .sort((a, b) => b.length - a.length)[0];
 }
 
+/** What a page is called, also for someone whose sidebar does not lead there. */
 export function routeTitle(
   pathname: string,
-  items: readonly { path: string; label: string }[],
-  fallback = "探索",
+  items: readonly { path: string; label: string }[] = visibleNavItems(true),
+  fallback = "",
 ): string {
   return items.find((item) => isNavPathActive(pathname, item.path))?.label ?? fallback;
 }

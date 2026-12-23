@@ -24,9 +24,10 @@ const SHEET_VIEWPORT: Record<SheetSide, string> = {
 };
 
 const SHEET_POPUP: Record<SheetSide, string> = {
-  bottom: "row-start-2 border-t data-ending-style:translate-y-8 data-starting-style:translate-y-8",
+  bottom:
+    "row-start-2 rounded-t-3xl data-ending-style:translate-y-8 data-starting-style:translate-y-8",
   left: "w-[calc(100%-(--spacing(12)))] max-w-md border-e data-ending-style:-translate-x-1/2 data-starting-style:-translate-x-1/2",
-  right: `col-start-2 w-[calc(100%-(--spacing(12)))] ${SIDESHEET_WIDTH} border-s data-ending-style:translate-x-1/2 data-starting-style:translate-x-1/2`,
+  right: `col-start-2 sm:w-[calc(100%-(--spacing(12)))] ${SIDESHEET_WIDTH} sm:border-s data-ending-style:translate-x-1/2 data-starting-style:translate-x-1/2`,
 };
 
 export function SheetPopup({
@@ -52,7 +53,7 @@ export function SheetPopup({
       >
         <SheetPrimitive.Popup
           className={cn(
-            "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-surface-primary text-primary shadow-md transition-[opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
+            "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-surface-primary text-primary shadow-md outline-none transition-[opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
             SHEET_POPUP[side],
             className,
           )}
@@ -83,7 +84,7 @@ export function SheetHeader({
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "flex flex-col gap-2 p-6 in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pb-3 max-sm:pb-4",
+      "flex flex-col gap-1.5 px-6 pt-4 pb-6 in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pb-3",
       className,
     ),
     "data-slot": "sheet-header",
@@ -102,7 +103,7 @@ export function SheetTitle({
 }: SheetPrimitive.Title.Props): React.ReactElement {
   return (
     <SheetPrimitive.Title
-      className={cn("font-medium text-lg leading-none", className)}
+      className={cn("pe-8 font-medium text-lg leading-6", className)}
       data-slot="sheet-title"
       {...props}
     />
@@ -115,7 +116,7 @@ export function SheetDescription({
 }: SheetPrimitive.Description.Props): React.ReactElement {
   return (
     <SheetPrimitive.Description
-      className={cn("text-secondary text-xs", className)}
+      className={cn("text-secondary text-xs leading-5", className)}
       data-slot="sheet-description"
       {...props}
     />

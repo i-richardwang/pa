@@ -8,7 +8,6 @@
 @source "../../../packages/result-view/src";
 
 @theme inline {
-  --shadow-login: 0 12px 40px 0 var(--shadow-color);
   --shadow-stage: 0 25px 50px -12px var(--shadow-color);
   /* 同一条 toast 更新时交替切换 odd/even 动画名，绕过浏览器不重放同名动画的行为。 */
   --animate-toast-success-odd: toast-success-odd 0.32s cubic-bezier(0.5, 1, 0.89, 1);
@@ -102,5 +101,41 @@
   scrollbar-width: none;
   &::-webkit-scrollbar {
     display: none;
+  }
+}
+
+/* 未通过校验的输入控件：红框压过悬停与聚焦的边框，聚焦时光晕同为红色 */
+@utility pa-invalid-within {
+  &:has([aria-invalid="true"], [aria-invalid="true"]:focus-visible) {
+    border-color: var(--ruby-base) !important;
+  }
+  &:has([aria-invalid="true"]:focus-visible) {
+    box-shadow:
+      0 0 0 0.5px var(--ruby-base),
+      0 0 0 3px var(--ruby-surface);
+  }
+}
+
+/* 正在进行的一行文字：微光自左向右掠过。减少动态效果时退回静止的次要文字色。 */
+@utility pa-shimmer {
+  @media (prefers-reduced-motion: no-preference) {
+    background: linear-gradient(
+      90deg,
+      var(--secondary) 40%,
+      color-mix(in srgb, var(--secondary) 35%, transparent) 50%,
+      var(--secondary) 60%
+    );
+    background-size: 250% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: pa-shimmer 2.2s linear infinite;
+  }
+}
+@keyframes pa-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
   }
 }

@@ -2,12 +2,15 @@ import type { CrystalBoxPayload, RelativeClockSpec } from "@pa/kernel/protocol";
 import {
   type ArtifactView,
   classifyPinIntent,
+  isScalarCard,
   pinnedLogic,
   pinnedStatus,
   pinsForIntent,
+  relativeClockOf,
   type SaveIntent,
   TILE_ROWS,
 } from "@pa/server/console-protocol";
+import { clockSummary } from "@pa/result-view";
 import { matches } from "./catalog";
 
 export type PinForm = {
@@ -21,22 +24,13 @@ export type PinForm = {
 };
 
 export const PIN_LABELS = {
-  logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方指标升级" },
-  vintage: { pinned: "锁定当前数据发布", latest: "始终读取最新发布" },
-  clock: { fixed: "固定观察时点", relative: "相对时点滚动" },
+  logic: { pinned: "固定为现在的口径", follow: "跟随官方口径" },
+  vintage: { pinned: "固定为现在的数据", latest: "始终用最新数据" },
+  clock: { fixed: "固定为现在的月份", relative: "随数据往后推" },
 } as const;
 
-export function defaultRelativeClock(payload: CrystalBoxPayload): PinForm["relative"] {
-  const points = payload.meta?.clock_points?.length ?? 0;
-  if (payload.clock.kind === "range" && points >= 2) {
-    const count = Math.min(Math.max(points, 2), 24);
-    return { kind: "trailing", count, unit: "month" };
-  }
-  return { kind: "latest" };
-}
-
 function pinPreset(payload: CrystalBoxPayload, intent: Exclude<SaveIntent, "custom">) {
-  const relative = defaultRelativeClock(payload);
+  const relative = relativeClockOf(payload);
   const { logic_mode, vintage_mode, clock_mode } = pinsForIntent(
     intent,
     payload.trust_badge,
@@ -53,8 +47,7 @@ export function applySaveIntent(
 }
 
 export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
-  const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
-  if (scalar) return { w: 4, h: TILE_ROWS.compact };
+  if (isScalarCard(payload)) return { w: 4, h: TILE_ROWS.compact };
   const dimensions = payload.columns.filter((c) => c.role === "dimension").length;
   const measures = payload.columns.filter((c) => c.role === "measure").length;
   if (dimensions >= 2 || measures >= 4 || payload.columns.length >= 6)
@@ -148,12 +141,13 @@ export function pinIntentBadge(
 ): { label: string; tone: "neutral" | "success" } {
   if (intent === "snapshot") {
     const point = points.at(-1);
-    return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
+    const period = point && clockSummary({ kind: "point", at: point }, []);
+    return { label: period ? `固定不变 · ${period}` : "固定不变", tone: "success" };
   }
   if (intent === "live") {
-    return { label: "动态追踪", tone: "neutral" };
+    return { label: "随数据更新", tone: "neutral" };
   }
-  return { label: "自定义规则", tone: "neutral" };
+  return { label: "自定义更新", tone: "neutral" };
 }
 
 /** Whether a saved card's pins lag upstream; the clock never counts. */

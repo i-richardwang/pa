@@ -1,5 +1,5 @@
 import { type ArtifactView, pinnedLogic, type WorkspaceSource } from "@pa/server/console-protocol";
-import type { ParamDef } from "@pa/kernel/protocol";
+import { type ParamDef, STEP_TITLE } from "@pa/kernel/protocol";
 import { matches, resolveDimensionTitle } from "#/shared/catalog";
 import { artifactMetricSummary } from "#/shared/saved_view";
 
@@ -48,14 +48,24 @@ export function pinSummary(artifact: ArtifactView): string {
   return [logic, vintage, clock].join(" · ");
 }
 
+/** How many metrics one card can combine. */
+export const MAX_COMPOSED_METRICS = 12;
+
+/** One thing the details panel can show. */
+export type AssetPage = { kind: "metric" | "view" | "source" | "term"; id: string; title: string };
+
 export type UnitsNavigation = {
   runUnit: (unitId: string) => void;
   runView: (viewId: string) => void;
   composeMetrics: (unitIds: string[]) => void;
   forkUnit: (unitId: string) => void;
   openArtifact: (artifactId: string) => void;
+  openStudio: () => void;
   openBoard: (boardId: string) => void;
 };
+
+/** Stands for a metric the caller may not see, or that is gone. */
+export const UNSEEN_METRIC_TITLE = "已不可见的指标";
 
 export function formatParamDefault(
   param: ParamDef,
@@ -75,8 +85,5 @@ export function formatParamDefault(
   return String(value);
 }
 
-export function formatParamSummary(param: ParamDef, sources: readonly WorkspaceSource[]): string {
-  return param.default !== undefined
-    ? `${param.title}：${formatParamDefault(param, sources)}`
-    : param.title;
-}
+export const stepLabel = (step: { op: string; label?: string }): string =>
+  step.label ?? (STEP_TITLE as Record<string, string>)[step.op] ?? "计算";

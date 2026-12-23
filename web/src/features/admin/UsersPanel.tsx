@@ -1,26 +1,31 @@
 import { LoadingMark } from "@pa/result-view";
-import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/console-protocol";
-import { useQuery } from "@tanstack/react-query";
-import { KeyRoundIcon, PlusIcon, ShieldIcon, UserCheckIcon, UserXIcon } from "lucide-react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  KeyRoundIcon,
+  PencilIcon,
+  PlusIcon,
+  ShieldIcon,
+  UserCheckIcon,
+  UserXIcon,
+} from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
-import { errorText } from "#/lib/errors";
 import { usersQueryOptions } from "#/queries";
 import { ROLE_LABELS } from "#/shared/labels";
+import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Alert,
-  AlertTitle,
   Avatar,
   Badge,
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
+  ListControlCategory,
   ListControlSearch,
-  ListSegment,
-  ListSegmentGroup,
+  ListScrollBody,
   MenuItem,
   PopupSection,
   RowMenu,
+  RowTitle,
   SortableHead,
   type SortState,
   Table,
@@ -31,16 +36,19 @@ import {
   TablePager,
   TableRow,
   useSetTitlebarActions,
+  ControlCell,
+  OpenRow,
+  RowOpener,
 } from "#/ui/index";
 import { BanUserAlertDialog, ResetPasswordDialog } from "./UserActionDialogs";
 import { CreateUserDialog, EditAuthorizationSheet } from "./UserEditorDialog";
+import type { OrgDirectoryState } from "./UserPermissionFields";
 import {
   clampPage,
   guardSelfBan,
   isSelfAccount,
   ROLE_FILTER_OPTIONS,
   type RoleFilterValue,
-  SELF_BAN_HINT,
   summarizeUserOrgScope,
 } from "./users_guard";
 import {
@@ -48,6 +56,8 @@ import {
   buildUsersQueryParams,
   DEFAULT_USER_SORT,
   nextUserSort,
+  summarizeSensitiveScopes,
+  USER_SORT_OPTIONS,
   USERS_SEARCH_DEBOUNCE_MS,
   type UserSortKey,
   userInitial,
@@ -58,16 +68,19 @@ export function UsersPanel({
   directory,
   sensitivities,
   currentPrincipal,
+  grantsQuery,
 }: {
   authEnabled: boolean;
-  directory: KernelOrgDirectoryView | undefined;
+  directory: OrgDirectoryState;
   sensitivities: readonly GrantableSensitivity[];
   currentPrincipal: PrincipalView;
+  /** What the sensitive domains to grant came from. */
+  grantsQuery: { error: unknown; refetch: () => unknown };
 }): ReactElement {
   const [roleFilter, setRoleFilter] = useState<RoleFilterValue>("all");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [sort, setSort] = useState<SortState<UserSortKey>>(DEFAULT_USER_SORT);
+  const [sort, setSort] = useState<NonNullable<SortState<UserSortKey>>>(DEFAULT_USER_SORT);
   const [page, setPage] = useState(1);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -84,19 +97,17 @@ export function UsersPanel({
   }, [searchInput]);
 
   const queryParams = useMemo(
-    () =>
-      buildUsersQueryParams({
-        search: debouncedSearch,
-        roleFilter,
-        sort,
-        page,
-      }),
+    () => buildUsersQueryParams({ search: debouncedSearch, roleFilter, sort, page }),
     [debouncedSearch, roleFilter, sort, page],
   );
 
-  const usersQuery = useQuery({ ...usersQueryOptions(queryParams), enabled: authEnabled });
+  const usersQuery = useQuery({
+    ...usersQueryOptions(queryParams),
+    enabled: authEnabled,
+    placeholderData: keepPreviousData,
+  });
   const data = usersQuery.data;
-  const error = errorText(usersQuery.error);
+  const failed = [usersQuery, grantsQuery].find((query) => query.error);
 
   useEffect(() => {
     if (!data) return;
@@ -110,14 +121,17 @@ export function UsersPanel({
         authEnabled ? (
           <HeaderTextAction onClick={() => setCreateOpen(true)}>
             <PlusIcon aria-hidden="true" />
-            新建用户
+            新建成员
           </HeaderTextAction>
         ) : null,
       [authEnabled],
     ),
   );
 
-  const departmentNameById = useMemo(() => buildDepartmentNameMap(directory), [directory]);
+  const departmentNameById = useMemo(
+    () => buildDepartmentNameMap(directory.data),
+    [directory.data],
+  );
 
   function toggleSort(key: UserSortKey): void {
     setPage(1);
@@ -127,171 +141,114 @@ export function UsersPanel({
   if (!authEnabled) {
     return (
       <EmptyPanel
-        description="服务正以本地开放模式运行。配置 PA_AUTH_SECRET 后即可管理成员账号、组织范围与敏感域权限。"
+        description="所有人共用同一身份，没有成员可管理。启用登录的方法见部署说明。"
         icon={<ShieldIcon />}
-        text="当前未启用账号认证模式"
+        text="当前为免登录模式"
       />
     );
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <>
       <ListControlBar
         left={
-          <ListSegmentGroup label="按角色筛选">
-            {ROLE_FILTER_OPTIONS.map((option) => (
-              <ListSegment
-                key={option.value}
-                onClick={() => {
-                  setRoleFilter(option.value);
-                  setPage(1);
-                }}
-                selected={roleFilter === option.value}
-              >
-                {option.label}
-              </ListSegment>
-            ))}
-          </ListSegmentGroup>
+          <>
+            <ListControlCategory
+              aria-label="角色"
+              onValueChange={(next) => {
+                setRoleFilter(next);
+                setPage(1);
+              }}
+              options={ROLE_FILTER_OPTIONS}
+              value={roleFilter}
+            />
+            <ListControlCategory
+              aria-label="排序"
+              onValueChange={(next) => {
+                const option = USER_SORT_OPTIONS.find(({ key }) => key === next);
+                if (!option) return;
+                setSort({ key: option.key, dir: option.dir });
+                setPage(1);
+              }}
+              options={USER_SORT_OPTIONS.map(({ key, label }) => ({ value: key, label }))}
+              value={sort.key}
+            />
+          </>
         }
         right={
-          <div className="flex items-center gap-2">
-            {data ? (
-              <span className="hidden text-secondary text-2xs tabular-nums sm:inline">
-                共 {data.total} 位成员
-              </span>
-            ) : null}
-            <ListControlSearch
-              aria-label="搜索成员姓名或邮箱"
-              onValueChange={setSearchInput}
-              placeholder="搜索姓名或邮箱"
-              value={searchInput}
-            />
-          </div>
+          <ListControlSearch
+            aria-label="搜索成员姓名或邮箱"
+            onValueChange={setSearchInput}
+            placeholder="搜索姓名或邮箱"
+            value={searchInput}
+          />
         }
       />
 
-      {error ? (
-        <Alert variant="error">
-          <AlertTitle>{error}</AlertTitle>
-        </Alert>
-      ) : null}
+      <ListScrollBody>
+        {failed ? (
+          <div className="mb-4">
+            <LoadFailure error={failed.error} retry={() => void failed.refetch()} />
+          </div>
+        ) : null}
 
-      {usersQuery.isPending && !data ? (
-        <LoadingMark className="py-16" />
-      ) : !data || data.users.length === 0 ? (
-        <EmptyPanel
-          text={debouncedSearch || roleFilter !== "all" ? "没有匹配的成员" : "暂无成员账号"}
-        />
-      ) : (
-        <div className={usersQuery.isFetching ? "opacity-60 transition-opacity" : undefined}>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <SortableHead k="name" label="成员" onToggle={toggleSort} sort={sort} />
-                <SortableHead k="email" label="邮箱" onToggle={toggleSort} sort={sort} />
-                <SortableHead k="role" label="角色" onToggle={toggleSort} sort={sort} />
-                <TableHead>组织范围</TableHead>
-                <TableHead>敏感域</TableHead>
-                <SortableHead k="banned" label="状态" onToggle={toggleSort} sort={sort} />
-                <TableHead className="w-12" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.users.map((user) => {
-                const isSelf = isSelfAccount(user.id, currentPrincipal.userId);
-                const banGuard = guardSelfBan(user.id, currentPrincipal.userId);
-                const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
-                const sensitiveLabels = user.implicit_all_sensitivities
-                  ? ["管理员默认拥有全部敏感域和实名明细权限"]
-                  : user.sensitiveScopes.map(
-                      (id) => sensitivities.find((d) => d.id === id)?.title ?? id,
-                    );
-                if (user.allowDrilldown && !user.implicit_all_sensitivities)
-                  sensitiveLabels.push("实名明细");
+        {!data ? (
+          usersQuery.isPending ? (
+            <LoadingMark className="py-16" />
+          ) : null
+        ) : data.users.length === 0 ? (
+          <EmptyPanel text="没有符合条件的成员" />
+        ) : (
+          <div
+            className={usersQuery.isPlaceholderData ? "opacity-60 transition-opacity" : undefined}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <SortableHead
+                    className="md:w-1/2 lg:w-[34%]"
+                    k="name"
+                    label="成员"
+                    onToggle={toggleSort}
+                    sort={sort}
+                  />
+                  <SortableHead
+                    className="w-28"
+                    k="role"
+                    label="角色"
+                    onToggle={toggleSort}
+                    sort={sort}
+                  />
+                  <TableHead className="max-md:hidden">组织范围</TableHead>
+                  <TableHead className="max-lg:hidden">敏感域</TableHead>
+                  <TableHead className="w-12" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.users.map((user) => (
+                  <UserRow
+                    departmentNameById={departmentNameById}
+                    currentUserId={currentPrincipal.userId}
+                    key={user.id}
+                    onBan={() => setBanTarget(user)}
+                    onEdit={() => setEditTarget(user)}
+                    onReset={() => setResetTarget(user)}
+                    sensitivities={sensitivities}
+                    user={user}
+                  />
+                ))}
+              </TableBody>
+            </Table>
 
-                return (
-                  <TableRow key={user.id}>
-                    <TableCell>
-                      <div className="flex items-center gap-2.5">
-                        <Avatar aria-hidden="true">{userInitial(user)}</Avatar>
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="max-w-44 truncate font-book text-primary">
-                            {user.name}
-                          </span>
-                          {isSelf ? <Badge>当前账号</Badge> : null}
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-w-56 truncate text-secondary">{user.email}</TableCell>
-                    <TableCell>
-                      <Badge variant={user.role === "admin" ? "success" : "neutral"}>
-                        {ROLE_LABELS[user.role]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="max-w-60 whitespace-normal">
-                      {orgSummary.kind === "empty" ? (
-                        <Badge variant="warning">{orgSummary.text}</Badge>
-                      ) : (
-                        <span className="line-clamp-2 text-primary" title={orgSummary.text}>
-                          {orgSummary.text}
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell className="max-w-48 whitespace-normal text-secondary">
-                      {sensitiveLabels.length > 0 ? sensitiveLabels.join("、") : "—"}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={user.banned ? "error" : "success"}>
-                        {user.banned ? "已封禁" : "正常"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="px-1.5">
-                      <RowMenu label={`成员操作：${user.name}`}>
-                        <MenuItem onClick={() => setEditTarget(user)}>
-                          <ShieldIcon aria-hidden="true" />
-                          编辑权限
-                        </MenuItem>
-                        <MenuItem onClick={() => setResetTarget(user)}>
-                          <KeyRoundIcon aria-hidden="true" />
-                          重置密码
-                        </MenuItem>
-                        <PopupSection>
-                          <MenuItem
-                            disabled={!banGuard.allowed}
-                            onClick={() => {
-                              if (banGuard.allowed) setBanTarget(user);
-                            }}
-                            title={banGuard.reason}
-                          >
-                            {user.banned ? (
-                              <>
-                                <UserCheckIcon aria-hidden="true" />
-                                解除封禁
-                              </>
-                            ) : (
-                              <>
-                                <UserXIcon aria-hidden="true" />
-                                {banGuard.allowed ? "封禁账号" : SELF_BAN_HINT}
-                              </>
-                            )}
-                          </MenuItem>
-                        </PopupSection>
-                      </RowMenu>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-
-          <TablePager
-            offset={(clampPage(page, data.total, data.page_size) - 1) * data.page_size}
-            onOffset={(nextOffset) => setPage(Math.floor(nextOffset / data.page_size) + 1)}
-            pageSize={data.page_size}
-            total={data.total}
-          />
-        </div>
-      )}
+            <TablePager
+              offset={(clampPage(page, data.total, data.page_size) - 1) * data.page_size}
+              onOffset={(nextOffset) => setPage(Math.floor(nextOffset / data.page_size) + 1)}
+              pageSize={data.page_size}
+              total={data.total}
+            />
+          </div>
+        )}
+      </ListScrollBody>
 
       <CreateUserDialog
         directory={directory}
@@ -299,22 +256,93 @@ export function UsersPanel({
         open={createOpen}
         sensitivities={sensitivities}
       />
-
       <EditAuthorizationSheet
-        directory={directory}
-        sensitivities={sensitivities}
         currentPrincipal={currentPrincipal}
+        directory={directory}
         onClose={() => setEditTarget(null)}
+        sensitivities={sensitivities}
         user={editTarget}
       />
-
       <ResetPasswordDialog onClose={() => setResetTarget(null)} user={resetTarget} />
-
       <BanUserAlertDialog
         currentPrincipal={currentPrincipal}
         onClose={() => setBanTarget(null)}
         user={banTarget}
       />
-    </div>
+    </>
+  );
+}
+
+function UserRow({
+  user,
+  currentUserId,
+  departmentNameById,
+  sensitivities,
+  onEdit,
+  onReset,
+  onBan,
+}: {
+  user: AdminUser;
+  currentUserId: string;
+  departmentNameById: ReadonlyMap<string, string>;
+  sensitivities: readonly GrantableSensitivity[];
+  onEdit: () => void;
+  onReset: () => void;
+  onBan: () => void;
+}): ReactElement {
+  const isSelf = isSelfAccount(user.id, currentUserId);
+  const banGuard = guardSelfBan(user.id, currentUserId);
+  const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
+  const sensitive = summarizeSensitiveScopes(user, sensitivities);
+  return (
+    <OpenRow onOpen={onEdit}>
+      <TableCell className="max-w-0">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Avatar aria-hidden="true">{userInitial(user)}</Avatar>
+          <RowTitle
+            description={isSelf ? `${user.email} · 当前账号` : user.email}
+            title={
+              <span className="flex min-w-0 items-center gap-2">
+                <RowOpener>{user.name}</RowOpener>
+                {user.banned ? <Badge className="shrink-0">已停用</Badge> : null}
+              </span>
+            }
+          />
+        </div>
+      </TableCell>
+      <TableCell className="text-secondary">{ROLE_LABELS[user.role]}</TableCell>
+      <TableCell className="max-w-60 truncate text-secondary max-md:hidden">
+        {orgSummary.kind === "empty" ? (
+          <Badge variant="warning">未授权</Badge>
+        ) : (
+          <span title={orgSummary.text}>{orgSummary.text}</span>
+        )}
+      </TableCell>
+      <TableCell className="max-w-48 truncate text-secondary max-lg:hidden" title={sensitive}>
+        {sensitive}
+      </TableCell>
+      <ControlCell className="w-12 px-1.5">
+        <RowMenu label={`成员操作：${user.name}`}>
+          <MenuItem onClick={onEdit}>
+            <PencilIcon aria-hidden="true" />
+            编辑权限
+          </MenuItem>
+          <MenuItem onClick={onReset}>
+            <KeyRoundIcon aria-hidden="true" />
+            重置密码
+          </MenuItem>
+          <PopupSection>
+            <MenuItem disabled={!banGuard.allowed} onClick={banGuard.allowed ? onBan : undefined}>
+              {user.banned ? (
+                <UserCheckIcon aria-hidden="true" />
+              ) : (
+                <UserXIcon aria-hidden="true" />
+              )}
+              {user.banned ? "恢复账号" : (banGuard.reason ?? "停用账号")}
+            </MenuItem>
+          </PopupSection>
+        </RowMenu>
+      </ControlCell>
+    </OpenRow>
   );
 }

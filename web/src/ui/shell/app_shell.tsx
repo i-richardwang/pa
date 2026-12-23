@@ -3,7 +3,7 @@ import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
-import { useIsMobile } from "#/lib/use-mobile";
+import { usePageTitle } from "#/lib/page_title";
 import { ErrorBoundary } from "#/ui/kit/error_boundary";
 import { Button } from "#/ui/primitives/button";
 import { useOpenerFocus } from "#/ui/primitives/command";
@@ -14,18 +14,14 @@ import {
   SidebarTrigger,
 } from "#/ui/primitives/sidebar";
 import { Titlebar } from "#/ui/primitives/titlebar";
-import {
-  AppSidebar,
-  buildNavMainGroups,
-  type NavMainGroup,
-  type ShellUser,
-} from "./app_sidebar.tsx";
+import { AppSidebar, buildNavMainGroups, type ShellUser } from "./app_sidebar.tsx";
 import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
   useDetailCrumb,
   useTitlebarActions,
   useTitlebarTabs,
+  useTitlebarTitle,
 } from "./layout_chrome.tsx";
 import { availableShortcuts, routeTitle, visibleNavItems } from "./navigation.ts";
 import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
@@ -38,11 +34,16 @@ type ShellCopilot = {
   open: boolean;
   running: boolean;
   onToggle: () => void;
+  /** The page on screen is the conversation itself, so the title bar offers no way to it. */
+  onPage?: boolean;
 };
 
 type AppShellProps = {
   user: ShellUser;
+  /** Where the person is going; the sidebar marks it at once. */
   pathname: string;
+  /** The page on screen, which stays the one left behind until the next is ready to show. */
+  shownPathname?: string;
   onNavigate: (path: string) => void;
   onSignOut: () => void;
   onOpenAccount?: () => void;
@@ -52,9 +53,10 @@ type AppShellProps = {
   paletteSources?: PaletteSources;
   onPaletteOpenChange?: (open: boolean) => void;
   onPaletteSelect?: (item: PaletteItem) => void;
-  navGroups?: readonly NavMainGroup[];
   title?: string;
   listChrome?: boolean;
+  /** The page brings tabs to the title bar, which keeps their row free until it has mounted. */
+  tabbed?: boolean;
   defaultSidebarOpen?: boolean;
   /** Absent where no built-in agent is configured. */
   copilot?: ShellCopilot;
@@ -66,6 +68,7 @@ type AppShellProps = {
 export function AppShell({
   user,
   pathname,
+  shownPathname = pathname,
   onNavigate,
   onSignOut,
   onOpenAccount,
@@ -75,29 +78,17 @@ export function AppShell({
   paletteSources,
   onPaletteOpenChange,
   onPaletteSelect,
-  navGroups,
   title,
   listChrome = false,
+  tabbed = false,
   defaultSidebarOpen = true,
   copilot,
   aside,
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
-  const resolvedGroups = useMemo(
-    () => navGroups ?? buildNavMainGroups(isAdmin),
-    [navGroups, isAdmin],
-  );
-  const flatNavItems = useMemo(() => {
-    if (!navGroups) return visibleNavItems(isAdmin);
-    return navGroups.flatMap((group) =>
-      group.items.map((item) => ({
-        key: item.key,
-        path: item.path,
-        label: item.title,
-      })),
-    );
-  }, [navGroups, isAdmin]);
+  const resolvedGroups = useMemo(() => buildNavMainGroups(isAdmin), [isAdmin]);
+  const flatNavItems = useMemo(() => visibleNavItems(isAdmin), [isAdmin]);
 
   const [sidebarOpen, setSidebarOpenState] = useState(defaultSidebarOpen);
   const [paletteOpen, setPaletteOpenState] = useState(false);
@@ -164,7 +155,7 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [paletteOpen, sidebarOpen, setPaletteOpen, setSidebarOpen, hasCopilot, toggleCopilot]);
 
-  const resolvedTitle = title ?? routeTitle(pathname, flatNavItems);
+  const resolvedTitle = title ?? routeTitle(shownPathname);
 
   return (
     <ShellChromeProvider>
@@ -187,15 +178,16 @@ export function AppShell({
           pathname={pathname}
           user={user}
         />
-        <SidebarInset className="min-h-0 bg-app-background">
+        <SidebarInset>
           <MainColumn
             aside={aside}
             copilot={copilot}
             listChrome={listChrome}
             onNavigate={onNavigate}
             onOpenSearch={() => setPaletteOpen(true)}
-            pathname={pathname}
+            pathname={shownPathname}
             sidebarOpen={sidebarOpen}
+            tabbed={tabbed}
             title={resolvedTitle}
           >
             {children}
@@ -222,6 +214,7 @@ export function AppShell({
 function MainColumn({
   sidebarOpen,
   listChrome,
+  tabbed,
   title,
   pathname,
   onNavigate,
@@ -232,6 +225,7 @@ function MainColumn({
 }: {
   sidebarOpen: boolean;
   listChrome: boolean;
+  tabbed: boolean;
   title: string;
   pathname: string;
   onNavigate: (path: string) => void;
@@ -249,6 +243,7 @@ function MainColumn({
           onNavigate={onNavigate}
           onOpenSearch={onOpenSearch}
           sidebarOpen={sidebarOpen}
+          tabbed={tabbed}
           title={title}
         />
         <div
@@ -265,9 +260,13 @@ function MainColumn({
   );
 }
 
+/** A page at work on a phone may mark its actions `alone`, so that its title keeps room beside them. */
+const ALONE_HIDDEN = "max-md:group-has-data-[titlebar=alone]/actions:hidden";
+
 function ShellTitlebar({
   sidebarOpen,
   listChrome,
+  tabbed,
   title,
   onNavigate,
   onOpenSearch,
@@ -275,18 +274,21 @@ function ShellTitlebar({
 }: {
   sidebarOpen: boolean;
   listChrome: boolean;
+  tabbed: boolean;
   title: string;
   onNavigate: (path: string) => void;
   onOpenSearch: () => void;
   copilot: ShellCopilot | undefined;
-}): React.ReactElement | null {
+}): React.ReactElement {
+  const titlebarTitle = useTitlebarTitle();
   const detailCrumb = useDetailCrumb();
   const titlebarActions = useTitlebarActions();
   const titlebarTabs = useTitlebarTabs();
-  const isMobile = useIsMobile();
-  const showTrigger = !sidebarOpen || isMobile;
-  const showBar = listChrome || Boolean(detailCrumb) || Boolean(titlebarActions) || showTrigger;
-  if (!showBar) return null;
+  const hasTabs = tabbed || Boolean(titlebarTabs);
+  usePageTitle(detailCrumb?.current);
+  // Decided by style, not by a measured width, so that the page as served already has its bar right.
+  const wideHidden = sidebarOpen && "md:hidden";
+  const wideNeeded = listChrome || Boolean(detailCrumb) || Boolean(titlebarActions);
 
   function handleCrumbClick(event: React.MouseEvent<HTMLAnchorElement>): void {
     if (
@@ -309,10 +311,24 @@ function ShellTitlebar({
   }
 
   return (
-    <Titlebar className="gap-0">
-      {showTrigger ? <SidebarTrigger className="-ms-1" title="打开侧栏" /> : null}
-      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-medium text-primary text-sm">
-        {detailCrumb ? (
+    <Titlebar
+      className={cn(
+        "gap-0 max-md:h-auto max-md:min-h-titlebar max-md:flex-wrap",
+        // The first row stays at the height it has on pages without tabs.
+        hasTabs && "max-md:pt-1.25",
+        !wideNeeded && wideHidden,
+      )}
+    >
+      <SidebarTrigger className={cn("-ms-1", wideHidden)} title="打开侧栏" />
+      <div
+        className={cn(
+          "flex min-w-24 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-medium text-primary text-sm",
+          hasTabs ? "max-md:flex-1 md:shrink-0" : "flex-1",
+        )}
+      >
+        {titlebarTitle ? (
+          titlebarTitle
+        ) : detailCrumb ? (
           <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1">
             <a
               className="hidden cursor-pointer truncate hover:opacity-60 sm:inline"
@@ -324,7 +340,7 @@ function ShellTitlebar({
             <span aria-hidden="true" className="hidden shrink-0 px-1.5 text-trans-15 sm:inline">
               /
             </span>
-            <span aria-current="page" className="truncate">
+            <span aria-current="page" className="truncate" title={detailCrumb.current}>
               {detailCrumb.current}
             </span>
           </nav>
@@ -333,35 +349,43 @@ function ShellTitlebar({
         ) : (
           title
         )}
+      </div>
+      {hasTabs ? (
+        // 窄屏下页签自成一行，标题与动作留在第一行；放不下时两端渐隐，静止时渐隐落在留白上。
         <div
-          className="no-scrollbar ml-4 min-w-0 flex-1 overflow-x-auto empty:hidden max-md:scroll-pe-4 max-md:[mask-image:linear-gradient(to_left,transparent,#000_16px)]"
+          className="no-scrollbar min-h-titlebar min-w-0 overflow-x-auto mask-x-from-[calc(100%-1rem)] px-4 max-md:order-last max-md:-mx-3 max-md:basis-[calc(100%+(--spacing(6)))] md:-ml-2 md:flex-1"
           data-slot="titlebar-tabs"
         >
           {titlebarTabs}
         </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
+      ) : null}
+      <div className="group/actions flex min-w-0 shrink-0 items-center gap-1">
         {titlebarActions}
-        {copilot ? (
+        {copilot && !copilot.onPage ? (
           <Button
             aria-expanded={copilot.open}
-            aria-label={copilot.running ? "AI 副驾（正在分析）" : "AI 副驾"}
-            className="relative"
+            aria-label={copilot.running ? "AI 助手（正在分析）" : "AI 助手"}
+            circular
+            className={cn("relative", ALONE_HIDDEN, copilot.open && "bg-trans-5")}
             onClick={copilot.onToggle}
-            size="icon-sm"
-            title="AI 副驾"
+            size="icon"
+            title="AI 助手"
             variant="tertiary"
           >
             <SparklesIcon aria-hidden="true" />
             {copilot.running ? (
               <span
-                className="absolute top-0.5 right-0.5 size-1.5 animate-pulse rounded-full bg-interactive-base"
+                className="absolute top-1.5 right-1.5 size-1.5 animate-pulse rounded-full bg-interactive-base"
                 data-slot="copilot-running"
               />
             ) : null}
           </Button>
         ) : null}
-        {showTrigger ? <SidebarSearchButton onClick={onOpenSearch} title="全局搜索" /> : null}
+        <SidebarSearchButton
+          className={cn(ALONE_HIDDEN, wideHidden)}
+          onClick={onOpenSearch}
+          title="全局搜索"
+        />
       </div>
     </Titlebar>
   );
