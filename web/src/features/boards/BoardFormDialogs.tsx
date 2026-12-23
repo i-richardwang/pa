@@ -13,6 +13,7 @@ import { ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
 import { PRESET_LABELS } from "#/shared/labels";
 import {
   Alert,
+  AlertDescription,
   AlertTitle,
   Button,
   Dialog,
@@ -50,6 +51,7 @@ function BoardForm({
   heading,
   submitLabel,
   initial,
+  privateTexts = 0,
   choosesPreset,
   pending,
   error,
@@ -58,6 +60,8 @@ function BoardForm({
   heading: ReactNode;
   submitLabel: string;
   initial: BoardDraft;
+  /** Text tiles only the owner has seen so far, which sharing would show to everyone. */
+  privateTexts?: number;
   choosesPreset: boolean;
   pending: boolean;
   error: string | null;
@@ -65,6 +69,7 @@ function BoardForm({
 }): ReactElement {
   const fieldId = useId();
   const [draft, setDraft] = useState(initial);
+  const shared = draft.visibility === "shared";
   const set = (patch: Partial<BoardDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
   function handleSubmit(event: FormEvent): void {
@@ -125,12 +130,24 @@ function BoardForm({
               />
             ) : null}
             <ChoiceLine<BoardVisibility>
-              hint={draft.visibility === "shared" ? "其中的视图也必须是团队共享的" : null}
+              hint={
+                shared
+                  ? "其中的视图也必须是团队共享的，文字则按原文向所有查看者展示，不按查看者的权限裁剪"
+                  : null
+              }
               label="谁能看"
               onChange={(visibility) => set({ visibility })}
               options={VISIBILITY_OPTIONS}
               value={draft.visibility}
             />
+            {shared && privateTexts > 0 ? (
+              <Alert variant="warning">
+                <AlertDescription>
+                  共享后，{privateTexts}{" "}
+                  个文本瓦片会按原文向所有查看者展示，不会按查看者的组织或敏感域权限重新裁剪，请确认不含越权数据。
+                </AlertDescription>
+              </Alert>
+            ) : null}
           </div>
         </DialogPanel>
         <DialogFooter>
@@ -207,6 +224,11 @@ export function BoardSettingsDialog({
             error={errorText(update.error)}
             heading="看板设置"
             initial={{ ...board, description: board.description ?? "" }}
+            privateTexts={
+              board.visibility === "private"
+                ? board.tiles.filter((tile) => tile.kind === "markdown").length
+                : 0
+            }
             onSubmit={({ title, description, visibility }) =>
               update.mutate(
                 {

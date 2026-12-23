@@ -53,7 +53,7 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - \`derive.cols\` 的每个值都须是 SQL 表达式字符串（常量也须写成字符串，如 \`"2025"\`、\`"'group_a'"\`）。
 - \`join.on\`、\`aggregate\` 与 \`window\` 的列参数都须为上游已存在的普通列名（派生关联键或 \`date_diff\` 请先在 \`derive\` 中计算）。
 - \`select.cols\` 只列业务输出列，不要显式列出内核自动携带的 \`__clock_label\`。
-- \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`）。
+- \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`），前七个必须写 \`order\`，\`dedupe\` 也是。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
 - 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中；维度列表参数（dimensions）用于 \`aggregate\` / \`survey_summarize\` 的 \`by\`、\`join\` 的 \`on\` 与 \`select\` 的 \`cols\`（写作 \`"by": ["param(group_by)"]\`），传 \`[]\` 表示整体汇总。
 - 聚合后的算术（比率、差值、占比）放到后续 \`derive\`；比率与占比默认输出 \`0..1\` 小数，除非需求明确要求乘以 100。

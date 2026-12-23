@@ -105,6 +105,20 @@ describe("看板列表", () => {
     expect(search.value).toBe("");
   });
 
+  test("新建看板选团队共享时说明文字按原文展示，仅自己时不说", async () => {
+    const { view, press } = await openList();
+    await press(/^新建看板/);
+    const dialog = rtl.within(view.getByRole("dialog"));
+    const told = () => dialog.queryByText(/文字则按原文向所有查看者展示/);
+    expect(told()).toBeNull();
+    await rtl.act(async () => {
+      rtl.fireEvent.click(dialog.getByRole("radio", { name: "团队共享" }));
+    });
+    expect(told()).toBeTruthy();
+    // A new board holds no text yet, so there is nothing to warn of.
+    expect(dialog.queryByRole("alert")).toBeNull();
+  });
+
   test("读取失败不说成没有看板，重试后恢复", async () => {
     refusal = new Error("服务暂时不可用");
     boards = [summary(1)];

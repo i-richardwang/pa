@@ -1601,16 +1601,7 @@ async function mcpClient(baseURL, apiKey) {
   return mcpCall;
 }
 
-async function verifyMcpAndWidget(
-  page,
-  baseURL,
-  apiKey,
-  slicesCall,
-  controlsCall,
-  attributionCall,
-  exportCall,
-) {
-  let sliceCall = slicesCall;
+async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   const anonymous = await fetch(`${baseURL}/mcp`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
@@ -1619,7 +1610,6 @@ async function verifyMcpAndWidget(
   assert.equal(anonymous.status, 401);
   assert.match(anonymous.headers.get("www-authenticate") ?? "", /resource_metadata/);
 
-  const mcpCall = await mcpClient(baseURL, apiKey);
   const { tools } = (await mcpCall("tools/list")).result;
   const visibility = (tool) => tool._meta?.ui?.visibility ?? ["model"];
   assert.equal(
@@ -1709,7 +1699,7 @@ async function verifyMcpAndWidget(
 
   // A model with a shell gets a link that needs no session, works once and survives a probe.
   const ticket = (
-    await exportCall("tools/call", { name: "create_export", arguments: { run_id: runId } })
+    await mcpCall("tools/call", { name: "create_export", arguments: { run_id: runId } })
   ).result.structuredContent;
   assert.ok(ticket.download_url.startsWith(`${baseURL}/api/exports/`));
   const probe = await fetch(ticket.download_url, { method: "HEAD", redirect: "manual" });
@@ -1780,7 +1770,7 @@ async function verifyMcpAndWidget(
   await page.goto("/test-widget-host");
   const reruns = [];
   await page.exposeFunction("callWidgetTool", async (name, args) => {
-    const { result } = await sliceCall("tools/call", { name, arguments: args });
+    const { result } = await mcpCall("tools/call", { name, arguments: args });
     if (name === "rerun_card") reruns.push({ args, meta: result._meta });
     return result;
   });
@@ -1891,7 +1881,7 @@ async function verifyMcpAndWidget(
       meta,
     );
   const queryCard = async (input) => {
-    const { result } = await sliceCall("tools/call", {
+    const { result } = await mcpCall("tools/call", {
       name: "query",
       arguments: { metrics: ["active_headcount"], ...input },
     });
@@ -1927,7 +1917,6 @@ async function verifyMcpAndWidget(
     });
   }
   assert.equal(reruns[2].meta.payload.rows.length, 1);
-  sliceCall = controlsCall;
   const ascending = await queryCard({ sort: "active_headcount" });
   await widget.locator('[data-stage="chart"]').waitFor();
   await button(views, "表格").click();
@@ -2060,7 +2049,6 @@ async function verifyMcpAndWidget(
 
   // A card is explained in place under its own token; an attribution the model asked for stands
   // alone, and still acts on the card it explains.
-  sliceCall = attributionCall;
   const explained = await queryCard({
     metrics: ["active_headcount", turnoverRate],
     group_by: [],
@@ -2073,7 +2061,7 @@ async function verifyMcpAndWidget(
   const inline = await lastCall();
   assert.equal(inline.name, "explain_card");
   assert.deepEqual(inline.arguments, { ...token, measure: "active_headcount" });
-  const { result: attribution } = await attributionCall("tools/call", {
+  const { result: attribution } = await mcpCall("tools/call", {
     name: "explain",
     arguments: { run_id: explained.payload.run_id, measure: "active_headcount" },
   });
@@ -2321,11 +2309,6 @@ async function main() {
     cli("create_user", adminEmail, "验收管理员", "admin");
     const [dashboardId, reportId] = cli("seed_demo", adminEmail).trim().split("\n").slice(-2);
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
-    const sliceKey = cli("issue_key", adminEmail, "acceptance-widget-slices").trim();
-    const controlsKey = cli("issue_key", adminEmail, "acceptance-widget-controls").trim();
-    const attributionKey = cli("issue_key", adminEmail, "acceptance-widget-attribution").trim();
-    const exportKey = cli("issue_key", adminEmail, "acceptance-export").trim();
-    const driftKey = cli("issue_key", adminEmail, "acceptance-drift").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
 
@@ -2425,26 +2408,14 @@ async function main() {
     await verifyAdminAndViewer(admin, viewer, boardPath);
     console.log("✓ 系统管理 · 角色权限、数据与发布、业务术语、使用记录导出和访问控制");
 
-    await verifyMcpAndWidget(
-      admin,
-      baseURL,
-      apiKey,
-      await mcpClient(baseURL, sliceKey),
-      await mcpClient(baseURL, controlsKey),
-      await mcpClient(baseURL, attributionKey),
-      await mcpClient(baseURL, exportKey),
-    );
+    // One key carries the whole flow, as a real client's does, so a limit too tight for it fails here.
+    const mcpCall = await mcpClient(baseURL, apiKey);
+    await verifyMcpAndWidget(admin, baseURL, mcpCall);
     console.log(
       "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting, widget token relay & attribution",
     );
 
-    await verifyMultiVintageDriftAndUpgrade(
-      admin,
-      report,
-      briefBoard,
-      publication,
-      await mcpClient(baseURL, driftKey),
-    );
+    await verifyMultiVintageDriftAndUpgrade(admin, report, briefBoard, publication, mcpCall);
     console.log(
       "✓ Multi-vintage publication switch: drift detection, numeric delta sheet, single-tile upgrade & reload isolation",
     );
