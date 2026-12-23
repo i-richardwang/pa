@@ -210,6 +210,23 @@ describe("一轮的其余部分", () => {
     expect(view.queryByText(reason)).toBeNull();
   });
 
+  test("对话过长时不给重试，一步即可开始新对话", async () => {
+    const message = "当前对话过长，请开启新对话";
+    const { view, press } = await openThread([
+      asked(1, "人数"),
+      answered(2, [], { status: "failed", error: { code: "CONTEXT_OVERFLOW", message } }),
+    ]);
+    expect(view.getByRole("alert").textContent).toContain(message);
+    for (const name of ["重试", "修改问题"])
+      expect(view.queryByRole("button", { name })).toBeNull();
+    const { focusKey } = copilot;
+    await press("开始新对话");
+    expect(copilot.sessionId).toBeUndefined();
+    expect(copilot.focusKey).toBe(focusKey + 1);
+    expect(view.queryByText(message)).toBeNull();
+    expect(harness.server.started).toEqual([]);
+  });
+
   test("分析过程默认收起，展开后列出步骤与用时", async () => {
     const turn = answered(2, [cardOf("run_a")], {
       proposals: [proposal()],

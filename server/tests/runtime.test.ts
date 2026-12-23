@@ -132,6 +132,7 @@ test("config defaults to the demo package, keeps tuning optional and enables the
     apiKey: "test-key",
     model: "model",
     reasoningEffort: undefined,
+    contextWindow: 128_000,
     maxSteps: 10,
     concurrency: { user: 2, total: 8 },
   });
@@ -238,12 +239,17 @@ test("0021 keeps what older turns said, asked and showed", () =>
       assert.deepEqual(await migrateDatabase(db), [21]);
       const all = (sql: string) =>
         (db.prepare(sql).all() as Record<string, unknown>[]).map((row) => Object.values(row));
-      assert.deepEqual(all("SELECT content, viewer_json, messages_json FROM kernel_agent_turn"), [
-        ["提问", "null", null],
-        ["哪个口径？", "null", null],
-        ["说明\n\n哪个口径？", "null", null],
-        ["回答", "null", null],
-      ]);
+      assert.deepEqual(
+        all(
+          "SELECT content, viewer_json, messages_json, publication_version FROM kernel_agent_turn",
+        ),
+        [
+          ["提问", "null", null, null],
+          ["哪个口径？", "null", null, null],
+          ["说明\n\n哪个口径？", "null", null, null],
+          ["回答", "null", null, null],
+        ],
+      );
       assert.deepEqual(
         all("SELECT trace_json FROM kernel_agent_turn").map(([t]) => JSON.parse(String(t))),
         [null, [{ kind: "narration", text: "先查。" }, tool], [], []],

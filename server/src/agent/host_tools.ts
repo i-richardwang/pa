@@ -32,6 +32,16 @@ export const ASK_USER: ProviderTool = {
   parameters,
 };
 
+/** Malformed JSON is passed through, for whoever checks the input to report as its own error. */
+export function toolArguments(raw: string): unknown {
+  if (raw.trim() === "") return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /** The question of an `ask_user` call, or what is wrong with it. */
 export function parseClarification(
   input: unknown,

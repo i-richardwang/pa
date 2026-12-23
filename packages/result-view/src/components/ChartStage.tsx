@@ -2,7 +2,7 @@ import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { Copy, Diff, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CardHighlightCell, CardHost } from "../card_host.ts";
+import type { CardHost } from "../card_host.ts";
 import {
   DEFAULT_TOP_CATEGORIES,
   DEFAULT_TREND_SERIES,
@@ -243,7 +243,6 @@ export function ChartStage({
   tools,
   stage,
   table,
-  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
@@ -255,7 +254,6 @@ export function ChartStage({
   tools?: HTMLElement | null;
   stage: Stage;
   table: TableView;
-  highlightedCell?: CardHighlightCell;
 }) {
   const { presentation, choices, choose } = stage;
   const { modes, mode, shown, compiled, matrix } = presentation;
@@ -372,13 +370,7 @@ export function ChartStage({
         </p>
       )}
       {shown === "kpi" ? (
-        <KpiStage
-          payload={payload}
-          compact={compact}
-          fill={fill}
-          onDrill={onDrill}
-          highlightedCell={highlightedCell}
-        />
+        <KpiStage payload={payload} compact={compact} fill={fill} onDrill={onDrill} />
       ) : shown === "chart" && compiled ? (
         <div
           data-stage="chart"
@@ -388,7 +380,6 @@ export function ChartStage({
           <ViewChartCanvas
             chart={compiled.chart}
             fill={fill}
-            highlightedCell={highlightedCell}
             seriesPicker={seriesPicker}
             onLabelClick={compiled.categoryColumn === drill?.column ? onDrillGroup : undefined}
             labelClickTitle={drill ? `下钻查看下级${drill.next.title}` : undefined}
@@ -423,7 +414,6 @@ export function ChartStage({
           payload={payload}
           matrix={matrix}
           fill={fill}
-          highlightedCell={highlightedCell}
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
@@ -437,7 +427,6 @@ export function ChartStage({
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
-          highlightedCell={highlightedCell}
         />
       )}
       {compact && (

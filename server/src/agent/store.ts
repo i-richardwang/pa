@@ -36,6 +36,8 @@ export interface StoredTurn {
   messages?: ProviderMessage[];
   /** The size of the conversation once the turn had ended, in tokens. */
   context_tokens?: number;
+  /** The publication an answer began on, as far as it was recorded. */
+  publication_version?: string;
   /** The viewer an older turn recorded for itself. */
   viewer_json?: string;
   /** Every card the turn depends on, in the order it came to them. */
@@ -63,6 +65,7 @@ interface TurnProgress {
   content: string;
   messages: readonly ProviderMessage[];
   contextTokens: number;
+  publicationVersion: string | undefined;
 }
 
 /** The card a reference `r` stands for; the runs beside it only say what it was made from. */
@@ -285,13 +288,14 @@ export class AgentSessionStore {
   saveProgress(turnId: number, progress: TurnProgress): void {
     this.db
       .prepare(
-        "UPDATE kernel_agent_turn SET trace_json = ?, content = ?, messages_json = ?, context_tokens = ? WHERE id = ? AND status = 'running'",
+        "UPDATE kernel_agent_turn SET trace_json = ?, content = ?, messages_json = ?, context_tokens = ?, publication_version = ? WHERE id = ? AND status = 'running'",
       )
       .run(
         JSON.stringify(progress.trace),
         progress.content,
         JSON.stringify(progress.messages),
         progress.contextTokens,
+        progress.publicationVersion ?? null,
         turnId,
       );
   }
@@ -379,6 +383,9 @@ export class AgentSessionStore {
         messages: decoded<ProviderMessage[]>(row.messages_json),
       }),
       ...(row.context_tokens !== null && { context_tokens: Number(row.context_tokens) }),
+      ...(text(row.publication_version) && {
+        publication_version: text(row.publication_version),
+      }),
       ...(text(row.viewer_json) && { viewer_json: text(row.viewer_json) }),
       references: (references.get(Number(row.id)) ?? []).map((r) => ({
         card_id: String(r.card_id),

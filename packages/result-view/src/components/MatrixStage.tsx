@@ -1,11 +1,10 @@
 import { type CrystalBoxPayload, formatMeasureDelta, sharedDecimals } from "@pa/kernel/protocol";
 import { type CSSProperties, useMemo, useState } from "react";
-import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
+import type { CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { scrollPane } from "../scene.ts";
 import type { OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
-import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
 /** Share of the hue in the lightest and the strongest cell; the figure stays readable on both. */
@@ -18,7 +17,6 @@ export function MatrixStage({
   onDrill,
   orgDrill,
   onDrillGroup,
-  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   matrix: CompiledCrystalMatrix;
@@ -26,9 +24,7 @@ export function MatrixStage({
   onDrill?: (cell: CrystalDrillCell) => void;
   orgDrill?: OrgDrill;
   onDrillGroup?: (value: string) => void;
-  highlightedCell?: CardHighlightCell;
 }) {
-  const revealed = useRevealedCell<HTMLTableCellElement>(highlightedCell);
   const [hover, setHover] = useState<string | null>(null);
   const extent = useMemo(
     () =>
@@ -103,14 +99,8 @@ export function MatrixStage({
                     ? `color-mix(in oklab,var(--chart-${sign < 0 ? "negative" : "positive"}) ${HEAT.from + HEAT.span * Math.sqrt(Math.abs(v) / extent)}%, transparent)`
                     : undefined;
                 const col = matrix.columns[colIdx]!.key;
-                const lit =
-                  sourceRow !== undefined &&
-                  highlightedCell?.row_index === entry.rowIndex &&
-                  highlightedCell.col_key === matrix.activeMeasure.key;
                 return (
                   <td
-                    ref={lit ? revealed : undefined}
-                    data-highlighted-cell={lit || undefined}
                     onMouseEnter={() => setHover(col)}
                     onFocus={() => setHover(col)}
                     style={
@@ -119,7 +109,7 @@ export function MatrixStage({
                         : undefined
                     }
                     key={col}
-                    className={`whitespace-nowrap rounded-xs px-2 py-2 text-center text-primary hover:ring-1 hover:ring-trans-25 hover:ring-inset ${heat ? "" : "bg-trans-2"} ${lit ? `${REVEALED} ring-2 ring-interactive-base/70 ring-inset` : ""}`}
+                    className={`whitespace-nowrap rounded-xs px-2 py-2 text-center text-primary hover:ring-1 hover:ring-trans-25 hover:ring-inset ${heat ? "" : "bg-trans-2"}`}
                   >
                     <ValueCell
                       cell={entry.cell}

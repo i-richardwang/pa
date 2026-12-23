@@ -10,7 +10,8 @@ const missing = () =>
 
 /**
  * The pieces of a session's finished answers that `items` name, read from what the session stored.
- * Text is dated by the first card its turn shows, else by `publication`, the data current now.
+ * Text is dated by the first card its turn shows, else by the data its turn began on. A turn that
+ * recorded neither takes `publication`, the data current now.
  */
 export function chosenPieces(
   session: AdmittedSession,
@@ -29,7 +30,8 @@ export function chosenPieces(
       return {
         kind: "prose",
         markdown: turn.content,
-        publication_version: cards[0]?.publication_version ?? publication,
+        publication_version:
+          cards[0]?.publication_version ?? turn.publication_version ?? publication,
       };
     }
     const { run_id, save_title, description, intent } = item;

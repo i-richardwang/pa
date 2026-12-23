@@ -5,15 +5,13 @@ import {
   sharedDecimals,
 } from "@pa/kernel/protocol";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
+import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { drillUnit, type OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
-import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { cellValue, type TableView } from "./table_view.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
-const LIT = `${REVEALED} bg-blue-weaker font-medium ring-1 ring-interactive-base/60 ring-inset`;
 /** The first column stays in sight while the others scroll under it. */
 const FIRST = "first:sticky first:left-0 first:pl-0";
 const CELL = `whitespace-nowrap px-3 last:pr-1 ${FIRST}`;
@@ -27,7 +25,6 @@ export function TableStage({
   onDrill,
   orgDrill,
   onDrillGroup,
-  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   fill: boolean;
@@ -37,9 +34,7 @@ export function TableStage({
   onDrill?: (cell: CrystalDrillCell) => void;
   orgDrill?: OrgDrill;
   onDrillGroup?: (value: string) => void;
-  highlightedCell?: CardHighlightCell;
 }) {
-  const revealed = useRevealedCell<HTMLTableCellElement>(highlightedCell);
   const { rows, sort, chosen, toggle } = view;
   const columns = tile ? view.columns.filter(({ code }) => !code) : view.columns;
   const dims = payload.columns.filter((c) => c.role === "dimension");
@@ -104,16 +99,12 @@ export function TableStage({
               <tr key={position} className="group/row">
                 {columns.map(({ column: c, code }) => {
                   const raw = cellValue(row[c.key]);
-                  const lit =
-                    highlightedCell?.row_index === position && highlightedCell.col_key === c.key;
                   const text = cellText(row[c.key], c);
                   return (
                     <td
                       key={c.key}
-                      ref={lit ? revealed : undefined}
-                      data-highlighted-cell={lit || undefined}
                       data-code-column={code || undefined}
-                      className={`border-trans-5 border-b py-2 ${CELL} ${lit ? LIT : "bg-surface-primary group-hover/row:bg-surface-secondary"} ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-primary"}`}
+                      className={`border-trans-5 border-b py-2 ${CELL} bg-surface-primary group-hover/row:bg-surface-secondary ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-primary"}`}
                     >
                       {orgDrill?.column === c.key && drillUnit({ raw }) ? (
                         <DrillLabel
@@ -150,36 +141,30 @@ export function TableStage({
           {overallRow && (
             <tfoot className="sticky bottom-0 z-10">
               <tr>
-                {columns.map(({ column: c }) => {
-                  const lit =
-                    highlightedCell?.col_key === c.key && highlightedCell.row_index === undefined;
-                  return (
-                    <td
-                      key={c.key}
-                      ref={lit ? revealed : undefined}
-                      data-highlighted-cell={lit || undefined}
-                      className={`border-trans-15 border-t py-2 font-book text-primary ${CELL} ${lit ? LIT : "bg-surface-primary"} ${isNumeric(c) ? "text-right" : "text-left"}`}
-                    >
-                      {c === lead ? (
-                        <>
-                          整体
-                          {/* The overall row of the first N covers more than the rows above it. */}
-                          {payload.view_spec.limit === undefined && (
-                            <span className="ml-1.5 font-normal text-secondary">
-                              {payload.rows.length} 行
-                            </span>
-                          )}
-                        </>
-                      ) : isNumeric(c) ? (
-                        <ValueCell
-                          cell={overallRow[c.key]}
-                          column={c}
-                          decimals={decimals.get(c.key)}
-                        />
-                      ) : null}
-                    </td>
-                  );
-                })}
+                {columns.map(({ column: c }) => (
+                  <td
+                    key={c.key}
+                    className={`border-trans-15 border-t py-2 font-book text-primary ${CELL} bg-surface-primary ${isNumeric(c) ? "text-right" : "text-left"}`}
+                  >
+                    {c === lead ? (
+                      <>
+                        整体
+                        {/* The overall row of the first N covers more than the rows above it. */}
+                        {payload.view_spec.limit === undefined && (
+                          <span className="ml-1.5 font-normal text-secondary">
+                            {payload.rows.length} 行
+                          </span>
+                        )}
+                      </>
+                    ) : isNumeric(c) ? (
+                      <ValueCell
+                        cell={overallRow[c.key]}
+                        column={c}
+                        decimals={decimals.get(c.key)}
+                      />
+                    ) : null}
+                  </td>
+                ))}
               </tr>
             </tfoot>
           )}

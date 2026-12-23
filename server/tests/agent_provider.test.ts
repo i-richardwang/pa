@@ -259,6 +259,56 @@ test("a refused request is retried twice, then reported without the service's ow
   assert.equal(attempts, 3);
 });
 
+test("a request too long for the model is told apart from any other refusal, and not repeated", async () => {
+  const refuse = async (status: number, message: string, more: object = {}) => {
+    let attempts = 0;
+    let code: AgentProviderErrorCode | undefined;
+    await assert.rejects(
+      drain(async () => {
+        attempts++;
+        return Response.json(
+          { error: { message, ...more } },
+          { status, headers: { "retry-after-ms": "1" } },
+        );
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof AgentProviderError);
+        code = error.code;
+        assert.doesNotMatch(
+          error.message,
+          /[a-z]{3}/,
+          "the service's own words stay in the detail",
+        );
+        assert.match(error.detail!, new RegExp(`^HTTP ${status} `));
+        return true;
+      },
+    );
+    return [code, attempts];
+  };
+  for (const message of [
+    "This model's maximum context length is 131072 tokens. However, you requested 140000 tokens.",
+    "prompt is too long: 210000 tokens > 200000 maximum",
+    "Input is too long for requested model.",
+    "Your request contains too many tokens",
+    "the request exceeds the available context size, try increasing it",
+    "Your input exceeds the context window of this model.",
+    "Invalid request: Your request exceeded model token limit: 8192",
+    "Range of input length should be [1, 30720]",
+  ])
+    assert.deepEqual(await refuse(400, message), ["CONTEXT_OVERFLOW", 1], message);
+  const coded = await refuse(400, "Bad request", { code: "context_length_exceeded" });
+  assert.deepEqual(coded, ["CONTEXT_OVERFLOW", 1]);
+  for (const message of [
+    "Invalid value for 'tool_choice'",
+    "Invalid 'messages[2].tool_calls[0].id': string too long. Expected a maximum length of 40.",
+  ])
+    assert.deepEqual(await refuse(400, message), ["PROVIDER_HTTP_ERROR", 1], message);
+  assert.deepEqual(await refuse(429, "Rate limit reached: too many tokens per minute"), [
+    "PROVIDER_HTTP_ERROR",
+    3,
+  ]);
+});
+
 test("a broken stream maps to its own provider error", async () => {
   const cases: [string, string, AgentProviderErrorCode][] = [
     [

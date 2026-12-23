@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { configureProtocolLocale } from "@pa/kernel/protocol";
-import { createOpenAiCompatibleProvider, KernelAgentService } from "./agent/index.ts";
+import {
+  contextLimits,
+  createOpenAiCompatibleProvider,
+  KernelAgentService,
+} from "./agent/index.ts";
 import { readConfig, type Config } from "./config.ts";
 import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
 import { createPlatformServices } from "./core/services.ts";
@@ -60,6 +64,7 @@ export async function openRuntime(config: Config = readConfig()) {
         writeBoard: (p, board, envelope) => writeBriefBoard(live, boards, p, board, envelope),
         resolvePrincipal: identity.resolvePrincipal,
         maxSteps: config.agent.maxSteps,
+        limits: contextLimits(config.agent.contextWindow),
         concurrency: config.agent.concurrency,
       });
     return {

@@ -2,6 +2,8 @@
 ALTER TABLE kernel_agent_turn ADD COLUMN messages_json TEXT CHECK(messages_json IS NULL OR json_valid(messages_json));
 -- 截至该轮结束的上下文 token 数，决定下一轮何时折叠较早的查询结果。
 ALTER TABLE kernel_agent_turn ADD COLUMN context_tokens INTEGER CHECK(context_tokens IS NULL OR context_tokens >= 0);
+-- 回答开始时的数据版本；更早的轮次没有记录，保持为空。
+ALTER TABLE kernel_agent_turn ADD COLUMN publication_version TEXT;
 
 -- 追问只存于 brief_json，并入正文后该列可删除。
 UPDATE kernel_agent_turn

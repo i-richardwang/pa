@@ -6,14 +6,12 @@ import {
 } from "@pa/kernel/protocol";
 import { ChevronRight, LockKeyhole } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import type { CardHighlightCell } from "../card_host.ts";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
 import { scrollPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { drillUnit } from "../view_edit.ts";
 import { DivergingBar } from "./DivergingBar.tsx";
-import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import type { ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
@@ -73,7 +71,6 @@ export function RankRows({
   onPointClick,
   onLabelClick,
   labelClickTitle,
-  highlightedCell,
   focused = null,
 }: {
   /** A ranking of one series, or categories with a bar for each of several. */
@@ -84,11 +81,9 @@ export function RankRows({
   onPointClick?: (point: ChartRecordPoint) => void;
   onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
-  highlightedCell?: CardHighlightCell;
   /** The series its legend entry lights up; the bars of the others fade. */
   focused?: number | null;
 }) {
-  const revealed = useRevealedCell<HTMLTableRowElement>(highlightedCell);
   const pane = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
@@ -136,13 +131,6 @@ export function RankRows({
       ? HIDDEN_LABEL
       : (changeOf(track, i)?.diff ??
         formatMeasureValue(track.own.values[i], track.own, track.decimals));
-  // The rows show some measures of the result; a figure of another one is not among them.
-  const measures = new Set(
-    tracks.flatMap(({ points }) => points?.find((point) => point !== null)?.column ?? []),
-  );
-  const cited =
-    highlightedCell && measures.has(highlightedCell.col_key) ? highlightedCell : undefined;
-  const totalLit = cited !== undefined && cited.row_index === undefined;
   /**
    * Every row leaves its figures the same room, so that all bars start and end alike. Tabular
    * digits are wider than the labels the widths are known for.
@@ -178,10 +166,6 @@ export function RankRows({
               const point = points?.[i];
               return point && onPointClick ? () => onPointClick(point) : undefined;
             };
-            const lit = tracks.some(({ points }) => {
-              const point = points?.[i];
-              return !!point && point.row === cited?.row_index && point.column === cited.col_key;
-            });
             const name = unit ? (
               <button
                 type="button"
@@ -255,8 +239,6 @@ export function RankRows({
             return (
               <RankRow
                 key={category.key}
-                rowRef={lit ? revealed : undefined}
-                lit={lit}
                 fit={fit}
                 name={name}
                 bar={several ? undefined : barOf(lead)}
@@ -288,12 +270,7 @@ export function RankRows({
             );
           })}
           {total && (
-            <tr
-              ref={totalLit ? revealed : undefined}
-              data-highlighted-cell={totalLit || undefined}
-              style={{ height: FOOTER }}
-              className={`border-trans-10 border-t text-secondary ${totalLit ? `${REVEALED} bg-blue-weaker` : ""}`}
-            >
+            <tr style={{ height: FOOTER }} className="border-trans-10 border-t text-secondary">
               <td colSpan={fit.stacked ? 2 : 3}>
                 <span className="flex items-center justify-between gap-3">
                   <span className="inline-flex items-center gap-2">
@@ -316,8 +293,6 @@ export function RankRows({
 }
 
 function RankRow({
-  rowRef,
-  lit,
   fit,
   name,
   bar,
@@ -325,8 +300,6 @@ function RankRow({
   onClick,
   children,
 }: {
-  rowRef?: React.Ref<HTMLTableRowElement>;
-  lit: boolean;
   fit: Fit;
   name: ReactNode;
   bar: ReactNode;
@@ -335,12 +308,9 @@ function RankRow({
   /** Several bars with their figures, under the name. */
   children?: ReactNode;
 }) {
-  const row = `${lit ? `${REVEALED} bg-blue-weaker` : "hover:bg-trans-2"} ${onClick ? "cursor-pointer" : ""}`;
   return (
     <tr
-      ref={rowRef}
-      data-highlighted-cell={lit || undefined}
-      className={row}
+      className={`hover:bg-trans-2 ${onClick ? "cursor-pointer" : ""}`}
       style={{ height: fit.row }}
       onClick={onClick}
     >
