@@ -9,7 +9,7 @@ import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { drillUnit, type OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
-import { cellValue, type TableView } from "./table_view.ts";
+import { cellValue, MAX_RENDERED_ROWS, type TableView } from "./table_view.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
 /** The first column stays in sight while the others scroll under it. */
@@ -95,7 +95,7 @@ export function TableStage({
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ row, position }) => (
+            {rows.slice(0, MAX_RENDERED_ROWS).map(({ row, position }) => (
               <tr key={position} className="group/row">
                 {columns.map(({ column: c, code }) => {
                   const raw = cellValue(row[c.key]);
@@ -137,6 +137,15 @@ export function TableStage({
                 })}
               </tr>
             ))}
+            {rows.length > MAX_RENDERED_ROWS && (
+              <tr data-row-cap>
+                <td colSpan={columns.length} className="py-2 text-secondary">
+                  <span className="sticky left-0">
+                    仅展示前 {MAX_RENDERED_ROWS} 行（共 {rows.length} 行），可搜索筛选或导出完整 CSV
+                  </span>
+                </td>
+              </tr>
+            )}
           </tbody>
           {overallRow && (
             <tfoot className="sticky bottom-0 z-10">

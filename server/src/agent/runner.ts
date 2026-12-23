@@ -98,6 +98,8 @@ export class TurnRun {
   /** The conversation so far as the model reads it, without its instructions. */
   private readonly turns: readonly TurnMessages[];
   private tokens: number;
+  /** What storage keeps of a message whose own text must not outlive the turn. */
+  private readonly standIns = new WeakMap<ProviderMessage, ProviderMessage>();
   /** The publication this turn began on, once the question has been put to the model. */
   private publication: string | undefined;
   private proposed = false;
@@ -185,8 +187,15 @@ export class TurnRun {
       this.fileNarration();
       for (const call of calls) {
         this.signal.throwIfAborted();
-        const content = await this.call(principal, tools.get(call.name), call, calls.length === 1);
-        this.append(this.answered, { role: "tool", tool_call_id: call.id, content });
+        const { content, persisted } = await this.call(
+          principal,
+          tools.get(call.name),
+          call,
+          calls.length === 1,
+        );
+        const reply = { role: "tool" as const, tool_call_id: call.id, content };
+        if (persisted !== undefined) this.standIns.set(reply, { ...reply, content: persisted });
+        this.append(this.answered, reply);
         this.save();
       }
       if (this.asking) return;
@@ -317,7 +326,8 @@ export class TurnRun {
     const { limits } = this.runtime;
     const { tokens, changed } = fold(this.turns, this.tokens, limits);
     this.tokens = tokens;
-    for (const { turnId, messages } of changed) this.runtime.store.saveMessages(turnId, messages);
+    for (const { turnId, messages } of changed)
+      this.runtime.store.saveMessages(turnId, this.stored(messages));
     if (tokens > limits.max) throw turnEnds.contextOverflow();
   }
 
@@ -330,19 +340,19 @@ export class TurnRun {
     this.save();
   }
 
-  /** Runs one tool call and returns what the model reads of it. */
+  /** Runs one tool call and returns what the model reads of it, and what storage keeps of that. */
   private async call(
     principal: Principal,
     tool: KernelTool | undefined,
     { id: call_id, name, arguments: raw }: ProviderToolCall,
     alone: boolean,
-  ): Promise<string> {
+  ): Promise<Pick<CallResult, "content" | "persisted">> {
     const input = toolArguments(raw);
-    if (name === ASK_USER.name) return this.clarify(input, alone);
+    if (name === ASK_USER.name) return { content: this.clarify(input, alone) };
     const step = { call_id, tool: name, title: tool?.title ?? name };
     this.live.publish({ type: "tool_status", ...step, status: "running" });
     const started = performance.now();
-    const { status, content, proposal_id, announce }: CallResult = !tool
+    const { status, content, persisted, proposal_id, announce }: CallResult = !tool
       ? { status: "failed", content: JSON.stringify(unavailableTool(name)) }
       : tool.classifyEffect(input) === "read"
         ? await this.read(principal, tool, input)
@@ -357,7 +367,7 @@ export class TurnRun {
     });
     this.live.publish({ type: "tool_status", ...step, status, duration_ms });
     announce?.();
-    return content;
+    return { content, persisted };
   }
 
   private async read(principal: Principal, tool: KernelTool, input: unknown): Promise<CallResult> {
@@ -377,6 +387,7 @@ export class TurnRun {
     return {
       status: "succeeded",
       content: outcome.text,
+      persisted: outcome.persistedText,
       ...(card && {
         announce: () => this.live.publish({ type: "card_ref", ...turnCard(card.payload) }),
       }),
@@ -432,11 +443,16 @@ export class TurnRun {
     return "已向用户提出该问题，等待其回答。";
   }
 
+  /** `messages` as they may be written to the database. */
+  private stored(messages: readonly ProviderMessage[]): ProviderMessage[] {
+    return messages.map((message) => this.standIns.get(message) ?? message);
+  }
+
   private save(): void {
     this.runtime.store.saveProgress(this.task.turnId, {
       trace: this.trace,
       content: this.text.trim() && this.text,
-      messages: this.answered.messages,
+      messages: this.stored(this.answered.messages),
       contextTokens: this.tokens,
       publicationVersion: this.publication,
     });
@@ -465,6 +481,8 @@ export class TurnRun {
 interface CallResult {
   status: "succeeded" | "failed";
   content: string;
+  /** What storage keeps instead of `content`, when the tool says so. */
+  persisted?: string;
   proposal_id?: string;
   /** Tells the readers what the call added to the turn, after its status. */
   announce?: () => void;

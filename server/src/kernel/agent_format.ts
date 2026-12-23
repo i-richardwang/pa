@@ -18,17 +18,29 @@ import type {
   OutputColumn,
   Scalar,
 } from "@pa/kernel";
+import { compactNumber, projectResultTable } from "./result_table.ts";
 
-/** Rows of a result, and deltas of a comparison, a model reads; the card holds all of them. */
-const QUERY_ROW_CAP = 200;
+/** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
+const INLINE_ROW_LIMIT = 100;
+const PREVIEW_ROW_LIMIT = 30;
+/**
+ * Characters of rows a model reads, so that a wide table is not cut again by its host. A first row
+ * over it leaves none.
+ */
+const INLINE_CHAR_BUDGET = 24_000;
 const EMPTY_RESULT_GUIDANCE =
   "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。";
+const LEGACY_DELTAS_NOTE =
+  "这次历史运行只保存了部分差值，逐行对照列已省略。需要逐行差值时用 query 重新运行。";
 /** A one-sided group is not proof of a new or dissolved one, and its change is in no delta. */
 const COMPARISON_GAPS_GUIDANCE =
   "差值未覆盖全部分组，逐项相加不等于整体变化。仅一侧出现的分组可能是新增或撤销，也可能因样本量保护或组织权限而未输出，须核实后再下结论。";
 const SUPPRESSED_SENTINEL = "<suppressed>";
 
-function compactRow(row: KernelRow, columns: OutputColumn[]): Record<string, Scalar> {
+export function compactRow(
+  row: KernelRow,
+  columns: readonly Pick<OutputColumn, "key">[],
+): Record<string, Scalar> {
   return Object.fromEntries(
     columns
       .filter((c) => Object.hasOwn(row, c.key))
@@ -59,21 +71,56 @@ export function compactDiff(diff: DiffSummary | DiffSummary[]): CompactDiff | Co
 export function compactDiff(diff: DiffSummary | DiffSummary[]) {
   return Array.isArray(diff) ? diff.map(compactSummary) : compactSummary(diff);
 }
-export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
+/**
+ * An overall difference; what the columns of the result say already is left out, and so is the
+ * relative change of a rate, as in those columns.
+ */
+function compactOverallDelta(
+  deltas: readonly QueryComparisonDelta[],
+  columns: readonly OutputColumn[],
+) {
   const keys = new Set(columns.map((c) => c.key));
-  const compact = ({ measure_title, quantity, ...entry }: QueryComparisonDelta) =>
-    keys.has(entry.measure_key) ? entry : { ...entry, measure_title, quantity };
-  const { diff, deltas, overall_delta, ...meta } = comparison;
+  return deltas.map(({ measure_title, quantity, pct_change, ...entry }) => ({
+    ...entry,
+    ...(quantity !== "rate" && { pct_change }),
+    ...(!keys.has(entry.measure_key) && { measure_title, quantity }),
+  }));
+}
+
+const COMPARISON_SUMMARY = [
+  "kind",
+  "current_label",
+  "reference_label",
+  "comparable",
+  "note",
+  "reference_run_id",
+  "reference_row_count",
+  "reference_publication_version",
+  "suppressed_delta_count",
+  "unmatched_current_count",
+  "unmatched_reference_count",
+  "ambiguous_key_count",
+  "unpaired_value_count",
+] as const satisfies readonly (keyof QueryComparison)[];
+
+/** What was compared and what it left out; the differences themselves are columns of the rows. */
+export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
+  const { diff, overall_delta, reference_row_count, truncated } = comparison;
+  const coverage_note = comparisonGaps(comparison) && COMPARISON_GAPS_GUIDANCE;
+  const summary = Object.fromEntries(
+    COMPARISON_SUMMARY.flatMap((key) =>
+      comparison[key] === undefined ? [] : [[key, comparison[key]]],
+    ),
+  ) as Pick<QueryComparison, (typeof COMPARISON_SUMMARY)[number]>;
   return {
-    ...meta,
-    ...(!meta.reference_row_count && {
+    ...summary,
+    ...(!reference_row_count && {
       empty_reference_note: `对照侧返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
+    ...(coverage_note && { coverage_note }),
     ...(diff && { diff: compactDiff(diff) }),
-    ...(comparisonGaps(meta) && { coverage_note: COMPARISON_GAPS_GUIDANCE }),
-    deltas: deltas.slice(0, QUERY_ROW_CAP).map(compact),
-    ...(deltas.length > QUERY_ROW_CAP && { total_deltas: deltas.length, truncated: true }),
-    ...(overall_delta && { overall_delta: overall_delta.map(compact) }),
+    ...(overall_delta && { overall_delta: compactOverallDelta(overall_delta, columns) }),
+    ...(truncated && { legacy_note: LEGACY_DELTAS_NOTE }),
   };
 }
 
@@ -89,9 +136,51 @@ function emptyResultNote({ meta, effective_watermarks }: CrystalBoxPayload): str
   return `本次查询返回 0 行。${unpublished}${EMPTY_RESULT_GUIDANCE}`;
 }
 
+/** The rows a model reads: all of them, or the first few with why and where the rest is. */
+function inlineRows(
+  { run_id, view_spec }: CrystalBoxPayload,
+  rows: Record<string, Scalar>[],
+  baseUrl?: string,
+) {
+  const size = (shown: typeof rows) => JSON.stringify(shown).length;
+  const total_rows = rows.length;
+  const long = total_rows > INLINE_ROW_LIMIT;
+  if (!long && size(rows) <= INLINE_CHAR_BUDGET)
+    return { rows, returned_rows: total_rows, total_rows, truncated: false };
+  const preview = rows.slice(0, PREVIEW_ROW_LIMIT);
+  while (preview.length > 0 && size(preview) > INLINE_CHAR_BUDGET) preview.pop();
+  const reason = long
+    ? `结果超过 ${INLINE_ROW_LIMIT} 行`
+    : "表格过宽，全部内容超出单次返回的字符上限";
+  const order = view_spec.sort?.length
+    ? "预览行按所请求的排序排列。"
+    : view_spec.limit !== undefined
+      ? "预览行按 limit 的默认次序排列，即主指标从高到低。"
+      : "预览行按内核默认顺序排列，并非按指标从高到低，要看排名请用 sort 配合 limit。";
+  const rest = baseUrl
+    ? "用户能看到结果卡时，可直接在卡片内浏览、搜索或导出完整 CSV，无需复述链接；具备本地命令或脚本执行环境且须处理完整表格时，用 create_export 传入 run_id 获取一次性 CSV 下载链接；无卡片界面时，把 console_url 交给用户查看与下载。"
+    : "";
+  const shown = preview.length
+    ? `${reason}，仅返回前 ${preview.length} 行，共 ${total_rows} 行。${order}禁止用预览行推算整体或自行加总，`
+    : `单行内容已超出单次返回的字符上限，已省略预览行，共 ${total_rows} 行。可减少指标或分组后重新查询，`;
+  return {
+    rows: preview,
+    returned_rows: preview.length,
+    total_rows,
+    truncated: true,
+    truncation_reason: long ? ("row_limit" as const) : ("size_limit" as const),
+    truncation_note: `${shown}分析性问题请用 sort、limit、filters、org_scope 或 explain 求解。${rest}`,
+    ...(baseUrl && { console_url: `${baseUrl}/studio?run=${encodeURIComponent(run_id)}` }),
+  };
+}
+
 export function formatQueryForAgent(
   payload: CrystalBoxPayload,
-  extras?: { card_presented?: boolean },
+  extras: {
+    card_presented?: boolean;
+    /** The console's own address, where the whole result opens; left out, no link is given. */
+    baseUrl?: string;
+  } = {},
 ) {
   const {
     run_id,
@@ -108,6 +197,8 @@ export function formatQueryForAgent(
     meta,
     can_drilldown,
   } = payload;
+  const table = projectResultTable(payload);
+  const read = table.rows.map((row) => compactRow(row, table.columns));
   return {
     ok: true,
     run_id,
@@ -116,10 +207,8 @@ export function formatQueryForAgent(
     publication_version,
     effective_watermarks,
     clock_points: meta.clock_points,
-    columns: columns.map(({ suppressible: _, ...column }) => column),
-    rows: rows.slice(0, QUERY_ROW_CAP).map((row) => compactRow(row, columns)),
-    total_rows: rows.length,
-    truncated: rows.length > QUERY_ROW_CAP,
+    columns: table.columns,
+    ...inlineRows(payload, read, extras.baseUrl),
     ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
     caliber: narrative.caliber,
     ...(diff && { diff: compactDiff(diff) }),
@@ -129,7 +218,7 @@ export function formatQueryForAgent(
       censored_counts: meta.censored_counts,
     },
     can_drilldown,
-    card_presented: extras?.card_presented ?? true,
+    card_presented: extras.card_presented ?? true,
     ...(!rows.length && {
       empty_result_note: emptyResultNote(payload),
     }),
@@ -137,8 +226,6 @@ export function formatQueryForAgent(
 }
 
 /** Attributions list hundreds of figures, so they reach the model without their binary tail. */
-const compactNumber = (value: number) =>
-  Number.isInteger(value) ? value : Number(value.toPrecision(12));
 const compactSlice = ({ key, status, ...figures }: AttributionSlice) => ({
   key,
   ...(status !== "active" && { status }),

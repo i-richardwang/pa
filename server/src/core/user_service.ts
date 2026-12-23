@@ -19,11 +19,17 @@ import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { type Accounts, effectiveGrant, grantsFor } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
 
+/** Capabilities handed out beside sessions and keys, which end with them. */
+export interface UserTickets {
+  revokeUser(userId: string): void;
+}
+
 export function createUserService(
   db: SqliteDatabase,
   governance: GovernanceDirectory,
   accountStore?: Accounts,
   audit: ActionAudit = unaudited,
+  tickets?: UserTickets,
 ) {
   function accounts() {
     if (!accountStore) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
@@ -73,6 +79,8 @@ export function createUserService(
       authDb.prepare("DELETE FROM apikey WHERE referenceId=?").run(id);
     });
     await ctx.internalAdapter.deleteUserSessions(id);
+    // Last, once nothing is left to ask for another one with.
+    tickets?.revokeUser(id);
   }
   return {
     async list(p: Principal, input: unknown = {}): Promise<AdminUsersPage> {

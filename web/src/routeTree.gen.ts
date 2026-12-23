@@ -25,6 +25,7 @@ import { Route as AppBoardsIndexRouteImport } from './routes/_app/boards.index'
 import { Route as AppBoardsBoardIdRouteImport } from './routes/_app/boards.$boardId'
 import { Route as ApiAgentSplatRouteImport } from './routes/api.agent.$'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
+import { Route as ApiExportsTicketRouteImport } from './routes/api.exports.$ticket'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -105,6 +106,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiExportsTicketRoute = ApiExportsTicketRouteImport.update({
+  id: '/api/exports/$ticket',
+  path: '/api/exports/$ticket',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -121,6 +127,7 @@ export interface FileRoutesByFullPath {
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/exports/$ticket': typeof ApiExportsTicketRoute
   '/boards/': typeof AppBoardsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -138,6 +145,7 @@ export interface FileRoutesByTo {
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/exports/$ticket': typeof ApiExportsTicketRoute
   '/boards': typeof AppBoardsIndexRoute
 }
 export interface FileRoutesById {
@@ -157,6 +165,7 @@ export interface FileRoutesById {
   '/_app/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/exports/$ticket': typeof ApiExportsTicketRoute
   '/_app/boards/': typeof AppBoardsIndexRoute
 }
 export interface FileRouteTypes {
@@ -176,6 +185,7 @@ export interface FileRouteTypes {
     | '/boards/$boardId'
     | '/api/agent/$'
     | '/api/auth/$'
+    | '/api/exports/$ticket'
     | '/boards/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -193,6 +203,7 @@ export interface FileRouteTypes {
     | '/boards/$boardId'
     | '/api/agent/$'
     | '/api/auth/$'
+    | '/api/exports/$ticket'
     | '/boards'
   id:
     | '__root__'
@@ -211,6 +222,7 @@ export interface FileRouteTypes {
     | '/_app/boards/$boardId'
     | '/api/agent/$'
     | '/api/auth/$'
+    | '/api/exports/$ticket'
     | '/_app/boards/'
   fileRoutesById: FileRoutesById
 }
@@ -225,6 +237,7 @@ export interface RootRouteChildren {
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
   ApiAgentSplatRoute: typeof ApiAgentSplatRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiExportsTicketRoute: typeof ApiExportsTicketRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -341,6 +354,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/exports/$ticket': {
+      id: '/api/exports/$ticket'
+      path: '/api/exports/$ticket'
+      fullPath: '/api/exports/$ticket'
+      preLoaderRoute: typeof ApiExportsTicketRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -375,6 +395,7 @@ const rootRouteChildren: RootRouteChildren = {
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
   ApiAgentSplatRoute: ApiAgentSplatRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiExportsTicketRoute: ApiExportsTicketRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

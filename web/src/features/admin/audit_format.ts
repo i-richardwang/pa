@@ -14,6 +14,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "tool.catalog": "浏览目录",
   "tool.lookup": "查找成员",
   "tool.query": "请求查询",
+  "tool.create_export": "生成 CSV 下载链接",
   "tool.explain": "请求归因拆解",
   "tool.define_metric": "请求定义指标",
   "tool.certify_metric": "请求存为官方指标",

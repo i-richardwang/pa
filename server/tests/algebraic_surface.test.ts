@@ -234,7 +234,21 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     );
     assert.deepEqual(
       formatQueryForAgent(mixed.payload).rows.find((r) => r.org_name === "Org A"),
-      { org_name: "Org A", official: 6, derived: 4, draft: 6 },
+      {
+        org_name: "Org A",
+        official: 6,
+        derived: 4,
+        draft: 6,
+        official__reference: 6,
+        official__delta: 0,
+        official__pct_change: 0,
+        derived__reference: 6,
+        derived__delta: -2,
+        derived__pct_change: -0.333333333333,
+        draft__reference: 6,
+        draft__delta: 0,
+        draft__pct_change: 0,
+      },
     );
     assert.equal(
       mixed.comparison?.deltas.find(
@@ -387,10 +401,10 @@ test("query revalidates run references, inherits narrowing, removes reference li
     );
     assert.equal(peer.comparison?.deltas[0]?.reference_measure_key, "peer_count");
     assert.equal(peer.comparison?.deltas[0]?.diff, 0);
-    const compact = formatQueryForAgent(peer.payload).comparison!.deltas[0]!;
-    assert.equal(compact.reference_measure_key, "peer_count");
-    assert.equal(compact.reference_measure_title, "在职人数");
-    assert.ok(!("measure_title" in compact) && !("quantity" in compact));
+    const compact = formatQueryForAgent(peer.payload);
+    assert.equal("deltas" in compact.comparison!, false);
+    assert.equal(compact.rows[0]!.headcount__reference, 6);
+    assert.equal(compact.rows[0]!.headcount__delta, 0);
     const details = await service.catalog.inspectCatalog(admin, {
       inspect: { run_id: peer.payload.run_id },
     });
@@ -432,9 +446,10 @@ test("comparison keeps every aligned delta and computes zero and negative refere
     });
     assert.equal(result.deltas.length, 288);
     assert.equal(result.truncated, undefined);
-    // A model reads the first of them and is told how many there are.
-    const read = compactComparisonForAgent(result, payload.columns);
-    assert.deepEqual([read.deltas.length, read.total_deltas, read.truncated], [200, 288, true]);
+    // A model reads each beside its row, as many as it reads rows.
+    const read = formatQueryForAgent({ ...make(1), comparison: result });
+    assert.deepEqual([read.returned_rows, read.total_rows, read.truncated], [30, 289, true]);
+    assert.ok(read.rows.slice(1).every((row) => row.headcount__delta === 3));
     assert.equal(result.deltas[0]?.pct_change, null);
     assert.equal(result.deltas[1]?.pct_change, 1.5);
     assert.equal(result.suppressed_delta_count, 1);

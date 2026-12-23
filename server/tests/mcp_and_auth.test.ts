@@ -11,6 +11,7 @@ import type { AgentModelProvider } from "../src/agent/index.ts";
 import { readConfig } from "../src/config.ts";
 import { type Accounts, localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
 import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
+import { ExportTicketStore } from "../src/kernel/export_tickets.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
@@ -24,6 +25,7 @@ const MODEL_TOOLS = [
   "board",
   "catalog",
   "certify_metric",
+  "create_export",
   "define_metric",
   "explain",
   "lookup",
@@ -116,12 +118,14 @@ async function fixture(
             },
           })
         : undefined;
+      const exports = { baseUrl: config.baseUrl, tickets: new ExportTicketStore() };
       const agent =
         options.provider &&
         agentFor(service, db, options.provider, {
           surface: createKernelToolSurface({
             kernel: service,
             boards: new KernelBoardService({ db, kernel: service }),
+            exports,
           }),
           resolvePrincipal: (userId) => identity.resolvePrincipal(userId),
         });
@@ -131,11 +135,14 @@ async function fixture(
         service,
         accounts,
         agent,
+        exports,
       );
       handle = async (request, peer) => {
         const { pathname } = new URL(request.url);
         if (pathname === "/mcp") return handlers.handleMcp(request, peer);
         if (pathname.startsWith("/api/agent/")) return handlers.handleAgentTurns(request, peer);
+        if (pathname.startsWith("/api/exports/"))
+          return handlers.handleExportDownload(request, peer);
         if (pathname.startsWith("/.well-known/")) return handlers.handleWellKnown(request, peer);
         if (pathname.startsWith("/api/auth/")) return handlers.handleAuth(request, peer);
         if (pathname === "/readyz") return handlers.handleReadyz(request, peer);
@@ -647,6 +654,17 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       assert.equal(workspace.structuredContent.publication_version, VINTAGE_1);
     }
 
+    // A download link needs no credential of its own, and answers to the account's live grant.
+    const { structuredContent: counted } = await toolCall(base, "query", HEADCOUNT, key.key);
+    const exportLink = async () => {
+      const made = await toolCall(base, "create_export", { run_id: counted.run_id }, key.key);
+      return made.structuredContent.download_url as string;
+    };
+    const downloaded = await fetch(await exportLink());
+    assert.equal(downloaded.status, 200);
+    assert.match(await downloaded.text(), /Org A,6/);
+    const outstanding = await exportLink();
+
     // The agent route is a browser surface: only the session cookie authorizes it.
     assert.equal((await startTurn(base, { message: "你好" })).status, 401);
     assert.equal(
@@ -707,6 +725,7 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       sensitiveScopes: [],
     });
     assert.equal((await current()).role, "viewer");
+    assert.equal((await fetch(outstanding)).status, 404);
     await assert.rejects(services.users.list(await current()), /当前账号无权执行此操作/);
     for (const credential of [key.key, token]) {
       const analyzed = await toolCall(base, "query", HEADCOUNT, credential);

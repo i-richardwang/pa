@@ -83,7 +83,16 @@ async function readJsonObject(request: Request) {
 }
 type Dependencies = Pick<
   Runtime,
-  "config" | "db" | "kernel" | "boards" | "terms" | "widgetSecret" | "agent" | "identity" | "auth"
+  | "config"
+  | "db"
+  | "kernel"
+  | "boards"
+  | "terms"
+  | "exports"
+  | "widgetSecret"
+  | "agent"
+  | "identity"
+  | "auth"
 >;
 type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
 
@@ -98,6 +107,21 @@ async function readTurnRequest(req: Request) {
   return readJsonObject(req);
 }
 const TURN_PATH = /^\/api\/agent\/turns(?:\/(\d{1,15})\/(stream|cancel))?$/;
+const EXPORT_PATH = /^\/api\/exports\/([A-Za-z0-9_-]{20,128})$/;
+/** One answer for a ticket that never was, is used up, or no longer opens its run. */
+const exportGone = () => new NotFoundError("链接无效或已使用，请重新生成");
+const isPrefetch = ({ headers }: Request) =>
+  ["Purpose", "Sec-Purpose"].some((name) => /prefetch/i.test(headers.get(name) ?? ""));
+
+/** Names a download in full (RFC 5987), beside an ASCII form for clients that read only that. */
+function attachment(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]|["\\%]/g, "_");
+  const encoded = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
 function handler(
   action: Action,
   methods: readonly string[],
@@ -176,7 +200,7 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
           serveKernelMcp(
             req,
             p,
-            { kernel: rt.kernel, boards: rt.boards, terms: rt.terms },
+            { kernel: rt.kernel, boards: rt.boards, terms: rt.terms, exports: rt.exports },
             !!rt.auth,
             rt.config.webDir,
             rt.widgetSecret,
@@ -212,6 +236,44 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       ["GET", "POST"],
       runtime,
     ),
+    /**
+     * One download of an export ticket. The ticket stands in for a session, so the account it was
+     * issued to is authorized again as it is now. Only `GET` gets this far, so that a client asking
+     * for the headers alone leaves the ticket unused.
+     */
+    handleExportDownload: handler(
+      async (req, { exports, identity, kernel }) => {
+        const ticket = EXPORT_PATH.exec(new URL(req.url).pathname)?.[1];
+        if (!ticket) throw exportGone();
+        if (isPrefetch(req)) throw new ForbiddenError("预加载请求不会下载文件");
+        const held = exports.tickets.consume(ticket);
+        if (!held) throw exportGone();
+        try {
+          const principal = await identity.resolvePrincipal(held.userId);
+          // Open mode resolves every id to the local administrator.
+          if (principal.userId !== held.userId) throw exportGone();
+          const { content, filename, mime_type } = await kernel.queries.exportCsv(
+            principal,
+            { run_id: held.runId },
+            { signal: req.signal, channel: held.channel },
+          );
+          const body = Buffer.from(content, "utf8");
+          return new Response(body, {
+            headers: {
+              "Content-Type": mime_type,
+              "Content-Length": String(body.byteLength),
+              "Content-Disposition": attachment(filename),
+              "X-Robots-Tag": "noindex",
+            },
+          });
+        } catch (error) {
+          if (req.signal.aborted || describeError(error).status >= 500) throw error;
+          throw exportGone();
+        }
+      },
+      ["GET"],
+      runtime,
+    ),
     handleWellKnown: handler(
       (req, { auth }) => {
         if (!auth || !new URL(req.url).pathname.startsWith("/.well-known/"))
@@ -245,6 +307,7 @@ export const {
   handleReadyz,
   handleMcp,
   handleAgentTurns,
+  handleExportDownload,
   handleWellKnown,
   handleAuth,
 } = createProtocolHandlers(getSharedRuntime);

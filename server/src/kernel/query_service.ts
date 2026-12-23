@@ -35,6 +35,7 @@ import {
   cardContext,
   cardSourceIds,
   type DimensionValues,
+  escapeCsvFormula,
   MAX_DIMENSION_CANDIDATES,
   type Scalar,
 } from "@pa/kernel/protocol";
@@ -51,7 +52,7 @@ import {
   runRequest,
 } from "./audit_request.ts";
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
-import type { CardAccess } from "./card_access.ts";
+import type { CardAccess, OpenCard } from "./card_access.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
 import {
   readable,
@@ -88,6 +89,7 @@ import {
   viewDerivedDiff,
 } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
+import { projectResultTable } from "./result_table.ts";
 import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
 import { type KernelStore, PAYLOAD_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
@@ -115,6 +117,25 @@ function outputSensitivity(checked: CheckedGraph): string[] {
     ...new Set([...rel.sensitivity, ...Object.values(rel.columns).flatMap((c) => c.sensitivity)]),
   ].sort();
 }
+
+/** The audit of a file, which holds the values of both sides of a comparison. */
+const exportAudit = (
+  payload: CrystalBoxPayload,
+  { checked, referenceChecked }: Pick<OpenCard, "checked" | "referenceChecked">,
+  request: AuditRequest,
+) => ({
+  unit_id: payload.unit_id,
+  unit_version: payload.unit_version,
+  publication_version: payload.publication_version,
+  sensitivity_tags: [
+    ...new Set(
+      [checked, referenceChecked].flatMap((side) => (side ? outputSensitivity(side) : [])),
+    ),
+  ].sort(),
+  suppressed_cell_count: payload.meta.suppressed_cell_count,
+  row_count: payload.rows.length,
+  request,
+});
 
 type CardAudit = Audited<CardResult>["audit"];
 type ArtifactComparison = Awaited<ReturnType<typeof comparePinnedToLatest>> & {
@@ -697,7 +718,7 @@ export class QueryExecutionService {
       { action: "export_csv", run_id: requestedId(rawInput, "run_id") },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
-        const { run, checked, request } = await this.openCard(principal, run_id, envelope);
+        const { run, request, ...card } = await this.openCard(principal, run_id, envelope);
         const { payload } = run;
         return {
           value: {
@@ -707,15 +728,35 @@ export class QueryExecutionService {
             content: crystalCsv(payload),
             row_count: payload.rows.length,
           },
-          audit: {
-            unit_id: payload.unit_id,
-            unit_version: payload.unit_version,
-            publication_version: payload.publication_version,
-            sensitivity_tags: outputSensitivity(checked),
-            suppressed_cell_count: payload.meta.suppressed_cell_count,
-            row_count: payload.rows.length,
-            request,
+          audit: exportAudit(payload, card, request),
+        };
+      },
+    );
+  }
+
+  /**
+   * What `exportCsv` would deliver for a card, without its content, so that a download can be
+   * promised. The runs behind the card are kept until it happens.
+   */
+  async prepareExport(principal: Principal, cardId: string, envelope: ExecutionEnvelope = {}) {
+    return this.audit.audited(
+      principal,
+      envelope,
+      { action: "tool.create_export", run_id: cardId },
+      async () => {
+        const { run, request, ...card } = await this.openCard(principal, cardId, envelope);
+        for (const id of [run.run_id, run.reference_run_id]) if (id) this.lease(principal, id);
+        const { payload } = run;
+        return {
+          value: {
+            payload,
+            filename: csvFilename(payload.title, cardId),
+            columns: projectResultTable(payload).columns.map((column) => ({
+              ...column,
+              title: escapeCsvFormula(column.title),
+            })),
           },
+          audit: exportAudit(payload, card, request),
         };
       },
     );

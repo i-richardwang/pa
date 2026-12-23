@@ -2,6 +2,7 @@ import {
   type BaselineComparison,
   cellLabel,
   comparisonGaps,
+  comparisonSides,
   type CrystalBoxPayload,
   formatMeasureDelta,
   formatMeasureValue,
@@ -14,6 +15,7 @@ import { useId, useState } from "react";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { PanelError } from "./PanelError.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
+import { MAX_RENDERED_ROWS } from "./table_view.ts";
 
 export function DiffBanner({
   diff,
@@ -74,9 +76,6 @@ function keyLabel(
   return parts.length ? parts.join(" · ") : undefined;
 }
 
-/** A longer side of a comparison is named by its part in it. */
-const MAX_HEADER = 14;
-
 function ComparisonTable({
   payload,
   comparison,
@@ -85,18 +84,11 @@ function ComparisonTable({
   comparison: QueryComparison;
 }) {
   const {
-    current_label,
-    reference_label,
     deltas,
     overall_delta: overallDelta = [],
     suppressed_delta_count: suppressed,
   } = comparison;
-  const short = (label: string, otherwise: string) => {
-    const text = periodText(label);
-    return [...text].length <= MAX_HEADER ? text : otherwise;
-  };
-  const currentLabel = short(current_label, "当前");
-  const referenceLabel = comparison.kind === "baseline" ? "官方" : short(reference_label, "对照");
+  const { current: currentLabel, reference: referenceLabel } = comparisonSides(comparison);
   const columns = new Map(payload.columns.map((c) => [c.key, c]));
   const keyed = overallDelta.length > 0 || deltas.some((d) => Object.keys(d.key_values).length > 0);
   const renamed = (d: (typeof deltas)[number]) =>
@@ -106,7 +98,9 @@ function ComparisonTable({
   const named = new Set(every.map((d) => d.measure_key)).size > 1 || every.some(renamed);
   const rows = [
     ...overallDelta.map((d) => ({ d, overall: true, delta: formatMeasureDelta(d) })),
-    ...deltas.map((d) => ({ d, overall: false, delta: formatMeasureDelta(d) })),
+    ...deltas
+      .slice(0, MAX_RENDERED_ROWS)
+      .map((d) => ({ d, overall: false, delta: formatMeasureDelta(d) })),
   ];
   const relative = rows.some(({ delta }) => delta.change !== null);
   const gaps = comparison.comparable && comparisonGaps(comparison, currentLabel, referenceLabel);
@@ -172,7 +166,14 @@ function ComparisonTable({
           </table>
         </div>
       )}
-      {comparison.truncated && <p className="text-secondary">仅显示前 {deltas.length} 项差值。</p>}
+      {deltas.length > MAX_RENDERED_ROWS && (
+        <p data-row-cap className="text-secondary">
+          仅展示前 {MAX_RENDERED_ROWS} 项差值（共 {deltas.length} 项）。
+        </p>
+      )}
+      {comparison.truncated && (
+        <p className="text-secondary">只保存了前 {deltas.length} 项差值。</p>
+      )}
       {gaps && (
         <p data-comparison-gaps className="text-secondary">
           {gaps}

@@ -13,7 +13,7 @@
 | `kernel_attribution`、`kernel_attribution_run` | 一张卡片的不可变归因结果，ID 以 `attr_` 开头，以及它读取的全部运行。`dimension` 指明运行属于哪个维度，为空表示整个归因共用 |
 | `kernel_artifact` | 已存视图、所有者、可见性、必填的视图定义与三项版本策略。逻辑锁为 `{ mode, metrics, params, logic_digest }` |
 | `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局。`authored_publication_version` 记对话存为看板时写入的文本所依据的数据版本。它只由服务端写入，请求不得携带，文字改动后清空 |
-| `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的查看者快照、运行状态、租约与失败原因。`messages_json` 按实际收发的次序保存提问、工具调用、工具结果与结论，为空时以 `content` 作为一条普通消息。`context_tokens` 是该轮结束时的上下文大小。`publication_version` 是回答开始时的数据版本，据此判断是否要告知模型数据已更新，没有卡片的正文存为看板时也以它为准。`trace_json` 记旁白与工具步骤，不记模型的思考 |
+| `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的查看者快照、运行状态、租约与失败原因。`messages_json` 按实际收发的次序保存提问、工具调用、工具结果与结论，其中的一次性下载链接只留占位说明，为空时以 `content` 作为一条普通消息。`context_tokens` 是该轮结束时的上下文大小。`publication_version` 是回答开始时的数据版本，据此判断是否要告知模型数据已更新，没有卡片的正文存为看板时也以它为准。`trace_json` 记旁白与工具步骤，不记模型的思考 |
 | `kernel_agent_turn_run` | 轮次依赖的运行、对比记录与归因，是核对会话权限的依据。`presented` 表示回答向用户展示了这张卡片 |
 | `kernel_agent_proposal` | 智能体提出的写操作及其预览、参数、状态与执行结果的标识 |
 | `kernel_audit_log` | 语义操作、合规查阅、账号与密钥变更及审计导出的审计，被拒绝的请求同样入账。一次用户或模型操作只记一行，并标注来源通道与所改动的对象。`request_json` 记下这次问了什么，`source` 标出宿主代为发起的查阅，`proposal_id` 关联所执行的提案 |
@@ -38,7 +38,7 @@
 
 迁移 `0021` 改以消息保存对话。原先只存在于分块骨架中的追问并入正文，过程中的证据编号一并去除。更早的轮次没有 `messages_json`，按正文续接。迁移 `0022` 为轮次补记开始时的数据版本 `publication_version`，更早的轮次保持为空，视为未知。
 
-实名投影按页即时生成，禁止写入运行快照、对话卡片、审计明细或缓存。CSV 交付使用 UTF-8、CRLF、字段引号转义和公式前缀防护。导出审计记录不包含实名投影内容。
+实名投影按页即时生成，禁止写入运行快照、对话卡片、审计明细或缓存。CSV 交付使用 UTF-8、CRLF、字段引号转义和公式前缀防护。一次性下载票据只以摘要存于内存。`create_export` 的返回写入 `messages_json` 时，下载链接换成一句未保存的说明，轮次进行中的保存与折叠也不例外，本轮模型读到的仍是原链接。该轮次同时在 `kernel_agent_turn_run` 登记所导出的运行，权限收窄后会话随之锁定。模型若在回答正文里自行写出链接，正文照原样保存，链接到期或使用后即失效。导出审计记录不包含实名投影内容。
 
 ## 发布清单
 
