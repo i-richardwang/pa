@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   composeView,
   diagnostic,
-  diffUnits,
   isSyntheticMetricId,
   KernelError,
   logicDigest,
@@ -13,7 +12,6 @@ import {
   type ClockBinding,
   type ClockSpec,
   type ComposedView,
-  type GovernancePolicy,
   type UnitRegistry,
   type ViewDefinition,
   type ViewSpec,
@@ -25,10 +23,11 @@ import {
   pinnedLogic,
 } from "../protocol/artifacts.ts";
 import type { OfficialViewSummary } from "../protocol/workspace.ts";
-import type { KernelPackage } from "./catalog_loader.ts";
+import type { MetricReader } from "./discovery.ts";
+import { versionChanges } from "./metric_reading.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 import { FIRST_VERSION } from "./unit_repository.ts";
-import { unitVisibleToViewer, type Viewers } from "./viewer_adapter.ts";
+import { unitVisibleToViewer } from "./viewer_adapter.ts";
 
 /** The id of a view nobody named, such as an ad-hoc query's; `isSyntheticViewId` recognizes it. */
 export const newViewId = () => `view_${randomBytes(4).toString("hex")}`;
@@ -42,11 +41,8 @@ function findQuarantined(
   return hits.at(-1);
 }
 
-interface ViewContext extends Pick<Viewers, "analysisFor"> {
+interface ViewContext extends MetricReader {
   quarantined?: readonly QuarantinedUnit[];
-  pkg: KernelPackage;
-  policy: GovernancePolicy;
-  registry: UnitRegistry;
 }
 
 export function viewSummary({
@@ -205,7 +201,7 @@ export function viewDrift(
         ? {
             ...logic,
             status: "drifted",
-            diff: diffUnits(pinned.unit, latest.unit, registry, catalog),
+            diffs: versionChanges(ctx, pinned.view_spec, latest.view_spec),
           }
         : { ...logic, status: following ? "following" : "current" },
     ...(!following && {

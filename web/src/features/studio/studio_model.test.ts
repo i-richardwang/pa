@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
-  crystallizeAssistPrompt,
+  certifyAssistPrompt,
   cardLaunch,
   certifiable,
   followupEdit,
@@ -80,6 +80,7 @@ describe("studio_model", () => {
     });
     expect(studioTarget({ metrics: "BAD!", unit: "u1" })).toEqual({ kind: "unit", id: "u1" });
     expect(studioTarget({ fork: "u1" })).toEqual({ kind: "fork", id: "u1" });
+    expect(studioTarget({ fork: "u1@2" })).toEqual({ kind: "fork", id: "u1", version: "2" });
   });
 
   test("目标地址保留当前会话，并可往返解析为同一目标", () => {
@@ -91,6 +92,9 @@ describe("studio_model", () => {
     expect(targetSearch(run, "s1")).toEqual({ session: "s1", run: "r1" });
     expect(studioTarget(targetSearch(run, "s1"))).toEqual(run);
     expect(targetKey(run)).toBe("run:r1");
+    const fork = { kind: "fork" as const, id: "u1", version: "2" };
+    expect(studioTarget(targetSearch(fork, "s1"))).toEqual(fork);
+    expect(targetKey(fork)).not.toBe(targetKey({ kind: "fork", id: "u1" }));
     expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
   });
 
@@ -109,11 +113,18 @@ describe("studio_model", () => {
       kind: "query",
       input: { metrics: [{ unit_id: "a" }, { unit_id: "b" }] },
     });
-    for (const kind of ["unit", "fork"] as const)
-      expect(cardLaunch({ kind, id: "u1" }, org)).toEqual({
-        kind: "query",
-        input: { metrics: ["u1"], org_scope: org },
-      });
+    expect(cardLaunch({ kind: "unit", id: "u1" }, org)).toEqual({
+      kind: "query",
+      input: { metrics: ["u1"], org_scope: org },
+    });
+    expect(cardLaunch({ kind: "fork", id: "u1" }, org)).toEqual({
+      kind: "query",
+      input: { metrics: [{ unit_id: "u1" }], org_scope: org },
+    });
+    expect(cardLaunch({ kind: "fork", id: "u1", version: "2" }, null)).toEqual({
+      kind: "query",
+      input: { metrics: [{ unit_id: "u1", version: "2" }] },
+    });
   });
 
   test("inheritableOrgScope 只沿用当前目录可见的组织范围，超出目录的共享范围不污染新查询", () => {
@@ -185,23 +196,31 @@ describe("studio_model", () => {
     ).toBe("随数据更新");
   });
 
-  test("certifiable 只放行具名的非官方指标，临时配方须先保存命名", () => {
-    const shown = (trust_badge: typeof payload.trust_badge, unit_id: string) =>
+  test("certifiable 只放行原样展示一个具名非官方指标的卡片，筛选与多指标属于视图", () => {
+    const shown = (
+      trust_badge: typeof payload.trust_badge,
+      unit_id: string,
+      view: Partial<typeof payload.view_spec> = {},
+    ) =>
       certifiable({
         ...payload,
         trust_badge,
-        view_spec: { ...payload.view_spec, metrics: [{ unit_id }] },
+        view_spec: { ...payload.view_spec, metrics: [{ unit_id }], ...view },
       });
     expect(shown("draft", "m_0a1b2c3d")).toBe(true);
     expect(shown("derived", "metric_0a1b2c3d")).toBe(false);
     expect(shown("certified", "active_headcount")).toBe(false);
+    const filters = [{ column: "org", op: "eq", value: "Org A" }] as const;
+    expect(shown("draft", "m_0a1b2c3d", { filters: [...filters] })).toBe(false);
+    const metrics = [{ unit_id: "m_0a1b2c3d" }, { unit_id: "headcount" }];
+    expect(shown("draft", "m_0a1b2c3d", { metrics })).toBe(false);
   });
 
-  test("crystallizeAssistPrompt 交代目标指标与需要补齐的认证字段", () => {
-    expect(crystallizeAssistPrompt(payload)).toContain("在职人数");
-    expect(crystallizeAssistPrompt(payload)).toContain("domain");
-    expect(crystallizeAssistPrompt(payload)).toContain("primary_measure");
-    expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
+  test("certifyAssistPrompt 只请 AI 起草名称与说明，不改计算方法", () => {
+    const prompt = certifyAssistPrompt(payload);
+    expect(prompt).toContain("把当前分析「在职人数」发布为官方指标，计算方法保持不变");
+    expect(prompt).toContain("certify_metric");
+    expect(prompt).not.toMatch(/lift_params|primary_measure|断言|校验用例/);
   });
 
   test("账本把手动打开的卡片与对话中的卡片并成一列：按时间倒序，同一次运行只列一行并仍算对话中的", () => {

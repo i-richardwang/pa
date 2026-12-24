@@ -29,7 +29,12 @@ import {
   TimeText,
   toastManager,
 } from "#/ui/index";
-import { groupReleases, protectionRule, type ReleaseGroup } from "./governance_format";
+import {
+  groupReleases,
+  protectionRule,
+  type ReleaseGroup,
+  watermarkSpan,
+} from "./governance_format";
 
 /** What data the console currently answers from, how each source is protected, and past releases. */
 export function GovernancePanel(): ReactElement {
@@ -56,7 +61,7 @@ export function GovernancePanel(): ReactElement {
     );
   }
 
-  const latest = Object.values(info.watermarks).sort().at(-1);
+  const reach = watermarkSpan(info.watermarks);
   const releases = groupReleases(info.history_vintages, info.publication_version);
   const disabled = info.health?.quarantined ?? 0;
 
@@ -65,13 +70,13 @@ export function GovernancePanel(): ReactElement {
       <div className="flex flex-col gap-8 pb-8">
         <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-2">
           <h2 className="font-medium text-primary text-xl">
-            {latest ? `数据截至 ${periodText(latest)}` : "尚无可用数据"}
+            {reach ? `${reach.uneven ? "各数据源截至" : "数据截至"} ${reach.text}` : "尚无可用数据"}
           </h2>
           <p className="text-secondary text-xs tabular-nums">
             <TimeText value={info.published_at} /> 发布
             {info.health ? (
-              <span title={`${info.health.assertions} 条校验用例`}>
-                {` · ${info.health.metrics} 个指标 · ${info.health.views} 个视图`}
+              <span>
+                {` · ${info.health.metrics} 个指标 · ${info.health.views} 个视图 · ${info.health.assertions} 条回归断言`}
               </span>
             ) : null}
           </p>
@@ -122,7 +127,7 @@ function SourceTable({
       <TableHeader>
         <TableRow>
           <TableHead className="w-[28%]">名称</TableHead>
-          <TableHead className="w-[14%] max-md:hidden">更新频率</TableHead>
+          <TableHead className="w-[14%] max-md:hidden">数据粒度</TableHead>
           <TableHead className="w-[16%]">数据截至</TableHead>
           <TableHead className="max-md:hidden">额外保护</TableHead>
         </TableRow>

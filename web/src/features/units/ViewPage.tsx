@@ -77,7 +77,9 @@ export function ViewPage({ id, open, navigation, ask }: PageProps): ReactElement
               <li className="border-gray-weaker not-first:border-t" key={key}>
                 <button
                   className="pa-focus group flex w-full cursor-pointer items-center gap-3 rounded-md px-2 py-2.5 text-left hover:bg-trans-2"
-                  onClick={() => open({ kind: "metric", id: ref.unit_id, title })}
+                  onClick={() =>
+                    open({ kind: "metric", id: ref.unit_id, version: ref.version, title })
+                  }
                   type="button"
                 >
                   <span className="min-w-0 flex-1 truncate text-primary text-xs">{title}</span>

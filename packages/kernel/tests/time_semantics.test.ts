@@ -6,7 +6,7 @@ import { defineCatalog } from "../src/engine/catalog.ts";
 import { evalTimeExpr } from "../src/engine/temporal.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { formatExpr, formatTimeExpr, parseExpr, parseTimeExpr } from "../src/engine/expr_parser.ts";
-import { narrateGraph } from "../src/engine/narrator.ts";
+import { buildDefinition } from "../src/engine/definition.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
@@ -250,54 +250,47 @@ describe("date_trunc 区间偏移代数", () => {
       clock: point("2026-05"),
     });
     if (!checked.ok) assert.fail(JSON.stringify(checked.diagnostics, null, 2));
-    const text = JSON.stringify(narrateGraph(checked.checked));
-    assert.match(text, /季初/);
-    assert.doesNotMatch(text, /年初/);
+    const { rows } = buildDefinition(checked.checked);
+    assert.partialDeepStrictEqual(rows.events!.steps, [{ r: "read", time_label: "季初至今" }]);
   });
 
-  test("每期取值与观察期的措辞来自数据源粒度，而非列名", () => {
+  test("观察期的措辞来自数据源粒度，而非列名", () => {
     const wording = {
-      day: ["每日", "观察时点当期"],
-      week: ["各周", "观察当周"],
-      month: ["各月", "观察月末"],
-      quarter: ["各季", "观察季度"],
-      year: ["各年", "观察年度"],
-      wave: ["各期", "观察时点当期"],
+      day: "观察时点当期",
+      week: "观察当周",
+      month: "观察月末",
+      quarter: "观察季度",
+      year: "观察年度",
+      wave: "观察时点当期",
     };
-    const read = (time: string) => ({ id: "events", op: "scan", source: "work_events", time });
     const people = { op: "count_distinct", column: "employee_id", title: "人数" };
-    for (const [grain, [each, observed]] of Object.entries(wording)) {
-      const graph = (steps: unknown[]) => {
+    for (const [grain, observed] of Object.entries(wording)) {
+      const read = (time: string) => {
         const checked = typeCheck({
           ...env,
           catalog: defineCatalog({
             sources: { work_events: { ...catalog.sources.work_events!, time_grain: grain } },
           }),
-          unit: compileHybridUnit({ id: "worded", title: "口径", steps }),
+          unit: compileHybridUnit({
+            id: "worded",
+            title: "口径",
+            steps: [
+              { id: "events", op: "scan", source: "work_events", time },
+              { id: "now", op: "aggregate", from: "events", by: [], measures: { people } },
+            ],
+          }),
           clock: point("2026-05"),
         });
         if (!checked.ok) assert.fail(JSON.stringify(checked.diagnostics, null, 2));
-        return narrateGraph(checked.checked);
+        return buildDefinition(checked.checked).rows.events!.steps;
       };
-      const averaged = graph([
-        read("during(start_of_year(clock), clock)"),
-        { id: "each", op: "aggregate", from: "events", by: ["event_date"], measures: { people } },
-        {
-          id: "mean",
-          op: "aggregate",
-          from: "each",
-          by: [],
-          measures: { mean: { op: "avg", column: "people" } },
-        },
-      ]).caliber.metrics[0]!;
-      assert.ok(averaged.formula.startsWith(each!), `${grain}：${averaged.formula}`);
-      assert.equal(averaged.time_window, "年初至今");
-      const current = graph([
-        read("at(clock)"),
-        { id: "now", op: "aggregate", from: "events", by: [], measures: { people } },
-      ]);
-      assert.equal(current.caliber.metrics[0]!.time_window, observed);
-      assert.ok(current.steps[1]!.includes(`取${observed}的记录`), current.steps[1]);
+      for (const [time, time_label] of [
+        ["during(start_of_year(clock), clock)", "年初至今"],
+        ["at(clock)", observed],
+      ] as const)
+        assert.partialDeepStrictEqual(read(time), [
+          { r: "read", source: "work_events", time, time_label },
+        ]);
     }
   });
 });

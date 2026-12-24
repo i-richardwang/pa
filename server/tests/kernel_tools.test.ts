@@ -167,10 +167,10 @@ test("a tool's effects classify each of its calls and give MCP its annotations",
       catalog: read,
       lookup: read,
       query: read,
-      define_metric: ["mutate"],
-      certify_metric: ["mutate"],
-      save_view: ["mutate", "destructive"],
-      board: ["mutate", "destructive"],
+      define_metric: ["read", "mutate"],
+      certify_metric: ["read", "mutate"],
+      save_view: ["read", "mutate", "destructive"],
+      board: ["read", "mutate", "destructive"],
       rerun_card: read,
       compare_baseline: read,
       explain: read,
@@ -201,6 +201,8 @@ test("a tool's effects classify each of its calls and give MCP its annotations",
     assert.equal(classify("board", { action: "freeze_report", board_id: "b" }), "mutate");
     assert.equal(classify("board", { action: "archive", board_id: "b" }), "destructive");
     assert.equal(classify("board", { action: "add_tile", board_id: "b" }), "destructive");
+    // A dry run reads what a write would do and leaves everything as it was.
+    assert.equal(classify("save_view", { run_id: "r", dry_run: true }), "read");
   }));
 
 test("rerunCard edits params and expands a point into a range under live governance", () =>
@@ -706,7 +708,6 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     assert.equal(silent.structuredContent.card_presented, false);
     assert.equal(silent.structuredContent.run_id, point.run_id);
     assert.deepEqual(silent.structuredContent.rows[0], { org_name: "Org A", headcount: 6 });
-    assert.equal("narrative" in silent.structuredContent, false);
     const pointToken = shown._meta.widget_token as string;
     assert.equal(typeof pointToken, "string");
     assert.ok(pointToken.length >= 32);

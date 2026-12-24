@@ -198,7 +198,7 @@ test("a turn stopped between its calls is read back whole and as unfinished", ()
     assert.deepEqual(unfinished, { role: "assistant", content: "（该回复未完成。）" });
   }));
 
-test("a turn recorded before messages were kept reads back as plain text", () =>
+test("a turn that ended before its messages were kept reads back as plain text", () =>
   withKernel(async ({ service, db }) => {
     const { provider, requests } = scripted([() => [say("第一答")], () => [say("好")]]);
     const agent = agentFor(service, db, provider);
@@ -557,11 +557,12 @@ test("a write becomes a proposal its user carries out once, on their own record"
     assert.equal(count(db, "kernel_unit"), before, "nothing is written before it is confirmed");
     const [proposal] = turn.proposals!;
     assert.deepEqual(
-      [proposal!.tool, proposal!.effect, proposal!.status, proposal!.input],
-      ["define_metric", "mutate", "pending", DEFINITION],
+      [proposal!.tool, proposal!.effect, proposal!.status, "input" in proposal!],
+      ["define_metric", "mutate", "pending", false],
     );
     assert.match(proposal!.title, /在职人数（自定义）/);
-    assert.ok(proposal!.preview.length > 0);
+    assert.ok(proposal!.change?.kind === "metric.define");
+    assert.equal(proposal!.change.digest, proposal!.digest);
 
     const { id } = proposal!;
     await assert.rejects(agent.executeProposal(viewerB, id), refusal("NOT_FOUND", 404));
@@ -647,14 +648,22 @@ test("a user may revise a proposal, not what kind of change it makes", () =>
     const invalid = refusal("VALIDATION_ERROR", 400);
     for (const overrides of [
       { action: "archive", board_id: board.id },
+      { visibility: "shared" },
       { title: "" },
       { unknown_field: 1 },
     ])
-      await assert.rejects(agent.executeProposal(analystA, create!.id, overrides), invalid);
-    const executed = await agent.executeProposal(analystA, create!.id, { title: "经营周报" });
+      await assert.rejects(agent.executeProposal(analystA, create!.id, { overrides }), invalid);
+    // An archive names a board that already has its title: nothing about it is the user's to edit.
+    assert.deepEqual(archive!.change?.editable, []);
+    await assert.rejects(
+      agent.executeProposal(analystA, archive!.id, { overrides: { title: "别的看板" } }),
+      invalid,
+    );
+    const executed = await agent.executeProposal(analystA, create!.id, {
+      overrides: { title: "经营周报" },
+    });
     assert.equal(executed.status, "executed");
     assert.match(executed.title, /经营周报/, "the record shows what was carried out");
-    assert.equal(executed.input.title, "经营周报");
     const created = await boards.get(analystA, executed.result!.board_id!);
     assert.equal(created.title, "经营周报");
     await agent.executeProposal(analystA, archive!.id);
@@ -662,41 +671,6 @@ test("a user may revise a proposal, not what kind of change it makes", () =>
       (await boards.list(analystA)).map((b) => b.title),
       ["经营周报"],
     );
-  }));
-
-test("a proposal that puts text on a shared board says every viewer reads it as written", () =>
-  withKernel(async ({ service, db }) => {
-    const boards = new KernelBoardService({ db, kernel: service });
-    const propose = createKernelToolSurface({ kernel: service, boards })
-      .modelToolsFor(analystA)
-      .find((tool) => tool.name === "board")!.propose;
-    const warned = async (input: object) => {
-      const preview = await propose(analystA, input);
-      assert.ok(preview.ok, JSON.stringify(preview));
-      return preview.details.some(
-        ({ label, value }) => label === "注意" && /文字会按原文向所有查看者展示/.test(value),
-      );
-    };
-    const counted = await service.queries.runAlgebraicQuery(analystA, QUERY);
-    assert.ok(counted.ok);
-    const view = await service.views.saveViewByIntent(analystA, {
-      run_id: counted.payload.run_id,
-      intent: "live",
-      visibility: "shared",
-    });
-    const text = { markdown: "人数 6" };
-    const card = { view_id: view.id };
-    const create = { action: "create", title: "周报" };
-    assert.equal(await warned({ ...create, tiles: [text] }), false);
-    assert.equal(await warned({ ...create, visibility: "shared", tiles: [text] }), true);
-    assert.equal(await warned({ ...create, visibility: "shared" }), true);
-
-    for (const visibility of ["private", "shared"] as const) {
-      const board = await boards.create(analystA, { title: visibility, visibility, tiles: [] });
-      const add = { action: "add_tile", board_id: board.id };
-      assert.equal(await warned({ ...add, tiles: [card, text] }), visibility === "shared");
-      assert.equal(await warned({ ...add, tiles: [card] }), false);
-    }
   }));
 
 test("a dismissed proposal stays dismissed, and the model is told so", () =>
@@ -734,18 +708,25 @@ test("a write that fails leaves its proposal pending with the reason; an old one
           modelToolsFor: (p) =>
             surface.modelToolsFor(p).map((tool) => ({
               ...tool,
-              execute: (...args) =>
-                failing && tool.name === "define_metric"
-                  ? Promise.resolve({
-                      ok: false,
-                      error: {
-                        code: "CONFLICT",
-                        disposition: "retry_with_fix",
-                        message: "目录已更新",
-                        next_action: "重试",
-                      },
-                    } as const)
-                  : tool.execute(...args),
+              ...(tool.propose && {
+                async propose(...args) {
+                  const planned = await tool.propose!(...args);
+                  if (!planned.ok || !failing) return planned;
+                  return {
+                    ...planned,
+                    commit: () =>
+                      Promise.resolve({
+                        ok: false,
+                        error: {
+                          code: "CONFLICT",
+                          disposition: "retry_with_fix",
+                          message: "目录已更新",
+                          next_action: "重试",
+                        },
+                      } as const),
+                  };
+                },
+              }),
             })),
         },
       },

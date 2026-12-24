@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CrystalBoxPayloadSchema } from "@pa/kernel";
+import { type CrystalBoxPayload, CrystalBoxPayloadSchema } from "@pa/kernel";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError, KernelRequestError, kernelErrors } from "../src/kernel/errors.ts";
 import { type ExecutionEnvelope, ExecutionGate } from "../src/kernel/execution.ts";
@@ -111,6 +111,64 @@ test("an equal run is one stored value, served without entering the execution ga
     assert.notEqual(republished.payload.run_id, run_id);
     assert.equal(republished.payload.publication_version, VINTAGE_2);
     assert.equal(count(db, "kernel_run"), 7);
+  }));
+
+/** Queries whose view goes by an id made up for the occasion, in each way one can be asked. */
+const unnamedViews = [
+  { ...query, metrics: [{ id: "headcount_by_org", as: "people" }] },
+  {
+    ...query,
+    metrics: [
+      { id: "headcount_by_org", as: "people" },
+      { id: "headcount_by_org", as: "staff" },
+    ],
+  },
+  { ...query, sort: [{ column: "headcount", direction: "desc" }], limit: 1 },
+];
+/** What a card goes by, whichever way it was reached. */
+const namesOf = (payload: CrystalBoxPayload) => [
+  payload.run_id,
+  payload.view_spec.id,
+  payload.unit_id,
+  payload.hybrid_unit.id,
+];
+
+test("a run served again is its own card, down to the names made up for its view", () =>
+  withKernel(async ({ service, publish }) => {
+    const ask = async (input: object) => {
+      const result = await service.queries.runAlgebraicQuery(admin, input);
+      assert.ok(result.ok, JSON.stringify(result));
+      return asStored(result.payload);
+    };
+    const cards: CrystalBoxPayload[] = [];
+    for (const input of unnamedViews) {
+      const [first, again] = [await ask(input), await ask(input)];
+      assert.deepEqual(namesOf(again), namesOf(first), JSON.stringify(input));
+      assert.deepEqual(again, first);
+      cards.push(first);
+    }
+    assert.equal(new Set(cards.map((c) => c.run_id)).size, cards.length);
+    // And read back from the store, before and after newer data is published.
+    const stored = async (card: CrystalBoxPayload) =>
+      asStored(await service.cards.getCrystalPayload(admin, card.run_id));
+    for (const card of cards) assert.deepEqual(await stored(card), card);
+    await publish(VINTAGE_2);
+    for (const card of cards) assert.deepEqual(await stored(card), card);
+  }));
+
+test("equal runs racing each other are all served the card of the one that was stored", () =>
+  withKernel(async ({ service }) => {
+    for (const input of unnamedViews) {
+      const raced = await Promise.all(
+        Array.from({ length: 4 }, () => service.queries.runAlgebraicQuery(admin, input)),
+      );
+      const cards = raced.map((result) => {
+        assert.ok(result.ok, JSON.stringify(result));
+        return asStored(result.payload);
+      });
+      const kept = await service.cards.getCrystalPayload(admin, cards[0]!.run_id);
+      for (const card of cards) assert.deepEqual(card, asStored(kept), JSON.stringify(input));
+    }
   }));
 
 test("equal runs racing each other settle on the one that was stored first", () =>
@@ -604,8 +662,8 @@ test("every refused request leaves the audit row its action would have", () =>
         "NOT_FOUND",
         () => views.changeArtifact(admin, "v", { title: "x", visibility: "shared" }),
       ],
-      ["crystallize", null, null, "FORBIDDEN", () => metrics.certifyMetric(analystA, {})],
-      ["crystallize", null, null, "VALIDATION_ERROR", () => metrics.certifyMetric(admin, {})],
+      ["certify", null, null, "FORBIDDEN", () => metrics.certifyMetric(analystA, {})],
+      ["certify", null, null, "VALIDATION_ERROR", () => metrics.certifyMetric(admin, {})],
       [
         "board_tile_run",
         "b",
@@ -772,7 +830,7 @@ test("a named view and an ad-hoc query of the same shape are separate runs", () 
           second.steps[0],
           {
             ...second.steps[1],
-            measures: { again: { op: "count_distinct", column: "employee_id" } },
+            measures: { again: { op: "count_distinct", column: "employee_id", title: "复核人数" } },
           },
         ],
         assertions: [{ ...second.assertions[0], column: "again" }],

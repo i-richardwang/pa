@@ -1,17 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   ATTRIBUTION_ID_PREFIX,
-  type AttributionPayload,
-  AttributionPayloadSchema,
   isAttributionId,
   parseUnit,
   TrustBadgeSchema,
   ViewSpecSchema,
   type ClockSpec,
-  type CrystalBoxPayload,
-  type AlignedComparison,
-  type QueryComparison,
-  type TrustBadge,
 } from "@pa/kernel";
 import { canonical } from "@pa/kernel/protocol";
 import { z } from "zod";
@@ -28,22 +22,25 @@ import type {
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
 import type {
+  AttributionFindings,
   AttributionMember,
   AttributionRecord,
   KernelArtifactRecord,
   KernelRunRecord,
   RunGovernanceSnapshot,
+  RunValues,
+  StoredComparison,
 } from "./records.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
 
 /**
- * Part of every run's identity and of every stored row: raise it when `CrystalBoxPayload` changes
- * what a run stores. A row another format wrote is not a run this build can read.
+ * Part of every run's identity and of every stored row: raise it when `RunValues` changes. A row
+ * another format wrote is not a run this build can read.
  */
-export const PAYLOAD_FORMAT_VERSION = 3;
+export const RUN_FORMAT_VERSION = 5;
 
 /** A run as it executed, before it is stored under `content_key`. */
-type NewRun = Omit<KernelRunRecord, "run_id" | "reference_run_id" | "created_at"> & {
+type NewRun = Omit<KernelRunRecord, "run_id" | "comparison" | "created_at"> & {
   content_key: string;
 };
 
@@ -167,12 +164,23 @@ const GovernanceSchema: z.ZodType<RunGovernanceSnapshot> = z.strictObject({
   }),
 });
 
-/** As much of a stored payload as proves it is the card of its row; the rest was checked on write. */
-const PayloadShape = z.looseObject({
-  run_id: z.string().min(1),
-  view_spec: ViewSpecSchema,
+/** The parts of `RunValues` and no other; what each holds was checked on write. */
+const ValuesShape = z.strictObject({
   columns: z.array(z.unknown()),
   rows: z.array(z.unknown()),
+  overall_row: z.looseObject({}).optional(),
+  meta: z.looseObject({}),
+  run_facts: z.looseObject({}),
+  effective_watermarks: z.record(z.string(), z.string()),
+  can_drilldown: z.boolean(),
+  drilldown_dimensions: z.array(z.string()).optional(),
+} satisfies Record<keyof RunValues, z.ZodType>);
+/** As much of stored findings as opening them takes; the rest is checked with the whole payload. */
+const FindingsShape = z.looseObject({
+  base_run_id: z.string().min(1),
+  measure: z.looseObject({ key: z.string().min(1) }),
+  dimensions: z.array(z.looseObject({ key: z.string().min(1) })),
+  unexplored: z.array(z.looseObject({ key: z.string().min(1) })),
 });
 
 function toArtifact(row: Row): KernelArtifactRecord {
@@ -193,25 +201,23 @@ function toArtifact(row: Row): KernelArtifactRecord {
   };
 }
 
-/** The run a row stores, or nothing when another payload format wrote it. */
+/** The run a row stores, or nothing when another format wrote it. */
 function decodeRun(row: Row): KernelRunRecord | undefined {
-  if (Number(row.format_version) !== PAYLOAD_FORMAT_VERSION) return undefined;
+  if (Number(row.format_version) !== RUN_FORMAT_VERSION) return undefined;
   const id = String(row.id);
   const viewer = recordedViewer(String(row.viewer_json));
-  const payload = stored(PayloadShape, row.payload_json, `payload of run ${id}`);
-  if (!viewer || payload.run_id !== id) throw new Error(`Stored run ${id} is malformed`);
+  if (!viewer) throw new Error(`Stored run ${id} is malformed`);
   return {
     id,
     run_id: id,
     view_spec: stored(ViewSpecSchema, row.view_spec_json, `view of run ${id}`),
     user_id: String(row.user_id),
-    trust_badge: row.trust_badge as TrustBadge,
     unit: parseUnit(JSON.parse(String(row.unit_json))),
     ...(text(row.recipe_json) && { recipe: parseUnit(JSON.parse(String(row.recipe_json))) }),
     clock: JSON.parse(String(row.clock_json)) as ClockSpec,
     params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
     publication_version: String(row.publication_version),
-    payload: payload as unknown as CrystalBoxPayload,
+    values: stored(ValuesShape, row.values_json, `values of run ${id}`) as unknown as RunValues,
     viewer,
     governance: stored(GovernanceSchema, row.governance_json, `governance of run ${id}`),
     created_at: String(row.created_at),
@@ -252,20 +258,19 @@ export class KernelStore {
     if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     const inserted = this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, format_version, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, recipe_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
+        "INSERT INTO kernel_run(id, user_id, format_version, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, values_json, viewer_json, governance_json, view_spec_json, recipe_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
       )
       .get(
         run.id,
         run.user_id,
-        PAYLOAD_FORMAT_VERSION,
-        run.trust_badge,
+        RUN_FORMAT_VERSION,
         run.unit.id,
         run.unit.version,
         run.publication_version,
         JSON.stringify(run.unit),
         JSON.stringify(run.clock),
         JSON.stringify(run.params),
-        JSON.stringify(run.payload),
+        JSON.stringify(run.values),
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
         JSON.stringify(run.view_spec),
@@ -281,7 +286,7 @@ export class KernelStore {
   storedRowCount(userId: string, contentKey: string): number | undefined {
     const row = this.db
       .prepare(
-        "SELECT json_array_length(payload_json, '$.rows') AS n FROM kernel_run WHERE user_id = ? AND content_key = ?",
+        "SELECT json_array_length(values_json, '$.rows') AS n FROM kernel_run WHERE user_id = ? AND content_key = ?",
       )
       .get(userId, contentKey) as Row | undefined | null;
     return row ? Number(row.n) : undefined;
@@ -305,7 +310,7 @@ export class KernelStore {
   }
 
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
-  recordComparison(baseRunId: string, comparison: AlignedComparison): string {
+  recordComparison(baseRunId: string, comparison: StoredComparison): string {
     const json = canonical(comparison);
     const row = this.db
       .prepare(
@@ -349,12 +354,7 @@ export class KernelStore {
     return {
       ...run,
       id: cardId,
-      reference_run_id: String(compared.reference_run_id),
-      payload: {
-        ...run.payload,
-        run_id: cardId,
-        comparison: JSON.parse(String(compared.comparison_json)) as QueryComparison,
-      },
+      comparison: JSON.parse(String(compared.comparison_json)) as StoredComparison,
     };
   }
 
@@ -364,10 +364,10 @@ export class KernelStore {
    */
   recordAttribution(
     card: KernelRunRecord,
-    payload: Omit<AttributionPayload, "run_id">,
+    findings: AttributionFindings,
     members: readonly AttributionMember[],
   ): string {
-    const json = canonical(payload);
+    const json = canonical(findings);
     return transaction(this.db, () => {
       const row = this.db
         .prepare(
@@ -377,11 +377,11 @@ export class KernelStore {
           `${ATTRIBUTION_ID_PREFIX}${randomUUID()}`,
           card.user_id,
           card.run_id,
-          card.reference_run_id ? card.id : null,
-          payload.measure.key,
+          card.comparison ? card.id : null,
+          findings.measure.key,
           json,
           createHash("sha256")
-            .update(canonical([payload, members]))
+            .update(canonical([findings, members]))
             .digest("hex"),
           this.now().toISOString(),
         ) as Row;
@@ -402,14 +402,12 @@ export class KernelStore {
       )
       .get(id, principal.userId, this.now().toISOString()) as Row | undefined | null;
     if (!row) throw kernelErrors.notFound("归因结果不存在或已过期，请重新拆解");
-    const body = JSON.parse(String(row.attribution_json)) as object;
-    const payload = AttributionPayloadSchema.safeParse({ ...body, run_id: id });
-    if (!payload.success) throw new Error(`Stored attribution ${id} is malformed`);
+    const findings = stored(FindingsShape, row.attribution_json, `attribution ${id}`);
     const members = this.db
       .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
       .all(id) as Row[];
     return {
-      payload: payload.data,
+      findings: findings as unknown as AttributionFindings,
       members: members.map((m) => ({
         dimension: text(m.dimension) ?? null,
         run_id: String(m.run_id),
@@ -520,12 +518,14 @@ export class KernelStore {
     ).map(toArtifact);
   }
 
-  /** Whether a live board shows the view; `sharedOnly` looks at team-shared boards alone. */
-  shownOnLiveBoard(id: string, { sharedOnly = false } = {}): boolean {
-    return !!this.db
-      .prepare(`SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id=t.board_id
-        WHERE t.artifact_id=? AND b.archived_at IS NULL AND (? OR b.visibility='shared') LIMIT 1`)
-      .get(id, Number(!sharedOnly));
+  /** The live boards that show the view, by id; `sharedOnly` looks at team-shared ones alone. */
+  liveBoardsShowing(id: string, { sharedOnly = false } = {}): string[] {
+    const rows = this.db
+      .prepare(`SELECT DISTINCT b.id FROM kernel_board_tile t JOIN kernel_board b ON b.id=t.board_id
+        WHERE t.artifact_id=? AND b.archived_at IS NULL AND (? OR b.visibility='shared')
+        ORDER BY b.id`)
+      .all(id, Number(!sharedOnly)) as Row[];
+    return rows.map((row) => String(row.id));
   }
 
   /** Writes only; `ViewService` decides whether the owner may change the view. */

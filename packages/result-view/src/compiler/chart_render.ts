@@ -574,7 +574,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       symbolSize: isReference(s) ? 3 : POINT.size,
     };
   });
-  // 衬底与未满期尾段追加在数据系列之后，各自按 id 寻址，不占用模型系列的位置。
+  // 衬底与未满观察期尾段追加在数据系列之后，各自按 id 寻址，不占用模型系列的位置。
   model.series.forEach((s, i) => {
     if (s.mark !== "line" || isReference(s)) return;
     series.push({

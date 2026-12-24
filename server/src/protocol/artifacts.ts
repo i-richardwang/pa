@@ -3,11 +3,11 @@ import {
   type ClockSpec,
   type CrystalBoxPayload,
   isSyntheticViewId,
+  type MetricChange,
   pointToDate,
   pointToStartDate,
   type RelativeClockSpec,
   type TrustBadge,
-  type UnitDiff,
   type ViewSpec,
 } from "@pa/kernel/protocol";
 
@@ -75,7 +75,8 @@ export interface ArtifactDriftReport {
         unit_id: string;
         resolved_version: string;
         latest_version: string;
-        diff: UnitDiff;
+        /** Each metric of the view whose version moved, the pinned one as the base. */
+        diffs: MetricChange[];
       };
   vintage:
     | { status: "following" | "current"; resolved_vintage: string; current_vintage: string }
@@ -113,6 +114,12 @@ export interface ResolvedPins {
   clock: { mode: ClockPin["mode"] | "trial"; clock_spec: ClockSpec };
 }
 
+/** How each of the three pins of a saved view follows what it was saved from. */
+export interface PinModes {
+  logic_mode: LogicPin["mode"];
+  vintage_mode: VintagePin["mode"];
+  clock_mode: ClockPin["mode"];
+}
 export type SaveIntent = "live" | "snapshot" | "custom";
 const snapshotPins = { logic_mode: "pinned", vintage_mode: "pinned", clock_mode: "fixed" } as const;
 export type ArtifactPinModes = {

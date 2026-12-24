@@ -88,10 +88,12 @@ steps:
         title: 12 个月原组织留存率
         numerator:
           op: count_distinct
+          title: 满 12 个月仍在原组织的人数
           column: employee_id
           where: "retention_status = '仍在原组织'"
         denominator:
           op: count_distinct
+          title: 入职已满 12 个月的人数
           column: employee_id
 output: summary
 assertions:

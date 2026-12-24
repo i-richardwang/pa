@@ -5,7 +5,7 @@ import type {
   DimensionValues,
 } from "@pa/kernel/protocol";
 import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, skipToken, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   archiveArtifactFn,
   archivePersonalMetricFn,
@@ -13,7 +13,6 @@ import {
   compareArtifactDriftFn,
   upgradeArtifactFn,
   compareBaselineFn,
-  crystallizeFn,
   deleteAgentSessionFn,
   dismissAgentProposalFn,
   executeAgentProposalFn,
@@ -37,13 +36,14 @@ import {
   runQueryFn,
   inspectMetricFn,
   certifyMetricFn,
+  getCertificationRecordFn,
+  planCertificationFn,
   listPersonalMetricsFn,
   saveArtifactFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
 type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
-type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
 type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
 type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
@@ -132,18 +132,6 @@ export function useArchiveArtifactMutation() {
   });
 }
 
-export function useCrystallizeMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: CrystallizeInput) => crystallizeFn({ data: input }),
-    onSuccess: (result) => {
-      if (!result.ok) return;
-      void queryClient.invalidateQueries({ queryKey: queryKeys.units });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workspace });
-    },
-  });
-}
-
 export function useDeleteAgentSessionMutation() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -201,10 +189,30 @@ export function inspectMetricQueryOptions(unit_id: string, version?: string) {
     queryFn: ({ signal }) => inspectMetricFn({ data: { unit_id, version }, signal }),
   });
 }
+export function certificationRecordQueryOptions(unit_id: string, version: string) {
+  return queryOptions({
+    queryKey: queryKeys.certification(unit_id, version),
+    queryFn: ({ signal }) => getCertificationRecordFn({ data: { unit_id, version }, signal }),
+  });
+}
+export type CertifyInput = Parameters<typeof certifyMetricFn>[0]["data"];
+type CertifyPlanInput = Parameters<typeof planCertificationFn>[0]["data"];
+/**
+ * What certifying `input` would put on record now; computed afresh whenever it is asked for, and
+ * not at all while there is nothing to ask for yet.
+ */
+export function certificationPlanQueryOptions(input: CertifyPlanInput | undefined) {
+  return queryOptions({
+    queryKey: queryKeys.certificationPlan(input),
+    queryFn: input ? ({ signal }) => planCertificationFn({ data: input, signal }) : skipToken,
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
 export function useCertifyMetricMutation() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (data: Parameters<typeof certifyMetricFn>[0]["data"]) => certifyMetricFn({ data }),
+    mutationFn: (data: CertifyInput) => certifyMetricFn({ data }),
     onSuccess: async (result) => {
       if (!result.ok) return;
       await Promise.all(

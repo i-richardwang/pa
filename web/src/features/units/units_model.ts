@@ -1,6 +1,5 @@
 import { type ArtifactView, pinnedLogic, type WorkspaceSource } from "@pa/server/console-protocol";
-import { type ParamDef, STEP_TITLE } from "@pa/kernel/protocol";
-import { matches, resolveDimensionTitle } from "#/shared/catalog";
+import { matches } from "#/shared/catalog";
 import { artifactMetricSummary } from "#/shared/saved_view";
 
 export const UNITS_TABS = [
@@ -51,14 +50,24 @@ export function pinSummary(artifact: ArtifactView): string {
 /** How many metrics one card can combine. */
 export const MAX_COMPOSED_METRICS = 12;
 
-/** One thing the details panel can show. */
-export type AssetPage = { kind: "metric" | "view" | "source" | "term"; id: string; title: string };
+/** One thing the details panel can show; a metric of no given version is the current one. */
+export type AssetPage = { id: string; title: string } & (
+  | { kind: "metric"; version?: string }
+  | { kind: "view" | "source" | "term" }
+);
+
+/** Two versions of a metric are two pages: each says what it computed then. */
+export const pageKey = (page: AssetPage): string =>
+  page.kind === "metric" ? metricKey(page.id, page.version) : `${page.kind}:${page.id}`;
+export const metricKey = (id: string, version: string | undefined): string =>
+  `metric:${id}${version === undefined ? "" : `@${version}`}`;
 
 export type UnitsNavigation = {
   runUnit: (unitId: string) => void;
   runView: (viewId: string) => void;
   composeMetrics: (unitIds: string[]) => void;
-  forkUnit: (unitId: string) => void;
+  /** Derives from the metric as `version` has it, or as it is now. */
+  forkUnit: (unitId: string, version?: string) => void;
   openArtifact: (artifactId: string) => void;
   openStudio: () => void;
   openBoard: (boardId: string) => void;
@@ -66,24 +75,3 @@ export type UnitsNavigation = {
 
 /** Stands for a metric the caller may not see, or that is gone. */
 export const UNSEEN_METRIC_TITLE = "已不可见的指标";
-
-export function formatParamDefault(
-  param: ParamDef,
-  sources: readonly WorkspaceSource[],
-  value: unknown = param.default,
-): string {
-  if (value === undefined) return "必填";
-  if (value === null) return "空";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "整体";
-    if (param.type === "dimensions") {
-      return value.map((v) => resolveDimensionTitle(String(v), sources)).join(" × ");
-    }
-    return value.join("、");
-  }
-  return String(value);
-}
-
-export const stepLabel = (step: { op: string; label?: string }): string =>
-  step.label ?? (STEP_TITLE as Record<string, string>)[step.op] ?? "计算";

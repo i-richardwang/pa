@@ -135,15 +135,7 @@ test("an audit entry holds what was asked, so it reads the same after every run 
 
     // Nothing of the answer, its wording or its viewer is kept beside the question.
     const stored = storedRequests(db).join("\n");
-    for (const leaked of [
-      "rows",
-      "narrative",
-      "title",
-      "viewer",
-      "unit_json",
-      "在职人数",
-      "columns",
-    ])
+    for (const leaked of ["rows", "reading", "title", "viewer", "unit_json", "在职人数", "columns"])
       assert.equal(stored.includes(leaked), false, leaked);
   }));
 

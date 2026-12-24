@@ -39,7 +39,7 @@ export function SourcesTab({
             <TableRow>
               <NameHead>数据源</NameHead>
               <TableHead className={WIDE_ONLY}>字段</TableHead>
-              <TableHead className={WIDE_ONLY}>更新频率</TableHead>
+              <TableHead className={WIDE_ONLY}>数据粒度</TableHead>
               <TableHead>数据截至</TableHead>
             </TableRow>
           </TableHeader>

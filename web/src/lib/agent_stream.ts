@@ -4,6 +4,7 @@ import type {
   AgentStreamEvent,
   AgentTurnReceipt,
   AgentTurnView,
+  WriteChange,
 } from "@pa/server/console-protocol";
 import { z } from "zod";
 import { AppClientError, parseAppErrorPayload } from "./errors";
@@ -21,7 +22,8 @@ interface AgentTurnContext {
   run_id?: string;
   board_id?: string;
   unit_id?: string;
-  mentions?: { kind: MentionKind; id: string }[];
+  unit_version?: string;
+  mentions?: { kind: MentionKind; id: string; version?: string }[];
 }
 
 export interface AgentTurnRequest {
@@ -61,14 +63,29 @@ const card = {
   row_count: z.number().int().min(0),
 };
 
+const CHANGE_KINDS = z.enum([
+  "metric.define",
+  "metric.certify",
+  "view.save",
+  "board.write",
+  "archive",
+  "freeze",
+] satisfies WriteChange["kind"][]);
+/** The server's own reading of a write, checked for what decides how it is shown and confirmed. */
+const change = z.custom<WriteChange>(
+  (value) => z.object({ kind: CHANGE_KINDS, digest: id }).safeParse(value).success,
+);
+
 const proposal = z.strictObject({
   id,
   turn_id: turnId,
   tool: id,
   effect: z.enum(["mutate", "destructive"]),
   title: z.string(),
-  preview: z.array(z.strictObject({ label: z.string(), value: z.string() })),
-  input: z.record(z.string(), z.unknown()),
+  digest: z.string(),
+  change: change.optional(),
+  changed: z.literal(true).optional(),
+  unavailable_reason: z.string().optional(),
   status: z.enum(["pending", "executing", "executed", "dismissed", "expired"]),
   result: z.record(z.string(), z.string()).optional(),
   error_message: z.string().optional(),

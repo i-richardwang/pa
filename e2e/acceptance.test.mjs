@@ -23,8 +23,8 @@ const adminEmail = "admin@example.test";
 const viewerEmail = "viewer@example.test";
 const savedTitle = "验收卡片 · 在职人数";
 const derivedCardTitle = "上海在职人数";
-const crystallizedUnitId = "shanghai_active_headcount";
-const crystallizedUnitTitle = "上海在职人数（验收积木）";
+const certifiedUnitId = "shanghai_active_headcount";
+const certifiedUnitTitle = "上海在职人数（验收积木）";
 const agentAnswerText = "已完成上海地区在职人数派生分析，并展示与官方全量口径的基线对比。";
 const briefBoardTitle = "验收对话看板";
 const proposedViewTitle = "验收提案视图";
@@ -59,6 +59,8 @@ const APP_TOOLS = [
 ];
 
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+/** A whole number as cards and records write it. */
+const grouped = (count) => count.toLocaleString("en-US");
 
 /** The dictionary row of the asset called `title`. */
 const assetRow = (page, title) => page.getByRole("row").filter({ has: button(page, title) });
@@ -196,6 +198,28 @@ const derivedRecipe = {
     },
   ],
 };
+
+/** The latest Shanghai headcount read straight from the published file, past the service. */
+async function shanghaiHeadcount({ semanticDir }) {
+  const file = join(semanticDir, "current", "employee_month_snapshot_fact.parquet");
+  const duck = await DuckDBInstance.create(":memory:");
+  const conn = await duck.connect();
+  try {
+    const reader = await conn.runAndReadAll(
+      `SELECT organization_name AS org, count(DISTINCT employee_id)::INTEGER AS people
+       FROM read_parquet('${file}')
+       WHERE work_location = '上海'
+         AND period_month = (SELECT max(period_month) FROM read_parquet('${file}'))
+       GROUP BY ROLLUP (organization_name) ORDER BY people DESC, org NULLS FIRST`,
+    );
+    const [whole, largest] = reader.getRowObjectsJson();
+    assert.equal(whole.org, null);
+    return { whole: whole.people, largest };
+  } finally {
+    conn.closeSync();
+    duck.closeSync();
+  }
+}
 
 /**
  * What the model does in each turn, by the question it answers: one entry per step, given the tool
@@ -354,11 +378,10 @@ async function verifyUnitsStudioAndDrilldown(page) {
   assert.equal(await drawer.getAttribute("aria-expanded"), "false");
   await drawer.click();
   await card.getByText("数据截至", { exact: true }).waitFor();
-  const expert = button(card, "计算过程与标识");
-  assert.equal(await expert.getAttribute("aria-expanded"), "false");
-  await expert.click();
-  await button(card, "计算配方").click();
-  await card.locator("pre").filter({ hasText: "active_headcount" }).waitFor();
+  const definition = button(card, "计算定义");
+  assert.equal(await definition.getAttribute("aria-expanded"), "false");
+  await definition.click();
+  await card.locator("[data-step]").filter({ hasText: "active_headcount" }).first().waitFor();
   await drawer.click();
   const download = page.waitForEvent("download");
   await cardAction(page, card, "导出 CSV");
@@ -423,7 +446,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.getByText("员工月末快照").first().waitFor();
 }
 
-async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
+async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publication) {
   const anonymous = await fetch(`${baseURL}/api/agent/turns`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -506,7 +529,7 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await page.waitForURL((url) => url.searchParams.get("run") === presentedRun);
 
   // Nobody has named the assistant's recipe yet: its user does so by saving the card as a view.
-  assert.equal(await offersCardAction(page, readyCard(stage), "存为官方指标"), false);
+  assert.equal(await offersCardAction(page, readyCard(stage), "发布为官方指标"), false);
   await cardAction(page, readyCard(stage), "存为视图");
   const saveDialog = page.getByRole("dialog", { name: "存为视图" });
   await saveDialog.getByLabel("名称", { exact: true }).fill(derivedCardTitle);
@@ -520,44 +543,104 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
 
-  // Admin crystallizes the derived card into an official certified metric: AI assist closes the modal cleanly,
-  // and publishing waits for an explicit business identifier.
-  await cardAction(page, readyCard(stage), "存为官方指标");
-  const assistDialog = page.getByRole("dialog", { name: "存为官方指标" });
+  // An administrator publishes the derived card as an official metric: AI assist closes the modal
+  // cleanly, and publishing waits for an explicit business identifier.
+  await cardAction(page, readyCard(stage), "发布为官方指标");
+  const assistDialog = page.getByRole("dialog", { name: "发布为官方指标" });
   await button(assistDialog, "让 AI 起草").click();
   await assistDialog.waitFor({ state: "hidden" });
   assert.ok(
-    (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("存为官方指标"),
+    (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("发布为官方指标"),
     "Asking the assistant to draft must close the dialog and prefill the composer",
   );
   await chat.locator("[data-context-chip]").filter({ hasText: derivedCardTitle }).waitFor();
   await openUsedCard(page, new RegExp(derivedCardTitle));
 
-  await cardAction(page, readyCard(stage), "存为官方指标");
-  const crystDialog = page.getByRole("dialog", { name: "存为官方指标" });
-  await crystDialog.getByLabel("名称", { exact: true }).fill(crystallizedUnitTitle);
-  await crystDialog.getByLabel("业务域", { exact: true }).fill("区域专题");
-  await crystDialog.getByLabel("说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
-  const idField = crystDialog.getByLabel("标识", { exact: true });
+  await cardAction(page, readyCard(stage), "发布为官方指标");
+  const certifyDialog = page.getByRole("dialog", { name: "发布为官方指标" });
+  await certifyDialog.getByLabel("名称", { exact: true }).fill(certifiedUnitTitle);
+  await certifyDialog.getByLabel("业务域", { exact: true }).fill("区域专题");
+  await certifyDialog.getByLabel("说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
+  const idField = certifyDialog.getByLabel("业务标识", { exact: true });
   assert.equal(await idField.inputValue(), "", "the identifier must never be silently defaulted");
-  assert.ok(await button(crystDialog, "发布").isDisabled());
+  assert.ok(await button(certifyDialog, "发布").isDisabled());
   await idField.fill("view_1234abcd");
-  assert.ok(await button(crystDialog, "发布").isDisabled());
-  await crystDialog.getByRole("button", { name: /采用建议/ }).click();
+  assert.ok(await button(certifyDialog, "发布").isDisabled());
+  await certifyDialog.getByRole("button", { name: /采用建议/ }).click();
   assert.doesNotMatch(await idField.inputValue(), /^view_[0-9a-f]{8}$/);
-  await idField.fill(crystallizedUnitId);
-  await button(crystDialog, "发布").click();
-  await crystDialog.waitFor({ state: "hidden" });
+  await idField.fill(certifiedUnitId);
+  // What is published is read first, then what the server computed for the record: the figure the
+  // published file holds, with its point in time, every parameter and whom it covers.
+  await certifyDialog.locator("[data-reading]").waitFor();
+  const { whole, largest } = await shanghaiHeadcount(publication);
+  const snapshot = certifyDialog.locator('[data-evidence="snapshot"]');
+  await snapshot.waitFor();
+  const told = await snapshot.innerText();
+  for (const part of ["在职人数", grouped(whole), "回归快照", "分组维度 整体", "全部组织"])
+    assert.ok(told.includes(part), `The snapshot must state ${part}: ${told}`);
+  assert.match(told, /\d{4}年\d{1,2}月/);
+  assert.equal(await certifyDialog.locator("[data-certify-check]").count(), 0);
+  // It can be published once the plan is of the identifier typed, not of the one it stood in for.
+  await certifyDialog.getByRole("button", { name: "发布", exact: true, disabled: false }).waitFor();
+
+  // A figure vouched for is typed in by hand, for a group of the card, and has to hold.
+  await button(certifyDialog, "添加核对数值").click();
+  const check = certifyDialog.locator("[data-certify-check]");
+  const verified = check.getByLabel("已核实的值", { exact: true });
+  assert.equal(await verified.inputValue(), "", "no figure may be vouched for beforehand");
+  assert.ok(await button(certifyDialog, "发布").isDisabled());
+  await check.getByRole("combobox", { name: "核对对象" }).click();
+  await page.getByRole("option", { name: largest.org, exact: true }).click();
+  await verified.fill(String(largest.people + 1));
+  await certifyDialog
+    .getByRole("status")
+    .getByText(/第 1 项核对没有对上/)
+    .waitFor();
+  assert.equal(await verified.getAttribute("aria-invalid"), "true");
+  assert.ok(await button(certifyDialog, "发布").isDisabled());
+  await verified.fill(String(largest.people));
+  assert.equal(await verified.getAttribute("aria-invalid"), null);
+  await assertNoNativeControls(certifyDialog, "Certify dialog");
+  await button(certifyDialog, "发布").click();
+  await certifyDialog.waitFor({ state: "hidden" });
+
+  // The record keeps both, each for what it is; a metric of the package has none of its own.
+  const certificationRecord = async (title) => {
+    await button(page, title).click();
+    const details = page.getByRole("dialog", { name: title, exact: true });
+    await button(details, "更多操作").click();
+    await page.getByRole("menuitem", { name: "查看认证记录", exact: true }).click();
+    return page.getByRole("dialog", { name: "认证记录", exact: true });
+  };
+  await page.goto("/units?tab=certified");
+  const record = await certificationRecord(certifiedUnitTitle);
+  const attested = await record.locator('[data-evidence="attested"]').innerText();
+  for (const part of [largest.org, grouped(largest.people), "外部核对，精确到个位", "全部组织"])
+    assert.ok(attested.includes(part), `The attested figure must state ${part}: ${attested}`);
+  assert.equal(await record.locator('[data-evidence="snapshot"]').innerText(), told);
+  await page.goto("/units?tab=certified");
+  const bundled = await certificationRecord("在职人数");
+  await bundled.getByText("该指标随语义包发布并由包回归套件校验").waitFor();
+
+  // One's own metric is published from the dictionary as well, without opening its card first.
+  await page.goto("/units?tab=personal");
+  await rowAction(page, assetRow(page, derivedCardTitle), "发布为官方指标");
+  const fromList = page.getByRole("dialog", { name: "发布为官方指标" });
+  await fromList.locator('[data-evidence="snapshot"]').waitFor();
+  assert.equal(await fromList.locator('[data-evidence="snapshot"]').innerText(), told);
+  await button(fromList, "取消").click();
 
   await page.goto("/units");
-  // The details of a metric keep its technical steps folded and draw what is built on it.
+  // The details of a metric keep its recipe folded and draw what is built on it.
   await button(page, "在职人数").click();
   const headcount = page.getByRole("dialog", { name: "在职人数", exact: true });
   await headcount.getByRole("heading", { name: "上下游", exact: true }).waitFor();
-  const techToggle = button(headcount, "技术步骤");
-  assert.equal(await techToggle.getAttribute("aria-expanded"), "false");
-  await techToggle.click();
-  assert.equal(await techToggle.getAttribute("aria-expanded"), "true");
+  const recipeToggle = button(headcount, "计算定义");
+  assert.equal(await recipeToggle.getAttribute("aria-expanded"), "false");
+  await recipeToggle.click();
+  assert.equal(await recipeToggle.getAttribute("aria-expanded"), "true");
+  await headcount.locator("[data-step]").first().waitFor();
+  assert.equal(await headcount.getByText("校验用例", { exact: true }).count(), 0);
 
   await headcount.locator('svg[aria-label="上下游关系图"]').waitFor();
   await page.keyboard.press("Escape");
@@ -583,13 +666,13 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await page.getByRole("combobox", { name: "业务域" }).click();
   await page.getByRole("option", { name: "区域专题", exact: true }).click();
   await button(page, "在职人数").waitFor({ state: "detached" });
-  await rowAction(page, assetRow(page, crystallizedUnitTitle), "查看数据");
-  await page.waitForURL((url) => url.searchParams.get("unit") === crystallizedUnitId);
+  await rowAction(page, assetRow(page, certifiedUnitTitle), "查看数据");
+  await page.waitForURL((url) => url.searchParams.get("unit") === certifiedUnitId);
   return answeredSession;
 }
 
 /** A write the agent asks for runs only once its user confirms it, in the words they settled on. */
-async function verifyProposalAndCrystallize(page, session) {
+async function verifyProposalAndBriefBoard(page, session) {
   await page.goto(`/studio?session=${session}`);
   const chat = page.getByRole("region", { name: "AI 对话" });
   await chat.getByText(agentAnswerText).waitFor();
@@ -1532,7 +1615,7 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   assert.equal(await viewer.locator('a[href="/admin"]').count(), 0);
 
   await admin.goto("/admin?tab=governance");
-  await admin.getByRole("heading", { name: /^数据截至/ }).waitFor();
+  await admin.getByRole("heading", { name: /^各数据源截至/ }).waitFor();
   await admin
     .getByRole("region", { name: "数据源" })
     .getByRole("row", { name: /员工月末快照/ })
@@ -1854,7 +1937,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     await widget.locator("[data-drill-hint]").innerText(),
     "实名明细需在 PA Web 控制台查看",
   );
-  for (const action of ["添加到看板", "存为视图", "存为官方指标"])
+  for (const action of ["添加到看板", "存为视图", "发布为官方指标"])
     assert.equal(
       await offersCardAction(widget, widget, action),
       false,
@@ -2369,10 +2452,10 @@ async function main() {
     await verifyUnitsStudioAndDrilldown(admin);
     console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与固定视图");
 
-    const session = await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
+    const session = await verifyAgentDefinitionBaselineAndCertify(admin, baseURL, publication);
     console.log("✓ AI 对话 · 过程、卡片与结论、调整卡片、基线对比、认证和指标上下游");
 
-    const briefBoard = await verifyProposalAndCrystallize(admin, session);
+    const briefBoard = await verifyProposalAndBriefBoard(admin, session);
     console.log("✓ AI 提案确认执行，对话存为看板");
 
     await verifyAttribution(admin, mockLlm);

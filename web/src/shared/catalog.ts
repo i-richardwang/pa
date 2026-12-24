@@ -1,3 +1,4 @@
+import type { ParamDef } from "@pa/kernel/protocol";
 import type {
   OfficialViewSummary,
   WorkspaceSource,
@@ -54,4 +55,23 @@ export function resolveDimensionTitle(
     if (col) return col.title;
   }
   return columnKey;
+}
+
+/** What a parameter stands at when nobody sets it. */
+export function formatParamDefault(
+  param: ParamDef,
+  sources: readonly WorkspaceSource[],
+  value: unknown = param.default,
+): string {
+  if (value === undefined) return "必填";
+  if (value === null) return "空";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "整体";
+    if (param.type === "dimensions") {
+      return value.map((v) => resolveDimensionTitle(String(v), sources)).join(" × ");
+    }
+    return value.join("、");
+  }
+  return String(value);
 }

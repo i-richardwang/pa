@@ -4,6 +4,13 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { CalendarGrainSchema, TimeUnitSchema } from "../src/protocol/schema_primitives.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
+import {
+  aggregateText,
+  formatRowStep,
+  resolveLeafLabels,
+  termText,
+  type RowStep,
+} from "../src/protocol/reading.ts";
 import { composeView } from "../src/engine/view.ts";
 import { defineCatalog, isPersonIdentity } from "../src/engine/catalog.ts";
 import { executeUnit, stampPhysicalTypes, verifyInvariants } from "../src/engine/executor.ts";
@@ -14,6 +21,7 @@ import {
 } from "../src/protocol/view_filter.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { originsOf } from "../src/engine/population.ts";
+import { buildDefinition } from "../src/engine/definition.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
 import { VIEWERS } from "./fixture.ts";
@@ -184,6 +192,16 @@ async function filtered(metric: AnalysisUnit, ...filters: ViewFilter[]) {
   return res.result;
 }
 
+/** Which filters narrow the rows a result counts, and which only pick among its finished cells. */
+function filtersOf({ checked }: Awaited<ReturnType<typeof filtered>>) {
+  const reading = buildDefinition(checked);
+  const words = { labels: resolveLeafLabels(undefined, reading) };
+  const conditions = (steps: RowStep[]) =>
+    steps.flatMap((s) => (s.r === "filter" ? [termText(s.where, words)] : []));
+  const rows = Object.values(reading.rows).flatMap((r) => conditions(r.steps));
+  return { rows: [...new Set(rows)], cells: conditions(reading.result) };
+}
+
 test("cohort filters follow attribution, keeping promotions visible to the outcome lookup", async () => {
   const retained = unit("retained", [
     scan,
@@ -206,10 +224,17 @@ test("cohort filters follow attribution, keeping promotions visible to the outco
   const r = await filtered(retained, { column: "band", op: "eq", value: "高级" });
   assert.equal(r.rows[0]?.n?.value, 2);
   assert.equal(r.rows[0]?.kept?.value, 1);
-  assert.match(r.narrative.caliber.filters.join(), /人群前置筛选.*高级/);
-  assert.match(
-    r.narrative.caliber.metrics[0]!.time_window!,
-    /入职记录.*全历史.*期末快照.*观察月末/,
+  assert.deepEqual(filtersOf(r), { rows: ["职级 = 高级"], cells: [] });
+  // The definition stays as authored; what the view narrows it by is a fact of the run.
+  assert.deepEqual(
+    r.run_facts.view_filters.map(({ filter }) => filter),
+    [{ column: "band", op: "eq", value: "高级" }],
+  );
+  assert.deepEqual(
+    Object.values(r.reading.rows).map((rows) =>
+      rows.steps.map((s) => (s.r === "read" ? `${s.source_title} ${s.time_label}` : s.r)),
+    ),
+    [["入职记录 全历史", "match"], ["期末快照 观察月末"]],
   );
   for (const [op, expected] of [
     ["semi_join", 1],
@@ -267,7 +292,7 @@ test("right attribution with a prefix resolves every filter column by lineage", 
   // The attributed organization is an output dimension: slicing it keeps exactly that cell.
   const sliced = await filtered(byOrg, { column: "after_org", op: "eq", value: "B" });
   assert.deepEqual(cells(sliced), [["B", 1]]);
-  assert.match(sliced.narrative.caliber.filters.join(), /结果后置切片/);
+  assert.deepEqual(filtersOf(sliced), { rows: [], cells: ["对应记录的组织 = B"] });
   // The hire-time organization narrows the hires, leaving the snapshot lookup whole.
   const hired = await filtered(byOrg, { column: "org", op: "eq", value: "B" });
   assert.deepEqual(cells(hired), [
@@ -372,7 +397,7 @@ test("a filter reaches every fact source of a composite metric or is refused", a
   // Both sources hold `org`, so both are narrowed before aggregation.
   const shared = await filtered(byOrg, { column: "org", op: "eq", value: "A" });
   assert.deepEqual(cells(shared), [["A", 2, 5]]);
-  assert.match(shared.narrative.caliber.filters.join(), /人群前置筛选/);
+  assert.deepEqual(filtersOf(shared), { rows: ["组织 = A"], cells: [] });
   // The plan has no `band`: filtering the hires alone would compare 高级 hires with every seat.
   await assert.rejects(
     filtered(byOrg, band("高级")),
@@ -382,7 +407,7 @@ test("a filter reaches every fact source of a composite metric or is refused", a
   const byBand = fulfillment("fulfillment_by_band", ["org", "band"]);
   const sliced = await filtered(byBand, band("高级"));
   assert.deepEqual(cells(sliced), [["A", 2, 5]]);
-  assert.match(sliced.narrative.caliber.filters.join(), /结果后置切片/);
+  assert.deepEqual(filtersOf(sliced), { rows: [], cells: ["职级 = 高级"] });
 });
 
 test("a lookup sharing its prefix with the population keeps reading unfiltered rows", async () => {
@@ -495,7 +520,10 @@ test("a cohort column derived under a source column's name slices the output", a
     kept.rows.map((r) => [r.org?.value, r.band?.value, r.n?.value]),
     [["A", "资深", 2]],
   );
-  assert.match(kept.narrative.caliber.filters.join(), /结果后置切片/);
+  assert.deepEqual(filtersOf(kept), {
+    rows: [],
+    cells: ["［职级 = 高级 时取 资深；否则取 其他］ = 资深"],
+  });
   // The same holds for facts that are already aggregated when they are read.
   const planned = unit("planned_by_size", [
     { id: "plan", op: "scan", source: "quota", time: "at(clock)" },
@@ -601,12 +629,16 @@ test("survival lookup and window descriptions retain lineage, partition and orde
   ]);
   const r = await filtered(metric, { column: "band", op: "eq", value: "高级" });
   assert.equal(r.rows[0]?.kept?.value, 1);
-  const card = r.narrative.caliber;
-  assert.match(card.metrics[0]!.formula, /期末等级/);
-  assert.match(card.metrics[0]!.time_window!, /入职记录.*全历史.*存续登记.*观察月末/);
-  assert.match(
-    card.exploration_stages!.map((s) => s.detail).join(),
-    /组织.*分组.*「得分」降序.*存续登记/,
+  const words = { labels: resolveLeafLabels(undefined, r.reading) };
+  const { where, rows } = r.reading.figures["counts.kept"]!;
+  assert.equal(termText(where!, words), "期末等级 非空");
+  assert.deepEqual(
+    r.reading.rows[rows]!.steps.map((step) => formatRowStep(step, words)),
+    [
+      "读取「入职记录」全历史",
+      "逐行计算「按组织分组、按得分降序排列的序号」",
+      "对照「存续登记」核对是否仍在职（按成员编号匹配）",
+    ],
   );
 });
 
@@ -972,8 +1004,14 @@ test("a renamed output dimension still filters its source column and titled loca
   const r = await filtered(metric, { column: "category", op: "eq", value: "B" });
   assert.equal(r.rows.length, 1);
   assert.equal(r.rows[0]?.coverage?.value, 0.5);
-  assert.match(r.narrative.caliber.filters.join(), /人群前置筛选/);
-  assert.match(r.narrative.caliber.metrics[0]!.formula, /得分.*非空计数.*÷.*记录数/);
+  assert.deepEqual(filtersOf(r), { rows: ["组织 = B"], cells: [] });
+  const { measures, figures } = r.reading;
+  const labels = resolveLeafLabels(measures[0], r.reading);
+  assert.equal(termText(measures[0]!.formula, { labels }), "已评估 ÷ 总量");
+  assert.deepEqual(
+    Object.values(figures).map((f) => aggregateText(f, { labels })),
+    ["统计得分不为空的记录数", "统计记录数"],
+  );
 });
 
 test("SQL date_sub and invariant evaluator agree on signed anniversaries, leap days and short months", async () => {

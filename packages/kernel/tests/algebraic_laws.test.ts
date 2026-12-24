@@ -35,7 +35,7 @@ const aggregate = {
   op: "aggregate",
   from: "raw",
   by: ["org_name"],
-  measures: { people: count },
+  measures: { people: { ...count, title: "在职人数" } },
 };
 const certified = {
   status: "certified",
@@ -69,7 +69,7 @@ test("律 1 · 固定与可变分组的单指标在直接执行与排序包装�
           steps: [
             scan,
             { id: "keep", op: "filter", from: "raw", where: "org_name = 'Org A'" },
-            { ...aggregate, by, from: "keep" },
+            { ...aggregate, by, from: "keep", measures: { people: count } },
           ],
         },
         { ...env, parent },
@@ -92,17 +92,14 @@ test("律 1 · 固定与可变分组的单指标在直接执行与排序包装�
           assert.equal(composed.metric?.unit, unit);
           const result = await executeUnit({ ...env, ...composed, instance: fx.instance, clock });
           if (!result.ok) return result.diagnostics[0]!.code;
-          const {
-            columns,
-            narrative: { caliber, diff_from_certified },
-            rows,
-          } = result.result;
+          const { columns, reading, run_facts, rows } = result.result;
           assert.equal(columns.at(-1)?.title, unit.title);
-          assert.equal(!!diff_from_certified, unit === derived);
+          assert.equal(composed.diffs?.length, unit === derived ? 1 : undefined);
           return {
             columns,
-            caliber,
-            diff_from_certified,
+            reading,
+            run_facts,
+            diffs: composed.diffs,
             rows: rows.toSorted((a, b) =>
               String(a.org_name?.value).localeCompare(String(b.org_name?.value)),
             ),
@@ -283,7 +280,7 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
   });
   const executed = await executeUnit({ ...env, unit, instance: fx.instance, clock });
   assert.ok(executed.ok);
-  const { columns, rows, meta, narrative } = executed.result;
+  const { columns, rows, meta, reading, run_facts } = executed.result;
   const base: CrystalBoxPayload = {
     run_id: "r",
     view_spec: {
@@ -300,7 +297,8 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
     columns,
     rows,
     meta,
-    narrative,
+    reading,
+    run_facts,
     effective_watermarks: meta.effective_watermarks,
     publication_version: meta.vintage,
     hybrid_unit: formatHybridUnit(unit),
@@ -455,11 +453,7 @@ test("律 5 · 修订字段遵守 3 × 3 × 16 继承真值表并拒绝零差异
       params: params(2),
       primary_measure: "previous",
       ...(status === "derived" && {
-        lineage: {
-          parent_id: parent.id,
-          parent_version: parent.version,
-          patch_summary: ["增加度量"],
-        },
+        lineage: { parent_id: parent.id, parent_version: parent.version },
       }),
     };
     for (const basedOn of [undefined, null, parent]) {
@@ -475,7 +469,7 @@ test("律 5 · 修订字段遵守 3 × 3 × 16 继承真值表并拒绝零差异
           },
           { ...env, prev, parent: resolved },
         );
-        const { unit, diff, columns, caliber } = result;
+        const { unit, diff, columns, reading } = result;
         assert.equal(unit.domain, mask & 1 ? "新域" : status ? "个人域" : resolved?.domain);
         assert.equal(unit.description, mask & 2 ? "新说明" : status ? "个人说明" : undefined);
         assert.deepEqual(
@@ -486,24 +480,17 @@ test("律 5 · 修订字段遵守 3 × 3 × 16 继承真值表并拒绝零差异
         assert.equal(unit.primary_measure, key);
         if (key) {
           assert.equal(columns.find((c) => c.key === key)?.title, input.title);
-          assert.equal(caliber.metrics.find((m) => m.key === key)?.title, input.title);
+          assert.equal(reading.measures.find((m) => m.key === key)?.title, input.title);
         }
         assert.equal(unit.status, resolved ? "derived" : "draft");
-        assert.equal(!!diff?.changed, !!resolved);
-        assert.equal(
-          caliber.diff_highlight,
-          resolved ? diff!.changes.map((c) => c.description).join("，") : undefined,
+        assert.equal(diff?.equivalence, resolved && "calculation");
+        assert.deepEqual(
+          [diff?.base.title, diff?.head.title],
+          resolved ? [resolved.title, input.title] : [undefined, undefined],
         );
-        assert.equal(caliber.exploration_stages === undefined, !!resolved);
         assert.deepEqual(
           unit.lineage,
-          resolved
-            ? {
-                parent_id: parent.id,
-                parent_version: parent.version,
-                patch_summary: diff!.changes.map((c) => c.description),
-              }
-            : undefined,
+          resolved && { parent_id: parent.id, parent_version: parent.version },
         );
       }
     }
@@ -513,7 +500,7 @@ test("律 5 · 修订字段遵守 3 × 3 × 16 继承真值表并拒绝零差异
   const inferred = compileMetricRevision(unique, { ...env, prev: removed, parent });
   assert.equal(inferred.unit.primary_measure, "fresh");
   assert.equal(inferred.columns.at(-1)?.title, input.title);
-  assert.equal(inferred.caliber.metrics[0]?.title, input.title);
+  assert.equal(inferred.reading.measures[0]?.title, input.title);
   assert.equal(
     compileMetricRevision(input, { ...env, prev: removed, parent }).unit.primary_measure,
     "people",

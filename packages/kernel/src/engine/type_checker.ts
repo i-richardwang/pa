@@ -2,13 +2,15 @@ import type {
   CheckedNode,
   CheckInput,
   CheckResult,
+  DefinitionInput,
+  DefinitionResult,
   NodeCheck,
   PopulationCohort,
 } from "./check_context.ts";
 export type * from "./check_context.ts";
-// Static type and governance verification: the checked-graph contract, source scans, the output
-// gate and the `typeCheck` entry point. Operator checkers live in `check_rows`, `check_relations`
-// and `check_aggregate`; `typeCheck` is the single admissibility boundary of every server surface.
+// Static type and governance verification: source scans, the output gate and its two entry points.
+// `checkDefinition` judges a unit as written, `typeCheck` one run of it, and only the graph of a run
+// can execute. Operator checkers live in `check_rows`, `check_relations` and `check_aggregate`.
 
 import { entityKey, orgColumns, type Publication } from "./catalog.ts";
 import { checkAggregate, checkSurveySummarize, suppressionContract } from "./check_aggregate.ts";
@@ -36,9 +38,11 @@ import {
   anchorSource,
   latestWatermark,
   linkCalls,
+  primaryMeasureOf,
   reachableNodes,
   resolveParams,
 } from "./linker.ts";
+import { outputTitle, unnamedMeasures } from "./naming.ts";
 import { extractPolicy } from "./policy.ts";
 import { populationOf } from "./population.ts";
 import {
@@ -122,12 +126,7 @@ function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
   return { node, type, input_types: [], scan: read.plan };
 }
 
-function outputColumns(
-  rel: RelationType,
-  vectorized: boolean,
-  primaryMeasure?: string,
-  unitTitle?: string,
-): OutputColumn[] {
+function outputColumns(rel: RelationType, vectorized: boolean, unit: AnalysisUnit): OutputColumn[] {
   const clock: OutputColumn = {
     key: CLOCK_LABEL,
     title: "观察时点",
@@ -137,10 +136,7 @@ function outputColumns(
   };
   const cols = Object.entries(rel.columns).map(([key, c]) => ({
     key,
-    title:
-      c.role === "measure" && c.title === key && key === primaryMeasure && unitTitle
-        ? unitTitle
-        : c.title,
+    title: outputTitle(key, c, unit),
     scalar: c.scalar,
     role: c.role,
     quantity: c.quantity,
@@ -224,30 +220,30 @@ export function resolveUnitClock(
   return clockPoints(linked, unit.output, clock, manifest.watermarks);
 }
 
-/** Static type and governance verification. Every diagnostic is reported before execution. */
-export function typeCheck(input: CheckInput): CheckResult {
+/** The checks both phases share. `params` is absent for a definition, which leaves them open. */
+function checkGraph(input: CheckInput) {
   const grants = orgClauseIssues(input.viewer);
-  if (grants.length) return { ok: false, diagnostics: grants };
+  if (grants.length) return { ok: false as const, diagnostics: grants };
   const valid = validateUnit(input.unit);
-  if (!valid.ok) return { ok: false, diagnostics: valid.diagnostics };
-  const unit = valid.unit;
+  if (!valid.ok) return { ok: false as const, diagnostics: valid.diagnostics };
   const diags: KernelDiagnostic[] = [];
-  const params = resolveParams(unit.params, input.params ?? {}, diags);
-  const defs = new Map(unit.params.map((p) => [p.name, p]));
+  const { params: param_defs } = valid.unit;
+  const params = resolveParams(param_defs, input.params, diags);
   const ctx: Ctx = {
     ...input,
     policy: input.policy ?? extractPolicy(input.catalog),
     diags,
-    defs,
+    defs: new Map(param_defs.map((p) => [p.name, p])),
     resolvedParams: params.values,
     timeEnds: params.ends,
     timeStarts: params.starts,
     points: [],
   };
-  const failed = (): CheckResult => ({ ok: false, diagnostics: dedupeDiagnostics(diags) });
-  const linked = linkCalls(unit, input.registry, diags);
+  const failed = () => ({ ok: false as const, diagnostics: dedupeDiagnostics(diags) });
+  const linked = linkCalls(valid.unit, input.registry, diags);
   if (!linked) return failed();
-  const anchor = anchorSource(linked, unit.output);
+  const primary_measure = primaryMeasureOf(valid.unit, linked, valid.unit.output);
+  const unit: AnalysisUnit = { ...valid.unit, ...(primary_measure && { primary_measure }) };
   try {
     ctx.points = clockPoints(linked, unit.output, input.clock, input.manifest.watermarks);
   } catch (error) {
@@ -293,6 +289,7 @@ export function typeCheck(input: CheckInput): CheckResult {
       populations.set(node.id, population);
       checked.push({
         ...result,
+        linked: node,
         population,
         origin,
         ...(alias_of && { alias_of }),
@@ -312,8 +309,8 @@ export function typeCheck(input: CheckInput): CheckResult {
         `步骤「${c.node.id}」携带敏感域「${missing.join("、")}」，当前查看者未获授权`,
       );
   }
-  const active = checked.filter((c) => reachable.has(c.node.id));
-  const output = active.find((c) => c.node.id === unit.output);
+  const nodes = checked.filter((c) => reachable.has(c.node.id));
+  const output = nodes.find((c) => c.node.id === unit.output);
   if (output) {
     checkOutput(ctx, output);
     if (unit.primary_measure && own(output.type.columns, unit.primary_measure)?.role !== "measure")
@@ -324,27 +321,59 @@ export function typeCheck(input: CheckInput): CheckResult {
       );
   }
   if (diags.length || !output) return failed();
+  if (unit.status === "certified")
+    for (const { node_id, measure } of unnamedMeasures(nodes, output))
+      at(ctx, node_id)(
+        "LIFECYCLE_INVALID",
+        `官方指标「${unit.title}」的度量「${measure}」没有名称`,
+        "请为它填写 title（中英文均可），写明统计的是什么",
+      );
+  if (diags.length) return failed();
   const vectorized = ctx.points.length > 1;
-  const sources = union(active.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));
+  const graph = {
+    unit,
+    catalog: input.catalog,
+    viewer: input.viewer,
+    nodes,
+    output,
+    params: params.values,
+    param_defs,
+    output_columns: outputColumns(output.type, vectorized, unit),
+  };
+  return { ok: true as const, graph, linked, points: ctx.points, vectorized };
+}
+
+/**
+ * Verifies a unit as its author wrote it. Parameters with a default take it; any other stays a
+ * symbol, neither missing nor given a made-up value, and what depends on its value is left to the
+ * run that binds it.
+ */
+export function checkDefinition(input: DefinitionInput): DefinitionResult {
+  const { clock = { kind: "latest" }, ...rest } = input;
+  const result = checkGraph({ ...rest, clock, params: undefined });
+  return result.ok ? { ok: true, checked: { phase: "definition", ...result.graph } } : result;
+}
+
+/** Static type and governance verification of one run. Every diagnostic is reported before execution. */
+export function typeCheck(input: CheckInput): CheckResult {
+  const result = checkGraph({ ...input, params: input.params ?? {} });
+  if (!result.ok) return result;
+  const { graph, linked, points, vectorized } = result;
+  const sources = union(graph.nodes.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));
   const watermarks = sources.flatMap((s) => {
     const mark = own(input.manifest.watermarks, s);
     return mark ? [[s, mark] as const] : [];
   });
+  const anchor_source = anchorSource(linked, graph.unit.output);
   return {
     ok: true,
     checked: {
-      unit,
-      catalog: input.catalog,
-      viewer: input.viewer,
+      phase: "run",
+      ...graph,
       manifest: input.manifest,
-      nodes: active,
-      output,
-      clock: { spec: input.clock, points: ctx.points, vectorized, anchor_source: anchor },
-      params: params.values,
-      param_defs: unit.params,
-      output_columns: outputColumns(output.type, vectorized, unit.primary_measure, unit.title),
+      clock: { spec: input.clock, points, vectorized, anchor_source },
       effective_watermarks: Object.fromEntries(watermarks),
-      suppression: suppressionContract(active),
+      suppression: suppressionContract(graph.nodes),
     },
   };
 }

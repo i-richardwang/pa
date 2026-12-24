@@ -4,6 +4,7 @@ import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
   type Catalog,
+  checkDefinition,
   type ClockSpec,
   compileHybridUnit,
   compileInvariants,
@@ -302,9 +303,9 @@ interface UnitRejection {
 }
 
 /**
- * Type-checks and registers units callees first. Each unit is checked at its first assertion's
- * clock and params, or with `everyAssertion` at each one's; a unit whose callee is missing or
- * rejected is rejected too.
+ * Type-checks and registers units callees first, each on its own definition and with
+ * `everyAssertion` at the clock and params of each of its tests too. A unit whose callee is missing
+ * or rejected is rejected as well.
  */
 export function checkUnitsInOrder(
   units: AnalysisUnit[],
@@ -319,22 +320,12 @@ export function checkUnitsInOrder(
   const registered: AnalysisUnit[] = [];
   const rejected: UnitRejection[] = [];
   const check = (unit: AnalysisUnit): KernelDiagnostic[] => {
-    const checks = [...(unit.assertions ?? []), ...(unit.invariants ?? [])];
-    const scenarios = (everyAssertion ? checks : checks.slice(0, 1)).map((a) => ({
-      clock: a.clock,
-      params: a.params,
-    }));
-    for (const { clock, params } of scenarios.length ? scenarios : [{ clock: LATEST }]) {
-      const result = typeCheck({
-        unit,
-        catalog,
-        policy,
-        registry,
-        viewer,
-        clock,
-        manifest,
-        params,
-      });
+    const context = { unit, catalog, policy, registry, viewer, manifest };
+    const standing = checkDefinition(context);
+    if (!standing.ok) return standing.diagnostics;
+    const tests = everyAssertion ? [...(unit.assertions ?? []), ...(unit.invariants ?? [])] : [];
+    for (const { clock, params } of tests) {
+      const result = typeCheck({ ...context, clock, params });
       if (!result.ok) return result.diagnostics;
     }
     try {
@@ -395,10 +386,32 @@ async function loadKernelPackageAt(
   return loadPublication(instance, packageDir, await resolveInside(dataDir, publicationSubpath));
 }
 
+const about = (what: string, diagnostics: readonly KernelDiagnostic[]): KernelDiagnostic[] =>
+  diagnostics.map((d) => ({ ...d, message: `${what}：${d.message}` }));
+
+/** Reads and compiles every document of `files` it can, and adds why not the others to `refused`. */
+async function compiled<T>(
+  files: readonly string[],
+  compile: (document: unknown) => T,
+  refused: KernelDiagnostic[],
+): Promise<T[]> {
+  const documents: T[] = [];
+  for (const file of files) {
+    try {
+      documents.push(compile(await readDocument(file)));
+    } catch (error) {
+      if (!(error instanceof KernelError)) throw error;
+      refused.push(...about(basename(file), error.diagnostics));
+    }
+  }
+  return documents;
+}
+
 /**
  * Loads a kernel semantic package against an already resolved publication directory. Relative
  * Parquet `table_ref`s bind to that directory, never to a moving link; every source's storage
- * types are verified and stamped through `instance` before any unit is checked against them.
+ * types are verified and stamped through `instance` before any unit is checked against them. A
+ * package with units or views it cannot serve is refused with the reasons of all of them at once.
  */
 export async function loadPublication(
   instance: DuckDBInstance,
@@ -430,15 +443,15 @@ export async function loadPublication(
     issues,
   );
   if (issues.length) throw new Error(issues.map((i) => `${i.scope}：${i.message}`).join("；"));
-  const units: AnalysisUnit[] = [];
-  for (const file of files.units) units.push(compilePackageUnit(await readDocument(file)));
+  const refused: KernelDiagnostic[] = [];
+  const units = await compiled(files.units, compilePackageUnit, refused);
   const { registry, registered, rejected } = checkUnitsInOrder(units, catalog, policy, manifest);
-  if (rejected.length) throw new KernelError(rejected[0]!.diagnostics);
-  const views = await Promise.all(
-    files.views.map(async (file) => compilePackageView(await readDocument(file))),
-  );
-  const [invalid] = checkViews(views, registry, catalog, policy, manifest);
-  if (invalid) throw new KernelError(invalid.diagnostics);
+  for (const { unit, diagnostics } of rejected)
+    refused.push(...about(`指标「${unit.id}」`, diagnostics));
+  const views = await compiled(files.views, compilePackageView, refused);
+  for (const { view, diagnostics } of checkViews(views, registry, catalog, policy, manifest))
+    refused.push(...about(`视图「${view.id}」`, diagnostics));
+  if (refused.length) throw new KernelError(refused);
   return {
     catalog,
     policy,

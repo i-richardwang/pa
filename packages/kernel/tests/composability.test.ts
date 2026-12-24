@@ -73,7 +73,7 @@ describe("column_sets schema composition (catalog & policy)", () => {
           op: "aggregate",
           from: "s",
           by: ["org_name"],
-          measures: { n: { op: "count_distinct", column: "employee_id" } },
+          measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
     });
@@ -189,7 +189,7 @@ describe("ordered_values controlled vocabularies", () => {
           op: "aggregate",
           from: "s",
           by: ["job_level"],
-          measures: { hc: { op: "count_distinct", column: "employee_id" } },
+          measures: { hc: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
         },
         { id: "d", op: "derive", from: "a", cols: { level_copy: "job_level" } },
         { id: "out", op: "select", from: "d", cols: ["job_level", "level_copy", "hc"] },
@@ -283,7 +283,12 @@ describe("dimensions parameter polymorphism & call composition", () => {
           from: "s",
           by: ["param(group_by)"],
           measures: {
-            hc: { op: "count_distinct", column: "employee_id", quantity: "stock" },
+            hc: {
+              op: "count_distinct",
+              column: "employee_id",
+              title: "在职人数",
+              quantity: "stock",
+            },
           },
         },
       ],
@@ -308,7 +313,12 @@ describe("dimensions parameter polymorphism & call composition", () => {
           from: "s",
           by: ["param(group_by)"],
           measures: {
-            leavers: { op: "count_distinct", column: "employee_id", quantity: "flow" },
+            leavers: {
+              op: "count_distinct",
+              column: "employee_id",
+              title: "离职人数",
+              quantity: "flow",
+            },
           },
         },
       ],
@@ -348,7 +358,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
           op: "derive",
           from: "j",
           cols: {
-            leave_ratio: { expr: "coalesce(leavers, 0) / hc", quantity: "rate" },
+            leave_ratio: { expr: "coalesce(leavers, 0) / hc", title: "离职占比", quantity: "rate" },
           },
         },
       ],
@@ -597,21 +607,35 @@ describe("algebraic unit invariants", () => {
           op: "aggregate",
           from: "s",
           by: ["org_name"],
-          measures: { hc: { op: "count_distinct", column: "employee_id", quantity: "stock" } },
+          measures: {
+            hc: {
+              op: "count_distinct",
+              column: "employee_id",
+              title: "在职人数",
+              quantity: "stock",
+            },
+          },
         },
         {
           id: "tot",
           op: "aggregate",
           from: "s",
           by: [],
-          measures: { total: { op: "count_distinct", column: "employee_id", quantity: "stock" } },
+          measures: {
+            total: {
+              op: "count_distinct",
+              column: "employee_id",
+              title: "总人数",
+              quantity: "stock",
+            },
+          },
         },
         { id: "j", op: "left_join", left: "by_org", right: "tot", on: [] },
         {
           id: "out",
           op: "derive",
           from: "j",
-          cols: { share: { expr: "hc / total", quantity: "rate" } },
+          cols: { share: { expr: "hc / total", title: "占比", quantity: "rate" } },
         },
       ],
       invariants: [
@@ -759,7 +783,14 @@ describe("algebraic unit invariants", () => {
           op: "aggregate",
           from: "s",
           by: ["org_name", "department_id"],
-          measures: { hc: { op: "count_distinct", column: "employee_id", quantity: "stock" } },
+          measures: {
+            hc: {
+              op: "count_distinct",
+              column: "employee_id",
+              title: "在职人数",
+              quantity: "stock",
+            },
+          },
         },
         {
           id: "out",

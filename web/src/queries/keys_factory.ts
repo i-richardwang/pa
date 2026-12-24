@@ -28,6 +28,9 @@ export const queryKeys = {
   units: ["units"] as const,
   personalMetrics: ["personal-metrics"] as const,
   metric: (id: string, version?: string) => ["units", id, version] as const,
+  certification: (id: string, version: string) => ["certification", id, version] as const,
+  certificationPlan: (input: { metric_id: string } | undefined) =>
+    ["certification-plan", input] as const,
   officialViews: ["official-views"] as const,
   workspace: ["workspace"] as const,
   orgDirectory: ["org-directory"] as const,

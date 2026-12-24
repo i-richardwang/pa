@@ -24,6 +24,7 @@ import {
   type ParamType,
 } from "../protocol/schema_primitives.ts";
 import { ClockSpecSchema, type ClockSpec } from "../protocol/clock.ts";
+import { HybridWindowExprSchema, type HybridWindowExpr } from "../protocol/hybrid_shape.ts";
 import {
   HorizonGuardSchema,
   TimeBindingSchema,
@@ -78,28 +79,7 @@ export interface JoinKeyPair {
   left: string;
   right: string;
 }
-type WindowFn =
-  | "row_number"
-  | "rank"
-  | "dense_rank"
-  | "lag"
-  | "lead"
-  | "first_value"
-  | "last_value"
-  | "sum"
-  | "avg"
-  | "min"
-  | "max"
-  | "count";
-export interface WindowExpr {
-  fn: WindowFn;
-  column?: string;
-  offset?: number;
-  /** `running` accumulates up to the current row; `partition` spans the whole partition. */
-  frame?: "running" | "partition";
-  title?: string;
-  quantity?: QuantityKind;
-}
+export type WindowExpr = HybridWindowExpr;
 interface MeasureLabel {
   title?: string;
   quantity?: QuantityKind;
@@ -376,7 +356,7 @@ export interface AnalysisUnit {
   params: ParamDef[];
   nodes: GraphNode[];
   output: string;
-  lineage?: { parent_id: string; parent_version: string; patch_summary?: string[] };
+  lineage?: { parent_id: string; parent_version: string };
   assertions?: RegressionAssertion[];
   invariants?: UnitInvariant[];
 }
@@ -619,30 +599,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       input: nodeId,
       partition_by: z.array(columnRef),
       order_by: z.array(OrderSpecSchema),
-      functions: z.record(
-        ident,
-        z.strictObject({
-          fn: z.enum([
-            "row_number",
-            "rank",
-            "dense_rank",
-            "lag",
-            "lead",
-            "first_value",
-            "last_value",
-            "sum",
-            "avg",
-            "min",
-            "max",
-            "count",
-          ]),
-          column: columnRef.optional(),
-          offset: z.number().int().min(1).max(1000).optional(),
-          frame: z.enum(["running", "partition"]).optional(),
-          title: z.string().optional(),
-          quantity: quantity.optional(),
-        }),
-      ),
+      functions: z.record(ident, HybridWindowExprSchema),
     }),
     z.strictObject({
       ...base,
@@ -748,13 +705,7 @@ const AnalysisUnitSchema = z.strictObject({
   params: z.array(ParamDefSchema),
   nodes: z.array(GraphNodeSchema).min(1),
   output: nodeId,
-  lineage: z
-    .strictObject({
-      parent_id: ident,
-      parent_version: z.string().min(1),
-      patch_summary: z.array(z.string()).optional(),
-    })
-    .optional(),
+  lineage: z.strictObject({ parent_id: ident, parent_version: z.string().min(1) }).optional(),
   assertions: z.array(RegressionAssertionSchema).optional(),
   invariants: z.array(UnitInvariantSchema).optional(),
 });

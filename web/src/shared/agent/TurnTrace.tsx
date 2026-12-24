@@ -1,4 +1,4 @@
-import type { AgentTurnView, TraceStep } from "@pa/server/console-protocol";
+import { type AgentTurnView, type TraceStep, writeHeadline } from "@pa/server/console-protocol";
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -29,7 +29,9 @@ function Step({ step, turn }: { step: TraceStep; turn: AgentTurnView }): ReactEl
   return (
     <p className="flex min-w-0 flex-wrap items-center gap-x-2">
       <span className={cn(status === "running" && "pa-shimmer")}>
-        {proposal ? `提议${proposal.title}` : title}
+        {proposal
+          ? `提议${proposal.change ? writeHeadline(proposal.change) : proposal.title}`
+          : title}
       </span>
       <span
         className={status === "failed" ? "rounded-sm bg-trans-5 px-1.5 text-primary" : "sr-only"}

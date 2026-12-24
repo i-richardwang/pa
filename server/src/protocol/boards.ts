@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload, DiffSummary, QueryComparison } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, QueryComparison } from "@pa/kernel/protocol";
 import type { ArtifactDrift, ArtifactView, ResolvedPins } from "./artifacts.ts";
 
 export type BoardPreset = "dashboard" | "report";
@@ -101,13 +101,14 @@ export interface TileRun {
   resolved_pins: ResolvedPins;
 }
 
-/** Pinned and latest runs side by side; deltas read latest minus pinned. */
+/**
+ * Pinned and latest runs side by side; deltas read latest minus pinned. `comparison.diffs` holds
+ * each metric that ran on different logic versions.
+ */
 export interface TileDriftComparison {
   tile_id: string;
   artifact_id: string;
   drift: ArtifactDrift;
-  /** Structural diff when the pinned and latest runs executed different logic versions. */
-  diff?: DiffSummary;
   pinned: CrystalBoxPayload;
   latest: CrystalBoxPayload;
   comparison: QueryComparison;

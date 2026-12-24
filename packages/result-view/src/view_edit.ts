@@ -33,20 +33,21 @@ export function columnTitle(
 }
 
 /**
- * Name of a metric of the view: the catalog's, else what the card itself calls it. Its caliber keys
- * a metric by output column, and a card of one metric carries that metric's title. A recipe nobody
- * named has no name to show beside other metrics.
+ * Name of a metric of the view: the catalog's, else what the card itself calls it. The reading of a
+ * card of several metrics calls each of them, and a card of one carries that metric's title. A
+ * recipe nobody named has no name to show beside other metrics.
  */
 export function metricTitle(
   ref: ViewMetricRef,
   payload: CrystalBoxPayload,
   available: NonNullable<CardHost["availableMetrics"]> = [],
 ): string {
-  const column = ref.as ?? ref.unit_id;
   const { metrics } = payload.view_spec;
+  const { measures, uses } = payload.reading;
   return (
     available.find((m) => m.id === ref.unit_id)?.title ??
-    payload.narrative.caliber.metrics.find((m) => m.key === column)?.title ??
+    measures.find((m) => m.key === ref.as)?.title ??
+    Object.values(uses).find((use) => use.unit_id === ref.unit_id)?.title ??
     (metrics.length === 1 && metrics[0]?.unit_id === ref.unit_id
       ? payload.title
       : isSyntheticMetricId(ref.unit_id)

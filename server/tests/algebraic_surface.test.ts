@@ -15,7 +15,7 @@ import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { HEADCOUNT_UNIT, ORG_A_OCTOBER, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const unit_id = HEADCOUNT_UNIT.id;
@@ -180,7 +180,11 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
   withKernel(async ({ service, db }) => {
     const count = () => db.prepare("SELECT count(*) AS n FROM kernel_run").get();
     const before = count();
-    const same = await service.metrics.defineMetric(admin, { ...draft, based_on: { unit_id } });
+    const same = await service.metrics.defineMetric(admin, {
+      title: draft.title,
+      steps: draft.steps,
+      based_on: { unit_id },
+    });
     assert.ok(!same.ok && same.diagnostics[0]?.code === "LIFECYCLE_INVALID");
     const invalid = await service.metrics.defineMetric(admin, {
       title: "明细",
@@ -212,7 +216,7 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       await service.metrics.defineMetric(admin, { ...filtered, based_on: { unit_id } }),
     );
     assert.match(derived.metric_id, /^m_[0-9a-f]{8}$/);
-    assert.ok(derived.diff?.changed);
+    assert.equal(derived.diff?.equivalence, "calculation");
     assert.equal(derived.status, "derived");
     assert.deepEqual(count(), before);
     const mixed = success(
@@ -227,10 +231,9 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       }),
     );
     assert.equal(mixed.payload.trust_badge, "draft");
-    assert.equal(mixed.payload.diff?.base.id, unit_id);
-    assert.doesNotMatch(
-      JSON.stringify(formatQueryForAgent(mixed.payload)),
-      /"(before|after|rewired)":/,
+    assert.deepEqual(
+      mixed.payload.diffs?.map(({ unit_id: head, diff }) => [head, diff.base.id]),
+      [[derived.metric_id, unit_id]],
     );
     assert.deepEqual(
       formatQueryForAgent(mixed.payload).rows.find((r) => r.org_name === "Org A"),
@@ -256,15 +259,17 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       )?.diff,
       -2,
     );
-    assert.ok(mixed.comparison?.diff);
+    assert.deepEqual(mixed.comparison?.diffs, mixed.payload.diffs);
     const inspected = await service.catalog.inspectCatalog(admin, {
       inspect: { run_id: mixed.payload.run_id },
     });
     const run = inspected.run as Record<string, unknown>;
     const compact = formatQueryForAgent(mixed.payload);
-    assert.deepEqual(run.diff, compact.diff);
+    assert.deepEqual(run.diffs, compact.diffs);
     assert.deepEqual(run.comparison, compact.comparison);
-    assert.doesNotMatch(JSON.stringify(run.diff), /"(before|after|rewired)":/);
+    // The model reads what changed and the steps it was written in, as the card tells them.
+    const { unchanged_steps: _, ...told } = mixed.payload.diffs![0]!.diff;
+    assert.deepEqual(compact.diffs?.[0]?.diff, told);
     const original = success(
       await service.queries.runAlgebraicQuery(admin, { ...query, metrics: [first.metric_id] }),
     ).payload;
@@ -287,7 +292,7 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     );
     assert.equal(latest.payload.unit_version, "2");
     assert.equal(latest.payload.rows.length, 1);
-    assert.ok(latest.comparison?.diff);
+    assert.equal(latest.comparison?.diffs?.[0]?.diff.equivalence, "calculation");
     assert.equal(latest.comparison?.deltas[0]?.diff, -2);
     assert.equal(latest.comparison?.deltas[0]?.pct_change, -2 / 6);
     assert.equal(
@@ -418,7 +423,13 @@ test("query revalidates run references, inherits narrowing, removes reference li
       },
       details.run,
     );
-    assert.ok((details.run as { steps: string[] }).steps.length);
+    const { reading, run_facts, hybrid_unit } = peer.payload;
+    const { steps } = hybrid_unit;
+    assert.deepEqual((details.run as { recipe: object }).recipe, {
+      ...(details.run as { recipe: object }).recipe,
+      steps,
+    });
+    assert.deepEqual(details.run, { ...(details.run as object), reading, run_facts });
     for (const req of [
       {},
       { ...query, compare_to: "baseline" },
@@ -445,7 +456,6 @@ test("comparison keeps every aligned delta and computes zero and negative refere
       reference_label: "b",
     });
     assert.equal(result.deltas.length, 288);
-    assert.equal(result.truncated, undefined);
     // A model reads each beside its row, as many as it reads rows.
     const read = formatQueryForAgent({ ...make(1), comparison: result });
     assert.deepEqual([read.returned_rows, read.total_rows, read.truncated], [30, 289, true]);
@@ -669,7 +679,7 @@ test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清�
     }
   }));
 
-test("definition pins calls, certification rejects incorrect assertions, and baseline card actions retain slices", () =>
+test("definition pins calls, certification rejects incorrect checks, and baseline card actions retain slices", () =>
   withKernel(async ({ service }) => {
     const wrapper = success(
       await service.metrics.defineMetric(admin, {
@@ -687,10 +697,10 @@ test("definition pins calls, certification rejects incorrect assertions, and bas
       id: "published",
       title: "人数",
       version: "1",
-      primary_measure: "headcount",
-      assertions: [{ ...HEADCOUNT_UNIT.assertions[0], expect: 9999 }],
+      checks: [{ ...ORG_A_OCTOBER, expect: 9999 }],
     });
-    assert.ok(!failed.ok && failed.assertion_outcomes?.[0]?.passed === false);
+    assert.ok(!failed.ok && failed.diagnostics[0]?.node_id === "checks.0");
+    assert.match(failed.diagnostics[0].message, /期望 9999，实际为 6/);
     assert.equal(
       (await service.metrics.listCertifiedUnits(admin)).some((m) => m.id === "published"),
       false,
@@ -862,61 +872,66 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       steps: [draft.steps[0], aggregate],
       params,
     };
-    const original = success(await service.metrics.defineMetric(admin, definition));
-    assert.equal(original.primary_measure, "headcount");
-    assert.equal(original.columns.at(-1)?.title, definition.title);
-    assert.equal(original.caliber_preview.metrics[0]?.title, definition.title);
+    // A measure without a title goes by its metric's; an official metric has to name each.
+    const untitled = success(await service.metrics.defineMetric(admin, definition));
+    assert.equal(untitled.primary_measure, "headcount");
+    assert.equal(untitled.columns.at(-1)?.title, definition.title);
+    assert.equal(untitled.reading.measures[0]?.title, definition.title);
+    const refused = await service.metrics.certifyMetric(admin, {
+      metric_id: untitled.metric_id,
+      id: "certified_people",
+      version: "1",
+    });
+    assert.ok(!refused.ok && refused.diagnostics[0]?.code === "LIFECYCLE_INVALID");
+    assert.match(refused.diagnostics[0].message, /没有名称/);
+    const original = success(
+      await service.metrics.defineMetric(admin, {
+        ...definition,
+        steps: [
+          draft.steps[0],
+          { ...aggregate, measures: { headcount: { ...count, title: "在职人数" } } },
+        ],
+      }),
+    );
+    // A parameter with no default is held to its type, and nobody has to make a value up for it.
     const sample = {
       ...definition,
       params: [{ name: "group_by", title: "分组", type: "dimensions" }],
     };
-    assert.equal((await service.metrics.defineMetric(admin, sample)).ok, false);
-    const required = success(
-      await service.metrics.defineMetric(admin, {
-        ...sample,
-        sample_params: { group_by: ["org_name"] },
-      }),
+    await assert.rejects(
+      service.metrics.defineMetric(admin, { ...sample, sample_params: { group_by: ["org_name"] } }),
     );
+    const required = success(await service.metrics.defineMetric(admin, sample));
     const inspect = async (id: string, unfold = false) => {
       const details = await service.catalog.inspectCatalog(admin, {
         inspect: { metrics: [id], unfold },
       });
       return (details.metrics as Record<string, unknown>[])[0]!;
     };
-    assert.ok(!("caliber" in (await inspect(required.metric_id))));
     const info = await inspect(original.metric_id);
-    assert.deepEqual(info.caliber, original.caliber_preview);
-    assert.ok(!("hybrid_unit" in info) && !("steps" in info));
+    assert.deepEqual(info.reading, original.reading);
+    assert.ok("reading" in (await inspect(required.metric_id)));
     const expanded = await inspect(original.metric_id, true);
-    assert.ok(
-      Array.isArray(expanded.steps) && expanded.output === "by_org" && !("hybrid_unit" in expanded),
-    );
-    const assertion = { ...HEADCOUNT_UNIT.assertions[0], clock: "2026-10" };
+    for (const { steps, output } of [info, expanded] as { steps: unknown; output: unknown }[])
+      assert.ok(Array.isArray(steps) && output === "by_org");
     const certification = {
       title: "人数基线",
       id: "certified_people",
       version: "1",
       domain: "规模",
-      assertions: [assertion],
-      validation_clock: "2026-10",
+      checks: [ORG_A_OCTOBER],
     };
-    for (const clocks of [
-      { validation_clock: "last_3_months" },
-      { assertions: [{ ...assertion, clock: "last_1_years" }] },
-    ]) {
-      const bad = await service.metrics.certifyMetric(admin, {
-        ...certification,
-        metric_id: original.metric_id,
-        ...clocks,
-      });
-      assert.ok(!bad.ok && bad.diagnostics[0]?.code === "CLOCK_INVALID");
-    }
+    const bad = await service.metrics.certifyMetric(admin, {
+      ...certification,
+      metric_id: original.metric_id,
+      checks: [{ ...ORG_A_OCTOBER, clock: "last_1_years" }],
+    });
+    assert.ok(!bad.ok && bad.diagnostics[0]?.code === "CLOCK_INVALID");
     success(
       await service.metrics.certifyMetric(admin, {
         ...certification,
         description: "官方全员人数说明",
         metric_id: original.metric_id,
-        validation_clock: ["2026-10", "2026-11"],
       }),
     );
     const based_on = { unit_id: certification.id };
@@ -934,16 +949,10 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     assert.equal(derived.domain, "规模");
     assert.equal(derived.primary_measure, "headcount");
     assert.deepEqual(derived.params, params);
-    assert.ok(derived.diff?.changed);
-    assert.doesNotMatch(JSON.stringify(derived.diff), /"(before|after|rewired)":/);
+    assert.equal(derived.diff?.equivalence, "calculation");
     const derivedInfo = await inspect(derived.metric_id);
     assert.equal(derivedInfo.description, undefined);
-    const lineage = derivedInfo.lineage;
-    assert.deepEqual(lineage, {
-      parent_id: certification.id,
-      parent_version: "1",
-      patch_summary: derived.diff.changes.map((c) => c.description),
-    });
+    assert.deepEqual(derivedInfo.lineage, { parent_id: certification.id, parent_version: "1" });
     const overridden = success(
       await service.metrics.defineMetric(admin, {
         ...filtered,
@@ -990,7 +999,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       "extra",
     );
     assert.equal(next.columns.find((c) => c.key === "extra")?.title, revision.title);
-    assert.ok(next.caliber_preview.metrics.some((m) => m.title === revision.title));
+    assert.ok(next.reading.measures.some((m) => m.title === revision.title));
     const nextInfo = await inspect(next.metric_id);
     assert.equal(nextInfo.description, "自定义说明");
     assert.equal((nextInfo.lineage as { parent_id: string }).parent_id, certification.id);
@@ -1040,10 +1049,10 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       );
       if (metric === original)
         success(
-          await service.metrics.crystallize(admin, {
+          await service.metrics.certifyMetric(admin, {
             ...certification,
             id: "studio_people",
-            run_id: payload.run_id,
+            metric_id: original.metric_id,
           }),
         );
     }
@@ -1056,25 +1065,12 @@ test("static metric previews, inherited parameters, certification and wrapped pr
         compare_to: "baseline",
       }),
     );
-    assert.equal(result.payload.diff?.base.id, certification.id);
+    assert.equal(result.payload.diffs?.[0]?.diff.base.id, certification.id);
     assert.match(result.comparison!.reference_label, /人数基线/);
     const rerun = success(
       await service.queries.rerunCard(admin, { run_id: result.payload.run_id, clock: "2026-11" }),
     );
-    assert.deepEqual(rerun.payload.diff, result.payload.diff);
-    const multi = success(
-      await service.queries.runAlgebraicQuery(admin, {
-        metrics: [derived.metric_id, { id: unit_id, as: "official" }],
-      }),
-    );
-    for (const { payload } of [multi, result]) {
-      const rejected = await service.metrics.crystallize(admin, {
-        ...certification,
-        id: "invalid_view",
-        run_id: payload.run_id,
-      });
-      assert.ok(!rejected.ok && rejected.diagnostics[0]?.code === "LIFECYCLE_INVALID");
-    }
+    assert.deepEqual(rerun.payload.diffs, result.payload.diffs);
   }));
 
 test("fixed grouping, self-healing from and peer labels describe the actual comparison", () =>
@@ -1189,7 +1185,7 @@ test("stored comparisons revalidate both live grants and leave their runs immuta
     assert.deepEqual(
       db
         .prepare(
-          "SELECT id FROM kernel_run WHERE json_type(payload_json, '$.comparison') IS NOT NULL",
+          "SELECT id FROM kernel_run WHERE json_type(values_json, '$.comparison') IS NOT NULL",
         )
         .all(),
       [],

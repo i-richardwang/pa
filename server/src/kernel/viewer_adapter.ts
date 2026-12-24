@@ -1,22 +1,22 @@
 import { z } from "zod";
 import {
+  checkDefinition,
   own,
   governs,
   implicitScanColumns,
   rlsFor,
-  typeCheck,
-  watermarkDate,
   type AnalysisUnit,
   type Catalog,
   type GovernancePolicy,
   type OrgClause,
-  type ParamType,
   type Publication,
   type UnitResolver,
   type ViewerContext,
   type ViewSpec,
 } from "@pa/kernel";
+import type { OrgScope } from "@pa/kernel/protocol";
 import { orgClauses, type Principal } from "../platform/principal.ts";
+import type { Role } from "../protocol/accounts.ts";
 import type { GrantableSensitivity } from "../protocol/workspace.ts";
 
 const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
@@ -128,63 +128,41 @@ export function policyForViewer(
 }
 
 /**
- * Required params without a value or default get typed placeholders; time placeholders sit at the
- * earliest watermark so state reads never pass their publication.
+ * Checks a unit on its own for one viewer, from nothing but its definition: no clock, no argument
+ * and none of the tests declared beside it has a say in who finds it or how it reads.
  */
-export function sampleParams(
-  unit: AnalysisUnit,
-  given: Record<string, unknown>,
-  manifest: Publication,
-): Record<string, unknown> {
-  const day = Object.values(manifest.watermarks).map(watermarkDate).sort()[0] ?? "2000-01-01";
-  const placeholder: Record<ParamType, unknown> = {
-    string: "",
-    number: 0,
-    boolean: false,
-    date: day,
-    month: day.slice(0, 7),
-    year: Number(day.slice(0, 4)),
-    string_list: [""],
-    number_list: [0],
-    dimensions: [],
-  };
-  return Object.fromEntries(
-    unit.params.map((p) => [p.name, given[p.name] ?? p.default ?? placeholder[p.type]]),
-  );
-}
-
-/**
- * A certified unit is listed exactly when the single admissibility boundary admits it for the
- * viewer: `typeCheck` with `require_aggregated`, the same gate as execution,
- * cards and replays.
- */
-export function unitVisibleToViewer(
+export function checkStanding(
   unit: AnalysisUnit,
   registry: UnitResolver,
   catalog: Catalog,
   policy: GovernancePolicy,
   manifest: Publication,
   viewer: ViewerContext,
-): boolean {
-  const sample = unit.assertions?.[0] ?? unit.invariants?.[0];
-  return typeCheck({
+) {
+  return checkDefinition({
     unit,
     catalog,
     policy,
     registry,
     viewer,
     manifest,
-    clock: sample?.clock ?? { kind: "latest" },
-    params: sampleParams(unit, sample?.params ?? {}, manifest),
     require_aggregated: true,
-  }).ok;
+  });
 }
 
+/**
+ * A certified unit is listed exactly when its definition is admissible for the viewer: the checks
+ * execution, cards and replays make too, less those that take a clock or an argument.
+ */
+export const unitVisibleToViewer = (...check: Parameters<typeof checkStanding>): boolean =>
+  checkStanding(...check).ok;
+
+const OrgClausesSchema = z.array(
+  z.strictObject({ orgs: z.array(z.string()), dept_ids: z.array(z.string()) }),
+);
 const ViewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
   viewer_id: z.string(),
-  org_clauses: z.array(
-    z.strictObject({ orgs: z.array(z.string()), dept_ids: z.array(z.string()) }),
-  ),
+  org_clauses: OrgClausesSchema,
   capabilities: z.strictObject({
     pii_drilldown: z.boolean(),
     sensitivities: z.array(z.string()),
@@ -192,21 +170,46 @@ const ViewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
 });
 
 /**
- * A persisted viewer snapshot, as JSON text or a decoded value. Anything but the current shape is
- * absent and so fails closed.
+ * All an account could do and read at one moment. What is written for an account under its role,
+ * such as the evidence behind a certification, takes the role to read back, which a viewer lacks.
  */
-export function recordedViewer(recorded: unknown): ViewerContext | undefined {
-  let raw = recorded;
-  if (typeof recorded === "string") {
-    try {
-      raw = JSON.parse(recorded);
-    } catch {
-      return undefined;
-    }
-  }
-  const parsed = ViewerContextSchema.safeParse(raw);
-  return parsed.success ? parsed.data : undefined;
+export interface Grant {
+  viewer_id: string;
+  role: Role;
+  org_clauses: OrgClause[];
+  pii_drilldown: boolean;
+  sensitivities: string[];
 }
+const GrantSchema: z.ZodType<Grant> = z.strictObject({
+  viewer_id: z.string(),
+  role: z.enum(["viewer", "analyst", "admin"]),
+  org_clauses: OrgClausesSchema,
+  pii_drilldown: z.boolean(),
+  sensitivities: z.array(z.string()),
+});
+
+/** The whole grant of `principal` under `policy`. */
+export function grantOf(principal: Principal, policy: GovernancePolicy): Grant {
+  const { viewer_id, org_clauses, capabilities } = principalToViewer(
+    principal,
+    policy,
+    WHOLE_GRANT,
+  );
+  return { viewer_id, role: principal.role, org_clauses, ...capabilities };
+}
+
+/** A persisted snapshot. Anything but the current shape is absent and so fails closed. */
+function recorded<T>(schema: z.ZodType<T>, json: string): T | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  return schema.safeParse(raw).data;
+}
+export const recordedViewer = (json: string) => recorded(ViewerContextSchema, json);
+export const recordedGrant = (json: string) => recorded(GrantSchema, json);
 
 /** Every row `inner` admits is admitted by `outer`, decided on the grants alone. */
 function clauseWithin(inner: OrgClause, outer: OrgClause): boolean {
@@ -217,26 +220,38 @@ function clauseWithin(inner: OrgClause, outer: OrgClause): boolean {
 }
 
 /**
- * `current` can see everything `recorded` could: sensitivities, real-name drilldown and org scope.
- * Org scope holds when each current clause contains some recorded clause, so the recorded
- * conjunction is at least as narrow; a grant that cannot be proven contained fails closed.
+ * Whether each clause of `outer` contains some clause of `inner`, so that the conjunction of
+ * `inner` is at least as narrow; a grant that cannot be proven contained fails closed.
  */
-export function viewerSubsumes(current: ViewerContext, recorded: ViewerContext): boolean {
-  const caps = current.capabilities;
-  if (!recorded.capabilities.sensitivities.every((t) => caps.sensitivities.includes(t)))
-    return false;
-  if (recorded.capabilities.pii_drilldown && !caps.pii_drilldown) return false;
-  return current.org_clauses.every((outer) =>
-    recorded.org_clauses.some((inner) => clauseWithin(inner, outer)),
-  );
-}
+const clausesWithin = (inner: readonly OrgClause[], outer: readonly OrgClause[]): boolean =>
+  outer.every((o) => inner.some((i) => clauseWithin(i, o)));
 
-/** `current` is the account `recorded` was taken from and still sees everything it could. */
-export function viewerCovers(current: ViewerContext, recorded: unknown): boolean {
-  const viewer = recordedViewer(recorded);
-  return (
-    viewer !== undefined &&
-    viewer.viewer_id === current.viewer_id &&
-    viewerSubsumes(current, viewer)
-  );
-}
+/** Everything `inner` grants of the organization, `outer` grants too. */
+export const orgScopeWithin = (inner: OrgScope, outer: OrgScope): boolean =>
+  clausesWithin(orgClauses(inner), orgClauses(outer));
+
+type Reach = Pick<Grant, "org_clauses" | "pii_drilldown" | "sensitivities">;
+/** `outer` reads everything `inner` does: sensitivities, real-name drilldown and org scope. */
+const reaches = (outer: Reach, inner: Reach): boolean =>
+  inner.sensitivities.every((t) => outer.sensitivities.includes(t)) &&
+  (outer.pii_drilldown || !inner.pii_drilldown) &&
+  clausesWithin(inner.org_clauses, outer.org_clauses);
+
+const reachOf = ({ org_clauses, capabilities }: ViewerContext): Reach => ({
+  org_clauses,
+  ...capabilities,
+});
+/** `current` can see everything `recorded` could. */
+export const viewerSubsumes = (current: ViewerContext, recorded: ViewerContext): boolean =>
+  reaches(reachOf(current), reachOf(recorded));
+
+const ROLE_RANK: Record<Role, number> = { viewer: 0, analyst: 1, admin: 2 };
+/**
+ * `current` is the account `recorded` was taken from, reads everything it could and still holds a
+ * role that may do as much: a demoted administrator keeps nothing written as one, however wide the
+ * data they may still read.
+ */
+export const grantSubsumes = (current: Grant, recorded: Grant): boolean =>
+  current.viewer_id === recorded.viewer_id &&
+  ROLE_RANK[current.role] >= ROLE_RANK[recorded.role] &&
+  reaches(current, recorded);

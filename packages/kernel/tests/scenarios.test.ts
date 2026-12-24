@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
-import { crystallize, diffUnits, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { derivedDiff } from "../src/engine/diff.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
+import { resolveLeafLabels, termText } from "../src/protocol/reading.ts";
 import type { ViewerContext } from "../src/engine/types.ts";
 import {
   promotedTurnover,
@@ -15,9 +17,9 @@ import {
   orgHealthUnit,
   plain,
   pq,
-  promotedRetentionDraft,
   retention18mUnit,
   round,
+  sealRetention,
   unit,
   VIEWERS,
   yearEndFulfillmentUnit,
@@ -192,11 +194,17 @@ describe("scenario 2: promoted cohort retention with transfer-safe RLS", () => {
     assert.ok(expected.censored! > 0);
     assert.equal(censored, expected.censored);
     assert.deepEqual(result.audit.censored_counts, result.meta.censored_counts);
-    assert.ok(
-      result.narrative.steps.some((s) =>
-        s.includes(`自动排除观测期未满 18 个月的未成熟样本（${expected.censored} 条）`),
-      ),
-    );
+    assert.deepEqual(result.run_facts.gates, [
+      { kind: "viewer_scope", clauses: [{ orgs: [], dept_ids: ["10"] }] },
+      {
+        kind: "censored",
+        node_id: "joined",
+        amount: 18,
+        unit: "month",
+        k: 0,
+        excluded: [{ clock_label: "2026-12", count: expected.censored }],
+      },
+    ]);
   });
 });
 
@@ -247,10 +255,12 @@ describe("scenario 3: org structure and department-level eNPS", () => {
     }
     assert.ok(small > 0, "fixture must contain a department below k");
     assert.equal(result.meta.suppressed_cell_count, small * protectedKeys.length);
-    const notice = result.narrative.caliber.notices.find((n) => n.startsWith("小样本保护"));
-    assert.equal(
-      notice,
-      `小样本保护：支持样本数少于 5 的单元格自动隐藏（本次隐藏 ${small * protectedKeys.length} 个单元格）`,
+    assert.deepEqual(
+      result.run_facts.gates,
+      [
+        { kind: "anonymous", k: 5 },
+        { kind: "suppressed", thresholds: [5], cells: small * protectedKeys.length },
+      ],
       "ungated aggregates of the same graph contribute no k = 0 threshold",
     );
   });
@@ -348,39 +358,40 @@ describe("scenario 5: bi-directional conversion", () => {
       pick(plain(official.rows), keys),
       pick(await fx.query(turnoverSql(false)), keys),
     );
-    assert.equal(official.narrative.trust_badge, "certified");
 
     const derived = promotedTurnover(certified);
     assert.equal(derived.status, "derived");
     assert.deepEqual(derived.lineage?.parent_id, certified.id);
     const result = await run(derived, VIEWERS.all, clock, registry);
     assert.deepEqual(pick(plain(result.rows), keys), pick(await fx.query(turnoverSql(true)), keys));
-    const summary = (key: string) =>
-      `基于官方指标「YTD主动离职率」，新增限定条件：仅保留在「晋升记录」中存在的记录（按 ${key} 匹配）`;
-    assert.equal(diffUnits(certified, derived, registry).summary, summary("employee_id"));
-    assert.equal(result.narrative.trust_badge, "derived");
-    assert.equal(
-      result.narrative.diff_from_certified,
-      summary("「员工」"),
-      "a reader sees the column by its title",
+    const { equivalence, changes, steps, labels } = derivedDiff(derived, {
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      viewer: VIEWERS.all,
+      registry,
+    })!;
+    assert.equal(equivalence, "calculation");
+    assert.deepEqual(
+      steps.map((step) => step.site.step),
+      ["hc_month", "leavers_in_population", "promoted", "promoted_population"],
     );
+    // One step was added, and both sides of the ratio count the narrower population.
+    assert.deepEqual(
+      changes.map((c) => [c.part, c.step?.step]),
+      [["rows", "promoted_population"]],
+    );
+    const reached = changes[0]!.affects.flatMap((a) => (a.figure ? [labels.head[a.figure]] : []));
+    assert.deepEqual(new Set(reached), new Set(["月末人数", "平均人数", "主动离职人数"]));
+    const { rows } = result.reading;
+    assert.partialDeepStrictEqual(rows.promoted_population!.steps, [
+      { r: "read" },
+      { r: "match", keep: "present", target_title: "晋升记录" },
+    ]);
   });
 
-  test("a crystallized draft becomes a certified unit callable from another graph", async () => {
+  test("a sealed draft becomes a certified unit callable from another graph", async () => {
     const registry = new UnitRegistry();
-    const sealed = crystallize(promotedRetentionDraft(), {
-      version: "1",
-      lift_params: [{ name: "promo_year", type: "year", title: "晋升年份", value: 2025 }],
-      validation: {
-        catalog: fx.catalog,
-        registry,
-        viewer: VIEWERS.all,
-        clock,
-        manifest: fx.manifest,
-      },
-    });
-    if (!sealed.ok) assert.fail(JSON.stringify(sealed.diagnostics));
-    registry.register(sealed.unit);
+    sealRetention(fx, registry);
     const caller = unit(
       "retention_by_cohort",
       [
@@ -417,10 +428,18 @@ describe("scenario 5: bi-directional conversion", () => {
     );
     const cols = ["cohort_year", "promoted", "active", "retention_rate"];
     assert.deepEqual(pick(actual, cols), pick(expected, cols));
-    assert.ok(
-      result.narrative.steps.some((s) =>
-        s.startsWith("引用官方指标「晋升人员保留率」（晋升年份为2024）"),
-      ),
+    const rate = result.reading.measures.find((m) => m.key === "retention_rate")!;
+    const { formula } = rate;
+    assert.ok(formula.t === "op" && formula.op === "union");
+    assert.deepEqual(
+      formula.args.map((arg) => {
+        const { title, overall, bound_args } = result.reading.uses[(arg as { key: string }).key]!;
+        return [title, overall, bound_args.promo_year];
+      }),
+      [
+        ["晋升人员保留率", true, { title: "晋升年份", value: 2024 }],
+        ["晋升人员保留率", true, { title: "晋升年份", value: 2025 }],
+      ],
     );
   });
 });
@@ -492,7 +511,7 @@ describe("window and sort_limit operators", () => {
     assert.deepEqual(pick(plain(result.rows), keys), pick(expected, keys));
   });
 
-  test("narrator scopes folded helper derives strictly to their immediate consumer", async () => {
+  test("a computed column is read from the branch that computes it, not its namesake's", async () => {
     const u = unit(
       "scoped_fold",
       [
@@ -543,12 +562,16 @@ describe("window and sort_limit operators", () => {
       "j",
     );
     const result = await run(u, VIEWERS.all, { kind: "point", at: "2026-11" });
-    const agg2Step = result.narrative.steps.find((s) => s.includes("n2"));
-    assert.ok(agg2Step, `expected agg2 narrative step, got ${result.narrative.steps.join("\n")}`);
-    assert.ok(agg2Step.includes("分支乙权重"), agg2Step);
-    assert.ok(
-      !agg2Step.includes("分支甲标记"),
-      `folded formula leaked across branches: ${agg2Step}`,
+    const { figures, rows } = result.reading;
+    const words = { labels: resolveLeafLabels(undefined, result.reading) };
+    assert.deepEqual(
+      Object.values(figures).map((f) => [f.rows, f.of!.t, termText(f.of!, words)]),
+      [
+        ["a", "field", "分支甲标记"],
+        ["b", "column", "分支乙权重"],
+      ],
     );
+    assert.deepEqual(Object.keys(rows.a!.fields!), ["d1.helper"]);
+    assert.equal(rows.b!.fields, undefined);
   });
 });

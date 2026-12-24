@@ -1,4 +1,13 @@
-import { type JOIN_STEP_OPS, STEP_OPS } from "../protocol/hybrid_shape.ts";
+import {
+  STEP_OPS,
+  type CanonicalHybridStep,
+  type CanonicalHybridUnit,
+  type HybridDerivedCol,
+  type HybridExpr,
+  type HybridHorizonGuard,
+  type HybridMeasure,
+  type JoinStepOp,
+} from "../protocol/hybrid_shape.ts";
 import { syntax, unwrapJsonInput } from "./json_input.ts";
 import { canonical, isRecord } from "../protocol/schema_primitives.ts";
 import {
@@ -9,7 +18,7 @@ import {
   parseTimeBinding,
   parseTimeExpr,
 } from "./expr_parser.ts";
-import { IDENT_RE, type OrderSpec, type ParamDef } from "../protocol/schema_primitives.ts";
+import { IDENT_RE, type OrderSpec } from "../protocol/schema_primitives.ts";
 import {
   SAFE_RATIO_WHERE,
   validateUnit,
@@ -34,133 +43,9 @@ import {
   type TimeBinding,
   type TimeExpr,
 } from "./temporal.ts";
-import { KernelError, own, type KernelDiagnostic, type QuantityKind } from "../protocol/types.ts";
+import { KernelError, own, type KernelDiagnostic } from "../protocol/types.ts";
 
-type HybridExpr = string | Expr;
-type HybridArg = string | number | boolean | null | string[] | CallArg;
-type HybridOrder = string | OrderSpec;
-type HybridJoinKey = string | JoinKeyPair;
-type HybridInvariant = (Omit<RowInvariant, "expr"> & { expr: HybridExpr }) | TableInvariant;
-
-interface HybridMeasure {
-  op: MeasureSpec["op"];
-  column?: string;
-  column_b?: string;
-  quantile?: number;
-  where?: HybridExpr;
-  numerator?: HybridMeasure;
-  denominator?: HybridMeasure;
-  title?: string;
-  quantity?: QuantityKind;
-}
-
-interface HybridDerivedColumn {
-  expr: HybridExpr;
-  title?: string;
-  quantity?: QuantityKind;
-}
-
-interface HybridHorizonGuard {
-  anchor_col: string;
-  /** `"18 month"`; singular or plural `day` / `month` / `year`. */
-  window: string;
-  policy?: HorizonGuard["policy"];
-  flag_column?: string;
-}
-
-type HybridStepBase = {
-  id: string;
-  label?: string;
-};
-type HybridScanStep = HybridStepBase & {
-  op: "scan";
-  source: string;
-  time: string | TimeBinding;
-  alias_org_context?: string;
-};
-type HybridSurveySummarizeStep = HybridStepBase & {
-  op: "survey_summarize";
-  source: string;
-  time: string | TimeBinding;
-  where?: HybridExpr;
-  answer_derive?: Record<string, HybridExpr | HybridDerivedColumn>;
-  by: string[];
-  measures: Record<string, HybridMeasure>;
-  alias_org_context?: string;
-};
-type HybridAttachSurvivalStep = HybridStepBase & {
-  op: "attach_survival";
-  from: string;
-  source: string;
-  time: string | TimeBinding;
-  entity_col: string;
-  extra_on?: HybridJoinKey[];
-  right_prefix?: string;
-  horizon_guard?: HybridHorizonGuard;
-};
-type HybridCallStep = HybridStepBase & {
-  op: "call";
-  unit_id: string;
-  version?: string;
-  args: Record<string, HybridArg>;
-};
-type HybridFilterStep = HybridStepBase & {
-  op: "filter";
-  from: string;
-  where: HybridExpr;
-};
-type HybridSelectStep = HybridStepBase & {
-  op: "select";
-  from: string;
-  cols: (string | SelectItem)[];
-};
-type HybridDeriveStep = HybridStepBase & {
-  op: "derive";
-  from: string;
-  cols: Record<string, HybridExpr | HybridDerivedColumn>;
-};
-type HybridDedupeStep = HybridStepBase & {
-  op: "dedupe";
-  from: string;
-  by: string[];
-  order: HybridOrder[];
-  keep: "first" | "last";
-};
-type HybridJoinStep = HybridStepBase & {
-  op: "left_join" | "full_join" | "inner_join" | "semi_join" | "anti_join";
-  left: string;
-  right: string;
-  on: HybridJoinKey[];
-  right_prefix?: string;
-  org_attribution?: "left" | "right" | OrgAttribution;
-  horizon_guard?: HybridHorizonGuard;
-};
-type HybridWindowStep = HybridStepBase & {
-  op: "window";
-  from: string;
-  by: string[];
-  order: HybridOrder[];
-  functions: Record<string, WindowExpr>;
-};
-type HybridAggregateStep = HybridStepBase & {
-  op: "aggregate";
-  from: string;
-  by: string[];
-  measures: Record<string, HybridMeasure>;
-};
-type HybridUnionStep = HybridStepBase & {
-  op: "union";
-  inputs: string[];
-  mode: "all" | "distinct";
-};
-type HybridSortLimitStep = HybridStepBase & {
-  op: "sort_limit";
-  from: string;
-  order: HybridOrder[];
-  limit?: number;
-};
 const TIME_KEYS = ["time", "at", "during", "latest_on_or_before"];
-type JoinStepOp = (typeof JOIN_STEP_OPS)[number];
 const STEP_KEYS: Record<Exclude<(typeof STEP_OPS)[number], JoinStepOp> | "join", string[]> = {
   scan: ["source", ...TIME_KEYS, "alias_org_context"],
   survey_summarize: [
@@ -213,38 +98,6 @@ const JOIN_OPS: Record<JoinStepOp, JoinKind> = {
   anti_join: "anti",
 };
 type JoinKind = Extract<GraphNode, { op: "join" }>["join_type"];
-
-type HybridStep =
-  | HybridScanStep
-  | HybridSurveySummarizeStep
-  | HybridAttachSurvivalStep
-  | HybridCallStep
-  | HybridFilterStep
-  | HybridSelectStep
-  | HybridDeriveStep
-  | HybridDedupeStep
-  | HybridJoinStep
-  | HybridWindowStep
-  | HybridAggregateStep
-  | HybridUnionStep
-  | HybridSortLimitStep;
-
-interface HybridUnit {
-  id: string;
-  title: string;
-  description?: string;
-  domain?: string;
-  primary_measure?: string;
-  version: string;
-  status: AnalysisUnit["status"];
-  space: AnalysisUnit["space"];
-  params: ParamDef[];
-  steps: HybridStep[];
-  output: string;
-  lineage?: AnalysisUnit["lineage"];
-  assertions?: RegressionAssertion[];
-  invariants?: HybridInvariant[];
-}
 
 type Rec = Record<string, unknown>;
 
@@ -912,7 +765,7 @@ const TIME_KINDS = new Set<string>([
   "param_ref",
 ]);
 
-function formatCallArg(arg: CallArg): HybridArg {
+export function formatCallArg(arg: CallArg) {
   if (arg.kind === "dimensions") return arg.columns;
   if (arg.kind === "lit" && arg.scalar === undefined && typeof arg.value !== "string")
     return arg.value;
@@ -937,7 +790,7 @@ function formatMeasure(m: MeasureSpec): HybridMeasure {
 
 const formatOrder = (order: OrderSpec[]) => order.map((o) => `${o.column} ${o.direction}`);
 
-const formatKeys = (keys: JoinKeyPair[]): HybridJoinKey[] =>
+const formatKeys = (keys: JoinKeyPair[]) =>
   keys.map((p) => (p.left === p.right ? p.left : `${p.left} = ${p.right}`));
 
 const formatBinding = (time: TimeBinding) =>
@@ -948,7 +801,7 @@ const formatBinding = (time: TimeBinding) =>
   );
 
 function formatDerived(columns: Record<string, DerivedColumn>) {
-  return mapValues(columns, (d) => {
+  return mapValues(columns, (d): HybridDerivedCol => {
     const expr = formatLeaf(d.expr);
     if (d.title === undefined && d.quantity === undefined && typeof expr === "string") return expr;
     return { ...d, expr };
@@ -967,7 +820,7 @@ function formatHorizon(hg: HorizonGuard): HybridHorizonGuard {
 const mapValues = <A, B>(record: Record<string, A>, fn: (a: A) => B): Record<string, B> =>
   Object.fromEntries(Object.entries(record).map(([k, v]) => [k, fn(v)]));
 
-function formatStep(node: GraphNode): HybridStep {
+export function formatHybridStep(node: GraphNode): CanonicalHybridStep {
   const base = { id: node.id, ...(node.label !== undefined ? { label: node.label } : {}) };
   switch (node.op) {
     case "scan":
@@ -1024,7 +877,11 @@ function formatStep(node: GraphNode): HybridStep {
         cols: [
           ...(node.columns_param ? [`param(${node.columns_param})`] : []),
           ...node.columns.map((c) =>
-            c.title !== undefined ? c : c.as !== undefined ? `${c.column} as ${c.as}` : c.column,
+            c.title !== undefined
+              ? { ...c, title: c.title }
+              : c.as !== undefined
+                ? `${c.column} as ${c.as}`
+                : c.column,
           ),
         ],
       };
@@ -1093,6 +950,8 @@ function formatStep(node: GraphNode): HybridStep {
   }
 }
 
+type HybridInvariant = (Omit<RowInvariant, "expr"> & { expr: HybridExpr }) | TableInvariant;
+
 /**
  * Canonical Strict-Op Hybrid view of a unit; `compileHybridUnit` inverts it exactly. Published
  * cards omit `assertions`: their expected values were recorded under the author's scope.
@@ -1100,7 +959,7 @@ function formatStep(node: GraphNode): HybridStep {
 export function formatHybridUnit(
   unit: AnalysisUnit,
   { include_assertions = true }: { include_assertions?: boolean } = {},
-): HybridUnit {
+): CanonicalHybridUnit & { assertions?: RegressionAssertion[]; invariants?: HybridInvariant[] } {
   return {
     id: unit.id,
     title: unit.title,
@@ -1111,7 +970,7 @@ export function formatHybridUnit(
     status: unit.status,
     space: unit.space,
     params: unit.params,
-    steps: unit.nodes.map(formatStep),
+    steps: unit.nodes.map(formatHybridStep),
     output: unit.output,
     ...(unit.lineage !== undefined ? { lineage: unit.lineage } : {}),
     ...(include_assertions && unit.assertions !== undefined ? { assertions: unit.assertions } : {}),

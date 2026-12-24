@@ -3,14 +3,22 @@ import { after, test } from "node:test";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { composeView } from "../src/engine/view.ts";
-import { crystallize, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { certify, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
 import { defineCatalog } from "../src/engine/catalog.ts";
 import { executeUnit, type ExecuteInput } from "../src/engine/executor.ts";
 import { extractPolicy } from "../src/engine/policy.ts";
 import { logicDigest } from "../src/engine/digest.ts";
-import { NarrativeReportSchema } from "../src/protocol/card.ts";
 import { parseUnit, type AnalysisUnit } from "../src/engine/ir.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
+import {
+  DefinitionSchema,
+  formatGovernanceGate,
+  formatRowStep,
+  resolveLeafLabels,
+  RunFactsSchema,
+  termText,
+  type Definition,
+} from "../src/protocol/reading.ts";
 import { ViewSpecSchema, type ViewSpec } from "../src/protocol/view_spec.ts";
 import { buildFixture, plain, retention18mUnit, VIEWERS } from "./fixture.ts";
 
@@ -48,7 +56,7 @@ const total = metric("population", "在册人数", "people", [
     by: ["param(dims)"],
     measures: {
       people: { op: "count_distinct", column: "employee_id", title: "人数" },
-      extra: { op: "count" },
+      extra: { op: "count", title: "记录数" },
     },
   },
 ]);
@@ -110,9 +118,21 @@ function compose(
 async function run(unit: AnalysisUnit, opts: Partial<ExecuteInput> = {}) {
   const result = await executeUnit({ ...ctx, unit, ...opts });
   if (!result.ok) assert.fail(JSON.stringify(result.diagnostics));
-  NarrativeReportSchema.parse(result.result.narrative);
+  DefinitionSchema.parse(result.result.reading);
+  RunFactsSchema.parse(result.result.run_facts);
   return result.result;
 }
+/** The formula of the measure `key`, with what it refers to by key. */
+function formulaOf({ measures, figures, uses }: Definition, key: string) {
+  const keys = [figures, uses].flatMap((part) => Object.keys(part));
+  const labels = Object.fromEntries(keys.map((k) => [k, k]));
+  return termText(measures.find((m) => m.key === key)!.formula, { labels });
+}
+const labelsOf = (reading: Definition) => resolveLeafLabels(undefined, reading);
+const stepsOf = (reading: Definition, id: string) => {
+  const words = { labels: labelsOf(reading) };
+  return reading.rows[id]!.steps.map((step) => formatRowStep(step, words));
+};
 const population = { unit_id: total.id };
 const answers = { unit_id: "answers" };
 const slice = { column: "org_name", op: "eq", value: "Org A" } as const;
@@ -138,16 +158,10 @@ test("metric metadata survives lifecycle operations and only the output contract
     status: "draft",
     space: "personal",
   });
-  const sealed = crystallize(copy, {
-    version: "2",
-    lift_params: [],
-    validation: ctx,
-    domain: "  数量 ",
-    primary_measure: "extra",
-  });
+  const sealed = certify(copy, { version: "2", validation: ctx, domain: "  数量 " });
   assert.ok(sealed.ok);
   assert.equal(sealed.unit.domain, "数量");
-  assert.equal(sealed.unit.primary_measure, "extra");
+  assert.equal(sealed.unit.primary_measure, total.primary_measure);
 });
 
 test("a lone metric keeps every measure, drill lineage, derived diff and trust precedence", async () => {
@@ -180,14 +194,28 @@ test("a lone metric keeps every measure, drill lineage, derived diff and trust p
   const d = compose([{ unit_id: derived.id }]);
   assert.equal(d.metric?.unit, derived);
   assert.equal(d.trust_badge, "derived");
-  const report = (await run(d.unit, d)).narrative;
-  assert.match(report.caliber.diff_highlight!, /Org A/);
+  assert.equal(single.diffs, undefined);
+  const [change, ...others] = d.diffs!;
+  assert.deepEqual(others, []);
+  assert.deepEqual([change!.use_id, change!.unit_id, change!.title], ["m_0", "subset", "局部人数"]);
+  const { equivalence, changes, steps, metadata } = change!.diff;
+  assert.equal(equivalence, "calculation");
+  assert.deepEqual(
+    changes.map((c) => [c.part, c.step?.step, c.affects.map((a) => a.figure ?? a.measure)]),
+    [["rows", "scope", ["people", "counted.people", "extra", "counted.extra"]]],
+  );
+  assert.deepEqual(
+    steps.map((s) => s.site.step),
+    ["counted", "scope"],
+  );
+  assert.deepEqual(metadata, [{ field: "title", before: "在册人数", after: "局部人数" }]);
   const mixed = compose([answers, { unit_id: derived.id }]);
   assert.equal(mixed.trust_badge, "derived");
-  assert.equal(
-    (await run(mixed.unit, mixed)).narrative.caliber.diff_highlight,
-    report.caliber.diff_highlight,
-  );
+  assert.deepEqual(mixed.diffs, [{ ...change, use_id: "m_1" }]);
+  // A name a change reaches is found in the view's own definition under the step of its metric.
+  const called = mixed.reading.uses[`m_1.${changes[0]!.affects[0]!.measure}`]!;
+  assert.deepEqual([called.unit_id, called.site.step], ["subset", "m_1"]);
+  assert.ok(called.reading.figures[changes[0]!.affects[1]!.figure!]);
   const draft = registry.register({ ...total, id: "explore", status: "draft", space: "personal" });
   assert.equal(compose([{ unit_id: draft.id }, answers]).trust_badge, "draft");
   const fixed = registry.register(
@@ -214,7 +242,6 @@ test("mixed attribution, primary projection, prototype-safe aliases and survey s
     filters: [{ column: "org_name", op: "in", values: ["Org A"] }],
   });
   assert.equal(view.trust_badge, "certified");
-  assert.deepEqual(view.metric_contexts, { responses: "问卷组织", constructor: "月末快照组织" });
   const result = await run(view.unit, view);
   assert.deepEqual(
     result.columns.map((c) => c.key),
@@ -222,19 +249,30 @@ test("mixed attribution, primary projection, prototype-safe aliases and survey s
   );
   assert.equal(result.rows.length, 1);
   assert.equal(result.rows[0]!.org_name!.value, "Org A");
-  const card = result.narrative.caliber;
+  const { reading, run_facts } = result;
+  assert.equal(reading.org_context, undefined);
   assert.deepEqual(
-    card.metrics.map((m) => m.org_context),
-    ["问卷组织", "月末快照组织"],
+    reading.measures.map((m) => [m.key, formulaOf(reading, m.key)]),
+    [
+      ["responses", "m_0.responses"],
+      ["constructor", "m_1.people"],
+    ],
   );
-  assert.match(card.time_and_org, /问卷组织.*月末快照组织/);
-  assert.equal(card.filters.length, 1);
-  assert.match(card.notices.join(), /强匿名/);
-  assert.equal(card.watermarks.length, 2);
-  assert.ok(
-    !NarrativeReportSchema.safeParse({ ...result.narrative, caliber: { ...card, extra: 1 } })
-      .success,
+  assert.deepEqual(
+    Object.values(reading.uses).map((u) => [u.key, u.site.step, u.reading.org_context]),
+    [
+      ["m_0.responses", "m_0", "问卷组织"],
+      ["m_1.people", "m_1", "月末快照组织"],
+    ],
   );
+  assert.deepEqual(
+    run_facts.view_filters.map(({ filter }) => filter),
+    view.view_spec.filters,
+  );
+  assert.ok(run_facts.gates.some((gate) => gate.kind === "anonymous" && gate.k === 5));
+  assert.equal(run_facts.watermarks.length, 2);
+  assert.ok(!DefinitionSchema.safeParse({ ...reading, extra: 1 }).success);
+  assert.ok(!RunFactsSchema.safeParse({ ...run_facts, extra: 1 }).success);
 });
 
 test("unsupported, restricted and closed-domain filters fail closed for every reference", () => {
@@ -277,7 +315,7 @@ test("unsupported, restricted and closed-domain filters fail closed for every re
   );
 });
 
-test("filtered nested shares preserve the global denominator and recursive reader formulas", async () => {
+test("filtered nested shares preserve the global denominator and the readings of what they call", async () => {
   const baseline = await run(outer);
   const view = compose([{ unit_id: outer.id, as: "percentage" }], {
     group_by: ["org_name"],
@@ -287,21 +325,31 @@ test("filtered nested shares preserve the global denominator and recursive reade
   const value = plain(result.rows)[0]!.percentage;
   assert.equal(value, plain(baseline.rows).find((row) => row.org_name === "Org A")!.pct);
   assert.ok(Number(value) > 0 && Number(value) < 100);
-  for (const r of [result, baseline]) {
-    const card = r.narrative.caliber;
-    const m = card.metrics.find((x) => x.title === "百分比")!;
-    assert.equal(m.formula, "「人数占比」 × 100");
-    assert.equal(m.refs[0]?.children?.[0]?.unit_id, total.id);
-    assert.match(m.refs[0]!.summary, /「在册人数」 ÷ 「在册人数」（整体）（无有效基数时为空）/);
-    assert.doesNotMatch(
-      JSON.stringify(card),
-      /依次取首个非空值|会话级|全部组织权限|实名字段|left_join/,
+  const percentage = result.reading.uses["m_0.pct"];
+  assert.equal(percentage?.unit_id, outer.id);
+  assert.equal(formulaOf(result.reading, "percentage"), "m_0.pct");
+  for (const reading of [percentage.reading, baseline.reading]) {
+    assert.equal(formulaOf(reading, "pct"), "ratio.share × 100");
+    const { title, reading: shared } = reading.uses["ratio.share"]!;
+    assert.equal(title, "人数占比");
+    assert.equal(
+      formulaOf(shared, "share"),
+      "［all_groups.people 非空 时取 part.people（缺失时按 0 计算） ÷ all_groups.people；否则为空］",
     );
-    assert.equal(card.scope.length, 1);
-    assert.deepEqual(card.notices, []);
-    assert.equal(card.exploration_stages, undefined);
-    assert.ok(r.narrative.steps.length > 5);
+    assert.deepEqual(
+      Object.values(shared.uses).map((u) => [u.unit_id, u.overall, u.bound_args.dims!.value]),
+      [
+        [total.id, true, []],
+        [total.id, undefined, ["org_name"]],
+      ],
+    );
   }
+  assert.deepEqual(result.run_facts.gates, []);
+  assert.deepEqual(
+    result.run_facts.view_filters.map(({ filter }) => filter),
+    [slice],
+  );
+  assert.deepEqual(baseline.run_facts.view_filters, []);
 });
 
 test("a metric called without its dimensions reads as one overall figure", async () => {
@@ -324,8 +372,9 @@ test("a metric called without its dimensions reads as one overall figure", async
           measures: {
             rate: {
               op: "safe_ratio",
-              numerator: { ...headcount, where: "job_level = 'P8'" },
-              denominator: headcount,
+              title: "高职级占比",
+              numerator: { ...headcount, title: "高职级人数", where: "job_level = 'P8'" },
+              denominator: { ...headcount, title: "在册人数" },
             },
           },
         },
@@ -349,26 +398,32 @@ test("a metric called without its dimensions reads as one overall figure", async
       { id: "out", op: "derive", from: "both", cols: { gap: "rate - all_rate" } },
     ],
   });
-  const metric = (await run(gap)).narrative.caliber.metrics.find((m) => m.key === "gap")!;
-  assert.equal(metric.formula, "「高职级占比」 − 「高职级占比」（整体）");
-  const [each, all] = metric.refs.map((r) => r.summary);
-  assert.equal(all, `（${each}）（整体）`);
+  const { reading } = await run(gap);
+  assert.equal(formulaOf(reading, "gap"), "each.rate − all.rate");
+  assert.equal(reading.uses["all.rate"]!.overall, true);
+  assert.deepEqual(labelsOf(reading), {
+    "each.rate": "高职级占比",
+    "all.rate": "高职级占比（整体）",
+  });
 });
 
-test("reader stages, material notices and generic admission rules", async () => {
+test("a run reports only the protections that took effect, and a reading the rules in force", async () => {
   const result = await run(retention18mUnit());
-  assert.ok(result.narrative.caliber.exploration_stages!.length >= 2);
+  assert.deepEqual(
+    Object.values(result.reading.rows)[0]!.steps.map((step) => step.r),
+    ["read", "dedupe", "survival", "horizon"],
+  );
+  const censored = ({ run_facts }: typeof result) =>
+    run_facts.gates.filter((gate) => gate.kind === "censored").map(formatGovernanceGate);
   assert.ok(result.meta.censored_counts.some((c) => c.count));
-  assert.match(result.narrative.caliber.notices.join(), /右删失/);
-  // Several observation points are each accounted for, in the same words as the step.
+  assert.match(censored(result).join(), /^未满 18 个月观察期的样本已自动排除（\d+ 条）$/);
+  // Several observation points are each accounted for.
   const series = await run(retention18mUnit(), {
     clock: { kind: "series", points: ["2026-10", "2026-11"] },
   });
   const [october, november] = series.meta.censored_counts.map((c) => c.count);
-  const text = `未成熟样本（2026-10：${october} 条；2026-11：${november} 条）`;
-  const { caliber, steps } = series.narrative;
-  assert.ok(caliber.notices.some((n) => n.endsWith(text)));
-  assert.ok(steps.some((s) => s.includes(text)));
+  const counts = `2026年10月 ${october} 条、2026年11月 ${november} 条`;
+  assert.deepEqual(censored(series), [`未满 18 个月观察期的样本已自动排除（${counts}）`]);
   const catalog = structuredClone(fx.catalog);
   const source = catalog.sources.staff_snapshot!;
   source.columns.employee_type!.title = "是否属于常规范围";
@@ -378,9 +433,12 @@ test("reader stages, material notices and generic admission rules", async () => 
     { ...total, status: "draft", space: "personal" },
     { catalog, viewer: VIEWERS.orgB },
   );
-  assert.deepEqual(r.narrative.caliber.scope, ["不含常规范围"]);
-  assert.match(r.narrative.caliber.notices.join(), /Org B/);
-  assert.equal(r.narrative.caliber.exploration_stages?.length, 2);
+  assert.deepEqual(stepsOf(r.reading, "raw"), [
+    "读取「员工月末快照」观察月末，仅含 是否属于常规范围 = 否",
+  ]);
+  assert.deepEqual(r.run_facts.gates, [
+    { kind: "viewer_scope", clauses: [{ orgs: ["Org B"], dept_ids: [] }] },
+  ]);
 });
 
 test("four references share one scan and denominator, with exact cell agreement", async () => {
@@ -401,9 +459,16 @@ test("four references share one scan and denominator, with exact cell agreement"
     assert.deepEqual(row.org_name, expected.rows[i]!.org_name);
     for (const { as } of metrics) assert.deepEqual(row[as], expected.rows[i]!.share);
   }
-  const shareCard = result.narrative.caliber.metrics[0]!;
-  assert.match(shareCard.formula, /「在册人数」 ÷ 「在册人数」（整体）/);
-  assert.equal(shareCard.refs.length, 2);
+  const uses = Object.values(result.reading.uses);
+  assert.deepEqual(
+    uses.map((u) => [u.site.step, u.unit_id]),
+    metrics.map((m, i) => [`m_${i}`, m.unit_id]),
+  );
+  assert.equal(new Set(result.reading.measures.map((m) => m.formula.fp)).size, 1);
+  assert.deepEqual(labelsOf(uses[0]!.reading), {
+    "part.people": "在册人数",
+    "all_groups.people": "在册人数（整体）",
+  });
 });
 
 test("survey share-denominator late filters respect anti-differencing and live policy revocation", async () => {
@@ -527,9 +592,8 @@ test("fixed view dimensions cannot be overridden per branch, unmarked metrics re
   assert.ok(!r.ok && r.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
 });
 
-test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys, availability guards, upstream derive source, and column descriptions", async () => {
+test("a reading keeps guards, zero fills and the source of the branch a figure comes from", async () => {
   const catalog = defineCatalog({
-    entity_labels: { employee: "员工", enps_response: "答卷人" },
     sources: {
       ...fx.catalog.sources,
       staff_snapshot: {
@@ -578,7 +642,7 @@ test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys
       by: ["param(dims)"],
       measures: {
         assessed: { op: "count", column: "employee_type", title: "盘点覆盖" },
-        raw_cnt: { op: "count_distinct", column: "employee_id" },
+        raw_cnt: { op: "count_distinct", column: "employee_id", title: "盘点人数" },
       },
     },
     {
@@ -596,17 +660,16 @@ test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys
   ]);
   const dedupeRes = await run(dedupeGuarded, { catalog, viewer: noPiiViewer });
   assert.equal(dedupeRes.columns[0]?.title, "组织归属");
-  assert.equal(dedupeRes.narrative.caliber.metrics[0]?.formula, "员工人数（无盘点覆盖时为空）");
-  assert.ok(
-    dedupeRes.narrative.caliber.exploration_stages?.some(
-      (s) => s.stage === "追踪观测" && s.detail === "按「工号」去重锁定分析队列",
-    ),
+  assert.equal(
+    formulaOf(dedupeRes.reading, "hp_base"),
+    "［agg.assessed > 0 时取 agg.raw_cnt；否则为空］",
   );
-  assert.ok(
-    dedupeRes.narrative.caliber.exploration_stages?.some(
-      (s) => s.stage === "汇总计算" && s.detail.includes("计算「高潜基数」"),
-    ),
-  );
+  assert.partialDeepStrictEqual(dedupeRes.reading.figures["agg.raw_cnt"], {
+    site: { step: "agg", title: "盘点人数" },
+    fn: "count_distinct",
+    of: { t: "column", column: "employee_id", title: "工号" },
+  });
+  assert.equal(stepsOf(dedupeRes.reading, "d").at(-1), "按工号去重，快照月份降序取首条");
 
   const rightDerived = metric("right_derived", "问卷答卷数", "resp_cnt", [
     { id: "left_base", op: "scan", source: "staff_snapshot", time: "at(clock)" },
@@ -615,7 +678,7 @@ test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys
       op: "aggregate",
       from: "left_base",
       by: ["param(dims)"],
-      measures: { base_n: { op: "count" } },
+      measures: { base_n: { op: "count", title: "在册记录" } },
     },
     {
       id: "right_agg",
@@ -624,7 +687,7 @@ test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys
       time: "latest_on_or_before(clock)",
       by: ["param(dims)"],
       measures: {
-        raw_resp: { op: "count_distinct", column: "response_id" },
+        raw_resp: { op: "count_distinct", column: "response_id", title: "答卷数" },
       },
     },
     {
@@ -644,13 +707,18 @@ test("reader caliber uses declared entity nouns for pseudonymized/anonymous keys
     { id: "out", op: "select", from: "calc", cols: ["param(dims)", "resp_cnt"] },
   ]);
   const rightRes = await run(rightDerived, { catalog, viewer: noPiiViewer });
-  const rm = rightRes.narrative.caliber.metrics[0]!;
-  assert.equal(rm.formula, "答卷人数");
-  assert.equal(rm.source, catalog.sources.enps_survey!.title);
-  assert.equal(rm.time_window, "截至观察时点最新一期");
+  const { rows, figures, result: outputSteps } = rightRes.reading;
+  assert.equal(formulaOf(rightRes.reading, "resp_cnt"), "right_agg.raw_resp（缺失时按 0 计算）");
+  assert.equal(figures["right_agg.raw_resp"]!.site.title, "答卷数");
+  assert.partialDeepStrictEqual(rows["right_agg.answers"]!.steps, [
+    { r: "read", source: "enps_survey", time_label: "截至观察时点最新一期" },
+    { r: "anonymous_survey" },
+  ]);
+  // The groups the answers are set beside decide which rows there are.
+  assert.partialDeepStrictEqual(outputSteps, [{ r: "match", keep: "left", with: "right_agg" }]);
 });
 
-test("single-metric Top N preserves certification, drill lineage and the original reader formula", async () => {
+test("single-metric Top N preserves certification, drill lineage and the metric's own reading", async () => {
   const direct = await run(total);
   const sort = [{ column: "people", direction: "asc" }] as const;
   const view = compose([population], { sort: [...sort], limit: 1 });
@@ -678,7 +746,7 @@ test("single-metric Top N preserves certification, drill lineage and the origina
     result.columns.map((c) => c.key),
     direct.columns.map((c) => c.key),
   );
-  assert.deepEqual(result.narrative.caliber.metrics, direct.narrative.caliber.metrics);
+  assert.deepEqual(result.reading, direct.reading);
   const filtered = compose([population], { filters: [slice], sort: [...sort] });
   assert.deepEqual(
     (await run(filtered.unit, filtered)).columns.map((c) => c.key),
@@ -686,11 +754,11 @@ test("single-metric Top N preserves certification, drill lineage and the origina
   );
 
   const nested = compose([{ unit_id: outer.id }], { limit: 1 });
-  const metric = (await run(nested.unit, nested)).narrative.caliber.metrics.find(
-    (m) => m.key === outer.primary_measure,
-  )!;
-  assert.equal(metric.formula, "「人数占比」 × 100");
-  assert.equal(metric.refs[0]?.unit_id, share.id);
+  const { uses } = (await run(nested.unit, nested)).reading;
+  assert.deepEqual(
+    Object.values(uses).map((u) => [u.key, u.unit_id]),
+    [["ratio.share", share.id]],
+  );
 });
 
 test("multi-metric sorting uses projected aliases and ranks masked survey counts last", async () => {
@@ -714,7 +782,7 @@ test("multi-metric sorting uses projected aliases and ranks masked survey counts
   const top = compose(metrics, { ...options, limit: 2 });
   assert.deepEqual((await run(top.unit, top)).rows, visible.slice(0, 2));
   assert.deepEqual(
-    result.narrative.caliber.metrics.map((m) => m.key),
+    result.reading.measures.map((m) => m.key),
     ["people", "votes"],
   );
 });
@@ -801,15 +869,15 @@ test("primary titles and fixed dimensions agree across direct and wrapped views"
   for (const view of [plain, compose(refs, { limit: 1 }), compose(refs, { filters: [slice] })]) {
     const result = await run(view.unit, { params: view.params });
     assert.equal(result.columns.find((c) => c.key === "people")?.title, fixed.title);
-    assert.equal(result.narrative.caliber.metrics[0]?.title, fixed.title);
+    assert.equal(result.reading.measures[0]?.title, fixed.title);
   }
   for (const group_by of [[], ["job_level"], ["org_name", "job_level"]])
     assert.throws(() => compose(refs, { group_by }), /org_name/);
 });
 
-test("the explore guide names sample parameters and no package column", () => {
+test("the explore guide opens one call at a time and names no package column", () => {
   const guide = buildExploreGuide();
-  assert.match(guide, /sample_params/);
+  assert.match(guide, /unfold: \["<call 步骤 id>"\]/);
   assert.doesNotMatch(guide, /organization_name/);
 });
 

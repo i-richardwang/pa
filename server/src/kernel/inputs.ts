@@ -1,6 +1,5 @@
 import {
   type AnalysisUnit,
-  type AssertionOutcome,
   ClockSpecSchema,
   type CrystalBoxPayload,
   DEFAULT_ATTRIBUTION_SLICES,
@@ -11,7 +10,6 @@ import {
   type KernelDiagnostic,
   MAX_ATTRIBUTION_DIMENSIONS,
   MAX_ATTRIBUTION_SLICES,
-  ParamTypeSchema,
   ScalarSchema,
   ViewFilterSchema,
   ViewMetricRefSchema,
@@ -19,6 +17,7 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import type { ResolvedPins } from "../protocol/artifacts.ts";
+import type { CertificationEvidence } from "../protocol/workspace.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { ExecutionGateOptions } from "./execution.ts";
 
@@ -116,51 +115,33 @@ const viewSliceArgs = {
     .optional()
     .describe("视图切片，比较用 value，in/not_in 用 values，is_null/is_not_null 无需值"),
 };
-const assertionInput = z.strictObject({
-  id: ident,
-  description: z.string().min(1),
+/** A figure whoever certifies knows from elsewhere, as it reads there: 3.2% is 0.032 to 3 decimals. */
+const certificationCheckInput = z.strictObject({
   clock: clockShorthandSchema,
   params: z.record(z.string(), z.unknown()).optional(),
   row_where: z.record(z.string(), ScalarSchema).optional(),
   column: z.string().min(1),
-  expect: z.number(),
-  tolerance: z.number().min(0).optional(),
+  expect: z.number().describe("比率用小数，3.2% 填 0.032"),
+  decimals: z.number().int().min(0).max(12).describe("expect 保留的小数位数"),
 });
 
-const liftParamInput = z.strictObject({
-  name: ident,
-  type: ParamTypeSchema.exclude(["dimensions"]),
-  title: z.string().min(1),
-  value: ScalarSchema,
-  node_ids: z.array(z.string()).optional(),
-});
-
-const crystallizeFields = z.strictObject({
-  run_id: z.string().min(1).optional(),
-  query: jsonish.optional(),
+/** Which metric to certify and under what official name; how it computes is not up for change. */
+export const certifyInput = z.strictObject({
+  metric_id: ident.describe("个人指标"),
+  version_to_certify: z.string().optional(),
   id: ident.refine(
     (id) => !isSyntheticViewId(id) && !isSyntheticMetricId(id),
     "请使用业务指标标识",
   ),
-  primary_measure: ident.optional(),
-  title: z.string().min(1).max(200),
+  version: z.string().min(1).max(40),
+  title: z.string().trim().min(1).max(200).optional().describe("省略时沿用原名"),
   domain: DomainSchema.optional(),
   description: z.string().max(2000).optional(),
-  version: z.string().min(1).max(40),
-  lift_params: z.array(liftParamInput).default([]),
-  assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
-  validation_clock: clockShorthandSchema,
-  sample_params: z.record(z.string(), z.unknown()).optional(),
-});
-export const crystallizeInput = crystallizeFields.refine(
-  (v) => (v.run_id === undefined) !== (v.query === undefined),
-  "run_id 与 query 须且只能提供一个",
-);
-
-export const certifyInput = crystallizeFields.omit({ query: true, run_id: true }).extend({
-  metric_id: ident,
-  version_to_certify: z.string().optional(),
-  validation_clock: clockShorthandSchema.optional(),
+  checks: z
+    .array(certificationCheckInput)
+    .max(50)
+    .default([])
+    .describe("外部已核对的数值，须与真实数据相符；最新结果没有可留底的数值时必填"),
 });
 
 export const relativeClock = z.discriminatedUnion("kind", [
@@ -281,16 +262,17 @@ export type CardResult =
   | { ok: true; payload: CrystalBoxPayload }
   | { ok: false; diagnostics: KernelDiagnostic[] };
 
-export type CrystallizeResult =
+export type CertifyResult =
   | {
       ok: true;
       unit_id: string;
       version: string;
       title: string;
       params: AnalysisUnit["params"];
-      assertion_outcomes: AssertionOutcome[];
+      /** The evidence on record; a refused check is a diagnostic at `checks.<index>` instead. */
+      evidence: CertificationEvidence[];
     }
-  | { ok: false; diagnostics: KernelDiagnostic[]; assertion_outcomes?: AssertionOutcome[] };
+  | { ok: false; diagnostics: KernelDiagnostic[] };
 
 export interface KernelServiceOptions extends ExecutionGateOptions {
   db: SqliteDatabase;

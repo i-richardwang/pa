@@ -29,7 +29,13 @@ export interface Mention {
   kind: MentionKind;
   id: string;
   title: string;
+  /** Of a metric, the version meant; the current one without it. */
+  version?: string;
 }
+
+/** Two versions of a metric are two things to ask about. */
+export const mentionKey = ({ kind, id, version }: Mention): string =>
+  [kind, id, version].filter((part) => part !== undefined).join(":");
 
 /** What a message was composed with beside its text. */
 interface Attached {
@@ -42,6 +48,8 @@ export interface PageContext {
   label: string;
   board_id?: string;
   unit_id?: string;
+  /** The version on screen, where the page is about one of its own. */
+  unit_version?: string;
   run_id?: string;
 }
 
@@ -122,16 +130,19 @@ export function useAgentCopilot(): AgentCopilot {
 /** Names what the page shows to the agent for as long as it is on screen. */
 export function useRegisterPageContext(page: PageContext | undefined): void {
   const register = use(PageRegistry);
-  const { label, board_id, unit_id, run_id } = page ?? {};
+  const { label, board_id, unit_id, unit_version, run_id } = page ?? {};
   useLayoutEffect(() => {
     if (label === undefined) return;
-    register({ label, board_id, unit_id, run_id });
+    register({ label, board_id, unit_id, unit_version, run_id });
     return () => register(undefined);
-  }, [register, label, board_id, unit_id, run_id]);
+  }, [register, label, board_id, unit_id, unit_version, run_id]);
 }
 
 const samePage = (a?: PageContext, b?: PageContext) =>
-  a?.board_id === b?.board_id && a?.unit_id === b?.unit_id && a?.run_id === b?.run_id;
+  a?.board_id === b?.board_id &&
+  a?.unit_id === b?.unit_id &&
+  a?.unit_version === b?.unit_version &&
+  a?.run_id === b?.run_id;
 
 /**
  * Owns the conversation with the built-in agent above every page: the turn being followed, the
@@ -230,7 +241,7 @@ export function AgentCopilotProvider({
     const { handoff: card, mentions: named = [] } = attached;
     const context = {
       ...handles,
-      ...(named.length > 0 && { mentions: named.map(({ kind, id }) => ({ kind, id })) }),
+      ...(named.length > 0 && { mentions: named.map(({ title: _, ...ref }) => ref) }),
     };
     setFailure(undefined);
     setLostTurn(undefined);
@@ -343,15 +354,12 @@ export function AgentCopilotProvider({
     mentions,
     addMention: (mention) =>
       setMentions((current) =>
-        current.length >= MAX_MENTIONS ||
-        current.some((m) => m.kind === mention.kind && m.id === mention.id)
+        current.length >= MAX_MENTIONS || current.some((m) => mentionKey(m) === mentionKey(mention))
           ? current
           : [...current, mention],
       ),
     removeMention: (mention) =>
-      setMentions((current) =>
-        current.filter((m) => m.kind !== mention.kind || m.id !== mention.id),
-      ),
+      setMentions((current) => current.filter((m) => mentionKey(m) !== mentionKey(mention))),
     handoff,
     attachHandoff: setHandoff,
     page,

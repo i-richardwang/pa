@@ -12,9 +12,10 @@ import {
   type UnitInvariant,
   type UnitResolver,
 } from "./ir.ts";
-import { derivedSummary } from "./lifecycle.ts";
-import { narrateGraph } from "./narrator.ts";
-import type { NarrateOptions } from "./caliber_text.ts";
+import { buildDefinition } from "./definition.ts";
+import { buildRunFacts } from "./run_facts.ts";
+import type { Definition, RunFacts } from "../protocol/reading.ts";
+import type { ViewFilter } from "../protocol/view_filter.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { periodStart, elapsedUnits } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
@@ -28,7 +29,6 @@ import {
   type ExecutionMeta,
   type KernelDiagnostic,
   type KernelRow,
-  type NarrativeReport,
   type OutputColumn,
   type Scalar,
   type ScalarType,
@@ -37,7 +37,7 @@ import type { AuditRecord, ViewerContext } from "./types.ts";
 
 type ResultRow = Record<string, Scalar>;
 
-export interface ExecuteInput extends NarrateOptions {
+export interface ExecuteInput {
   signal?: AbortSignal;
   max_rows?: number;
   instance: DuckDBInstance;
@@ -52,6 +52,12 @@ export interface ExecuteInput extends NarrateOptions {
   params?: Record<string, unknown>;
   /** Forwarded to the type checker; services that persist or return results set it. */
   require_aggregated?: boolean;
+  /** The definition a view was composed from, whose calls its filters have since unfolded. */
+  reading?: Definition;
+  /** Values of the parameters `reading` names, where they are not those of `unit`. */
+  bound_params?: Record<string, unknown>;
+  /** The view's own filters, already part of `unit`. */
+  view_filters?: readonly ViewFilter[];
 }
 
 export interface ExecutionResult {
@@ -59,7 +65,8 @@ export interface ExecutionResult {
   rows: KernelRow[];
   meta: ExecutionMeta;
   audit: AuditRecord;
-  narrative: NarrativeReport;
+  reading: Definition;
+  run_facts: RunFacts;
   checked: CheckedGraph;
   /** Main SQL statement; the session salt is a bound parameter and never appears in it. */
   sql: string;
@@ -258,7 +265,6 @@ export async function stampPhysicalTypes(
     if (diagnostics.length) throw new KernelError(diagnostics);
     return {
       sources: Object.fromEntries(sources),
-      ...(catalog.entity_labels && { entity_labels: catalog.entity_labels }),
       ...(immutableVintage && { verified_vintage: immutableVintage }),
     };
   } finally {
@@ -450,10 +456,6 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     suppressed_cell_count: suppressed,
   };
   const unit = checked.unit;
-  const diff =
-    unit.status === "derived"
-      ? (derivedSummary(unit, input.registry, input.catalog) ?? input.diff_from_certified)
-      : undefined;
   const audit: AuditRecord = {
     audit_id: randomUUID(),
     viewer_id: input.viewer.viewer_id,
@@ -474,11 +476,8 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       rows: gated,
       meta,
       audit,
-      narrative: narrateGraph(checked, meta, {
-        diff_from_certified: diff,
-        metric_contexts: input.metric_contexts,
-        metric_formulas: input.metric_formulas,
-      }),
+      reading: input.reading ?? buildDefinition(checked),
+      run_facts: buildRunFacts(checked, meta, input.view_filters, input.bound_params),
       checked,
       sql: plan.main.sql,
     },
@@ -504,23 +503,29 @@ export async function verifyAssertions(
   for (const a of input.unit.assertions ?? []) {
     const run = await executeUnit({ ...input, clock: a.clock, params: a.params });
     if (!run.ok) return run;
-    const matched = run.result.rows.filter((r) => matches(r, a));
-    if (matched.length > 1) {
-      const detail = `row_where 命中 ${matched.length} 行，无法确定核对哪一行；请补充条件使其唯一`;
-      outcomes.push({ id: a.id, passed: false, actual: undefined, expected: a.expect, detail });
-      continue;
-    }
-    const [row] = matched;
-    const actual = row ? own(row, a.column)?.value : undefined;
-    const passed =
-      typeof actual === "number" && Math.abs(actual - a.expect) <= (a.tolerance ?? 1e-9);
-    outcomes.push({ id: a.id, passed, actual, expected: a.expect });
+    const near = (actual: number) => Math.abs(actual - a.expect) <= (a.tolerance ?? 1e-9);
+    outcomes.push({ id: a.id, ...checkCell(run.result.rows, a, near) });
   }
   return { ok: true, outcomes };
 }
 
-function matches(row: KernelRow, a: RegressionAssertion): boolean {
-  return Object.entries(a.row_where ?? {}).every(([k, v]) => own(row, k)?.value === v);
+/** Holds the one cell `row_where` and `column` name against the value expected there. */
+export function checkCell(
+  rows: readonly KernelRow[],
+  { row_where = {}, column, expect }: Pick<RegressionAssertion, "row_where" | "column" | "expect">,
+  holds: (actual: number) => boolean,
+): Omit<AssertionOutcome, "id"> {
+  const matched = rows.filter((row) =>
+    Object.entries(row_where).every(([k, v]) => own(row, k)?.value === v),
+  );
+  if (matched.length > 1) {
+    const detail = `row_where 命中 ${matched.length} 行，无法确定核对哪一行；请补充条件使其唯一`;
+    return { passed: false, actual: undefined, expected: expect, detail };
+  }
+  const [row] = matched;
+  const actual = row ? own(row, column)?.value : undefined;
+  const passed = typeof actual === "number" && holds(actual);
+  return { passed, actual, expected: expect };
 }
 
 interface InvariantOutcome {

@@ -1,5 +1,6 @@
 import {
   type AttributionPayload,
+  AttributionPayloadSchema,
   type CardPayload,
   type CheckedGraph,
   type CrystalBoxPayload,
@@ -8,37 +9,48 @@ import {
   suppressionSubsumes,
   typeCheck,
 } from "@pa/kernel";
+import { attributionTitle } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
+import { type Admission, projectCard, projectComparison } from "./card_projection.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
-import { visibleSources } from "./discovery.ts";
+import { usableMetric, visibleSources } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { KernelRunRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import { viewerCovers, viewerSubsumes, WHOLE_GRANT } from "./viewer_adapter.ts";
+import { grantOf, grantSubsumes, recordedGrant, viewerSubsumes } from "./viewer_adapter.ts";
 import { executionDigest } from "./views.ts";
 
 const REVOKED = "当前账号权限或治理政策已变更，请重新运行分析";
 
-/** What re-admitting a run established. */
-interface Admission {
-  run: KernelRunRecord;
-  /** The publication and units the run was re-admitted on, for the caller. */
-  ctx: RequestContext;
-  /** The run's graph as `ctx` admits it now. */
-  checked: CheckedGraph;
-}
-
 /** One of the caller's cards that passed live authorization. */
 export interface OpenCard extends Admission {
+  /** The card as the caller may read it now. */
+  payload: CrystalBoxPayload;
   /** The caller on the live publication. */
   live: RequestContext;
   /** The run predates the live publication. */
   stale: boolean;
   /** The graph of the run a comparison is held against, whose values the card shows too. */
   referenceChecked?: CheckedGraph;
+}
+
+/** What an attribution takes from the card it explains. */
+export const explained = ({ title, trust_badge }: CrystalBoxPayload) => ({
+  title: attributionTitle(title),
+  trust_badge,
+});
+
+/** A run whose meaning can no longer be told, such as one of a metric that is gone, is refused. */
+function projected<T>(project: () => T): T {
+  try {
+    return project();
+  } catch (error) {
+    if (error instanceof KernelError) throw kernelErrors.forbidden(REVOKED);
+    throw error;
+  }
 }
 
 interface OpenOptions {
@@ -100,8 +112,8 @@ export class CardAccess {
    */
   requestOf(principal: Principal, cardId: string) {
     const card = this.store.getRun(principal, cardId);
-    const reference = card.reference_run_id
-      ? this.store.getRun(principal, card.reference_run_id)
+    const reference = card.comparison
+      ? this.store.getRun(principal, card.comparison.reference_run_id)
       : undefined;
     return comparedRequest(runRequest(card), reference && runRequest(reference));
   }
@@ -109,7 +121,8 @@ export class CardAccess {
   /**
    * Opens one of the caller's retained cards on two independent questions. Authorization: every run
    * behind the card must still be covered, or the card is refused. Freshness: a card whose run
-   * predates the live publication opens as `stale`, and the action decides what that means.
+   * predates the live publication opens as `stale`, and the action decides what that means. What
+   * the card says around its values is told anew, from what the caller may read now.
    */
   async open(
     principal: Principal,
@@ -119,16 +132,18 @@ export class CardAccess {
     const card = this.store.getRun(principal, cardId);
     const live = given ?? (await this.contexts.live(principal));
     const admission = await this.admit(principal, card, live.pkg, fallbackToCurrent);
-    const reference = card.reference_run_id
-      ? await this.admit(
-          principal,
-          this.store.getRun(principal, card.reference_run_id),
-          live.pkg,
-          true,
-        )
-      : undefined;
+    let payload = projected(() => projectCard(admission));
+    let reference: Admission | undefined;
+    if (card.comparison) {
+      const { comparison } = card;
+      const run = this.store.getRun(principal, comparison.reference_run_id);
+      const against = await this.admit(principal, run, live.pkg, true);
+      payload = { ...payload, comparison: projectComparison(comparison, payload, against) };
+      reference = against;
+    }
     return {
       ...admission,
+      payload,
       ...(reference && { referenceChecked: reference.checked }),
       live,
       stale: card.publication_version !== live.pkg.manifest.vintage,
@@ -136,12 +151,13 @@ export class CardAccess {
   }
 
   /**
-   * A stored payload is served only while the caller's current viewer of the run's view, grant and
-   * `org_scope` together, covers the one it was produced under, the unit still passes the single admissibility boundary (`typeCheck`) under
-   * the meet of its own publication's governance and the current one, and that check enforces no
-   * suppression the run did not apply. On the run's own publication the logic closure must also be
-   * unchanged: an in-place edit of a vintage, such as a rewritten `default_predicate`, voids its
-   * runs.
+   * A run's values are served only while the caller's current viewer of the run's view, grant and
+   * `org_scope` together, covers the one they were produced under, the unit still passes the single
+   * admissibility boundary (`typeCheck`) under the meet of its own publication's governance and the
+   * current one, and that check enforces no suppression the run did not apply. The logic closure
+   * must also be unchanged on the publication the run is read on: an in-place edit, such as a
+   * rewritten `default_predicate`, voids its runs, since logic they did not come from would explain
+   * them.
    */
   private async admit(
     caller: Principal,
@@ -166,9 +182,8 @@ export class CardAccess {
       require_aggregated: true,
     });
     if (!check.ok) throw kernelErrors.forbidden(REVOKED, check.diagnostics);
-    const voided =
-      manifest.vintage === run.publication_version &&
-      governance.logic_digest !== executionDigest(run.unit, ctx.registry, catalog, view_spec);
+    const digest = projected(() => executionDigest(run.unit, ctx.registry, catalog, view_spec));
+    const voided = governance.logic_digest !== digest;
     if (voided || !suppressionSubsumes(check.checked.suppression, governance.suppression))
       throw kernelErrors.forbidden(REVOKED);
     return { run, ctx, checked: check.checked };
@@ -185,8 +200,9 @@ export class CardAccess {
     id: string,
     given?: RequestContext,
   ): Promise<AttributionPayload> {
-    const { payload, members } = this.store.getAttribution(principal, id);
+    const { findings, members } = this.store.getAttribution(principal, id);
     const live = given ?? (await this.contexts.live(principal));
+    const { payload: card } = await this.open(principal, findings.base_run_id, { live });
     const admit = (runId: string) =>
       this.admit(principal, this.store.getRun(principal, runId), live.pkg, true);
     const runsOf = new Map<string, string[]>();
@@ -211,17 +227,22 @@ export class CardAccess {
       return entries.filter((_, i) => verdicts[i]);
     };
     const [dimensions, unexplored] = [
-      await kept(payload.dimensions),
-      await kept(payload.unexplored),
+      await kept(findings.dimensions),
+      await kept(findings.unexplored),
     ];
     const redacted =
-      payload.dimensions.length + payload.unexplored.length - dimensions.length - unexplored.length;
-    return {
-      ...payload,
+      findings.dimensions.length +
+      findings.unexplored.length -
+      dimensions.length -
+      unexplored.length;
+    return AttributionPayloadSchema.parse({
+      ...findings,
+      ...explained(card),
+      run_id: id,
       dimensions,
       unexplored,
       ...(redacted && { redacted_dimensions: redacted }),
-    };
+    });
   }
 
   /** The verified payload of one of the caller's cards, and whether newer data is published. */
@@ -230,8 +251,8 @@ export class CardAccess {
     cardId: string,
     live?: RequestContext,
   ): Promise<{ payload: CrystalBoxPayload; stale: boolean }> {
-    const { run, stale } = await this.open(principal, cardId, { live });
-    return { payload: run.payload, stale };
+    const { payload, stale } = await this.open(principal, cardId, { live });
+    return { payload, stale };
   }
 
   async getCrystalPayload(principal: Principal, cardId: string): Promise<CrystalBoxPayload> {
@@ -245,7 +266,7 @@ export class CardAccess {
    */
   async agentContext(principal: Principal) {
     const live = await this.contexts.live(principal);
-    const viewer = live.viewerFor(WHOLE_GRANT);
+    const grant = grantOf(principal, live.policy);
     const cards = new Map<string, Promise<{ payload: CardPayload; stale: boolean }>>();
     const attribution = async (id: string) => {
       const payload = await this.openAttribution(principal, id, live);
@@ -253,9 +274,13 @@ export class CardAccess {
       return { payload, stale: payload.publication_version !== live.pkg.manifest.vintage };
     };
     return {
-      viewer,
+      grant,
       publication_version: live.pkg.manifest.vintage,
-      covers: (recorded: unknown) => viewerCovers(viewer, recorded),
+      /** Whether the caller may read what was written for them under `recorded`, a stored grant. */
+      covers: (recorded: string) => {
+        const held = recordedGrant(recorded);
+        return held !== undefined && grantSubsumes(grant, held);
+      },
       resolveCard: (cardId: string) => {
         const card =
           cards.get(cardId) ??
@@ -267,6 +292,7 @@ export class CardAccess {
       },
       /** The sources the caller reads, which decide what a card admits next. */
       sources: () => visibleSources(live),
+      metricAt: (id: string, version: string) => usableMetric(live, id, version),
     };
   }
 }

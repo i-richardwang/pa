@@ -2,7 +2,7 @@ import { agentHandoff, agentHandoffPrompt, isAttribution } from "@pa/kernel/prot
 import { z } from "zod";
 import type { BriefBoardWriter } from "../kernel/brief_board.ts";
 import type { ExecutionEnvelope } from "../kernel/execution.ts";
-import type { KernelToolSurface } from "../kernel/tools.ts";
+import type { KernelToolProposal, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
 import {
   type AgentProposal,
@@ -10,7 +10,9 @@ import {
   type AgentSessionView,
   type AgentStreamEvent,
   type AgentTurnReceipt,
+  type AgentTurnView,
   crystallizeBriefInput,
+  writeHeadline,
 } from "../protocol/agent.ts";
 import type { BoardView } from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
@@ -19,7 +21,12 @@ import { chosenPieces } from "./crystallize.ts";
 import { AgentRequestError, isAccessRevoked, isCardRefused, turnEnds } from "./errors.ts";
 import type { AgentModelProvider } from "./provider.ts";
 import { TurnRun, type TurnRuntime } from "./runner.ts";
-import { AgentSessionStore, type StoredSession } from "./store.ts";
+import {
+  AgentSessionStore,
+  type StoredProposal,
+  type StoredSession,
+  type StoredTurn,
+} from "./store.ts";
 import {
   type AdmittedSession,
   type AgentContext,
@@ -49,8 +56,9 @@ const agentTurnInput = z.strictObject({
       run_id: id.optional(),
       board_id: id.optional(),
       unit_id: id.optional(),
+      unit_version: id.optional(),
       mentions: z
-        .array(z.strictObject({ kind: z.enum(MENTION_KINDS), id }))
+        .array(z.strictObject({ kind: z.enum(MENTION_KINDS), id, version: id.optional() }))
         .max(10)
         .optional(),
     })
@@ -73,6 +81,14 @@ export interface KernelAgentServiceOptions {
   leaseMs?: number;
   heartbeatMs?: number;
   now?: () => Date;
+}
+
+/** How a user confirms a proposal. */
+export interface ProposalConfirmation {
+  /** New wording, for the fields its change lists as editable only. */
+  overrides?: Readonly<Record<string, unknown>>;
+  /** The change they were shown, when it is no longer the one proposed. */
+  expect_digest?: string;
 }
 
 const sessionTitle = (message: string) => {
@@ -133,13 +149,13 @@ export class KernelAgentService {
     }
     const viewed = context.run_id ? await openCard(live, context.run_id) : undefined;
 
-    const viewerJson = JSON.stringify(live.viewer);
+    const grantJson = JSON.stringify(live.grant);
     const { receipt, questionId } = this.store.begin({
       userId,
       title: sessionTitle(message),
       session,
       message,
-      viewerJson,
+      grantJson,
       cardIds: [handoff?.run_id, viewed?.run_id].filter((card) => card !== undefined),
       idempotencyKey: idempotency_key,
       leaseMs: this.runtime.leaseMs,
@@ -153,7 +169,7 @@ export class KernelAgentService {
       turnId: receipt.turn_id,
       userId,
       principal: () => this.current(principal),
-      viewerJson,
+      grantJson,
       history,
       tokens: last?.context_tokens ?? history.reduce((n, t) => n + weigh(t.messages), 0),
       publication: turns.findLast((t) => t.publication_version)?.publication_version,
@@ -163,9 +179,9 @@ export class KernelAgentService {
         ...context,
         ...(viewed && { card: { run_id: viewed.run_id, title: viewed.title } }),
       },
-      proposals: proposals.filter(
-        (p) => !p.resolved_at || p.resolved_at >= (last?.created_at ?? ""),
-      ),
+      proposals: proposals
+        .map(({ proposal }) => proposal)
+        .filter((p) => !p.resolved_at || p.resolved_at >= (last?.created_at ?? "")),
     });
     this.running.set(receipt.turn_id, run);
     void run.finished.then(() => this.running.delete(receipt.turn_id));
@@ -207,8 +223,10 @@ export class KernelAgentService {
     if (signal?.aborted) return;
     const readable = await this.readable(principal, session_id);
     const turn = readable?.session.turns.find((t) => t.id === turn_id);
-    if (readable && turn)
-      yield { type: "snapshot", turn: turnView(turn, readable.session, readable.live) };
+    if (readable && turn) {
+      const [view] = await this.views(readable.reader, readable.live, readable.session, [turn]);
+      yield { type: "snapshot", turn: view! };
+    }
     // The reader of a locked session learns so by reopening it.
     if (turn?.status !== "running") yield { type: "done", session_id };
   }
@@ -216,10 +234,11 @@ export class KernelAgentService {
   /** A session as its user, authorized anew, may read it; undefined when they may not. */
   private async readable(principal: Principal, sessionId: string) {
     try {
-      const live = await this.runtime.agentContext(await this.current(principal));
+      const reader = await this.current(principal);
+      const live = await this.runtime.agentContext(reader);
       const stored = this.store.find(principal.userId, sessionId);
       const session = stored && (await admitSession(this.store, principal.userId, stored, live));
-      return session && { session, live };
+      return session && { session, live, reader };
     } catch (error) {
       if (isAccessRevoked(error)) return undefined;
       throw error;
@@ -266,11 +285,53 @@ export class KernelAgentService {
     this.reclaim();
     const session = this.store.find(principal.userId, sessionId);
     if (!session) return undefined;
-    const { viewer_json: _, ...record } = session;
+    const { grant_json: _, ...record } = session;
     const live = await this.runtime.agentContext(principal);
     const admitted = await admitSession(this.store, principal.userId, session, live);
     if (!admitted) return { ...record, turns: [], locked: true, locked_reason: SESSION_LOCKED };
-    return { ...record, turns: admitted.turns.map((t) => turnView(t, admitted, live)) };
+    return { ...record, turns: await this.views(principal, live, admitted, admitted.turns) };
+  }
+
+  /** Some turns of a session as it shows them, each pending proposal planned anew. */
+  private async views(
+    principal: Principal,
+    live: AgentContext,
+    session: AdmittedSession,
+    turns: readonly StoredTurn[],
+  ): Promise<AgentTurnView[]> {
+    const proposals: AgentProposal[] = [];
+    for (const stored of session.proposals)
+      if (turns.some((t) => t.id === stored.proposal.turn_id))
+        proposals.push(await this.reviewed(principal, stored));
+    return turns.map((t) => turnView(t, session, live, proposals));
+  }
+
+  /**
+   * A proposal as its reader may see it: one still pending with what confirming it would do now, or
+   * why nothing can come of it any more. The request behind it stays here.
+   */
+  private async reviewed(
+    principal: Principal,
+    { proposal, input }: StoredProposal,
+  ): Promise<AgentProposal> {
+    if (proposal.status !== "pending") return proposal;
+    const plan = this.planner(principal, proposal.tool);
+    if (!plan) return { ...proposal, unavailable_reason: NOT_PERMITTED };
+    const planned = await plan(input, { source: "host_grounding" });
+    if (!planned.ok) return { ...proposal, unavailable_reason: reasonOf(planned.error) };
+    const { change } = planned;
+    return { ...proposal, change, ...(change.digest !== proposal.digest && { changed: true }) };
+  }
+
+  /** Plans writes of tool `name` as `principal`; undefined when they may not use it. */
+  private planner(principal: Principal, name: string) {
+    const tool = this.runtime.surface.modelToolsFor(principal).find((t) => t.name === name);
+    const { propose } = tool ?? {};
+    return (
+      propose &&
+      ((input: Record<string, unknown>, envelope: ExecutionEnvelope) =>
+        propose(principal, input, { ...envelope, channel: "web" }))
+    );
   }
 
   async deleteSession(principal: Principal, sessionId: string): Promise<boolean> {
@@ -281,40 +342,53 @@ export class KernelAgentService {
   }
 
   /**
-   * Carries out a proposal as its user, who may revise its input. The proposal moves on before the
-   * write starts, so confirming it twice runs it once. A write that fails leaves it pending again,
-   * with the reason.
+   * Carries out a proposal as its user, on what they saw: `expect_digest` names the change they
+   * confirm, by default the one proposed, and `overrides` words it differently where it is
+   * editable. It is planned once, and the plan they confirmed is the one carried out. The proposal
+   * moves on before the write starts, so confirming it twice runs it once. A write that fails
+   * leaves it pending again, with the reason.
    */
   async executeProposal(
     principal: Principal,
     proposalId: string,
-    overrides?: Readonly<Record<string, unknown>>,
+    { overrides = {}, expect_digest }: ProposalConfirmation = {},
     envelope: { signal?: AbortSignal } = {},
   ): Promise<AgentProposal> {
     const { userId } = principal;
-    const proposal = await this.proposal(principal, proposalId);
-    const tool = this.runtime.surface
-      .modelToolsFor(principal)
-      .find((t) => t.name === proposal.tool);
-    if (!tool)
-      throw new AgentRequestError(403, "FORBIDDEN", "当前账号权限或治理策略已变更，无法执行该提案");
-    const input = { ...proposal.input, ...overrides };
-    if (tool.classifyEffect(input) !== proposal.effect)
-      throw new AgentRequestError(400, "VALIDATION_ERROR", "修改后的操作与原提案的影响不一致");
+    const { proposal, input } = await this.proposal(principal, proposalId);
+    const plan = this.planner(principal, proposal.tool);
+    if (!plan) throw new AgentRequestError(403, "FORBIDDEN", NOT_PERMITTED);
+    if (proposal.status !== "pending") throw proposalTaken();
     const web = () => ({ ...envelope, channel: "web" as const, proposalId });
-    const described = overrides && (await tool.propose(principal, input, web()));
-    if (described && !described.ok)
-      throw new AgentRequestError(400, "VALIDATION_ERROR", described.error.message);
-    const revised = described && { input, title: described.title, preview: described.details };
-    if (!this.store.takeProposal(userId, proposalId, "executing", revised)) throw proposalTaken();
+    let planned = await plan(input, web());
+    if (planned.ok) {
+      if (planned.change.digest !== (expect_digest ?? proposal.digest)) throw proposalChanged();
+      if (Object.keys(overrides).length) planned = planned.reword(overrides);
+      if (!planned.ok) throw invalidOverrides(reasonOf(planned.error));
+    }
+    const confirmed = planned.ok
+      ? {
+          input: planned.input,
+          title: writeHeadline(planned.change),
+          digest: planned.change.digest,
+        }
+      : undefined;
+    if (!this.store.takeProposal(userId, proposalId, "executing", confirmed)) throw proposalTaken();
+    const finish = (outcome: Parameters<AgentSessionStore["finishProposal"]>[1]) =>
+      this.store.finishProposal(proposalId, outcome);
+    if (!planned.ok) return this.reviewed(principal, finish({ error: reasonOf(planned.error) }));
     try {
-      const outcome = await tool.execute(principal, input, web());
-      return this.store.finishProposal(
-        proposalId,
-        outcome.ok ? { result: identifiers(outcome.structured) } : { error: outcome.error.message },
+      const outcome = await planned.commit(web());
+      return this.reviewed(
+        principal,
+        finish(
+          outcome.ok
+            ? { result: identifiers(outcome.structured) }
+            : { error: reasonOf(outcome.error) },
+        ),
       );
     } catch (error) {
-      this.store.finishProposal(proposalId, { error: "执行已取消" });
+      finish({ error: "执行已取消" });
       throw error;
     }
   }
@@ -340,15 +414,15 @@ export class KernelAgentService {
     await this.proposal(principal, proposalId);
     const dismissed = this.store.takeProposal(principal.userId, proposalId, "dismissed");
     if (!dismissed) throw proposalTaken();
-    return dismissed;
+    return dismissed.proposal;
   }
 
-  private async proposal(principal: Principal, proposalId: string): Promise<AgentProposal> {
+  private async proposal(principal: Principal, proposalId: string): Promise<StoredProposal> {
     const found = this.store.findProposal(principal.userId, proposalId);
     const session = found && this.store.find(principal.userId, found.sessionId);
     if (!session) throw notFound("提案不存在或已删除");
     await this.admit(principal.userId, session, await this.runtime.agentContext(principal));
-    return found.proposal;
+    return found;
   }
 
   /** Ends every turn this process runs, for the database to close after them. */
@@ -369,6 +443,14 @@ const openCard = (live: AgentContext, runId: string) =>
     },
   );
 
+const NOT_PERMITTED = "当前账号权限或治理策略已变更，无法执行该提案";
+/** Why a write was refused, in the words of whatever refused it. */
+const reasonOf = ({ message, diagnostics }: Extract<KernelToolProposal, { ok: false }>["error"]) =>
+  diagnostics?.map((d) => d.message).join("；") || message;
+const invalidOverrides = (message: string) =>
+  new AgentRequestError(400, "VALIDATION_ERROR", message);
+const proposalChanged = () =>
+  new AgentRequestError(409, "CONFLICT", "状态已变化，请确认最新内容后再提交");
 const proposalTaken = () =>
   new AgentRequestError(409, "CONFLICT", "该提案已处理或正在执行，请刷新后查看");
 

@@ -123,7 +123,7 @@ test("full join matches NULL groups, preserves both sides independently and broa
     assert.deepEqual(compileHybridUnit(formatHybridUnit(u)), u);
     const r = await executeUnit({ ...ctx, unit: u });
     if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
-    const { sql, checked, rows, meta, narrative } = r.result;
+    const { sql, checked, rows, meta, run_facts } = r.result;
     assert.match(sql, /FULL OUTER JOIN/);
     assert.match(sql, /l\."org" IS NOT DISTINCT FROM r\."org"/);
     assert.match(sql, /coalesce\(l\."org", r\."org"\) AS "org"/);
@@ -142,7 +142,10 @@ test("full join matches NULL groups, preserves both sides independently and broa
       left === fixed && right === fixed ? [undefined] : ["2026-10", "2026-11"];
     assert.equal(rows.length, clocks.length * 4);
     assert.equal(meta.suppressed_cell_count, clocks.length * 2);
-    assert.match(narrative.caliber.notices.join(), /少于 2、3 的单元格.*本次隐藏/);
+    assert.deepEqual(
+      run_facts.gates.filter((gate) => gate.kind === "suppressed"),
+      [{ kind: "suppressed", thresholds: [2, 3], cells: clocks.length * 2 }],
+    );
     for (const label of clocks) {
       const rs = rows.filter((row) => row.__clock_label?.value === label);
       assert.equal(rs.length, 4);
@@ -306,7 +309,7 @@ test("a non-exact numeric key loses uniqueness and a private key retains its who
   const out = r.result.checked.output.type;
   assert.deepEqual(out.unique_keys, []);
   assert.ok(!out.columns.amount!.public_group_key);
-  assert.match(r.result.narrative.caliber.notices.join(), /整行不展示/);
+  assert.ok(r.result.run_facts.gates.some((gate) => gate.kind === "min_support"));
 });
 
 test("compatible survey_summarize metrics fuse into one scan and preserve per-member k-suppression", async () => {

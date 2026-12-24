@@ -61,8 +61,8 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 
 const METRIC_GUIDE = `### 基于认证口径派生
 切片、分组、排序和趋势直接用 \`query\`，同比或环比用 \`compare_to\`（\`yoy\` / \`mom\`）。
-需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"], unfold: true } })\` 取得展开配方。保留未改动步骤的 \`id\`，只修改必要步骤。临时探索用 \`query({ recipe })\` 直接计算，需要命名并留存时用 \`define_metric\`，两者都提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、证明最小结构差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
-可变分组声明 \`params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }]\`，聚合用 \`"by": ["param(group_by)"]\`。按实际源替换列名，给度量写中文 title。参数优先提供 default，recipe 的本次取值也写在 default。\`define_metric\` 的必填参数可用 sample_params 提供静态校验样例，运行时另传实际值。`;
+需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。临时探索用 \`query({ recipe })\` 直接计算，需要命名并留存时用 \`define_metric\`，两者都提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
+可变分组声明 \`params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }]\`，聚合用 \`"by": ["param(group_by)"]\`。按实际源替换列名。每个聚合度量（含 safe_ratio 的分子和分母）都写 \`title\` 说明统计的是什么，中英文均可；改了度量条件，就同步更新过时的 \`title\`。参数优先提供 default，recipe 的本次取值也写在 default。\`define_metric\` 中没有 default 的参数按符号检查，不必提供样例值，运行时再传实际值。`;
 
 const GROUP_PARAMS =
   '"params": [{ "name": "group_by", "type": "dimensions", "title": "分组维度", "default": [] }]';

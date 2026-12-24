@@ -110,11 +110,6 @@ column_sets:
         - 3-4年
         - 5年及以上
 
-entity_labels:
-  employee: 员工
-  q12_response: 答卷
-  q12_invitation: 受邀人
-
 sources:
   employee_snapshot:
     id: employee_snapshot

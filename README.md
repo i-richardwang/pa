@@ -4,7 +4,7 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 
 - 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，用「归因拆解」查看一个数字或变化由哪些分组构成，也可以把当前分析交给 AI 助手。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
-- 在 `/units` 查看指标公式、断言、从数据源到看板的血缘、已存视图、业务术语和数据源。
+- 在 `/units` 查看指标口径、配方、从数据源到看板的血缘、已存视图、业务术语和数据源。
 - 管理员在 `/admin` 管理成员与权限、数据与发布、业务术语，并查阅使用记录。
 
 ## 本地启动
@@ -88,7 +88,7 @@ docker compose ps
 
 ## 语义包
 
-`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列、组织口径与实体称谓（`entity_labels`），`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图，`fixtures/` 用内存微样本校验边界与权限，其中查看者的组织授权写作 `org_clauses`，各层求交。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
+`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列与组织口径，`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图，`fixtures/` 用内存微样本校验边界与权限，其中查看者的组织授权写作 `org_clauses`，各层求交。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
 
 ```sh
 bun run validate-package <package-dir> --data-dir <publication-dir>

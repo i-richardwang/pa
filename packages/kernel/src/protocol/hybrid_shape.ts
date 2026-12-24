@@ -1,11 +1,14 @@
 import { z } from "zod";
 import {
+  COLUMN_REF_RE,
   DomainSchema,
   IDENT_RE,
   IdentSchema,
   ParamDefSchema,
+  QuantityKindSchema,
   TrustBadgeSchema,
 } from "./schema_primitives.ts";
+import type { QuantityKind } from "./types.ts";
 
 export const JOIN_STEP_OPS = [
   "left_join",
@@ -14,6 +17,7 @@ export const JOIN_STEP_OPS = [
   "semi_join",
   "anti_join",
 ] as const;
+export type JoinStepOp = (typeof JOIN_STEP_OPS)[number];
 export const STEP_OPS = [
   "scan",
   "survey_summarize",
@@ -30,7 +34,227 @@ export const STEP_OPS = [
   ...JOIN_STEP_OPS,
 ] as const;
 
-/** A card's unit recipe as it crosses the wire. Step bodies are validated where they compile. */
+const PARAM = String.raw`param\([a-z][a-z0-9_]*\)`;
+const COLUMN = "[a-z_][a-z0-9_]*";
+const textOf = (pattern: string) => z.string().regex(new RegExp(`^(?:${pattern})$`));
+
+const stepRef = z.string().regex(IDENT_RE);
+const column = z.string().regex(COLUMN_REF_RE);
+/** A column, or the `dimensions` parameter that stands for several. */
+const groupKey = textOf(`${COLUMN}|${PARAM}`);
+const joinKey = textOf(`${COLUMN}(?: = ${COLUMN})?|${PARAM}`);
+const order = textOf(`${COLUMN} (?:asc|desc)`);
+const label = { title: z.string().optional(), quantity: QuantityKindSchema.optional() };
+
+/** SQL text, or the syntax tree of the few expressions no text parses back to unchanged. */
+const HybridExprSchema = z.union([z.string().min(1), z.looseObject({ kind: z.string().min(1) })]);
+export type HybridExpr = z.infer<typeof HybridExprSchema>;
+const time = z.union([z.string().min(1), z.looseObject({ mode: z.string().min(1) })]);
+
+const MEASURE_OPS = [
+  "count",
+  "count_distinct",
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "quantile",
+  "corr",
+] as const;
+export const MeasureOpSchema = z.enum(MEASURE_OPS);
+export type MeasureOp = z.infer<typeof MeasureOpSchema>;
+
+const leaf = { where: HybridExprSchema.optional(), ...label };
+const HybridLeafMeasureSchema = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("count"), column: column.optional(), ...leaf }),
+  z.strictObject({ op: z.enum(["count_distinct", "sum", "avg", "min", "max"]), column, ...leaf }),
+  z.strictObject({
+    op: z.literal("quantile"),
+    column,
+    quantile: z.number().min(0).max(1),
+    ...leaf,
+  }),
+  z.strictObject({ op: z.literal("corr"), column, column_b: column, ...leaf }),
+]);
+export type HybridMeasure =
+  | z.infer<typeof HybridLeafMeasureSchema>
+  | {
+      op: "safe_ratio";
+      numerator: HybridMeasure;
+      denominator: HybridMeasure;
+      title?: string;
+      quantity?: QuantityKind;
+    };
+export const HybridMeasureSchema: z.ZodType<HybridMeasure> = z.lazy(() =>
+  z.union([
+    HybridLeafMeasureSchema,
+    z.strictObject({
+      op: z.literal("safe_ratio"),
+      numerator: HybridMeasureSchema,
+      denominator: HybridMeasureSchema,
+      ...label,
+    }),
+  ]),
+);
+
+export const HybridWindowExprSchema = z.strictObject({
+  fn: z.enum([
+    "row_number",
+    "rank",
+    "dense_rank",
+    "lag",
+    "lead",
+    "first_value",
+    "last_value",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "count",
+  ]),
+  column: column.optional(),
+  offset: z.number().int().min(1).max(1000).optional(),
+  /** `running` accumulates up to the current row; `partition` spans the whole partition. */
+  frame: z.enum(["running", "partition"]).optional(),
+  ...label,
+});
+export type HybridWindowExpr = z.infer<typeof HybridWindowExprSchema>;
+
+export const HybridDerivedColSchema = z.union([
+  z.string().min(1),
+  z.strictObject({ expr: HybridExprSchema, ...label }),
+]);
+export type HybridDerivedCol = z.infer<typeof HybridDerivedColSchema>;
+
+export const HybridHorizonGuardSchema = z.strictObject({
+  anchor_col: column,
+  window: textOf(String.raw`\d+ (?:day|month|year)`),
+  policy: z.enum(["exclude_immature", "flag_immature"]),
+  flag_column: z.string().optional(),
+});
+export type HybridHorizonGuard = z.infer<typeof HybridHorizonGuardSchema>;
+
+const orgAttribution = z.union([
+  z.enum(["left", "right"]),
+  z.strictObject({
+    mode: z.enum(["left", "right", "explicit"]),
+    org_column: column.optional(),
+    context_label: z.string().min(1).optional(),
+  }),
+]);
+const selectCol = z.union([
+  textOf(`${COLUMN}(?: as ${COLUMN})?|${PARAM}`),
+  z.strictObject({ column, as: IdentSchema.optional(), title: z.string() }),
+]);
+const callArg = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(IdentSchema),
+  z.looseObject({ kind: z.string().min(1) }),
+]);
+
+const step = { id: stepRef, label: z.string().optional() };
+const cols = z.record(IdentSchema, HybridDerivedColSchema);
+const measures = z.record(IdentSchema, HybridMeasureSchema);
+
+/** One step in the form a unit is published in: no aliases, every leaf a single line of SQL. */
+export const CanonicalHybridStepSchema = z.discriminatedUnion("op", [
+  z.strictObject({
+    ...step,
+    op: z.literal("scan"),
+    source: IdentSchema,
+    time,
+    alias_org_context: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("survey_summarize"),
+    source: IdentSchema,
+    time,
+    where: HybridExprSchema.optional(),
+    answer_derive: cols.optional(),
+    by: z.array(groupKey),
+    measures,
+    alias_org_context: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("attach_survival"),
+    from: stepRef,
+    source: IdentSchema,
+    time,
+    entity_col: column,
+    extra_on: z.array(joinKey).optional(),
+    right_prefix: IdentSchema.optional(),
+    horizon_guard: HybridHorizonGuardSchema.optional(),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("call"),
+    unit_id: IdentSchema,
+    version: z.string().min(1).optional(),
+    args: z.record(IdentSchema, callArg),
+  }),
+  z.strictObject({ ...step, op: z.literal("filter"), from: stepRef, where: HybridExprSchema }),
+  z.strictObject({
+    ...step,
+    op: z.literal("select"),
+    from: stepRef,
+    cols: z.array(selectCol).min(1),
+  }),
+  z.strictObject({ ...step, op: z.literal("derive"), from: stepRef, cols }),
+  z.strictObject({
+    ...step,
+    op: z.literal("dedupe"),
+    from: stepRef,
+    by: z.array(column).min(1),
+    order: z.array(order),
+    keep: z.enum(["first", "last"]),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("window"),
+    from: stepRef,
+    by: z.array(column),
+    order: z.array(order),
+    functions: z.record(IdentSchema, HybridWindowExprSchema),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("aggregate"),
+    from: stepRef,
+    by: z.array(groupKey),
+    measures,
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("union"),
+    inputs: z.array(stepRef).min(2),
+    mode: z.enum(["all", "distinct"]),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.literal("sort_limit"),
+    from: stepRef,
+    order: z.array(order).min(1),
+    limit: z.number().int().min(1).optional(),
+  }),
+  z.strictObject({
+    ...step,
+    op: z.enum(JOIN_STEP_OPS),
+    left: stepRef,
+    right: stepRef,
+    on: z.array(joinKey),
+    right_prefix: IdentSchema.optional(),
+    org_attribution: orgAttribution.optional(),
+    horizon_guard: HybridHorizonGuardSchema.optional(),
+  }),
+]);
+export type CanonicalHybridStep = z.infer<typeof CanonicalHybridStepSchema>;
+
+/** A unit's recipe as it crosses the wire. */
 export const HybridUnitSchema = z.strictObject({
   id: IdentSchema,
   title: z.string().min(1),
@@ -41,21 +265,8 @@ export const HybridUnitSchema = z.strictObject({
   status: TrustBadgeSchema,
   space: z.enum(["personal", "project", "certified"]),
   params: z.array(ParamDefSchema),
-  steps: z
-    .array(
-      z.looseObject({
-        id: z.string().regex(IDENT_RE),
-        op: z.enum(STEP_OPS),
-        label: z.string().optional(),
-      }),
-    )
-    .min(1),
-  output: z.string().regex(IDENT_RE),
-  lineage: z
-    .strictObject({
-      parent_id: IdentSchema,
-      parent_version: z.string().min(1),
-      patch_summary: z.array(z.string()).optional(),
-    })
-    .optional(),
+  steps: z.array(CanonicalHybridStepSchema).min(1),
+  output: stepRef,
+  lineage: z.strictObject({ parent_id: IdentSchema, parent_version: z.string().min(1) }).optional(),
 });
+export type CanonicalHybridUnit = z.infer<typeof HybridUnitSchema>;

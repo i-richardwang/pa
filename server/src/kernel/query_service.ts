@@ -11,18 +11,15 @@ import {
   CrystalBoxPayloadSchema,
   CSV_MIME_TYPE,
   type CsvExportResult,
-  type DiffSummary,
   diagnostic,
   type ExecutionMeta,
   executeUnit,
-  formatHybridUnit,
   isSyntheticViewId,
   type KernelDiagnostic,
   KernelError,
   type KernelRow,
   type OutputColumn,
   parseUnit,
-  pinUnitCalls,
   resultTooLarge,
   safeSliceDimensions,
   typeCheck,
@@ -54,6 +51,7 @@ import {
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
+import { comparisonValues, projectCard } from "./card_projection.ts";
 import {
   readable,
   requireMetric,
@@ -86,12 +84,11 @@ import {
   type QueryRuntime,
   unavailablePeriod,
   replayedComparison,
-  viewDerivedDiff,
 } from "./query.ts";
-import type { KernelArtifactRecord } from "./records.ts";
+import type { KernelArtifactRecord, RunValues } from "./records.ts";
 import { projectResultTable } from "./result_table.ts";
 import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
-import { type KernelStore, PAYLOAD_FORMAT_VERSION } from "./store.ts";
+import { type KernelStore, RUN_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
 import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
 import { executionDigest, newViewId, prepareView, viewSummary, visibleView } from "./views.ts";
@@ -247,7 +244,7 @@ export class QueryExecutionService {
     const resolve = async (latest: boolean) => {
       if (saved) return this.resolveSaved(principal, saved, latest);
       if (submitted) {
-        const recipe = compileRecipe(ctx, submitted, queryOptions.params);
+        const recipe = compileRecipe(ctx, submitted);
         const { id: unit_id, title } = recipe;
         const view: ViewSpec = {
           id: newViewId(),
@@ -343,15 +340,14 @@ export class QueryExecutionService {
     const requests = new Map<string, AuditedView>();
     let refused: CardAudit;
     const runtime: QueryRuntime = {
-      diffRuns: (base, run) => this.views.diffRuns(principal, base, run),
       orgDirectory: () => this.publications.getOrgDirectory(principal),
       resolve,
       asked: (ctx, view) => {
         this.audit.probing(envelope, { kind: "view", view: askedRequest(ctx, view) });
         authoring?.();
       },
-      execute: async (ctx, composed, diff) => {
-        const { value, audit } = await this.executeCard(principal, ctx, composed, diff, envelope);
+      execute: async (ctx, composed) => {
+        const { value, audit } = await this.executeCard(principal, ctx, composed, envelope);
         if (value.ok) audits.set(value.payload.run_id, audit);
         else refused = audit;
         return value;
@@ -394,14 +390,14 @@ export class QueryExecutionService {
     if (!comparison) return payload;
     return {
       ...payload,
-      run_id: this.store.recordComparison(payload.run_id, comparison),
+      run_id: this.store.recordComparison(payload.run_id, comparisonValues(comparison)),
       comparison,
     };
   }
 
   /**
-   * Identity of a run as a value: equal keys promise equal payloads, so the key covers everything a
-   * payload is computed from, the view's `org_scope` and an unnamed recipe in full included. The
+   * Identity of a run as a value: equal keys promise equal values, so the key covers everything the
+   * values are computed from, the view's `org_scope` and an unnamed recipe in full included. The
    * id of a view nobody named is random and stays out.
    */
   private contentKey(
@@ -413,7 +409,7 @@ export class QueryExecutionService {
     return createHash("sha256")
       .update(
         canonical([
-          PAYLOAD_FORMAT_VERSION,
+          RUN_FORMAT_VERSION,
           logicDigest,
           this.publications.identityOf(ctx.pkg),
           ctx.policy,
@@ -431,27 +427,19 @@ export class QueryExecutionService {
 
   /**
    * Runs a composed view as an immutable run of the caller. An equal run the caller already holds
-   * is returned as is, without touching DuckDB. A view of one whole metric is described by that
-   * metric: its identity, recipe and parameters under their own names. The action that runs it
-   * records it.
+   * is returned as is, without touching DuckDB. Either way the card is projected here and now. The
+   * action that runs it records it.
    */
   async executeCard(
     principal: Principal,
     ctx: RequestContext,
     composed: ComposedView,
-    diff: DiffSummary | undefined,
     envelope: ExecutionEnvelope,
   ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
     const clock = view_spec.clock ?? { kind: "latest" };
-    const metric = composed.metric?.unit;
-    // The recipe shows the versions a floating `call` resolved to when this run executed.
-    const shown = !metric
-      ? unit
-      : metric.status === "certified"
-        ? metric
-        : pinUnitCalls(metric, ctx.registry);
+    const { id: unit_id, version: unit_version } = composed.metric?.unit ?? unit;
     const logic_digest = executionDigest(unit, ctx.registry, catalog, view_spec);
     const requested = (params: Record<string, unknown>): AuditRequest & { kind: "view" } => ({
       kind: "view",
@@ -459,11 +447,7 @@ export class QueryExecutionService {
     });
     const probe = requested(composed.params);
     this.audit.probing(envelope, probe);
-    const version = {
-      unit_id: shown.id,
-      unit_version: shown.version,
-      publication_version: manifest.vintage,
-    };
+    const version = { unit_id, unit_version, publication_version: manifest.vintage };
     const frame = {
       unit,
       catalog,
@@ -496,15 +480,16 @@ export class QueryExecutionService {
       return rejected([resultTooLarge(checked.output.node.id, max_rows)], unitAudit);
     const expires_at = this.leaseEnd();
     const held = this.store.leaseRun(principal.userId, content_key, expires_at);
-    if (held) return served(held.payload);
+    // An equal run may have been asked for otherwise: its card is its own view's, not this one's.
+    if (held) return served(projectCard({ run: held, ctx, checked }));
     const run = await this.gate.run(envelope, async (signal) => {
       const executed = await executeUnit({
         ...frame,
         signal,
         instance: this.instance,
-        metric_contexts: composed.metric_contexts,
-        metric_formulas: composed.metric_formulas,
-        diff_from_certified: composed.diff_from_certified,
+        reading: composed.reading,
+        bound_params: composed.bound_params,
+        view_filters: composed.view_filters,
         max_rows,
       });
       if (!executed.ok) return executed;
@@ -517,48 +502,32 @@ export class QueryExecutionService {
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
     const { result, overall_row } = run;
-    const runId = randomUUID();
     const viewer = ctx.viewerFor(view_spec);
     const canDrill =
       !ctx.historical && viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-    const payload = CrystalBoxPayloadSchema.parse({
-      run_id: runId,
-      trust_badge: composed.trust_badge,
-      view_spec,
-      ...(shown.primary_measure && { primary_measure: shown.primary_measure }),
-      unit_id: shown.id,
-      unit_version: shown.version,
-      title: view_spec.title,
-      description: view_spec.description ?? shown.description,
-      clock,
-      publication_version: manifest.vintage,
-      effective_watermarks: result.meta.effective_watermarks,
+    const values: RunValues = {
       columns: result.columns,
       rows: result.rows,
       ...(overall_row && { overall_row }),
       meta: result.meta,
-      narrative: result.narrative,
-      ...(diff && { diff }),
-      hybrid_unit: formatHybridUnit(shown, { include_assertions: false }),
-      params: composed.metric?.params ?? result.checked.params,
-      param_defs: shown.params,
+      run_facts: result.run_facts,
+      effective_watermarks: result.meta.effective_watermarks,
       can_drilldown: canDrill,
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
-    } satisfies CrystalBoxPayload);
-    const stored = this.store.insertRun({
-      id: runId,
+    };
+    const executed = {
+      id: randomUUID(),
       content_key,
       user_id: principal.userId,
       view_spec,
-      trust_badge: payload.trust_badge,
       unit,
       recipe: recipeOf(ctx, view_spec),
       clock,
       params: result.checked.params,
       publication_version: manifest.vintage,
-      payload,
+      values,
       // Only what the run read has to stay granted for it to stay readable.
       viewer: {
         ...viewer,
@@ -573,12 +542,14 @@ export class QueryExecutionService {
         suppression: result.checked.suppression,
       },
       expires_at,
-    });
+    };
+    const payload = projectCard({ run: executed, ctx, checked: result.checked }, composed);
+    // Held to the contract before it is stored; what is served is the projection every read gives.
+    CrystalBoxPayloadSchema.parse(payload);
+    if (this.store.insertRun(executed)) return served(payload);
     // An equal run finished first while this one executed: both callers get that one value.
-    const first = stored
-      ? undefined
-      : this.store.leaseRun(principal.userId, content_key, expires_at);
-    return served(first?.payload ?? payload);
+    const first = this.store.leaseRun(principal.userId, content_key, expires_at);
+    return served(first ? projectCard({ run: first, ctx, checked }) : payload);
   }
 
   /**
@@ -661,16 +632,16 @@ export class QueryExecutionService {
       { action: "compare_baseline", run_id: requestedId(rawInput, "run_id") },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
-        const { run, ctx, stale } = await this.openCard(principal, run_id, envelope);
-        if (run.trust_badge !== "derived")
+        const { run, ctx, stale, payload } = await this.openCard(principal, run_id, envelope);
+        if (payload.trust_badge !== "derived")
           throw kernelErrors.validation("只有在官方指标上改出来的结果，才能对比官方指标");
         if (stale) throw kernelErrors.conflict("这张卡片用的是较早的数据，请先查看最新结果再对比");
-        const { view } = baselineView(ctx, run.view_spec);
+        const view = baselineView(ctx, run.view_spec);
         const composed = prepareView(ctx, view, run.clock);
         const ref = view.metrics[0]!;
         const parent =
           view.metrics.length === 1 ? requireMetric(ctx, ref.unit_id, ref.version) : composed.unit;
-        const executed = await this.executeCard(principal, ctx, composed, undefined, envelope);
+        const executed = await this.executeCard(principal, ctx, composed, envelope);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "按你的权限，官方指标在这个范围里算不出结果",
@@ -683,10 +654,11 @@ export class QueryExecutionService {
             baseline_run_id: baseline.run_id,
             parent: { id: parent.id, version: parent.version, title: parent.title },
             baseline,
-            comparison: alignComparison(run.payload, baseline, {
+            comparison: alignComparison(payload, baseline, {
               kind: "baseline",
               current_label: "当前结果",
               reference_label: `官方指标「${parent.title}」`,
+              ...(payload.diffs && { diffs: payload.diffs }),
             }),
           },
           audit: {
@@ -718,8 +690,7 @@ export class QueryExecutionService {
       { action: "export_csv", run_id: requestedId(rawInput, "run_id") },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
-        const { run, request, ...card } = await this.openCard(principal, run_id, envelope);
-        const { payload } = run;
+        const { payload, request, ...card } = await this.openCard(principal, run_id, envelope);
         return {
           value: {
             run_id,
@@ -744,9 +715,9 @@ export class QueryExecutionService {
       envelope,
       { action: "tool.create_export", run_id: cardId },
       async () => {
-        const { run, request, ...card } = await this.openCard(principal, cardId, envelope);
-        for (const id of [run.run_id, run.reference_run_id]) if (id) this.lease(principal, id);
-        const { payload } = run;
+        const { payload, request, ...card } = await this.openCard(principal, cardId, envelope);
+        const { run_id, comparison } = card.run;
+        for (const id of [run_id, comparison?.reference_run_id]) if (id) this.lease(principal, id);
         return {
           value: {
             payload,
@@ -806,17 +777,16 @@ export class QueryExecutionService {
     compareTo: ArtifactRunOptions["compare_to"],
     envelope: ExecutionEnvelope,
   ): Promise<Audited<CardResult>> {
-    const execute = (view: ComposedView, diff?: DiffSummary) =>
-      this.executeCard(principal, ctx, view, diff, envelope);
-    const executed = await execute(composed, viewDerivedDiff(ctx, composed.view_spec));
+    const execute = (view: ComposedView) => this.executeCard(principal, ctx, view, envelope);
+    const executed = await execute(composed);
     if (!executed.value.ok || !compareTo) return executed;
     const view = requestedView(executed.audit?.request);
     let reference: AuditedView | undefined;
     try {
       const { comparison } = await comparePeriod(
         {
-          execute: async (_ctx, view, diff) => {
-            const { value, audit } = await execute(view, diff);
+          execute: async (_ctx, view) => {
+            const { value, audit } = await execute(view);
             reference = requestedView(audit?.request);
             return value;
           },
@@ -966,8 +936,8 @@ export class QueryExecutionService {
     };
     return this.audit.audited(principal, envelope, entry, async () => {
       const { run_id, column } = cardDimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
-      const { run, live } = await this.cards.open(principal, run_id);
-      const sources = cardSourceIds(run.payload, visibleSources(live));
+      const { run, live, payload } = await this.cards.open(principal, run_id);
+      const sources = cardSourceIds(payload, visibleSources(live));
       return this.probed(live, run.view_spec, sources, column, envelope);
     });
   }
@@ -1158,7 +1128,7 @@ export class QueryExecutionService {
           ...edits,
           compare_to:
             compare_to === undefined
-              ? replayedComparison(source.payload.comparison)
+              ? replayedComparison(source.comparison)
               : (compare_to ?? undefined),
           from: run_id,
           group_by: unwrapJsonInput(group_by, "group_by"),

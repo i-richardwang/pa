@@ -13,8 +13,8 @@ const sources = [
 ];
 const inspection = {
   metric: { id: "turnover_rate", title: "离职率" },
-  sources: ["staff", "leaves"],
-  upstream: [
+  recipe: { steps: [{ op: "call" }, { op: "call" }] },
+  calls: [
     { unit_id: "leavers", title: "离职人数", sources: ["leaves"] },
     { unit_id: "avg_headcount", title: "平均在职", sources: ["staff"] },
   ],
@@ -50,24 +50,41 @@ describe("metricLineage", () => {
     expect(graph.nodes.some((n) => n.key === "view:retired_view")).toBe(false);
   });
 
-  test("上游指标已读取的数据源不再与根指标重复直连，根指标按有无上游落在第 2 或第 3 列", () => {
+  const reading = (...read: string[]) => ({
+    steps: read.map((source) => ({ op: "scan", source })),
+  });
+
+  test("只经引用读到的数据源不与根指标直连，根指标按有无引用落在第 2 或第 3 列", () => {
     expect(has("source:leaves", "metric:leavers")).toBe(true);
     expect(has("source:staff", "metric:turnover_rate")).toBe(false);
     expect(graph.nodes.find((n) => n.key === graph.root)?.column).toBe(2);
-    const basic = metricLineage({ ...inspection, upstream: [], sources: ["staff"] }, sources);
+    const basic = metricLineage({ ...inspection, calls: [], recipe: reading("staff") }, sources);
     expect(basic.nodes.find((n) => n.key === basic.root)?.column).toBe(1);
     expect(basic.edges).toContainEqual(["source:staff", "metric:turnover_rate"]);
     expect(
-      metricLineage({ ...inspection, sources: ["hidden"], upstream: [] }, sources).nodes,
+      metricLineage({ ...inspection, recipe: reading("hidden"), calls: [] }, sources).nodes,
     ).not.toContainEqual(expect.objectContaining({ column: 0 }));
   });
 
-  test("派生自复合指标的指标经上游连到数据源，不直连也不留孤立节点", () => {
+  test("自己读取的数据源即使所引用的指标也读取，仍保留直连边", () => {
+    const { root, nodes, edges } = metricLineage(
+      { ...inspection, recipe: reading("staff", "staff") },
+      sources,
+    );
+    expect(edges.filter(([from]) => from === "source:staff")).toEqual([
+      ["source:staff", root],
+      ["source:staff", "metric:avg_headcount"],
+    ]);
+    expect(edges).not.toContainEqual(["source:leaves", root]);
+    expect(nodes.filter(({ key }) => key === "source:staff")).toHaveLength(1);
+  });
+
+  test("引用复合指标的指标经它连到数据源，不直连也不留孤立节点", () => {
     const { root, nodes, edges } = metricLineage(
       {
         metric: { id: "custom", title: "离职率（自定义）" },
-        sources: ["staff", "leaves"],
-        upstream: [{ unit_id: "turnover_rate", title: "离职率", sources: ["leaves", "staff"] }],
+        recipe: { steps: [{ op: "call" }] },
+        calls: [{ unit_id: "turnover_rate", title: "离职率", sources: ["leaves", "staff"] }],
         downstream: [],
         official_views: [],
         boards: [],
@@ -82,6 +99,35 @@ describe("metricLineage", () => {
     ]);
     const linked = new Set(edges.flat());
     expect(nodes.every((n) => linked.has(n.key))).toBe(true);
+  });
+
+  test("同一指标的两个版本是两个节点，点开时带着自己的版本", () => {
+    const called = { unit_id: "leavers", title: "离职人数", sources: ["leaves"] };
+    const { nodes, edges } = metricLineage(
+      {
+        ...inspection,
+        metric: { id: "turnover_rate", version: "2", title: "离职率" },
+        calls: [
+          { ...called, version: "1" },
+          { ...called, version: "2" },
+        ],
+        downstream: [{ id: "turnover_rate", version: "3", title: "离职率" }],
+      },
+      sources,
+    );
+    const metrics = nodes.flatMap(({ key, target }) => (target.kind === "metric" ? [key] : []));
+    expect(metrics.toSorted()).toEqual([
+      "metric:leavers@1",
+      "metric:leavers@2",
+      "metric:turnover_rate@2",
+      "metric:turnover_rate@3",
+    ]);
+    expect(nodes.find(({ key }) => key === "metric:leavers@2")?.target).toEqual({
+      kind: "metric",
+      id: "leavers",
+      version: "2",
+    });
+    expect(edges).toContainEqual(["metric:leavers@1", "metric:turnover_rate@2"]);
   });
 
   test("lineageOf 沿边向上下游传递且不串到旁支", () => {

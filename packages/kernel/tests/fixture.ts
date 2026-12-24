@@ -9,7 +9,8 @@ import {
   type Catalog,
   type PublicationManifest,
 } from "../src/engine/catalog.ts";
-import type { KernelRow } from "../src/protocol/types.ts";
+import { certify, type UnitRegistry } from "../src/engine/lifecycle.ts";
+import { KernelError, type KernelRow } from "../src/protocol/types.ts";
 import type { TimeExpr } from "../src/engine/temporal.ts";
 import type { ViewerContext } from "../src/engine/types.ts";
 
@@ -1216,9 +1217,9 @@ export function ytdTurnoverUnit(version = "1", leaveTypes: string[] = ["voluntar
   );
 }
 
-/** Scenario 5: draft promotion retention with a literal cohort year awaiting crystallization. */
+/** Scenario 5: draft promotion retention of the cohort year it is asked for. */
 export function promotedRetentionDraft(): AnalysisUnit {
-  const year: TimeExpr = { kind: "literal_year", value: 2025 };
+  const year: TimeExpr = { kind: "param_ref", param: "promo_year" };
   return unit(
     "promoted_retention",
     [
@@ -1266,15 +1267,40 @@ export function promotedRetentionDraft(): AnalysisUnit {
               op: "count_distinct",
               column: "employee_id",
               where: eq(col("s_employment_status"), lit("active")),
+              title: "仍在职",
             },
-            denominator: { op: "count_distinct", column: "employee_id" },
+            denominator: { op: "count_distinct", column: "employee_id", title: "晋升人数" },
           },
         },
       },
     ],
     "agg",
-    { title: "晋升人员保留率" },
+    {
+      title: "晋升人员保留率",
+      params: [{ name: "promo_year", type: "year", title: "晋升年份", default: 2025 }],
+    },
   );
+}
+
+/** Certifies the promotion retention draft, or a revision of it, and registers the result. */
+export function sealRetention(
+  { catalog, manifest }: Fixture,
+  registry: UnitRegistry,
+  draft = promotedRetentionDraft(),
+  version = "1",
+): AnalysisUnit {
+  const sealed = certify(draft, {
+    version,
+    validation: {
+      catalog,
+      registry,
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      manifest,
+    },
+  });
+  if (!sealed.ok) throw new KernelError(sealed.diagnostics);
+  return registry.register(sealed.unit);
 }
 
 export function promotedTurnover(parent: AnalysisUnit): AnalysisUnit {

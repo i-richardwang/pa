@@ -31,7 +31,6 @@ export {
   auditOverviewInput,
   cardDimensionValuesInput,
   certifyInput,
-  crystallizeInput,
   discoverInput,
   explainInput,
   queryInput,
@@ -40,7 +39,7 @@ export {
   upgradeTarget,
   type ArtifactRunResult,
   type CardResult,
-  type CrystallizeResult,
+  type CertifyResult,
   type KernelServiceOptions,
 } from "./inputs.ts";
 export type { KernelArtifactRecord, KernelRunRecord } from "./records.ts";

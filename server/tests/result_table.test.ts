@@ -58,7 +58,6 @@ function card(
     rows: rowsOf(cells),
     view_spec: { id: "v", title: "测试", space: "personal", metrics: [] },
     meta: { clock_points: points, suppressed_cell_count: 0, censored_counts: [] },
-    narrative: { caliber: {} },
     effective_watermarks: {},
     ...rest,
   } as unknown as CrystalBoxPayload;
@@ -91,12 +90,7 @@ test("a result without a usable comparison is projected as it stands", () => {
     "A,6,4,2,0.5",
   ]);
   const { comparison } = compared;
-  for (const unusable of [
-    { comparable: false },
-    { deltas: [] },
-    // A stored comparison that was cut would leave blanks that read as missing references.
-    { truncated: true },
-  ])
+  for (const unusable of [{ comparable: false }, { deltas: [] }])
     assert.deepEqual(
       lines({ ...compared, comparison: { ...comparison!, ...unusable } }),
       lines(plain),
@@ -360,7 +354,6 @@ test("a preview keeps every difference on its row and lists none apart", () => {
     assert.deepEqual([row.headcount__reference, row.headcount__delta], [1, i - 1], String(row.org));
   });
   assert.equal("deltas" in read.comparison!, false);
-  assert.equal("legacy_note" in read.comparison!, false);
   assert.deepEqual(
     [read.comparison!.reference_run_id, read.comparison!.reference_publication_version],
     ["run_ref", "2025-10-01"],
@@ -388,9 +381,4 @@ test("a preview keeps every difference on its row and lists none apart", () => {
     headcount__delta: null,
     headcount__pct_change: null,
   });
-  const legacy = { ...protectedRow.comparison!, truncated: true };
-  assert.match(
-    formatQueryForAgent({ ...protectedRow, comparison: legacy }).comparison!.legacy_note!,
-    /只保存了部分差值/,
-  );
 });

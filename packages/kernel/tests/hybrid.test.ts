@@ -5,7 +5,8 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildExploreGuide, INSTRUCTION_LAYER_HEADINGS } from "../src/engine/instructions.ts";
 import { compileHybridSteps, compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
-import { crystallize, diffUnits, summarizeDiff, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { derivedDiff } from "../src/engine/diff.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { CrystalBoxPayloadSchema, type CrystalBoxPayload } from "../src/protocol/card.ts";
 import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import {
@@ -32,8 +33,8 @@ import {
   offerFunnelUnit,
   orgHealthUnit,
   plain,
-  promotedRetentionDraft,
   retention18mUnit,
+  sealRetention,
   unit,
   VIEWERS,
   yearEndFulfillmentUnit,
@@ -478,19 +479,7 @@ function callerHybrid() {
 
 function sealedRegistry(): UnitRegistry {
   const registry = new UnitRegistry();
-  const sealed = crystallize(promotedRetentionDraft(), {
-    version: "1",
-    lift_params: [{ name: "promo_year", type: "year", title: "晋升年份", value: 2025 }],
-    validation: {
-      catalog: fx.catalog,
-      registry,
-      viewer: VIEWERS.all,
-      clock: { kind: "point", at: "2026-11" },
-      manifest: fx.manifest,
-    },
-  });
-  if (!sealed.ok) assert.fail(JSON.stringify(sealed.diagnostics));
-  registry.register(sealed.unit);
+  sealRetention(fx, registry);
   registry.register(ytdTurnoverUnit());
   return registry;
 }
@@ -817,17 +806,12 @@ describe("lossless round-trip with DuckDB parity", () => {
     await assertRoundTripParity(offerFunnelUnit(), VIEWERS.all, YEAR_RANGE);
   });
 
-  test("scenario 5: certified, derived, crystallized and called units", async () => {
+  test("scenario 5: certified, derived, sealed and called units", async () => {
     const registry = sealedRegistry();
     const certified = registry.resolve("ytd_voluntary_turnover_rate")!;
     await assertRoundTripParity(certified, VIEWERS.all, NOV, registry);
     const derived = promotedTurnover(certified);
-    const result = await assertRoundTripParity(derived, VIEWERS.all, NOV, registry);
-    assert.equal(result.narrative.trust_badge, "derived");
-    assert.match(
-      diffUnits(certified, derived, registry).summary,
-      /^基于官方指标「[^」]+」，新增限定条件/,
-    );
+    await assertRoundTripParity(derived, VIEWERS.all, NOV, registry);
     await assertRoundTripParity(
       registry.resolve("promoted_retention")!,
       VIEWERS.all,
@@ -957,12 +941,6 @@ describe("browser-safe protocol subpath", () => {
     const certified = registry.resolve("ytd_voluntary_turnover_rate")!;
     const derived = promotedTurnover(certified);
     const result = await execute(derived, VIEWERS.all, NOV, registry);
-    const diff = summarizeDiff(diffUnits(certified, derived, registry));
-    assert.equal(diff.changed, true);
-    assert.deepEqual(
-      diff.changes.map((c) => c.node_id),
-      ["promoted", "promoted_population"],
-    );
     const payload: CrystalBoxPayload = {
       view_spec: {
         id: "view_1",
@@ -981,8 +959,21 @@ describe("browser-safe protocol subpath", () => {
       columns: result.columns,
       rows: result.rows,
       meta: result.meta,
-      narrative: result.narrative,
-      diff,
+      reading: result.reading,
+      run_facts: result.run_facts,
+      diffs: [
+        {
+          use_id: "m_0",
+          unit_id: derived.id,
+          title: derived.title,
+          diff: derivedDiff(derived, {
+            catalog: fx.catalog,
+            manifest: fx.manifest,
+            viewer: VIEWERS.all,
+            registry,
+          })!,
+        },
+      ],
       hybrid_unit: formatHybridUnit(derived),
       params: {},
       param_defs: derived.params,
@@ -1022,7 +1013,7 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
   assert.ok(syntax?.startsWith(INSTRUCTION_LAYER_HEADINGS[0]));
   assert.match(
     syntax!,
-    /catalog.*unfold.*保留未改动步骤的 `id`.*query\({ recipe }\).*define_metric.*based_on.*Diff/,
+    /catalog\({ inspect: { metrics: \["<unit_id>"\] } }\).*保留 `call` 和未改动步骤的 `id`.*unfold.*query\({ recipe }\).*define_metric.*based_on.*Diff/,
   );
   for (const name of [
     "13 个可编写算子",

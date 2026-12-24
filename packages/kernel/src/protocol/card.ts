@@ -10,18 +10,14 @@ import {
 } from "./schema_primitives.ts";
 import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
 import { z } from "zod";
-import { HybridUnitSchema } from "./hybrid_shape.ts";
-import { DiffSummarySchema, type DiffSummary } from "./diff.ts";
+import { HybridUnitSchema, type CanonicalHybridUnit } from "./hybrid_shape.ts";
+import { MetricChangeSchema, type MetricChange } from "./diff.ts";
+import { DefinitionSchema, RunFactsSchema, type Definition, type RunFacts } from "./reading.ts";
 import { ClockSpecSchema, type ClockSpec } from "./clock.ts";
 import { type KernelOrgDirectoryView, KernelOrgDirectoryViewSchema } from "./org.ts";
 import type {
-  CaliberCard,
-  CaliberFormulaRef,
-  CaliberMetricItem,
-  CaliberStage,
   ExecutionMeta,
   KernelRow,
-  NarrativeReport,
   OutputColumn,
   PrivacyTier,
   ScalarType,
@@ -49,10 +45,12 @@ export interface CrystalBoxPayload {
    */
   overall_row?: KernelRow;
   meta: ExecutionMeta;
-  narrative: NarrativeReport;
-  diff?: DiffSummary;
+  reading: Definition;
+  run_facts: RunFacts;
+  /** Each derived metric shown against its official parent. */
+  diffs?: MetricChange[];
   comparison?: QueryComparison;
-  hybrid_unit: z.infer<typeof HybridUnitSchema>;
+  hybrid_unit: CanonicalHybridUnit;
   params: Record<string, unknown>;
   param_defs: ParamDef[];
   can_drilldown: boolean;
@@ -159,52 +157,6 @@ const ExecutionMetaSchema: z.ZodType<ExecutionMeta> = z.strictObject({
   suppressed_cell_count: z.number().int().min(0),
 });
 
-const CaliberFormulaRefSchema: z.ZodType<CaliberFormulaRef> = z.lazy(() =>
-  z.strictObject({
-    unit_id: z.string(),
-    version: z.string(),
-    title: z.string(),
-    status: trustBadge,
-    summary: z.string(),
-    source: z.string().optional(),
-    time_window: z.string().optional(),
-    org_context: z.string().optional(),
-    children: z.array(CaliberFormulaRefSchema).optional(),
-  }),
-);
-const CaliberMetricItemSchema: z.ZodType<CaliberMetricItem> = z.strictObject({
-  key: z.string(),
-  title: z.string(),
-  formula: z.string(),
-  source: z.string().optional(),
-  time_window: z.string().optional(),
-  org_context: z.string().optional(),
-  refs: z.array(CaliberFormulaRefSchema),
-});
-const CaliberStageSchema: z.ZodType<CaliberStage> = z.strictObject({
-  stage: z.string(),
-  detail: z.string(),
-});
-const CaliberCardSchema: z.ZodType<CaliberCard> = z.strictObject({
-  diff_highlight: z.string().optional(),
-  metrics: z.array(CaliberMetricItemSchema),
-  exploration_stages: z.array(CaliberStageSchema).min(2).max(4).optional(),
-  scope: z.array(z.string()),
-  filters: z.array(z.string()),
-  time_and_org: z.string(),
-  notices: z.array(z.string()),
-  watermarks: z.array(z.strictObject({ source: z.string(), through: z.string() })),
-});
-
-export const NarrativeReportSchema: z.ZodType<NarrativeReport> = z.strictObject({
-  title: z.string(),
-  trust_badge: trustBadge,
-  diff_from_certified: z.string().optional(),
-  effective_dates: stringRecord,
-  caliber: CaliberCardSchema,
-  steps: z.array(z.string()),
-});
-
 const QueryComparisonDeltaSchema = z.strictObject({
   key_values: z.record(z.string(), scalar),
   measure_key: z.string().min(1),
@@ -232,7 +184,7 @@ export const QueryComparisonSchema = z.strictObject({
   reference_clock: ClockSpecSchema.optional(),
   reference_row_count: z.number().int().nonnegative(),
   reference_publication_version: z.string().min(1).optional(),
-  diff: z.union([DiffSummarySchema, z.array(DiffSummarySchema)]).optional(),
+  diffs: z.array(MetricChangeSchema).optional(),
   deltas: z.array(QueryComparisonDeltaSchema),
   overall_delta: z.array(QueryComparisonDeltaSchema).optional(),
   suppressed_delta_count: z.number().int().nonnegative(),
@@ -243,8 +195,6 @@ export const QueryComparisonSchema = z.strictObject({
   ambiguous_key_count: z.number().int().positive().optional(),
   /** Values of matched rows without a number on both sides. */
   unpaired_value_count: z.number().int().positive().optional(),
-  /** Marks a stored comparison that holds only the first of its deltas. */
-  truncated: z.boolean().optional(),
   /** The `compare_to` slice of a `peer` comparison, kept so an edited card can be compared again. */
   slice: z.record(z.string(), z.unknown()).optional(),
 });
@@ -271,8 +221,9 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   rows: z.array(KernelRowSchema),
   overall_row: KernelRowSchema.optional(),
   meta: ExecutionMetaSchema,
-  narrative: NarrativeReportSchema,
-  diff: DiffSummarySchema.optional(),
+  reading: DefinitionSchema,
+  run_facts: RunFactsSchema,
+  diffs: z.array(MetricChangeSchema).optional(),
   comparison: QueryComparisonSchema.optional(),
   hybrid_unit: HybridUnitSchema,
   params: z.record(z.string(), z.unknown()),

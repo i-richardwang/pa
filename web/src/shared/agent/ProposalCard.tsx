@@ -1,37 +1,41 @@
-import type { AgentProposal } from "@pa/server/console-protocol";
+import {
+  type AgentProposal,
+  type EditableField,
+  type WriteChange,
+  writeHeadline,
+} from "@pa/server/console-protocol";
 import { CheckIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useDismissProposalMutation, useExecuteProposalMutation } from "#/queries";
-import { Badge, Button, Field, FieldLabel, Input, Textarea } from "#/ui/index";
+import { Badge, Button, Field, FieldLabel, Hint, Input, Textarea } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
+import { ProposalChange, wordingOf } from "./ProposalChange";
 
 const SETTLED = { executed: "已完成", dismissed: "已忽略", expired: "已失效" } as const;
 
-/** The words of a write its reader may still change; everything else is the agent's to redo. */
-const EDITABLE = [
-  { key: "title", label: "标题", maxLength: 200 },
-  { key: "description", label: "说明", maxLength: 1000 },
-] as const;
-type Wording = Partial<Record<(typeof EDITABLE)[number]["key"], string>>;
-
-const wordingOf = (input: Record<string, unknown>): Wording =>
-  Object.fromEntries(
-    EDITABLE.flatMap(({ key }) => {
-      const value = input[key];
-      return typeof value === "string" ? [[key, value]] : [];
-    }),
-  );
+const FIELDS: Record<EditableField, { label: string; maxLength: number }> = {
+  title: { label: "标题", maxLength: 200 },
+  description: { label: "说明", maxLength: 1000 },
+};
 
 /** What confirming does, in the word its button goes by. */
-function verbOf({ tool, input }: Pick<AgentProposal, "tool" | "input">): string {
-  if (input.action === "archive") return "归档";
-  if (tool === "board")
-    return input.action === "create" ? "新建看板" : input.action === "add_tile" ? "添加" : "冻结";
-  if (tool === "save_view") return "存为视图";
-  if (tool === "define_metric") return input.metric_id ? "保存修订" : "新建指标";
-  return tool === "certify_metric" ? "发布" : "确认";
+function verbOf(change: WriteChange): string {
+  switch (change.kind) {
+    case "metric.define":
+      return change.revised ? "保存修订" : "新建指标";
+    case "metric.certify":
+      return "发布";
+    case "view.save":
+      return "存为视图";
+    case "board.write":
+      return change.mode === "create" ? "新建看板" : "添加";
+    case "archive":
+      return "归档";
+    case "freeze":
+      return "冻结";
+  }
 }
 
 /** Where the outcome of an executed proposal can be seen. */
@@ -48,7 +52,10 @@ function proposalTarget({
   return metric ? { label: "打开指标", href: at("/studio?unit=", metric) } : undefined;
 }
 
-/** A write the agent asked for. Nothing happens until it is confirmed here, by its reader. */
+/**
+ * A write the agent asked for. Nothing happens until its reader confirms it here, and what they
+ * confirm is the change on show: one that has moved on since is refused and shown anew.
+ */
 export function ProposalCard({
   proposal,
   host,
@@ -56,29 +63,30 @@ export function ProposalCard({
   proposal: AgentProposal;
   host: BriefHost;
 }): ReactElement {
-  const { id, effect, title, preview, input, status, error_message } = proposal;
+  const { id, effect, change, changed, status, error_message, unavailable_reason } = proposal;
   const execute = useExecuteProposalMutation();
   const dismiss = useDismissProposalMutation();
-  const original = wordingOf(input);
-  const [edited, setEdited] = useState<Wording>({});
+  const [edited, setEdited] = useState<Partial<Record<EditableField, string>>>({});
   const [editing, setEditing] = useState(false);
 
   const destructive = effect === "destructive";
   const pending = status === "pending";
   const executing = execute.isPending || status === "executing";
   const busy = executing || dismiss.isPending;
-  const editable = pending && !destructive && Object.keys(original).length > 0;
-  const wording = { ...original, ...edited };
+  const editable = pending && change ? change.editable : [];
+  const original = change && wordingOf(change);
   const overrides = Object.fromEntries(
-    Object.entries(edited).filter(([key, value]) => value !== original[key as keyof Wording]),
+    editable.flatMap((field) => {
+      const text = edited[field];
+      return text === undefined || text === original?.[field] ? [] : [[field, text]];
+    }),
   );
-  const blank = editing && wording.title?.trim() === "";
-  const fields = editable && editing ? EDITABLE.filter(({ key }) => key in original) : [];
-  const shown = preview.filter((row) => !fields.some(({ label }) => label === row.label));
+  const blank = overrides.title?.trim() === "";
   const failure =
     errorText(execute.error ?? dismiss.error) ?? (pending ? error_message : undefined);
   const target = status === "executed" ? proposalTarget(proposal) : undefined;
   const settled = status === "pending" || status === "executing" ? undefined : SETTLED[status];
+  const title = change ? writeHeadline(change) : proposal.title;
 
   return (
     <section
@@ -105,32 +113,32 @@ export function ProposalCard({
           </Badge>
         )}
       </header>
-      {shown.length > 0 ? (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs leading-5">
-          {shown.map(({ label, value }) => (
-            <div className="contents" key={label}>
-              <dt className="text-secondary">{label}</dt>
-              <dd className="whitespace-pre-wrap break-words">{value}</dd>
-            </div>
-          ))}
-        </dl>
+      {pending && changed ? (
+        <Hint role="status">对象状态已更新，以下为最新将写入的内容。</Hint>
       ) : null}
-      {fields.map(({ key, label, maxLength }) => {
-        const text = {
-          disabled: busy,
-          maxLength,
-          onChange: ({ target }: { target: { value: string } }) =>
-            setEdited({ ...edited, [key]: target.value }),
-          value: wording[key],
-        };
-        return (
-          <Field key={key}>
-            <FieldLabel>{label}</FieldLabel>
-            {key === "title" ? <Input {...text} /> : <Textarea {...text} rows={2} />}
-          </Field>
-        );
-      })}
-      {failure ? (
+      {editing
+        ? editable.map((field) => {
+            const { label, maxLength } = FIELDS[field];
+            const text = {
+              disabled: busy,
+              maxLength,
+              onChange: ({ target }: { target: { value: string } }) =>
+                setEdited({ ...edited, [field]: target.value }),
+              value: edited[field] ?? original?.[field] ?? "",
+            };
+            return (
+              <Field key={field}>
+                <FieldLabel>{label}</FieldLabel>
+                {field === "title" ? <Input {...text} /> : <Textarea {...text} rows={2} />}
+              </Field>
+            );
+          })
+        : null}
+      {change && !settled ? <ProposalChange change={change} editing={editing} /> : null}
+      {pending && unavailable_reason ? (
+        <p className="text-secondary text-xs leading-5">暂时无法执行：{unavailable_reason}</p>
+      ) : null}
+      {failure && failure !== unavailable_reason ? (
         <p className="text-2xs text-negative" role="alert">
           {failure}
         </p>
@@ -148,7 +156,7 @@ export function ProposalCard({
         ) : null
       ) : (
         <footer className="flex flex-wrap items-center justify-end gap-2">
-          {editable ? (
+          {editable.length > 0 ? (
             <Button
               className="-ml-3 mr-auto md:-ml-2.5"
               disabled={busy}
@@ -172,18 +180,20 @@ export function ProposalCard({
             忽略
           </Button>
           <Button
-            disabled={busy || blank}
+            disabled={busy || blank || !change}
             loading={executing}
             onClick={() =>
+              change &&
               execute.mutate({
                 id,
+                expect_digest: change.digest,
                 ...(Object.keys(overrides).length > 0 && { overrides }),
               })
             }
             size="xs"
             variant={destructive ? "primary-destructive" : "primary"}
           >
-            {verbOf(proposal)}
+            {change ? verbOf(change) : "确认"}
           </Button>
         </footer>
       )}

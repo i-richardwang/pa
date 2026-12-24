@@ -1,15 +1,15 @@
 import {
   type AnalysisUnit,
+  type DefinedGraph,
   diagnostic,
   formatExpr,
   KernelError,
   safeSliceDimensions,
-  typeCheck,
   type UnitRegistry,
 } from "@pa/kernel";
 import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
 import type { RequestContext } from "./request_context.ts";
-import { policyForViewer, unitVisibleToViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
+import { checkStanding, policyForViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
 
 export function filterBySearch<T>(
   items: T[],
@@ -107,33 +107,50 @@ export function unknownReference(): never {
     ),
   ]);
 }
-export function readable(ctx: RequestContext, u: AnalysisUnit) {
-  return unitVisibleToViewer(
-    u,
+/** What checking a metric for the caller takes. */
+export type MetricReader = Pick<RequestContext, "pkg" | "policy" | "registry" | "analysisFor">;
+
+declare const READ: unique symbol;
+/**
+ * A metric whose definition its reader was admitted to. `readable` and `admitMetric` are the only
+ * ways to one, so what tells a definition, its recipe, its reading or how it differs from another,
+ * takes one and cannot be handed a definition nobody checked.
+ */
+export type ReadableUnit = AnalysisUnit & { readonly [READ]: true };
+
+const checkMetric = (ctx: MetricReader, unit: AnalysisUnit) =>
+  checkStanding(
+    unit,
     ctx.registry,
     ctx.pkg.catalog,
     ctx.policy,
     ctx.pkg.manifest,
     ctx.analysisFor(WHOLE_GRANT),
   );
+export const readable = (ctx: MetricReader, unit: AnalysisUnit): unit is ReadableUnit =>
+  checkMetric(ctx, unit).ok;
+
+/** A metric its reader was admitted to, with the graph that check left behind. */
+export interface AdmittedMetric {
+  unit: ReadableUnit;
+  graph: DefinedGraph;
 }
-export function checkMetric(
-  ctx: RequestContext,
-  unit: AnalysisUnit,
-  params: Record<string, unknown> = {},
-) {
-  return typeCheck({
-    unit,
-    catalog: ctx.pkg.catalog,
-    policy: ctx.policy,
-    registry: ctx.registry,
-    viewer: ctx.analysisFor(WHOLE_GRANT),
-    clock: { kind: "latest" },
-    manifest: ctx.pkg.manifest,
-    params,
-    require_aggregated: true,
-  });
+/** A metric with its checked graph; one the caller may not read is refused with the reason why. */
+export function admitMetric(ctx: MetricReader, unit: AnalysisUnit): AdmittedMetric {
+  const check = checkMetric(ctx, unit);
+  if (!check.ok) throw new KernelError(check.diagnostics);
+  return { unit: unit as ReadableUnit, graph: check.checked };
 }
+
+/** `metric` by another name, which has no part in who may read it or in what it computes. */
+export function renamed(
+  { unit: { title: _, description: __, ...unnamed }, graph }: AdmittedMetric,
+  wording: Pick<AnalysisUnit, "title" | "description">,
+): AdmittedMetric {
+  const unit = { ...unnamed, ...wording } as ReadableUnit;
+  return { unit, graph: { ...graph, unit } };
+}
+
 /** Archived personal metrics only replay through the saved views that already reference them. */
 export function rejectArchivedMetric(ctx: RequestContext, id: string) {
   if (ctx.archivedPersonal.has(id))
@@ -141,26 +158,33 @@ export function rejectArchivedMetric(ctx: RequestContext, id: string) {
       diagnostic(
         "REFERENCE_UNKNOWN",
         "",
-        `个人指标「${id}」已归档，不能用于新的查询、定义、认证或查看`,
+        `个人指标「${id}」已归档，不能用于新的查询、定义、发布或查看`,
         "请改用 catalog 中的在用指标，或以新的标识重新定义；已保存的视图仍可回放",
       ),
     ]);
 }
 /** A metric the caller may actively use: resolvable, readable and not archived. */
-export function requireMetric(ctx: RequestContext, id: string, version?: string) {
+export function usableMetric(
+  ctx: RequestContext,
+  id: string,
+  version?: string,
+): ReadableUnit | undefined {
+  const unit = ctx.archivedPersonal.has(id) ? undefined : ctx.registry.resolve(id, version);
+  return unit && readable(ctx, unit) ? unit : undefined;
+}
+/** The same, refused with the reason why it may not be used. */
+export function requireMetric(ctx: RequestContext, id: string, version?: string): ReadableUnit {
   rejectArchivedMetric(ctx, id);
-  const unit = ctx.registry.resolve(id, version);
-  if (!unit || !readable(ctx, unit)) unknownReference();
-  return unit;
+  return usableMetric(ctx, id, version) ?? unknownReference();
 }
 
-const certified = new WeakMap<UnitRegistry, Map<string, AnalysisUnit[]>>();
+const certified = new WeakMap<UnitRegistry, Map<string, ReadableUnit[]>>();
 /**
  * Certified units the context's publication admits for its caller. One registry is one publication,
  * one state of the unit table and one account, so an answer holds for that registry and the viewer
  * scope it was computed under.
  */
-export function visibleCertified(ctx: RequestContext): AnalysisUnit[] {
+export function visibleCertified(ctx: RequestContext): ReadableUnit[] {
   let byViewer = certified.get(ctx.registry);
   if (!byViewer) {
     byViewer = new Map();
@@ -176,10 +200,11 @@ export function visibleCertified(ctx: RequestContext): AnalysisUnit[] {
 }
 
 /** The caller's own metrics still in use. */
-export const visiblePersonal = (ctx: RequestContext): AnalysisUnit[] =>
+export const visiblePersonal = (ctx: RequestContext): ReadableUnit[] =>
   ctx.registry
     .listSpace("personal")
-    .filter((u) => !ctx.archivedPersonal.has(u.id) && readable(ctx, u));
+    .filter((u) => !ctx.archivedPersonal.has(u.id))
+    .filter((u) => readable(ctx, u));
 
 export const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   id: u.id,
@@ -190,5 +215,4 @@ export const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   ...(u.description && { description: u.description }),
   params: u.params,
   output: u.output,
-  node_ids: u.nodes.map((n) => ({ id: n.id, op: n.op, ...(n.label && { label: n.label }) })),
 });

@@ -1,7 +1,7 @@
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,7 +19,7 @@ import {
 import { HOST_NOTE, questionText } from "../src/agent/context.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import { KernelService } from "../src/kernel/service.ts";
+import type { KernelService } from "../src/kernel/service.ts";
 import {
   createKernelToolSurface,
   type KernelTool,
@@ -50,6 +50,7 @@ import {
 } from "./agent_fixture.ts";
 import {
   CATALOG,
+  migrationsThrough,
   personName,
   PRINCIPALS,
   withKernel,
@@ -445,7 +446,7 @@ test("card payloads reach neither the model, the event stream nor the conversati
           async execute(...args) {
             const outcome = await tool.execute(...args);
             db.prepare(
-              "UPDATE kernel_run SET payload_json = json_set(payload_json, '$.narrative.marker', ?)",
+              "UPDATE kernel_run SET values_json = json_set(values_json, '$.run_facts.marker', ?)",
             ).run(MARKER);
             return outcome;
           },
@@ -522,23 +523,6 @@ test("a session continued under a wider grant asks for that grant from then on",
     // A question alone is as much its session's as an answer is.
     const orphan = sessionOf(await converse(agent, allOrgs, { message: "未完成的全公司问题" }));
     assert.equal(await lockedFor(analystA, orphan), true);
-
-    // An older turn that recorded a viewer of its own still answers for it.
-    const legacy = sessionOf(
-      await converse(agentFor(service, db, scripted([() => [say("旧")]]).provider), analystA, {
-        message: "旧会话",
-      }),
-    );
-    for (const viewer of [
-      JSON.stringify((await service.cards.agentContext(allOrgs)).viewer),
-      "null",
-    ]) {
-      db.prepare("UPDATE kernel_agent_turn SET viewer_json = ? WHERE session_id = ?").run(
-        viewer,
-        legacy,
-      );
-      assert.equal(await lockedFor(analystA, legacy), true);
-    }
   }));
 
 test("a card handoff reaches the model as its identifiers only", () =>
@@ -955,14 +939,13 @@ test("cards a turn references outlive run GC and vintage changes while session l
     assert.ok(revoked?.locked);
   }));
 
-test("0015 turns in-place comparisons and agent card snapshots into immutable runs a reopened session still serves", () =>
+test("0015 turns in-place comparisons and agent card snapshots into immutable runs", () =>
   withKernel(async ({ service, db, dir }) => {
     const { provider } = scripted([
       () => [call("query", { ...QUERY, compare_to: "mom" })],
       () => [say("完成")],
     ]);
     const events = await converse(agentFor(service, db, provider), admin, { message: "环比" });
-    const session_id = sessionOf(events);
     const cardId = ofType(events, "card_ref")[0]!.run_id;
     const card = await service.cards.getCrystalPayload(admin, cardId);
     const referenceId = card.comparison!.reference_run_id!;
@@ -977,19 +960,9 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
     const [reference] = rows("SELECT * FROM kernel_run WHERE id = ?", referenceId);
     assert.ok(base && reference);
 
-    const legacyMigrations = join(dir, "migrations_0014");
-    await cp(
-      fileURLToPath(new URL("../src/storage/migrations/", import.meta.url)),
-      legacyMigrations,
-      {
-        recursive: true,
-        filter: (path) => !/\/00(1[5-9]|[2-9]\d)_/.test(path),
-      },
-    );
     const legacy = await openSqlite(":memory:");
-    let upgraded: KernelService | undefined;
     try {
-      await migrateDatabase(legacy, legacyMigrations);
+      await migrateDatabase(legacy, await migrationsThrough(dir, 14));
       const insert = (table: string, row: Stored) =>
         legacy
           .prepare(
@@ -998,26 +971,27 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
               .join(",")})`,
           )
           .run(...Object.values(row));
-      for (const row of rows("SELECT * FROM kernel_agent_session"))
-        insert("kernel_agent_session", row);
+      for (const { grant_json, ...row } of rows("SELECT * FROM kernel_agent_session"))
+        insert("kernel_agent_session", { ...row, viewer_json: grant_json! });
       for (const row of rows(
-        "SELECT id, session_id, role, content, viewer_json, '[]' AS context_turn_ids_json, tool_summary, created_at FROM kernel_agent_turn",
+        "SELECT id, session_id, role, content, '{}' AS viewer_json, '[]' AS context_turn_ids_json, tool_summary, created_at FROM kernel_agent_turn",
       ))
         insert("kernel_agent_turn", {
           ...row,
           run_ids_json: JSON.stringify(row.role === "assistant" ? [cardId] : []),
         });
       const turn = rows("SELECT id FROM kernel_agent_turn WHERE role = 'assistant'")[0]!.id;
-      // Before 0015 a comparison was written into the run it belonged to, under the run's own id.
-      const { content_key: _, format_version: __, recipe_json: ___, ...run } = base;
-      const compared: typeof base = {
-        ...run,
-        mode: "compose",
-        id: cardId,
-        payload_json: JSON.stringify(card),
+      // Before 0015 a run kept the whole card, and a comparison was written into the run it belonged
+      // to, under the run's own id.
+      const asCard = (run: Stored, payload: typeof card): Stored => {
+        const { content_key: _, format_version: __, recipe_json: ___, ...kept } = run;
+        const { values_json: ____, ...rest } = kept;
+        const { trust_badge } = payload;
+        return { ...rest, mode: "compose", trust_badge, payload_json: JSON.stringify(payload) };
       };
+      const compared = { ...asCard(base, card), id: cardId };
       insert("kernel_run", compared);
-      const snapshot = (run: typeof compared, position: number) =>
+      const snapshot = (run: Stored, position: number) =>
         insert("kernel_agent_card", {
           turn_id: turn,
           run_id: run.id,
@@ -1034,9 +1008,9 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
         });
       snapshot(compared, 0);
       // The reference run was already reclaimed: only its card snapshot survives.
-      snapshot(reference, 1);
+      snapshot(asCard(reference, await service.cards.getCrystalPayload(admin, referenceId)), 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19, 20, 21, 22]);
+      assert.deepEqual(await migrateDatabase(legacy, await migrationsThrough(dir, 15)), [15]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);
@@ -1063,38 +1037,19 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
         migrated("SELECT name FROM sqlite_master WHERE name = 'kernel_agent_card'").length,
         0,
       );
-
-      legacy.prepare("UPDATE kernel_run SET expires_at = '2000-01-01T00:00:00.000Z'").run();
-      new KernelStore(legacy).purgeExpiredRuns();
-      upgraded = await KernelService.open({
-        db: legacy,
-        packageDir: join(dir, "package"),
-        dataDir: join(dir, "data"),
-      });
-      const restored = await upgraded.cards.getCrystalPayload(admin, cardId);
-      assert.deepEqual(restored, card);
-      const reopened = await agentFor(upgraded, legacy, provider).getSession(admin, session_id);
-      assert.deepEqual(
-        reopened?.turns.at(-1)?.cards?.map((c) => c.run_id),
-        [cardId],
-      );
-      assert.equal(
-        (await upgraded.queries.exportCsv(admin, { run_id: cardId })).row_count,
-        card.rows.length,
-      );
-      const rerun = await upgraded.queries.rerunCard(admin, { run_id: cardId, compare_to: "mom" });
-      assert.ok(rerun.ok);
-      assert.deepEqual(rerun.payload.comparison?.deltas, card.comparison?.deltas);
     } finally {
-      upgraded?.close();
       legacy.close();
     }
   }));
 
 test("提问中提及的对象按目录写出名称，业务术语也不例外，目录里没有的不提", () => {
-  const directory = {
-    metrics: [{ id: "headcount", title: "在职人数" }],
-    terms: [{ id: "term_1", name: "编制" }],
+  const visible = {
+    directory: {
+      metrics: [{ id: "headcount", title: "在职人数" }],
+      terms: [{ id: "term_1", name: "编制" }],
+    },
+    metricAt: (id: string, version: string) =>
+      id === "headcount" && version === "1" ? { title: "在册人数" } : undefined,
   };
   const mentions = [
     { kind: "metric", id: "headcount" },
@@ -1102,10 +1057,23 @@ test("提问中提及的对象按目录写出名称，业务术语也不例外�
     { kind: "term", id: "term_2" },
   ] as const;
   assert.equal(
-    questionText("问题", directory, { mentions }, [], undefined),
+    questionText("问题", visible, { mentions }, [], undefined),
     "问题\n\n用户在提问中提及：指标「在职人数」（metric_id=headcount）、业务术语「编制」（term_id=term_1）",
   );
-  assert.equal(questionText("问题", directory, { board_id: "b1" }, [], undefined), "问题");
+  assert.equal(questionText("问题", visible, { board_id: "b1" }, [], undefined), "问题");
+  // An earlier version goes by the title it had, and only where the caller may use it.
+  const page = { unit_id: "headcount", unit_version: "1" };
+  const versions = ["1", "9"].map(
+    (version) => ({ kind: "metric", id: "headcount", version }) as const,
+  );
+  assert.equal(
+    questionText("问题", visible, { ...page, mentions: versions }, [], undefined),
+    [
+      "问题\n",
+      "用户当前页面：指标「在册人数」（metric_id=headcount，version=1）",
+      "用户在提问中提及：指标「在册人数」（metric_id=headcount，version=1）",
+    ].join("\n"),
+  );
 });
 
 test("a turn cancelled between tool calls runs no further tool", () =>

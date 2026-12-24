@@ -1,6 +1,7 @@
 import { isValidIsoDate, ISO_DATE_RE, ISO_MONTH_RE } from "../protocol/schema_primitives.ts";
 import { IDENT_RE, type ParamDef } from "../protocol/schema_primitives.ts";
 import {
+  exprColumns,
   instantiateCall,
   nodeInputs,
   primaryInput,
@@ -15,90 +16,110 @@ import {
 import { classifyTimeExpr, paramValueToDate, watermarkDate, type TimeBinding } from "./temporal.ts";
 import { diagnostic, KernelError, own, type KernelDiagnostic } from "../protocol/types.ts";
 
-export interface CallOrigin {
-  call_id: string;
+/** The unit a `call` resolved to, with what the call passes it. */
+export interface CalledUnit {
   unit_id: string;
   version: string;
   title: string;
   status: AnalysisUnit["status"];
+  /** The declared one, or the only measure it answers with. */
   primary_measure?: string;
   args: CallNode["args"];
   params: AnalysisUnit["params"];
 }
 
+/** Where an inlined node was written: its step in the called unit, and the calls leading there. */
+export interface CallOrigin {
+  unit_id: string;
+  version: string;
+  call_path: string[];
+  authored_step: string;
+}
+
 /** A node of the call-inlined graph; a `call` node remains as an alias of its callee output. */
-interface LinkedNode {
+export interface LinkedNode {
   node: GraphNode;
   origin?: CallOrigin;
   alias_of?: string;
-  callee?: CallOrigin;
+  callee?: CalledUnit;
 }
 
 const MAX_CALL_DEPTH = 8;
 
-/** Inlines every `call` in dependency order. */
+/** Inlines every `call` in dependency order, or with `opened` only those of these linked ids. */
 export function linkCalls(
   unit: AnalysisUnit,
   registry: UnitResolver,
   diags: KernelDiagnostic[],
-  stack: string[] = [unit.id],
-  origin?: CallOrigin,
+  opened?: ReadonlySet<string>,
 ): LinkedNode[] | undefined {
-  const { order, diagnostics } = topoSort(unit);
-  diags.push(...diagnostics);
-  if (diagnostics.length) return undefined;
-  const out: LinkedNode[] = [];
-  for (const node of order) {
-    if (node.op !== "call") {
-      out.push({ node, origin });
-      continue;
-    }
-    const callee = registry.resolve(node.unit_id, node.version);
-    const fail = (code: "REFERENCE_UNKNOWN" | "GRAPH_INVALID", message: string, hint: string) =>
-      diags.push(diagnostic(code, node.id, message, hint));
-    if (!callee) {
-      const version = node.version ? ` v${node.version}` : "";
-      fail(
-        "REFERENCE_UNKNOWN",
-        `被调用单元「${node.unit_id}${version}」不存在`,
-        "请先在注册表中登记该单元",
+  return link(unit, [unit.id], new Map());
+
+  function link(
+    unit: AnalysisUnit,
+    stack: string[],
+    origins: Map<string, CallOrigin>,
+  ): LinkedNode[] | undefined {
+    const { order, diagnostics } = topoSort(unit);
+    diags.push(...diagnostics);
+    if (diagnostics.length) return undefined;
+    const out: LinkedNode[] = [];
+    for (const node of order) {
+      const origin = origins.get(node.id);
+      const linked = { node, ...(origin && { origin }) };
+      if (node.op !== "call" || (opened && !opened.has(node.id))) {
+        out.push(linked);
+        continue;
+      }
+      const callee = registry.resolve(node.unit_id, node.version);
+      const fail = (code: "REFERENCE_UNKNOWN" | "GRAPH_INVALID", message: string, hint: string) =>
+        diags.push(diagnostic(code, node.id, message, hint));
+      if (!callee) {
+        const version = node.version ? ` v${node.version}` : "";
+        fail(
+          "REFERENCE_UNKNOWN",
+          `被调用单元「${node.unit_id}${version}」不存在`,
+          "请先在注册表中登记该单元",
+        );
+        return undefined;
+      }
+      if (stack.includes(callee.id) || stack.length >= MAX_CALL_DEPTH) {
+        fail(
+          "GRAPH_INVALID",
+          `调用链「${[...stack, callee.id].join(" → ")}」成环或过深`,
+          "移除循环调用",
+        );
+        return undefined;
+      }
+      const outputId = `${node.id}__${callee.output}`;
+      const inst = instantiateCall(node, callee, outputId);
+      diags.push(...inst.diagnostics);
+      if (inst.diagnostics.length) return undefined;
+      const { id: unit_id, version, title, status, params } = callee;
+      const call_path = [...(origin?.call_path ?? []), origin?.authored_step ?? node.id];
+      const inner = link(
+        { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
+        [...stack, callee.id],
+        // `instantiateCall` keeps the callee's node order.
+        new Map(
+          callee.nodes.map((n, i) => [
+            inst.nodes[i]!.id,
+            { unit_id, version, call_path, authored_step: n.id },
+          ]),
+        ),
       );
-      return undefined;
+      if (!inner) return undefined;
+      const primary_measure = primaryMeasureOf(callee, inner, outputId);
+      const called = { unit_id, version, title, status, primary_measure, args: node.args, params };
+      out.push(...inner, { ...linked, alias_of: outputId, callee: called });
     }
-    if (stack.includes(callee.id) || stack.length >= MAX_CALL_DEPTH) {
-      fail(
-        "GRAPH_INVALID",
-        `调用链「${[...stack, callee.id].join(" → ")}」成环或过深`,
-        "移除循环调用",
-      );
-      return undefined;
-    }
-    const outputId = `${node.id}__${callee.output}`;
-    const inst = instantiateCall(node, callee, outputId);
-    diags.push(...inst.diagnostics);
-    if (inst.diagnostics.length) return undefined;
-    const { id: unit_id, version, title, status } = callee;
-    const called = {
-      call_id: node.id,
-      unit_id,
-      version,
-      title,
-      status,
-      args: node.args,
-      params: callee.params,
-      primary_measure: callee.primary_measure,
-    };
-    const inner = linkCalls(
-      { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
-      registry,
-      diags,
-      [...stack, callee.id],
-      called,
-    );
-    if (!inner) return undefined;
-    out.push(...inner, { node, origin, alias_of: outputId, callee: called });
+    return out;
   }
-  return out;
+}
+
+export interface ExpandedNode {
+  node: GraphNode;
+  origin?: CallOrigin;
 }
 
 /**
@@ -108,17 +129,80 @@ export function linkCalls(
 export function expandCalls(
   unit: AnalysisUnit,
   registry: UnitResolver,
-  diags: KernelDiagnostic[],
-): GraphNode[] | undefined {
-  const linked = linkCalls(unit, registry, diags);
-  if (!linked) return undefined;
+  opened?: ReadonlySet<string>,
+): ExpandedNode[] {
+  const diags: KernelDiagnostic[] = [];
+  const linked = linkCalls(unit, registry, diags, opened);
+  if (!linked) throw new KernelError(diags);
   const callOf = new Map(linked.flatMap((f) => (f.alias_of ? [[f.alias_of, f.node.id]] : [])));
   const final = (id: string): string => {
     let cursor = id;
     while (callOf.has(cursor)) cursor = callOf.get(cursor)!;
     return cursor;
   };
-  return linked.filter((f) => !f.alias_of).map((f) => renameNodeRefs(f.node, final));
+  return linked
+    .filter((f) => !f.alias_of)
+    .map(({ node, origin }) => ({
+      node: renameNodeRefs(node, final),
+      ...(origin && { origin }),
+    }));
+}
+
+/** Columns of each node that hold an aggregated value, by node id. */
+function measureColumnsOf(linked: readonly LinkedNode[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const { node, alias_of } of linked) {
+    const of = (id: string) => out.get(id) ?? new Set<string>();
+    const measured = new Set<string>();
+    const pass = (id: string) => {
+      for (const name of of(id)) measured.add(name);
+    };
+    if (alias_of) pass(alias_of);
+    switch (node.op) {
+      case "aggregate":
+      case "survey_summarize":
+        for (const name of Object.keys(node.measures)) measured.add(name);
+        break;
+      case "derive":
+        pass(node.input);
+        for (const [name, { expr }] of Object.entries(node.columns))
+          if (exprColumns(expr).some((c) => of(node.input).has(c))) measured.add(name);
+        break;
+      case "window":
+        pass(node.input);
+        for (const [name, { column }] of Object.entries(node.functions))
+          if (column && of(node.input).has(column)) measured.add(name);
+        break;
+      case "select":
+        for (const { column, as } of node.columns)
+          if (of(node.input).has(column)) measured.add(as ?? column);
+        break;
+      case "join":
+        pass(node.left);
+        if (node.join_type === "semi" || node.join_type === "anti") break;
+        for (const name of of(node.right)) {
+          const key =
+            !node.right_prefix && node.on.some((p) => p.left === name && p.right === name);
+          if (!key) measured.add(`${node.right_prefix ?? ""}${name}`);
+        }
+        break;
+      default:
+        for (const input of nodeInputs(node)) pass(input);
+    }
+    out.set(node.id, measured);
+  }
+  return out;
+}
+
+/** The measure a unit answers with: the one it declares, or the only one its output holds. */
+export function primaryMeasureOf(
+  unit: Pick<AnalysisUnit, "primary_measure">,
+  linked: readonly LinkedNode[],
+  output: string,
+): string | undefined {
+  if (unit.primary_measure) return unit.primary_measure;
+  const measures = [...(measureColumnsOf(linked).get(output) ?? [])];
+  return measures.length === 1 ? measures[0] : undefined;
 }
 
 /** The catalog source whose watermark anchors the observation clock: the output's root read. */
@@ -195,7 +279,8 @@ export function latestWatermark(
   return own(watermarks, primary && tied.includes(primary) ? primary : tied[0]!);
 }
 
-interface ResolvedParams {
+export interface ResolvedParams {
+  /** A parameter a definition leaves open is absent here, and stands for itself wherever it is read. */
   values: Record<string, unknown>;
   /** Time params as inclusive end / start dates for time evaluation. */
   ends: Record<string, string>;
@@ -208,16 +293,21 @@ export function isTimeParam(def: ParamDef): boolean {
   return TIME_PARAM_TYPES.has(def.type);
 }
 
+/**
+ * Binds `defs` to the values provided, then to their defaults. Without `provided` this is a
+ * definition rather than a run: a parameter that has no default stays open, and a list of
+ * dimensions among them is empty.
+ */
 export function resolveParams(
   defs: ParamDef[],
-  provided: Record<string, unknown>,
+  provided: Record<string, unknown> | undefined,
   diags: KernelDiagnostic[],
 ): ResolvedParams {
   const out: ResolvedParams = { values: {}, ends: {}, starts: {} };
   const invalid = (message: string, hint: string) =>
     diags.push(diagnostic("PARAM_INVALID", "", message, hint));
   const known = new Set(defs.map((d) => d.name));
-  for (const name of Object.keys(provided))
+  for (const name of Object.keys(provided ?? {}))
     if (!known.has(name))
       diags.push(
         diagnostic(
@@ -228,10 +318,12 @@ export function resolveParams(
         ),
       );
   for (const def of defs) {
-    const value = own(provided, def.name) ?? def.default;
-    if (value === undefined)
+    const given = own(provided ?? {}, def.name) ?? def.default;
+    const value = given ?? (!provided && def.type === "dimensions" ? [] : undefined);
+    if (value === undefined) {
+      if (!provided) continue;
       invalid(`参数「${def.title}」缺少取值且无默认值`, `请传入「${def.name}」`);
-    else if (!paramValueValid(def, value))
+    } else if (!paramValueValid(def, value))
       invalid(`参数「${def.title}」的取值与类型 ${def.type} 不符`, "请按参数类型传值");
     else {
       out.values[def.name] = value;

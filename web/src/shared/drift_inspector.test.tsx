@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { DiffSummary, QueryComparison } from "@pa/kernel/protocol";
+import type { MetricChange, QueryComparison } from "@pa/kernel/protocol";
 import type { ArtifactDrift } from "@pa/server/console-protocol";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DriftInspector } from "./DriftInspector";
+import { cityDiff } from "../../tests/definitions";
 
 const drift = {
   logic: { status: "current", resolved_version: "1", latest_version: "1" },
@@ -66,22 +67,28 @@ test("只出现在一个版本里的分组如实说明，两个版本齐全时�
   expect(html({})).not.toContain("未计算差值");
 });
 
-test("口径变化逐条列出，不带差异行首的符号，也不重复所属关联的步骤", () => {
-  const change = (description: string, group_with?: string) => ({ description, group_with });
-  const html = renderToStaticMarkup(
-    <DriftInspector
-      comparison={{ comparable: true, deltas: [] } as unknown as QueryComparison}
-      diff={
-        {
-          changed: true,
-          summary: "一句话摘要",
-          changes: [change("~ 修改分组维度：整体 → 「部门」"), change("+ 读取名单", "joined")],
-        } as unknown as DiffSummary
-      }
-      drift={drift}
-    />,
-  );
-  expect(html).toContain("<li>修改分组维度：整体 → 「部门」</li>");
-  expect(html).not.toContain("读取名单");
-  expect(html).not.toContain("一句话摘要");
+test("口径变化按指标逐步展开配方改动，没有变化时不设这一节", () => {
+  const change = (title: string): MetricChange => ({
+    use_id: title,
+    unit_id: "headcount",
+    title,
+    diff: cityDiff(
+      { id: "headcount", version: "1", title },
+      { id: "headcount", version: "2", title },
+      "北京",
+    ),
+  });
+  const html = (diffs?: MetricChange[]) =>
+    renderToStaticMarkup(
+      <DriftInspector
+        comparison={{ comparable: true, deltas: [], diffs } as unknown as QueryComparison}
+        drift={drift}
+      />,
+    );
+  const changed = html([change("在职人数"), change("离职人数")]);
+  expect(changed).toContain("口径变化");
+  expect(changed.split("city = &#x27;北京&#x27;")).toHaveLength(3);
+  expect(changed).toContain("离职人数");
+  expect(changed).toContain("2 步未变");
+  expect(html()).not.toContain("口径变化");
 });

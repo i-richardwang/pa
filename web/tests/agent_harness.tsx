@@ -17,6 +17,7 @@ import type {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { AgentTurnRequest } from "../src/lib/agent_stream";
+import { UNTOLD } from "./definitions";
 import { installHappyDom } from "./happy_dom";
 
 /** A small table: two organizations, a count and a rate. */
@@ -63,19 +64,13 @@ export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): 
       censored_counts: [],
       suppressed_cell_count: 0,
     },
-    narrative: {
-      title,
-      trust_badge: "certified",
-      caliber: {
-        metrics: [],
-        scope: [],
-        filters: [],
-        time_and_org: "",
-        notices: [],
-        watermarks: [],
-      },
-      effective_dates: {},
-      steps: [],
+    reading: UNTOLD,
+    run_facts: {
+      bound_params: {},
+      clock_points: ["2026-11"],
+      watermarks: [],
+      view_filters: [],
+      gates: [],
     },
     hybrid_unit: {
       id: "headcount",

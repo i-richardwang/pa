@@ -1,11 +1,11 @@
 import type {
+  AlignedComparison,
   AnalysisUnit,
   AttributionPayload,
   ClockSpec,
   CrystalBoxPayload,
   KernelDiagnostic,
   SuppressionContract,
-  TrustBadge,
   ViewerContext,
   ViewSpec,
 } from "@pa/kernel";
@@ -28,24 +28,43 @@ export interface QuarantinedUnit {
   diagnostics: KernelDiagnostic[];
 }
 
+/**
+ * What a run computed, which never changes. What it means is no part of it: a definition, a recipe
+ * or a difference tells of other metrics too, and who may read those changes. `projectCard` tells
+ * that each time the run is read.
+ */
+export type RunValues = Pick<
+  CrystalBoxPayload,
+  | "columns"
+  | "rows"
+  | "overall_row"
+  | "meta"
+  | "run_facts"
+  | "effective_watermarks"
+  | "can_drilldown"
+  | "drilldown_dimensions"
+>;
+/** What setting two runs against each other found; `diffs` is told like the rest of a card. */
+export type StoredComparison = Omit<AlignedComparison, "diffs">;
+
 export interface KernelRunRecord {
   /** Card handle: the run itself, or the comparison record that shows it against a reference. */
   id: string;
   /** The immutable aggregate run behind the card. */
   run_id: string;
-  /** The run a comparison card is measured against. */
-  reference_run_id?: string;
+  /** Of a comparison card, and measured against the run it names. */
+  comparison?: StoredComparison;
   view_spec: ViewSpec;
   user_id: string;
-  trust_badge: TrustBadge;
+  /** The composed view, whose `status` is the trust of the run as a whole. */
   unit: AnalysisUnit;
   /** The metric behind the view when nobody named it; no unit table holds it. */
   recipe?: AnalysisUnit;
   clock: ClockSpec;
   params: Record<string, unknown>;
   publication_version: string;
-  payload: CrystalBoxPayload;
-  /** The caller's grant the payload took: narrowed by the view, and to the capabilities it used. */
+  values: RunValues;
+  /** The caller's grant the values took: narrowed by the view, and to the capabilities it used. */
   viewer: ViewerContext;
   governance: RunGovernanceSnapshot;
   created_at: string;
@@ -57,8 +76,10 @@ export interface AttributionMember {
   dimension: string | null;
   run_id: string;
 }
+/** What an attribution found; the card it explains names it when it is read. */
+export type AttributionFindings = Omit<AttributionPayload, "run_id" | "title" | "trust_badge">;
 export interface AttributionRecord {
-  payload: AttributionPayload;
+  findings: AttributionFindings;
   members: AttributionMember[];
 }
 

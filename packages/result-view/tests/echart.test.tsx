@@ -269,7 +269,7 @@ test("未满期与隐藏的单元格由卡片统一说明，图上不重复", ()
     { censored: ["2026-03"] },
   );
   const html = renderHtml(<ViewChartCanvas chart={governed} />);
-  expect(html).not.toContain("观察窗未满");
+  expect(html).not.toContain("观察期未满");
   expect(html).not.toContain("已隐藏");
 });
 

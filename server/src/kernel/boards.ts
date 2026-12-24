@@ -40,6 +40,14 @@ import {
 import type { KernelArtifactRecord } from "./records.ts";
 import type { KernelService } from "./service.ts";
 import { hasDrift } from "./views.ts";
+import { lockedDraft, type ViewDraft } from "./view_service.ts";
+import {
+  commitWrite,
+  type Guard,
+  planWrite,
+  type Wording,
+  type WriteRequest,
+} from "./write_plan.ts";
 
 const MAX_TILES = 100;
 const MAX_TEXT = 30_000;
@@ -198,6 +206,16 @@ export interface KernelBoardServiceOptions {
   now?: () => Date;
 }
 
+/** A board to freeze as it was read, with each live view it shows once. */
+type Freezable = ReturnType<KernelBoardService["freezable"]>;
+/** The locked copy of one of its views, and the card that proves it runs. */
+interface LockedView {
+  artifact_id: string;
+  wording: Wording;
+  view: ViewDraft;
+  card: OpenCard;
+}
+
 /** One artifact's upgrade on one board, run and authorized before any pin moves. */
 type PreparedUpgrade = Awaited<ReturnType<KernelService["queries"]["runUpgraded"]>> & {
   /** The tiles of the board that move to the upgraded artifact. */
@@ -206,6 +224,12 @@ type PreparedUpgrade = Awaited<ReturnType<KernelService["queries"]["runUpgraded"
   upgradedId?: string;
 };
 
+/** Refuses a board of more tiles than one may hold. */
+export function requireRoom(tiles: number): void {
+  if (tiles > MAX_TILES) throw kernelErrors.validation(`看板最多容纳 ${MAX_TILES} 个瓦片`);
+}
+
+const BOARD_MOVED = "看板刚在别处改过，请用最新内容再试一次";
 const UNAVAILABLE_TILE = "这个视图已归档，或你没有查看权限";
 
 function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boolean {
@@ -485,7 +509,7 @@ export class KernelBoardService {
           principal.userId,
           input.revision ?? board.revision,
         );
-      if (!updated) throw kernelErrors.conflict("看板刚在别处改过，请用最新内容再试一次");
+      if (!updated) throw kernelErrors.conflict(BOARD_MOVED);
       if (tiles) {
         this.db.prepare("DELETE FROM kernel_board_tile WHERE board_id = ?").run(board.id);
         this.writeTiles(board.id, tiles, known, at);
@@ -505,8 +529,7 @@ export class KernelBoardService {
             ({ position: _, created_at: __, ...tile }) => tile,
           )
         : [];
-    if (tiles.length + additions.length > MAX_TILES)
-      throw kernelErrors.validation(`看板最多容纳 ${MAX_TILES} 个瓦片`);
+    requireRoom(tiles.length + additions.length);
     if (additions.some((t) => t.kind === "markdown" && t.markdown_text.length > MAX_TEXT))
       throw kernelErrors.validation(`一段文字最多 ${MAX_TEXT} 字，请拆开后再放入看板`);
     for (const { size, ...tile } of additions)
@@ -531,7 +554,7 @@ export class KernelBoardService {
     return this.kernel.audit.audited(principal, envelope, entry, async () => {
       const { artifact, size, board } = pinRunInput.parse(rawInput);
       const { kind: _, ...target } = board;
-      const save = await this.kernel.views.prepareSave(principal, artifact);
+      const { save } = await this.kernel.views.prepareSave(principal, artifact);
       const { boardId, audit } = this.kernel.work.atomic(() => {
         const saved = save();
         const tile: NewTile = { kind: "artifact", artifact_id: saved.value.id, size };
@@ -544,22 +567,48 @@ export class KernelBoardService {
     });
   }
 
-  async archive(
+  /** The caller's own board leaving every list, for its readers too. */
+  archival(principal: Principal, boardId: string): WriteRequest<BoardView> {
+    return {
+      entry: { action: "board_archive", target_id: boardId },
+      plan: async () => {
+        const { id, revision, title } = this.owned(principal, boardId);
+        const base = { target_kind: "board", target_id: id } as const;
+        return planWrite({
+          kind: "archive",
+          effect: "destructive",
+          base,
+          guards: [this.revisionGuard(principal, { id, revision })],
+          wording: { title },
+          editable: [],
+          describe: () => ({
+            ...base,
+            target_title: title,
+            consequences: [
+              "从列表中消失，共享成员也打不开，且无法在控制台恢复。",
+              "其中的视图不受影响。",
+            ],
+          }),
+          store: ({ target_id }) => {
+            const at = this.now().toISOString();
+            this.db
+              .prepare(
+                "UPDATE kernel_board SET revision=revision+1,archived_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+              )
+              .run(at, at, target_id, principal.userId);
+            return { value: () => this.get(principal, target_id) };
+          },
+        });
+      },
+    };
+  }
+
+  archive(
     principal: Principal,
     boardId: string,
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
-    const entry = { action: "board_archive", target_id: boardId };
-    return this.kernel.audit.audited(principal, envelope, entry, async () => {
-      const board = this.owned(principal, boardId, { allowArchived: true });
-      const at = this.now().toISOString();
-      this.db
-        .prepare(
-          "UPDATE kernel_board SET revision=revision+1,archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ? AND owner_id = ?",
-        )
-        .run(at, at, board.id, principal.userId);
-      return { value: await this.get(principal, board.id) };
-    });
+    return commitWrite(this.kernel, principal, envelope, this.archival(principal, boardId));
   }
 
   /**
@@ -567,11 +616,41 @@ export class KernelBoardService {
    * artifact owned by the board owner and repointed only on this board, so shared or cross-board
    * live artifacts stay untouched.
    */
+  freezing(principal: Principal, boardId: string): WriteRequest<BoardView> {
+    return {
+      entry: { action: "board_freeze", target_id: boardId },
+      plan: async (envelope) => {
+        const source = this.freezable(principal, boardId);
+        const { id, revision, title } = source.board;
+        const live = source.artifacts.filter((a) => !isArtifactFullyLocked(a));
+        const locked = await this.lock(principal, source, live, envelope);
+        return planWrite({
+          kind: "freeze",
+          effect: "mutate",
+          base: { board_id: id, views: locked.map(({ card: _, ...view }) => view) },
+          guards: [
+            this.revisionGuard(principal, { id, revision }),
+            ...source.artifacts.map((a) => this.kernel.views.artifactGuard(principal, a)),
+          ],
+          wording: { title },
+          editable: [],
+          describe: () => ({
+            board_id: id,
+            board_title: title,
+            consequences: ["口径、数据和时点都不再变化，且无法改回经营看板。"],
+          }),
+          store: ({ views }) => {
+            const frozen = views.map((view, i) => ({ ...view, card: locked[i]!.card }));
+            const report = this.freeze(principal, source, frozen);
+            return { value: () => this.get(principal, report) };
+          },
+        });
+      },
+    };
+  }
+
   freezeAsReport(principal: Principal, boardId: string, envelope: ExecutionEnvelope = {}) {
-    const entry = { action: "board_freeze", target_id: boardId };
-    return this.kernel.audit.audited(principal, envelope, entry, async () => ({
-      value: await this.freeze(principal, boardId, envelope),
-    }));
+    return commitWrite(this.kernel, principal, envelope, this.freezing(principal, boardId));
   }
   cloneFreeze(
     principal: Principal,
@@ -582,45 +661,71 @@ export class KernelBoardService {
     const entry = { action: "board_clone_freeze", target_id: boardId };
     return this.kernel.audit.audited(principal, envelope, entry, async () => {
       const clone = z.strictObject({ title: title.optional() }).parse(input);
-      const report = await this.freeze(principal, boardId, envelope, clone);
-      return { value: report, audit: { target_id: report.id } };
+      const source = this.freezable(principal, boardId);
+      if (source.board.preset !== "dashboard")
+        throw kernelErrors.validation("只能从经营看板另存定稿汇报");
+      const locked = await this.lock(principal, source, source.artifacts, envelope);
+      const report = this.freeze(principal, source, locked, clone);
+      return { value: await this.get(principal, report), audit: { target_id: report } };
     });
   }
-  private async freeze(
-    principal: Principal,
-    boardId: string,
-    envelope: ExecutionEnvelope,
-    clone?: { title?: string },
-  ): Promise<BoardView> {
+  /** The caller's board with the live views it shows, each once; one it lost blocks a freeze. */
+  private freezable(principal: Principal, boardId: string) {
     const board = this.owned(principal, boardId);
     const tiles = this.tilesOf([board.id]).get(board.id) ?? [];
-    if (clone && board.preset !== "dashboard")
-      throw kernelErrors.validation("只能从经营看板另存定稿汇报");
-    const target = clone ? randomUUID() : board.id;
-    const budgeted = this.kernel.gate.budgeted(envelope);
-    const copies = new Map<string, { artifact: KernelArtifactRecord; card: OpenCard }>();
-    for (const tile of tiles) {
-      if (tile.kind !== "artifact") continue;
-      const artifact = this.kernel.views.findArtifact(principal, tile.artifact_id);
+    const artifacts = [...new Set(artifactIds(tiles))].map((id) => {
+      const artifact = this.kernel.views.findArtifact(principal, id);
       if (!artifact || artifact.archived_at)
         throw kernelErrors.conflict("看板包含已归档或无权访问的视图，请移除后再定稿");
-      if ((!clone && isArtifactFullyLocked(artifact)) || copies.has(artifact.id)) continue;
+      return artifact;
+    });
+    return { board, tiles, artifacts };
+  }
+
+  /**
+   * Resolves the locked copy of each of `artifacts`: its logic, its data and its points in time as
+   * the view shows them now. One that cannot run now leaves nothing to lock and refuses the whole.
+   */
+  private async lock(
+    principal: Principal,
+    { board }: Freezable,
+    artifacts: readonly KernelArtifactRecord[],
+    envelope: ExecutionEnvelope,
+  ): Promise<LockedView[]> {
+    const budgeted = this.kernel.gate.budgeted(envelope);
+    const locked: LockedView[] = [];
+    for (const { id: artifact_id, title, description } of artifacts) {
       const { run_id } = ranCard(
-        await this.kernel.queries.runArtifactCard(
-          principal,
-          { artifact_id: artifact.id },
-          {},
-          budgeted,
-        ),
-        `卡片「${artifact.title}」无法在当前权限与治理策略下运行，无法定稿`,
+        await this.kernel.queries.runArtifactCard(principal, { artifact_id }, {}, budgeted),
+        `卡片「${title}」无法在当前权限与治理策略下运行，无法定稿`,
       );
-      copies.set(artifact.id, { artifact, card: await this.kernel.cards.open(principal, run_id) });
+      const card = await this.kernel.cards.open(principal, run_id);
+      const wording = { title, ...(description && { description }) };
+      locked.push({ artifact_id, wording, view: lockedDraft(card, board.visibility), card });
     }
+    return locked;
+  }
+
+  /**
+   * Stores the locked copies in place of what `source` shows, unless any of it changed since;
+   * returns the id of the report.
+   */
+  private freeze(
+    principal: Principal,
+    { board, tiles, artifacts }: Freezable,
+    locked: readonly LockedView[],
+    clone?: { title?: string },
+  ): string {
+    const target = clone ? randomUUID() : board.id;
     const at = this.now().toISOString();
     this.kernel.work.atomic(() => {
-      const liveBoard = this.owned(principal, boardId);
-      if (liveBoard.revision !== board.revision)
-        throw kernelErrors.conflict("看板刚在别处改过，请用最新内容再试一次");
+      const liveBoard = this.owned(principal, board.id);
+      if (liveBoard.revision !== board.revision) throw kernelErrors.conflict(BOARD_MOVED);
+      for (const artifact of artifacts) {
+        const current = this.kernel.views.findArtifact(principal, artifact.id);
+        if (!current || current.archived_at || !sameArtifactPins(current, artifact))
+          throw kernelErrors.conflict("看板里的视图刚在别处改过，请用最新内容再试一次");
+      }
 
       if (clone) {
         this.db
@@ -643,20 +748,13 @@ export class KernelBoardService {
           at,
         );
       }
-      for (const { artifact, card } of copies.values()) {
-        const currentArtifact = this.kernel.views.findArtifact(principal, artifact.id);
-        if (
-          !currentArtifact ||
-          currentArtifact.archived_at ||
-          !sameArtifactPins(currentArtifact, artifact)
-        )
-          throw kernelErrors.conflict("看板里的视图刚在别处改过，请用最新内容再试一次");
-        const frozen = this.kernel.views.freezeCopy(principal, artifact, card, board);
+      for (const { artifact_id, wording, view, card } of locked) {
+        const frozen = this.kernel.views.insertDraft(principal, card, view, wording);
         this.db
           .prepare(
             "UPDATE kernel_board_tile SET artifact_id = ? WHERE board_id = ? AND kind = 'artifact' AND artifact_id = ?",
           )
-          .run(frozen.id, target, artifact.id);
+          .run(frozen.id, target, artifact_id);
       }
       const finalTiles = this.tilesOf([target]).get(target) ?? [];
       for (const tile of finalTiles) {
@@ -672,7 +770,7 @@ export class KernelBoardService {
           )
           .run(at, board.id, principal.userId);
     });
-    return this.get(principal, target);
+    return target;
   }
 
   /**
@@ -840,7 +938,7 @@ export class KernelBoardService {
           "UPDATE kernel_board SET revision=revision+1,updated_at=? WHERE id=? AND owner_id=? AND revision=? RETURNING id",
         )
         .get(this.now().toISOString(), board.id, principal.userId, board.revision);
-      if (!row) throw kernelErrors.conflict("看板刚在别处改过，请用最新内容再试一次");
+      if (!row) throw kernelErrors.conflict(BOARD_MOVED);
       for (const change of changes) this.applyUpgrade(principal, board.id, change);
     });
   }
@@ -925,15 +1023,19 @@ export class KernelBoardService {
     return toBoard(row);
   }
 
-  private owned(
+  /** The caller's own board as it was last changed; refuses one that is archived by then. */
+  revisionGuard(
     principal: Principal,
-    boardId: string,
-    { allowArchived = false } = {},
-  ): BoardRecord {
+    { id, revision }: Pick<BoardRecord, "id" | "revision">,
+  ): Guard<number> {
+    return { planned: revision, now: () => this.owned(principal, id).revision };
+  }
+
+  private owned(principal: Principal, boardId: string): BoardRecord {
     const board = this.readable(principal, boardId);
     if (board.owner_id !== principal.userId)
       throw kernelErrors.forbidden("只有看板所有者可以修改该看板");
-    if (board.archived_at && !allowArchived) throw kernelErrors.conflict("看板已归档，无法修改");
+    if (board.archived_at) throw kernelErrors.conflict("看板已归档，无法修改");
     return board;
   }
 

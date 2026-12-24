@@ -79,10 +79,12 @@ steps:
         title: 入职 90 天流失率
         numerator:
           op: count_distinct
+          title: 入职 90 天内离职的人数
           column: employee_id
           where: "left_within_90d = 1"
         denominator:
           op: count_distinct
+          title: 入职已满 90 天的人数
           column: employee_id
 output: summary
 assertions:

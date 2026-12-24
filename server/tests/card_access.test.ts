@@ -139,7 +139,10 @@ test("a shared view replayed on a pinned publication opens and copies with units
     const next = await service.metrics.defineMetric(admin, {
       metric_id: metric.metric_id,
       title: "正式员工",
-      steps: [{ id: "ref", op: "call", unit_id: "headcount_total" }],
+      steps: [
+        { id: "ref", op: "call", unit_id: "headcount_total" },
+        { id: "some", op: "filter", from: "ref", where: "headcount > 0" },
+      ],
     });
     assert.ok(next.ok, JSON.stringify(next));
 

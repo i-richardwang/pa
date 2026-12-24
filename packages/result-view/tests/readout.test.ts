@@ -80,7 +80,7 @@ test("读数区分缺失、保护与未满期，并仅允许真实取值下钻",
   assert.deepEqual(row.point, { row: 7, column: "count" });
   assert.equal(readoutModel(chart, 1).rows[0]?.value, "—");
   assert.equal(readoutModel(chart, 1).rows[0]?.point, undefined);
-  assert.match(readoutModel(chart, 2).header, /未满期/);
+  assert.match(readoutModel(chart, 2).header, /未满观察期/);
   assert.equal(readoutModel(chart, 2).rows[0]?.value, "已隐藏");
   assert.equal(readoutModel(chart, 2).rows[0]?.point, undefined);
 });

@@ -1,8 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { resolve } from "node:path";
-import type { OfficialViewSummary } from "@pa/server/console-protocol";
+import type { Definition } from "@pa/kernel/protocol";
+import type {
+  CertificationEvidence,
+  CertificationSource,
+  MetricInspection,
+  OfficialViewSummary,
+} from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import { cityDiff, countOf, ratioOf } from "../../../tests/definitions";
 import { installHappyDom } from "../../../tests/happy_dom";
 import type { AgentCopilot } from "#/shared/agent/copilot_context";
 import type { AssetPage, UnitsNavigation } from "./units_model";
@@ -12,7 +19,7 @@ const TITLES: Record<string, string> = {
   leavers: "离职人数",
   turnover: "离职率",
 };
-const UPSTREAM: Record<string, string[]> = { turnover: ["headcount", "leavers"] };
+const CALLS: Record<string, string[]> = { turnover: ["headcount", "leavers"] };
 const VIEW = {
   id: "org_health",
   title: "组织健康度",
@@ -25,65 +32,117 @@ const VIEW = {
 } as OfficialViewSummary;
 
 const ORG_HEALTH: AssetPage = { kind: "view", id: VIEW.id, title: VIEW.title };
-const TURNOVER: AssetPage = { kind: "metric", id: "turnover", title: "离职率" };
+const TURNOVER: AssetPage = { kind: "metric", id: "turnover", version: "1", title: "离职率" };
 
-const inspect = (id: string) => ({
-  metric: { id, version: "1", title: TITLES[id], params: [], node_ids: [] },
-  caliber: {
-    headline: TITLES[id],
-    metrics: [
-      {
-        key: id,
-        title: TITLES[id],
-        formula: UPSTREAM[id]?.map((ref) => `「${TITLES[ref]}」`).join(" ÷ ") ?? "员工人数",
-        refs: (UPSTREAM[id] ?? []).map((ref) => ({
-          unit_id: ref,
-          title: TITLES[ref],
-          summary: "员工人数",
+const readingOf = (id: string): Definition =>
+  CALLS[id]
+    ? ratioOf(
+        TITLES[id]!,
+        CALLS[id].map((unit_id) => ({
+          unit_id,
+          title: TITLES[unit_id]!,
+          reading: readingOf(unit_id),
         })),
-      },
-    ],
-    scope: ["全公司"],
-    filters: [],
-    time_and_org: "观察时点 2026-11",
-    notices: ["样本不足时隐藏"],
-    watermarks: [{ source: "人员月快照", through: "2026-11" }],
+      )
+    : countOf(TITLES[id]!, "人员月快照");
+
+/** What a test says of a metric beyond the plain official one. */
+let extra: Partial<MetricInspection> = {};
+const inspect = (id: string, version = "1"): MetricInspection => ({
+  metric: {
+    id,
+    version,
+    title: TITLES[id]!,
+    params: [],
+    output: "base",
+    status: "certified",
+    space: "certified",
   },
-  assertions: [],
-  changes: [],
+  reading: readingOf(id),
+  recipe: {
+    id,
+    title: TITLES[id]!,
+    version: "1",
+    status: "certified",
+    space: "certified",
+    params: [],
+    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+    output: "base",
+  },
   sources: ["staff"],
-  upstream: (UPSTREAM[id] ?? []).map((unit_id) => ({
+  calls: (CALLS[id] ?? []).map((unit_id) => ({
     unit_id,
-    title: TITLES[unit_id],
+    version: "1",
+    title: TITLES[unit_id]!,
     sources: ["staff"],
   })),
-  downstream: Object.keys(UPSTREAM)
-    .filter((metric) => UPSTREAM[metric]!.includes(id))
-    .map((metric) => ({ id: metric, title: TITLES[metric] })),
+  downstream: Object.keys(CALLS)
+    .filter((metric) => CALLS[metric]!.includes(id))
+    .map((metric) => ({
+      id: metric,
+      version: "1",
+      title: TITLES[metric]!,
+      params: [],
+      output: "base",
+    })),
   official_views: [],
   boards: [],
+  ...extra,
 });
 
 describe("字典详情抽屉", () => {
   const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   let original: Record<string, unknown>;
+  let originalSession: Record<string, unknown>;
+  let role: "admin" | "viewer" = "viewer";
+  let record: CertificationSource;
+  /** Every version of a metric that was opened, in order. */
+  let inspected: [string, string | undefined][] = [];
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
   let AssetSheet: typeof import("./AssetSheet").AssetSheet;
   let agent: typeof import("#/shared/agent/copilot_context");
   let copilot: AgentCopilot;
+  /** What the pages asked to be opened elsewhere: the action, then what it was given. */
+  let left: unknown[][] = [];
+  const navigation = {
+    runUnit: (...given: unknown[]) => left.push(["runUnit", ...given]),
+    forkUnit: (...given: unknown[]) => left.push(["forkUnit", ...given]),
+  } as unknown as UnitsNavigation;
 
   beforeAll(async () => {
     original = { ...(await import(studioFnPath)) };
     mock.module(studioFnPath, () => ({
       ...original,
       listOfficialViewsFn: async () => [VIEW],
-      inspectMetricFn: async ({ data }: { data: { unit_id: string } }) => inspect(data.unit_id),
+      inspectMetricFn: async ({ data }: { data: { unit_id: string; version?: string } }) => {
+        inspected.push([data.unit_id, data.version]);
+        return inspect(data.unit_id, data.version);
+      },
       listCertifiedUnitsFn: async () =>
-        Object.entries(TITLES).map(([id, title]) => ({ id, title })),
-      listSourcesFn: async () => ({
-        sources: [{ id: "staff", title: "人员月快照", columns: [], dimensions: [] }],
+        Object.entries(TITLES).map(([id, title]) => ({ id, title, version: "1" })),
+      getOrgDirectoryFn: async () => ({
+        organizations: ["Org A"],
+        departments: [{ department_id: "d1", department_name: "销售部" }],
       }),
+      listSourcesFn: async () => ({
+        sources: [
+          {
+            id: "staff",
+            title: "人员月快照",
+            watermark: "2026-11",
+            columns: [],
+            dimensions: [],
+          },
+        ],
+      }),
+      getCertificationRecordFn: async () => record,
+    }));
+    originalSession = { ...(await import(sessionFnPath)) };
+    mock.module(sessionFnPath, () => ({
+      ...originalSession,
+      getSessionFn: async () => ({ principal: { role } }),
     }));
     teardown = installHappyDom();
     rtl = await import("@testing-library/react/pure");
@@ -91,10 +150,17 @@ describe("字典详情抽屉", () => {
     agent = await import("#/shared/agent/copilot_context");
   });
 
-  afterEach(() => rtl.cleanup());
+  afterEach(() => {
+    rtl.cleanup();
+    extra = {};
+    inspected = [];
+    left = [];
+    role = "viewer";
+  });
 
   afterAll(async () => {
     mock.module(studioFnPath, () => original);
+    mock.module(sessionFnPath, () => originalSession);
     await teardown();
   });
 
@@ -102,7 +168,7 @@ describe("字典详情抽屉", () => {
     copilot = agent.useAgentCopilot();
     const [open, setOpen] = useState(true);
     return open ? (
-      <AssetSheet close={() => setOpen(false)} navigation={{} as UnitsNavigation} root={root} />
+      <AssetSheet close={() => setOpen(false)} navigation={navigation} root={root} />
     ) : null;
   }
   async function openDetails(root: AssetPage) {
@@ -178,9 +244,31 @@ describe("字典详情抽屉", () => {
     expect(gone.page.getByText("找不到这项内容")).toBeTruthy();
   });
 
+  test("沿引用打开的是所引用的那个版本；不是最新版时写明，数据按最新版查看", async () => {
+    extra = { derived_from: { id: "headcount", version: "0", title: "在职人数" } };
+    const { page, graph, click } = await openDetails({
+      kind: "metric",
+      id: "leavers",
+      version: "1",
+      title: "离职人数",
+    });
+    expect(page.queryByText(/^历史版本/)).toBeNull();
+    expect(page.getByRole("button", { name: "查看数据" })).toBeTruthy();
+    await click(rtl.within(page.getByText(/^基于/)).getByRole("button", { name: "在职人数" }));
+    expect(page.getByText("历史版本 v0")).toBeTruthy();
+    expect(page.getByRole("button", { name: "查看最新版数据" })).toBeTruthy();
+    await click(graph().getByRole("button", { name: "离职率" }));
+    expect(inspected).toEqual([
+      ["leavers", "1"],
+      ["headcount", "0"],
+      ["turnover", "1"],
+    ]);
+  });
+
   test("公式里引用的指标可以直接打开", async () => {
-    const { page, heading, click } = await openDetails(TURNOVER);
-    const formula = page.getByText("计算方式").closest("section")!;
+    const { heading, click } = await openDetails(TURNOVER);
+    const formula = document.querySelector<HTMLElement>("[data-formula]")!;
+    expect(formula.textContent).toBe("在职人数 ÷ 离职人数");
     await click(rtl.within(formula).getByRole("button", { name: "在职人数" }));
     expect(heading()).toBe("在职人数");
   });
@@ -209,10 +297,112 @@ describe("字典详情抽屉", () => {
       expect(copilot.page).toMatchObject({ label: "指标「离职人数」", unit_id: "leavers" });
       await ask(details);
       expect(copilot.open).toBe(true);
-      expect(copilot.mentions).toEqual([{ kind: "metric", id: "leavers", title: "离职人数" }]);
+      expect(copilot.mentions).toEqual([
+        { kind: "metric", id: "leavers", version: "1", title: "离职人数" },
+      ]);
       expect(details.page.queryByRole("dialog")).toBeNull();
       expect(copilot.page).toBeUndefined();
       rtl.cleanup();
     }
+  });
+
+  test("在历史版本页上提问与派生都针对所看的版本；查看数据写明是最新版", async () => {
+    const old: AssetPage = { kind: "metric", id: "headcount", version: "0", title: "在职人数" };
+    const { page, click } = await openDetails(old);
+    expect(copilot.page).toEqual({
+      label: "指标「在职人数」历史版本 v0",
+      unit_id: "headcount",
+      unit_version: "0",
+    });
+    await click(page.getByRole("button", { name: "查看最新版数据" }));
+    await click(page.getByRole("button", { name: "更多操作" }));
+    await click(page.getByRole("menuitem", { name: "派生新指标" }));
+    expect(left).toEqual([
+      ["runUnit", "headcount"],
+      ["forkUnit", "headcount", "0"],
+    ]);
+    await click(page.getByRole("button", { name: "向 AI 提问" }));
+    expect(copilot.mentions).toEqual([old]);
+  });
+
+  test("派生指标写明来源并能翻到原指标，与原指标的差异单列一节，上下游只画计算依赖", async () => {
+    extra = {
+      derived_from: { id: "headcount", version: "1", title: "在职人数" },
+      diff: cityDiff(
+        { id: "headcount", version: "1", title: "在职人数" },
+        { id: "leavers", version: "1", title: "离职人数" },
+        "上海",
+      ),
+    };
+    const { page, graph, heading, click } = await openDetails({
+      kind: "metric",
+      id: "leavers",
+      title: "离职人数",
+    });
+    const section = page.getByText("与原指标的差异").closest("section")!;
+    await click(rtl.within(section).getByRole("button", { name: /^配方改动/ }));
+    expect(section.textContent).toContain("city = '上海'");
+    expect(graph().queryByRole("button", { name: "在职人数" })).toBeNull();
+    const origin = page.getByText(/^基于/);
+    expect(origin.textContent).toBe("基于「在职人数」派生");
+    await click(rtl.within(origin).getByRole("button", { name: "在职人数" }));
+    expect(heading()).toBe("在职人数");
+  });
+
+  test("页面不列校验用例与技术步骤，计算定义按需展开", async () => {
+    const { page, click } = await openDetails(TURNOVER);
+    const text = page.getByRole("dialog").textContent!;
+    expect(text).not.toMatch(/校验用例|技术步骤/);
+    expect(text).toContain("截至2026年11月");
+    expect(document.querySelector("[data-step]")).toBeNull();
+    await click(page.getByRole("button", { name: "计算定义" }));
+    expect(document.querySelector("[data-step=base]")).toBeTruthy();
+  });
+
+  test("只有管理员能从官方指标的菜单查看认证记录，随语义包发布与没有留下记录的版本各自说明", async () => {
+    const menu = async (page: Awaited<ReturnType<typeof openDetails>>) => {
+      await page.click(page.page.getByRole("button", { name: "更多操作" }));
+      return page.page.queryByRole("menuitem", { name: "查看认证记录" });
+    };
+    expect(await menu(await openDetails(TURNOVER))).toBeNull();
+    rtl.cleanup();
+
+    role = "admin";
+    const opened = async (source: CertificationSource) => {
+      record = source;
+      const details = await openDetails(TURNOVER);
+      await details.click((await menu(details))!);
+      const { textContent } = details.page.getByRole("dialog", { name: "认证记录" });
+      rtl.cleanup();
+      return textContent!;
+    };
+    expect(await opened({ source: "package" })).toContain("该指标随语义包发布并由包回归套件校验");
+    expect(await opened({ source: "certified" })).toContain("该版本未保存认证记录");
+
+    const figure: CertificationEvidence["figure"] = {
+      clock: { kind: "point", at: "2026-11" },
+      params: {},
+      column: "value",
+      org_scope: { kind: "scoped", organizations: ["Org A"], department_ids: ["d1"] },
+    };
+    const text = await opened({
+      source: "certified",
+      record: {
+        unit_id: "turnover",
+        unit_version: "1",
+        logic_digest: "digest",
+        certified_by: "user_internal_id",
+        certified_at: "2026-12-01T00:00:00Z",
+        publication_version: "v1",
+        org_scope: figure.org_scope,
+        evidence: [
+          { basis: "attested", figure, expect: 0.04, decimals: 3 },
+          { basis: "snapshot", figure, value: 0.042137051 },
+        ],
+      },
+    });
+    expect(text).toContain("离职率4.0%外部核对，精确到 1 位小数2026年11月 · Org A、销售部");
+    expect(text).toContain("离职率4.2137051%回归快照2026年11月 · Org A、销售部");
+    expect(text).not.toContain("user_internal_id");
   });
 });

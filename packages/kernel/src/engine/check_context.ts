@@ -1,7 +1,7 @@
 import type { Catalog, Publication, SourceSpec } from "./catalog.ts";
 import type { GraphNode, AnalysisUnit, UnitResolver } from "./ir.ts";
 import type { ParamDef } from "../protocol/schema_primitives.ts";
-import type { CallOrigin } from "./linker.ts";
+import type { CalledUnit, CallOrigin } from "./linker.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import type { AggregateSuppression, UnionFlag, WindowFlag } from "./suppression.ts";
 import type { ClockPoint } from "./temporal.ts";
@@ -73,33 +73,47 @@ export interface NodeCheck {
 }
 
 export interface CheckedNode extends NodeCheck {
+  /** The node as linked: `node` has its `dimensions` parameters spelled out, this one names them. */
+  linked: GraphNode;
   /** Who the node's rows stand for and where their columns were read. */
   population: PopulationCohort[];
   /** Set on callee nodes inlined for a `call`; the call node itself aliases `alias_of`. */
   origin?: CallOrigin;
   alias_of?: string;
-  callee?: CallOrigin;
+  callee?: CalledUnit;
 }
 
-export interface CheckedGraph {
+interface TypedGraph {
+  /** With its `primary_measure` filled in where the output has only one measure. */
   unit: AnalysisUnit;
   catalog: Catalog;
   viewer: ViewerContext;
-  manifest: Publication;
   nodes: CheckedNode[];
   output: CheckedNode;
-  clock: { spec: ClockSpec; points: ClockPoint[]; vectorized: boolean; anchor_source?: string };
+  /** Values bound so far; in a definition a parameter without a default has none. */
   params: Record<string, unknown>;
   param_defs: ParamDef[];
   output_columns: OutputColumn[];
+}
+
+/** A unit found sound as it is written, before any run binds its parameters. It cannot execute. */
+export interface DefinedGraph extends TypedGraph {
+  phase: "definition";
+}
+
+/** A unit with every parameter bound and its clock resolved: what the compiler and a run accept. */
+export interface CheckedGraph extends TypedGraph {
+  phase: "run";
+  manifest: Publication;
+  clock: { spec: ClockSpec; points: ClockPoint[]; vectorized: boolean; anchor_source?: string };
   effective_watermarks: Record<string, string>;
   /** Every k-anonymity threshold the graph enforces; a cached result is valid only under it. */
   suppression: SuppressionContract;
 }
 
-export type CheckResult =
-  | { ok: true; checked: CheckedGraph }
-  | { ok: false; diagnostics: KernelDiagnostic[] };
+type Checked<Graph> = { ok: true; checked: Graph } | { ok: false; diagnostics: KernelDiagnostic[] };
+export type CheckResult = Checked<CheckedGraph>;
+export type DefinitionResult = Checked<DefinedGraph>;
 
 export interface CheckInput {
   unit: AnalysisUnit;
@@ -115,3 +129,7 @@ export interface CheckInput {
   /** Reject entity-layer outputs even without k-anonymity. */
   require_aggregated?: boolean;
 }
+
+/** `clock` places reads that follow it, by default at the latest publication. */
+export type DefinitionInput = Omit<CheckInput, "clock" | "params"> &
+  Partial<Pick<CheckInput, "clock">>;

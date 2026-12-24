@@ -1,4 +1,4 @@
-import { periodText } from "@pa/kernel/protocol";
+import { periodText, spanText } from "@pa/kernel/protocol";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 
@@ -47,4 +47,29 @@ export function protectionRule(
     ...(source.k_anonymity ? [`少于 ${source.k_anonymity} 人隐藏`] : []),
   ];
   return rules.join("，") || null;
+}
+
+/** The last day of a clock point, by which points of different grains compare. */
+function lastDay(point: string): string {
+  const [year = "", part = "", day] = point.split("-");
+  if (day) return point;
+  const month = part.startsWith("Q") ? Number(part.slice(1)) * 3 : Number(part || 12);
+  return new Date(Date.UTC(Number(year), month, 0)).toISOString().slice(0, 10);
+}
+
+/**
+ * How far the data reaches: one point where every source has got to the same day, in whatever
+ * grain it says so, and otherwise the earliest and the latest, since no single one is true of all.
+ */
+export function watermarkSpan(
+  watermarks: Readonly<Record<string, string>>,
+): { text: string; uneven: boolean } | undefined {
+  const reached = Object.values(watermarks)
+    .map((point) => ({ point, day: lastDay(point) }))
+    .sort((a, b) => a.day.localeCompare(b.day) || a.point.length - b.point.length);
+  const [earliest, latest] = [reached[0], reached.at(-1)];
+  if (!earliest || !latest) return undefined;
+  return earliest.day === latest.day
+    ? { text: periodText(earliest.point), uneven: false }
+    : { text: spanText(earliest.point, latest.point), uneven: true };
 }

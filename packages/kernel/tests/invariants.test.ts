@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
-import { crystallize, diffUnits, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { diffDefinitions } from "../src/engine/diff.ts";
+import { unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
 import { defineCatalog, type Catalog, type PublicationManifest } from "../src/engine/catalog.ts";
 import {
   executeUnit,
@@ -13,12 +14,13 @@ import {
 import { extractPolicy, policyMeet } from "../src/engine/policy.ts";
 import { governs } from "../src/engine/source_read.ts";
 import { KernelError, type DiagnosticCode } from "../src/protocol/types.ts";
+import { formatGovernanceGate } from "../src/protocol/reading.ts";
 import { logicDigest } from "../src/engine/digest.ts";
 import { parseExpr } from "../src/engine/expr_parser.ts";
 import { parsePolicy, type GovernancePolicy } from "../src/engine/policy_validate.ts";
 import { resolveClockPin } from "../src/engine/temporal.ts";
 import { suppressionSubsumes } from "../src/engine/check_aggregate.ts";
-import { typeCheck } from "../src/engine/type_checker.ts";
+import { checkDefinition, typeCheck } from "../src/engine/type_checker.ts";
 import type { AnalysisUnit, GraphNode } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import type { SuppressionContract, ViewerContext } from "../src/engine/types.ts";
@@ -29,6 +31,7 @@ import {
   plain,
   promotedRetentionDraft,
   retention18mUnit,
+  sealRetention,
   VIEWERS,
 } from "./fixture.ts";
 
@@ -91,6 +94,16 @@ function rejects(unit: AnalysisUnit, code: DiagnosticCode, env: Env = {}) {
   );
 }
 
+function diffOf(base: AnalysisUnit, head: AnalysisUnit, registry: UnitRegistry) {
+  const [before, after] = [base, head].map((unit) => {
+    const { catalog, manifest } = fx;
+    const r = checkDefinition({ unit, catalog, manifest, registry, viewer: VIEWERS.all });
+    assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
+    return r.checked;
+  });
+  return diffDefinitions(before!, after!, registry);
+}
+
 /** Rejects with `code` and nothing else, so the regression pins the intended axiom. */
 function rejectsOnly(unit: AnalysisUnit, code: DiagnosticCode, env: Env = {}) {
   const r = check(unit, env);
@@ -123,40 +136,10 @@ function sealRetentionV2(registry: UnitRegistry): AnalysisUnit {
     op: "aggregate",
     input: "joined",
     group_by: [],
-    measures: { promoted: { op: "count_distinct", column: "employee_id" } },
+    measures: { promoted: { op: "count_distinct", column: "employee_id", title: "晋升人数" } },
   };
-  const sealed = crystallize(
-    { ...v1, nodes: [...v1.nodes.filter((n) => n.id !== "agg"), agg] },
-    {
-      version: "2",
-      lift_params: [{ name: "promo_year", type: "year", title: "晋升年份", value: 2025 }],
-      validation: {
-        catalog: fx.catalog,
-        registry,
-        viewer: VIEWERS.all,
-        clock: NOV,
-        manifest: fx.manifest,
-      },
-    },
-  );
-  assert.ok(sealed.ok, JSON.stringify(!sealed.ok && sealed.diagnostics));
-  return registry.register(sealed.unit);
-}
-
-function sealRetention(registry: UnitRegistry): AnalysisUnit {
-  const sealed = crystallize(promotedRetentionDraft(), {
-    version: "1",
-    lift_params: [{ name: "promo_year", type: "year", title: "晋升年份", value: 2025 }],
-    validation: {
-      catalog: fx.catalog,
-      registry,
-      viewer: VIEWERS.all,
-      clock: NOV,
-      manifest: fx.manifest,
-    },
-  });
-  assert.ok(sealed.ok, JSON.stringify(!sealed.ok && sealed.diagnostics));
-  return registry.register(sealed.unit);
+  const nodes = [...v1.nodes.filter((n) => n.id !== "agg"), agg];
+  return sealRetention(fx, registry, { ...v1, nodes }, "2");
 }
 
 describe("1 · type-compiler soundness", () => {
@@ -700,7 +683,7 @@ describe("2 · equivalence transforms never weaken protection", () => {
 describe("3 · call / unfold / direct equivalence", () => {
   test("defaulted and explicit year params, nested calls and unfold agree", async () => {
     const registry = new UnitRegistry();
-    sealRetention(registry);
+    sealRetention(fx, registry);
     registry.register({
       ...draft([
         {
@@ -759,7 +742,7 @@ describe("3 · call / unfold / direct equivalence", () => {
             op: "aggregate",
             from: "f",
             by: ["org_name"],
-            measures: { n: { op: "count" } },
+            measures: { n: { op: "count", title: "记录数" } },
           },
         ],
         {
@@ -784,10 +767,10 @@ describe("3 · call / unfold / direct equivalence", () => {
   });
 });
 
-describe("4 · crystallize equivalence", () => {
-  test("a crystallized unit with default params equals its draft across clocks and viewers", async () => {
+describe("4 · certification equivalence", () => {
+  test("a sealed unit with default params equals its draft across clocks and viewers", async () => {
     const registry = new UnitRegistry();
-    const sealed = sealRetention(registry);
+    const sealed = sealRetention(fx, registry);
     for (const clock of [{ kind: "point", at: "2026-06" }, NOV] as ClockSpec[])
       for (const viewer of [VIEWERS.all, VIEWERS.deptA]) {
         const env = { registry, clock, viewer };
@@ -811,7 +794,7 @@ describe("5 · three-pin replay determinism", () => {
 
   test("pinned logic, vintage and clock replay identically after new callees and data", async () => {
     const registry = new UnitRegistry();
-    sealRetention(registry);
+    sealRetention(fx, registry);
     const pinned = draft([
       { id: "c", op: "call", unit_id: "promoted_retention", version: "1", args: {} },
     ]);
@@ -1309,7 +1292,7 @@ describe("events past the watermark", () => {
 describe("7 · diff completeness", () => {
   test("distinct derived units always produce distinct structured diffs", () => {
     const registry = new UnitRegistry();
-    const parent = sealRetention(registry);
+    const parent = sealRetention(fx, registry);
     const semi = (org: string): AnalysisUnit => {
       const nodes: GraphNode[] = [];
       for (const n of parent.nodes) {
@@ -1341,15 +1324,24 @@ describe("7 · diff completeness", () => {
       }
       return { ...parent, nodes };
     };
-    const [a, b] = [
-      diffUnits(parent, semi("Org A"), registry),
-      diffUnits(parent, semi("Org B"), registry),
-    ];
-    assert.notEqual(a.summary, b.summary);
-    assert.match(a.summary, /Org A/);
-    const grouped = a.entries.filter((e) => e.group_with === "in_target").map((e) => e.node_id);
-    assert.deepEqual(grouped.toSorted(), ["target", "target_org"]);
-    assert.ok(a.entries.every((e) => e.change !== "added" || e.after !== undefined));
+    const [a, b] = [semi("Org A"), semi("Org B")].map((u) => diffOf(parent, u, registry));
+    assert.notDeepEqual(a!.steps, b!.steps);
+    assert.notDeepEqual(a!.changes, b!.changes);
+    assert.deepEqual(
+      a!.steps.map((s) => [s.site.step, !!s.before]),
+      [
+        ["joined", true],
+        ["target", false],
+        ["target_org", false],
+        ["in_target", false],
+      ],
+    );
+    assert.partialDeepStrictEqual(a!.steps[2]!.after, { where: "org_name = 'Org A'" });
+    // What the cohort is matched against is part of that one change.
+    assert.deepEqual(
+      a!.changes.map((c) => [c.part, c.step?.step]),
+      [["rows", "in_target"]],
+    );
 
     const chain = (input: string) =>
       draft([
@@ -1358,18 +1350,27 @@ describe("7 · diff completeness", () => {
         { id: "f2", op: "filter", from: input, where: "fte > 0" },
         { id: "m", op: "aggregate", from: "f2", by: [], measures: { n: { op: "count" } } },
       ]);
-    const rewired = diffUnits(chain("f1"), chain("s"), registry);
-    const f2 = rewired.entries.find((e) => e.node_id === "f2");
-    assert.ok(f2 && f2.change === "modified" && f2.before && f2.after);
+    const rewired = diffOf(chain("f1"), chain("s"), registry);
+    assert.partialDeepStrictEqual(rewired.steps, [
+      { site: { step: "f2" }, before: { from: "f1" }, after: { from: "s" } },
+    ]);
+    assert.partialDeepStrictEqual(rewired.changes, [
+      { part: "rows", before: { r: "filter", site: { step: "f1" } } },
+    ]);
 
     sealRetentionV2(registry);
     const caller = (version: string) =>
       draft([{ id: "c", op: "call", unit_id: "promoted_retention", version, args: {} }]);
-    const byVersion = diffUnits(caller("1"), caller("2"), registry);
-    assert.ok(byVersion.entries.length > 0);
-    assert.deepEqual(diffUnits(caller("1"), caller("1"), registry).entries, []);
+    const byVersion = diffOf(caller("1"), caller("2"), registry);
+    assert.deepEqual(byVersion.steps, []);
+    assert.deepEqual(byVersion.pins, [
+      { step_id: "c", unit_id: "promoted_retention", before: "1", after: "2" },
+    ]);
+    assert.equal(byVersion.equivalence, "calculation");
+    assert.ok(byVersion.changes.length);
+    assert.equal(diffOf(caller("1"), caller("1"), registry).equivalence, "identical");
 
-    // Partial vs full rewiring through an inserted filter produces distinct structured diffs and summaries.
+    // Every reader rewired through an inserted filter is listed, and no other.
     const fanout = (aIn: string, bIn: string, includeFilter: boolean) =>
       draft([
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
@@ -1379,20 +1380,15 @@ describe("7 · diff completeness", () => {
         { id: "u", op: "union", inputs: ["a", "b"], mode: "all" },
       ]);
     const baseFan = fanout("s", "s", false);
-    const partial = diffUnits(baseFan, fanout("f", "s", true), registry);
-    const full = diffUnits(baseFan, fanout("f", "f", true), registry);
-    assert.notEqual(JSON.stringify(partial), JSON.stringify(full));
-    assert.notEqual(partial.summary, full.summary);
-    assert.deepEqual(
-      partial.entries[0]?.rewired?.map((r) => r.node_id),
-      ["a"],
-    );
-    assert.deepEqual(
-      full.entries[0]?.rewired?.map((r) => r.node_id),
-      ["a", "b"],
-    );
+    const rewiredIn = (unit: AnalysisUnit) =>
+      diffOf(baseFan, unit, registry).steps.flatMap(({ site, before, after }) => {
+        assert.ok(!before || (before.op === "aggregate" && after?.op === "aggregate"));
+        return before && after?.op === "aggregate" && before.from !== after.from ? [site.step] : [];
+      });
+    assert.deepEqual(rewiredIn(fanout("f", "s", true)), ["a"]);
+    assert.deepEqual(rewiredIn(fanout("f", "f", true)), ["a", "b"]);
 
-    // Rewiring combined with simultaneous edits to consumer measures still yields distinct diffs.
+    // Edits to the readers' own measures do not hide which of them was rewired.
     const edited = (aIn: string, bIn: string) =>
       draft([
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
@@ -1413,18 +1409,8 @@ describe("7 · diff completeness", () => {
         },
         { id: "u", op: "union", inputs: ["a", "b"], mode: "all" },
       ]);
-    const rewireA = diffUnits(baseFan, edited("f", "s"), registry);
-    const rewireB = diffUnits(baseFan, edited("s", "f"), registry);
-    assert.notEqual(JSON.stringify(rewireA), JSON.stringify(rewireB));
-    assert.notEqual(rewireA.summary, rewireB.summary);
-    assert.deepEqual(
-      rewireA.entries.find((e) => e.node_id === "f")?.rewired?.map((r) => r.node_id),
-      ["a"],
-    );
-    assert.deepEqual(
-      rewireB.entries.find((e) => e.node_id === "f")?.rewired?.map((r) => r.node_id),
-      ["b"],
-    );
+    assert.deepEqual(rewiredIn(edited("f", "s")), ["a"]);
+    assert.deepEqual(rewiredIn(edited("s", "f")), ["b"]);
   });
 });
 
@@ -2205,13 +2191,19 @@ describe("8 · full-surface publication safety", () => {
     for (const c of counts)
       assert.ok(c.count === 0 || c.count === null || c.count >= 50, JSON.stringify(c));
     assert.ok(counts.some((c) => c.suppressed && c.count === null));
-    const { steps, caliber } = result.narrative;
-    const notice = caliber.notices.find((n) => n.startsWith("右删失保护"));
+    const censored = result.run_facts.gates.find((gate) => gate.kind === "censored")!;
+    assert.deepEqual(censored, {
+      kind: "censored",
+      node_id: "joined",
+      amount: 18,
+      unit: "month",
+      k: 50,
+      excluded: [{ clock_label: "2026-11", count: null }],
+    });
     assert.equal(
-      notice,
-      "右删失保护：自动排除观测期未满 18 个月的未成熟样本（支持样本数少于 50，数量已隐藏）",
+      formatGovernanceGate(censored),
+      "未满 18 个月观察期的样本已自动排除（不足 50 条）",
     );
-    assert.ok(steps.some((s) => s.startsWith(notice)));
   });
 
   test("unreachable branches never emit censor probes or bypass sensitivity authorization", async () => {
@@ -2280,7 +2272,7 @@ describe("8 · full-surface publication safety", () => {
 
   test("published cards drop regression assertions", () => {
     const registry = new UnitRegistry();
-    const sealed = sealRetention(registry);
+    const sealed = sealRetention(fx, registry);
     const withAssertions = {
       ...sealed,
       assertions: [{ id: "a", description: "d", clock: NOV, column: "promoted", expect: 1 }],
@@ -3714,7 +3706,13 @@ describe("10 · physical storage types", () => {
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         { id: "f", op: "filter", from: "s", where: "org_name IN (param(constructor))" },
-        { id: "m", op: "aggregate", from: "f", by: ["org_name"], measures: { n: { op: "count" } } },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "f",
+          by: ["org_name"],
+          measures: { n: { op: "count", title: "记录数" } },
+        },
       ],
     });
     const ctorReg = new UnitRegistry();
@@ -3760,15 +3758,20 @@ describe("10 · physical storage types", () => {
     const extended = structuredClone(ctorCallee);
     const aggregate = extended.nodes.find((n) => n.id === "m");
     assert.ok(aggregate?.op === "aggregate");
-    aggregate.measures = { ...aggregate.measures, constructor: { op: "count" as const } };
-    const diffAdded = diffUnits(ctorCallee, extended, ctorReg);
-    assert.equal(diffAdded.entries.length, 1);
-    assert.equal(diffAdded.entries[0]!.change, "added");
-    assert.equal(diffAdded.entries[0]!.category, "measure");
-    const diffRemoved = diffUnits(extended, ctorCallee, ctorReg);
-    assert.equal(diffRemoved.entries.length, 1);
-    assert.equal(diffRemoved.entries[0]!.change, "removed");
-    assert.equal(diffRemoved.entries[0]!.category, "measure");
+    aggregate.measures = {
+      ...aggregate.measures,
+      constructor: { op: "count" as const, title: "记录数" },
+    };
+    const added = diffOf(ctorCallee, extended, ctorReg);
+    assert.deepEqual(
+      added.changes.map((c) => [c.part, "before" in c, c.affects]),
+      [["formula", false, [{ measure: "constructor", name_kept: false }]]],
+    );
+    const removed = diffOf(extended, ctorCallee, ctorReg);
+    assert.deepEqual(
+      removed.changes.map((c) => [c.part, "after" in c, c.affects]),
+      [["formula", false, [{ measure: "constructor", name_kept: false }]]],
+    );
     assert.equal(
       suppressionSubsumes({ source_k: { constructor: 5 }, gates: [] }, { source_k: {}, gates: [] }),
       false,
@@ -4081,7 +4084,7 @@ describe("10 · physical storage types", () => {
           source: "enps_survey",
           time: "latest_on_or_before(clock)",
           by: ["org_name"],
-          measures: { respondents: { op: "count" } },
+          measures: { respondents: { op: "count", title: "答卷数" } },
         },
       ],
     });
@@ -4093,9 +4096,11 @@ describe("10 · physical storage types", () => {
         nodes: certifiedSurvey.nodes.map((n) => ({ ...n, group_by: [], where: parseExpr(where) })),
       });
     const derived = sliced("org_name = 'Org A'");
-    const diff = diffUnits(certifiedSurvey, derived, reg);
-    assert.ok(diff.entries.some((e) => e.category === "filter" && e.change === "added"));
-    assert.ok(diff.entries.some((e) => e.category === "group_by"));
+    const diff = diffOf(certifiedSurvey, derived, reg);
+    assert.partialDeepStrictEqual(diff.steps, [
+      { before: { by: ["org_name"] }, after: { by: [], where: "org_name = 'Org A'" } },
+    ]);
+    assert.deepEqual(diff.changes.map((c) => c.part).toSorted(), ["grouping", "rows"]);
 
     const res = await executeUnit({
       instance: fx.instance,
