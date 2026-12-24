@@ -2,13 +2,13 @@ import {
   type AnalysisUnit,
   buildDefinition,
   type CanonicalHybridUnit,
+  type ComposedView,
   type Definition,
   type DefinitionDiff,
   diffDefinitions,
   formatHybridUnit,
   type MetricChange,
   type MetricRef,
-  type ViewSpec,
 } from "@pa/kernel";
 import { admitMetric, type MetricReader, readable, type ReadableUnit } from "./discovery.ts";
 
@@ -46,14 +46,15 @@ export function authoredRecipe(ctx: MetricReader, unit: ReadableUnit): Canonical
  * Each metric of one view that `head` shows at another version than `base` does, where the caller
  * may read both.
  */
-export function versionChanges(ctx: MetricReader, base: ViewSpec, head: ViewSpec): MetricChange[] {
-  return head.metrics.flatMap((ref, i) => {
-    const from = base.metrics[i];
-    const was = from && ctx.registry.resolve(from.unit_id, from.version);
-    const is = ctx.registry.resolve(ref.unit_id, ref.version);
-    if (!was || !is || (was.id === is.id && was.version === is.version)) return [];
+export function versionChanges(
+  ctx: MetricReader,
+  base: Pick<ComposedView, "parts">,
+  head: Pick<ComposedView, "parts">,
+): MetricChange[] {
+  return head.parts.flatMap(({ id, unit: is }, i) => {
+    const was = base.parts[i]?.unit;
+    if (!was || (was.id === is.id && was.version === is.version)) return [];
     if (!readable(ctx, was) || !readable(ctx, is)) return [];
-    // A view yields its metrics in steps numbered by their order.
-    return [{ use_id: `m_${i}`, unit_id: is.id, title: is.title, diff: diffOf(ctx, was, is) }];
+    return [{ use_id: id, unit_id: is.id, title: is.title, diff: diffOf(ctx, was, is) }];
   });
 }

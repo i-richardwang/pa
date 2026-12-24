@@ -13,7 +13,7 @@ import { type ReactElement, type ReactNode, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
-import { LiveCard } from "#/shared/LiveCard";
+import { definitionHost, LiveCard } from "#/shared/LiveCard";
 import { mayPass } from "#/shared/LoadFailure";
 import { useCardExportCsv } from "#/shared/use_card_export_csv";
 import { Badge, Button, MenuItem, RowMenu, toastManager } from "#/ui/index";
@@ -216,7 +216,7 @@ function ViewTileContent({
             <div className="flex items-center" ref={setTools} />
             {payload ? (
               <>
-                <TileCaliber payload={payload} />
+                <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
                 <Button
                   aria-label={`放大查看：${title}`}
                   className="pointer-coarse:hidden"

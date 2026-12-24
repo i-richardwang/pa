@@ -84,7 +84,7 @@ docker compose ps
 
 在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
 
-模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，也可用 `recipe` 直接计算未登记的配方，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 创建个人指标，`save_view` 保存或归档视图，并把其中未登记的配方登记为个人指标，`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
+模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，也可用 `recipe` 直接计算未登记的配方，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 创建个人指标，`save_view` 保存或归档视图，并把其中未登记的配方登记为个人指标，`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`metric_recipe`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 
 ## 语义包
 

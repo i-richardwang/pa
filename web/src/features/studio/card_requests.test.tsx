@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
 import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import { UNTOLD } from "../../../tests/definitions";
 import type { CardHost } from "@pa/result-view";
 import * as resultView from "@pa/result-view";
 import {
@@ -109,12 +110,9 @@ function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
       metrics: [{ unit_id: "headcount", version: "1" }],
       ...(org_scope && { org_scope: [org_scope] }),
     },
-    unit_id: "headcount",
-    unit_version: "1",
     trust_badge: "certified",
     clock: { kind: "latest" },
-    params: {},
-    param_defs: [],
+    reading: UNTOLD,
     effective_watermarks: {},
     columns: [],
     rows: [],
@@ -272,6 +270,32 @@ describe("卡片请求的取消与取代", () => {
         edit: (limit: number) => rtl.act(async () => host.edit?.({ limit })),
       };
     }
+
+    test("重算时的排名冲突通过控制台错误合同回到原卡，等待选择", async () => {
+      const { shown, text } = await renderCard();
+      const choices: unknown[] = [];
+      const ranking = {
+        limit: 3,
+        removed: ["org_name"],
+        options: [{ key: "job_level", title: "职级" }],
+      };
+      await rtl.act(async () =>
+        host.edit?.({ group_by: ["job_level"] }, (value) => choices.push(value)),
+      );
+      const error = {
+        code: "VALIDATION_ERROR",
+        message: "分析单元未通过内核校验",
+        diagnostics: [
+          { code: "PARAM_INVALID", disposition: "ask_user", message: "请重选排名", ranking },
+        ],
+      };
+      await asked("rerunCard")[0]!.fail(new Error(JSON.stringify({ status: 422, error })));
+      expect(choices).toEqual([ranking]);
+      expect(asked("rerunCard")).toHaveLength(1);
+      expect(host.busy).toBe(false);
+      expect(shown).toEqual([]);
+      expect(text("error")).toBe("");
+    });
 
     test("新编辑中止并取代上一次重算，先发后到的旧结果与旧报错都不上屏", async () => {
       const { shown, edit, text } = await renderCard();

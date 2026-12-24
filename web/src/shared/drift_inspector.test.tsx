@@ -67,7 +67,7 @@ test("只出现在一个版本里的分组如实说明，两个版本齐全时�
   expect(html({})).not.toContain("未计算差值");
 });
 
-test("口径变化按指标逐步展开配方改动，没有变化时不设这一节", () => {
+test("口径变化按指标逐步展开定义改动，没有变化时不设这一节", () => {
   const change = (title: string): MetricChange => ({
     use_id: title,
     unit_id: "headcount",

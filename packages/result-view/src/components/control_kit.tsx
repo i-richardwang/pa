@@ -20,6 +20,9 @@ export const primaryButton =
   "cursor-pointer rounded-md bg-surface-inverse px-2.5 py-1 font-book text-2xs text-inverse transition-opacity enabled:hover:opacity-85 disabled:cursor-default disabled:bg-trans-5 disabled:text-trans-25 pa-focus";
 export const quietButton =
   "cursor-pointer rounded-md px-1.5 py-1 text-2xs text-secondary hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
+/** An icon that opens a popup or a menu. */
+export const iconTrigger =
+  "grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4";
 
 /** The one search box of a card's popups and stages. */
 export function SearchField({

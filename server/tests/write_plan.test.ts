@@ -507,6 +507,74 @@ test("a saved view tells how it follows its data, down to each lock when they di
     ]);
   }));
 
+test("a view keeps the way its author asked to see it, tells it before it is stored and locks nothing by it", () =>
+  withKernel(async ({ service, db }) => {
+    const { boards, plan, run } = toolsOf(service, db, admin);
+    const run_id = await runOf(service, admin);
+    const presentation = { default_view: "chart", measure: "headcount" } as const;
+    const opens = { view: "chart", measure: "在职人数" };
+
+    const undecided = await plan("save_view", { run_id });
+    assert.ok(undecided.kind === "view.save");
+    assert.equal(undecided.opens, undefined);
+    const change = await plan("save_view", { run_id, presentation });
+    assert.ok(change.kind === "view.save");
+    assert.deepEqual(change.opens, opens);
+    assert.notEqual(change.digest, undecided.digest);
+
+    const drawn = await service.views.saveViewByIntent(admin, { run_id, presentation });
+    const plain = await service.views.saveViewByIntent(admin, { run_id });
+    assert.deepEqual(drawn.view_spec.presentation, presentation);
+    assert.equal(plain.view_spec.presentation, undefined);
+    assert.deepEqual(drawn.logic_pin, plain.logic_pin);
+    const reopened = await service.queries.runArtifactCard(admin, { artifact_id: drawn.id });
+    assert.ok(reopened.ok, JSON.stringify(reopened));
+    assert.deepEqual(reopened.payload.view_spec.presentation, presentation);
+
+    const tiles = [
+      { run_id, presentation },
+      { run_id, presentation: { default_view: "table" } },
+      { run_id },
+    ];
+    const board = await plan("board", { action: "create", title: "周报", tiles });
+    assert.ok(board.kind === "board.write");
+    assert.deepEqual(
+      board.tiles.map((tile) => tile.kind === "view" && tile.opens),
+      [opens, { view: "table" }, undefined],
+    );
+    const made = await run("board", { action: "create", title: "周报", tiles });
+    assert.ok(made.ok, JSON.stringify(made));
+    const pinned = await boards.pinRun(admin, {
+      artifact: { run_id, presentation },
+      size: { w: 6, h: 6 },
+      board: { kind: "new", title: "看板" },
+    });
+    const shown = [
+      ...(await boards.get(admin, made.structured.board_id as string)).tiles,
+      ...pinned.tiles,
+    ];
+    assert.deepEqual(
+      shown.map((t) => t.kind === "artifact" && t.available && t.artifact.view_spec.presentation),
+      [presentation, { default_view: "table" }, undefined, presentation],
+    );
+
+    const before = written(db);
+    for (const input of [
+      { run_id, presentation: { default_view: "chart", measure: "org_name" } },
+      { run_id, presentation: { default_view: "chart", measure: "gone" } },
+      { run_id, presentation: { sort_by: "headcount" } },
+      { action: "archive", view_id: drawn.id, presentation },
+    ])
+      await assert.rejects(service.views.saveViewByIntent(admin, input));
+    const placed = {
+      action: "create",
+      title: "周报",
+      tiles: [{ view_id: drawn.id, presentation }],
+    };
+    assert.equal((await run("board", placed)).ok, false);
+    assert.deepEqual(written(db), before);
+  }));
+
 test("freezing a board stores the locks it was approved with, or nothing", () =>
   withKernel(async ({ service, db, publish }) => {
     const { boards, plan, run } = toolsOf(service, db, admin);
@@ -563,11 +631,13 @@ test("freezing a board stores the locks it was approved with, or nothing", () =>
     await store(approved, service.work);
     const frozen = await boards.get(admin, board.id);
     assert.equal(frozen.preset, "report");
-    const locked = await Promise.all(
-      frozen.tiles.map((t) =>
-        service.views.getArtifact(admin, (t as { artifact_id: string }).artifact_id),
-      ),
-    );
+    // Compare the stored locks to the plan, including bindings private to the executor.
+    const locked = frozen.tiles.map((tile) => {
+      assert.ok(tile.kind === "artifact" && tile.available);
+      const artifact = service.views.findArtifact(admin, tile.artifact_id);
+      assert.ok(artifact);
+      return artifact;
+    });
     for (const [i, { view: planned }] of base.views.entries())
       for (const pin of ["logic_pin", "vintage_pin", "clock_pin"] as const) {
         const held = JSON.parse(JSON.stringify(planned[pin]));

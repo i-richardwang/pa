@@ -9,6 +9,7 @@ import {
   type ArtifactView,
   type ClockPin,
   isArtifactFullyLocked,
+  viewLogic,
 } from "../protocol/artifacts.ts";
 import {
   type BoardBatchUpgrade,
@@ -853,8 +854,7 @@ export class KernelBoardService {
         value: tile!,
         audit: {
           run_id: payload.run_id,
-          unit_id: payload.unit_id,
-          unit_version: payload.unit_version,
+          ...viewLogic(payload.view_spec),
           publication_version: payload.publication_version,
         },
       };

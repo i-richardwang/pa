@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload, Scalar, ViewSpec } from "@pa/kernel/protocol";
+import type { CanonicalHybridUnit, Scalar, ViewSpec } from "@pa/kernel/protocol";
 
 /**
  * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
@@ -7,13 +7,8 @@ import type { CrystalBoxPayload, Scalar, ViewSpec } from "@pa/kernel/protocol";
  * and the view its `logic_digest`.
  */
 export interface AuditedView {
-  /** Each metric at the version it resolved to. */
-  metrics: {
-    unit_id: string;
-    version?: string;
-    as?: string;
-    measures?: "primary" | "all";
-  }[];
+  /** Each metric at the version it resolved to; a parameter left out took that version's default. */
+  metrics: ViewSpec["metrics"];
   group_by?: string[];
   filters?: NonNullable<ViewSpec["filters"]>;
   org_scope?: NonNullable<ViewSpec["org_scope"]>;
@@ -21,9 +16,8 @@ export interface AuditedView {
   limit?: number;
   /** The observation points the clock resolved to, `latest` included. */
   clock_points: string[];
-  params: Record<string, unknown>;
   /** The whole definition of a metric nobody named, which no unit table can look up later. */
-  recipe?: CrystalBoxPayload["hybrid_unit"];
+  recipe?: CanonicalHybridUnit;
   logic_digest?: string;
 }
 
@@ -84,7 +78,8 @@ export interface AuditLogEntry {
   publication_version?: string;
   sensitivity_tags: string[];
   suppressed_cell_count: number;
-  censored_count: number;
+  /** An exclusion was recorded. An absent record cannot prove the opposite. */
+  has_censored_samples?: true;
   row_count: number | null;
   outcome: "ok" | "error";
   error_code: string | null;

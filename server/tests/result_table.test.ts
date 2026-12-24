@@ -57,7 +57,14 @@ function card(
     columns,
     rows: rowsOf(cells),
     view_spec: { id: "v", title: "测试", space: "personal", metrics: [] },
-    meta: { clock_points: points, suppressed_cell_count: 0, censored_counts: [] },
+    meta: { clock_points: points, suppressed_cell_count: 0 },
+    run_facts: {
+      clock_points: points,
+      gates: [],
+      view_filters: [],
+      watermarks: [],
+      bound_params: {},
+    },
     effective_watermarks: {},
     ...rest,
   } as unknown as CrystalBoxPayload;
@@ -79,7 +86,7 @@ const lines = (payload: CrystalBoxPayload) => crystalCsv(payload).slice(1).trimE
 const titles = (payload: CrystalBoxPayload) =>
   projectResultTable(payload).columns.map((c) => c.title);
 
-test("a result without a usable comparison is projected as it stands", () => {
+test("paired headers survive a comparison with no numeric difference, but need a reference", () => {
   const plain = card([org, headcount], [{ org: "A", headcount: 6 }], {
     overall_row: { headcount: { value: 99 } },
   });
@@ -89,13 +96,13 @@ test("a result without a usable comparison is projected as it stands", () => {
     "组织,在职人数,在职人数（2025年10月）,在职人数 差值,在职人数 变化率",
     "A,6,4,2,0.5",
   ]);
-  const { comparison } = compared;
-  for (const unusable of [{ comparable: false }, { deltas: [] }])
-    assert.deepEqual(
-      lines({ ...compared, comparison: { ...comparison!, ...unusable } }),
-      lines(plain),
-      JSON.stringify(unusable),
-    );
+  for (const value of [null, "hidden"]) {
+    const unavailable = against(plain, card([org, headcount], [{ org: "A", headcount: value }]));
+    assert.equal(unavailable.comparison!.comparable, false);
+    assert.deepEqual(lines(unavailable), [lines(compared)[0], "A,6,,,"]);
+  }
+  const unpaired = against(plain, card([org], [{ org: "A" }]));
+  assert.deepEqual(lines(unpaired), lines(plain));
 });
 
 test("comparison cells follow their own row, whatever the order, and stay empty where nothing pairs", () => {
@@ -308,8 +315,10 @@ test("a model reads up to a hundred rows whole and thirty of a longer result", (
     return read.truncation_note;
   };
   assert.match(note({ sort: [{ column: "headcount", direction: "desc" }] }), /所请求的排序/);
-  // A limit alone already ranks by the primary measure.
-  assert.match(note({ limit: 500 }), /主指标从高到低/);
+  assert.match(
+    note({ limit: 500, sort: [{ column: "headcount", direction: "asc" }] }),
+    /所请求的排序/,
+  );
 });
 
 test("a wide table is cut to the character budget, however few rows it has", () => {

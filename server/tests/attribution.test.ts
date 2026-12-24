@@ -4,6 +4,8 @@ import {
   type AttributionDimension,
   type AttributionPayload,
   AttributionPayloadSchema,
+  agentHandoff,
+  columnDefinition,
   type CrystalBoxPayload,
   PROTECTED_REASON,
 } from "@pa/kernel/protocol";
@@ -250,6 +252,100 @@ test("one metric of a composed card is explained on its own, under the name the 
     close(sum(split(attribution, "org_name")), attribution.current_total);
   }));
 
+test("two calls of one metric keep their arguments, names and definition apart everywhere a column is read", () =>
+  withPeople(async ({ service }) => {
+    const metric = await service.metrics.defineMetric(ANALYST, {
+      ...single,
+      title: "职级人数",
+      params: [
+        ...HEADCOUNT.params,
+        { name: "level", type: "string", title: "职级", default: "P5" },
+      ],
+      steps: [
+        single.steps[0],
+        { id: "at_level", op: "filter", from: "base", where: "job_level = param(level)" },
+        { ...single.steps[1], from: "at_level" },
+      ],
+    });
+    assert.ok(metric.ok, JSON.stringify(metric));
+    const { metric_id } = metric;
+    const alone = async (level: string) => {
+      const metrics = [{ unit_id: metric_id, params: { level } }];
+      const payload = await query(service, ANALYST, { metrics, clock: "2026-11" });
+      return payload.rows[0]!.headcount!.value as number;
+    };
+    const called = (level: string) => ({
+      unit_id: metric_id,
+      as: level.toLowerCase(),
+      params: { level },
+    });
+    const titleOf = (level: string) => `在职人数（职级 ${level}）`;
+    const levels = ["P5", "P6"];
+    for (const order of [levels, levels.toReversed()]) {
+      const card = await query(service, ANALYST, {
+        metrics: order.map(called),
+        clock: "2026-11",
+        group_by: ["org_name"],
+      });
+      const { run_id } = card;
+      const file = await service.queries.exportCsv(ANALYST, { run_id });
+      assert.deepEqual(
+        agentHandoff(card).metrics.map(({ measure, params }) => [measure, params]),
+        order.map((level) => [level.toLowerCase(), { level }]),
+      );
+      for (const level of order) {
+        const measure = level.toLowerCase();
+        assert.equal(card.columns.find((c) => c.key === measure)?.title, titleOf(level));
+        assert.ok(file.content.split("\n")[0]!.includes(titleOf(level)));
+        assert.equal(columnDefinition(card, measure)?.bound_args.level?.value, level);
+        const attribution = await explain(service, ANALYST, { run_id, measure });
+        assert.equal(attribution.measure.title, titleOf(level));
+        assert.equal(attribution.current_total, await alone(level));
+      }
+      // One metric stands behind both columns, so both lead to one recipe.
+      const [a, b] = await Promise.all(
+        ["p5", "p6"].map((measure) => service.queries.metricRecipe(ANALYST, { run_id, measure })),
+      );
+      assert.deepEqual(a, b);
+      assert.equal(a?.id, metric_id);
+
+      // An edit reaches the call behind the column it names and no other.
+      const edited = await service.queries.rerunCard(ANALYST, {
+        run_id,
+        measure: "p6",
+        params: { level: "P7" },
+      });
+      assert.ok(edited.ok, JSON.stringify(edited));
+      assert.deepEqual(
+        edited.payload.view_spec.metrics.map((ref) => [ref.as, ref.params]),
+        order.map((level) => [level.toLowerCase(), { level: level === "P6" ? "P7" : level }]),
+      );
+    }
+    const both = await query(service, ANALYST, { metrics: levels.map(called), clock: "2026-11" });
+    assert.equal(both.title, levels.map(titleOf).join("、"));
+    const saved = await service.views.saveArtifact(ANALYST, {
+      run_id: both.run_id,
+      title: "各职级人数",
+      visibility: "private",
+    });
+    const reopened = await service.views.getArtifact(ANALYST, saved.id);
+    for (const view of [saved, reopened]) {
+      assert.equal("params" in view.logic_pin, false);
+      assert.deepEqual(
+        view.view_spec.metrics.map(({ as, params }) => [as, params]),
+        levels.map((level) => [level.toLowerCase(), { level }]),
+      );
+    }
+    for (const edit of [
+      { params: { level: "P7" } },
+      { params: { level: "P7" }, measure: "headcount" },
+      { params: { group_by: ["org_name"] }, measure: "p5" },
+    ]) {
+      const refused = await service.queries.rerunCard(ANALYST, { run_id: both.run_id, ...edit });
+      assert.deepEqual(!refused.ok && refused.diagnostics.map((d) => d.code), ["PARAM_INVALID"]);
+    }
+  }));
+
 test("a group below the anonymity threshold withholds its dimension and names no remainder", () =>
   withKernel(async ({ service }) => {
     const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
@@ -294,12 +390,12 @@ test("equal attributions share one record, which keeps its runs exactly as long 
     const members = db
       .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
       .all(first.run_id) as { dimension: string | null; run_id: string }[];
-    assert.deepEqual(members.map((m) => m.dimension ?? "").toSorted(), [
-      "",
-      "",
-      "job_level",
-      "org_name",
-    ]);
+    // The ungrouped query already is the overall result of this measure.
+    assert.deepEqual(
+      members.filter((m) => !m.dimension).map((m) => m.run_id),
+      [card.run_id],
+    );
+    assert.deepEqual(members.flatMap((m) => m.dimension ?? []).sort(), ["job_level", "org_name"]);
     // The runs of its dimensions expired first; the card's lease still holds them.
     const grouped = members.filter((m) => m.dimension).map((m) => m.run_id);
     db.prepare(

@@ -533,15 +533,22 @@ test("a card handoff reaches the model as its identifiers only", () =>
     });
     assert.ok(run.ok);
     const handoff = agentHandoff(await service.cards.getCrystalPayload(admin, run.payload.run_id));
-    assert.deepEqual(Object.keys(handoff).sort(), [
-      "clock",
-      "params",
-      "run_id",
-      "title",
-      "trust_badge",
-      "unit_id",
-      "unit_version",
-    ]);
+    assert.deepEqual(handoff, {
+      run_id: run.payload.run_id,
+      title: "在职人数（按组织）",
+      trust_badge: "certified",
+      metrics: [
+        {
+          measure: "headcount",
+          title: "在职人数（按组织）",
+          unit_id: "headcount_by_org",
+          version: "1",
+          params: {},
+        },
+      ],
+      group_by: ["org_name"],
+      clock: { kind: "point", at: "2026-10" },
+    });
     const { provider, requests } = scripted([() => [say("请确认按哪个维度拆分。")]]);
     const agent = agentFor(service, db, provider);
     const message = "按职级拆开看";

@@ -30,8 +30,7 @@ export interface CalledUnit {
 
 /** Where an inlined node was written: its step in the called unit, and the calls leading there. */
 export interface CallOrigin {
-  unit_id: string;
-  version: string;
+  callee: CalledUnit;
   call_path: string[];
   authored_step: string;
 }
@@ -96,6 +95,7 @@ export function linkCalls(
       diags.push(...inst.diagnostics);
       if (inst.diagnostics.length) return undefined;
       const { id: unit_id, version, title, status, params } = callee;
+      const called: CalledUnit = { unit_id, version, title, status, args: node.args, params };
       const call_path = [...(origin?.call_path ?? []), origin?.authored_step ?? node.id];
       const inner = link(
         { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
@@ -104,13 +104,12 @@ export function linkCalls(
         new Map(
           callee.nodes.map((n, i) => [
             inst.nodes[i]!.id,
-            { unit_id, version, call_path, authored_step: n.id },
+            { callee: called, call_path, authored_step: n.id },
           ]),
         ),
       );
       if (!inner) return undefined;
-      const primary_measure = primaryMeasureOf(callee, inner, outputId);
-      const called = { unit_id, version, title, status, primary_measure, args: node.args, params };
+      called.primary_measure = primaryMeasureOf(callee, inner, outputId);
       out.push(...inner, { ...linked, alias_of: outputId, callee: called });
     }
     return out;

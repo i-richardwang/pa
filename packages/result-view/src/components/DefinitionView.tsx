@@ -2,92 +2,135 @@ import type {
   CanonicalHybridUnit,
   Definition,
   DefinitionDiff,
-  MetricChange,
-  RunFacts,
+  TermContext,
 } from "@pa/kernel/protocol";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { changedSteps, keptInCalls, keptNames } from "../compiler/recipe_lines.ts";
+import { changedSteps, keptNames } from "../compiler/recipe_yaml.ts";
 import { DisclosureButton } from "./Disclosure.tsx";
+import { PanelError } from "./PanelError.tsx";
 import { ReadingView } from "./ReadingView.tsx";
-import { type OpenMetric, RecipeView } from "./RecipeView.tsx";
+import { RecipeView } from "./RecipeView.tsx";
+import type { OpenMetric } from "./YamlText.tsx";
 
-const LIT_MS = 2000;
+/** A recipe at hand, or the way to ask for it once a reader wants to see it. */
+type RecipeSource = CanonicalHybridUnit | ((signal: AbortSignal) => Promise<CanonicalHybridUnit>);
+
+/** Asks for the recipe when it comes on screen, and drops the request when it leaves. */
+function AskedRecipe({
+  ask,
+  ...view
+}: Omit<Parameters<typeof RecipeView>[0], "recipe"> & {
+  ask: Extract<RecipeSource, (signal: AbortSignal) => unknown>;
+}) {
+  const [answer, setAnswer] = useState<{ recipe?: CanonicalHybridUnit; error?: string }>({});
+  const [attempt, setAttempt] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在打开和重试时读取；宿主每次渲染都可能给出新的函数
+  useEffect(() => {
+    const request = new AbortController();
+    setAnswer({});
+    ask(request.signal).then(
+      (recipe) => {
+        if (!request.signal.aborted) setAnswer({ recipe });
+      },
+      (reason: unknown) => {
+        if (request.signal.aborted) return;
+        const told = reason instanceof Error && reason.message;
+        setAnswer({ error: told || "无法读取完整定义，请重试。" });
+      },
+    );
+    return () => request.abort();
+  }, [attempt]);
+  const { recipe, error } = answer;
+  if (error) return <PanelError message={error} onRetry={() => setAttempt(attempt + 1)} />;
+  if (!recipe)
+    return (
+      <p role="status" className="text-secondary">
+        正在读取完整定义…
+      </p>
+    );
+  return <RecipeView recipe={recipe} {...view} />;
+}
 
 /**
- * A definition in full: what it computes in words, over the recipe that computes it. A fact leads
- * to the step that decides it, which opens the recipe and lights the step for a moment.
+ * What a definition computes, in words, over the definition itself. A fact leads to the step that
+ * decides it, which opens the definition there.
  */
 export function DefinitionView({
   reading,
   recipe,
-  runFacts,
+  params,
   title,
   compact,
   diff,
-  calls,
   onOpenMetric,
   copyText,
-  traceIdentity,
   children,
 }: {
   reading: Definition;
-  recipe: CanonicalHybridUnit;
-  runFacts?: RunFacts;
+  /** Left out where the surface cannot show it: the words then stand alone. */
+  recipe?: RecipeSource;
+  /** Values a run gave the parameters; without a run, a recipe at hand tells their defaults. */
+  params?: TermContext["params"];
   title?: string;
   compact?: boolean;
   /** How it departs from the definition it was made from: names that no longer fit, steps edited. */
   diff?: DefinitionDiff;
-  /** The same for the metrics it calls, where it is a view that only sets them side by side. */
-  calls?: readonly MetricChange[];
   onOpenMetric?: OpenMetric;
   copyText?: CardHost["copyText"];
-  traceIdentity?: readonly (readonly [string, string])[];
-  /** What else is said about the definition, between the words and the recipe. */
+  /** What else is said about the definition, between the words and its text. */
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [lit, setLit] = useState<{ step: string } | null>(null);
+  const [at, setAt] = useState<{ step: string }>();
   const id = useId();
-  useEffect(() => {
-    if (!lit) return;
-    const timer = setTimeout(() => setLit(null), LIT_MS);
-    return () => clearTimeout(timer);
-  }, [lit]);
-  const defaults = recipe.params.flatMap((p) =>
-    p.default === undefined ? [] : [[p.name, p.default] as const],
-  );
+  const view = { at, changed: diff && changedSteps(diff), onOpenMetric, copyText };
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 text-xs">
       <ReadingView
         reading={reading}
-        runFacts={runFacts}
-        params={Object.fromEntries(defaults)}
+        params={params ?? defaultsOf(recipe)}
         title={title}
         compact={compact}
-        keptNames={diff ? keptNames(diff) : keptInCalls(calls ?? [])}
+        keptNames={diff && keptNames(diff)}
         onOpenMetric={onOpenMetric}
-        onJumpStep={(step) => {
-          setOpen(true);
-          setLit({ step });
-        }}
+        onJumpStep={
+          recipe &&
+          ((step) => {
+            setOpen(true);
+            setAt({ step });
+          })
+        }
       />
       {children}
-      <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
-        计算定义
-      </DisclosureButton>
-      {open && (
+      {recipe && (
+        <DisclosureButton
+          open={open}
+          panelId={id}
+          onToggle={() => {
+            setOpen(!open);
+            setAt(undefined);
+          }}
+        >
+          完整定义
+        </DisclosureButton>
+      )}
+      {recipe && open && (
         <div id={id}>
-          <RecipeView
-            recipe={recipe}
-            highlightStepId={lit?.step}
-            highlightSteps={diff && changedSteps(diff)}
-            onOpenMetric={onOpenMetric}
-            copyText={copyText}
-            traceIdentity={traceIdentity}
-          />
+          {typeof recipe === "function" ? (
+            <AskedRecipe ask={recipe} {...view} />
+          ) : (
+            <RecipeView recipe={recipe} {...view} />
+          )}
         </div>
       )}
     </div>
   );
 }
+
+const defaultsOf = (recipe: RecipeSource | undefined): TermContext["params"] =>
+  typeof recipe === "object"
+    ? Object.fromEntries(
+        recipe.params.flatMap((p) => (p.default === undefined ? [] : [[p.name, p.default]])),
+      )
+    : undefined;

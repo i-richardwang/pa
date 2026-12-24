@@ -13,8 +13,8 @@ import {
   type UnitResolver,
 } from "./ir.ts";
 import { buildDefinition } from "./definition.ts";
-import { buildRunFacts } from "./run_facts.ts";
-import type { Definition, RunFacts } from "../protocol/reading.ts";
+import { buildRunFacts, type ExecutionFacts } from "./run_facts.ts";
+import type { Definition } from "../protocol/reading.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { periodStart, elapsedUnits } from "./temporal.ts";
@@ -25,15 +25,13 @@ import {
   diagnostic,
   KernelError,
   own,
-  type CensoredCount,
-  type ExecutionMeta,
   type KernelDiagnostic,
   type KernelRow,
   type OutputColumn,
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import type { AuditRecord, ViewerContext } from "./types.ts";
+import type { AuditRecord, CensoredCount, ExecutionTrace, ViewerContext } from "./types.ts";
 
 type ResultRow = Record<string, Scalar>;
 
@@ -52,10 +50,8 @@ export interface ExecuteInput {
   params?: Record<string, unknown>;
   /** Forwarded to the type checker; services that persist or return results set it. */
   require_aggregated?: boolean;
-  /** The definition a view was composed from, whose calls its filters have since unfolded. */
+  /** The definition of the view `unit` was composed from, whose uses bind their own parameters. */
   reading?: Definition;
-  /** Values of the parameters `reading` names, where they are not those of `unit`. */
-  bound_params?: Record<string, unknown>;
   /** The view's own filters, already part of `unit`. */
   view_filters?: readonly ViewFilter[];
 }
@@ -63,10 +59,10 @@ export interface ExecuteInput {
 export interface ExecutionResult {
   columns: OutputColumn[];
   rows: KernelRow[];
-  meta: ExecutionMeta;
+  meta: ExecutionTrace;
   audit: AuditRecord;
   reading: Definition;
-  run_facts: RunFacts;
+  run_facts: ExecutionFacts;
   checked: CheckedGraph;
   /** Main SQL statement; the session salt is a bound parameter and never appears in it. */
   sql: string;
@@ -448,7 +444,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     conn.closeSync();
   }
   const { rows: gated, suppressed } = gate(rows, plan);
-  const meta: ExecutionMeta = {
+  const meta: ExecutionTrace = {
     vintage: input.manifest.vintage,
     clock_points: checked.clock.points.map((p) => p.label),
     effective_watermarks: checked.effective_watermarks,
@@ -477,7 +473,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       meta,
       audit,
       reading: input.reading ?? buildDefinition(checked),
-      run_facts: buildRunFacts(checked, meta, input.view_filters, input.bound_params),
+      run_facts: buildRunFacts(checked, meta, input.view_filters, input.reading && {}),
       checked,
       sql: plan.main.sql,
     },

@@ -2,6 +2,7 @@ import { mock } from "bun:test";
 import { resolve } from "node:path";
 import {
   type AttributionPayload,
+  type CanonicalHybridUnit,
   type CardPayload,
   type CrystalBoxPayload,
   isAttribution,
@@ -19,6 +20,17 @@ import type { ReactNode } from "react";
 import type { AgentTurnRequest } from "../src/lib/agent_stream";
 import { UNTOLD } from "./definitions";
 import { installHappyDom } from "./happy_dom";
+
+export const headcountRecipe: CanonicalHybridUnit = {
+  id: "headcount",
+  title: "在职人数",
+  version: "1",
+  status: "certified",
+  space: "certified",
+  params: [],
+  steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+  output: "base",
+};
 
 /** A small table: two organizations, a count and a rate. */
 export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
@@ -43,8 +55,6 @@ export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): 
       presentation: { default_view: "table" },
     },
     trust_badge: "certified",
-    unit_id: "headcount",
-    unit_version: "1",
     clock: { kind: "point", at: "2026-11" },
     publication_version: "v1",
     effective_watermarks: {},
@@ -61,7 +71,6 @@ export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): 
       vintage: "v1",
       clock_points: ["2026-11"],
       effective_watermarks: {},
-      censored_counts: [],
       suppressed_cell_count: 0,
     },
     reading: UNTOLD,
@@ -72,18 +81,6 @@ export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): 
       view_filters: [],
       gates: [],
     },
-    hybrid_unit: {
-      id: "headcount",
-      title,
-      version: "1",
-      status: "certified",
-      space: "certified",
-      params: [],
-      steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
-      output: "base",
-    },
-    params: {},
-    param_defs: [],
     can_drilldown: false,
     ...patch,
   };
@@ -97,6 +94,12 @@ export function comparedCardOf(run_id: string): CrystalBoxPayload {
       current_label: "2026-11",
       reference_label: "2026-10",
       comparable: true,
+      measure_pairs: [
+        {
+          current: { key: "headcount", title: "在职人数" },
+          reference: { key: "headcount", title: "在职人数" },
+        },
+      ],
       formula: "current - reference",
       reference_run_id: "run_reference",
       reference_clock: { kind: "point", at: "2026-10" },

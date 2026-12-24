@@ -1,6 +1,6 @@
 id: workforce_structure_by_level
 title: 人员职级结构总览
-description: 各职级的月末在职人数、在职 FTE、平均司龄、平均年龄与人数占比。
+description: 人数占比以同一查询范围内未分组的月末在职总人数为分母。计算占比时按人数计，不按 FTE 折算。
 domain: 人员规模
 space: official
 metrics:

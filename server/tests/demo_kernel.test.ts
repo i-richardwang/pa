@@ -8,6 +8,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import {
   compileHybridUnit,
   diagnostic,
+  formatHybridUnit,
   KernelError,
   parsePolicy,
   UnitRegistry,
@@ -15,7 +16,13 @@ import {
   type KernelRow,
   type ViewerContext,
 } from "@pa/kernel";
-import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import {
+  type CanonicalHybridUnit,
+  columnDefinition,
+  observationExclusions,
+  type CrystalBoxPayload,
+  type ScopedOrgScope,
+} from "@pa/kernel/protocol";
 import { parse as parseYaml } from "yaml";
 import type { Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
@@ -507,7 +514,9 @@ test(
       const turnoverCard = await service.cards.getCrystalPayload(ADMIN, turnover.run_id);
       assert.equal(turnoverCard.reading.measures.length, 1);
       assert.deepEqual(
-        Object.values(turnoverCard.reading.uses).map((use) => use.unit_id),
+        Object.values(columnDefinition(turnoverCard, "voluntary_turnover_rate")!.reading.uses).map(
+          (use) => use.unit_id,
+        ),
         ["ytd_voluntary_leavers", "ytd_avg_headcount"],
       );
 
@@ -590,10 +599,7 @@ test(
       );
       const pt2024 = plain(cohort2024.rows).find((r) => r.organization_name === "产品与技术事业部");
       assert.ok(Math.abs(Number(pt2024?.origin_org_retention_rate) - 71 / 154) < 1e-9);
-      assert.equal(
-        cohort2024.meta.censored_counts.reduce((sum, c) => sum + (c.count ?? 0), 0),
-        0,
-      );
+      assert.deepEqual(observationExclusions(cohort2024), []);
 
       const cohort2025 = ok(
         await service.queries.runAlgebraicQuery(
@@ -602,10 +608,9 @@ test(
           { params: { hire_year: 2025 } },
         ),
       );
-      assert.equal(
-        cohort2025.meta.censored_counts.reduce((sum, c) => sum + (c.count ?? 0), 0),
-        36,
-      );
+      assert.deepEqual(observationExclusions(cohort2025)[0]?.excluded, [
+        { clock_label: "2026-11", count: 36 },
+      ]);
       const pt2025 = plain(cohort2025.rows).find((r) => r.organization_name === "产品与技术事业部");
       assert.ok(Math.abs(Number(pt2025?.origin_org_retention_rate) - 91 / 220) < 1e-9);
 
@@ -860,7 +865,7 @@ test(
 
       assert.ok(
         (await service.catalog.browseCatalog(ADMIN)).personal_metrics?.some(
-          (m) => m.id === sweFork.unit_id,
+          (m) => m.id === sweFork.view_spec.metrics[0]!.unit_id,
         ),
       );
       const listResp = await mcpCall(ADMIN, "tools/list", {});
@@ -1020,7 +1025,7 @@ test(
           params: { hire_year: 2025 },
         }),
       );
-      assert.equal(cohort2025.params.hire_year, 2025);
+      assert.equal(cohort2025.view_spec.metrics[0]?.params?.hire_year, 2025);
       assert.ok(
         Math.abs(
           Number(
@@ -1030,10 +1035,9 @@ test(
             91 / 220,
         ) < 1e-9,
       );
-      assert.equal(
-        cohort2025.meta.censored_counts.reduce((sum, c) => sum + (c.count ?? 0), 0),
-        36,
-      );
+      assert.deepEqual(observationExclusions(cohort2025)[0]?.excluded, [
+        { clock_label: "2026-11", count: 36 },
+      ]);
 
       const plan = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
@@ -1171,6 +1175,26 @@ test(
         );
       assert.deepEqual(perMonth("hire_count"), [25, 31, 29, 37, 28, 32]);
       assert.deepEqual(perMonth("leaver_count"), [24, 24, 25, 28, 27, 27]);
+      // Each column of the view leads back to the metric as its author wrote it, not to the steps
+      // that put the view together.
+      const inspected = async (measure?: string) => {
+        const inspect = { run_id: flow.run_id, ...(measure && { measure }) };
+        const { run } = await service.catalog.inspectCatalog(ADMIN, { inspect });
+        return run as { recipe?: CanonicalHybridUnit };
+      };
+      assert.equal("recipe" in (await inspected()), false);
+      for (const [measure, id] of [
+        ["net_change", "monthly_net_change"],
+        ["month_end_headcount", "active_headcount"],
+      ] as const) {
+        const authored = units.find((u) => u.id === id)!;
+        assert.deepEqual(
+          (await inspected(measure)).recipe,
+          formatHybridUnit(authored, { include_assertions: false }),
+        );
+        assert.equal(columnDefinition(flow, measure)?.unit_id, id);
+      }
+      assert.equal((await inspected("net_change")).recipe?.steps.length, 5);
 
       // 4. workforce_structure_by_level: exact business order via ordered_values + trend shares sum to one
       const levelsPoint = ok(
@@ -1221,15 +1245,13 @@ test(
             46 / 234,
         ) < 1e-9,
       );
-      const censored = (counts: { count?: number | null }[]) =>
-        counts.reduce((sum, c) => sum + (c.count ?? 0), 0);
-      assert.equal(censored(attrition.meta.censored_counts), 0);
+      assert.deepEqual(observationExclusions(attrition), []);
       const rerun = await service.queries.rerunCard(ADMIN, {
         run_id: attrition.run_id,
         params: { hire_year: 2026 },
       });
       assert.ok(rerun.ok, JSON.stringify(!rerun.ok && rerun.diagnostics));
-      assert.equal(censored(rerun.payload.meta.censored_counts), 93);
+      assert.equal(observationExclusions(rerun.payload)[0]?.excluded[0]?.count, 93);
       assert.ok(
         Math.abs(
           Number(
@@ -1477,7 +1499,10 @@ test(
         tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
       });
       const tile = { board_id: board.id, tile_id: board.tiles[0]!.id };
-      const original = compileHybridUnit(first.hybrid_unit);
+      const { key: people } = first.reading.measures[0]!;
+      const original = compileHybridUnit(
+        await service.queries.metricRecipe(ADMIN, { run_id: first.run_id, measure: people }),
+      );
       const next: typeof original = {
         ...original,
         version: "2",
@@ -2202,5 +2227,197 @@ test(
         await leavers({ column: "period_month", op: "in", values: ["2026-09-01"] }),
         september,
       );
+    }),
+);
+
+test(
+  "an observation exclusion names its metric use and clock on every read",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, db }) => {
+      const cohort = (year: number, as: string) => ({
+        unit_id: "hire_cohort_company_retention",
+        as,
+        params: { hire_year: year },
+      });
+      const older = cohort(2024, "older"),
+        newer = cohort(2025, "newer");
+      for (const filters of [
+        undefined,
+        [{ column: "organization_name", op: "is_not_null" as const }],
+      ]) {
+        const card = ok(
+          await service.queries.runAlgebraicQuery(ADMIN, {
+            metrics: [older, newer],
+            clock: "2026-10..2026-11",
+            group_by: [],
+            filters,
+          }),
+        );
+        const replay = await service.cards.getCrystalPayload(ADMIN, card.run_id);
+        for (const payload of [card, replay]) {
+          assert.deepEqual(observationExclusions(payload, "older"), []);
+          const [gate] = observationExclusions(payload);
+          assert.deepEqual(gate?.columns, ["newer"]);
+          assert.equal(gate?.subject, "入职队列 12 个月公司留存率（入职年份 2025）");
+          assert.equal(gate?.selection, undefined);
+          assert.deepEqual(gate?.excluded, [
+            { clock_label: "2026-10", count: 75 },
+            { clock_label: "2026-11", count: 36 },
+          ]);
+          assert.doesNotMatch(
+            JSON.stringify([payload, formatQueryForAgent(payload)]),
+            /censored_counts|m_\d+[_]/,
+          );
+        }
+      }
+      const repeat = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: [newer, cohort(2025, "again")],
+          group_by: [],
+          clock: "2026-11",
+        }),
+      );
+      assert.deepEqual(
+        observationExclusions(repeat).map((g) => [g.columns, g.excluded[0]!.count]),
+        [
+          [["newer"], 36],
+          [["again"], 36],
+        ],
+      );
+      const entry = db
+        .prepare("SELECT censored_count FROM kernel_audit_log WHERE run_id=? LIMIT 1")
+        .get(repeat.run_id) as { censored_count: number };
+      assert.equal(entry.censored_count, 1);
+    }),
+);
+
+test(
+  "an observation window follows row selection even when its measure is projected away",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, db }) => {
+      const staff = {
+        id: "staff",
+        op: "call",
+        unit_id: "active_headcount",
+        version: "1",
+        args: {},
+      };
+      const rates = {
+        id: "rates",
+        op: "call",
+        unit_id: "hire_cohort_company_retention",
+        version: "1",
+        args: { hire_year: 2025 },
+      };
+      const join = (op: string, right = "rates") => ({
+        id: "combined",
+        op,
+        left: "staff",
+        right,
+        on: ["organization_name = organization_name"],
+        org_attribution: { mode: "left" },
+      });
+      const high = (from: string) => ({
+        id: "kept",
+        op: "filter",
+        from,
+        where: "company_retention_rate > 0.1",
+      });
+      const rank = (limit?: number) => ({
+        id: "ranked",
+        op: "sort_limit",
+        from: "combined",
+        order: ["company_retention_rate asc"],
+        limit,
+      });
+      const count = ["active_headcount"];
+      for (const [expected, ...steps] of [
+        [count, high("rates"), join("semi_join", "kept")],
+        [count, join("inner_join"), high("combined")],
+        [count, join("inner_join")],
+        [count, join("anti_join")],
+        [count, join("left_join"), high("combined")],
+        [count, join("left_join"), rank(1)],
+        [[], join("left_join"), rank()],
+        [[], join("left_join")],
+      ] as const) {
+        const recipe = {
+          title: "人员筛选",
+          steps: [
+            staff,
+            rates,
+            ...steps,
+            {
+              id: "out",
+              op: "select",
+              from: steps.at(-1)!.id,
+              cols: ["organization_name", "active_headcount"],
+            },
+          ],
+        };
+        const card = ok(
+          await service.queries.runAlgebraicQuery(ADMIN, { clock: "2026-11", recipe }),
+        );
+        const read = await service.cards.getCrystalPayload(ADMIN, card.run_id);
+        for (const { run_facts } of [card, read, formatQueryForAgent(card)]) {
+          const gates = observationExclusions({ run_facts });
+          assert.equal(gates.length, 1);
+          assert.deepEqual(gates[0]!.columns, []);
+          assert.deepEqual(gates[0]!.selection ?? [], expected, JSON.stringify(steps));
+          assert.equal(gates[0]!.subject, "入职队列 12 个月公司留存率（入职年份 2025）");
+          assert.deepEqual(gates[0]!.excluded, [{ clock_label: "2026-11", count: 36 }]);
+          assert.deepEqual(observationExclusions({ run_facts }, "active_headcount"), []);
+        }
+        const audit = db
+          .prepare("SELECT censored_count FROM kernel_audit_log WHERE run_id=? LIMIT 1")
+          .get(card.run_id) as { censored_count: number };
+        assert.equal(audit.censored_count, 1);
+      }
+
+      const largest = (from: string) => ({
+        id: "largest",
+        op: "aggregate",
+        from,
+        by: [],
+        measures: { largest_headcount: { op: "max", column: "active_headcount" } },
+      });
+      const run = async (...tail: Record<string, unknown>[]) =>
+        ok(
+          await service.queries.runAlgebraicQuery(ADMIN, {
+            clock: "2026-11",
+            filters: [{ column: "organization_name", op: "is_not_null" }],
+            recipe: {
+              title: "按留存率选出事业部",
+              params: [{ name: "year", title: "年份", type: "year", default: 2025 }],
+              steps: [
+                staff,
+                { ...rates, args: { hire_year: "param(year)" } },
+                join("left_join"),
+                ...tail,
+              ],
+            },
+          }),
+        );
+      const all = await run(largest("combined"));
+      const selected = await run(rank(2), largest("ranked"));
+      assert.equal(all.rows[0]?.largest_headcount?.value, 1078);
+      assert.deepEqual(observationExclusions(all, "largest_headcount"), []);
+      assert.equal(selected.rows[0]?.largest_headcount?.value, 898);
+      const [scope] = observationExclusions(selected, "largest_headcount");
+      assert.equal(scope?.subject, "入职队列 12 个月公司留存率（入职年份 2025）");
+      assert.deepEqual(scope?.selection, ["largest_headcount"]);
+
+      const sideBySide = await run(
+        rank(2),
+        { ...staff, id: "age", unit_id: "avg_age", args: { group_by: ["organization_name"] } },
+        { ...join("full_join", "age"), id: "aligned", left: "ranked" },
+      );
+      assert.equal(sideBySide.rows.length, 3);
+      const [scoped] = observationExclusions(sideBySide);
+      assert.equal(scoped?.subject, scope?.subject);
+      assert.deepEqual(scoped?.columns, ["company_retention_rate"]);
+      assert.deepEqual(scoped?.selection, ["active_headcount", "company_retention_rate"]);
     }),
 );

@@ -1,6 +1,6 @@
 id: headcount_plan_overview
 title: 部门编制达成总览
-description: 各部门当月计划编制与月末在职人数的对照，含编制缺口（计划 − 在职）与编制使用率（在职 ÷ 计划）。编制数据仅对获授权的成员开放。
+description: 编制缺口等于计划编制减去月末在职人数。正数表示还有空缺，负数表示已超编。
 domain: 编制计划
 space: official
 metrics:

@@ -5,17 +5,21 @@ import type {
   CrystalAgentHandoff,
   CrystalBoxPayload,
   DimensionValues,
-  MetricChange,
   QueryComparison,
 } from "@pa/kernel/protocol";
+import { parse as parseYaml } from "yaml";
 import type { CrystalDrillCell } from "../src/card_host.ts";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
-import { TileCaliber } from "../src/components/CardHeader.tsx";
+import { readoutModel } from "../src/compiler/readout.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   base,
+  calledWith,
+  recipe,
   derived,
   pointCard,
+  headcountPair,
+  ratePair,
   regroupable,
   trend,
   wide,
@@ -40,7 +44,7 @@ import {
   recorder,
   deferred,
 } from "./_card.ts";
-import { define, leaf, leavers, use, usesOf } from "./_reading.ts";
+import { cardOf, leavers, use } from "./_reading.ts";
 
 afterEach(cleanup);
 
@@ -110,20 +114,41 @@ test("多个派生指标合成一句计数，展开后逐项分组；只改名�
 test("治理条只在结果被改动时出现：人数不足的隐藏与未满观察期的排除", () => {
   const html = renderHtml(<CrystalBoxCard payload={base} />);
   expect(html).toContain("人数不足已隐藏 2 个单元格");
-  expect(html).toContain("已自动排除 5 条未满观察期样本");
-  expect(html).not.toContain("数据水位");
-  const [first, second] = base.meta.censored_counts;
-  const censored = (censored_counts: typeof base.meta.censored_counts) =>
-    renderHtml(<CrystalBoxCard payload={{ ...base, meta: { ...base.meta, censored_counts } }} />);
-  const withheld = { ...second!, count: null, suppressed: true as const };
-  expect(censored([withheld])).toContain("已自动排除少量未满观察期样本");
-  expect(censored([first!, withheld])).toContain("个别时点样本过少，数量不显示");
-  const quiet = renderHtml(
-    <CrystalBoxCard
-      payload={{ ...base, meta: { ...base.meta, censored_counts: [], suppressed_cell_count: 0 } }}
-    />,
+  expect(html).toContain(
+    "在职人数 · 未满 18 个月观察期的样本已自动排除（2026年9月 2 条、2026年10月 3 条）",
   );
+  expect(html).not.toContain("5 条");
+  const [gate] = base.run_facts.gates;
+  if (gate?.kind !== "censored") throw new Error("expected a censor gate");
+  const [first, second] = gate.excluded;
+  const censored = (excluded: typeof gate.excluded) =>
+    renderHtml(
+      <CrystalBoxCard
+        payload={{ ...base, run_facts: { ...base.run_facts, gates: [{ ...gate, excluded }] } }}
+      />,
+    );
+  const withheld = { ...second!, count: null };
+  expect(censored([withheld])).toContain(
+    "2026年10月 未满 18 个月观察期的样本已自动排除（排除数量受保护）",
+  );
+  expect(censored([first!, withheld])).toContain("2026年9月 2 条、2026年10月 排除数量受保护");
+  const quiet = renderHtml(<CrystalBoxCard payload={pointCard} />);
   expect(quiet).not.toContain('data-governance="');
+});
+
+test("图表只提示当前度量受影响的观察期，回到全表仍能定位到该列", () => {
+  const focused = (measure: string) =>
+    renderHtml(
+      <CrystalBoxCard
+        payload={{ ...trend, view_spec: { ...trend.view_spec, presentation: { measure } } }}
+      />,
+    );
+  expect(focused("headcount")).toContain('data-governance="censored"');
+  expect(focused("leave_rate")).not.toContain('data-governance="censored"');
+  expect(focused("leave_rate")).not.toContain('data-governance="starred"');
+  expect(renderHtml(<CrystalBoxCard payload={asTable(trend)} />)).toContain(
+    "在职人数 · 未满 18 个月观察期",
+  );
 });
 
 test("表格以锁形标记呈现被隐藏的单元格并格式化比率", () => {
@@ -188,109 +213,133 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   expect(hint?.closest('[aria-label="查询控件"]')).toBeNull();
 });
 
-test("口径说明默认折叠，先说定义与本次运行，计算定义再展开；技术标识只进剪贴板", async () => {
-  const written: string[] = [];
-  const { container } = render(
-    <CrystalBoxCard payload={base} host={{ copyText: async (text) => written.push(text) > 0 }} />,
-  );
-  const toggle = button(container, "口径说明");
+test("视图说明只出现一次，展开运行依据也不列出全部指标", async () => {
+  const description = "各列使用同一观察范围。";
+  const { container } = render(<CrystalBoxCard payload={asTable({ ...pointCard, description })} />);
+  expect(container.textContent?.split(description)).toHaveLength(2);
+  expect(container.textContent).not.toContain("口径说明");
+  const toggle = button(container, "运行依据");
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(container.textContent).not.toContain("员工月末快照");
   await click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  for (const text of ["按员工编号去重计数", "员工月末快照 · 观察月末", "2026年11月员工月末快照"])
-    expect(container.textContent).toContain(text);
-  const recipe = button(container, "计算定义");
-  expect(recipe.getAttribute("aria-expanded")).toBe("false");
-  expect(container.querySelector("ol")).toBeNull();
-  await click(recipe);
-  expect(container.querySelectorAll("ol > li").length).toBe(2);
-  expect(container.textContent).toContain("按组织汇总");
-  expect(container.querySelector("pre")).toBeNull();
-  for (const absent of ["当前筛选", "数据保护", "20261201T000000Z", "run-1", "headcount_by_org"])
-    expect(container.textContent).not.toContain(absent);
-  await click(button(container, "复制排查标识"));
-  expect(written).toEqual(["指标 headcount_by_org v3\n数据版本 20261201T000000Z\n运行 run-1"]);
-  expect(button(container, "已复制排查标识")).toBeDefined();
-  await click(button(container, "复制配方"));
-  expect(JSON.parse(written[1]!)).toEqual(base.hybrid_unit);
+  expect(container.textContent).toContain("2026年11月员工月末快照");
+  expect(container.querySelector("[data-reading]")).toBeNull();
 });
 
-test("口径里的一项能带到决定它的步骤：配方随之展开，步骤亮起片刻", async () => {
-  const { container } = render(<CrystalBoxCard payload={base} />);
-  await click(button(container, "口径说明"));
-  await click(button(container, "按员工编号去重计数"));
-  const step = container.querySelector('[data-step="by_org"]')!;
-  expect(step.hasAttribute("data-highlighted")).toBe(true);
-  expect(document.activeElement).toBe(step);
-  expect(container.querySelector('[data-step="base"]')!.hasAttribute("data-highlighted")).toBe(
-    false,
-  );
-});
-
-test("合并与改名的卡片同样在口径里标明沿用旧名的派生指标，各归各的指标", async () => {
-  const [{ diff }] = derived.diffs as [MetricChange];
-  // Both derive from the official count: one keeps its name altogether, one has a title of its own.
-  const called = (at: string, title: string) =>
-    use(at, "m_0a1b2c3d", base.reading, {
-      key: `${at}.headcount`,
-      title,
-      measure_title: "在职人数",
-      status: "derived",
-    });
-  const marked = async (titles: string[], as?: string) => {
-    const uses = usesOf(
-      ...titles.map((title, i) => called(`m_${i}`, title)),
-      use("m_9", "leavers", leavers),
-    );
-    const official = as ? [] : [{ title: "离职人数", formula: leaf({ uses }, "m_9.value") }];
-    const payload: CrystalBoxPayload = {
-      ...derived,
-      hybrid_unit: { ...base.hybrid_unit, id: "view_0a1b2c3d" },
-      reading: define(
-        [
-          ...titles.map((_, i) => ({
-            key: as ?? `headcount_${i}`,
-            title: "在职人数",
-            formula: leaf({ uses }, `m_${i}.headcount`),
-          })),
-          ...official,
-        ],
-        { uses },
-      ),
-      diffs: titles.map((title, i) => ({
-        use_id: `m_${i}`,
-        unit_id: "m_0a1b2c3d",
-        title,
-        diff,
-      })),
+test("同一版本的两次引用各带本次实参，换列后旧定义即使晚到也不能覆盖新列", async () => {
+  const source = base.reading.uses.headcount!;
+  const calls = ["P5", "P6"].map((level) => {
+    const key = level.toLowerCase();
+    return {
+      ...source,
+      key,
+      site: { step: key },
+      bound_args: { level: { ...source.bound_args.level!, value: level } },
     };
-    const { container } = render(<CrystalBoxCard payload={payload} />);
-    await click(button(container, "口径说明"));
-    const marks = Array.from(
-      container.querySelectorAll("[data-reading] [data-name-kept]"),
-      (mark) => mark.parentElement!.textContent!.split("⚠")[0],
-    );
-    cleanup();
-    return marks;
-  };
-  // Beside another metric each is marked once, where the kept name stands.
-  expect(await marked(["在职人数"])).toEqual(["在职人数"]);
-  expect(await marked(["P5 在职人数", "在职人数"])).toEqual(["在职人数", "在职人数"]);
-  // A lone metric under another column name opens at once, so the figure behind it says so too.
-  expect(await marked(["P5 在职人数"], "p5")).toEqual(["在职人数", "按员工编号去重计数"]);
-  expect(await marked(["在职人数"], "p5")).toEqual(["在职人数", "按员工编号去重计数"]);
+  });
+  const payload = asTable({
+    ...pointCard,
+    view_spec: {
+      ...pointCard.view_spec,
+      metrics: calls.map(({ key, bound_args, unit_id, version }) => ({
+        unit_id,
+        version,
+        as: key,
+        params: { level: bound_args.level.value },
+      })),
+    },
+    columns: [
+      pointCard.columns[0]!,
+      ...calls.map(({ key, bound_args }) => ({
+        ...pointCard.columns[1]!,
+        key,
+        title: `在职人数（${bound_args.level.value}）`,
+      })),
+    ],
+    rows: pointCard.rows.map(({ org_name }) => ({
+      org_name: org_name!,
+      p5: { value: 18 },
+      p6: { value: 20 },
+    })),
+    reading: cardOf(...calls),
+  });
+  const first = deferred<typeof recipe>();
+  const asked: { measure: string; signal: AbortSignal }[] = [];
+  const { container } = render(
+    <CrystalBoxCard
+      payload={payload}
+      host={{
+        metricRecipe: async (measure, signal) => {
+          asked.push({ measure, signal });
+          return measure === "p5" ? first.promise : recipe;
+        },
+      }}
+    />,
+  );
+  const header = container.querySelector("thead")!;
+  for (const level of ["P5", "P6"]) {
+    await click(exact(header, `在职人数（${level}）`));
+    const detail = popup(`「在职人数（${level}）」的口径`);
+    expect(detail.textContent).toContain(`职级 = ${level}`);
+    await click(button(detail, "完整定义"));
+    if (level === "P5") await pressEscape();
+  }
+  expect(asked.map(({ measure }) => measure)).toEqual(["p5", "p6"]);
+  expect(asked[0]!.signal.aborted).toBe(true);
+  await act(async () => {
+    first.resolve({ ...recipe, title: "迟到的结果" });
+  });
+  const latest = popup("「在职人数（P6）」的口径");
+  expect(latest.textContent).not.toContain("迟到的结果");
+  expect(latest.textContent).toContain("职级 = P6");
+  expect(parseYaml(latest.querySelector("pre")!.textContent!)).toEqual(recipe);
 });
 
-test("与官方指标的差异只说一次：卡片上方已有入口，只有单独弹出的口径说明才自带", async () => {
-  const { container } = render(<CrystalBoxCard payload={derived} />);
-  await click(button(container, "口径说明"));
-  expect(container.textContent).not.toContain("与官方指标的差异");
-  cleanup();
-  const tile = render(<TileCaliber payload={derived} />);
-  await click(labelled(tile.container, "口径说明"));
-  await click(button(popup("口径说明"), "与官方指标的差异"));
-  expect(popup("口径说明").textContent).toContain("职级 = P5");
+test("别名与多列共用同一套列口径，只有派生列提示名称沿用和差异", async () => {
+  const headcount = base.reading.uses.headcount!.reading;
+  const derivedUse = use("p5", "m_0a1b2c3d", headcount, {
+    key: "p5",
+    title: "P5 在职人数",
+    measure_key: "headcount",
+    measure_title: "在职人数",
+    status: "derived",
+  });
+  const official = use("left", "leavers", leavers, { key: "left" });
+  for (const calls of [[derivedUse], [official, derivedUse], [derivedUse, official]]) {
+    const payload = asTable({
+      ...derived,
+      columns: [
+        pointCard.columns[0]!,
+        ...calls.map(({ key, title }) => ({ ...pointCard.columns[1]!, key, title })),
+      ],
+      rows: pointCard.rows.map((row) => ({
+        org_name: row.org_name!,
+        p5: row.headcount!,
+        left: { value: 2 },
+      })),
+      view_spec: {
+        ...derived.view_spec,
+        metrics: calls.map(({ unit_id, version, key }) => ({ unit_id, version, as: key })),
+      },
+      reading: cardOf(...calls),
+      diffs: [{ ...derived.diffs![0]!, use_id: "p5" }],
+    });
+    const { container } = render(<CrystalBoxCard payload={payload} />);
+    const header = container.querySelector("thead")!;
+    await click(exact(header, "P5 在职人数"));
+    const detail = popup("「P5 在职人数」的口径");
+    expect(detail.querySelector("[data-reading] [data-name-kept]")).not.toBeNull();
+    expect(detail.textContent).not.toContain("离职事件");
+    await click(button(detail, "与官方指标的差异"));
+    expect(detail.textContent).toContain("职级 = P5");
+    await pressEscape();
+    if (calls.length > 1) {
+      await click(exact(header, "离职人数"));
+      const other = popup("「离职人数」的口径");
+      expect(other.textContent).toContain("离职事件");
+      expect(other.querySelector("[data-name-kept]")).toBeNull();
+    }
+    cleanup();
+  }
 });
 
 test("只读卡片的控件区只陈述：时点是静态文字，参数不可编辑，没有任何编辑入口", () => {
@@ -306,7 +355,9 @@ test("只读卡片的控件区只陈述：时点是静态文字，参数不可�
     expect(controls.textContent).not.toContain(text);
   // With nothing to act on, what the figures are read at is still told.
   const bare = render(
-    <CrystalBoxCard payload={{ ...pointCard, param_defs: [], can_drilldown: false }} />,
+    <CrystalBoxCard
+      payload={{ ...calledWith(pointCard, { bound_args: {} }), can_drilldown: false }}
+    />,
   );
   expect(labelled(bare.container, "查询控件").textContent).toContain("2026年11月");
 });
@@ -335,7 +386,7 @@ test("参数胶囊就地编辑：提交为 params 补丁，空值给出提示，
   await act(() => {
     fireEvent.submit(again.closest("form")!);
   });
-  expect(patches).toEqual([{ params: { level: "P6" } }]);
+  expect(patches).toEqual([{ measure: "headcount", params: { level: "P6" } }]);
 });
 
 test("观察时点浮层：最新、近 N 月、今年以来与切回单点各发出一个 clock 补丁", async () => {
@@ -700,7 +751,7 @@ const sortedCard: CrystalBoxPayload = {
     id: "rank",
     title: "排行",
     space: "personal",
-    metrics: [{ unit_id: base.unit_id }],
+    metrics: base.view_spec.metrics,
     sort: [{ column: "leave_rate", direction: "desc" }],
   },
   overall_row: { headcount: { value: 6 } },
@@ -916,12 +967,12 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
 
   // A metric whose grouping is part of its definition cannot be taken back up either.
   const fixed = renderHtml(
-    <CrystalBoxCard payload={{ ...drilled, param_defs: pointCard.param_defs }} host={host} />,
+    <CrystalBoxCard payload={{ ...drilled, reading: pointCard.reading }} host={host} />,
   );
   expect(fixed).not.toContain("返回组织");
 });
 
-test("多观察时点结果自动编译为折线图，支持指标切换与图表/表格切换", async () => {
+test("多度量分组趋势先给全表，主动切到折线图后可切换指标", async () => {
   const compiled = compileCrystalChart(trend);
   expect(compiled?.chart.form).toBe("line");
   expect(compiled?.chart.categories.map((c) => c.label)).toEqual(["2026-09", "2026-10", "2026-11"]);
@@ -932,6 +983,8 @@ test("多观察时点结果自动编译为折线图，支持指标切换与图�
 
   const { container } = render(<CrystalBoxCard payload={trend} />);
   expect(container.querySelector("article")?.getAttribute("data-stage-kind")).toBe("grouped_trend");
+  expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
+  await click(presentation(container, "图表"));
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
@@ -971,6 +1024,7 @@ const comparison: BaselineComparison = {
   comparison: {
     kind: "baseline",
     comparable: true,
+    measure_pairs: [headcountPair, ratePair],
     current_label: "当前结果",
     reference_label: "官方 v3「在职人数（按组织）」",
     formula: "current - reference",
@@ -1143,10 +1197,17 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
       run_id: "run-1",
       title: "在职人数（按组织）",
       trust_badge: "certified",
-      unit_id: "headcount_by_org",
-      unit_version: "3",
+      metrics: [
+        {
+          unit_id: "headcount_by_org",
+          title: "在职人数（按组织）",
+          version: "3",
+          measure: "headcount",
+          params: { level: "P5" },
+        },
+      ],
+      group_by: ["org_name"],
       clock: { kind: "point", at: "2026-11" },
-      params: { level: "P5" },
     },
   ]);
   expect(calls).toEqual(["pin", "save", "certify", "export"]);
@@ -1155,7 +1216,7 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
     expect(bare).not.toContain(text);
 });
 
-test("重算中保留原图表并禁用操作，操作失败以可关闭提示呈现而不清空卡片", async () => {
+test("重算中保留原表格并禁用操作，操作失败以可关闭提示呈现而不清空卡片", async () => {
   let dismissed = 0;
   const drills: CrystalDrillCell[] = [];
   const { container } = render(
@@ -1174,7 +1235,7 @@ test("重算中保留原图表并禁用操作，操作失败以可关闭提示�
     />,
   );
   expect(container.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
-  expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
+  expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
   expect(container.querySelector('[role="status"]')?.textContent).toContain("正在重算…");
   for (const label of ["观察时点", "分组", "职级", "添加"])
     expect(pill(container, label).disabled).toBe(true);
@@ -1269,6 +1330,9 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
     reference_row_count: 2,
     comparable: true,
     suppressed_delta_count: 1,
+    measure_pairs: [
+      { current: ratePair.current, reference: { key: "active_rate", title: "主动离职率" } },
+    ],
     overall_delta: [delta],
     deltas: [
       {
@@ -1276,8 +1340,6 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
         key_values: { org_name: "Org A" },
         clock_label: "2026-10",
         reference_clock_label: "2025-10",
-        reference_measure_title: "主动离职率",
-        reference_measure_key: "active_rate",
       },
     ],
   };
@@ -1291,7 +1353,9 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
     const panel = container.querySelector(`[data-comparison="${kind}"]`)!;
     const toggle = panel.querySelector("button")!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toContain("本期 对比 上期");
+    expect(container.querySelector("caption")?.textContent).toContain("本期");
+    expect(container.querySelector("caption")?.textContent).toContain("上期");
+    expect(toggle.title).toContain("本期 对比 上期");
     await click(toggle);
     for (const label of [
       "整体",
@@ -1324,7 +1388,7 @@ test("按次指标排序的表格在取消列头排序后恢复内核行序", as
   await click(presentation(container, "表格"));
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
-  const sort = () => click(container.querySelectorAll("thead button")[1]!);
+  const sort = () => click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
   expect(labels()).toEqual(["C", "A", "B"]);
   await sort();
   expect(labels()).toEqual(["B", "C", "A"]);
@@ -1415,10 +1479,21 @@ test("同比趋势在同一张图里配对呈现当期与对照，并标出未�
       ...comparison.comparison,
       kind: "yoy",
       reference_label: "去年同期",
+      reference_exclusions: [
+        {
+          kind: "censored",
+          columns: ["headcount"],
+          amount: 18,
+          unit: "month",
+          k: 2,
+          excluded: [{ clock_label: "2025-10", count: null }],
+        },
+      ],
       deltas: base.meta.clock_points
         .map((clock_label, i) => ({
           ...comparison.comparison.deltas[0]!,
           clock_label,
+          reference_clock_label: clock_label.replace("2026", "2025"),
           key_values: {},
           reference_value: 1500 + i,
           diff: -300 - i,
@@ -1431,7 +1506,17 @@ test("同比趋势在同一张图里配对呈现当期与对照，并标出未�
     [undefined, [1200, 1200]],
     [0, [1500, 1501]],
   ]);
+  expect(chart.series.map((s) => s.censored)).toEqual([["2026-09", "2026-10"], ["2026-10"]]);
+  expect(chart.censored).toEqual(["2026-10"]);
+  const onlyReference = { ...payload, run_facts: { ...payload.run_facts, gates: [] } };
+  const other = compileCrystalChart(onlyReference)!.chart;
+  expect(other.series.map((s) => s.censored)).toEqual([[], ["2026-10"]]);
+  expect(other.censored).toBeUndefined();
+  expect(readoutModel(other, 0).rows[0]!.name).not.toContain("未满");
+  expect(readoutModel(other, 1).rows[0]!.name).toContain("对照已排除未满观察期样本");
   const { container } = render(<CrystalBoxCard payload={payload} />);
+  const note = container.querySelector('[data-governance="reference-censored"]');
+  expect(note?.textContent).toMatch(/对照.*在职人数.*2025年10月.*排除数量受保护/);
   expect(container.querySelector('[data-legend="reference"]')?.textContent).toContain(
     "对照 去年同期",
   );
@@ -1440,7 +1525,7 @@ test("同比趋势在同一张图里配对呈现当期与对照，并标出未�
   expect(starred?.parentElement?.querySelector('[data-governance="censored"]')).not.toBeNull();
 });
 
-test("分类对比先画分组柱，可切换差值，明细对比表位于图下", async () => {
+test("多度量分类对比先给表格，切图后可切换差值并查看明细", async () => {
   const payload = { ...pointCard, comparison: comparison.comparison };
   const chart = compileCrystalChart(payload)!.chart;
   expect(chart.series.map((s) => [s.mark, s.pair])).toEqual([
@@ -1448,6 +1533,9 @@ test("分类对比先画分组柱，可切换差值，明细对比表位于图�
     ["bar", 0],
   ]);
   const { container } = render(<CrystalBoxCard payload={payload} />);
+  expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
+  await click(presentation(container, "图表"));
+  expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
   expect(container.innerHTML.indexOf('data-stage="chart"')).toBeLessThan(
     container.innerHTML.indexOf("data-comparison"),
   );
@@ -1457,11 +1545,16 @@ test("分类对比先画分组柱，可切换差值，明细对比表位于图�
   expect(container.textContent).toContain("−300");
 });
 
-test("default_view 只决定初始视图：多行结果始终保留切换器，单行结果进入 KPI 并内联对照", async () => {
-  const payload = {
+test("分组总览筛到一行仍是表格，选指标卡可内联对照，各种初始展示都允许切换", async () => {
+  const one = {
     ...pointCard,
     rows: pointCard.rows.slice(0, 1),
     comparison: comparison.comparison,
+  };
+  expect(renderHtml(<CrystalBoxCard payload={one} />)).toContain('data-stage="table"');
+  const payload: CrystalBoxPayload = {
+    ...one,
+    view_spec: { ...one.view_spec, presentation: { default_view: "kpi" } },
   };
   const html = renderHtml(<CrystalBoxCard payload={payload} />);
   expect(html).toContain('data-stage="kpi"');
@@ -1490,7 +1583,7 @@ test("default_view 只决定初始视图：多行结果始终保留切换器，�
       view_spec: { ...sortedCard.view_spec, presentation: { default_view } },
     };
     const { container } = render(<CrystalBoxCard payload={view} />);
-    const opened = default_view === "auto" ? "chart" : default_view;
+    const opened = default_view === "auto" ? "table" : default_view;
     expect(container.querySelector(`[data-stage="${opened}"]`)).not.toBeNull();
     const offered = labelled(container, "视图切换").querySelectorAll("button");
     expect(Array.from(offered, (b) => b.getAttribute("aria-label"))).toEqual([
@@ -1498,9 +1591,9 @@ test("default_view 只决定初始视图：多行结果始终保留切换器，�
       "图表",
       "表格",
     ]);
-    await click(presentation(container, default_view === "table" ? "图表" : "表格"));
+    await click(presentation(container, opened === "table" ? "图表" : "表格"));
     expect(
-      container.querySelector(`[data-stage="${default_view === "table" ? "chart" : "table"}"]`),
+      container.querySelector(`[data-stage="${opened === "table" ? "chart" : "table"}"]`),
     ).not.toBeNull();
     cleanup();
   }
@@ -1520,10 +1613,10 @@ test("时点在首列时整体标记放在维度列，升降序均将空值与�
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr td:nth-child(2)"), (td) => td.textContent);
   for (const expected of [
-    ["3", "1", "0", "2"],
     ["1", "3", "0", "2"],
+    ["3", "1", "0", "2"],
   ]) {
-    await click(button(container.querySelector("thead")!, "在职人数"));
+    await click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
     expect(labels()).toEqual(expected);
   }
   expect(container.querySelector("tfoot td:nth-child(2)")?.textContent).toBe("整体4 行");
@@ -1615,6 +1708,7 @@ test("对比明细只画前 500 项差值并说明总数，整体差值始终在
     reference_clock: { kind: "latest" },
     reference_run_id: "ref",
     reference_row_count: 501,
+    measure_pairs: [headcountPair],
     comparable: true,
     suppressed_delta_count: 0,
     overall_delta: [{ ...entry, key_values: {} }],
@@ -1638,7 +1732,7 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
   const article = container.querySelector("article")!;
   await click(presentation(container, "表格"));
   await type(labelled(container, "筛选表内数据"), "分组 1");
-  await click(button(container.querySelector("thead")!, "在职人数"));
+  await click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
   const state = () => ({
     mode: presentation(container, "表格").getAttribute("aria-pressed"),
     search: (labelled(container, "筛选表内数据") as HTMLInputElement).value,
@@ -1647,13 +1741,13 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
   const before = state();
   expect(before.mode).toBe("true");
   expect(before.rows).toEqual([
-    "分组 1",
-    "分组 10",
-    "分组 11",
-    "分组 12",
-    "分组 13",
-    "分组 14",
     "分组 15",
+    "分组 14",
+    "分组 13",
+    "分组 12",
+    "分组 11",
+    "分组 10",
+    "分组 1",
   ]);
   expect(article.getAttribute("role")).toBeNull();
 
@@ -1684,6 +1778,7 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
 
 test("全屏保留图表内的度量选择与差值切换；焦点在别的对话框里时 Esc 归它，通知条不拦 Esc", async () => {
   const { container } = render(<CrystalBoxCard payload={trend} />);
+  await click(presentation(container, "图表"));
   await pickMeasure(container, "离职率");
   await click(labelled(container, "全屏"));
   expect(measureOf(container)).toBe("离职率");
@@ -1764,7 +1859,7 @@ test("所有查询控件都是卡片自己的浮层：整张卡片没有任何�
     listDimensionValues: async (column) => ({ column, values: ["Org A"], truncated: false }),
   });
   const { container } = render(
-    <CrystalBoxCard payload={{ ...sortedCard, param_defs: regroupable.param_defs }} host={host} />,
+    <CrystalBoxCard payload={{ ...sortedCard, reading: regroupable.reading }} host={host} />,
   );
   for (const [label, popupLabel] of [
     ["组织范围", "选择组织范围"],
@@ -1783,4 +1878,45 @@ test("所有查询控件都是卡片自己的浮层：整张卡片没有任何�
     await pressEscape();
     expect(popupOpen(popupLabel)).toBe(false);
   }
+});
+
+test("观察期只参与筛选时，选中的人数趋势保留入选依据，不给人数打星", () => {
+  const subject = "入职队列 12 个月公司留存率（入职年份 2025）";
+  const payload: CrystalBoxPayload = {
+    ...trend,
+    view_spec: { ...trend.view_spec, presentation: { measure: "headcount" } },
+    run_facts: {
+      ...trend.run_facts,
+      gates: [
+        {
+          kind: "censored",
+          subject,
+          columns: [],
+          selection: ["headcount"],
+          amount: 12,
+          unit: "month",
+          k: 0,
+          excluded: [{ clock_label: "2026-10", count: 36 }],
+        },
+      ],
+    },
+  };
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} />);
+  const note = container.querySelector('[data-governance="censored"]')!.textContent;
+  expect(note).toContain("入选依据");
+  expect(note).toContain(subject);
+  expect(note).toContain("36 条");
+  expect(note).not.toContain("在职人数");
+  expect(container.querySelector('[data-governance="starred"]')).toBeNull();
+  expect(compileCrystalChart(payload, { measureKey: "headcount" })!.chart.censored).toBeUndefined();
+  rerender(
+    <CrystalBoxCard
+      payload={{
+        ...payload,
+        run_id: "unrelated",
+        view_spec: { ...payload.view_spec, presentation: { measure: "leave_rate" } },
+      }}
+    />,
+  );
+  expect(container.querySelector('[data-governance="censored"]')).toBeNull();
 });

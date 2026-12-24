@@ -131,7 +131,7 @@ function endLabels(model: ChartModel, height: number): EndLabels {
   const { low, high } = axisRange(model, 0);
   const ends = lines
     .flatMap(({ s, i }) => {
-      const value = s.values[last];
+      const value = s.censored?.includes(model.categories[last]!.label) ? null : s.values[last];
       return value == null ? [] : [{ i, value, text: formatMeasureValue(value, s) }];
     })
     .toSorted((a, b) => a.value - b.value);
@@ -263,7 +263,10 @@ export function legendLatest(model: ChartModel, viewport: Viewport): ReadonlyMap
   const { ends } = chartLayout(model, viewport);
   return new Map(
     model.series.flatMap((s, i) => {
-      const value = isReference(s) || ends.series.has(i) ? null : s.values[latest.index];
+      const value =
+        isReference(s) || ends.series.has(i) || s.censored?.includes(latest.label)
+          ? null
+          : s.values[latest.index];
       return value == null ? [] : [[i, value] as const];
     }),
   );
@@ -295,18 +298,17 @@ function areaGradient(color: string): Option {
 }
 
 /** Where the immature end of a trend starts; none unless the immature clocks are its last ones. */
-function tailStart({ categories, censored }: ChartModel): number | undefined {
+function tailStart({ categories, censored }: ChartModel, series: ChartSeries): number | undefined {
+  censored = series.censored ?? censored;
   if (!censored?.length) return undefined;
   const start = categories.length - censored.length;
   const trailing = categories.slice(start).every(({ label }) => censored.includes(label));
   return trailing ? start : undefined;
 }
 
-/** The part of a series drawn as settled. A reference lies in the past and is settled throughout. */
+/** The part of a series drawn as settled. Each side has its own observation window. */
 function settledValues(s: ChartSeries, tail: number | undefined): (number | null)[] {
-  return tail === undefined || isReference(s)
-    ? s.values
-    : s.values.map((value, j) => (j < tail ? value : null));
+  return tail === undefined ? s.values : s.values.map((value, j) => (j < tail ? value : null));
 }
 
 /** A comparison bar is an outlined tint, so it never reads as one more current bar. */
@@ -365,7 +367,8 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
       },
     ];
   });
-  const latest = model.latest?.index;
+  const latest =
+    model.latest && !s.censored?.includes(model.latest.label) ? model.latest.index : undefined;
   if (s.mark === "line" && !isReference(s) && latest !== undefined && s.values[latest] != null)
     marks.push({
       name: "latest",
@@ -522,8 +525,6 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
   const paint = paintOf(model, state);
   const { grid, time, names } = paint.layout;
   const bars = hasBars(model);
-  const tail = tailStart(model);
-  const immature = model.categories.map(({ label }) => model.censored?.includes(label));
   const crossed = model.axes.findIndex((_, i) => {
     const { low, high } = axisRange(model, i);
     return low < 0 && high > 0;
@@ -546,7 +547,9 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         data: s.values.map((value, j) => {
           if (value === null) return value;
           const itemStyle = {
-            ...(immature[j] && !isReference(s) && { opacity: 0.45 }),
+            ...((s.censored ?? model.censored)?.includes(model.categories[j]!.label) && {
+              opacity: 0.45,
+            }),
             ...(value < 0 && { borderRadius: [0, 0, BAR.radius, BAR.radius] }),
           };
           return Object.keys(itemStyle).length > 0 ? { value, itemStyle } : value;
@@ -567,7 +570,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
     return {
       ...base,
       type: "line",
-      data: settledValues(s, tail),
+      data: settledValues(s, tailStart(model, s)),
       smooth: LINE_SMOOTHING,
       showSymbol,
       symbol: "circle",
@@ -576,22 +579,24 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
   });
   // 衬底与未满观察期尾段追加在数据系列之后，各自按 id 寻址，不占用模型系列的位置。
   model.series.forEach((s, i) => {
-    if (s.mark !== "line" || isReference(s)) return;
-    series.push({
-      id: haloId(i),
-      type: "line",
-      data: settledValues(s, tail),
-      z: seriesZ(s, i) - 1,
-      yAxisIndex: s.axis,
-      silent: true,
-      smooth: LINE_SMOOTHING,
-      showSymbol,
-      symbol: "circle",
-      symbolSize: POINT_HALO_SIZE,
-      lineStyle: { width: HALO_WIDTH, color: paint.tone(SURFACE) },
-      itemStyle: { color: paint.tone(SURFACE) },
-      emphasis: { disabled: true },
-    });
+    if (s.mark !== "line") return;
+    const tail = tailStart(model, s);
+    if (!isReference(s))
+      series.push({
+        id: haloId(i),
+        type: "line",
+        data: settledValues(s, tail),
+        z: seriesZ(s, i) - 1,
+        yAxisIndex: s.axis,
+        silent: true,
+        smooth: LINE_SMOOTHING,
+        showSymbol,
+        symbol: "circle",
+        symbolSize: POINT_HALO_SIZE,
+        lineStyle: { width: HALO_WIDTH, color: paint.tone(SURFACE) },
+        itemStyle: { color: paint.tone(SURFACE) },
+        emphasis: { disabled: true },
+      });
     if (tail !== undefined)
       series.push({
         id: tailId(i),
@@ -684,22 +689,23 @@ export function focusPatch(
   state: RenderState,
 ): { series: Option[] } {
   const paint = paintOf(model, state);
-  const tail = tailStart(model);
   return {
     series: model.series.flatMap((s, i) => {
       const active = inFocus(model, i, focused);
       const color = active ? s.color : BLURRED;
       const z = seriesZ(s, i, focused !== null && active);
       const patches: Option[] = [{ id: seriesId(i), z, ...seriesStyle(model, i, color, paint) }];
-      if (s.mark !== "line" || isReference(s)) return patches;
+      if (s.mark !== "line") return patches;
       const opacity = active ? 1 : 0;
-      patches.push({
-        id: haloId(i),
-        z: z - 1,
-        lineStyle: { width: HALO_WIDTH, color: paint.tone(SURFACE), opacity },
-        itemStyle: { color: paint.tone(SURFACE), opacity },
-      });
-      if (tail !== undefined) patches.push({ id: tailId(i), z, ...tailStyle(color, paint) });
+      if (!isReference(s))
+        patches.push({
+          id: haloId(i),
+          z: z - 1,
+          lineStyle: { width: HALO_WIDTH, color: paint.tone(SURFACE), opacity },
+          itemStyle: { color: paint.tone(SURFACE), opacity },
+        });
+      if (tailStart(model, s) !== undefined)
+        patches.push({ id: tailId(i), z, ...tailStyle(color, paint) });
       return patches;
     }),
   };

@@ -3,13 +3,14 @@ import { type CardHost, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { copyText } from "#/lib/clipboard";
-import { errorText } from "#/lib/errors";
+import { errorText, normalizeAppError } from "#/lib/errors";
 import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
   certifiedUnitsQueryOptions,
   fetchAttribution,
   fetchBaseline,
   fetchCardDimensionValues,
+  fetchMetricRecipe,
   orgDirectoryQueryOptions,
   personalMetricsQueryOptions,
   useRerunCardMutation,
@@ -19,6 +20,13 @@ import { useCardExportCsv } from "./use_card_export_csv";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 
 const NOTICE_MS = 4000;
+
+export function definitionHost(run_id: string): Pick<CardHost, "copyText" | "metricRecipe"> {
+  return {
+    copyText,
+    metricRecipe: (measure, signal) => fetchMetricRecipe({ run_id, measure }, signal),
+  };
+}
 
 /**
  * The console's host for one card: it lends the card the caller's catalog, organization directory
@@ -45,8 +53,8 @@ export function LiveCard({
   /** The surface is opening another card in place of this one. */
   busy?: boolean;
   onAskAgent?: (handoff: CrystalAgentHandoff) => void;
-  onSaveView?: () => void;
-  onPinToBoard?: () => void;
+  onSaveView?: CardHost["saveView"];
+  onPinToBoard?: CardHost["pinToBoard"];
   onCertify?: () => void;
   variant?: "default" | "tile";
   controls?: boolean;
@@ -97,13 +105,12 @@ export function LiveCard({
     [payload, workspace.data?.sources],
   );
   const availableMetrics = useMemo(
-    () =>
-      [...(certified.data ?? []), ...(personal.data ?? [])].map(({ id, title }) => ({ id, title })),
+    () => [...(certified.data ?? []), ...(personal.data ?? [])],
     [certified.data, personal.data],
   );
 
   const host: CardHost = {
-    edit: (patch) => {
+    edit: (patch, choose) => {
       const handle = edits.begin();
       if (!handle) return;
       setActionError(null);
@@ -114,7 +121,11 @@ export function LiveCard({
             if (edits.isCurrent(handle)) onPayloadChange(next);
           },
           onError: (error) => {
-            if (edits.isCurrent(handle)) setActionError(errorText(error) ?? "重算失败，请稍后重试");
+            if (!edits.isCurrent(handle)) return;
+            const failure = normalizeAppError(error);
+            const ranking = failure.diagnostics?.[0]?.ranking;
+            if (ranking && choose) return choose(ranking);
+            setActionError(errorText(failure) ?? "重算失败，请稍后重试");
           },
         },
       );
@@ -132,7 +143,7 @@ export function LiveCard({
       setActionError(null);
       exportCsv(payload.run_id);
     },
-    copyText,
+    ...definitionHost(payload.run_id),
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     handoff: onAskAgent,

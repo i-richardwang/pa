@@ -1,13 +1,14 @@
-import {
-  type AlignedComparison,
-  type CheckedGraph,
-  type ComposedView,
-  type CrystalBoxPayload,
-  pinUnitCalls,
-  type QueryComparison,
+import { alignComparison, clockRangeLabel, projectRunFacts } from "@pa/kernel";
+import type {
+  AlignedComparison,
+  CheckedGraph,
+  ComposedView,
+  CrystalBoxPayload,
+  KernelOrgDirectoryView,
+  QueryComparison,
 } from "@pa/kernel";
 import { admitMetric } from "./discovery.ts";
-import { authoredRecipe, versionChanges } from "./metric_reading.ts";
+import { versionChanges } from "./metric_reading.ts";
 import type { KernelRunRecord, StoredComparison } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
 import { prepareView } from "./views.ts";
@@ -19,6 +20,8 @@ export interface Admission {
   ctx: RequestContext;
   /** The run's graph as `ctx` admits it now. */
   checked: CheckedGraph;
+  /** The run's view as it composes in `ctx`. */
+  composed: ComposedView;
 }
 
 /** What a card takes from the record of its run. */
@@ -27,71 +30,105 @@ type Recorded = Pick<
   "id" | "view_spec" | "clock" | "publication_version" | "values"
 >;
 
+/** The view of a stored run as it composes in `ctx`. */
+export const composedRun = (
+  ctx: RequestContext,
+  { view_spec, clock }: Pick<KernelRunRecord, "view_spec" | "clock">,
+): ComposedView => prepareView(ctx, view_spec, clock);
+
 /**
  * The card of a run: the values it computed, and what they mean as `ctx` tells it now. A run stores
- * values alone, so this is the only place that names a metric, its parent, its recipe or how they
- * differ, and it names nothing the caller may not read at this moment. A view of one whole metric is
- * described by that metric: its identity, recipe and parameters under their own names. `composed` is
- * the run's own view as composed in `ctx`, for a caller that already has it.
+ * values alone, so this is the only place that names a metric, its parent or how they differ, and
+ * it names nothing the caller may not read at this moment.
  */
-export function projectCard(
-  { run, ctx, checked }: Omit<Admission, "run"> & { run: Recorded },
-  composed: ComposedView = prepareView(ctx, run.view_spec, run.clock),
-): CrystalBoxPayload {
-  const { values, view_spec, clock, publication_version } = run;
-  const { metric, reading, diffs, trust_badge } = composed;
-  // The recipe shows the versions a floating `call` resolved to when the run executed.
-  const { unit: shown } = admitMetric(
-    ctx,
-    !metric
-      ? composed.unit
-      : metric.unit.status === "certified"
-        ? metric.unit
-        : pinUnitCalls(metric.unit, ctx.registry),
-  );
-  const { primary_measure } = shown;
-  const description = view_spec.description ?? shown.description;
+export function projectCard({
+  run,
+  ctx,
+  composed,
+}: Pick<Admission, "ctx" | "composed"> & { run: Recorded }): CrystalBoxPayload {
+  const { values, clock, publication_version } = run;
+  const { view_spec, parts, primary_measure, reading, diffs, trust_badge } = composed;
+  for (const { unit } of parts) admitMetric(ctx, unit);
+  // Persisted values may carry execution parameter names and labels from a different projection.
+  // Only the admitted uses name the measures and their arguments on a card.
+  const titles = new Map(reading.measures.map(({ key, title }) => [key, title]));
+  const { description } = view_spec;
   return {
     run_id: run.id,
     trust_badge,
     view_spec,
     ...(primary_measure && { primary_measure }),
-    unit_id: shown.id,
-    unit_version: shown.version,
     title: view_spec.title,
-    ...(description !== undefined && { description }),
+    ...(description && { description }),
     clock,
     publication_version,
     ...values,
+    columns: values.columns.map((column) => {
+      const title = column.role === "measure" && titles.get(column.key);
+      return title && title !== column.title ? { ...column, title } : column;
+    }),
+    ...projectRunFacts(values, composed.censor_scopes, {}),
     reading,
     ...(diffs?.length && { diffs }),
-    hybrid_unit: authoredRecipe(ctx, shown),
-    params: metric?.params ?? checked.params,
-    param_defs: shown.params,
   };
 }
 
-/** What a comparison found, without the definitions it was told in terms of. */
-export function comparisonValues({ diffs: _, ...found }: AlignedComparison): StoredComparison {
-  return found;
+/** The two cards have each passed admission, including when a comparison is reopened. */
+export async function compareRuns(
+  current: CrystalBoxPayload,
+  reference: CrystalBoxPayload,
+  orgDirectory: () => Promise<KernelOrgDirectoryView>,
+  kind: "peer" | "run",
+  slice?: QueryComparison["slice"],
+): Promise<AlignedComparison> {
+  const needsNames = [current, reference].some(({ view_spec }) =>
+    view_spec.org_scope?.some((clause) => clause.department_ids?.length),
+  );
+  const departments = needsNames ? (await orgDirectory()).departments : [];
+  const names = new Map(departments.map((d) => [d.department_id, d.department_name]));
+  return {
+    ...alignComparison(current, reference, { kind, departments: names }),
+    ...(slice && { slice }),
+  };
 }
 
-/**
- * A stored comparison of `base` against `reference`, told as the caller may read it now: a derived
- * metric against its baseline by what the card itself reports, a pinned view against the latest one
- * by the versions its metrics moved between.
- */
-export function projectComparison(
-  comparison: StoredComparison,
-  base: Pick<CrystalBoxPayload, "view_spec" | "diffs">,
-  reference: Admission,
-): QueryComparison {
-  const { kind } = comparison;
-  const diffs =
+/** A single view compared across periods, versions, or against its official baseline. */
+export function compareView(
+  current: CrystalBoxPayload,
+  reference: CrystalBoxPayload,
+  kind: Exclude<QueryComparison["kind"], "peer" | "run">,
+  changes?: QueryComparison["diffs"],
+): AlignedComparison {
+  const diffs = kind === "baseline" ? current.diffs : changes;
+  const [current_label, reference_label] =
     kind === "baseline"
-      ? base.diffs
+      ? [`${current.title}（当前）`, `${reference.title}（官方指标）`]
       : kind === "latest"
-        ? versionChanges(reference.ctx, reference.run.view_spec, base.view_spec)
-        : undefined;
-  return { ...comparison, ...(diffs?.length && { diffs }) };
+        ? ["最新口径与数据", "锁定版本"]
+        : [
+            clockRangeLabel(current.meta.clock_points) || current.title,
+            clockRangeLabel(reference.meta.clock_points) || reference.title,
+          ];
+  return alignComparison(current, reference, {
+    kind,
+    current_label,
+    reference_label,
+    ...(diffs?.length && { diffs }),
+  });
+}
+
+/** Reopen from the admitted sides. Old records can contain labels and deltas from a prior projection. */
+export function projectComparison(
+  { kind, slice }: StoredComparison,
+  current: CrystalBoxPayload,
+  base: ComposedView,
+  reference: Admission,
+  orgDirectory: () => Promise<KernelOrgDirectoryView>,
+) {
+  const other = projectCard(reference);
+  if (kind === "run" || kind === "peer")
+    return compareRuns(current, other, orgDirectory, kind, slice);
+  const changes =
+    kind === "latest" ? versionChanges(reference.ctx, reference.composed, base) : undefined;
+  return compareView(current, other, kind, changes);
 }

@@ -159,8 +159,9 @@ export class MetricService {
 
   /** Certified units the caller can see, with their sources and callees. */
   async listCertifiedUnits(principal: Principal): Promise<CertifiedUnitView[]> {
-    return visibleCertified(await this.contexts.live(principal)).map((u) => ({
+    return visibleCertified(await this.contexts.live(principal)).map(({ unit: u, option }) => ({
       ...workspaceUnit(u),
+      ...option,
       sources: [...new Set(u.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
       calls: callsOf(u),
     }));
@@ -168,10 +169,11 @@ export class MetricService {
 
   async listPersonalMetrics(principal: Principal) {
     const ctx = await this.contexts.live(principal);
-    return visiblePersonal(ctx).map((u) => {
+    return visiblePersonal(ctx).map(({ unit: u, option }) => {
       const parent = parentOf(ctx, u);
       return {
         ...workspaceUnit(u),
+        ...option,
         status: u.status,
         ...(parent && { derived_from: refOf(parent) }),
       };

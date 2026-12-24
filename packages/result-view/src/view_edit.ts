@@ -4,12 +4,14 @@ import {
   type CrystalDimensionOption,
   describeFilter,
   type FilterValue,
-  isSyntheticMetricId,
   isValidIsoDate,
   type KernelOrgDirectoryView,
   MAX_RESULT_ROWS,
+  type MetricUse,
   type OutputColumn,
+  own,
   regroupable,
+  sameMeasureSource,
   type Scalar,
   type ScalarType,
   type ScopedOrgScope,
@@ -20,39 +22,40 @@ import type { CardHost, ViewEditPatch } from "./card_host.ts";
 
 type Dimensions = readonly CrystalDimensionOption[] | undefined;
 
+type Origin = Pick<MetricUse, "unit_id" | "measure_key">;
+
+export function columnOrigin(payload: CrystalBoxPayload, key: string): Origin | undefined {
+  const use = own(payload.reading.uses, key);
+  return use && { unit_id: use.unit_id, measure_key: use.measure_key };
+}
+
+export const sameOrigin = (a: Origin | undefined, b: Origin | undefined) =>
+  a && b ? sameMeasureSource(a, b) : a === b;
+
 export function columnTitle(
   key: string,
   dimensions: Dimensions,
   columns: readonly OutputColumn[],
 ): string {
-  return (
-    dimensions?.find((d) => d.key === key)?.title ??
-    columns.find((c) => c.key === key)?.title ??
-    key
-  );
+  const column = columns.find((c) => c.key === key);
+  if (column?.role === "measure") return column.title;
+  return dimensions?.find((d) => d.key === key)?.title ?? column?.title ?? key;
 }
 
 /**
- * Name of a metric of the view: the catalog's, else what the card itself calls it. The reading of a
- * card of several metrics calls each of them, and a card of one carries that metric's title. A
- * recipe nobody named has no name to show beside other metrics.
+ * Name of a metric of the view: that of the column it is renamed to, which tells two calls of one
+ * metric apart, else the metric's own, in the catalog or in the card.
  */
 export function metricTitle(
   ref: ViewMetricRef,
-  payload: CrystalBoxPayload,
+  { reading: { measures, uses } }: Pick<CrystalBoxPayload, "reading">,
   available: NonNullable<CardHost["availableMetrics"]> = [],
 ): string {
-  const { metrics } = payload.view_spec;
-  const { measures, uses } = payload.reading;
   return (
-    available.find((m) => m.id === ref.unit_id)?.title ??
     measures.find((m) => m.key === ref.as)?.title ??
+    available.find((m) => m.id === ref.unit_id)?.title ??
     Object.values(uses).find((use) => use.unit_id === ref.unit_id)?.title ??
-    (metrics.length === 1 && metrics[0]?.unit_id === ref.unit_id
-      ? payload.title
-      : isSyntheticMetricId(ref.unit_id)
-        ? "临时配方"
-        : ref.unit_id)
+    ref.unit_id
   );
 }
 
@@ -282,12 +285,13 @@ export function buildFilter(
   return { column, op: mode === "include" ? "in" : "not_in", values: [...values] };
 }
 
-/** Sorting and Top N apply to rows of groups, not to a single value or a pure time series. */
+/** An existing limit must stay visible and removable even after the last grouping goes away. */
 export function sortable(payload: CrystalBoxPayload): boolean {
   const view = payload.view_spec;
   return (
-    payload.columns.some((c) => c.role === "dimension") &&
-    (payload.rows.length > 1 || view.limit !== undefined || Boolean(view.sort?.length))
+    view.limit !== undefined ||
+    (payload.columns.some((c) => c.role === "dimension") &&
+      (payload.rows.length > 1 || Boolean(view.sort?.length)))
   );
 }
 

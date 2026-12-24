@@ -3,8 +3,11 @@ import { test } from "node:test";
 import {
   alignComparison,
   BaselineComparisonSchema,
+  type CanonicalHybridUnit,
+  columnDefinition,
   CrystalBoxPayloadSchema,
   CsvExportResultSchema,
+  HybridUnitSchema,
   type CrystalBoxPayload,
   type KernelRow,
 } from "@pa/kernel";
@@ -25,6 +28,7 @@ const APP_ONLY = [
   "explain_card",
   "export_csv",
   "list_dimension_values",
+  "metric_recipe",
   "rerun_card",
 ];
 
@@ -123,7 +127,7 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "save_view",
     ]);
     assert.deepEqual(names(surface.appTools), APP_ONLY);
-    assert.equal(allTools.length, 12);
+    assert.equal(allTools.length, 13);
     assert.equal(
       allTools.some((t) => t.name === "inspect_records"),
       false,
@@ -173,6 +177,7 @@ test("a tool's effects classify each of its calls and give MCP its annotations",
       board: ["read", "mutate", "destructive"],
       rerun_card: read,
       compare_baseline: read,
+      metric_recipe: read,
       explain: read,
       explain_card: read,
       list_dimension_values: read,
@@ -217,7 +222,7 @@ test("rerunCard edits params and expands a point into a range under live governa
     );
     assert.notEqual(p6.run_id, draft.run_id);
     assert.equal(p6.trust_badge, "draft");
-    assert.deepEqual(p6.params, { level: "P6" });
+    assert.equal(columnDefinition(p6, "headcount")?.bound_args.level?.value, "P6");
     assert.deepEqual(p6.clock, { kind: "point", at: "2026-10" });
     assert.deepEqual(
       p6.rows.map((r) => [r.org_name?.value, r.headcount?.suppressed ?? r.headcount?.value]),
@@ -415,7 +420,7 @@ test("alignComparison aligns identical key sets only and reports pct_change agai
   const payload = (
     rows: KernelRow[],
     columns = [column("org", "dimension"), column("rate", "measure", "rate")],
-  ) => ({ columns, rows }) as unknown as CrystalBoxPayload;
+  ) => ({ columns, rows, run_facts: { gates: [] } }) as unknown as CrystalBoxPayload;
   const derived = payload([
     { org: { value: "A" }, rate: { value: 0.1 } },
     { org: { value: "B" }, rate: { value: 0.2 } },
@@ -607,6 +612,7 @@ test("a tool's outcome says what it carries, and every channel reads that instea
         column: "org_name",
       }),
       compare_baseline: await run("compare_baseline", { run_id: derived.payload.run_id }),
+      metric_recipe: await run("metric_recipe", { run_id: payload.run_id, measure: "headcount" }),
       export_csv: await run("export_csv", { run_id: payload.run_id }),
     };
     for (const [name, outcome] of Object.entries(carried)) {
@@ -620,6 +626,17 @@ test("a tool's outcome says what it carries, and every channel reads that instea
     });
     BaselineComparisonSchema.parse(carried.compare_baseline.data);
     CsvExportResultSchema.parse(carried.export_csv.data);
+    // The recipe is the card's alone; what may reach a model only says which metric it is of.
+    const { recipe } = carried.metric_recipe.data as { recipe: CanonicalHybridUnit };
+    assert.deepEqual(HybridUnitSchema.parse(recipe), recipe);
+    assert.equal(recipe.id, "headcount_by_org");
+    assert.equal("assertions" in recipe, false);
+    assert.deepEqual(carried.metric_recipe.structured, {
+      run_id: payload.run_id,
+      measure: "headcount",
+      unit_id: recipe.id,
+      version: recipe.version,
+    });
 
     // /mcp maps the carrier, whichever tool produced it: a card with its token and context, data
     // as the widget payload, and a card tool that showed nothing as a suppressed card.
@@ -639,6 +656,11 @@ test("a tool's outcome says what it carries, and every channel reads that instea
       widget_token,
     });
     assert.deepEqual(values._meta, { payload: carried.list_dimension_values.data });
+    const asked = { run_id: payload.run_id, measure: "headcount", widget_token };
+    assert.deepEqual((await call("metric_recipe", asked))._meta, { payload: { recipe } });
+    const unknown = await call("metric_recipe", { ...asked, measure: "levels" });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /measure 可填：headcount/);
     assert.deepEqual((await call("query", { ...query, present: false }))._meta, {
       suppressed_card: true,
     });
@@ -658,7 +680,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     const meta = new Map<string, { ui?: { visibility?: string[] } }>(
       listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
     );
-    assert.equal(listed.tools.length, 12);
+    assert.equal(listed.tools.length, 13);
     assert.equal(meta.has("inspect_records"), false);
     for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
     for (const name of ["catalog", "define_metric", "lookup", "certify_metric", "save_view"])
@@ -678,6 +700,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     for (const [toolName, args] of [
       ["rerun_card", { run_id: point.run_id }],
       ["compare_baseline", { run_id: point.run_id }],
+      ["metric_recipe", { run_id: point.run_id, measure: "headcount" }],
       ["explain_card", { run_id: point.run_id }],
       ["export_csv", { run_id: point.run_id }],
       ["list_dimension_values", { run_id: point.run_id, column: "org_name" }],

@@ -36,6 +36,7 @@ import {
   seal,
   VINTAGE_1,
   VINTAGE_2,
+  singleCall,
   withKernel,
   defineAndQuery,
   filteredHeadcount,
@@ -250,6 +251,30 @@ test("principalToViewer maps the grant and every view clause to one CNF clause a
   assert.equal(JSON.stringify([nested, malformed]).includes("dept_paths"), false);
 });
 
+test("the card takes column titles and arguments from the admitted uses on every read", () =>
+  withKernel(async ({ service, db }) => {
+    const original = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: [
+          { id: "headcount_by_org", as: "people" },
+          { id: "headcount_by_org", as: "staff" },
+        ],
+        clock: "2026-10",
+      }),
+    );
+    assert.equal(original.title, "在职人数（按组织）");
+    const index = original.columns.findIndex((column) => column.key === "people");
+    assert.ok(index >= 0);
+    db.prepare(
+      "UPDATE kernel_run SET values_json=json_set(values_json, ?, 'people', '$.run_facts.bound_params.m_0_cohort', 2024) WHERE id=?",
+    ).run(`$.columns[${index}].title`, original.run_id);
+
+    const reopened = await service.cards.getCrystalPayload(admin, original.run_id);
+    assert.equal(reopened.columns[index]!.title, "在职人数");
+    assert.deepEqual(reopened.run_facts.bound_params, {});
+    assert.doesNotMatch(JSON.stringify(formatQueryForAgent(reopened)), /m_0_cohort/);
+  }));
+
 test("a card's view carries its organization scope: edits replace it, null clears it, digests ignore it", () =>
   withKernel(async ({ service, db }) => {
     const orgA = [{ kind: "scoped" as const, organizations: ["Org A"] }];
@@ -432,7 +457,7 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
       { org_name: "Org B", headcount: 3 },
     ]);
     const [change, ...others] = derived.diffs!;
-    assert.deepEqual([change!.unit_id, others.length], [derived.unit_id, 0]);
+    assert.deepEqual([change!.unit_id, others.length], [singleCall(derived).unit_id, 0]);
     assert.equal(change!.diff.base.title, "在职人数（按组织）");
     assert.equal(change!.diff.equivalence, "calculation");
     assert.deepEqual(
@@ -457,7 +482,13 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
     ]);
     assert.equal(draft.meta.suppressed_cell_count, 1);
     const stored = await service.cards.getCrystalPayload(admin, draft.run_id);
-    assert.equal(CrystalBoxPayloadSchema.parse(stored).hybrid_unit.steps.length, 2);
+    const call = singleCall(CrystalBoxPayloadSchema.parse(stored));
+    const recipe = await service.queries.metricRecipe(admin, {
+      run_id: stored.run_id,
+      measure: call.key,
+    });
+    assert.equal(recipe.id, call.unit_id);
+    assert.equal(recipe.steps.length, 2);
     await rejectsWith(service.cards.getCrystalPayload(analystA, draft.run_id), 404, "NOT_FOUND");
     const audits = auditRows(db, "query");
     assert.equal(audits.length, 5);
@@ -971,7 +1002,6 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
           status: "certified",
         },
       ],
-      params: {},
     });
     assert.deepEqual(saved.vintage_pin, {
       mode: "pinned",
@@ -995,9 +1025,9 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     });
     assert.deepEqual(
       personal.logic_pin.metrics.map((m) => [m.unit_id, m.status]),
-      [[draft.unit_id, "draft"]],
+      [[singleCall(draft).unit_id, "draft"]],
     );
-    assert.match(draft.unit_id, /^m_[0-9a-f]{8}$/);
+    assert.match(singleCall(draft).unit_id, /^m_[0-9a-f]{8}$/);
     assert.equal(availableDrift(personal.drift).logic.status, "current");
 
     const listed = await service.views.listArtifacts(analystA);
@@ -1028,7 +1058,7 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
         pin_mode: "latest",
       }),
     );
-    assert.deepEqual([pinned.unit_version, latest.unit_version], ["1", "2"]);
+    assert.deepEqual([singleCall(pinned).version, singleCall(latest).version], ["1", "2"]);
     assert.notEqual(pinned.run_id, run.run_id);
 
     await publish(VINTAGE_2);
@@ -1041,7 +1071,10 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
         artifact_id: id,
       }),
     );
-    assert.deepEqual([replayed.unit_version, replayed.publication_version], ["1", VINTAGE_1]);
+    assert.deepEqual(
+      [singleCall(replayed).version, replayed.publication_version],
+      ["1", VINTAGE_1],
+    );
     const fresh = ok(
       await service.queries.runArtifactCard(admin, {
         artifact_id: id,
@@ -1321,7 +1354,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
 
     const replay = await runArtifact(pinned);
     assert.deepEqual(
-      [replay.unit_version, replay.publication_version, orgA(replay)],
+      [singleCall(replay).version, replay.publication_version, orgA(replay)],
       ["1", VINTAGE_1, 6],
     );
     assert.equal(replay.can_drilldown, false);
@@ -1335,7 +1368,11 @@ test("artifact pins resolve independently and replay historical vintages", () =>
       vintage_override: "pinned",
     });
     assert.deepEqual(
-      [newLogicOldData.unit_version, newLogicOldData.publication_version, orgA(newLogicOldData)],
+      [
+        singleCall(newLogicOldData).version,
+        newLogicOldData.publication_version,
+        orgA(newLogicOldData),
+      ],
       ["2", VINTAGE_1, 6],
     );
     const oldLogicNewData = await runArtifact(pinned, {
@@ -1343,12 +1380,16 @@ test("artifact pins resolve independently and replay historical vintages", () =>
       vintage_override: "latest",
     });
     assert.deepEqual(
-      [oldLogicNewData.unit_version, oldLogicNewData.publication_version, orgA(oldLogicNewData)],
+      [
+        singleCall(oldLogicNewData).version,
+        oldLogicNewData.publication_version,
+        orgA(oldLogicNewData),
+      ],
       ["1", VINTAGE_2, 5],
     );
     const latest = await runArtifact(pinned, { pin_mode: "latest" });
     assert.deepEqual(
-      [latest.unit_version, latest.publication_version, latest.meta.clock_points],
+      [singleCall(latest).version, latest.publication_version, latest.meta.clock_points],
       ["2", VINTAGE_2, ["2026-10"]],
     );
     const relativeOnce = await runArtifact(pinned, { clock_override: "relative" });
@@ -1359,7 +1400,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
 
     const dashboard = await runArtifact(live);
     assert.deepEqual(
-      [dashboard.unit_version, dashboard.publication_version, dashboard.meta.clock_points],
+      [singleCall(dashboard).version, dashboard.publication_version, dashboard.meta.clock_points],
       ["2", VINTAGE_2, ["2026-11"]],
     );
     assert.deepEqual(dashboard.resolved_pins.clock, {
@@ -1438,6 +1479,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       "export_csv",
       "list_dimension_values",
       "lookup",
+      "metric_recipe",
       "query",
       "rerun_card",
       "save_view",
@@ -1447,6 +1489,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       assert.equal((tool.inputSchema as { type: string }).type, "object");
     for (const name of [
       "rerun_card",
+      "metric_recipe",
       "compare_baseline",
       "explain_card",
       "export_csv",
@@ -1483,6 +1526,22 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
     });
     assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
+
+    const lookup = { run_id: runId, measure: "headcount" };
+    const definition = await call(admin, "metric_recipe", {
+      ...lookup,
+      widget_token: card._meta.widget_token,
+    });
+    assert.equal(definition.isError, undefined);
+    assert.equal(definition._meta.payload.recipe.id, "headcount_by_org");
+    assert.equal("recipe" in definition.structuredContent, false);
+    assert.doesNotMatch(JSON.stringify(definition.content), /employee_id/);
+    const noGrant = await call(admin, "metric_recipe", lookup);
+    assert.equal(JSON.parse(noGrant.content[0].text).code, "FORBIDDEN");
+    const inspected = await call(admin, "catalog", { inspect: lookup });
+    assert.deepEqual(inspected.structuredContent.run.recipe, definition._meta.payload.recipe);
+    const overview = await call(admin, "catalog", { inspect: { run_id: runId } });
+    assert.equal("recipe" in overview.structuredContent.run, false);
 
     const noToken = await call(admin, "export_csv", { run_id: runId });
     assert.equal(noToken.isError, true);
@@ -1584,7 +1643,12 @@ test("Crystal cards strip regression assertions and key drilldown by lineage dim
   withKernel(async ({ service }) => {
     const run = ok(await certified(service, admin));
     const card = await service.cards.getCrystalPayload(admin, run.run_id);
-    assert.equal("assertions" in card.hybrid_unit, false);
+    assert.equal("hybrid_unit" in card, false);
+    const recipe = await service.queries.metricRecipe(admin, {
+      run_id: card.run_id,
+      measure: singleCall(card).key,
+    });
+    assert.equal("assertions" in recipe, false);
     const labelled = ok(
       await defineAndQuery(
         service,

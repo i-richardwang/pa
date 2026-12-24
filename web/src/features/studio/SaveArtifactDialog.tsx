@@ -1,5 +1,5 @@
 import { type ArtifactView, classifyPinIntent, relativeClockOf } from "@pa/server/console-protocol";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, ViewPresentation } from "@pa/kernel/protocol";
 import { ChevronRightIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -59,11 +59,14 @@ const choicesOf = <V extends string>(labels: Record<V, string>): ChoiceOption<V>
 /** Saves a card as a view that keeps up with its data or stays as it is; each pin is one step away. */
 export function SaveArtifactDialog({
   payload,
+  presentation,
   open,
   onOpenChange,
   onSaved,
 }: {
   payload: CrystalBoxPayload;
+  /** How its reader chose to see the card, where they chose at all. */
+  presentation?: ViewPresentation;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved?: (artifact: ArtifactView) => void;
@@ -79,6 +82,7 @@ export function SaveArtifactDialog({
               onOpenChange(false);
             }}
             payload={payload}
+            presentation={presentation}
           />
         ) : null}
       </DialogPopup>
@@ -88,9 +92,11 @@ export function SaveArtifactDialog({
 
 function SaveArtifactForm({
   payload,
+  presentation,
   onDone,
 }: {
   payload: CrystalBoxPayload;
+  presentation?: ViewPresentation;
   onDone: (artifact: ArtifactView) => void;
 }): ReactElement {
   const fieldId = useId();
@@ -114,7 +120,9 @@ function SaveArtifactForm({
     event.preventDefault();
     if (save.isPending) return;
     try {
-      const artifact = await save.mutateAsync(saveArtifactInput(payload.run_id, form));
+      const artifact = await save.mutateAsync(
+        saveArtifactInput(payload.run_id, form, presentation),
+      );
       toastManager.add({ type: "success", title: `已存为视图「${artifact.title}」` });
       onDone(artifact);
     } catch {
@@ -151,7 +159,7 @@ function SaveArtifactForm({
               maxLength={2000}
               onChange={(event) => patch({ description: event.target.value })}
               rows={2}
-              value={form.description}
+              value={form.description ?? ""}
             />
           </Field>
 
@@ -218,7 +226,12 @@ function SaveArtifactForm({
         </DialogPanel>
         <DialogFooter>
           <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-          <Button loading={save.isPending} type="submit" variant="primary">
+          <Button
+            disabled={!form.title.trim()}
+            loading={save.isPending}
+            type="submit"
+            variant="primary"
+          >
             存为视图
           </Button>
         </DialogFooter>

@@ -1,6 +1,6 @@
 id: monthly_workforce_flow
 title: 月度人员流动总览
-description: 各组织的月末在职人数、当月入职与离职人数（分主动、被动）和净增人数。入职与离职按事件发生时的组织归属。
+description: 离职总数包含其他离职，主动和被动两列之和可能小于总数。在职人数按月末所在组织统计，入职和离职按事件发生时的组织统计。
 domain: 人员流动
 space: official
 metrics:

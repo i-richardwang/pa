@@ -1,8 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import type { App } from "@modelcontextprotocol/ext-apps";
-import type { AttributionPayload, CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import type {
+  AttributionPayload,
+  CanonicalHybridUnit,
+  CrystalBoxPayload,
+  ScopedOrgScope,
+} from "@pa/kernel/protocol";
 import { createCrystalCard, WAITING_STATUS } from "./crystal_card.ts";
 import { UNTOLD } from "../../tests/definitions.ts";
+
+const recipe: CanonicalHybridUnit = {
+  id: "headcount_derived",
+  title: "派生在职人数",
+  version: "1",
+  status: "derived",
+  space: "personal",
+  params: [],
+  steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+  output: "base",
+};
 
 const payload: CrystalBoxPayload = {
   run_id: "run-2",
@@ -13,8 +29,6 @@ const payload: CrystalBoxPayload = {
     metrics: [{ unit_id: "headcount_derived", version: "1" }],
   },
   trust_badge: "derived",
-  unit_id: "headcount_derived",
-  unit_version: "1",
   title: "派生在职人数",
   clock: { kind: "point", at: "2026-11" },
   publication_version: "v1",
@@ -28,7 +42,6 @@ const payload: CrystalBoxPayload = {
     vintage: "v1",
     clock_points: ["2026-11"],
     effective_watermarks: {},
-    censored_counts: [],
     suppressed_cell_count: 0,
   },
   reading: UNTOLD,
@@ -39,18 +52,6 @@ const payload: CrystalBoxPayload = {
     view_filters: [],
     gates: [],
   },
-  hybrid_unit: {
-    id: "headcount_derived",
-    title: "派生在职人数",
-    version: "1",
-    status: "derived",
-    space: "personal",
-    params: [],
-    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
-    output: "base",
-  },
-  params: {},
-  param_defs: [],
   can_drilldown: false,
 };
 
@@ -135,6 +136,7 @@ const TOKEN_CAPABILITIES = [
   "edit",
   "listDimensionValues",
   "compareBaseline",
+  "metricRecipe",
   "explain",
   "exportCsv",
 ] as const;
@@ -152,6 +154,35 @@ describe("crystal_card", () => {
       expect(host()[capability]).toBeInstanceOf(Function);
   });
 
+  test("仅用当前卡片凭证和输出列取正式定义，换卡时取消未完成的读取", async () => {
+    const { lifecycle, host, calls, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const { signal } = new AbortController();
+    const loaded = host().metricRecipe!("hc", signal);
+    expect(calls[0]).toMatchObject({
+      name: "metric_recipe",
+      arguments: { run_id: "run_a", widget_token: "tok_a", measure: "hc" },
+    });
+    await calls[0]!.answer({ _meta: { payload: { recipe } } });
+    expect(await loaded).toEqual(recipe);
+    expect(runId()).toBe("run_a");
+    const stale = outcome(host().metricRecipe!("hc", signal));
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    expect(await stale).toBe("AbortError");
+  });
+
+  test("正式定义只从卡片私有载荷读取，公开文本和不完整的定义均不能代替", async () => {
+    const { lifecycle, host, calls } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const { signal } = new AbortController();
+    const missing = outcome(host().metricRecipe!("hc", signal));
+    await calls[0]!.answer({ structuredContent: { recipe } });
+    expect(await missing).toBe("Error");
+    const invalid = outcome(host().metricRecipe!("hc", signal));
+    await calls[1]!.answer({ _meta: { payload: { recipe: { id: "x" } } } });
+    expect(await invalid).toBe("Error");
+  });
+
   test("重算携带卡片凭证；结果换上新卡片与它自己的凭证和组织范围", async () => {
     const { lifecycle, host, calls, state, runId } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
@@ -167,6 +198,36 @@ describe("crystal_card", () => {
     expect(state()).toMatchObject({ busy: false, widgetToken: "tok_b", delivery: 1 });
     expect(state().payload).toMatchObject({ view_spec: { org_scope: [org_scope] } });
     expect(runId()).toBe("run_b");
+  });
+
+  test("排名冲突只交回已验证的候选，保留卡片与凭证等待用户选择", async () => {
+    const { lifecycle, host, calls, state, runId } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const ranking = { limit: 1, removed: ["org"], options: [{ key: "level", title: "职级" }] };
+    const choices: unknown[] = [];
+    const ask = () => host().edit!({ group_by: ["level"] }, (value) => choices.push(value));
+    const conflict = (value: unknown) => ({
+      isError: true,
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({
+            disposition: "ask_user",
+            diagnostics: [{ ranking: value, message: "请重选排名" }],
+          }),
+        },
+      ],
+    });
+    ask();
+    await calls[0]!.answer(conflict(ranking));
+    expect(choices).toEqual([ranking]);
+    expect(calls).toHaveLength(1);
+    expect(runId()).toBe("run_a");
+    expect(state()).toMatchObject({ busy: false, widgetToken: "tok_a", actionError: null });
+    ask();
+    await calls[1]!.answer(conflict({ ...ranking, options: [{ title: "缺少列名" }] }));
+    expect(choices).toHaveLength(1);
+    expect(host().feedback?.error).toBe("请重选排名");
   });
 
   test("新编辑中止上一次重算；重算失败只报错，不动屏幕上的卡片", async () => {
@@ -287,10 +348,17 @@ describe("crystal_card", () => {
       run_id: "run_a",
       title: payload.title,
       trust_badge: payload.trust_badge,
-      unit_id: payload.unit_id,
-      unit_version: payload.unit_version,
+      metrics: [
+        {
+          unit_id: recipe.id,
+          title: recipe.title,
+          version: recipe.version,
+          measure: "hc",
+          params: {},
+        },
+      ],
       clock: payload.clock,
-      params: {},
+      group_by: ["org"],
     };
     const sent = "已发送到对话";
     lifecycle.onToolResult(delivery("run_a", "tok_a"));

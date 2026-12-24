@@ -10,6 +10,7 @@ import {
   AttributionPayloadSchema,
   type BaselineComparison,
   BaselineComparisonSchema,
+  type CanonicalHybridUnit,
   type CardHostContext,
   CardHostContextSchema,
   type CrystalAgentHandoff,
@@ -19,9 +20,11 @@ import {
   CsvExportResultSchema,
   type DimensionValues,
   DimensionValuesSchema,
+  HybridUnitSchema,
   isRecord,
+  RankingConflictSchema,
 } from "@pa/kernel/protocol";
-import type { z } from "zod";
+import { z } from "zod";
 
 type ToolResult = Partial<
   Pick<McpUiToolResultNotification["params"], "content" | "structuredContent" | "_meta" | "isError">
@@ -53,6 +56,18 @@ function failureOf(result: ToolResult): unknown {
   }
 }
 
+export function rankingConflict(result: ToolResult) {
+  const failure = result.isError && failureOf(result);
+  if (
+    !isRecord(failure) ||
+    failure.disposition !== "ask_user" ||
+    !Array.isArray(failure.diagnostics)
+  )
+    return;
+  const first = failure.diagnostics[0];
+  if (isRecord(first)) return RankingConflictSchema.safeParse(first.ranking).data;
+}
+
 /** Whether the card may no longer act: its token ran out, or its reader lost access to it. */
 export function refusesCard(result: ToolResult): boolean {
   const failure = result.isError && failureOf(result);
@@ -80,7 +95,7 @@ export function crystalToolError(result: ToolResult, fallback: string): string {
     : fallback;
 }
 
-// Full cards, comparisons and CSV content arrive only through the private `_meta.payload`.
+// Full cards, definitions, comparisons and CSV content arrive only through the private `_meta.payload`.
 function deliver<T>(
   result: ToolResult,
   schema: z.ZodType<T>,
@@ -99,6 +114,11 @@ export const deliverCard = (result: ToolResult): Delivered<CrystalBoxPayload> =>
     "无法按新条件重算卡片。",
     "重算后的结果无法显示，请重试。",
   );
+
+const recipeSchema = z.strictObject({ recipe: HybridUnitSchema }).transform(({ recipe }) => recipe);
+
+export const deliverMetricRecipe = (result: ToolResult): Delivered<CanonicalHybridUnit> =>
+  deliver(result, recipeSchema, "无法读取指标定义。", "指标定义无法显示，请重试。");
 
 export const deliverBaseline = (result: ToolResult): Delivered<BaselineComparison> =>
   deliver(

@@ -15,7 +15,7 @@ export * from "./engine/type_checker.ts";
 export * from "./engine/lifecycle.ts";
 export { derivedDiff, diffDefinitions } from "./engine/diff.ts";
 export { buildDefinition } from "./engine/definition.ts";
-export { buildRunFacts } from "./engine/run_facts.ts";
+export { buildRunFacts, projectRunFacts } from "./engine/run_facts.ts";
 export * from "./engine/figure_check.ts";
 export * from "./engine/expr_parser.ts";
 export * from "./engine/hybrid.ts";

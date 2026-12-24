@@ -17,6 +17,7 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import type { DrilldownColumn, DrilldownPage } from "../protocol/drilldown.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
@@ -302,8 +303,7 @@ export class DrilldownService {
       return {
         value: page,
         audit: {
-          unit_id: run.unit.id,
-          unit_version: run.unit.version,
+          ...viewLogic(run.view_spec),
           publication_version: run.publication_version,
           sensitivity_tags: sensitivity,
           row_count: page.rows.length,

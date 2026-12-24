@@ -450,10 +450,10 @@ const LATE = ["2026-03", "2026-04"];
 const immatureTrend = (censored: string[]) =>
   cartesian(
     [
-      series("留存率", [0.9, 0.8, 0.7, 0.6], { quantity: "rate" }),
+      series("留存率", [0.9, 0.8, 0.7, 0.6], { quantity: "rate", censored }),
       series("2025", [0.85, 0.8, 0.75, 0.7], { quantity: "rate", pair: 0 }),
     ],
-    { censored, comparison: { current: "2026", reference: "2025" } },
+    { comparison: { current: "2026", reference: "2025" } },
   );
 
 test("未满期只影响当期：对照早已满期，折线不截断，柱不变淡", () => {
@@ -462,16 +462,28 @@ test("未满期只影响当期：对照早已满期，折线不截断，柱不�
   assert.deepEqual(byId(items, seriesId(1))!.data, [0.85, 0.8, 0.75, 0.7]);
   assert.equal(byId(items, tailId(1)), undefined);
 
-  const paired = cartesian(
-    [
-      series("入职人数", [5, 6], { mark: "bar", quantity: "flow" }),
-      series("2025", [4, 7], { mark: "bar", quantity: "flow", pair: 0 }),
-    ],
-    { censored: ["2026-02"] },
-  );
+  const paired = cartesian([
+    series("入职人数", [5, 6], { mark: "bar", quantity: "flow", censored: ["2026-02"] }),
+    series("2025", [4, 7], { mark: "bar", quantity: "flow", pair: 0 }),
+  ]);
   const bars = drawn(paired);
   assert.deepEqual(byId(bars, seriesId(0))!.data, [5, { value: 6, itemStyle: { opacity: 0.45 } }]);
   assert.deepEqual(byId(bars, seriesId(1))!.data, [4, 7]);
+});
+
+test("未满期只在对照时，折线、焦点和柱都只标注对应的对照时点", () => {
+  const model = immatureTrend([]);
+  model.series[1]!.censored = LATE;
+  const lines = drawn(model);
+  assert.deepEqual(byId(lines, seriesId(0))!.data, [0.9, 0.8, 0.7, 0.6]);
+  assert.deepEqual(byId(lines, seriesId(1))!.data, [0.85, 0.8, null, null]);
+  assert.deepEqual(byId(lines, tailId(1))!.data.slice(2), [0.75, 0.7]);
+  assert.equal(byId(lines, haloId(1)), undefined);
+  assert.ok(byId(focusPatch(model, 0, state()).series as Drawn[], tailId(1)));
+  for (const item of model.series) item.mark = "bar";
+  const bars = drawn(model);
+  assert.deepEqual(byId(bars, seriesId(0))!.data, [0.9, 0.8, 0.7, 0.6]);
+  assert.deepEqual(byId(bars, seriesId(1))!.data[2], { value: 0.75, itemStyle: { opacity: 0.45 } });
 });
 
 test("所有时点都未满期时，整条当期线画成虚线，没有任何一段冒充已满期", () => {
@@ -789,4 +801,23 @@ test("类目标签只在有去处时才响应点击", () => {
   assert.equal((chartOption(bars(), state()).xAxis as Drawn).triggerEvent, undefined);
   const clickable = chartOption(bars(), state({ labelAction: true })).xAxis as Drawn;
   assert.equal(clickable.triggerEvent, true);
+});
+
+test("未满期尾段和虚线聚焦只属于受影响的度量", () => {
+  const plot = cartesian(
+    [
+      series("2024 届", [0.9, 0.8, 0.7]),
+      series("2025 届", [0.8, 0.7, 0.6], { censored: ["2026-03"] }),
+    ],
+    { latest: { index: 2, label: "2026-03" } },
+  );
+  const rendered = drawn(plot);
+  assert.deepEqual(byId(rendered, seriesId(0))!.data, [0.9, 0.8, 0.7]);
+  assert.deepEqual(byId(rendered, seriesId(1))!.data, [0.8, 0.7, null]);
+  assert.equal(byId(rendered, tailId(0)), undefined);
+  assert.ok(byId(rendered, tailId(1)));
+  const patch = focusPatch(plot, 0, state()).series as Drawn[];
+  assert.equal(byId(patch, tailId(0)), undefined);
+  assert.ok(byId(patch, tailId(1)));
+  assert.equal(legendLatest(plot, UNSIZED).has(1), false);
 });

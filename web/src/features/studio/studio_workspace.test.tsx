@@ -185,6 +185,24 @@ test("地址里的卡片或对话已不存在时说明原因并给出去处，�
   expect(copilot.sessionId).toBe("s2");
 });
 
+test("存为视图带上当时选定的展示方式；没选过则由结果决定", async () => {
+  harness.server.answers.saveArtifactFn = () => ({ title: "视图" });
+  const { press, view } = await openStudio({ run: "run_a" }, false);
+  const save = async () => {
+    await press("存为视图");
+    const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
+    await harness.rtl.act(async () => {
+      harness.rtl.fireEvent.click(dialog.getByRole("button", { name: "存为视图" }));
+    });
+    return (harness.called("saveArtifactFn").at(-1) as { presentation?: object }).presentation;
+  };
+  expect(await save()).toBeUndefined();
+  await press("图表");
+  expect(await save()).toEqual({ default_view: "chart" });
+  await press("表格");
+  expect(await save()).toEqual({ default_view: "table" });
+});
+
 test("有不止一张卡片时可在它们之间后退、前进", async () => {
   harness.server.sessions = [conversation()];
   const { press, view } = await openStudio({ session: "s1", run: "run_b" });

@@ -157,6 +157,16 @@ export const use = (
   reading,
   ...extra,
 });
+/** The definition of a card: one use per column, under the column's own key. */
+export const cardOf = (...uses: MetricUse[]): Definition =>
+  define(
+    uses.map(({ key, reading }) => ({
+      key,
+      title: reading.measures[0]!.title,
+      formula: { t: "use", key, fp: reading.measures[0]!.formula.fp },
+    })),
+    { uses: usesOf(...uses) },
+  );
 export const usesOf = (...uses: MetricUse[]) => Object.fromEntries(uses.map((u) => [u.key, u]));
 
 /** Two results side by side, which keeps the groups of `keep`. */

@@ -1,6 +1,6 @@
 id: org_health_snapshot
 title: 组织健康度总览
-description: 各组织的在职规模、年初至今主动与综合离职率，以及最新一期 Q12 核心题项认同度（工作期望清晰、学习与成长）。调研匿名，只在组织层面与人员数据对照，不足 5 人的分组自动隐藏。
+description: 人员规模取月末值，离职率从年初累计，Q12 取观察月及之前最近一期。匿名调研只能按组对照，不能关联到个人。
 domain: 组织健康
 space: official
 metrics:

@@ -11,6 +11,7 @@ import { AttributionCard } from "../src/components/AttributionCard.tsx";
 import { AttributionPanel } from "../src/components/AttributionPanel.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
+  asChart,
   button,
   click,
   deferred,
@@ -20,6 +21,9 @@ import {
   measureOf,
   pickMeasure,
   pointCard,
+  headcountPair,
+  ratePair,
+  presentation,
   regroupable,
   trend,
 } from "./_card.ts";
@@ -476,7 +480,7 @@ describe("卡片上的归因拆解", () => {
     expect(
       offered(<CrystalBoxCard payload={regroupable} host={{ ...explains, dimensions: [] }} />),
     ).toBe(false);
-    const overTime = { ...trend, param_defs: regroupable.param_defs };
+    const overTime = { ...trend, reading: regroupable.reading };
     expect(offered(<CrystalBoxCard payload={overTime} host={explains} />)).toBe(false);
   });
 
@@ -539,6 +543,7 @@ describe("卡片上的归因拆解", () => {
         current_label: "2026-11",
         reference_label: "2025-11",
         comparable: true,
+        measure_pairs: [headcountPair, ratePair],
         formula: "current - reference" as const,
         reference_run_id: "run-0",
         reference_clock: { kind: "point" as const, at: "2025-11" },
@@ -551,9 +556,16 @@ describe("卡片上的归因拆解", () => {
       },
     };
     const { container } = render(<CrystalBoxCard payload={compared} host={{ ...host, explain }} />);
+    await click(presentation(container, "图表"));
     await pickMeasure(container, "离职率");
     await click(button(container, "归因拆解"));
     expect(asked).toEqual([{ measure: "leave_rate" }]);
+    cleanup();
+
+    const focused = asChart(compared, "leave_rate");
+    const saved = render(<CrystalBoxCard payload={focused} host={{ ...host, explain }} />);
+    await click(button(saved.container, "归因拆解"));
+    expect(asked).toEqual([{ measure: "leave_rate" }, { measure: "leave_rate" }]);
   });
 
   test("失败时显示原因，可就地重试；换了运行即中止在途请求并收起", async () => {

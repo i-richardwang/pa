@@ -1,3 +1,4 @@
+import { DiagnosticDispositionSchema, RankingConflictSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 
 const AppErrorCodeSchema = z.enum([
@@ -28,7 +29,8 @@ export const AppErrorPayloadSchema = z.object({
     .array(
       z.object({
         node_id: z.string().optional(),
-        disposition: z.enum(["stop_and_explain", "retry_with_fix"]).optional(),
+        disposition: DiagnosticDispositionSchema.optional(),
+        ranking: RankingConflictSchema.optional(),
         code: z.string(),
         message: z.string(),
         suggestion: z.string().optional(),

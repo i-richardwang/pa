@@ -7,6 +7,7 @@ import {
   type AttributionTotal,
   attributionTotal,
   clockRangeLabel,
+  columnSource,
   type ComposedView,
   type CrystalBoxPayload,
   diagnostic,
@@ -20,7 +21,6 @@ import {
   type OutputColumn,
   rankDimensions,
   RATIO_PARTS,
-  typeCheck,
   unfold,
   unwrapJsonInput,
   type ViewSpec,
@@ -28,10 +28,11 @@ import {
 } from "@pa/kernel";
 import { activeGroupBy, cardContext, pinnedDimensions } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
+import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import { type CardAccess, explained, type OpenCard } from "./card_access.ts";
-import { unknownReference, visibleSources } from "./discovery.ts";
+import { visibleSources } from "./discovery.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
 import { unnamedRecipe } from "./metric_definition.ts";
@@ -79,77 +80,47 @@ function composed({ ctx, view }: Pick<Side, "ctx" | "view">, group_by: string[])
   return prepareView(ctx, { ...view, group_by }, view.clock ?? { kind: "latest" });
 }
 
-/** What a metric adds to a view: the key of each measure there, and in the metric itself. */
-function contributed(
-  ctx: RequestContext,
-  { metrics, org_scope, clock }: ViewSpec,
-  ref: ViewSpec["metrics"][number],
-  metric: AnalysisUnit,
-) {
-  const grouping = metric.params.find((p) => p.type === "dimensions");
-  const check = typeCheck({
-    unit: metric,
-    registry: ctx.registry,
-    catalog: ctx.pkg.catalog,
-    policy: ctx.policy,
-    manifest: ctx.pkg.manifest,
-    viewer: ctx.analysisFor({ org_scope }),
-    clock: clock ?? { kind: "latest" },
-    params: { ...ref.params, ...(grouping && { [grouping.name]: [] }) },
-  });
-  if (!check.ok) throw new KernelError(check.diagnostics);
-  const primary = metric.primary_measure;
-  const all = ref.measures === "all" || !primary;
-  const whole = metrics.length === 1 && !ref.as && ref.measures !== "primary";
-  return check.checked.output_columns
-    .filter((c) => c.role === "measure" && (all || whole || c.key === primary))
-    .map(({ key }) => ({ key, shown: ref.as ?? key }));
-}
-
 /**
  * The metric of a card that yields `measure`, alone and whole, over the rows and at the point the
  * card showed. A ratio is read through a companion that also yields its two quantities; the metric
  * itself stands in where governance admits no companion.
  */
-function sideOf({ run, ctx }: OpenCard, measure: string): Side {
-  const { filters, org_scope, metrics } = run.view_spec;
-  for (const ref of metrics) {
-    const metric = ctx.registry.resolve(ref.unit_id, ref.version) ?? unknownReference();
-    const found = contributed(ctx, run.view_spec, ref, metric).find((c) => c.shown === measure);
-    if (!found) continue;
-    if (!metric.params.some((p) => p.type === "dimensions"))
-      refuse(
-        `「${metric.title}」的分组固定在指标定义里，没有可供拆解的维度`,
-        "请改用可以选择分组维度的指标",
-      );
-    const of = (unit: AnalysisUnit): ViewSpec => ({
-      id: newViewId(),
-      title: metric.title,
-      space: "personal",
-      metrics: [
-        { unit_id: unit.id, version: unit.version, ...(ref.params && { params: ref.params }) },
-      ],
-      ...(filters && { filters }),
-      ...(org_scope && { org_scope }),
-      clock: frozenClock(run.clock, run.values.meta.clock_points),
-    });
-    const plain: Side = { ctx, view: of(metric), columns: { measure: found.key } };
-    const companion = companionOf(ctx, metric, found.key);
-    if (!companion) return plain;
-    const widened: Side = {
-      ctx: { ...ctx, recipe: companion, registry: ctx.registry.overlay(companion) },
-      view: of(companion),
-      columns: { ...plain.columns, ...RATIO_PARTS },
-    };
-    try {
-      composed(widened, []);
-      return widened;
-    } catch (error) {
-      if (error instanceof KernelError) return plain;
-      throw error;
-    }
+function sideOf({ run, ctx, composed: card }: OpenCard, measure: string): Side {
+  const source = columnSource(card, measure);
+  if (!source) throw new Error(`No metric of run ${run.run_id} yields ${measure}`);
+  const { filters, org_scope } = run.view_spec;
+  const { ref, unit: metric } = source;
+  if (!metric.params.some((p) => p.type === "dimensions"))
+    refuse(
+      `「${metric.title}」的分组固定在指标定义里，没有可供拆解的维度`,
+      "请改用可以选择分组维度的指标",
+    );
+  const of = (unit: AnalysisUnit): ViewSpec => ({
+    id: newViewId(),
+    title: metric.title,
+    space: "personal",
+    metrics: [
+      { unit_id: unit.id, version: unit.version, ...(ref.params && { params: ref.params }) },
+    ],
+    ...(filters && { filters }),
+    ...(org_scope && { org_scope }),
+    clock: frozenClock(run.clock, run.values.meta.clock_points),
+  });
+  const plain: Side = { ctx, view: of(metric), columns: { measure: source.measure } };
+  const companion = companionOf(ctx, metric, source.measure);
+  if (!companion) return plain;
+  const widened: Side = {
+    ctx: { ...ctx, recipe: companion, registry: ctx.registry.overlay(companion) },
+    view: of(companion),
+    columns: { ...plain.columns, ...RATIO_PARTS },
+  };
+  try {
+    composed(widened, []);
+    return widened;
+  } catch (error) {
+    if (error instanceof KernelError) return plain;
+    throw error;
   }
-  throw new Error(`No metric of run ${run.run_id} yields ${measure}`);
 }
 
 /**
@@ -264,8 +235,7 @@ export class AttributionService {
     return {
       value: { ...findings, ...explained(payload), run_id },
       audit: {
-        unit_id: payload.unit_id,
-        unit_version: payload.unit_version,
+        ...viewLogic(payload.view_spec),
         publication_version,
         sensitivity_tags: [...work.sensitivity].sort(),
         suppressed_cell_count: work.suppressed,
@@ -277,13 +247,13 @@ export class AttributionService {
   /** The card and, when it compares, the run it is measured against, each at one point in time. */
   private async sides(principal: Principal, cardId: string): Promise<[OpenCard, OpenCard?]> {
     const base = await this.cards.open(principal, cardId, { fallbackToCurrent: false });
-    const { comparison } = base.run;
+    const { comparison } = base.payload;
     if (comparison && !comparison.comparable)
       refuse(
         `这张卡片的两侧不可比：${comparison.note ?? "口径或时点不同"}`,
         "请先用 query 的 compare_to 取得可比的结果，再对它归因",
       );
-    const reference = comparison
+    const reference = comparison?.reference_run_id
       ? await this.cards.open(principal, comparison.reference_run_id, {
           live: base.live,
           fallbackToCurrent: false,

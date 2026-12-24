@@ -7,6 +7,7 @@ import {
   safeSliceDimensions,
   type UnitRegistry,
 } from "@pa/kernel";
+import type { CardMetricOption } from "@pa/kernel/protocol";
 import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
 import type { RequestContext } from "./request_context.ts";
 import { checkStanding, policyForViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
@@ -112,14 +113,13 @@ export type MetricReader = Pick<RequestContext, "pkg" | "policy" | "registry" | 
 
 declare const READ: unique symbol;
 /**
- * A metric whose definition its reader was admitted to. `readable` and `admitMetric` are the only
- * ways to one, so what tells a definition, its recipe, its reading or how it differs from another,
- * takes one and cannot be handed a definition nobody checked.
+ * A metric whose definition its reader was admitted to. Anything that tells a definition, its
+ * recipe, its reading or how it differs from another takes one the caller was checked for.
  */
 export type ReadableUnit = AnalysisUnit & { readonly [READ]: true };
 
-const checkMetric = (ctx: MetricReader, unit: AnalysisUnit) =>
-  checkStanding(
+function checkMetric(ctx: MetricReader, unit: AnalysisUnit) {
+  const check = checkStanding(
     unit,
     ctx.registry,
     ctx.pkg.catalog,
@@ -127,6 +127,8 @@ const checkMetric = (ctx: MetricReader, unit: AnalysisUnit) =>
     ctx.pkg.manifest,
     ctx.analysisFor(WHOLE_GRANT),
   );
+  return check.ok ? { ok: true as const, unit: unit as ReadableUnit, graph: check.checked } : check;
+}
 export const readable = (ctx: MetricReader, unit: AnalysisUnit): unit is ReadableUnit =>
   checkMetric(ctx, unit).ok;
 
@@ -139,7 +141,7 @@ export interface AdmittedMetric {
 export function admitMetric(ctx: MetricReader, unit: AnalysisUnit): AdmittedMetric {
   const check = checkMetric(ctx, unit);
   if (!check.ok) throw new KernelError(check.diagnostics);
-  return { unit: unit as ReadableUnit, graph: check.checked };
+  return { unit: check.unit, graph: check.graph };
 }
 
 /** `metric` by another name, which has no part in who may read it or in what it computes. */
@@ -178,13 +180,26 @@ export function requireMetric(ctx: RequestContext, id: string, version?: string)
   return usableMetric(ctx, id, version) ?? unknownReference();
 }
 
-const certified = new WeakMap<UnitRegistry, Map<string, ReadableUnit[]>>();
+interface ListedMetric {
+  unit: ReadableUnit;
+  option: CardMetricOption;
+}
+
+/** The admission check may have inferred a sole primary measure. */
+function listMetric(ctx: MetricReader, unit: AnalysisUnit): ListedMetric[] {
+  const check = checkMetric(ctx, unit);
+  if (!check.ok) return [];
+  const { id, title, primary_measure } = check.graph.unit;
+  return [{ unit: check.unit, option: { id, title, ...(primary_measure && { primary_measure }) } }];
+}
+
+const certified = new WeakMap<UnitRegistry, Map<string, ListedMetric[]>>();
 /**
  * Certified units the context's publication admits for its caller. One registry is one publication,
  * one state of the unit table and one account, so an answer holds for that registry and the viewer
  * scope it was computed under.
  */
-export function visibleCertified(ctx: RequestContext): ReadableUnit[] {
+export function visibleCertified(ctx: RequestContext): ListedMetric[] {
   let byViewer = certified.get(ctx.registry);
   if (!byViewer) {
     byViewer = new Map();
@@ -193,18 +208,18 @@ export function visibleCertified(ctx: RequestContext): ReadableUnit[] {
   const key = JSON.stringify(ctx.analysisFor(WHOLE_GRANT));
   let units = byViewer.get(key);
   if (!units) {
-    units = ctx.registry.listCertified().filter((u) => readable(ctx, u));
+    units = ctx.registry.listCertified().flatMap((u) => listMetric(ctx, u));
     byViewer.set(key, units);
   }
   return units;
 }
 
 /** The caller's own metrics still in use. */
-export const visiblePersonal = (ctx: RequestContext): ReadableUnit[] =>
+export const visiblePersonal = (ctx: RequestContext): ListedMetric[] =>
   ctx.registry
     .listSpace("personal")
     .filter((u) => !ctx.archivedPersonal.has(u.id))
-    .filter((u) => readable(ctx, u));
+    .flatMap((u) => listMetric(ctx, u));
 
 export const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   id: u.id,

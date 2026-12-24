@@ -22,7 +22,6 @@ const VIEW_KEYS = [
   "sort",
   "limit",
   "clock_points",
-  "params",
   "logic_digest",
 ];
 
@@ -92,14 +91,14 @@ test("an audit entry holds what was asked, so it reads the same after every run 
     );
 
     const view = {
-      metrics: [{ unit_id: "headcount_by_org", version: "1" }],
+      metrics: [{ unit_id: "headcount_by_org", version: "1", measures: "all" }],
+      group_by: ["org_name"],
       filters: [{ column: "job_level", op: "eq", value: "P5" }],
       org_scope: orgA,
       sort: [{ column: "headcount", direction: "desc" }],
       limit: 5,
       // The request said "latest"; the entry says which month that was.
       clock_points: ["2026-11"],
-      params: {},
     };
     const evaluated = (action: string) => {
       const found = entries.filter((entry) => entry.action === action);
@@ -125,11 +124,11 @@ test("an audit entry holds what was asked, so it reads the same after every run 
     assert.deepEqual(rerun.reference.clock_points, ["2026-10"]);
     assert.equal("metrics" in rerun.reference || "org_scope" in rerun.reference, false);
     const [baseline] = evaluated("compare_baseline");
-    assert.deepEqual(baseline!.view.metrics, [
-      { unit_id: derived.payload.unit_id, version: derived.payload.unit_version },
-    ]);
+    assert.deepEqual(baseline!.view.metrics, derived.payload.view_spec.metrics);
     assert.ok(baseline!.reference);
-    assert.deepEqual(baseline.reference.metrics, [{ unit_id: "headcount_by_org", version: "1" }]);
+    assert.deepEqual(baseline.reference.metrics, [
+      { unit_id: "headcount_by_org", version: "1", measures: "all" },
+    ]);
     assert.match(baseline.reference.logic_digest!, DIGEST);
     assert.deepEqual(evaluated("artifact_drift")[0]!.view, view);
 
@@ -186,7 +185,9 @@ test("record and candidate probes are audited by coordinates and column, never b
       limit: 2,
       searched: true,
     });
-    assert.deepEqual(viewOf(searched).metrics, [{ unit_id: "headcount_by_org", version: "1" }]);
+    assert.deepEqual(viewOf(searched).metrics, [
+      { unit_id: "headcount_by_org", version: "1", measures: "all" },
+    ]);
     assert.deepEqual(drilled.clock_points, ["2026-10"]);
     assert.equal(browsed.searched, false);
     assert.equal(browsed.offset, 0);
@@ -226,7 +227,6 @@ test("a refused request is audited with what it asked for", () =>
       group_by: ["employee_name"],
       org_scope: orgA,
       clock_points: ["2026-11"],
-      params: {},
     });
 
     // Refused at the card boundary: a drill without the drilldown grant, on the caller's own run.

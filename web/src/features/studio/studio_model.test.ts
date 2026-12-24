@@ -24,8 +24,6 @@ const payload = {
     metrics: [{ unit_id: "active_headcount", version: "1.0.0" }],
   },
   trust_badge: "derived",
-  unit_id: "active_headcount",
-  unit_version: "1.0.0",
   title: "在职人数",
   clock: { kind: "latest" },
   columns: [

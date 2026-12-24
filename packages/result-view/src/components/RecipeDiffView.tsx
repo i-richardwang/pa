@@ -1,12 +1,10 @@
 import {
   aggregateText,
-  type CanonicalHybridStep,
   type Definition,
   type DefinitionChange,
   type DefinitionDiff,
   type Equivalence,
   formatRowStep,
-  type MetadataChange,
   type MetricChange,
   type StepChange,
   type TermContext,
@@ -14,15 +12,9 @@ import {
 } from "@pa/kernel/protocol";
 import { TriangleAlert } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
-import {
-  diffLines,
-  keptNames,
-  paramLines,
-  type RecipeLine,
-  stepLines,
-} from "../compiler/recipe_lines.ts";
+import { diffYaml, keptNames } from "../compiler/recipe_yaml.ts";
 import { DisclosureButton } from "./Disclosure.tsx";
-import { type OpenMetric, RecipeLines, Sign, StepTitle } from "./RecipeView.tsx";
+import { type OpenMetric, Sign, YamlDiff } from "./YamlText.tsx";
 
 /** How far a definition is from the one it is held against, in a few words. */
 export const DEPARTURE: Record<Equivalence, string> = {
@@ -86,7 +78,7 @@ function ChangeSides({
     return (
       <p>
         {after}
-        <span className="ml-2 text-secondary">文字相同，所依据的内容已变，详见配方改动</span>
+        <span className="ml-2 text-secondary">文字相同，所依据的内容已变，详见定义改动</span>
       </p>
     );
   return (
@@ -137,43 +129,29 @@ function DefinitionChanges({ changes, labels }: Pick<DefinitionDiff, "changes" |
   );
 }
 
-/** What stands in a step's heading, compared like the rest of it. */
-const headingLines = ({ id, op, label }: CanonicalHybridStep): RecipeLine[] =>
-  Object.entries({ id, op, label }).flatMap(([name, value]) =>
-    value === undefined ? [] : [{ depth: 0, name, value }],
-  );
-
 function EditedStep({ site, before, after }: StepChange) {
-  const lines =
-    before && after
-      ? diffLines(
-          [...headingLines(before), ...stepLines(before)],
-          [...headingLines(after), ...stepLines(after)],
-        )
-      : diffLines(before ? stepLines(before) : [], after ? stepLines(after) : []);
+  // A step on one side only is spelled out below, its id and label included.
+  const label = before && after?.label;
   return (
     <li data-edited-step={site.step} className="space-y-0.5">
-      <StepTitle step={after ?? before} id={site.step}>
+      <p className="flex flex-wrap items-baseline gap-x-2 text-primary">
+        <span className="min-w-0 break-all font-medium font-mono">{site.step}</span>
+        {label && <span className="min-w-0 text-secondary">{label}</span>}
         {!before && <span className="text-positive">新增</span>}
         {!after && <span className="text-negative">删除</span>}
-      </StepTitle>
+      </p>
       {site.via && (
         <p className="text-secondary">
           在引用的指标内，经 <span className="break-all font-mono">{site.via.join(" → ")}</span>
         </p>
       )}
-      <RecipeLines lines={lines} />
+      <YamlDiff lines={diffYaml(before, after)} />
     </li>
   );
 }
 
-const METADATA: Record<MetadataChange["field"], string> = {
-  title: "名称",
-  description: "说明",
-  domain: "业务域",
-};
-const named = (name: string, value: string | undefined): RecipeLine[] =>
-  value === undefined ? [] : [{ depth: 0, name, value }];
+/** One value of a definition on one side of a change; nothing where that side leaves it out. */
+const entry = (key: string, value: unknown) => (value === undefined ? undefined : { [key]: value });
 
 const Section = ({ title, children }: { title: string; children: ReactNode }) => (
   <section
@@ -196,7 +174,7 @@ const calledTitles = (reading: Definition | undefined): Map<string, string> =>
 
 /**
  * How one definition departs from another: first what a reader would notice about its caliber, then,
- * once asked for, every edited step in canonical Hybrid.
+ * once asked for, every line of the definition that was edited.
  */
 export function RecipeDiffView({
   diff,
@@ -228,7 +206,7 @@ export function RecipeDiffView({
           定义已变，名称{[...kept].map((title) => `「${title}」`).join("")}沿用
         </p>
       )}
-      {unlocated && <p>计算有变化，未能定位到口径部件，请查看下方配方改动</p>}
+      {unlocated && <p>计算有变化，未能定位到口径部件，请查看下方定义改动</p>}
       {changes.length > 0 && <DefinitionChanges changes={changes} labels={labels} />}
       {pins.length > 0 && (
         <ul aria-label="引用版本变化" className="space-y-0.5">
@@ -257,7 +235,7 @@ export function RecipeDiffView({
       )}
       {(count > 0 || metadata) && (
         <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
-          配方改动{count > 0 && `（${count} 处）`}
+          定义改动{count > 0 && `（${count} 处）`}
         </DisclosureButton>
       )}
       {open && (count > 0 || metadata) && (
@@ -278,23 +256,16 @@ export function RecipeDiffView({
           {params.length > 0 && (
             <Section title="参数">
               {params.map(({ name, before, after }) => (
-                <div key={name}>
-                  <RecipeLines
-                    lines={diffLines(
-                      before ? paramLines(before) : [],
-                      after ? paramLines(after) : [],
-                    )}
-                  />
-                </div>
+                <YamlDiff key={name} lines={diffYaml(before, after)} />
               ))}
             </Section>
           )}
           {primary_measure && (
             <Section title="主度量">
-              <RecipeLines
-                lines={diffLines(
-                  named("primary_measure", primary_measure.before),
-                  named("primary_measure", primary_measure.after),
+              <YamlDiff
+                lines={diffYaml(
+                  entry("primary_measure", primary_measure.before),
+                  entry("primary_measure", primary_measure.after),
                 )}
               />
             </Section>
@@ -302,11 +273,7 @@ export function RecipeDiffView({
           {metadata && (
             <Section title="名称与说明">
               {metadata.map(({ field, before, after }) => (
-                <div key={field}>
-                  <RecipeLines
-                    lines={diffLines(named(METADATA[field], before), named(METADATA[field], after))}
-                  />
-                </div>
+                <YamlDiff key={field} lines={diffYaml(entry(field, before), entry(field, after))} />
               ))}
             </Section>
           )}

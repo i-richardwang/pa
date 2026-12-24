@@ -1,14 +1,22 @@
 import {
   cellText,
   type CrystalBoxPayload,
+  formatMeasureDelta,
+  formatMeasureValue,
   type OutputColumn,
+  periodText,
+  type QueryComparisonDelta,
   sharedDecimals,
 } from "@pa/kernel/protocol";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowDownUp, ArrowUp } from "lucide-react";
+import { useMemo } from "react";
 import type { CrystalDrillCell } from "../card_host.ts";
+import { comparisonLookup, comparisonNames, distinctReference } from "../compiler/comparison.ts";
 import { scrollPane } from "../scene.ts";
 import { drillUnit, type OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
+import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
+import { SIGN_TONE } from "./sign_tone.ts";
 import { cellValue, MAX_RENDERED_ROWS, type TableView } from "./table_view.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
@@ -17,16 +25,40 @@ const FIRST = "first:sticky first:left-0 first:pl-0";
 const CELL = `whitespace-nowrap px-3 last:pr-1 ${FIRST}`;
 const isNumeric = (c: OutputColumn) => c.role === "measure";
 
+function TableDelta({
+  entry,
+  reference,
+  column,
+}: {
+  entry?: QueryComparisonDelta;
+  reference: string;
+  column: OutputColumn;
+}) {
+  if (!entry) return <span className="block text-2xs text-secondary">未对比</span>;
+  const { diff, sign } = formatMeasureDelta(entry);
+  const label = periodText(entry.reference_clock_label ?? reference);
+  const value = formatMeasureValue(entry.reference_value, column);
+  const detail = `${label} 为 ${value}，差值 ${diff}`;
+  return (
+    <span className={`block text-2xs font-normal ${SIGN_TONE[sign]}`} title={detail}>
+      <span className="sr-only">
+        {label} 为 {value}，差值{" "}
+      </span>
+      {diff}
+    </span>
+  );
+}
+
 export function TableStage({
   payload,
   fill,
   tile = false,
   view,
+  host,
   onDrill,
   orgDrill,
   onDrillGroup,
-}: {
-  payload: CrystalBoxPayload;
+}: Omit<MeasureEntry, "column"> & {
   fill: boolean;
   /** A tile leaves out columns that are only the code of another, so that the figures fit. */
   tile?: boolean;
@@ -55,15 +87,63 @@ export function TableStage({
     payload.rows.length >= (payload.view_spec.limit !== undefined ? 1 : 2)
       ? payload.overall_row
       : undefined;
+  const comparison = payload.comparison?.comparable ? payload.comparison : undefined;
+  const paired = new Set(comparison?.measure_pairs.map(({ current }) => current.key));
+  const sides = comparison && comparisonNames(comparison);
+  const lookup = useMemo(() => comparison && comparisonLookup(payload), [comparison, payload]);
+  const overall = new Map(comparison?.overall_delta?.map((entry) => [entry.measure_key, entry]));
+  function measureCell(
+    row: CrystalBoxPayload["rows"][number],
+    column: OutputColumn,
+    total = false,
+  ) {
+    const cell = row[column.key];
+    return (
+      <>
+        <ValueCell
+          cell={cell}
+          column={column}
+          decimals={decimals.get(column.key)}
+          onDrill={
+            onDrill && !total && isNumeric(column)
+              ? () => onDrill(drillCell(row, payload))
+              : undefined
+          }
+        />
+        {sides && paired.has(column.key) && typeof cellValue(cell) === "number" && (
+          <TableDelta
+            entry={total ? overall.get(column.key) : lookup?.(row, column.key)}
+            column={column}
+            reference={sides.reference}
+          />
+        )}
+      </>
+    );
+  }
   return (
     <div data-stage="table" className={`pa-fade-x ${scrollPane(fill)}`}>
       <div className="w-max min-w-full">
         <table className="w-full border-separate border-spacing-0 text-xs tabular-nums">
+          {sides && (
+            <caption className="pb-1 text-left text-secondary">
+              <span className="sticky left-0">
+                {periodText(sides.current)} · 数值下方显示与{periodText(sides.reference)}的差值
+              </span>
+            </caption>
+          )}
           <thead className="sticky top-0 z-20 bg-surface-primary">
             <tr>
               {columns.map(({ column: c }) => {
                 const direction = sort?.key === c.key ? sort.direction : undefined;
-                const Arrow = direction === "asc" ? ArrowUp : ArrowDown;
+                const reference = distinctReference(comparison, c.key);
+                const Arrow = direction === "asc" ? ArrowUp : direction ? ArrowDown : ArrowDownUp;
+                const arrow = (
+                  <Arrow
+                    aria-hidden="true"
+                    data-sort={direction && (chosen ? "chosen" : "default")}
+                    className={`size-3 ${direction && chosen ? "text-primary" : "text-tertiary opacity-0 group-hover/head:opacity-100 group-focus-within/head:opacity-100 pointer-coarse:opacity-100"}`}
+                  />
+                );
                 return (
                   <th
                     key={c.key}
@@ -74,21 +154,37 @@ export function TableStage({
                           ? "descending"
                           : undefined
                     }
-                    className={`border-trans-10 border-b bg-surface-primary py-2 font-normal text-secondary ${CELL} ${isNumeric(c) ? "text-right" : "text-left"}`}
+                    className={`group/head border-trans-10 border-b bg-surface-primary py-2 font-normal text-secondary first:z-10 ${CELL} ${isNumeric(c) ? "text-right" : "text-left"}`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => toggle(c.key)}
-                      className={`group/sort inline-flex cursor-pointer items-center gap-1 rounded-xs hover:text-primary pa-focus ${isNumeric(c) ? "flex-row-reverse" : ""}`}
-                    >
-                      {c.title}
-                      {direction && (
-                        <Arrow
-                          data-sort={chosen ? "chosen" : "default"}
-                          className={`size-3 ${chosen ? "text-primary" : "text-tertiary opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"}`}
-                        />
-                      )}
-                    </button>
+                    {isNumeric(c) ? (
+                      <>
+                        <span className="flex items-center justify-end gap-1">
+                          {/* The arrow stands in the space between columns, so that it takes none from the figures. */}
+                          <button
+                            type="button"
+                            aria-label={`按「${c.title}」排序`}
+                            onClick={() => toggle(c.key)}
+                            className="relative -ml-4 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0"
+                          >
+                            {arrow}
+                          </button>
+                          <MeasureName payload={payload} column={c} host={host} />
+                        </span>
+                        {reference && <span className="block text-2xs">对照 · {reference}</span>}
+                        {comparison && !paired.has(c.key) && (
+                          <span className="block text-2xs">未配对</span>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => toggle(c.key)}
+                        className="flex cursor-pointer items-center gap-1 rounded-xs hover:text-primary pa-focus"
+                      >
+                        {c.title}
+                        {arrow}
+                      </button>
+                    )}
                   </th>
                 );
               })}
@@ -114,16 +210,7 @@ export function TableStage({
                           onDrill={onDrillGroup}
                         />
                       ) : isNumeric(c) || row[c.key]?.suppressed ? (
-                        <ValueCell
-                          cell={row[c.key]}
-                          column={c}
-                          decimals={decimals.get(c.key)}
-                          onDrill={
-                            onDrill && isNumeric(c)
-                              ? () => onDrill(drillCell(row, payload))
-                              : undefined
-                          }
-                        />
+                        measureCell(row, c)
                       ) : (
                         <span
                           className={`block max-w-72 truncate ${raw === null ? "text-tertiary" : ""}`}
@@ -166,11 +253,7 @@ export function TableStage({
                         )}
                       </>
                     ) : isNumeric(c) ? (
-                      <ValueCell
-                        cell={overallRow[c.key]}
-                        column={c}
-                        decimals={decimals.get(c.key)}
-                      />
+                      measureCell(overallRow, c, true)
                     ) : null}
                   </td>
                 ))}

@@ -54,7 +54,7 @@ export function viewSummary({
   return summary;
 }
 
-export function visibleView(ctx: ViewContext, view: ViewSpec): boolean {
+export function visibleView(ctx: ViewContext, view: ViewSpec): ComposedView | undefined {
   const {
     registry,
     policy,
@@ -65,22 +65,24 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): boolean {
     for (const ref of view.metrics) {
       const unit = registry.resolve(ref.unit_id, ref.version);
       if (!unit || !unitVisibleToViewer(unit, registry, catalog, policy, manifest, viewer))
-        return false;
+        return undefined;
     }
-    const { unit, params } = composeView({ view, registry, catalog, policy, manifest, viewer });
-    return typeCheck({
-      unit,
-      params,
+    const clock = view.clock ?? { kind: "latest" };
+    const composed = prepareView(ctx, view, clock);
+    const verified = typeCheck({
+      unit: composed.unit,
+      params: composed.params,
       registry,
       catalog,
       policy,
       manifest,
       viewer,
-      clock: view.clock ?? { kind: "latest" },
+      clock,
       require_aggregated: true,
-    }).ok;
+    });
+    return verified.ok ? composed : undefined;
   } catch (error) {
-    if (error instanceof KernelError) return false;
+    if (error instanceof KernelError) return undefined;
     throw error;
   }
 }
@@ -115,7 +117,10 @@ export function prepareView(
   ctx: ViewContext,
   view: ViewSpec,
   clock: ClockSpec,
-  latest = false,
+  {
+    latest,
+    inherit,
+  }: { latest?: boolean; inherit?: Parameters<typeof composeView>[0]["inherit"] } = {},
 ): ComposedView {
   const {
     registry,
@@ -130,6 +135,7 @@ export function prepareView(
   }));
   return composeView({
     view: { ...view, clock, metrics },
+    inherit,
     registry,
     policy,
     viewer,
@@ -178,7 +184,7 @@ export function viewDrift(
   } = ctx;
   const view = artifact.view_spec;
   const clock = clockPin.mode === "fixed" ? clockPin.spec : { kind: "latest" as const };
-  const latest = prepareView(ctx, view, clock, true);
+  const latest = prepareView(ctx, view, clock, { latest: true });
   const following = artifact.logic_pin.mode === "follow";
   const sameVersions = view.metrics.every(
     (m, i) => m.version === latest.view_spec.metrics[i]?.version,
@@ -201,7 +207,7 @@ export function viewDrift(
         ? {
             ...logic,
             status: "drifted",
-            diffs: versionChanges(ctx, pinned.view_spec, latest.view_spec),
+            diffs: versionChanges(ctx, pinned, latest),
           }
         : { ...logic, status: following ? "following" : "current" },
     ...(!following && {

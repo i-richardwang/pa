@@ -5,6 +5,7 @@ import {
   type CrystalBoxPayload,
   DimensionValuesSchema,
   MAX_DIMENSION_CANDIDATES,
+  RankingConflictSchema,
   type QueryComparison,
 } from "@pa/kernel";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -12,7 +13,7 @@ import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { QueryResult } from "../src/kernel/query.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import { filteredHeadcount, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { filteredHeadcount, HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -209,6 +210,76 @@ async function call(
   return data.result;
 }
 
+test("排名冲突只提供新视图的已授权列，换固定分组后每个候选都能重提", () =>
+  withKernel(async ({ service, webDir, db }) => {
+    const metric = await service.metrics.defineMetric(admin, {
+      title: "职级分布",
+      primary_measure: "levels",
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        {
+          ...HEADCOUNT_UNIT.steps[1],
+          by: ["job_level"],
+          measures: {
+            levels: { op: "count_distinct", column: "job_level", title: "职级数" },
+            people: { op: "count_distinct", column: "employee_id", title: "总人数" },
+          },
+        },
+      ],
+    });
+    assert.ok(metric.ok, JSON.stringify(metric));
+    const shown = await call(service, admin, webDir, "query", {
+      ...query,
+      clock: ["2026-10", "2026-11"],
+      sort: "+org_name",
+      limit: 1,
+    });
+    const { run_id } = shown.structuredContent;
+    const metrics = [{ unit_id: metric.metric_id, version: metric.version }];
+    const runCount = () => db.prepare("SELECT COUNT(*) AS n FROM kernel_run").get();
+    const before = runCount();
+    const fromCard = await call(service, admin, webDir, "rerun_card", {
+      run_id,
+      metrics,
+      widget_token: shown._meta.widget_token,
+    });
+    const fromAgent = await call(service, admin, webDir, "query", { from: run_id, metrics });
+    assert.deepEqual(runCount(), before);
+    for (const result of [fromCard, fromAgent]) {
+      assert.equal(result.isError, true);
+      assert.equal(result._meta?.payload, undefined);
+      const failure = JSON.parse(result.content[0].text);
+      assert.equal(failure.disposition, "ask_user");
+      assert.match(failure.next_action, /等用户选择/);
+      assert.equal(failure.diagnostics[0].disposition, "ask_user");
+    }
+    const conflict = RankingConflictSchema.parse(
+      JSON.parse(fromCard.content[0].text).diagnostics[0].ranking,
+    );
+    assert.deepEqual(JSON.parse(fromAgent.content[0].text).diagnostics[0].ranking, conflict);
+    assert.deepEqual(conflict, {
+      removed: ["org_name"],
+      limit: 1,
+      options: [
+        { key: "job_level", title: "职级" },
+        { key: "levels", title: "职级数" },
+        { key: "people", title: "总人数" },
+      ],
+    });
+    for (const { key: column } of conflict.options) {
+      const sort = [{ column, direction: "desc" }];
+      const ranked = ok(await service.queries.rerunCard(admin, { run_id, metrics, sort }));
+      assert.deepEqual(ranked.view_spec.sort, sort);
+      assert.equal(ranked.view_spec.limit, 1);
+    }
+    const all = ok(await service.queries.rerunCard(admin, { run_id, metrics, limit: null }));
+    assert.equal(all.view_spec.limit, undefined);
+    assert.deepEqual(
+      all.columns.filter((c) => c.role !== "clock").map(({ key, title }) => ({ key, title })),
+      conflict.options,
+    );
+  }));
+
 test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织目录、卡片组织范围与可加指标，模型看不到", () =>
   withKernel(async ({ service, webDir }) => {
     const shown = await call(service, admin, webDir, "query", query);
@@ -233,8 +304,12 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
     ]);
     assert.equal(shown._meta.payload.view_spec.org_scope, undefined);
     assert.deepEqual(context.available_metrics, [
-      { id: "headcount_by_org", title: "在职人数（按组织）" },
+      { id: "headcount_by_org", title: "在职人数（按组织）", primary_measure: "headcount" },
     ]);
+    assert.equal(
+      (await service.metrics.listCertifiedUnits(admin))[0]?.primary_measure,
+      "headcount",
+    );
     // Neither identities nor restricted columns are ever offered, and none of it reaches the model.
     const offered = JSON.stringify(context);
     for (const hidden of ["employee_name", "employee_id", "snapshot_month", "Person "])

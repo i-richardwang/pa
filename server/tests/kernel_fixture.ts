@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
-import type { Definition } from "@pa/kernel";
+import { cardCalls, type CrystalBoxPayload, type Definition } from "@pa/kernel";
 import type { Principal } from "../src/platform/principal.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { KernelServiceOptions } from "../src/kernel/inputs.ts";
@@ -429,6 +429,12 @@ export const HEADCOUNT_V2 = {
     },
   ],
 };
+
+export function singleCall(card: CrystalBoxPayload) {
+  const calls = cardCalls(card);
+  assert.equal(calls.length, 1);
+  return calls[0]!;
+}
 
 /** The `column = value` conditions the rows of `reading` are filtered by. */
 export const heldTo = ({ rows }: Definition) =>

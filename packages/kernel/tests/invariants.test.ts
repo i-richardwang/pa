@@ -14,6 +14,7 @@ import {
 import { extractPolicy, policyMeet } from "../src/engine/policy.ts";
 import { governs } from "../src/engine/source_read.ts";
 import { KernelError, type DiagnosticCode } from "../src/protocol/types.ts";
+import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
 import { formatGovernanceGate } from "../src/protocol/reading.ts";
 import { logicDigest } from "../src/engine/digest.ts";
 import { parseExpr } from "../src/engine/expr_parser.ts";
@@ -2191,10 +2192,12 @@ describe("8 · full-surface publication safety", () => {
     for (const c of counts)
       assert.ok(c.count === 0 || c.count === null || c.count >= 50, JSON.stringify(c));
     assert.ok(counts.some((c) => c.suppressed && c.count === null));
-    const censored = result.run_facts.gates.find((gate) => gate.kind === "censored")!;
+    const facts = projectRunFacts(result, censorScopes(result.checked)).run_facts;
+    const censored = facts.gates.find((gate) => gate.kind === "censored")!;
     assert.deepEqual(censored, {
       kind: "censored",
-      node_id: "joined",
+      subject: "晋升后 18 个月保留率",
+      columns: result.columns.filter((c) => c.role === "measure").map((c) => c.key),
       amount: 18,
       unit: "month",
       k: 50,
@@ -2202,7 +2205,7 @@ describe("8 · full-surface publication safety", () => {
     });
     assert.equal(
       formatGovernanceGate(censored),
-      "未满 18 个月观察期的样本已自动排除（不足 50 条）",
+      "晋升后 18 个月保留率 · 未满 18 个月观察期的样本已自动排除（排除数量受保护）",
     );
   });
 

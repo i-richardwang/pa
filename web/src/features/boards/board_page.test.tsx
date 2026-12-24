@@ -91,7 +91,7 @@ describe("看板编辑", () => {
         if (refusal) throw refusal;
         return {
           comparison: { comparable: true, deltas: [], suppressed_delta_count: 0 },
-          latest: { hybrid_unit: { id: "headcount", params: [], steps: [], output: "base" } },
+          latest: { title: "在职人数" },
           drift: {
             logic: { status: "drifted", resolved_version: 1, latest_version: 2 },
             vintage: { status: "current", resolved_vintage: "v2", current_vintage: "v2" },

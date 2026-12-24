@@ -4,8 +4,10 @@ import {
   alignComparison,
   type AlignedComparison,
   type BaselineComparison,
+  type CanonicalHybridUnit,
   type CheckedGraph,
   type ClockSpec,
+  columnSource,
   type ComposedView,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
@@ -20,6 +22,7 @@ import {
   type KernelRow,
   type OutputColumn,
   parseUnit,
+  pinUnitCalls,
   resultTooLarge,
   safeSliceDimensions,
   typeCheck,
@@ -39,7 +42,7 @@ import {
 import { ValidationError } from "../platform/errors.ts";
 import { validateOrgSelection } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { ArtifactDrift } from "../protocol/artifacts.ts";
+import { type ArtifactDrift, viewLogic } from "../protocol/artifacts.ts";
 import type { AuditedView, AuditRequest } from "../protocol/audit.ts";
 import {
   askedRequest,
@@ -51,8 +54,9 @@ import {
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
-import { comparisonValues, projectCard } from "./card_projection.ts";
+import { composedRun, projectCard } from "./card_projection.ts";
 import {
+  admitMetric,
   readable,
   requireMetric,
   visibleCertified,
@@ -67,12 +71,14 @@ import {
   type CardResult,
   cardDimensionValuesInput,
   dimensionValuesInput,
+  metricRecipeInput,
   queryInput,
   rerunCardInput,
   runIdInput,
   type UpgradeTarget,
 } from "./inputs.ts";
 import { compileRecipe } from "./metric_definition.ts";
+import { authoredRecipe } from "./metric_reading.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
   baselineView,
@@ -91,7 +97,7 @@ import { type RequestContext, type RequestContexts, recipeOf } from "./request_c
 import { type KernelStore, RUN_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
 import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
-import { executionDigest, newViewId, prepareView, viewSummary, visibleView } from "./views.ts";
+import { executionDigest, prepareView, visibleView } from "./views.ts";
 
 function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
@@ -115,22 +121,31 @@ function outputSensitivity(checked: CheckedGraph): string[] {
   ].sort();
 }
 
+/** The flag concerns either side. Displayed rows and cells still belong to the returned table. */
+const auditedResult = (card: CrystalBoxPayload, reference?: CrystalBoxPayload) => ({
+  suppressed_cell_count: card.meta.suppressed_cell_count,
+  has_censored_samples: [card, reference].some(
+    (side) =>
+      side?.comparison?.reference_exclusions?.length ||
+      side?.run_facts.gates.some((g) => g.kind === "censored"),
+  ),
+  row_count: card.rows.length,
+});
+
 /** The audit of a file, which holds the values of both sides of a comparison. */
 const exportAudit = (
   payload: CrystalBoxPayload,
   { checked, referenceChecked }: Pick<OpenCard, "checked" | "referenceChecked">,
   request: AuditRequest,
 ) => ({
-  unit_id: payload.unit_id,
-  unit_version: payload.unit_version,
+  ...viewLogic(payload.view_spec),
   publication_version: payload.publication_version,
   sensitivity_tags: [
     ...new Set(
       [checked, referenceChecked].flatMap((side) => (side ? outputSensitivity(side) : [])),
     ),
   ].sort(),
-  suppressed_cell_count: payload.meta.suppressed_cell_count,
-  row_count: payload.rows.length,
+  ...auditedResult(payload),
   request,
 });
 
@@ -211,7 +226,8 @@ export class QueryExecutionService {
     const described = (payload: CrystalBoxPayload) =>
       hostContext ? { context: this.hostContext(principal, ctx, payload) } : {};
     const preset = from ? ctx.pkg.views.find((v) => v.id === from) : undefined;
-    if (preset && !visibleView(ctx, preset)) throw kernelErrors.notFound("视图不存在或不可见");
+    const official = preset && visibleView(ctx, preset);
+    if (preset && !official) throw kernelErrors.notFound("视图不存在或不可见");
     const saved = from && !preset ? this.store.findArtifact(principal, from) : undefined;
     if (saved?.archived_at) throw kernelErrors.notFound("视图不存在或不可见");
     const prior = from && !preset && !saved ? this.store.findRun(principal, from) : undefined;
@@ -230,36 +246,28 @@ export class QueryExecutionService {
         `找不到视图或运行记录「${from}」，请用 catalog 核对可见视图与指标`,
       );
     }
+    let admitted: ComposedView | undefined;
     if (prior && !queryOptions.rerun) {
       const request = this.cards.requestOf(principal, prior.id);
       this.audit.probing(envelope, request);
-      const { payload } = await this.cards.resolveCard(principal, prior.id, ctx);
+      const { payload, composed } = await this.cards.open(principal, prior.id, { live: ctx });
+      admitted = composed;
       if (Object.values({ ...overrides, ...queryOptions }).every((v) => v === undefined))
         return {
           value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
-          audit: { run_id: payload.run_id, request },
+          audit: { ...auditedResult(payload), run_id: payload.run_id, request },
         };
     }
-    const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
     const resolve = async (latest: boolean) => {
       if (saved) return this.resolveSaved(principal, saved, latest);
       if (submitted) {
         const recipe = compileRecipe(ctx, submitted);
-        const { id: unit_id, title } = recipe;
-        const view: ViewSpec = {
-          id: newViewId(),
-          title,
-          space: "personal",
-          metrics: [{ unit_id }],
-        };
-        return { ctx: this.contexts.on(principal, ctx.pkg, ctx.pkg, { recipe }), view };
+        return { ctx: this.contexts.on(principal, ctx.pkg, ctx.pkg, { recipe }) };
       }
       if (prior) {
         const allowHistorical = !!queryOptions.rerun && !latest;
-        return {
-          ctx: await this.cards.contextOf(principal, prior, ctx.pkg, { allowHistorical }),
-          view: prior.view_spec,
-        };
+        const runCtx = await this.cards.contextOf(principal, prior, ctx.pkg, { allowHistorical });
+        return { ctx: runCtx, view: admitted ?? composedRun(runCtx, prior) };
       }
       return { ctx, view: official };
     };
@@ -315,7 +323,7 @@ export class QueryExecutionService {
         new Set(sources.map((s) => s.id)),
       ),
       available_metrics: [...visibleCertified(ctx), ...visiblePersonal(ctx)].map(
-        ({ id, title }) => ({ id, title }),
+        ({ option }) => option,
       ),
     };
   }
@@ -326,7 +334,7 @@ export class QueryExecutionService {
       pin_mode: latest ? "latest" : "pinned",
     });
     if (!composed) throw new KernelError(diagnostics);
-    return { ctx: runCtx, view: composed.view_spec };
+    return { ctx: runCtx, view: composed };
   }
 
   /** `principal`'s query runtime, which keeps what each run adds to the action's audit entry. */
@@ -369,6 +377,7 @@ export class QueryExecutionService {
         const view = viewOf(payload);
         return {
           ...audits.get(payload.run_id),
+          ...(reference && auditedResult(payload, reference)),
           ...(view && { request: comparedRequest(view, reference && viewOf(reference)) }),
         };
       },
@@ -390,7 +399,7 @@ export class QueryExecutionService {
     if (!comparison) return payload;
     return {
       ...payload,
-      run_id: this.store.recordComparison(payload.run_id, comparisonValues(comparison)),
+      run_id: this.store.recordComparison(payload.run_id, comparison),
       comparison,
     };
   }
@@ -439,15 +448,17 @@ export class QueryExecutionService {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
     const clock = view_spec.clock ?? { kind: "latest" };
-    const { id: unit_id, version: unit_version } = composed.metric?.unit ?? unit;
     const logic_digest = executionDigest(unit, ctx.registry, catalog, view_spec);
-    const requested = (params: Record<string, unknown>): AuditRequest & { kind: "view" } => ({
+    const request: AuditRequest = {
       kind: "view",
-      view: composedRequest(ctx, composed, params, logic_digest),
-    });
-    const probe = requested(composed.params);
-    this.audit.probing(envelope, probe);
-    const version = { unit_id, unit_version, publication_version: manifest.vintage };
+      view: composedRequest(ctx, composed, logic_digest),
+    };
+    this.audit.probing(envelope, request);
+    const unitAudit = {
+      ...viewLogic(view_spec),
+      publication_version: manifest.vintage,
+      request,
+    };
     const frame = {
       unit,
       catalog,
@@ -460,18 +471,15 @@ export class QueryExecutionService {
       require_aggregated: true,
     };
     const check = typeCheck(frame);
-    if (!check.ok) return rejected(check.diagnostics, { ...version, request: probe });
+    if (!check.ok) return rejected(check.diagnostics, unitAudit);
     const { checked } = check;
-    const unitAudit = { ...version, request: requested(checked.params) };
     const served = (payload: CrystalBoxPayload): Audited<CardResult> => ({
       value: { ok: true, payload },
       audit: {
         ...unitAudit,
         run_id: payload.run_id,
         sensitivity_tags: outputSensitivity(checked),
-        suppressed_cell_count: payload.meta.suppressed_cell_count,
-        censored_count: payload.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0),
-        row_count: payload.rows.length,
+        ...auditedResult(payload),
       },
     });
     const content_key = this.contentKey(ctx, view_spec, checked, logic_digest);
@@ -481,14 +489,13 @@ export class QueryExecutionService {
     const expires_at = this.leaseEnd();
     const held = this.store.leaseRun(principal.userId, content_key, expires_at);
     // An equal run may have been asked for otherwise: its card is its own view's, not this one's.
-    if (held) return served(projectCard({ run: held, ctx, checked }));
+    if (held) return served(projectCard({ run: held, ctx, composed: composedRun(ctx, held) }));
     const run = await this.gate.run(envelope, async (signal) => {
       const executed = await executeUnit({
         ...frame,
         signal,
         instance: this.instance,
         reading: composed.reading,
-        bound_params: composed.bound_params,
         view_filters: composed.view_filters,
         max_rows,
       });
@@ -543,13 +550,15 @@ export class QueryExecutionService {
       },
       expires_at,
     };
-    const payload = projectCard({ run: executed, ctx, checked: result.checked }, composed);
+    const payload = projectCard({ run: executed, ctx, composed });
     // Held to the contract before it is stored; what is served is the projection every read gives.
     CrystalBoxPayloadSchema.parse(payload);
     if (this.store.insertRun(executed)) return served(payload);
     // An equal run finished first while this one executed: both callers get that one value.
     const first = this.store.leaseRun(principal.userId, content_key, expires_at);
-    return served(first ? projectCard({ run: first, ctx, checked }) : payload);
+    return served(
+      first ? projectCard({ run: first, ctx, composed: composedRun(ctx, first) }) : payload,
+    );
   }
 
   /**
@@ -636,7 +645,7 @@ export class QueryExecutionService {
         if (payload.trust_badge !== "derived")
           throw kernelErrors.validation("只有在官方指标上改出来的结果，才能对比官方指标");
         if (stale) throw kernelErrors.conflict("这张卡片用的是较早的数据，请先查看最新结果再对比");
-        const view = baselineView(ctx, run.view_spec);
+        const view = baselineView(ctx, payload.view_spec);
         const composed = prepareView(ctx, view, run.clock);
         const ref = view.metrics[0]!;
         const parent =
@@ -663,6 +672,7 @@ export class QueryExecutionService {
           },
           audit: {
             ...executed.audit,
+            ...auditedResult(baseline, payload),
             run_id,
             request: comparedRequest(runRequest(run), requestedView(executed.audit?.request)),
           },
@@ -676,6 +686,59 @@ export class QueryExecutionService {
     const request = this.cards.requestOf(principal, cardId);
     this.audit.probing(envelope, request);
     return { ...(await this.cards.open(principal, cardId)), request };
+  }
+
+  /**
+   * The recipe of the metric that yields the column `measure` of one of the caller's cards, as its
+   * author wrote it, with the versions its floating calls resolved to when the card ran.
+   */
+  async metricRecipe(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<CanonicalHybridUnit> {
+    return (await this.inspectColumn(principal, rawInput, envelope)).recipe;
+  }
+
+  /** A run and its recipe share a single admission, even if the publication changes mid-request. */
+  async inspectColumn(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope,
+  ): Promise<{ payload: CrystalBoxPayload; recipe: CanonicalHybridUnit }> {
+    return this.audit.audited(
+      principal,
+      envelope,
+      { action: "metric_recipe", run_id: requestedId(rawInput, "run_id") },
+      async () => {
+        const { run_id, measure } = metricRecipeInput.parse(unwrapJsonInput(rawInput, "input"));
+        const { ctx, composed, payload, request } = await this.openCard(
+          principal,
+          run_id,
+          envelope,
+        );
+        const source = columnSource(composed, measure);
+        if (!source)
+          throw new KernelError([
+            diagnostic(
+              "PARAM_INVALID",
+              "",
+              `这张卡片没有指标列「${measure}」`,
+              `measure 可填：${composed.reading.measures.map((m) => m.key).join("、") || "无"}`,
+            ),
+          ]);
+        const { unit } = admitMetric(ctx, pinUnitCalls(source.unit, ctx.registry));
+        return {
+          value: { payload, recipe: authoredRecipe(ctx, unit) },
+          audit: {
+            unit_id: unit.id,
+            unit_version: unit.version,
+            publication_version: ctx.pkg.manifest.vintage,
+            request,
+          },
+        };
+      },
+    );
   }
 
   /** Aggregate CSV of a card the caller may still view; suppressed cells export as the mark. */
@@ -800,6 +863,7 @@ export class QueryExecutionService {
         value: { ok: true, payload },
         audit: {
           ...executed.audit,
+          ...auditedResult(payload),
           run_id: payload.run_id,
           ...(view && { request: comparedRequest(view, reference) }),
         },
@@ -859,8 +923,7 @@ export class QueryExecutionService {
         value: this.views.upgradeArtifact(principal, upgrade),
         audit: {
           run_id: payload.run_id,
-          unit_id: payload.unit_id,
-          unit_version: payload.unit_version,
+          ...viewLogic(payload.view_spec),
           publication_version: payload.publication_version,
         },
       };
@@ -1118,9 +1181,8 @@ export class QueryExecutionService {
   ): Promise<QueryResult> {
     const entry = { action: "card_rerun", run_id: requestedId(raw, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
-      const { run_id, params, group_by, filters, compare_to, ...edits } = rerunCardInput.parse(
-        unwrapJsonInput(raw, "input"),
-      );
+      const { run_id, params, measure, group_by, filters, compare_to, ...edits } =
+        rerunCardInput.parse(unwrapJsonInput(raw, "input"));
       const source = this.store.getRun(principal, run_id);
       return this.evaluate(
         principal,
@@ -1134,7 +1196,7 @@ export class QueryExecutionService {
           group_by: unwrapJsonInput(group_by, "group_by"),
           filters: unwrapJsonInput(filters, "filters"),
         },
-        { params: paramsFrom(params), rerun: true, hostContext: options?.hostContext },
+        { params: paramsFrom(params), measure, rerun: true, hostContext: options?.hostContext },
         envelope,
       );
     });

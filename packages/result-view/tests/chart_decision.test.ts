@@ -7,6 +7,7 @@ import {
   decideStage,
   MAX_GROUPED_BAR_CATEGORIES,
   MAX_MULTI_MEASURES,
+  opensDrawn,
   plotsTogether,
   type ResultShape,
   type Stage,
@@ -32,7 +33,7 @@ function expectedStage(s: ResultShape): Stage {
   if (s.measures === 0) return "table";
   if (s.rows === 1) {
     if (s.dimensions === 0) return "kpi";
-    if (s.dimensions === 1 && !s.limited) return "kpi";
+    if (s.dimensions === 1 && s.measures === 1 && !s.limited) return "kpi";
     return "table";
   }
   if (s.numericMeasures === 0) return "table";
@@ -77,6 +78,7 @@ test("舞台决策表穷举：行数、时点数、维度数、度量数与截�
 test("舞台决策表的关键行：单值进指标卡，时间序列进趋势，单维进排行，二维进透视", () => {
   assert.equal(decideStage(shape({ rows: 1, dimensions: 0 })), "kpi");
   assert.equal(decideStage(shape({ rows: 1, dimensions: 1 })), "kpi");
+  assert.equal(decideStage(shape({ rows: 1, dimensions: 1, measures: 2 })), "table");
   assert.equal(decideStage(shape({ rows: 1, dimensions: 1, limited: true })), "table");
   assert.equal(decideStage(shape({ rows: 12, clocks: 12, dimensions: 0 })), "trend");
   assert.equal(decideStage(shape({ rows: 24, clocks: 12, dimensions: 1 })), "grouped_trend");
@@ -87,34 +89,28 @@ test("舞台决策表的关键行：单值进指标卡，时间序列进趋势�
   assert.equal(decideStage(shape({ numericMeasures: 0 })), "table");
 });
 
-test("default_view 只决定初始视图：多行结果始终保留视图切换", () => {
+test("多行结果始终保留视图切换：指标卡只给短结果，视图要求时再长也给", () => {
   const trend = shape({ rows: 12, clocks: 12, dimensions: 0 });
-  assert.deepEqual(stageModes(trend, undefined), {
-    modes: ["kpi", "chart", "table"],
-    initial: "chart",
-  });
-  assert.deepEqual(stageModes(trend, "kpi"), { modes: ["kpi", "chart", "table"], initial: "kpi" });
-  assert.deepEqual(stageModes(trend, "table").initial, "table");
-  assert.deepEqual(stageModes(trend, "auto").initial, "chart");
-
+  assert.deepEqual(stageModes(trend, false), ["kpi", "chart", "table"]);
   const wide = shape({ rows: 40 });
-  assert.deepEqual(stageModes(wide, undefined), { modes: ["chart", "table"], initial: "chart" });
-  assert.deepEqual(stageModes(wide, "kpi"), {
-    modes: ["kpi", "chart", "table"],
-    initial: "kpi",
-  });
-
-  const flat = shape({ dimensions: 3 });
-  assert.deepEqual(stageModes(flat, "chart"), { modes: ["kpi", "table"], initial: "table" });
-  assert.deepEqual(stageModes(shape({ rows: 1, dimensions: 0 }), "table"), {
-    modes: ["kpi"],
-    initial: "kpi",
-  });
-  assert.deepEqual(stageModes(shape({ rows: 0 }), "chart"), { modes: ["kpi"], initial: "kpi" });
+  assert.deepEqual(stageModes(wide, false), ["chart", "table"]);
+  assert.deepEqual(stageModes(wide, true), ["kpi", "chart", "table"]);
+  assert.deepEqual(stageModes(shape({ dimensions: 3 }), false), ["kpi", "table"]);
+  assert.deepEqual(stageModes(shape({ rows: 1, dimensions: 0 }), false), ["kpi"]);
+  assert.deepEqual(stageModes(shape({ rows: 0 }), false), ["kpi"]);
 });
 
 const measures = (...kinds: (QuantityKind | undefined)[]) =>
   kinds.map((quantity) => ({ quantity }));
+
+test("自动画图只给单个指标，或不分组、同一量纲的趋势；其余多指标先给表格", () => {
+  const stages = ["trend", "grouped_trend", "categorical", "matrix"] as const;
+  for (const stage of stages) {
+    assert.equal(opensDrawn(stage, measures("rate")), true, stage);
+    assert.equal(opensDrawn(stage, measures("flow", "flow")), stage === "trend", stage);
+    assert.equal(opensDrawn(stage, measures("stock", "rate")), false, stage);
+  }
+});
 
 test("分轴复用内核的量纲兼容律：同量纲共轴，未标注只与可加量共轴", () => {
   assert.deepEqual(assignAxes(measures("stock", "stock", "rate")), [0, 0, 1]);

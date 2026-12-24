@@ -1,6 +1,6 @@
 id: q12_engagement_overview
 title: Q12 敬业度总览
-description: 最新一期 Q12 调研的受邀人数、完成作答人数、应答率与核心题项认同度。调研匿名，不足 5 人的分组自动隐藏。
+description: 应答率以受邀人数为分母，各题认同度以该题的有效答卷数为分母。两道题的有效答卷数可能不同。
 domain: 组织氛围
 space: official
 metrics:

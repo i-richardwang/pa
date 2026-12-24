@@ -4,17 +4,14 @@ import {
   degenerateTerms,
   type Field,
   type Figure,
-  formatGovernanceGate,
   formatRowStep,
   identityOf,
   isTautologyFormula,
   type MeasureDef,
   type MetricUse,
-  periodText,
   resolveLeafLabels,
   type Rows,
   type RowStep,
-  type RunFacts,
   type Site,
   stepTerms,
   type Term,
@@ -26,10 +23,8 @@ import {
 } from "@pa/kernel/protocol";
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
-import { clockSummary } from "../compiler/crystal_live.ts";
-import { filterLabel } from "../view_edit.ts";
 import { tag } from "./control_kit.tsx";
-import type { OpenMetric } from "./RecipeView.tsx";
+import type { OpenMetric } from "./YamlText.tsx";
 
 /** What the parts of a definition can lead to; a called metric's own steps are not the reader's. */
 interface Leads {
@@ -51,7 +46,7 @@ const inlineLink =
 const aside = "border-trans-10 border-l pl-3 text-secondary";
 
 /** One heading of a definition list and what stands under it; nothing when that is empty. */
-function Entry({ term, children }: { term: string; children: ReactNode }) {
+export function Entry({ term, children }: { term: string; children: ReactNode }) {
   if (Array.isArray(children) ? !children.length : !children) return null;
   return (
     <div className="col-span-2 grid grid-cols-subgrid">
@@ -60,7 +55,7 @@ function Entry({ term, children }: { term: string; children: ReactNode }) {
     </div>
   );
 }
-const Facts = ({ children }: { children: ReactNode }) => (
+export const Facts = ({ children }: { children: ReactNode }) => (
   <dl className="grid grid-cols-[4.25rem_minmax(0,1fr)] gap-x-4 gap-y-1.5 empty:hidden">
     {children}
   </dl>
@@ -295,10 +290,12 @@ function RowsBranch({
 }
 
 /** What a call passes on beyond the columns it groups by, each argument under its title. */
-const argumentsOf = ({ bound_args, by }: MetricUse, { params }: TermContext): string[] =>
-  Object.entries(bound_args).flatMap(([key, { title, value, param: name = key }]) => {
-    const groups = (item: unknown) => by.some(({ column }) => column === item);
-    if (Array.isArray(value) && value.every(groups)) return [];
+export const argumentsOf = (
+  args: MetricUse["bound_args"],
+  params?: TermContext["params"],
+): string[] =>
+  Object.entries(args).flatMap(([key, { title, type, value, param: name = key }]) => {
+    if (type === "dimensions") return [];
     const given = value === undefined ? params : { [name]: value };
     const text = termText({ t: "param", name, title, fp: "" }, { labels: {}, params: given });
     return `${title} = ${text}`;
@@ -357,7 +354,7 @@ function UseBranch({
     ...(summedAgain && use.by.length
       ? [`先按${use.by.map(({ title }) => title).join("、")}分组`]
       : []),
-    ...argumentsOf(use, ctx),
+    ...argumentsOf(use.bound_args, ctx.params),
   ];
   const elsewhere = reading.org_context !== definition.org_context && reading.org_context;
   const toggle = {
@@ -647,48 +644,11 @@ function DefinitionBody({
   );
 }
 
-/** What one run met: when it looked, how far the data reached and what kept figures back. */
-function RunFactsList({ clock_points, watermarks, view_filters, gates }: RunFacts) {
-  const through = Map.groupBy(watermarks, (w) => w.through);
-  const clock = clock_points.length
-    ? clockSummary({ kind: "series", points: clock_points }, clock_points)
-    : undefined;
-  return (
-    <Facts>
-      <Entry term="观察时点">{clock && <p>{clock}</p>}</Entry>
-      <Entry term="数据截至">
-        {[...through].map(([point, sources]) => (
-          <p key={point} className="tabular-nums">
-            {periodText(point)}
-            <span className="ml-2 text-secondary">
-              {sources.map(({ source_title }) => source_title).join("、")}
-            </span>
-          </p>
-        ))}
-      </Entry>
-      <Entry term="当前筛选">
-        {view_filters.map(({ title, filter }) => (
-          <p key={JSON.stringify(filter)}>{filterLabel(filter, title)}</p>
-        ))}
-      </Entry>
-      <Entry term="数据保护">
-        {gates.map((gate) => (
-          <p key={JSON.stringify(gate)}>{formatGovernanceGate(gate)}</p>
-        ))}
-      </Entry>
-    </Facts>
-  );
-}
-
 const NONE_KEPT: ReadonlySet<string> = new Set();
 
-/**
- * States what a unit computes: the formula, then for each part of it the rows it is drawn from.
- * A run adds what it met, set apart from the definition.
- */
+/** States what a unit computes: the formula, then for each part of it the rows it is drawn from. */
 export function ReadingView({
   reading,
-  runFacts,
   params,
   title,
   compact = false,
@@ -697,8 +657,7 @@ export function ReadingView({
   onJumpStep,
 }: Leads & {
   reading: Definition;
-  runFacts?: RunFacts;
-  /** Values parameters take where no run has bound them. */
+  /** Values the parameters take: those of a run, or the defaults of a definition. */
   params?: TermContext["params"];
   /** The name the reading goes by; a formula that would only repeat it is left out. */
   title?: string;
@@ -715,16 +674,11 @@ export function ReadingView({
       <DefinitionBody
         definition={reading}
         title={title}
-        params={runFacts?.bound_params ?? params}
+        params={params}
         keptNames={keptNames}
         onOpenMetric={onOpenMetric}
         onJumpStep={onJumpStep}
       />
-      {runFacts && (
-        <div className="border-trans-10 border-t pt-3">
-          <RunFactsList {...runFacts} />
-        </div>
-      )}
     </div>
   );
 }
