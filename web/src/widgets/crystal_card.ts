@@ -5,8 +5,9 @@ import {
   CardPayloadSchema,
   type CrystalAgentHandoff,
   isAttribution,
+  type RankingConflict,
 } from "@pa/kernel/protocol";
-import type { CardHost, ViewEditPatch } from "@pa/result-view";
+import type { CardHost } from "@pa/result-view";
 import { createRequestCoordinator, isAbortError } from "#/lib/request_coordinator";
 import {
   type BrowserDownload,
@@ -16,11 +17,13 @@ import {
   type Delivered,
   deliverAttribution,
   deliverBaseline,
+  deliverMetricRecipe,
   deliverCard,
   deliverCsv,
   deliverDimensionValues,
   extractErrorMessage,
   handOffToAgent,
+  rankingConflict,
   refusesCard,
   saveCsv,
   widgetContextFrom,
@@ -120,29 +123,38 @@ export function createCrystalCard(
     throw new Error(delivered.error);
   }
 
-  /** Puts what `ask` answers on screen in place of what is there, which stays until then. */
+  type Replacement = Parameters<typeof show>[0] | { ranking: RankingConflict };
+
+  /** Keep the on-screen card and its token until a replacement is ready. */
   async function replace(
-    ask: (signal: AbortSignal) => Promise<Parameters<typeof show>[0]>,
+    ask: (signal: AbortSignal) => Promise<Replacement>,
     failure: string,
+    choose?: (conflict: RankingConflict) => void,
   ): Promise<void> {
     const handle = reruns.begin();
     if (!handle) return;
     store.set({ busy: true, actionError: null, actionNotice: null });
     try {
       const next = await ask(handle.signal);
-      if (reruns.isCurrent(handle)) show(next);
+      if (!reruns.isCurrent(handle)) return;
+      if ("ranking" in next) {
+        store.set({ busy: false });
+        choose?.(next.ranking);
+      } else show(next);
     } catch (error) {
       if (isAbortError(error, handle.signal) || !reruns.isCurrent(handle)) return;
       store.set({ busy: false, actionError: extractErrorMessage(error, failure) });
     }
   }
 
-  const rerunCard = (patch: ViewEditPatch) =>
-    replace(
+  const rerunCard: NonNullable<CardHost["edit"]> = (patch, choose) =>
+    void replace(
       (signal) =>
-        callCardTool(
+        callCardTool<Replacement>(
           "rerun_card",
           (result) => {
+            const ranking = choose && rankingConflict(result);
+            if (ranking) return { ok: true, value: { ranking } };
             const card = deliverCard(result);
             return card.ok
               ? {
@@ -159,6 +171,7 @@ export function createCrystalCard(
           { ...patch },
         ),
       "无法按新条件重算卡片。",
+      choose,
     );
 
   const explain = ({ measure }: { measure?: string }, signal: AbortSignal) =>
@@ -271,9 +284,11 @@ export function createCrystalCard(
     const { context } = state;
     return {
       ...(state.widgetToken !== null && {
-        edit: (patch: ViewEditPatch) => void rerunCard(patch),
+        edit: rerunCard,
         listDimensionValues: (column: string, signal: AbortSignal) =>
           callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }),
+        metricRecipe: (measure: string, signal: AbortSignal) =>
+          callCardTool("metric_recipe", deliverMetricRecipe, signal, { measure }),
         compareBaseline: (signal: AbortSignal) =>
           callCardTool("compare_baseline", deliverBaseline, signal),
         explain,

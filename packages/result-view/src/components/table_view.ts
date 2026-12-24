@@ -6,6 +6,7 @@ import {
 } from "@pa/kernel/protocol";
 import { useEffect, useMemo, useState } from "react";
 import type { CardHost } from "../card_host.ts";
+import { columnOrigin, sameOrigin } from "../view_edit.ts";
 import { type TableColumn, tableColumns } from "../compiler/table_columns.ts";
 
 export type Sort = { key: string; direction: "asc" | "desc" };
@@ -31,8 +32,9 @@ export const cellValue = (cell: KernelCell | undefined): Scalar =>
   cell?.suppressed ? null : (cell?.value ?? null);
 
 /**
- * The order rows arrive in when the reader has not sorted them: the view's own sort, or for one
- * dimension at one clock its declared order, else the primary measure from high to low.
+ * The order rows are shown in before the reader sorts them, where a column decides it: the view's
+ * own sort, or for one dimension at one clock its declared order, else the only measure from high
+ * to low. Among several measures none ranks the rows, which keep the order of the result.
  */
 function defaultSort(payload: CrystalBoxPayload): { sort: Sort; applied: boolean } | undefined {
   const own = payload.view_spec.sort?.[0];
@@ -44,9 +46,10 @@ function defaultSort(payload: CrystalBoxPayload): { sort: Sort; applied: boolean
   const dim = dims[0]!;
   if (dim.ordered_values?.length)
     return { sort: { key: dim.key, direction: "asc" }, applied: false };
-  const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
-  const primary = measures.find((m) => m.key === payload.primary_measure) ?? measures[0];
-  return primary && { sort: { key: primary.key, direction: "desc" }, applied: false };
+  const [only, ...others] = payload.columns.filter((c) => c.role === "measure");
+  return only?.scalar === "number" && !others.length
+    ? { sort: { key: only.key, direction: "desc" }, applied: false }
+    : undefined;
 }
 
 const NOTICE_MS = 2000;
@@ -77,18 +80,28 @@ export interface TableView {
 /** The table of one card as its reader has sorted and searched it, held while it is off screen. */
 export function useTableView(payload: CrystalBoxPayload): TableView {
   const [notice, setNotice] = useState("");
-  const [reader, setReader] = useState<{ run: string; search: string; chosen: Sort | null }>({
+  const [reader, setReader] = useState<{
+    run: string;
+    search: string;
+    chosen: (Sort & { origin: ReturnType<typeof columnOrigin> }) | null;
+  }>({
     run: payload.run_id,
     search: "",
     chosen: null,
   });
   const picked =
-    reader.chosen && payload.columns.some((c) => c.key === reader.chosen?.key)
+    reader.chosen &&
+    payload.columns.some((c) => c.key === reader.chosen?.key) &&
+    sameOrigin(reader.chosen.origin, columnOrigin(payload, reader.chosen.key))
       ? reader.chosen
       : null;
   // A search looks for rows of one run; a sort goes on with the columns that carry it.
   if (reader.run !== payload.run_id) setReader({ run: payload.run_id, search: "", chosen: picked });
-  const setChosen = (chosen: Sort | null) => setReader((now) => ({ ...now, chosen }));
+  const setChosen = (chosen: Sort | null) =>
+    setReader((now) => ({
+      ...now,
+      chosen: chosen && { ...chosen, origin: columnOrigin(payload, chosen.key) },
+    }));
   const searchable = payload.rows.length > SEARCHABLE_ROWS;
   const search = searchable ? reader.search : "";
   useEffect(() => {

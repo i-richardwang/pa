@@ -1,10 +1,12 @@
 import {
   type CrystalBoxPayload,
   HIDDEN_LABEL,
+  observationExclusions,
   type KernelCell,
   type OutputColumn,
   QUANTITY_LABEL,
 } from "@pa/kernel/protocol";
+import { comparisonLookup, comparisonNames } from "./comparison.ts";
 import { CHART_CHROME, CHART_SERIES } from "../design_tokens.ts";
 import type {
   ChartAxis,
@@ -28,7 +30,7 @@ import {
 } from "./chart_decision.ts";
 
 export interface CompileCrystalChartOptions {
-  /** Override active measure column key. */
+  /** The one measure to draw; left out, all of them where they fit one drawing. */
   measureKey?: string;
   /** Compared categories as differences instead of paired bars; unset lets the result decide. */
   deltaOnly?: boolean;
@@ -47,8 +49,14 @@ export interface CompiledCrystalChart {
    * table stands in meanwhile.
    */
   undrawable?: "no_readings" | "one_clock";
+  /** The measures one of which can be drawn alone; empty when there is nothing to choose between. */
   measureOptions: OutputColumn[];
+  /** The one measure drawn; unset while several are drawn together. */
   activeMeasureKey?: string;
+  /** The measures drawn. Among several, one without a single reading leaves no mark. */
+  drawn: string[];
+  /** The measures fit one drawing, so all of them can be chosen as well as any one. */
+  together: boolean;
   /** Set when one dimension is compared: whether differences are shown instead of paired bars. */
   deltaOnly?: boolean;
   /** Differences are ranked by size because the view sets no order of its own. */
@@ -130,27 +138,6 @@ function byDeclared({ ordered_values: declared = [] }: OutputColumn) {
   return (a: ChartCategory, b: ChartCategory) => rank(a) - rank(b);
 }
 
-export function comparisonLookup(payload: CrystalBoxPayload) {
-  const dims = payload.columns.filter((c) => c.role === "dimension");
-  const clock = payload.columns.find((c) => c.role === "clock");
-  const entries = new Map(
-    payload.comparison?.deltas.map((d) => [
-      JSON.stringify([d.measure_key, d.clock_label, ...dims.map((c) => d.key_values[c.key])]),
-      d,
-    ]),
-  );
-  return (row: CrystalBoxPayload["rows"][number], key: string) => {
-    if (row[key]?.suppressed || dims.some((c) => row[c.key]?.suppressed)) return undefined;
-    return entries.get(
-      JSON.stringify([
-        key,
-        clock ? row[clock.key]?.value : undefined,
-        ...dims.map((c) => row[c.key]?.value),
-      ]),
-    );
-  };
-}
-
 /** One current series before its values are read: a measure over the payload row of each category. */
 type Draft = {
   name: string;
@@ -190,6 +177,23 @@ function plot(
   const series: ChartSeries[] = [];
   const references: ChartSeries[] = [];
   const points: (ChartRecordPoint | null)[][] = [];
+  const several = new Set(drafts.map(({ column }) => column.key)).size > 1;
+  // A compared chart draws one measure, possibly for several groups.
+  const names = comparison && comparisonNames(comparison, drafts[0]?.column.key);
+  const exclusions = new Map<string, string[]>();
+  if (temporal)
+    for (const { column } of drafts) {
+      if (exclusions.has(column.key)) continue;
+      const times = new Set(
+        observationExclusions(payload, column.key).flatMap((g) =>
+          g.excluded.map(({ clock_label }) => clock_label),
+        ),
+      );
+      exclusions.set(
+        column.key,
+        categories.flatMap(({ label }) => (times.has(label) ? [label] : [])),
+      );
+    }
   drafts.forEach((draft, i) => {
     const sources = draft.rows.map((r) => (r === undefined ? undefined : payload.rows[r]));
     const cells = sources.map((row) => row?.[draft.column.key]);
@@ -204,6 +208,8 @@ function plot(
       values,
       axis: draft.axis,
       mark: draft.mark,
+      ...(several && { measure: draft.column.key }),
+      ...((several || comparison) && { censored: exclusions.get(draft.column.key) }),
       ...(cells.some((c) => c?.suppressed) && { suppressed: cells.map((c) => !!c?.suppressed) }),
       ...(compared && { deltas }),
     });
@@ -212,27 +218,36 @@ function plot(
         value === null ? null : { row: draft.rows[j]!, column: draft.column.key },
       ),
     );
-    if (compared && comparison)
+    if (compared && names) {
+      // Each reference point sits at the current period's x coordinate.
+      const excluded = new Set(
+        observationExclusions(payload, draft.column.key, "reference").flatMap((gate) =>
+          gate.excluded.map((e) => e.clock_label),
+        ),
+      );
       references.push({
-        name: drafts.length === 1 ? comparison.reference_label : `${draft.name} · 对照`,
+        name: drafts.length === 1 ? names.reference : `${draft.name} · 对照`,
         color: drafts.length === 1 ? CHART_CHROME.reference.light : color,
         quantity: draft.column.quantity,
         values: deltas.map((d) => d?.reference_value ?? null),
         axis: draft.axis,
         mark: draft.mark,
         pair: i,
+        censored: deltas.flatMap((delta, j) =>
+          delta?.reference_clock_label && excluded.has(delta.reference_clock_label)
+            ? [categories[j]!.label]
+            : [],
+        ),
       });
+    }
   });
-  const immature = new Set(
-    payload.meta.censored_counts.filter((c) => c.count || c.suppressed).map((c) => c.clock_label),
-  );
-  const censored = temporal
-    ? categories.flatMap(({ label }) => (immature.has(label) ? [label] : []))
-    : [];
-  // One series without a value there still leaves the latest point of the others to mark.
+  // A star on the shared time axis applies to every series on both sides.
+  const clocks = [...exclusions.values(), ...references.map((s) => s.censored!)];
+  const censored =
+    clocks[0]?.filter((label) => clocks.every((labels) => labels.includes(label))) ?? [];
   const latestIndex = temporal
-    ? categories.findLastIndex(
-        ({ label }, i) => !immature.has(label) && series.some((s) => s.values[i] != null),
+    ? categories.findLastIndex(({ label }, i) =>
+        series.some((s) => s.values[i] != null && !(s.censored ?? censored).includes(label)),
       )
     : -1;
   const all = [...series, ...references];
@@ -243,10 +258,7 @@ function plot(
     categories,
     series: all,
     axes: axesOf(drafts),
-    ...(references.length > 0 &&
-      comparison && {
-        comparison: { current: comparison.current_label, reference: comparison.reference_label },
-      }),
+    ...(references.length > 0 && { comparison: names }),
     ...(latestIndex >= 0 && {
       latest: { index: latestIndex, label: categories[latestIndex]!.label },
     }),
@@ -290,16 +302,24 @@ function trendGap(clocks: number): Pick<CompiledCrystalChart, "undrawable"> {
   return clocks >= 2 ? {} : { undrawable: clocks === 0 ? "no_readings" : "one_clock" };
 }
 
+/** “All” includes text and empty columns too, even though they would leave no mark. */
+const canDrawAll = ({ columns, rows }: CrystalBoxPayload) =>
+  columns.every(
+    (c) =>
+      c.role !== "measure" ||
+      (c.scalar === "number" && rows.some((row) => numericOf(row[c.key]) !== null)),
+  );
+
 function compileTrend(
   payload: CrystalBoxPayload,
   clockKey: string,
   measures: OutputColumn[],
-  measureKey?: string,
+  focus?: OutputColumn,
 ): CompiledCrystalChart | null {
   const clocks = orderedClocks(payload, clockKey);
   const clockIndex = new Map(clocks.map((c, i) => [c, i]));
-  const together = plotsTogether(measures, !!payload.comparison?.comparable);
-  const picked = together ? measures : [measures.find((m) => m.key === measureKey) ?? measures[0]!];
+  const together = plotsTogether(measures, !!payload.comparison?.comparable) && canDrawAll(payload);
+  const picked = together && !focus ? measures : [focus ?? measures[0]!];
   const axes = assignAxes(picked);
   const rows: (number | undefined)[] = clocks.map(() => undefined);
   payload.rows.forEach((row, r) => {
@@ -326,8 +346,10 @@ function compileTrend(
       })),
       true,
     ),
-    measureOptions: together ? [] : measures.length > 1 ? measures : [],
-    activeMeasureKey: picked[0]!.key,
+    measureOptions: measures.length > 1 ? measures : [],
+    ...(picked.length === 1 && { activeMeasureKey: picked[0]!.key }),
+    drawn: picked.map((m) => m.key),
+    together,
   };
 }
 
@@ -336,12 +358,12 @@ function compileGroupedTrend(
   clockKey: string,
   dim: OutputColumn,
   measures: OutputColumn[],
-  measureKey?: string,
+  focus?: OutputColumn,
   selectedSeries?: readonly string[],
 ): CompiledCrystalChart | null {
   const clocks = orderedClocks(payload, clockKey);
   const clockIndex = new Map(clocks.map((c, i) => [c, i]));
-  const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
+  const active = focus ?? measures[0]!;
   const rawGroups = new Map<string, ChartCategory>();
   const latestByGroup = new Map<string, { clockPos: number; value: number }>();
   const positions = payload.rows.map((row, r) => {
@@ -411,6 +433,8 @@ function compileGroupedTrend(
     },
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
+    drawn: [active.key],
+    together: false,
     ...(crowded && {
       allSeriesNames: named.map((g) => g.label),
       selectedSeriesNames: groups.map((g) => g.label),
@@ -422,9 +446,10 @@ function compileCategorical(
   payload: CrystalBoxPayload,
   dim: OutputColumn,
   measures: OutputColumn[],
+  focus: OutputColumn | undefined,
   options: CompileCrystalChartOptions,
 ): CompiledCrystalChart | null {
-  const active = measures.find((m) => m.key === options.measureKey) ?? measures[0]!;
+  const active = focus ?? measures[0]!;
   const arrived = payload.rows.map((row, r) => ({ row: r, category: categoryOf(row[dim.key], r) }));
   if (new Set(arrived.map((e) => e.category.key)).size < arrived.length) return null;
 
@@ -434,31 +459,35 @@ function compileCategorical(
     payload.comparison?.comparable ? (lookup(row, active.key)?.diff ?? null) : null,
   );
   const compared = diffs.some((diff) => diff !== null);
-  const form = categoricalForm({
-    categories: arrived.length,
-    measures,
-    compared,
-    deltaOnly: options.deltaOnly,
-  });
+  const formOf = (shown: readonly OutputColumn[]) =>
+    categoricalForm({
+      categories: arrived.length,
+      measures: shown,
+      compared,
+      deltaOnly: options.deltaOnly,
+    });
+  const together =
+    !payload.comparison?.comparable && formOf(measures) === "grouped_bars" && canDrawAll(payload);
+  const form = together && !focus ? "grouped_bars" : formOf([active]);
 
   const rankedByDelta = form === "delta_rank" && !payload.view_spec.sort?.length;
   const size = (r: number) => (diffs[r] == null ? null : Math.abs(diffs[r]));
-  const entries = payload.view_spec.sort?.length
-    ? arrived
-    : arrived.toSorted((a, b) =>
-        rankedByDelta
-          ? descending(size(a.row), size(b.row)) ||
-            descending(diffs[a.row], diffs[b.row]) ||
-            byLabel(a.category, b.category)
-          : dim.ordered_values?.length
-            ? byDeclared(dim)(a.category, b.category)
-            : descending(reading(a.row), reading(b.row)) || byLabel(a.category, b.category),
-      );
+  // Only a drawing of one measure ranks by it; several keep the order of the result.
+  const entries =
+    payload.view_spec.sort?.length || (form === "grouped_bars" && !dim.ordered_values?.length)
+      ? arrived
+      : arrived.toSorted((a, b) =>
+          rankedByDelta
+            ? descending(size(a.row), size(b.row)) ||
+              descending(diffs[a.row], diffs[b.row]) ||
+              byLabel(a.category, b.category)
+            : dim.ordered_values?.length
+              ? byDeclared(dim)(a.category, b.category)
+              : descending(reading(a.row), reading(b.row)) || byLabel(a.category, b.category),
+        );
 
   if (form === "grouped_bars") {
     const axes = assignAxes(measures);
-    const readings = measures.flatMap((m) => entries.filter((e) => reading(e.row, m) !== null));
-    if (readings.length < 2) return null;
     return {
       categoryColumn: dim.key,
       chart: plot(
@@ -473,7 +502,9 @@ function compileCategorical(
         })),
         false,
       ),
-      measureOptions: [],
+      measureOptions: measures,
+      drawn: measures.map((m) => m.key),
+      together,
     };
   }
 
@@ -501,6 +532,8 @@ function compileCategorical(
     ...(blank && { undrawable: "no_readings" as const }),
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
+    drawn: [active.key],
+    together,
     ...(compared && { deltaOnly: form === "delta_rank" }),
     ...(rankedByDelta && { rankedByDelta }),
     ...(entries.length > DEFAULT_TOP_CATEGORIES && {
@@ -547,21 +580,21 @@ export function compileCrystalChart(
 ): CompiledCrystalChart | null {
   const stage = decideStage(resultShape(payload));
   const measures = orderedMeasures(payload, payload.primary_measure);
-  const measureKey = options.measureKey ?? payload.primary_measure;
+  const focus = measures.find((m) => m.key === options.measureKey);
   const clock = payload.columns.find((c) => c.role === "clock");
   const dims = payload.columns.filter((c) => c.role === "dimension");
-  if (stage === "trend" && clock) return compileTrend(payload, clock.key, measures, measureKey);
+  if (stage === "trend" && clock) return compileTrend(payload, clock.key, measures, focus);
   if (stage === "grouped_trend" && clock)
     return compileGroupedTrend(
       payload,
       clock.key,
       dims[0]!,
       measures,
-      measureKey,
+      focus,
       options.selectedSeries,
     );
   if (stage === "categorical")
-    return compileCategorical(payload, dims[0]!, measures, { ...options, measureKey });
+    return compileCategorical(payload, dims[0]!, measures, focus, options);
   return null;
 }
 

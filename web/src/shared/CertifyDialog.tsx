@@ -1,4 +1,9 @@
-import { cardContext, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
+import {
+  cardCalls,
+  cardContext,
+  type CrystalBoxPayload,
+  type DefinitionDiff,
+} from "@pa/kernel/protocol";
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -150,6 +155,7 @@ function CertifyForm({
     [units.data],
   );
   const { params } = metric;
+  const bound = card && cardCalls(card)[0]?.bound_args;
   const diff = told(parentDiff);
 
   const [title, setTitle] = useState(personal.title ?? metric.title);
@@ -459,7 +465,7 @@ function CertifyForm({
             params: Object.fromEntries(
               params.map(({ name, default: usual }) => [
                 name,
-                paramText(card?.params[name] ?? usual),
+                paramText(bound?.[name]?.value ?? usual),
               ]),
             ),
             row: Object.keys(observed?.row_where ?? {}).map((column) => ({ column, value: "" })),

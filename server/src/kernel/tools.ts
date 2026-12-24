@@ -2,6 +2,7 @@ import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kerne
 import type {
   AttributionPayload,
   BaselineComparison,
+  CanonicalHybridUnit,
   CardHostContext,
   CardPayload,
   CsvExportResult,
@@ -20,6 +21,7 @@ import {
   cardDimensionValuesInput,
   certifyInput,
   explainInput,
+  metricRecipeInput,
   queryInput,
   rerunCardInput,
   saveViewInput,
@@ -49,7 +51,7 @@ import {
 } from "./write_plan.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势与展示卡片。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势与展示卡片。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得替换排名、取消限制或猜测指标调用。disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -95,7 +97,12 @@ export type KernelToolOutcome =
       /** The card the call shows, with what its controls may offer its viewer. */
       card?: { payload: CardPayload; context?: CardHostContext };
       /** What an open card asked for besides a card. */
-      data?: DimensionValues | BaselineComparison | CsvExportResult | AttributionPayload;
+      data?:
+        | DimensionValues
+        | BaselineComparison
+        | CsvExportResult
+        | AttributionPayload
+        | { recipe: CanonicalHybridUnit };
       referencedRuns?: string[];
       /** How many entries a search matched, kept with the call's audit entry only. */
       matched?: number;
@@ -207,6 +214,12 @@ const attributionSummary = z.strictObject({
   run_id: z.string(),
   base_run_id: z.string(),
   dimension_count: z.number(),
+});
+const recipeSummary = z.strictObject({
+  run_id: z.string(),
+  measure: z.string(),
+  unit_id: z.string(),
+  version: z.string(),
 });
 const csvSummary = z.strictObject({
   run_id: z.string(),
@@ -465,17 +478,17 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "catalog",
       title: "浏览目录",
       description:
-        "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 返回口径与作者配方，run_id 返回该次运行的口径与依据，include_guide 获取语法。",
+        "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 返回口径与作者配方，run_id 返回该次运行的口径与依据，加 measure 附该列指标的配方，include_guide 获取语法。",
       visibility: "model",
       inputSchema: catalogInput,
       outputSchema: z.looseObject({}),
-      run: async (p, input) => {
+      run: async (p, input, envelope) => {
         if (
           input.inspect ||
           (input.include_guide && input.search === undefined && input.domain === undefined)
         )
           return {
-            ...replied(await service.catalog.inspectCatalog(p, input, deps)),
+            ...replied(await service.catalog.inspectCatalog(p, input, deps, envelope)),
             ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
           };
         const found = await service.catalog.browseCatalog(p, input, deps);
@@ -728,6 +741,27 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           }),
           text: "已生成与官方指标的对比。",
           data: comparison,
+        };
+      },
+    }),
+    defineTool({
+      name: "metric_recipe",
+      title: "查看指标配方",
+      description: "返回卡片某个指标列所属指标的作者配方，按当前账号权限重新校验。",
+      visibility: "app",
+      inputSchema: metricRecipeInput,
+      outputSchema: recipeSummary,
+      run: async (principal, input, envelope) => {
+        const recipe = await service.queries.metricRecipe(principal, input, envelope);
+        return {
+          ok: true,
+          structured: recipeSummary.parse({
+            ...input,
+            unit_id: recipe.id,
+            version: recipe.version,
+          }),
+          text: "已取得指标配方。",
+          data: { recipe },
         };
       },
     }),

@@ -5,6 +5,7 @@ import {
   type ClockSpec,
   KernelError,
   narrowViewOrg,
+  openingView,
   type RelativeClockSpec,
   resolveArtifactClock,
   type TrustBadge,
@@ -15,7 +16,7 @@ import {
 } from "@pa/kernel";
 import type { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import type { ViewFollows } from "../protocol/agent.ts";
+import type { ViewFollows, ViewOpening } from "../protocol/agent.ts";
 import {
   type ArtifactPinModes,
   type ArtifactView,
@@ -36,7 +37,7 @@ import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import { frozenClock, resolveFixedClock } from "./query.ts";
+import { frozenClock, requireFocus, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
@@ -90,6 +91,25 @@ export type ViewDraft = Pick<
   "visibility" | "view_spec" | "logic_pin" | "vintage_pin" | "clock_pin"
 >;
 
+type ArtifactState = Pick<
+  ArtifactView,
+  | "id"
+  | "title"
+  | "description"
+  | "visibility"
+  | "view_spec"
+  | "logic_pin"
+  | "vintage_pin"
+  | "clock_pin"
+  | "updated_at"
+>;
+
+const publicPin = ({ mode, metrics, logic_digest }: LogicPin): LogicPin => ({
+  mode,
+  metrics,
+  logic_digest,
+});
+
 /** A card its owner may save, and the view that saving it stores. */
 interface PreparedSave {
   readonly card: OpenCard;
@@ -114,9 +134,21 @@ export function followsOf(
   return { follows: follows === "snapshot" ? "pinned" : follows };
 }
 
+/** How the view a run is saved as opens, as whoever approves it reads it. */
+export function openingOf(
+  { view_spec }: ViewDraft,
+  { payload }: OpenCard,
+): { opens?: ViewOpening } {
+  const { presentation } = view_spec;
+  const view = openingView(presentation);
+  if (!view) return {};
+  const drawn = payload.columns.find((c) => c.key === presentation?.measure);
+  return { opens: { view, ...(view === "chart" && drawn && { measure: drawn.title }) } };
+}
+
 /** The view `card` shows, under `modes`; a clock that moves follows `relative`. */
 function draftOf(
-  { run, ctx }: OpenCard,
+  { run, ctx, payload }: OpenCard,
   visibility: ViewDraft["visibility"],
   { logic_mode, vintage_mode, clock_mode }: PinModes,
   relative?: RelativeClockSpec,
@@ -124,7 +156,7 @@ function draftOf(
   const { clock_points } = run.values.meta;
   return {
     visibility,
-    view_spec: { ...run.view_spec, space: visibility === "shared" ? "shared" : "personal" },
+    view_spec: { ...payload.view_spec, space: visibility === "shared" ? "shared" : "personal" },
     logic_pin: logicPinOf({ run, ctx }, logic_mode),
     vintage_pin: {
       mode: vintage_mode,
@@ -148,7 +180,7 @@ export const lockedDraft = (card: OpenCard, visibility: ViewDraft["visibility"])
 const logicPinOf = (
   { run, ctx }: Pick<OpenCard, "run" | "ctx">,
   mode: LogicPin["mode"],
-): LogicPin => ({
+): KernelArtifactRecord["logic_pin"] => ({
   mode,
   metrics: metricPins(ctx.registry, run.view_spec),
   params: run.params,
@@ -203,27 +235,14 @@ export class ViewService {
   }
 
   /** A saved view's full editable and pinned state, catching even same-millisecond changes. */
-  private artifactState(
-    a: Pick<
-      KernelArtifactRecord,
-      | "id"
-      | "title"
-      | "description"
-      | "visibility"
-      | "view_spec"
-      | "logic_pin"
-      | "vintage_pin"
-      | "clock_pin"
-      | "updated_at"
-    >,
-  ) {
+  private artifactState(a: ArtifactState) {
     return {
       id: a.id,
       title: a.title,
       description: a.description ?? null,
       visibility: a.visibility,
       view_spec: a.view_spec,
-      logic_pin: a.logic_pin,
+      logic_pin: publicPin(a.logic_pin),
       vintage_pin: a.vintage_pin,
       clock_pin: a.clock_pin,
       updated_at: a.updated_at,
@@ -231,21 +250,7 @@ export class ViewService {
   }
 
   /** A saved view as it stood when planned; nothing once it is archived or no longer readable. */
-  artifactGuard(
-    principal: Principal,
-    artifact: Pick<
-      KernelArtifactRecord,
-      | "id"
-      | "title"
-      | "description"
-      | "visibility"
-      | "view_spec"
-      | "logic_pin"
-      | "vintage_pin"
-      | "clock_pin"
-      | "updated_at"
-    >,
-  ) {
+  artifactGuard(principal: Principal, artifact: ArtifactState) {
     const now = () => {
       const live = this.store.findArtifact(principal, artifact.id);
       return live && !live.archived_at ? this.artifactState(live) : null;
@@ -277,7 +282,12 @@ export class ViewService {
       owner_id: principal.userId,
       title,
       ...(description && { description }),
-      view_spec: { ...view_spec, metrics: owned(view_spec.metrics) },
+      view_spec: {
+        ...view_spec,
+        title,
+        description,
+        metrics: owned(view_spec.metrics),
+      },
       logic_pin: { ...logic_pin, metrics: owned(logic_pin.metrics) },
     });
   }
@@ -307,7 +317,7 @@ export class ViewService {
     if (board.preset === "report" && !isArtifactFullyLocked(pins))
       throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
     if (copyOnWrite) return this.insertDraft(principal, card, { ...latest, ...pins }, artifact).id;
-    const view_spec = logic ? run.view_spec : artifact.view_spec;
+    const view_spec = logic ? card.payload.view_spec : artifact.view_spec;
     this.store.updateArtifactPins(principal.userId, { id: artifact.id, view_spec, ...pins });
     return artifact.id;
   }
@@ -384,7 +394,7 @@ export class ViewService {
       owner: a.owner_id === principal.userId ? "self" : "shared",
       visibility: a.visibility,
       view_spec: a.view_spec,
-      logic_pin: a.logic_pin,
+      logic_pin: publicPin(a.logic_pin),
       vintage_pin: a.vintage_pin,
       clock_pin: a.clock_pin,
       archived: a.archived_at !== null,
@@ -398,9 +408,9 @@ export class ViewService {
     const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
       saveViewInput.parse(raw);
     if (action === "archive") {
-      if (run_id || intent || trailing_window || advanced_pins)
+      if (run_id || intent || trailing_window || advanced_pins || input.presentation)
         throw kernelErrors.validation(
-          "归档不能同时指定 run_id、intent、trailing_window 或 advanced_pins",
+          "归档不能同时指定 run_id、intent、trailing_window、advanced_pins 或 presentation",
         );
       if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
       return this.archival(principal, view_id);
@@ -444,6 +454,7 @@ export class ViewService {
             visibility: draft.visibility,
             ...(run.recipe && { promotes_recipe: true }),
             ...followsOf(draft, run.unit.status),
+            ...openingOf(draft, card),
           }),
           store: (base, words) => {
             const { value, audit } = this.keep(principal, card, base, words);
@@ -472,9 +483,21 @@ export class ViewService {
       input.clock_mode === "relative"
         ? (relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const })
         : undefined;
-    const { title = card.run.view_spec.title, description } = input;
-    const wording = { title, ...(description && { description }) };
-    const draft = draftOf(card, input.visibility, input, relative);
+    const {
+      title = card.payload.title,
+      description = card.payload.view_spec.description,
+      presentation,
+    } = input;
+    const { columns } = card.run.values;
+    requireFocus(
+      presentation,
+      columns.filter((c) => c.role === "measure" && c.scalar === "number"),
+    );
+    const wording = { title, ...(description?.trim() && { description: description.trim() }) };
+    const pinned = draftOf(card, input.visibility, input, relative);
+    const draft = presentation
+      ? { ...pinned, view_spec: { ...pinned.view_spec, presentation } }
+      : pinned;
     return { card, wording, draft, save: () => this.keep(principal, card, draft, wording) };
   }
 
@@ -503,9 +526,10 @@ export class ViewService {
     {
       intent,
       ...input
-    }: Pick<z.output<typeof saveViewInput>, "intent" | "title" | "description" | "visibility"> & {
-      run_id: string;
-    },
+    }: Pick<
+      z.output<typeof saveViewInput>,
+      "intent" | "title" | "description" | "visibility" | "presentation"
+    > & { run_id: string },
     preset: BoardSummary["preset"],
   ) {
     const { unit, values } = this.store.getRun(principal, input.run_id);
@@ -728,7 +752,9 @@ export class ViewService {
       };
     };
     try {
-      let composed = prepareView(runCtx, view, trialOrFixed ?? { kind: "latest" }, latestLogic);
+      let composed = prepareView(runCtx, view, trialOrFixed ?? { kind: "latest" }, {
+        latest: latestLogic,
+      });
       if (
         !latestLogic &&
         logic.logic_digest !==

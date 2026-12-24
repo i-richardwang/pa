@@ -9,6 +9,7 @@ import type {
 import type { CardHost } from "../src/card_host.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
+  asChart,
   asTable,
   base,
   button,
@@ -18,9 +19,11 @@ import {
   dimensions,
   labelled,
   measureOf,
+  openMenu,
   openPill,
   pickMeasure,
   pill,
+  headcountPair,
   pointCard,
   popupOpen,
   presentation,
@@ -45,6 +48,7 @@ const comparisonOver = (
   current_label: "2026-11",
   reference_label: "2025-11",
   comparable: true,
+  measure_pairs: [headcountPair],
   formula: "current - reference",
   reference_run_id: "run-ref",
   reference_clock: { kind: "point", at: "2025-11" },
@@ -97,7 +101,7 @@ test("换到画不成趋势的指标时以表格代替并说明，指标选择�
       row.__clock_label!.value === "2026-11" ? row : { ...row, leave_rate: HIDDEN },
     ),
   };
-  const { container } = render(<CrystalBoxCard payload={sparse} />);
+  const { container } = render(<CrystalBoxCard payload={asChart(sparse, "headcount")} />);
   expect(stage(container)).toBe("chart");
   await pickMeasure(container, "离职率");
   expect(stage(container)).toBe("table");
@@ -108,6 +112,58 @@ test("换到画不成趋势的指标时以表格代替并说明，指标选择�
   await pickMeasure(container, "在职人数");
   expect(stage(container)).toBe("chart");
   expect(container.querySelector('[data-chart-hint="undrawable"]')).toBeNull();
+});
+
+test("存为视图与添加到看板带上读者选过的展示方式；没选过就不带", async () => {
+  const kept: unknown[][] = [];
+  const host: CardHost = {
+    saveView: (...given) => void kept.push(["save", ...given]),
+    pinToBoard: (...given) => void kept.push(["pin", ...given]),
+  };
+  const { container } = render(<CrystalBoxCard payload={trend} host={host} />);
+  const keep = async () => {
+    kept.length = 0;
+    await click(button(container, "存为视图"));
+    await click(button(container, "添加到看板"));
+    return kept;
+  };
+  expect(await keep()).toEqual([
+    ["save", undefined],
+    ["pin", undefined],
+  ]);
+  await click(presentation(container, "图表"));
+  expect(measureOf(container)).toBe("在职人数");
+  await pickMeasure(container, "离职率");
+  const focused = { default_view: "chart", measure: "leave_rate" };
+  expect(await keep()).toEqual([
+    ["save", focused],
+    ["pin", focused],
+  ]);
+  await click(presentation(container, "表格"));
+  expect(await keep()).toEqual([
+    ["save", { default_view: "table", measure: "leave_rate" }],
+    ["pin", { default_view: "table", measure: "leave_rate" }],
+  ]);
+});
+
+test("能画在一起的指标可以合看也可以只看一项，选择器随时说明画的是什么", async () => {
+  const { container } = render(<CrystalBoxCard payload={asChart(pointCard)} />);
+  expect(measureOf(container)).toBe("全部指标");
+  await pickMeasure(container, "离职率");
+  expect(measureOf(container)).toBe("离职率");
+  expect(stage(container)).toBe("chart");
+  await pickMeasure(container, "全部指标");
+  expect(measureOf(container)).toBe("全部指标");
+});
+
+test("视图指定的指标已不在结果里时说明原因；读者换过展示方式后不再提", async () => {
+  const { container } = render(<CrystalBoxCard payload={asChart(trend, "gone")} />);
+  const hint = () => container.querySelector('[data-chart-hint="focus"]');
+  expect(stage(container)).toBe("table");
+  expect(hint()?.textContent).toContain("已展示全部指标");
+  await click(presentation(container, "图表"));
+  expect(stage(container)).toBe("chart");
+  expect(hint()).toBeNull();
 });
 
 test("同结构换数据时保留读者的选择；分组、指标或对比变了就从头开始", async () => {
@@ -189,7 +245,7 @@ test("表内搜索只属于这一次运行，短表没有搜索框时也绝不�
 test("换运行后列仍在则列头排序延续，列没了则回到结果自己的顺序", async () => {
   const table = asTable(pointCard);
   const { container, rerender } = render(<CrystalBoxCard payload={table} />);
-  await click(button(container.querySelector("thead")!, "离职率"));
+  await click(labelled(container, "按「离职率」排序"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
   rerender(<CrystalBoxCard payload={{ ...table, run_id: "run-2" }} />);
   expect(labels(container)).toEqual(["Org B", "Org A"]);
@@ -202,8 +258,9 @@ test("换运行后列仍在则列头排序延续，列没了则回到结果自�
 });
 
 test("点已按默认降序排列的列立即转为升序，每次点击都改变行序", async () => {
-  const { container } = render(<CrystalBoxCard payload={asTable(pointCard)} />);
-  const header = () => button(container.querySelector("thead")!, "在职人数");
+  const sole = { ...pointCard, columns: pointCard.columns.slice(0, 2) };
+  const { container } = render(<CrystalBoxCard payload={asTable(sole)} />);
+  const header = () => labelled(container, "按「在职人数」排序");
   const sorted = () => header().closest("th")!.getAttribute("aria-sort");
   expect([sorted(), labels(container)]).toEqual(["descending", ["Org A", "Org B"]]);
   await click(header());
@@ -297,6 +354,7 @@ test("磁贴的对照期算不出时，数值照常显示并说明原因", () =>
     comparable: false,
     note: "对照期无法计算：年份粒度仅支持同比，不支持环比",
     formula: "current - reference",
+    measure_pairs: [],
     reference_row_count: 0,
     suppressed_delta_count: 0,
     deltas: [],
@@ -524,7 +582,9 @@ test("全屏中打开的浮层先收下 Esc；卡片在全屏中卸载时也归�
 
 test("宿主全屏时卡片撑满外框并在内部滚动，图表保住可读高度，表格占满余下空间", async () => {
   const host: CardHost = { fullscreen: { active: true, toggle: () => undefined } };
-  const { container } = render(<CrystalBoxCard payload={trend} host={host} />);
+  const { container } = render(
+    <CrystalBoxCard payload={asChart(trend, "headcount")} host={host} />,
+  );
   const article = container.querySelector("article")!;
   for (const name of ["h-full", "min-h-0", "overflow-auto"])
     expect(article.classList.contains(name), name).toBe(true);
@@ -541,4 +601,103 @@ test("宿主全屏时卡片撑满外框并在内部滚动，图表保住可读�
     <CrystalBoxCard payload={trend} host={{ fullscreen: { active: false } }} />,
   );
   expect(inline).not.toContain("h-full min-h-0");
+});
+
+test("两列数值加一列文本时，切图只点名一列，保存和钉看板再打开仍是该列", async () => {
+  const mixed: CrystalBoxPayload = {
+    ...pointCard,
+    columns: [
+      ...pointCard.columns,
+      { key: "band", title: "职级带", role: "measure", scalar: "string", suppressible: false },
+    ],
+    rows: pointCard.rows.map((row) => ({ ...row, band: { value: "P5" } })),
+  };
+  const kept: unknown[] = [];
+  const host: CardHost = {
+    saveView: (value) => void kept.push(value),
+    pinToBoard: (value) => void kept.push(value),
+  };
+  const { container } = render(<CrystalBoxCard payload={asChart(mixed)} host={host} />);
+  expect(stage(container)).toBe("table");
+  expect(container.querySelector('[data-chart-hint="coverage"]')).not.toBeNull();
+  await click(presentation(container, "图表"));
+  expect(measureOf(container)).toBe("在职人数");
+  const menu = await openMenu(container, "切换指标，当前为在职人数");
+  expect(menu.textContent).not.toContain("全部指标");
+  await click(button(menu, "离职率"));
+  await click(button(container, "存为视图"));
+  await click(button(container, "添加到看板"));
+  const chosen = { default_view: "chart" as const, measure: "leave_rate" };
+  expect(kept).toEqual([chosen, chosen]);
+  cleanup();
+  const reopened = render(
+    <CrystalBoxCard
+      payload={{ ...mixed, view_spec: { ...mixed.view_spec, presentation: chosen } }}
+      variant="tile"
+    />,
+  );
+  expect(stage(reopened.container)).toBe("chart");
+  expect(measureOf(reopened.container)).toBe("离职率");
+  expect(reopened.container.textContent).toContain("仅绘制");
+  await click(presentation(reopened.container, "表格"));
+  expect(stage(reopened.container)).toBe("table");
+});
+
+test("点名列的技术别名被不同指标复用后，先展示完整结果并说明原因", async () => {
+  const { container, rerender } = render(<CrystalBoxCard payload={pointCard} />);
+  await click(labelled(container, "按「离职率」排序"));
+  expect(labels(container)).toEqual(["Org B", "Org A"]);
+  await click(presentation(container, "图表"));
+  await pickMeasure(container, "离职率");
+  const next = {
+    ...pointCard,
+    run_id: "run-2",
+    reading: {
+      ...pointCard.reading,
+      uses: {
+        ...pointCard.reading.uses,
+        leave_rate: { ...pointCard.reading.uses.leave_rate!, unit_id: "another_rate" },
+      },
+    },
+  };
+  rerender(<CrystalBoxCard payload={next} />);
+  expect(stage(container)).toBe("table");
+  expect(labels(container)).toEqual(["Org A", "Org B"]);
+  expect(container.querySelector('[data-chart-hint="focus"]')).not.toBeNull();
+  await click(presentation(container, "图表"));
+  expect(measureOf(container)).toBe("全部指标");
+});
+
+test("点名的图切到表格再切回仍画原列，另存表格重开也记得图表焦点", async () => {
+  for (const payload of [pointCard, trend]) {
+    const saved: unknown[] = [];
+    const host: CardHost = { saveView: (choice) => void saved.push(choice) };
+    const { container } = render(
+      <CrystalBoxCard payload={asChart(payload, "leave_rate")} host={host} />,
+    );
+    expect(measureOf(container)).toBe("离职率");
+    await click(presentation(container, "表格"));
+    await click(button(container, "存为视图"));
+    await click(presentation(container, "图表"));
+    expect(measureOf(container)).toBe("离职率");
+    await click(button(container, "存为视图"));
+    const table = { default_view: "table" as const, measure: "leave_rate" };
+    expect(saved).toEqual([table, { default_view: "chart", measure: "leave_rate" }]);
+    cleanup();
+    const reopened = render(
+      <CrystalBoxCard
+        variant="tile"
+        payload={{ ...payload, view_spec: { ...payload.view_spec, presentation: table } }}
+      />,
+    );
+    expect(stage(reopened.container)).toBe("table");
+    await click(presentation(reopened.container, "图表"));
+    expect(measureOf(reopened.container)).toBe("离职率");
+    cleanup();
+  }
+  const { container } = render(<CrystalBoxCard payload={asChart(pointCard, "leave_rate")} />);
+  await pickMeasure(container, "全部指标");
+  await click(presentation(container, "表格"));
+  await click(presentation(container, "图表"));
+  expect(measureOf(container)).toBe("全部指标");
 });

@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload, RelativeClockSpec } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, RelativeClockSpec, ViewPresentation } from "@pa/kernel/protocol";
 import {
   type ArtifactView,
   classifyPinIntent,
@@ -14,7 +14,7 @@ import { matches } from "./catalog";
 
 export type PinForm = {
   title: string;
-  description: string;
+  description?: string;
   visibility: "private" | "shared";
   logic_mode: "pinned" | "follow";
   vintage_mode: "pinned" | "latest";
@@ -48,22 +48,23 @@ export function applySaveIntent(
 export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
   return {
     title: payload.title,
-    description: "",
+    description: payload.view_spec.description,
     visibility: "private",
     ...pinPreset(payload, "live"),
   };
 }
 
-export function saveArtifactInput(runId: string, form: PinForm) {
+export function saveArtifactInput(runId: string, form: PinForm, presentation?: ViewPresentation) {
   return {
     run_id: runId,
     title: form.title.trim() || undefined,
-    ...(form.description.trim() && { description: form.description.trim() }),
+    ...(form.description !== undefined && { description: form.description.trim() }),
     visibility: form.visibility,
     logic_mode: form.logic_mode,
     vintage_mode: form.vintage_mode,
     clock_mode: form.clock_mode,
     ...(form.clock_mode === "relative" && { relative_clock: form.relative }),
+    ...(presentation && { presentation }),
   };
 }
 
@@ -74,11 +75,15 @@ export function boardPin(
     title,
     visibility,
     intent,
-  }: Pick<PinForm, "title" | "visibility"> & { intent: Exclude<SaveIntent, "custom"> },
+    presentation,
+  }: Pick<PinForm, "title" | "visibility"> & {
+    intent: Exclude<SaveIntent, "custom">;
+    presentation?: ViewPresentation;
+  },
 ) {
   const form = applySaveIntent({ ...defaultPinForm(payload), title, visibility }, intent, payload);
   return {
-    artifact: saveArtifactInput(payload.run_id, form),
+    artifact: saveArtifactInput(payload.run_id, form, presentation),
     size: suggestTileSize(payload),
   };
 }

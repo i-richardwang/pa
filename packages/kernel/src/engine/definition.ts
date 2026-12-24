@@ -4,6 +4,7 @@
 // same graph, so what a call computes has the same `fp` as its steps written out.
 
 import {
+  columnTitles,
   termChildren,
   stepTerms,
   termText,
@@ -23,6 +24,7 @@ import {
 } from "../protocol/reading.ts";
 import { canonical, type OrderSpec } from "../protocol/schema_primitives.ts";
 import { own } from "../protocol/types.ts";
+import type { ViewMetricRef } from "../protocol/view_spec.ts";
 import { entityKey, type SourceSpec } from "./catalog.ts";
 import type { CheckedGraph, CheckedNode, DefinedGraph } from "./check_context.ts";
 import { digestNodes, fingerprint, sourceFingerprint } from "./digest.ts";
@@ -32,6 +34,7 @@ import {
   exprColumns,
   nodeInputs,
   type AggregateNode,
+  type AnalysisUnit,
   type AttachSurvivalNode,
   type DerivedColumn,
   type Expr,
@@ -59,6 +62,28 @@ import { timeLabel } from "./time_label.ts";
 import { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
 
 type Graph = DefinedGraph | CheckedGraph;
+
+/** The argument values of the root metric or one of its calls, under the same bindings. */
+export function boundArguments(
+  { unit, params }: Graph,
+  callee?: CalledUnit,
+): MetricUse["bound_args"] {
+  const bound = (callee ?? unit).params.map(
+    ({ name, title, type, default: preset }): [string, BoundArg] => {
+      const label = { title, type };
+      if (!callee) return [name, { ...label, value: own(params, name) }];
+      const arg = own(callee.args, name);
+      if (!arg) return [name, { ...label, value: preset ?? null }];
+      const param =
+        arg.kind === "param" ? arg.name : arg.kind === "param_ref" ? arg.param : undefined;
+      if (!param) return [name, { ...label, value: formatCallArg(arg) }];
+      const value = own(params, param);
+      return [name, { ...label, ...(value !== undefined && { value }), param }];
+    },
+  );
+  return Object.fromEntries(bound);
+}
+
 /** `RowStep` before it is placed and fingerprinted. */
 type Content<S> = S extends unknown ? Omit<S, "fp" | "site"> : never;
 type StepContent = Content<RowStep>;
@@ -92,11 +117,7 @@ class Shared {
   private readonly aggregated = new Map<string, boolean>();
   private readonly sizes = new WeakMap<Term, number>();
 
-  /** `paramName`: what the parameters of the graph go by for whoever reads the definition. */
-  constructor(
-    readonly g: Graph,
-    readonly paramName: (name: string) => string = (name) => name,
-  ) {
+  constructor(readonly g: Graph) {
     this.byId = new Map(g.nodes.map((c) => [c.node.id, c]));
     this.digests = digestNodes(
       g.nodes.map(({ linked: node, alias_of }) => ({ node, alias_of })),
@@ -288,9 +309,8 @@ export class DefinitionReader {
   }
 
   private param(name: string): Term {
-    const { g, paramName } = this.shared;
-    const title = g.param_defs.find((p) => p.name === name)?.title ?? name;
-    return { t: "param", name: paramName(name), title, fp: fingerprint(["param", name]) };
+    const title = this.shared.g.param_defs.find((p) => p.name === name)?.title ?? name;
+    return { t: "param", name, title, fp: fingerprint(["param", name]) };
   }
 
   /** A read as content: which source, and when. */
@@ -560,7 +580,7 @@ export class DefinitionReader {
     const key = `${this.idOf(c)}.${name}`;
     const known = this.uses.get(key);
     if (known) return { t: "use", key, fp: known.reading.measures[0]!.formula.fp };
-    const { unit_id, version, title, status, args, params } = callee;
+    const { unit_id, version, title, status } = callee;
     const reader =
       this.callees.get(c.node.id) ??
       new DefinitionReader(this.shared, this.shared.at(output), this.depth + 1);
@@ -571,10 +591,6 @@ export class DefinitionReader {
     const reading = reader.definition([{ key: name, title: measure_title, quantity }]);
     this.called.set(key, { unit_id, output, measure: name });
     const by = dimensionsOf(c);
-    const bound = params.map((p) => {
-      const arg = own(args, p.name);
-      return [p.name, { title: p.title, ...this.argument(arg, p.default) }];
-    });
     this.uses.set(key, {
       key,
       unit_id,
@@ -583,7 +599,7 @@ export class DefinitionReader {
       status,
       measure_key: name,
       measure_title,
-      bound_args: Object.fromEntries(bound) as Record<string, BoundArg>,
+      bound_args: boundArguments(this.shared.g, callee),
       by: this.named(
         c,
         by.map((d) => d.column),
@@ -593,19 +609,6 @@ export class DefinitionReader {
       reading,
     });
     return { t: "use", key, fp: reading.measures[0]!.formula.fp };
-  }
-
-  /** The value a call argument stands for, as far as the parameters of the root are bound. */
-  private argument(
-    arg: CalledUnit["args"][string] | undefined,
-    preset: unknown,
-  ): Omit<BoundArg, "title"> {
-    if (!arg) return { value: preset ?? null };
-    const param =
-      arg.kind === "param" ? arg.name : arg.kind === "param_ref" ? arg.param : undefined;
-    if (!param) return { value: formatCallArg(arg) };
-    const value = own(this.shared.g.params, param);
-    return { ...(value !== undefined && { value }), param: this.shared.paramName(param) };
   }
 
   // Which rows a step leaves.
@@ -963,57 +966,61 @@ export const buildDefinition = (g: Graph, keys?: readonly string[]): Definition 
 export const readerOf = (g: Graph): DefinitionReader =>
   new DefinitionReader(new Shared(g), g.output, 0);
 
-/** One metric of a view: its own check, the view step that yields it, and the measures it shows. */
+/** One metric of a view, as the view calls it. */
 export interface ViewMetricPart {
-  step: string;
+  /** Names the call among those of the view: the first column it yields. */
+  id: string;
+  ref: ViewMetricRef;
+  /** The metric as it is registered. */
+  unit: AnalysisUnit;
+  /** Its own check, under the arguments of the call. */
   checked: CheckedGraph;
-  measures: { key: string; from: string; title: string }[];
+  /** The columns it yields: `key` in the view, `from` in the metric itself. */
+  measures: { key: string; from: string }[];
 }
 
 /**
- * The definition of a view that aligns metrics: each measure is a use of the metric it comes from.
- * Parameters go by the names the view's own unit gives them.
+ * The definition of a view: each measure is a use of the metric it comes from, kept under the
+ * column's own key and read as that metric reads by itself.
  */
 export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definition {
-  const uses: Definition["uses"] = {};
-  const measures = parts.flatMap(({ step, checked, measures }) => {
-    const { unit, params, output } = checked;
-    const shared = new Shared(checked, (name) => `${step}_${name}`);
-    const by = dimensionsOf(output);
-    return measures.map(({ key, from, title }): MeasureDef => {
-      const reader = new DefinitionReader(shared, output, 1);
+  const uses = parts.flatMap(({ id, checked, measures }) => {
+    const { unit, output } = checked;
+    const reader = readerOf(checked);
+    const bound_args = boundArguments(checked);
+    return measures.map(({ key, from }): MetricUse => {
       const reading = reader.definition(measuresOf(checked, [from]));
-      const use = `${step}.${from}`;
-      uses[use] = {
-        key: use,
+      return {
+        key,
         unit_id: unit.id,
         version: unit.version,
         title: unit.title,
         status: unit.status,
         measure_key: from,
-        measure_title: title,
-        bound_args: Object.fromEntries(
-          unit.params.map((p) => [p.name, { title: p.title, value: own(params, p.name) }]),
-        ),
-        by,
-        site: { step },
+        measure_title: reading.measures[0]!.title,
+        bound_args,
+        by: dimensionsOf(output),
+        site: { step: id },
         reading,
       };
-      const { quantity, formula } = reading.measures[0]!;
-      return {
-        key,
-        title,
-        ...(quantity && { quantity }),
-        formula: { t: "use", key: use, fp: formula.fp },
-      };
     });
+  });
+  const titles = columnTitles(uses);
+  const measures = uses.map(({ key, reading }, i): MeasureDef => {
+    const { quantity, formula } = reading.measures[0]!;
+    return {
+      key,
+      title: titles[i]!,
+      ...(quantity && { quantity }),
+      formula: { t: "use", key, fp: formula.fp },
+    };
   });
   const contexts = [...new Set(parts.map(({ checked }) => checked.output.type.org_context))];
   return {
     fp: fingerprint(["view", unorderedFps(measures.map((m) => m.formula))]),
     measures,
     figures: {},
-    uses,
+    uses: Object.fromEntries(uses.map((use) => [use.key, use])),
     rows: {},
     result: [],
     ...(contexts.length === 1 && contexts[0] && { org_context: contexts[0] }),

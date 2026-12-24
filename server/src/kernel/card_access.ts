@@ -12,7 +12,7 @@ import {
 import { attributionTitle } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
-import { type Admission, projectCard, projectComparison } from "./card_projection.ts";
+import { type Admission, composedRun, projectCard, projectComparison } from "./card_projection.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { usableMetric, visibleSources } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
@@ -138,7 +138,12 @@ export class CardAccess {
       const { comparison } = card;
       const run = this.store.getRun(principal, comparison.reference_run_id);
       const against = await this.admit(principal, run, live.pkg, true);
-      payload = { ...payload, comparison: projectComparison(comparison, payload, against) };
+      const told = await projected(() =>
+        projectComparison(comparison, payload, admission.composed, against, () =>
+          this.publications.getOrgDirectory(principal),
+        ),
+      );
+      payload = { ...payload, comparison: told };
       reference = against;
     }
     return {
@@ -186,7 +191,7 @@ export class CardAccess {
     const voided = governance.logic_digest !== digest;
     if (voided || !suppressionSubsumes(check.checked.suppression, governance.suppression))
       throw kernelErrors.forbidden(REVOKED);
-    return { run, ctx, checked: check.checked };
+    return { run, ctx, checked: check.checked, composed: projected(() => composedRun(ctx, run)) };
   }
 
   /**

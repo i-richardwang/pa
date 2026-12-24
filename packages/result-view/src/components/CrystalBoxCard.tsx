@@ -2,20 +2,23 @@ import {
   type AttributionPayload,
   type BaselineComparison,
   comparisonGaps,
+  currentColumns,
   type CrystalBoxPayload,
   explainable,
 } from "@pa/kernel/protocol";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
 import { AttributionSection } from "./AttributionPanel.tsx";
-import { CaliberDrawer } from "./CaliberDrawer.tsx";
 import { CardControls, showsControls } from "./CardControls.tsx";
-import { ActionFeedback, CardHeader, GovernanceNotes } from "./CardHeader.tsx";
+import { ActionFeedback, CardHeader, Description, GovernanceNotes } from "./CardHeader.tsx";
 import { ChartStage, StageSwitches, useStage } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonPanel, DiffBanner } from "./ComparisonView.tsx";
+import { useRankingChoice } from "./controls/RankingChoice.tsx";
+import { sortSummary } from "./controls/SortPanel.tsx";
+import { CardFooter } from "./RunBasis.tsx";
 import { useTableView } from "./table_view.ts";
 
 interface CrystalBoxCardProps {
@@ -91,17 +94,22 @@ function useRunPanel<T>(runId: string, failure: string) {
  * offers turns into a `ViewEditPatch` handed to `host.edit`.
  */
 export function CrystalBoxCard({
-  payload,
-  host = BARE_HOST,
+  payload: source,
+  host: provided = BARE_HOST,
   variant = "default",
   controls,
   tools,
   expanded,
   onExpandedChange,
 }: CrystalBoxCardProps) {
+  const payload = useMemo(() => {
+    const columns = currentColumns(source);
+    return columns === source.columns ? source : { ...source, columns };
+  }, [source]);
   const root = useRef<HTMLElement>(null);
   const baselinePanelId = useId();
   const attributionPanelId = useId();
+  const { host, decision } = useRankingChoice({ payload, host: provided });
   const stage = useStage(payload);
   const table = useTableView(payload);
   const [selfExpanded, setSelfExpanded] = useState(false);
@@ -125,7 +133,7 @@ export function CrystalBoxCard({
   const explains = readable && explain && explainable(payload, { dimensions });
   const numbers = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
   /** The measure being read, or the first one: an attribution breaks down one at a time. */
-  const measure = (numbers.find((c) => c.key === stage.choices.measureKey) ?? numbers[0])?.key;
+  const measure = (numbers.find((c) => c.key === stage.presentation.focus) ?? numbers[0])?.key;
 
   useModalSurface(overlay, root);
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
@@ -176,6 +184,7 @@ export function CrystalBoxCard({
               ? () => void table.copy(host.copyText!)
               : undefined
           }
+          presentation={stage.presentation.chosen}
           attribution={
             explains
               ? {
@@ -189,7 +198,16 @@ export function CrystalBoxCard({
           {origin}
         </CardHeader>
       )}
+      {isTile && payload.view_spec.description && (
+        <Description key={payload.view_spec.description} compact>
+          {payload.view_spec.description}
+        </Description>
+      )}
       {isTile && origin}
+      {!controlled && payload.view_spec.limit !== undefined && (
+        <p className="shrink-0 text-secondary text-xs">{sortSummary({ payload, host })}</p>
+      )}
+      {decision}
       <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
       {controlled && (
         <CardControls payload={payload} host={host}>
@@ -208,6 +226,13 @@ export function CrystalBoxCard({
       />
       <GovernanceNotes
         payload={payload}
+        measure={
+          shown === "chart"
+            ? compiled?.activeMeasureKey
+            : shown === "matrix"
+              ? stage.presentation.matrix?.activeMeasure.key
+              : undefined
+        }
         starred={shown === "chart" ? compiled?.chart.censored : undefined}
       />
       {payload.comparison && !compared && (
@@ -216,6 +241,7 @@ export function CrystalBoxCard({
           comparison={payload.comparison}
           named={
             inlineDelta ||
+            (shown === "table" && payload.comparison.comparable) ||
             (shown === "chart" && !!compiled?.chart.comparison && !compiled.deltaOnly)
           }
         />
@@ -241,7 +267,7 @@ export function CrystalBoxCard({
         />
       )}
       {!isTile && (
-        <CaliberDrawer
+        <CardFooter
           payload={payload}
           copyText={host.copyText}
           recordsElsewhere={payload.can_drilldown && !host.drilldown && readable}

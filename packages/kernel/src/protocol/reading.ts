@@ -2,16 +2,20 @@ import { z } from "zod";
 import { HybridWindowExprSchema, MeasureOpSchema, type MeasureOp } from "./hybrid_shape.ts";
 import { periodText } from "./period.ts";
 import {
+  ParamTypeSchema,
   QuantityKindSchema,
   ScalarSchema,
   TimeUnitSchema,
+  TRUST_BADGE_LABEL,
   TrustBadgeSchema,
   type CalendarGrain,
+  type ParamType,
   type TimeUnit,
   type TrustBadge,
 } from "./schema_primitives.ts";
 import { own, type QuantityKind, type Scalar } from "./types.ts";
 import { ViewFilterSchema, type ViewFilter } from "./view_filter.ts";
+import { versionLabel } from "./view_spec.ts";
 
 /**
  * What a unit computes, as one tree. A `Definition` follows from the unit alone and leaves nothing
@@ -117,7 +121,7 @@ export type Term = { fp: Fp } & (
   | { t: "figure"; key: string }
   /** A key of `Definition.uses`. Its `fp` is that of the called measure itself. */
   | { t: "use"; key: string }
-  /** `RunFacts.bound_params` holds the value a run gave it. */
+  /** `RunFacts.bound_params` holds the value a run gave it; in a use, `bound_args` does. */
   | { t: "param"; name: string; title: string }
   | { t: "literal"; value: Scalar }
   | { t: "op"; op: TermOp; args: Term[] }
@@ -363,6 +367,7 @@ const RowsSchema: z.ZodType<Rows> = z.strictObject({
 export interface BoundArg {
   /** Title of the parameter. */
   title: string;
+  type: ParamType;
   /** Absent while the parameter it forwards is unbound. */
   value?: unknown;
   /** The parameter of the calling unit it forwards. */
@@ -386,6 +391,15 @@ export interface MetricUse {
   /** The called unit's own definition, whose sites are the callee's, for this one measure. */
   reading: Definition;
 }
+
+/** Versions and arguments can change without changing which measure an edit refers to. */
+export function sameMeasureSource(
+  a: Pick<MetricUse, "unit_id" | "measure_key">,
+  b: Pick<MetricUse, "unit_id" | "measure_key">,
+): boolean {
+  return a.unit_id === b.unit_id && a.measure_key === b.measure_key;
+}
+
 const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
   key: z.string(),
   unit_id: z.string(),
@@ -398,6 +412,7 @@ const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
     z.string(),
     z.strictObject({
       title: z.string(),
+      type: ParamTypeSchema,
       value: z.unknown().optional(),
       param: z.string().optional(),
     }),
@@ -452,13 +467,32 @@ export type GovernanceGate =
   | { kind: "suppressed"; thresholds: number[]; cells: number }
   | {
       kind: "censored";
-      node_id: string;
+      /** The metric that applied the observation window, even if it is absent from the output. */
+      subject?: string;
+      /** Outputs whose values depend on this population. */
+      columns: string[];
+      /** Outputs where this population helps decide which groups are included. */
+      selection?: string[];
       amount: number;
       unit: TimeUnit;
       k: number;
-      /** `count` is `null` when fewer than `k` samples were excluded. */
+      /** `count` is `null` when the row count or distinct support falls below `k`. */
       excluded: { clock_label: string; count: number | null }[];
     };
+export const ObservationExclusionSchema = z.strictObject({
+  kind: z.literal("censored"),
+  subject: z.string().min(1).optional(),
+  columns: z.array(z.string().min(1)),
+  selection: z.array(z.string().min(1)).min(1).optional(),
+  amount: z.number(),
+  unit: TimeUnitSchema,
+  k: z.number().int(),
+  excluded: z
+    .array(
+      z.strictObject({ clock_label: z.string(), count: z.number().int().positive().nullable() }),
+    )
+    .min(1),
+});
 export const GovernanceGateSchema: z.ZodType<GovernanceGate> = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("viewer_scope"),
@@ -471,20 +505,11 @@ export const GovernanceGateSchema: z.ZodType<GovernanceGate> = z.discriminatedUn
     thresholds: z.array(z.number().int()),
     cells: z.number().int().positive(),
   }),
-  z.strictObject({
-    kind: z.literal("censored"),
-    node_id: z.string(),
-    amount: z.number(),
-    unit: TimeUnitSchema,
-    k: z.number().int(),
-    excluded: z.array(
-      z.strictObject({ clock_label: z.string(), count: z.number().int().nullable() }),
-    ),
-  }),
+  ObservationExclusionSchema,
 ]);
 
 export interface RunFacts {
-  /** Every parameter with the value this run gave it. */
+  /** Every parameter of the unit that ran, with its value; a view has none, its uses bind theirs. */
   bound_params: Record<string, unknown>;
   clock_points: string[];
   watermarks: { source_id: string; source_title: string; through: string }[];
@@ -813,10 +838,11 @@ export function formatGovernanceGate(gate: GovernanceGate): string {
       return `人数不足 ${gate.thresholds.join("、")} 人的单元格已隐藏，共 ${gate.cells} 处`;
     case "censored": {
       const amounts = gate.excluded.map(({ clock_label, count }) => {
-        const amount = count === null ? `不足 ${gate.k} 条` : `${count} 条`;
+        const amount = count === null ? "排除数量受保护" : `${count} 条`;
         return gate.excluded.length > 1 ? `${periodText(clock_label)} ${amount}` : amount;
       });
-      return `未满 ${gate.amount} ${TIME_UNIT_LABEL[gate.unit]}观察期的样本已自动排除${amounts.length ? `（${amounts.join("、")}）` : ""}`;
+      const subject = gate.subject ? `${gate.subject} · ` : "";
+      return `${subject}未满 ${gate.amount} ${TIME_UNIT_LABEL[gate.unit]}观察期的样本已自动排除${amounts.length ? `（${amounts.join("、")}）` : ""}`;
     }
   }
 }
@@ -1020,6 +1046,32 @@ export function resolveLeafLabels(
     }
   }
   return labels;
+}
+
+/** How a metric call qualifies its title, independent of the grouping of the view. */
+export function argumentLabels(args: MetricUse["bound_args"]): string[] {
+  return Object.values(args).flatMap(({ title, type, value }) =>
+    type === "dimensions" || value === undefined ? [] : [`${title} ${valueText(value)}`],
+  );
+}
+
+/**
+ * Titles of the columns `uses` yield, one each. Columns of one title are told apart by the plainest
+ * thing that sets the calls behind them apart; columns of equal calls stay alike, as their figures.
+ */
+export function columnTitles(uses: readonly MetricUse[]): string[] {
+  const titles = uses.map((use) => use.measure_title ?? use.title);
+  const traits = uses.map((use) => [
+    [use.title],
+    argumentLabels(use.bound_args),
+    [TRUST_BADGE_LABEL[use.status]],
+    [versionLabel(use)],
+  ]);
+  return titles.map((title, i) => {
+    const alike = titles.flatMap((other, at) => (other === title ? [at] : []));
+    const note = tellApart(alike.map((at) => traits[at]!))[alike.indexOf(i)];
+    return note ? `${title}（${note}）` : title;
+  });
 }
 
 /** The shortest note per namesake that makes every one of them different; none for a lone one. */

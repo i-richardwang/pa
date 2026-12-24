@@ -33,6 +33,7 @@ export {
   certifyInput,
   discoverInput,
   explainInput,
+  metricRecipeInput,
   queryInput,
   rerunCardInput,
   saveArtifactInput,

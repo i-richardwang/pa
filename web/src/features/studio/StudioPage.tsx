@@ -1,4 +1,9 @@
-import { agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  agentHandoff,
+  cardCalls,
+  type CrystalBoxPayload,
+  type ViewPresentation,
+} from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
@@ -69,6 +74,7 @@ export function StudioPage({
   const isAdmin = session.data?.principal?.role === "admin";
   const sessionTitle = useSessionTitle();
   const [dialog, setDialog] = useState<StudioDialog>();
+  const [presentation, setPresentation] = useState<ViewPresentation>();
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalog, setCatalog] = useState<CatalogState>(CATALOG_START);
   const { mutateAsync: tune } = useRerunCardMutation();
@@ -90,6 +96,7 @@ export function StudioPage({
   useSessionAddress(search, onSearchChange);
   const { addressed: inspecting, current } = cards;
   const card = current?.card;
+  const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
   // While the brief has the canvas, the card stays in the history but is no longer the page.
   useRegisterPageContext(
     inspecting && card ? { label: `卡片「${card.title}」`, run_id: card.run_id } : undefined,
@@ -186,6 +193,11 @@ export function StudioPage({
     open: dialog === name,
     onOpenChange: (open: boolean) => setDialog(open ? name : undefined),
   });
+  /** Opens a dialog that keeps the card as its reader sees it now. */
+  const keepIn = (name: "save" | "board") => (chosen?: ViewPresentation) => {
+    setPresentation(chosen);
+    setDialog(name);
+  };
   const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
   const catalogProps = {
     state: catalog,
@@ -215,12 +227,10 @@ export function StudioPage({
                 busy={cards.opening}
                 key={current.lineage}
                 onAskAgent={agentEnabled ? () => askAbout(current.card) : undefined}
-                onCertify={
-                  isAdmin && certifiable(current.card) ? () => setDialog("certify") : undefined
-                }
+                onCertify={publishable ? () => setDialog("certify") : undefined}
                 onPayloadChange={cards.amend}
-                onPinToBoard={() => setDialog("board")}
-                onSaveView={() => setDialog("save")}
+                onPinToBoard={keepIn("board")}
+                onSaveView={keepIn("save")}
                 payload={current.card}
               />
             ) : cards.opening ? (
@@ -263,9 +273,14 @@ export function StudioPage({
       ) : null}
       {card ? (
         <>
-          <SaveArtifactDialog {...dialogProps("save")} payload={card} />
-          <PinToBoardDialog {...dialogProps("board")} onOpenBoard={openBoard} payload={card} />
-          {isAdmin ? (
+          <SaveArtifactDialog {...dialogProps("save")} payload={card} presentation={presentation} />
+          <PinToBoardDialog
+            {...dialogProps("board")}
+            onOpenBoard={openBoard}
+            payload={card}
+            presentation={presentation}
+          />
+          {publishable ? (
             <CertifyDialog
               {...dialogProps("certify")}
               card={card}
@@ -281,7 +296,11 @@ export function StudioPage({
                     }
                   : undefined
               }
-              personal={{ id: card.unit_id, version: card.unit_version, title: card.title }}
+              personal={{
+                id: publishable.unit_id,
+                version: publishable.version,
+                title: publishable.title,
+              }}
             />
           ) : null}
         </>

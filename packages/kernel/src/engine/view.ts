@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { ViewSpecSchema, type ViewMetricRef, type ViewSpec } from "../protocol/view_spec.ts";
+import {
+  projectedMeasures,
+  viewMeasures,
+  ViewSpecSchema,
+  type ViewMetricRef,
+  type ViewSpec,
+} from "../protocol/view_spec.ts";
 import type { Catalog } from "./catalog.ts";
 import {
   instantiateCall,
@@ -15,11 +21,11 @@ import {
   type SelectItem,
   type UnitResolver,
 } from "./ir.ts";
-import type { ParamDef } from "../protocol/schema_primitives.ts";
+import { canonical, type ParamDef } from "../protocol/schema_primitives.ts";
 import { derivedDiff } from "./diff.ts";
-import { unfold } from "./lifecycle.ts";
-import { reachableNodes, resolveParams } from "./linker.ts";
-import { buildDefinition, buildViewDefinition, type ViewMetricPart } from "./definition.ts";
+import { expandCalls, reachableNodes, resolveParams } from "./linker.ts";
+import { censorScopes, censorSubjects } from "./run_facts.ts";
+import { buildViewDefinition, type ViewMetricPart } from "./definition.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { observesOutcome, originsOf } from "./population.ts";
@@ -33,7 +39,7 @@ import {
   type KernelDiagnostic,
 } from "../protocol/types.ts";
 import type { MetricChange } from "../protocol/diff.ts";
-import type { Definition } from "../protocol/reading.ts";
+import { sameMeasureSource, type Definition } from "../protocol/reading.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
 import type { Scalar, ScalarType } from "../protocol/types.ts";
 
@@ -48,21 +54,37 @@ interface ComposeInput extends Partial<Pick<CheckInput, "viewer" | "policy" | "m
   view: ViewDefinition;
   registry: UnitResolver;
   catalog: Catalog;
+  /** What came from an earlier composition, rather than a fresh choice by the caller. */
+  inherit?: { source: ViewSpec; sort?: Definition; focus?: Definition };
 }
 export interface ComposedView {
   unit: AnalysisUnit;
   params: Record<string, unknown>;
   trust_badge: AnalysisUnit["status"];
   view_spec: ViewSpec;
+  columns: CheckedGraph["output_columns"];
+  /** The metrics of `view_spec`, one part each in its order. */
+  parts: ViewMetricPart[];
+  /** The column that answers for the view of a single metric: that metric's primary measure. */
+  primary_measure?: string;
   /** What the metrics compute, before the view's filters reach into them. */
   reading: Definition;
-  /** Values of the parameters `reading` names. */
-  bound_params: Record<string, unknown>;
+  censor_scopes: ReturnType<typeof censorScopes>;
   view_filters: readonly ViewFilter[];
   /** Each derived metric against its official parent, where the viewer may read both. */
   diffs?: MetricChange[];
-  /** The one metric a view shows whole, with the arguments the view calls it with. */
-  metric?: { unit: AnalysisUnit; params: Record<string, unknown> };
+}
+
+/**
+ * Where the measure column `key` of a view comes from: the metric that yields it, at `index` among
+ * the view's, and the `measure` it is there.
+ */
+export function columnSource({ parts }: Pick<ComposedView, "parts">, key: string) {
+  for (const [index, part] of parts.entries()) {
+    const column = part.measures.find((m) => m.key === key);
+    if (column) return { ...part, index, measure: column.from };
+  }
+  return undefined;
 }
 
 function reject(code: DiagnosticCode, message: string, hint: string): never {
@@ -116,6 +138,7 @@ function conditioned(
   checked: CheckedGraph,
   conditions: Condition[][],
   fresh: (base: string) => string,
+  subjects: Map<string, string>,
 ): AnalysisUnit {
   const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
   const source = new Map(unit.nodes.map((n) => [n.id, n]));
@@ -156,10 +179,13 @@ function conditioned(
       const next = inputs.map((v) => v.id);
       // `renameNodeRefs` visits references in `nodeInputs` order.
       const body = { ...renameNodeRefs(node, () => next.shift()!, false), id };
+      const subject = subjects.get(node.id);
+      if (subject) subjects.set(id, subject);
       if (!where.length) return [body];
       if (body.op === "survey_summarize")
         return [{ ...body, where: and(body.where ? [body.where, ...where] : where) }];
       const input = fresh(`${id}__unfiltered`);
+      if (subject) subjects.set(input, subject);
       return [
         { ...body, id: input },
         { id, op: "filter", input, predicate: and(where) },
@@ -180,6 +206,7 @@ function injectFilters(
   checked: CheckedGraph,
   policy: GovernancePolicy,
   filters: ViewFilter[],
+  subjects: Map<string, string>,
 ): AnalysisUnit {
   const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
   const ids = new Set(unit.nodes.map((n) => n.id));
@@ -245,7 +272,7 @@ function injectFilters(
         "请选用主队列字段或汇总输出维度",
       );
   }
-  const narrowed = conditioned(unit, checked, conditions, fresh);
+  const narrowed = conditioned(unit, checked, conditions, fresh, subjects);
   if (!late.length) return narrowed;
   const output = fresh("view_slice");
   return {
@@ -303,6 +330,54 @@ function filterExpression(filter: ViewFilter, column: string, scalar?: ScalarTyp
   return filter.op === "in" ? set : { kind: "unary", op: "not", arg: set };
 }
 
+/** A reused alias alone cannot transfer a ranking or chart to another metric. */
+function resolveReferences(
+  view: ViewSpec,
+  inherit: ComposeInput["inherit"],
+  reading: Definition,
+  columns: string[],
+  lead?: string,
+) {
+  const retained = (base: Definition, key: string) => {
+    const previous = own(base.uses, key);
+    const current = own(reading.uses, key);
+    return previous && current
+      ? sameMeasureSource(previous, current)
+      : !previous && !current && columns.includes(key);
+  };
+  const focus = view.presentation?.measure;
+  if (focus && inherit?.focus && !retained(inherit.focus, focus))
+    view.presentation = { default_view: "table" };
+
+  const original = inherit?.sort;
+  const removed: string[] = [];
+  const order = view.sort?.filter(({ column }) => {
+    if (original && !retained(original, column)) {
+      removed.push(column);
+      return false;
+    }
+    if (!columns.includes(column))
+      reject(
+        "REFERENCE_UNKNOWN",
+        `排序列「${column}」不在视图输出中`,
+        "请使用输出的分组列或指标列名（含别名）",
+      );
+    return true;
+  });
+  // Omitting sort inherits it. Clearing it on a ranked view cannot silently select the first column.
+  if (
+    view.limit !== undefined &&
+    (removed.length || (inherit?.source.limit !== undefined && !order?.length))
+  ) {
+    delete view.sort;
+    return { limit: view.limit, removed };
+  }
+  if (order?.length) view.sort = order;
+  else if (view.limit !== undefined)
+    view.sort = [{ column: lead ?? columns[0]!, direction: lead ? "desc" : "asc" }];
+  else delete view.sort;
+}
+
 export function composeView(input: ComposeInput): ComposedView {
   const parsed = ViewDefinitionSchema.safeParse(input.view);
   if (!parsed.success)
@@ -319,11 +394,10 @@ export function composeView(input: ComposeInput): ComposedView {
     if (!unit) reject("REFERENCE_UNKNOWN", `找不到指标「${ref.unit_id}」`, "请核对指标标识和版本");
     return { ref, unit };
   });
-  const sorted = !!view.sort?.length || view.limit !== undefined;
   // A lone metric under its own name is shown whole, with every dimension and measure it produces;
   // any other contributes the measures its reference asks for, aligned on the view's grouping.
   const [lone] = view.metrics;
-  const whole = refs.length === 1 && !lone!.as && lone!.measures !== "primary";
+  const whole = refs.length === 1 && !lone!.as && viewMeasures(lone!, true) === "all";
   const status = refs.some((r) => r.unit.status === "draft")
     ? "draft"
     : refs.some((r) => r.unit.status === "derived")
@@ -332,15 +406,13 @@ export function composeView(input: ComposeInput): ComposedView {
   const context = projectionContext(input, view);
   const inlinePolicy = extractPolicy(catalog);
   const effectivePolicy = input.policy ? policyMeet(inlinePolicy, input.policy) : inlinePolicy;
-  const nodes: GraphNode[] = [];
-  const defs: ParamDef[] = [];
-  const params: Record<string, unknown> = {};
-  const measures: string[] = [];
-  const parts: ViewMetricPart[] = [];
-  let groups = view.group_by;
-  let output = "";
-  let metric: ComposedView["metric"];
-  for (const [i, { unit, ref }] of refs.entries()) {
+  const shown = new Set<string>();
+  // Only a dimensions argument belongs to the view. With fixed metrics the caller can confirm
+  // the grouping, but the metric version determines the keys and their order on every replay.
+  const selectable = refs.some(({ unit }) => unit.params.some((p) => p.type === "dimensions"));
+  const fixed = selectable ? undefined : view.group_by;
+  let groups = selectable ? view.group_by : undefined;
+  const calls = refs.map(({ unit, ref }) => {
     const { values, dimension } = metricParams(unit, ref, groups);
     const check = typeCheck({ ...context, unit, params: values });
     if (!check.ok) throw new KernelError(check.diagnostics);
@@ -349,15 +421,15 @@ export function composeView(input: ComposeInput): ComposedView {
     const dimensions = checked.output_columns
       .filter((c) => c.role === "dimension")
       .map((c) => c.key);
-    groups ??= dimension ? (own(values, dimension.name) as string[]) : dimensions;
-    const requested = groups;
-    if (whole) metric = { unit, params: values };
-    const keys = whole && dimension ? dimensions : requested;
-    const extraDimensions = dimensions.some((k) => !keys.includes(k));
+    const compatible = (keys: string[]) =>
+      keys.every((k) => own(type.columns, k)?.role === "dimension") &&
+      (dimensions.every((k) => keys.includes(k)) ||
+        (!whole && type.unique_keys.some((key) => key.every((k) => keys.includes(k)))));
+    const group_by = groups ?? (dimension ? (own(values, dimension.name) as string[]) : dimensions);
+    const keys = whole && dimension ? dimensions : group_by;
     if (
-      keys.some((k) => own(type.columns, k)?.role !== "dimension") ||
-      (extraDimensions &&
-        (whole || !type.unique_keys.some((key) => key.every((k) => keys.includes(k)))))
+      !compatible(keys) ||
+      (fixed && (fixed.length !== keys.length || fixed.some((k) => !keys.includes(k))))
     )
       reject(
         "PARAM_INVALID",
@@ -366,13 +438,11 @@ export function composeView(input: ComposeInput): ComposedView {
           : `「${unit.title}」固定分组维度为 ${JSON.stringify(dimensions)}`,
         dimension ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
       );
-    const projected = checked.output_columns.filter(
-      (c) =>
-        c.role === "measure" &&
-        (whole ||
-          ref.measures === "all" ||
-          !unit.primary_measure ||
-          unit.primary_measure === c.key),
+    ref.measures = viewMeasures(ref, refs.length === 1);
+    const projected = projectedMeasures(
+      checked.output_columns.filter((c) => c.role === "measure"),
+      ref.measures,
+      unit.primary_measure,
     );
     if (!projected.length && !whole)
       reject("GRAPH_INVALID", `「${unit.title}」没有可展示的度量列`, "请保留至少一个汇总指标");
@@ -382,28 +452,49 @@ export function composeView(input: ComposeInput): ComposedView {
         `「${unit.title}」没有唯一可重命名的主指标`,
         "请指定 primary_measure 或移除 as",
       );
-    const id = `m_${i}`;
-    const columns: SelectItem[] = keys.map((column) => ({ column }));
-    for (const m of projected) {
-      const key = ref.as ?? m.key;
-      if (keys.includes(key) || measures.includes(key))
+    const measures = projected.map((m) => ({ key: ref.as ?? m.key, from: m.key }));
+    for (const { key } of measures) {
+      if (keys.includes(key) || shown.has(key))
         reject("COLUMN_CONFLICT", `输出指标列「${key}」重名`, "请用 as 为每个指标设置不同的列名");
-      measures.push(key);
-      columns.push({
-        column: m.key,
-        ...(ref.as && { as: ref.as }),
-        ...(m.title !== own(type.columns, m.key)?.title && { title: m.title }),
-      });
+      shown.add(key);
     }
-    parts.push({
-      step: id,
-      checked,
-      measures: projected.map((m) => ({ key: ref.as ?? m.key, from: m.key, title: m.title })),
-    });
+    groups = keys;
+    const part = { id: measures[0]?.key ?? unit.id, ref, unit, checked, measures };
+    return { part, values, group_by, keys };
+  });
+  const parts = calls.map((call) => call.part);
+  const reading = buildViewDefinition(parts);
+  const titles = new Map(reading.measures.map((m) => [m.key, m.title]));
+  const measures = [...shown];
+  const [only, ...others] = parts;
+  const primary_measure = others.length
+    ? undefined
+    : only!.measures.find((m) => m.from === only!.unit.primary_measure)?.key;
+
+  // The steps and parameters of one metric are kept apart from another's by its place in the view.
+  const nodes: GraphNode[] = [];
+  const filteredSubjects = new Map<string, string>();
+  const defs: ParamDef[] = [];
+  const params: Record<string, unknown> = {};
+  let output = "";
+  for (const [i, { part, values, group_by, keys }] of calls.entries()) {
+    const { ref, unit, checked } = part;
+    const id = `m_${i}`;
+    const columns: SelectItem[] = [
+      ...keys.map((column) => ({ column })),
+      ...part.measures.map(({ key, from }) => {
+        const title = titles.get(key)!;
+        return {
+          column: from,
+          ...(ref.as && { as: ref.as }),
+          ...(title !== own(checked.output.type.columns, from)?.title && { title }),
+        };
+      }),
+    ];
     const args = Object.fromEntries(
       unit.params.map((p) => {
         if (p.type === "dimensions")
-          return [p.name, { kind: "dimensions", columns: requested } as const];
+          return [p.name, { kind: "dimensions", columns: group_by } as const];
         const name = `${id}_${p.name}`;
         params[name] = own(values, p.name);
         defs.push({ ...p, name });
@@ -417,16 +508,23 @@ export function composeView(input: ComposeInput): ComposedView {
         { id, op: "select", input: callId, columns },
       );
     } else {
-      const flat = unfold(unit, registry);
+      const opened = expandCalls(unit, registry);
+      const subjects = censorSubjects(checked, opened);
+      const flat = parseUnit({ ...unit, nodes: opened.map(({ node }) => node) });
       const anchored = typeCheck({ ...context, unit: flat, params: values });
       if (!anchored.ok) throw new KernelError(anchored.diagnostics);
-      const branch = injectFilters(flat, anchored.checked, effectivePolicy, filters);
+      const branch = injectFilters(flat, anchored.checked, effectivePolicy, filters, subjects);
       const expanded = instantiateCall(
         { id, op: "call", unit_id: unit.id, args },
         branch,
         `${id}__${branch.output}`,
       );
       if (expanded.diagnostics.length) throw new KernelError(expanded.diagnostics);
+      // The expanded nodes follow the callee's order, even when the output takes another name.
+      branch.nodes.forEach((node, at) => {
+        const subject = subjects.get(node.id);
+        if (subject) filteredSubjects.set(expanded.nodes[at]!.id, subject);
+      });
       nodes.push(...expanded.nodes, {
         id,
         op: "select",
@@ -434,10 +532,8 @@ export function composeView(input: ComposeInput): ComposedView {
         columns,
       });
     }
-    if (!i) {
-      output = id;
-      groups = keys;
-    } else {
+    if (!i) output = id;
+    else {
       const joined = `aligned_${i}`;
       nodes.push({
         id: joined,
@@ -445,7 +541,7 @@ export function composeView(input: ComposeInput): ComposedView {
         left: output,
         right: id,
         join_type: "full",
-        on: groups.map((left) => ({ left, right: left })),
+        on: keys.map((left) => ({ left, right: left })),
         org_attribution: { mode: "left" },
       });
       output = joined;
@@ -458,22 +554,23 @@ export function composeView(input: ComposeInput): ComposedView {
     input: output,
     columns: columns.map((column) => ({ column })),
   });
-  if (sorted) {
-    const lead = measures.find((m) => m === metric?.unit.primary_measure) ?? measures[0];
-    for (const { column } of view.sort ?? [])
-      if (!columns.includes(column))
-        reject(
-          "REFERENCE_UNKNOWN",
-          `排序列「${column}」不在视图输出中`,
-          "请使用输出的分组列或指标列名（含别名）",
-        );
+  if (selectable) view.group_by = calls[0]!.group_by;
+  else delete view.group_by;
+  const conflict = resolveReferences(
+    view,
+    input.inherit,
+    reading,
+    columns,
+    primary_measure ?? measures[0],
+  );
+  // A caller can spell out structural defaults and still be reading the exact published view.
+  if (input.inherit && canonical(view) !== canonical(input.inherit.source)) view.space = "personal";
+  if (view.sort) {
     nodes.push({
       id: "sorted",
       op: "sort_limit",
       input: "result",
-      order_by: view.sort?.length
-        ? view.sort
-        : [{ column: lead ?? columns[0]!, direction: lead ? "desc" : "asc" }],
+      order_by: view.sort,
       ...(view.limit !== undefined && { limit: view.limit }),
     });
   }
@@ -487,25 +584,44 @@ export function composeView(input: ComposeInput): ComposedView {
     space: status === "certified" ? "certified" : view.space === "shared" ? "project" : "personal",
     nodes,
     params: defs,
-    output: sorted ? "sorted" : "result",
+    output: view.sort ? "sorted" : "result",
     ...(assertions && { assertions }),
     ...(invariants && { invariants }),
   });
   const check = typeCheck({ ...context, unit, params });
   if (!check.ok) throw new KernelError(check.diagnostics);
-  const diffs = refs.flatMap(({ unit }, i): MetricChange[] => {
+  if (conflict) {
+    const options = check.checked.output_columns
+      .filter(({ key }) => columns.includes(key))
+      .map(({ key, title }) => ({ key, title }));
+    throw new KernelError([
+      {
+        ...diagnostic(
+          "PARAM_INVALID",
+          "",
+          `原排序依据已移除或更换，请重新选择前 ${conflict.limit} 项的排序`,
+          "请用户选择新排序后用 sort 指定，或经用户同意用 limit: null 取消条数限制",
+          "ask_user",
+        ),
+        ranking: { ...conflict, options },
+      },
+    ]);
+  }
+  const diffs = parts.flatMap(({ id, unit }): MetricChange[] => {
     const diff = derivedDiff(unit, context);
-    return diff ? [{ use_id: parts[i]!.step, unit_id: unit.id, title: unit.title, diff }] : [];
+    return diff ? [{ use_id: id, unit_id: unit.id, title: unit.title, diff }] : [];
   });
   return {
     unit,
     params,
     trust_badge: status,
     view_spec: view,
-    reading: metric ? buildDefinition(parts[0]!.checked) : buildViewDefinition(parts),
-    bound_params: metric ? metric.params : params,
+    columns: check.checked.output_columns,
+    parts,
+    ...(primary_measure && { primary_measure }),
+    reading,
+    censor_scopes: censorScopes(check.checked, filters.length ? filteredSubjects : undefined),
     view_filters: filters,
     ...(diffs.length && { diffs }),
-    ...(metric && { metric }),
   };
 }

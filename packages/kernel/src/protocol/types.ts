@@ -1,10 +1,9 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type {
   ScalarTypeSchema,
   ScalarSchema,
   QuantityKindSchema,
   TimeGrainSchema,
-  TimeUnit,
 } from "./schema_primitives.ts";
 export type ScalarType = z.infer<typeof ScalarTypeSchema>;
 export type QuantityKind = z.infer<typeof QuantityKindSchema>;
@@ -48,7 +47,20 @@ export const DIAGNOSTIC_CODES = [
 ] as const;
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];
 
-export type DiagnosticDisposition = "retry_with_fix" | "stop_and_explain";
+export const DiagnosticDispositionSchema = z.enum([
+  "retry_with_fix",
+  "stop_and_explain",
+  "ask_user",
+]);
+export type DiagnosticDisposition = z.infer<typeof DiagnosticDispositionSchema>;
+
+/** Replacing a ranking changes which rows enter the result. Only the reader can choose it. */
+export const RankingConflictSchema = z.strictObject({
+  limit: z.number().int().positive(),
+  removed: z.array(z.string().min(1)),
+  options: z.array(z.strictObject({ key: z.string().min(1), title: z.string() })),
+});
+export type RankingConflict = z.infer<typeof RankingConflictSchema>;
 
 export interface KernelDiagnostic {
   code: DiagnosticCode;
@@ -56,8 +68,8 @@ export interface KernelDiagnostic {
   node_id: string;
   message: string;
   suggestion: string;
-  /** Steers calling agents: repair and continue, or stop the blocked part and explain. */
   disposition?: DiagnosticDisposition;
+  ranking?: RankingConflict;
 }
 
 const TERMINAL_DIAGNOSTIC_CODES: ReadonlySet<DiagnosticCode> = new Set([
@@ -105,21 +117,10 @@ export interface OutputColumn {
   suppressible: boolean;
 }
 
-export interface CensoredCount {
-  node_id: string;
-  clock_label: string;
-  /** `null` when a k-guarded stream had fewer than k (but some) immature samples. */
-  count: number | null;
-  suppressed?: true;
-  amount: number;
-  unit: TimeUnit;
-}
-
 export interface ExecutionMeta {
   vintage: string;
   clock_points: string[];
   effective_watermarks: Record<string, string>;
-  censored_counts: CensoredCount[];
   suppressed_cell_count: number;
 }
 

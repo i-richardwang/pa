@@ -1,6 +1,7 @@
 import type {
   AttributionPayload,
   BaselineComparison,
+  CanonicalHybridUnit,
   CrystalBoxPayload,
   DimensionValues,
 } from "@pa/kernel/protocol";
@@ -13,6 +14,7 @@ import {
   compareArtifactDriftFn,
   upgradeArtifactFn,
   compareBaselineFn,
+  metricRecipeFn,
   deleteAgentSessionFn,
   dismissAgentProposalFn,
   executeAgentProposalFn,
@@ -262,6 +264,13 @@ export function useRerunCardMutation() {
 }
 
 /** The certified baseline of a derived card, run under the caller's live grant. */
+export function fetchMetricRecipe(
+  input: { run_id: string; measure: string },
+  signal: AbortSignal,
+): Promise<CanonicalHybridUnit> {
+  return metricRecipeFn({ data: input, signal });
+}
+
 export function fetchBaseline(runId: string, signal?: AbortSignal): Promise<BaselineComparison> {
   return compareBaselineFn({ data: { run_id: runId }, signal });
 }

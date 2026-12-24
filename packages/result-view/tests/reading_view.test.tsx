@@ -1,11 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
-import {
-  type Definition,
-  DefinitionSchema,
-  type GovernanceGate,
-  type RunFacts,
-} from "@pa/kernel/protocol";
+import { type Definition, DefinitionSchema } from "@pa/kernel/protocol";
 import { ReadingView } from "../src/components/ReadingView.tsx";
 import { base, button, click, exact, labelled } from "./_card.ts";
 import {
@@ -39,6 +34,8 @@ const entries = (scope: ParentNode) =>
     Array.from(dt.nextElementSibling!.querySelectorAll("p"), (p) => p.textContent),
   ]);
 const formula = (scope: ParentNode) => scope.querySelector("[data-formula]")?.textContent;
+/** One count over one set of rows, as the metric behind a card has it. */
+const counted = base.reading.uses.headcount!.reading;
 const KEPT = "⚠ 定义已变，名称沿用";
 
 /** 90 天内离职的人数 ÷ 满 90 天的人数, both over the same rows. */
@@ -98,9 +95,9 @@ const attrition: Definition = define(
 );
 
 test("算式只会重复指标名时不画，直接说明统计方式、来源与范围", () => {
-  for (const reading of [base.reading, attrition, turnover])
+  for (const reading of [base.reading, counted, attrition, turnover])
     expect(DefinitionSchema.parse(reading)).toEqual(reading);
-  const { container } = render(<ReadingView reading={base.reading} title="在职人数" />);
+  const { container } = render(<ReadingView reading={counted} title="在职人数" />);
   expect(container.querySelector("[data-formula]")).toBeNull();
   expect(container.querySelector("h4")).toBeNull();
   expect(entries(container)).toEqual([
@@ -166,16 +163,15 @@ test("参数写本次运行的取值，没有运行时写默认值，两者都�
     cleanup();
     return told;
   };
-  const facts = { clock_points: [], watermarks: [], view_filters: [], gates: [] };
   expect(rules({})).toEqual(["仅保留 入职年份 = 〈统计年份〉", "仅保留 职级 ∈ 〈职级范围〉"]);
-  const params = { hire_year: 2024 };
-  expect(rules({ params })).toEqual(["仅保留 入职年份 = 2024", "仅保留 职级 ∈ 〈职级范围〉"]);
-  expect(
-    rules({
-      params,
-      runFacts: { ...facts, bound_params: { hire_year: 2025, levels: ["P5", "P6"] } },
-    }),
-  ).toEqual(["仅保留 入职年份 = 2025", "仅保留 职级 ∈ P5、P6"]);
+  expect(rules({ params: { hire_year: 2024 } })).toEqual([
+    "仅保留 入职年份 = 2024",
+    "仅保留 职级 ∈ 〈职级范围〉",
+  ]);
+  expect(rules({ params: { hire_year: 2025, levels: ["P5", "P6"] } })).toEqual([
+    "仅保留 入职年份 = 2025",
+    "仅保留 职级 ∈ P5、P6",
+  ]);
 });
 
 test("两侧结果怎样取舍写在明处：保留双方与只留一侧一眼可辨", () => {
@@ -259,9 +255,9 @@ test("引用时传入的参数写在指标旁，分组列不重复说", () => {
   const uses = usesOf(
     use("events", "leavers", leavers, {
       bound_args: {
-        group_by: { title: "分组维度", value: ["org_name"], param: "group_by" },
-        year: { title: "离职年份", value: 2024 },
-        level: { title: "职级", param: "level" },
+        group_by: { title: "分组维度", type: "dimensions", value: ["org_name"], param: "group_by" },
+        year: { title: "离职年份", type: "year", value: 2024 },
+        level: { title: "职级", type: "string", param: "level" },
       },
     }),
   );
@@ -415,50 +411,7 @@ test("可以定位步骤时每一项都带去处；引用的指标自己的步�
   expect(jumps).toEqual(["events", "staff", "joined"]);
   expect(container.querySelectorAll('[title="查看对应的计算步骤"]')).toHaveLength(1);
   cleanup();
-  const plain = render(<ReadingView reading={base.reading} onJumpStep={(at) => jumps.push(at)} />);
+  const plain = render(<ReadingView reading={counted} onJumpStep={(at) => jumps.push(at)} />);
   await click(button(plain.container, "按员工编号去重计数"));
   expect(jumps.at(-1)).toBe("by_org");
-});
-
-test("运行信息只写发生过的事：没有筛选与保护时整行不出现，全权查看者没有权限提示", () => {
-  const show = (runFacts: RunFacts) => {
-    const { container } = render(<ReadingView reading={define([])} runFacts={runFacts} />);
-    const said = entries(container);
-    cleanup();
-    return said;
-  };
-  const facts: RunFacts = {
-    bound_params: {},
-    clock_points: ["2026-09", "2026-10", "2026-11"],
-    watermarks: [
-      { source_id: "a", source_title: "员工月末快照", through: "2026-11" },
-      { source_id: "b", source_title: "离职事件", through: "2026-11" },
-      { source_id: "c", source_title: "敬业度调研", through: "2026-09" },
-    ],
-    view_filters: [],
-    gates: [],
-  };
-  expect(show(facts)).toEqual([
-    ["观察时点", ["2026年9月 – 11月"]],
-    ["数据截至", ["2026年11月员工月末快照、离职事件", "2026年9月敬业度调研"]],
-  ]);
-  const gates: GovernanceGate[] = [
-    { kind: "viewer_scope", clauses: [{ orgs: ["产品部"], dept_ids: [] }] },
-    { kind: "suppressed", thresholds: [5], cells: 2 },
-  ];
-  expect(
-    show({
-      ...facts,
-      clock_points: ["2026-11"],
-      watermarks: [],
-      view_filters: [
-        { title: "职族", filter: { column: "job_family", op: "in", values: ["技术", "产品"] } },
-      ],
-      gates,
-    }),
-  ).toEqual([
-    ["观察时点", ["2026年11月"]],
-    ["当前筛选", ["职族：技术、产品"]],
-    ["数据保护", ["按你的数据权限，只统计组织「产品部」", "人数不足 5 人的单元格已隐藏，共 2 处"]],
-  ]);
 });

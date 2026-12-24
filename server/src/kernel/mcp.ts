@@ -35,6 +35,7 @@ const SCOPES = [
   "rerun_card",
   "compare_baseline",
   "explain_card",
+  "metric_recipe",
   "export_csv",
   "list_dimension_values",
 ] as const;

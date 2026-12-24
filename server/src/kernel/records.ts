@@ -4,6 +4,7 @@ import type {
   AttributionPayload,
   ClockSpec,
   CrystalBoxPayload,
+  ExecutionResult,
   KernelDiagnostic,
   SuppressionContract,
   ViewerContext,
@@ -38,14 +39,13 @@ export type RunValues = Pick<
   | "columns"
   | "rows"
   | "overall_row"
-  | "meta"
-  | "run_facts"
   | "effective_watermarks"
   | "can_drilldown"
   | "drilldown_dimensions"
->;
-/** What setting two runs against each other found; `diffs` is told like the rest of a card. */
-export type StoredComparison = Omit<AlignedComparison, "diffs">;
+> &
+  Pick<ExecutionResult, "meta" | "run_facts">;
+/** The comparison links two immutable runs. Its alignment is computed after admitting both. */
+export type StoredComparison = Pick<AlignedComparison, "kind" | "reference_run_id" | "slice">;
 
 export interface KernelRunRecord {
   /** Card handle: the run itself, or the comparison record that shows it against a reference. */
@@ -83,7 +83,6 @@ export interface AttributionRecord {
   members: AttributionMember[];
 }
 
-/** Logic pin; `params` travel with the logic because they parameterize the same unit. */
 export interface KernelArtifactRecord {
   view_spec: ViewSpec;
   id: string;
@@ -91,7 +90,8 @@ export interface KernelArtifactRecord {
   title: string;
   description?: string;
   visibility: "private" | "shared";
-  logic_pin: LogicPin;
+  /** The stored pin retains execution bindings. Clients read arguments by metric in view_spec. */
+  logic_pin: LogicPin & { params: Record<string, unknown> };
   vintage_pin: VintagePin;
   clock_pin: ClockPin;
   archived_at: string | null;

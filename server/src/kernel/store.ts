@@ -11,7 +11,7 @@ import { canonical } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { AuditChannel, AuditSource } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
+import type { ClockPin, VintagePin } from "../protocol/artifacts.ts";
 import type {
   AuditCounts,
   AuditFriction,
@@ -58,7 +58,7 @@ export interface KernelAuditEntry {
   publication_version?: string;
   sensitivity_tags?: string[];
   suppressed_cell_count?: number;
-  censored_count?: number;
+  has_censored_samples?: boolean;
   row_count?: number;
   outcome: "ok" | "error";
   error_code?: string;
@@ -116,7 +116,7 @@ const auditEntry = (r: Row): AuditLogEntry => ({
   ...(text(r.publication_version) && { publication_version: text(r.publication_version) }),
   sensitivity_tags: JSON.parse(String(r.sensitivity_tags_json)) as string[],
   suppressed_cell_count: Number(r.suppressed_cell_count),
-  censored_count: Number(r.censored_count),
+  ...(Number(r.censored_count) > 0 && { has_censored_samples: true }),
   row_count: r.row_count === null || r.row_count === undefined ? null : Number(r.row_count),
   outcome: r.outcome === "error" ? "error" : "ok",
   error_code: text(r.error_code) ?? null,
@@ -132,7 +132,7 @@ function stored<T>(schema: z.ZodType<T>, json: unknown, what: string): T {
   return parsed.data;
 }
 
-const LogicPinSchema: z.ZodType<LogicPin> = z.strictObject({
+const LogicPinSchema: z.ZodType<KernelArtifactRecord["logic_pin"]> = z.strictObject({
   mode: z.enum(["follow", "pinned"]),
   metrics: z
     .array(
@@ -185,12 +185,16 @@ const FindingsShape = z.looseObject({
 
 function toArtifact(row: Row): KernelArtifactRecord {
   const id = String(row.id);
+  // A saved name or description can differ from the source view's wording.
+  const view = stored(ViewSpecSchema, row.view_spec_json, `view of artifact ${id}`);
+  const title = String(row.title);
+  const description = text(row.description) ?? view.description;
   return {
     id,
-    view_spec: stored(ViewSpecSchema, row.view_spec_json, `view of artifact ${id}`),
+    view_spec: { ...view, title, ...(description !== undefined && { description }) },
     owner_id: String(row.owner_id),
-    title: String(row.title),
-    ...(text(row.description) && { description: text(row.description) }),
+    title,
+    ...(description && { description }),
     visibility: row.visibility === "shared" ? "shared" : "private",
     logic_pin: stored(LogicPinSchema, row.logic_pin_json, `logic pin of artifact ${id}`),
     vintage_pin: JSON.parse(String(row.vintage_pin_json)) as VintagePin,
@@ -311,7 +315,8 @@ export class KernelStore {
 
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
   recordComparison(baseRunId: string, comparison: StoredComparison): string {
-    const json = canonical(comparison);
+    const { kind, reference_run_id, slice } = comparison;
+    const json = canonical({ kind, reference_run_id, ...(slice && { slice }) });
     const row = this.db
       .prepare(
         "INSERT INTO kernel_run_comparison(id, base_run_id, reference_run_id, content_key, comparison_json, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(base_run_id, reference_run_id, content_key) WHERE content_key IS NOT NULL DO UPDATE SET id = id RETURNING id",
@@ -698,7 +703,7 @@ export class KernelStore {
         entry.publication_version ?? null,
         JSON.stringify(entry.sensitivity_tags ?? []),
         entry.suppressed_cell_count ?? 0,
-        entry.censored_count ?? 0,
+        entry.has_censored_samples ? 1 : 0,
         entry.row_count ?? null,
         entry.outcome,
         entry.error_code ?? null,

@@ -13,6 +13,7 @@ import {
   ScalarSchema,
   ViewFilterSchema,
   ViewMetricRefSchema,
+  ViewPresentationSchema,
   ViewSpecSchema,
 } from "@pa/kernel";
 import { z } from "zod";
@@ -62,6 +63,10 @@ export const querySliceInput = z.strictObject({
   filters: z.array(queryFilterInput).optional(),
   org_scope: orgScopeInput.nullable().describe("组织范围子句须同时满足，null 清除"),
 });
+/** A view's display hints as a request writes them: one nobody knows is refused, not dropped. */
+const presentationInput = ViewPresentationSchema.strict()
+  .optional()
+  .describe("仅在用户明确要图或表时填。只画一项时 measure 填其输出列名");
 const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
 /** A metric's calculation as its author writes it, before it has an identity. */
 export const recipeInput = z.strictObject({
@@ -89,6 +94,7 @@ const queryFields = querySliceInput.extend({
     .union([z.string().min(1), querySliceInput])
     .optional()
     .describe("yoy、mom、baseline、latest（已存视图）、run_id 或对照切片"),
+  presentation: presentationInput,
   present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
 });
 export const queryInput = queryFields.refine(
@@ -161,13 +167,14 @@ const artifactId = z.string().min(1).max(200);
 
 export const saveArtifactInput = z.strictObject({
   run_id: z.string().min(1),
-  title: z.string().min(1).max(200).optional(),
+  title: z.string().trim().min(1).max(200).optional(),
   description: z.string().max(2000).optional(),
   visibility: z.enum(["private", "shared"]).default("private"),
   logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
   vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
   clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
   relative_clock: relativeClockInput.optional(),
+  presentation: presentationInput,
 });
 
 export const saveViewInput = z.strictObject({
@@ -178,6 +185,7 @@ export const saveViewInput = z.strictObject({
   title: saveArtifactInput.shape.title,
   description: saveArtifactInput.shape.description,
   visibility: saveArtifactInput.shape.visibility,
+  presentation: saveArtifactInput.shape.presentation,
   trailing_window: z.enum(["latest", "last_6_months", "last_12_months"]).optional(),
   advanced_pins: z
     .strictObject({
@@ -219,6 +227,9 @@ export const discoverInput = z.strictObject({
 });
 
 export const runIdInput = z.strictObject({ run_id: z.string().min(1) });
+export const metricRecipeInput = runIdInput.extend({
+  measure: ident.describe("指标列名，返回该列所属指标的配方"),
+});
 export const explainInput = runIdInput.extend({
   measure: ident.optional().describe("指标列名，卡片只有一个指标列时可省略"),
   dimensions: z
@@ -249,6 +260,7 @@ export const rerunCardInput = z.strictObject({
   run_id: z.string().min(1),
   clock: z.union([clockInput, z.array(z.string())]).optional(),
   params: paramsInput,
+  measure: ident.optional().describe("params 所属的指标列名，卡片只有一个指标时可省略"),
 });
 export const dimensionValuesInput = z.strictObject({
   source_ids: z.array(ident).min(1).max(20),

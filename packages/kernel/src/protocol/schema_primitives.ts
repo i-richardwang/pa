@@ -1,6 +1,11 @@
 import { z } from "zod";
 export const TrustBadgeSchema = z.enum(["certified", "derived", "draft"]);
 export type TrustBadge = z.infer<typeof TrustBadgeSchema>;
+export const TRUST_BADGE_LABEL: Record<TrustBadge, string> = {
+  certified: "官方认证",
+  derived: "基于官方派生",
+  draft: "探索草稿",
+};
 export const ScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 export const ScalarTypeSchema = z.enum(["string", "number", "boolean", "date", "timestamp"]);
 export const QuantityKindSchema = z.enum([

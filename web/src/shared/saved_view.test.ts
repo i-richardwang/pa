@@ -21,8 +21,6 @@ const payload = {
     metrics: [{ unit_id: "active_headcount", version: "1.0.0" }],
   },
   trust_badge: "derived",
-  unit_id: "active_headcount",
-  unit_version: "1.0.0",
   title: "在职人数",
   clock: { kind: "latest" },
   meta: { clock_points: ["2026-11"] },
@@ -55,7 +53,6 @@ const artifact = {
   logic_pin: {
     mode: "pinned",
     metrics: [{ unit_id: "active_headcount", version: "1.0.0", status: "certified" }],
-    params: {},
     logic_digest: "d",
   },
   vintage_pin: { mode: "latest", publication_version: "v2", effective_watermarks: {} },
@@ -100,6 +97,28 @@ describe("saved_view", () => {
         relative: { kind: "trailing", count: 12, unit: "month" },
       }).relative_clock,
     ).toEqual({ kind: "trailing", count: 12, unit: "month" });
+  });
+
+  test("存为视图时带上作者说明，也能明确清空", () => {
+    const form = defaultPinForm({
+      ...payload,
+      view_spec: { ...payload.view_spec, description: "离职数包含其他离职" },
+    });
+    expect(form.description).toBe("离职数包含其他离职");
+    expect(saveArtifactInput("run_1", { ...form, description: "  " }).description).toBe("");
+    expect(saveArtifactInput("run_1", defaultPinForm(payload))).not.toHaveProperty("description");
+  });
+
+  test("读者选过的展示方式随存视图与上板一起带上，没选过时不写", () => {
+    const presentation = { default_view: "chart", measure: "headcount" } as const;
+    const form = defaultPinForm(payload);
+    const tile = { title: "上板视图", visibility: "private", intent: "live" } as const;
+    expect(saveArtifactInput("run_1", form, presentation).presentation).toEqual(presentation);
+    expect(boardPin(payload, { ...tile, presentation }).artifact.presentation).toEqual(
+      presentation,
+    );
+    expect(saveArtifactInput("run_1", form)).not.toHaveProperty("presentation");
+    expect(boardPin(payload, tile).artifact).not.toHaveProperty("presentation");
   });
 
   test("applySaveIntent 与 classifyPinIntent 支持随数据更新与固定不变双意图及自动匹配相对时钟", () => {

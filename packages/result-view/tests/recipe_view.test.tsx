@@ -1,18 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, render } from "./_dom.ts";
+import { act, cleanup, render } from "./_dom.ts";
 import type { CanonicalHybridStep, CanonicalHybridUnit } from "@pa/kernel/protocol";
-import { diffLines, stepLines } from "../src/compiler/recipe_lines.ts";
+import { parse } from "yaml";
+import { diffYaml, recipeBlocks, toYaml, yamlLines } from "../src/compiler/recipe_yaml.ts";
 import { RecipeView } from "../src/components/RecipeView.tsx";
-import { base, button, click, labelled } from "./_card.ts";
+import { base, button, click, recipe as stored } from "./_card.ts";
 
 afterEach(cleanup);
 
 const recipe: CanonicalHybridUnit = {
-  ...base.hybrid_unit,
+  ...stored,
   params: [
     { name: "hire_year", type: "year", title: "入职年份", default: 2025 },
     { name: "group_by", type: "dimensions", title: "分组维度", default: [] },
-    { name: "floor", type: "number", title: "下限" },
   ],
   steps: [
     {
@@ -34,116 +34,68 @@ const recipe: CanonicalHybridUnit = {
           numerator: { op: "count", where: "left_90d = 1", title: "离职人数" },
           denominator: { op: "count_distinct", column: "employee_id" },
           title: "流失率",
-          quantity: "rate",
         },
       },
     },
   ],
   output: "summary",
 };
+const pre = (scope: ParentNode) => scope.querySelector("pre")!;
 
-const lines = (scope: ParentNode) =>
-  Array.from(scope.querySelectorAll("p.font-mono"), (p) => p.textContent);
-
-test("配方按步骤排成缩进的键值行，不出现 JSON 的引号与括号", () => {
-  const { container } = render(<RecipeView recipe={recipe} />);
-  expect(lines(labelled(container, "参数"))).toEqual([
-    "hire_year:year = 2025入职年份",
-    "group_by:dimensions = []分组维度",
-    "floor:number下限",
-  ]);
-  const [events, summary] = Array.from(container.querySelectorAll("[data-step]"));
-  expect(events!.querySelector("p")?.textContent).toBe("引用指标events");
-  expect(lines(events!)).toEqual([
-    "unit_id:leavers",
-    "version:2",
-    "args:",
-    "group_by:param(group_by)",
-  ]);
-  expect(summary!.querySelector("p")?.textContent).toBe("分组汇总summary汇总流失率");
-  expect(lines(summary!)).toEqual([
-    "from:events",
-    "by:[]",
-    "measures:",
-    "rate:safe_ratio流失率 · 比率",
-    "numerator:count(*) where left_90d = 1离职人数",
-    "denominator:count_distinct(employee_id)",
-  ]);
-  expect(container.textContent).not.toMatch(/[{}"]/);
-  expect(container.querySelector("button")).toBeNull();
-});
-
-const flat = (step: CanonicalHybridStep) =>
-  stepLines(step).map(
-    ({ depth, name, value, note }) =>
-      `${"  ".repeat(depth)}${[name, value, note].filter((x) => x !== undefined).join(" | ")}`,
-  );
-
-test("度量与列就叫 title、quantity、numerator 时，配方仍写出它们的完整定义", () => {
-  const measures = {
-    title: { op: "sum", column: "fte", title: "全职当量", quantity: "stock" },
-    quantity: { op: "count", where: "level = 'P5'" },
-    numerator: { op: "quantile", column: "age", quantile: 0.5, title: "年龄中位数" },
-    denominator: {
-      op: "safe_ratio",
-      numerator: { op: "count" },
-      denominator: { op: "corr", column: "age", column_b: "tenure" },
-    },
-    expr: { op: "avg", column: "age", where: { kind: "not" } },
-  } as const;
-  expect(flat({ id: "m", op: "aggregate", from: "a", by: ["title"], measures })).toEqual([
-    "from | a",
-    "by | title",
-    "measures",
-    "  title | sum(fte) | 全职当量 · 存量",
-    "  quantity | count(*) where level = 'P5'",
-    "  numerator | quantile(age, 0.5) | 年龄中位数",
-    "  denominator | safe_ratio",
-    "    numerator | count(*)",
-    "    denominator | corr(age, tenure)",
-    "  expr | avg(age)",
-    "    where",
-    "      kind | not",
-  ]);
-  expect(
-    flat({
-      id: "d",
-      op: "derive",
-      from: "a",
-      cols: { title: "a + b", quantity: { expr: "c", title: "丙" }, numerator: "d" },
-    }),
-  ).toEqual(["from | a", "cols", "  title | a + b", "  quantity | c | 丙", "  numerator | d"]);
-  expect(
-    flat({
-      id: "w",
-      op: "window",
-      from: "a",
-      by: [],
-      order: [],
-      functions: { title: { fn: "rank" }, quantity: { fn: "count", frame: "partition" } },
-    }),
-  ).toEqual([
-    "from | a",
-    "by | []",
-    "order | []",
-    "functions",
-    "  title | rank()",
-    "  quantity | count(*) partition",
-  ]);
-  const { container } = render(
-    <RecipeView
-      recipe={{
-        ...recipe,
-        steps: [
-          { id: "m", op: "aggregate", from: "a", by: [], measures },
-          { id: "c", op: "call", unit_id: "x", args: { title: "param(title)", quantity: 3 } },
-        ],
-      }}
-    />,
-  );
-  expect(container.textContent).toContain("title:sum(fte)全职当量 · 存量");
-  expect(container.textContent).toContain("title:param(title)quantity:3");
-  expect(container.textContent).not.toMatch(/\[object Object\]|undefined/);
+test("完整定义就是规范 YAML：屏幕上的文字、复制的文字与存储的定义是同一份", async () => {
+  const written: string[] = [];
+  let allowed = true;
+  const copyText = async (text: string) => {
+    written.push(text);
+    return allowed;
+  };
+  const { container } = render(<RecipeView recipe={recipe} copyText={copyText} />);
+  expect(pre(container).textContent).toBe(`id: headcount_by_org
+title: 在职人数（按组织）
+version: "3"
+status: certified
+space: certified
+params:
+  - name: hire_year
+    type: year
+    title: 入职年份
+    default: 2025
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default: []
+steps:
+  - id: events
+    op: call
+    unit_id: leavers
+    version: "2"
+    args:
+      group_by: param(group_by)
+  - id: summary
+    label: 汇总流失率
+    op: aggregate
+    from: events
+    by: []
+    measures:
+      rate:
+        op: safe_ratio
+        numerator:
+          op: count
+          where: left_90d = 1
+          title: 离职人数
+        denominator:
+          op: count_distinct
+          column: employee_id
+        title: 流失率
+output: summary
+`);
+  expect(parse(pre(container).textContent)).toEqual(recipe);
+  await click(button(container, "复制定义"));
+  expect(written).toEqual([pre(container).textContent]);
+  expect(button(container, "已复制定义")).toBeDefined();
+  allowed = false;
+  await click(button(container, "已复制定义"));
+  expect(button(container, "复制失败，请检查剪贴板权限")).toBeDefined();
 });
 
 const GUARD = {
@@ -198,40 +150,34 @@ const FULL: CanonicalHybridStep[] = [
   })),
 ];
 
-test("每种步骤的每个字段都排得出来，语法树形式的表达式逐层展开", () => {
-  for (const step of FULL) {
-    const { id: _, op, ...fields } = step;
-    const names = stepLines(step).flatMap(({ depth, name }) => (depth ? [] : name));
-    expect([op, names.toSorted()]).toEqual([op, Object.keys(fields).toSorted()]);
-  }
-  expect(flat(FULL[2]!).slice(-5)).toEqual([
-    "horizon_guard",
-    "  anchor_col | hired",
-    "  window | 90 day",
-    "  policy | flag_immature",
-    "  flag_column | mature",
+test("每种步骤的每个字段都原样写出，读回来仍是同一份定义", () => {
+  const whole = { ...recipe, steps: FULL.map((step, i) => ({ ...step, id: `s${i}` })) };
+  const text = toYaml(whole);
+  expect(parse(text)).toEqual(whole);
+  const blocks = recipeBlocks(whole);
+  expect(blocks.flatMap(({ lines }) => lines.map((line) => `${line.text}\n`)).join("")).toBe(text);
+  expect(blocks.flatMap(({ step }) => step?.id ?? [])).toEqual(whole.steps.map(({ id }) => id));
+  for (const { step, lines } of blocks) if (step) expect(lines[0]!.text).toBe(`  - id: ${step.id}`);
+});
+
+test("像数字、布尔值、注释或多行的文字仍作为文字读回，说明里的缩进不会被当成步骤", () => {
+  const texts = [
+    "1",
+    "true",
+    "null",
+    "a: b",
+    "# 注释",
+    "- 项",
+    "第一行\n  - id: 不是步骤",
+    " 空格 ",
+  ];
+  for (const text of texts) expect(parse(toYaml({ text }))).toEqual({ text });
+  const described = { ...recipe, description: "steps:\n  - id: 不是步骤" };
+  expect(recipeBlocks(described).flatMap(({ step }) => step?.id ?? [])).toEqual([
+    "events",
+    "summary",
   ]);
-  expect(flat(FULL[1]!).slice(1, 3)).toEqual(["time", "  mode | latest"]);
-  expect(
-    flat({
-      id: "d",
-      op: "derive",
-      from: "a",
-      cols: { x: { expr: { kind: "column", args: [{ name: "y" }] }, title: "丙" } },
-    }),
-  ).toEqual([
-    "from | a",
-    "cols",
-    "  x | 丙",
-    "    expr",
-    "      kind | column",
-    "      args",
-    "        -",
-    "          name | y",
-  ]);
-  expect(
-    flat({ id: "s", op: "select", from: "a", cols: ["x", { column: "y", as: "z", title: "乙" }] }),
-  ).toEqual(["from | a", "cols", "  x", "  y as z | 乙"]);
+  expect(parse(toYaml(base.view_spec))).toEqual(base.view_spec);
 });
 
 test("逐行对比只留改动的行和它们所属的上级，没动的不列", () => {
@@ -249,67 +195,55 @@ test("逐行对比只留改动的行和它们所属的上级，没动的不列",
       total: { op: "count" },
     },
   });
-  const [before, after] = [aggregate("a = 1"), aggregate("a = 2")].map(stepLines);
-  expect(
-    diffLines(before!, after!).map(({ sign = " ", name, value = "" }) => `${sign}${name}:${value}`),
-  ).toEqual([
+  const told = (before: unknown, after: unknown) =>
+    diffYaml(before, after).map(({ sign = " ", text }) => `${sign}${text}`);
+  expect(told(aggregate("a = 1"), aggregate("a = 2"))).toEqual([
     " measures:",
-    " rate:safe_ratio",
-    "−numerator:count(*) where a = 1",
-    "+numerator:count(*) where a = 2",
+    "   rate:",
+    "     numerator:",
+    "−      where: a = 1",
+    "+      where: a = 2",
   ]);
-  expect(diffLines(before!, before!)).toEqual([]);
+  expect(told(aggregate("a = 1"), aggregate("a = 1"))).toEqual([]);
+  expect(told(undefined, { by: ["org", "level"] })).toEqual(["+by: [org, level]"]);
+  expect(yamlLines({ a: { b: 1 } }).map(({ indent }) => indent)).toEqual([0, 2]);
 });
 
-test("引用的指标可以打开；有改动的步骤有标记，被定位的步骤滚入视野并取得焦点", async () => {
+test("引用的指标可以打开，没写版本的打不开；有改动的步骤有标记", async () => {
   const opened: object[] = [];
-  const { container, rerender } = render(
+  const { container } = render(
     <RecipeView
       recipe={recipe}
-      highlightSteps={new Set(["summary"])}
+      changed={new Set(["summary"])}
       onOpenMetric={(ref) => opened.push(ref)}
     />,
   );
   await click(button(container, "leavers"));
   expect(opened).toEqual([{ id: "leavers", version: "2" }]);
-  // A call that names no version leads nowhere certain.
+  const step = (id: string) => container.querySelector(`[data-step="${id}"]`)!;
+  expect(step("summary").textContent).toContain("有改动");
+  expect(step("events").textContent).not.toContain("有改动");
+  cleanup();
+
   const floating = { ...recipe, steps: [{ ...recipe.steps[0]!, version: undefined }] };
   const other = render(
     <RecipeView recipe={floating as CanonicalHybridUnit} onOpenMetric={() => {}} />,
   );
-  expect(other.container.textContent).toContain("unit_id:leavers");
+  expect(other.container.textContent).toContain("unit_id: leavers");
   expect(other.container.querySelector("button")).toBeNull();
-  const step = (id: string) => container.querySelector(`[data-step="${id}"]`)!;
-  expect(step("summary").textContent).toContain("有改动");
-  expect(step("events").textContent).not.toContain("有改动");
-  expect(container.querySelector("[data-highlighted]")).toBeNull();
-  rerender(<RecipeView recipe={recipe} highlightStepId="summary" />);
-  expect(container.querySelector("[data-highlighted]")).toBe(step("summary"));
-  expect(document.activeElement).toBe(step("summary"));
 });
 
-test("复制配方给出规范 JSON，排查标识逐行写名称与取值，剪贴板拒绝时如实说明", async () => {
-  const written: string[] = [];
-  let allowed = true;
-  const { container } = render(
-    <RecipeView
-      recipe={recipe}
-      copyText={async (text) => {
-        written.push(text);
-        return allowed;
-      }}
-      traceIdentity={[
-        ["指标", "leavers v2"],
-        ["运行", "run-1"],
-      ]}
-    />,
-  );
-  expect(container.textContent).not.toContain("run-1");
-  await click(button(container, "复制配方"));
-  expect(JSON.parse(written[0]!)).toEqual(recipe);
-  expect(button(container, "已复制配方")).toBeDefined();
-  allowed = false;
-  await click(button(container, "复制排查标识"));
-  expect(written[1]).toBe("指标 leavers v2\n运行 run-1");
-  expect(button(container, "复制失败，请检查剪贴板权限")).toBeDefined();
+test("被带到的步骤滚入视野、取得焦点并亮一会儿；再次带到同一步重新点亮", async () => {
+  const lit = () => container.querySelector("[data-highlighted]")?.getAttribute("data-step");
+  const { container, rerender } = render(<RecipeView recipe={recipe} />);
+  expect(lit()).toBeUndefined();
+  rerender(<RecipeView recipe={recipe} at={{ step: "summary" }} />);
+  expect(lit()).toBe("summary");
+  expect(document.activeElement).toBe(container.querySelector('[data-step="summary"]'));
+  rerender(<RecipeView recipe={recipe} at={{ step: "events" }} />);
+  expect(lit()).toBe("events");
+  await act(() => new Promise((done) => setTimeout(done, 2050)));
+  expect(lit()).toBeUndefined();
+  rerender(<RecipeView recipe={recipe} at={{ step: "events" }} />);
+  expect(lit()).toBe("events");
 });

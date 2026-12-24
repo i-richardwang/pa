@@ -282,7 +282,8 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     );
     assert.equal(revision.metric_id, first.metric_id);
     assert.equal(revision.version, "2");
-    assert.equal((await service.cards.getCrystalPayload(admin, original.run_id)).unit_version, "1");
+    const versionOf = ({ view_spec }: CrystalBoxPayload) => view_spec.metrics[0]?.version;
+    assert.equal(versionOf(await service.cards.getCrystalPayload(admin, original.run_id)), "1");
     const latest = success(
       await service.queries.runAlgebraicQuery(admin, {
         from: saved.id,
@@ -290,20 +291,23 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
         org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       }),
     );
-    assert.equal(latest.payload.unit_version, "2");
+    assert.equal(versionOf(latest.payload), "2");
     assert.equal(latest.payload.rows.length, 1);
     assert.equal(latest.comparison?.diffs?.[0]?.diff.equivalence, "calculation");
     assert.equal(latest.comparison?.deltas[0]?.diff, -2);
     assert.equal(latest.comparison?.deltas[0]?.pct_change, -2 / 6);
     assert.equal(
-      success(await service.queries.runAlgebraicQuery(admin, { from: saved.id })).payload
-        .unit_version,
+      versionOf(
+        success(await service.queries.runAlgebraicQuery(admin, { from: saved.id })).payload,
+      ),
       "1",
     );
     assert.equal(
-      success(
-        await service.queries.runAlgebraicQuery(admin, { from: saved.id, pin_mode: "latest" }),
-      ).payload.unit_version,
+      versionOf(
+        success(
+          await service.queries.runAlgebraicQuery(admin, { from: saved.id, pin_mode: "latest" }),
+        ).payload,
+      ),
       "2",
     );
     await assert.rejects(
@@ -404,7 +408,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
         compare_to: { metrics: [{ id: unit_id, as: "peer_count" }] },
       }),
     );
-    assert.equal(peer.comparison?.deltas[0]?.reference_measure_key, "peer_count");
+    assert.equal(peer.comparison?.measure_pairs[0]?.reference.key, "peer_count");
     assert.equal(peer.comparison?.deltas[0]?.diff, 0);
     const compact = formatQueryForAgent(peer.payload);
     assert.equal("deltas" in compact.comparison!, false);
@@ -414,22 +418,16 @@ test("query revalidates run references, inherits narrowing, removes reference li
       inspect: { run_id: peer.payload.run_id },
     });
     assert.deepEqual(Object.keys(details), ["run"]);
-    assert.deepEqual(
-      {
-        ...(details.run as object),
-        unit_id: peer.payload.unit_id,
-        unit_version: peer.payload.unit_version,
-        metrics: peer.payload.view_spec?.metrics,
-      },
-      details.run,
-    );
-    const { reading, run_facts, hybrid_unit } = peer.payload;
-    const { steps } = hybrid_unit;
-    assert.deepEqual((details.run as { recipe: object }).recipe, {
-      ...(details.run as { recipe: object }).recipe,
-      steps,
+    // A run says what its columns mean; the recipe behind one is asked for by its name.
+    const { reading, run_facts, view_spec } = peer.payload;
+    const basis = { ...(details.run as object), reading, run_facts, metrics: view_spec.metrics };
+    assert.deepEqual(details.run, basis);
+    assert.equal("recipe" in basis, false);
+    const column = { run_id: peer.payload.run_id, measure: reading.measures[0]!.key };
+    assert.deepEqual((await service.catalog.inspectCatalog(admin, { inspect: column })).run, {
+      ...basis,
+      recipe: await service.queries.metricRecipe(admin, column),
     });
-    assert.deepEqual(details.run, { ...(details.run as object), reading, run_facts });
     for (const req of [
       {},
       { ...query, compare_to: "baseline" },
@@ -437,6 +435,38 @@ test("query revalidates run references, inherits narrowing, removes reference li
     ]) {
       const bad = await service.queries.runAlgebraicQuery(admin, req);
       assert.ok(!bad.ok && bad.diagnostics[0]?.code === "PARAM_INVALID");
+    }
+  }));
+
+test("a query shows its result as asked, and one built on a view keeps that view's way unless told", () =>
+  withKernel(async ({ service }) => {
+    const ask = async (input: object) =>
+      success(await service.queries.runAlgebraicQuery(admin, input)).payload;
+    const presentation = { default_view: "chart", measure: "headcount" };
+    assert.equal((await ask(query)).view_spec.presentation, undefined);
+    const drawn = await ask({ ...query, presentation });
+    assert.deepEqual(drawn.view_spec.presentation, presentation);
+
+    const saved = await service.views.saveViewByIntent(admin, { run_id: drawn.run_id });
+    assert.deepEqual(saved.view_spec.presentation, presentation);
+    for (const from of [drawn.run_id, saved.id])
+      assert.deepEqual((await ask({ from })).view_spec.presentation, presentation);
+    const table = { default_view: "table" };
+    const other = await ask({ from: saved.id, presentation: table });
+    assert.deepEqual(other.view_spec.presentation, table);
+    assert.deepEqual(
+      (await service.views.getArtifact(admin, saved.id)).view_spec.presentation,
+      presentation,
+    );
+
+    for (const measure of ["gone", "org_name"]) {
+      const refused = await service.queries.runAlgebraicQuery(admin, {
+        ...query,
+        presentation: { measure },
+      });
+      assert.ok(!refused.ok);
+      assert.equal(refused.diagnostics[0]?.code, "PARAM_INVALID");
+      assert.match(refused.diagnostics[0].suggestion, /headcount/);
     }
   }));
 
@@ -602,7 +632,7 @@ test("a run neither reopens nor replays once its personal metric is gone", () =>
     ).payload;
     const recorded = await service.cards.getCrystalPayload(admin, original.run_id);
     assert.deepEqual(recorded.view_spec.metrics, [
-      { unit_id: metric.metric_id, version: metric.version },
+      { unit_id: metric.metric_id, version: metric.version, measures: "all" },
     ]);
     assert.deepEqual(recorded.rows, original.rows);
     const replay = { from: original.run_id, clock: "2026-11", limit: 1, sort: "-headcount" };
@@ -690,7 +720,13 @@ test("definition pins calls, certification rejects incorrect checks, and baselin
     const result = success(
       await service.queries.runAlgebraicQuery(admin, { metrics: [wrapper.metric_id] }),
     );
-    const ref = result.payload.hybrid_unit.steps[0];
+    const wrapped = result.payload;
+    const [ref] = (
+      await service.queries.metricRecipe(admin, {
+        run_id: wrapped.run_id,
+        measure: wrapped.reading.measures[0]!.key,
+      })
+    ).steps;
     assert.ok(ref?.op === "call" && ref.version === "1");
     const failed = await service.metrics.certifyMetric(admin, {
       metric_id: wrapper.metric_id,
@@ -809,7 +845,7 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     ]);
     const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
     assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
-    assert.ok(schemaLen < 5300, `expected compact query schema < 5300 chars, got ${schemaLen}`);
+    assert.ok(schemaLen < 5550, `expected compact query schema < 5550 chars, got ${schemaLen}`);
 
     await assert.rejects(
       service.catalog.lookupEntities(admin, {}),
@@ -854,7 +890,8 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     assert.equal(mom.comparison?.current_label, "2026-11");
     assert.equal(mom.comparison?.reference_label, "2026-10");
     assert.ok(mom.comparison?.deltas.length);
-    assert.equal("reference_measure_key" in mom.comparison!.deltas[0]!, false);
+    const pair = mom.comparison!.measure_pairs[0]!;
+    assert.deepEqual(pair.reference, pair.current);
   }));
 
 test("static metric previews, inherited parameters, certification and wrapped provenance agree", () =>
@@ -1034,9 +1071,8 @@ test("static metric previews, inherited parameters, certification and wrapped pr
           limit: 1,
         }),
       );
-      const handoff = agentHandoff(payload);
-      assert.equal(handoff.unit_id, metric.metric_id);
-      assert.equal(handoff.unit_version, metric.version);
+      const [called] = agentHandoff(payload).metrics;
+      assert.deepEqual([called?.unit_id, called?.version], [metric.metric_id, metric.version]);
       const live = await service.views.saveViewByIntent(admin, {
         run_id: payload.run_id,
         intent: "live",
@@ -1078,7 +1114,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     const correct = success(
       await service.queries.runAlgebraicQuery(admin, { ...query, group_by: ["org_name"] }),
     );
-    assert.equal(correct.payload.unit_id, unit_id);
+    assert.equal(correct.payload.view_spec.metrics[0]?.unit_id, unit_id);
     for (const input of [
       { ...query, group_by: [] },
       { ...query, group_by: ["job_level"] },
@@ -1433,9 +1469,9 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
     const official = (await run({ from })).view_spec!;
     assert.equal(official.space, "official");
     assert.ok(official.domain && official.description);
+    assert.deepEqual((await run({ from, filters: [] })).view_spec, official);
     for (const patch of [
       { group_by: ["organization_name"] },
-      { filters: [] },
       { clock: "2026-10" },
       { sort: "-active_headcount" },
       { limit: 1 },

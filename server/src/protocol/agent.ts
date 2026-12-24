@@ -67,9 +67,14 @@ interface ChangeBase {
 }
 /** How a view follows what it was saved from; one that fits neither intent says each pin. */
 export type ViewFollows = { follows: "live" | "pinned" } | ({ follows: "custom" } & PinModes);
+/** What a view asks to open in, with the name of the measure it draws where it draws only one. */
+export interface ViewOpening {
+  view: "chart" | "table" | "kpi";
+  measure?: string;
+}
 export type BoardTileChange =
   /** `view_id` names a saved view; a tile made from a run saves its view with the board. */
-  | ({ kind: "view"; title: string; view_id?: string } & ViewFollows)
+  | ({ kind: "view"; title: string; view_id?: string; opens?: ViewOpening } & ViewFollows)
   | { kind: "markdown"; content: string };
 /** A write as it would happen now, resolved under its author's permissions but not carried out. */
 export type WriteChange = ChangeBase &
@@ -107,6 +112,8 @@ export type WriteChange = ChangeBase &
         visibility: BoardVisibility;
         /** The recipe behind the card becomes one of the author's metrics too. */
         promotes_recipe?: true;
+        /** Left out where the result decides how the view opens. */
+        opens?: ViewOpening;
       } & ViewFollows)
     | {
         kind: "board.write";

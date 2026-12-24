@@ -16,10 +16,33 @@ export const ViewMetricRefSchema = z.strictObject({
   measures: z.enum(["primary", "all"]).optional(),
 });
 export type ViewMetricRef = z.infer<typeof ViewMetricRefSchema>;
-/** Display hints are advisory: one this build does not know is dropped, never rejected. */
-const ViewPresentationSchema = z.object({
+
+export function viewMeasures(ref: ViewMetricRef, only: boolean) {
+  return ref.measures ?? (only && !ref.as ? "all" : "primary");
+}
+
+/** A metric without a distinguished primary measure contributes all its outputs. */
+export function projectedMeasures<T extends { key: string }>(
+  outputs: readonly T[],
+  measures: NonNullable<ViewMetricRef["measures"]>,
+  primary?: string,
+) {
+  return measures === "primary" && primary ? outputs.filter(({ key }) => key === primary) : outputs;
+}
+
+/**
+ * How a view asks to be shown; what it leaves out, the result decides. Display hints are advisory:
+ * one this build does not know is dropped, never rejected.
+ */
+export const ViewPresentationSchema = z.object({
   default_view: z.enum(["auto", "chart", "table", "kpi"]).optional(),
+  /** Key of the one output measure a drawing is about; left out, it is about all of them. */
+  measure: ident.optional(),
 });
+export type ViewPresentation = z.infer<typeof ViewPresentationSchema>;
+/** What a view asks to open in; nothing where it leaves that to the result. */
+export const openingView = ({ default_view = "auto", measure }: ViewPresentation = {}) =>
+  default_view !== "auto" ? default_view : measure ? "chart" : undefined;
 /** Whether `id` is the generated id of a view nobody named, such as an ad-hoc query's. */
 export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
 /** Whether `id` is the content-derived id of a recipe nobody named, such as an ad-hoc query's. */
@@ -39,6 +62,7 @@ export const ViewSpecSchema = z.strictObject({
   domain: DomainSchema.optional(),
   space: z.enum(["personal", "shared", "official"]),
   metrics: z.array(ViewMetricRefSchema).min(1),
+  /** The dimensions argument shared by configurable calls. Fixed metrics determine their own grain. */
   group_by: z
     .array(ident)
     .refine((v) => new Set(v).size === v.length, "分组维度不能重复")

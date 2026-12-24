@@ -8,6 +8,7 @@ import {
   pointToStartDate,
   type RelativeClockSpec,
   type TrustBadge,
+  type ViewMetricRef,
   type ViewSpec,
 } from "@pa/kernel/protocol";
 
@@ -24,7 +25,6 @@ export interface LogicPin {
   mode: "follow" | "pinned";
   /** One pin per metric of the view, in the view's order. */
   metrics: MetricPin[];
-  params: Record<string, unknown>;
   /** Closure digest when the artifact was saved; drift compares it with today's. */
   logic_digest: string;
 }
@@ -40,7 +40,7 @@ export function pinnedStatus(pins: readonly Pick<MetricPin, "status">[]): TrustB
  * id, or its metrics joined.
  */
 export function pinnedLogic(
-  pins: readonly Pick<MetricPin, "unit_id" | "version">[],
+  pins: readonly Pick<ViewMetricRef, "unit_id" | "version">[],
   view: Pick<ViewSpec, "id">,
 ): { unit_id: string; unit_version: string } {
   const unit_id =
@@ -51,6 +51,9 @@ export function pinnedLogic(
         : view.id;
   return { unit_id, unit_version: pins.map((m) => m.version).join("+") };
 }
+
+/** The same for the metrics a view names itself, as a run binds their versions. */
+export const viewLogic = (view: ViewSpec) => pinnedLogic(view.metrics, view);
 
 export interface VintagePin {
   mode: "latest" | "pinned";

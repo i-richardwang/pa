@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, ViewPresentation } from "@pa/kernel/protocol";
 import type { BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
@@ -52,12 +52,15 @@ const NEW_BOARD = "new";
  */
 export function PinToBoardDialog({
   payload,
+  presentation,
   open,
   onOpenChange,
   onPinned,
   onOpenBoard,
 }: {
   payload: CrystalBoxPayload;
+  /** How its reader chose to see the card, where they chose at all. */
+  presentation?: ViewPresentation;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPinned?: (boardId: string) => void;
@@ -75,6 +78,7 @@ export function PinToBoardDialog({
             }}
             onOpenBoard={onOpenBoard}
             payload={payload}
+            presentation={presentation}
           />
         ) : null}
       </DialogPopup>
@@ -84,10 +88,12 @@ export function PinToBoardDialog({
 
 function PinToBoardForm({
   payload,
+  presentation,
   onDone,
   onOpenBoard,
 }: {
   payload: CrystalBoxPayload;
+  presentation?: ViewPresentation;
   onDone: (boardId: string) => void;
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
@@ -139,7 +145,7 @@ function PinToBoardForm({
     try {
       const visibility: BoardVisibility = targetShared ? "shared" : "private";
       const pinned = await pin.mutateAsync({
-        ...boardPin(payload, { title: title.trim(), visibility, intent }),
+        ...boardPin(payload, { title: title.trim(), visibility, intent, presentation }),
         board: activeBoard
           ? { kind: "existing", id: activeBoard.id, revision: activeBoard.revision }
           : { kind: "new", title: newBoardTitle.trim(), preset: newBoardPreset, visibility },

@@ -1,36 +1,41 @@
 import {
   TrustBadgeSchema as trustBadge,
   type TrustBadge,
-  TimeUnitSchema as timeUnit,
   ScalarSchema as scalar,
   ScalarTypeSchema,
   QuantityKindSchema as quantityKind,
-  ParamDefSchema,
-  type ParamDef,
+  TRUST_BADGE_LABEL,
 } from "./schema_primitives.ts";
 import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
 import { z } from "zod";
-import { HybridUnitSchema, type CanonicalHybridUnit } from "./hybrid_shape.ts";
-import { MetricChangeSchema, type MetricChange } from "./diff.ts";
-import { DefinitionSchema, RunFactsSchema, type Definition, type RunFacts } from "./reading.ts";
+import { MetricChangeSchema, type DefinitionDiff, type MetricChange } from "./diff.ts";
+import {
+  DefinitionSchema,
+  ObservationExclusionSchema,
+  RunFactsSchema,
+  type BoundArg,
+  type Definition,
+  type MetricUse,
+  type RunFacts,
+} from "./reading.ts";
 import { ClockSpecSchema, type ClockSpec } from "./clock.ts";
 import { type KernelOrgDirectoryView, KernelOrgDirectoryViewSchema } from "./org.ts";
-import type {
-  ExecutionMeta,
-  KernelRow,
-  OutputColumn,
-  PrivacyTier,
-  ScalarType,
-  SourceRole,
+import {
+  own,
+  type ExecutionMeta,
+  type KernelRow,
+  type OutputColumn,
+  type PrivacyTier,
+  type ScalarType,
+  type SourceRole,
 } from "./types.ts";
 
 export interface CrystalBoxPayload {
   view_spec: ViewSpec;
+  /** The column that answers for a card of a single metric. */
   primary_measure?: string;
   run_id: string;
   trust_badge: TrustBadge;
-  unit_id: string;
-  unit_version: string;
   title: string;
   description?: string;
   clock: ClockSpec;
@@ -45,14 +50,12 @@ export interface CrystalBoxPayload {
    */
   overall_row?: KernelRow;
   meta: ExecutionMeta;
+  /** One use per measure column, kept under the column's key; `columnDefinition` reads one. */
   reading: Definition;
   run_facts: RunFacts;
   /** Each derived metric shown against its official parent. */
   diffs?: MetricChange[];
   comparison?: QueryComparison;
-  hybrid_unit: CanonicalHybridUnit;
-  params: Record<string, unknown>;
-  param_defs: ParamDef[];
   can_drilldown: boolean;
   /** Output columns that key a drilldown cell, in the order `drilldown.ts` expects them. */
   drilldown_dimensions?: string[];
@@ -69,50 +72,157 @@ export interface BaselineComparison {
 
 export const CSV_MIME_TYPE = "text/csv; charset=utf-8";
 
-export const TRUST_BADGE_LABEL: Record<TrustBadge, string> = {
-  certified: "官方认证",
-  derived: "基于官方派生",
-  draft: "探索草稿",
-};
+export function comparisonPair(comparison: Pick<QueryComparison, "measure_pairs">, key: string) {
+  return comparison.measure_pairs.find(({ current }) => current.key === key);
+}
+
+/** Charts mark affected values. A result note also explains selection. A run contains both and unscoped facts. */
+export function observationExclusions(
+  {
+    run_facts,
+    comparison,
+  }: Pick<CrystalBoxPayload, "run_facts"> & {
+    comparison?: Pick<QueryComparison, "measure_pairs" | "reference_exclusions">;
+  },
+  measure?: string,
+  side: "current" | "reference" = "current",
+  scope?: "value" | "result",
+) {
+  const gates =
+    side === "reference"
+      ? (comparison?.reference_exclusions ?? [])
+      : run_facts.gates.filter((gate) => gate.kind === "censored");
+  if (measure === undefined) {
+    if (!scope) return gates;
+    return gates.filter(
+      (gate) => gate.columns.length || (scope === "result" && gate.selection?.length),
+    );
+  }
+  const key =
+    side === "current" ? measure : comparison && comparisonPair(comparison, measure)?.reference.key;
+  if (key === undefined) return [];
+  return gates.filter(
+    (gate) => gate.columns.includes(key) || (scope === "result" && gate.selection?.includes(key)),
+  );
+}
+
+/** The calls of metrics behind a card, each by the first of the columns it yields. */
+export const cardCalls = ({ reading }: Pick<CrystalBoxPayload, "reading">): MetricUse[] =>
+  Object.values(reading.uses).filter((use) => use.key === use.site.step);
+
+/** What one measure column of a card computes: the metric behind it, read by itself. */
+export interface ColumnDefinition
+  extends Pick<
+    MetricUse,
+    "reading" | "unit_id" | "version" | "title" | "status" | "measure_key" | "bound_args"
+  > {
+  /** How the metric departs from its official parent, all its measures included. */
+  diff?: DefinitionDiff;
+}
+
+export function columnDefinition(
+  { reading: view, diffs }: Pick<CrystalBoxPayload, "reading" | "diffs">,
+  key: string,
+): ColumnDefinition | undefined {
+  const use = own(view.uses, key);
+  if (!use) return undefined;
+  const { reading, unit_id, version, title, status, measure_key, bound_args, site } = use;
+  const diff = diffs?.find(({ use_id }) => use_id === site.step)?.diff;
+  return {
+    reading,
+    unit_id,
+    version,
+    title,
+    status,
+    measure_key,
+    bound_args,
+    ...(diff && { diff }),
+  };
+}
+
+/** Conditions of the authorized view, shared by the model's query, inspection and handoff. */
+export function agentScope(payload: Pick<CrystalBoxPayload, "view_spec" | "clock" | "columns">) {
+  const { view_spec, clock } = payload;
+  const { description, filters, org_scope, sort, limit } = view_spec;
+  return {
+    group_by: activeGroupBy(payload),
+    clock,
+    ...(description && { description }),
+    ...(filters?.length ? { filters } : {}),
+    ...(org_scope && { org_scope }),
+    ...(sort?.length ? { sort } : {}),
+    ...(limit !== undefined && { limit }),
+  };
+}
 
 /** Compact structural handle of a card, handed to an agent for structural edits; never rows. */
-export interface CrystalAgentHandoff {
+export interface CrystalAgentHandoff extends ReturnType<typeof agentScope> {
   run_id: string;
   title: string;
   trust_badge: TrustBadge;
-  unit_id: string;
-  unit_version: string;
-  clock: ClockSpec;
-  /** The organization narrowing of the card's view, which a query continued from it inherits. */
-  org_scope?: ViewSpec["org_scope"];
-  params: Record<string, unknown>;
+  /** Each metric as the card calls it; `measure` is a column it yields. */
+  metrics: {
+    measure: string;
+    title: string;
+    unit_id: string;
+    version: string;
+    params: Record<string, unknown>;
+  }[];
 }
 
 export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
-  const metric = payload.view_spec.metrics.length === 1 ? payload.view_spec.metrics[0] : undefined;
+  const { run_id, title, trust_badge } = payload;
   return {
-    run_id: payload.run_id,
-    title: payload.title,
-    trust_badge: payload.trust_badge,
-    unit_id: metric?.unit_id ?? payload.unit_id,
-    unit_version: metric?.version ?? payload.unit_version,
-    clock: payload.clock,
-    ...(payload.view_spec.org_scope && { org_scope: payload.view_spec.org_scope }),
-    params: payload.params,
+    run_id,
+    title,
+    trust_badge,
+    ...agentScope(payload),
+    metrics: cardCalls(payload).map(({ key, title, unit_id, version, bound_args }) => ({
+      measure: key,
+      title,
+      unit_id,
+      version,
+      params: Object.fromEntries(
+        Object.entries(bound_args).flatMap(([name, { type, value }]) =>
+          type === "dimensions" ? [] : [[name, value]],
+        ),
+      ),
+    })),
   };
 }
 
 /** Follow-up prompt carrying only the card's structural handle, never result rows. */
 export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
-  const params = Object.keys(handoff.params).length ? JSON.stringify(handoff.params) : "无";
+  const {
+    title,
+    trust_badge,
+    run_id,
+    metrics,
+    group_by,
+    clock,
+    org_scope,
+    description,
+    filters,
+    sort,
+    limit,
+  } = handoff;
   return [
     "请基于这张 PA 分析卡片继续调整分析结构：",
-    `- 卡片：「${handoff.title}」（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} ${versionLabel({ unit_id: handoff.unit_id, version: handoff.unit_version })}）`,
-    `- run_id：${handoff.run_id}`,
-    `- 观察时钟：${JSON.stringify(handoff.clock)}`,
-    ...(handoff.org_scope ? [`- 组织范围 org_scope：${JSON.stringify(handoff.org_scope)}`] : []),
-    `- 参数：${params}`,
-    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请用 query 的 recipe 提交配方；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
+    `- 卡片：「${title}」（${TRUST_BADGE_LABEL[trust_badge]}）`,
+    `- run_id：${run_id}`,
+    ...metrics.map((metric) => {
+      const { measure, params } = metric;
+      const bound = Object.keys(params).length ? `，参数 ${JSON.stringify(params)}` : "";
+      return `- 指标：「${metric.title}」（${metric.unit_id} ${versionLabel(metric)}，列 ${measure}${bound}）`;
+    }),
+    `- 分组 group_by：${JSON.stringify(group_by)}`,
+    `- 观察时钟：${JSON.stringify(clock)}`,
+    ...(org_scope ? [`- 组织范围 org_scope：${JSON.stringify(org_scope)}`] : []),
+    ...(filters ? [`- 筛选 filters：${JSON.stringify(filters)}`] : []),
+    ...(sort ? [`- 排序 sort：${JSON.stringify(sort)}`] : []),
+    ...(limit !== undefined ? [`- 取前 ${limit} 项（limit）`] : []),
+    ...(description ? [`- 视图说明：${JSON.stringify(description)}`] : []),
+    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 catalog 的 inspect 传入 run_id 与 measure 取得该列指标的配方，再用 query 的 recipe 提交；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
   ].join("\n");
 }
 
@@ -144,18 +254,10 @@ const ExecutionMetaSchema: z.ZodType<ExecutionMeta> = z.strictObject({
   vintage: z.string(),
   clock_points: z.array(z.string()),
   effective_watermarks: stringRecord,
-  censored_counts: z.array(
-    z.strictObject({
-      node_id: z.string(),
-      clock_label: z.string(),
-      count: z.number().int().min(0).nullable(),
-      suppressed: z.literal(true).optional(),
-      amount: z.number(),
-      unit: timeUnit,
-    }),
-  ),
   suppressed_cell_count: z.number().int().min(0),
 });
+
+const ComparedMeasureSchema = z.strictObject({ key: z.string().min(1), title: z.string() });
 
 const QueryComparisonDeltaSchema = z.strictObject({
   key_values: z.record(z.string(), scalar),
@@ -166,8 +268,6 @@ const QueryComparisonDeltaSchema = z.strictObject({
   pct_change: z.number().nullable(),
   clock_label: z.string().optional(),
   reference_clock_label: z.string().optional(),
-  reference_measure_key: z.string().optional(),
-  reference_measure_title: z.string().optional(),
   current_value: z.number(),
   reference_value: z.number(),
 });
@@ -176,6 +276,8 @@ export const QueryComparisonSchema = z.strictObject({
   kind: z.enum(["yoy", "mom", "baseline", "latest", "run", "peer"]),
   current_label: z.string(),
   reference_label: z.string(),
+  /** All differences named by the side labels are already visible in the paired columns. */
+  labels_by_measure: z.literal(true).optional(),
   comparable: z.boolean(),
   note: z.string().optional(),
   formula: z.literal("current - reference"),
@@ -183,6 +285,18 @@ export const QueryComparisonSchema = z.strictObject({
   reference_run_id: z.string().min(1).optional(),
   reference_clock: ClockSpecSchema.optional(),
   reference_row_count: z.number().int().nonnegative(),
+  /** Each side names its own columns, even when no row can contribute a difference. */
+  measure_pairs: z.array(
+    z.strictObject({
+      current: ComparedMeasureSchema,
+      reference: ComparedMeasureSchema,
+    }),
+  ),
+  unpaired_measures: z
+    .strictObject({ current: z.array(z.string()), reference: z.array(z.string()) })
+    .optional(),
+  /** The reference's own observation dates and column keys. */
+  reference_exclusions: z.array(ObservationExclusionSchema).optional(),
   reference_publication_version: z.string().min(1).optional(),
   diffs: z.array(MetricChangeSchema).optional(),
   deltas: z.array(QueryComparisonDeltaSchema),
@@ -191,6 +305,8 @@ export const QueryComparisonSchema = z.strictObject({
   /** Aligned rows only one side holds; left out where a top-N limit may have cut the other side. */
   unmatched_current_count: z.number().int().positive().optional(),
   unmatched_reference_count: z.number().int().positive().optional(),
+  /** Rows without a partner where the other side reached its query limit. */
+  unmatched_limited_count: z.number().int().positive().optional(),
   /** Rows of both sides under a group key that is not unique on one of them. */
   ambiguous_key_count: z.number().int().positive().optional(),
   /** Values of matched rows without a number on both sides. */
@@ -210,8 +326,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   primary_measure: z.string().min(1).optional(),
   run_id: z.string().min(1),
   trust_badge: trustBadge,
-  unit_id: z.string().min(1),
-  unit_version: z.string().min(1),
   title: z.string(),
   description: z.string().optional(),
   clock: ClockSpecSchema,
@@ -225,9 +339,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   run_facts: RunFactsSchema,
   diffs: z.array(MetricChangeSchema).optional(),
   comparison: QueryComparisonSchema.optional(),
-  hybrid_unit: HybridUnitSchema,
-  params: z.record(z.string(), z.unknown()),
-  param_defs: z.array(ParamDefSchema),
   can_drilldown: z.boolean(),
   drilldown_dimensions: z.array(z.string()).optional(),
 });
@@ -384,10 +495,18 @@ export function cardContext(
   };
 }
 
+/** A metric the viewer may add. */
+const CardMetricOptionSchema = z.strictObject({
+  id: z.string(),
+  title: z.string(),
+  primary_measure: z.string().min(1).optional(),
+});
+export type CardMetricOption = z.infer<typeof CardMetricOptionSchema>;
+
 /** The control context an MCP card host receives beside the card it shows. */
 export interface CardHostContext extends CardContext {
   org_directory: KernelOrgDirectoryView;
-  available_metrics: { id: string; title: string }[];
+  available_metrics: CardMetricOption[];
 }
 
 export const CardHostContextSchema: z.ZodType<CardHostContext> = z.strictObject({
@@ -403,24 +522,28 @@ export const CardHostContextSchema: z.ZodType<CardHostContext> = z.strictObject(
   org_hierarchy: z.array(z.string()),
   membership_only: z.boolean(),
   org_directory: KernelOrgDirectoryViewSchema,
-  available_metrics: z.array(z.strictObject({ id: z.string(), title: z.string() })),
+  available_metrics: z.array(CardMetricOptionSchema),
 });
 
-/** Grouping columns a card ran with: its view's, or a certified metric's dimensions parameter. */
-export function activeGroupBy(payload: CrystalBoxPayload): string[] {
-  if (payload.view_spec.group_by !== undefined) return [...payload.view_spec.group_by];
-  const param = payload.param_defs.find((p) => p.type === "dimensions");
-  const raw = param && (payload.params[param.name] ?? param.default);
-  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === "string");
-  return payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+const groupingOf = ({ bound_args }: MetricUse): BoundArg | undefined =>
+  Object.values(bound_args).find(({ type }) => type === "dimensions");
+
+/** A selected grouping takes precedence over extra labels. A fixed one is the output grain. */
+export function activeGroupBy({
+  view_spec,
+  columns,
+}: Pick<CrystalBoxPayload, "view_spec" | "columns">): string[] {
+  return view_spec.group_by
+    ? [...view_spec.group_by]
+    : columns.filter((c) => c.role === "dimension").map((c) => c.key);
 }
 
 /**
- * Whether the card's grouping can be edited. A single metric takes another grouping only through
- * its dimensions parameter; without one its grouping is part of its definition.
+ * Whether the card's grouping can be edited. A metric takes another grouping only through its
+ * dimensions parameter; without one its grouping is part of its definition, and of every view that
+ * shows it.
  */
-export function regroupable(payload: CrystalBoxPayload): boolean {
-  return (
-    payload.view_spec.metrics.length > 1 || payload.param_defs.some((p) => p.type === "dimensions")
-  );
+export function regroupable(payload: Pick<CrystalBoxPayload, "reading">): boolean {
+  const calls = cardCalls(payload);
+  return calls.length > 0 && calls.every(groupingOf);
 }

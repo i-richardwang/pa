@@ -1,6 +1,11 @@
 import type { CanonicalHybridUnit, Definition, DefinitionDiff } from "@pa/kernel/protocol";
-import { DefinitionView, RecipeDiffView } from "@pa/result-view";
-import type { EditableField, ViewFollows, WriteChange } from "@pa/server/console-protocol";
+import { DefinitionView, RecipeDiffView, viewOption } from "@pa/result-view";
+import type {
+  EditableField,
+  ViewFollows,
+  ViewOpening,
+  WriteChange,
+} from "@pa/server/console-protocol";
 import type { ReactElement, ReactNode } from "react";
 import { copyText } from "#/lib/clipboard";
 import { Alert, AlertTitle, MetaList, ScrollArea, TextMarkdown } from "#/ui/index";
@@ -26,6 +31,10 @@ function followsOf(follows: ViewFollows): { label: string; value: string }[] {
     { label: "观察时点", value: PIN_LABELS.clock[follows.clock_mode] },
   ];
 }
+
+/** What a view opens in, by name; nothing where the result decides. */
+const openingOf = (opens?: ViewOpening) =>
+  opens && [viewOption(opens.view, false).label, opens.measure].filter(Boolean).join("：");
 
 /** One part of a change under its own name. */
 function Part({ title, children }: { title: string; children: ReactNode }): ReactElement {
@@ -86,10 +95,13 @@ function BoardTiles({ tiles }: Pick<ChangeOf<"board.write">, "tiles">): ReactEle
                 <span className="mr-2 text-secondary">视图</span>
                 {tile.title}
                 <span className="ml-2 text-secondary">
-                  {followsOf(tile)
-                    .map(({ label, value }) =>
+                  {[
+                    openingOf(tile.opens),
+                    ...followsOf(tile).map(({ label, value }) =>
                       tile.follows === "custom" ? `${label}：${value}` : value,
-                    )
+                    ),
+                  ]
+                    .filter(Boolean)
                     .join(" · ")}
                 </span>
                 <span className="block text-secondary">
@@ -213,6 +225,7 @@ export function ProposalChange({
         <MetaList
           items={[
             { label: "来自卡片", value: change.source_title },
+            { label: "展示方式", value: openingOf(change.opens) },
             ...followsOf(change),
             { label: "谁能看", value: visibilityLabel(change.visibility) },
             description,

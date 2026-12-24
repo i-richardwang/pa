@@ -1,5 +1,6 @@
 import type {
   CanonicalHybridUnit,
+  CardMetricOption,
   CardSourceColumn,
   CardSourceMeta,
   ClockSpec,
@@ -39,12 +40,9 @@ export interface WorkspaceSource extends CardSourceMeta {
 
 export type OfficialViewSummary = Omit<ViewSpec, "space">;
 
-export interface WorkspaceUnit {
+export interface WorkspaceUnit extends CardMetricOption {
   domain?: string;
-  primary_measure?: string;
-  id: string;
   version: string;
-  title: string;
   description?: string;
   params: ParamDef[];
   output: string;

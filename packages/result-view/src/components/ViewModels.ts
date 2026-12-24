@@ -9,8 +9,12 @@ export type ChartSeries = {
   values: (number | null)[];
   axis: 0 | 1;
   mark: ChartMark;
+  /** Key of the measure the series stands for, where the series are measures and not groups. */
+  measure?: string;
   /** Cells hidden by the anonymity threshold: drawn as protected, never as missing. */
   suppressed?: boolean[];
+  /** Series on either side may have different observation windows. */
+  censored?: string[];
   /** Set on a comparison reference series: the index of the current series it mirrors. */
   pair?: number;
   deltas?: (QueryComparisonDelta | undefined)[];
@@ -53,6 +57,6 @@ export type ChartModel = {
   total?: { value: number; label: string; kind: "sum" | "benchmark" };
   latest?: { index: number; label: string };
   records?: { points: (ChartRecordPoint | null)[][] };
-  /** Clock labels whose observation window is not complete yet. */
+  /** Clock labels whose observation window is incomplete for every series on both sides. */
   censored?: string[];
 };

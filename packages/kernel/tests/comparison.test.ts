@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type CrystalBoxPayload, QueryComparisonSchema } from "../src/protocol/card.ts";
+import {
+  type CrystalBoxPayload,
+  QueryComparisonSchema,
+  observationExclusions,
+} from "../src/protocol/card.ts";
 import { alignComparison, comparisonGaps } from "../src/protocol/comparison.ts";
 import type { KernelCell, KernelRow, OutputColumn } from "../src/protocol/types.ts";
 
@@ -29,6 +33,8 @@ function card(
     publication_version: "v1",
     clock: { kind: "point", at: "2026-11" },
     view_spec: { limit },
+    run_facts: { gates: [] },
+    reading: { uses: {} },
     meta: { clock_points: clocks },
     columns: [
       column("org", "dimension"),
@@ -91,6 +97,62 @@ test("全部对齐时不带任何计数字段，旧记录仍通过合同", () =>
   const result = align(card([["A", 5]]), card([["A", 4]]));
   for (const key of COUNTS) assert.equal(Object.hasOwn(result, key), false, key);
   assert.equal(comparisonGaps(result), undefined);
+  assert.deepEqual(QueryComparisonSchema.parse(result), result);
+});
+
+test("对照侧保留自己的键和观察期，选行限制单独解释，不会给数值标星", () => {
+  const current = card([["A", 5]]);
+  const reference = card([["A", 4]]);
+  reference.columns[1]!.key = "prior";
+  reference.rows[0] = { org: { value: "A" }, prior: cell(4) };
+  const fact = {
+    kind: "censored" as const,
+    subject: "2025 届留存率",
+    amount: 12,
+    unit: "month" as const,
+    k: 5,
+    excluded: [{ clock_label: "2025-11", count: null }],
+  };
+  reference.run_facts.gates = [
+    { ...fact, columns: [], selection: ["prior"] },
+    { ...fact, columns: ["prior"] },
+  ];
+  const comparison = align(current, reference);
+  const payload = { ...current, comparison };
+  assert.deepEqual(comparison.reference_exclusions, reference.run_facts.gates);
+  assert.deepEqual(observationExclusions(payload, "n", "reference"), [
+    reference.run_facts.gates[1],
+  ]);
+  assert.deepEqual(
+    observationExclusions(payload, "n", "reference", "result"),
+    reference.run_facts.gates,
+  );
+  assert.deepEqual(observationExclusions(payload, "prior", "reference", "result"), []);
+  assert.deepEqual(QueryComparisonSchema.parse(comparison), comparison);
+});
+
+test("一个指标未配对时，筛选说明不扩大到已配对的列", () => {
+  const current = card([["A", 5]]);
+  const reference = card([["A", 4]]);
+  reference.columns.push(column("unused", "measure"));
+  const fact = {
+    kind: "censored" as const,
+    amount: 12,
+    unit: "month" as const,
+    k: 0,
+    excluded: [{ clock_label: "2026-11", count: 3 }],
+  };
+  reference.run_facts.gates = [
+    { ...fact, columns: ["n", "unused"], selection: ["unused"] },
+    { ...fact, columns: [], selection: ["unused"] },
+    { ...fact, columns: [] },
+  ];
+  const result = align(current, reference);
+  assert.deepEqual(result.reference_exclusions, [
+    { ...fact, columns: ["n"] },
+    { ...fact, columns: [] },
+  ]);
+  assert.deepEqual(result.unpaired_measures, { current: [], reference: ["unused"] });
   assert.deepEqual(QueryComparisonSchema.parse(result), result);
 });
 
@@ -160,6 +222,9 @@ test("前 N 项截断的一侧缺少某个分组，不算该分组消失", () =>
   const top = card([["A", 5]], { limit: 1 });
   assert.deepEqual(counts(align(top, full)), [undefined, undefined, undefined, undefined]);
   assert.deepEqual(counts(align(full, top)), [undefined, undefined, undefined, undefined]);
+  assert.equal(align(full, top).unmatched_limited_count, 2);
+  assert.equal(align(top, full).unmatched_limited_count, 2);
+  assert.match(comparisonGaps(align(full, top))!, /2 项.*排名范围/);
   // A limit that cut nothing still leaves the absence as evidence, at every clock point.
   const clocks = ["2026-10", "2026-11"];
   const roomy = card(

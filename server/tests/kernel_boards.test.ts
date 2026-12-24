@@ -3,7 +3,7 @@ import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
-import type { KernelRow } from "@pa/kernel";
+import { activeGroupBy, type KernelRow } from "@pa/kernel";
 import { AgentSessionStore } from "../src/agent/store.ts";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -20,6 +20,7 @@ import {
   seal,
   VINTAGE_1,
   VINTAGE_2,
+  singleCall,
   withKernel,
   defineAndQuery,
   filteredHeadcount,
@@ -852,9 +853,9 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     assert.equal(comparison.comparison.comparable, true);
     assert.equal(comparison.comparison.kind, "latest");
     assert.equal(comparison.comparison.reference_run_id, comparison.pinned.run_id);
-    assert.equal(comparison.pinned.unit_version, "1");
+    assert.equal(singleCall(comparison.pinned).version, "1");
     assert.equal(comparison.pinned.publication_version, VINTAGE_1);
-    assert.equal(comparison.latest.unit_version, "2");
+    assert.equal(singleCall(comparison.latest).version, "2");
     assert.equal(comparison.latest.publication_version, VINTAGE_2);
     const [change, ...others] = comparison.comparison.diffs!;
     assert.deepEqual([change!.unit_id, others.length], ["headcount_by_org", 0]);
@@ -1096,14 +1097,14 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       vintage_override: "pinned",
     });
     assert.ok(hybrid.ok);
-    assert.equal(hybrid.payload.unit_version, "2");
+    assert.equal(singleCall(hybrid.payload).version, "2");
     assert.equal(hybrid.payload.publication_version, VINTAGE_SNAP);
     const hybridRerun = await service.queries.rerunCard(admin, {
       run_id: hybrid.payload.run_id,
       clock: "2026-11",
     });
     assert.ok(hybridRerun.ok);
-    assert.equal(hybridRerun.payload.unit_version, "2");
+    assert.equal(singleCall(hybridRerun.payload).version, "2");
     assert.equal(hybridRerun.payload.publication_version, VINTAGE_SNAP);
 
     // 2. compareTileDrift respects `logic_mode: "follow"` on baseline AND locks latest to baseline's resolved clock (2026-11).
@@ -1112,10 +1113,10 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       tile_id: followTile!.id,
     });
     assert.equal(drift.comparison.comparable, true);
-    assert.equal(drift.pinned.unit_version, "2");
+    assert.equal(singleCall(drift.pinned).version, "2");
     assert.equal(drift.pinned.publication_version, VINTAGE_SNAP);
     assert.deepEqual(drift.pinned.meta.clock_points, ["2026-11"]);
-    assert.equal(drift.latest.unit_version, "2");
+    assert.equal(singleCall(drift.latest).version, "2");
     assert.equal(drift.latest.publication_version, VINTAGE_2);
     assert.deepEqual(drift.latest.meta.clock_points, ["2026-11"]);
     assert.equal(drift.comparison.diffs, undefined);
@@ -1159,6 +1160,10 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       board_id: board.id,
       tile_id: pinnedTile!.id,
     });
+    assert.equal(incompatible.pinned.view_spec.group_by, undefined);
+    assert.equal(incompatible.latest.view_spec.group_by, undefined);
+    assert.deepEqual(activeGroupBy(incompatible.pinned), ["org_name"]);
+    assert.deepEqual(activeGroupBy(incompatible.latest), ["department_id"]);
     assert.equal(incompatible.comparison.comparable, false);
     assert.ok(incompatible.comparison.note);
     assert.deepEqual(incompatible.comparison.deltas, []);
@@ -1182,7 +1187,8 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       board_id: upgradeBoard.id,
       tile_id: upgradeBoard.tiles[0]!.id,
     });
-    assert.equal(replayedUpgrade.payload.unit_version, "3");
+    assert.equal(singleCall(replayedUpgrade.payload).version, "3");
+    assert.deepEqual(activeGroupBy(replayedUpgrade.payload), ["department_id"]);
     assert.equal(replayedUpgrade.payload.publication_version, VINTAGE_SNAP);
 
     // Also verify package-only v2 (not DB-crystallized v3): delete v3 from DB so latest is package v2.
@@ -1202,7 +1208,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       board_id: pkgUpgradeBoard.id,
       tile_id: pkgUpgradeBoard.tiles[0]!.id,
     });
-    assert.equal(pkgReplayed.payload.unit_version, "2");
+    assert.equal(singleCall(pkgReplayed.payload).version, "2");
     assert.equal(pkgReplayed.payload.publication_version, VINTAGE_SNAP);
 
     const freezeHybridBoard = await boards.create(admin, {
@@ -1215,7 +1221,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       board_id: frozenHybrid.id,
       tile_id: frozenHybrid.tiles[0]!.id,
     });
-    assert.equal(frozenReplayed.payload.unit_version, "2");
+    assert.equal(singleCall(frozenReplayed.payload).version, "2");
     assert.equal(frozenReplayed.payload.publication_version, VINTAGE_SNAP);
   }));
 

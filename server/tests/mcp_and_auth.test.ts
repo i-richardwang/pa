@@ -45,6 +45,7 @@ const APP_TOOLS = [
   "explain_card",
   "export_csv",
   "list_dimension_values",
+  "metric_recipe",
   "rerun_card",
 ];
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };

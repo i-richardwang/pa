@@ -14,7 +14,7 @@ import { classifyPinIntent, pinnedStatus } from "../protocol/artifacts.ts";
 import type { BoardSummary, BoardView } from "../protocol/boards.ts";
 import type { BusinessTerm } from "../protocol/terms.ts";
 import type { OfficialViewSummary, WorkspaceUnit } from "../protocol/workspace.ts";
-import { compactChanges, compactComparisonForAgent } from "./agent_format.ts";
+import { describeRunForAgent } from "./agent_format.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import {
@@ -64,6 +64,7 @@ export const catalogInput = z
         boards: ids.optional(),
         terms: search,
         run_id: name.optional(),
+        measure: name.optional().describe("run_id 的指标列名，另附该列指标的配方"),
       })
       .refine(
         ({ sources, metrics, views, boards, terms, run_id }) =>
@@ -77,6 +78,7 @@ export const catalogInput = z
           ),
         "inspect 须指定要查看的对象",
       )
+      .refine(({ run_id, measure }) => !measure || !!run_id, "measure 须与 run_id 同传")
       .optional(),
   })
   .refine(
@@ -264,7 +266,11 @@ export class CatalogService {
     const { publication_version, published_at, viewer, watermarks } = workspace;
     const metricKeys = (u: { primary_measure?: string }) =>
       u.primary_measure ? [u.primary_measure] : [];
-    const personal_metrics = select(visiblePersonal(ctx), metricKeys, true).map((u) => ({
+    const personal_metrics = select(
+      visiblePersonal(ctx).map(({ unit }) => unit),
+      metricKeys,
+      true,
+    ).map((u) => ({
       ...metricIndexItem(u),
       status: u.status,
     }));
@@ -327,7 +333,12 @@ export class CatalogService {
     };
   }
 
-  async inspectCatalog(principal: Principal, raw: unknown, deps: CatalogDeps = {}) {
+  async inspectCatalog(
+    principal: Principal,
+    raw: unknown,
+    deps: CatalogDeps = {},
+    envelope: ExecutionEnvelope = {},
+  ) {
     const ctx = await this.contexts.live(principal);
     const { inspect: i = {}, include_guide } = catalogInput.parse(raw);
     const result: Record<string, unknown> = {};
@@ -365,41 +376,11 @@ export class CatalogService {
       );
     if (i.terms !== undefined) result.terms = termsFor(deps, i.terms);
     if (i.run_id) {
-      const {
-        run_id,
-        unit_id,
-        unit_version,
-        view_spec,
-        title,
-        trust_badge,
-        clock,
-        publication_version,
-        effective_watermarks,
-        params,
-        reading,
-        run_facts,
-        hybrid_unit: recipe,
-        columns,
-        comparison,
-        diffs,
-      } = await this.cards.getCrystalPayload(principal, i.run_id);
-      result.run = {
-        run_id,
-        unit_id,
-        unit_version,
-        metrics: view_spec.metrics,
-        title,
-        trust_badge,
-        clock,
-        publication_version,
-        effective_watermarks,
-        params,
-        reading,
-        run_facts,
-        recipe,
-        ...(diffs && { diffs: compactChanges(diffs) }),
-        ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
-      };
+      const { run_id, measure } = i;
+      const { payload, recipe } = measure
+        ? await this.queries.inspectColumn(principal, { run_id, measure }, envelope)
+        : { payload: await this.cards.getCrystalPayload(principal, run_id), recipe: undefined };
+      result.run = { ...describeRunForAgent(payload), ...(recipe && { recipe }) };
     }
     if (include_guide) result.guide = buildExploreGuide();
     return result;
@@ -498,13 +479,11 @@ export class CatalogService {
       s.title,
       ...s.columns.flatMap((c) => [c.name, c.title]),
     ]);
-    const certified = filterBySearch(visibleCertified(ctx), options.search, (u) => [
-      u.id,
-      u.title,
-      u.description,
-      u.domain,
-      u.primary_measure,
-    ]);
+    const certified = filterBySearch(
+      visibleCertified(ctx).map(({ unit }) => unit),
+      options.search,
+      (u) => [u.id, u.title, u.description, u.domain, u.primary_measure],
+    );
     const artifacts = filterBySearch(
       this.views.visibleArtifacts(principal, ctx),
       options.search,

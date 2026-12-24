@@ -1,6 +1,6 @@
 import { formatMeasureValue, periodText } from "@pa/kernel/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { inFocus } from "../compiler/chart_render.ts";
 import { listedSeries } from "../compiler/readout.ts";
@@ -10,8 +10,13 @@ import type { ChartModel } from "./ViewModels.ts";
 
 const COLLAPSED_LEGEND_ITEMS = 8;
 
-const legendEntry =
-  "inline-flex max-w-52 min-w-0 items-center gap-1.5 text-secondary text-xs leading-5";
+/** Shows a legend entry that names a measure, given the measure's key. */
+export type MeasureEntryRender = (
+  measure: string,
+  entry: { className: string; onPoint: (over: boolean) => void; children: ReactNode },
+) => ReactNode;
+
+const legendEntry = "inline-flex min-w-0 items-center gap-1.5 text-secondary text-xs leading-5";
 
 /**
  * One entry per current series. Comparison references are not listed one by one: a single neutral
@@ -25,6 +30,7 @@ export function ChartLegend({
   focused,
   onFocus,
   picker,
+  measureEntry,
 }: {
   chart: ChartModel;
   /** Latest values the plot leaves for the legend to tell. */
@@ -33,6 +39,7 @@ export function ChartLegend({
   focused: number | null;
   onFocus: (index: number | null) => void;
   picker?: ReactNode;
+  measureEntry?: MeasureEntryRender;
 }) {
   // Opened for one chart; another one starts with its legend folded.
   const [expandedFor, setExpandedFor] = useState<ChartModel | null>(null);
@@ -59,39 +66,55 @@ export function ChartLegend({
         </p>
       )}
       {reference && comparison && (
-        <span className={legendEntry} data-legend="reference">
+        <span className={`${legendEntry} max-w-full`} data-legend="reference">
           <Marker
             color={themedColor(CHART_CHROME.reference.light, dark)}
             mark={reference.mark}
             reference
           />
-          <span className="truncate">对照 {periodText(comparison.reference)}</span>
+          <span className="truncate" title={periodText(comparison.reference)}>
+            对照 {periodText(comparison.reference)}
+          </span>
         </span>
       )}
-      {visibleItems.map(({ item, index: i }) => (
-        <button
-          className={`${legendEntry} cursor-pointer rounded-xs border-0 bg-transparent p-0 hover:text-primary pa-focus ${focused === i ? "text-primary" : ""}`}
-          key={i}
-          onBlur={() => onFocus(null)}
-          onFocus={() => onFocus(i)}
-          onMouseEnter={() => onFocus(i)}
-          onMouseLeave={() => onFocus(null)}
-          type="button"
-        >
-          <Marker
-            color={themedColor(focusedColor(item.color, inFocus(chart, i, focused)), dark)}
-            mark={item.mark}
-          />
-          <span className="truncate">
-            {items.length === 1 && comparison ? periodText(comparison.current) : item.name}
-          </span>
-          {latest?.has(i) && (
-            <span className="font-book text-primary tabular-nums">
-              {formatMeasureValue(latest.get(i)!, item)}
-            </span>
-          )}
-        </button>
-      ))}
+      {visibleItems.map(({ item, index: i }) => {
+        const onPoint = (over: boolean) => onFocus(over ? i : null);
+        const name = items.length === 1 && comparison ? periodText(comparison.current) : item.name;
+        // Two measures of one metric differ by the values at the end of their names.
+        const width = item.measure ? "max-w-full" : "max-w-52";
+        const className = `${legendEntry} ${width} cursor-pointer rounded-xs border-0 bg-transparent p-0 hover:text-primary pa-focus ${focused === i ? "text-primary" : ""}`;
+        const children = (
+          <>
+            <Marker
+              color={themedColor(focusedColor(item.color, inFocus(chart, i, focused)), dark)}
+              mark={item.mark}
+            />
+            <span className="truncate">{name}</span>
+            {latest?.has(i) && (
+              <span className="font-book text-primary tabular-nums">
+                {formatMeasureValue(latest.get(i)!, item)}
+              </span>
+            )}
+          </>
+        );
+        return item.measure && measureEntry ? (
+          <Fragment key={item.measure}>
+            {measureEntry(item.measure, { className, onPoint, children })}
+          </Fragment>
+        ) : (
+          <button
+            className={className}
+            key={i}
+            onBlur={() => onPoint(false)}
+            onFocus={() => onPoint(true)}
+            onMouseEnter={() => onPoint(true)}
+            onMouseLeave={() => onPoint(false)}
+            type="button"
+          >
+            {children}
+          </button>
+        );
+      })}
       {crowded && (
         <button
           aria-expanded={expanded}

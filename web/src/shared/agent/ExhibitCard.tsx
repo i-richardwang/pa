@@ -19,7 +19,7 @@ import { LockKeyholeIcon, Maximize2Icon } from "lucide-react";
 import { type ReactElement, type ReactNode, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
-import { LiveCard } from "#/shared/LiveCard";
+import { definitionHost, LiveCard } from "#/shared/LiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { Button } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
@@ -145,7 +145,7 @@ function QueryExhibit({
               </span>
             ) : null}
             <div className="flex items-center" ref={setTools} />
-            <TileCaliber payload={payload} />
+            <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
             <Button
               aria-label={`放大查看：${payload.title}`}
               className="text-secondary pointer-coarse:hidden"

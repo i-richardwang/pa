@@ -7,8 +7,9 @@ import { type KernelBoardService, type NewTile, requireRoom } from "./boards.ts"
 import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
+import { saveViewInput } from "./inputs.ts";
 import type { KernelService } from "./service.ts";
-import { followsOf, type ViewDraft } from "./view_service.ts";
+import { followsOf, openingOf, type ViewDraft } from "./view_service.ts";
 import {
   commitWrite,
   type Guard,
@@ -24,12 +25,17 @@ const tile = z
     run_id: id.optional(),
     view_id: id.optional(),
     markdown: z.string().trim().min(1).max(30000).optional(),
+    presentation: saveViewInput.shape.presentation,
     width: z.enum(["full", "2/3", "1/2", "1/3", "1/4"]).optional(),
   })
   .refine(
     (t) => [t.run_id, t.view_id, t.markdown].filter(Boolean).length === 1,
     "瓦片请指定 run_id、view_id 或 markdown 其中一项",
-  );
+  )
+  .refine((t) => !t.presentation || t.run_id, {
+    path: ["presentation"],
+    message: "presentation 只能与 run_id 同传，已存视图沿用自己的展示方式",
+  });
 export const boardInput = z
   .strictObject({
     action: z.enum(["create", "add_tile", "freeze_report", "archive"]),
@@ -62,7 +68,7 @@ async function planTile(
   kernel: KernelService,
   p: Principal,
   boards: KernelBoardService,
-  { run_id, view_id, markdown, width }: z.output<typeof tile>,
+  { run_id, view_id, markdown, width, presentation }: z.output<typeof tile>,
   { preset, visibility }: Pick<BoardSummary, "preset" | "visibility">,
 ): Promise<PlannedTile> {
   const w = widths[width ?? (markdown ? "full" : "1/2")];
@@ -83,11 +89,16 @@ async function planTile(
   }
   const { card, wording, draft, size } = await kernel.views.prepareTile(
     p,
-    { run_id: run_id!, visibility },
+    { run_id: run_id!, visibility, presentation },
     preset,
   );
   return {
-    shown: { kind: "view", title: wording.title, ...followsOf(draft, card.run.unit.status) },
+    shown: {
+      kind: "view",
+      title: wording.title,
+      ...followsOf(draft, card.run.unit.status),
+      ...openingOf(draft, card),
+    },
     tile: { kind: "saved", wording, view: draft, size: { ...size, w } },
     guard: kernel.views.runGuard(p, card.run),
     card,

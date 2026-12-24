@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { alignComparison, quantitiesCompatible } from "../src/protocol/comparison.ts";
-import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { compileMetricRevision } from "../src/engine/metric_revision.ts";
 import { composeView } from "../src/engine/view.ts";
 import {
-  diffFrames,
   frameOfView,
   frameToViewSpec,
   QueryFrameSchema,
   transformFrame,
 } from "../src/engine/frame.ts";
+import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { KernelError, type QuantityKind } from "../src/protocol/types.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
@@ -89,7 +89,10 @@ test("律 1 · 固定与可变分组的单指标在直接执行与排序包装�
         try {
           const composed = composeView({ ...env, view });
           assert.equal(composed.unit.id, view.id);
-          assert.equal(composed.metric?.unit, unit);
+          assert.deepEqual(
+            composed.parts.map((part) => part.unit),
+            [unit],
+          );
           const result = await executeUnit({ ...env, ...composed, instance: fx.instance, clock });
           if (!result.ok) return result.diagnostics[0]!.code;
           const { columns, reading, run_facts, rows } = result.result;
@@ -127,7 +130,7 @@ const filters = [{ column: "level", op: "eq" as const, value: "P5" }];
 const ref = { unit_id: "cohort", version: "1" };
 const other = { unit_id: "other", version: "1" };
 
-test("律 2 · 查询变换保持坐标闭包，只继承仍有效的排序", () => {
+test("律 2 · 查询变换只替换给出的坐标，输出引用随查询交给组合验证", () => {
   const official: ViewSpec = {
     id: "preset",
     title: "旧视图",
@@ -168,10 +171,7 @@ test("律 2 · 查询变换保持坐标闭包，只继承仍有效的排序", ()
       for (const group_by of [undefined, [], ["level"], ["org_name", "level"]]) {
         const patch = { metrics, group_by };
         const result = transformFrame(base, patch);
-        const expected = sort?.filter((s) =>
-          s.column === "people" ? !metrics : !group_by || group_by.includes("org_name"),
-        );
-        assert.deepEqual(result.sort, expected?.length ? expected : undefined);
+        assert.deepEqual(result.sort, sort);
         assert.deepEqual(result.metrics, metrics ?? [ref]);
         assert.deepEqual(result.group_by, group_by ?? ["org_name"]);
         assert.deepEqual(result.filters, filters);
@@ -185,91 +185,84 @@ test("律 2 · 查询变换保持坐标闭包，只继承仍有效的排序", ()
           [undefined, undefined, undefined],
         );
       }
-    const edited = transformFrame(base, { param_edits: { group_by: [], year: 2023 } });
+    const edited = transformFrame(base, {
+      group_by: [],
+      args: { metric: 0, values: { year: 2023 } },
+    });
     assert.deepEqual(edited.metrics[0]?.params, { year: 2023 });
     assert.deepEqual(edited.group_by, []);
-    assert.ok(!edited.sort?.some((s) => s.column === "org_name"));
+    assert.deepEqual(edited.sort, sort);
     assert.deepEqual(base, before);
   }
-  // A base grouped by its metric's own defaults names no dimension: regrouping it keeps a sort
-  // column only when it survives, and a measure only once the defaults are supplied.
-  const defaults = { ...frame, group_by: undefined, sort: [measure, dimension] };
-  assert.deepEqual(transformFrame(defaults, { limit: 3 }).sort, [measure, dimension]);
-  assert.equal(transformFrame(defaults, { group_by: ["level"] }).sort, undefined);
-  assert.deepEqual(transformFrame(defaults, { group_by: ["level"] }, ["org_name"]).sort, [measure]);
-  assert.deepEqual(transformFrame(defaults, { group_by: ["org_name", "level"] }).sort, [dimension]);
   const multi = transformFrame(undefined, {
     metrics: [ref, other],
     group_by: [],
-    param_edits: { m_1_year: 2024, group_by: ["level"] },
+    args: { metric: 1, values: { year: 2024 } },
   });
   assert.deepEqual(multi.metrics, [ref, { ...other, params: { year: 2024 } }]);
   assert.deepEqual(multi.group_by, []);
-  for (const key of ["year", "m_2_year"])
-    assert.throws(
-      () => transformFrame(multi, { param_edits: { [key]: 2025 } }),
-      failure("PARAM_INVALID"),
-    );
+  // Arguments join those the metric already has, and only the named ones change.
+  const joined = transformFrame(multi, { args: { metric: 1, values: { band: "P7" } } });
+  assert.deepEqual(joined.metrics, [ref, { ...other, params: { year: 2024, band: "P7" } }]);
 });
 
 test("律 3 · 五个变化轴的任意组合都能生成精确标签", () => {
-  const resolvers = {
-    columnTitle: (key: string) => (key === "level" ? "职级" : "组织"),
-    metric: ({ unit_id }: { unit_id: string }) => ({
-      title: unit_id === "cohort" ? "留存率" : "人数",
-      params: [
-        { name: "year", title: "入职年份", type: "year" as const, default: 2024 },
-        { name: "dims", title: "分组", type: "dimensions" as const, default: [] },
-      ],
-    }),
-  };
-  const base = {
-    org_label: "甲部",
-    clock_points: ["2026-11"],
-    metrics: [ref],
-    group_by: ["org_name", "level"],
-  };
   const year = (year: number) => ({ ...ref, params: { year } });
+  const card = (metric: ViewSpec["metrics"][number], mask: number) => {
+    const dims = mask & 8 ? ["职级", "组织"] : ["组织", "职级"];
+    const title = metric.unit_id === "cohort" ? "留存率" : "人数";
+    return {
+      view_spec: { org_scope: [{ organizations: [mask & 1 ? "乙部" : "甲部"] }] },
+      run_facts: {
+        gates: [],
+        view_filters: mask & 2 ? [{ title: "职级", filter: filters[0] }] : [],
+      },
+      meta: { clock_points: mask & 4 ? ["2025-01", "2025-02"] : ["2026-11"] },
+      columns: [
+        ...dims.map((title) => ({ key: title, title, role: "dimension" })),
+        { key: "n", role: "measure", scalar: "number", title },
+      ],
+      reading: {
+        uses: {
+          n: {
+            ...metric,
+            title,
+            measure_key: "n",
+            site: { step: "n" },
+            bound_args: {
+              year: { type: "year", title: "入职年份", value: metric.params?.year ?? 2024 },
+            },
+          },
+        },
+      },
+      rows: [],
+      title: "总览",
+      publication_version: "v1",
+    } as unknown as CrystalBoxPayload;
+  };
   for (const [left, right, current, reference] of [
     [ref, other, "留存率", "人数"],
     [ref, { ...ref, version: "2" }, "留存率 v1", "留存率 v2"],
     [ref, year(2023), "入职年份=2024", "入职年份=2023"],
     [year(2022), year(2023), "入职年份=2022", "入职年份=2023"],
   ] as const) {
-    type Observed = Parameters<typeof diffFrames>[0];
-    const axes: [string, Partial<Observed>, string, string][] = [
-      [
-        "org_scope",
-        { org_scope: [{ kind: "scoped", organizations: ["乙部"] }], org_label: "乙部" },
-        "甲部",
-        "乙部",
-      ],
-      ["filters", { filters }, "无筛选", "职级=P5"],
-      ["clock", { clock_points: ["2025-01", "2025-02"] }, "2026-11", "2025-01..2025-02"],
-      ["group_by", { group_by: ["level", "org_name"] }, "组织、职级", "职级、组织"],
-      ["metrics", { metrics: [right] }, current, reference],
+    const axes = [
+      ["甲部", "乙部"],
+      ["无筛选", "职级=P5"],
+      ["2026-11", "2025-01..2025-02"],
+      ["组织、职级", "职级、组织"],
+      [current, reference],
     ];
     for (let mask = 0; mask < 32; mask++) {
       const selected = axes.filter((_, i) => mask & (1 << i));
-      const a = { ...base, metrics: [left] };
-      const b: Observed = { ...a };
-      for (const [, patch] of selected) Object.assign(b, patch);
-      assert.deepEqual(
-        diffFrames(a, b, resolvers),
-        mask
-          ? {
-              changed_axes: selected.map((item) => item[0]),
-              current_label: selected.map((item) => item[2]).join(" · "),
-              reference_label: selected.map((item) => item[3]).join(" · "),
-            }
-          : undefined,
-      );
+      const result = alignComparison(card(left, 0), card(mask & 16 ? right : left, mask), {
+        kind: "peer",
+        departments: new Map(),
+      });
+      assert.equal(result.current_label, selected.map((pair) => pair[0]).join(" · ") || "当前");
+      assert.equal(result.reference_label, selected.map((pair) => pair[1]).join(" · ") || "对照");
     }
   }
-  assert.equal(
-    diffFrames(base, { ...base, metrics: [year(2024)], limit: 1, sort: [measure] }, resolvers),
-    undefined,
-  );
 });
 
 test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async () => {
@@ -280,7 +273,7 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
   });
   const executed = await executeUnit({ ...env, unit, instance: fx.instance, clock });
   assert.ok(executed.ok);
-  const { columns, rows, meta, reading, run_facts } = executed.result;
+  const { columns, rows, meta, reading } = executed.result;
   const base: CrystalBoxPayload = {
     run_id: "r",
     view_spec: {
@@ -289,21 +282,15 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
       space: "official",
       metrics: [{ unit_id: unit.id, version: unit.version }],
     },
-    unit_id: unit.id,
-    unit_version: unit.version,
     title: unit.title,
     trust_badge: unit.status,
     clock,
     columns,
     rows,
-    meta,
     reading,
-    run_facts,
+    ...projectRunFacts(executed.result, censorScopes(executed.result.checked)),
     effective_watermarks: meta.effective_watermarks,
     publication_version: meta.vintage,
-    hybrid_unit: formatHybridUnit(unit),
-    params: {},
-    param_defs: [],
     can_drilldown: false,
   };
   const compare = (a: CrystalBoxPayload, b: CrystalBoxPayload) =>

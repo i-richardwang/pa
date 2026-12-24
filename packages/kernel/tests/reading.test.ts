@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { buildDefinition } from "../src/engine/definition.ts";
+import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
@@ -373,9 +374,12 @@ describe("run facts", () => {
       gates: [],
     });
     const scoped = await run(VIEWERS.deptA);
-    assert.deepEqual(scoped.run_facts.gates.map(formatGovernanceGate), [
-      "按你的数据权限，只统计部门 10 及其下级",
-    ]);
+    assert.deepEqual(
+      projectRunFacts(scoped, censorScopes(scoped.checked)).run_facts.gates.map(
+        formatGovernanceGate,
+      ),
+      ["按你的数据权限，只统计部门 10 及其下级"],
+    );
     assert.deepEqual(
       scoped.reading,
       everyone.reading,
@@ -405,13 +409,13 @@ describe("run facts", () => {
       [
         {
           kind: "censored",
-          node_id: "joined",
+          columns: ["rate"],
           amount: 90,
           unit: "day",
           k: 5,
           excluded: [{ clock_label: "2026-11", count: null }],
         },
-        "未满 90 天观察期的样本已自动排除（不足 5 条）",
+        "未满 90 天观察期的样本已自动排除（排除数量受保护）",
       ],
     ];
     for (const [gate, words] of cases) assert.equal(formatGovernanceGate(gate), words);

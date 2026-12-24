@@ -170,7 +170,7 @@ export const DefinitionDiffSchema: z.ZodType<DefinitionDiff> = z.strictObject({
 
 /** How one derived metric of a view departs from its official parent. */
 export interface MetricChange {
-  /** The view step that yields the metric, `site.step` of its `MetricUse`. */
+  /** The call of the metric, `site.step` of each `MetricUse` it stands behind. */
   use_id: string;
   unit_id: string;
   title: string;

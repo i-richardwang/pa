@@ -8,6 +8,7 @@ import {
   DEFAULT_TREND_SERIES,
   MAX_GROUPED_BAR_CATEGORIES,
   MAX_TREND_SERIES,
+  type ViewMode,
 } from "../compiler/chart_decision.ts";
 import type { CompiledCrystalChart } from "../compiler/crystal_chart.ts";
 import {
@@ -25,6 +26,7 @@ import { ViewChartCanvas } from "./EChart.tsx";
 import { KpiStage } from "./KpiStage.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { MatrixStage } from "./MatrixStage.tsx";
+import { MeasureInfo, MeasureName, titledMeasure } from "./MeasureDefinition.tsx";
 import { MeasurePicker } from "./MeasurePicker.tsx";
 import { Receipt } from "./Receipt.tsx";
 import { TableStage } from "./TableStage.tsx";
@@ -110,33 +112,33 @@ const FULLSCREEN_FLOOR: Record<StagePresentation["shown"], string> = {
   table: "min-h-64",
 };
 
+/** What the measure picker calls all of them drawn together; no measure has an empty key. */
+const ALL_MEASURES = { key: "", title: "全部指标" };
+
 export interface Stage {
   presentation: StagePresentation;
   choices: StageChoices;
   choose: (patch: StageChoices) => void;
+  switchMode: (mode: ViewMode) => void;
 }
 
 /** The stage of one card: what it shows, and the reader's choices behind it. */
 export function useStage(payload: CrystalBoxPayload): Stage {
-  const [held, setHeld] = useState<ScopedChoices | null>(null);
-  const choices = scopeChoices(payload, held);
-  if (held && choices !== held) setHeld(choices);
-  const { mode, measureKey, showAllCategories, selectedSeries, deltaOnly } = choices;
+  const [held, setHeld] = useState<ScopedChoices>(() => scopeChoices(payload, null));
+  const choices = useMemo(() => scopeChoices(payload, held), [payload, held]);
+  if (choices !== held) setHeld(choices);
   const presentation = useMemo(
-    () =>
-      resolveStagePresentation(payload, {
-        mode,
-        measureKey,
-        showAllCategories,
-        selectedSeries,
-        deltaOnly,
-      }),
-    [payload, mode, measureKey, showAllCategories, selectedSeries, deltaOnly],
+    () => resolveStagePresentation(payload, choices),
+    [payload, choices],
   );
+  const choose = (patch: StageChoices) =>
+    setHeld((now) => ({ ...now, focusLost: false, ...patch }));
   return {
     presentation,
     choices,
-    choose: (patch) => setHeld((now) => ({ ...scopeChoices(payload, now), ...patch })),
+    choose,
+    switchMode: (mode) =>
+      choose(mode === "chart" ? presentation.drawing : { mode, measureKey: presentation.focus }),
   };
 }
 
@@ -147,7 +149,7 @@ const deltaOnlyOf = ({ mode, compiled }: StagePresentation) =>
   mode === "chart" ? compiled?.deltaOnly : undefined;
 
 /** The switches that change only how the rows on screen are read. */
-export function StageSwitches({ stage: { presentation, choose } }: { stage: Stage }) {
+export function StageSwitches({ stage: { presentation, choose, switchMode } }: { stage: Stage }) {
   const { modes, mode, compiled } = presentation;
   const deltaOnly = deltaOnlyOf(presentation);
   return (
@@ -161,12 +163,7 @@ export function StageSwitches({ stage: { presentation, choose } }: { stage: Stag
           {deltaLabel(deltaOnly)}
         </button>
       )}
-      <ViewSwitch
-        modes={modes}
-        mode={mode}
-        matrix={!compiled}
-        onChange={(next) => choose({ mode: next })}
-      />
+      <ViewSwitch modes={modes} mode={mode} matrix={!compiled} onChange={switchMode} />
     </>
   );
 }
@@ -187,7 +184,7 @@ function TileSwitches({ stage, onCopy }: { stage: Stage; onCopy?: () => void }) 
         label,
         icon: <Icon />,
         checked: option === mode,
-        onSelect: () => choose({ mode: option }),
+        onSelect: () => stage.switchMode(option),
       };
     }),
     ...(deltaOnly === undefined
@@ -267,13 +264,9 @@ export function ChartStage({
       ? (value: string) => host.edit?.(drillPatch(payload, drill, value))
       : undefined;
   const drawing = mode === "chart";
-  const measureOptions = (drawing && (compiled?.measureOptions ?? matrix?.measureOptions)) || [];
-  const activeMeasureKey = compiled?.activeMeasureKey ?? matrix?.activeMeasure.key;
+  const measureOptions = compiled?.measureOptions ?? matrix?.measureOptions ?? [];
+  const activeMeasureKey = compiled ? compiled.activeMeasureKey : matrix?.activeMeasure.key;
   const measure = payload.columns.find((c) => c.key === activeMeasureKey);
-  // Several measures drawn together are named by the legend.
-  const plotted = new Set(
-    compiled?.chart.records?.points.flatMap((points) => points.flatMap((p) => p?.column ?? [])),
-  );
   const floor = compact ? "min-h-0" : FULLSCREEN_FLOOR[shown];
   const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
 
@@ -296,18 +289,27 @@ export function ChartStage({
   );
   const picker =
     drawing &&
-    measure &&
     (measureOptions.length > 1 ? (
-      <MeasurePicker
-        options={measureOptions}
-        active={measure}
-        onChange={(measureKey) => choose({ measureKey, deltaOnly: undefined })}
-      />
+      <>
+        <MeasurePicker
+          options={compiled?.together ? [ALL_MEASURES, ...measureOptions] : measureOptions}
+          active={measure ?? ALL_MEASURES}
+          onChange={(key) =>
+            choose({ mode: "chart", measureKey: key || undefined, deltaOnly: undefined })
+          }
+        />
+        {measure && <MeasureInfo payload={payload} column={measure} host={host} />}
+      </>
     ) : (
       // The title often names the only measure already.
-      plotted.size < 2 &&
-      !payload.title.includes(measure.title) && (
-        <span className="truncate text-secondary text-xs">{measure.title}</span>
+      measure &&
+      measure !== titledMeasure(payload) && (
+        <MeasureName
+          payload={payload}
+          column={measure}
+          host={host}
+          className="-mb-1 truncate pb-1 text-secondary text-xs"
+        />
       )
     ));
   const search = shown === "table" && table.search && (
@@ -346,7 +348,16 @@ export function ChartStage({
           className={`flex min-h-7 shrink-0 items-center gap-2 ${fill ? "mb-2" : ""}`}
           data-slot="stage-row"
         >
-          <div className="flex min-w-0 flex-1 items-center">{picker || search}</div>
+          <div className="flex min-w-0 flex-1 items-center">
+            {picker &&
+              measure &&
+              payload.columns.filter((c) => c.role === "measure").length > 1 && (
+                <span className="mr-1.5 shrink-0 text-2xs text-secondary">
+                  {shown === "table" ? "所选指标" : compiled ? "仅绘制" : "仅展示"}
+                </span>
+              )}
+            {picker || search}
+          </div>
           {strayPicker}
           {switches}
         </div>
@@ -361,6 +372,16 @@ export function ChartStage({
             {compiled.rankedByDelta ? "按差值大小排列" : "显示差值，仍按视图的排序排列"}
           </p>
         )}
+      {presentation.focusLost && (
+        <p className="shrink-0 pb-1.5 text-2xs text-secondary" data-chart-hint="focus">
+          所选指标已变更或无法绘制，已展示全部指标。
+        </p>
+      )}
+      {presentation.chartUnavailable && (
+        <p className="shrink-0 pb-1.5 text-2xs text-secondary" data-chart-hint="coverage">
+          图表无法完整展示所选指标，已展示表格。
+        </p>
+      )}
       {drawing && compiled?.undrawable && (
         <p
           className="shrink-0 py-2 text-center text-xs text-secondary"
@@ -370,7 +391,7 @@ export function ChartStage({
         </p>
       )}
       {shown === "kpi" ? (
-        <KpiStage payload={payload} compact={compact} fill={fill} onDrill={onDrill} />
+        <KpiStage payload={payload} compact={compact} fill={fill} host={host} onDrill={onDrill} />
       ) : shown === "chart" && compiled ? (
         <div
           data-stage="chart"
@@ -381,6 +402,14 @@ export function ChartStage({
             chart={compiled.chart}
             fill={fill}
             seriesPicker={seriesPicker}
+            measureEntry={(key, entry) => (
+              <MeasureName
+                {...entry}
+                payload={payload}
+                column={payload.columns.find((c) => c.key === key)!}
+                host={host}
+              />
+            )}
             onLabelClick={compiled.categoryColumn === drill?.column ? onDrillGroup : undefined}
             labelClickTitle={drill ? `下钻查看下级${drill.next.title}` : undefined}
             onPointClick={
@@ -424,6 +453,7 @@ export function ChartStage({
           fill={fill}
           tile={compact}
           view={table}
+          host={host}
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}

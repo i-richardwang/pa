@@ -4,6 +4,7 @@ import {
   activeGroupBy,
   type CrystalBoxPayload,
   type CrystalDimensionOption,
+  type MetricUse,
   regroupable,
   type ScalarType,
   type ViewFilter,
@@ -27,13 +28,23 @@ import {
   sortable,
   upsertViewFilter,
 } from "../src/view_edit.ts";
-import { define, leaf, rows, simple, use, usesOf } from "./_reading.ts";
+import { cardOf, headcount, leavers, use } from "./_reading.ts";
 
-const byParam = { name: "by", type: "dimensions", title: "分组维度", default: ["org"] } as const;
+/** The card's one metric, called with `bound_args`. */
+const called = (bound_args: MetricUse["bound_args"]) => ({
+  reading: cardOf(use("hc", "hc", headcount, { key: "hc", measure_key: "hc", bound_args })),
+});
+const by = (value: unknown) => ({ by: { title: "分组维度", type: "dimensions", value } }) as const;
 
 function card(patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
   return {
-    view_spec: { id: "v", title: "在职人数", space: "personal", metrics: [{ unit_id: "hc" }] },
+    view_spec: {
+      id: "v",
+      title: "在职人数",
+      space: "personal",
+      metrics: [{ unit_id: "hc" }],
+      group_by: ["org"],
+    },
     columns: [
       { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
       { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
@@ -42,8 +53,7 @@ function card(patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
       { org: { value: "A" }, hc: { value: 1 } },
       { org: { value: "B" }, hc: { value: 2 } },
     ],
-    params: {},
-    param_defs: [byParam],
+    ...called(by(["org"])),
     ...patch,
   } as CrystalBoxPayload;
 }
@@ -61,12 +71,13 @@ const dim = (key: string, title: string, groupable = true): CrystalDimensionOpti
 const tiers = [dim("org", "组织"), dim("dept_1", "一级部门"), dim("dept_2", "二级部门")];
 const hierarchy = tiers.map((d) => d.key);
 
-test("当前分组依次取视图 group_by、认证指标的维度参数、结果的维度列", () => {
+test("可选分组按视图指定，即使选择不分组；固定分组来自结果维度", () => {
   assert.deepEqual(activeGroupBy(view({ group_by: ["dept_1"] })), ["dept_1"]);
   assert.deepEqual(activeGroupBy(view({ group_by: [] })), []);
-  assert.deepEqual(activeGroupBy(card({ param_defs: [{ ...byParam, default: [] }] })), []);
-  assert.deepEqual(activeGroupBy(card({ params: { by: ["dept_1", 3] } })), ["dept_1"]);
-  assert.deepEqual(activeGroupBy(card({ param_defs: [] })), ["org"]);
+  assert.deepEqual(activeGroupBy(card(called(by([])))), ["org"]);
+  const fixed = view({ group_by: undefined });
+  fixed.columns.push({ ...fixed.columns[0]!, key: "level", title: "职级" });
+  assert.deepEqual(activeGroupBy(fixed), ["org", "level"]);
 });
 
 test("列标题优先取宿主维度，再取结果列，最后退回列名", () => {
@@ -119,23 +130,23 @@ test("组织下钻逐级向下：从最深的已分组层级进入下一可分�
   assert.equal(orgDrill(card(), { edit, dimensions: tiers }), undefined);
   assert.equal(orgDrill(card(), { ...host, orgHierarchy: ["org"] }), undefined);
   // A metric whose grouping is part of its definition cannot be regrouped, so it has no drill.
-  assert.equal(orgDrill(card({ param_defs: [] }), host), undefined);
+  assert.equal(orgDrill(card(called({})), host), undefined);
 });
 
-test("分组可改当且仅当单指标声明了维度参数，或视图组合了多个指标", () => {
+test("分组可改当且仅当卡片里的每个指标都声明了维度参数", () => {
   assert.equal(regroupable(card()), true);
-  assert.equal(regroupable(card({ param_defs: [] })), false);
-  const level = { name: "level", type: "string", title: "职级", default: "P5" } as const;
-  assert.equal(regroupable(card({ param_defs: [level] })), false);
-  assert.equal(
-    regroupable(
-      card({
-        param_defs: [],
-        view_spec: { ...card().view_spec, metrics: [{ unit_id: "hc" }, { unit_id: "rate" }] },
-      }),
-    ),
-    true,
-  );
+  assert.equal(regroupable(card(called({}))), false);
+  const level = { title: "职级", type: "string", value: "P5" } as const;
+  assert.equal(regroupable(card(called({ level }))), false);
+  const both = (rate: MetricUse["bound_args"]) =>
+    card({
+      reading: cardOf(
+        use("hc", "hc", headcount, { key: "hc", bound_args: by(["org"]) }),
+        use("rate", "rate", leavers, { key: "rate", bound_args: rate }),
+      ),
+    });
+  assert.equal(regroupable(both(by(["org"]))), true);
+  assert.equal(regroupable(both({ level })), false);
 });
 
 test("下钻补丁换掉被下钻的分组层级并钉住所点的值，其余分组与筛选不动", () => {
@@ -196,7 +207,7 @@ test("返回上级从视图本身读出：按下级分组且钉住了一个上�
   );
   assert.equal(orgDrillBack(drilled, { ...host, edit: undefined }), undefined);
   // A grouping the metric fixes cannot be changed in either direction.
-  assert.equal(orgDrillBack({ ...drilled, param_defs: [] }, host), undefined);
+  assert.equal(orgDrillBack({ ...drilled, ...called({}) }, host), undefined);
 });
 
 test("下钻只认真实的组织取值：空组织、受保护、空串与非文本取值都不可下钻", () => {
@@ -214,28 +225,20 @@ test("下钻只认真实的组织取值：空组织、受保护、空串与非�
     assert.equal(drillUnit(cell), undefined, JSON.stringify(cell));
 });
 
-test("指标名依次取目录、卡片口径里的引用、单指标卡片的标题，最后才是编号", () => {
-  const payload = card({ title: "在职人数总览", reading: define([]) });
-  const ref = { unit_id: "hc" };
-  assert.equal(metricTitle(ref, payload, [{ id: "hc", title: "在职人数" }]), "在职人数");
-  assert.equal(metricTitle(ref, payload), "在职人数总览");
-  const pair = {
-    ...payload,
-    view_spec: { ...payload.view_spec, metrics: [ref, { unit_id: "rate" }] },
-  };
-  assert.equal(metricTitle({ unit_id: "rate" }, pair), "rate");
-  assert.equal(metricTitle({ unit_id: "metric_0a1b2c3d" }, pair), "临时配方");
-  const rate = use("m_1", "rate", simple("离职率", rows("leaves", [])));
-  const uses = usesOf(rate);
-  const read = (key: string, title: string): CrystalBoxPayload => ({
-    ...pair,
-    reading: define([{ key, title, formula: leaf({ uses }, rate.key) }], { uses }),
+test("指标名先看改名后的列，再取目录与卡片里的名称，都没有才是编号", () => {
+  const renamed = { ...leavers, measures: [{ ...leavers.measures[0]!, title: "上年离职人数" }] };
+  const payload = card({
+    reading: cardOf(
+      use("hc", "hc", headcount, { key: "hc" }),
+      use("last", "leavers", renamed, { key: "last", title: "离职人数" }),
+    ),
   });
-  assert.equal(metricTitle({ unit_id: "rate" }, read("rate", "比率")), "离职率");
-  assert.equal(
-    metricTitle({ unit_id: "rate", as: "last" }, read("last", "上年离职率")),
-    "上年离职率",
-  );
+  const catalog = [{ id: "hc", title: "期末在职人数" }];
+  assert.equal(metricTitle({ unit_id: "hc" }, payload, catalog), "期末在职人数");
+  assert.equal(metricTitle({ unit_id: "hc" }, payload), "在职人数");
+  assert.equal(metricTitle({ unit_id: "leavers", as: "last" }, payload), "上年离职人数");
+  assert.equal(metricTitle({ unit_id: "leavers" }, payload), "离职人数");
+  assert.equal(metricTitle({ unit_id: "rate" }, payload), "rate");
 });
 
 test("组织范围标签：未限定、单个组织或部门写名称，其余报数，多层子句写成交集", () => {

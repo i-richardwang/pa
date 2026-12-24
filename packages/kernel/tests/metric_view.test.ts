@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
-import { composeView } from "../src/engine/view.ts";
+import { columnSource, composeView } from "../src/engine/view.ts";
 import { certify, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
 import { defineCatalog } from "../src/engine/catalog.ts";
+import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
 import { executeUnit, type ExecuteInput } from "../src/engine/executor.ts";
 import { extractPolicy } from "../src/engine/policy.ts";
 import { logicDigest } from "../src/engine/digest.ts";
 import { parseUnit, type AnalysisUnit } from "../src/engine/ir.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
+import { cardCalls, columnDefinition, regroupable } from "../src/protocol/card.ts";
 import {
   DefinitionSchema,
   formatGovernanceGate,
@@ -19,7 +21,7 @@ import {
   termText,
   type Definition,
 } from "../src/protocol/reading.ts";
-import { ViewSpecSchema, type ViewSpec } from "../src/protocol/view_spec.ts";
+import { openingView, ViewSpecSchema, type ViewSpec } from "../src/protocol/view_spec.ts";
 import { buildFixture, plain, retention18mUnit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
@@ -119,8 +121,9 @@ async function run(unit: AnalysisUnit, opts: Partial<ExecuteInput> = {}) {
   const result = await executeUnit({ ...ctx, unit, ...opts });
   if (!result.ok) assert.fail(JSON.stringify(result.diagnostics));
   DefinitionSchema.parse(result.result.reading);
-  RunFactsSchema.parse(result.result.run_facts);
-  return result.result;
+  const run_facts = projectRunFacts(result.result, censorScopes(result.result.checked)).run_facts;
+  RunFactsSchema.parse(run_facts);
+  return { ...result.result, run_facts };
 }
 /** The formula of the measure `key`, with what it refers to by key. */
 function formulaOf({ measures, figures, uses }: Definition, key: string) {
@@ -166,7 +169,11 @@ test("metric metadata survives lifecycle operations and only the output contract
 
 test("a lone metric keeps every measure, drill lineage, derived diff and trust precedence", async () => {
   const single = compose([population], { group_by: [] });
-  assert.equal(single.metric?.unit, total);
+  assert.deepEqual(
+    single.parts.map((part) => part.unit),
+    [total],
+  );
+  assert.equal(single.primary_measure, "people");
   assert.equal(single.unit.id, single.view_spec.id);
   const direct = await run(single.unit, single);
   const out = direct.checked.output.type;
@@ -192,12 +199,15 @@ test("a lone metric keeps every measure, drill lineage, derived diff and trust p
     }),
   );
   const d = compose([{ unit_id: derived.id }]);
-  assert.equal(d.metric?.unit, derived);
+  assert.equal(d.parts[0]?.unit, derived);
   assert.equal(d.trust_badge, "derived");
   assert.equal(single.diffs, undefined);
   const [change, ...others] = d.diffs!;
   assert.deepEqual(others, []);
-  assert.deepEqual([change!.use_id, change!.unit_id, change!.title], ["m_0", "subset", "局部人数"]);
+  assert.deepEqual(
+    [change!.use_id, change!.unit_id, change!.title],
+    ["people", "subset", "局部人数"],
+  );
   const { equivalence, changes, steps, metadata } = change!.diff;
   assert.equal(equivalence, "calculation");
   assert.deepEqual(
@@ -209,12 +219,14 @@ test("a lone metric keeps every measure, drill lineage, derived diff and trust p
     ["counted", "scope"],
   );
   assert.deepEqual(metadata, [{ field: "title", before: "在册人数", after: "局部人数" }]);
-  const mixed = compose([answers, { unit_id: derived.id }]);
+  const mixed = compose([answers, { unit_id: derived.id, as: "size" }]);
   assert.equal(mixed.trust_badge, "derived");
-  assert.deepEqual(mixed.diffs, [{ ...change, use_id: "m_1" }]);
-  // A name a change reaches is found in the view's own definition under the step of its metric.
-  const called = mixed.reading.uses[`m_1.${changes[0]!.affects[0]!.measure}`]!;
-  assert.deepEqual([called.unit_id, called.site.step], ["subset", "m_1"]);
+  assert.deepEqual(mixed.diffs, [{ ...change, use_id: "size" }]);
+  // A name a change reaches is found in the definition of the column its metric yields.
+  const called = mixed.reading.uses.size!;
+  assert.deepEqual([called.unit_id, called.measure_key], ["subset", "people"]);
+  assert.equal(columnDefinition(mixed, "size")?.diff, mixed.diffs![0]!.diff);
+  assert.equal(columnDefinition(mixed, "responses")?.diff, undefined);
   assert.ok(called.reading.figures[changes[0]!.affects[1]!.figure!]);
   const draft = registry.register({ ...total, id: "explore", status: "draft", space: "personal" });
   assert.equal(compose([{ unit_id: draft.id }, answers]).trust_badge, "draft");
@@ -254,15 +266,15 @@ test("mixed attribution, primary projection, prototype-safe aliases and survey s
   assert.deepEqual(
     reading.measures.map((m) => [m.key, formulaOf(reading, m.key)]),
     [
-      ["responses", "m_0.responses"],
-      ["constructor", "m_1.people"],
+      ["responses", "responses"],
+      ["constructor", "constructor"],
     ],
   );
   assert.deepEqual(
-    Object.values(reading.uses).map((u) => [u.key, u.site.step, u.reading.org_context]),
+    Object.values(reading.uses).map((u) => [u.key, u.measure_key, u.reading.org_context]),
     [
-      ["m_0.responses", "m_0", "问卷组织"],
-      ["m_1.people", "m_1", "月末快照组织"],
+      ["responses", "responses", "问卷组织"],
+      ["constructor", "people", "月末快照组织"],
     ],
   );
   assert.deepEqual(
@@ -273,6 +285,160 @@ test("mixed attribution, primary projection, prototype-safe aliases and survey s
   assert.equal(run_facts.watermarks.length, 2);
   assert.ok(!DefinitionSchema.safeParse({ ...reading, extra: 1 }).success);
   assert.ok(!RunFactsSchema.safeParse({ ...run_facts, extra: 1 }).success);
+});
+
+test("a column leads back to its metric's own definition, however the view calls it", () => {
+  const own = compose([population]).reading.uses.people!.reading;
+  for (const [metrics, options, key] of [
+    [[{ ...population, as: "size" }], {}, "size"],
+    [[{ ...population, measures: "primary" }], {}, "people"],
+    [[answers, population], {}, "people"],
+    [[answers, { ...population, as: "size" }], {}, "size"],
+    [[population], { filters: [slice], limit: 1 }, "people"],
+  ] as [ViewSpec["metrics"], Partial<ViewSpec>, string][]) {
+    const view = compose(metrics, options);
+    const column = columnDefinition(view, key)!;
+    assert.deepEqual(column.reading, own);
+    assert.deepEqual(
+      [column.unit_id, column.version, column.title, column.status, column.measure_key],
+      [total.id, "1", "在册人数", "certified", "people"],
+    );
+    assert.equal(columnSource(view, key)?.unit, total);
+    assert.equal(regroupable(view), true);
+  }
+  // Every measure of one call comes from that call, and is told by its own key.
+  const all = compose([answers, { ...population, measures: "all" }]);
+  assert.deepEqual(
+    cardCalls(all).map((use) => use.key),
+    ["responses", "people"],
+  );
+  assert.equal(columnDefinition(all, "extra")?.measure_key, "extra");
+  assert.deepEqual(
+    [columnSource(all, "extra")?.index, columnSource(all, "extra")?.measure],
+    [1, "extra"],
+  );
+  assert.equal(columnDefinition(all, "org_name"), undefined);
+  assert.equal(columnSource(all, "toString"), undefined);
+});
+
+test("calls of one metric are told apart by the arguments that differ, and keep them when moved", async () => {
+  const promoted = registry.register(
+    compileHybridUnit({
+      id: "promoted_in",
+      title: "当年晋升人数",
+      primary_measure: "promoted",
+      status: "certified",
+      space: "certified",
+      params: [
+        { name: "dims", type: "dimensions", title: "分组", default: ["org_name"] },
+        { name: "promo_year", type: "year", title: "晋升年份", default: 2024 },
+      ],
+      steps: [
+        { id: "events", op: "scan", source: "promotions", time: "all_history" },
+        {
+          id: "of_year",
+          op: "filter",
+          from: "events",
+          where: "YEAR(promotion_date) = param(promo_year)",
+        },
+        {
+          id: "counted",
+          op: "aggregate",
+          from: "of_year",
+          by: ["param(dims)"],
+          measures: {
+            promoted: { op: "count_distinct", column: "employee_id", title: "晋升人数" },
+          },
+        },
+      ],
+    }),
+  );
+  const cohort = (promo_year: number) => ({
+    unit_id: promoted.id,
+    as: `y${promo_year}`,
+    params: { promo_year },
+  });
+  const orders = [
+    [cohort(2024), cohort(2025)],
+    [cohort(2025), cohort(2024)],
+  ];
+  for (const metrics of orders) {
+    const view = compose(metrics);
+    const { columns } = await run(view.unit, view);
+    for (const year of [2024, 2025]) {
+      const title = `晋升人数（晋升年份 ${year}）`;
+      assert.equal(columns.find((c) => c.key === `y${year}`)?.title, title);
+      assert.equal(view.reading.measures.find((m) => m.key === `y${year}`)?.title, title);
+      assert.deepEqual(columnDefinition(view, `y${year}`)?.bound_args.promo_year, {
+        title: "晋升年份",
+        type: "year",
+        value: year,
+      });
+    }
+  }
+  // The definition speaks of the parameter; only its call says which year.
+  const [a, b] = [2024, 2025].map(
+    (year) => columnDefinition(compose(orders[0]!), `y${year}`)!.reading,
+  );
+  assert.deepEqual(a, b);
+});
+
+test("a view regroups only when every metric in it does", () => {
+  const fixed = registry.register(
+    compileHybridUnit({
+      id: "fixed_org",
+      title: "固定分组",
+      primary_measure: "heads",
+      steps: [
+        scan,
+        {
+          id: "a",
+          op: "aggregate",
+          from: "raw",
+          by: ["org_name"],
+          measures: { heads: { op: "count" } },
+        },
+      ],
+    }),
+  );
+  assert.equal(regroupable(compose([population, answers])), true);
+  const pinned = { unit_id: fixed.id };
+  assert.equal(regroupable(compose([pinned])), false);
+  assert.equal(compose([pinned], { group_by: ["org_name"] }).view_spec.group_by, undefined);
+  for (const metrics of [
+    [population, pinned],
+    [pinned, population],
+  ]) {
+    const mixture = compose(metrics);
+    assert.equal(regroupable(mixture), false);
+    assert.deepEqual(mixture.view_spec.group_by, ["org_name"]);
+  }
+});
+
+test("fixed metric keys keep their declared order after a matching grouping is submitted", () => {
+  const fixed = registry.register(
+    compileHybridUnit({
+      id: "fixed_org_job",
+      title: "按组织和职级统计人数",
+      steps: [
+        scan,
+        {
+          id: "a",
+          op: "aggregate",
+          from: "raw",
+          by: ["org_name", "job_level"],
+          measures: { heads: { op: "count" } },
+        },
+      ],
+    }),
+  );
+  const view = compose([{ unit_id: fixed.id }], { group_by: ["job_level", "org_name"] });
+  assert.equal(view.view_spec.group_by, undefined);
+  assert.deepEqual(
+    view.columns.map((c) => c.key),
+    ["org_name", "job_level", "heads"],
+  );
+  assert.deepEqual(compose(view.view_spec.metrics).unit, view.unit);
 });
 
 test("unsupported, restricted and closed-domain filters fail closed for every reference", () => {
@@ -325,10 +491,9 @@ test("filtered nested shares preserve the global denominator and the readings of
   const value = plain(result.rows)[0]!.percentage;
   assert.equal(value, plain(baseline.rows).find((row) => row.org_name === "Org A")!.pct);
   assert.ok(Number(value) > 0 && Number(value) < 100);
-  const percentage = result.reading.uses["m_0.pct"];
-  assert.equal(percentage?.unit_id, outer.id);
-  assert.equal(formulaOf(result.reading, "percentage"), "m_0.pct");
-  for (const reading of [percentage.reading, baseline.reading]) {
+  const { percentage } = result.reading.uses;
+  assert.deepEqual([percentage?.unit_id, percentage?.measure_key], [outer.id, "pct"]);
+  for (const reading of [percentage!.reading, baseline.reading]) {
     assert.equal(formulaOf(reading, "pct"), "ratio.share × 100");
     const { title, reading: shared } = reading.uses["ratio.share"]!;
     assert.equal(title, "人数占比");
@@ -407,6 +572,53 @@ test("a metric called without its dimensions reads as one overall figure", async
   });
 });
 
+test("a nested metric excludes immature rows only from the measures that used those rows", async () => {
+  const local = new UnitRegistry();
+  local.register(total);
+  const guarded = local.register(retention18mUnit());
+  const mixed = local.register(
+    compileHybridUnit({
+      id: "mixed_cohorts",
+      title: "人员与晋升",
+      steps: [
+        { ...call, id: "staff", args: { dims: [] } },
+        { op: "call", id: "promoted", unit_id: guarded.id, args: {} },
+        {
+          op: "left_join",
+          id: "aligned",
+          left: "staff",
+          right: "promoted",
+          on: [],
+          org_attribution: { mode: "left" },
+        },
+        {
+          op: "derive",
+          id: "calculated",
+          from: "aligned",
+          cols: { not_retained: "cohort - retained" },
+        },
+        {
+          op: "select",
+          id: "out",
+          from: "calculated",
+          cols: ["people", "retained as promoted_people", "not_retained"],
+        },
+      ],
+    }),
+  );
+  const view = composeView({
+    registry: local,
+    catalog: fx.catalog,
+    view: { id: "summary", title: "人员概览", space: "personal", metrics: [{ unit_id: mixed.id }] },
+  });
+  const result = await run(view.unit, { ...view, registry: local });
+  const gates = result.run_facts.gates.filter((g) => g.kind === "censored");
+  assert.deepEqual(
+    gates.map((g) => g.columns),
+    [["promoted_people", "not_retained"]],
+  );
+});
+
 test("a run reports only the protections that took effect, and a reading the rules in force", async () => {
   const result = await run(retention18mUnit());
   assert.deepEqual(
@@ -416,14 +628,19 @@ test("a run reports only the protections that took effect, and a reading the rul
   const censored = ({ run_facts }: typeof result) =>
     run_facts.gates.filter((gate) => gate.kind === "censored").map(formatGovernanceGate);
   assert.ok(result.meta.censored_counts.some((c) => c.count));
-  assert.match(censored(result).join(), /^未满 18 个月观察期的样本已自动排除（\d+ 条）$/);
+  assert.match(
+    censored(result).join(),
+    /^晋升后 18 个月保留率 · 未满 18 个月观察期的样本已自动排除（\d+ 条）$/,
+  );
   // Several observation points are each accounted for.
   const series = await run(retention18mUnit(), {
     clock: { kind: "series", points: ["2026-10", "2026-11"] },
   });
   const [october, november] = series.meta.censored_counts.map((c) => c.count);
   const counts = `2026年10月 ${october} 条、2026年11月 ${november} 条`;
-  assert.deepEqual(censored(series), [`未满 18 个月观察期的样本已自动排除（${counts}）`]);
+  assert.deepEqual(censored(series), [
+    `晋升后 18 个月保留率 · 未满 18 个月观察期的样本已自动排除（${counts}）`,
+  ]);
   const catalog = structuredClone(fx.catalog);
   const source = catalog.sources.staff_snapshot!;
   source.columns.employee_type!.title = "是否属于常规范围";
@@ -461,8 +678,8 @@ test("four references share one scan and denominator, with exact cell agreement"
   }
   const uses = Object.values(result.reading.uses);
   assert.deepEqual(
-    uses.map((u) => [u.site.step, u.unit_id]),
-    metrics.map((m, i) => [`m_${i}`, m.unit_id]),
+    uses.map((u) => [u.key, u.site.step, u.unit_id]),
+    metrics.map((m) => [m.as, m.as, m.unit_id]),
   );
   assert.equal(new Set(result.reading.measures.map((m) => m.formula.fp)).size, 1);
   assert.deepEqual(labelsOf(uses[0]!.reading), {
@@ -746,7 +963,11 @@ test("single-metric Top N preserves certification, drill lineage and the metric'
     result.columns.map((c) => c.key),
     direct.columns.map((c) => c.key),
   );
-  assert.deepEqual(result.reading, direct.reading);
+  for (const [i, { key }] of result.reading.measures.entries()) {
+    const { reading } = columnDefinition(result, key)!;
+    assert.equal(reading.fp, direct.reading.fp);
+    assert.deepEqual(reading.measures, [direct.reading.measures[i]]);
+  }
   const filtered = compose([population], { filters: [slice], sort: [...sort] });
   assert.deepEqual(
     (await run(filtered.unit, filtered)).columns.map((c) => c.key),
@@ -754,9 +975,10 @@ test("single-metric Top N preserves certification, drill lineage and the metric'
   );
 
   const nested = compose([{ unit_id: outer.id }], { limit: 1 });
-  const { uses } = (await run(nested.unit, nested)).reading;
+  const { pct } = (await run(nested.unit, nested)).reading.uses;
+  assert.equal(pct?.unit_id, outer.id);
   assert.deepEqual(
-    Object.values(uses).map((u) => [u.key, u.unit_id]),
+    Object.values(pct!.reading.uses).map((u) => [u.key, u.unit_id]),
     [["ratio.share", share.id]],
   );
 });
@@ -865,7 +1087,7 @@ test("primary titles and fixed dimensions agree across direct and wrapped views"
   assert.deepEqual(projection.columns.at(-1), { column: "people" });
   const refs = [{ unit_id: fixed.id }];
   const plain = compose(refs, { group_by: ["org_name"] });
-  assert.equal(plain.metric?.unit, fixed);
+  assert.equal(plain.parts[0]?.unit, fixed);
   for (const view of [plain, compose(refs, { limit: 1 }), compose(refs, { filters: [slice] })]) {
     const result = await run(view.unit, { params: view.params });
     assert.equal(result.columns.find((c) => c.key === "people")?.title, fixed.title);
@@ -887,7 +1109,15 @@ test("an unknown presentation hint is dropped instead of failing the view", () =
     title: "概览",
     space: "personal",
     metrics: [population],
-    presentation: { default_view: "table", sort_by: "people", sort_dir: "desc" },
+    presentation: { default_view: "table", measure: "people", sort_by: "people", sort_dir: "desc" },
   });
-  assert.deepEqual(view.presentation, { default_view: "table" });
+  assert.deepEqual(view.presentation, { default_view: "table", measure: "people" });
+});
+
+test("a view opens as it says, in a drawing where it only names a measure, else as its result asks", () => {
+  assert.equal(openingView(), undefined);
+  assert.equal(openingView({ default_view: "auto" }), undefined);
+  assert.equal(openingView({ measure: "people" }), "chart");
+  assert.equal(openingView({ default_view: "auto", measure: "people" }), "chart");
+  assert.equal(openingView({ default_view: "table", measure: "people" }), "table");
 });

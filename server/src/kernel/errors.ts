@@ -108,12 +108,25 @@ function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic
   }));
 }
 
-function diagnosticsDisposition(diagnostics: KernelDiagnostic[]): DiagnosticDisposition {
-  return diagnostics.some(
-    (d) => (d.disposition ?? defaultDisposition(d.code)) === "stop_and_explain",
-  )
-    ? "stop_and_explain"
-    : "retry_with_fix";
+const guidance = {
+  stop_and_explain: {
+    next_action: STOP_ACTION,
+    message: "请求触发权限或治理边界限制，无法按当前范围继续执行",
+  },
+  ask_user: {
+    next_action: "请按 diagnostics[].suggestion 说明可选项，等用户选择再继续。不要替用户决定。",
+    message: "这次调整会改变分析含义，需要用户选择",
+  },
+  retry_with_fix: {
+    next_action: RETRY_ACTION,
+    message: "分析单元未通过内核校验，可按 diagnostics[].suggestion 修正后继续推进",
+  },
+} satisfies Record<DiagnosticDisposition, { next_action: string; message: string }>;
+
+function diagnosticsDisposition(normalized: KernelDiagnostic[]): DiagnosticDisposition {
+  if (normalized.some((d) => d.disposition === "stop_and_explain")) return "stop_and_explain";
+  if (normalized.some((d) => d.disposition === "ask_user")) return "ask_user";
+  return "retry_with_fix";
 }
 
 export function describeDiagnosticsFailure(diagnostics: KernelDiagnostic[]): DescribedKernelError {
@@ -122,11 +135,7 @@ export function describeDiagnosticsFailure(diagnostics: KernelDiagnostic[]): Des
   return {
     code: "KERNEL_DIAGNOSTICS",
     disposition,
-    next_action: disposition === "stop_and_explain" ? STOP_ACTION : RETRY_ACTION,
-    message:
-      disposition === "stop_and_explain"
-        ? "请求触发权限或治理边界限制，无法按当前范围继续执行"
-        : "分析单元未通过内核校验，可按 diagnostics[].suggestion 修正后继续推进",
+    ...guidance[disposition],
     diagnostics: normalized,
   };
 }
@@ -157,11 +166,9 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       code: error.code,
       disposition,
       next_action:
-        disposition === "stop_and_explain"
-          ? STOP_ACTION
-          : normalized?.length
-            ? RETRY_ACTION
-            : (error.nextAction ?? "请按上述报错原因调整参数或重新运行后再继续。"),
+        disposition !== "retry_with_fix" || normalized?.length
+          ? guidance[disposition].next_action
+          : (error.nextAction ?? "请按上述报错原因调整参数或重新运行后再继续。"),
       message: error.message,
       ...(normalized && { diagnostics: normalized }),
     };

@@ -1,9 +1,9 @@
 import {
-  alignComparison,
   type AlignedComparison,
   clockRangeLabel,
+  canonical,
+  columnSource,
   diagnostic,
-  diffFrames,
   frameOfView,
   frameToViewSpec,
   KernelError,
@@ -21,10 +21,13 @@ import {
   type ComposedView,
   type CrystalBoxPayload,
   type QueryComparison,
+  type QueryFramePatch,
+  type ViewPresentation,
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
-import { rejectArchivedMetric, requireMetric, visibleSources } from "./discovery.ts";
+import { compareRuns, compareView } from "./card_projection.ts";
+import { rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import {
   type CardResult,
   type metricRefInput,
@@ -80,12 +83,75 @@ function parseFilter(f: z.infer<typeof queryFilterInput>) {
 
 const TITLE_METRICS = 2;
 
-function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
-  const named = metrics
-    .slice(0, TITLE_METRICS)
-    .map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id)
-    .join("、");
-  return metrics.length > TITLE_METRICS ? `${named} 等 ${metrics.length} 项` : named;
+function metricTitle(titles: string[], composed?: ComposedView) {
+  const names = new Set<string>();
+  const labels = new Map(composed?.reading.measures.map((m) => [m.key, m.title]));
+  for (const title of new Set(titles)) {
+    const calls = composed?.parts.filter((part) => part.unit.title === title) ?? [];
+    const variants = new Set(calls.map((part) => labels.get(part.id) ?? title));
+    if (variants.size > 1) for (const label of variants) names.add(label);
+    else names.add(title);
+  }
+  const named = [...names].slice(0, TITLE_METRICS).join("、");
+  return names.size > TITLE_METRICS ? `${named} 等 ${names.size} 项` : named;
+}
+
+/** An edit names a call by metric and alias. Without an exact match, only a unique call is implicit. */
+function metricRefs(input: Query, base?: ViewSpec) {
+  return input.metrics?.map(parseMetricRef).map((ref) => {
+    const matches = base?.metrics.filter((m) => m.unit_id === ref.unit_id) ?? [];
+    let previous = matches.find((m) => m.as === ref.as);
+    if (!previous && !ref.as) {
+      if (matches.length > 1)
+        throw new KernelError([
+          diagnostic(
+            "PARAM_INVALID",
+            "",
+            `「${ref.unit_id}」在视图中有多个别名（${matches.map((m) => m.as).join("、")}）`,
+            "请确认要保留哪一列，用 as 指定其别名。另加一列请使用新别名。",
+            "ask_user",
+          ),
+        ]);
+      previous = matches[0];
+    }
+    if (!previous) return ref;
+    return {
+      ...previous,
+      ...ref,
+      ...(ref.params && { params: { ...previous.params, ...ref.params } }),
+    };
+  });
+}
+
+/** Submitting the current defaults from a card must not pin them on a view that follows the metric. */
+function keepImplicitArguments(source: ComposedView, metrics: ViewSpec["metrics"]) {
+  for (const ref of metrics) {
+    if (!ref.params) continue;
+    const previous = source.parts.find(
+      ({ ref: m }) => m.unit_id === ref.unit_id && m.as === ref.as && m.version === ref.version,
+    );
+    if (!previous) continue;
+    const explicit = previous.ref.params;
+    for (const { name, type } of previous.unit.params) {
+      if (
+        type === "dimensions" ||
+        !Object.hasOwn(ref.params, name) ||
+        Object.hasOwn(explicit ?? {}, name)
+      )
+        continue;
+      if (canonical(ref.params[name]) === canonical(previous.checked.params[name]))
+        delete ref.params[name];
+    }
+    if (!explicit && !Object.keys(ref.params).length) delete ref.params;
+  }
+}
+
+function callSet(metrics: ViewSpec["metrics"]) {
+  return canonical(
+    metrics
+      .map(({ unit_id, as, measures, params = {} }) => canonical([unit_id, as, measures, params]))
+      .sort(),
+  );
 }
 
 export interface QueryOptions {
@@ -93,7 +159,9 @@ export interface QueryOptions {
   hostContext?: boolean;
   rerun?: boolean;
   title?: string;
+  /** Arguments for the metric that yields the column `measure`, or for the view's only one. */
   params?: Record<string, unknown>;
+  measure?: string;
   certifiedOnly?: boolean;
 }
 
@@ -117,20 +185,69 @@ export function resolveFixedClock(raw: unknown): ClockSpec {
   return parsed.clock;
 }
 
-// 分组省略时，排序仍可能引用首个指标的默认维度。
-function implicitGroupBy(ctx: RequestContext, first: ViewSpec["metrics"][number]) {
-  const unit = ctx.registry.resolve(first.unit_id, first.version);
-  return ViewSpecSchema.shape.group_by.parse(
-    unit?.params.find((p) => p.type === "dimensions")?.default,
-  );
+/** Refuses to draw a measure that is not among `measures`, the ones the result has. */
+export function requireFocus(
+  { measure }: ViewPresentation = {},
+  measures: readonly { key: string }[],
+) {
+  if (measure === undefined || measures.some((m) => m.key === measure)) return;
+  throw new KernelError([
+    diagnostic(
+      "PARAM_INVALID",
+      "",
+      `结果中没有可以画图的指标列「${measure}」`,
+      `presentation.measure 可填：${measures.map((m) => m.key).join("、") || "无"}`,
+    ),
+  ]);
+}
+
+/**
+ * What a query's `params` set on `metrics`: arguments of the metric that yields the column
+ * `measure` of `base`, or of the only one. A lone metric's dimensions argument is the grouping of
+ * the whole view.
+ */
+function argumentsOf(
+  ctx: RequestContext,
+  metrics: ViewSpec["metrics"],
+  base: ComposedView | undefined,
+  { params = {}, measure }: QueryOptions,
+): Pick<QueryFramePatch, "args" | "group_by"> {
+  const passed = (metric: number, values: Record<string, unknown>) =>
+    Object.keys(values).length ? { args: { metric, values } } : {};
+  if (measure !== undefined) {
+    const source = base && columnSource(base, measure);
+    const index =
+      source &&
+      metrics.findIndex((ref) => ref.unit_id === source.ref.unit_id && ref.as === source.ref.as);
+    if (index === undefined || index < 0)
+      invalid(`结果中没有指标列「${measure}」，无法为它设置参数`);
+    if (metrics.length > 1) return passed(index, params);
+  }
+  const [ref, ...others] = metrics;
+  if (others.length && Object.keys(params).length)
+    invalid("视图含多个指标，请用 measure 指明 params 属于哪个指标列");
+  const unit = ctx.registry.resolve(ref!.unit_id, ref!.version);
+  const dimension = unit?.params.find((p) => p.type === "dimensions")?.name;
+  if (dimension === undefined || !Object.hasOwn(params, dimension)) return passed(0, params);
+  const { [dimension]: raw, ...values } = params;
+  const grouping = ViewSpecSchema.shape.group_by.safeParse(unwrapJsonInput(raw, dimension));
+  if (!grouping.success) invalid("分组维度不合法");
+  return { ...passed(0, values), group_by: grouping.data };
 }
 
 /** The view a query asks for: `base` under the query's edits, before anything composes it. */
-function queryView(ctx: RequestContext, input: Query, base?: ViewSpec, options: QueryOptions = {}) {
+function queryView(
+  ctx: RequestContext,
+  input: Query,
+  source?: ComposedView,
+  options: QueryOptions = {},
+) {
+  const base = source?.view_spec;
   const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
-  const metrics = input.metrics?.map(parseMetricRef);
+  const metrics =
+    input.recipe && ctx.recipe ? [{ unit_id: ctx.recipe.id }] : metricRefs(input, base);
   const refs = metrics ?? previous?.metrics;
   for (const ref of refs ?? []) rejectArchivedMetric(ctx, ref.unit_id);
   const first = refs?.[0];
@@ -139,84 +256,71 @@ function queryView(ctx: RequestContext, input: Query, base?: ViewSpec, options: 
     throw new KernelError([
       diagnostic("REFERENCE_UNKNOWN", "", "官方指标不存在", "请从当前工作区选择官方指标"),
     ]);
-  const dimension = unit?.params.find((p) => p.type === "dimensions");
-  const edits = { ...options.params };
-  if (
-    refs?.length === 1 &&
-    dimension &&
-    dimension.name !== "group_by" &&
-    Object.hasOwn(edits, dimension.name)
-  ) {
-    edits.group_by = edits[dimension.name];
-    delete edits[dimension.name];
-  }
-  const implicit =
-    previous && !previous.group_by && (input.group_by || edits.group_by !== undefined)
-      ? implicitGroupBy(ctx, previous.metrics[0]!)
-      : undefined;
-  const frame = transformFrame(
-    previous,
-    {
-      metrics,
-      param_edits: edits,
-      group_by: input.group_by,
-      filters: input.filters?.map(parseFilter),
-      sort: sort?.map((s) =>
-        typeof s === "string"
-          ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
-          : s,
-      ),
-      limit: input.limit,
-      org_scope: input.org_scope,
-      clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
-    },
-    implicit,
-  );
-  const modified = [
-    options.title,
-    options.params,
-    input.group_by,
-    input.filters,
-    input.sort,
-    input.limit,
-    input.clock,
-    input.org_scope,
-  ].some((value) => value !== undefined);
-  const view = frameToViewSpec(
-    frame,
-    base && !input.metrics
-      ? {
-          id: base.id,
-          title: options.title ?? base.title,
-          domain: base.domain,
-          description: base.description,
-          presentation: base.presentation,
-          space: modified ? "personal" : base.space,
-        }
-      : { id: newViewId(), title: options.title ?? metricTitle(ctx, frame.metrics) },
-  );
-  return { view, parsed };
+  const asked = refs && argumentsOf(ctx, refs, source, options);
+  const group_by = input.group_by ?? asked?.group_by;
+  const frame = transformFrame(previous, {
+    metrics,
+    args: asked?.args,
+    group_by,
+    filters: input.filters?.map(parseFilter),
+    sort: sort?.map((s) =>
+      typeof s === "string"
+        ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
+        : s,
+    ),
+    limit: input.limit,
+    org_scope: input.org_scope,
+    clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
+  });
+  if (source) keepImplicitArguments(source, frame.metrics);
+  const same = base && callSet(base.metrics) === callSet(frame.metrics);
+  const presentation = input.presentation ?? base?.presentation;
+  const title = options.title ?? (same ? base.title : undefined);
+  const view = frameToViewSpec(frame, {
+    id: same ? base.id : newViewId(),
+    title: title ?? unit?.title ?? frame.metrics[0]!.unit_id,
+    domain: same ? base.domain : undefined,
+    description: same ? base.description : undefined,
+    presentation,
+    space: base?.space,
+  });
+  const inherit = source && {
+    source: source.view_spec,
+    sort: input.sort === undefined ? source.reading : undefined,
+    focus: input.presentation === undefined ? source.reading : undefined,
+  };
+  return { view, parsed, inherit, named: title !== undefined };
 }
 
-function composeQueryView(ctx: RequestContext, { view, parsed }: ReturnType<typeof queryView>) {
-  if (parsed.kind === "clock") return prepareView(ctx, view, parsed.clock);
-  const probe = prepareView(ctx, view, { kind: "latest" });
-  return prepareView(
-    ctx,
-    view,
-    resolveArtifactClock(
-      { mode: "relative", spec: parsed },
-      probe.unit,
-      ctx.registry,
-      ctx.pkg.manifest,
-    ),
-  );
+function composeQueryView(
+  ctx: RequestContext,
+  { view, parsed, inherit, named }: ReturnType<typeof queryView>,
+) {
+  const clock =
+    parsed.kind === "clock"
+      ? parsed.clock
+      : resolveArtifactClock(
+          { mode: "relative", spec: parsed },
+          prepareView(ctx, view, { kind: "latest" }, { inherit }).unit,
+          ctx.registry,
+          ctx.pkg.manifest,
+        );
+  const composed = prepareView(ctx, view, clock, { inherit });
+  if (!named && composed.parts.length > 1) {
+    const title = metricTitle(
+      composed.parts.map(({ unit }) => unit.title),
+      composed,
+    );
+    composed.view_spec.title = title;
+    composed.unit.title = title;
+  }
+  return composed;
 }
 
 function prepareQueryView(
   ctx: RequestContext,
   input: Query,
-  base?: ViewSpec,
+  base?: ComposedView,
   options?: QueryOptions,
 ): ComposedView {
   return composeQueryView(ctx, queryView(ctx, input, base, options));
@@ -227,13 +331,15 @@ function prepareAskedView(
   { asked }: Pick<QueryRuntime, "asked">,
   ctx: RequestContext,
   input: Query,
-  base?: ViewSpec,
+  base?: ComposedView,
   options?: QueryOptions,
 ): ComposedView {
   const query = queryView(ctx, input, base, options);
   const { view, parsed } = query;
   asked(ctx, parsed.kind === "clock" ? { ...view, clock: parsed.clock } : view);
-  return composeQueryView(ctx, query);
+  const composed = composeQueryView(ctx, query);
+  requireFocus(input.presentation, composed.reading.measures);
+  return composed;
 }
 
 /** `view` with every derived metric replaced by the official one it was derived from. */
@@ -243,22 +349,30 @@ export function baselineView(ctx: RequestContext, view: ViewSpec): ViewSpec {
     if (unit?.status !== "derived" || !unit.lineage) return ref;
     const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
     if (parent.status !== "certified") invalid("这个指标没有可以对比的官方指标");
-    const params = Object.fromEntries(
-      Object.entries(ref.params ?? {}).filter(([k]) => parent.params.some((p) => p.name === k)),
-    );
-    return { ...ref, unit_id: parent.id, version: parent.version, params };
+    const { params = {}, ...call } = ref;
+    const shared = Object.entries(params).filter(([k]) => parent.params.some((p) => p.name === k));
+    return {
+      ...call,
+      unit_id: parent.id,
+      version: parent.version,
+      ...(shared.length && { params: Object.fromEntries(shared) }),
+    };
   });
   if (metrics.every((ref, i) => ref === view.metrics[i])) invalid("baseline 需要至少一个派生指标");
-  return frameToViewSpec(transformFrame(frameOfView(view), { metrics, limit: null }), {
+  return frameToViewSpec(transformFrame(frameOfView(view), { metrics, sort: [], limit: null }), {
     id: newViewId(),
-    title: metricTitle(ctx, metrics),
+    title: metricTitle(
+      metrics.map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id),
+    ),
   });
 }
 
 export type QueryResult = CardResult & { comparison?: QueryComparison; context?: CardHostContext };
 
 /** The `compare_to` that compares an edited card the way `comparison` compared its source. */
-export function replayedComparison(comparison?: QueryComparison): Query["compare_to"] {
+export function replayedComparison(
+  comparison?: Pick<QueryComparison, "kind" | "slice">,
+): Query["compare_to"] {
   if (comparison?.kind === "yoy" || comparison?.kind === "mom" || comparison?.kind === "baseline")
     return comparison.kind;
   if (comparison?.kind !== "peer" || !comparison.slice) return undefined;
@@ -275,24 +389,11 @@ type EvaluatedQuery =
     }
   | Extract<CardResult, { ok: false }>;
 
-function orgLabel(scope: ViewSpec["org_scope"], departments: Map<string, string>) {
-  return (
-    (scope ?? [])
-      .map(
-        (s) =>
-          [
-            ...(s.organizations ?? []),
-            ...(s.department_ids ?? []).map((id) => departments.get(id) ?? id),
-          ].join("、") || "空范围",
-      )
-      .join(" ∩ ") || "全部授权组织"
-  );
-}
 /** What one caller's query runs on; every member acts for that caller. */
 export interface QueryRuntime {
   orgDirectory: () => ReturnType<PublicationManager["getOrgDirectory"]>;
   /** The context and base view the query starts from, on pinned or latest logic and data. */
-  resolve: (latest: boolean) => Promise<{ ctx: RequestContext; view?: ViewSpec }>;
+  resolve: (latest: boolean) => Promise<{ ctx: RequestContext; view?: ComposedView }>;
   /** Told the view the caller asked for, before anything decides whether it may run. */
   asked: (ctx: RequestContext, view: ViewSpec) => void;
   /** Runs a composed view as an immutable run; an equal run of the caller is returned as is. */
@@ -321,22 +422,15 @@ export async function comparePeriod(
   const reference = await ran(
     runtime,
     ctx,
-    prepareQueryView(
+    prepareView(
       ctx,
-      {
-        limit: null,
-        clock: shiftComparisonClock(payload.meta.clock_points, kind, payload.clock),
-      },
-      payload.view_spec,
+      { ...payload.view_spec, space: "personal", limit: undefined },
+      shiftComparisonClock(payload.meta.clock_points, kind, payload.clock),
     ),
   );
   return {
     reference,
-    comparison: alignComparison(payload, reference, {
-      kind,
-      current_label: clockRangeLabel(payload.meta.clock_points) || payload.title,
-      reference_label: clockRangeLabel(reference.meta.clock_points) || reference.title,
-    }),
+    comparison: compareView(payload, reference, kind),
   };
 }
 
@@ -370,6 +464,7 @@ export function unavailablePeriod(
     formula: "current - reference",
     ...(reference && { reference_clock: reference }),
     reference_row_count: 0,
+    measure_pairs: [],
     deltas: [],
     suppressed_delta_count: 0,
   };
@@ -389,25 +484,17 @@ export async function comparePinnedToLatest(
   const pinned = await ran(
     runtime,
     saved.ctx,
-    prepareQueryView(saved.ctx, { limit: null }, target.view_spec),
+    prepareQueryView(saved.ctx, { limit: null }, target),
   );
   const live = await runtime.resolve(true);
   const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
-  const latest = await ran(
-    runtime,
-    live.ctx,
-    prepareQueryView(live.ctx, { ...input, clock }, live.view, options),
-  );
-  const diffs = versionChanges(saved.ctx, pinned.view_spec, latest.view_spec);
+  const head = prepareQueryView(live.ctx, { ...input, clock }, live.view, options);
+  const latest = await ran(runtime, live.ctx, head);
+  const diffs = versionChanges(saved.ctx, target, head);
   return {
     pinned,
     latest,
-    comparison: alignComparison(latest, pinned, {
-      kind: "latest",
-      current_label: "最新口径与数据",
-      reference_label: "锁定版本",
-      ...(diffs.length && { diffs }),
-    }),
+    comparison: compareView(latest, pinned, "latest", diffs),
   };
 }
 
@@ -431,63 +518,20 @@ export async function evaluateQuery(
   if (kind === "yoy" || kind === "mom")
     return { ok: true, payload, ...(await comparePeriod(runtime, ctx, payload, kind)) };
   let reference: CrystalBoxPayload;
-  let peerNames: ReturnType<typeof diffFrames>;
   const base = target.view_spec;
   if (kind === "baseline") {
     reference = await ran(runtime, ctx, prepareView(ctx, baselineView(ctx, base), payload.clock));
   } else if (typeof kind === "string") {
     reference = await runtime.reference(kind);
   } else {
-    const peerView = prepareQueryView(ctx, { ...kind, limit: null }, base);
-    const peer = peerView.view_spec;
+    const peerView = prepareQueryView(ctx, { ...kind, limit: null }, target);
     reference = await ran(runtime, ctx, peerView);
-    const hasDepartments = [base, peer].some((v) =>
-      v.org_scope?.some((clause) => clause.department_ids?.length),
-    );
-    const departments = hasDepartments ? (await orgDirectory()).departments : [];
-    const names = new Map(departments.map((d) => [d.department_id, d.department_name]));
-    const titles = new Map(
-      visibleSources(ctx).flatMap((s) => s.columns.map((c) => [c.name, c.title] as const)),
-    );
-    peerNames = diffFrames(
-      {
-        ...frameOfView(base),
-        org_label: orgLabel(base.org_scope, names),
-        clock_points: payload.meta.clock_points,
-      },
-      {
-        ...frameOfView(peer),
-        org_label: orgLabel(peer.org_scope, names),
-        clock_points: reference.meta.clock_points,
-      },
-      {
-        columnTitle: (key) => titles.get(key) ?? key,
-        metric: (ref) => ctx.registry.resolve(ref.unit_id, ref.version),
-      },
-    );
   }
-  const compareKind = typeof kind === "object" ? "peer" : kind === "baseline" ? kind : "run";
-  function label(side: CrystalBoxPayload, other: CrystalBoxPayload, isCurrent: boolean) {
-    if (compareKind === "baseline") return `${side.title}（${isCurrent ? "当前" : "官方指标"}）`;
-    if (side.title !== other.title) return side.title;
-    const clock = clockRangeLabel(side.meta.clock_points);
-    const qualifier =
-      clock !== clockRangeLabel(other.meta.clock_points) ? clock : isCurrent ? "当前" : "对照";
-    return `${side.title}（${qualifier}）`;
-  }
-  return {
-    ok: true,
-    payload,
-    reference,
-    comparison: {
-      ...alignComparison(payload, reference, {
-        kind: compareKind,
-        current_label: peerNames?.current_label ?? label(payload, reference, true),
-        reference_label: peerNames?.reference_label ?? label(reference, payload, false),
-        // What sets a derived card apart from its baseline is what the card itself reports.
-        ...(kind === "baseline" && payload.diffs && { diffs: payload.diffs }),
-      }),
-      ...(typeof kind === "object" && { slice: kind }),
-    },
-  };
+  const comparison =
+    kind === "baseline"
+      ? compareView(payload, reference, kind)
+      : typeof kind === "object"
+        ? await compareRuns(payload, reference, orgDirectory, "peer", kind)
+        : await compareRuns(payload, reference, orgDirectory, "run");
+  return { ok: true, payload, reference, comparison };
 }

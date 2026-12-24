@@ -340,7 +340,7 @@ describe("字典详情抽屉", () => {
       title: "离职人数",
     });
     const section = page.getByText("与原指标的差异").closest("section")!;
-    await click(rtl.within(section).getByRole("button", { name: /^配方改动/ }));
+    await click(rtl.within(section).getByRole("button", { name: /^定义改动/ }));
     expect(section.textContent).toContain("city = '上海'");
     expect(graph().queryByRole("button", { name: "在职人数" })).toBeNull();
     const origin = page.getByText(/^基于/);
@@ -349,14 +349,15 @@ describe("字典详情抽屉", () => {
     expect(heading()).toBe("在职人数");
   });
 
-  test("页面不列校验用例与技术步骤，计算定义按需展开", async () => {
+  test("页面不列校验用例，按需展开可核对的正式定义", async () => {
     const { page, click } = await openDetails(TURNOVER);
     const text = page.getByRole("dialog").textContent!;
     expect(text).not.toMatch(/校验用例|技术步骤/);
     expect(text).toContain("截至2026年11月");
     expect(document.querySelector("[data-step]")).toBeNull();
-    await click(page.getByRole("button", { name: "计算定义" }));
-    expect(document.querySelector("[data-step=base]")).toBeTruthy();
+    await click(page.getByRole("button", { name: /完整定义/ }));
+    expect(document.querySelector("[data-step=base]")?.textContent).toContain("op: scan");
+    expect(document.querySelector("pre[data-recipe]")?.textContent).toContain("id: turnover");
   });
 
   test("只有管理员能从官方指标的菜单查看认证记录，随语义包发布与没有留下记录的版本各自说明", async () => {

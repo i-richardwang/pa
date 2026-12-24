@@ -18,7 +18,7 @@ import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
 import { drillUnit } from "../view_edit.ts";
-import { ChartLegend } from "./ChartLegend.tsx";
+import { ChartLegend, type MeasureEntryRender } from "./ChartLegend.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
 import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
@@ -245,6 +245,7 @@ type ViewChartCanvasProps = {
   labelClickTitle?: string;
   /** Chooses which series are drawn; it stands at the end of the legend that names them. */
   seriesPicker?: ReactNode;
+  measureEntry?: MeasureEntryRender;
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
@@ -271,7 +272,13 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
         <EChartSurface {...props} />
       ) : (
         <>
-          <ChartLegend chart={rows} dark={dark} focused={focused} onFocus={setFocused} />
+          <ChartLegend
+            chart={rows}
+            dark={dark}
+            focused={focused}
+            onFocus={setFocused}
+            measureEntry={props.measureEntry}
+          />
           <RankRows {...props} chart={rows} focused={focused} />
         </>
       )}
@@ -286,6 +293,7 @@ function EChartSurface({
   dark,
   fill = false,
   seriesPicker,
+  measureEntry,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -437,6 +445,7 @@ function EChartSurface({
         focused={focused}
         onFocus={setLegendFocus}
         picker={seriesPicker}
+        measureEntry={measureEntry}
       />
       <div
         data-slot="chart-canvas"

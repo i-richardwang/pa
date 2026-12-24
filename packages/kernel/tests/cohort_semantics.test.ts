@@ -192,6 +192,10 @@ async function filtered(metric: AnalysisUnit, ...filters: ViewFilter[]) {
   return res.result;
 }
 
+/** The definition of the one metric behind a filtered view, as each of its columns has it. */
+const metricReading = ({ reading }: Awaited<ReturnType<typeof filtered>>) =>
+  Object.values(reading.uses)[0]!.reading;
+
 /** Which filters narrow the rows a result counts, and which only pick among its finished cells. */
 function filtersOf({ checked }: Awaited<ReturnType<typeof filtered>>) {
   const reading = buildDefinition(checked);
@@ -231,7 +235,7 @@ test("cohort filters follow attribution, keeping promotions visible to the outco
     [{ column: "band", op: "eq", value: "高级" }],
   );
   assert.deepEqual(
-    Object.values(r.reading.rows).map((rows) =>
+    Object.values(metricReading(r).rows).map((rows) =>
       rows.steps.map((s) => (s.r === "read" ? `${s.source_title} ${s.time_label}` : s.r)),
     ),
     [["入职记录 全历史", "match"], ["期末快照 观察月末"]],
@@ -629,11 +633,12 @@ test("survival lookup and window descriptions retain lineage, partition and orde
   ]);
   const r = await filtered(metric, { column: "band", op: "eq", value: "高级" });
   assert.equal(r.rows[0]?.kept?.value, 1);
-  const words = { labels: resolveLeafLabels(undefined, r.reading) };
-  const { where, rows } = r.reading.figures["counts.kept"]!;
+  const reading = metricReading(r);
+  const words = { labels: resolveLeafLabels(undefined, reading) };
+  const { where, rows } = reading.figures["counts.kept"]!;
   assert.equal(termText(where!, words), "期末等级 非空");
   assert.deepEqual(
-    r.reading.rows[rows]!.steps.map((step) => formatRowStep(step, words)),
+    reading.rows[rows]!.steps.map((step) => formatRowStep(step, words)),
     [
       "读取「入职记录」全历史",
       "逐行计算「按组织分组、按得分降序排列的序号」",
@@ -1005,8 +1010,9 @@ test("a renamed output dimension still filters its source column and titled loca
   assert.equal(r.rows.length, 1);
   assert.equal(r.rows[0]?.coverage?.value, 0.5);
   assert.deepEqual(filtersOf(r), { rows: ["组织 = B"], cells: [] });
-  const { measures, figures } = r.reading;
-  const labels = resolveLeafLabels(measures[0], r.reading);
+  const reading = metricReading(r);
+  const { measures, figures } = reading;
+  const labels = resolveLeafLabels(measures[0], reading);
   assert.equal(termText(measures[0]!.formula, { labels }), "已评估 ÷ 总量");
   assert.deepEqual(
     Object.values(figures).map((f) => aggregateText(f, { labels })),

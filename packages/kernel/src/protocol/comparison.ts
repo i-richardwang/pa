@@ -1,6 +1,19 @@
-import type { AlignedComparison, CrystalBoxPayload, QueryComparison } from "./card.ts";
+import {
+  columnDefinition,
+  comparisonPair,
+  observationExclusions,
+  type ColumnDefinition,
+  type AlignedComparison,
+  type CrystalBoxPayload,
+  type QueryComparison,
+  type QueryComparisonDelta,
+} from "./card.ts";
 import { periodText } from "./period.ts";
-import type { KernelRow, QuantityKind, Scalar } from "./types.ts";
+import { own, type KernelRow, type OutputColumn, type QuantityKind, type Scalar } from "./types.ts";
+import { columnTitles, sameMeasureSource } from "./reading.ts";
+import { describeFilter } from "./view_filter.ts";
+import { versionLabel } from "./view_spec.ts";
+
 export const QUANTITY_LABEL: Record<QuantityKind, string> = {
   stock: "存量",
   flow: "流量",
@@ -26,6 +39,231 @@ const measures = (p: CrystalBoxPayload) =>
   p.columns.filter((c) => c.role === "measure" && c.scalar === "number");
 const dimensions = (p: CrystalBoxPayload) =>
   p.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+
+/** A title may need its arguments only when read beside a namesake on the other side. */
+export function currentColumns({
+  columns,
+  comparison,
+}: Pick<CrystalBoxPayload, "columns" | "comparison">): OutputColumn[] {
+  if (!comparison) return columns;
+  return columns.map((column) => {
+    const title = comparisonPair(comparison, column.key)?.current.title;
+    return title && title !== column.title ? { ...column, title } : column;
+  });
+}
+
+export function clockRangeLabel(points: readonly string[]): string {
+  if (!points.length) return "";
+  return points.length === 1 ? points[0]! : `${points[0]}..${points.at(-1)}`;
+}
+
+type MeasurePair = { m: OutputColumn; other: OutputColumn };
+
+/** A fact stays on the reference, restricted to the columns participating in this comparison. */
+function pairedExclusions(reference: CrystalBoxPayload, pairs: MeasurePair[]) {
+  const paired = new Set(pairs.map(({ other }) => other.key));
+  return observationExclusions(reference).flatMap((gate) => {
+    const { columns, selection = [], ...fact } = gate;
+    if (!columns.length && !selection.length) return [gate];
+    const values = columns.filter((k) => paired.has(k));
+    const rows = selection.filter((k) => paired.has(k));
+    if (!values.length && !rows.length) return [];
+    return [{ ...fact, columns: values, ...(rows.length && { selection: rows }) }];
+  });
+}
+
+export function queryOrderSummary(
+  { sort, limit }: Pick<CrystalBoxPayload["view_spec"], "sort" | "limit">,
+  title: (column: string) => string,
+) {
+  const order = sort
+    ?.map(({ column, direction }) => `${title(column)}${direction === "asc" ? "升序" : "降序"}`)
+    .join("、");
+  return [order, limit !== undefined && `前 ${limit} 项`].filter(Boolean).join(" · ") || undefined;
+}
+
+/** The admitted lineage identifies the exact parent version. A shared alias alone proves nothing. */
+function derivedFrom(derived: ColumnDefinition, parent: ColumnDefinition) {
+  const base = derived.diff?.base;
+  return (
+    base?.id === parent.unit_id &&
+    base.version === parent.version &&
+    derived.measure_key === parent.measure_key
+  );
+}
+
+function measurePairs(
+  current: CrystalBoxPayload,
+  reference: CrystalBoxPayload,
+  kind: QueryComparison["kind"],
+) {
+  const left = measures(current);
+  const right = measures(reference);
+  const named = new Map(right.map((c) => [c.key, c]));
+  const pairs: MeasurePair[] = [];
+  const unpaired: string[] = [];
+  for (const m of left) {
+    const other =
+      named.get(m.key) ?? (left.length === 1 && right.length === 1 ? right[0] : undefined);
+    if (other && (kind !== "run" || related(m, other))) {
+      pairs.push(pair(m, other));
+      named.delete(other.key);
+    } else unpaired.push(m.title);
+  }
+  return {
+    pairs,
+    ...(unpaired.length || named.size
+      ? {
+          unpaired_measures: {
+            current: unpaired,
+            reference: [...named.values()].map((m) => m.title),
+          },
+        }
+      : {}),
+  };
+
+  // Reading the two columns side by side may reveal an ambiguity neither side had on its own.
+  function pair(m: OutputColumn, other: OutputColumn): MeasurePair {
+    if (m.title === other.title && (kind === "run" || kind === "peer")) {
+      const a = own(current.reading.uses, m.key);
+      const b = own(reference.reading.uses, other.key);
+      if (a && b) {
+        const [left, right] = columnTitles([a, b]);
+        if (left && right && left !== right)
+          return { m: { ...m, title: left }, other: { ...other, title: right } };
+      }
+    }
+    return { m, other };
+  }
+
+  function related(m: OutputColumn, other: OutputColumn) {
+    const a = columnDefinition(current, m.key);
+    const b = columnDefinition(reference, other.key);
+    return a && b && (sameMeasureSource(a, b) || derivedFrom(a, b) || derivedFrom(b, a));
+  }
+}
+
+function scopeLabel(card: CrystalBoxPayload, names: ReadonlyMap<string, string>) {
+  return (
+    card.view_spec.org_scope
+      ?.map(
+        (clause) =>
+          [
+            ...(clause.organizations ?? []),
+            ...(clause.department_ids ?? []).map((id) => names.get(id) ?? id),
+          ].join("、") || "空范围",
+      )
+      .join(" ∩ ") || "全部授权组织"
+  );
+}
+
+/** Read both sides under their own bindings. The numeric alignment is also the pairing for words. */
+function differenceLabels(
+  left: CrystalBoxPayload,
+  right: CrystalBoxPayload,
+  { pairs, unpaired_measures }: ReturnType<typeof measurePairs>,
+  departments: ReadonlyMap<string, string>,
+) {
+  const current: string[] = [],
+    reference: string[] = [];
+  function add(a: string, b: string) {
+    if (a === b) return;
+    current.push(a);
+    reference.push(b);
+  }
+  const filters = (c: CrystalBoxPayload) =>
+    c.run_facts.view_filters.map(({ filter, title }) => describeFilter(filter, title)).join("、") ||
+    "无筛选";
+  const groups = (c: CrystalBoxPayload) =>
+    c.columns
+      .filter((col) => col.role === "dimension")
+      .map((col) => col.title)
+      .join("、") || "整体";
+  add(scopeLabel(left, departments), scopeLabel(right, departments));
+  add(filters(left), filters(right));
+  add(clockRangeLabel(left.meta.clock_points), clockRangeLabel(right.meta.clock_points));
+  add(groups(left), groups(right));
+  // Local order alone changes no membership. A ranked slice does.
+  if (left.view_spec.limit !== undefined || right.view_spec.limit !== undefined) {
+    const range = (card: CrystalBoxPayload) =>
+      card.view_spec.limit === undefined
+        ? "不限条数"
+        : queryOrderSummary(
+            card.view_spec,
+            (key) => card.columns.find((c) => c.key === key)?.title ?? key,
+          )!;
+    add(range(left), range(right));
+  }
+
+  let byMeasure = current.length === 0;
+  const described = new Set<string>();
+  for (const { m, other } of pairs) {
+    const a = own(left.reading.uses, m.key),
+      b = own(right.reading.uses, other.key);
+    if (!a || !b || !sameMeasureSource(a, b)) {
+      byMeasure = false;
+      if (a && b && a.title !== b.title) add(a.title, b.title);
+      else add(m.title, other.title);
+      continue;
+    }
+    const calls = JSON.stringify([a.site.step, b.site.step]);
+    if (described.has(calls)) continue;
+    described.add(calls);
+    if (a.version !== b.version) {
+      byMeasure = false;
+      add(`${a.title} ${versionLabel(a)}`, `${b.title} ${versionLabel(b)}`);
+    }
+    for (const name of new Set([...Object.keys(a.bound_args), ...Object.keys(b.bound_args)])) {
+      const x = own(a.bound_args, name),
+        y = own(b.bound_args, name);
+      if (x?.type === "dimensions" || y?.type === "dimensions" || x?.value === y?.value) continue;
+      if (m.title === other.title) byMeasure = false;
+      // The column title can already contain the argument that this label spells out.
+      const label = (title: string, arg: typeof x) =>
+        `${pairs.length > 1 ? `${title} · ` : ""}${arg?.title ?? x?.title ?? y?.title ?? name}=${arg?.value ?? "未设置"}`;
+      add(label(a.measure_title ?? a.title, x), label(b.measure_title ?? b.title, y));
+    }
+  }
+  const labelsByMeasure = byMeasure && current.length > 0;
+  if (!pairs.length)
+    add(
+      measures(left)
+        .map((m) => m.title)
+        .join("、"),
+      measures(right)
+        .map((m) => m.title)
+        .join("、"),
+    );
+  if (!current.length) add(left.publication_version, right.publication_version);
+  // A whole result's title can name measures that the comparison left out.
+  if (!current.length && !unpaired_measures) add(left.title, right.title);
+  return {
+    current_label: current.join(" · ") || "当前",
+    reference_label: reference.join(" · ") || "对照",
+    ...(labelsByMeasure && { labels_by_measure: true as const }),
+  };
+}
+
+/** Differences indexed by their current row, shared by cards, exports and the agent. */
+export function deltasByRow(payload: CrystalBoxPayload) {
+  const keys = dimensions(payload);
+  const clock = payload.columns.find((c) => c.role === "clock")?.key;
+  const index = new Map<string, Map<string, QueryComparisonDelta>>();
+  for (const delta of payload.comparison?.deltas ?? []) {
+    const key = JSON.stringify([
+      ...keys.map((k) => delta.key_values[k]),
+      clock && delta.clock_label,
+    ]);
+    const paired = index.get(key) ?? new Map<string, QueryComparisonDelta>();
+    index.set(key, paired.set(delta.measure_key, delta));
+  }
+  return (row: KernelRow): ReadonlyMap<string, QueryComparisonDelta> | undefined => {
+    if (keys.some((k) => !row[k] || row[k]?.suppressed)) return undefined;
+    const point = clock ? row[clock] : undefined;
+    if (clock && (point?.suppressed || point?.value == null)) return undefined;
+    return index.get(JSON.stringify([...keys.map((k) => row[k]!.value), point?.value]));
+  };
+}
 
 /** The rows of `p` by projected key; `hidden` counts those whose own key is protected. */
 function indexRows(p: CrystalBoxPayload, keys: string[], byIndex: boolean) {
@@ -66,32 +304,37 @@ function capped({ rows, view_spec: { limit } }: CrystalBoxPayload): boolean {
 /** A longer side of a comparison is named by its part in it. */
 const MAX_SIDE_LABEL = 14;
 
+function shortSide(label: string) {
+  const text = periodText(label);
+  return [...text].length <= MAX_SIDE_LABEL ? text : undefined;
+}
+
 /** What the columns of either side of a comparison are headed by. */
 export function comparisonSides({
   kind,
   current_label,
   reference_label,
-}: Pick<QueryComparison, "kind" | "current_label" | "reference_label">) {
-  const short = (label: string, otherwise: string) => {
-    const text = periodText(label);
-    return [...text].length <= MAX_SIDE_LABEL ? text : otherwise;
-  };
+  labels_by_measure,
+}: Pick<QueryComparison, "kind" | "current_label" | "reference_label" | "labels_by_measure">) {
+  if (labels_by_measure) return { current: "当前", reference: "对照" };
   return {
-    current: short(current_label, "当前"),
-    reference: kind === "baseline" ? "官方" : short(reference_label, "对照"),
+    current: shortSide(current_label) ?? "当前",
+    reference: kind === "baseline" ? "官方" : (shortSide(reference_label) ?? "对照"),
   };
 }
 
 type ComparisonGaps = Pick<
   QueryComparison,
+  | "unpaired_measures"
   | "unmatched_current_count"
   | "unmatched_reference_count"
+  | "unmatched_limited_count"
   | "ambiguous_key_count"
   | "unpaired_value_count"
 >;
 
 /**
- * What a comparison read but could not subtract, in one sentence; nothing when it covers every row.
+ * What a comparison read but could not subtract, in one sentence.
  * A row on one side only is not called new or gone: protection withholds whole rows too.
  */
 export function comparisonGaps(
@@ -99,9 +342,14 @@ export function comparisonGaps(
   current = "当前",
   reference = "对照",
 ): string | undefined {
+  const missing = gaps.unpaired_measures;
   const parts = [
+    missing?.current.length && `${current}的「${missing.current.join("」「")}」未配对`,
+    missing?.reference.length && `${reference}的「${missing.reference.join("」「")}」未配对`,
     gaps.unmatched_current_count && `${gaps.unmatched_current_count} 项仅${current}有`,
     gaps.unmatched_reference_count && `${gaps.unmatched_reference_count} 项仅${reference}有`,
+    gaps.unmatched_limited_count &&
+      `${gaps.unmatched_limited_count} 项未在另一侧的排名范围内找到对应行`,
     gaps.unpaired_value_count && `${gaps.unpaired_value_count} 个数值有一侧为空`,
     gaps.ambiguous_key_count && `${gaps.ambiguous_key_count} 行分组重复`,
   ].filter(Boolean);
@@ -111,7 +359,7 @@ export function comparisonGaps(
 export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
-  options: ComparisonOptions,
+  options: ComparisonOptions | { kind: "run" | "peer"; departments: ReadonlyMap<string, string> },
 ): AlignedComparison {
   let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);
@@ -120,14 +368,16 @@ export function alignComparison(
   const sameDimensions =
     currentDims.length === referenceDims.length && currentDims.every((k) => referenceKeys.has(k));
   const keys = sameDimensions ? currentDims : [];
-  const left = measures(current),
-    right = measures(reference);
-  const pairs = left.flatMap((m) => {
-    const other =
-      right.find((c) => c.key === m.key) ??
-      (left.length === 1 && right.length === 1 ? right[0] : undefined);
-    return other ? [{ m, other }] : [];
-  });
+  const pairing = measurePairs(current, reference, options.kind);
+  const { pairs, unpaired_measures } = pairing;
+  const labels =
+    "departments" in options
+      ? {
+          kind: options.kind,
+          ...differenceLabels(current, reference, pairing, options.departments),
+        }
+      : options;
+  const exclusions = pairedExclusions(reference, pairs);
   const conflict = pairs.find(({ m, other }) => !quantitiesCompatible(m.quantity, other.quantity));
   const hasClock = (p: CrystalBoxPayload) => p.columns.some((c) => c.role === "clock");
   let note: string | undefined;
@@ -171,10 +421,8 @@ export function alignComparison(
               reference_clock_label: base.__clock_label.value,
             }),
           measure_key: m.key,
-          ...(other.key !== m.key && { reference_measure_key: other.key }),
           measure_title: m.title,
           ...(m.quantity && { quantity: m.quantity }),
-          ...(other.key !== m.key && { reference_measure_title: other.title }),
           current_value: a.value,
           reference_value: b.value,
           diff,
@@ -211,6 +459,10 @@ export function alignComparison(
     suppressed_delta_count += Math.max(rows.hidden, refs.hidden) * pairs.length;
     if (currentOnly && !capped(reference)) gaps.unmatched_current_count = currentOnly;
     if (referenceOnly && !capped(current)) gaps.unmatched_reference_count = referenceOnly;
+    const limited =
+      (gaps.unmatched_current_count ? 0 : currentOnly) +
+      (gaps.unmatched_reference_count ? 0 : referenceOnly);
+    if (limited) gaps.unmatched_limited_count = limited;
     if (ambiguous) gaps.ambiguous_key_count = ambiguous;
     if (unpaired_value_count) gaps.unpaired_value_count = unpaired_value_count;
     if (!matched)
@@ -230,10 +482,16 @@ export function alignComparison(
         ? "可对齐的数值受最小样本量保护或有一侧为空，无法计算差值"
         : "可对齐的数值至少有一侧为空，无法计算差值";
   return {
-    ...options,
+    ...labels,
     comparable: !note,
     ...(note && { note }),
     reference_row_count: reference.rows.length,
+    measure_pairs: pairs.map(({ m, other }) => ({
+      current: { key: m.key, title: m.title },
+      reference: { key: other.key, title: other.title },
+    })),
+    ...(unpaired_measures && { unpaired_measures }),
+    ...(exclusions.length && { reference_exclusions: exclusions }),
     ...(reference.publication_version !== current.publication_version && {
       reference_publication_version: reference.publication_version,
     }),

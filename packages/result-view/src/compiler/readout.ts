@@ -33,17 +33,29 @@ export function listedSeries({ series, ranked }: ChartModel): number[] {
 
 export function readoutModel(model: ChartModel, index: number): ReadoutModel {
   const label = model.categories[index]?.label ?? "";
+  const shared = model.censored?.includes(label);
+  const references = new Set(
+    model.series.flatMap((s) =>
+      s.pair !== undefined && s.censored?.includes(label) ? [s.pair] : [],
+    ),
+  );
   const rows = listedSeries(model).map((i) => {
     const item = model.series[i]!;
     const delta = item.deltas?.[index];
     const suppressed = item.suppressed?.[index];
     const point = model.records?.points[i]?.[index];
     const text = delta && formatMeasureDelta(delta);
+    const current = item.censored?.includes(label);
+    const reference = references.has(i);
+    const side = !item.deltas ? "" : reference ? (current ? "两侧" : "对照") : "当前";
     return {
       series: i,
       color: item.color,
       mark: item.mark,
-      name: item.name,
+      name:
+        (current || reference) && !shared
+          ? `${item.name}（${side}已排除未满观察期样本）`
+          : item.name,
       value: suppressed ? HIDDEN_LABEL : formatMeasureValue(item.values[index], item),
       ...(suppressed && { suppressed }),
       ...(item.deltas && {
@@ -59,7 +71,7 @@ export function readoutModel(model: ChartModel, index: number): ReadoutModel {
   });
   const header = model.temporal ? periodText(label) : label;
   return {
-    header: model.censored?.includes(label) ? `${header} · 含未满观察期样本（已排除）` : header,
+    header: shared ? `${header} · 含未满观察期样本（已排除）` : header,
     rows,
   };
 }

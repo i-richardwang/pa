@@ -1,13 +1,24 @@
 import type {
   CanonicalHybridStep,
+  CanonicalHybridUnit,
   CrystalBoxPayload,
   CrystalDimensionOption,
   DefinitionDiff,
   KernelOrgDirectoryView,
+  MetricUse,
 } from "@pa/kernel/protocol";
 import type { CardHost, ViewEditPatch } from "../src/card_host.ts";
 import { act, fireEvent } from "./_dom.ts";
-import { column, define, figure, leaf, literal, op, read, rows, step } from "./_reading.ts";
+import { cardOf, column, define, figure, leaf, literal, op, read, rows, step } from "./_reading.ts";
+
+export const headcountPair = {
+  current: { key: "headcount", title: "在职人数" },
+  reference: { key: "headcount", title: "在职人数" },
+};
+export const ratePair = {
+  current: { key: "leave_rate", title: "离职率" },
+  reference: { key: "leave_rate", title: "离职率" },
+};
 
 const staff = rows("base", [
   read(
@@ -17,8 +28,51 @@ const staff = rows("base", [
     op("=", column("用工类型", "employment_type"), literal("正式员工")),
   ),
 ]);
-const figures = {
-  "by_org.headcount": figure("在职人数", staff, { site: { step: "by_org", title: "在职人数" } }),
+/** One column of the metric the card shows, which summarizes the same rows for each of them. */
+const columnUse = (key: string, title: string, extra: Parameters<typeof figure>[2]): MetricUse => {
+  const at = `by_org.${key}`;
+  const figures = { [at]: figure(title, staff, { site: { step: "by_org", title }, ...extra }) };
+  return {
+    key,
+    unit_id: "headcount_by_org",
+    version: "3",
+    title: "在职人数（按组织）",
+    status: "certified",
+    measure_key: key,
+    measure_title: title,
+    bound_args: { level: { title: "职级", type: "string", value: "P5" } },
+    by: [{ column: "org_name", title: "组织" }],
+    site: { step: "headcount" },
+    reading: define([{ key, title, formula: leaf({ figures }, at) }], {
+      figures,
+      rows: [staff],
+      org_context: "在职时点组织",
+    }),
+  };
+};
+/** The metric behind the card, as its author keeps it. */
+export const recipe: CanonicalHybridUnit = {
+  id: "headcount_by_org",
+  title: "在职人数（按组织）",
+  version: "3",
+  status: "certified",
+  space: "certified",
+  params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    {
+      id: "by_org",
+      label: "按组织汇总",
+      op: "aggregate",
+      from: "base",
+      by: ["org_name"],
+      measures: {
+        headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+        leave_rate: { op: "avg", column: "is_leaver", title: "离职率" },
+      },
+    },
+  ],
+  output: "by_org",
 };
 
 export const base: CrystalBoxPayload = {
@@ -27,11 +81,10 @@ export const base: CrystalBoxPayload = {
     id: "view_00000000",
     title: "在职人数（按组织）",
     space: "official",
+    group_by: ["org_name"],
     metrics: [{ unit_id: "headcount_by_org", version: "3" }],
   },
   trust_badge: "certified",
-  unit_id: "headcount_by_org",
-  unit_version: "3",
   title: "在职人数（按组织）",
   clock: { kind: "range", from: "2026-09", to: "2026-10", grain: "month" },
   publication_version: "20261201T000000Z",
@@ -80,51 +133,44 @@ export const base: CrystalBoxPayload = {
     vintage: "20261201T000000Z",
     clock_points: ["2026-09", "2026-10"],
     effective_watermarks: { staff: "2026-11" },
-    censored_counts: [
-      { node_id: "guard", clock_label: "2026-09", count: 2, amount: 18, unit: "month" },
-      { node_id: "guard", clock_label: "2026-10", count: 3, amount: 18, unit: "month" },
-    ],
     suppressed_cell_count: 2,
   },
-  reading: define(
-    [{ key: "headcount", title: "在职人数", formula: leaf({ figures }, "by_org.headcount") }],
-    { figures, rows: [staff], org_context: "在职时点组织" },
+  reading: cardOf(
+    columnUse("headcount", "在职人数", {}),
+    columnUse("leave_rate", "离职率", { fn: "avg", of: column("是否离职", "is_leaver") }),
   ),
   run_facts: {
-    bound_params: { level: "P5" },
+    bound_params: {},
     clock_points: ["2026-09", "2026-10"],
     watermarks: [{ source_id: "staff", source_title: "员工月末快照", through: "2026-11" }],
     view_filters: [],
-    gates: [],
-  },
-  hybrid_unit: {
-    id: "headcount_by_org",
-    title: "在职人数（按组织）",
-    version: "3",
-    status: "certified",
-    space: "certified",
-    params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
-    steps: [
-      { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    gates: [
       {
-        id: "by_org",
-        label: "按组织汇总",
-        op: "aggregate",
-        from: "base",
-        by: ["org_name"],
-        measures: {
-          headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
-        },
+        kind: "censored",
+        columns: ["headcount"],
+        amount: 18,
+        unit: "month",
+        k: 2,
+        excluded: [
+          { clock_label: "2026-09", count: 2 },
+          { clock_label: "2026-10", count: 3 },
+        ],
       },
     ],
-    output: "by_org",
   },
-  params: { level: "P5" },
-  param_defs: [{ name: "level", type: "string", title: "职级", default: "P5" }],
   can_drilldown: true,
 };
 
-const [scan, byOrg] = base.hybrid_unit.steps;
+/** The same card, each of its columns called as `extra` has it. */
+export const calledWith = (
+  payload: CrystalBoxPayload,
+  extra: Partial<MetricUse>,
+): CrystalBoxPayload => ({
+  ...payload,
+  reading: cardOf(...Object.values(payload.reading.uses).map((use) => ({ ...use, ...extra }))),
+});
+
+const [scan, byOrg] = recipe.steps;
 /** Keeps P5 only, under the name the official metric gives its measure. */
 export const p5Diff: DefinitionDiff = {
   base: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
@@ -172,9 +218,9 @@ export const p5Diff: DefinitionDiff = {
 };
 
 export const derived: CrystalBoxPayload = {
-  ...base,
+  ...calledWith(base, { status: "derived", unit_id: "m_0a1b2c3d", title: "P5 在职人数" }),
   trust_badge: "derived",
-  diffs: [{ use_id: "m_0", unit_id: "m_0a1b2c3d", title: "P5 在职人数", diff: p5Diff }],
+  diffs: [{ use_id: "headcount", unit_id: "m_0a1b2c3d", title: "P5 在职人数", diff: p5Diff }],
 };
 
 export const pointCard: CrystalBoxPayload = {
@@ -185,17 +231,17 @@ export const pointCard: CrystalBoxPayload = {
     { org_name: { value: "Org A" }, headcount: { value: 1200 }, leave_rate: { value: 0.042 } },
     { org_name: { value: "Org B" }, headcount: { value: 800 }, leave_rate: { value: 0.05 } },
   ],
-  meta: { ...base.meta, clock_points: ["2026-11"], suppressed_cell_count: 0, censored_counts: [] },
+  meta: { ...base.meta, clock_points: ["2026-11"], suppressed_cell_count: 0 },
+  run_facts: { ...base.run_facts, clock_points: ["2026-11"], gates: [] },
 };
 
 /** The same card over a metric that declares a dimensions parameter, so its grouping can change. */
-export const regroupable: CrystalBoxPayload = {
-  ...pointCard,
-  param_defs: [
-    ...pointCard.param_defs,
-    { name: "by", type: "dimensions", title: "分组维度", default: ["org_name"] },
-  ],
-};
+export const regroupable: CrystalBoxPayload = calledWith(pointCard, {
+  bound_args: {
+    level: { title: "职级", type: "string", value: "P5" },
+    by: { title: "分组维度", type: "dimensions", value: ["org_name"] },
+  },
+});
 
 export const trend: CrystalBoxPayload = {
   ...base,
@@ -228,6 +274,15 @@ export const wide: CrystalBoxPayload = {
 export const asTable = (payload: CrystalBoxPayload): CrystalBoxPayload => ({
   ...payload,
   view_spec: { ...payload.view_spec, presentation: { default_view: "table" } },
+});
+
+/** The same card under a view that asks for a drawing, of `measure` alone where it names one. */
+export const asChart = (payload: CrystalBoxPayload, measure?: string): CrystalBoxPayload => ({
+  ...payload,
+  view_spec: {
+    ...payload.view_spec,
+    presentation: { default_view: "chart", ...(measure && { measure }) },
+  },
 });
 
 export const dimensions: CrystalDimensionOption[] = [

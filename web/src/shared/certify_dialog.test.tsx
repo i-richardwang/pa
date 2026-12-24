@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import type { CertificationEvidence, MetricInspection } from "@pa/server/console-protocol";
-import { agentHarness, cardOf } from "../../tests/agent_harness";
+import { agentHarness, cardOf, headcountRecipe } from "../../tests/agent_harness";
 import { countOf } from "../../tests/definitions";
 import { AppClientError } from "../lib/errors";
 
@@ -23,7 +23,7 @@ const reading = countOf("在职人数", "员工月末快照", "headcount");
 const inspection = {
   metric: { ...personal, params, output: "base", status: "derived", space: "personal" },
   reading,
-  recipe: { ...cardOf("run_recipe").hybrid_unit, primary_measure: "headcount" },
+  recipe: { ...headcountRecipe, primary_measure: "headcount" },
   sources: ["staff"],
   calls: [],
   downstream: [],

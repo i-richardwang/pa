@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { CrystalBoxPayload } from "@pa/kernel";
+import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { KernelService } from "../src/kernel/service.ts";
@@ -84,14 +85,16 @@ test(
       const shown: CrystalBoxPayload = JSON.parse(JSON.stringify(await ask(cleared)));
       const { run_id } = shown;
       assert.equal(shown.diffs?.[0]?.diff.base.id, "planned_headcount");
-      assert.match(JSON.stringify(shown.hybrid_unit.lineage), /planned_headcount/);
+      const recipeOf = (principal: Principal, card: string) =>
+        service.queries.metricRecipe(principal, { run_id: card, measure: "people" });
+      assert.equal((await recipeOf(cleared, run_id)).lineage?.parent_id, "planned_headcount");
       assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);
 
       // The run holds what it computed, and none of what a card says about it.
       const { values_json } = db
         .prepare("SELECT values_json FROM kernel_run WHERE id = ?")
         .get(run_id) as { values_json: string };
-      const explaining = ["reading", "diffs", "hybrid_unit", "title", "trust_badge", "param_defs"];
+      const explaining = ["reading", "diffs", "recipe", "title", "trust_badge"];
       assert.deepEqual(
         Object.keys(JSON.parse(values_json)).filter((field) => explaining.includes(field)),
         [],
@@ -106,7 +109,7 @@ test(
       const catalog = createKernelToolSurface({ kernel: service })
         .modelToolsFor(revoked)
         .find((t) => t.name === "catalog")!;
-      const inspected = await catalog.execute(revoked, { inspect: { run_id } });
+      const inspected = await catalog.execute(revoked, { inspect: { run_id, measure: "people" } });
       assert.ok(inspected.ok, JSON.stringify(inspected));
       // Several metrics on one card, one of them derived from what its reader may no longer read.
       const age = await defined(service, cleared, {
@@ -135,9 +138,8 @@ test(
       };
       for (const [route, payload] of Object.entries(cards)) {
         assert.equal(payload.diffs, undefined, route);
-        assert.equal("lineage" in payload.hybrid_unit, false, route);
         assert.doesNotMatch(
-          JSON.stringify(payload),
+          JSON.stringify([payload, await recipeOf(revoked, payload.run_id)]),
           /planned_headcount|计划编制|restricted_plan/,
           route,
         );
@@ -164,6 +166,18 @@ test(
         );
       }
       assert.deepEqual(cards.stored!.reading, shown.reading);
+
+      // A metric its reader may no longer read has no recipe for them, not even its latest one.
+      const plan = await ask(cleared, "2026-11", { metrics: ["planned_headcount"] });
+      const column = { run_id: plan.run_id, measure: plan.reading.measures[0]!.key };
+      assert.equal((await service.queries.metricRecipe(cleared, column)).id, "planned_headcount");
+      await assert.rejects(
+        service.queries.metricRecipe(revoked, column),
+        (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
+      );
+      const refused = await catalog.execute(revoked, { inspect: column });
+      assert.ok(!refused.ok);
+      assert.doesNotMatch(JSON.stringify(refused), /计划编制|"steps"/);
 
       // It is read anew each time, so a grant given back tells the whole again.
       assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);

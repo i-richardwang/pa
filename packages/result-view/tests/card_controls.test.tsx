@@ -4,10 +4,11 @@ import {
   type CrystalBoxPayload,
   type DimensionValues,
   MAX_DIMENSION_CANDIDATES,
+  type RankingConflict,
   type Scalar,
   type ViewFilter,
 } from "@pa/kernel/protocol";
-import type { CardHost } from "../src/card_host.ts";
+import type { CardHost, ViewEditPatch } from "../src/card_host.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   base,
@@ -399,4 +400,134 @@ test("读取候选值途中返回选列即中止请求", async () => {
   const editor = await filterEditor(host, "部门");
   await click(button(editor, "部门"));
   expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+});
+
+function rankedEditor(capabilities: CardHost) {
+  const patches: ViewEditPatch[] = [];
+  let choose: ((value: RankingConflict) => void) | undefined;
+  const host: CardHost = {
+    ...capabilities,
+    edit: (patch, onConflict) => {
+      patches.push(patch);
+      choose = onConflict;
+    },
+  };
+  const conflict = async (value: RankingConflict) => {
+    expect(popupOpen("重新选择排名依据")).toBe(false);
+    await act(async () => choose!(value));
+    return popup("重新选择排名依据");
+  };
+  return { host, patches, conflict };
+}
+
+test("删除前 N 的排序列时，取消不改查询，改按保留列或取消前 N 与原编辑同时提交", async () => {
+  const payload: CrystalBoxPayload = {
+    ...pointCard,
+    reading: {
+      ...pointCard.reading,
+      uses: {
+        ...pointCard.reading.uses,
+        leave_rate: {
+          ...pointCard.reading.uses.leave_rate!,
+          unit_id: "leave_rate",
+          title: "离职率",
+          site: { step: "leave_rate" },
+        },
+      },
+    },
+    view_spec: {
+      ...pointCard.view_spec,
+      metrics: [...pointCard.view_spec.metrics, { unit_id: "leave_rate" }],
+      sort: [{ column: "leave_rate", direction: "desc" }],
+      limit: 1,
+    },
+  };
+  const { host, patches, conflict } = rankedEditor({
+    availableMetrics: [{ id: "leave_rate", title: "离职率" }],
+  });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const remove = async () => {
+    const menu = await openPill(container, "指标", "增减指标");
+    await click(labelled(menu, "移除 离职率"));
+    await click(button(menu, "更新指标"));
+    return conflict({
+      limit: 1,
+      removed: ["leave_rate"],
+      options: [{ key: "headcount", title: "在职人数" }],
+    });
+  };
+  const first = await remove();
+  const patch = { metrics: pointCard.view_spec.metrics };
+  expect(patches).toEqual([patch]);
+  expect(first.textContent).toContain("离职率");
+  await click(button(first, "放弃修改"));
+  expect(patches).toEqual([patch]);
+  await click(labelled(await remove(), "按在职人数降序"));
+  expect(patches).toEqual([
+    patch,
+    patch,
+    { metrics: pointCard.view_spec.metrics, sort: [{ column: "headcount", direction: "desc" }] },
+  ]);
+  await click(button(await remove(), "同时取消前 1 项"));
+  expect(patches.at(-1)).toEqual({ metrics: pointCard.view_spec.metrics, limit: null });
+});
+
+test("切换分组使次级排序键消失时，也先选择前 N 的排名依据", async () => {
+  const payload = withView(regroupable, {
+    limit: 2,
+    sort: [
+      { column: "headcount", direction: "desc" },
+      { column: "org_name", direction: "asc" },
+    ],
+  });
+  const { host, patches, conflict } = rankedEditor({ dimensions });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const group = await openPill(container, "分组", "选择分组维度");
+  await click(exact(group, "部门"));
+  const prompt = await conflict({
+    limit: 2,
+    removed: ["org_name"],
+    options: [{ key: "dept_name", title: "部门" }],
+  });
+  expect(prompt.textContent).toContain("组织");
+  expect(patches).toEqual([{ group_by: ["dept_name"] }]);
+  await click(labelled(prompt, "按部门升序"));
+  expect(patches).toEqual([
+    { group_by: ["dept_name"] },
+    { group_by: ["dept_name"], sort: [{ column: "dept_name", direction: "asc" }] },
+  ]);
+});
+
+test("新指标的排名候选只取自冲突响应，不补回旧维度和目录猜测的列", async () => {
+  const payload = withView(pointCard, {
+    limit: 1,
+    sort: [{ column: "headcount", direction: "desc" }],
+  });
+  const { host, patches, conflict } = rankedEditor({
+    availableMetrics: [{ id: "monthly_hires", title: "入职人数", primary_measure: "old_hires" }],
+  });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const menu = await openPill(container, "指标", "增减指标");
+  await click(button(menu, "入职人数"));
+  await click(labelled(menu, "移除 在职人数（按组织）"));
+  await click(button(menu, "更新指标"));
+  const ranking = await conflict({
+    limit: 1,
+    removed: ["headcount"],
+    options: [
+      { key: "job_level", title: "职级" },
+      { key: "hire_count", title: "本月入职人数" },
+    ],
+  });
+  expect(ranking.textContent).toContain("职级");
+  expect(ranking.querySelector('[aria-label="按组织升序"]')).toBeNull();
+  expect(ranking.querySelector('[aria-label="按入职人数降序"]')).toBeNull();
+  await click(labelled(ranking, "按本月入职人数降序"));
+  expect(patches).toEqual([
+    { metrics: [{ unit_id: "monthly_hires" }] },
+    {
+      metrics: [{ unit_id: "monthly_hires" }],
+      sort: [{ column: "hire_count", direction: "desc" }],
+    },
+  ]);
 });

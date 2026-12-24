@@ -17,6 +17,7 @@ import { useId, useState } from "react";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { PanelError } from "./PanelError.tsx";
 import { DEPARTURE, MetricChanges } from "./RecipeDiffView.tsx";
+import { gateText } from "./RunBasis.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 import { MAX_RENDERED_ROWS } from "./table_view.ts";
 
@@ -107,11 +108,22 @@ function ComparisonTable({
   const { current: currentLabel, reference: referenceLabel } = comparisonSides(comparison);
   const columns = new Map(payload.columns.map((c) => [c.key, c]));
   const keyed = overallDelta.length > 0 || deltas.some((d) => Object.keys(d.key_values).length > 0);
-  const renamed = (d: (typeof deltas)[number]) =>
-    d.reference_measure_title !== undefined && d.reference_measure_title !== d.measure_title;
-  const every = [...overallDelta, ...deltas];
-  // One measure under one name is what the card is about already.
-  const named = new Set(every.map((d) => d.measure_key)).size > 1 || every.some(renamed);
+  const pairs = comparison.measure_pairs;
+  const names = new Map(
+    pairs.map(({ current, reference }) => [
+      current.key,
+      current.title === reference.title ? current.title : `${reference.title} → ${current.title}`,
+    ]),
+  );
+  const named =
+    pairs.length > 1 ||
+    !!comparison.unpaired_measures ||
+    pairs.some(({ current, reference }) => current.title !== reference.title);
+  const shown = new Set([...overallDelta, ...deltas].map((d) => d.measure_key));
+  const missing = pairs.filter(
+    ({ current, reference }) =>
+      !shown.has(current.key) && (shown.size || current.title !== reference.title),
+  );
   const rows = [
     ...overallDelta.map((d) => ({ d, overall: true, delta: formatMeasureDelta(d) })),
     ...deltas
@@ -119,11 +131,25 @@ function ComparisonTable({
       .map((d) => ({ d, overall: false, delta: formatMeasureDelta(d) })),
   ];
   const relative = rows.some(({ delta }) => delta.change !== null);
-  const gaps = comparison.comparable && comparisonGaps(comparison, currentLabel, referenceLabel);
+  const gaps = comparisonGaps(
+    comparison.comparable ? comparison : { unpaired_measures: comparison.unpaired_measures },
+    currentLabel,
+    referenceLabel,
+  );
   return (
     <>
       {!comparison.comparable && (
         <p className="text-secondary">{comparison.note ?? "两侧结果无法逐行对齐"}</p>
+      )}
+      {missing.length > 0 && (
+        <p className="text-secondary">
+          {shown.size > 0 ? "未计算差值" : "对照 → 当前"}
+          {missing.map(({ current }) => (
+            <span className="block" key={current.key}>
+              {names.get(current.key)}
+            </span>
+          ))}
+        </p>
       )}
       {rows.length > 0 && (
         <div className="pa-fade-both max-h-72 overflow-auto">
@@ -154,13 +180,7 @@ function ComparisonTable({
                     className={`text-primary ${overall ? "font-book" : ""}`}
                   >
                     {keyed && <td className="pr-3">{cellLabel(group)}</td>}
-                    {named && (
-                      <td className="pr-3">
-                        {renamed(d)
-                          ? `${d.reference_measure_title} → ${d.measure_title}`
-                          : d.measure_title}
-                      </td>
-                    )}
+                    {named && <td className="pr-3">{names.get(d.measure_key)}</td>}
                     <td className="px-3 text-right">
                       {clocked(d.reference_clock_label)}
                       {formatMeasureValue(d.reference_value, column)}
@@ -244,7 +264,7 @@ export function ComparisonPanel({
         onToggle={() => setChoice({ reference, open: !open })}
       >
         <span className="truncate">
-          {title}明细{!named && `：${sides}`}
+          {title}明细{!named && !c.labels_by_measure && `：${sides}`}
           {c.comparable && comparisonGaps(c) && "（部分未对比）"}
         </span>
       </DisclosureButton>
@@ -291,6 +311,11 @@ export function BaselinePanel({
         </p>
       )}
       {error && <PanelError message={error} onRetry={onRetry} />}
+      {baseline?.comparison.reference_exclusions?.map((gate) => (
+        <p key={JSON.stringify(gate)} className="text-secondary">
+          官方 · {gateText(payload, gate, { reference: baseline.comparison })}
+        </p>
+      ))}
       {baseline && <ComparisonTable payload={payload} comparison={baseline.comparison} />}
     </section>
   );

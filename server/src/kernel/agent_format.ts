@@ -1,4 +1,5 @@
 import {
+  agentScope,
   type AttributionPayload,
   type AttributionSlice,
   CONSERVATION_LABEL,
@@ -81,11 +82,16 @@ const COMPARISON_SUMMARY = [
   "comparable",
   "note",
   "reference_run_id",
+  "reference_clock",
   "reference_row_count",
+  "measure_pairs",
+  "unpaired_measures",
+  "reference_exclusions",
   "reference_publication_version",
   "suppressed_delta_count",
   "unmatched_current_count",
   "unmatched_reference_count",
+  "unmatched_limited_count",
   "ambiguous_key_count",
   "unpaired_value_count",
 ] as const satisfies readonly (keyof QueryComparison)[];
@@ -93,7 +99,13 @@ const COMPARISON_SUMMARY = [
 /** What was compared and what it left out; the differences themselves are columns of the rows. */
 export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
   const { diffs, overall_delta, reference_row_count } = comparison;
-  const coverage_note = comparisonGaps(comparison) && COMPARISON_GAPS_GUIDANCE;
+  const gaps = comparisonGaps(comparison);
+  const missingGroups =
+    comparison.unmatched_current_count ||
+    comparison.unmatched_reference_count ||
+    comparison.unmatched_limited_count ||
+    comparison.ambiguous_key_count;
+  const coverage_note = gaps && (missingGroups ? `${gaps}${COMPARISON_GAPS_GUIDANCE}` : gaps);
   const summary = Object.fromEntries(
     COMPARISON_SUMMARY.flatMap((key) =>
       comparison[key] === undefined ? [] : [[key, comparison[key]]],
@@ -140,9 +152,7 @@ function inlineRows(
     : "表格过宽，全部内容超出单次返回的字符上限";
   const order = view_spec.sort?.length
     ? "预览行按所请求的排序排列。"
-    : view_spec.limit !== undefined
-      ? "预览行按 limit 的默认次序排列，即主指标从高到低。"
-      : "预览行按内核默认顺序排列，并非按指标从高到低，要看排名请用 sort 配合 limit。";
+    : "预览行按内核默认顺序排列，并非按指标从高到低，要看排名请用 sort 配合 limit。";
   const rest = baseUrl
     ? "用户能看到结果卡时，可直接在卡片内浏览、搜索或导出完整 CSV，无需复述链接；具备本地命令或脚本执行环境且须处理完整表格时，用 create_export 传入 run_id 获取一次性 CSV 下载链接；无卡片界面时，把 console_url 交给用户查看与下载。"
     : "";
@@ -160,6 +170,36 @@ function inlineRows(
   };
 }
 
+/** A run as both the query and a later inspection may explain it, without result rows. */
+export function describeRunForAgent(payload: CrystalBoxPayload) {
+  const {
+    run_id,
+    trust_badge,
+    title,
+    publication_version,
+    effective_watermarks,
+    reading,
+    run_facts,
+    diffs,
+    comparison,
+    columns,
+  } = payload;
+  return {
+    run_id,
+    trust_badge,
+    title,
+    ...agentScope(payload),
+    metrics: payload.view_spec.metrics,
+    clock_points: payload.meta.clock_points,
+    publication_version,
+    effective_watermarks,
+    reading,
+    run_facts,
+    ...(diffs && { diffs: compactChanges(diffs) }),
+    ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
+  };
+}
+
 export function formatQueryForAgent(
   payload: CrystalBoxPayload,
   extras: {
@@ -168,46 +208,21 @@ export function formatQueryForAgent(
     baseUrl?: string;
   } = {},
 ) {
-  const {
-    run_id,
-    trust_badge,
-    title,
-    publication_version,
-    effective_watermarks,
-    columns,
-    rows,
-    overall_row,
-    reading,
-    run_facts,
-    diffs,
-    comparison,
-    meta,
-    can_drilldown,
-  } = payload;
+  const { overall_row, columns, meta, can_drilldown } = payload;
   const table = projectResultTable(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
   return {
     ok: true,
-    run_id,
-    trust_badge,
-    title,
-    publication_version,
-    effective_watermarks,
-    clock_points: meta.clock_points,
+    ...describeRunForAgent(payload),
     columns: table.columns,
     ...inlineRows(payload, read, extras.baseUrl),
     ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
-    reading,
-    run_facts,
-    ...(diffs && { diffs: compactChanges(diffs) }),
-    ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
-      censored_counts: meta.censored_counts,
     },
     can_drilldown,
     card_presented: extras.card_presented ?? true,
-    ...(!rows.length && {
+    ...(!payload.rows.length && {
       empty_result_note: emptyResultNote(payload),
     }),
   };

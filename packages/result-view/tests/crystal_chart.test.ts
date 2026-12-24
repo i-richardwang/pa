@@ -17,8 +17,6 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
       metrics: [{ unit_id: "workforce_structure_by_level", version: "1" }],
     },
     trust_badge: "certified",
-    unit_id: "workforce_structure_by_level",
-    unit_version: "1",
     title: "职级结构",
     clock: { kind: "point", at: "2026-11" },
     publication_version: "v1",
@@ -29,7 +27,6 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
       vintage: "v1",
       clock_points: ["2026-11"],
       effective_watermarks: { employee_snapshot: "2026-11" },
-      censored_counts: [],
       suppressed_cell_count: 0,
     },
     reading: define([]),
@@ -40,18 +37,6 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
       view_filters: [],
       gates: [],
     },
-    hybrid_unit: {
-      id: "workforce_structure_by_level",
-      title: "职级结构",
-      version: "1",
-      status: "certified",
-      space: "certified",
-      params: [],
-      steps: [{ id: "s", op: "scan", source: "x", time: "at(clock)" }],
-      output: "s",
-    },
-    params: {},
-    param_defs: [],
     can_drilldown: true,
     ...patch,
   };
@@ -182,7 +167,6 @@ test("compileCrystalChart sorts multi-clock series legends by ordered_values", (
       vintage: "v1",
       clock_points: ["2026-10", "2026-11"],
       effective_watermarks: { employee_snapshot: "2026-11" },
-      censored_counts: [],
       suppressed_cell_count: 0,
     },
     columns: [
@@ -257,7 +241,6 @@ test("compileCrystalChart defaults to primary_measure when multiple measures exi
     meta: {
       clock_points: ["2026-10", "2026-11"],
       suppressed_cell_count: 0,
-      censored_counts: [],
       effective_watermarks: {},
       vintage: "v1",
     },
@@ -379,7 +362,6 @@ test("compileCrystalChart renders 29-org multi-month trend with Top-6 default an
       vintage: "v1",
       clock_points: clocks,
       effective_watermarks: { employee_snapshot: "2026-11" },
-      censored_counts: [],
       suppressed_cell_count: 0,
     },
     columns: [
@@ -432,7 +414,6 @@ const trendPayload = (rows: CrystalBoxPayload["rows"], clocks: string[]) =>
       vintage: "v1",
       clock_points: clocks,
       effective_watermarks: { employee_snapshot: clocks.at(-1)! },
-      censored_counts: [],
       suppressed_cell_count: 0,
     },
     columns: [
@@ -737,6 +718,43 @@ test("多时点先呈现主指标，超出容量或两个量纲后每项均可�
     3,
   );
 });
+test("画在一起的指标也可以只画一项，画了哪些、能否合画都如实给出", () => {
+  const pair = { ...trend, columns: trend.columns.slice(0, 3) };
+  const together = compileCrystalChart(pair)!;
+  const keys = together.measureOptions.map((m) => m.key);
+  assert.equal(keys.length, 2);
+  assert.deepEqual([together.drawn, together.together], [keys, true]);
+  assert.equal(together.activeMeasureKey, undefined);
+  const one = compileCrystalChart(pair, { measureKey: keys[1] })!;
+  assert.deepEqual([one.drawn, one.together, one.activeMeasureKey], [[keys[1]], true, keys[1]]);
+
+  const blank = {
+    ...pair,
+    rows: pair.rows.map((row) => ({ ...row, [keys[1]!]: { value: null } })),
+  };
+  assert.deepEqual(compileCrystalChart(blank)!.drawn, [keys[0]]);
+  const all = compileCrystalChart(trend)!;
+  assert.deepEqual([all.drawn, all.together], [["m4"], false]);
+});
+test("并列柱沿用结果的行序，只画一项才按它从高到低排", () => {
+  const payload = basePayload({
+    columns: [
+      { key: "org", title: "组织", role: "dimension", scalar: "string", suppressible: false },
+      measures[0]!,
+      measures[1]!,
+    ],
+    rows: [1, 3, 2].map((value, i) => ({
+      org: { value: ["A", "B", "C"][i]! },
+      [measures[0]!.key]: { value },
+      [measures[1]!.key]: { value: 9 },
+    })),
+  });
+  assert.deepEqual(labelsOf(compileCrystalChart(payload)!.chart), ["A", "B", "C"]);
+  assert.deepEqual(
+    labelsOf(compileCrystalChart(payload, { measureKey: measures[0]!.key })!.chart),
+    ["B", "C", "A"],
+  );
+});
 test("存量与流量组合为双轴线柱，时长与存量各用独立刻度", () => {
   for (const other of [measures[1]!, measures[3]!]) {
     const chart = compileCrystalChart({
@@ -786,6 +804,12 @@ function comparisonOf(
     reference_run_id: "run-ref",
     reference_clock: { kind: "point", at: "2025-11" },
     reference_row_count: deltas.length,
+    measure_pairs: [
+      {
+        current: { key: measure, title: "在职人数" },
+        reference: { key: measure, title: "在职人数" },
+      },
+    ],
     suppressed_delta_count: 0,
     deltas: deltas.map((d) => ({
       key_values: d.key,
@@ -967,18 +991,22 @@ test("治理图层 · 未满观察期的时点进入 censored，最新读数落�
       meta: {
         ...basePayload({}).meta,
         clock_points: clocks,
-        censored_counts: [
-          { node_id: "n", clock_label: "2026-10", count: 3, amount: 90, unit: "day" },
+      },
+      run_facts: {
+        ...basePayload({}).run_facts,
+        gates: [
           {
-            node_id: "n",
-            clock_label: "2026-11",
-            count: null,
-            suppressed: true,
-            amount: 90,
+            kind: "censored",
+            columns: ["rate"],
+            k: 3,
             unit: "day",
+            amount: 90,
+            excluded: [
+              { clock_label: "2026-10", count: 3 },
+              { clock_label: "2026-11", count: null },
+              { clock_label: "2025-01", count: 9 },
+            ],
           },
-          { node_id: "n", clock_label: "2026-09", count: 0, amount: 90, unit: "day" },
-          { node_id: "n", clock_label: "2025-01", count: 9, amount: 90, unit: "day" },
         ],
       },
     }),
@@ -987,6 +1015,49 @@ test("治理图层 · 未满观察期的时点进入 censored，最新读数落�
   assert.deepEqual(chart.latest, { index: 1, label: "2026-09" });
 });
 
+test("并列两届留存率时，一届未满观察期不会给另一届打星或截短尾段", () => {
+  const clocks = ["2026-10", "2026-11"];
+  const payload = basePayload({
+    columns: [
+      clockColumn,
+      measureColumn("older", "2024 届", "rate"),
+      measureColumn("newer", "2025 届", "rate"),
+    ],
+    rows: clocks.map((value) => ({
+      clock: { value },
+      older: { value: 0.9 },
+      newer: { value: 0.8 },
+    })),
+    meta: { ...basePayload({}).meta, clock_points: clocks },
+    run_facts: {
+      ...basePayload({}).run_facts,
+      clock_points: clocks,
+      gates: [
+        {
+          kind: "censored",
+          columns: ["newer"],
+          amount: 12,
+          unit: "month",
+          k: 0,
+          excluded: [
+            { clock_label: "2026-10", count: 75 },
+            { clock_label: "2026-11", count: 36 },
+          ],
+        },
+      ],
+    },
+  });
+  const combined = compileCrystalChart(payload)!.chart;
+  assert.equal(combined.censored, undefined);
+  assert.deepEqual(
+    combined.series.map((s) => s.censored),
+    [[], clocks],
+  );
+  assert.equal(combined.latest?.label, "2026-11");
+  const single = (measureKey: string) => compileCrystalChart(payload, { measureKey })!.chart;
+  assert.equal(single("older").censored, undefined);
+  assert.deepEqual(single("newer").censored, clocks);
+});
 test("治理图层 · 排行的整体参照：可加量列全时给合计、只列出一部分时给整体，其余量纲（含未标注）给整体基准", () => {
   const ranked = (quantity: QuantityKind | undefined, limit?: number) =>
     compileCrystalChart(

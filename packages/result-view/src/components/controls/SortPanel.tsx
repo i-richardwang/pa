@@ -1,4 +1,4 @@
-import { type CrystalBoxPayload, MAX_RESULT_ROWS } from "@pa/kernel/protocol";
+import { type CrystalBoxPayload, MAX_RESULT_ROWS, queryOrderSummary } from "@pa/kernel/protocol";
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
 import { resultShape } from "../../compiler/chart_decision.ts";
@@ -16,13 +16,9 @@ import type { ControlProps, PanelProps } from "./control_props.ts";
 const LIMIT_RANGE = `1–${MAX_RESULT_ROWS}`;
 
 export function sortSummary({ payload, host }: ControlProps): string | undefined {
-  const { sort: [sort] = [], limit } = payload.view_spec;
-  const parts = [
-    sort &&
-      `${columnTitle(sort.column, host.dimensions, payload.columns)}${sort.direction === "asc" ? "升序" : "降序"}`,
-    limit !== undefined && `前 ${limit} 项`,
-  ].filter(Boolean);
-  return parts.join(" · ") || undefined;
+  return queryOrderSummary(payload.view_spec, (key) =>
+    columnTitle(key, host.dimensions, payload.columns),
+  );
 }
 
 /**

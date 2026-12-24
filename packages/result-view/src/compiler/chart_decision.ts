@@ -33,7 +33,9 @@ export const STAGE_RULES: readonly { stage: Stage; when: (shape: ResultShape) =>
   { stage: "table", when: (s) => s.measures === 0 },
   {
     stage: "kpi",
-    when: (s) => s.rows === 1 && (s.dimensions === 0 || (s.dimensions === 1 && !s.limited)),
+    when: (s) =>
+      s.rows === 1 &&
+      (s.dimensions === 0 || (s.dimensions === 1 && s.measures === 1 && !s.limited)),
   },
   { stage: "table", when: (s) => s.rows === 1 || s.numericMeasures === 0 },
   { stage: "trend", when: (s) => s.clocks > 1 && s.dimensions === 0 },
@@ -65,25 +67,32 @@ export type ViewMode = "kpi" | "chart" | "table";
 const KPI_GRID_ROWS = 12;
 
 /**
- * Presentations a result can switch between and the one it opens in. A view's `default_view` only
- * picks the opening one: a multi-row result keeps its switcher.
+ * Presentations a result can switch between. A multi-row result keeps its switcher whatever its
+ * view prefers, and one that `prefersKpi` offers its figures however many rows it has.
  */
-export function stageModes(
-  shape: ResultShape,
-  preferred: "auto" | "chart" | "table" | "kpi" | undefined,
-): { modes: ViewMode[]; initial: ViewMode } {
+export function stageModes(shape: ResultShape, prefersKpi: boolean): ViewMode[] {
   const stage = decideStage(shape);
-  if (stage === "empty" || stage === "kpi") return { modes: ["kpi"], initial: "kpi" };
-  const chart = stage !== "table";
-  const modes: ViewMode[] = [
-    ...(shape.measures > 0 && (preferred === "kpi" || shape.rows <= KPI_GRID_ROWS)
+  if (stage === "empty") return ["kpi"];
+  if (stage === "kpi") return shape.dimensions || shape.measures > 1 ? ["kpi", "table"] : ["kpi"];
+  return [
+    ...(shape.measures > 0 && (prefersKpi || shape.rows <= KPI_GRID_ROWS)
       ? (["kpi"] as const)
       : []),
-    ...(chart ? (["chart"] as const) : []),
+    ...(stage !== "table" ? (["chart"] as const) : []),
     "table",
   ];
-  const wanted = preferred && preferred !== "auto" ? preferred : chart ? "chart" : "table";
-  return { modes, initial: modes.includes(wanted) ? wanted : chart ? "chart" : "table" };
+}
+
+/**
+ * Whether a drawing of every one of `measures` is what a result opens in unasked. One measure reads
+ * best drawn. Several are read across row by row, as in a table, unless they run along time alone
+ * in one unit.
+ */
+export function opensDrawn(
+  stage: Stage,
+  measures: readonly Pick<OutputColumn, "quantity">[],
+): boolean {
+  return measures.length === 1 || (stage === "trend" && unitCount(measures) === 1);
 }
 
 export const MAX_TREND_SERIES = 8;

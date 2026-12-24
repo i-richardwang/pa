@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { rankFit } from "../src/components/RankRows.tsx";
 import {
-  button,
+  asChart,
   asTable,
+  button,
   click,
   dimensions,
   labelled,
@@ -28,7 +29,7 @@ test("瓦片把图型切换与复制交给外框的位置；外框尚未就位�
   const written: string[] = [];
   const host = { copyText: async (text: string) => written.push(text) > 0 };
   const card = (slot: HTMLElement | null | undefined) => (
-    <CrystalBoxCard payload={pointCard} variant="tile" host={host} tools={slot} />
+    <CrystalBoxCard payload={asChart(pointCard)} variant="tile" host={host} tools={slot} />
   );
   const { container, rerender } = render(card(null));
   expect(switches(container)).toBe(0);
@@ -59,7 +60,9 @@ test("瓦片把图型切换与复制交给外框的位置；外框尚未就位�
 });
 
 test("瓦片上的多个指标收成一个下拉，当前指标直接可见", async () => {
-  const { container } = render(<CrystalBoxCard payload={trend} variant="tile" tools={null} />);
+  const { container } = render(
+    <CrystalBoxCard payload={asChart(trend, "headcount")} variant="tile" tools={null} />,
+  );
   expect(measureOf(container)).toBe("在职人数");
   const menu = await openMenu(container, "切换指标，当前为在职人数");
   const entries = Array.from(menu.querySelectorAll('[role="menuitemradio"]'));
@@ -73,7 +76,7 @@ test("瓦片上的多个指标收成一个下拉，当前指标直接可见", as
 });
 
 test("菜单打开时键盘落在当前项上，Esc 关闭并把焦点交还按钮", async () => {
-  const { container } = render(<CrystalBoxCard payload={trend} />);
+  const { container } = render(<CrystalBoxCard payload={asChart(trend, "headcount")} />);
   const trigger = labelled(container, "切换指标，当前为在职人数");
   await act(() => trigger.focus());
   const menu = await openMenu(container, "切换指标，当前为在职人数");
@@ -196,7 +199,7 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
   const written: string[] = [];
   const host = { copyText: async (text: string) => written.push(text) > 0 };
   const card = (payload: typeof pointCard, slot: HTMLElement | null) => (
-    <CrystalBoxCard payload={payload} variant="tile" host={host} tools={slot} />
+    <CrystalBoxCard payload={asChart(payload)} variant="tile" host={host} tools={slot} />
   );
   const { container, rerender } = render(card(pointCard, null));
   const tools = document.body.appendChild(document.createElement("div"));
@@ -282,4 +285,27 @@ test("数字按所在列收缩字号，一组数字取最宽的一个，大小�
   expect(others.every((size) => size === short)).toBe(true);
   expect(new Set(long).size).toBe(1);
   expect(long[0]!).toBeLessThan(short!);
+});
+
+test("紧凑卡片、隐藏控件与只读结果都说明查询的排名范围和作者提示", () => {
+  const description = "离职总数含其他离职";
+  const payload = {
+    ...pointCard,
+    description,
+    view_spec: {
+      ...pointCard.view_spec,
+      description,
+      limit: 1,
+      sort: [
+        { column: "leave_rate", direction: "desc" as const },
+        { column: "org_name", direction: "asc" as const },
+      ],
+    },
+  };
+  for (const props of [{ variant: "tile" as const }, { controls: false }, {}]) {
+    const { container } = render(<CrystalBoxCard payload={payload} {...props} />);
+    expect(container.textContent).toContain("离职率降序、组织升序 · 前 1 项");
+    expect(container.textContent?.split(description)).toHaveLength(2);
+    cleanup();
+  }
 });

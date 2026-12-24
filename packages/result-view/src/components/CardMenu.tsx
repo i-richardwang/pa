@@ -17,7 +17,7 @@ import { Check } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 
-export interface MenuEntry {
+export interface MenuAction {
   key: string;
   label: string;
   icon?: ReactNode;
@@ -26,6 +26,8 @@ export interface MenuEntry {
   disabled?: boolean;
   onSelect: () => void;
 }
+/** An entry that does something, or one that has something to show in place of the list. */
+export type MenuEntry = MenuAction | (Omit<MenuAction, "onSelect"> & { panel: ReactNode });
 
 /** A button that opens a list of actions, or of alternatives of which one is in effect. */
 export function CardMenu({
@@ -44,12 +46,17 @@ export function CardMenu({
   align?: "start" | "end";
 }) {
   const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
   const checked = entries.findIndex((entry) => entry.checked);
+  const panel = entries.filter((entry) => "panel" in entry).find(({ key }) => key === shown);
   const { refs, context, floatingStyles, elements } = useFloating<HTMLButtonElement>({
     open,
-    onOpenChange: setOpen,
+    onOpenChange: (next) => {
+      setOpen(next);
+      setShown(null);
+    },
     strategy: "fixed",
     placement: `bottom-${align}`,
     whileElementsMounted: autoUpdate,
@@ -68,8 +75,9 @@ export function CardMenu({
   const { getReferenceProps, getFloatingProps, getItemProps } = useInteractions([
     useClick(context),
     useDismiss(context, { escapeKey: false }),
-    useRole(context, { role: "menu" }),
+    useRole(context, { role: panel ? "dialog" : "menu" }),
     useListNavigation(context, {
+      enabled: !panel,
       listRef: items,
       activeIndex: active,
       selectedIndex: checked >= 0 ? checked : null,
@@ -96,42 +104,48 @@ export function CardMenu({
         <FloatingPortal
           root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
         >
-          <FloatingFocusManager context={context} modal={false}>
+          {/* The list gives way to what one of its entries shows; the keyboard stays in the popup. */}
+          <FloatingFocusManager context={context} modal={false} restoreFocus>
             <div
               ref={refs.setFloating}
-              role="menu"
               tabIndex={-1}
               data-card-layer="popup"
               style={floatingStyles}
-              className="pa-popup-surface z-[60] flex min-w-44 max-w-72 flex-col overflow-y-auto p-1 outline-none"
-              {...getFloatingProps()}
-              aria-label={label}
+              className={`pa-popup-surface z-[60] overflow-y-auto outline-none ${panel ? "w-[min(30rem,calc(100vw-2rem))] p-4" : "flex min-w-44 max-w-72 flex-col p-1"}`}
+              {...getFloatingProps({ "aria-label": panel?.label ?? label })}
             >
-              {entries.map((entry, index) => (
-                <button
-                  key={entry.key}
-                  ref={(node) => {
-                    items.current[index] = node;
-                  }}
-                  type="button"
-                  {...(entry.checked === undefined
-                    ? { role: "menuitem" }
-                    : { role: "menuitemradio", "aria-checked": entry.checked })}
-                  disabled={entry.disabled}
-                  tabIndex={active === index ? 0 : -1}
-                  className="flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-primary text-xs outline-none hover:bg-trans-5 focus:bg-trans-5 disabled:cursor-default disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0"
-                  {...getItemProps({
-                    onClick: () => {
-                      setOpen(false);
-                      entry.onSelect();
-                    },
-                  })}
-                >
-                  {entry.icon && <span className="text-secondary">{entry.icon}</span>}
-                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                  {entry.checked && <Check aria-hidden="true" className="text-blue-base" />}
-                </button>
-              ))}
+              {panel?.panel}
+              {!panel &&
+                entries.map((entry, index) => (
+                  <button
+                    key={entry.key}
+                    ref={(node) => {
+                      items.current[index] = node;
+                    }}
+                    type="button"
+                    {...(entry.checked === undefined
+                      ? { role: "menuitem" }
+                      : { role: "menuitemradio", "aria-checked": entry.checked })}
+                    disabled={entry.disabled}
+                    tabIndex={active === index ? 0 : -1}
+                    className="flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-primary text-xs outline-none hover:bg-trans-5 focus:bg-trans-5 disabled:cursor-default disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0"
+                    {...getItemProps({
+                      onClick: () => {
+                        if ("panel" in entry) {
+                          // The selected item unmounts when its panel takes the place of the list.
+                          refs.floating.current?.focus({ preventScroll: true });
+                          return setShown(entry.key);
+                        }
+                        setOpen(false);
+                        entry.onSelect();
+                      },
+                    })}
+                  >
+                    {entry.icon && <span className="text-secondary">{entry.icon}</span>}
+                    <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    {entry.checked && <Check aria-hidden="true" className="text-blue-base" />}
+                  </button>
+                ))}
             </div>
           </FloatingFocusManager>
         </FloatingPortal>

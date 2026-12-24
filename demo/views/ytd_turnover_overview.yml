@@ -1,6 +1,6 @@
 id: ytd_turnover_overview
 title: 年初至今离职率总览
-description: 各组织年初至今离职人数（综合、主动、被动）除以同期月均在职人数，月均在职含上年年末人数。离职按离职时的组织归属，在职按在职时的组织归属。
+description: 三种离职率共用年初至今月均在职人数作分母，计算月均时含上年末。离职按离职时所在组织统计，在职按各月末所在组织统计。
 domain: 人员流动
 space: official
 metrics:

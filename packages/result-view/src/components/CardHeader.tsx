@@ -1,14 +1,17 @@
 import {
   type CrystalBoxPayload,
+  observationExclusions,
   periodText,
   TRUST_BADGE_LABEL,
   type TrustBadge,
+  type ViewPresentation,
 } from "@pa/kernel/protocol";
 import {
   BookmarkPlus,
   Copy,
   Download,
   Ellipsis,
+  FileCode,
   Info,
   LayoutDashboard,
   LockKeyhole,
@@ -21,16 +24,33 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { ActionButton, type Disclosure } from "./ActionButton.tsx";
-import { CaliberDrawer } from "./CaliberDrawer.tsx";
-import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
+import { CardMenu, type MenuAction, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
+import { iconTrigger } from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { observeElementSize } from "../theme/element_size.ts";
 import { LoadingMark } from "./LoadingMark.tsx";
+import {
+  MeasureDefinition,
+  MeasureInfo,
+  measureLabel,
+  titledMeasure,
+} from "./MeasureDefinition.tsx";
+import { gateText, RunBasis } from "./RunBasis.tsx";
 import { TRUST } from "./trust.ts";
+import { YamlText } from "./YamlText.tsx";
 
 /** A title, marked only where the result is not of the official caliber. */
-export function CardTitle({ title, badge }: { title: string; badge: TrustBadge }) {
+export function CardTitle({
+  title,
+  badge,
+  children,
+}: {
+  title: string;
+  badge: TrustBadge;
+  /** What the title itself leads to. */
+  children?: ReactNode;
+}) {
   return (
     <div className="flex min-w-0 items-start gap-2">
       <h2
@@ -39,6 +59,7 @@ export function CardTitle({ title, badge }: { title: string; badge: TrustBadge }
       >
         {title}
       </h2>
+      {children && <span className="-ml-1 shrink-0">{children}</span>}
       {badge !== "certified" && (
         <span
           data-trust-mark={badge}
@@ -51,8 +72,14 @@ export function CardTitle({ title, badge }: { title: string; badge: TrustBadge }
   );
 }
 
-/** What the card is about, on two lines; a longer text opens where it stands. */
-function Description({ children }: { children: string }) {
+/** Tiles share their height with the plot. A longer note expands in place. */
+export function Description({
+  children,
+  compact = false,
+}: {
+  children: string;
+  compact?: boolean;
+}) {
   const text = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false);
@@ -62,8 +89,8 @@ function Description({ children }: { children: string }) {
     return observeElementSize(el, () => setCut(el.scrollHeight > el.clientHeight + 1));
   }, [open]);
   return (
-    <div className="relative max-w-[88ch] text-secondary text-xs leading-5">
-      <p ref={text} className={open ? "inline" : "line-clamp-2"}>
+    <div className="relative max-w-[88ch] shrink-0 text-secondary text-xs leading-5">
+      <p ref={text} className={open ? "inline" : compact ? "line-clamp-1" : "line-clamp-2"}>
         {children}
       </p>
       {cut && (
@@ -83,7 +110,7 @@ function Description({ children }: { children: string }) {
 /** Actions a header names in full; the others wait in its menu. */
 const NAMED_ACTIONS = 2;
 
-type Action = MenuEntry & {
+type Action = MenuAction & {
   icon: ReactNode;
   disclosure?: Disclosure;
   /** Comes and goes with what is on stage, so it never takes a place among the named ones. */
@@ -96,6 +123,7 @@ export function CardHeader({
   fullscreen,
   onToggleFullscreen,
   onCopyTable,
+  presentation,
   attribution,
   children,
 }: {
@@ -105,6 +133,8 @@ export function CardHeader({
   onToggleFullscreen?: () => void;
   /** Present while the table is on stage and the host can write to the clipboard. */
   onCopyTable?: () => void;
+  /** How the reader chose to see the result, which a view saved from here keeps. */
+  presentation?: ViewPresentation;
   /** The attribution panel of a card that can be explained. */
   attribution?: Disclosure & { toggle: () => void };
   /** What else is said about the result, along with its description. */
@@ -112,6 +142,7 @@ export function CardHeader({
 }) {
   const action = (key: string, label: string, icon: ReactNode, onSelect?: () => void) =>
     onSelect ? [{ key, label, icon, onSelect, disabled: host.busy }] : [];
+  const saving = (save: CardHost["saveView"]) => save && (() => save(presentation));
   const actions: Action[] = [
     ...action(
       "explain",
@@ -119,8 +150,8 @@ export function CardHeader({
       <Split />,
       attribution?.toggle,
     ).map((entry) => ({ ...entry, disclosure: attribution })),
-    ...action("pin", "添加到看板", <LayoutDashboard />, host.pinToBoard),
-    ...action("save", "存为视图", <BookmarkPlus />, host.saveView),
+    ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
+    ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
     ...action("copy", "复制表格", <Copy />, onCopyTable).map((entry) => ({
       ...entry,
@@ -129,7 +160,21 @@ export function CardHeader({
     ...action("export", "导出 CSV", <Download />, host.exportCsv),
   ];
   const named = actions.filter(({ passing }) => !passing).slice(0, NAMED_ACTIONS);
-  const others = actions.filter((entry) => !named.includes(entry));
+  const others: MenuEntry[] = [
+    ...actions.filter((entry) => !named.includes(entry)),
+    {
+      key: "view",
+      label: "视图定义",
+      icon: <FileCode />,
+      panel: (
+        <>
+          <h3 className="mb-2.5 font-medium text-primary text-sm">视图定义</h3>
+          <YamlText value={payload.view_spec} copyText={host.copyText} />
+        </>
+      ),
+    },
+  ];
+  const measure = titledMeasure(payload);
   const running = host.busy && (
     <span
       role="status"
@@ -143,7 +188,9 @@ export function CardHeader({
     <header className="@container">
       <div className="flex flex-wrap items-start gap-x-3">
         <div className="min-w-0 flex-1">
-          <CardTitle title={payload.title} badge={payload.trust_badge} />
+          <CardTitle title={payload.title} badge={payload.trust_badge}>
+            {measure && <MeasureInfo payload={payload} column={measure} host={host} />}
+          </CardTitle>
         </div>
         {named.length > 0 && (
           <div className="-ml-1.5 order-2 mt-1 flex w-full items-center gap-0.5 @lg:order-none @lg:mt-0 @lg:ml-0 @lg:w-auto">
@@ -162,22 +209,14 @@ export function CardHeader({
         )}
         <div className="flex shrink-0 items-center gap-0.5 @lg:-ml-2.5">
           {named.length === 0 && running}
-          {others.length > 0 && others.every(({ passing }) => passing) ? (
-            others.map(({ key, label, icon, onSelect, disabled }) => (
-              <IconButton key={key} label={label} onClick={onSelect} disabled={disabled}>
-                {icon}
-              </IconButton>
-            ))
-          ) : others.length > 0 ? (
-            <CardMenu
-              label="更多操作"
-              title="更多操作"
-              align="end"
-              className="grid size-7 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
-              trigger={<Ellipsis />}
-              entries={others}
-            />
-          ) : null}
+          <CardMenu
+            label="更多操作"
+            title="更多操作"
+            align="end"
+            className={iconTrigger}
+            trigger={<Ellipsis />}
+            entries={others}
+          />
           {onToggleFullscreen && (
             <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>
               {fullscreen ? <Minimize2 /> : <Maximize2 />}
@@ -186,7 +225,9 @@ export function CardHeader({
         </div>
         {(payload.description || children) && (
           <div className="order-1 w-full space-y-1">
-            {payload.description && <Description>{payload.description}</Description>}
+            {payload.description && (
+              <Description key={payload.description}>{payload.description}</Description>
+            )}
             {children}
           </div>
         )}
@@ -198,16 +239,21 @@ export function CardHeader({
 /** Marks of governance that changed what is shown; nothing when the result is whole. */
 export function GovernanceNotes({
   payload,
+  measure,
   starred = [],
 }: {
+  measure?: string;
   payload: CrystalBoxPayload;
   /** The clocks the chart on stage marks with a star. */
   starred?: readonly string[];
 }) {
-  const suppressed = payload.meta.suppressed_cell_count;
-  const censored = payload.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0);
-  const censorHidden = payload.meta.censored_counts.some((c) => c.suppressed);
-  if (suppressed === 0 && censored === 0 && !censorHidden && starred.length === 0) return null;
+  const suppressed =
+    measure && payload.meta.suppressed_cell_count
+      ? payload.rows.filter((row) => row[measure]?.suppressed).length
+      : payload.meta.suppressed_cell_count;
+  const exclusions = observationExclusions(payload, measure, "current", "result");
+  const reference = observationExclusions(payload, measure, "reference", "result");
+  if (!suppressed && !exclusions.length && !reference.length && !starred.length) return null;
   const note = "inline-flex items-center gap-1";
   return (
     <p className="m-0 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-secondary">
@@ -222,12 +268,17 @@ export function GovernanceNotes({
           * {starred.map(periodText).join("、")} 观察期未满，数值仍会变化
         </span>
       )}
-      {(censored > 0 || censorHidden) && (
-        <span className={note} data-governance="censored">
-          已自动排除{censored > 0 ? ` ${censored} 条` : "少量"}未满观察期样本
-          {censored > 0 && censorHidden && "，个别时点样本过少，数量不显示"}
+      {exclusions.map((gate) => (
+        <span key={JSON.stringify(gate)} className={note} data-governance="censored">
+          {payload.comparison && "当前 · "}
+          {gateText(payload, gate, { compact: true })}
         </span>
-      )}
+      ))}
+      {reference.map((gate) => (
+        <span key={JSON.stringify(gate)} className={note} data-governance="reference-censored">
+          对照 · {gateText(payload, gate, { compact: true, reference: payload.comparison })}
+        </span>
+      ))}
     </p>
   );
 }
@@ -261,16 +312,36 @@ export function ActionFeedback({ feedback }: { feedback: CardHost["feedback"] })
   return null;
 }
 
-export function TileCaliber({ payload }: { payload: CrystalBoxPayload }) {
+/** What a tile's frame offers to read about it: the measure its title names, and what its run met. */
+export function TileCaliber({
+  payload,
+  host = {},
+}: {
+  payload: CrystalBoxPayload;
+  host?: Pick<CardHost, "metricRecipe" | "copyText">;
+}) {
+  const measure = titledMeasure(payload);
+  const label = measure ? measureLabel(measure) : "运行依据";
   return (
     <CardPopup
-      title="口径说明"
-      className="grid size-7 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus"
-      label="口径说明"
+      key={payload.run_id}
+      title={label}
+      className={iconTrigger}
+      label={label}
       wide
-      trigger={<Info className="size-4" />}
+      trigger={<Info />}
     >
-      <CaliberDrawer payload={payload} expanded />
+      {measure ? (
+        <>
+          <MeasureDefinition payload={payload} column={measure} host={host} />
+          <hr className="mx-1.5 my-1.5 border-trans-10" />
+        </>
+      ) : (
+        <h3 className="px-1.5 pt-1.5 font-medium text-primary text-sm">{label}</h3>
+      )}
+      <div className="p-1.5">
+        <RunBasis payload={payload} copyText={host.copyText} />
+      </div>
     </CardPopup>
   );
 }

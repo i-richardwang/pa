@@ -1,4 +1,4 @@
-import { agentHandoff, type CrystalBoxPayload, regroupable } from "@pa/kernel/protocol";
+import { agentHandoff, cardCalls, type CrystalBoxPayload, regroupable } from "@pa/kernel/protocol";
 import {
   ArrowDownUp,
   ArrowLeft,
@@ -144,14 +144,37 @@ const stated = (props: ControlProps) =>
     },
     { key: "org", icon: <Building2 />, value: orgSummary(props) },
     { key: "compare", icon: <GitCompareArrows />, value: compareSummary(props.payload) },
+    { key: "sort", icon: <ArrowDownUp />, value: sortSummary(props) },
   ].filter(({ value }) => value);
+
+/** What the card's metrics were called with; their grouping is a condition of the view. */
+function argumentsOf(payload: CrystalBoxPayload) {
+  const calls = cardCalls(payload);
+  return calls.flatMap(({ key: measure, title, bound_args }) =>
+    Object.entries(bound_args).flatMap(([name, { value, ...arg }]) =>
+      arg.type === "dimensions"
+        ? []
+        : [
+            {
+              measure,
+              value,
+              def: {
+                name,
+                type: arg.type,
+                title: calls.length > 1 ? `${title} · ${arg.title}` : arg.title,
+              },
+            },
+          ],
+    ),
+  );
+}
 
 export function showsControls(payload: CrystalBoxPayload, host: CardHost): boolean {
   return Boolean(
     host.edit ||
       host.handoff ||
       stated({ payload, host }).length > 0 ||
-      payload.param_defs.length > 0 ||
+      argumentsOf(payload).length > 0 ||
       payload.view_spec.filters?.length ||
       (payload.can_drilldown && !host.drilldown),
   );
@@ -227,7 +250,6 @@ const unframed = "max-w-full @max-lg:-ml-1.5";
 export function CardControls({ payload, host, children }: ControlProps & { children?: ReactNode }) {
   const { edit } = host;
   const back = orgDrillBack(payload, host);
-  const params = payload.param_defs.filter((def) => def.type !== "dimensions");
   const conditions = edit ? conditionsOf({ payload, host }) : [];
   const unset = conditions.filter((c) => !c.value);
   return (
@@ -256,13 +278,13 @@ export function CardControls({ payload, host, children }: ControlProps & { child
             />
           ))}
       <FilterChips payload={payload} host={host} />
-      {params.map((def) => (
+      {argumentsOf(payload).map(({ measure, def, value }) => (
         <ParamCapsule
-          key={def.name}
+          key={`${measure}.${def.name}`}
           def={def}
-          value={payload.params[def.name] ?? def.default}
+          value={value}
           disabled={host.busy}
-          onSubmit={edit ? (value) => edit({ params: { [def.name]: value } }) : undefined}
+          onSubmit={edit ? (value) => edit({ measure, params: { [def.name]: value } }) : undefined}
         />
       ))}
       {edit && unset.length > 0 && (

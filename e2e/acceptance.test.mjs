@@ -17,6 +17,10 @@ const { DuckDBInstance } = createRequire(new URL("../server/package.json", impor
   "@duckdb/node-api",
 );
 
+const { parse: parseYaml } = createRequire(
+  new URL("../packages/result-view/package.json", import.meta.url),
+)("yaml");
+
 const root = new URL("../", import.meta.url);
 const password = randomBytes(24).toString("hex");
 const adminEmail = "admin@example.test";
@@ -55,6 +59,7 @@ const APP_TOOLS = [
   "explain_card",
   "export_csv",
   "list_dimension_values",
+  "metric_recipe",
   "rerun_card",
 ];
 
@@ -363,6 +368,62 @@ async function login(page, path, email) {
   await page.waitForURL((url) => url.pathname + url.search === path);
 }
 
+const columnButton = (card, title) =>
+  card.locator('[data-stage="table"] thead button').filter({ hasText: title });
+
+async function verifyOfficialOverviews(page) {
+  const stage = page.getByRole("region", { name: "探索结果" });
+  const card = readyCard(stage);
+  for (const [id, count] of Object.entries({
+    headcount_plan_overview: 6,
+    workforce_structure_by_level: 6,
+    org_health_snapshot: 8,
+    q12_engagement_overview: 7,
+    ytd_turnover_overview: 8,
+    monthly_workforce_flow: 7,
+  })) {
+    await page.goto(`/studio?view=${id}`);
+    await card.locator('[data-stage="table"] thead').waitFor();
+    assert.equal(await card.locator("thead th").count(), count, id);
+    assert.equal(await button(card, "口径说明").count(), 0);
+  }
+
+  await card.getByText(/离职总数包含其他离职/).waitFor();
+  const net = columnButton(card, "当月净增人数");
+  const order = () => card.locator("tbody td:first-child").allTextContents();
+  const before = await order();
+  await net.press("Enter");
+  const panel = page.getByRole("dialog", { name: "「当月净增人数」的口径", exact: true });
+  await panel.waitFor();
+  assert.equal(await panel.locator("[data-step]").count(), 0);
+  await panel.getByRole("button", { name: /完整定义/ }).click();
+  await panel.locator('[data-step="clean"]').waitFor();
+  assert.equal(await panel.locator("[data-step]").count(), 5);
+  const text = await panel.locator("pre[data-recipe]").textContent();
+  const definition = parseYaml(text);
+  assert.equal(definition.id, "monthly_net_change");
+  assert.deepEqual(
+    definition.steps.map(({ op }) => op),
+    ["call", "call", "full_join", "derive", "select"],
+  );
+  assert.equal(
+    definition.steps[3].cols.net_change.expr,
+    "coalesce(hire_count, 0) - coalesce(leaver_count, 0)",
+  );
+  assert.doesNotMatch(text, /m_\d+|assertions:|invariants:/);
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  assert.ok(await net.evaluate((node) => document.activeElement === node));
+  assert.deepEqual(await order(), before);
+  await card
+    .locator("thead th")
+    .filter({ hasText: "当月净增人数" })
+    .getByRole("button", { name: /排序/ })
+    .click();
+  await card.locator("thead th[aria-sort]").filter({ hasText: "当月净增人数" }).waitFor();
+  assert.equal(await panel.count(), 0);
+}
+
 async function verifyUnitsStudioAndDrilldown(page) {
   await page.getByRole("tablist", { name: "指标字典" }).waitFor();
   await rowAction(page, assetRow(page, "在职人数"), "查看数据");
@@ -374,21 +435,18 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await card.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await trustedCard(stage, "certified").waitFor();
 
-  const drawer = button(card, "口径说明");
-  assert.equal(await drawer.getAttribute("aria-expanded"), "false");
-  await drawer.click();
-  await card.getByText("数据截至", { exact: true }).waitFor();
-  const definition = button(card, "计算定义");
-  assert.equal(await definition.getAttribute("aria-expanded"), "false");
-  await definition.click();
-  await card.locator("[data-step]").filter({ hasText: "active_headcount" }).first().waitFor();
-  await drawer.click();
+  await button(card, "表格").click();
+  await columnButton(card, "在职人数").click();
+  const definition = page.getByRole("dialog", { name: "「在职人数」的口径", exact: true });
+  await definition.getByRole("button", { name: /完整定义/ }).click();
+  await definition.locator("[data-step]").filter({ hasText: "active_headcount" }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await definition.waitFor({ state: "hidden" });
   const download = page.waitForEvent("download");
   await cardAction(page, card, "导出 CSV");
   assert.match((await download).suggestedFilename(), /\.csv$/);
 
-  // Switch to table view so real-name drilldown cells are guaranteed to be exercised (no silent skip).
-  await button(card, "表格").click();
+  // Reading the definition leaves the drill targets in place.
   const drillable = card.locator('button[title="查看构成记录"]');
   await drillable.first().waitFor();
   assert.ok(
@@ -438,6 +496,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await button(artifactRow, savedTitle).click();
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   await readyCard(stage).getByRole("heading").first().waitFor();
+  await readyCard(stage).locator('[data-stage="table"]').waitFor();
   await page.getByRole("button", { name: /^固定不变/ }).click();
   await page.getByRole("dialog", { name: "更新方式" }).getByText("口径", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
@@ -635,7 +694,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(page, "在职人数").click();
   const headcount = page.getByRole("dialog", { name: "在职人数", exact: true });
   await headcount.getByRole("heading", { name: "上下游", exact: true }).waitFor();
-  const recipeToggle = button(headcount, "计算定义");
+  const recipeToggle = headcount.getByRole("button", { name: /完整定义/ });
   assert.equal(await recipeToggle.getAttribute("aria-expanded"), "false");
   await recipeToggle.click();
   assert.equal(await recipeToggle.getAttribute("aria-expanded"), "true");
@@ -690,7 +749,7 @@ async function verifyProposalAndBriefBoard(page, session) {
   await button(proposal, "打开视图").click();
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   const stage = page.getByRole("region", { name: "探索结果" });
-  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await readyCard(stage).getByRole("heading", { name: proposedViewTitle, exact: true }).waitFor();
   await button(page, "返回对话").click();
 
   // The whole conversation becomes a board: prose stays text and cards become live views. A
@@ -1004,6 +1063,8 @@ async function verifyStudioQueryControls(page, mockLlm) {
   );
   const viewCard = readyCard(stage);
   await viewCard.getByRole("heading", { name: "年初至今离职率总览", exact: true }).waitFor();
+  await viewCard.locator('[data-stage="table"]').waitFor();
+  assert.equal(await viewCard.locator("thead th").count(), 8);
   // A wide card keeps its whole title beside the actions and the description on a row below both.
   const header = await viewCard.locator("header").evaluate((node) => {
     const title = node.querySelector("h2");
@@ -1028,8 +1089,10 @@ async function verifyStudioQueryControls(page, mockLlm) {
   const crossing = await pick(/^分组/, "选择分组维度");
   await button(crossing, "叠加维度 事业部（一级组织）").click();
   await button(crossing, "应用").click();
-  await readyCard(stage).locator('[data-stage="matrix"]').waitFor();
   await controlPill(stage, /^分组\s*职级 × 事业部（一级组织）$/).waitFor();
+  await readyCard(stage).locator('[data-stage="table"]').waitFor();
+  await button(readyCard(stage), "透视表").click();
+  await readyCard(stage).locator('[data-stage="matrix"]').waitFor();
 
   const heat = readyCard(stage).locator('[data-stage="matrix"] td[style*="--heat"]').first();
   await heat.waitFor();
@@ -1199,19 +1262,25 @@ async function verifyPalette(page, dashboardTitle, dashboardId) {
     await readyCard(page.getByRole("region", { name })).waitFor();
   }
   const flow = readyCard(page.getByRole("region", { name: "近 12 个月人员流动" }));
+  await flow.locator('[data-stage="table"]').waitFor();
+  await button(flow, "全文").click();
+  await flow.getByText(/在职人数按月末所在组织统计/).waitFor();
+  await button(flow, "收起").click();
+  await columnButton(flow, "当月入职人数").click();
+  const definition = page.getByRole("dialog", { name: "「当月入职人数」的口径", exact: true });
+  await definition.waitFor();
+  assert.equal(await definition.getByText(/^v\\d+$/).count(), 0);
+  await page.keyboard.press("Escape");
+  await definition.waitFor({ state: "hidden" });
+  const tile = page.getByRole("region", { name: "近 12 个月人员流动" });
+  await tile.hover();
+  await button(tile, "图表").click();
   const tileSvg = flow.locator('[data-slot="chart-canvas"] svg').first();
   await tileSvg.waitFor();
   assert.ok(
     (await tileSvg.boundingBox()).height >= 220,
     "auto-height board grid must reserve intrinsic SVG height",
   );
-  await button(page.getByRole("region", { name: "近 12 个月人员流动" }), "口径说明").click();
-  const caliber = page.getByRole("dialog", { name: "口径说明" });
-  const ref = button(caliber, "当月入职人数").first();
-  await ref.click();
-  assert.equal(await ref.getAttribute("aria-expanded"), "true");
-  assert.equal(await caliber.getByText(/^v\d+$/).count(), 0, "A caliber is read without versions");
-  await page.keyboard.press("Escape");
 }
 
 async function verifyConsent(page, base) {
@@ -1406,10 +1475,14 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await readyCard(page.getByRole("region", { name: savedTitle })).waitFor();
 
   // Exercise 1-click Pin to Board from Studio directly onto the dashboard, then reorder the tile.
-  const pinnedTitle = "验收直钉视图 · 在职人数";
-  await page.goto("/studio?unit=active_headcount");
+  const pinnedTitle = "验收直钉视图 · 当月净增人数";
+  await page.goto("/studio?view=monthly_workforce_flow");
   const studioStage = page.getByRole("region", { name: "探索结果" });
-  await readyCard(studioStage).waitFor();
+  const flowCard = readyCard(studioStage);
+  await flowCard.locator('[data-stage="table"]').waitFor();
+  await button(flowCard, "图表").click();
+  await switchMeasure(page, flowCard, "当月净增人数");
+  await button(flowCard, "切换指标，当前为当月净增人数").waitFor();
   await button(studioStage, "添加到看板").click();
   const pinDialog = page.getByRole("dialog", { name: "添加到看板" });
   await pinDialog.getByLabel("名称", { exact: true }).fill(pinnedTitle);
@@ -1420,7 +1493,13 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
 
   await page.goto(`/boards/${dashboard.id}`);
   const pinnedTile = page.getByRole("region", { name: pinnedTitle });
-  await readyCard(pinnedTile).waitFor();
+  await readyCard(pinnedTile).locator('[data-stage="chart"]').waitFor();
+  await button(pinnedTile, "切换指标，当前为当月净增人数").waitFor();
+  await pinnedTile.hover();
+  await button(pinnedTile, "表格").click();
+  await readyCard(pinnedTile).locator('[data-stage="table"]').waitFor();
+  await button(pinnedTile, "图表").click();
+  await button(pinnedTile, "切换指标，当前为当月净增人数").waitFor();
   const orderBefore = await page.locator("section[aria-label] > header h3").allInnerTexts();
   const idxBefore = orderBefore.indexOf(pinnedTitle);
   assert.ok(idxBefore > 0, "Pinned tile should start after existing tiles");
@@ -1762,10 +1841,8 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     typeof widgetToken === "string" && widgetToken.length > 0,
     "query must deliver _meta.widget_token",
   );
-  assert.ok(
-    !JSON.stringify(shown.result.content).includes("hybrid_unit"),
-    "Expert steps stay in private _meta, out of model-visible content",
-  );
+  assert.equal("hybrid_unit" in shown.result._meta.payload, false);
+  assert.ok(!JSON.stringify(shown.result.content).includes("hybrid_unit"));
   assert.ok(
     !JSON.stringify(shown.result.structuredContent).includes(widgetToken) &&
       !JSON.stringify(shown.result.content).includes(widgetToken),
@@ -1854,7 +1931,12 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   const reruns = [];
   await page.exposeFunction("callWidgetTool", async (name, args) => {
     const { result } = await mcpCall("tools/call", { name, arguments: args });
-    if (name === "rerun_card") reruns.push({ args, meta: result._meta });
+    if (name === "rerun_card")
+      reruns.push({
+        args,
+        meta: result._meta,
+        failure: result.isError && JSON.parse(result.content[0].text),
+      });
     return result;
   });
   await page.evaluate(
@@ -2015,16 +2097,23 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     [...orgs, "合计"],
   );
   await button(views, "表格").click();
-  const caliber = button(widget, "口径说明");
-  await caliber.click();
-  assert.equal(await caliber.getAttribute("aria-expanded"), "true");
+  await columnButton(widget, "在职人数").click();
+  const caliber = widget.getByRole("dialog", { name: "「在职人数」的口径", exact: true });
+  await caliber.getByRole("button", { name: /完整定义/ }).click();
+  await caliber.locator("[data-step]").first().waitFor();
+  const lookup = await page.evaluate(() => window.__widgetToolCalls.at(-1));
+  assert.equal(lookup.name, "metric_recipe");
+  assert.deepEqual(lookup.arguments, {
+    run_id: ascending.payload.run_id,
+    widget_token: ascending.widget_token,
+    measure: "active_headcount",
+  });
   const secondary = await queryCard({
     metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
     sort: "-voluntary_turnover_rate",
   });
-  await widget.locator('[data-stage="chart"]').waitFor();
-  assert.equal(await caliber.getAttribute("aria-expanded"), "false");
-  await button(views, "表格").click();
+  await widget.locator('[data-stage="table"]').waitFor();
+  await caliber.waitFor({ state: "hidden" });
   await widget
     .locator("thead")
     .getByText(/主动离职率/)
@@ -2033,6 +2122,64 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     await labels.allTextContents(),
     secondary.payload.rows.map((r) => r.organization_name.value),
   );
+  // Deleting the rank key must not issue a wider query while the reader is choosing.
+  const rankedFlow = await queryCard({
+    metrics: ["active_headcount", "monthly_hires", "monthly_leavers"],
+    sort: "-leaver_count",
+    limit: 1,
+  });
+  await controlPill(widget, /^指标\s*3 项$/).waitFor();
+  const removeRank = async () => {
+    const metrics = await pick(/^指标\s*3 项$/, "增减指标");
+    await button(metrics, "移除 当月离职人数").click();
+    await button(metrics, "更新指标").click();
+    const decision = widget.getByRole("dialog", { name: "重新选择排名依据" });
+    await decision.waitFor();
+    const first = reruns.at(-1);
+    assert.equal(first.meta?.payload, undefined);
+    assert.equal(first.failure.disposition, "ask_user");
+    assert.deepEqual(first.failure.diagnostics[0].ranking.removed, ["leaver_count"]);
+    return decision;
+  };
+  const previousRuns = reruns.length;
+  await button(await removeRank(), "放弃修改").click();
+  assert.equal(reruns.length, previousRuns + 1);
+  assert.deepEqual(await labels.allTextContents(), [
+    rankedFlow.payload.rows[0].organization_name.value,
+  ]);
+  await button(await removeRank(), "按在职人数降序").click();
+  await controlPill(widget, /^指标\s*2 项$/).waitFor();
+  assert.equal(reruns.length, previousRuns + 3);
+  const revised = reruns.at(-1).meta.payload;
+  assert.deepEqual(revised.view_spec.sort, [{ column: "active_headcount", direction: "desc" }]);
+  assert.equal(revised.view_spec.limit, 1);
+  assert.equal(revised.rows.length, 1);
+  assert.equal(revised.rows[0].leaver_count, undefined);
+  // The new measure is already a valid replacement for the ranking key in the same edit.
+  const replace = await pick(/^指标\s*2 项$/, "增减指标");
+  await button(replace, "当月离职人数").click();
+  await button(replace, "移除 在职人数").click();
+  await button(replace, "更新指标").click();
+  await button(
+    widget.getByRole("dialog", { name: "重新选择排名依据" }),
+    "按当月离职人数降序",
+  ).click();
+  await controlPill(widget, /^排序.*当月离职人数.*前 1 项$/).waitFor();
+  assert.equal(reruns.length, previousRuns + 5);
+  const replacement = reruns.at(-1).meta.payload;
+  assert.deepEqual(replacement.view_spec.sort, [{ column: "leaver_count", direction: "desc" }]);
+  assert.equal(
+    replacement.rows[0].leaver_count.value,
+    rankedFlow.payload.rows[0].leaver_count.value,
+  );
+  assert.equal(replacement.rows[0].active_headcount, undefined);
+  const unrank = await pick(/^指标\s*2 项$/, "增减指标");
+  await button(unrank, "移除 当月离职人数").click();
+  await button(unrank, "更新指标").click();
+  await button(widget.getByRole("dialog", { name: "重新选择排名依据" }), "同时取消前 1 项").click();
+  await withoutControl(page, widget, /^排序/);
+  assert.equal(reruns.at(-1).args.limit, null);
+  assert.equal(reruns.at(-1).meta.payload.view_spec.limit, undefined);
   const top = await queryCard({ sort: "-active_headcount", limit: 1 });
   await widget
     .locator("thead")
@@ -2333,6 +2480,24 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
 
 async function verifyMobileAndDarkTheme(page, boardPath) {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/studio?view=monthly_workforce_flow");
+  const card = readyCard(page.getByRole("region", { name: "探索结果" }));
+  const table = card.locator('[data-stage="table"]');
+  await table.waitFor();
+  const offset = await table.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+    return element.scrollLeft;
+  });
+  assert.ok(offset > 0);
+  await columnButton(card, "当月净增人数").tap();
+  const definition = page.getByRole("dialog", { name: "「当月净增人数」的口径", exact: true });
+  await definition.waitFor();
+  const bounds = await definition.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 391);
+  await page.keyboard.press("Escape");
+  await definition.waitFor({ state: "hidden" });
+  assert.equal(await table.evaluate((element) => element.scrollLeft), offset);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 4));
   await page.goto(boardPath);
   await readyCard(page).waitFor();
   const overflow = await page.evaluate(
@@ -2416,11 +2581,12 @@ async function main() {
         (existsSync(chrome) ? chrome : undefined),
     });
     const errors = [];
-    async function newPage() {
+    async function newPage(options = {}) {
       const context = await browser.newContext({
         baseURL,
         acceptDownloads: true,
         viewport: { width: 1440, height: 960 },
+        ...options,
       });
       context.on("console", (msg) => {
         if (msg.type() === "error") {
@@ -2450,6 +2616,7 @@ async function main() {
 
     await login(admin, "/units", adminEmail);
     await verifyUnitsStudioAndDrilldown(admin);
+    await verifyOfficialOverviews(admin);
     console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与固定视图");
 
     const session = await verifyAgentDefinitionBaselineAndCertify(admin, baseURL, publication);
@@ -2503,7 +2670,11 @@ async function main() {
       "✓ Multi-vintage publication switch: drift detection, numeric delta sheet, single-tile upgrade & reload isolation",
     );
 
-    await verifyMobileAndDarkTheme(admin, boardPath);
+    const mobile = await newPage({
+      hasTouch: true,
+      storageState: await admin.context().storageState(),
+    });
+    await verifyMobileAndDarkTheme(mobile, boardPath);
     console.log("✓ Mobile viewport & dark theme verification");
 
     assert.deepEqual(errors, [], `Unexpected browser/network errors:\n${errors.join("\n")}`);

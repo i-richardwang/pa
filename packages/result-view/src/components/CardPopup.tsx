@@ -29,6 +29,7 @@ export function CardPopup({
   disabled,
   className,
   title,
+  onPoint,
 }: {
   children: ReactNode;
   label: string;
@@ -39,6 +40,8 @@ export function CardPopup({
   disabled?: boolean;
   className: string;
   title?: string;
+  /** Told when the trigger comes under the pointer or takes focus, and when it no longer does. */
+  onPoint?: (over: boolean) => void;
 }) {
   const [local, setLocal] = useState(false);
   const open = controlled ?? local;
@@ -80,7 +83,14 @@ export function CardPopup({
         title={title}
         aria-label={title}
         className={className}
-        {...getReferenceProps()}
+        {...getReferenceProps(
+          onPoint && {
+            onFocus: () => onPoint(true),
+            onBlur: () => onPoint(false),
+            onMouseEnter: () => onPoint(true),
+            onMouseLeave: () => onPoint(false),
+          },
+        )}
       >
         {trigger}
       </button>

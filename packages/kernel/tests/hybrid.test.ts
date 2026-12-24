@@ -8,6 +8,7 @@ import { compileHybridSteps, compileHybridUnit, formatHybridUnit } from "../src/
 import { derivedDiff } from "../src/engine/diff.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { CrystalBoxPayloadSchema, type CrystalBoxPayload } from "../src/protocol/card.ts";
+import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
 import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import {
   formatExpr,
@@ -950,20 +951,17 @@ describe("browser-safe protocol subpath", () => {
       },
       run_id: "run_1",
       trust_badge: "derived",
-      unit_id: derived.id,
-      unit_version: derived.version,
       title: derived.title,
       clock: NOV,
       publication_version: fx.manifest.vintage,
       effective_watermarks: result.meta.effective_watermarks,
       columns: result.columns,
       rows: result.rows,
-      meta: result.meta,
       reading: result.reading,
-      run_facts: result.run_facts,
+      ...projectRunFacts(result, censorScopes(result.checked)),
       diffs: [
         {
-          use_id: "m_0",
+          use_id: result.reading.measures[0]!.key,
           unit_id: derived.id,
           title: derived.title,
           diff: derivedDiff(derived, {
@@ -974,28 +972,18 @@ describe("browser-safe protocol subpath", () => {
           })!,
         },
       ],
-      hybrid_unit: formatHybridUnit(derived),
-      params: {},
-      param_defs: derived.params,
       can_drilldown: false,
     };
     const roundTripped = JSON.parse(JSON.stringify(payload));
     for (const steps of [[], [{ id: "bad", op: "unknown" }], [{ id: "bad id", op: "scan" }]]) {
       assert.equal(
-        protocol.HybridUnitSchema.safeParse({ ...payload.hybrid_unit, steps }).success,
+        protocol.HybridUnitSchema.safeParse({ ...formatHybridUnit(derived), steps }).success,
         false,
       );
     }
     assert.deepEqual(CrystalBoxPayloadSchema.parse(roundTripped), roundTripped);
     assert.equal(
       CrystalBoxPayloadSchema.safeParse({ ...roundTripped, trust_badge: "official" }).success,
-      false,
-    );
-    assert.equal(
-      CrystalBoxPayloadSchema.safeParse({
-        ...roundTripped,
-        hybrid_unit: { steps: [{ op: "scan" }] },
-      }).success,
       false,
     );
     assert.equal(CrystalBoxPayloadSchema.safeParse({ ...roundTripped, leaked: 1 }).success, false);
@@ -1038,12 +1026,23 @@ test("handoff routes slicing, comparisons and trial calculations to query and na
     run_id: "run_42",
     title: "分析",
     trust_badge: "certified",
-    unit_id: "population",
-    unit_version: "1",
+    metrics: [
+      { measure: "people", title: "人数", unit_id: "population", version: "1", params: {} },
+      {
+        measure: "kept",
+        title: "留存率",
+        unit_id: "retention",
+        version: "2",
+        params: { year: 2024 },
+      },
+    ],
+    group_by: ["org_name"],
     clock: { kind: "latest" },
-    params: {},
   });
   assert.match(prompt, /run_42/);
+  assert.match(prompt, /「人数」（population v1，列 people）/);
+  assert.match(prompt, /「留存率」（retention v2，列 kept，参数 {"year":2024}）/);
+  assert.match(prompt, /group_by：\["org_name"\]/);
   assert.match(prompt, /切片.*趋势.*对比.*query.*recipe.*define_metric.*query/);
   assert.doesNotMatch(prompt, /analyze|fork|compose/);
 });

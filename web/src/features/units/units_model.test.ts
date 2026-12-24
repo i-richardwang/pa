@@ -12,7 +12,6 @@ const artifact = {
   logic_pin: {
     mode: "pinned",
     metrics: [{ unit_id: "active_headcount", version: "1.0.0", status: "certified" }],
-    params: {},
     logic_digest: "d",
   },
   vintage_pin: { mode: "latest", publication_version: "v2", effective_watermarks: {} },
@@ -52,7 +51,6 @@ describe("units_model", () => {
             title: "Q01 认同度",
           },
         ],
-        params: {},
         logic_digest: "d",
       },
     } as unknown as ArtifactView;

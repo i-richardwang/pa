@@ -10,9 +10,10 @@ import {
 } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
 import type { CSSProperties } from "react";
-import { comparisonLookup } from "../compiler/crystal_chart.ts";
+import { comparisonLookup, comparisonNames } from "../compiler/comparison.ts";
 import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
+import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
 import { ValueCell, drillCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 
@@ -41,9 +42,9 @@ export function KpiStage({
   payload,
   compact,
   fill,
+  host,
   onDrill,
-}: {
-  payload: CrystalBoxPayload;
+}: Omit<MeasureEntry, "column"> & {
   compact: boolean;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
@@ -99,6 +100,8 @@ export function KpiStage({
     measures.map((column) => {
       const cell = row[column.key];
       const entry = lookup(row, column.key);
+      const reference =
+        payload.comparison && comparisonNames(payload.comparison, column.key).reference;
       const delta = entry && formatMeasureDelta(entry);
       // The relative change stands in only where it reads in the difference's direction.
       const relative = delta?.change && signOf(delta.change) === delta.sign;
@@ -113,11 +116,14 @@ export function KpiStage({
           {/* A lone figure under a title of the same name goes without a second one. */}
           <p
             className={
-              sole && payload.title.includes(name) ? "sr-only" : "truncate text-secondary text-xs"
+              sole && payload.title.includes(name)
+                ? "sr-only"
+                : "-mb-1 truncate pb-1 text-secondary text-xs"
             }
             title={name}
           >
-            {headed ? column.title : name}
+            {!headed && group.length > 0 && `${groupOf(row)} · `}
+            <MeasureName payload={payload} column={column} host={host} />
           </p>
           <div
             className={`mt-0.5 font-medium leading-tight tracking-tight tabular-nums ${size} ${beside ? "flex flex-wrap items-baseline gap-x-2" : ""}`}
@@ -139,13 +145,8 @@ export function KpiStage({
               {!beside && change}
               {/* A narrow column breaks before what the figure is held against, not inside it. */}
               <span className="inline-block">
-                较{" "}
-                {periodText(
-                  (shifted && entry.reference_clock_label) ||
-                    payload.comparison?.reference_label ||
-                    "对照",
-                )}{" "}
-                的 {formatMeasureValue(entry.reference_value, column)}
+                较 {periodText((shifted && entry.reference_clock_label) || reference || "对照")} 的{" "}
+                {formatMeasureValue(entry.reference_value, column)}
               </span>
             </p>
           )}

@@ -437,8 +437,8 @@ describe("scenario 5: bi-directional conversion", () => {
         return [title, overall, bound_args.promo_year];
       }),
       [
-        ["晋升人员保留率", true, { title: "晋升年份", value: 2024 }],
-        ["晋升人员保留率", true, { title: "晋升年份", value: 2025 }],
+        ["晋升人员保留率", true, { title: "晋升年份", type: "year", value: 2024 }],
+        ["晋升人员保留率", true, { title: "晋升年份", type: "year", value: 2025 }],
       ],
     );
   });

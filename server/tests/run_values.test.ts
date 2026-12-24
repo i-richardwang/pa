@@ -129,8 +129,7 @@ const unnamedViews = [
 const namesOf = (payload: CrystalBoxPayload) => [
   payload.run_id,
   payload.view_spec.id,
-  payload.unit_id,
-  payload.hybrid_unit.id,
+  payload.title,
 ];
 
 test("a run served again is its own card, down to the names made up for its view", () =>
@@ -197,6 +196,11 @@ test("a comparison is an immutable record over two runs and its card restores wh
     assert.ok(compared.ok && compared.comparison);
     const card = compared.payload.run_id;
     const reference = compared.comparison.reference_run_id!;
+    const [storedComparison] = all(db, "SELECT comparison_json FROM kernel_run_comparison");
+    assert.deepEqual(JSON.parse(String(storedComparison!.comparison_json)), {
+      kind: "mom",
+      reference_run_id: reference,
+    });
     assert.equal(new Set([base, card, reference]).size, 3);
     assert.deepEqual(compared.payload, {
       ...plain.payload,
@@ -816,6 +820,13 @@ test("rerunning a card unchanged returns the same run under the same space", () 
     assert.ok(again.ok);
     assert.equal(again.payload.run_id, run.payload.run_id);
     assert.equal(again.payload.view_spec.space, "official");
+    const confirmed = await service.queries.runAlgebraicQuery(admin, {
+      from: "people_overview",
+      group_by: ["org_name"],
+    });
+    assert.ok(confirmed.ok);
+    assert.equal(confirmed.payload.run_id, run.payload.run_id);
+    assert.equal(confirmed.payload.view_spec.space, "official");
     assert.equal(count(db, "kernel_run"), 1);
   }));
 
@@ -860,9 +871,61 @@ test("a named view and an ad-hoc query of the same shape are separate runs", () 
       await ran({ from: "people_board" }),
     ];
     assert.notEqual(overview.run_id, board.run_id);
-    assert.deepEqual([overview.unit_id, board.unit_id], ["people_overview", "people_board"]);
+    assert.deepEqual(
+      [overview.view_spec.id, board.view_spec.id],
+      ["people_overview", "people_board"],
+    );
     // An unnamed view's random id names nothing, so equal ad-hoc queries stay one run.
     const adHoc = { metrics: ["headcount_by_org", "headcount_again"], group_by: ["org_name"] };
     assert.equal((await ran(adHoc)).run_id, (await ran(adHoc)).run_id);
     assert.equal(count(db, "kernel_run"), 3);
+  }));
+
+test("audit records an observation exclusion even when the excluded count is protected", () =>
+  withKernel(async ({ service, db }) => {
+    const recipe = {
+      title: "满期人数",
+      steps: [
+        { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "slice", op: "filter", from: "base", where: "department_id = 'D21'" },
+        {
+          id: "matched",
+          op: "attach_survival",
+          from: "slice",
+          source: "survival",
+          time: "all_history",
+          entity_col: "employee_id",
+          extra_on: ["snapshot_month = status_month"],
+          horizon_guard: {
+            anchor_col: "snapshot_month",
+            window: "1 month",
+            policy: "exclude_immature",
+          },
+        },
+        {
+          id: "total",
+          op: "aggregate",
+          from: "matched",
+          by: [],
+          measures: {
+            all_mature: { op: "count_distinct", column: "employee_id", title: "满期人数" },
+          },
+        },
+      ],
+    };
+    const result = await service.queries.runAlgebraicQuery(admin, { recipe, clock: "2026-11" });
+    assert.ok(result.ok);
+    const gate = result.payload.run_facts.gates.find((g) => g.kind === "censored");
+    assert.deepEqual(gate?.excluded, [{ clock_label: "2026-11", count: null }]);
+    const store = new KernelStore(db);
+    const latest = () => store.auditEntries({ since: "" }, 1).entries[0]!;
+    assert.equal(latest().has_censored_samples, true);
+
+    // An old sum gives evidence of an exclusion, but zero says nothing about a withheld count.
+    const set = db.prepare("UPDATE kernel_audit_log SET censored_count=? WHERE run_id=?");
+    set.run(111, result.payload.run_id);
+    assert.equal(latest().has_censored_samples, true);
+    assert.equal("censored_count" in latest(), false);
+    set.run(0, result.payload.run_id);
+    assert.equal("has_censored_samples" in latest(), false);
   }));

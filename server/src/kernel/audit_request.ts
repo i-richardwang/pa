@@ -1,4 +1,5 @@
 import {
+  activeGroupBy,
   type AnalysisUnit,
   type ClockSpec,
   type ComposedView,
@@ -21,23 +22,16 @@ interface AskedLogic {
 function auditedView(
   view: ViewSpec,
   clock_points: string[],
-  params: Record<string, unknown>,
   { recipe, logic_digest }: AskedLogic,
 ): AuditedView {
   return {
-    metrics: view.metrics.map(({ unit_id, version, as, measures }) => ({
-      unit_id,
-      ...(version && { version }),
-      ...(as && { as }),
-      ...(measures && { measures }),
-    })),
+    metrics: view.metrics,
     ...(view.group_by?.length && { group_by: view.group_by }),
     ...(view.filters?.length && { filters: view.filters }),
     ...(view.org_scope && { org_scope: view.org_scope }),
     ...(view.sort?.length && { sort: view.sort }),
     ...(view.limit !== undefined && { limit: view.limit }),
     clock_points,
-    params,
     ...(recipe && { recipe: formatHybridUnit(recipe, { include_assertions: false }) }),
     ...(logic_digest && { logic_digest }),
   };
@@ -62,18 +56,21 @@ export function askedRequest(ctx: RequestContext, view: ViewSpec): AuditedView {
   const units = view.metrics.map((ref) => ctx.registry.resolve(ref.unit_id, ref.version));
   const metrics = view.metrics.map((ref, i) => ({ ...ref, version: units[i]?.version }));
   const points = pointsOf(ctx, units[0], view.clock ?? { kind: "latest" });
-  return auditedView({ ...view, metrics }, points, {}, { recipe: recipeOf(ctx, view) });
+  return auditedView({ ...view, metrics }, points, { recipe: recipeOf(ctx, view) });
 }
 
-/** A composed view as its audit entry keeps it, under the params it runs with. */
+/** A composed view as its audit entry keeps it. */
 export function composedRequest(
   ctx: RequestContext,
-  { unit, view_spec }: ComposedView,
-  params: Record<string, unknown>,
+  composed: ComposedView,
   logic_digest: string,
 ): AuditedView {
+  const { unit, view_spec } = composed;
   const points = pointsOf(ctx, unit, view_spec.clock ?? { kind: "latest" });
-  return auditedView(view_spec, points, params, { recipe: recipeOf(ctx, view_spec), logic_digest });
+  return auditedView({ ...view_spec, group_by: activeGroupBy(composed) }, points, {
+    recipe: recipeOf(ctx, view_spec),
+    logic_digest,
+  });
 }
 
 /** The view an audit entry's request is about, when it is about one view's run. */
@@ -82,9 +79,13 @@ export const requestedView = (request?: AuditRequest): AuditedView | undefined =
 
 /** A stored run as an audit entry keeps it. */
 export function runRequest(run: KernelRunRecord): AuditedView {
-  const { view_spec, values, params, recipe, governance } = run;
+  const { view_spec, values, recipe, governance } = run;
   const { logic_digest } = governance;
-  return auditedView(view_spec, values.meta.clock_points, params, { recipe, logic_digest });
+  const group_by = activeGroupBy({ view_spec, columns: values.columns });
+  return auditedView({ ...view_spec, group_by }, values.meta.clock_points, {
+    recipe,
+    logic_digest,
+  });
 }
 
 /** `view` measured against `reference`: the reference is kept as what differs from the view. */

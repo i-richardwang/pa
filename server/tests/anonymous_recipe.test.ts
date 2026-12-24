@@ -16,6 +16,7 @@ import {
   heldTo,
   PRINCIPALS,
   VINTAGE_2,
+  singleCall,
   withKernel,
 } from "./kernel_fixture.ts";
 
@@ -62,15 +63,15 @@ test("a recipe is computed without registering a metric, and an equal recipe is 
   withKernel(async ({ service, db }) => {
     const first = card(await ask(service, derived));
     assert.deepEqual(headcounts(first), { "Org A": 4, "Org B": 3 });
-    assert.ok(isSyntheticMetricId(first.unit_id), first.unit_id);
-    assert.equal(first.unit_version, "draft");
+    assert.ok(isSyntheticMetricId(singleCall(first).unit_id), singleCall(first).unit_id);
+    assert.equal(singleCall(first).version, "draft");
     assert.equal(first.title, derived.title);
     assert.equal(first.trust_badge, "derived");
     assert.deepEqual(
       first.diffs?.map(({ diff }) => [diff.base.id, diff.equivalence]),
       [[HEADCOUNT_UNIT.id, "calculation"]],
     );
-    assert.deepEqual(heldTo(first.reading), [["job_level", "P5"]]);
+    assert.deepEqual(heldTo(singleCall(first).reading), [["job_level", "P5"]]);
 
     const again = card(await ask(service, { ...derived, steps: JSON.stringify(derived.steps) }));
     assert.equal(again.run_id, first.run_id);
@@ -95,12 +96,9 @@ test("a recipe is computed without registering a metric, and an equal recipe is 
     assert.equal(plain.trust_badge, "draft");
     assert.equal(plain.diffs, undefined);
     assert.equal(byRecords.primary_measure, "records");
-    for (const field of ["run_id", "unit_id"] as const)
-      assert.equal(
-        new Set([first, renamed, plain, byPeople, byRecords].map((c) => c[field])).size,
-        5,
-        field,
-      );
+    const cards = [first, renamed, plain, byPeople, byRecords];
+    assert.equal(new Set(cards.map((c) => c.run_id)).size, 5);
+    assert.equal(new Set(cards.map((c) => singleCall(c).unit_id)).size, 5);
 
     assert.deepEqual(units(db), []);
     assert.equal((await service.metrics.listPersonalMetrics(admin)).length, 0);
@@ -172,7 +170,7 @@ test("a recipe takes its parameters from their defaults and a rerun overrides th
   withKernel(async ({ service }) => {
     const p5 = card(await ask(service, byLevel));
     assert.deepEqual(headcounts(p5), { "Org A": 4, "Org B": 3 });
-    assert.deepEqual(p5.params, { level: "P5" });
+    assert.deepEqual(singleCall(p5).bound_args.level?.value, "P5");
     const level = { ...byLevel.params[0], default: undefined };
     const required = { ...byLevel, params: [level] };
     await refusedWith(ask(service, required), "PARAM_INVALID");
@@ -186,20 +184,22 @@ test("a recipe takes its parameters from their defaults and a rerun overrides th
     const p6 = card(
       await service.queries.rerunCard(admin, { run_id: p5.run_id, params: { level: "P6" } }),
     );
-    assert.deepEqual(p6.params, { level: "P6" });
-    assert.equal(p6.unit_id, p5.unit_id);
+    assert.deepEqual(singleCall(p6).bound_args.level?.value, "P6");
+    assert.equal(singleCall(p6).unit_id, singleCall(p5).unit_id);
   }));
 
 test("a recipe's card reopens, reruns and joins other metrics until its viewer loses the grant", () =>
   withKernel(async ({ service, publish }) => {
-    const { run_id, unit_id } = card(await ask(service, derived));
+    const original = card(await ask(service, derived));
+    const { run_id } = original;
+    const { unit_id } = singleCall(original);
     assert.equal((await service.cards.resolveCard(admin, run_id)).payload.run_id, run_id);
     assert.equal(
       card(await service.queries.runAlgebraicQuery(admin, { from: run_id })).run_id,
       run_id,
     );
     const earlier = card(await service.queries.rerunCard(admin, { run_id, clock: "2026-09" }));
-    assert.equal(earlier.unit_id, unit_id);
+    assert.equal(singleCall(earlier).unit_id, unit_id);
     assert.equal(earlier.diffs?.[0]?.diff.base.id, HEADCOUNT_UNIT.id);
     const beside = card(
       await service.queries.runAlgebraicQuery(admin, {
@@ -235,7 +235,7 @@ test("a recipe's card reopens, reruns and joins other metrics until its viewer l
     await publish(VINTAGE_2);
     assert.equal((await service.cards.resolveCard(admin, run_id)).stale, true);
     const replayed = card(await service.queries.rerunCard(admin, { run_id, limit: 1 }));
-    assert.equal(replayed.unit_id, unit_id);
+    assert.equal(singleCall(replayed).unit_id, unit_id);
     assert.notEqual(replayed.publication_version, VINTAGE_2);
   }));
 
@@ -262,7 +262,9 @@ test("an audit entry spells out the recipe, so its logic outlives the run", () =
 
 test("saving a recipe's card names the metric in the same transaction and keeps its digest", () =>
   withKernel(async ({ service, db }) => {
-    const { run_id, unit_id } = card(await ask(service, derived, { group_by: undefined }));
+    const original = card(await ask(service, derived, { group_by: undefined }));
+    const { run_id } = original;
+    const { unit_id } = singleCall(original);
     const { governance } = (await service.cards.open(admin, run_id)).run;
 
     db.exec(
@@ -287,7 +289,9 @@ test("saving a recipe's card names the metric in the same transaction and keeps 
         parent_id: HEADCOUNT_UNIT.id,
       },
     );
-    assert.deepEqual(saved.view_spec.metrics, [{ unit_id: named!.id, version: "1" }]);
+    assert.deepEqual(saved.view_spec.metrics, [
+      { unit_id: named!.id, version: "1", measures: "all" },
+    ]);
     assert.deepEqual(saved.logic_pin.metrics, [
       { unit_id: named!.id, version: "1", status: "derived", title: derived.title },
     ]);
@@ -299,12 +303,15 @@ test("saving a recipe's card names the metric in the same transaction and keeps 
     );
 
     const replayed = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
-    assert.equal(replayed.unit_id, named!.id);
+    assert.equal(singleCall(replayed).unit_id, named!.id);
     assert.equal(replayed.diffs?.[0]?.diff.base.id, HEADCOUNT_UNIT.id);
     const drift = await service.queries.compareArtifactDrift(admin, saved.id);
     assert.ok(drift.comparison.deltas.every((d) => d.diff === 0));
     // The card on screen is still the run it was.
-    assert.equal((await service.cards.resolveCard(admin, run_id)).payload.unit_id, unit_id);
+    assert.equal(
+      singleCall((await service.cards.resolveCard(admin, run_id)).payload).unit_id,
+      unit_id,
+    );
   }));
 
 test("a tile of figures alone is compact, one with a chart keeps the standard height", () =>
@@ -355,7 +362,7 @@ test("board tiles take a recipe's run and name its metric", () =>
     for (const [i, source] of [first, second].entries()) {
       const run = await boards.runTile(admin, { board_id: board.id, tile_id: board.tiles[i]!.id });
       assert.ok(run.payload, JSON.stringify(run));
-      assert.equal(run.payload.unit_id, units(db)[i]!.id);
+      assert.equal(singleCall(run.payload).unit_id, units(db)[i]!.id);
       assert.equal(run.payload.title, source.title);
     }
     // A colleague reads the shared board under their own grant.
@@ -380,7 +387,9 @@ test("board tiles take a recipe's run and name its metric", () =>
 
 test("a recipe is certified once it is a metric, never by its card or the id it ran under", () =>
   withKernel(async ({ service, db }) => {
-    const { run_id, unit_id } = card(await ask(service, standalone));
+    const original = card(await ask(service, standalone));
+    const { run_id } = original;
+    const { unit_id } = singleCall(original);
     const metric = await service.metrics.defineMetric(admin, standalone);
     assert.ok(metric.ok, JSON.stringify(metric));
     const { metric_id } = metric;

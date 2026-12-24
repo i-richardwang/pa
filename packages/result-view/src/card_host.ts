@@ -1,15 +1,19 @@
 import type {
   AttributionPayload,
   BaselineComparison,
+  CanonicalHybridUnit,
+  CardMetricOption,
   ClockSpec,
   CrystalAgentHandoff,
   CrystalDimensionOption,
   DimensionValues,
   KernelOrgDirectoryView,
+  RankingConflict,
   Scalar,
   ScopedOrgScope,
   ViewFilter,
   ViewMetricRef,
+  ViewPresentation,
   ViewSpec,
 } from "@pa/kernel/protocol";
 
@@ -27,7 +31,9 @@ export interface ViewEditPatch {
   limit?: number | null;
   compare_to?: "yoy" | "mom" | { filters: ViewFilter[] } | null;
   metrics?: ViewMetricRef[];
+  /** Arguments of one metric: the one behind the column `measure`, or the card's only one. */
   params?: Record<string, unknown>;
+  measure?: string;
   org_scope?: ScopedOrgScope[] | null;
 }
 
@@ -35,8 +41,8 @@ export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel
 
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {
-  /** Re-runs the card with the patch applied; the host then shows the new card. */
-  edit?: (patch: ViewEditPatch) => void;
+  /** Show the new card, or keep this one and offer the reader the authorized ranking choices. */
+  edit?: (patch: ViewEditPatch, choose?: (conflict: RankingConflict) => void) => void;
   /** A host request for this card is in flight; the current result stays on screen. */
   busy?: boolean;
   feedback?: { error?: string | null; notice?: string | null; dismiss?: () => void };
@@ -52,11 +58,13 @@ export interface CardHost {
   /** Organizations the viewer may narrow the card to. */
   orgDirectory?: KernelOrgDirectoryView;
   /** Metrics that can be added to the card. */
-  availableMetrics?: readonly { id: string; title: string }[];
+  availableMetrics?: readonly CardMetricOption[];
 
   exportCsv?: () => void;
   /** Writes text to the viewer's clipboard; resolves `false` when the surface refuses. */
   copyText?: (text: string) => Promise<boolean>;
+  /** The metric behind one output measure, as this run used it, if the viewer may read it now. */
+  metricRecipe?: (measure: string, signal: AbortSignal) => Promise<CanonicalHybridUnit>;
   /** Runs the certified baseline of a derived card. */
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
   /** Breaks down one measure of the card, or the change it shows, by the available dimensions. */
@@ -70,8 +78,9 @@ export interface CardHost {
 
   /** Real-name records behind one cell: the web console alone lends this. */
   drilldown?: (cell: CrystalDrillCell) => void;
-  saveView?: () => void;
-  pinToBoard?: () => void;
+  /** `presentation` is what the reader chose to see; without a choice the view keeps its own. */
+  saveView?: (presentation?: ViewPresentation) => void;
+  pinToBoard?: (presentation?: ViewPresentation) => void;
   /** Publishes the card's metric as an official one. */
   certify?: () => void;
 }

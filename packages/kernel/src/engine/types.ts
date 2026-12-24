@@ -1,4 +1,5 @@
-import type { CensoredCount, QuantityKind, ScalarType, TimeGrain } from "../protocol/types.ts";
+import type { TimeUnit } from "../protocol/schema_primitives.ts";
+import type { ExecutionMeta, QuantityKind, ScalarType, TimeGrain } from "../protocol/types.ts";
 import type { Expr, PhysicalScalarType } from "./ir.ts";
 
 /** One org-authorization layer: a row passes when any of its grants admits it. */
@@ -177,6 +178,20 @@ export interface SuppressionContract {
   source_k: Record<string, number>;
   /** Per-node cohort / censor suppression gates enforced by the checked graph. */
   gates: SuppressionGate[];
+}
+
+export interface CensoredCount {
+  node_id: string;
+  clock_label: string;
+  /** `null` when the row count or distinct support of the excluded samples falls below k. */
+  count: number | null;
+  suppressed?: true;
+  amount: number;
+  unit: TimeUnit;
+}
+
+export interface ExecutionTrace extends ExecutionMeta {
+  censored_counts: CensoredCount[];
 }
 
 export interface AuditRecord {

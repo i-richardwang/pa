@@ -1,5 +1,8 @@
 import {
+  comparisonPair,
   comparisonSides,
+  currentColumns,
+  deltasByRow,
   escapeCsvFormula,
   type CrystalBoxPayload,
   type KernelRow,
@@ -36,50 +39,6 @@ function claim(taken: Set<string>, name: string, alternative: (nth: number) => s
   return free;
 }
 
-/** The comparison whose differences can stand beside the rows. */
-function besideRows({ comparison }: CrystalBoxPayload): QueryComparison | undefined {
-  return comparison?.comparable && comparison.deltas.length > 0 ? comparison : undefined;
-}
-
-/**
- * Finds the differences of a row under the key `alignComparison` paired it by. A row whose own key
- * is hidden, or that was paired with none, has none.
- */
-function deltasByRow({ columns }: CrystalBoxPayload, { deltas }: QueryComparison) {
-  const dims = columns.filter((c) => c.role === "dimension").map((c) => c.key);
-  const clocked = columns.some((c) => c.role === "clock");
-  const index = new Map<string, Map<string, QueryComparisonDelta>>();
-  for (const delta of deltas) {
-    const key = JSON.stringify([
-      ...dims.map((k) => delta.key_values[k]),
-      clocked && delta.clock_label,
-    ]);
-    const paired = index.get(key) ?? new Map<string, QueryComparisonDelta>();
-    index.set(key, paired.set(delta.measure_key, delta));
-  }
-  return (row: KernelRow) => {
-    const cells = dims.map((k) => row[k]);
-    if (cells.some((cell) => !cell || cell.suppressed) || row.__clock_label?.suppressed)
-      return undefined;
-    return index.get(
-      JSON.stringify([...cells.map((cell) => cell!.value), clocked && row.__clock_label?.value]),
-    );
-  };
-}
-
-/**
- * Whether the rows are held against several points. A series is, even when protection leaves the
- * differences of only one of its points.
- */
-function severalReferencePoints(
-  { columns, meta }: CrystalBoxPayload,
-  deltas: QueryComparisonDelta[],
-) {
-  const points = new Set(deltas.map((d) => d.reference_clock_label));
-  const series = columns.some((c) => c.role === "clock") && meta.clock_points.length > 1;
-  return points.size > 1 || (series && !points.has(undefined));
-}
-
 /**
  * What a comparison adds to the rows: the reference, the difference and the relative change. A
  * rate has no relative change, since a percentage of one misleads.
@@ -89,9 +48,8 @@ function comparisonColumns(
   own: readonly TableColumn[],
   comparison: QueryComparison,
 ) {
-  const { deltas } = comparison;
   const added: AddedColumn[] = [];
-  if (severalReferencePoints(payload, deltas))
+  if (own.some((c) => c.role === "clock") && payload.meta.clock_points.length > 1)
     added.push({
       column: {
         key: "__reference_clock_label",
@@ -102,25 +60,16 @@ function comparisonColumns(
       read: (paired) => paired.values().next().value?.reference_clock_label,
     });
 
-  const samples = new Map(deltas.map((d) => [d.measure_key, d]));
-  const shown = own.filter((c) => samples.has(c.key));
-  const measures = [
-    ...shown,
-    ...[...samples.values()]
-      .filter((d) => !shown.some((c) => c.key === d.measure_key))
-      .map((d) => ({ key: d.measure_key, title: d.measure_title, quantity: d.quantity })),
-  ];
   const { reference } = comparisonSides(comparison);
-  for (const { key, title, quantity } of measures) {
+  for (const { key, title, quantity } of own) {
+    const pair = comparisonPair(comparison, key);
+    if (!pair) continue;
     const figure = { scalar: "number", role: "measure", ...(quantity && { quantity }) } as const;
-    const { measure_title, reference_measure_title = measure_title } = samples.get(key)!;
-    // A different measure on the other side goes by its own name.
-    const against = reference_measure_title === measure_title ? title : reference_measure_title;
     added.push(
       {
         column: {
           key: `${key}__reference`,
-          title: `${against}（${reference}）`,
+          title: `${pair.reference.title}（${reference}）`,
           ...figure,
         },
         read: (paired) => paired.get(key)?.reference_value,
@@ -153,15 +102,15 @@ const tidy = (value: number | null | undefined) => (value == null ? null : compa
  */
 export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
   const titles = new Set<string>();
-  const own = payload.columns.map(({ suppressible: _, ...column }): TableColumn => {
+  const own = currentColumns(payload).map(({ suppressible: _, ...column }): TableColumn => {
     const { key, title } = column;
     return {
       ...column,
       title: claim(titles, title, (nth) => `${title}（${key}${nth > 2 ? ` ${nth}` : ""}）`),
     };
   });
-  const comparison = besideRows(payload);
-  if (!comparison) return { columns: own, rows: payload.rows };
+  const { comparison } = payload;
+  if (!comparison?.measure_pairs.length) return { columns: own, rows: payload.rows };
 
   const keys = new Set(own.map((c) => c.key));
   const added = comparisonColumns(payload, own, comparison).map(({ column, read }) => {
@@ -175,7 +124,7 @@ export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
       read,
     };
   });
-  const pairedWith = deltasByRow(payload, comparison);
+  const pairedWith = deltasByRow(payload);
   const unpaired: PairedDeltas = new Map();
   return {
     columns: [...own, ...added.map(({ column }) => column)],

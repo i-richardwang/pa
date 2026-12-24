@@ -31,8 +31,6 @@ const payload: CrystalBoxPayload = {
     metrics: [{ unit_id: "headcount_derived", version: "1" }],
   },
   trust_badge: "derived",
-  unit_id: "headcount_derived",
-  unit_version: "1",
   title: "派生在职人数",
   clock: { kind: "point", at: "2026-11" },
   publication_version: "v1",
@@ -46,7 +44,6 @@ const payload: CrystalBoxPayload = {
     vintage: "v1",
     clock_points: ["2026-11"],
     effective_watermarks: {},
-    censored_counts: [],
     suppressed_cell_count: 0,
   },
   reading: UNTOLD,
@@ -57,18 +54,6 @@ const payload: CrystalBoxPayload = {
     view_filters: [],
     gates: [],
   },
-  hybrid_unit: {
-    id: "headcount_derived",
-    title: "派生在职人数",
-    version: "1",
-    status: "derived",
-    space: "personal",
-    params: [],
-    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
-    output: "base",
-  },
-  params: {},
-  param_defs: [],
   can_drilldown: false,
 };
 
@@ -76,10 +61,17 @@ const handoff: CrystalAgentHandoff = {
   run_id: "run-2",
   title: "派生在职人数",
   trust_badge: "derived",
-  unit_id: "headcount_derived",
-  unit_version: "1",
+  metrics: [
+    {
+      unit_id: "headcount_derived",
+      title: "派生在职人数",
+      version: "1",
+      measure: "hc",
+      params: { hire_year: 2025 },
+    },
+  ],
   clock: { kind: "point", at: "2026-11" },
-  params: { hire_year: 2025 },
+  group_by: ["org"],
 };
 
 const csv: CsvExportResult = {
@@ -142,6 +134,7 @@ describe("crystal_actions", () => {
       baseline: { ...payload, run_id: "run-base", trust_badge: "certified" },
       comparison: {
         kind: "baseline",
+        measure_pairs: [],
         comparable: true,
         current_label: "当前结果",
         reference_label: "官方指标「在职人数」",
@@ -251,9 +244,10 @@ describe("crystal_actions", () => {
   test("让 AI 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
     const prompt = agentHandoffPrompt(handoff);
     expect(prompt).toContain("run_id：run-2");
-    expect(prompt).toContain("「派生在职人数」（基于官方派生 · headcount_derived v1）");
+    expect(prompt).toContain("「派生在职人数」（基于官方派生）");
     expect(prompt).toContain('观察时钟：{"kind":"point","at":"2026-11"}');
-    expect(prompt).toContain('参数：{"hire_year":2025}');
+    expect(prompt).toContain('headcount_derived v1，列 hc，参数 {"hire_year":2025}');
+    expect(prompt).toContain('group_by：["org"]');
 
     const sent: unknown[] = [];
     const copied: string[] = [];

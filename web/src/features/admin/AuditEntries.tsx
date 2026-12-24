@@ -289,7 +289,7 @@ function EntrySheet({
             },
             {
               label: "观察期",
-              value: entry.censored_count ? `${entry.censored_count} 个单元格未满观察期` : null,
+              value: entry.has_censored_samples ? "已排除未满观察期样本" : null,
             },
           ]}
         />
