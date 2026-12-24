@@ -1,10 +1,21 @@
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import { TILE_ROWS } from "../protocol/boards.ts";
-import type { KernelBoardService, NewTile } from "./boards.ts";
+import type { BoardTileChange } from "../protocol/agent.ts";
+import { pinnedStatus } from "../protocol/artifacts.ts";
+import { type BoardSummary, type BoardView, TILE_ROWS } from "../protocol/boards.ts";
+import { type KernelBoardService, type NewTile, requireRoom } from "./boards.ts";
+import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import type { KernelService } from "./service.ts";
+import { followsOf, type ViewDraft } from "./view_service.ts";
+import {
+  commitWrite,
+  type Guard,
+  planWrite,
+  type Wording,
+  type WriteRequest,
+} from "./write_plan.ts";
 
 const widths = { full: 12, "2/3": 8, "1/2": 6, "1/3": 4, "1/4": 3 };
 const id = z.string().min(1).max(200);
@@ -34,13 +45,125 @@ export const boardInput = z
     message: "add_tile 须指定至少一个瓦片",
   });
 
-/** A board request that names everything its action needs. */
-export function boardChange(raw: unknown) {
-  const input = boardInput.parse(raw);
-  if (input.action !== "create" && !input.board_id)
-    throw kernelErrors.validation("须指定 board_id");
-  if (input.action === "create" && !input.title) throw kernelErrors.validation("须指定看板标题");
-  return input;
+/** A tile the board stores as it is, or the view of a run to save with it. */
+type TileBase =
+  | NewTile
+  | { kind: "saved"; wording: Wording; view: ViewDraft; size: NewTile["size"] };
+/** A tile as planned: how it reads for approval, what it stores and what it was planned on. */
+interface PlannedTile {
+  shown: BoardTileChange;
+  tile: TileBase;
+  guard?: Guard;
+  /** The card behind a view to save. */
+  card?: OpenCard;
+}
+
+async function planTile(
+  kernel: KernelService,
+  p: Principal,
+  boards: KernelBoardService,
+  { run_id, view_id, markdown, width }: z.output<typeof tile>,
+  { preset, visibility }: Pick<BoardSummary, "preset" | "visibility">,
+): Promise<PlannedTile> {
+  const w = widths[width ?? (markdown ? "full" : "1/2")];
+  if (markdown)
+    return {
+      shown: { kind: "markdown", content: markdown },
+      tile: { kind: "markdown", markdown_text: markdown, size: { w, h: TILE_ROWS.compact } },
+    };
+  if (view_id) {
+    const view = await kernel.views.getArtifact(p, view_id);
+    boards.checkArtifact(view, visibility, preset);
+    const follows = followsOf(view, pinnedStatus(view.logic_pin.metrics));
+    return {
+      shown: { kind: "view", title: view.title, view_id, ...follows },
+      tile: { kind: "artifact", artifact_id: view_id, size: { w, h: TILE_ROWS.standard } },
+      guard: kernel.views.artifactGuard(p, view),
+    };
+  }
+  const { card, wording, draft, size } = await kernel.views.prepareTile(
+    p,
+    { run_id: run_id!, visibility },
+    preset,
+  );
+  return {
+    shown: { kind: "view", title: wording.title, ...followsOf(draft, card.run.unit.status) },
+    tile: { kind: "saved", wording, view: draft, size: { ...size, w } },
+    guard: kernel.views.runGuard(p, card.run),
+    card,
+  };
+}
+
+/** What a board request writes: a new board, more tiles on one, a frozen report or an archive. */
+export function boardWrite(
+  kernel: KernelService,
+  p: Principal,
+  boards: KernelBoardService,
+  raw: unknown,
+): WriteRequest<BoardView> {
+  const { action, board_id, title, description, tiles = [], ...options } = boardInput.parse(raw);
+  if (action !== "create" && !board_id) throw kernelErrors.validation("须指定 board_id");
+  if (action === "create" && !title) throw kernelErrors.validation("须指定看板标题");
+  if (action === "archive") return boards.archival(p, board_id!);
+  if (action === "freeze_report") return boards.freezing(p, board_id!);
+  const creates = action === "create";
+  return {
+    entry: { action: creates ? "board_create" : "board_update", target_id: board_id },
+    plan: async () => {
+      const board = creates ? undefined : await boards.get(p, board_id!);
+      if (board && board.owner !== "self")
+        throw kernelErrors.forbidden("只有看板所有者可以修改该看板");
+      if (board?.archived) throw kernelErrors.conflict("看板已归档，无法修改");
+      const target = board ?? {
+        title: title!,
+        ...(description && { description }),
+        preset: options.preset ?? "dashboard",
+        visibility: options.visibility ?? "private",
+      };
+      requireRoom((board?.tile_count ?? 0) + tiles.length);
+      const planned: PlannedTile[] = [];
+      for (const t of tiles) planned.push(await planTile(kernel, p, boards, t, target));
+      const { preset, visibility } = target;
+      // A view runs again for each viewer; text does not, so whoever approves it answers for it.
+      const unscoped = visibility === "shared" && (creates || tiles.some((t) => t.markdown));
+      return planWrite({
+        kind: "board.write",
+        effect: "mutate",
+        base: {
+          ...(board ? { board_id: board.id } : { preset, visibility }),
+          tiles: planned.map((t) => t.tile),
+        },
+        guards: [
+          ...(board ? [boards.revisionGuard(p, board)] : []),
+          ...planned.flatMap((t) => t.guard ?? []),
+        ],
+        wording: { title: target.title, ...(creates && description && { description }) },
+        editable: creates ? ["title", "description"] : [],
+        describe: ({ title: board_title, description }) => ({
+          mode: creates ? "create" : "add_tile",
+          ...(board && { board_id: board.id }),
+          board_title,
+          preset,
+          visibility,
+          ...(description && { description }),
+          tiles: planned.map((t) => t.shown),
+          ...(unscoped && { unscoped_text: true }),
+        }),
+        store: (base, words) => {
+          const id = boards.addTiles(
+            p,
+            board ?? { ...words, preset, visibility },
+            base.tiles.map((t, i): NewTile => {
+              if (t.kind !== "saved") return t;
+              const saved = kernel.views.insertDraft(p, planned[i]!.card!, t.view, t.wording);
+              return { kind: "artifact", artifact_id: saved.id, size: t.size };
+            }),
+          );
+          return { value: () => boards.get(p, id), audit: { target_id: id } };
+        },
+      });
+    },
+  };
 }
 
 export async function manageBoard(
@@ -50,46 +173,5 @@ export async function manageBoard(
   raw: unknown,
   envelope: ExecutionEnvelope = {},
 ) {
-  const input = boardChange(raw);
-  const { action, board_id: id, title, description } = input;
-  if (action === "archive") return boards.archive(p, id!, envelope);
-  if (action === "freeze_report") return boards.freezeAsReport(p, id!, envelope);
-  const entry = action === "create" ? { action: "board_create" } : { action: "board_update" };
-  return kernel.audit.audited(p, envelope, { ...entry, target_id: id }, async () => {
-    const board = action === "add_tile" ? await boards.get(p, id!) : undefined;
-    if (board && board.owner !== "self") throw kernelErrors.forbidden("只有看板所有者可以添加瓦片");
-    const preset = board?.preset ?? input.preset ?? "dashboard",
-      visibility = board?.visibility ?? input.visibility ?? "private";
-    const additions = input.tiles ?? [];
-    const saves = new Map<string, Awaited<ReturnType<typeof kernel.views.prepareTile>>>();
-    for (const t of additions) {
-      if (t.run_id) {
-        const { run_id } = t;
-        saves.set(run_id, await kernel.views.prepareTile(p, { run_id, visibility }, preset));
-      }
-      if (t.view_id)
-        boards.checkArtifact(await kernel.views.getArtifact(p, t.view_id), visibility, preset);
-    }
-    const target = kernel.work.atomic(() => {
-      const tiles = additions.map((t): NewTile => {
-        const w = widths[t.width ?? (t.markdown ? "full" : "1/2")];
-        if (t.markdown)
-          return {
-            kind: "markdown",
-            markdown_text: t.markdown,
-            size: { w, h: TILE_ROWS.compact },
-          };
-        if (t.view_id)
-          return {
-            kind: "artifact",
-            artifact_id: t.view_id,
-            size: { w, h: TILE_ROWS.standard },
-          };
-        const { size, save } = saves.get(t.run_id!)!;
-        return { kind: "artifact", artifact_id: save(), size: { ...size, w } };
-      });
-      return boards.addTiles(p, board ?? { title: title!, description, preset, visibility }, tiles);
-    });
-    return { value: await boards.get(p, target), audit: { target_id: target } };
-  });
+  return commitWrite(kernel, p, envelope, boardWrite(kernel, p, boards, raw));
 }

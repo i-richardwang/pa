@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { App } from "@modelcontextprotocol/ext-apps";
 import type { AttributionPayload, CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import { createCrystalCard, WAITING_STATUS } from "./crystal_card.ts";
+import { UNTOLD } from "../../tests/definitions.ts";
 
 const payload: CrystalBoxPayload = {
   run_id: "run-2",
@@ -30,12 +31,13 @@ const payload: CrystalBoxPayload = {
     censored_counts: [],
     suppressed_cell_count: 0,
   },
-  narrative: {
-    title: "派生在职人数",
-    trust_badge: "derived",
-    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
-    effective_dates: {},
-    steps: [],
+  reading: UNTOLD,
+  run_facts: {
+    bound_params: {},
+    clock_points: ["2026-11"],
+    watermarks: [],
+    view_filters: [],
+    gates: [],
   },
   hybrid_unit: {
     id: "headcount_derived",

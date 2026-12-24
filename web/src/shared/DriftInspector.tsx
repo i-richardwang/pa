@@ -1,6 +1,6 @@
 import {
   comparisonGaps,
-  type DiffSummary,
+  type Definition,
   dotted,
   formatMeasureDelta,
   formatMeasureValue,
@@ -8,9 +8,8 @@ import {
   type QueryComparisonDelta,
 } from "@pa/kernel/protocol";
 import type { ArtifactDrift } from "@pa/server/console-protocol";
-import { SIGN_TONE } from "@pa/result-view";
+import { MetricChanges, SIGN_TONE } from "@pa/result-view";
 import { type ReactElement, useState } from "react";
-import { ChangeList } from "./ChangeList";
 import { describeDrift, driftEmptyMessage } from "./drift";
 import {
   Button,
@@ -113,17 +112,18 @@ function DeltaTable({
 }
 
 /**
- * How a saved view lags the latest logic and data: which of them moved on, the structural change
- * between the two logic versions, and every comparable value that differs.
+ * How a saved view lags the latest logic and data: which of them moved on, what changed in the
+ * definition of each metric, and every comparable value that differs.
  */
 export function DriftInspector({
   drift,
   comparison,
-  diff,
+  reading,
 }: {
   drift: ArtifactDrift;
   comparison: QueryComparison;
-  diff?: DiffSummary;
+  /** What the latest run computed, which names the metrics it calls. */
+  reading?: Definition;
 }): ReactElement {
   const [showSame, setShowSame] = useState(false);
   const lines = describeDrift(drift);
@@ -134,7 +134,7 @@ export function DriftInspector({
   const same = rows.length - changed.length;
   const shown = showSame ? rows : changed;
   const months = sharedMonths(shown);
-  const { suppressed_delta_count: hidden } = comparison;
+  const { suppressed_delta_count: hidden, diffs } = comparison;
   const gaps = comparisonGaps(comparison, "最新版本", "锁定版本");
 
   return (
@@ -147,11 +147,9 @@ export function DriftInspector({
           }))}
         />
       </SheetSection>
-      {diff?.changed ? (
+      {diffs?.length ? (
         <SheetSection title="口径变化">
-          <ChangeList
-            changes={diff.changes.flatMap((c) => (c.group_with ? [] : [c.description]))}
-          />
+          <MetricChanges changes={diffs} defaultExpanded reading={reading} />
         </SheetSection>
       ) : null}
       <SheetSection

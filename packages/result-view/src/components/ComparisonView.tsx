@@ -4,8 +4,10 @@ import {
   comparisonGaps,
   comparisonSides,
   type CrystalBoxPayload,
+  type Definition,
   formatMeasureDelta,
   formatMeasureValue,
+  type MetricChange,
   type OutputColumn,
   periodText,
   type QueryComparison,
@@ -14,17 +16,35 @@ import {
 import { useId, useState } from "react";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { PanelError } from "./PanelError.tsx";
+import { DEPARTURE, MetricChanges } from "./RecipeDiffView.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 import { MAX_RENDERED_ROWS } from "./table_view.ts";
 
+/** How far the metrics of a card are from their official parents, by the one furthest away. */
+function departure(diffs: readonly MetricChange[]): string | undefined {
+  const [only, ...others] = diffs;
+  if (!only) return undefined;
+  const furthest = (["calculation", "interface", "wording"] as const).find((equivalence) =>
+    diffs.some(({ diff }) => diff.equivalence === equivalence),
+  );
+  const count = diffs.reduce((n, { diff }) => n + diff.changes.length, 0);
+  const origin = others.length
+    ? `含 ${diffs.length} 项派生指标`
+    : `基于「${only.diff.base.title}」派生`;
+  return `${origin} · ${count ? `${count} 处改动` : DEPARTURE[furthest ?? "identical"]}`;
+}
+
 export function DiffBanner({
-  diff,
+  diffs = [],
+  reading,
   baselineOpen,
   baselinePanelId,
   busy,
   onCompareBaseline,
 }: {
-  diff: CrystalBoxPayload["diff"];
+  diffs?: readonly MetricChange[];
+  /** The definition on show, which names the metrics called. */
+  reading?: Definition;
   baselineOpen: boolean;
   baselinePanelId: string;
   busy?: boolean;
@@ -32,14 +52,14 @@ export function DiffBanner({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const changes = diff?.changed ? diff.changes : [];
+  const told = departure(diffs);
   return (
-    <section className="shrink-0 text-secondary text-xs">
+    <section aria-label="派生来源" className="shrink-0 text-secondary text-xs">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        {diff?.changed && <p className="min-w-0 leading-5">{diff.summary}</p>}
-        {changes.length > 0 && (
+        {told && <p className="min-w-0 truncate leading-5">{told}</p>}
+        {told && (
           <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
-            查看变更
+            {open ? "收起差异" : "查看差异"}
           </DisclosureButton>
         )}
         {onCompareBaseline && (
@@ -54,13 +74,9 @@ export function DiffBanner({
         )}
       </div>
       {open && (
-        <ul id={id} className="mt-1.5 space-y-1 text-primary">
-          {changes.map((c) => (
-            <li key={`${c.node_id}|${c.description}`} data-change={c.change}>
-              {c.description}
-            </li>
-          ))}
-        </ul>
+        <div id={id} className="mt-2 max-w-[72ch]">
+          <MetricChanges changes={diffs} reading={reading} />
+        </div>
       )}
     </section>
   );
@@ -170,9 +186,6 @@ function ComparisonTable({
         <p data-row-cap className="text-secondary">
           仅展示前 {MAX_RENDERED_ROWS} 项差值（共 {deltas.length} 项）。
         </p>
-      )}
-      {comparison.truncated && (
-        <p className="text-secondary">只保存了前 {deltas.length} 项差值。</p>
       )}
       {gaps && (
         <p data-comparison-gaps className="text-secondary">

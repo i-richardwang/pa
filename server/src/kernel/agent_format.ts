@@ -10,7 +10,8 @@ import {
   SLICE_LABEL,
 } from "@pa/kernel/protocol";
 import type {
-  DiffSummary,
+  DefinitionDiff,
+  MetricChange,
   QueryComparison,
   QueryComparisonDelta,
   CrystalBoxPayload,
@@ -30,8 +31,6 @@ const PREVIEW_ROW_LIMIT = 30;
 const INLINE_CHAR_BUDGET = 24_000;
 const EMPTY_RESULT_GUIDANCE =
   "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。";
-const LEGACY_DELTAS_NOTE =
-  "这次历史运行只保存了部分差值，逐行对照列已省略。需要逐行差值时用 query 重新运行。";
 /** A one-sided group is not proof of a new or dissolved one, and its change is in no delta. */
 const COMPARISON_GAPS_GUIDANCE =
   "差值未覆盖全部分组，逐项相加不等于整体变化。仅一侧出现的分组可能是新增或撤销，也可能因样本量保护或组织权限而未输出，须核实后再下结论。";
@@ -51,26 +50,14 @@ export function compactRow(
   );
 }
 
-function compactSummary({ base, changed, summary, changes, unchanged_steps }: DiffSummary) {
-  return {
-    base,
-    changed,
-    summary,
-    changes: changes.map(({ change, category, node_id, description }) => ({
-      change,
-      category,
-      node_id,
-      description,
-    })),
-    unchanged_steps,
-  };
-}
-type CompactDiff = ReturnType<typeof compactSummary>;
-export function compactDiff(diff: DiffSummary): CompactDiff;
-export function compactDiff(diff: DiffSummary | DiffSummary[]): CompactDiff | CompactDiff[];
-export function compactDiff(diff: DiffSummary | DiffSummary[]) {
-  return Array.isArray(diff) ? diff.map(compactSummary) : compactSummary(diff);
-}
+/**
+ * A diff as a model reads it: how far apart the two are, each place where the calculation parts
+ * ways with both of its sides, and the steps, parameters and pins written differently.
+ */
+export const compactDiff = ({ unchanged_steps: _, ...diff }: DefinitionDiff) => diff;
+export const compactChanges = (changes: readonly MetricChange[]) =>
+  changes.map(({ diff, ...metric }) => ({ ...metric, diff: compactDiff(diff) }));
+
 /**
  * An overall difference; what the columns of the result say already is left out, and so is the
  * relative change of a rate, as in those columns.
@@ -105,7 +92,7 @@ const COMPARISON_SUMMARY = [
 
 /** What was compared and what it left out; the differences themselves are columns of the rows. */
 export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
-  const { diff, overall_delta, reference_row_count, truncated } = comparison;
+  const { diffs, overall_delta, reference_row_count } = comparison;
   const coverage_note = comparisonGaps(comparison) && COMPARISON_GAPS_GUIDANCE;
   const summary = Object.fromEntries(
     COMPARISON_SUMMARY.flatMap((key) =>
@@ -118,9 +105,8 @@ export function compactComparisonForAgent(comparison: QueryComparison, columns: 
       empty_reference_note: `对照侧返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
     ...(coverage_note && { coverage_note }),
-    ...(diff && { diff: compactDiff(diff) }),
+    ...(diffs && { diffs: compactChanges(diffs) }),
     ...(overall_delta && { overall_delta: compactOverallDelta(overall_delta, columns) }),
-    ...(truncated && { legacy_note: LEGACY_DELTAS_NOTE }),
   };
 }
 
@@ -191,8 +177,9 @@ export function formatQueryForAgent(
     columns,
     rows,
     overall_row,
-    narrative,
-    diff,
+    reading,
+    run_facts,
+    diffs,
     comparison,
     meta,
     can_drilldown,
@@ -210,8 +197,9 @@ export function formatQueryForAgent(
     columns: table.columns,
     ...inlineRows(payload, read, extras.baseUrl),
     ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
-    caliber: narrative.caliber,
-    ...(diff && { diff: compactDiff(diff) }),
+    reading,
+    run_facts,
+    ...(diffs && { diffs: compactChanges(diffs) }),
     ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,

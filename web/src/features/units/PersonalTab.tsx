@@ -1,16 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, BadgeCheckIcon, PlayIcon, SparklesIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
-import {
-  certifiedUnitsQueryOptions,
-  personalMetricsQueryOptions,
-  sessionQueryOptions,
-  useAssetMutation,
-  useRunQueryMutation,
-} from "#/queries";
+import { personalMetricsQueryOptions, sessionQueryOptions, useAssetMutation } from "#/queries";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
-import { changeText } from "#/shared/ChangeList";
-import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
+import { CertifyDialog } from "#/shared/CertifyDialog";
 import { matches } from "#/shared/catalog";
 import {
   AlertDialog,
@@ -34,12 +27,12 @@ import {
   ControlCell,
 } from "#/ui/index";
 import { AssetSheet } from "./AssetSheet";
-import { ListTab, LongTextCell, NameHead, AssetRow, type TabFrame, WIDE_ONLY } from "./list_kit";
-import { type AssetPage, UNSEEN_METRIC_TITLE, type UnitsNavigation } from "./units_model";
+import { AssetRow, ListTab, NameHead, type TabFrame } from "./list_kit";
+import type { AssetPage, UnitsNavigation } from "./units_model";
 
 type PersonalMetric = { id: string; version: string; title: string };
 
-/** The caller's own metrics: drafts and derivations of official ones, with what each changed. */
+/** The caller's own metrics: drafts and derivations of official ones. */
 export function PersonalTab({
   frame,
   navigation,
@@ -48,34 +41,16 @@ export function PersonalTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const query = useQuery(personalMetricsQueryOptions);
-  const certified = useQuery(certifiedUnitsQueryOptions);
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
   const copilot = useAgentCopilot();
-  const run = useRunQueryMutation();
   const change = useAssetMutation();
   const [page, setPage] = useState<AssetPage>();
   const [certifying, setCertifying] = useState<PersonalMetric>();
   const [archiving, setArchiving] = useState<PersonalMetric>();
 
-  /** Opens at once and fills in when the numbers to publish it against have been computed. */
-  function certify(metric: PersonalMetric): void {
-    setCertifying(metric);
-    run.mutate(
-      { metrics: [{ unit_id: metric.id, version: metric.version }] },
-      {
-        onError: (reason) => {
-          setCertifying(undefined);
-          toastMutationFailure("无法计算这项指标", reason);
-        },
-      },
-    );
-  }
-
   const rows = (query.data ?? []).filter((metric) =>
     matches(frame.keyword, metric.title, metric.id, metric.description),
   );
-  const titleOf = (id: string) =>
-    [...(query.data ?? []), ...(certified.data ?? [])].find((unit) => unit.id === id)?.title;
 
   return (
     <>
@@ -100,7 +75,6 @@ export function PersonalTab({
           <TableHeader className="max-lg:hidden">
             <TableRow>
               <NameHead>指标</NameHead>
-              <TableHead className={WIDE_ONLY}>基于</TableHead>
               <TableHead className="p-0" />
             </TableRow>
           </TableHeader>
@@ -110,18 +84,14 @@ export function PersonalTab({
               return (
                 <AssetRow
                   description={
-                    metric.lineage?.patch_summary?.map(changeText).join("；") || metric.description
+                    metric.description ||
+                    (metric.derived_from && `基于「${metric.derived_from.title}」`)
                   }
                   key={metric.id}
                   mark={metric.status === "derived" ? null : <Badge>草稿</Badge>}
-                  onOpen={() => setPage(mention)}
+                  onOpen={() => setPage({ ...mention, version: metric.version })}
                   title={metric.title}
                 >
-                  <LongTextCell
-                    text={
-                      metric.lineage && (titleOf(metric.lineage.parent_id) ?? UNSEEN_METRIC_TITLE)
-                    }
-                  />
                   <ControlCell>
                     <RowMenu label={`指标操作：${metric.title}`}>
                       <MenuItem onClick={() => navigation.runUnit(metric.id)}>
@@ -139,9 +109,9 @@ export function PersonalTab({
                         </MenuItem>
                       ) : null}
                       {admin ? (
-                        <MenuItem disabled={run.isPending} onClick={() => certify(metric)}>
+                        <MenuItem onClick={() => setCertifying(metric)}>
                           <BadgeCheckIcon aria-hidden="true" />
-                          存为官方指标
+                          发布为官方指标
                         </MenuItem>
                       ) : null}
                       <MenuItem onClick={() => setArchiving(metric)}>
@@ -160,12 +130,7 @@ export function PersonalTab({
         <AssetSheet close={() => setPage(undefined)} navigation={navigation} root={page} />
       ) : null}
       {certifying ? (
-        <CrystallizeDialog
-          onOpenChange={() => setCertifying(undefined)}
-          open
-          payload={run.data}
-          personal={certifying}
-        />
+        <CertifyDialog onOpenChange={() => setCertifying(undefined)} open personal={certifying} />
       ) : null}
       <AlertDialog onOpenChange={(open) => !open && setArchiving(undefined)} open={!!archiving}>
         <AlertDialogPopup>

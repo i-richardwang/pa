@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { getMigrations } from "better-auth/db/migration";
 import { readConfig } from "../src/config.ts";
@@ -10,16 +10,7 @@ import { openAuth } from "../src/core/auth.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, transaction } from "../src/storage/sqlite.ts";
 import { clientIp } from "../src/trusted_proxies.ts";
-
-/** A copy of the shipped migrations up to and including number `last`, as a database of that age ran them. */
-async function migrationsThrough(dir: string, last: number) {
-  const path = join(dir, `migrations_${last}`);
-  await cp(resolve("server/src/storage/migrations"), path, {
-    recursive: true,
-    filter: (file) => !file.endsWith(".sql") || Number(basename(file).slice(0, 4)) <= last,
-  });
-  return path;
-}
+import { migrationsThrough } from "./kernel_fixture.ts";
 
 async function temporary(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "pa-runtime-"));
@@ -36,7 +27,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 22 }, (_, i) => i + 1),
+        Array.from({ length: 23 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
@@ -55,10 +46,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0023_fixture.sql"),
+        join(migrations, "0024_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [23]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [24]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -68,7 +59,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0024_fixture.sql"),
+        join(migrations, "0025_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -76,7 +67,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 23);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 24);
     } finally {
       db.close();
     }
@@ -236,7 +227,7 @@ test("0021 keeps what older turns said, asked and showed", () =>
       db.exec(
         "INSERT INTO kernel_agent_turn_run(turn_id,run_id,handle,presented) VALUES(2,'r','E1',1)",
       );
-      assert.deepEqual(await migrateDatabase(db), [21, 22]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 22)), [21, 22]);
       const all = (sql: string) =>
         (db.prepare(sql).all() as Record<string, unknown>[]).map((row) => Object.values(row));
       assert.deepEqual(
@@ -786,6 +777,102 @@ test("0018 turns recorded run lists into the session's evidence and keeps every 
       assert.throws(() => propose("pending", "read"), /CHECK/);
       db.exec("DELETE FROM kernel_agent_session WHERE id = 's1'");
       assert.deepEqual(read("SELECT id FROM kernel_agent_proposal"), []);
+    } finally {
+      db.close();
+    }
+  }));
+
+test("0023 clears every run, conversation, view and board, and keeps metrics, accounts and audits", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 22));
+      const lineage = { parent_id: "headcount", parent_version: "1" };
+      const unit = (id: string, extra: object) =>
+        db
+          .prepare(
+            "INSERT INTO kernel_unit(id,version,space,status,owner_id,title,unit_json) VALUES(?,'1','personal','derived','a',?,?)",
+          )
+          .run(id, id, JSON.stringify({ id, nodes: [], ...extra }));
+      unit("m_derived", { lineage: { ...lineage, patch_summary: ["新增筛选"] } });
+      unit("m_plain", {});
+      // Who can sign in and what they call with, as the account library keeps them.
+      db.exec(`CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT);
+    CREATE TABLE apikey (id TEXT PRIMARY KEY, referenceId TEXT);
+    INSERT INTO user VALUES('a','a@example.com');
+    INSERT INTO apikey VALUES('k','a');`);
+      db.exec(`INSERT INTO kernel_artifact(id,owner_id,title,view_spec_json,logic_pin_json,vintage_pin_json,clock_pin_json) VALUES('v','a','视图','{}','{}','{}','{}');
+    INSERT INTO kernel_board(id,owner_id,title) VALUES('b','a','看板');
+    INSERT INTO kernel_board_tile(id,board_id,kind,artifact_id,layout_json) VALUES('t','b','artifact','v','{}');
+    INSERT INTO kernel_audit_log(user_id,action,run_id,outcome) VALUES('a','query','r','ok');
+    INSERT INTO kernel_run(id,user_id,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,payload_json,viewer_json,governance_json,view_spec_json,expires_at) VALUES('r','a','derived','m_derived','1','v1','{}','{}','{"narrative":{}}','{}','{}','{}','2099');
+    INSERT INTO kernel_run_comparison(id,base_run_id,reference_run_id,comparison_json,created_at) VALUES('c','r','r','{}','1');
+    INSERT INTO kernel_attribution(id,user_id,base_run_id,comparison_id,measure_key,attribution_json,content_key,created_at) VALUES('attr_1','a','r','c','n','{}','k','1');
+    INSERT INTO kernel_attribution_run(attribution_id,run_id) VALUES('attr_1','r');
+    INSERT INTO kernel_agent_session(id,user_id,title,viewer_json) VALUES('s','a','会话','{}');
+    INSERT INTO kernel_agent_turn(id,session_id,role,content) VALUES(1,'s','assistant','回答');
+    INSERT INTO kernel_agent_turn_run(turn_id,run_id,comparison_id,presented) VALUES(1,'r','c',1);
+    INSERT INTO kernel_agent_proposal(id,session_id,turn_id,user_id,tool_name,effect,title,preview_json,input_json,created_at) VALUES('p','s',1,'a','board','mutate','标题','[]','{}','1');`);
+      const rows = (table: string) => db.prepare(`SELECT * FROM ${table}`).all().length;
+      const kept = ["kernel_unit", "kernel_audit_log", "user", "apikey"];
+      const cleared = [
+        // Their pins hold digests no current metric answers to, so none could ever be replayed.
+        "kernel_artifact",
+        "kernel_board",
+        "kernel_board_tile",
+        "kernel_run",
+        "kernel_run_comparison",
+        "kernel_attribution",
+        "kernel_attribution_run",
+        "kernel_agent_session",
+        "kernel_agent_turn",
+        "kernel_agent_turn_run",
+        "kernel_agent_proposal",
+      ];
+      const before = kept.map(rows);
+      assert.deepEqual(before, [2, 1, 1, 1]);
+      assert.ok(cleared.every((table) => rows(table) > 0));
+
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 23)), [23]);
+      assert.deepEqual(kept.map(rows), before);
+      assert.deepEqual(cleared.map(rows), Array(cleared.length).fill(0));
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+      assert.deepEqual(
+        db
+          .prepare("SELECT unit_json FROM kernel_unit ORDER BY id")
+          .all()
+          .map((row) => JSON.parse((row as { unit_json: string }).unit_json)),
+        [
+          { id: "m_derived", nodes: [], lineage },
+          { id: "m_plain", nodes: [] },
+        ],
+      );
+
+      const holds = (table: string, column: string) =>
+        db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").all(table, column)
+          .length === 1;
+      for (const [table, now, before] of [
+        ["kernel_agent_proposal", "digest", "preview_json"],
+        ["kernel_run", "values_json", "payload_json"],
+        ["kernel_run", "viewer_json", "trust_badge"],
+        ["kernel_agent_session", "grant_json", "viewer_json"],
+      ] as const)
+        assert.deepEqual([holds(table, now), holds(table, before)], [true, false], table);
+      // What is left still takes boards, views and tiles that refer to each other.
+      db.exec(`INSERT INTO kernel_artifact(id,owner_id,title,view_spec_json,logic_pin_json,vintage_pin_json,clock_pin_json) VALUES('v','a','视图','{}','{}','{}','{}');
+    INSERT INTO kernel_board(id,owner_id,title) VALUES('b','a','看板');
+    INSERT INTO kernel_board_tile(id,board_id,kind,artifact_id,layout_json) VALUES('t','b','artifact','v','{}');`);
+      assert.throws(() => db.exec("DELETE FROM kernel_artifact WHERE id = 'v'"), /FOREIGN KEY/);
+      const certify = (id: string, evidence = "[]") =>
+        db
+          .prepare(
+            "INSERT INTO kernel_certification(unit_id,unit_version,logic_digest,certified_by,certified_at,publication_version,org_scope_json,evidence_json) VALUES(?,'1','d','a','1','v1','{}',?)",
+          )
+          .run(id, evidence);
+      certify("m_plain");
+      assert.throws(() => certify("m_plain"), /UNIQUE/);
+      assert.throws(() => certify("m_derived", "not json"), /CHECK/);
+      assert.throws(() => certify("unknown"), /FOREIGN KEY/);
     } finally {
       db.close();
     }

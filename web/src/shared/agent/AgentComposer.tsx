@@ -20,10 +20,12 @@ import {
 import { cn } from "#/lib/cn";
 import { orgDirectoryQueryOptions } from "#/queries";
 import { Button, Textarea } from "#/ui/index";
-import { useAgentCopilot } from "./copilot_context";
+import { type Mention, mentionKey, useAgentCopilot } from "./copilot_context";
 import { MentionPicker } from "./MentionPicker";
 import { typedMention } from "./mentions";
 
+const mentionLabel = ({ title, version }: Mention): string =>
+  version === undefined ? title : `${title} v${version}`;
 const MENTION_LABELS = {
   metric: "指标",
   view: "视图",
@@ -167,11 +169,11 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
             {mentions.map((mention) => (
               <ContextChip
                 icon={<AtSignIcon aria-hidden="true" />}
-                key={`${mention.kind}:${mention.id}`}
+                key={mentionKey(mention)}
                 kind={`@${MENTION_LABELS[mention.kind]}`}
                 onRemove={() => copilot.removeMention(mention)}
-                removeLabel={`移除引用：${mention.title}`}
-                title={mention.title}
+                removeLabel={`移除引用：${mentionLabel(mention)}`}
+                title={mentionLabel(mention)}
               />
             ))}
           </div>

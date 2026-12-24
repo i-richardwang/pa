@@ -213,7 +213,7 @@ describe("vectorized evaluation", () => {
       const plans = new Set(rows.filter((r) => r.org_name === org).map((r) => r.planned_dec));
       assert.equal(plans.size, 1, `${org} plan must be the single December value`);
     }
-    assert.ok(result.narrative.steps[0]!.includes("共 12 个时点"));
+    assert.deepEqual(result.run_facts.clock_points, labels);
   });
 
   test("latest_on_or_before tracks irregular survey waves per clock point", async () => {

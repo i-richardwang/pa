@@ -75,11 +75,11 @@ function cellMatches(
   coordinates: Record<string, Scalar>,
   clockLabel: string | undefined,
 ): "visible" | "suppressed" | "missing" | "unknown" {
-  const keys = new Set(run.payload.columns.map((c) => c.key));
+  const keys = new Set(run.values.columns.map((c) => c.key));
   const wanted: Record<string, Scalar> = { ...coordinates };
   if (clockLabel !== undefined && keys.has(CLOCK_LABEL)) wanted[CLOCK_LABEL] = clockLabel;
   if (!Object.keys(wanted).every((k) => keys.has(k))) return "unknown";
-  const row = run.payload.rows.find((r) =>
+  const row = run.values.rows.find((r) =>
     Object.entries(wanted).every(([k, v]) => (r[k]?.value ?? null) === v),
   );
   if (!row) return "missing";
@@ -240,7 +240,7 @@ async function inspectRunRecords(
     ],
     page: {
       run_id: run.id,
-      title: run.payload.title,
+      title: run.view_spec.title,
       total_matched: total,
       offset: input.offset,
       limit: input.limit,

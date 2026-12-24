@@ -16,7 +16,7 @@ import {
   PopoverPopup,
   PopoverTrigger,
 } from "#/ui/index";
-import type { Mention } from "./copilot_context";
+import { type Mention, mentionKey } from "./copilot_context";
 import { type MentionGroup, useMentionables } from "./mentions";
 
 /** The button that names an object in the message, and the searchable list it opens. */
@@ -75,7 +75,7 @@ export function MentionPicker({
                     {(item: Mention) => (
                       <CommandItem
                         className="h-8 px-2.5 text-xs pointer-coarse:h-10"
-                        key={`${item.kind}:${item.id}`}
+                        key={mentionKey(item)}
                         onClick={() => onPick(item)}
                         value={item}
                       >

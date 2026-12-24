@@ -172,7 +172,7 @@ export function writeBriefBoard(
         { run_id, visibility, ...named },
         preset,
       );
-      writes.push(() => ({ kind: "artifact", artifact_id: save(), size }));
+      writes.push(() => ({ kind: "artifact", artifact_id: save().value.id, size }));
     }
     const id = kernel.work.atomic(() =>
       boards.addTiles(

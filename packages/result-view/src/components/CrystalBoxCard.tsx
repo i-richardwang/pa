@@ -131,9 +131,11 @@ export function CrystalBoxCard({
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
 
   const { shown, compiled } = stage.presentation;
-  const origin = (payload.diff?.changed || comparesBaseline) && (
+  const origin = (payload.diffs?.length || comparesBaseline) && (
     <DiffBanner
-      diff={payload.diff}
+      key={payload.run_id}
+      diffs={payload.diffs}
+      reading={payload.reading}
       baselineOpen={baseline.open}
       baselinePanelId={baselinePanelId}
       busy={host.busy}

@@ -61,7 +61,7 @@ export function createTermsService(db: SqliteDatabase, governance: GovernanceDir
     const t = TermInputSchema.parse(data);
     for (const member of t.members ?? [])
       if (!activeMember(member))
-        throw new ValidationError("只能关联当前公开的数据源、字段或官方认证指标");
+        throw new ValidationError("只能关联当前公开的数据源、字段或官方指标");
     const other = db.prepare("SELECT id FROM business_term WHERE name=? AND id<>?").get(t.name, id);
     if (other) throw new ConflictError("术语名称已存在，请改用其他名称");
     db.prepare(

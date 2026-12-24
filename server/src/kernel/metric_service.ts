@@ -1,27 +1,30 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
-  type ClockSpec,
-  compileHybridUnit,
-  crystallize as crystallizeUnit,
-  diagnostic,
-  diffUnits,
+  buildDefinition,
+  certify,
+  type Definition,
+  diffDefinitions,
   type KernelDiagnostic,
   KernelError,
-  narrateGraph,
-  type RegressionAssertion,
-  summarizeDiff,
-  unwrapJsonInput,
-  verifyAssertions,
+  logicDigest,
+  type OutputColumn,
 } from "@pa/kernel";
-import type { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import type { CertifiedUnitView } from "../protocol/workspace.ts";
-import { type Audited, type AuditService, rejected } from "./audit_service.ts";
+import type { WriteChange } from "../protocol/agent.ts";
+import type { UnitOfWork } from "../storage/unit_of_work.ts";
+import type {
+  CertificationSource,
+  CertifiedUnitView,
+  MetricInspection,
+} from "../protocol/workspace.ts";
+import { compactDiff } from "./agent_format.ts";
+import { type AuditService, requestedId } from "./audit_service.ts";
 import {
-  checkMetric,
+  admitMetric,
+  type AdmittedMetric,
   readable,
-  rejectArchivedMetric,
+  renamed,
   requireMetric,
   visibleCertified,
   visiblePersonal,
@@ -29,19 +32,77 @@ import {
 } from "./discovery.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
-import { type CrystallizeResult, certifyInput, crystallizeInput } from "./inputs.ts";
-import { compileMetric, type DefinitionResult } from "./metric_definition.ts";
-import { resolveFixedClock } from "./query.ts";
+import { type CertifyResult, certifyInput } from "./inputs.ts";
+import { gatherEvidence, settledEvidence } from "./metric_certification.ts";
+import { compileMetric } from "./metric_definition.ts";
+import { authoredRecipe, definitionOf, diffOf, parentOf, refOf } from "./metric_reading.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
-import { sampleParams, WHOLE_GRANT } from "./viewer_adapter.ts";
+import { orgScopeWithin, WHOLE_GRANT } from "./viewer_adapter.ts";
 import { viewSummary, visibleView } from "./views.ts";
+import {
+  commitWrite,
+  type Guard,
+  planWrite,
+  type Wording,
+  type WriteRequest,
+} from "./write_plan.ts";
+
+type CertifiedResult = Extract<CertifyResult, { ok: true }>;
+type DefinitionResult = {
+  ok: true;
+  metric_id: string;
+  /** Against the official metric it derives from. */
+  diff?: ReturnType<typeof compactDiff>;
+  columns: OutputColumn[];
+  reading: Definition;
+} & Pick<AnalysisUnit, "version" | "status" | "title" | "domain" | "primary_measure" | "params">;
+
+/** What the kernel refuses comes back as a value to act on, once the audit has recorded it. */
+async function diagnosable<T>(
+  write: Promise<T>,
+): Promise<T | { ok: false; diagnostics: KernelDiagnostic[] }> {
+  try {
+    return await write;
+  } catch (error) {
+    if (error instanceof KernelError) return { ok: false, diagnostics: error.diagnostics };
+    throw error;
+  }
+}
 
 function certifiersOnly(principal: Principal): void {
-  if (principal.role !== "admin")
-    throw kernelErrors.forbidden("只有管理员可以将分析认证为官方口径");
+  if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以发布官方指标");
 }
+
+/** A stand-in official id free in `ctx`, so previewing a draft never collides with its own calls. */
+function unusedPreviewId(ctx: RequestContext, subjectId: string): string {
+  for (let i = 0; ; i++) {
+    const candidate = i === 0 ? "certification_preview" : `certification_preview_${i}`;
+    if (candidate !== subjectId && !ctx.registry.resolve(candidate)) return candidate;
+  }
+}
+
+/** A metric without the words it goes by, which its wording holds. */
+function split({ title, description, ...unit }: AnalysisUnit) {
+  return { unit, wording: { title, ...(description && { description }) } };
+}
+
+/** `metric` under `wording`, and how each metric it stands beside differs from it then. */
+function told(ctx: RequestContext, metric: AdmittedMetric, wording: Wording) {
+  const { unit, graph } = renamed(metric, wording);
+  return {
+    head: authoredRecipe(ctx, unit),
+    reading: buildDefinition(graph),
+    against: (base: AdmittedMetric) => diffDefinitions(base.graph, graph, ctx.registry),
+  };
+}
+
+/** The metrics `unit` calls when it runs. */
+const callsOf = (unit: AnalysisUnit) =>
+  unit.nodes.flatMap((n) =>
+    n.op === "call" ? [{ unit_id: n.unit_id, ...(n.version && { version: n.version }) }] : [],
+  );
 
 /** Every source `unit` reads, itself or through the metrics it calls, however deep. */
 function sourcesOf(ctx: RequestContext, unit: AnalysisUnit): string[] {
@@ -67,6 +128,7 @@ export class MetricService {
   private readonly audit: AuditService;
   private readonly instance: DuckDBInstance;
   private readonly gate: ExecutionGate;
+  private readonly work: UnitOfWork;
   constructor(
     store: KernelStore,
     units: UnitRepository,
@@ -74,6 +136,7 @@ export class MetricService {
     audit: AuditService,
     instance: DuckDBInstance,
     gate: ExecutionGate,
+    work: UnitOfWork,
   ) {
     this.store = store;
     this.units = units;
@@ -81,218 +144,290 @@ export class MetricService {
     this.audit = audit;
     this.instance = instance;
     this.gate = gate;
+    this.work = work;
   }
 
-  /** Certified units the caller can see, with their sources, callees and regression coverage. */
+  private commit<T>(
+    principal: Principal,
+    envelope: ExecutionEnvelope,
+    request: WriteRequest<T>,
+    expect_digest?: string,
+  ) {
+    const host = { audit: this.audit, work: this.work };
+    return diagnosable(commitWrite(host, principal, envelope, request, expect_digest));
+  }
+
+  /** Certified units the caller can see, with their sources and callees. */
   async listCertifiedUnits(principal: Principal): Promise<CertifiedUnitView[]> {
     return visibleCertified(await this.contexts.live(principal)).map((u) => ({
       ...workspaceUnit(u),
       sources: [...new Set(u.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
-      calls: u.nodes.flatMap((n) =>
-        n.op === "call" ? [{ unit_id: n.unit_id, ...(n.version && { version: n.version }) }] : [],
-      ),
-      assertion_count: u.assertions?.length ?? 0,
+      calls: callsOf(u),
     }));
   }
 
   async listPersonalMetrics(principal: Principal) {
-    return visiblePersonal(await this.contexts.live(principal)).map((u) => ({
-      ...workspaceUnit(u),
-      status: u.status,
-      lineage: u.lineage,
-    }));
+    const ctx = await this.contexts.live(principal);
+    return visiblePersonal(ctx).map((u) => {
+      const parent = parentOf(ctx, u);
+      return {
+        ...workspaceUnit(u),
+        status: u.status,
+        ...(parent && { derived_from: refOf(parent) }),
+      };
+    });
   }
 
-  async defineMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
-    return this.audit.audited<DefinitionResult | { ok: false; diagnostics: KernelDiagnostic[] }>(
-      principal,
-      envelope,
-      { action: "define_metric" },
-      async () => {
+  /** A definition submitted by its author, as a new personal metric or the next version of one. */
+  definition(principal: Principal, raw: unknown): WriteRequest<DefinitionResult> {
+    return {
+      entry: { action: "define_metric" },
+      plan: async () => {
         const ctx = await this.contexts.live(principal);
-        try {
-          const { unit, result } = compileMetric(ctx, raw, (hint) =>
-            this.units.personalIdentity(principal.userId, ctx.units, hint),
-          );
-          this.units.registerUnit(principal.userId, unit, ctx.units);
-          return {
-            value: result,
-            audit: {
-              unit_id: unit.id,
-              unit_version: unit.version,
-              publication_version: ctx.pkg.manifest.vintage,
-            },
-          };
-        } catch (error) {
-          if (error instanceof KernelError) return rejected(error.diagnostics);
-          throw error;
-        }
+        const { unit, graph, columns, metric_id, revised, prev, parent } = compileMetric(
+          ctx,
+          raw,
+          (id) => this.units.nextVersion(principal.userId, id),
+        );
+        const { wording } = split(unit);
+        const [before, official] = [prev, parent].map((u) => u && admitMetric(ctx, u));
+        return planWrite({
+          kind: "metric.define",
+          effect: "mutate",
+          base: { unit: split(unit).unit, metric_id, logic_digest: this.digestIn(ctx, unit) },
+          guards: [
+            this.builtOn(principal, ctx, [
+              ...(revised ? [{ unit_id: unit.id }] : []),
+              ...(parent ? [{ unit_id: parent.id, version: parent.version }] : []),
+              ...callsOf(unit),
+            ]),
+          ],
+          wording,
+          editable: ["title", "description"],
+          describe: ({ title, description }) => {
+            const { head, reading, against } = told(ctx, { unit, graph }, { title, description });
+            return {
+              revised,
+              ...(revised && { metric_id: unit.id }),
+              ...(unit.domain && { domain: unit.domain }),
+              ...(description && { description }),
+              head,
+              reading,
+              ...(before && { revision_diff: against(before) }),
+              ...(official && { parent_diff: against(official) }),
+            };
+          },
+          store: (base, wording) => {
+            const id = revised ? unit.id : this.units.newPersonalId(ctx.units, metric_id);
+            this.units.registerUnit(principal.userId, { ...base.unit, ...wording, id }, ctx.units);
+            const { version, status, domain, primary_measure, params } = base.unit;
+            const { reading, against } = told(ctx, { unit, graph }, wording);
+            return {
+              value: () => ({
+                ok: true,
+                metric_id: id,
+                version,
+                status,
+                title: wording.title,
+                domain,
+                primary_measure,
+                params,
+                columns,
+                reading,
+                ...(official && { diff: compactDiff(against(official)) }),
+              }),
+              audit: {
+                unit_id: id,
+                unit_version: version,
+                publication_version: ctx.pkg.manifest.vintage,
+              },
+            };
+          },
+        });
       },
-    );
+    };
   }
 
-  /** What `defineMetric` would register for the same definition; registers nothing. */
-  async previewMetric(principal: Principal, raw: unknown) {
-    const ctx = await this.contexts.live(principal);
-    const compiled = compileMetric(ctx, raw, (hint) =>
-      this.units.personalIdentity(principal.userId, ctx.units, hint),
-    );
-    return { ...compiled, revised: ctx.registry.resolve(compiled.unit.id) !== undefined };
-  }
-
-  /** Promotes one of the admin's personal metrics to an official version. */
-  async certifyMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
-    const entry = { action: "crystallize" };
-    return this.audit.audited<CrystallizeResult>(principal, envelope, entry, async () => {
-      const { ctx, unit, input } = await this.certifiable(principal, raw);
-      const { metric_id: _, version_to_certify: __, validation_clock, ...certification } = input;
-      return this.seal(
-        principal,
-        ctx,
-        { ...certification, query: unit, validation_clock: validation_clock ?? "latest" },
-        envelope,
-      );
-    });
-  }
-
-  /** The personal metric a certification request names, for an admin who may certify it. */
-  async certifiable(principal: Principal, raw: unknown) {
-    certifiersOnly(principal);
-    const input = certifyInput.parse(raw);
-    const ctx = await this.contexts.live(principal);
-    const unit = requireMetric(ctx, input.metric_id, input.version_to_certify);
-    if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
-    return { ctx, unit, input };
-  }
-
-  /** Promotes the metric of one of the admin's runs, or a submitted definition, the same way. */
-  async crystallize(
-    principal: Principal,
-    rawInput: unknown,
-    envelope: ExecutionEnvelope = {},
-  ): Promise<CrystallizeResult> {
-    const entry = { action: "crystallize" };
-    return this.audit.audited<CrystallizeResult>(principal, envelope, entry, async () => {
-      certifiersOnly(principal);
-      return this.seal(principal, await this.contexts.live(principal), rawInput, envelope);
-    });
-  }
-
-  /** Registers an official version once every one of its assertions holds on the live publication. */
-  private async seal(
+  private digestIn = (ctx: RequestContext, unit: AnalysisUnit) =>
+    logicDigest(unit, ctx.registry, ctx.pkg.catalog);
+  /**
+   * The metrics a write builds on: the version each reference means, computing what it did, and
+   * still in use. A reference without a version means the latest.
+   */
+  private builtOn(
     principal: Principal,
     ctx: RequestContext,
-    rawInput: unknown,
-    envelope: ExecutionEnvelope,
-  ): Promise<Audited<CrystallizeResult>> {
-    let unit: AnalysisUnit;
-    let validationClock: ClockSpec;
-    let assertions: RegressionAssertion[];
-    let input: z.infer<typeof crystallizeInput>;
-    try {
-      input = crystallizeInput.parse(unwrapJsonInput(rawInput, "input"));
-      const view = input.run_id && this.store.getRun(principal, input.run_id).view_spec;
-      const ref =
-        view && view.metrics.length === 1 && !view.filters?.length ? view.metrics[0] : undefined;
-      if (ref) rejectArchivedMetric(ctx, ref.unit_id);
-      const underlying = ref ? ctx.registry.resolve(ref.unit_id, ref.version) : undefined;
-      if (view && (underlying?.space !== "personal" || underlying.status === "certified"))
-        return rejected([
-          diagnostic(
-            "LIFECYCLE_INVALID",
-            "",
-            "视图不能登记为认证指标",
-            "请保存视图或提交独立指标定义",
-          ),
-        ]);
-      unit = underlying ?? compileHybridUnit(input.query);
-      validationClock = resolveFixedClock(input.validation_clock);
-      assertions = input.assertions.map((a) => ({ ...a, clock: resolveFixedClock(a.clock) }));
-    } catch (error) {
-      if (error instanceof KernelError) return rejected(error.diagnostics);
-      throw error;
-    }
-    const audit = {
-      unit_id: input.id,
-      unit_version: input.version,
-      publication_version: ctx.pkg.manifest.vintage,
-    };
-    if (ctx.registry.resolve(input.id, input.version))
-      return rejected(
-        [
-          diagnostic(
-            "LIFECYCLE_INVALID",
-            "",
-            `标识「${input.id}」已经有版本 ${input.version}`,
-            "官方版本发布后不能改动，请换一个更大的版本号",
-          ),
-        ],
-        audit,
-      );
-    const sealed = crystallizeUnit(unit, {
-      id: input.id,
-      title: input.title,
-      ...(input.domain !== undefined && { domain: input.domain }),
-      version: input.version,
-      primary_measure: input.primary_measure,
-      lift_params: input.lift_params,
-      assertions,
-      validation: {
-        catalog: ctx.pkg.catalog,
-        policy: ctx.policy,
-        registry: ctx.registry,
-        viewer: ctx.analysisFor(WHOLE_GRANT),
-        clock: validationClock,
-        manifest: ctx.pkg.manifest,
-        sample_params: input.sample_params,
-      },
-    });
-    if (!sealed.ok) return rejected(sealed.diagnostics, audit);
-    unit = {
-      ...sealed.unit,
-      ...(input.description !== undefined && { description: input.description }),
-    };
-    const verified = await this.gate.run(envelope, (signal) =>
-      verifyAssertions({
-        signal,
-        instance: this.instance,
-        unit,
-        catalog: ctx.pkg.catalog,
-        policy: ctx.policy,
-        registry: ctx.registry,
-        viewer: ctx.analysisFor(WHOLE_GRANT),
-        manifest: ctx.pkg.manifest,
-        require_aggregated: true,
-      }),
-    );
-    if (!verified.ok) return rejected(verified.diagnostics, audit);
-    const failed = verified.outcomes.filter((o) => !o.passed);
-    if (failed.length) {
-      const result = rejected(
-        failed.map((o) =>
-          diagnostic(
-            "LIFECYCLE_INVALID",
-            "",
-            `校验用例「${o.id}」没有对上：期望 ${o.expected}，${o.detail ?? `实际${o.actual === undefined ? "没有对应的行" : ` ${String(o.actual)}`}`}`,
-            "核对计算方法或期望值后再试",
-          ),
-        ),
-        audit,
-      );
-      return { ...result, value: { ...result.value, assertion_outcomes: verified.outcomes } };
-    }
-    this.units.registerUnit(principal.userId, unit, ctx.units);
+    refs: readonly { unit_id: string; version?: string }[],
+  ): Guard {
+    const state = (at: RequestContext) =>
+      refs.map(({ unit_id, version }) => {
+        const unit = at.registry.resolve(unit_id, version);
+        if (!unit || at.archivedPersonal.has(unit_id)) return null;
+        const logic_digest = readable(at, unit) && this.digestIn(at, unit);
+        return { unit_id, version: unit.version, ...(logic_digest && { logic_digest }) };
+      });
     return {
-      value: {
-        ok: true,
-        unit_id: unit.id,
-        version: unit.version,
-        title: unit.title,
-        params: unit.params,
-        assertion_outcomes: verified.outcomes,
-      },
-      audit,
+      planned: state(ctx),
+      now: () => state(this.contexts.on(principal, ctx.pkg, ctx.pkg)),
     };
+  }
+
+  defineMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
+    return this.commit(principal, envelope, this.definition(principal, raw));
+  }
+
+  /**
+   * The official version of a personal metric. It computes what its author wrote, to the step:
+   * certifying pins its calls, names it and records what it was certified on. A `preview` is for
+   * reading only: the id it goes by is a stand-in, so it may well be taken.
+   */
+  certification(
+    principal: Principal,
+    raw: unknown,
+    { preview = false } = {},
+  ): WriteRequest<CertifiedResult> {
+    return {
+      entry: {
+        action: "certify",
+        unit_id: requestedId(raw, "id"),
+        unit_version: requestedId(raw, "version"),
+      },
+      plan: async (envelope) => {
+        certifiersOnly(principal);
+        const { checks, metric_id, version_to_certify, ...as } = certifyInput.parse(raw);
+        const ctx = await this.contexts.live(principal);
+        const publicationTarget = ctx.pkg.publication_dir;
+        const { catalog, manifest } = ctx.pkg;
+        const subject = requireMetric(ctx, metric_id, version_to_certify);
+        if (subject.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
+        const { id: requested, version, domain, title, description = subject.description } = as;
+        const id = preview ? unusedPreviewId(ctx, subject.id) : requested;
+        const sealed = certify(
+          { ...subject, description: description?.trim() || undefined },
+          {
+            id,
+            version,
+            title,
+            domain,
+            validation: {
+              catalog,
+              policy: ctx.policy,
+              registry: ctx.registry,
+              viewer: ctx.analysisFor(WHOLE_GRANT),
+              manifest,
+            },
+          },
+        );
+        if (!sealed.ok) throw new KernelError(sealed.diagnostics);
+        const official = admitMetric(ctx, sealed.unit);
+        if (!preview) this.units.requireFree(official.unit, ctx.units);
+        const { orgScope: org_scope } = principal;
+        const evidence = await this.gate.run(envelope, (signal) =>
+          gatherEvidence(
+            { ctx, unit: official.unit, org_scope, instance: this.instance, signal },
+            checks,
+          ),
+        );
+        const origin = parentOf(ctx, official.unit);
+        const parent = origin && admitMetric(ctx, origin);
+        const { unit, wording } = split(official.unit);
+        return planWrite({
+          kind: "metric.certify",
+          effect: "mutate",
+          base: {
+            unit,
+            logic_digest: this.digestIn(ctx, official.unit),
+            publication_version: manifest.vintage,
+            org_scope,
+            evidence,
+          },
+          guards: [
+            { planned: publicationTarget, now: () => this.contexts.livePublicationTarget() },
+            this.builtOn(principal, ctx, [
+              { unit_id: subject.id, version: version_to_certify },
+              ...(origin ? [{ unit_id: origin.id, version: origin.version }] : []),
+              ...callsOf(official.unit),
+            ]),
+          ],
+          wording,
+          editable: ["title", "description"],
+          settled: (base) => ({ ...base, evidence: base.evidence.map(settledEvidence) }),
+          describe: (words) => {
+            const { head, reading, against } = told(ctx, official, words);
+            return {
+              subject: refOf(subject),
+              as: { id, version, ...words, ...(unit.domain && { domain: unit.domain }) },
+              head,
+              reading,
+              ...(parent && { diff: against(parent) }),
+              evidence,
+            };
+          },
+          store: ({ unit, ...record }, words) => {
+            const { publication_version } = record;
+            this.units.registerCertified(
+              principal.userId,
+              { ...unit, ...words },
+              ctx.units,
+              record,
+            );
+            const { params } = unit;
+            return {
+              value: () => ({
+                ok: true,
+                unit_id: id,
+                version,
+                title: words.title,
+                params,
+                evidence,
+              }),
+              audit: { unit_id: id, unit_version: version, publication_version },
+            };
+          },
+        });
+      },
+    };
+  }
+
+  /** Certifies what was asked for, or nothing when that is not what `expect_digest` was taken of. */
+  certifyMetric(
+    principal: Principal,
+    raw: unknown,
+    envelope: ExecutionEnvelope = {},
+    expect_digest?: string,
+  ) {
+    return this.commit(principal, envelope, this.certification(principal, raw), expect_digest);
+  }
+
+  /**
+   * What `certifyMetric` would put on record for the same request, down to the figure it computes
+   * itself. Its digest holds `certifyMetric` to it, unless it is a `preview` under a stand-in id.
+   * Stores nothing; what the kernel refuses throws with its diagnostics.
+   */
+  async planCertification(
+    principal: Principal,
+    raw: unknown,
+    envelope: ExecutionEnvelope = {},
+    options: { preview?: boolean } = {},
+  ): Promise<WriteChange> {
+    return (await this.certification(principal, raw, options).plan(envelope)).change;
+  }
+
+  /** What stands behind an official version, for administrators only. */
+  async getCertificationRecord(
+    principal: Principal,
+    unitId: string,
+    version: string,
+  ): Promise<CertificationSource> {
+    if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以查看认证记录");
+    const { units } = await this.contexts.live(principal);
+    if (units.some((u) => u.id === unitId && u.version === version)) return { source: "package" };
+    if (!this.units.isCertified(unitId, version))
+      throw kernelErrors.notFound("这个官方指标版本不存在");
+    const record = this.units.certificationOf(unitId, version);
+    if (record && !orgScopeWithin(record.org_scope, principal.orgScope))
+      throw kernelErrors.forbidden("认证记录包含授权范围以外的组织，无法查看");
+    return { source: "certified", ...(record && { record }) };
   }
 
   async archivePersonalMetric(p: Principal, id: string, envelope: ExecutionEnvelope = {}) {
@@ -303,32 +438,26 @@ export class MetricService {
     });
   }
 
-  /** A metric with its caliber, lineage in both directions and the views and boards showing it. */
-  async inspectMetric(principal: Principal, unitId: string, version?: string) {
+  /**
+   * A metric as its definition alone tells it. Where it came from is one thing and what it calls
+   * when it runs another, so neither shows up as the other.
+   */
+  async inspectMetric(
+    principal: Principal,
+    unitId: string,
+    version?: string,
+  ): Promise<MetricInspection> {
     const ctx = await this.contexts.live(principal);
     const unit = requireMetric(ctx, unitId, version);
-    const check = checkMetric(
-      ctx,
-      unit,
-      sampleParams(unit, unit.assertions?.[0]?.params ?? {}, ctx.pkg.manifest),
-    );
-    if (!check.ok) throw kernelErrors.diagnostics("指标口径无法解析", check.diagnostics);
-    const refs = (u: AnalysisUnit) => [
-      ...u.nodes.flatMap((n) =>
-        n.op === "call" ? [{ unit_id: n.unit_id, version: n.version }] : [],
-      ),
-      ...(u.lineage ? [{ unit_id: u.lineage.parent_id, version: u.lineage.parent_version }] : []),
-    ];
-    const refers = (r: { unit_id: string; version?: string }) =>
+    const isThis = (r: { unit_id: string; version?: string }) =>
       r.unit_id === unitId && ctx.registry.resolve(r.unit_id, r.version)?.version === unit.version;
-    const affected = [
-      ...ctx.registry.listCertified(),
-      ...ctx.registry.listSpace("personal"),
-    ].filter((u) => !ctx.archivedPersonal.has(u.id) && refs(u).some(refers) && readable(ctx, u));
+    const callers = [...ctx.registry.listCertified(), ...ctx.registry.listSpace("personal")].filter(
+      (u) => !ctx.archivedPersonal.has(u.id) && callsOf(u).some(isThis) && readable(ctx, u),
+    );
     const views = ctx.pkg.views
-      .filter((v) => v.metrics.some(refers) && visibleView(ctx, v))
+      .filter((v) => v.metrics.some(isThis) && visibleView(ctx, v))
       .map(viewSummary);
-    const boards = new Map<string, { id: string; title: string; official_views: string[] }>();
+    const boards = new Map<string, MetricInspection["boards"][number]>();
     for (const { view_id, ...board } of this.store.metricBoards(
       principal,
       unit.id,
@@ -339,30 +468,20 @@ export class MetricService {
       if (views.some((v) => v.id === view_id)) entry.official_views.push(view_id!);
       boards.set(board.id, entry);
     }
-    const parent = unit.lineage
-      ? ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version)
-      : undefined;
+    const parent = parentOf(ctx, unit);
     return {
-      // Their wording quotes figures of whole organizations, which no scope filters.
-      assertions:
-        principal.orgScope.kind === "all" ? (unit.assertions?.map((a) => a.description) ?? []) : [],
-      changes:
-        parent && readable(ctx, parent)
-          ? summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)).changes.map(
-              (c) => c.description,
-            )
-          : [],
-      metric: workspaceUnit(unit),
-      caliber: narrateGraph(check.checked).caliber,
-      sources: [...new Set(check.checked.nodes.flatMap((n) => (n.scan ? [n.scan.source.id] : [])))],
-      upstream: refs(unit).flatMap((ref) => {
-        const target = ctx.registry.resolve(ref.unit_id, ref.version);
-        if (!target || !readable(ctx, target)) return [];
-        return [{ ...ref, title: target.title, sources: sourcesOf(ctx, target) }];
+      metric: { ...workspaceUnit(unit), status: unit.status, space: unit.space },
+      reading: definitionOf(ctx, unit),
+      recipe: authoredRecipe(ctx, unit),
+      ...(parent && { derived_from: refOf(parent), diff: diffOf(ctx, parent, unit) }),
+      sources: sourcesOf(ctx, unit),
+      calls: callsOf(unit).flatMap((ref) => {
+        const callee = ctx.registry.resolve(ref.unit_id, ref.version);
+        if (!callee || !readable(ctx, callee)) return [];
+        return [{ ...ref, title: callee.title, sources: sourcesOf(ctx, callee) }];
       }),
-      downstream: affected.map(workspaceUnit),
+      downstream: callers.map(workspaceUnit),
       official_views: views,
-      /** `official_views`: the official views among the above whose saved copies put the metric on the board. */
       boards: [...boards.values()],
     };
   }

@@ -29,7 +29,9 @@ import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,
+  certifyHeadcountV2,
   HEADCOUNT_UNIT,
+  ORG_A_OCTOBER,
   PRINCIPALS,
   seal,
   VINTAGE_1,
@@ -113,7 +115,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 22 }, (_, i) => i + 1),
+      Array.from({ length: 23 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -133,6 +135,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
       "kernel_audit_log",
       "kernel_board",
       "kernel_board_tile",
+      "kernel_certification",
       "kernel_run",
       "kernel_run_comparison",
       "kernel_unit",
@@ -146,12 +149,14 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
     assert.throws(() => insertUnit("global", "{}"));
     assert.throws(() => insertUnit("personal", "{not json"));
     insertUnit("personal", "{}");
-    assert.throws(() =>
-      db
-        .prepare(
-          "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, payload_json, expires_at) VALUES ('r', 'u', 'adhoc', 'draft', 'u', '1', 'v', '{}', '{}', '{}', 'x')",
-        )
-        .run(),
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "INSERT INTO kernel_run(id, user_id, unit_id, unit_version, publication_version, unit_json, clock_json, values_json, viewer_json, governance_json, view_spec_json, expires_at) VALUES ('r', 'u', 'u', '1', 'v', '{}', '{}', '{not json', '{}', '{}', '{}', 'x')",
+          )
+          .run(),
+      /CHECK/,
     );
     assert.throws(() =>
       db
@@ -340,7 +345,12 @@ test("viewerSubsumes proves CNF org coverage and fails closed on anything unprov
   assert.equal(viewerSubsumes(viewer({ orgs: [], dept_ids: ["D10"] }), viewer(d11)), false);
   // Snapshots recorded under the path-list grant models are not viewers at all.
   assert.equal(
-    recordedViewer({ ...viewer(), org_clauses: [{ orgs: [], dept_ids: [], dept_paths: ["/1/"] }] }),
+    recordedViewer(
+      JSON.stringify({
+        ...viewer(),
+        org_clauses: [{ orgs: [], dept_ids: [], dept_paths: ["/1/"] }],
+      }),
+    ),
     undefined,
   );
   assert.equal(
@@ -370,8 +380,8 @@ test("discoverWorkspace scopes catalog, PII and sensitivities to the viewer", ()
     assert.ok(!staff.columns.some((c) => c.name === "employee_name" || c.name === "perf_rating"));
     assert.equal(staff.watermark, "2026-11");
     assert.deepEqual(
-      scoped.certified_units.map((u) => [u.id, u.version, u.node_ids.map((n) => n.id)]),
-      [["headcount_by_org", "1", ["base", "by_org"]]],
+      scoped.certified_units.map((u) => [u.id, u.version]),
+      [["headcount_by_org", "1"]],
     );
     assert.ok(scoped.instructions);
     for (const heading of INSTRUCTION_LAYER_HEADINGS)
@@ -421,9 +431,14 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
       { org_name: "Org A", headcount: 4 },
       { org_name: "Org B", headcount: 3 },
     ]);
-    assert.ok(derived.diff?.changed);
-    assert.equal(derived.diff?.changes.length, 1);
-    assert.match(derived.diff?.summary ?? "", /^基于官方指标「在职人数（按组织）」，新增/);
+    const [change, ...others] = derived.diffs!;
+    assert.deepEqual([change!.unit_id, others.length], [derived.unit_id, 0]);
+    assert.equal(change!.diff.base.title, "在职人数（按组织）");
+    assert.equal(change!.diff.equivalence, "calculation");
+    assert.deepEqual(
+      change!.diff.changes.map((c) => [c.part, c.step?.step, "before" in c && !!c.before]),
+      [["rows", "p5_only", false]],
+    );
 
     const draft = ok(
       await defineAndQuery(
@@ -791,46 +806,49 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.ok(audits.some((a) => a.error_code === "STALE_PUBLICATION"));
   }));
 
-test("crystallize is admin-only, lifts params and gates promotion on live assertions", () =>
+test("certification is admin-only and gated on figures that hold on live data", () =>
   withKernel(async ({ service, db }) => {
-    const draftQuery = {
-      title: "P5 在职人数",
+    const metric = await service.metrics.defineMetric(admin, {
+      title: "职级在职人数",
+      params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
-        { id: "level", op: "filter", from: "base", where: "job_level = 'P5'" },
+        { id: "at_level", op: "filter", from: "base", where: "job_level = param(level)" },
         {
           id: "agg",
           op: "aggregate",
-          from: "level",
+          from: "at_level",
           by: ["org_name"],
-          measures: { headcount: { op: "count_distinct", column: "employee_id" } },
+          measures: {
+            headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+          },
         },
       ],
-    };
-    const draft = ok(await defineAndQuery(service, admin, draftQuery, "2026-10"));
-    const request = (expect: number, version = "1") => ({
-      run_id: draft.run_id,
+    });
+    assert.ok(metric.ok, JSON.stringify(metric));
+    const request = (expect: number) => ({
+      metric_id: metric.metric_id,
       id: "level_headcount",
-      title: "职级在职人数",
       description: "按职级筛选的在职人数",
-      version,
-      lift_params: [{ name: "level", type: "string", title: "职级", value: "P5" }],
-      assertions: [
+      version: "1",
+      checks: [
         {
-          id: "org_a_p5",
-          description: "Org A P5 在职 4 人",
-          clock: { kind: "point", at: "2026-10" },
+          clock: "2026-10",
           row_where: { org_name: "Org A" },
           column: "headcount",
           expect,
+          decimals: 0,
         },
       ],
-      validation_clock: "2026-10",
     });
-    await rejectsWith(service.metrics.crystallize(analystA, request(4)), 403, "FORBIDDEN");
-    const failing = await service.metrics.crystallize(admin, request(99));
-    assert.equal(failing.ok, false);
-    assert.ok(!failing.ok && failing.assertion_outcomes?.[0]?.passed === false);
+    await rejectsWith(service.metrics.certifyMetric(analystA, request(4)), 403, "FORBIDDEN");
+    const failing = await service.metrics.certifyMetric(admin, request(99));
+    assert.ok(!failing.ok);
+    assert.deepEqual(
+      failing.diagnostics.map((d) => [d.code, d.node_id]),
+      [["LIFECYCLE_INVALID", "checks.0"]],
+    );
+    assert.match(failing.diagnostics[0]!.message, /期望 99，实际为 4/);
     assert.deepEqual(
       codes(
         await service.queries.runAlgebraicQuery(admin, {
@@ -840,14 +858,19 @@ test("crystallize is admin-only, lifts params and gates promotion on live assert
       ),
       ["REFERENCE_UNKNOWN"],
     );
-    const sealed = await service.metrics.crystallize(admin, request(4));
+    const sealed = await service.metrics.certifyMetric(admin, request(4));
     assert.ok(sealed.ok, JSON.stringify(sealed));
+    assert.equal(sealed.title, "职级在职人数");
     assert.deepEqual(
       sealed.params.map((p) => [p.name, p.type, p.default]),
       [["level", "string", "P5"]],
     );
-    const duplicate = await service.metrics.crystallize(admin, request(4));
-    assert.ok(!duplicate.ok && duplicate.diagnostics[0]?.code === "LIFECYCLE_INVALID");
+    await rejectsWith(
+      service.metrics.certifyMetric(admin, request(4)),
+      409,
+      "CONFLICT",
+      /已登记版本不可变/,
+    );
     const p6 = ok(
       await service.queries.runAlgebraicQuery(
         viewerB,
@@ -858,26 +881,21 @@ test("crystallize is admin-only, lifts params and gates promotion on live assert
     assert.equal(p6.trust_badge, "certified");
     assert.deepEqual(plain(p6.rows), [{ org_name: "Org B", headcount: null }]);
     const row = db
-      .prepare(
-        "SELECT space, status, owner_id, assertions_json FROM kernel_unit WHERE id = 'level_headcount'",
-      )
+      .prepare("SELECT space, status, owner_id FROM kernel_unit WHERE id = 'level_headcount'")
       .get() as Record<string, unknown>;
+    assert.deepEqual({ ...row }, { space: "certified", status: "certified", owner_id: "admin" });
     assert.deepEqual(
-      { ...row, assertions_json: JSON.parse(String(row.assertions_json)).length },
-      { space: "certified", status: "certified", owner_id: "admin", assertions_json: 0 },
-    );
-    assert.deepEqual(
-      auditRows(db, "crystallize").map((a) => [a.outcome, a.error_code]),
+      auditRows(db, "certify").map((a) => [a.outcome, a.error_code]),
       [
         ["error", "FORBIDDEN"],
         ["error", "LIFECYCLE_INVALID"],
         ["ok", null],
-        ["error", "LIFECYCLE_INVALID"],
+        ["error", "CONFLICT"],
       ],
     );
   }));
 
-test("an upstream metric lists every source behind it, including those of the metrics it calls", () =>
+test("a called metric lists every source behind it, including those of the metrics it calls", () =>
   withKernel(async ({ service }) => {
     const wrap = async (title: string, unit_id: string, measure: string, next: string) => {
       const metric = await service.metrics.defineMetric(admin, {
@@ -895,7 +913,7 @@ test("an upstream metric lists every source behind it, including those of the me
     const inspected = await service.metrics.inspectMetric(admin, root);
     assert.deepEqual(inspected.sources, ["staff"]);
     assert.deepEqual(
-      inspected.upstream.map((metric) => [metric.unit_id, metric.sources]),
+      inspected.calls.map((metric) => [metric.unit_id, metric.sources]),
       [[composite, ["staff"]]],
     );
   }));
@@ -907,24 +925,7 @@ test("a view upgrades its logic pin, its vintage pin or both, and is compared un
       return (await service.views.saveArtifact(admin, { run_id: run.run_id })).id;
     };
     const ids = { logic: await save(), vintage: await save(), both: await save() };
-    const v2 = await service.metrics.crystallize(admin, {
-      query: { ...HEADCOUNT_V2 },
-      id: "headcount_by_org",
-      title: "在职人数（按组织）",
-      version: "2",
-      assertions: [
-        {
-          id: "org_a_october",
-          description: "Org A 10 月 P5/P6 在职 6 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 6,
-        },
-      ],
-      validation_clock: "2026-10",
-    });
-    assert.ok(v2.ok, JSON.stringify(v2));
+    await certifyHeadcountV2(service, admin);
     await publish(VINTAGE_2);
 
     const after = { logic: ["2", VINTAGE_1], vintage: ["1", VINTAGE_2], both: ["2", VINTAGE_2] };
@@ -1011,24 +1012,7 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     });
     assert.deepEqual(plain(ok(sharedRun).rows), [{ org_name: "Org A", headcount: 6 }]);
 
-    const v2 = await service.metrics.crystallize(admin, {
-      query: { ...HEADCOUNT_V2 },
-      id: "headcount_by_org",
-      title: "在职人数（按组织）",
-      version: "2",
-      assertions: [
-        {
-          id: "org_a_october",
-          description: "Org A 10 月 P5/P6 在职 6 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 6,
-        },
-      ],
-      validation_clock: "2026-10",
-    });
-    assert.ok(v2.ok, JSON.stringify(v2));
+    await certifyHeadcountV2(service, admin);
     assert.deepEqual(
       [(await drift()).logic.status, (await drift()).vintage.status],
       ["drifted", "current"],
@@ -1095,7 +1079,7 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
       }),
     );
     assert.equal(peerRun.trust_badge, "derived");
-    assert.ok(peerRun.diff?.changed);
+    assert.equal(peerRun.diffs?.[0]?.diff.equivalence, "calculation");
     assert.deepEqual(plain(peerRun.rows), [{ org_name: "Org A", headcount: 4 }]);
   }));
 
@@ -1316,24 +1300,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
       clock_mode: "relative",
       relative_clock: { kind: "latest" },
     });
-    const v2 = await service.metrics.crystallize(admin, {
-      query: { ...HEADCOUNT_V2 },
-      id: "headcount_by_org",
-      title: "在职人数（按组织）",
-      version: "2",
-      assertions: [
-        {
-          id: "org_a_october",
-          description: "Org A 10 月 P5/P6 在职 6 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 6,
-        },
-      ],
-      validation_clock: "2026-10",
-    });
-    assert.ok(v2.ok, JSON.stringify(v2));
+    await certifyHeadcountV2(service, admin);
 
     await publish(VINTAGE_2);
     // The new publication drops E01, so each vintage yields a different Org A headcount.
@@ -1407,21 +1374,6 @@ test("artifact pins resolve independently and replay historical vintages", () =>
     const recovered = await runArtifact(pinned, { vintage_override: "latest" });
     assert.equal(recovered.publication_version, VINTAGE_2);
   }));
-
-const HEADCOUNT_V2 = {
-  title: "在职人数（按组织）",
-  steps: [
-    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
-    { id: "senior", op: "filter", from: "base", where: "job_level IN ('P5', 'P6')" },
-    {
-      id: "by_org",
-      op: "aggregate",
-      from: "senior",
-      by: ["org_name"],
-      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
-    },
-  ],
-};
 
 async function rpcEnvelope(
   service: KernelService,
@@ -1554,21 +1506,10 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     });
     const promoted = await call(admin, "certify_metric", {
       metric_id: defined.structuredContent.metric_id,
-      primary_measure: "headcount",
       id: "headcount_copy",
       title: "在职人数副本",
       version: "1",
-      assertions: [
-        {
-          id: "org_a",
-          description: "Org A 6 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 6,
-        },
-      ],
-      validation_clock: "2026-10",
+      checks: [ORG_A_OCTOBER],
     });
     assert.equal(promoted.structuredContent.ok, true, JSON.stringify(promoted));
     assert.equal(
@@ -1737,24 +1678,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
         [(await drift(id)).logic.status, (await drift(id)).closure?.status],
         ["current", "current"],
       );
-    const v2 = await service.metrics.crystallize(admin, {
-      query: { ...HEADCOUNT_V2 },
-      id: "headcount_by_org",
-      title: "在职人数（按组织）",
-      version: "2",
-      assertions: [
-        {
-          id: "org_a_october",
-          description: "Org A 10 月 P5/P6 在职 6 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 6,
-        },
-      ],
-      validation_clock: "2026-10",
-    });
-    assert.ok(v2.ok, JSON.stringify(v2));
+    await certifyHeadcountV2(service, admin);
     // Pinned draft callers auto-pin callee version 1 at execution time and replay v1 identically.
     assert.deepEqual(
       [(await drift(caller)).logic.status, (await drift(caller)).closure?.status],
@@ -1860,7 +1784,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
       // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
       assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
     } finally {
@@ -1959,7 +1883,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
       assert.deepEqual(
         await migrateDatabase(upgradedDb),
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
       );
       upgradedService = await KernelService.open({
         db: upgradedDb,
@@ -2270,7 +2194,13 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         { id: "a", op: "scan", source: "staff", time: "at(clock)" },
         { id: "b", op: "scan", source: "staff", time: "at(clock)" },
         { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
-        { id: "m", op: "aggregate", from: "u", by: [], measures: { n: { op: "count" } } },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "u",
+          by: [],
+          measures: { n: { op: "count", title: "人数" } },
+        },
       ],
     };
     const survivalUnit = {
@@ -2295,7 +2225,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
           op: "aggregate",
           from: "j",
           by: [],
-          measures: { n: { op: "count", where: "r_is_active = true" } },
+          measures: { n: { op: "count", where: "r_is_active = true", title: "存续人数" } },
         },
       ],
     };
@@ -2537,7 +2467,7 @@ const countBy = (from: string, by: string[] = []) => ({
   op: "aggregate",
   from,
   by,
-  measures: { n: { op: "count" } },
+  measures: { n: { op: "count", title: "人数" } },
 });
 const savePinned = async (service: KernelService, p: Principal, runId: string) =>
   (
@@ -3122,4 +3052,68 @@ test("publication cache follows official views and pinned filtered views detect 
       "CONFLICT",
     );
     await rejectsWith(service.cards.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+  }));
+
+test("a package that cannot be served is refused with the reasons of everything wrong in it", () =>
+  withKernel(async ({ dir }) => {
+    const root = join(dir, "package");
+    await mkdir(join(root, "views"), { recursive: true });
+    const write = (path: string, document: object) =>
+      writeFile(join(root, path), JSON.stringify(document));
+    const calling = (id: string, unit_id: string) => ({
+      ...HEADCOUNT_UNIT,
+      id,
+      steps: [{ id: "ref", op: "call", unit_id, version: "1" }],
+      output: "ref",
+    });
+    await write("units/draft.json", { ...HEADCOUNT_UNIT, id: "draft", status: "draft" });
+    await write("units/no_source.json", {
+      ...HEADCOUNT_UNIT,
+      id: "no_source",
+      steps: [{ ...HEADCOUNT_UNIT.steps[0], source: "missing" }, HEADCOUNT_UNIT.steps[1]],
+    });
+    await write("units/no_column.json", {
+      ...HEADCOUNT_UNIT,
+      id: "no_column",
+      steps: [HEADCOUNT_UNIT.steps[0], { ...HEADCOUNT_UNIT.steps[1], by: ["missing"] }],
+    });
+    await writeFile(join(root, "units/unclosed.yml"), "id: unclosed\nsteps: [\n");
+    await writeFile(join(root, "units/unquoted.json"), "{ id: unquoted }");
+    await writeFile(join(root, "views/unclosed.yml"), "id: [unclosed\n");
+    // Nothing is wrong with this one but what it calls.
+    await write("units/caller.json", calling("caller", "no_column"));
+    await write("units/fine.json", calling("fine", HEADCOUNT_UNIT.id));
+    await write("views/broken.json", {
+      id: "broken",
+      title: "视图",
+      space: "official",
+      metrics: [{ unit_id: "missing" }],
+    });
+    const instance = await DuckDBInstance.create(":memory:");
+    try {
+      await assert.rejects(loadKernelPackage(instance, root, join(dir, "data")), (error) => {
+        assert.ok(error instanceof KernelError, String(error));
+        const about = error.diagnostics.map((d) => d.message.split("：")[0]);
+        assert.deepEqual(
+          new Set(about),
+          new Set([
+            "draft.json",
+            "unclosed.yml",
+            "unquoted.json",
+            "指标「no_source」",
+            "指标「no_column」",
+            "指标「caller」",
+            "视图「broken」",
+          ]),
+        );
+        const unread = error.diagnostics.filter((d) => d.code === "SYNTAX_ERROR");
+        assert.deepEqual(
+          unread.map((d) => d.message.split("：").slice(0, 2)),
+          ["unclosed.yml", "unquoted.json", "unclosed.yml"].map((name) => [name, "文档解析失败"]),
+        );
+        return true;
+      });
+    } finally {
+      instance.closeSync();
+    }
   }));

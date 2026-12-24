@@ -79,6 +79,11 @@ export class RequestContexts {
     return this.on(principal, pkg, pkg);
   }
 
+  /** The immutable directory `current` points to right now, for synchronous transaction guards. */
+  livePublicationTarget(): string | null {
+    return this.publications.liveTarget();
+  }
+
   /**
    * The caller on `pkg` while `current` is live. A historical publication is read under the meet of
    * its own governance and the live one, so a replay obeys both and never resurrects revoked

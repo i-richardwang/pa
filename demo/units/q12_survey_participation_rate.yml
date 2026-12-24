@@ -26,9 +26,11 @@ steps:
         title: Q12 应答率
         numerator:
           op: count
+          title: 完成作答人数
           where: "responded_flag = 1"
         denominator:
           op: count
+          title: 受邀人数
 output: participation
 assertions:
   - id: corporate_functions_rate_2026_09

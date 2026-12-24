@@ -301,7 +301,10 @@ export function absorb(use: ExprUse, own: ExprUse) {
 const isListParam = (def: ParamDef | undefined) =>
   def?.type === "string_list" || def?.type === "number_list";
 
-/** Concrete string value(s) from a string literal or resolved string/string_list parameter. */
+/**
+ * String value(s) of a literal or a string/string_list parameter; an open parameter has none yet,
+ * and its value is checked once a run binds it.
+ */
 function extractDomainValues(e: Expr, ctx: Ctx, allowList = false): string[] | undefined {
   if (e.kind === "lit") return typeof e.value === "string" ? [e.value] : undefined;
   if (e.kind === "param") {
@@ -309,6 +312,7 @@ function extractDomainValues(e: Expr, ctx: Ctx, allowList = false): string[] | u
     if (def?.type !== "string" && !(allowList && def?.type === "string_list")) return undefined;
     const value = own(ctx.resolvedParams, e.name);
     if (typeof value === "string") return [value];
+    if (value === undefined) return [];
     if (Array.isArray(value) && value.every((v): v is string => typeof v === "string"))
       return value;
   }

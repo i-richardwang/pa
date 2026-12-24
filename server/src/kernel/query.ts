@@ -4,14 +4,12 @@ import {
   clockRangeLabel,
   diagnostic,
   diffFrames,
-  diffUnits,
   frameOfView,
   frameToViewSpec,
   KernelError,
   parseClockShorthand,
   resolveArtifactClock,
   shiftComparisonClock,
-  summarizeDiff,
   transformFrame,
   unwrapJsonInput,
   NULL_FILTER_HINT,
@@ -22,12 +20,11 @@ import {
   type CardHostContext,
   type ComposedView,
   type CrystalBoxPayload,
-  type DiffSummary,
   type QueryComparison,
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
-import { readable, rejectArchivedMetric, requireMetric, visibleSources } from "./discovery.ts";
+import { rejectArchivedMetric, requireMetric, visibleSources } from "./discovery.ts";
 import {
   type CardResult,
   type metricRefInput,
@@ -35,6 +32,7 @@ import {
   type queryInput,
   querySliceInput,
 } from "./inputs.ts";
+import { versionChanges } from "./metric_reading.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { RequestContext } from "./request_context.ts";
 import { newViewId, prepareView } from "./views.ts";
@@ -139,7 +137,7 @@ function queryView(ctx: RequestContext, input: Query, base?: ViewSpec, options: 
   const unit = first && ctx.registry.resolve(first.unit_id, first.version);
   if (options.certifiedOnly && (refs?.length !== 1 || unit?.status !== "certified"))
     throw new KernelError([
-      diagnostic("REFERENCE_UNKNOWN", "", "认证指标不存在", "请从当前工作区选择认证指标"),
+      diagnostic("REFERENCE_UNKNOWN", "", "官方指标不存在", "请从当前工作区选择官方指标"),
     ]);
   const dimension = unit?.params.find((p) => p.type === "dimensions");
   const edits = { ...options.params };
@@ -238,45 +236,23 @@ function prepareAskedView(
   return composeQueryView(ctx, query);
 }
 
-function derivation(ctx: RequestContext, ref: ViewSpec["metrics"][number]) {
-  const unit = ctx.registry.resolve(ref.unit_id, ref.version);
-  if (unit?.status !== "derived" || !unit.lineage) return;
-  const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
-  if (parent.status !== "certified") invalid("这个指标没有可以对比的官方指标");
-  return { parent, diff: summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)) };
-}
-export function viewDerivedDiff(ctx: RequestContext, view: ViewSpec) {
-  const diffs: DiffSummary[] = [];
-  for (const ref of view.metrics) {
-    const unit = ctx.registry.resolve(ref.unit_id, ref.version);
-    if (unit?.status !== "derived" || !unit.lineage) continue;
-    const parent = ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
-    if (parent?.status !== "certified" || !readable(ctx, parent)) continue;
-    diffs.push(summarizeDiff(diffUnits(parent, unit, ctx.registry, ctx.pkg.catalog)));
-  }
-  return diffs.length === 1 ? diffs[0] : undefined;
-}
-
-export function baselineView(ctx: RequestContext, view: ViewSpec) {
-  const diffs: DiffSummary[] = [];
+/** `view` with every derived metric replaced by the official one it was derived from. */
+export function baselineView(ctx: RequestContext, view: ViewSpec): ViewSpec {
   const metrics = view.metrics.map((ref) => {
-    const derived = derivation(ctx, ref);
-    if (!derived) return ref;
-    const { parent, diff } = derived;
-    diffs.push(diff);
+    const unit = ctx.registry.resolve(ref.unit_id, ref.version);
+    if (unit?.status !== "derived" || !unit.lineage) return ref;
+    const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
+    if (parent.status !== "certified") invalid("这个指标没有可以对比的官方指标");
     const params = Object.fromEntries(
       Object.entries(ref.params ?? {}).filter(([k]) => parent.params.some((p) => p.name === k)),
     );
     return { ...ref, unit_id: parent.id, version: parent.version, params };
   });
-  if (!diffs.length) invalid("baseline 需要至少一个派生指标");
-  return {
-    view: frameToViewSpec(transformFrame(frameOfView(view), { metrics, limit: null }), {
-      id: newViewId(),
-      title: metricTitle(ctx, metrics),
-    }),
-    diff: diffs.length === 1 ? diffs[0] : diffs,
-  };
+  if (metrics.every((ref, i) => ref === view.metrics[i])) invalid("baseline 需要至少一个派生指标");
+  return frameToViewSpec(transformFrame(frameOfView(view), { metrics, limit: null }), {
+    id: newViewId(),
+    title: metricTitle(ctx, metrics),
+  });
 }
 
 export type QueryResult = CardResult & { comparison?: QueryComparison; context?: CardHostContext };
@@ -314,15 +290,13 @@ function orgLabel(scope: ViewSpec["org_scope"], departments: Map<string, string>
 }
 /** What one caller's query runs on; every member acts for that caller. */
 export interface QueryRuntime {
-  /** Structural diff from the unit one run of the caller executed to another's. */
-  diffRuns: (baseRunId: string, runId: string) => Promise<DiffSummary>;
   orgDirectory: () => ReturnType<PublicationManager["getOrgDirectory"]>;
   /** The context and base view the query starts from, on pinned or latest logic and data. */
   resolve: (latest: boolean) => Promise<{ ctx: RequestContext; view?: ViewSpec }>;
   /** Told the view the caller asked for, before anything decides whether it may run. */
   asked: (ctx: RequestContext, view: ViewSpec) => void;
   /** Runs a composed view as an immutable run; an equal run of the caller is returned as is. */
-  execute: (ctx: RequestContext, composed: ComposedView, diff?: DiffSummary) => Promise<CardResult>;
+  execute: (ctx: RequestContext, composed: ComposedView) => Promise<CardResult>;
   /** The verified run behind one of the caller's cards, without the comparison a card may carry. */
   reference: (cardId: string) => Promise<CrystalBoxPayload>;
 }
@@ -332,7 +306,7 @@ async function ran(
   ctx: RequestContext,
   composed: ComposedView,
 ) {
-  const result = await execute(ctx, composed, viewDerivedDiff(ctx, composed.view_spec));
+  const result = await execute(ctx, composed);
   if (!result.ok) throw new KernelError(result.diagnostics);
   return result.payload;
 }
@@ -424,20 +398,15 @@ export async function comparePinnedToLatest(
     live.ctx,
     prepareQueryView(live.ctx, { ...input, clock }, live.view, options),
   );
-  const changed =
-    pinned.unit_id !== latest.unit_id ||
-    pinned.unit_version !== latest.unit_version ||
-    JSON.stringify(pinned.view_spec.metrics) !== JSON.stringify(latest.view_spec.metrics);
-  const diff = changed ? await runtime.diffRuns(pinned.run_id, latest.run_id) : undefined;
+  const diffs = versionChanges(saved.ctx, pinned.view_spec, latest.view_spec);
   return {
     pinned,
     latest,
-    ...(diff && { diff }),
     comparison: alignComparison(latest, pinned, {
       kind: "latest",
       current_label: "最新口径与数据",
       reference_label: "锁定版本",
-      diff,
+      ...(diffs.length && { diffs }),
     }),
   };
 }
@@ -463,12 +432,9 @@ export async function evaluateQuery(
     return { ok: true, payload, ...(await comparePeriod(runtime, ctx, payload, kind)) };
   let reference: CrystalBoxPayload;
   let peerNames: ReturnType<typeof diffFrames>;
-  let diff: DiffSummary | DiffSummary[] | undefined;
   const base = target.view_spec;
   if (kind === "baseline") {
-    const result = baselineView(ctx, base);
-    diff = result.diff;
-    reference = await ran(runtime, ctx, prepareView(ctx, result.view, payload.clock));
+    reference = await ran(runtime, ctx, prepareView(ctx, baselineView(ctx, base), payload.clock));
   } else if (typeof kind === "string") {
     reference = await runtime.reference(kind);
   } else {
@@ -518,7 +484,8 @@ export async function evaluateQuery(
         kind: compareKind,
         current_label: peerNames?.current_label ?? label(payload, reference, true),
         reference_label: peerNames?.reference_label ?? label(reference, payload, false),
-        diff,
+        // What sets a derived card apart from its baseline is what the card itself reports.
+        ...(kind === "baseline" && payload.diffs && { diffs: payload.diffs }),
       }),
       ...(typeof kind === "object" && { slice: kind }),
     },

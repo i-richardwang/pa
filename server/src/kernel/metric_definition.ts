@@ -9,10 +9,17 @@ import {
 } from "@pa/kernel";
 import { canonical } from "@pa/kernel/protocol";
 import { z } from "zod";
-import { compactDiff } from "./agent_format.ts";
-import { readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
+import {
+  admitMetric,
+  type ReadableUnit,
+  readable,
+  rejectArchivedMetric,
+  requireMetric,
+} from "./discovery.ts";
 import { recipeInput } from "./inputs.ts";
+import { parentOf } from "./metric_reading.ts";
 import type { RequestContext } from "./request_context.ts";
+import { FIRST_VERSION } from "./unit_repository.ts";
 import { WHOLE_GRANT } from "./viewer_adapter.ts";
 
 const { title, steps, output, params, based_on, primary_measure } = recipeInput.shape;
@@ -35,16 +42,19 @@ export const defineInput = z.strictObject({
   steps,
   output,
   params: params.unwrap().optional(),
-  sample_params: z.record(IdentSchema, z.unknown()).optional(),
 });
 
-type Revision = Parameters<typeof compileMetricRevision>;
+/** The reserved id of a definition that has none yet: whatever it calls, it cannot be itself. */
+const UNNAMED = "metric_00000000";
 
-/** Compiles a submitted definition against everything its author may use in one. */
+/**
+ * Compiles a submitted definition against everything its author may use in one. What it takes over
+ * from an earlier version or a parent, it takes from one the author may read now.
+ */
 function compileFor(
   ctx: RequestContext,
-  input: Revision[0],
-  lineage: Pick<Revision[1], "prev" | "parent">,
+  input: Parameters<typeof compileMetricRevision>[0],
+  lineage: { prev?: ReadableUnit; parent?: ReadableUnit },
 ) {
   const compiled = compileMetricRevision(input, {
     ...lineage,
@@ -56,7 +66,7 @@ function compileFor(
   });
   for (const node of compiled.unit.nodes)
     if (node.op === "call") rejectArchivedMetric(ctx, node.unit_id);
-  return compiled;
+  return { ...admitMetric(ctx, compiled.unit), columns: compiled.columns };
 }
 
 /**
@@ -68,60 +78,39 @@ export function unnamedRecipe({ id: _, ...content }: AnalysisUnit): AnalysisUnit
   return { ...content, id: `metric_${hash.slice(0, 8)}` };
 }
 
-/** Compiles a recipe nobody named; `args` are the values this query gives its parameters. */
+/** Compiles a recipe nobody named. */
 export function compileRecipe(
   ctx: RequestContext,
   { based_on, ...recipe }: z.output<typeof recipeInput>,
-  args?: Record<string, unknown>,
 ): AnalysisUnit {
   const parent = based_on && requireMetric(ctx, based_on.unit_id, based_on.version);
-  const { unit } = compileFor(
-    ctx,
-    // A reserved id: whatever the recipe calls, it cannot be calling itself.
-    { ...recipe, id: "metric_00000000", version: "draft", sample_params: args },
-    { parent },
-  );
+  const { unit } = compileFor(ctx, { ...recipe, id: UNNAMED, version: "draft" }, { parent });
   return unnamedRecipe(unit);
 }
 
+/**
+ * Compiles a definition its author names: the next version of their own metric `metric_id`, or a
+ * new metric that has no id until it is registered. `nextVersion` tells the two apart. A version the
+ * author may no longer read keeps its id and number and nothing else: the next one stands on its
+ * own, and there is no `prev` to tell it apart from.
+ */
 export function compileMetric(
   ctx: RequestContext,
   raw: unknown,
-  identity: (hint?: string) => { id: string; version: string },
+  nextVersion: (id: string) => string | undefined,
 ) {
   const { metric_id, based_on, ...input } = defineInput.parse(unwrapJsonInput(raw, "input"));
   if (metric_id) rejectArchivedMetric(ctx, metric_id);
-  const target = identity(metric_id);
-  const existing = ctx.registry.resolve(target.id);
-  const prev = existing?.space === "personal" ? existing : undefined;
-  let parent: AnalysisUnit | undefined;
+  const revision = metric_id && nextVersion(metric_id);
+  const existing = revision ? ctx.registry.resolve(metric_id) : undefined;
+  const prev = existing?.space === "personal" && readable(ctx, existing) ? existing : undefined;
+  let parent: ReadableUnit | undefined;
   if (based_on) parent = requireMetric(ctx, based_on.unit_id, based_on.version);
-  else if (based_on === undefined && prev?.status === "derived" && prev.lineage) {
-    const { parent_id, parent_version } = prev.lineage;
-    const original = ctx.registry.resolve(parent_id, parent_version);
-    if (original?.status === "certified" && readable(ctx, original)) parent = original;
-  }
-  const { unit, columns, caliber, diff } = compileFor(
+  else if (based_on === undefined && prev?.status === "derived") parent = parentOf(ctx, prev);
+  const compiled = compileFor(
     ctx,
-    { ...input, ...target },
+    { ...input, id: revision ? metric_id : UNNAMED, version: revision || FIRST_VERSION },
     { prev, parent },
   );
-  const { id, version, status, title, domain, primary_measure } = unit;
-  return {
-    unit,
-    result: {
-      ok: true as const,
-      metric_id: id,
-      version,
-      status,
-      title,
-      domain,
-      primary_measure,
-      params: unit.params,
-      columns,
-      caliber_preview: caliber,
-      ...(diff && { diff: compactDiff(diff) }),
-    },
-  };
+  return { ...compiled, metric_id, revised: !!revision, prev, parent };
 }
-export type DefinitionResult = ReturnType<typeof compileMetric>["result"];

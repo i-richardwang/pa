@@ -3,7 +3,6 @@ import type {
   AgentProposal,
   AgentSessionRecord,
   AgentTurnReceipt,
-  ProposalDetail,
   ProposalEffect,
   ProposalStatus,
   TraceStep,
@@ -20,8 +19,17 @@ const decoded = <T>(value: unknown) =>
   typeof value === "string" ? (JSON.parse(value) as T) : undefined;
 
 export interface StoredSession extends AgentSessionRecord {
-  /** Everything the session holds was visible to this viewer. */
-  viewer_json: string;
+  /** Everything the session holds was gathered under this grant. */
+  grant_json: string;
+}
+
+/**
+ * A proposal with the request it is planned from. The request may name what its user could read when
+ * they asked and may not read now, so it stays beside what a reader is shown and never inside it.
+ */
+export interface StoredProposal {
+  proposal: AgentProposal;
+  input: Record<string, unknown>;
 }
 
 export interface StoredTurn {
@@ -32,14 +40,12 @@ export interface StoredTurn {
   status: TurnStatus;
   error?: TurnError;
   trace: TraceStep[];
-  /** What the model was sent and answered; absent on a turn recorded before it was kept. */
+  /** What the model was sent and answered; absent on a turn that ended before any was kept. */
   messages?: ProviderMessage[];
   /** The size of the conversation once the turn had ended, in tokens. */
   context_tokens?: number;
   /** The publication an answer began on, as far as it was recorded. */
   publication_version?: string;
-  /** The viewer an older turn recorded for itself. */
-  viewer_json?: string;
   /** Every card the turn depends on, in the order it came to them. */
   references: { card_id: string; presented: boolean }[];
 }
@@ -51,7 +57,7 @@ interface NewTurn {
   /** The session as it was admitted. */
   session?: StoredSession;
   message: string;
-  viewerJson: string;
+  grantJson: string;
   /** Cards the question itself is about. */
   cardIds: readonly string[];
   idempotencyKey?: string;
@@ -91,19 +97,21 @@ const toReceipt = (row: Row): AgentTurnReceipt => ({
   status: String(row.status) as TurnStatus,
 });
 
-const toProposal = (row: Row): AgentProposal => ({
-  id: String(row.id),
-  turn_id: Number(row.turn_id),
-  tool: String(row.tool_name),
-  effect: String(row.effect) as ProposalEffect,
-  title: String(row.title),
-  preview: decoded<ProposalDetail[]>(row.preview_json) ?? [],
+const toProposal = (row: Row): StoredProposal => ({
+  proposal: {
+    id: String(row.id),
+    turn_id: Number(row.turn_id),
+    tool: String(row.tool_name),
+    effect: String(row.effect) as ProposalEffect,
+    title: String(row.title),
+    digest: String(row.digest),
+    status: String(row.status) as ProposalStatus,
+    ...(text(row.result_json) && { result: decoded<Record<string, string>>(row.result_json) }),
+    ...(text(row.error_message) && { error_message: text(row.error_message) }),
+    created_at: String(row.created_at),
+    ...(text(row.resolved_at) && { resolved_at: text(row.resolved_at) }),
+  },
   input: decoded<Record<string, unknown>>(row.input_json) ?? {},
-  status: String(row.status) as ProposalStatus,
-  ...(text(row.result_json) && { result: decoded<Record<string, string>>(row.result_json) }),
-  ...(text(row.error_message) && { error_message: text(row.error_message) }),
-  created_at: String(row.created_at),
-  ...(text(row.resolved_at) && { resolved_at: text(row.resolved_at) }),
 });
 
 /**
@@ -133,7 +141,7 @@ export class AgentSessionStore {
       sessionId,
       userId,
     );
-    return row && { ...toSession(row), viewer_json: String(row.viewer_json) };
+    return row && { ...toSession(row), grant_json: String(row.grant_json) };
   }
 
   list(userId: string): AgentSessionRecord[] {
@@ -192,7 +200,7 @@ export class AgentSessionStore {
    */
   begin(turn: NewTurn): { receipt: AgentTurnReceipt; questionId?: number } {
     return transaction(this.db, () => {
-      const { userId, viewerJson, idempotencyKey } = turn;
+      const { userId, grantJson, idempotencyKey } = turn;
       const repeated = idempotencyKey && this.startedBy(userId, idempotencyKey, turn.session?.id);
       if (repeated) return { receipt: repeated };
       const at = this.at();
@@ -200,17 +208,17 @@ export class AgentSessionStore {
       if (!turn.session)
         this.db
           .prepare(
-            "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO kernel_agent_session(id, user_id, title, grant_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
           )
-          .run(sessionId, userId, turn.title, viewerJson, at, at);
+          .run(sessionId, userId, turn.title, grantJson, at, at);
       else if (
         !this.row(
-          "UPDATE kernel_agent_session SET updated_at = ?, viewer_json = ? WHERE id = ? AND user_id = ? AND viewer_json = ? AND updated_at = ? RETURNING id",
+          "UPDATE kernel_agent_session SET updated_at = ?, grant_json = ? WHERE id = ? AND user_id = ? AND grant_json = ? AND updated_at = ? RETURNING id",
           at,
-          viewerJson,
+          grantJson,
           sessionId,
           userId,
-          turn.session.viewer_json,
+          turn.session.grant_json,
           turn.session.updated_at,
         )
       )
@@ -276,13 +284,13 @@ export class AgentSessionStore {
       .run(status, code, message, this.at(), JSON.stringify([...held]));
   }
 
-  /** The session of a running turn now also holds what `viewerJson` could see. */
-  widen(turnId: number, viewerJson: string): void {
+  /** The session of a running turn now also holds what `grantJson` lets its user see. */
+  widen(turnId: number, grantJson: string): void {
     this.db
       .prepare(
-        "UPDATE kernel_agent_session SET viewer_json = ? WHERE id = (SELECT session_id FROM kernel_agent_turn WHERE id = ? AND status = 'running')",
+        "UPDATE kernel_agent_session SET grant_json = ? WHERE id = (SELECT session_id FROM kernel_agent_turn WHERE id = ? AND status = 'running')",
       )
-      .run(viewerJson, turnId);
+      .run(grantJson, turnId);
   }
 
   saveProgress(turnId: number, progress: TurnProgress): void {
@@ -386,7 +394,6 @@ export class AgentSessionStore {
       ...(text(row.publication_version) && {
         publication_version: text(row.publication_version),
       }),
-      ...(text(row.viewer_json) && { viewer_json: text(row.viewer_json) }),
       references: (references.get(Number(row.id)) ?? []).map((r) => ({
         card_id: String(r.card_id),
         presented: Number(r.presented) === 1,
@@ -397,17 +404,21 @@ export class AgentSessionStore {
   addProposal(
     userId: string,
     turnId: number,
-    proposal: Pick<AgentProposal, "id" | "tool" | "effect" | "title" | "preview" | "input">,
-  ): AgentProposal {
+    {
+      input,
+      ...proposal
+    }: Pick<AgentProposal, "id" | "tool" | "effect" | "title" | "digest"> &
+      Pick<StoredProposal, "input">,
+  ): StoredProposal {
     const row = this.row(
-      "INSERT INTO kernel_agent_proposal(id, session_id, turn_id, user_id, tool_name, effect, title, preview_json, input_json, created_at) SELECT ?, session_id, id, ?, ?, ?, ?, ?, ?, ? FROM kernel_agent_turn WHERE id = ? RETURNING *",
+      "INSERT INTO kernel_agent_proposal(id, session_id, turn_id, user_id, tool_name, effect, title, input_json, digest, created_at) SELECT ?, session_id, id, ?, ?, ?, ?, ?, ?, ? FROM kernel_agent_turn WHERE id = ? RETURNING *",
       proposal.id,
       userId,
       proposal.tool,
       proposal.effect,
       proposal.title,
-      JSON.stringify(proposal.preview),
-      JSON.stringify(proposal.input),
+      JSON.stringify(input),
+      proposal.digest,
       this.at(),
       turnId,
     );
@@ -415,7 +426,7 @@ export class AgentSessionStore {
     return toProposal(row);
   }
 
-  proposals(userId: string, sessionId: string): AgentProposal[] {
+  proposals(userId: string, sessionId: string): StoredProposal[] {
     this.expireProposals(userId);
     return (
       this.db
@@ -426,36 +437,33 @@ export class AgentSessionStore {
     ).map(toProposal);
   }
 
-  findProposal(
-    userId: string,
-    id: string,
-  ): { proposal: AgentProposal; sessionId: string } | undefined {
+  findProposal(userId: string, id: string): (StoredProposal & { sessionId: string }) | undefined {
     this.expireProposals(userId);
     const row = this.row(
       "SELECT * FROM kernel_agent_proposal WHERE id = ? AND user_id = ?",
       id,
       userId,
     );
-    return row && { proposal: toProposal(row), sessionId: String(row.session_id) };
+    return row && { ...toProposal(row), sessionId: String(row.session_id) };
   }
 
   /**
-   * Moves a pending proposal on, as its user `revised` it; undefined when it was no longer pending,
-   * whoever moved it.
+   * Moves a pending proposal on, as its user `confirmed` it; undefined when it was no longer
+   * pending, whoever moved it.
    */
   takeProposal(
     userId: string,
     id: string,
     status: Extract<ProposalStatus, "executing" | "dismissed">,
-    revised?: Pick<AgentProposal, "title" | "preview" | "input">,
-  ): AgentProposal | undefined {
+    confirmed?: Pick<AgentProposal, "title" | "digest"> & Pick<StoredProposal, "input">,
+  ): StoredProposal | undefined {
     const row = this.row(
-      "UPDATE kernel_agent_proposal SET status = ?, resolved_at = ?, error_message = NULL, title = coalesce(?, title), preview_json = coalesce(?, preview_json), input_json = coalesce(?, input_json) WHERE id = ? AND user_id = ? AND status = 'pending' RETURNING *",
+      "UPDATE kernel_agent_proposal SET status = ?, resolved_at = ?, error_message = NULL, title = coalesce(?, title), input_json = coalesce(?, input_json), digest = coalesce(?, digest) WHERE id = ? AND user_id = ? AND status = 'pending' RETURNING *",
       status,
       this.at(),
-      revised?.title ?? null,
-      revised ? JSON.stringify(revised.preview) : null,
-      revised ? JSON.stringify(revised.input) : null,
+      confirmed?.title ?? null,
+      confirmed ? JSON.stringify(confirmed.input) : null,
+      confirmed?.digest ?? null,
       id,
       userId,
     );
@@ -466,7 +474,7 @@ export class AgentSessionStore {
   finishProposal(
     id: string,
     outcome: { result: Record<string, string> } | { error: string },
-  ): AgentProposal {
+  ): StoredProposal {
     const row =
       "result" in outcome
         ? this.row(

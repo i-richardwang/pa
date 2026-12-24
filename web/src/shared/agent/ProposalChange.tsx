@@ -1,0 +1,251 @@
+import type { CanonicalHybridUnit, Definition, DefinitionDiff } from "@pa/kernel/protocol";
+import { DefinitionView, RecipeDiffView } from "@pa/result-view";
+import type { EditableField, ViewFollows, WriteChange } from "@pa/server/console-protocol";
+import type { ReactElement, ReactNode } from "react";
+import { copyText } from "#/lib/clipboard";
+import { Alert, AlertTitle, MetaList, ScrollArea, TextMarkdown } from "#/ui/index";
+import { CheckList } from "../CheckList";
+import { VISIBILITY_OPTIONS } from "../Choice";
+import { PRESET_LABELS } from "../labels";
+import { PIN_LABELS } from "../saved_view";
+
+type ChangeOf<K extends WriteChange["kind"]> = Extract<WriteChange, { kind: K }>;
+
+const visibilityLabel = (value: "private" | "shared") =>
+  VISIBILITY_OPTIONS.find((option) => option.value === value)?.label;
+
+const FOLLOWS_LABELS = { live: "随数据更新", pinned: "固定不变" } as const;
+
+/** How a view keeps up with what it was saved from, pin by pin where no one word covers it. */
+function followsOf(follows: ViewFollows): { label: string; value: string }[] {
+  if (follows.follows !== "custom")
+    return [{ label: "更新方式", value: FOLLOWS_LABELS[follows.follows] }];
+  return [
+    { label: "口径", value: PIN_LABELS.logic[follows.logic_mode] },
+    { label: "数据版本", value: PIN_LABELS.vintage[follows.vintage_mode] },
+    { label: "观察时点", value: PIN_LABELS.clock[follows.clock_mode] },
+  ];
+}
+
+/** One part of a change under its own name. */
+function Part({ title, children }: { title: string; children: ReactNode }): ReactElement {
+  return (
+    <section aria-label={title} className="flex flex-col gap-2 border-trans-10 border-t-0.5 pt-3">
+      <h4 className="font-medium text-primary text-xs">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+function MetricDefinition({
+  title,
+  head,
+  reading,
+  diffs,
+}: {
+  title: string;
+  head: CanonicalHybridUnit;
+  reading: Definition;
+  /** What it is compared with, by the name of that comparison. */
+  diffs: readonly (readonly [string, DefinitionDiff | undefined])[];
+}): ReactElement {
+  const shown = diffs.flatMap(([name, diff]) =>
+    diff && diff.equivalence !== "identical" ? [[name, diff] as const] : [],
+  );
+  return (
+    <>
+      {shown.map(([name, diff]) => (
+        <Part key={name} title={name}>
+          <RecipeDiffView diff={diff} reading={reading} />
+        </Part>
+      ))}
+      <Part title="计算方式">
+        <DefinitionView
+          compact
+          copyText={copyText}
+          diff={shown[0]?.[1]}
+          reading={reading}
+          recipe={head}
+          title={title}
+        />
+      </Part>
+    </>
+  );
+}
+
+function BoardTiles({ tiles }: Pick<ChangeOf<"board.write">, "tiles">): ReactElement | null {
+  if (tiles.length === 0) return null;
+  return (
+    <Part title={`内容（${tiles.length} 项）`}>
+      <ol className="flex flex-col gap-2">
+        {tiles.map((tile, at) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 次序就是看板上的次序，内容可以重复
+          <li className="text-xs leading-5" key={at}>
+            {tile.kind === "view" ? (
+              <>
+                <span className="mr-2 text-secondary">视图</span>
+                {tile.title}
+                <span className="ml-2 text-secondary">
+                  {followsOf(tile)
+                    .map(({ label, value }) =>
+                      tile.follows === "custom" ? `${label}：${value}` : value,
+                    )
+                    .join(" · ")}
+                </span>
+                <span className="block text-secondary">
+                  {tile.view_id ? (
+                    <code className="font-mono">{tile.view_id}</code>
+                  ) : (
+                    "由分析结果新建，随看板一起保存"
+                  )}
+                </span>
+              </>
+            ) : (
+              <ScrollArea className="h-auto max-h-64 rounded-lg bg-surface-secondary" scrollFade>
+                <TextMarkdown className="px-3 py-2.5" md={tile.content} />
+              </ScrollArea>
+            )}
+          </li>
+        ))}
+      </ol>
+    </Part>
+  );
+}
+
+function Consequences({
+  target,
+  consequences,
+}: {
+  target: string;
+  consequences: readonly string[];
+}): ReactElement {
+  return (
+    <div className="flex flex-col gap-1.5 text-xs leading-5">
+      <p className="font-book text-primary">{target}</p>
+      <ul className="flex list-disc flex-col gap-0.5 pl-4">
+        {consequences.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The wording a change stores, for the fields its reader may word differently. */
+export function wordingOf(change: WriteChange): Record<EditableField, string> {
+  const description =
+    change.kind === "metric.certify"
+      ? change.as.description
+      : "description" in change
+        ? change.description
+        : undefined;
+  return { title: change.title, description: description ?? "" };
+}
+
+/** What confirming a write stores, in full, so that nothing is approved unseen. */
+export function ProposalChange({
+  change,
+  editing,
+}: {
+  change: WriteChange;
+  /** Its wording is in fields of its own, which take the place of the lines here. */
+  editing: boolean;
+}): ReactElement {
+  const description = {
+    label: "说明",
+    value:
+      editing && change.editable.includes("description") ? null : wordingOf(change).description,
+  };
+  switch (change.kind) {
+    case "metric.define":
+      return (
+        <>
+          <MetaList
+            className="empty:hidden"
+            items={[{ label: "业务域", value: change.domain }, description]}
+          />
+          {change.revised && !change.revision_diff ? (
+            <p className="text-secondary text-xs">上一版本当前无权查看，以下为新版本的完整定义</p>
+          ) : null}
+          <MetricDefinition
+            diffs={[
+              ["与上一版的差异", change.revision_diff],
+              ["与原指标的差异", change.parent_diff],
+            ]}
+            head={change.head}
+            reading={change.reading}
+            title={change.title}
+          />
+        </>
+      );
+    case "metric.certify":
+      return (
+        <>
+          <MetaList
+            items={[
+              {
+                label: "名称",
+                value: editing && change.editable.includes("title") ? null : change.as.title,
+              },
+              { label: "业务标识", value: <code className="font-mono">{change.as.id}</code> },
+              { label: "版本", value: change.as.version },
+              { label: "业务域", value: change.as.domain },
+              description,
+            ]}
+          />
+          <MetricDefinition
+            diffs={[["与原指标的差异", change.diff]]}
+            head={change.head}
+            reading={change.reading}
+            title={change.title}
+          />
+          <Part title="核对基准">
+            <CheckList
+              evidence={change.evidence}
+              params={change.head.params}
+              reading={change.reading}
+            />
+          </Part>
+        </>
+      );
+    case "view.save":
+      return (
+        <MetaList
+          items={[
+            { label: "来自卡片", value: change.source_title },
+            ...followsOf(change),
+            { label: "谁能看", value: visibilityLabel(change.visibility) },
+            description,
+            {
+              label: "同时保存",
+              value: change.promotes_recipe && "卡片的计算方法会存入「我的指标」",
+            },
+          ]}
+        />
+      );
+    case "board.write":
+      return (
+        <>
+          <MetaList
+            items={[
+              { label: "类型", value: PRESET_LABELS[change.preset] },
+              { label: "谁能看", value: visibilityLabel(change.visibility) },
+              description,
+            ]}
+          />
+          {change.unscoped_text ? (
+            <Alert variant="warning">
+              <AlertTitle className="text-xs leading-5">
+                团队共享看板的标题、说明与文字内容会按原文向所有查看者展示，不随权限裁剪，请确认不含越权数据
+              </AlertTitle>
+            </Alert>
+          ) : null}
+          <BoardTiles tiles={change.tiles} />
+        </>
+      );
+    case "archive":
+      return <Consequences consequences={change.consequences} target={change.target_title} />;
+    case "freeze":
+      return <Consequences consequences={change.consequences} target={change.board_title} />;
+  }
+}

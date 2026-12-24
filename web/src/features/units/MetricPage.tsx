@@ -1,170 +1,78 @@
-import {
-  type CaliberCard,
-  type CaliberMetricItem,
-  cardContext,
-  periodText,
-} from "@pa/kernel/protocol";
+import { cardContext, periodText } from "@pa/kernel/protocol";
+import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDownIcon, GitForkIcon, PlayIcon, SparklesIcon } from "lucide-react";
-import { Fragment, type ReactElement, type ReactNode, useMemo, useState } from "react";
+import { GitForkIcon, PlayIcon, SparklesIcon, StampIcon } from "lucide-react";
+import { Fragment, type ReactElement, useMemo, useState } from "react";
+import { copyText } from "#/lib/clipboard";
 import {
+  certifiedUnitsQueryOptions,
   inspectMetricQueryOptions,
   officialViewsQueryOptions,
+  personalMetricsQueryOptions,
+  sessionQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
-import { ChangeList } from "#/shared/ChangeList";
-import { resolveSourceTitle } from "#/shared/catalog";
+import { formatParamDefault, resolveSourceTitle } from "#/shared/catalog";
 import { Badge, Button, MenuItem, MetaList, SheetSection } from "#/ui/index";
 import { CopyIdItem, InlineLink, PageBody, type PageProps } from "./asset_page";
-import { formulaParts } from "./formula";
+import { CertificationRecordDialog } from "./CertificationRecordDialog";
 import { LineageGraph } from "./LineageGraph";
 import { metricLineage } from "./lineage_model";
 import { QueryState } from "./QueryState";
-import { type AssetPage, formatParamDefault, stepLabel } from "./units_model";
+import type { AssetPage } from "./units_model";
 
-type Open = (page: AssetPage) => void;
+const NO_SOURCES: readonly WorkspaceSource[] = [];
 
-function Formula({ item, open }: { item: CaliberMetricItem; open: Open }): ReactElement {
-  return (
-    <p className="text-pretty font-book text-base text-primary leading-7">
-      {formulaParts(item.formula, item.refs).map((part, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: 同一公式的各段次序固定，内容可以重复
-        <Fragment key={index}>
-          {part.kind === "metric" ? (
-            <InlineLink onClick={() => open({ kind: "metric", id: part.id, title: part.text })}>
-              {part.text}
-            </InlineLink>
-          ) : part.kind === "operator" ? (
-            <span className="mx-1.5 text-secondary">{part.text}</span>
-          ) : (
-            part.text
-          )}
-        </Fragment>
-      ))}
-    </p>
-  );
-}
-
-/** How the metric is computed: its formula, what the metrics in it mean, and whom it counts. */
-function Calculation({
-  title,
-  caliber,
-  steps,
-  open,
-}: {
-  title: string;
-  caliber: CaliberCard;
-  steps: readonly { id: string; op: string; label?: string }[];
-  open: Open;
-}): ReactElement {
-  const [stepsOpen, setStepsOpen] = useState(false);
-  const refs = new Map(caliber.metrics.flatMap((m) => m.refs.map((ref) => [ref.title, ref])));
-  const details: { label: string; value: ReactNode }[] = [
-    ...[...refs.values()].map((ref) => ({ label: ref.title, value: ref.summary })),
-    { label: "统计范围", value: caliber.scope.join("、") },
-    { label: "筛选条件", value: caliber.filters.join("、") },
-    ...(caliber.exploration_stages ?? []).map(({ stage, detail }) => ({
-      label: stage,
-      value: detail,
-    })),
-  ];
-  return (
-    <SheetSection title="计算方式">
-      {caliber.metrics.map((item) => (
-        <div className="flex flex-col gap-1" key={item.key}>
-          {caliber.metrics.length > 1 || item.title !== title ? (
-            <span className="text-secondary text-xs">{item.title}</span>
-          ) : null}
-          <Formula item={item} open={open} />
-          {item.org_context ? (
-            <span className="text-secondary text-xs">组织归属按{item.org_context}</span>
-          ) : null}
-        </div>
-      ))}
-      {details.some(({ value }) => value) ? <MetaList items={details} /> : null}
-      {steps.length > 0 ? (
-        <div className="flex flex-col gap-2">
-          <Button
-            aria-expanded={stepsOpen}
-            className="-ml-3 self-start md:-ml-2.5"
-            onClick={() => setStepsOpen(!stepsOpen)}
-            size="xs"
-            variant="tertiary-subtle"
-          >
-            技术步骤
-            <ChevronDownIcon
-              aria-hidden="true"
-              className={`size-3 transition-transform ${stepsOpen ? "rotate-180" : ""}`}
-            />
-          </Button>
-          {stepsOpen ? (
-            <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-secondary text-xs">
-              {steps.map((step) => (
-                <li key={step.id} title={step.id}>
-                  {stepLabel(step)}
-                </li>
-              ))}
-            </ol>
-          ) : null}
-        </div>
-      ) : null}
-    </SheetSection>
-  );
-}
-
-/** Where the numbers come from, how recent they are, and which moment and team they belong to. */
-function DataRules({
-  caliber,
-  sourceIds,
+/** The sources the numbers come from, each a page of its own, and how recent they are. */
+function DataSources({
+  ids,
   sources,
   open,
 }: {
-  caliber: CaliberCard;
-  sourceIds: readonly string[];
+  ids: readonly string[];
   sources: readonly WorkspaceSource[];
-  open: Open;
-}): ReactElement {
-  const dates = new Set(caliber.watermarks.map((mark) => periodText(mark.through)));
+  open: (page: AssetPage) => void;
+}): ReactElement | null {
+  if (ids.length === 0) return null;
+  const read = ids.map((id) => {
+    const watermark = sources.find((source) => source.id === id)?.watermark;
+    return {
+      id,
+      title: resolveSourceTitle(id, sources),
+      through: watermark ? periodText(watermark) : undefined,
+    };
+  });
+  const dates = new Set(read.flatMap(({ through }) => through ?? []));
   return (
     <SheetSection title="数据">
       <MetaList
         items={[
           {
             label: "来源",
-            value: sourceIds.length ? (
+            value: (
               <span>
-                {sourceIds.map((id, at) => {
-                  const title = resolveSourceTitle(id, sources);
-                  return (
-                    <Fragment key={id}>
-                      {at > 0 ? "、" : null}
-                      <InlineLink onClick={() => open({ kind: "source", id, title })}>
-                        {title}
-                      </InlineLink>
-                    </Fragment>
-                  );
-                })}
+                {read.map(({ id, title }, at) => (
+                  <Fragment key={id}>
+                    {at > 0 ? "、" : null}
+                    <InlineLink onClick={() => open({ kind: "source", id, title })}>
+                      {title}
+                    </InlineLink>
+                  </Fragment>
+                ))}
               </span>
-            ) : null,
+            ),
           },
           {
             label: "截至",
             value:
               dates.size <= 1
                 ? [...dates][0]
-                : caliber.watermarks
-                    .map((mark) => `${mark.source} ${periodText(mark.through)}`)
+                : read
+                    .flatMap(({ title, through }) => (through ? `${title} ${through}` : []))
                     .join("；"),
           },
-          {
-            label: "取数时间",
-            value: [...new Set(caliber.metrics.flatMap((m) => m.time_window ?? []))].join("；"),
-          },
-          // The clock before it is only the one this page was previewed at.
-          { label: "组织归属", value: /组织归属(按.+)$/.exec(caliber.time_and_org)?.[1] },
-          { label: "注意", value: caliber.notices.join("；") },
         ]}
       />
     </SheetSection>
@@ -172,20 +80,33 @@ function DataRules({
 }
 
 /** One metric in full, from what it means to what is built on it. */
-export function MetricPage({ id, from, open, navigation, ask }: PageProps): ReactElement {
+export function MetricPage({ id, version, from, open, navigation, ask }: PageProps): ReactElement {
   const views = useQuery({ ...officialViewsQueryOptions, enabled: from?.kind === "view" });
   const viewRef =
     from?.kind === "view"
       ? views.data?.find((view) => view.id === from.id)?.metrics.find((ref) => ref.unit_id === id)
       : undefined;
-  const query = useQuery(inspectMetricQueryOptions(id, viewRef?.version));
+  const query = useQuery(inspectMetricQueryOptions(id, version));
+  const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
+  const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: version !== undefined });
+  const own = useQuery({
+    ...personalMetricsQueryOptions,
+    enabled: version !== undefined && query.data?.metric.space === "personal",
+  });
+  const [recordOpen, setRecordOpen] = useState(false);
   const workspace = useQuery(workspaceQueryOptions);
   const d = query.data;
   const sources = workspace.data?.sources ?? NO_SOURCES;
   const lineage = useMemo(() => d && metricLineage(d, sources), [d, sources]);
   const metric = d?.metric;
+  const newest = [...(certified.data ?? []), ...(own.data ?? [])].find((unit) => unit.id === id);
+  const superseded = metric && newest && newest.version !== metric.version;
   useRegisterPageContext(
-    metric === undefined ? undefined : { label: `指标「${metric.title}」`, unit_id: id },
+    metric && {
+      label: `指标「${metric.title}」${superseded ? `历史版本 v${metric.version}` : ""}`,
+      unit_id: id,
+      unit_version: version,
+    },
   );
   if (!d || !metric || !lineage)
     return (
@@ -202,6 +123,14 @@ export function MetricPage({ id, from, open, navigation, ask }: PageProps): Reac
         sources,
       ).dimensions.filter((dimension) => dimension.groupable && !defaults.has(dimension.key))
     : [];
+  const openMetric = (ref: { id: string; version: string; title?: string }) =>
+    open({
+      kind: "metric",
+      id: ref.id,
+      version: ref.version,
+      title: ref.title ?? d.calls.find((call) => call.unit_id === ref.id)?.title ?? ref.id,
+    });
+  const parent = d.derived_from;
   const dependents = d.downstream.length + d.official_views.length + d.boards.length;
 
   return (
@@ -215,37 +144,62 @@ export function MetricPage({ id, from, open, navigation, ask }: PageProps): Reac
           ) : null}
           <Button onClick={() => navigation.runUnit(id)} variant="primary">
             <PlayIcon aria-hidden="true" />
-            查看数据
+            {superseded ? "查看最新版数据" : "查看数据"}
           </Button>
         </>
       }
       menu={
         <>
           {ask ? (
-            <MenuItem onClick={() => navigation.forkUnit(id)}>
+            <MenuItem onClick={() => navigation.forkUnit(id, version)}>
               <GitForkIcon aria-hidden="true" />
               派生新指标
+            </MenuItem>
+          ) : null}
+          {admin && metric.status === "certified" ? (
+            <MenuItem onClick={() => setRecordOpen(true)}>
+              <StampIcon aria-hidden="true" />
+              查看认证记录
             </MenuItem>
           ) : null}
           <CopyIdItem id={id} />
         </>
       }
     >
-      {metric.description || metric.domain ? (
+      {metric.description || metric.domain || parent || superseded ? (
         <SheetSection>
           {metric.description ? (
             <p className="text-pretty text-primary text-sm leading-6">{metric.description}</p>
           ) : null}
-          {metric.domain ? <Badge className="self-start">{metric.domain}</Badge> : null}
+          {parent ? (
+            <p className="text-secondary text-xs">
+              基于「<InlineLink onClick={() => openMetric(parent)}>{parent.title}</InlineLink>」派生
+            </p>
+          ) : null}
+          {metric.domain || superseded ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {metric.domain ? <Badge>{metric.domain}</Badge> : null}
+              {superseded ? <Badge>历史版本 v{metric.version}</Badge> : null}
+            </div>
+          ) : null}
         </SheetSection>
       ) : null}
-      {d.changes.length > 0 ? (
-        <SheetSection title="和原指标的不同">
-          <ChangeList changes={d.changes} />
+      {d.diff && d.diff.equivalence !== "identical" ? (
+        <SheetSection title="与原指标的差异">
+          <RecipeDiffView diff={d.diff} onOpenMetric={openMetric} reading={d.reading} />
         </SheetSection>
       ) : null}
-      <Calculation caliber={d.caliber} open={open} steps={metric.node_ids} title={metric.title} />
-      <DataRules caliber={d.caliber} open={open} sourceIds={d.sources} sources={sources} />
+      <SheetSection title="计算方式">
+        <DefinitionView
+          copyText={copyText}
+          diff={d.diff}
+          onOpenMetric={openMetric}
+          reading={d.reading}
+          recipe={d.recipe}
+          title={metric.title}
+        />
+      </SheetSection>
+      <DataSources ids={d.sources} open={open} sources={sources} />
       {metric.params.length > 0 ? (
         <SheetSection title="拆分与参数">
           <MetaList
@@ -259,15 +213,6 @@ export function MetricPage({ id, from, open, navigation, ask }: PageProps): Reac
           />
         </SheetSection>
       ) : null}
-      {d.assertions.length > 0 ? (
-        <SheetSection title="校验用例">
-          <ul className="flex flex-col gap-1.5 text-xs leading-5">
-            {d.assertions.map((assertion) => (
-              <li key={assertion}>{assertion}</li>
-            ))}
-          </ul>
-        </SheetSection>
-      ) : null}
       <SheetSection
         action={
           dependents > 0 ? (
@@ -279,14 +224,23 @@ export function MetricPage({ id, from, open, navigation, ask }: PageProps): Reac
         <LineageGraph
           {...lineage}
           onOpen={(node) => {
-            const { kind, id: target } = node.target;
-            if (kind === "board") navigation.openBoard(target);
-            else open({ kind, id: target, title: node.title });
+            const { target, title } = node;
+            if (target.kind === "board") navigation.openBoard(target.id);
+            else if (target.kind === "metric") open({ ...target, title });
+            else open({ kind: target.kind, id: target.id, title });
           }}
         />
       </SheetSection>
+      {recordOpen ? (
+        <CertificationRecordDialog
+          close={() => setRecordOpen(false)}
+          id={id}
+          params={metric.params}
+          reading={d.reading}
+          title={metric.title}
+          version={metric.version}
+        />
+      ) : null}
     </PageBody>
   );
 }
-
-const NO_SOURCES: readonly WorkspaceSource[] = [];

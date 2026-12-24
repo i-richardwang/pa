@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { KernelTool, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { AgentProposal, Clarification, TraceStep } from "../protocol/agent.ts";
+import {
+  type AgentProposal,
+  type Clarification,
+  type TraceStep,
+  writeHeadline,
+} from "../protocol/agent.ts";
 import {
   type ContextLimits,
   type Directory,
@@ -45,8 +50,8 @@ interface TurnTask {
   userId: string;
   /** The user as currently authorized; rejects once the account may not act at all. */
   principal: () => Promise<Principal>;
-  /** The viewer the session is recorded under. */
-  viewerJson: string;
+  /** The grant the session is recorded under. */
+  grantJson: string;
   /** The turns before the question, and their size in tokens. */
   history: readonly TurnMessages[];
   tokens: number;
@@ -87,8 +92,8 @@ export class TurnRun {
   /** Settles, and never rejects, once the turn's outcome is stored and `live` has ended. */
   readonly finished: Promise<void>;
 
-  /** Everything the session holds was visible to this viewer. */
-  private viewerJson: string;
+  /** Everything the session holds was gathered under this grant. */
+  private grantJson: string;
   private readonly runtime: TurnRuntime;
   private readonly task: TurnTask;
   private readonly controller = new AbortController();
@@ -110,7 +115,7 @@ export class TurnRun {
   constructor(runtime: TurnRuntime, task: TurnTask) {
     this.runtime = runtime;
     this.task = task;
-    this.viewerJson = task.viewerJson;
+    this.grantJson = task.grantJson;
     this.tokens = task.tokens;
     this.question = { turnId: task.questionId, messages: [] };
     this.answered = { turnId: task.turnId, messages: [] };
@@ -222,11 +227,11 @@ export class TurnRun {
       throw error;
     }
     const live = await this.runtime.agentContext(principal);
-    if (!live.covers(this.viewerJson)) throw turnEnds.permissionChanged();
-    const viewerJson = JSON.stringify(live.viewer);
-    if (viewerJson !== this.viewerJson) {
-      this.runtime.store.widen(this.task.turnId, viewerJson);
-      this.viewerJson = viewerJson;
+    if (!live.covers(this.grantJson)) throw turnEnds.permissionChanged();
+    const grantJson = JSON.stringify(live.grant);
+    if (grantJson !== this.grantJson) {
+      this.runtime.store.widen(this.task.turnId, grantJson);
+      this.grantJson = grantJson;
     }
     this.signal.throwIfAborted();
     return { principal, live };
@@ -238,7 +243,7 @@ export class TurnRun {
    */
   private async open(
     principal: Principal,
-    { publication_version }: AgentContext,
+    { publication_version, metricAt }: AgentContext,
     catalog?: KernelTool,
   ): Promise<void> {
     const { history, prompt, page, proposals } = this.task;
@@ -256,7 +261,7 @@ export class TurnRun {
     const known = this.task.publication;
     const content = questionText(
       prompt,
-      directory,
+      { directory, metricAt },
       page,
       proposals,
       known !== undefined && known !== publication_version ? publication_version : undefined,
@@ -354,9 +359,9 @@ export class TurnRun {
     const started = performance.now();
     const { status, content, persisted, proposal_id, announce }: CallResult = !tool
       ? { status: "failed", content: JSON.stringify(unavailableTool(name)) }
-      : tool.classifyEffect(input) === "read"
-        ? await this.read(principal, tool, input)
-        : await this.propose(principal, tool, input);
+      : tool.propose && tool.classifyEffect(input) !== "read"
+        ? await this.propose(principal, tool.name, tool.propose, input)
+        : await this.read(principal, tool, input);
     const duration_ms = Math.max(0, Math.round(performance.now() - started));
     this.trace.push({
       kind: "tool",
@@ -397,22 +402,20 @@ export class TurnRun {
   /** Files a write for the user to confirm; one that could not run fails as it would have. */
   private async propose(
     principal: Principal,
-    tool: KernelTool,
-    input: unknown,
+    tool: string,
+    plan: NonNullable<KernelTool["propose"]>,
+    submitted: unknown,
   ): Promise<CallResult> {
-    const effect = tool.classifyEffect(input);
-    const described = await tool.propose(principal, input, {
-      signal: this.signal,
-      channel: "agent",
-    });
-    if (!described.ok) return { status: "failed", content: JSON.stringify(described.error) };
-    const proposal = this.runtime.store.addProposal(this.task.userId, this.task.turnId, {
+    const planned = await plan(principal, submitted, { signal: this.signal, channel: "agent" });
+    if (!planned.ok) return { status: "failed", content: JSON.stringify(planned.error) };
+    const { change, input } = planned;
+    const { proposal } = this.runtime.store.addProposal(this.task.userId, this.task.turnId, {
       id: randomUUID(),
-      tool: tool.name,
-      effect: effect === "destructive" ? "destructive" : "mutate",
-      title: described.title,
-      preview: described.details,
-      input: input as Record<string, unknown>,
+      tool,
+      effect: change.effect,
+      title: writeHeadline(change),
+      input,
+      digest: change.digest,
     });
     const proposal_id = proposal.id;
     this.proposed = true;
@@ -426,7 +429,7 @@ export class TurnRun {
         message: "尚未执行，已生成提案等待用户确认，请勿宣称已完成保存或重复提交。",
       }),
       proposal_id,
-      announce: () => this.live.publish({ type: "proposal", proposal }),
+      announce: () => this.live.publish({ type: "proposal", proposal: { ...proposal, change } }),
     };
   }
 

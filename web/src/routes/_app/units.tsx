@@ -61,7 +61,11 @@ function UnitsRoute(): ReactElement {
       runView: (view) => void navigate({ to: "/studio", search: { view } }),
       composeMetrics: (unitIds) =>
         void navigate({ to: "/studio", search: { metrics: unitIds.join(",") } }),
-      forkUnit: (fork) => void navigate({ to: "/studio", search: { fork } }),
+      forkUnit: (unit, version) =>
+        void navigate({
+          to: "/studio",
+          search: { fork: version === undefined ? unit : `${unit}@${version}` },
+        }),
       openArtifact: (artifact) => void navigate({ to: "/studio", search: { artifact } }),
       openStudio: () => void navigate({ to: "/studio", search: {} }),
       openBoard: (boardId) =>

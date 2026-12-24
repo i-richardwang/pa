@@ -19,7 +19,7 @@ export function requestedId(raw: unknown, key: string): string | undefined {
 }
 
 export type Audited<T> = { value: T; audit?: Partial<Omit<KernelAuditEntry, "user_id">> };
-type AuditedAction = Omit<
+export type AuditedAction = Omit<
   KernelAuditEntry,
   "user_id" | "outcome" | "channel" | "source" | "proposal_id"
 >;

@@ -96,17 +96,23 @@ describe("后台轮次", () => {
   test("提问没有送达时交还原文与上下文；再次发送使用新的幂等键", async () => {
     harness.server.receipt = new Error("服务繁忙");
     const { view, send, input } = await openDrawer();
-    await harness.rtl.act(async () =>
-      copilot.addMention({ kind: "metric", id: "headcount", title: "在职人数" }),
-    );
+    const metric = { kind: "metric", id: "headcount", title: "在职人数" } as const;
+    await harness.rtl.act(async () => {
+      for (const mention of [metric, { ...metric, version: "1" }, metric])
+        copilot.addMention(mention);
+    });
+    expect(view.getByText("在职人数 v1")).toBeTruthy();
     await send("上海有多少人");
     expect(view.getByRole("alert").textContent).toContain("服务繁忙");
     expect(input().value).toBe("上海有多少人");
-    expect(copilot.mentions).toHaveLength(1);
+    expect(copilot.mentions).toHaveLength(2);
     harness.server.receipt = receipt(2);
     await harness.rtl.act(async () => copilot.sendDraft());
     const [first, second] = harness.server.started;
-    expect(second!.context?.mentions).toEqual([{ kind: "metric", id: "headcount" }]);
+    expect(second!.context?.mentions).toEqual([
+      { kind: "metric", id: "headcount" },
+      { kind: "metric", id: "headcount", version: "1" },
+    ]);
     expect(first!.idempotency_key).not.toBe(second!.idempotency_key);
     expect(copilot.mentions).toEqual([]);
   });

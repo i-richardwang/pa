@@ -93,7 +93,11 @@ function DriftBody({
     <>
       <SheetPanel>
         {data ? (
-          <DriftInspector comparison={data.comparison} diff={data.diff} drift={drift} />
+          <DriftInspector
+            comparison={data.comparison}
+            drift={drift}
+            reading={data.latest.reading}
+          />
         ) : (
           <LoadFailure error={error} retry={() => void comparison.refetch()} />
         )}

@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { type CrystalBoxPayload, TRUST_BADGE_LABEL } from "@pa/kernel/protocol";
-import type { AgentProposal, AgentTurnView } from "@pa/server/console-protocol";
+import {
+  type AgentProposal,
+  type AgentTurnView,
+  type WriteChange,
+  writeHeadline,
+} from "@pa/server/console-protocol";
 import { useEffect } from "react";
 import {
   agentHarness,
@@ -11,6 +16,7 @@ import {
   comparedCardOf,
   sessionOf,
 } from "../../../tests/agent_harness";
+import { cityDiff, countOf } from "../../../tests/definitions";
 import type { BriefHost } from "./brief_host";
 import type { AgentCopilot } from "./copilot_context";
 
@@ -31,18 +37,41 @@ beforeAll(async () => {
 afterEach(() => harness.reset());
 afterAll(() => harness.close());
 
-const proposal = (patch: Partial<AgentProposal> = {}): AgentProposal => ({
-  id: "p1",
-  turn_id: 2,
-  tool: "save_view",
+const savedView = {
+  kind: "view.save",
+  digest: "d1",
   effect: "mutate",
-  title: "存为视图「上海在职」",
-  preview: [{ label: "谁能看", value: "仅自己" }],
-  input: { title: "上海在职", run_id: "run_a" },
-  status: "pending",
-  created_at: "2026-12-01T00:00:00Z",
-  ...patch,
-});
+  title: "上海在职",
+  editable: ["title", "description"],
+  run_id: "run_a",
+  source_title: "在职人数",
+  follows: "live",
+  visibility: "private",
+} as const satisfies WriteChange;
+
+const { hybrid_unit: recipe } = cardOf("run_recipe");
+const reading = countOf("在职人数", "员工月末快照", "headcount");
+const diff = cityDiff(
+  { id: "headcount", version: "1", title: "在职人数" },
+  { id: "headcount_custom", version: "1", title: "在职人数" },
+  "上海",
+);
+
+const proposal = (patch: Partial<AgentProposal> = {}): AgentProposal => {
+  const change = "change" in patch ? patch.change : savedView;
+  return {
+    id: "p1",
+    turn_id: 2,
+    tool: "save_view",
+    effect: change?.effect ?? "mutate",
+    title: change ? writeHeadline(change) : "存为视图「上海在职」",
+    digest: "d1",
+    change,
+    status: "pending",
+    created_at: "2026-12-01T00:00:00Z",
+    ...patch,
+  };
+};
 
 /** The thread of one stored conversation, with what its host was asked to do. */
 async function openThread(turns: AgentTurnView[], rerun?: BriefHost["rerun"]) {
@@ -334,6 +363,8 @@ describe("一轮的其余部分", () => {
 });
 
 describe("提案", () => {
+  const rowsOf = (part: HTMLElement) =>
+    [...part.querySelectorAll("li")].map((li) => li.textContent);
   const withProposal = (patch: Partial<AgentProposal>) => [
     asked(1, "存一下"),
     answered(2, [], { proposals: [proposal(patch)] }),
@@ -350,7 +381,7 @@ describe("提案", () => {
     expect(view.getByText("待确认")).toBeTruthy();
     expect(view.getByText("仅自己")).toBeTruthy();
     await press("存为视图");
-    expect(harness.called("executeAgentProposalFn")).toEqual([{ id: "p1" }]);
+    expect(harness.called("executeAgentProposalFn")).toEqual([{ id: "p1", expect_digest: "d1" }]);
     expect(view.getByText("已完成")).toBeTruthy();
     expect(view.queryByText("待确认")).toBeNull();
     expect(view.queryByRole("button", { name: "存为视图" })).toBeNull();
@@ -369,7 +400,7 @@ describe("提案", () => {
     await type(view.getByLabelText("标题"), "上海在职人数");
     await press("存为视图");
     expect(harness.called("executeAgentProposalFn")).toEqual([
-      { id: "p1", overrides: { title: "上海在职人数" } },
+      { id: "p1", expect_digest: "d1", overrides: { title: "上海在职人数" } },
     ]);
   });
 
@@ -390,18 +421,161 @@ describe("提案", () => {
     expect(view.getByText("已完成")).toBeTruthy();
   });
 
-  test("忽略后不可再执行；破坏性更改以醒目样式区分，执行后不给跳转", async () => {
+  const archive: WriteChange = {
+    kind: "archive",
+    digest: "d1",
+    effect: "destructive",
+    title: "旧视图",
+    editable: [],
+    target_kind: "view",
+    target_id: "view_a",
+    target_title: "旧视图",
+    consequences: ["不再出现在列表里，也不能再添加到看板。"],
+  };
+
+  test("忽略后不可再执行；破坏性更改以醒目样式区分并写明后果，执行后不给跳转", async () => {
     harness.server.answers.dismissAgentProposalFn = () => settle({ status: "dismissed" });
-    const { view, press } = await openThread(
-      withProposal({ effect: "destructive", input: { action: "archive", view_id: "view_a" } }),
-    );
+    const { view, press } = await openThread(withProposal({ change: archive }));
     expect(view.getByText("待确认")).toBeTruthy();
+    expect(view.getByText("不再出现在列表里，也不能再添加到看板。")).toBeTruthy();
     expect(view.queryByRole("button", { name: "修改文字" })).toBeNull();
     expect(view.getByRole("button", { name: "归档" })).toBeTruthy();
     await press("忽略");
     expect(harness.called("dismissAgentProposalFn")).toEqual([{ id: "p1" }]);
     expect(view.getByText("已忽略")).toBeTruthy();
     expect(view.queryByRole("button", { name: "归档" })).toBeNull();
+  });
+
+  test("内容已变化时提示并按眼前这份内容确认；无法执行时说明原因且不能确认", async () => {
+    harness.server.answers.executeAgentProposalFn = () => settle({ status: "executed" });
+    const moved = { ...savedView, digest: "d2", source_title: "最新在职人数" };
+    const first = await openThread(withProposal({ change: moved, changed: true }));
+    expect(first.view.getByRole("status").textContent).toContain("对象状态已更新");
+    expect(first.view.getByText("最新在职人数")).toBeTruthy();
+    await first.press("存为视图");
+    expect(harness.called("executeAgentProposalFn")).toEqual([{ id: "p1", expect_digest: "d2" }]);
+    harness.reset();
+
+    const { view } = await openThread(
+      withProposal({ change: undefined, unavailable_reason: "来源卡片已不可见" }),
+    );
+    expect(view.getByText("暂时无法执行：来源卡片已不可见")).toBeTruthy();
+    expect((view.getByRole("button", { name: "确认" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.getByRole("button", { name: "忽略" })).toBeTruthy();
+  });
+
+  test("看板提案展示每段文字的完整正文；共享看板的文字另作提醒", async () => {
+    const board = (patch: object): WriteChange => ({
+      kind: "board.write",
+      digest: "d1",
+      effect: "mutate",
+      title: "周会",
+      editable: ["title", "description"],
+      mode: "create",
+      board_title: "周会",
+      preset: "dashboard",
+      visibility: "shared",
+      tiles: [
+        { kind: "view", title: "在职人数", view_id: "view_a", follows: "live" },
+        {
+          kind: "view",
+          title: "在职人数",
+          follows: "custom",
+          logic_mode: "pinned",
+          vintage_mode: "latest",
+          clock_mode: "relative",
+        },
+        { kind: "markdown", content: "## 结论\n\n研发**减少** 12 人" },
+      ],
+      ...patch,
+    });
+    const { view } = await openThread(withProposal({ change: board({ unscoped_text: true }) }));
+    const card = view.getByRole("region", { name: "提案 · 新建看板「周会」" });
+    expect(card.querySelector("strong")?.textContent).toBe("减少");
+    expect(rowsOf(view.getByRole("region", { name: "内容（3 项）" })).slice(0, 2)).toEqual([
+      "视图在职人数随数据更新view_a",
+      "视图在职人数口径：固定为现在的口径 · 数据版本：始终用最新数据 · 观察时点：随数据往后推由分析结果新建，随看板一起保存",
+    ]);
+    expect(view.getByRole("alert").textContent).toBe(
+      "团队共享看板的标题、说明与文字内容会按原文向所有查看者展示，不随权限裁剪，请确认不含越权数据",
+    );
+    expect(view.getByRole("button", { name: "新建看板" })).toBeTruthy();
+    harness.reset();
+
+    const added = await openThread(
+      withProposal({ change: board({ mode: "add_tile", editable: [], visibility: "private" }) }),
+    );
+    expect(added.view.queryByRole("alert")).toBeNull();
+    expect(added.view.getByRole("button", { name: "添加" })).toBeTruthy();
+    expect(added.view.queryByRole("button", { name: "修改文字" })).toBeNull();
+  });
+
+  test("指标提案写明口径与差异；发布为官方指标还列出发布目标与核对基准", async () => {
+    const define: WriteChange = {
+      kind: "metric.define",
+      digest: "d1",
+      effect: "mutate",
+      title: "在职人数",
+      editable: ["title", "description"],
+      revised: true,
+      domain: "人员规模",
+      head: recipe,
+      reading,
+      revision_diff: diff,
+    };
+    const defined = await openThread(withProposal({ change: define }));
+    const card = () => defined.view.getByRole("region", { name: /^提案/ });
+    expect(card().textContent).toContain("人员规模");
+    expect(card().textContent).toContain("员工月末快照");
+    expect(card().textContent).toContain("与上一版的差异");
+    expect(card().textContent).not.toContain("与原指标的差异");
+    expect(card().textContent).not.toContain("上一版本当前无权查看");
+    expect(defined.view.getByRole("button", { name: "保存修订" })).toBeTruthy();
+    harness.reset();
+    const unseen = await openThread(
+      withProposal({ change: { ...define, revision_diff: undefined } }),
+    );
+    expect(unseen.view.getByText("上一版本当前无权查看，以下为新版本的完整定义")).toBeTruthy();
+    harness.reset();
+
+    const figure = {
+      clock: { kind: "point", at: "2026-11" },
+      params: {},
+      column: "headcount",
+      org_scope: { kind: "all" },
+    } as const;
+    const certify: WriteChange = {
+      kind: "metric.certify",
+      digest: "d1",
+      effect: "mutate",
+      title: "官方在职人数",
+      editable: ["title", "description"],
+      subject: { id: "headcount_custom", version: "1", title: "在职人数" },
+      as: { id: "official_headcount", version: "2", title: "官方在职人数", domain: "人员规模" },
+      head: recipe,
+      reading,
+      diff,
+      evidence: [
+        {
+          basis: "attested",
+          figure: { ...figure, row_where: { org: "Org A" } },
+          expect: 1200,
+          decimals: 0,
+        },
+        { basis: "snapshot", figure, value: 2000 },
+      ],
+    };
+    const { view, press } = await openThread(withProposal({ change: certify }));
+    expect(view.getByText("official_headcount")).toBeTruthy();
+    const checks = rowsOf(view.getByRole("region", { name: "核对基准" }));
+    expect(checks).toEqual([
+      "在职人数1,200外部核对，精确到个位2026年11月 · Org A · 全部组织",
+      "在职人数2,000回归快照2026年11月 · 全部组织",
+    ]);
+    expect(view.getByRole("button", { name: "发布" })).toBeTruthy();
+    // The fields take the place of the lines they edit.
+    await press("修改文字");
+    expect(view.queryByText("官方在职人数")).toBeNull();
   });
 });
 

@@ -4,7 +4,6 @@ import type {
   ScalarSchema,
   QuantityKindSchema,
   TimeGrainSchema,
-  TrustBadge,
   TimeUnit,
 } from "./schema_primitives.ts";
 export type ScalarType = z.infer<typeof ScalarTypeSchema>;
@@ -127,65 +126,3 @@ export interface ExecutionMeta {
 /** Own-property lookup on a plain record, immune to `Object.prototype` keys like `constructor`. */
 export const own = <T>(record: Readonly<Record<string, T>>, key: string): T | undefined =>
   Object.hasOwn(record, key) ? record[key] : undefined;
-
-export interface CaliberFormulaRef {
-  unit_id: string;
-  version: string;
-  title: string;
-  status: NarrativeReport["trust_badge"];
-  summary: string;
-  source?: string;
-  time_window?: string;
-  org_context?: string;
-  children?: CaliberFormulaRef[];
-}
-export interface CaliberMetricItem {
-  key: string;
-  title: string;
-  formula: string;
-  source?: string;
-  time_window?: string;
-  org_context?: string;
-  refs: CaliberFormulaRef[];
-}
-export interface CaliberStage {
-  stage: string;
-  detail: string;
-}
-export interface CaliberCard {
-  diff_highlight?: string;
-  metrics: CaliberMetricItem[];
-  exploration_stages?: CaliberStage[];
-  scope: string[];
-  filters: string[];
-  time_and_org: string;
-  notices: string[];
-  watermarks: { source: string; through: string }[];
-}
-
-export interface NarrativeReport {
-  caliber: CaliberCard;
-  title: string;
-  trust_badge: TrustBadge;
-  diff_from_certified?: string;
-  effective_dates: Record<string, string>;
-  steps: string[];
-}
-
-/** What each kind of computation step does, for readers of a step its author left unnamed. */
-export const STEP_TITLE = {
-  scan: "读取数据",
-  filter: "筛选",
-  dedupe: "去重",
-  join: "关联",
-  union: "合并",
-  attach_survival: "核对在职状态",
-  derive: "计算",
-  aggregate: "汇总",
-  window: "逐期计算",
-  safe_ratio: "计算比率",
-  survey_summarize: "汇总问卷",
-  sort_limit: "排序并截取",
-  select: "整理结果",
-  call: "引用指标",
-};

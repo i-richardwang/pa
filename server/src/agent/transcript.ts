@@ -3,33 +3,37 @@ import type { AgentProposal, AgentTurnView, TurnCard } from "../protocol/agent.t
 import { AgentRequestError, isCardRefused } from "./errors.ts";
 import { attributionFollowups, legalFollowups } from "./followups.ts";
 import { ASK_USER, parseClarification, toolArguments } from "./host_tools.ts";
-import type { AgentSessionStore, StoredSession, StoredTurn } from "./store.ts";
+import type { AgentSessionStore, StoredProposal, StoredSession, StoredTurn } from "./store.ts";
 
 export const SESSION_LOCKED = "权限或治理策略已变更，该历史对话已锁定，请开启新对话";
 export const sessionLocked = () => new AgentRequestError(403, "FORBIDDEN", SESSION_LOCKED);
 
 /** The caller's current permissions over what a conversation recorded, for one request. */
 export interface AgentContext {
-  viewer: unknown;
+  /** Role and data reach, as a session records them. */
+  grant: unknown;
   /** The publication queries read by default. */
   publication_version: string;
-  covers: (recorded: unknown) => boolean;
+  /** Whether the grant is at least the one a session recorded. */
+  covers: (recorded: string) => boolean;
   /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
   resolveCard: (id: string) => Promise<{ payload: CardPayload; stale: boolean }>;
   sources: () => readonly CardSourceMeta[];
+  /** A metric as one of its versions has it, where the caller may use that version. */
+  metricAt: (id: string, version: string) => { title: string } | undefined;
 }
 
 /** A session its reader may read in full, with every card it depends on. */
 export interface AdmittedSession {
   turns: StoredTurn[];
   cards: ReadonlyMap<string, CardPayload>;
-  proposals: AgentProposal[];
+  proposals: StoredProposal[];
 }
 
 /**
  * The single boundary between what a session stored and what anyone may read of it, a person or a
- * model. It opens whole or not at all: the caller must cover every viewer it recorded, and every
- * card any turn depends on, shown or not, must still resolve under the current policy.
+ * model. It opens whole or not at all: the caller must hold the grant it recorded, role included, and every card
+ * any turn depends on, shown or not, must still resolve under the current policy.
  */
 export async function admitSession(
   store: AgentSessionStore,
@@ -37,9 +41,8 @@ export async function admitSession(
   session: StoredSession,
   live: AgentContext,
 ): Promise<AdmittedSession | undefined> {
+  if (!live.covers(session.grant_json)) return undefined;
   const turns = store.turns(userId, session.id);
-  const viewers = [session.viewer_json, ...turns.flatMap((t) => t.viewer_json ?? [])];
-  if (!viewers.every(live.covers)) return undefined;
   const cards = new Map<string, CardPayload>();
   try {
     for (const { card_id } of turns.flatMap((t) => t.references))
@@ -80,6 +83,7 @@ export function turnView(
   turn: StoredTurn,
   session: AdmittedSession,
   live: AgentContext,
+  proposals: readonly AgentProposal[],
 ): AgentTurnView {
   const { id, role, content, created_at, status, error, trace } = turn;
   if (role === "user") return { id, role, content, created_at };
@@ -97,7 +101,7 @@ export function turnView(
     ...(error && { error }),
     trace,
     cards: shown.map(turnCard),
-    proposals: session.proposals.filter((p) => p.turn_id === id),
+    proposals: proposals.filter((p) => p.turn_id === id),
     ...(clarification && { clarification }),
     ...(turn === session.turns.at(-1) &&
       status === "completed" &&

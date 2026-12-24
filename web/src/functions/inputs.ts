@@ -14,15 +14,14 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 /**
  * Kernel views are plain JSON by construction, but their open fields (parameter values, literal
  * defaults) are typed `unknown`, which the RPC serializer rejects. `Wire<T>` narrows exactly those
- * fields to JSON and stays assignable to `T`, so the console keeps reading protocol types.
+ * fields to JSON and stays assignable to `T`, so the console keeps reading protocol types: mapped
+ * this way, a list stays a list and a tuple keeps its length.
  */
 export type Wire<T> = unknown extends T
   ? JsonValue
-  : T extends readonly (infer U)[]
-    ? Wire<U>[]
-    : T extends object
-      ? { [K in keyof T]: Wire<T[K]> }
-      : T;
+  : T extends object
+    ? { [K in keyof T]: Wire<T[K]> }
+    : T;
 
 export function wire<T>(value: T): Wire<T> {
   return value as Wire<T>;

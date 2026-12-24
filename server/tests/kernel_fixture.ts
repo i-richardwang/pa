@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  cp,
   mkdir,
   mkdtemp,
   readdir,
@@ -10,8 +12,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
+import type { Definition } from "@pa/kernel";
 import type { Principal } from "../src/platform/principal.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { KernelServiceOptions } from "../src/kernel/inputs.ts";
@@ -386,6 +389,15 @@ export function filteredHeadcount(id: string, where: string, title: string, labe
   };
 }
 
+/** A figure of `HEADCOUNT_UNIT` known from elsewhere, for certifying what counts the same. */
+export const ORG_A_OCTOBER = {
+  clock: "2026-10",
+  row_where: { org_name: "Org A" },
+  column: "headcount",
+  expect: 6,
+  decimals: 0,
+};
+
 export async function defineAndQuery(
   service: KernelService,
   principal: Principal,
@@ -401,6 +413,54 @@ export async function defineAndQuery(
     group_by,
   });
 }
+
+/** The next version of `HEADCOUNT_UNIT`, which counts two levels only. */
+export const HEADCOUNT_V2 = {
+  title: "在职人数（按组织）",
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    { id: "senior", op: "filter", from: "base", where: "job_level IN ('P5', 'P6')" },
+    {
+      id: "by_org",
+      op: "aggregate",
+      from: "senior",
+      by: ["org_name"],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+};
+
+/** The `column = value` conditions the rows of `reading` are filtered by. */
+export const heldTo = ({ rows }: Definition) =>
+  Object.values(rows).flatMap(({ steps }) =>
+    steps.flatMap((s) =>
+      s.r === "filter" && s.where.t === "op"
+        ? [s.where.args.map((a) => (a.t === "column" ? a.column : a.t === "literal" && a.value))]
+        : [],
+    ),
+  );
+
+/** Certifies a definition, through a metric of its author's own, as an official version. */
+export async function certifyDefinition(
+  service: KernelService,
+  principal: Principal,
+  definition: unknown,
+  official: Record<string, unknown>,
+) {
+  const metric = await service.metrics.defineMetric(principal, definition);
+  assert.ok(metric.ok, JSON.stringify(metric));
+  const { metric_id } = metric;
+  const certified = await service.metrics.certifyMetric(principal, { ...official, metric_id });
+  assert.ok(certified.ok, JSON.stringify(certified));
+  return certified;
+}
+
+export const certifyHeadcountV2 = (service: KernelService, principal: Principal) =>
+  certifyDefinition(service, principal, HEADCOUNT_V2, {
+    id: HEADCOUNT_UNIT.id,
+    version: "2",
+    checks: [ORG_A_OCTOBER],
+  });
 
 const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => ({
   schema_version: 3,
@@ -579,4 +639,14 @@ export async function withKernel(
     db.close();
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/** A copy of the shipped migrations up to and including number `last`, as a database of that age ran them. */
+export async function migrationsThrough(dir: string, last: number) {
+  const path = join(dir, `migrations_${last}`);
+  await cp(resolve("server/src/storage/migrations"), path, {
+    recursive: true,
+    filter: (file) => !file.endsWith(".sql") || Number(basename(file).slice(0, 4)) <= last,
+  });
+  return path;
 }

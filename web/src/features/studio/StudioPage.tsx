@@ -13,7 +13,7 @@ import { CrystallizeBriefDialog } from "#/shared/agent/CrystallizeBriefDialog";
 import { DeleteSessionDialog } from "#/shared/agent/DeleteSessionDialog";
 import { conversationCards } from "#/shared/agent/live_turn";
 import { SessionSwitcher, useSessionTitle } from "#/shared/agent/SessionSwitcher";
-import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
+import { CertifyDialog } from "#/shared/CertifyDialog";
 import { LiveCard } from "#/shared/LiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
@@ -31,7 +31,7 @@ import { SaveArtifactDialog } from "./SaveArtifactDialog";
 import { CardTitle, StudioActions } from "./StudioTitlebar";
 import {
   certifiable,
-  crystallizeAssistPrompt,
+  certifyAssistPrompt,
   followupEdit,
   studioLedger,
   type StudioSearch,
@@ -215,7 +215,7 @@ export function StudioPage({
                 busy={cards.opening}
                 key={current.lineage}
                 onAskAgent={agentEnabled ? () => askAbout(current.card) : undefined}
-                onCrystallize={
+                onCertify={
                   isAdmin && certifiable(current.card) ? () => setDialog("certify") : undefined
                 }
                 onPayloadChange={cards.amend}
@@ -266,13 +266,14 @@ export function StudioPage({
           <SaveArtifactDialog {...dialogProps("save")} payload={card} />
           <PinToBoardDialog {...dialogProps("board")} onOpenBoard={openBoard} payload={card} />
           {isAdmin ? (
-            <CrystallizeDialog
+            <CertifyDialog
               {...dialogProps("certify")}
+              card={card}
               onAskAiAssist={
                 agentEnabled
                   ? () => {
                       setDialog(undefined);
-                      askAbout(card, crystallizeAssistPrompt(card));
+                      askAbout(card, certifyAssistPrompt(card));
                       toastManager.add({
                         type: "info",
                         title: "已填入 AI 对话，点击发送即可生成起草建议",
@@ -280,7 +281,7 @@ export function StudioPage({
                     }
                   : undefined
               }
-              payload={card}
+              personal={{ id: card.unit_id, version: card.unit_version, title: card.title }}
             />
           ) : null}
         </>

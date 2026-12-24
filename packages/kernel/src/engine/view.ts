@@ -16,9 +16,10 @@ import {
   type UnitResolver,
 } from "./ir.ts";
 import type { ParamDef } from "../protocol/schema_primitives.ts";
-import { derivedSummary, unfold } from "./lifecycle.ts";
+import { derivedDiff } from "./diff.ts";
+import { unfold } from "./lifecycle.ts";
 import { reachableNodes, resolveParams } from "./linker.ts";
-import { caliberMetrics } from "./caliber_text.ts";
+import { buildDefinition, buildViewDefinition, type ViewMetricPart } from "./definition.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { observesOutcome, originsOf } from "./population.ts";
@@ -28,10 +29,11 @@ import {
   diagnostic,
   KernelError,
   own,
-  type CaliberMetricItem,
   type DiagnosticCode,
   type KernelDiagnostic,
 } from "../protocol/types.ts";
+import type { MetricChange } from "../protocol/diff.ts";
+import type { Definition } from "../protocol/reading.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
 import type { Scalar, ScalarType } from "../protocol/types.ts";
 
@@ -52,9 +54,13 @@ export interface ComposedView {
   params: Record<string, unknown>;
   trust_badge: AnalysisUnit["status"];
   view_spec: ViewSpec;
-  metric_contexts: Record<string, string>;
-  metric_formulas?: CaliberMetricItem[];
-  diff_from_certified?: string;
+  /** What the metrics compute, before the view's filters reach into them. */
+  reading: Definition;
+  /** Values of the parameters `reading` names. */
+  bound_params: Record<string, unknown>;
+  view_filters: readonly ViewFilter[];
+  /** Each derived metric against its official parent, where the viewer may read both. */
+  diffs?: MetricChange[];
   /** The one metric a view shows whole, with the arguments the view calls it with. */
   metric?: { unit: AnalysisUnit; params: Record<string, unknown> };
 }
@@ -313,7 +319,6 @@ export function composeView(input: ComposeInput): ComposedView {
     if (!unit) reject("REFERENCE_UNKNOWN", `找不到指标「${ref.unit_id}」`, "请核对指标标识和版本");
     return { ref, unit };
   });
-  const meta = { view_spec: view, metric_contexts: {} as Record<string, string> };
   const sorted = !!view.sort?.length || view.limit !== undefined;
   // A lone metric under its own name is shown whole, with every dimension and measure it produces;
   // any other contributes the measures its reference asks for, aligned on the view's grouping.
@@ -331,7 +336,7 @@ export function composeView(input: ComposeInput): ComposedView {
   const defs: ParamDef[] = [];
   const params: Record<string, unknown> = {};
   const measures: string[] = [];
-  const metric_formulas: CaliberMetricItem[] = [];
+  const parts: ViewMetricPart[] = [];
   let groups = view.group_by;
   let output = "";
   let metric: ComposedView["metric"];
@@ -384,18 +389,17 @@ export function composeView(input: ComposeInput): ComposedView {
       if (keys.includes(key) || measures.includes(key))
         reject("COLUMN_CONFLICT", `输出指标列「${key}」重名`, "请用 as 为每个指标设置不同的列名");
       measures.push(key);
-      if (type.org_context) meta.metric_contexts[key] = type.org_context;
       columns.push({
         column: m.key,
         ...(ref.as && { as: ref.as }),
         ...(m.title !== own(type.columns, m.key)?.title && { title: m.title }),
       });
     }
-    if (filters.length || refs.length === 1) {
-      for (const m of caliberMetrics(checked))
-        if (projected.some((c) => c.key === m.key))
-          metric_formulas.push({ ...m, key: ref.as ?? m.key });
-    }
+    parts.push({
+      step: id,
+      checked,
+      measures: projected.map((m) => ({ key: ref.as ?? m.key, from: m.key, title: m.title })),
+    });
     const args = Object.fromEntries(
       unit.params.map((p) => {
         if (p.type === "dimensions")
@@ -489,17 +493,19 @@ export function composeView(input: ComposeInput): ComposedView {
   });
   const check = typeCheck({ ...context, unit, params });
   if (!check.ok) throw new KernelError(check.diagnostics);
-  const diff =
-    status === "derived"
-      ? refs.flatMap(({ unit }) => derivedSummary(unit, registry, catalog) ?? []).join("；")
-      : undefined;
+  const diffs = refs.flatMap(({ unit }, i): MetricChange[] => {
+    const diff = derivedDiff(unit, context);
+    return diff ? [{ use_id: parts[i]!.step, unit_id: unit.id, title: unit.title, diff }] : [];
+  });
   return {
-    ...meta,
     unit,
     params,
     trust_badge: status,
-    ...(metric_formulas.length && { metric_formulas }),
-    ...(diff && { diff_from_certified: diff }),
+    view_spec: view,
+    reading: metric ? buildDefinition(parts[0]!.checked) : buildViewDefinition(parts),
+    bound_params: metric ? metric.params : params,
+    view_filters: filters,
+    ...(diffs.length && { diffs }),
     ...(metric && { metric }),
   };
 }

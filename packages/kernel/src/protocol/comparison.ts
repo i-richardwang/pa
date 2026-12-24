@@ -19,7 +19,7 @@ export function quantitiesCompatible(a?: QuantityKind, b?: QuantityKind) {
 
 type ComparisonOptions = Pick<
   QueryComparison,
-  "kind" | "current_label" | "reference_label" | "diff"
+  "kind" | "current_label" | "reference_label" | "diffs"
 >;
 
 const measures = (p: CrystalBoxPayload) =>

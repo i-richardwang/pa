@@ -1,22 +1,38 @@
+import { metricKey } from "./units_model";
+
 const COLUMNS = ["数据源", "基础指标", "衍生指标", "官方视图", "看板"] as const;
 
-type LineageTarget = { kind: "source" | "metric" | "view" | "board"; id: string };
+type LineageTarget =
+  | { kind: "metric"; id: string; version?: string }
+  | { kind: "source" | "view" | "board"; id: string };
 export type LineageNode = { key: string; title: string; column: number; target: LineageTarget };
 export type LineageEdge = readonly [from: string, to: string];
 
+type MetricNode = { id: string; version?: string; title: string };
 type MetricLineage = {
-  metric: { id: string; title: string };
-  sources: readonly string[];
-  upstream: readonly { unit_id: string; title: string; sources: readonly string[] }[];
-  downstream: readonly { id: string; title: string }[];
+  metric: MetricNode;
+  /** Its own steps, which name the sources it reads itself. */
+  recipe: { steps: readonly { op: string; source?: string }[] };
+  /**
+   * The metrics it runs, which is where its numbers come from; where it was derived from is not.
+   * `sources`: everything behind one, read by it or by what it calls in turn.
+   */
+  calls: readonly {
+    unit_id: string;
+    version?: string;
+    title: string;
+    sources: readonly string[];
+  }[];
+  downstream: readonly MetricNode[];
   official_views: readonly { id: string; title: string }[];
   boards: readonly { id: string; title: string; official_views: readonly string[] }[];
 };
 
 /**
- * One metric with what it is computed from and what is built on it. A source an upstream metric
- * already reads is linked through that metric only, and a board is linked through the official
- * views that put the metric on it, falling back to the metric itself.
+ * One metric with what it is computed from and what is built on it. A source is linked to whoever
+ * reads it, so one the metric reads itself has an edge to it even where a metric it calls reads the
+ * same. A board is linked through the official views that put the metric on it, falling back to the
+ * metric itself.
  */
 export function metricLineage(
   lineage: MetricLineage,
@@ -24,11 +40,14 @@ export function metricLineage(
 ): { root: string; nodes: LineageNode[]; edges: LineageEdge[] } {
   const nodes = new Map<string, LineageNode>();
   const edges = new Map<string, LineageEdge>();
-  const add = (kind: LineageTarget["kind"], id: string, title: string, column: number) => {
-    const key = `${kind}:${id}`;
-    nodes.set(key, { key, title, column, target: { kind, id } });
+  const put = (key: string, title: string, column: number, target: LineageTarget) => {
+    nodes.set(key, { key, title, column, target });
     return key;
   };
+  const add = (kind: "source" | "view" | "board", id: string, title: string, column: number) =>
+    put(`${kind}:${id}`, title, column, { kind, id });
+  const addMetric = ({ id, version, title }: MetricNode, column: number) =>
+    put(metricKey(id, version), title, column, { kind: "metric", id, version });
   const link = (from: string, to: string) => edges.set(`${from}>${to}`, [from, to]);
   const reads = (ids: readonly string[], metric: string) => {
     for (const id of ids) {
@@ -37,18 +56,18 @@ export function metricLineage(
     }
   };
 
-  const { metric, upstream } = lineage;
-  const root = add("metric", metric.id, metric.title, upstream.length ? 2 : 1);
+  const { metric, recipe, calls } = lineage;
+  const root = addMetric(metric, calls.length ? 2 : 1);
   reads(
-    lineage.sources.filter((id) => !upstream.some((m) => m.sources.includes(id))),
+    recipe.steps.flatMap(({ source }) => source ?? []),
     root,
   );
-  for (const m of upstream) {
-    const key = add("metric", m.unit_id, m.title, 1);
+  for (const m of calls) {
+    const key = addMetric({ ...m, id: m.unit_id }, 1);
     reads(m.sources, key);
     link(key, root);
   }
-  for (const m of lineage.downstream) link(root, add("metric", m.id, m.title, 2));
+  for (const m of lineage.downstream) link(root, addMetric(m, 2));
   for (const view of lineage.official_views) link(root, add("view", view.id, view.title, 3));
   for (const board of lineage.boards) {
     const key = add("board", board.id, board.title, 4);

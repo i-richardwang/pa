@@ -82,9 +82,9 @@ export const requestedView = (request?: AuditRequest): AuditedView | undefined =
 
 /** A stored run as an audit entry keeps it. */
 export function runRequest(run: KernelRunRecord): AuditedView {
-  const { view_spec, payload, params, recipe, governance } = run;
+  const { view_spec, values, params, recipe, governance } = run;
   const { logic_digest } = governance;
-  return auditedView(view_spec, payload.meta.clock_points, params, { recipe, logic_digest });
+  return auditedView(view_spec, values.meta.clock_points, params, { recipe, logic_digest });
 }
 
 /** `view` measured against `reference`: the reference is kept as what differs from the view. */

@@ -1,4 +1,4 @@
-import { periodText } from "@pa/kernel/protocol";
+import { periodText, QUANTITY_LABEL } from "@pa/kernel/protocol";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { SparklesIcon } from "lucide-react";
@@ -18,27 +18,19 @@ import {
 import { CopyIdItem, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 
-const COLUMN_KIND_LABELS: Record<string, string> = {
+type Column = WorkspaceSource["columns"][number];
+
+const SCALAR_LABELS: Record<Column["scalar"], string> = {
   number: "数值",
   string: "文本",
   boolean: "是否",
   date: "日期",
   timestamp: "时间",
-  stock: "存量",
-  flow: "流量",
-  rate: "比率",
-  ordinal: "有序等级",
-  duration: "时长",
-  average: "平均值",
 };
 
-type Column = WorkspaceSource["columns"][number];
-
 /** What kind of values a field holds; how a number adds up says more than that it is one. */
-function kindOf(column: Column): string {
-  const quantity = column.quantity && COLUMN_KIND_LABELS[column.quantity];
-  return quantity ?? COLUMN_KIND_LABELS[column.scalar] ?? "其他";
-}
+const kindOf = ({ quantity, scalar }: Column): string =>
+  quantity ? QUANTITY_LABEL[quantity] : SCALAR_LABELS[scalar];
 
 function noteOf(column: Column, source: WorkspaceSource): string | undefined {
   const level = (source.org_hierarchy?.indexOf(column.name) ?? -1) + 1;
@@ -77,7 +69,7 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
         <MetaList
           items={[
             { label: "数据截至", value: source.watermark && periodText(source.watermark) },
-            { label: "更新频率", value: TIME_GRAIN_LABELS[source.time_grain] },
+            { label: "数据粒度", value: TIME_GRAIN_LABELS[source.time_grain] },
             {
               label: "隐私保护",
               value: source.k_anonymity ? `少于 ${source.k_anonymity} 人的分组自动隐藏` : null,

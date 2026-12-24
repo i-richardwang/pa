@@ -1,10 +1,25 @@
 import type {
+  CanonicalHybridStep,
   CrystalBoxPayload,
   CrystalDimensionOption,
+  DefinitionDiff,
   KernelOrgDirectoryView,
 } from "@pa/kernel/protocol";
 import type { CardHost, ViewEditPatch } from "../src/card_host.ts";
 import { act, fireEvent } from "./_dom.ts";
+import { column, define, figure, leaf, literal, op, read, rows, step } from "./_reading.ts";
+
+const staff = rows("base", [
+  read(
+    "base",
+    "员工月末快照",
+    "观察月末",
+    op("=", column("用工类型", "employment_type"), literal("正式员工")),
+  ),
+]);
+const figures = {
+  "by_org.headcount": figure("在职人数", staff, { site: { step: "by_org", title: "在职人数" } }),
+};
 
 export const base: CrystalBoxPayload = {
   run_id: "run-1",
@@ -71,12 +86,16 @@ export const base: CrystalBoxPayload = {
     ],
     suppressed_cell_count: 2,
   },
-  narrative: {
-    title: "在职人数（按组织）",
-    trust_badge: "certified",
-    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
-    effective_dates: { 观察时点: "2026-09 至 2026-10", "「员工月末快照」数据截至": "2026-11" },
-    steps: ["读取「员工月末快照」", "按「组织」分组汇总：「在职人数」= 「员工」去重计数"],
+  reading: define(
+    [{ key: "headcount", title: "在职人数", formula: leaf({ figures }, "by_org.headcount") }],
+    { figures, rows: [staff], org_context: "在职时点组织" },
+  ),
+  run_facts: {
+    bound_params: { level: "P5" },
+    clock_points: ["2026-09", "2026-10"],
+    watermarks: [{ source_id: "staff", source_title: "员工月末快照", through: "2026-11" }],
+    view_filters: [],
+    gates: [],
   },
   hybrid_unit: {
     id: "headcount_by_org",
@@ -85,31 +104,77 @@ export const base: CrystalBoxPayload = {
     status: "certified",
     space: "certified",
     params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
-    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
-    output: "base",
+    steps: [
+      { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+      {
+        id: "by_org",
+        label: "按组织汇总",
+        op: "aggregate",
+        from: "base",
+        by: ["org_name"],
+        measures: {
+          headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+        },
+      },
+    ],
+    output: "by_org",
   },
   params: { level: "P5" },
   param_defs: [{ name: "level", type: "string", title: "职级", default: "P5" }],
   can_drilldown: true,
 };
 
+const [scan, byOrg] = base.hybrid_unit.steps;
+/** Keeps P5 only, under the name the official metric gives its measure. */
+export const p5Diff: DefinitionDiff = {
+  base: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
+  head: { id: "m_0a1b2c3d", version: "1", title: "P5 在职人数" },
+  equivalence: "calculation",
+  changes: [
+    {
+      part: "rows",
+      after: step("p5_only", {
+        r: "filter",
+        where: op("=", column("职级", "job_level"), literal("P5")),
+      }),
+      step: { step: "p5_only" },
+      affects: [
+        { measure: "headcount", name_kept: true },
+        { measure: "headcount", figure: "by_org.headcount", name_kept: true },
+      ],
+    },
+  ],
+  labels: {
+    base: { headcount: "在职人数", "by_org.headcount": "在职人数" },
+    head: { headcount: "在职人数", "by_org.headcount": "在职人数" },
+  },
+  steps: [
+    {
+      site: { step: "by_org", title: "按组织汇总" },
+      before: byOrg!,
+      after: { ...byOrg!, from: "p5_only" } as CanonicalHybridStep,
+    },
+    {
+      site: { step: "p5_only", title: "只看 P5" },
+      after: {
+        id: "p5_only",
+        label: "只看 P5",
+        op: "filter",
+        from: scan!.id,
+        where: "job_level = 'P5'",
+      },
+    },
+  ],
+  unchanged_steps: 1,
+  params: [],
+  pins: [],
+  metadata: [{ field: "title", before: "在职人数（按组织）", after: "P5 在职人数" }],
+};
+
 export const derived: CrystalBoxPayload = {
   ...base,
   trust_badge: "derived",
-  diff: {
-    base: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
-    changed: true,
-    summary: "基于「在职人数（按组织） v3」派生 · 仅变更 1 处",
-    changes: [
-      {
-        change: "added",
-        category: "filter",
-        node_id: "p5_only",
-        description: "+ 新增限定条件：「职级」等于“P5”",
-      },
-    ],
-    unchanged_steps: 2,
-  },
+  diffs: [{ use_id: "m_0", unit_id: "m_0a1b2c3d", title: "P5 在职人数", diff: p5Diff }],
 };
 
 export const pointCard: CrystalBoxPayload = {

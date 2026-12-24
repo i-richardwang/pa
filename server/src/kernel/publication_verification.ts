@@ -21,7 +21,6 @@ import {
   truncatePeriodSql,
   watermarkDate,
 } from "@pa/kernel";
-import { YAMLParseError } from "yaml";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { readDocument } from "./package_documents.ts";
 
@@ -45,15 +44,6 @@ export function issuesOf(scope: string, error: unknown): PackageIssue[] {
       message: d.message,
       suggestion: d.suggestion,
     }));
-  if (error instanceof YAMLParseError || error instanceof SyntaxError)
-    return [
-      {
-        scope,
-        code: "SYNTAX_ERROR",
-        message: `文档解析失败：${error.message.split("\n")[0]}`,
-        suggestion: "修正 YAML / JSON 语法",
-      },
-    ];
   const { code, path } = (error ?? {}) as { code?: unknown; path?: unknown };
   const message =
     code === "ENOENT" && typeof path === "string"

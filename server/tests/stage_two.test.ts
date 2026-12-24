@@ -11,11 +11,9 @@ import { manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { ForbiddenError, UnauthorizedError } from "../src/platform/errors.ts";
-import type { Principal } from "../src/platform/principal.ts";
 import {
   CATALOG,
   filteredHeadcount,
-  HEADCOUNT_UNIT,
   PRINCIPALS,
   seal,
   VINTAGE_1,
@@ -115,22 +113,14 @@ test("unit registries reuse parsed versions and refresh on a personal write with
       assert.equal((await service.metrics.listPersonalMetrics(admin))[0]?.id, created.metric_id);
       assert.equal(scans, 2);
       const inspected = await service.metrics.inspectMetric(admin, created.metric_id);
-      assert.ok(inspected.caliber);
-      assert.ok(inspected.upstream.some((ref) => ref.unit_id === "headcount_by_org"));
-      assert.ok(
-        (await service.metrics.inspectMetric(admin, "headcount_by_org")).downstream.some(
-          (ref) => ref.id === created.metric_id,
-        ),
-      );
-      assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
-      // Assertions quote whole-organization figures, so a scoped reader gets none of them.
-      const assertions = async (p: Principal) =>
-        (await service.metrics.inspectMetric(p, "headcount_by_org")).assertions;
-      assert.ok((await assertions({ ...analystA, orgScope: { kind: "all" } })).length > 0);
+      assert.equal(inspected.reading.measures[0]?.title, "在职人数");
+      assert.equal(inspected.derived_from?.id, "headcount_by_org");
+      assert.deepEqual(inspected.calls, []);
       assert.deepEqual(
-        await assertions({ ...analystA, orgScope: { kind: "scoped", organizations: ["Org A"] } }),
+        (await service.metrics.inspectMetric(admin, "headcount_by_org")).downstream,
         [],
       );
+      assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
     } finally {
       service.close();
     }
@@ -224,27 +214,13 @@ test("archived personal metrics are audited, closed to new use and still replay 
       ),
     );
     await assert.rejects(service.metrics.inspectMetric(admin, metric.metric_id), /已归档/);
-    await assert.rejects(
-      service.metrics.certifyMetric(admin, {
-        metric_id: metric.metric_id,
-        id: "certified_regular_staff",
-        title: "正式员工",
-        version: "1",
-        primary_measure: "headcount",
-        assertions: HEADCOUNT_UNIT.assertions,
-      }),
-      /已归档/,
-    );
     assert.ok(
       archived(
-        await service.metrics.crystallize(admin, {
-          run_id: run.payload.run_id,
+        await service.metrics.certifyMetric(admin, {
+          metric_id: metric.metric_id,
           id: "certified_regular_staff",
           title: "正式员工",
           version: "1",
-          primary_measure: "headcount",
-          assertions: HEADCOUNT_UNIT.assertions,
-          validation_clock: "2026-10",
         }),
       ),
     );

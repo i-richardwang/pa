@@ -59,7 +59,7 @@ export function readoutModel(model: ChartModel, index: number): ReadoutModel {
   });
   const header = model.temporal ? periodText(label) : label;
   return {
-    header: model.censored?.includes(label) ? `${header} · 含未满期样本（已排除）` : header,
+    header: model.censored?.includes(label) ? `${header} · 含未满观察期样本（已排除）` : header,
     rows,
   };
 }

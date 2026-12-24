@@ -2,7 +2,7 @@ import type { CrystalBoxPayload, Scalar, ViewSpec } from "@pa/kernel/protocol";
 
 /**
  * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
- * it produced. Never result rows, narrative or a viewer, and no title but those a `recipe` spells
+ * it produced. Never result rows, a reading or a viewer, and no title but those a `recipe` spells
  * out. A view refused before it composed keeps what had resolved: a metric may lack its version,
  * and the view its `logic_digest`.
  */

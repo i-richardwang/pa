@@ -8,6 +8,7 @@ import {
   attributionTotal,
   clockRangeLabel,
   type ComposedView,
+  type CrystalBoxPayload,
   diagnostic,
   extractRatioSpec,
   isAttributionId,
@@ -25,16 +26,11 @@ import {
   type ViewSpec,
   withRatioParts,
 } from "@pa/kernel";
-import {
-  activeGroupBy,
-  attributionTitle,
-  cardContext,
-  pinnedDimensions,
-} from "@pa/kernel/protocol";
+import { activeGroupBy, cardContext, pinnedDimensions } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
-import type { CardAccess, OpenCard } from "./card_access.ts";
+import { type CardAccess, explained, type OpenCard } from "./card_access.ts";
 import { unknownReference, visibleSources } from "./discovery.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
@@ -63,7 +59,7 @@ interface Side {
 
 /** Numeric measures of a card, the only ones a total can be broken down for. */
 const measuresOf = (run: KernelRunRecord): OutputColumn[] =>
-  run.payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+  run.values.columns.filter((c) => c.role === "measure" && c.scalar === "number");
 
 /** `metric` with the two quantities of the ratio `measure` beside it, when it is one. */
 function companionOf(
@@ -135,7 +131,7 @@ function sideOf({ run, ctx }: OpenCard, measure: string): Side {
       ],
       ...(filters && { filters }),
       ...(org_scope && { org_scope }),
-      clock: frozenClock(run.clock, run.payload.meta.clock_points),
+      clock: frozenClock(run.clock, run.values.meta.clock_points),
     });
     const plain: Side = { ctx, view: of(metric), columns: { measure: found.key } };
     const companion = companionOf(ctx, metric, found.key);
@@ -184,7 +180,7 @@ export class AttributionService {
   /**
    * Explains one of the caller's cards, every slice of each dimension included; `top_n` concerns
    * only what a model reads of it. The handle of an attribution alone reopens it; with anything
-   * else asked, or slices its record lacks, the card behind it is explained anew.
+   * else asked, the card behind it is explained anew.
    */
   async explain(
     principal: Principal,
@@ -194,9 +190,9 @@ export class AttributionService {
     const entry = { action: "explain", run_id: requestedId(raw, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
       const { present: _, ...input } = explainInput.parse(unwrapJsonInput(raw, "input"));
-      const { run_id, dimensions, top_n } = input;
+      const { run_id, dimensions } = input;
       const prior = isAttributionId(run_id)
-        ? this.store.getAttribution(principal, run_id).payload
+        ? this.store.getAttribution(principal, run_id).findings
         : undefined;
       const cardId = prior?.base_run_id ?? run_id;
       const measure = input.measure ?? prior?.measure.key;
@@ -207,10 +203,7 @@ export class AttributionService {
         ...(dimensions && { dimensions }),
       };
       this.audit.probing(envelope, asked);
-      const lacking =
-        top_n !== undefined &&
-        prior?.dimensions.some((d) => d.status === "explained" && d.truncated);
-      if (prior && !input.measure && !dimensions && !lacking) {
+      if (prior && !input.measure && !dimensions) {
         const value = await this.cards.openAttribution(principal, run_id);
         return { value, audit: { publication_version: value.publication_version, request: asked } };
       }
@@ -235,17 +228,15 @@ export class AttributionService {
     const work = new Attributor(principal, this.queries, this.store, this.gate.budgeted(envelope));
     const current = await work.total(sideOf(base, measure.key));
     const before = reference && (await work.total(sideOf(reference, measure.key)));
-    const { chosen, unexplored } = this.dimensions(base, reference, current.run, input.dimensions);
+    const { chosen, unexplored } = this.dimensions(base, reference, current.card, input.dimensions);
     const dimensions: AttributionDimension[] = [];
     for (const dimension of chosen)
       dimensions.push(await work.dimension(dimension, current, before));
-    const { payload } = base.run;
+    const { payload } = base;
     const { comparison, publication_version } = payload;
-    const body = {
+    const findings = {
       base_run_id: base.run.id,
       mode: before ? ("change" as const) : ("structure" as const),
-      title: attributionTitle(payload.title),
-      trust_badge: payload.trust_badge,
       publication_version,
       measure: {
         key: measure.key,
@@ -266,12 +257,12 @@ export class AttributionService {
     };
     const shared = [base, reference].flatMap((side) => (side ? [side.run.run_id] : []));
     for (const run of shared) this.queries.lease(principal, run);
-    const run_id = this.store.recordAttribution(base.run, body, [
+    const run_id = this.store.recordAttribution(base.run, findings, [
       ...shared.map((run) => ({ dimension: null, run_id: run })),
       ...work.members,
     ]);
     return {
-      value: { ...body, run_id },
+      value: { ...findings, ...explained(payload), run_id },
       audit: {
         unit_id: payload.unit_id,
         unit_version: payload.unit_version,
@@ -286,21 +277,20 @@ export class AttributionService {
   /** The card and, when it compares, the run it is measured against, each at one point in time. */
   private async sides(principal: Principal, cardId: string): Promise<[OpenCard, OpenCard?]> {
     const base = await this.cards.open(principal, cardId, { fallbackToCurrent: false });
-    const { reference_run_id, payload } = base.run;
-    const comparison = payload.comparison;
+    const { comparison } = base.run;
     if (comparison && !comparison.comparable)
       refuse(
         `这张卡片的两侧不可比：${comparison.note ?? "口径或时点不同"}`,
         "请先用 query 的 compare_to 取得可比的结果，再对它归因",
       );
-    const reference = reference_run_id
-      ? await this.cards.open(principal, reference_run_id, {
+    const reference = comparison
+      ? await this.cards.open(principal, comparison.reference_run_id, {
           live: base.live,
           fallbackToCurrent: false,
         })
       : undefined;
     for (const { run } of [base, ...(reference ? [reference] : [])]) {
-      const points = run.payload.meta.clock_points;
+      const points = run.values.meta.clock_points;
       if (points.length > 1)
         refuse(
           `归因只针对单个时点，这张卡片包含 ${points.length} 个时点（${clockRangeLabel(points)}）`,
@@ -334,20 +324,20 @@ export class AttributionService {
   private dimensions(
     base: OpenCard,
     reference: OpenCard | undefined,
-    total: KernelRunRecord,
+    total: CrystalBoxPayload,
     asked?: string[],
   ) {
     const pinned = pinnedDimensions(base.run.view_spec);
     if (reference) for (const key of pinnedDimensions(reference.run.view_spec)) pinned.add(key);
-    const shown = activeGroupBy(base.run.payload);
+    const shown = activeGroupBy(base.payload);
     const place = (key: string) => (shown.includes(key) ? shown.indexOf(key) : shown.length);
-    const candidates = cardContext(total.payload, visibleSources(base.live))
+    const candidates = cardContext(total, visibleSources(base.live))
       .dimensions.filter((d) => d.groupable && !pinned.has(d.key))
       .map(({ key, title }) => ({ key, title }))
       .toSorted((a, b) => place(a.key) - place(b.key));
     if (!candidates.length)
       refuse(
-        `「${base.run.payload.title}」没有可供拆解的维度`,
+        `「${base.payload.title}」没有可供拆解的维度`,
         "它的数据源没有当前账号可分组的维度，或这些维度已被筛选固定为单个取值",
       );
     if (!asked)
@@ -367,7 +357,7 @@ export class AttributionService {
 }
 
 interface Total extends Side {
-  run: KernelRunRecord;
+  card: CrystalBoxPayload;
   total: AttributionTotal;
 }
 
@@ -392,33 +382,32 @@ class Attributor {
     this.envelope = envelope;
   }
 
-  private async run(side: Side, dimension: string | null): Promise<KernelRunRecord> {
+  private async run(side: Side, dimension: string | null) {
     const view = composed(side, dimension === null ? [] : [dimension]);
     const { value, audit } = await this.queries.executeCard(
       this.principal,
       side.ctx,
       view,
-      undefined,
       this.envelope,
     );
     if (!value.ok) throw new KernelError(value.diagnostics);
-    const { run_id } = value.payload;
-    this.members.push({ dimension, run_id });
+    const { payload: card } = value;
+    this.members.push({ dimension, run_id: card.run_id });
     for (const tag of audit?.sensitivity_tags ?? []) this.sensitivity.add(tag);
-    this.suppressed += value.payload.meta.suppressed_cell_count;
-    return this.store.getRun(this.principal, run_id);
+    this.suppressed += card.meta.suppressed_cell_count;
+    return { card, evidence: evidenceOf(this.store.getRun(this.principal, card.run_id)) };
   }
 
   /** The whole a side's dimensions are parts of. */
   async total(side: Side): Promise<Total> {
-    const run = await this.run(side, null);
-    const total = attributionTotal(evidenceOf(run), side.columns);
+    const { card, evidence } = await this.run(side, null);
+    const total = attributionTotal(evidence, side.columns);
     if (!total)
       refuse(
         "待拆解的总量为空或受隐私保护，无法归因",
         "请放宽筛选条件或扩大组织范围后重新查询，再对新结果归因",
       );
-    return { ...side, run, total };
+    return { ...side, card, total };
   }
 
   /** One dimension; one the kernel does not admit is passed over with the reason it gives. */
@@ -429,7 +418,7 @@ class Attributor {
   ): Promise<AttributionDimension> {
     const split = async (side: Total): Promise<MeasuredSide> => ({
       total: side.total,
-      run: evidenceOf(await this.run(side, dimension.key)),
+      run: (await this.run(side, dimension.key)).evidence,
       columns: side.columns,
     });
     try {
@@ -447,8 +436,8 @@ class Attributor {
 
 const reasonOf = ([first]: readonly KernelDiagnostic[]) => first?.message ?? "内核未接受该维度";
 
-const evidenceOf = ({ payload, governance }: KernelRunRecord): AttributionRun => ({
-  rows: payload.rows,
-  suppressed_cell_count: payload.meta.suppressed_cell_count,
+const evidenceOf = ({ values, governance }: KernelRunRecord): AttributionRun => ({
+  rows: values.rows,
+  suppressed_cell_count: values.meta.suppressed_cell_count,
   suppression: governance.suppression,
 });

@@ -73,10 +73,12 @@ steps:
         title: 12 个月公司留存率
         numerator:
           op: count_distinct
+          title: 满 12 个月仍在公司的人数
           column: employee_id
           where: "still_active = 1"
         denominator:
           op: count_distinct
+          title: 入职已满 12 个月的人数
           column: employee_id
 output: summary
 assertions:

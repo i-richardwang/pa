@@ -13,6 +13,9 @@ import { type BoardTileView, type LogicPin, nextTileLayout } from "../src/protoc
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,
+  certifyDefinition,
+  certifyHeadcountV2,
+  HEADCOUNT_V2,
   PRINCIPALS,
   seal,
   VINTAGE_1,
@@ -97,7 +100,7 @@ test("migration 0009 enforces tile shape and cascades board and session deletion
     assert.equal(rowCount(db, "kernel_board_tile"), 0);
 
     db.prepare(
-      "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json) VALUES ('s1', 'u1', 'S', '{}')",
+      "INSERT INTO kernel_agent_session(id, user_id, title, grant_json) VALUES ('s1', 'u1', 'S', '{}')",
     ).run();
     const turn = db.prepare(
       "INSERT INTO kernel_agent_turn(session_id, role, content, messages_json) VALUES ('s1', ?, 'hi', ?)",
@@ -213,7 +216,7 @@ test("lists of views, boards and conversations hold every entry, however many th
     copies("kernel_artifact");
     copies("kernel_board");
     db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201)
-      INSERT INTO kernel_agent_session(id,user_id,title,viewer_json)
+      INSERT INTO kernel_agent_session(id,user_id,title,grant_json)
       SELECT 'session_' || i,'${admin.userId}','对话','{}' FROM n`);
     assert.equal((await service.views.listArtifacts(admin)).length, 201);
     assert.equal((await boards.list(admin)).length, 201);
@@ -812,21 +815,6 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
     assert.equal(artifactRecord(service, admin, live).clock_pin.mode, "relative");
   }));
 
-const HEADCOUNT_V2 = {
-  title: "在职人数（按组织）",
-  steps: [
-    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
-    { id: "senior", op: "filter", from: "base", where: "job_level IN ('P5', 'P6')" },
-    {
-      id: "by_org",
-      op: "aggregate",
-      from: "senior",
-      by: ["org_name"],
-      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
-    },
-  ],
-};
-
 test("tile drift compares pinned and latest runs and only the owner can upgrade the pins", () =>
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
@@ -839,24 +827,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     const ref = { board_id: board.id, tile_id: board.tiles[0]!.id };
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
 
-    const v2 = await service.metrics.crystallize(admin, {
-      query: { ...HEADCOUNT_V2 },
-      id: "headcount_by_org",
-      title: "在职人数（按组织）",
-      version: "2",
-      assertions: [
-        {
-          id: "org_a_october",
-          description: "Org A 10 月 P5/P6 在职 6 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 6,
-        },
-      ],
-      validation_clock: "2026-10",
-    });
-    assert.ok(v2.ok, JSON.stringify(v2));
+    await certifyHeadcountV2(service, admin);
     await publish(VINTAGE_2);
     // The new publication drops E01 so the latest vintage reads one fewer Org A employee.
     const staff = join(dir, "data", "versions", VINTAGE_2, "staff.parquet");
@@ -881,12 +852,14 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     assert.equal(comparison.comparison.comparable, true);
     assert.equal(comparison.comparison.kind, "latest");
     assert.equal(comparison.comparison.reference_run_id, comparison.pinned.run_id);
-    assert.deepEqual(comparison.comparison.diff, comparison.diff);
     assert.equal(comparison.pinned.unit_version, "1");
     assert.equal(comparison.pinned.publication_version, VINTAGE_1);
     assert.equal(comparison.latest.unit_version, "2");
     assert.equal(comparison.latest.publication_version, VINTAGE_2);
-    assert.ok(comparison.diff, "a logic version change carries a structural diff");
+    const [change, ...others] = comparison.comparison.diffs!;
+    assert.deepEqual([change!.unit_id, others.length], ["headcount_by_org", 0]);
+    assert.deepEqual([change!.diff.base.version, change!.diff.head.version], ["1", "2"]);
+    assert.equal(change!.diff.equivalence, "calculation");
     assert.deepEqual(
       comparison.comparison.deltas.map((d) => [
         d.key_values.org_name,
@@ -929,7 +902,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
     const settled = await boards.compareTileDrift(admin, ref);
     assert.equal(settled.comparison.comparable, true);
-    assert.equal(settled.diff, undefined);
+    assert.equal(settled.comparison.diffs, undefined);
     assert.ok(settled.comparison.deltas.every((d) => d.diff === 0));
   }));
 
@@ -1145,7 +1118,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     assert.equal(drift.latest.unit_version, "2");
     assert.equal(drift.latest.publication_version, VINTAGE_2);
     assert.deepEqual(drift.latest.meta.clock_points, ["2026-11"]);
-    assert.equal(drift.diff, undefined);
+    assert.equal(drift.comparison.diffs, undefined);
     assert.deepEqual(
       drift.comparison.deltas.map((d) => [d.key_values.org_name, d.diff]),
       [
@@ -1155,38 +1128,32 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     );
 
     // 3. When v3 changes output grouping dimensions, compareTileDrift sets comparable: false.
-    const v3 = await service.metrics.crystallize(admin, {
-      query: {
-        title: "在职人数（按部门）",
-        steps: [
-          { id: "base", op: "scan", source: "staff", time: "at(clock)" },
-          {
-            id: "by_dept",
-            op: "aggregate",
-            from: "base",
-            by: ["department_id"],
-            measures: {
-              headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
-            },
-          },
-        ],
-      },
-      id: "headcount_by_org",
+    const byDepartment = {
       title: "在职人数（按部门）",
-      version: "3",
-      assertions: [
+      steps: [
+        { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
-          id: "d11_october",
-          description: "D11 10 月 3 人",
-          clock: { kind: "point", at: "2026-10" },
-          row_where: { department_id: "D11" },
-          column: "headcount",
-          expect: 3,
+          id: "by_dept",
+          op: "aggregate",
+          from: "base",
+          by: ["department_id"],
+          measures: {
+            headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+          },
         },
       ],
-      validation_clock: "2026-10",
+    };
+    const d11 = {
+      row_where: { department_id: "D11" },
+      column: "headcount",
+      expect: 3,
+      decimals: 0,
+    };
+    await certifyDefinition(service, admin, byDepartment, {
+      id: "headcount_by_org",
+      version: "3",
+      checks: [{ clock: "2026-10", ...d11 }],
     });
-    assert.ok(v3.ok, JSON.stringify(v3));
 
     const incompatible = await boards.compareTileDrift(admin, {
       board_id: board.id,

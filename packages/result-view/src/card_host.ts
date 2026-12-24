@@ -72,5 +72,6 @@ export interface CardHost {
   drilldown?: (cell: CrystalDrillCell) => void;
   saveView?: () => void;
   pinToBoard?: () => void;
-  crystallize?: () => void;
+  /** Publishes the card's metric as an official one. */
+  certify?: () => void;
 }

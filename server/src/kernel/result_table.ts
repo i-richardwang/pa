@@ -36,11 +36,9 @@ function claim(taken: Set<string>, name: string, alternative: (nth: number) => s
   return free;
 }
 
-/** The comparison whose differences can stand beside the rows; a cut one would leave some blank. */
+/** The comparison whose differences can stand beside the rows. */
 function besideRows({ comparison }: CrystalBoxPayload): QueryComparison | undefined {
-  return comparison?.comparable && comparison.deltas.length > 0 && !comparison.truncated
-    ? comparison
-    : undefined;
+  return comparison?.comparable && comparison.deltas.length > 0 ? comparison : undefined;
 }
 
 /**

@@ -121,7 +121,7 @@ export function CardHeader({
     ).map((entry) => ({ ...entry, disclosure: attribution })),
     ...action("pin", "添加到看板", <LayoutDashboard />, host.pinToBoard),
     ...action("save", "存为视图", <BookmarkPlus />, host.saveView),
-    ...action("crystallize", "存为官方指标", <ShieldCheck />, host.crystallize),
+    ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
     ...action("copy", "复制表格", <Copy />, onCopyTable).map((entry) => ({
       ...entry,
       passing: true,
@@ -214,22 +214,18 @@ export function GovernanceNotes({
       {suppressed > 0 && (
         <span className={note} data-governance="suppressed">
           <LockKeyhole className="size-3 shrink-0" />
-          已按最小样本量隐藏 {suppressed} 个单元格
+          人数不足已隐藏 {suppressed} 个单元格
         </span>
       )}
       {starred.length > 0 && (
         <span data-governance="starred">
-          * {starred.map(periodText).join("、")} 观察窗未满，数值仍会变化
+          * {starred.map(periodText).join("、")} 观察期未满，数值仍会变化
         </span>
       )}
-      {censored > 0 && (
+      {(censored > 0 || censorHidden) && (
         <span className={note} data-governance="censored">
-          已排除 {censored} 条未满观察窗样本
-        </span>
-      )}
-      {censorHidden && (
-        <span className={note} data-governance="censored">
-          少于最小样本量的未满观察窗样本数已隐藏
+          已自动排除{censored > 0 ? ` ${censored} 条` : "少量"}未满观察期样本
+          {censored > 0 && censorHidden && "，个别时点样本过少，数量不显示"}
         </span>
       )}
     </p>

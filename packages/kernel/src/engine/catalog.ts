@@ -66,8 +66,6 @@ export interface SourceSpec {
 export interface Catalog {
   verified_vintage?: string;
   sources: Record<string, SourceSpec>;
-  /** What one member of an entity is called, as `employee: 员工`; counts of its keys read as 「员工数」. */
-  entity_labels?: Record<string, string>;
 }
 
 /** The `manifest.json` of a publication: its identity, watermarks and the digest of every file. */
@@ -113,7 +111,6 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
 
 const CatalogSchema = z.strictObject({
   sources: z.record(ident, SourceSpecSchema),
-  entity_labels: z.record(ident, z.string().min(1)).optional(),
 });
 
 export const WatermarkSchema = z
@@ -408,19 +405,6 @@ export function defineCatalog(input: unknown): Catalog {
     );
     return validateSource(key, s, others);
   });
-  const entities = new Set(
-    sources.flatMap(([, s]) => Object.values(s.columns).flatMap((c) => c.identity?.entity ?? [])),
-  );
-  for (const entity of Object.keys(catalog.entity_labels ?? {}))
-    if (!entities.has(entity))
-      diagnostics.push(
-        diagnostic(
-          "CATALOG_INVALID",
-          "",
-          `entity_labels 的实体「${entity}」未被任何列的 identity 引用`,
-          "核对实体名，或移除多余的称谓",
-        ),
-      );
   if (diagnostics.length) throw new KernelError(diagnostics);
   return catalog;
 }

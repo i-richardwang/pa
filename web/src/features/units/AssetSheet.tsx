@@ -6,7 +6,7 @@ import type { PageProps } from "./asset_page";
 import { MetricPage } from "./MetricPage";
 import { SourcePage } from "./SourcePage";
 import { TermPage } from "./TermPage";
-import type { AssetPage, UnitsNavigation } from "./units_model";
+import { type AssetPage, pageKey, type UnitsNavigation } from "./units_model";
 import { ViewPage } from "./ViewPage";
 
 const PAGES: Record<AssetPage["kind"], (props: PageProps) => ReactElement> = {
@@ -15,8 +15,6 @@ const PAGES: Record<AssetPage["kind"], (props: PageProps) => ReactElement> = {
   source: SourcePage,
   term: TermPage,
 };
-
-const same = (a: AssetPage, b: AssetPage) => a.kind === b.kind && a.id === b.id;
 
 /**
  * The details of anything in the dictionary, read from top to bottom. Following a reference turns
@@ -41,7 +39,7 @@ export function AssetSheet({
   const handedOver = useRef(false);
   /** Hands the page over to the agent, whose drawer this modal panel would keep out of reach. */
   function ask(): void {
-    copilot.addMention({ kind: page.kind, id: page.id, title: page.title });
+    copilot.addMention(page);
     copilot.openCopilot();
     handedOver.current = true;
     close();
@@ -63,7 +61,7 @@ export function AssetSheet({
     setTrail(next);
   }
   function open(target: AssetPage): void {
-    const at = trail.findIndex((visited) => same(visited, target));
+    const at = trail.findIndex((visited) => pageKey(visited) === pageKey(target));
     turn(at < 0 ? [...trail, target] : trail.slice(0, at + 1));
   }
   // The control that turned the page is gone with it, so the new heading takes the focus. A page
@@ -107,9 +105,10 @@ export function AssetSheet({
           ask={copilot.enabled ? ask : undefined}
           from={from}
           id={page.id}
-          key={`${page.kind}:${page.id}`}
+          key={pageKey(page)}
           navigation={navigation}
           open={open}
+          version={page.kind === "metric" ? page.version : undefined}
         />
       </SheetPopup>
     </Sheet>

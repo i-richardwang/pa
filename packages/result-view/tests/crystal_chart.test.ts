@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { CrystalBoxPayload, KernelCell, QuantityKind } from "@pa/kernel/protocol";
 import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/crystal_chart.ts";
 import type { ChartModel } from "../src/components/ViewModels.ts";
+import { define } from "./_reading.ts";
 
 const labelsOf = (chart: ChartModel) => chart.categories.map((c) => c.label);
 
@@ -31,19 +32,13 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
       censored_counts: [],
       suppressed_cell_count: 0,
     },
-    narrative: {
-      title: "职级结构",
-      trust_badge: "certified",
-      caliber: {
-        metrics: [],
-        scope: [],
-        filters: [],
-        time_and_org: "",
-        notices: [],
-        watermarks: [],
-      },
-      effective_dates: {},
-      steps: [],
+    reading: define([]),
+    run_facts: {
+      bound_params: {},
+      clock_points: ["2026-11"],
+      watermarks: [],
+      view_filters: [],
+      gates: [],
     },
     hybrid_unit: {
       id: "workforce_structure_by_level",
@@ -963,7 +958,7 @@ test("治理图层 · 受保护单元格在模型中与缺失分开标记，且�
   );
 });
 
-test("治理图层 · 未满观察窗的时点进入 censored，最新读数落在最后一个已满期时点", () => {
+test("治理图层 · 未满观察期的时点进入 censored，最新读数落在最后一个已满期时点", () => {
   const clocks = ["2026-08", "2026-09", "2026-10", "2026-11"];
   const chart = compileCrystalChart(
     basePayload({

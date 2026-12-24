@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
@@ -202,6 +204,15 @@ export class PublicationManager {
       .sort()
       .reverse();
   }
+  /** The immutable publication directory `current` points to on disk right now, synchronously. */
+  liveTarget(): string | null {
+    try {
+      return realpathSync(join(this.options.dataDir, "current"));
+    } catch {
+      return null;
+    }
+  }
+
   livePackage(): KernelPackage {
     if (!this.current) throw new Error("Kernel publication is not loaded");
     return this.current;

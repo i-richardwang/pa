@@ -168,7 +168,9 @@ export function MetricsTab({
                       />
                     ) : null
                   }
-                  onOpen={() => (picked ? toggle(unit.id) : setPage(mention))}
+                  onOpen={() =>
+                    picked ? toggle(unit.id) : setPage({ ...mention, version: unit.version })
+                  }
                   title={unit.title}
                 >
                   <LongTextCell text={originOf(unit, sources)} />

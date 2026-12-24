@@ -1,9 +1,8 @@
 import {
+  buildDefinition,
   buildExploreGuide,
   diagnostic,
-  formatHybridUnit,
   KernelError,
-  narrateGraph,
   unfold,
   type ViewerContext,
 } from "@pa/kernel";
@@ -15,11 +14,11 @@ import { classifyPinIntent, pinnedStatus } from "../protocol/artifacts.ts";
 import type { BoardSummary, BoardView } from "../protocol/boards.ts";
 import type { BusinessTerm } from "../protocol/terms.ts";
 import type { OfficialViewSummary, WorkspaceUnit } from "../protocol/workspace.ts";
-import { compactComparisonForAgent, compactDiff } from "./agent_format.ts";
+import { compactChanges, compactComparisonForAgent } from "./agent_format.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import {
-  checkMetric,
+  admitMetric,
   filterBySearch,
   requireMetric,
   unknownReference,
@@ -30,6 +29,7 @@ import {
 } from "./discovery.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { discoverInput, orgScopeInput } from "./inputs.ts";
+import { authoredRecipe } from "./metric_reading.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { QueryExecutionService } from "./query_service.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
@@ -59,7 +59,7 @@ export const catalogInput = z
       .strictObject({
         sources: ids.optional(),
         metrics: ids.optional(),
-        unfold: z.boolean().optional(),
+        unfold: z.union([z.boolean(), z.array(z.string().min(1)).min(1)]).optional(),
         views: ids.optional(),
         boards: ids.optional(),
         terms: search,
@@ -344,27 +344,10 @@ export class CatalogService {
     }
     if (i.metrics)
       result.metrics = i.metrics.map((id) => {
-        const u = requireMetric(ctx, id);
-        const check = checkMetric(ctx, u);
-        if (!check.ok && !u.params.some((p) => p.default === undefined))
-          throw new KernelError(check.diagnostics);
-        const formatted = i.unfold
-          ? formatHybridUnit(unfold(u, ctx.registry), { include_assertions: false })
-          : undefined;
-        const { version, status, title, domain, primary_measure, description, params } = u;
-        return {
-          id,
-          version,
-          status,
-          title,
-          domain,
-          primary_measure,
-          description,
-          params,
-          ...(u.lineage && { lineage: u.lineage }),
-          ...(check.ok && { caliber: narrateGraph(check.checked).caliber }),
-          ...(formatted && { steps: formatted.steps, output: formatted.output }),
-        };
+        const { unit, graph } = admitMetric(ctx, requireMetric(ctx, id));
+        const opened = Array.isArray(i.unfold) ? i.unfold : undefined;
+        const recipe = i.unfold ? admitMetric(ctx, unfold(unit, ctx.registry, opened)).unit : unit;
+        return { ...authoredRecipe(ctx, recipe), reading: buildDefinition(graph) };
       });
     if (i.views) {
       const saved = await this.views.describeArtifacts(principal, i.views);
@@ -393,11 +376,12 @@ export class CatalogService {
         publication_version,
         effective_watermarks,
         params,
-        narrative: { caliber, steps },
-        hybrid_unit,
+        reading,
+        run_facts,
+        hybrid_unit: recipe,
         columns,
         comparison,
-        diff,
+        diffs,
       } = await this.cards.getCrystalPayload(principal, i.run_id);
       result.run = {
         run_id,
@@ -410,10 +394,10 @@ export class CatalogService {
         publication_version,
         effective_watermarks,
         params,
-        caliber,
-        steps,
-        hybrid_unit,
-        ...(diff && { diff: compactDiff(diff) }),
+        reading,
+        run_facts,
+        recipe,
+        ...(diffs && { diffs: compactChanges(diffs) }),
         ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
       };
     }
@@ -586,7 +570,10 @@ export class CatalogService {
       health: {
         metrics: metrics.length,
         views: views.length,
-        assertions: [...metrics, ...views].reduce((n, u) => n + (u.assertions?.length ?? 0), 0),
+        assertions: [...metrics, ...views].reduce(
+          (n, u) => n + (u.assertions?.length ?? 0),
+          this.units.certifiedFigureCount(),
+        ),
         quarantined: ctx.quarantined.length,
       },
     };

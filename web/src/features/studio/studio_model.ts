@@ -21,7 +21,7 @@ export type StudioSearch = {
   unit?: string;
   /** Replay a saved artifact under its pins. */
   artifact?: string;
-  /** Run a certified unit and hand it to the agent as the base of a derivation. */
+  /** Run a metric, `id` or `id@version`, and hand it to the agent as the base of a derivation. */
   fork?: string;
   /** Reopen an agent conversation. */
   session?: string;
@@ -54,7 +54,9 @@ export function parseMetricsParam(raw: string | undefined): string[] {
 
 /** What a Studio address asks to be shown; one address names one target. */
 export type StudioTarget =
-  | { kind: "run" | "view" | "unit" | "artifact" | "fork"; id: string }
+  | { kind: "run" | "view" | "unit" | "artifact"; id: string }
+  /** `version`: the one to derive from; the current one without it. */
+  | { kind: "fork"; id: string; version?: string }
   | { kind: "metrics"; ids: string[] };
 
 export function studioTarget(search: StudioSearch): StudioTarget | null {
@@ -64,21 +66,26 @@ export function studioTarget(search: StudioSearch): StudioTarget | null {
   const ids = parseMetricsParam(search.metrics);
   if (ids.length > 0) return { kind: "metrics", ids };
   if (search.unit) return { kind: "unit", id: search.unit };
-  if (search.fork) return { kind: "fork", id: search.fork };
+  if (search.fork) {
+    const [, id = "", version] = /^([^@]*)(?:@(.+))?$/.exec(search.fork) ?? [];
+    return { kind: "fork", id, ...(version && { version }) };
+  }
   return null;
 }
 
-/** Identity of a target: Studio never launches the address it is already showing. */
-export function targetKey(target: StudioTarget): string {
-  return `${target.kind}:${target.kind === "metrics" ? target.ids.join(",") : target.id}`;
+/** What an address names its target by, under the key of the target's kind. */
+function addressed(target: StudioTarget): string {
+  if (target.kind === "metrics") return target.ids.join(",");
+  if (target.kind !== "fork" || !target.version) return target.id;
+  return `${target.id}@${target.version}`;
 }
+
+/** Identity of a target: Studio never launches the address it is already showing. */
+export const targetKey = (target: StudioTarget): string => `${target.kind}:${addressed(target)}`;
 
 /** The address of a target; the open conversation stays in it. */
 export function targetSearch(target: StudioTarget, session: string | undefined): StudioSearch {
-  const kept = session ? { session } : {};
-  return target.kind === "metrics"
-    ? { ...kept, metrics: target.ids.join(",") }
-    : { ...kept, [target.kind]: target.id };
+  return { ...(session && { session }), [target.kind]: addressed(target) };
 }
 
 /**
@@ -116,8 +123,15 @@ export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | nu
         kind: "query",
         input: { metrics: target.ids.map((unit_id) => ({ unit_id })), ...narrowed },
       };
-    default:
+    case "unit":
       return { kind: "query", input: { metrics: [target.id], ...narrowed } };
+    case "fork": {
+      const { id: unit_id, version } = target;
+      return {
+        kind: "query",
+        input: { metrics: [{ unit_id, ...(version && { version }) }], ...narrowed },
+      };
+    }
   }
 }
 
@@ -174,16 +188,28 @@ export function followupEdit(followup: CardFollowup) {
   }
 }
 
-/** Whether a card may be offered for certification: an unnamed recipe is saved, and so named, first. */
-export const certifiable = ({ trust_badge, view_spec }: CrystalBoxPayload): boolean =>
-  trust_badge !== "certified" && !view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id));
+/**
+ * Whether a card shows one metric as it is defined, which is what can be published: a filter or a
+ * second metric belongs to the view, and an unnamed recipe is saved, and so named, first.
+ */
+export function certifiable({ trust_badge, view_spec }: CrystalBoxPayload): boolean {
+  const [metric, ...others] = view_spec.metrics;
+  return (
+    trust_badge !== "certified" &&
+    !!metric &&
+    others.length === 0 &&
+    !view_spec.filters?.length &&
+    !isSyntheticMetricId(metric.unit_id)
+  );
+}
 
-export function crystallizeAssistPrompt(payload: CrystalBoxPayload): string {
+export function certifyAssistPrompt(payload: CrystalBoxPayload): string {
   return [
-    `请帮我把当前分析「${payload.title}」存为官方指标：`,
-    "1. 建议规范的英文 snake_case 标识、主度量列（primary_measure）、所属业务域（domain）与清晰的中文口径说明；",
-    "2. 检查步骤中是否有适合提升为可调参数（lift_params）的字面量；",
-    "3. 给出 1–2 条回归断言建议，待我确认后再调用 certify_metric 认证。",
+    `请帮我把当前分析「${payload.title}」发布为官方指标，计算方法保持不变：`,
+    "1. 建议英文 snake_case 的业务标识（id）、所属业务域（domain）、名称（title）与清晰的中文口径说明（description）；",
+    "2. 如果口径里有应当可调的取值，请先告诉我，由我在探索中修订指标后再发布；",
+    "3. 列出值得与外部来源核对的数值，由我提供核实过的结果；没有也可以，发布时会自动留下当前结果的快照；",
+    "4. 待我确认后再调用 certify_metric。",
   ].join("\n");
 }
 

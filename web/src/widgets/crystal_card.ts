@@ -264,7 +264,7 @@ export function createCrystalCard(
 
   /**
    * The card's host inside an MCP client. Real-name drilldown belongs to the web console alone, so
-   * this host lends none of `drilldown`, `saveView`, `pinToBoard` or `crystallize`; and it lends
+   * this host lends none of `drilldown`, `saveView`, `pinToBoard` or `certify`; and it lends
    * nothing the server would refuse a card that came without its token.
    */
   function host(state: CrystalWidgetState): CardHost {

@@ -9,6 +9,7 @@ import type {
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import type { ProposalEffect, WriteChange } from "../protocol/agent.ts";
 import {
   describeDiagnosticsFailure,
   describeKernelError,
@@ -33,19 +34,22 @@ import {
   formatAttributionForAgent,
   formatQueryForAgent,
 } from "./agent_format.ts";
-import { boardInput, manageBoard } from "./board_actions.ts";
+import { boardInput, boardWrite } from "./board_actions.ts";
 import { SUPPRESSED_MARK } from "./card_actions.ts";
 import { EXPORT_TICKET_TTL_MS, type ExportTicketStore } from "./export_tickets.ts";
 import {
-  previewBoard,
-  previewCertification,
-  previewDefinition,
-  previewView,
-  type WritePreview,
-} from "./write_previews.ts";
+  commitWrite,
+  type Plan,
+  requireDigest,
+  reword,
+  store,
+  WRITE_CONTROLS,
+  type WriteControls,
+  type WriteRequest,
+} from "./write_plan.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "需要字段、配方、视图、看板或运行步骤时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势与展示卡片。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -63,9 +67,18 @@ export interface KernelToolAnnotations {
   openWorldHint: boolean;
 }
 
-/** A write described for approval, or why it would be refused. */
+/** A write planned in full and not carried out, or why it would be refused. */
 export type KernelToolProposal =
-  | ({ ok: true } & WritePreview)
+  | {
+      ok: true;
+      change: WriteChange;
+      /** The request to plan it from again. It may name what a later reader must not see. */
+      input: Record<string, unknown>;
+      /** This very write in other words, where `change` lists them as editable; plans nothing. */
+      reword(overrides: Readonly<Record<string, unknown>>): KernelToolProposal;
+      /** Carries this very write out, as a call of its own with its own `envelope`. */
+      commit(envelope?: ExecutionEnvelope): Promise<KernelToolOutcome>;
+    }
   | { ok: false; error: DescribedKernelError };
 
 /**
@@ -115,10 +128,10 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
     envelope?: ExecutionEnvelope,
   ): Promise<KernelToolOutcome>;
   /**
-   * Describes what `execute` would do with `input` and changes nothing. Fails with the same
-   * steering errors, and only a failure leaves an audit entry.
+   * Plans what `execute` would do with `input` and changes nothing; only tools that write have it.
+   * Fails with the same steering errors, and only a failure leaves an audit entry.
    */
-  propose(
+  propose?(
     principal: Principal,
     input: unknown,
     envelope?: ExecutionEnvelope,
@@ -210,7 +223,7 @@ function annotationsFromEffects(effects: readonly KernelToolEffect[]): KernelToo
     openWorldHint: false,
   };
 }
-const archiving = ({ action }: { action?: string }): KernelToolEffect =>
+const archiving = ({ action }: { action?: string }): ProposalEffect =>
   action === "archive" ? "destructive" : "mutate";
 
 const cardSummary = (card: { run_id: string; title: string; trust_badge: string }) =>
@@ -226,62 +239,164 @@ const diagnosed = (diagnostics: KernelDiagnostic[]): KernelToolOutcome => ({
   error: describeDiagnosticsFailure(diagnostics),
 });
 
+type ToolDefinition<I extends z.ZodObject> = Omit<
+  KernelTool<I>,
+  "annotations" | "effects" | "classifyEffect" | "execute" | "propose"
+>;
+
 /** Defines tools over `kernel`; every call of one leaves an audit entry, a refused one included. */
 function toolDefiner(kernel: KernelService) {
-  return function defineTool<I extends z.ZodObject>(
-    tool: Omit<KernelTool<I>, "annotations" | "classifyEffect" | "execute" | "propose"> & {
-      /** Tells the calls of a tool with several effects apart. */
-      effectOf?: (input: z.infer<I>) => KernelToolEffect;
-      /** Describes a call that writes; a tool that only reads has none. */
-      preview?: (principal: Principal, input: z.infer<I>) => Promise<WritePreview>;
-      run: (
-        principal: Principal,
-        input: z.infer<I>,
-        envelope: ExecutionEnvelope,
-      ) => Promise<KernelToolOutcome>;
-    },
-  ): KernelTool {
-    const { run, effectOf, preview, ...definition } = tool;
-    const { effects, inputSchema } = definition;
-    const gravest = EFFECTS.findLast((e) => effects.includes(e))!;
+  /** Runs `work`; a failure becomes a steering error, a cancellation throws. */
+  const attempt = async <R>(
+    envelope: ExecutionEnvelope,
+    work: () => Promise<R>,
+  ): Promise<R | { ok: false; error: DescribedKernelError }> => {
+    try {
+      envelope.signal?.throwIfAborted();
+      return await work();
+    } catch (error) {
+      if (envelope.signal?.aborted) throw error;
+      return { ok: false, error: describeKernelError(error) };
+    }
+  };
+
+  function defineTool<I extends z.ZodObject>({
+    run,
+    ...definition
+  }: ToolDefinition<I> & {
+    run: (
+      principal: Principal,
+      input: z.infer<I>,
+      envelope: ExecutionEnvelope,
+    ) => Promise<KernelToolOutcome>;
+  }): KernelTool {
     return {
       ...definition,
+      effects: ["read"],
+      annotations: annotationsFromEffects(["read"]),
+      classifyEffect: () => "read",
+      execute: (principal, input, envelope = {}) =>
+        auditTool(kernel, principal, envelope, definition.name, () =>
+          attempt(envelope, () =>
+            run(principal, definition.inputSchema.parse(input) as z.infer<I>, envelope),
+          ),
+        ),
+    };
+  }
+
+  /**
+   * A tool whose calls write. One plan stands behind all three ways to use it: a dry run and a
+   * proposal show its change, and a call carries it out.
+   */
+  function defineWriteTool<I extends z.ZodObject, T>({
+    writes,
+    effectOf = () => writes[0],
+    write,
+    reply,
+    outputSchema,
+    ...tool
+  }: Omit<ToolDefinition<I>, "outputSchema"> & {
+    outputSchema: z.ZodObject;
+    /** Every effect a call that is carried out may have, the usual one first. */
+    writes: readonly [ProposalEffect, ...ProposalEffect[]];
+    /** Tells the calls of a tool with several effects apart. */
+    effectOf?: (input: z.infer<I>) => ProposalEffect;
+    write: (principal: Principal, input: z.infer<I>) => WriteRequest<T>;
+    reply: (value: T) => Record<string, unknown>;
+  }): KernelTool {
+    const inputSchema = tool.inputSchema.safeExtend(WRITE_CONTROLS);
+    const effects = ["read", ...writes] as const;
+    const asked = (principal: Principal, raw: unknown) => {
+      const { dry_run, expect_digest, ...input } = inputSchema.parse(raw) as WriteControls &
+        z.infer<I>;
+      return { dry_run, expect_digest, request: write(principal, input as unknown as z.infer<I>) };
+    };
+    const review = async (
+      { plan }: WriteRequest<T>,
+      expected: string | undefined,
+      envelope: ExecutionEnvelope,
+    ) => {
+      const planned = await plan(envelope);
+      requireDigest(planned, expected);
+      return planned;
+    };
+    const proposal = (
+      principal: Principal,
+      entry: WriteRequest<T>["entry"],
+      plan: Plan<T>,
+      input: Record<string, unknown>,
+    ): KernelToolProposal => ({
+      ok: true,
+      change: plan.change,
+      input,
+      reword: (overrides) => {
+        try {
+          const reworded = reword(plan, overrides);
+          const words = Object.keys(overrides).map((field) => [
+            field,
+            reworded.wording[field as keyof typeof reworded.wording] ?? "",
+          ]);
+          const request = { ...input, ...Object.fromEntries(words) };
+          return proposal(principal, entry, reworded, request);
+        } catch (error) {
+          return { ok: false, error: describeKernelError(error) };
+        }
+      },
+      commit: (envelope = {}) =>
+        auditTool(kernel, principal, envelope, tool.name, () =>
+          attempt(envelope, async () =>
+            replied(
+              reply(
+                await kernel.audit.audited(principal, envelope, entry, () =>
+                  store(plan, kernel.work),
+                ),
+              ),
+            ),
+          ),
+        ),
+    });
+    return {
+      ...tool,
+      inputSchema,
+      outputSchema: outputSchema.partial().extend({
+        dry_run: z.literal(true).optional(),
+        change: jsonObject.optional(),
+      }),
+      effects,
       annotations: annotationsFromEffects(effects),
       classifyEffect: (input) => {
-        if (!effectOf) return gravest;
         const parsed = inputSchema.safeParse(input);
-        return parsed.success ? effectOf(parsed.data as z.infer<I>) : gravest;
+        if (!parsed.success) return EFFECTS.findLast((e) => writes.some((w) => w === e))!;
+        return (parsed.data as WriteControls).dry_run
+          ? "read"
+          : effectOf(parsed.data as z.infer<I>);
       },
       execute: (principal, input, envelope = {}) =>
-        auditTool(kernel, principal, envelope, definition.name, async () => {
-          try {
-            envelope.signal?.throwIfAborted();
-            const parsed = inputSchema.parse(input) as z.infer<I>;
-            return await run(principal, parsed, envelope);
-          } catch (error) {
-            if (envelope.signal?.aborted) throw error;
-            return { ok: false, error: describeKernelError(error) };
-          }
-        }),
+        auditTool(kernel, principal, envelope, tool.name, () =>
+          attempt(envelope, async () => {
+            const { dry_run, expect_digest, request } = asked(principal, input);
+            return replied(
+              dry_run
+                ? { dry_run: true, change: (await review(request, expect_digest, envelope)).change }
+                : reply(await commitWrite(kernel, principal, envelope, request, expect_digest)),
+            );
+          }),
+        ),
       propose: async (principal, input, envelope = {}) => {
-        let proposal: KernelToolProposal;
-        try {
-          envelope.signal?.throwIfAborted();
-          const parsed = inputSchema.parse(input) as z.infer<I>;
-          const described = preview && (await preview(principal, parsed));
-          proposal = { ok: true, ...(described ?? { title: definition.title, details: [] }) };
-        } catch (error) {
-          if (envelope.signal?.aborted) throw error;
-          proposal = { ok: false, error: describeKernelError(error) };
-        }
-        if (!proposal.ok) {
-          const refused = proposal;
-          await auditTool(kernel, principal, envelope, definition.name, async () => refused);
-        }
-        return proposal;
+        const planned = await attempt(envelope, async () => {
+          const { expect_digest, request } = asked(principal, input);
+          const { dry_run: _, expect_digest: __, ...kept } = input as Record<string, unknown>;
+          const plan = await review(request, expect_digest, envelope);
+          return proposal(principal, request.entry, plan, kept);
+        });
+        if (!planned.ok)
+          await auditTool(kernel, principal, envelope, tool.name, async () => planned);
+        return planned;
       },
     };
-  };
+  }
+
+  return { defineTool, defineWriteTool };
 }
 
 /** Records a tool call that crossed no audit boundary of its own, such as a refused one. */
@@ -344,15 +459,14 @@ export interface SurfaceDeps {
 }
 export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
   const { kernel: service, boards, exports } = deps;
-  const defineTool = toolDefiner(service);
+  const { defineTool, defineWriteTool } = toolDefiner(service);
   const modelTools: KernelTool[] = [
     defineTool({
       name: "catalog",
       title: "浏览目录",
       description:
-        "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 配 unfold 展开配方，run_id 查看专家步骤，include_guide 获取语法。",
+        "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 返回口径与作者配方，run_id 返回该次运行的口径与依据，include_guide 获取语法。",
       visibility: "model",
-      effects: ["read"],
       inputSchema: catalogInput,
       outputSchema: z.looseObject({}),
       run: async (p, input) => {
@@ -373,7 +487,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       title: "查找组织与筛选值",
       description: "在账号授权范围内查找组织、部门和合法筛选值，可用 search 过滤。",
       visibility: "model",
-      effects: ["read"],
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
       run: async (p, input, envelope) => {
@@ -381,20 +494,17 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
         return { ...replied(found), matched };
       },
     }),
-    defineTool({
+    defineWriteTool({
       name: "define_metric",
       title: "定义个人指标",
       description:
         "静态编译 Strict-Op Hybrid steps 并发布个人草稿。based_on 指定官方父指标以生成派生及差异。传已有个人 metric_id 可新增版本。",
       visibility: "model",
-      effects: ["mutate"],
+      writes: ["mutate"],
       inputSchema: defineInput,
       outputSchema: z.looseObject({ metric_id: z.string(), version: z.string() }),
-      preview: (p, input) => previewDefinition(service, p, input),
-      run: async (p, input, envelope) => {
-        const result = await service.metrics.defineMetric(p, input, envelope);
-        return result.ok ? replied(result) : diagnosed(result.diagnostics);
-      },
+      write: (p, input) => service.metrics.definition(p, input),
+      reply: (metric) => metric,
     }),
     defineTool({
       name: "query",
@@ -402,7 +512,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
       visibility: "model",
-      effects: ["read"],
       inputSchema: queryInput,
       outputSchema: queryOutput,
       card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在查询", invoked: "查询完成" },
@@ -435,7 +544,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             description:
               "为指定 run_id 的完整聚合结果签发一次性 CSV 下载链接（10 分钟内有效，下载一次即作废）。仅当你具备本地命令或脚本执行环境需落盘分析时调用；无本地执行环境时，请引导用户通过结果卡片或控制台导出。",
             visibility: "model",
-            effects: ["read"],
             inputSchema: runIdArgs,
             outputSchema: exportOutput,
             run: async (p, { run_id }, envelope) => {
@@ -491,7 +599,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "把单时点卡片的总量按维度拆成构成，对比卡片则拆解两侧差值，返回各维度的贡献、分异或集中度与守恒方式。每个维度各自拆解同一总量，不可相加。",
       visibility: "model",
-      effects: ["read"],
       inputSchema: explainInput,
       outputSchema: explainOutput,
       card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在拆解", invoked: "拆解完成" },
@@ -510,57 +617,48 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
         };
       },
     }),
-    defineTool({
+    defineWriteTool({
       name: "save_view",
       title: "保存或归档视图",
       description:
         "按 run_id 保存，临时配方随之登记为个人指标。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
       visibility: "model",
-      effects: ["mutate", "destructive"],
+      writes: ["mutate", "destructive"],
       effectOf: archiving,
       inputSchema: saveViewInput,
       outputSchema: z.looseObject({ view_id: z.string() }),
-      preview: (p, input) => previewView(service, p, input),
-      run: async (p, input, envelope) => {
-        const view = await service.views.saveViewByIntent(p, input, envelope);
-        return replied({ view_id: view.id, view });
-      },
+      write: (p, input) => service.views.byIntent(p, input),
+      reply: (view) => ({ view_id: view.id, view }),
     }),
     ...(boards
       ? [
-          defineTool({
+          defineWriteTool({
             name: "board",
             title: "编排看板",
             description:
               "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 自动保存，也可填 view_id 或 markdown，按 width 自动排版。",
             visibility: "model",
-            effects: ["mutate", "destructive"],
+            writes: ["mutate", "destructive"],
             effectOf: archiving,
             inputSchema: boardInput,
             outputSchema: z.looseObject({ board_id: z.string() }),
-            preview: (p, input) => previewBoard(service, p, boards, input),
-            run: async (p, input, envelope) => {
-              const board = await manageBoard(service, p, boards, input, envelope);
-              return replied({ board_id: board.id, board });
-            },
+            write: (p, input) => boardWrite(service, p, boards, input),
+            reply: (board) => ({ board_id: board.id, board }),
           }),
         ]
       : []),
-    defineTool({
+    defineWriteTool({
       name: "certify_metric",
-      title: "存为官方指标",
+      title: "发布为官方指标",
       description:
-        "将个人 metric_id 提升为不可变官方版本。指定 primary_measure 并通过实测回归断言，多行断言须用 row_where。时钟支持 latest、年月、日期、月份区间、时点数组或 ClockSpec，不接受 last_N_*。",
+        "把个人指标原样盖章为不可变官方版本，不改计算方法。checks 填外部已核对的数值，多行结果须用 row_where 指明一行，时钟不接受 last_N_*。",
       visibility: "model",
       adminOnly: true,
-      effects: ["mutate"],
+      writes: ["mutate"],
       inputSchema: certifyInput,
       outputSchema: z.looseObject({ unit_id: z.string() }),
-      preview: (p, input) => previewCertification(service, p, input),
-      run: async (p, input, envelope) => {
-        const result = await service.metrics.certifyMetric(p, input, envelope);
-        return result.ok ? replied(result) : diagnosed(result.diagnostics);
-      },
+      write: (p, input) => service.metrics.certification(p, input),
+      reply: (certified) => certified,
     }),
   ];
   const appTools: KernelTool[] = [
@@ -570,7 +668,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "按卡片原 run_id 覆盖观察时钟、参数、指标、分组、筛选、排序、条数、组织范围或对照后重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
-      effects: ["read"],
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input, envelope) => {
@@ -595,7 +692,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "按卡片 run_id 及其组织范围列出一个筛选维度的候选取值，受敏感域、强匿名安全切片与最小样本量保护。",
       visibility: "app",
-      effects: ["read"],
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,
       run: async (principal, input, envelope) => {
@@ -617,7 +713,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       title: "对比官方指标",
       description: "以派生结果的观察时钟与共有参数重跑其官方指标，返回并排结果与数值差异。",
       visibility: "app",
-      effects: ["read"],
       inputSchema: runIdArgs,
       outputSchema: baselineSummary,
       run: async (principal, input, envelope) => {
@@ -641,7 +736,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       title: "拆解卡片总量",
       description: "按可用维度拆解卡片某个指标列的总量，或对比卡片的差值，返回完整归因结果。",
       visibility: "app",
-      effects: ["read"],
       inputSchema: explainInput.pick({ run_id: true, measure: true }),
       outputSchema: attributionSummary,
       run: async (principal, input, envelope) => {
@@ -663,7 +757,6 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       title: "导出 CSV",
       description: "导出卡片的聚合结果；被最小样本量隐藏的单元格导出为“—”。",
       visibility: "app",
-      effects: ["read"],
       inputSchema: runIdArgs,
       outputSchema: csvSummary,
       run: async (principal, input, envelope) => {

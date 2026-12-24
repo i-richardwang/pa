@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { type AnalysisUnit, KernelError, UnitRegistry } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
+import type { CertificationRecordView } from "../protocol/workspace.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { kernelErrors } from "./errors.ts";
@@ -149,19 +150,21 @@ export class UnitRepository {
     return Number(row.n);
   }
 
-  personalIdentity(owner: string, baseUnits: readonly AnalysisUnit[], hint?: string) {
-    if (hint) {
-      const own = this.db
-        .prepare("SELECT version FROM kernel_unit WHERE owner_id=? AND id=? AND space='personal'")
-        .all(owner, hint) as Row[];
-      if (own.length) {
-        const highest = own.reduce((max, row) => {
-          const value = String(row.version);
-          return /^\d+$/.test(value) && BigInt(value) > max ? BigInt(value) : max;
-        }, 0n);
-        return { id: hint, version: String(highest + 1n) };
-      }
-    }
+  /** The version a revision of the owner's metric `id` takes; undefined when they have none by it. */
+  nextVersion(owner: string, id: string): string | undefined {
+    const own = this.db
+      .prepare("SELECT version FROM kernel_unit WHERE owner_id=? AND id=? AND space='personal'")
+      .all(owner, id) as Row[];
+    if (!own.length) return undefined;
+    const highest = own.reduce((max, row) => {
+      const value = String(row.version);
+      return /^\d+$/.test(value) && BigInt(value) > max ? BigInt(value) : max;
+    }, 0n);
+    return String(highest + 1n);
+  }
+
+  /** An id no unit has, for a new personal metric; it starts with `hint` when there is one. */
+  newPersonalId(baseUnits: readonly AnalysisUnit[], hint?: string): string {
     const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
     let id: string;
     do {
@@ -169,7 +172,7 @@ export class UnitRepository {
         ? `${hint}_${randomBytes(3).toString("hex")}`
         : `m_${randomBytes(4).toString("hex")}`;
     } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
-    return { id, version: FIRST_VERSION };
+    return id;
   }
 
   /** Registers an immutable unit version; a unit id keeps the space of its first version. */
@@ -178,11 +181,74 @@ export class UnitRepository {
     this.invalidate();
   }
 
-  private insertUnit(
-    ownerId: string,
+  /** Registers an official version together with the evidence it was certified on. */
+  registerCertified(
+    certifiedBy: string,
     unit: AnalysisUnit,
     baseUnits: readonly AnalysisUnit[],
+    record: Pick<
+      CertificationRecordView,
+      "logic_digest" | "publication_version" | "org_scope" | "evidence"
+    >,
   ): void {
+    this.work.atomic(() => {
+      this.insertUnit(certifiedBy, unit, baseUnits);
+      this.db
+        .prepare(
+          "INSERT INTO kernel_certification(unit_id, unit_version, logic_digest, certified_by, certified_at, publication_version, org_scope_json, evidence_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          unit.id,
+          unit.version,
+          record.logic_digest,
+          certifiedBy,
+          this.now().toISOString(),
+          record.publication_version,
+          JSON.stringify(record.org_scope),
+          JSON.stringify(record.evidence),
+        );
+    });
+    this.invalidate();
+  }
+
+  certificationOf(id: string, version: string): CertificationRecordView | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM kernel_certification WHERE unit_id = ? AND unit_version = ?")
+      .get(id, version) as Row | undefined | null;
+    if (!row) return undefined;
+    return {
+      unit_id: String(row.unit_id),
+      unit_version: String(row.unit_version),
+      logic_digest: String(row.logic_digest),
+      certified_by: String(row.certified_by),
+      certified_at: String(row.certified_at),
+      publication_version: String(row.publication_version),
+      org_scope: JSON.parse(String(row.org_scope_json)),
+      evidence: JSON.parse(String(row.evidence_json)),
+    };
+  }
+
+  /** How many figures the certifications on record rest on. */
+  certifiedFigureCount(): number {
+    const row = this.db
+      .prepare(
+        "SELECT coalesce(sum(json_array_length(evidence_json)), 0) AS n FROM kernel_certification",
+      )
+      .get() as Row;
+    return Number(row.n);
+  }
+
+  /** Whether an official version was certified in the console, not released with the package. */
+  isCertified(id: string, version: string): boolean {
+    return exists(
+      this.db
+        .prepare("SELECT 1 FROM kernel_unit WHERE id = ? AND version = ? AND space = 'certified'")
+        .get(id, version),
+    );
+  }
+
+  /** Refuses an id that belongs to another space and a version that is already on record. */
+  requireFree(unit: AnalysisUnit, baseUnits: readonly AnalysisUnit[]): void {
     const spaces = new Set([
       ...baseUnits.filter((u) => u.id === unit.id).map((u) => u.space),
       ...(
@@ -200,8 +266,16 @@ export class UnitRepository {
       );
     if (taken)
       throw kernelErrors.conflict(
-        `单元「${unit.id}」的版本 ${unit.version} 已存在，已登记版本不可变`,
+        `单元「${unit.id}」的版本 ${unit.version} 已存在，已登记版本不可变，请换一个更大的版本号`,
       );
+  }
+
+  private insertUnit(
+    ownerId: string,
+    unit: AnalysisUnit,
+    baseUnits: readonly AnalysisUnit[],
+  ): void {
+    this.requireFree(unit, baseUnits);
     this.db
       .prepare(
         "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, description, parent_id, parent_version, unit_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

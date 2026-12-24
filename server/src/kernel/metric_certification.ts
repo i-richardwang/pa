@@ -1,0 +1,203 @@
+import type { DuckDBInstance } from "@duckdb/node-api";
+import {
+  type AnalysisUnit,
+  type ClockSpec,
+  diagnostic,
+  executeUnit,
+  type ExecutionResult,
+  KernelError,
+  type OrgScope,
+  resolveUnitClock,
+  type Scalar,
+  typeCheck,
+  verifyFigures,
+} from "@pa/kernel";
+import type { z } from "zod";
+import type { CertificationEvidence, FigureSpec } from "../protocol/workspace.ts";
+import type { certifyInput } from "./inputs.ts";
+import { frozenClock, resolveFixedClock } from "./query.ts";
+import type { RequestContext } from "./request_context.ts";
+import { WHOLE_GRANT } from "./viewer_adapter.ts";
+
+type SubmittedCheck = z.output<typeof certifyInput>["checks"][number];
+type Attested = Extract<CertificationEvidence, { basis: "attested" }>;
+type Snapshot = Extract<CertificationEvidence, { basis: "snapshot" }>;
+
+/** An official unit about to be certified, and where its figures are computed. */
+interface Candidate {
+  ctx: RequestContext;
+  unit: AnalysisUnit;
+  /** The part of the organization its certifier reads, which every figure stands for. */
+  org_scope: OrgScope;
+  instance: DuckDBInstance;
+  signal: AbortSignal;
+}
+
+const frameOf = ({ ctx, unit, instance, signal }: Candidate) => ({
+  signal,
+  instance,
+  unit,
+  catalog: ctx.pkg.catalog,
+  policy: ctx.policy,
+  registry: ctx.registry,
+  viewer: ctx.analysisFor(WHOLE_GRANT),
+  manifest: ctx.pkg.manifest,
+  require_aggregated: true,
+});
+
+/**
+ * What `candidate` is certified on: every figure submitted, each held to the data, and one of its
+ * own latest result, computed here and never taken from the request. A latest result that is empty
+ * or protected shows no such figure, and then the submitted ones stand alone; without any there is
+ * nothing to certify on.
+ */
+export async function gatherEvidence(
+  candidate: Candidate,
+  submitted: readonly SubmittedCheck[],
+): Promise<CertificationEvidence[]> {
+  const attested = submitted.map((check, i) => attest(candidate, check, `checks.${i}`));
+  await verify(candidate, attested);
+  const snapshot = await snapshotOf(candidate, attested[0]?.figure.params);
+  if (snapshot) return [...attested, snapshot];
+  if (!attested.length)
+    throw new KernelError([
+      diagnostic(
+        "LIFECYCLE_INVALID",
+        "checks",
+        "最新结果为空或受最小样本量保护，没有可留底的数值",
+        "请在 checks 中提供至少一项已核对的数值",
+      ),
+    ]);
+  return attested;
+}
+
+/**
+ * Digits a double keeps however its additions were ordered. A snapshot is computed again whenever
+ * the certification is planned, and only a figure that moved makes it another certification.
+ */
+const STABLE_DIGITS = 12;
+export const settledEvidence = (evidence: CertificationEvidence): CertificationEvidence =>
+  evidence.basis === "snapshot"
+    ? { ...evidence, value: Number(evidence.value.toPrecision(STABLE_DIGITS)) }
+    : evidence;
+
+/** A submitted check as it goes on record: at fixed points, with every parameter it ran under. */
+function attest(candidate: Candidate, check: SubmittedCheck, at: string): Attested {
+  const { row_where, column, expect, decimals } = check;
+  try {
+    const clock = fixedClock(candidate, resolveFixedClock(check.clock));
+    const bound = typeCheck({ ...frameOf(candidate), clock, params: check.params });
+    if (!bound.ok) throw new KernelError(bound.diagnostics);
+    const { params } = bound.checked;
+    const { org_scope } = candidate;
+    const figure = { clock, params, ...(row_where && { row_where }), column, org_scope };
+    return { basis: "attested", figure, expect, decimals };
+  } catch (error) {
+    if (!(error instanceof KernelError)) throw error;
+    throw new KernelError(error.diagnostics.map((d) => ({ ...d, node_id: at })));
+  }
+}
+
+/** A check never moves with the data: `latest` stands for the points it means today. */
+function fixedClock({ ctx, unit }: Candidate, clock: ClockSpec): ClockSpec {
+  const points = resolveUnitClock(unit, ctx.registry, ctx.pkg.manifest, clock);
+  return frozenClock(
+    clock,
+    points.map((p) => p.label),
+  );
+}
+
+async function verify(candidate: Candidate, attested: readonly Attested[]) {
+  const verified = await verifyFigures(
+    frameOf(candidate),
+    attested.map(({ figure: { org_scope: _, ...figure }, expect, decimals }) => ({
+      ...figure,
+      expect,
+      decimals,
+    })),
+  );
+  if (!verified.ok) throw new KernelError(verified.diagnostics);
+  const failed = verified.outcomes.flatMap(({ passed, expected, actual, detail }, i) => {
+    if (passed) return [];
+    const item = `第 ${i + 1} 项核对`;
+    return [
+      diagnostic(
+        "LIFECYCLE_INVALID",
+        `checks.${i}`,
+        detail
+          ? `${item}无法进行：${detail}`
+          : `${item}没有对上：期望 ${expected}，${foundInstead(actual)}`,
+        "核对计算方法或期望值后再试",
+      ),
+    ];
+  });
+  if (failed.length) throw new KernelError(failed);
+}
+
+function foundInstead(actual: Scalar | undefined): string {
+  if (actual === undefined) return "实际没有对应的行";
+  return actual === null ? "实际为空或受最小样本量保护" : `实际为 ${String(actual)}`;
+}
+
+/**
+ * The overall figure of the latest result, or its first one where it cannot go ungrouped. A
+ * parameter without a default takes the value the first submitted check gave it.
+ */
+async function snapshotOf(
+  candidate: Candidate,
+  given: Record<string, unknown> | undefined,
+): Promise<Snapshot | undefined> {
+  const { unit, org_scope } = candidate;
+  const params: Record<string, unknown> = {};
+  for (const p of unit.params) {
+    if (p.type === "dimensions") params[p.name] = [];
+    else if (p.default === undefined && given) params[p.name] = given[p.name];
+    else if (p.default === undefined)
+      throw new KernelError([
+        diagnostic(
+          "LIFECYCLE_INVALID",
+          "checks",
+          `参数「${p.title ?? p.name}」没有默认值，无法计算留底数值`,
+          "请在 checks 中提供至少一项写明该参数取值的已核对数值",
+        ),
+      ]);
+  }
+  const run = await executeUnit({ ...frameOf(candidate), clock: { kind: "latest" }, params });
+  if (!run.ok) throw new KernelError(run.diagnostics);
+  const { checked, meta } = run.result;
+  const found = firstFigure(run.result, unit.primary_measure);
+  if (!found) return undefined;
+  const clock = frozenClock({ kind: "latest" }, meta.clock_points);
+  const { value, ...cell } = found;
+  return {
+    basis: "snapshot",
+    figure: { clock, params: checked.params, ...cell, org_scope },
+    value,
+  };
+}
+
+/** The first figure anyone may read, the primary measure's before any other. */
+function firstFigure(
+  { columns, rows }: ExecutionResult,
+  primary: string | undefined,
+): (Pick<FigureSpec, "row_where" | "column"> & { value: number }) | undefined {
+  const measures = columns
+    .filter((c) => c.role === "measure")
+    .toSorted((a, b) => Number(b.key === primary) - Number(a.key === primary));
+  const dimensions = columns.filter((c) => c.role === "dimension");
+  for (const { key } of measures)
+    for (const row of rows) {
+      const cell = row[key];
+      if (cell?.suppressed || typeof cell?.value !== "number" || !Number.isFinite(cell.value))
+        continue;
+      if (dimensions.some((d) => row[d.key]?.suppressed)) continue;
+      return {
+        ...(dimensions.length > 0 && {
+          row_where: Object.fromEntries(dimensions.map((d) => [d.key, row[d.key]?.value ?? null])),
+        }),
+        column: key,
+        value: cell.value,
+      };
+    }
+  return undefined;
+}

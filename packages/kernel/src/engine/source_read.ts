@@ -17,14 +17,16 @@ import { sourcePolicyIssues, type ColumnPolicy, type SourcePolicy } from "./poli
 import {
   classifyTimeExpr,
   evalTimeExpr,
+  isPeriodEdge,
   namesDay,
+  periodEdge,
   periodStart,
   timeExprParams,
   watermarkDate,
   type TimeBinding,
 } from "./temporal.ts";
 import { pointToStartDate } from "../protocol/clock.ts";
-import { isValidIsoDate } from "../protocol/schema_primitives.ts";
+import { canonical, isValidIsoDate } from "../protocol/schema_primitives.ts";
 import type { ScopedOrgScope } from "../protocol/org.ts";
 import type { RlsPlan, ScanPlan } from "./check_context.ts";
 import {
@@ -57,8 +59,35 @@ export function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeB
       return period(from) !== period(evalTimeExpr(binding.to, at, "end"));
     });
   } catch {
-    return true;
+    return !staysInOnePeriod(ctx, binding, source.time_grain);
   }
+}
+
+/** Calendar periods that lie whole within every later one; a week crosses months, a day nothing. */
+const NESTED: readonly string[] = ["month", "quarter", "year"];
+const nests = (inner: string, outer: string) =>
+  inner === "date" ||
+  inner === outer ||
+  (NESTED.includes(inner) && NESTED.indexOf(inner) <= NESTED.indexOf(outer));
+
+/** Whether a span lies within one period of `grain` whatever value its open parameter takes. */
+function staysInOnePeriod(
+  ctx: Ctx,
+  { from, to }: Extract<TimeBinding, { mode: "during" }>,
+  grain: string,
+): boolean {
+  if (isPeriodEdge(from) && isPeriodEdge(to)) {
+    const [opens, closes] = [periodEdge(from.kind), periodEdge(to.kind)];
+    return (
+      opens.edge === "start" &&
+      closes.edge === "end" &&
+      opens.grain === closes.grain &&
+      canonical(from.of) === canonical(to.of) &&
+      nests(opens.grain, grain)
+    );
+  }
+  if (from.kind !== "param_ref" || canonical(from) !== canonical(to)) return false;
+  return nests(ctx.defs.get(from.param)?.type ?? "", grain);
 }
 
 /**

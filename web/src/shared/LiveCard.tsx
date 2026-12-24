@@ -32,7 +32,7 @@ export function LiveCard({
   onAskAgent,
   onSaveView,
   onPinToBoard,
-  onCrystallize,
+  onCertify,
   variant = "default",
   controls,
   tools,
@@ -47,7 +47,7 @@ export function LiveCard({
   onAskAgent?: (handoff: CrystalAgentHandoff) => void;
   onSaveView?: () => void;
   onPinToBoard?: () => void;
-  onCrystallize?: () => void;
+  onCertify?: () => void;
   variant?: "default" | "tile";
   controls?: boolean;
   tools?: HTMLElement | null;
@@ -139,7 +139,7 @@ export function LiveCard({
     drilldown: payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined,
     saveView: onSaveView,
     pinToBoard: onPinToBoard,
-    crystallize: onCrystallize,
+    certify: onCertify,
   };
 
   return (

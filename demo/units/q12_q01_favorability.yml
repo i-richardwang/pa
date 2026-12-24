@@ -29,9 +29,11 @@ steps:
         title: Q01 工作期望清晰认同度
         numerator:
           op: count
+          title: Q01 打 4–5 分的答卷数
           where: q01_top2 = 1
         denominator:
           op: count
+          title: Q01 有效答卷数
           where: q01_score IS NOT NULL
 output: q12_summary
 assertions:

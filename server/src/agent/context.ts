@@ -132,7 +132,15 @@ export interface PageContext {
   card?: { run_id: string; title: string };
   board_id?: string;
   unit_id?: string;
-  mentions?: readonly { kind: MentionKind; id: string }[];
+  /** The version read, where it was one of its own; the current one without it. */
+  unit_version?: string;
+  mentions?: readonly { kind: MentionKind; id: string; version?: string }[];
+}
+
+/** What the caller may be told of: all they see now, and a metric as an earlier version has it. */
+export interface Visible {
+  directory: Directory;
+  metricAt: (id: string, version: string) => { title: string } | undefined;
 }
 
 const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly string[] }> = {
@@ -143,9 +151,18 @@ const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly s
   term: { title: "业务术语", id: "term_id", lists: ["terms"] },
 };
 
-/** Names an object of the directory; nothing when the directory does not list it. */
-function listed(directory: Directory, kind: MentionKind, id: string): string[] {
+/** Names an object the caller sees, at `version` if one is given; nothing when they do not. */
+function listed(
+  { directory, metricAt }: Visible,
+  kind: MentionKind,
+  id: string,
+  version?: string,
+): string[] {
   const { title, id: key, lists } = LISTED[kind];
+  if (kind === "metric" && version !== undefined) {
+    const metric = metricAt(id, version);
+    return metric ? [`${title}「${metric.title}」（${key}=${id}，version=${version}）`] : [];
+  }
   // A business term goes by its name, everything else by its title.
   const item = lists
     .flatMap((list) => (directory[list] as { id: string; title?: string; name?: string }[]) ?? [])
@@ -170,17 +187,17 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
 /** A question as the model reads it: what the user wrote, then what the host knows beside it. */
 export function questionText(
   prompt: string,
-  directory: Directory,
-  { card, board_id, unit_id, mentions = [] }: PageContext,
+  visible: Visible,
+  { card, board_id, unit_id, unit_version, mentions = [] }: PageContext,
   proposals: readonly AgentProposal[],
   newPublication: string | undefined,
 ): string {
   const viewing = [
     ...(card ? [`卡片「${card.title}」（run_id=${card.run_id}）`] : []),
-    ...(board_id ? listed(directory, "board", board_id) : []),
-    ...(unit_id ? listed(directory, "metric", unit_id) : []),
+    ...(board_id ? listed(visible, "board", board_id) : []),
+    ...(unit_id ? listed(visible, "metric", unit_id, unit_version) : []),
   ];
-  const mentioned = mentions.flatMap((m) => listed(directory, m.kind, m.id));
+  const mentioned = mentions.flatMap((m) => listed(visible, m.kind, m.id, m.version));
   const notes = [
     ...(viewing.length ? [`用户当前页面：${viewing.join("、")}`] : []),
     ...(mentioned.length ? [`用户在提问中提及：${mentioned.join("、")}`] : []),

@@ -3,13 +3,11 @@ import {
   type AnalysisUnit,
   type ClockBinding,
   type ClockSpec,
-  type DiffSummary,
-  diffUnits,
   KernelError,
   narrowViewOrg,
   type RelativeClockSpec,
   resolveArtifactClock,
-  summarizeDiff,
+  type TrustBadge,
   type UnitRegistry,
   unwrapJsonInput,
   type ViewMetricRef,
@@ -17,10 +15,14 @@ import {
 } from "@pa/kernel";
 import type { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import type { ViewFollows } from "../protocol/agent.ts";
 import {
+  type ArtifactPinModes,
   type ArtifactView,
+  classifyPinIntent,
   isArtifactFullyLocked,
   type LogicPin,
+  type PinModes,
   pinnedLogic,
   pinsForIntent,
   relativeClockOf,
@@ -28,7 +30,7 @@ import {
 } from "../protocol/artifacts.ts";
 import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
-import { type AuditService, requestedId } from "./audit_service.ts";
+import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
@@ -38,8 +40,15 @@ import { frozenClock, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import type { UnitRepository } from "./unit_repository.ts";
+import { FIRST_VERSION, type UnitRepository } from "./unit_repository.ts";
 import { executionDigest, metricPins, prepareView, viewDrift, visibleView } from "./views.ts";
+import {
+  commitWrite,
+  type Guard,
+  planWrite,
+  type Wording,
+  type WriteRequest,
+} from "./write_plan.ts";
 
 const TRAILING: Record<"latest" | "last_6_months" | "last_12_months", RelativeClockSpec> = {
   latest: { kind: "latest" },
@@ -72,6 +81,80 @@ function resolveForCopy(registry: UnitRegistry, ref: UnitRef) {
   return unit;
 }
 
+/**
+ * A view as it will be stored, with every pin resolved. It names the metrics the card ran; storing
+ * it puts the caller's own copies in place of those they do not own.
+ */
+export type ViewDraft = Pick<
+  KernelArtifactRecord,
+  "visibility" | "view_spec" | "logic_pin" | "vintage_pin" | "clock_pin"
+>;
+
+/** A card its owner may save, and the view that saving it stores. */
+interface PreparedSave {
+  readonly card: OpenCard;
+  readonly wording: Wording;
+  readonly draft: ViewDraft;
+  /** Stores the view; belongs in the transaction of the write that includes it. */
+  save(): Audited<ArtifactView>;
+}
+
+/** How a view follows its data, as whoever approves it reads it. */
+export function followsOf(
+  { logic_pin, vintage_pin, clock_pin }: ArtifactPinModes,
+  status: TrustBadge,
+): ViewFollows {
+  const modes: PinModes = {
+    logic_mode: logic_pin.mode,
+    vintage_mode: vintage_pin.mode,
+    clock_mode: clock_pin.mode,
+  };
+  const follows = classifyPinIntent(modes, status);
+  if (follows === "custom") return { follows, ...modes };
+  return { follows: follows === "snapshot" ? "pinned" : follows };
+}
+
+/** The view `card` shows, under `modes`; a clock that moves follows `relative`. */
+function draftOf(
+  { run, ctx }: OpenCard,
+  visibility: ViewDraft["visibility"],
+  { logic_mode, vintage_mode, clock_mode }: PinModes,
+  relative?: RelativeClockSpec,
+): ViewDraft {
+  const { clock_points } = run.values.meta;
+  return {
+    visibility,
+    view_spec: { ...run.view_spec, space: visibility === "shared" ? "shared" : "personal" },
+    logic_pin: logicPinOf({ run, ctx }, logic_mode),
+    vintage_pin: {
+      mode: vintage_mode,
+      publication_version: run.publication_version,
+      effective_watermarks: run.values.effective_watermarks,
+    },
+    clock_pin: {
+      mode: clock_mode,
+      clock_spec: relative ? run.clock : frozenClock(run.clock, clock_points),
+      ...(relative && { relative }),
+      resolved_points: clock_points,
+    },
+  };
+}
+
+/** The view `card` shows with nothing left to move. */
+export const lockedDraft = (card: OpenCard, visibility: ViewDraft["visibility"]): ViewDraft =>
+  draftOf(card, visibility, pinsForIntent("snapshot", card.run.unit.status));
+
+/** The logic `card` ran: one pin per metric of its view and the run's digest. */
+const logicPinOf = (
+  { run, ctx }: Pick<OpenCard, "run" | "ctx">,
+  mode: LogicPin["mode"],
+): LogicPin => ({
+  mode,
+  metrics: metricPins(ctx.registry, run.view_spec),
+  params: run.params,
+  logic_digest: run.governance.logic_digest,
+});
+
 /** Saved views: three independent pins over a run's view, their copies and their replays. */
 export class ViewService {
   private readonly store: KernelStore;
@@ -99,37 +182,103 @@ export class ViewService {
     this.work = work;
   }
 
+  private commit<T>(principal: Principal, envelope: ExecutionEnvelope, request: WriteRequest<T>) {
+    return commitWrite({ audit: this.audit, work: this.work }, principal, envelope, request);
+  }
+
   findArtifact(p: Principal, id: string) {
     return this.store.findArtifact(p, id);
   }
 
-  /** Stores the caller's own fully locked copy of `artifact` as `card` shows it. */
-  freezeCopy(
-    principal: Principal,
-    artifact: KernelArtifactRecord,
-    card: OpenCard,
-    board: Pick<BoardSummary, "visibility">,
+  /** The run a view is saved from, while its caller holds it and may read the view it replayed. */
+  runGuard(principal: Principal, { id }: OpenCard["run"]): Guard<string> {
+    return {
+      planned: id,
+      now: () => {
+        const { artifact_id } = this.store.getRun(principal, id).governance;
+        if (artifact_id) this.store.getArtifact(principal, artifact_id);
+        return id;
+      },
+    };
+  }
+
+  /** A saved view's full editable and pinned state, catching even same-millisecond changes. */
+  private artifactState(
+    a: Pick<
+      KernelArtifactRecord,
+      | "id"
+      | "title"
+      | "description"
+      | "visibility"
+      | "view_spec"
+      | "logic_pin"
+      | "vintage_pin"
+      | "clock_pin"
+      | "updated_at"
+    >,
   ) {
-    const { payload } = card.run;
-    const view_spec = this.copyView(principal, card, board.visibility);
+    return {
+      id: a.id,
+      title: a.title,
+      description: a.description ?? null,
+      visibility: a.visibility,
+      view_spec: a.view_spec,
+      logic_pin: a.logic_pin,
+      vintage_pin: a.vintage_pin,
+      clock_pin: a.clock_pin,
+      updated_at: a.updated_at,
+    };
+  }
+
+  /** A saved view as it stood when planned; nothing once it is archived or no longer readable. */
+  artifactGuard(
+    principal: Principal,
+    artifact: Pick<
+      KernelArtifactRecord,
+      | "id"
+      | "title"
+      | "description"
+      | "visibility"
+      | "view_spec"
+      | "logic_pin"
+      | "vintage_pin"
+      | "clock_pin"
+      | "updated_at"
+    >,
+  ) {
+    const now = () => {
+      const live = this.store.findArtifact(principal, artifact.id);
+      return live && !live.archived_at ? this.artifactState(live) : null;
+    };
+    return { planned: this.artifactState(artifact), now } satisfies Guard;
+  }
+
+  /**
+   * Stores `draft` as a view of the caller's own, over metrics of their own. A recipe nobody named
+   * becomes a new personal metric. A card of another owner's shared view reads that owner's private
+   * metrics; the view takes its own copy of each, so it never depends on them.
+   */
+  insertDraft(
+    principal: Principal,
+    { run, ctx }: OpenCard,
+    { view_spec, logic_pin, ...draft }: ViewDraft,
+    { title, description }: Wording,
+  ): KernelArtifactRecord {
+    const own = run.recipe
+      ? this.recipeNamer(principal, ctx, run.recipe)
+      : run.governance.artifact_id
+        ? this.unitCopier(principal, ctx)
+        : undefined;
+    const owned = <R extends UnitRef>(refs: R[]) =>
+      own ? refs.map((ref) => ({ ...ref, ...own(ref) })) : refs;
     return this.store.insertArtifact({
+      ...draft,
       id: randomUUID(),
       owner_id: principal.userId,
-      title: artifact.title,
-      ...(artifact.description && { description: artifact.description }),
-      visibility: board.visibility,
-      view_spec,
-      logic_pin: this.logicPin(principal, "pinned", card, view_spec),
-      vintage_pin: {
-        mode: "pinned",
-        publication_version: payload.publication_version,
-        effective_watermarks: payload.effective_watermarks,
-      },
-      clock_pin: {
-        mode: "fixed",
-        clock_spec: frozenClock(payload.clock, payload.meta.clock_points),
-        resolved_points: payload.meta.clock_points,
-      },
+      title,
+      ...(description && { description }),
+      view_spec: { ...view_spec, metrics: owned(view_spec.metrics) },
+      logic_pin: { ...logic_pin, metrics: owned(logic_pin.metrics) },
     });
   }
 
@@ -142,63 +291,30 @@ export class ViewService {
     { copyOnWrite, logic, vintage }: { copyOnWrite: boolean; logic: boolean; vintage: boolean },
   ): string {
     const { run } = card;
-    const copied = copyOnWrite ? this.copyView(principal, card, board.visibility) : undefined;
-    const view_spec = copied ?? (logic ? run.view_spec : artifact.view_spec);
+    const latest = draftOf(card, board.visibility, {
+      logic_mode: artifact.logic_pin.mode,
+      vintage_mode: artifact.vintage_pin.mode,
+      clock_mode: artifact.clock_pin.mode,
+    });
     const pins = {
       logic_pin:
-        logic || copied
-          ? this.logicPin(principal, artifact.logic_pin.mode, card, view_spec)
+        logic || copyOnWrite
+          ? latest.logic_pin
           : { ...artifact.logic_pin, logic_digest: run.governance.logic_digest },
-      vintage_pin: vintage
-        ? {
-            ...artifact.vintage_pin,
-            publication_version: run.publication_version,
-            effective_watermarks: run.payload.effective_watermarks,
-          }
-        : artifact.vintage_pin,
+      vintage_pin: vintage ? latest.vintage_pin : artifact.vintage_pin,
       clock_pin: artifact.clock_pin,
     };
     if (board.preset === "report" && !isArtifactFullyLocked(pins))
       throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
-    if (!copyOnWrite) {
-      this.store.updateArtifactPins(principal.userId, { id: artifact.id, view_spec, ...pins });
-      return artifact.id;
-    }
-    return this.store.insertArtifact({
-      id: randomUUID(),
-      owner_id: principal.userId,
-      title: artifact.title,
-      ...(artifact.description && { description: artifact.description }),
-      visibility: board.visibility,
-      view_spec,
-      ...pins,
-    }).id;
-  }
-
-  /**
-   * The view `card` ran, as the caller may keep it: over metrics of their own. A recipe nobody
-   * named becomes a new personal metric. A card of another owner's shared view reads that owner's
-   * private metrics; the copy takes its own of each, so it never depends on them.
-   */
-  private copyView(
-    principal: Principal,
-    { run, ctx }: OpenCard,
-    visibility: KernelArtifactRecord["visibility"],
-  ): ViewSpec {
-    const view: ViewSpec = {
-      ...run.view_spec,
-      space: visibility === "shared" ? "shared" : "personal",
-    };
-    if (!run.recipe && !run.governance.artifact_id) return view;
-    const own = run.recipe
-      ? this.recipeNamer(principal, ctx, run.recipe)
-      : this.unitCopier(principal, ctx);
-    return { ...view, metrics: view.metrics.map((ref) => ({ ...ref, ...own(ref) })) };
+    if (copyOnWrite) return this.insertDraft(principal, card, { ...latest, ...pins }, artifact).id;
+    const view_spec = logic ? run.view_spec : artifact.view_spec;
+    this.store.updateArtifactPins(principal.userId, { id: artifact.id, view_spec, ...pins });
+    return artifact.id;
   }
 
   /** Registers `recipe` as the first version of a new personal metric, which its references take. */
   private recipeNamer(principal: Principal, ctx: RequestContext, recipe: AnalysisUnit) {
-    const { id, version } = this.units.personalIdentity(principal.userId, ctx.units);
+    const [id, version] = [this.units.newPersonalId(ctx.units), FIRST_VERSION];
     this.units.registerUnit(principal.userId, { ...recipe, id, version }, ctx.units);
     return (ref: UnitRef): UnitRef => (ref.unit_id === recipe.id ? { unit_id: id, version } : ref);
   }
@@ -232,21 +348,6 @@ export class ViewService {
       return copy;
     };
     return own;
-  }
-
-  /** The logic pin of `view` as `card` ran it: one pin per metric and the run's digest. */
-  private logicPin(
-    principal: Principal,
-    mode: LogicPin["mode"],
-    { run, ctx }: OpenCard,
-    view: ViewSpec,
-  ): LogicPin {
-    return {
-      mode,
-      metrics: metricPins(this.units.resolverFor(principal, ctx.units), view),
-      params: run.params,
-      logic_digest: run.governance.logic_digest,
-    };
   }
 
   private readableArtifact(
@@ -292,16 +393,8 @@ export class ViewService {
     };
   }
 
-  /** Saves one of the caller's runs as an artifact under three independent pins. */
-  async saveViewByIntent(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
-    const change = this.viewChange(principal, raw);
-    return change.action === "archive"
-      ? this.archiveArtifact(principal, change.view_id, envelope)
-      : this.saveArtifact(principal, change.input, envelope);
-  }
-
-  /** What a request by intent changes: a view to archive, or a run to save under its pins. */
-  viewChange(principal: Principal, raw: unknown) {
+  /** What a request by intent writes: a view to archive, or a run to save under its pins. */
+  byIntent(principal: Principal, raw: unknown): WriteRequest<ArtifactView> {
     const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
       saveViewInput.parse(raw);
     if (action === "archive") {
@@ -310,74 +403,94 @@ export class ViewService {
           "归档不能同时指定 run_id、intent、trailing_window 或 advanced_pins",
         );
       if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
-      return { action, view_id } as const;
+      return this.archival(principal, view_id);
     }
     if (intent === "snapshot" && trailing_window)
       throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
     if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
-    const { trust_badge, payload } = this.store.getRun(principal, run_id);
-    const relative = trailing_window ? TRAILING[trailing_window] : relativeClockOf(payload);
-    return {
-      action: "save",
-      input: saveArtifactInput.parse({
-        ...input,
-        run_id,
-        ...pinsForIntent(intent ?? "live", trust_badge, relative),
-        ...advanced_pins,
-      }),
-    } as const;
-  }
-
-  async saveArtifact(
-    principal: Principal,
-    rawInput: unknown,
-    envelope: ExecutionEnvelope = {},
-  ): Promise<ArtifactView> {
-    const entry = { action: "artifact_save", run_id: requestedId(rawInput, "run_id") };
-    return this.audit.audited(principal, envelope, entry, async () => {
-      const save = await this.prepareSave(principal, saveArtifactInput.parse(rawInput));
-      return this.work.atomic(save);
+    const { unit, values } = this.store.getRun(principal, run_id);
+    const relative = trailing_window ? TRAILING[trailing_window] : relativeClockOf(values);
+    return this.saving(principal, {
+      ...input,
+      run_id,
+      ...pinsForIntent(intent ?? "live", unit.status, relative),
+      ...advanced_pins,
     });
   }
 
-  /** Authorizes the save of one of the caller's cards; the returned write belongs in a transaction. */
-  async prepareSave(principal: Principal, input: z.output<typeof saveArtifactInput>) {
-    const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
-    const { run, live } = card;
-    return () => {
-      const view_spec = this.copyView(principal, card, input.visibility);
-      const logic_pin = this.logicPin(principal, input.logic_mode, card, view_spec);
-      const artifact = this.store.insertArtifact({
-        id: randomUUID(),
-        owner_id: principal.userId,
-        title: input.title ?? run.payload.title,
-        ...(input.description && { description: input.description }),
-        visibility: input.visibility,
-        view_spec,
-        logic_pin,
-        vintage_pin: {
-          mode: input.vintage_mode,
-          publication_version: run.publication_version,
-          effective_watermarks: run.payload.effective_watermarks,
-        },
-        clock_pin: {
-          mode: input.clock_mode,
-          clock_spec:
-            input.clock_mode === "fixed"
-              ? frozenClock(run.clock, run.payload.meta.clock_points)
-              : run.clock,
-          ...(input.clock_mode === "relative" && {
-            relative: relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const },
+  async saveViewByIntent(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
+    return this.commit(principal, envelope, this.byIntent(principal, raw));
+  }
+
+  /** One of the caller's runs saved as a view under three independent pins. */
+  saving(principal: Principal, raw: unknown): WriteRequest<ArtifactView> {
+    return {
+      entry: { action: "artifact_save", run_id: requestedId(raw, "run_id") },
+      plan: async () => {
+        const { run_id, ...input } = saveArtifactInput.parse(raw);
+        const { card, wording, draft } = await this.prepareSave(principal, { run_id, ...input });
+        const { run } = card;
+        return planWrite({
+          kind: "view.save",
+          effect: "mutate",
+          base: draft,
+          guards: [this.runGuard(principal, run)],
+          wording,
+          editable: ["title", "description"],
+          describe: ({ description }) => ({
+            run_id,
+            source_title: run.view_spec.title,
+            ...(description && { description }),
+            visibility: draft.visibility,
+            ...(run.recipe && { promotes_recipe: true }),
+            ...followsOf(draft, run.unit.status),
           }),
-          resolved_points: run.payload.meta.clock_points,
-        },
-      });
-      const registry = this.units.resolverFor(principal, live.units);
-      const { unit_id, unit_version } = pinnedLogic(logic_pin.metrics, view_spec);
-      return {
-        value: this.artifactView(principal, artifact, { ...live, registry }),
-        audit: { target_id: artifact.id, unit_id, unit_version },
-      };
+          store: (base, words) => {
+            const { value, audit } = this.keep(principal, card, base, words);
+            return { value: () => value, audit };
+          },
+        });
+      },
+    };
+  }
+
+  saveArtifact(
+    principal: Principal,
+    raw: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<ArtifactView> {
+    return this.commit(principal, envelope, this.saving(principal, raw));
+  }
+
+  /** Authorizes the save of one of the caller's cards, down to the pins it stores. */
+  async prepareSave(
+    principal: Principal,
+    input: z.output<typeof saveArtifactInput>,
+  ): Promise<PreparedSave> {
+    const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
+    const relative =
+      input.clock_mode === "relative"
+        ? (relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const })
+        : undefined;
+    const { title = card.run.view_spec.title, description } = input;
+    const wording = { title, ...(description && { description }) };
+    const draft = draftOf(card, input.visibility, input, relative);
+    return { card, wording, draft, save: () => this.keep(principal, card, draft, wording) };
+  }
+
+  private keep(
+    principal: Principal,
+    card: OpenCard,
+    draft: ViewDraft,
+    wording: Wording,
+  ): Audited<ArtifactView> {
+    const { live } = card;
+    const artifact = this.insertDraft(principal, card, draft, wording);
+    const registry = this.units.resolverFor(principal, live.units);
+    const { unit_id, unit_version } = pinnedLogic(artifact.logic_pin.metrics, artifact.view_spec);
+    return {
+      value: this.artifactView(principal, artifact, { ...live, registry }),
+      audit: { target_id: artifact.id, unit_id, unit_version },
     };
   }
 
@@ -395,22 +508,19 @@ export class ViewService {
     },
     preset: BoardSummary["preset"],
   ) {
-    const { trust_badge, payload } = this.store.getRun(principal, input.run_id);
-    const save = await this.prepareSave(
+    const { unit, values } = this.store.getRun(principal, input.run_id);
+    const prepared = await this.prepareSave(
       principal,
       saveArtifactInput.parse({
         ...input,
         ...pinsForIntent(
           intent ?? (preset === "dashboard" ? "live" : "snapshot"),
-          trust_badge,
-          relativeClockOf(payload),
+          unit.status,
+          relativeClockOf(values),
         ),
       }),
     );
-    return {
-      size: suggestTileSize(payload),
-      save: () => save().value.id,
-    };
+    return { ...prepared, size: suggestTileSize(values) };
   }
 
   async listArtifacts(principal: Principal, search?: string): Promise<ArtifactView[]> {
@@ -454,7 +564,7 @@ export class ViewService {
             if (
               live.visibility === "shared" &&
               patch.visibility === "private" &&
-              this.store.shownOnLiveBoard(id, { sharedOnly: true })
+              this.store.liveBoardsShowing(id, { sharedOnly: true }).length
             )
               throw kernelErrors.conflict(
                 "此视图正用于共享看板，不能改为仅自己可见；请先在对应看板中移除",
@@ -477,7 +587,7 @@ export class ViewService {
    * through the board, which copies it first.
    */
   private frozenOnBoard(artifact: KernelArtifactRecord) {
-    return isArtifactFullyLocked(artifact) && this.store.shownOnLiveBoard(artifact.id);
+    return isArtifactFullyLocked(artifact) && !!this.store.liveBoardsShowing(artifact.id).length;
   }
 
   /** The caller's own live view, as an in-place upgrade starts from it. */
@@ -499,7 +609,10 @@ export class ViewService {
   ) {
     return this.work.atomic(() => {
       const live = this.store.getArtifact(p, artifact.id);
-      if (live.updated_at !== artifact.updated_at || live.archived_at)
+      if (
+        live.archived_at ||
+        JSON.stringify(this.artifactState(live)) !== JSON.stringify(this.artifactState(artifact))
+      )
         throw kernelErrors.conflict("视图已变化，请刷新");
       if (this.frozenOnBoard(live))
         throw kernelErrors.conflict("这个视图固定在看板里，请在那份看板中升级");
@@ -513,24 +626,53 @@ export class ViewService {
     });
   }
 
-  async archiveArtifact(
+  /** The caller's own view leaving every list; boards that show it lose it. */
+  archival(principal: Principal, id: string): WriteRequest<ArtifactView> {
+    const archivable = () => {
+      const artifact = this.ownedArtifact(principal, id, "只有视图所有者可以归档该视图");
+      if (artifact.archived_at) throw kernelErrors.conflict("这个视图已归档");
+      if (this.frozenOnBoard(artifact))
+        throw kernelErrors.conflict("这个视图固定在看板里，请先从看板中移出再归档");
+      return { ...artifact, boards: this.store.liveBoardsShowing(id) };
+    };
+    const state = (a = archivable()) => ({ ...this.artifactState(a), boards: a.boards });
+    return {
+      entry: { action: "artifact_archive", target_id: id },
+      plan: async () => {
+        const ctx = await this.contexts.live(principal);
+        const artifact = archivable();
+        const { title, boards } = artifact;
+        const base = { target_kind: "view", target_id: id } as const;
+        return planWrite({
+          kind: "archive",
+          effect: "destructive",
+          base,
+          guards: [{ planned: state(artifact), now: () => state() }],
+          wording: { title },
+          editable: [],
+          describe: () => ({
+            ...base,
+            target_title: title,
+            consequences: [
+              "不再出现在列表里，也不能再添加到看板。",
+              ...(boards.length ? ["正在展示它的看板会显示为视图不可用。"] : []),
+            ],
+          }),
+          store: ({ target_id }) => {
+            const archived = this.store.archiveArtifact(principal, target_id);
+            return { value: () => this.artifactView(principal, archived, ctx) };
+          },
+        });
+      },
+    };
+  }
+
+  archiveArtifact(
     principal: Principal,
-    artifactId: string,
+    id: string,
     envelope: ExecutionEnvelope = {},
   ): Promise<ArtifactView> {
-    const entry = { action: "artifact_archive", target_id: artifactId };
-    return this.audit.audited(principal, envelope, entry, async () => {
-      const ctx = await this.contexts.live(principal);
-      return {
-        value: this.work.atomic(() => {
-          const live = this.ownedArtifact(principal, artifactId, "只有视图所有者可以归档该视图");
-          if (!live.archived_at && this.frozenOnBoard(live))
-            throw kernelErrors.conflict("这个视图固定在看板里，请先从看板中移出再归档");
-          const archived = this.store.archiveArtifact(principal, artifactId);
-          return this.artifactView(principal, archived, ctx);
-        }),
-      };
-    });
+    return this.commit(principal, envelope, this.archival(principal, id));
   }
 
   /**
@@ -627,15 +769,5 @@ export class ViewService {
       if (view) views.set(id, view);
     }
     return views;
-  }
-
-  /** Structural diff from the unit one of the caller's runs executed to another's. */
-  async diffRuns(principal: Principal, baseRunId: string, runId: string): Promise<DiffSummary> {
-    const base = this.store.getRun(principal, baseRunId);
-    const pkg = await this.publications.snapshot();
-    const { registry } = await this.cards.contextOf(principal, base, pkg);
-    return summarizeDiff(
-      diffUnits(base.unit, this.store.getRun(principal, runId).unit, registry, pkg.catalog),
-    );
   }
 }

@@ -1,5 +1,14 @@
-import type { TrustBadge } from "@pa/kernel/protocol";
+import type {
+  CanonicalHybridUnit,
+  Definition,
+  DefinitionDiff,
+  MetricRef,
+  TrustBadge,
+} from "@pa/kernel/protocol";
 import { z } from "zod";
+import type { PinModes } from "./artifacts.ts";
+import type { BoardPreset, BoardVisibility } from "./boards.ts";
+import type { CertificationEvidence } from "./workspace.ts";
 
 type AgentToolStatus = "running" | "succeeded" | "failed";
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
@@ -44,20 +53,124 @@ export interface TurnCard {
 export type ProposalEffect = "mutate" | "destructive";
 /** `expired` can no longer be confirmed: it waited too long, or its execution was interrupted. */
 export type ProposalStatus = "pending" | "executing" | "executed" | "dismissed" | "expired";
-export interface ProposalDetail {
-  label: string;
-  value: string;
+
+/** What whoever approves a write may still word differently. */
+export type EditableField = "title" | "description";
+
+interface ChangeBase {
+  /** Covers everything the write depends on and stores: an equal digest promises an equal write. */
+  digest: string;
+  effect: ProposalEffect;
+  /** The name of what the write creates or changes. */
+  title: string;
+  editable: readonly EditableField[];
+}
+/** How a view follows what it was saved from; one that fits neither intent says each pin. */
+export type ViewFollows = { follows: "live" | "pinned" } | ({ follows: "custom" } & PinModes);
+export type BoardTileChange =
+  /** `view_id` names a saved view; a tile made from a run saves its view with the board. */
+  | ({ kind: "view"; title: string; view_id?: string } & ViewFollows)
+  | { kind: "markdown"; content: string };
+/** A write as it would happen now, resolved under its author's permissions but not carried out. */
+export type WriteChange = ChangeBase &
+  (
+    | {
+        kind: "metric.define";
+        /** A new version of the author's own metric `metric_id`, instead of a new one. */
+        revised: boolean;
+        metric_id?: string;
+        domain?: string;
+        description?: string;
+        head: CanonicalHybridUnit;
+        reading: Definition;
+        /** Against the version the author revises. */
+        revision_diff?: DefinitionDiff;
+        /** Against the official metric it derives from. */
+        parent_diff?: DefinitionDiff;
+      }
+    | {
+        kind: "metric.certify";
+        subject: MetricRef;
+        as: { id: string; version: string; title: string; domain?: string; description?: string };
+        head: CanonicalHybridUnit;
+        reading: Definition;
+        /** Against the official metric it derives from. */
+        diff?: DefinitionDiff;
+        /** What it is certified on: the figures submitted, each of which held, and its own. */
+        evidence: CertificationEvidence[];
+      }
+    | ({
+        kind: "view.save";
+        run_id: string;
+        source_title: string;
+        description?: string;
+        visibility: BoardVisibility;
+        /** The recipe behind the card becomes one of the author's metrics too. */
+        promotes_recipe?: true;
+      } & ViewFollows)
+    | {
+        kind: "board.write";
+        mode: "create" | "add_tile";
+        board_id?: string;
+        board_title: string;
+        preset: BoardPreset;
+        visibility: BoardVisibility;
+        description?: string;
+        tiles: BoardTileChange[];
+        /**
+         * The write puts text on a shared board: its title and description when it creates one, and
+         * any text tile. Every reader sees that text as written, whatever data they may query.
+         */
+        unscoped_text?: true;
+      }
+    | {
+        kind: "archive";
+        target_kind: "view" | "board";
+        target_id: string;
+        target_title: string;
+        consequences: string[];
+      }
+    | { kind: "freeze"; board_id: string; board_title: string; consequences: string[] }
+  );
+
+/** A write in one line, for where the change itself is not at hand. */
+export function writeHeadline(change: WriteChange): string {
+  switch (change.kind) {
+    case "metric.define":
+      return `${change.revised ? "修订" : "新建"}个人指标「${change.title}」`;
+    case "metric.certify":
+      return `发布为官方指标「${change.title}」`;
+    case "view.save":
+      return `存为视图「${change.title}」`;
+    case "board.write":
+      return change.mode === "create"
+        ? `新建看板「${change.title}」`
+        : `向看板「${change.title}」添加 ${change.tiles.length} 项`;
+    case "archive":
+      return `归档${change.target_kind === "view" ? "视图" : "看板"}「${change.title}」`;
+    case "freeze":
+      return `把看板「${change.title}」冻结为定稿汇报`;
+  }
 }
 
-/** A write the model asked for, which runs only once the user confirms it. */
+/**
+ * A write the model asked for, which runs only once the user confirms it. What was asked for stays
+ * with the server: `change` tells it as the reader may see it now, and only while it is pending.
+ */
 export interface AgentProposal {
   id: string;
   turn_id: number;
   tool: string;
   effect: ProposalEffect;
+  /** The write in one line, as proposed or as its user last confirmed it; so is `digest`. */
   title: string;
-  preview: ProposalDetail[];
-  input: Record<string, unknown>;
+  digest: string;
+  /** What confirming a pending proposal would do now. */
+  change?: WriteChange;
+  /** `change` is no longer the one `digest` stands for. */
+  changed?: true;
+  /** Why a pending proposal can no longer be carried out. */
+  unavailable_reason?: string;
   status: ProposalStatus;
   /** Identifiers of what the execution created or changed. */
   result?: Record<string, string>;

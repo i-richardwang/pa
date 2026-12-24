@@ -15,18 +15,21 @@ import {
   type AgentSessionView,
   type ArtifactView,
   type BoardView,
+  type CertificationSource,
   type CertifiedUnitView,
   crystallizeBriefInput,
   type DrilldownPage,
+  type MetricInspection,
   type OfficialViewSummary,
   type ResolvedPins,
+  type WriteChange,
 } from "@pa/server/console-protocol";
 import { NotFoundError } from "@pa/server/errors";
 import {
   queryInput,
   certifyInput,
+  type CertifyResult,
   artifactRunInput,
-  crystallizeInput,
   cardDimensionValuesInput,
   explainInput,
   inspectRecordsInput,
@@ -97,15 +100,50 @@ export const inspectMetricFn = createServerFn({ method: "GET" })
   .validator(
     validate(z.strictObject({ unit_id: EntityIdSchema, version: EntityIdSchema.optional() })),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<Wire<MetricInspection>> => {
     const { runtime, principal } = await access();
     return wire(await runtime.kernel.metrics.inspectMetric(principal, data.unit_id, data.version));
   });
-export const certifyMetricFn = createServerFn({ method: "POST" })
-  .validator(validate(certifyInput))
-  .handler(async ({ data }) => {
+/** What stands behind an official version: figures of its certifier's scope, admins only. */
+export const getCertificationRecordFn = createServerFn({ method: "GET" })
+  .validator(validate(z.strictObject({ unit_id: EntityIdSchema, version: EntityIdSchema })))
+  .handler(async ({ data }): Promise<Wire<CertificationSource>> => {
+    const { runtime, principal } = await access("admin");
+    return wire(
+      await runtime.kernel.metrics.getCertificationRecord(principal, data.unit_id, data.version),
+    );
+  });
+
+type CertificationPlan = KernelOutcome<{
+  change: Extract<WriteChange, { kind: "metric.certify" }>;
+}>;
+/**
+ * What certifying a metric would put on record, figures of its own included, without storing it.
+ * Its digest holds `certifyMetricFn` to what was shown; a `preview` goes by an id that stands in
+ * for the one still to be chosen. A metric that cannot be certified this way is an answer too: its
+ * diagnostics say what is missing.
+ */
+export const planCertificationFn = createServerFn({ method: "POST" })
+  .validator(validate(certifyInput.extend({ preview: z.boolean().optional() })))
+  .handler(async ({ data: { preview, ...data } }): Promise<Wire<CertificationPlan>> => {
     const { runtime, principal, envelope } = await access("admin");
-    return wire(await runtime.kernel.metrics.certifyMetric(principal, data, envelope));
+    const { metrics } = runtime.kernel;
+    try {
+      const change = await metrics.planCertification(principal, data, envelope, { preview });
+      if (change.kind !== "metric.certify") throw new Error(`Unexpected plan: ${change.kind}`);
+      return wire({ ok: true as const, change });
+    } catch (error) {
+      if (!(error instanceof KernelError)) throw error;
+      return wire({ ok: false as const, diagnostics: error.diagnostics });
+    }
+  });
+/** Certifies a metric, or refuses when that is no longer what `expect_digest` was taken of. */
+export const certifyMetricFn = createServerFn({ method: "POST" })
+  .validator(validate(certifyInput.extend({ expect_digest: z.string().optional() })))
+  .handler(async ({ data: { expect_digest, ...data } }): Promise<Wire<CertifyResult>> => {
+    const { runtime, principal, envelope } = await access("admin");
+    const { metrics } = runtime.kernel;
+    return wire(await metrics.certifyMetric(principal, data, envelope, expect_digest));
   });
 export const getOrgDirectoryFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
@@ -215,14 +253,6 @@ export const runArtifactFn = createServerFn({ method: "POST" })
     },
   );
 
-/** Promotes a run to an official certified unit; the kernel gates it on live assertions. */
-export const crystallizeFn = createServerFn({ method: "POST" })
-  .validator(validate(crystallizeInput))
-  .handler(async ({ data }) => {
-    const { runtime, principal, envelope } = await access("admin");
-    return wire(await runtime.kernel.metrics.crystallize(principal, data, envelope));
-  });
-
 export const listAgentSessionsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<AgentSessionRecord[]>> => {
@@ -257,13 +287,23 @@ export const crystallizeBriefFn = createServerFn({ method: "POST" })
     return wire(await runtime.agent.crystallizeBrief(principal, data, envelope));
   });
 
-/** Carries out a write the agent proposed, with the user's revisions, as the user. */
+/**
+ * Carries out a write the agent proposed, with the user's revisions, as the user. The digest is
+ * that of the change they read: the write runs only while it would still be that change.
+ */
 export const executeAgentProposalFn = createServerFn({ method: "POST" })
-  .validator(validate(byId.extend({ overrides: z.record(z.string(), z.unknown()).optional() })))
-  .handler(async ({ data }): Promise<Wire<AgentProposal>> => {
+  .validator(
+    validate(
+      byId.extend({
+        overrides: z.record(z.string(), z.unknown()).optional(),
+        expect_digest: z.string().min(1).optional(),
+      }),
+    ),
+  )
+  .handler(async ({ data: { id, ...confirmation } }): Promise<Wire<AgentProposal>> => {
     const { runtime, principal, envelope } = await access();
     if (!runtime.agent) throw new NotFoundError("提案不存在或已删除");
-    return wire(await runtime.agent.executeProposal(principal, data.id, data.overrides, envelope));
+    return wire(await runtime.agent.executeProposal(principal, id, confirmation, envelope));
   });
 
 export const dismissAgentProposalFn = createServerFn({ method: "POST" })
@@ -304,12 +344,12 @@ export const compareArtifactDriftFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    const { comparison, diff, drift } = await runtime.kernel.queries.compareArtifactDrift(
+    const { comparison, drift, latest } = await runtime.kernel.queries.compareArtifactDrift(
       principal,
       data.id,
       envelope,
     );
-    return wire({ comparison, drift, ...(diff && { diff }) });
+    return wire({ comparison, drift, reading: latest.reading });
   });
 export const upgradeArtifactFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ target: upgradeTarget })))

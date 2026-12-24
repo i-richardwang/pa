@@ -371,14 +371,14 @@ test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用，�
         exportCsv: act("export"),
         pinToBoard: act("pin"),
         saveView: act("save"),
-        crystallize: act("crystallize"),
+        certify: act("certify"),
       }}
     />,
   );
   for (const name of ["添加到看板", "存为视图"])
     expect((button(container, name) as HTMLButtonElement).disabled, name).toBe(true);
   const menu = await openMenu(container, "更多操作");
-  for (const name of ["存为官方指标", "导出 CSV"]) {
+  for (const name of ["发布为官方指标", "导出 CSV"]) {
     const entry = exact(menu, name) as HTMLButtonElement;
     expect(entry.disabled, name).toBe(true);
     await click(entry);

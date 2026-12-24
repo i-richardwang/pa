@@ -22,7 +22,7 @@ import {
   type Step,
   untilAborted,
 } from "./agent_fixture.ts";
-import { PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -496,7 +496,7 @@ test("a session opens with the directory, which the host asks for once in the mo
 
 test("the page a question comes from is described only as far as its user may see it", () =>
   withKernel(async ({ service, db }) => {
-    const { provider, requests } = scripted([() => [say("好")], () => [say("好")]]);
+    const { provider, requests } = scripted(Array(4).fill(() => [say("好")]));
     const agent = agentFor(service, db, provider);
     const run = await service.queries.runAlgebraicQuery(analystA, QUERY);
     const foreign = await service.queries.runAlgebraicQuery(viewerB, QUERY);
@@ -522,6 +522,21 @@ test("the page a question comes from is described only as far as its user may se
     });
     assert.doesNotMatch(hidden.sent, /secret|当前页面|提及/);
     assert.equal(hidden.sent.includes(foreign.payload.run_id), false);
+
+    // A version is named only where there is one the user may use.
+    const { version } = HEADCOUNT_UNIT;
+    const versions = (...of: string[]) =>
+      of.map((v) => ({ kind: "metric", id: HEADCOUNT_UNIT.id, version: v }));
+    const versioned = await ask({
+      unit_id: HEADCOUNT_UNIT.id,
+      unit_version: version,
+      mentions: versions(version, "99"),
+    });
+    const line = `（metric_id=${HEADCOUNT_UNIT.id}，version=${version}）`;
+    assert.equal(versioned.sent.split(line).length, 3);
+    assert.doesNotMatch(versioned.sent, /99/);
+    const missing = await ask({ unit_id: HEADCOUNT_UNIT.id, unit_version: "99" });
+    assert.doesNotMatch(missing.sent, /当前页面/);
 
     // The card asked about is a dependency of the turn from then on.
     db.prepare(REVOKE_RUN).run(run.payload.run_id);

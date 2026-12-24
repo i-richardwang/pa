@@ -27,6 +27,7 @@ import {
   sortable,
   upsertViewFilter,
 } from "../src/view_edit.ts";
+import { define, leaf, rows, simple, use, usesOf } from "./_reading.ts";
 
 const byParam = { name: "by", type: "dimensions", title: "分组维度", default: ["org"] } as const;
 
@@ -213,15 +214,10 @@ test("下钻只认真实的组织取值：空组织、受保护、空串与非�
     assert.equal(drillUnit(cell), undefined, JSON.stringify(cell));
 });
 
-test("指标名依次取目录、卡片口径、单指标卡片的标题，最后才是编号", () => {
-  const caliber = { metrics: [{ key: "headcount", title: "在职人数口径" }] };
-  const payload = card({
-    title: "在职人数总览",
-    narrative: { caliber } as CrystalBoxPayload["narrative"],
-  });
+test("指标名依次取目录、卡片口径里的引用、单指标卡片的标题，最后才是编号", () => {
+  const payload = card({ title: "在职人数总览", reading: define([]) });
   const ref = { unit_id: "hc" };
   assert.equal(metricTitle(ref, payload, [{ id: "hc", title: "在职人数" }]), "在职人数");
-  assert.equal(metricTitle({ unit_id: "hc", as: "headcount" }, payload), "在职人数口径");
   assert.equal(metricTitle(ref, payload), "在职人数总览");
   const pair = {
     ...payload,
@@ -229,6 +225,17 @@ test("指标名依次取目录、卡片口径、单指标卡片的标题，最�
   };
   assert.equal(metricTitle({ unit_id: "rate" }, pair), "rate");
   assert.equal(metricTitle({ unit_id: "metric_0a1b2c3d" }, pair), "临时配方");
+  const rate = use("m_1", "rate", simple("离职率", rows("leaves", [])));
+  const uses = usesOf(rate);
+  const read = (key: string, title: string): CrystalBoxPayload => ({
+    ...pair,
+    reading: define([{ key, title, formula: leaf({ uses }, rate.key) }], { uses }),
+  });
+  assert.equal(metricTitle({ unit_id: "rate" }, read("rate", "比率")), "离职率");
+  assert.equal(
+    metricTitle({ unit_id: "rate", as: "last" }, read("last", "上年离职率")),
+    "上年离职率",
+  );
 });
 
 test("组织范围标签：未限定、单个组织或部门写名称，其余报数，多层子句写成交集", () => {

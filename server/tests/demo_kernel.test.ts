@@ -505,8 +505,11 @@ test(
       const [turnoverRow] = plain(turnover.rows);
       assert.ok(Math.abs(Number(turnoverRow?.voluntary_turnover_rate) - 210 / 2224.25) < 1e-9);
       const turnoverCard = await service.cards.getCrystalPayload(ADMIN, turnover.run_id);
-      assert.equal(turnoverCard.narrative.caliber.metrics.length, 1);
-      assert.equal(turnoverCard.narrative.caliber.metrics[0]?.refs.length, 2);
+      assert.equal(turnoverCard.reading.measures.length, 1);
+      assert.deepEqual(
+        Object.values(turnoverCard.reading.uses).map((use) => use.unit_id),
+        ["ytd_voluntary_leavers", "ytd_avg_headcount"],
+      );
 
       const sweFork = ok(
         await defineAndQuery(
@@ -518,9 +521,13 @@ test(
         ),
       );
       assert.equal(sweFork.trust_badge, "derived");
-      assert.ok(sweFork.diff?.changed);
-      assert.equal(sweFork.diff?.changes.length, 2);
-      assert.match(sweFork.diff?.summary ?? "", /年初至今主动离职率/);
+      const [sweChange] = sweFork.diffs!;
+      assert.equal(sweChange?.diff.equivalence, "calculation");
+      assert.equal(sweChange.diff.base.id, "ytd_voluntary_turnover_rate");
+      assert.deepEqual(
+        sweChange.diff.steps.flatMap(({ site, before }) => (before ? [] : [site.step])),
+        ["base__population_software", "events__population_software"],
+      );
       const [sweRow] = plain(sweFork.rows);
       assert.ok(Math.abs(Number(sweRow?.voluntary_turnover_rate) - 44 / 582) < 1e-9);
       const sweView = ok(
@@ -828,7 +835,10 @@ test(
         await defineAndQuery(service, ANALYST_ALL, await surveySubset(service, true), "2026-11"),
       );
       assert.equal(forkedQ12.trust_badge, "derived");
-      assert.ok(forkedQ12.diff?.changes.some((c) => c.category === "filter"));
+      assert.deepEqual(forkedQ12.diffs?.[0]?.diff.changes.map((c) => c.part).toSorted(), [
+        "grouping",
+        "rows",
+      ]);
       assert.equal(forkedQ12.meta.suppressed_cell_count, 6);
 
       // 12. serveKernelMcp works out-of-the-box: tools/list schemas, visibility_note, and steering dispositions
@@ -1118,7 +1128,7 @@ test(
         ),
       );
       assert.equal(sweByOrg.trust_badge, "derived");
-      assert.ok(sweByOrg.diff?.changed);
+      assert.equal(sweByOrg.diffs?.[0]?.diff.equivalence, "calculation");
       const sweRows = plain(sweByOrg.rows);
       assert.equal(sweRows.length, 1);
       assert.equal(sweRows[0]?.organization_name, "产品与技术事业部");
@@ -1396,9 +1406,9 @@ test(
       assert.ok(sliced.ok);
       assert.equal(sliced.payload.trust_badge, "certified");
       assert.equal(sliced.payload.rows[0]?.active_headcount?.value, 1078);
-      assert.ok(
-        sliced.payload.narrative.caliber.filters.some((t) => t.includes("产品与技术事业部")),
-      );
+      assert.deepEqual(sliced.payload.run_facts.view_filters, [
+        { title: "事业部（一级组织）", filter: filters[0] },
+      ]);
       const run = ok(
         await service.queries.runAlgebraicQuery(
           ADMIN,
@@ -1476,7 +1486,11 @@ test(
             ? {
                 ...n,
                 measures: {
-                  active_headcount: { op: "count", where: { kind: "lit", value: false } },
+                  active_headcount: {
+                    op: "count",
+                    title: "在职人数",
+                    where: { kind: "lit", value: false },
+                  },
                 },
               }
             : n,
@@ -1489,7 +1503,7 @@ test(
       assert.ok("logic" in drift && drift.logic.status === "drifted");
       assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 1078);
       const comparison = await boards.compareTileDrift(ADMIN, tile);
-      assert.ok(comparison.diff?.changed);
+      assert.equal(comparison.comparison.diffs?.[0]?.diff.equivalence, "calculation");
       assert.equal(comparison.latest.rows[0]?.people?.value, 0);
       const upgrade = await boards.upgradeTilePin(ADMIN, { ...tile, target: "logic" });
       assert.deepEqual(
@@ -1546,10 +1560,11 @@ test(
       });
       assert.ok(replay.ok);
       assert.equal(replay.payload.rows.length, 1);
-      assert.ok(
-        (await service.cards.getCrystalPayload(ANALYST_PRODUCT_TECH, replay.payload.run_id))
-          .narrative.caliber.diff_highlight,
+      const replayed = await service.cards.getCrystalPayload(
+        ANALYST_PRODUCT_TECH,
+        replay.payload.run_id,
       );
+      assert.equal(replayed.diffs?.[0]?.diff.equivalence, "calculation");
       const copied = await service.views.saveArtifact(ANALYST_PRODUCT_TECH, {
         run_id: replay.payload.run_id,
       });
@@ -1720,6 +1735,47 @@ test(
         undefined,
         "strict_anonymous view must omit overall_row to prevent complementary disclosure",
       );
+    }),
+);
+
+test(
+  "every metric that calls others opens the one call asked for and leaves the rest as written",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      type Step = { id: string; op: string };
+      const stepsOf = async (id: string, unfold?: boolean | string[]) => {
+        const { metrics } = await service.catalog.inspectCatalog(ADMIN, {
+          inspect: { metrics: [id], ...(unfold !== undefined && { unfold }) },
+        });
+        return (metrics as { steps: Step[] }[])[0]!.steps;
+      };
+      let opened = 0;
+      for (const { id } of await service.metrics.listCertifiedUnits(ADMIN)) {
+        const written = await stepsOf(id);
+        assert.deepEqual(await stepsOf(id, false), written, id);
+        assert.ok(
+          (await stepsOf(id, true)).every((s) => s.op !== "call"),
+          id,
+        );
+        for (const call of written.filter((s) => s.op === "call")) {
+          const steps = new Map((await stepsOf(id, [call.id])).map((s) => [s.id, s]));
+          assert.notEqual(steps.get(call.id)?.op, "call", `${id}.${call.id}`);
+          for (const step of written)
+            if (step !== call) assert.deepEqual(steps.get(step.id), step, `${id}.${step.id}`);
+          opened++;
+        }
+      }
+      assert.ok(opened > 10, String(opened));
+      const inspect = (unfold: unknown) =>
+        service.catalog.inspectCatalog(ADMIN, {
+          inspect: { metrics: ["monthly_net_change"], unfold },
+        });
+      await assert.rejects(
+        inspect(["nothing"]),
+        (e) => e instanceof KernelError && /可展开的步骤/.test(e.diagnostics[0]!.suggestion!),
+      );
+      for (const malformed of [[], [""], "hires"]) await assert.rejects(inspect(malformed));
     }),
 );
 

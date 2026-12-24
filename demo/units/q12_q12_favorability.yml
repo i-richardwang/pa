@@ -29,9 +29,11 @@ steps:
         title: Q12 学习与成长认同度
         numerator:
           op: count
+          title: Q12 打 4–5 分的答卷数
           where: q12_top2 = 1
         denominator:
           op: count
+          title: Q12 有效答卷数
           where: q12_score IS NOT NULL
 output: q12_summary
 assertions:

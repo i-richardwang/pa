@@ -1,11 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import {
-  compileHybridUnit,
-  type CrystalBoxPayload,
-  isSyntheticMetricId,
-  KernelError,
-} from "@pa/kernel";
+import { compileHybridUnit, type CrystalBoxPayload, isSyntheticMetricId } from "@pa/kernel";
 import { manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -18,6 +13,7 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   filteredHeadcount,
   HEADCOUNT_UNIT,
+  heldTo,
   PRINCIPALS,
   VINTAGE_2,
   withKernel,
@@ -70,9 +66,11 @@ test("a recipe is computed without registering a metric, and an equal recipe is 
     assert.equal(first.unit_version, "draft");
     assert.equal(first.title, derived.title);
     assert.equal(first.trust_badge, "derived");
-    assert.equal(first.diff?.base.id, HEADCOUNT_UNIT.id);
-    assert.equal(first.diff.changed, true);
-    assert.ok(first.narrative.steps.includes(`引用指标「${derived.title}」：`));
+    assert.deepEqual(
+      first.diffs?.map(({ diff }) => [diff.base.id, diff.equivalence]),
+      [[HEADCOUNT_UNIT.id, "calculation"]],
+    );
+    assert.deepEqual(heldTo(first.reading), [["job_level", "P5"]]);
 
     const again = card(await ask(service, { ...derived, steps: JSON.stringify(derived.steps) }));
     assert.equal(again.run_id, first.run_id);
@@ -95,7 +93,7 @@ test("a recipe is computed without registering a metric, and an equal recipe is 
     const byPeople = card(await ask(service, { ...measured, primary_measure: "headcount" }));
     const byRecords = card(await ask(service, { ...measured, primary_measure: "records" }));
     assert.equal(plain.trust_badge, "draft");
-    assert.equal(plain.diff, undefined);
+    assert.equal(plain.diffs, undefined);
     assert.equal(byRecords.primary_measure, "records");
     for (const field of ["run_id", "unit_id"] as const)
       assert.equal(
@@ -202,7 +200,7 @@ test("a recipe's card reopens, reruns and joins other metrics until its viewer l
     );
     const earlier = card(await service.queries.rerunCard(admin, { run_id, clock: "2026-09" }));
     assert.equal(earlier.unit_id, unit_id);
-    assert.equal(earlier.diff?.base.id, HEADCOUNT_UNIT.id);
+    assert.equal(earlier.diffs?.[0]?.diff.base.id, HEADCOUNT_UNIT.id);
     const beside = card(
       await service.queries.runAlgebraicQuery(admin, {
         from: run_id,
@@ -302,7 +300,7 @@ test("saving a recipe's card names the metric in the same transaction and keeps 
 
     const replayed = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
     assert.equal(replayed.unit_id, named!.id);
-    assert.equal(replayed.diff?.base.id, HEADCOUNT_UNIT.id);
+    assert.equal(replayed.diffs?.[0]?.diff.base.id, HEADCOUNT_UNIT.id);
     const drift = await service.queries.compareArtifactDrift(admin, saved.id);
     assert.ok(drift.comparison.deltas.every((d) => d.diff === 0));
     // The card on screen is still the run it was.
@@ -380,46 +378,49 @@ test("board tiles take a recipe's run and name its metric", () =>
     assert.ok(drift.comparison.deltas.every((d) => d.diff === 0));
   }));
 
-test("a recipe is certified only once it is a named personal metric", () =>
+test("a recipe is certified once it is a metric, never by its card or the id it ran under", () =>
   withKernel(async ({ service, db }) => {
     const { run_id, unit_id } = card(await ask(service, standalone));
+    const metric = await service.metrics.defineMetric(admin, standalone);
+    assert.ok(metric.ok, JSON.stringify(metric));
+    const { metric_id } = metric;
+    const before = units(db);
     const official = {
-      title: "P5 在职人数",
+      id: "p5_headcount",
       version: "1",
-      primary_measure: "headcount",
-      validation_clock: clock,
-      assertions: [
-        {
-          id: "org_a",
-          description: "Org A 10 月 P5 在职 4 人",
-          clock,
-          row_where: { org_name: "Org A" },
-          column: "headcount",
-          expect: 4,
-        },
+      checks: [
+        { clock, row_where: { org_name: "Org A" }, column: "headcount", expect: 4, decimals: 0 },
       ],
     };
-    const certify = (metric_id: string) =>
-      service.metrics.certifyMetric(admin, { ...official, metric_id, id: "p5_headcount" });
-    await assert.rejects(
-      certify(unit_id),
-      (e: unknown) => e instanceof KernelError && e.diagnostics[0]?.code === "REFERENCE_UNKNOWN",
-    );
-    const direct = await service.metrics.crystallize(admin, {
+    const synthetic = await service.metrics.certifyMetric(admin, {
       ...official,
-      run_id,
-      id: "p5_headcount",
+      metric_id: unit_id,
     });
-    assert.ok(!direct.ok && direct.diagnostics[0]?.code === "LIFECYCLE_INVALID");
-    const reserved = { ...official, run_id, id: "metric_deadbeef" };
-    await assert.rejects(service.metrics.crystallize(admin, reserved), /业务指标标识/);
+    assert.ok(!synthetic.ok && synthetic.diagnostics[0]?.code === "REFERENCE_UNKNOWN");
+    // A card is not something to certify, alone or beside the metric it shows.
+    for (const subject of [{ run_id }, { run_id, metric_id }])
+      await assert.rejects(service.metrics.certifyMetric(admin, { ...official, ...subject }));
+    await assert.rejects(
+      service.metrics.certifyMetric(admin, { ...official, metric_id, id: "metric_deadbeef" }),
+      /业务指标标识/,
+    );
     await assert.rejects(
       service.metrics.defineMetric(admin, { ...standalone, metric_id: "metric_deadbeef" }),
       /业务指标标识/,
     );
-    assert.deepEqual(units(db), []);
+    assert.deepEqual(units(db), before);
 
-    await service.views.saveArtifact(admin, { run_id });
-    const sealed = await certify(String(units(db)[0]!.id));
+    const sealed = await service.metrics.certifyMetric(admin, { ...official, metric_id });
     assert.ok(sealed.ok, JSON.stringify(sealed));
+    assert.deepEqual(units(db), [
+      ...before,
+      {
+        id: "p5_headcount",
+        version: "1",
+        space: "certified",
+        status: "certified",
+        title: derived.title,
+        parent_id: null,
+      },
+    ]);
   }));

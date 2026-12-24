@@ -253,7 +253,7 @@ export function createKernelMcpServer(
           text: await widgetHtml(join(webDir, "widget", "crystal.html")),
           _meta: {
             ui,
-            "openai/widgetDescription": "呈现分析结果、可信等级、口径步骤与数据水位",
+            "openai/widgetDescription": "呈现分析结果、可信等级、口径与数据水位",
             "openai/widgetPrefersBorder": false,
             "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
           },

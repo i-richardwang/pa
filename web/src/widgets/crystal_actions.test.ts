@@ -20,6 +20,7 @@ import {
   widgetContextFrom,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
+import { UNTOLD } from "../../tests/definitions.ts";
 
 const payload: CrystalBoxPayload = {
   run_id: "run-2",
@@ -48,12 +49,13 @@ const payload: CrystalBoxPayload = {
     censored_counts: [],
     suppressed_cell_count: 0,
   },
-  narrative: {
-    title: "派生在职人数",
-    trust_badge: "derived",
-    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
-    effective_dates: {},
-    steps: [],
+  reading: UNTOLD,
+  run_facts: {
+    bound_params: {},
+    clock_points: ["2026-11"],
+    watermarks: [],
+    view_filters: [],
+    gates: [],
   },
   hybrid_unit: {
     id: "headcount_derived",

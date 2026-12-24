@@ -289,7 +289,7 @@ function EntrySheet({
             },
             {
               label: "观察期",
-              value: entry.censored_count ? `${entry.censored_count} 个单元格未满期` : null,
+              value: entry.censored_count ? `${entry.censored_count} 个单元格未满观察期` : null,
             },
           ]}
         />

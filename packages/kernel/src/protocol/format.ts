@@ -67,6 +67,24 @@ export function formatMeasureValue(
   );
 }
 
+/**
+ * A figure on record in the unit of its column: to the `decimals` it was given to, zeros included,
+ * or else to every digit a double is sure of.
+ */
+export function formatExactValue(
+  value: number,
+  { quantity }: Partial<Pick<OutputColumn, "quantity">>,
+  decimals?: number,
+): string {
+  const rate = quantity === "rate";
+  const digits = decimals === undefined ? undefined : Math.max(decimals - (rate ? 2 : 0), 0);
+  const precision =
+    digits === undefined
+      ? { maximumSignificantDigits: 17 }
+      : { minimumFractionDigits: digits, maximumFractionDigits: digits };
+  return numberText(number("negative", { ...(rate && { style: "percent" }), ...precision }), value);
+}
+
 /** A mark on an axis, which stands alone and goes without trailing zeros. */
 export const formatTick = (value: number, column: Partial<Pick<OutputColumn, "quantity">>) =>
   numberText(FORMATS.negative[column.quantity === "rate" ? "tick" : "decimal"], value);
