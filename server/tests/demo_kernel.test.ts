@@ -885,7 +885,6 @@ test(
       assert.ok(discoverBody.includes("q12_engagement_overview"));
       assert.ok(discoverBody.includes("visibility_note"));
 
-      // Recoverable ordinal error steers retry_with_fix
       const ordinalResp = await mcpCall(ANALYST_ALL, "tools/call", {
         name: "define_metric",
         arguments: {
@@ -904,7 +903,8 @@ test(
       });
       const ordinalBody = await ordinalResp.text();
       assert.ok(ordinalBody.includes("ADDITIVITY_VIOLATION"));
-      assert.ok(ordinalBody.includes("retry_with_fix"));
+      assert.ok(ordinalBody.includes("ask_user"));
+      assert.doesNotMatch(ordinalBody, /直接改用|高分认同度|retry_with_fix/);
 
       // Terminal sensitivity error steers stop_and_explain
       const sensResp = await mcpCall(ANALYST_ALL, "tools/call", {

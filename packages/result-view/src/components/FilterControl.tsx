@@ -1,6 +1,7 @@
 import {
   type CrystalBoxPayload,
   type CrystalDimensionOption,
+  filterFieldTitle,
   resultFilters,
   type FilterValue,
   scalarLabel,
@@ -102,16 +103,21 @@ function dimensionOf(
   payload: CrystalBoxPayload,
   sample?: FilterValue,
 ): CrystalDimensionOption {
-  const known = host.dimensions?.find((d) => d.key === column);
+  const known = (host.dimensions ?? payload.controls?.dimensions)?.find((d) => d.key === column);
+  const fact = payload.run_facts.view_filters.find(({ filter }) => filter.column === column);
   const title =
-    payload.run_facts.view_filters.find(({ filter }) => filter.column === column)?.title ??
-    columnTitle(column, host.dimensions, payload.columns);
-  if (known) return { ...known, title };
+    fact?.title ?? known?.title ?? columnTitle(column, host.dimensions, payload.columns);
+  if (known) return { ...known, title, value_unit: fact?.value_unit ?? known.value_unit };
   return {
     key: column,
     title,
+    value_unit: fact?.value_unit,
     scalar:
-      typeof sample === "number" ? "number" : typeof sample === "boolean" ? "boolean" : "string",
+      fact?.value_unit || typeof sample === "number"
+        ? "number"
+        : typeof sample === "boolean"
+          ? "boolean"
+          : "string",
     groupable: false,
   };
 }
@@ -146,9 +152,11 @@ export function FilterEditor({
   const candidates = useCandidates(dimension, host.listDimensionValues);
 
   if (!dimension) {
-    const options = host.dimensions ?? [];
+    const options = host.dimensions ?? payload.controls?.dimensions ?? [];
     const needle = search.trim().toLowerCase();
-    const shown = options.filter((d) => `${d.title} ${d.key}`.toLowerCase().includes(needle));
+    const shown = options.filter((d) =>
+      `${filterFieldTitle(d)} ${d.key}`.toLowerCase().includes(needle),
+    );
     return (
       <div className="flex flex-col gap-1">
         <p className="px-2 pb-1 font-book text-2xs text-secondary">
@@ -176,7 +184,7 @@ export function FilterEditor({
                 setText(values.map(scalarLabel).join(", "));
               }}
             >
-              <span className="truncate">{option.title}</span>
+              <span className="wrap-anywhere">{filterFieldTitle(option)}</span>
               <ChevronRight className="size-3.5 shrink-0 text-tertiary" />
             </button>
           ))}
@@ -210,7 +218,8 @@ export function FilterEditor({
   ];
   const needle = search.trim().toLowerCase();
   const visible = rows.filter((v) => scalarLabel(v).toLowerCase().includes(needle));
-  const valueLabel = isRangeMode(mode) ? `${dimension.title}边界` : `${dimension.title}取值`;
+  const title = filterFieldTitle(dimension);
+  const valueLabel = isRangeMode(mode) ? `${title}边界` : `${title}取值`;
 
   return (
     <div className="flex flex-col gap-2">
@@ -228,7 +237,7 @@ export function FilterEditor({
           }}
         >
           <ArrowLeft className="size-3 shrink-0" />
-          <span className="truncate">{dimension.title}</span>
+          <span className="wrap-anywhere">{title}</span>
         </button>
         {list && (picked.length > 0 || unlisted) && (
           <button
@@ -245,7 +254,7 @@ export function FilterEditor({
       </div>
       {onCompareAll && payload.view_spec.filters?.some((f) => f.column === dimension.key) && (
         <button type="button" className={menuItem} onClick={() => onCompareAll(dimension.key)}>
-          对照侧不限{dimension.title}
+          对照侧不限{title}
         </button>
       )}
       {modes.length > 1 && (
@@ -351,7 +360,9 @@ export function FilterEditor({
           note={
             list && values.length > 0
               ? `${mode === "exclude" ? "排除" : "只看"} ${values.length} 项`
-              : undefined
+              : dimension.scalar === "number"
+                ? "汇总前按明细筛选"
+                : undefined
           }
         >
           <button type="button" className={quietButton} onClick={onCancel}>
@@ -366,16 +377,12 @@ export function FilterEditor({
   );
 }
 
-function activeFilters({ payload, host }: ControlProps) {
-  return resultFilters(payload, (key) => columnTitle(key, host.dimensions, payload.columns));
-}
-
 function FilterChip({
   payload,
   host,
   index,
   entry: { filter, title, label },
-}: ControlProps & { index: number; entry: ReturnType<typeof activeFilters>[number] }) {
+}: ControlProps & { index: number; entry: ReturnType<typeof resultFilters>[number] }) {
   const [open, setOpen] = useState(false);
   const filters = payload.view_spec.filters;
   const edit = filters && host.edit;
@@ -427,7 +434,7 @@ function FilterChip({
 /** The view's filters, each as a chip that edits it. */
 export function FilterChips(props: ControlProps) {
   const counts = new Map<string, number>();
-  return activeFilters(props).map((entry, index) => {
+  return resultFilters(props.payload, props.host.dimensions).map((entry, index) => {
     const text = JSON.stringify(entry.filter);
     const count = counts.get(text) ?? 0;
     counts.set(text, count + 1);

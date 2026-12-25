@@ -173,7 +173,7 @@ function nodeContent(
 
 /** Fingerprint of every node, inputs before the nodes that read them, as `linkCalls` orders them. */
 export function digestNodes(
-  linked: readonly Pick<LinkedNode, "node" | "alias_of">[],
+  linked: readonly Pick<LinkedNode, "node" | "alias_of" | "origin">[],
   catalog: Catalog,
   preserveLegacyPins = false,
 ): Map<string, Fp> {
@@ -185,9 +185,17 @@ export function digestNodes(
   };
   const out = new Map<string, Fp>();
   const input = (id: string) => out.get(id)!;
-  for (const { node, alias_of } of linked) {
+  for (const { node, alias_of, origin } of linked) {
     const step = preserveLegacyPins ? node : withLegacyUnit(node);
-    out.set(node.id, alias_of ? input(alias_of) : fingerprint(nodeContent(step, input, source)));
+    if (alias_of) {
+      out.set(node.id, input(alias_of));
+      continue;
+    }
+    const content = nodeContent(step, input, source);
+    const fixed = origin?.callee.fixed;
+    if (fixed && (content.group_by_param || content.columns_param || content.on_param))
+      content.fixed = [...fixed].sort();
+    out.set(node.id, fingerprint(content));
   }
   return out;
 }
@@ -205,7 +213,7 @@ const parameters = (unit: Pick<AnalysisUnit, "params">) =>
   unordered(unit.params.map(({ name, type, default: value }) => ({ name, type, value })));
 
 export function unitIdentity(g: DefinedGraph): UnitIdentity {
-  const linked = g.nodes.map(({ linked: node, alias_of }) => ({ node, alias_of }));
+  const linked = g.nodes.map(({ linked: node, alias_of, origin }) => ({ node, alias_of, origin }));
   return {
     calculation: digestNodes(linked, g.catalog).get(g.unit.output)!,
     interface: fingerprint({

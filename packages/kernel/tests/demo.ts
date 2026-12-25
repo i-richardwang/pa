@@ -4,20 +4,32 @@ import { YAML } from "bun";
 import { defineCatalog } from "../src/engine/catalog.ts";
 import type { CheckedGraph } from "../src/engine/check_context.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
-import { bindLegacyUnit, parseLegacyUnits, type AnalysisUnit } from "../src/engine/ir.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
 import { UnitRegistry, type ValidationContext } from "../src/engine/lifecycle.ts";
 import { extractPolicy, parsePolicy, policyMeet } from "../src/engine/policy.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
+import type { CardSourceMeta } from "../src/protocol/card.ts";
+import { ViewSpecSchema } from "../src/protocol/view_spec.ts";
 import { KernelError } from "../src/protocol/types.ts";
 
 const DEMO = join(import.meta.dirname, "../../../demo");
 const read = (path: string): unknown => YAML.parse(readFileSync(join(DEMO, path), "utf8"));
 
 const catalog = defineCatalog(read("catalog.yml"));
-const legacyUnits = parseLegacyUnits(read("legacy_units.yml"));
+export const demoSources: CardSourceMeta[] = Object.values(catalog.sources).map((source) => ({
+  ...source,
+  org_hierarchy: source.org_scope?.hierarchy,
+  columns: Object.entries(source.columns)
+    .filter(([, column]) => !column.pii)
+    .map(([name, column]) => ({ ...column, name, identity: column.identity?.class })),
+}));
+
+export const demoViews = readdirSync(join(DEMO, "views"))
+  .toSorted()
+  .map((file) => ViewSpecSchema.strip().parse(read(join("views", file))));
 const units = readdirSync(join(DEMO, "units"))
   .toSorted()
-  .map((file) => bindLegacyUnit(compileHybridUnit(read(join("units", file))), legacyUnits));
+  .map((file) => compileHybridUnit(read(join("units", file))));
 
 /** The demo's official metrics, each registered once the ones it calls are. */
 function registered(): UnitRegistry {

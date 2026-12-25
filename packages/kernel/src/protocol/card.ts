@@ -5,6 +5,7 @@ import {
   ScalarTypeSchema,
   QuantityKindSchema as quantityKind,
   ValueUnitSchema,
+  type ValueUnit,
   TRUST_BADGE_LABEL,
 } from "./schema_primitives.ts";
 import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
@@ -32,6 +33,8 @@ import {
 } from "./types.ts";
 
 export interface CrystalBoxPayload {
+  /** Recomputed for the viewer on every read, never part of stored values. */
+  controls?: CardContext;
   view_spec: ViewSpec;
   /** Only departments selected by this view and visible in the reader's live directory. */
   department_labels?: Record<string, string>;
@@ -47,7 +50,7 @@ export interface CrystalBoxPayload {
   columns: OutputColumn[];
   rows: KernelRow[];
   /**
-   * Benchmark row of the same query at `group_by: []`. Under k-anonymity it accompanies only a
+   * Benchmark of the same query without optional groups. Under k-anonymity it accompanies only a
    * result that shows every cell, which rules out differencing it against these rows but not
    * against other queries.
    */
@@ -145,12 +148,17 @@ export function columnDefinition(
 
 /** Conditions of the authorized view, shared by the model's query, inspection and handoff. */
 export function agentScope(
-  payload: Pick<CrystalBoxPayload, "view_spec" | "clock" | "columns" | "department_labels">,
+  payload: Pick<
+    CrystalBoxPayload,
+    "view_spec" | "clock" | "columns" | "department_labels" | "reading"
+  >,
 ) {
   const { view_spec, clock, department_labels } = payload;
   const { description, filters, org_scope, sort, limit } = view_spec;
+  const required = regroupable(payload) ? requiredGroupBy(payload) : [];
   return {
     group_by: activeGroupBy(payload),
+    ...(required.length && { required_group_by: required }),
     clock,
     ...(description && { description }),
     ...(filters?.length ? { filters } : {}),
@@ -334,8 +342,24 @@ export type AlignedComparison = QueryComparison &
   Required<Pick<QueryComparison, "reference_run_id" | "reference_clock">>;
 export type QueryComparisonKind = QueryComparison["kind"];
 
+const CardContextSchema = z.strictObject({
+  dimensions: z.array(
+    z.strictObject({
+      key: z.string(),
+      title: z.string(),
+      scalar: ScalarTypeSchema,
+      value_unit: ValueUnitSchema.optional(),
+      groupable: z.boolean(),
+      ordered_values: z.array(z.string()).optional(),
+    }),
+  ),
+  org_hierarchy: z.array(z.string()),
+  membership_only: z.boolean(),
+});
+
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
 export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
+  controls: CardContextSchema.optional(),
   view_spec: ViewSpecSchema,
   department_labels: z.record(z.string(), z.string()).optional(),
   primary_measure: z.string().min(1).optional(),
@@ -390,6 +414,7 @@ export interface CrystalDimensionOption {
   key: string;
   title: string;
   scalar: ScalarType;
+  value_unit?: ValueUnit;
   groupable: boolean;
   ordered_values?: readonly string[];
 }
@@ -399,6 +424,7 @@ export interface CardSourceColumn {
   name: string;
   title: string;
   scalar: ScalarType;
+  value_unit?: ValueUnit;
   hidden?: boolean;
   groupable?: boolean;
   display_order?: number;
@@ -426,105 +452,6 @@ export interface CardContext {
   membership_only: boolean;
 }
 
-const RANGE_SCALARS: ReadonlySet<ScalarType> = new Set(["number", "date", "timestamp"]);
-
-function dimensionOf(source: CardSourceMeta, col: CardSourceColumn): CrystalDimensionOption | null {
-  if (col.identity || col.hidden || col.name === source.time_column) return null;
-  const anonymous = source.privacy_tier === "strict_anonymous";
-  const groupable =
-    (col.scalar === "string" || col.scalar === "boolean") &&
-    col.groupable !== false &&
-    (!anonymous || Boolean(source.safe_slice_dimensions?.includes(col.name)));
-  if (!groupable && (anonymous || !RANGE_SCALARS.has(col.scalar))) return null;
-  return {
-    key: col.name,
-    title: col.title,
-    scalar: col.scalar,
-    groupable,
-    ...(col.ordered_values && { ordered_values: col.ordered_values }),
-  };
-}
-
-/** Non-survival source IDs read by a card run. */
-export function cardSourceIds(
-  payload: Pick<CrystalBoxPayload, "effective_watermarks">,
-  sources: readonly CardSourceMeta[],
-): string[] {
-  const byId = new Map(sources.map((s) => [s.id, s]));
-  return Object.keys(payload.effective_watermarks).filter(
-    (id) => byId.get(id)?.role !== "entity_survival",
-  );
-}
-
-/**
- * Shared columns may regroup every source. An axis already published by the result can also
- * slice those output rows when one source lacks it. An unreadable source leaves nothing to
- * offer; without any workspace source the card's own dimension columns stand in.
- */
-export function cardContext(
-  payload: Pick<CrystalBoxPayload, "effective_watermarks" | "columns">,
-  sources: readonly CardSourceMeta[],
-): CardContext {
-  const byId = new Map(sources.map((s) => [s.id, s]));
-  const active = cardSourceIds(payload, sources).map((id) => byId.get(id));
-  const readable = active.filter((s): s is CardSourceMeta => s !== undefined);
-  if (sources.length > 0 && readable.length < active.length)
-    return { dimensions: [], org_hierarchy: [], membership_only: false };
-  if (readable.length === 0)
-    return {
-      dimensions: payload.columns
-        .filter((c) => c.role === "dimension")
-        .map((c) => ({
-          key: c.key,
-          title: c.title,
-          scalar: c.scalar,
-          groupable: true,
-          ...(c.ordered_values && { ordered_values: c.ordered_values }),
-        })),
-      org_hierarchy: [],
-      membership_only: false,
-    };
-  const [first, ...rest] = readable as [CardSourceMeta, ...CardSourceMeta[]];
-  const membership_only = readable.some((s) => s.privacy_tier === "strict_anonymous");
-  const order = new Map(first.columns.map((c) => [c.name, c.display_order ?? 100]));
-  const dimensions = first.columns
-    .flatMap((col) => dimensionOf(first, col) ?? [])
-    .flatMap((dim) => {
-      const others = rest.map((source) => {
-        const col = source.columns.find((c) => c.name === dim.key);
-        return col && dimensionOf(source, col);
-      });
-      if (others.some((other) => !other || other.scalar !== dim.scalar)) return [];
-      return [{ ...dim, groupable: dim.groupable && others.every((other) => other?.groupable) }];
-    })
-    .toSorted(
-      (a, b) =>
-        Number(b.groupable) - Number(a.groupable) ||
-        (order.get(a.key) ?? 100) - (order.get(b.key) ?? 100) ||
-        a.title.localeCompare(b.title, "zh-CN"),
-    );
-  if (rest.length && !membership_only) {
-    for (const { key, role, scalar, title } of payload.columns) {
-      if (role !== "dimension" || dimensions.some((d) => d.key === key)) continue;
-      const offered = readable.flatMap((source) =>
-        source.columns.filter((c) => c.name === key).map((c) => dimensionOf(source, c)),
-      );
-      if (
-        offered.length &&
-        offered.length < readable.length &&
-        offered.every((d) => d?.scalar === scalar)
-      )
-        dimensions.push({ key, title, scalar, groupable: false });
-    }
-  }
-  return {
-    dimensions,
-    org_hierarchy:
-      readable.map((s) => s.org_hierarchy ?? []).toSorted((a, b) => b.length - a.length)[0] ?? [],
-    membership_only,
-  };
-}
-
 /** A metric the viewer may add. */
 const CardMetricOptionSchema = z.strictObject({
   id: z.string(),
@@ -539,23 +466,12 @@ export interface CardHostContext extends CardContext {
   available_metrics: CardMetricOption[];
 }
 
-export const CardHostContextSchema: z.ZodType<CardHostContext> = z.strictObject({
-  dimensions: z.array(
-    z.strictObject({
-      key: z.string(),
-      title: z.string(),
-      scalar: ScalarTypeSchema,
-      groupable: z.boolean(),
-      ordered_values: z.array(z.string()).optional(),
-    }),
-  ),
-  org_hierarchy: z.array(z.string()),
-  membership_only: z.boolean(),
+export const CardHostContextSchema: z.ZodType<CardHostContext> = CardContextSchema.extend({
   org_directory: KernelOrgDirectoryViewSchema,
   available_metrics: z.array(CardMetricOptionSchema),
 });
 
-const groupingOf = ({ bound_args }: MetricUse): BoundArg | undefined =>
+export const groupingArgument = ({ bound_args }: MetricUse): BoundArg | undefined =>
   Object.values(bound_args).find(({ type }) => type === "dimensions");
 
 /** A selected grouping takes precedence over extra labels. A fixed one is the output grain. */
@@ -569,11 +485,52 @@ export function activeGroupBy({
 }
 
 /**
+ * Grouping axes the view must keep in `group_by`: axes another metric supplies inherently that the
+ * rest must request to align with it, and axes a metric's own additivity proof requires from its
+ * dimensions parameter.
+ */
+export function requiredGroupBy(
+  payload: Pick<CrystalBoxPayload, "reading" | "view_spec">,
+): string[] {
+  const calls = cardCalls(payload);
+  if (!calls.length) return [];
+  const groups = calls.map((call) => {
+    const arg = groupingArgument(call);
+    return {
+      value: Array.isArray(arg?.value) ? arg.value : [],
+      required: arg?.required ?? [],
+    };
+  });
+  return (payload.view_spec.group_by ?? []).filter((key) =>
+    groups.some((group) => !group.value.includes(key) || group.required.includes(key)),
+  );
+}
+
+/**
  * Whether the card's grouping can be edited. A metric takes another grouping only through its
  * dimensions parameter; without one its grouping is part of its definition, and of every view that
  * shows it.
  */
 export function regroupable(payload: Pick<CrystalBoxPayload, "reading">): boolean {
   const calls = cardCalls(payload);
-  return calls.length > 0 && calls.every(groupingOf);
+  return calls.length > 0 && calls.every(groupingArgument);
+}
+
+/**
+ * Splits a card's grouping between axes it cannot drop (`fixed`, including required alignment and
+ * additivity keys in `required`) and axes the viewer actually appended (`extra`).
+ */
+export function cardGrouping(
+  payload: Pick<CrystalBoxPayload, "view_spec" | "columns" | "reading">,
+) {
+  const required = requiredGroupBy(payload);
+  const extra = (payload.view_spec.group_by ?? []).filter((key) => !required.includes(key));
+  const outputDims = payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+  const fixed = [...new Set([...required, ...outputDims.filter((key) => !extra.includes(key))])];
+  return {
+    required,
+    fixed,
+    extra,
+    axes: [...fixed, ...extra],
+  };
 }

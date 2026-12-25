@@ -27,7 +27,7 @@ const TERMINAL_ERROR_CODES: ReadonlySet<string> = new Set([
 const STOP_ACTION =
   "停止该受限部分的查询，向用户清晰说明权限或治理限制并中性提示核对权限；禁止编数，禁止未经同意擅自改查其他组织或无关替代指标。若用户同句还明确询问了其他已授权子项，可仅返回已授权子项并对无权部分明确拒答。";
 const RETRY_ACTION =
-  "请按 diagnostics[].suggestion 修正分析定义或改用合法统计口径后继续推进；不要对多行原始结果做人工心算。";
+  "请按 diagnostics[].suggestion 在保持原问题含义的前提下修正计算并继续，改变统计口径须先征得用户同意；不要对多行原始结果做人工心算。";
 const RETRY_LATER_ACTION =
   "服务繁忙或暂不可用，与入参无关：不要修改入参，稍后原样重试一次；仍失败则停止并向用户如实说明。";
 const NARROW_ACTION =

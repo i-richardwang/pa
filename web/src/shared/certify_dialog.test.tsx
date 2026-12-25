@@ -25,6 +25,10 @@ const inspection = {
   reading,
   recipe: { ...headcountRecipe, primary_measure: "headcount" },
   sources: ["staff"],
+  dimensions: [
+    { key: "org", title: "组织", scalar: "string", groupable: true },
+    { key: "city", title: "城市", scalar: "string", groupable: true },
+  ],
   calls: [],
   downstream: [],
   official_views: [],
@@ -70,18 +74,6 @@ async function openDialog(
   Object.assign(harness.server.answers, {
     inspectMetricFn: () => metric,
     planCertificationFn: plan,
-    listSourcesFn: () => ({
-      sources: [
-        {
-          id: "staff",
-          title: "员工月末快照",
-          columns: [
-            { name: "org", title: "组织", scalar: "string" },
-            { name: "city", title: "城市", scalar: "string" },
-          ],
-        },
-      ],
-    }),
   });
   let open = true;
   const page = await harness.mount(
@@ -392,4 +384,45 @@ test("最新结果没有可以显示的数值时如实说明，只以外部核�
   expect(view.getByText(/这次只以外部核对为准/)).toBeTruthy();
   expect(document.querySelector("[data-evidence]")).toBeNull();
   expect(publish().disabled).toBe(false);
+});
+
+test("逐月核对保留月份，提交时也按月份计算", async () => {
+  const { view, press, type, field } = await openDialog(() => planned(), {
+    ...inspection,
+    fixed_dimensions: [{ key: "month", title: "计划月份", scalar: "date" }],
+  });
+  await press(/^采用建议/);
+  await press("添加核对数值");
+  expect(view.queryByLabelText("不按计划月份分组")).toBeNull();
+  await type(field("计划月份"), "2026-11-01");
+  await type(field("已核实的值"), "2000");
+  await settle();
+  expect(plans().at(-1)).toMatchObject({
+    checks: [{ params: { group_by: ["month"] }, row_where: { month: "2026-11-01" } }],
+  });
+});
+
+test("固定分组或含固有轴的指标不提供整体选项，也不能删除固定轴或向无分组参数的指标追加无效维度", async () => {
+  const fixedMetric = {
+    ...inspection,
+    metric: { ...inspection.metric, params: [params[1]] },
+    fixed_dimensions: [{ key: "org", title: "组织", scalar: "string" }],
+  } as unknown as MetricInspection;
+  const { view, press, choose } = await openDialog(
+    () =>
+      planned([
+        {
+          ...snapshot,
+          figure: { ...snapshot.figure, params: { level: "P5" }, row_where: { org: "Org A" } },
+        },
+      ]),
+    fixedMetric,
+  );
+  await press("添加核对数值");
+  expect(view.queryByLabelText("不按组织分组")).toBeNull();
+  expect(view.queryByRole("button", { name: "再加一个分组" })).toBeNull();
+  await choose(view.getByRole("combobox", { name: "核对对象" }), "自己填写分组");
+  expect(view.queryByRole("option", { name: "整体" })).toBeNull();
+  expect(view.getByLabelText("组织")).toBeTruthy();
+  expect(view.queryByLabelText("不按组织分组")).toBeNull();
 });

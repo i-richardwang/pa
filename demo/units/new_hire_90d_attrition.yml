@@ -75,6 +75,7 @@ steps:
       - param(group_by)
     measures:
       attrition_90d_rate:
+        value_unit: percent
         op: safe_ratio
         title: 入职 90 天流失率
         numerator:

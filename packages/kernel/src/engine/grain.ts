@@ -122,9 +122,12 @@ export function exprNullable(e: Expr, column: Lookup): boolean {
 const hasRole = (col: ColumnType | undefined, kind: GrainRole["kind"], id: string) =>
   !!col && !col.nullable && col.grain_role?.kind === kind && col.grain_role.id === id;
 
-/** `cols` holds a non-null period column of namespace `period` (including copies/renames). */
+/** Copies and renames retain their period identity. One such key suffices. */
+export const nonNullPeriod = (cols: string[], period: string, columns: Columns) =>
+  cols.find((c) => hasRole(own(columns, c), "period", period));
+
 export const hasNonNullPeriod = (cols: string[], period: string, columns: Columns) =>
-  cols.some((c) => hasRole(own(columns, c), "period", period));
+  nonNullPeriod(cols, period, columns) !== undefined;
 
 /** `cols` is a non-empty set of non-null unit keys of namespace `unit`. */
 const isUnitPartition = (cols: string[], unit: string, columns: Columns) =>

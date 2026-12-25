@@ -1,4 +1,5 @@
 import {
+  analysisControls,
   buildDefinition,
   buildExploreGuide,
   diagnostic,
@@ -342,8 +343,8 @@ export class CatalogService {
     const ctx = await this.contexts.live(principal);
     const { inspect: i = {}, include_guide } = catalogInput.parse(raw);
     const result: Record<string, unknown> = {};
+    const sources = i.sources || i.metrics ? visibleSources(ctx) : [];
     if (i.sources) {
-      const sources = visibleSources(ctx);
       result.sources = i.sources.map((id) => {
         const source = sources.find((s) => s.id === id) ?? unknownReference();
         return {
@@ -358,7 +359,11 @@ export class CatalogService {
         const { unit, graph } = admitMetric(ctx, requireMetric(ctx, id));
         const opened = Array.isArray(i.unfold) ? i.unfold : undefined;
         const recipe = i.unfold ? admitMetric(ctx, unfold(unit, ctx.registry, opened)).unit : unit;
-        return { ...authoredRecipe(ctx, recipe), reading: buildDefinition(graph) };
+        return {
+          ...authoredRecipe(ctx, recipe),
+          reading: buildDefinition(graph),
+          controls: analysisControls([graph], sources, graph.output_columns),
+        };
       });
     if (i.views) {
       const saved = await this.views.describeArtifacts(principal, i.views);
@@ -380,7 +385,11 @@ export class CatalogService {
       const { payload, recipe } = measure
         ? await this.queries.inspectColumn(principal, { run_id, measure }, envelope)
         : { payload: await this.cards.getCrystalPayload(principal, run_id), recipe: undefined };
-      result.run = { ...describeRunForAgent(payload), ...(recipe && { recipe }) };
+      result.run = {
+        ...describeRunForAgent(payload),
+        controls: payload.controls,
+        ...(recipe && { recipe }),
+      };
     }
     if (include_guide) result.guide = buildExploreGuide();
     return result;

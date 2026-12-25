@@ -45,6 +45,11 @@ export interface RequestContext extends Viewers {
 export const recipeOf = ({ recipe }: RequestContext, view: ViewSpec): AnalysisUnit | undefined =>
   recipe && view.metrics.some((m) => m.unit_id === recipe.id) ? recipe : undefined;
 
+// Regression checks can change independently of the archived definition they exercise.
+function definition({ assertions: _tests, invariants: _checks, ...unit }: AnalysisUnit) {
+  return unit;
+}
+
 const merged = new WeakMap<
   readonly AnalysisUnit[],
   WeakMap<readonly AnalysisUnit[], readonly AnalysisUnit[]>
@@ -73,7 +78,9 @@ function mergedUnits(
       // A later release can supply a missing unit for an unchanged archived definition.
       // A key alone does not prove that the formulas or their parameters still match.
       const original = match.nodes.map(({ legacy_unit: _, ...node }) => node);
-      return isDeepStrictEqual({ ...match, nodes: original }, unit) ? match : unit;
+      return isDeepStrictEqual({ ...definition(match), nodes: original }, definition(unit))
+        ? { ...unit, nodes: match.nodes }
+        : unit;
     });
     units = [...pinned, ...available.values()];
     byCurrent.set(current, units);

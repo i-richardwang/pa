@@ -17,31 +17,42 @@ export function isPercent(column: UnitColumn): boolean {
   return recordedUnit(column) === "percent";
 }
 
-/** Arithmetic always uses the base unit. A missing declaration cannot identify a known unit. */
-export function sameValueUnit(a?: ValueUnit, b?: ValueUnit): boolean {
-  return a === b || (typeof a === "object" && typeof b === "object" && a.symbol === b.symbol);
-}
-
 export function unitLabel(column: UnitColumn): string {
   const unit = column.value_unit;
   return typeof unit === "object" ? (unit.scale ?? "") + unit.symbol : isPercent(column) ? "%" : "";
 }
 
-// Legacy headings can already carry their exact unit. Preserve an authored title verbatim.
-function titled(title: string, symbol: string): string {
-  const suffix = `（${symbol}）`;
-  return title.endsWith(suffix) ? title : title + suffix;
+// Remove only a matching legacy suffix, before inserting context or choosing an export unit.
+export function measureName(column: UnitColumn & { title: string }): string {
+  const { title, value_unit } = column;
+  if (typeof value_unit !== "object") return title;
+  for (const label of [unitLabel(column), value_unit.symbol]) {
+    const suffix = `（${label}）`;
+    if (title.endsWith(suffix)) return title.slice(0, -suffix.length);
+  }
+  return title;
 }
 
 /** Percent signs travel with the figure. Other units appear once above the column. */
 export function measureTitle(column: UnitColumn & { title: string }): string {
-  const unit = column.value_unit;
-  return typeof unit === "object" ? titled(column.title, unitLabel(column)) : column.title;
+  return typeof column.value_unit === "object"
+    ? `${measureName(column)}（${unitLabel(column)}）`
+    : column.title;
 }
 
 /** Raw numbers in evidence and exports retain their full precision and base unit. */
-export function rawMeasureTitle({ title, value_unit }: UnitColumn & { title: string }): string {
-  return typeof value_unit === "object" ? titled(title, value_unit.symbol) : title;
+export function rawMeasureTitle(column: UnitColumn & { title: string }): string {
+  return typeof column.value_unit === "object"
+    ? `${measureName(column)}（${column.value_unit.symbol}）`
+    : column.title;
+}
+
+/** A source predicate compares the unscaled input, even on a card displaying scaled totals. */
+export function filterFieldTitle(field: Pick<OutputColumn, "title" | "value_unit">): string {
+  if (!field.value_unit) return field.title;
+  const raw =
+    field.value_unit === "percent" ? `${field.title}（1 代表 100%）` : rawMeasureTitle(field);
+  return `明细 · ${raw}`;
 }
 
 const SCALES = { 万: 1e4, 亿: 1e8 };

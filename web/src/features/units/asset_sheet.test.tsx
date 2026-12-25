@@ -49,6 +49,7 @@ const readingOf = (id: string): Definition =>
 /** What a test says of a metric beyond the plain official one. */
 let extra: Partial<MetricInspection> = {};
 const inspect = (id: string, version = "1"): MetricInspection => ({
+  dimensions: [],
   metric: {
     id,
     version,
@@ -405,5 +406,26 @@ describe("字典详情抽屉", () => {
     expect(text).toContain("离职率4.0%外部核对，精确到 1 位小数2026年11月 · Org A、销售部");
     expect(text).toContain("离职率4.2137051%回归快照2026年11月 · Org A、销售部");
     expect(text).not.toContain("user_internal_id");
+  });
+
+  test("指标详情显示固定拆分并从可追加维度中排除固定轴，且只列可分组维度", async () => {
+    extra = {
+      metric: {
+        ...inspect("headcount").metric,
+        params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }],
+      },
+      fixed_dimensions: [{ key: "org_name", title: "组织", scalar: "string" }],
+      dimensions: [
+        { key: "org_name", title: "组织", scalar: "string", groupable: true },
+        { key: "city", title: "城市", scalar: "string", groupable: true },
+        { key: "fte", title: "全职当量", scalar: "number", groupable: false },
+      ],
+    };
+    const { page } = await openDetails({ kind: "metric", id: "headcount", title: "在职人数" });
+    const section = page.getByText("拆分与参数").closest("section")!;
+    expect(section.textContent).toContain("固定拆分组织");
+    expect(section.textContent).toContain("默认追加拆分不追加");
+    expect(section.textContent).toContain("还可以按城市");
+    expect(section.textContent).not.toContain("全职当量");
   });
 });

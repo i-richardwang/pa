@@ -69,6 +69,7 @@ steps:
       - param(group_by)
     measures:
       company_retention_rate:
+        value_unit: percent
         op: safe_ratio
         title: 12 个月公司留存率
         numerator:

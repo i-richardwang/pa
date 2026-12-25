@@ -43,6 +43,8 @@ export interface CheckFrame {
   params: readonly ParamDef[];
   measures: readonly Pick<MeasureDef, "key" | "title" | "quantity" | "value_unit">[];
   dimensions: readonly Pick<CrystalDimensionOption, "key" | "title" | "scalar">[];
+  /** Every check must identify a value for each of these keys. */
+  fixed?: readonly string[];
 }
 
 const TYPED_NUMBER = /^([+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?|\.(\d+)))\s*(%?)$/;
@@ -154,6 +156,7 @@ export function readCheck(
   const bound: Record<string, unknown> = {};
   const [grouping, ...others] = frame.params.filter(({ type }) => type === "dimensions");
   for (const { name } of others) bound[name] = [];
+  // The kernel removes intrinsic keys at each call boundary and keeps required grouping arguments.
   if (grouping) bound[grouping.name] = row.map((group) => group.column);
   for (const def of frame.params) {
     if (def.type === "dimensions") continue;
@@ -167,6 +170,12 @@ export function readCheck(
     const named = groupValue(group.value, dimension ?? { title: group.column, scalar: "string" });
     if (!named.ok) return named;
     row_where[group.column] = named.value;
+  }
+  for (const key of frame.fixed ?? []) {
+    if (!Object.hasOwn(row_where, key)) {
+      const title = frame.dimensions.find((d) => d.key === key)?.title ?? key;
+      return { ok: false, hint: `请填写「${title}」的取值` };
+    }
   }
   if (!value.trim()) return { ok: false, hint: "请填写已核实的值" };
   const measure = frame.measures.find(({ key }) => key === column);

@@ -21,28 +21,23 @@ import {
   type SelectItem,
   type UnitResolver,
 } from "./ir.ts";
-import { canonical, type ParamDef } from "../protocol/schema_primitives.ts";
+import { canonical, type ParamDef, sameValueUnit } from "../protocol/schema_primitives.ts";
 import { derivedDiff } from "./diff.ts";
-import { expandCalls, reachableNodes, resolveParams } from "./linker.ts";
+import { reachableNodes } from "./linker.ts";
 import { censorScopes, censorSubjects } from "./run_facts.ts";
 import { buildViewDefinition, type ViewMetricPart } from "./definition.ts";
 import { frameOfView } from "./frame.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
-import { observesOutcome, originsOf } from "./population.ts";
+import { observesOutcome, filterPlacement } from "./population.ts";
 import { typeCheck } from "./type_checker.ts";
 import type { CheckedGraph, CheckedNode, CheckInput } from "./check_context.ts";
-import {
-  diagnostic,
-  KernelError,
-  own,
-  type DiagnosticCode,
-  type KernelDiagnostic,
-} from "../protocol/types.ts";
+import { diagnostic, KernelError, own, type DiagnosticCode } from "../protocol/types.ts";
 import type { MetricChange } from "../protocol/diff.ts";
-import { sameMeasureSource, type Definition } from "../protocol/reading.ts";
+import { sameMeasureSource, type Definition, type RunFacts } from "../protocol/reading.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
-import type { Scalar, ScalarType } from "../protocol/types.ts";
+import type { Scalar } from "../protocol/types.ts";
+import type { ColumnType } from "./types.ts";
 
 /** A view as a semantic package declares it, with the checks its certification runs. */
 export const ViewDefinitionSchema = ViewSpecSchema.extend({
@@ -71,7 +66,7 @@ export interface ComposedView {
   /** What the metrics compute, before the view's filters reach into them. */
   reading: Definition;
   censor_scopes: ReturnType<typeof censorScopes>;
-  view_filters: readonly ViewFilter[];
+  view_filters: RunFacts["view_filters"];
   /** Each derived metric against its official parent, where the viewer may read both. */
   diffs?: MetricChange[];
 }
@@ -92,7 +87,12 @@ function reject(code: DiagnosticCode, message: string, hint: string): never {
   throw new KernelError([diagnostic(code, "", message, hint)]);
 }
 
-function metricParams(unit: AnalysisUnit, ref: ViewMetricRef, groupBy?: string[]) {
+function checkMetric(
+  context: ReturnType<typeof projectionContext>,
+  unit: AnalysisUnit,
+  ref: ViewMetricRef,
+  groupBy?: string[],
+) {
   const dims = unit.params.filter((p) => p.type === "dimensions");
   const params = { ...ref.params };
   if (
@@ -106,10 +106,10 @@ function metricParams(unit: AnalysisUnit, ref: ViewMetricRef, groupBy?: string[]
       "指标只声明一个 dimensions 参数，分组统一在视图 group_by 中指定",
     );
   if (groupBy && dims[0]) params[dims[0].name] = groupBy;
-  const diags: KernelDiagnostic[] = [];
-  const { values } = resolveParams(unit.params, params, diags);
-  if (diags.length) throw new KernelError(diags);
-  return { params, values, dimension: dims[0] };
+  const result = typeCheck({ ...context, unit, params });
+  if (!result.ok) throw new KernelError(result.diagnostics);
+  const requested = groupBy ?? (dims[0]?.default as string[] | undefined);
+  return { checked: result.checked, dimension: dims[0]?.name, requested };
 }
 
 function and(expressions: Expr[]): Expr {
@@ -135,25 +135,25 @@ interface NodeVersion {
  * copied once per set, and the unconditioned version keeps its name.
  */
 function conditioned(
-  unit: AnalysisUnit,
   checked: CheckedGraph,
   conditions: Condition[][],
   fresh: (base: string) => string,
   subjects: Map<string, string>,
 ): AnalysisUnit {
   const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
-  const source = new Map(unit.nodes.map((n) => [n.id, n]));
-  const graph = unit.nodes.map((node) => ({ node }));
-  const versions = new Map(unit.nodes.map((n) => [n.id, new Map<string, NodeVersion>()]));
+  const versions = new Map(
+    checked.nodes.map(({ node }) => [node.id, new Map<string, NodeVersion>()]),
+  );
   /** `required` lists the conditions of each population of node `id`, in its own order. */
   function version(id: string, required: Condition[][]): NodeVersion {
-    const upstream = reachableNodes(graph, id);
+    const c = byId.get(id)!;
+    if (c.alias_of) return version(c.alias_of, required);
+    const { node } = c;
+    const upstream = reachableNodes(checked.nodes, id);
     const relevant = required.map((list) => list.filter((r) => upstream.has(r.node)));
     const key = relevant.some((list) => list.length) ? JSON.stringify(relevant) : "";
     const known = versions.get(id)!.get(key);
     if (known) return known;
-    const c = byId.get(id)!;
-    const node = source.get(id)!;
     // Cohort joins and unions list their inputs' populations side by side; others share one.
     const sideBySide = c.type.layer === "cohort" && (node.op === "join" || node.op === "union");
     let offset = 0;
@@ -170,7 +170,7 @@ function conditioned(
     versions.get(id)!.set(key, built);
     return built;
   }
-  const output = version(unit.output, conditions);
+  const output = version(checked.unit.output, conditions);
   for (const [id, copies] of versions) {
     const named = copies.get("") ?? copies.values().next().value;
     for (const copy of copies.values()) if (copy !== named) copy.id = fresh(`${id}__population`);
@@ -180,6 +180,10 @@ function conditioned(
       const next = inputs.map((v) => v.id);
       // `renameNodeRefs` visits references in `nodeInputs` order.
       const body = { ...renameNodeRefs(node, () => next.shift()!, false), id };
+      // Checked columns are already bound at each call. The flat branch must not bind them again.
+      if ("group_by_param" in body) delete body.group_by_param;
+      if ("on_param" in body) delete body.on_param;
+      if ("columns_param" in body) delete body.columns_param;
       const subject = subjects.get(node.id);
       if (subject) subjects.set(id, subject);
       if (!where.length) return [body];
@@ -193,7 +197,7 @@ function conditioned(
       ];
     }),
   );
-  return { ...unit, nodes, output: output.id };
+  return { ...checked.unit, nodes, output: output.id };
 }
 
 /**
@@ -203,14 +207,14 @@ function conditioned(
  * dimension, or is refused: it never narrows one fact source and not another.
  */
 function injectFilters(
-  unit: AnalysisUnit,
   checked: CheckedGraph,
   policy: GovernancePolicy,
-  filters: ViewFilter[],
+  filters: FilterBinding[],
   subjects: Map<string, string>,
 ): AnalysisUnit {
   const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
-  const ids = new Set(unit.nodes.map((n) => n.id));
+  const { unit } = checked;
+  const ids = new Set(byId.keys());
   function fresh(base: string) {
     let id = base;
     while (ids.has(id)) id += "_";
@@ -218,17 +222,12 @@ function injectFilters(
     return id;
   }
   const cohorts = checked.output.population;
-  const dimensions = checked.output_columns.filter((c) => c.role === "dimension").map((c) => c.key);
   const sourceOf = (read: string) => byId.get(read)!.scan!.source;
-  // A survey is filtered inside its summary, on the source's own columns.
-  const scalarAt = (c: CheckedNode, column: string) =>
-    c.node.op === "survey_summarize"
-      ? own(c.scan!.source.columns, column)?.scalar
-      : own(c.type.columns, column)?.scalar;
   const late: Expr[] = [];
   const conditions = cohorts.map((): Condition[] => []);
-  for (const f of filters) {
-    const slices = dimensions.includes(f.column);
+  for (const binding of filters) {
+    const f = binding.filter;
+    const { targets, unreached, slices } = filterPlacement(checked, f.column);
     for (const read of cohorts.flatMap((c) => c.reads)) {
       const source = sourceOf(read);
       if (
@@ -243,16 +242,14 @@ function injectFilters(
           "请使用安全切片维度的等值或枚举筛选",
         );
     }
-    const targets = cohorts.map((cohort) => originsOf(cohort, f.column));
-    const unreached = cohorts.filter((_, i) => !targets[i]?.length);
     if (!unreached.length)
       for (const [i, origins] of targets.entries())
         for (const { node, column } of origins!)
           conditions[i]!.push({
             node,
-            where: filterExpression(f, column, scalarAt(byId.get(node)!, column)),
+            where: filterExpression(binding, byId.get(node)!, column),
           });
-    else if (slices) late.push(filterExpression(f, f.column, scalarAt(checked.output, f.column)));
+    else if (slices) late.push(filterExpression(binding, checked.output, f.column));
     else if (unreached.length < cohorts.length) {
       const missing = unreached.flatMap((c) => c.reads.map((r) => `「${sourceOf(r).title}」`));
       reject(
@@ -263,17 +260,17 @@ function injectFilters(
     } else if (targets.some((t) => t))
       reject(
         "REFERENCE_UNKNOWN",
-        `「${f.column}」在指标「${unit.title}」中是关联补充或派生出的结果列，或在去重、窗口计算前已被舍弃，不能用于筛选人群`,
-        "请把它设为分组维度后按输出切片，或改用主队列的来源字段",
+        `指标「${unit.title}」无法根据「${f.column}」确定统计对象`,
+        "请从该指标可用的筛选条件中选择其他字段",
       );
     else
       reject(
         "REFERENCE_UNKNOWN",
         `指标「${unit.title}」不支持按「${f.column}」筛选`,
-        "请选用主队列字段或汇总输出维度",
+        "请从该指标可用的筛选条件中选择其他字段",
       );
   }
-  const narrowed = conditioned(unit, checked, conditions, fresh, subjects);
+  const narrowed = conditioned(checked, conditions, fresh, subjects);
   if (!late.length) return narrowed;
   const output = fresh("view_slice");
   return {
@@ -320,10 +317,31 @@ function projectionContext(input: ComposeInput, view: ViewSpec) {
   };
 }
 
-/** The filter as a condition on `column`, whose values are of type `scalar`. */
-function filterExpression(filter: ViewFilter, column: string, scalar?: ScalarType): Expr {
+/** A literal shared by several populations or metrics must mean the same at every target. */
+interface FilterBinding {
+  filter: ViewFilter;
+  field?: Pick<ColumnType, "scalar" | "title" | "value_unit">;
+}
+
+function filterExpression(binding: FilterBinding, c: CheckedNode, column: string): Expr {
+  const { filter, field } = binding;
+  // A survey is filtered inside its summary, on the source's own columns.
+  const target =
+    c.node.op === "survey_summarize"
+      ? own(c.scan!.source.columns, column)!
+      : own(c.type.columns, column)!;
+  if (
+    field &&
+    (field.scalar !== target.scalar || !sameValueUnit(field.value_unit, target.value_unit))
+  )
+    reject(
+      "TYPE_MISMATCH",
+      `筛选字段「${field.title}」在不同来源中的类型或基本单位不一致`,
+      "请分别筛选，或统一各来源的字段类型和基本单位",
+    );
+  binding.field ??= target;
   const arg: Expr = { kind: "col", name: column };
-  const lit = (value: Scalar) => literal(value, scalar);
+  const lit = (value: Scalar) => literal(value, target.scalar);
   if ("value" in filter)
     return { kind: "binary", op: filter.op, left: arg, right: lit(filter.value) };
   if (!("values" in filter)) return { kind: "unary", op: filter.op, arg };
@@ -427,7 +445,7 @@ export function composeView(input: ComposeInput): ComposedView {
     );
   const { assertions, invariants, ...view } = parsed.data;
   const { catalog, registry } = input;
-  const filters = view.filters ?? [];
+  const filters: FilterBinding[] = (view.filters ?? []).map((filter) => ({ filter }));
   const refs = view.metrics.map((ref) => {
     const unit = registry.resolve(ref.unit_id, ref.version);
     if (!unit) reject("REFERENCE_UNKNOWN", `找不到指标「${ref.unit_id}」`, "请核对指标标识和版本");
@@ -455,11 +473,10 @@ export function composeView(input: ComposeInput): ComposedView {
   // (for instance a denominator computed over the whole set of categories).
   let requested = selectable ? view.group_by : undefined;
   let groups: string[] | undefined;
+  const extraKeys = new Set<string>();
   const calls = refs.map(({ unit, ref }) => {
-    const { values, dimension } = metricParams(unit, ref, requested);
-    const check = typeCheck({ ...context, unit, params: values });
-    if (!check.ok) throw new KernelError(check.diagnostics);
-    const checked = check.checked;
+    const { checked, dimension, requested: selection } = checkMetric(context, unit, ref, requested);
+    const values = checked.params;
     const type = checked.output.type;
     const dimensions = checked.output_columns
       .filter((c) => c.role === "dimension")
@@ -468,9 +485,9 @@ export function composeView(input: ComposeInput): ComposedView {
       keys.every((k) => own(type.columns, k)?.role === "dimension") &&
       (dimensions.every((k) => keys.includes(k)) ||
         (!whole && type.unique_keys.some((key) => key.every((k) => keys.includes(k)))));
-    const group_by =
-      requested ?? (dimension ? (own(values, dimension.name) as string[]) : dimensions);
-    const keys = groups ?? (dimension && (whole || !compatible(group_by)) ? dimensions : group_by);
+    const group_by = dimension ? (own(values, dimension) as string[]) : (requested ?? dimensions);
+    if (dimension) for (const key of group_by) extraKeys.add(key);
+    const keys = groups ?? (whole || !compatible(group_by) ? dimensions : group_by);
     if (
       !compatible(keys) ||
       (!whole && group_by.some((key) => !keys.includes(key))) ||
@@ -503,7 +520,7 @@ export function composeView(input: ComposeInput): ComposedView {
         reject("COLUMN_CONFLICT", `输出指标列「${key}」重名`, "请用 as 为每个指标设置不同的列名");
       shown.add(key);
     }
-    requested ??= group_by;
+    requested ??= selection ?? dimensions;
     groups ??= keys;
     const part = { id: measures[0]?.key ?? unit.id, ref, unit, checked, measures };
     return { part, values, group_by, keys };
@@ -554,12 +571,8 @@ export function composeView(input: ComposeInput): ComposedView {
         { id, op: "select", input: callId, columns },
       );
     } else {
-      const opened = expandCalls(unit, registry);
-      const subjects = censorSubjects(checked, opened);
-      const flat = parseUnit({ ...unit, nodes: opened.map(({ node }) => node) });
-      const anchored = typeCheck({ ...context, unit: flat, params: values });
-      if (!anchored.ok) throw new KernelError(anchored.diagnostics);
-      const branch = injectFilters(flat, anchored.checked, effectivePolicy, filters, subjects);
+      const subjects = censorSubjects(checked);
+      const branch = injectFilters(checked, effectivePolicy, filters, subjects);
       const expanded = instantiateCall(
         { id, op: "call", unit_id: unit.id, args },
         branch,
@@ -600,7 +613,7 @@ export function composeView(input: ComposeInput): ComposedView {
     input: output,
     columns: columns.map((column) => ({ column })),
   });
-  if (selectable) view.group_by = calls[0]!.group_by;
+  if (selectable) view.group_by = requested!.filter((key) => extraKeys.has(key));
   else delete view.group_by;
   const conflict = resolveReferences(
     view,
@@ -666,7 +679,11 @@ export function composeView(input: ComposeInput): ComposedView {
     ...(primary_measure && { primary_measure }),
     reading,
     censor_scopes: censorScopes(check.checked, filters.length ? filteredSubjects : undefined),
-    view_filters: filters,
+    view_filters: filters.map(({ filter, field }) => ({
+      filter,
+      title: field!.title,
+      ...(field!.value_unit && { value_unit: field!.value_unit }),
+    })),
     ...(diffs.length && { diffs }),
   };
 }

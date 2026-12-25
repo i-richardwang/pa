@@ -97,6 +97,78 @@ test("布尔参数用中文显示，切换时直接提交布尔值，只读时�
   expect(controls.querySelector('[role="switch"]')).toBeNull();
 });
 
+test("多项默认口径共用一个入口，改动的条件可以直接看到和复位", async () => {
+  const withDefaults = calledWith(pointCard, {
+    bound_args: {
+      level: { type: "string", title: "职级", value: "P5", has_default: true },
+      remote: { type: "boolean", title: "含远程办公", value: false, has_default: true },
+      parttime: { type: "boolean", title: "含兼职", value: true, has_default: true },
+    },
+  });
+  const { host, patches } = recorder();
+  const { container, rerender } = render(<CrystalBoxCard payload={withDefaults} host={host} />);
+  expect(pill(container, "默认口径").textContent).toContain("3 项");
+  expect(container.querySelector('[role="switch"]')).toBeNull();
+  const panel = await openPill(container, "默认口径", "默认口径");
+  expect(panel.textContent).toContain("职级P5");
+  await click(labelled(panel, "含远程办公"));
+  expect(popupOpen("默认口径")).toBe(false);
+  expect(patches).toEqual([{ measure: "headcount", params: { remote: true } }]);
+  const changed = calledWith(
+    withView(withDefaults, {
+      metrics: [{ ...withDefaults.view_spec.metrics[0]!, params: { remote: true } }],
+    }),
+    {
+      bound_args: {
+        ...withDefaults.reading.uses.headcount!.bound_args,
+        remote: { type: "boolean", title: "含远程办公", value: true, has_default: true },
+      },
+    },
+  );
+  rerender(<CrystalBoxCard payload={changed} host={host} />);
+  expect(pill(container, "默认口径").textContent).toContain("2 项");
+  expect(labelled(container, "含远程办公").getAttribute("aria-checked")).toBe("true");
+  await click(labelled(container, "恢复默认值 含远程办公"));
+  expect(patches.at(-1)).toEqual({ measure: "headcount", params: { remote: null } });
+  rerender(<CrystalBoxCard payload={withDefaults} />);
+  const read = await openPill(container, "默认口径", "默认口径");
+  expect(read.textContent).toContain("含远程办公否");
+  expect(read.querySelector("button")).toBeNull();
+});
+
+test("金额筛选从选列到重开均指向汇总前的明细基本单位", async () => {
+  const field = {
+    key: "amount",
+    title: "金额",
+    scalar: "number",
+    groupable: false,
+    value_unit: { symbol: "元" },
+  } as const;
+  const { host, patches } = recorder({ dimensions: [field] });
+  const { container, rerender } = render(<CrystalBoxCard payload={pointCard} host={host} />);
+  const editor = await openPill(container, "筛选", "添加筛选");
+  await pickColumn(editor, "明细 · 金额（元）");
+  await click(button(editor, "大于等于"));
+  expect(editor.textContent).toContain("汇总前按明细筛选");
+  await type(labelled(editor, "明细 · 金额（元）边界"), "100000");
+  await submit(editor);
+  const filter = { column: field.key, op: "gte", value: 100000 } as const;
+  expect(patches).toEqual([{ filters: [filter] }]);
+  const payload = {
+    ...withView(pointCard, { filters: [filter] }),
+    run_facts: {
+      ...pointCard.run_facts,
+      view_filters: [{ filter, title: field.title, value_unit: field.value_unit }],
+    },
+  };
+  rerender(<CrystalBoxCard payload={payload} host={{ edit: host.edit }} />);
+  const chip = container.querySelector("[data-filter-chip]")!;
+  expect(chip.textContent).toContain("明细 · 金额（元）≥100000");
+  await click(button(chip, "金额"));
+  const reopened = popup("编辑筛选 金额");
+  expect((labelled(reopened, "明细 · 金额（元）边界") as HTMLInputElement).value).toBe("100000");
+});
+
 test("同一排除条件在只读卡使用运行时标题，移除后可从筛选列表重新添加", async () => {
   const filter: ViewFilter = { column: "job_family", op: "not_in", values: ["技术", "运营"] };
   const payload = {
@@ -337,7 +409,12 @@ test("多维分组打开浮层即可见各维度的先后；单一分组只以�
     });
   const crossed = render(
     <CrystalBoxCard
-      payload={withView(regroupable, { group_by: ["job_family", "org_name"] })}
+      payload={calledWith(withView(regroupable, { group_by: ["job_family", "org_name"] }), {
+        bound_args: {
+          ...regroupable.reading.uses.headcount!.bound_args,
+          by: { title: "分组维度", type: "dimensions", value: ["job_family", "org_name"] },
+        },
+      })}
       host={host}
     />,
   );
@@ -556,6 +633,26 @@ test("删除前 N 的排序列时，取消不改查询，改按保留列或取�
   ]);
   await click(button(await remove(), "同时取消前 1 项"));
   expect(patches.at(-1)).toEqual({ metrics: pointCard.view_spec.metrics, limit: null });
+});
+
+test("逐月汇总切换或清除追加分组时始终保留月份", async () => {
+  const groups = ["month", "org_name"];
+  const payload = calledWith(withView(regroupable, { group_by: groups }), {
+    bound_args: {
+      by: { title: "分组", type: "dimensions", value: groups, required: ["month"] },
+    },
+  });
+  payload.columns = [
+    { key: "month", title: "月份", scalar: "date", role: "dimension", suppressible: false },
+    ...payload.columns,
+  ];
+  const { host, patches } = recorder({ dimensions });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const menu = await openPill(container, "分组", "选择分组维度");
+  expect(menu.textContent).toContain("保留月份");
+  await click(exact(menu, "部门"));
+  await click(button(await openPill(container, "分组", "选择分组维度"), "不追加分组"));
+  expect(patches).toEqual([{ group_by: ["month", "dept_name"] }, { group_by: ["month"] }]);
 });
 
 test("切换分组使次级排序键消失时，也先选择前 N 的排名依据", async () => {

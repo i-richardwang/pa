@@ -599,3 +599,93 @@ test(
       assert.ok(Object.keys(byKey(split(change, "gender"))).length >= 2);
     }),
 );
+
+test("intrinsic output axes require a single-value filter and never misreport multi-row totals as privacy", () =>
+  withPeople(async ({ service }) => {
+    const withIntrinsic = {
+      title: "按组织在职人数",
+      primary_measure: "headcount",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      steps: [
+        { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+        {
+          id: "by_org",
+          op: "aggregate",
+          from: "base",
+          by: ["param(group_by)", "org_name"],
+          measures: { headcount: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    };
+    const metric = await service.metrics.defineMetric(ANALYST, withIntrinsic);
+    assert.ok(metric.ok, JSON.stringify(metric));
+    const plain = await service.metrics.defineMetric(ANALYST, single);
+    assert.ok(plain.ok, JSON.stringify(plain));
+
+    // Unpinned or multi-value `in` is refused as non-single-total, never as a privacy refusal.
+    for (const filters of [
+      undefined,
+      [{ column: "org_name", op: "in", values: ["Org A", "Org B"] }],
+    ]) {
+      const card = await query(service, ANALYST, {
+        metrics: [metric.metric_id],
+        clock: "2026-11",
+        ...(filters && { filters }),
+      });
+      await assert.rejects(explain(service, ANALYST, { run_id: card.run_id }), (error: unknown) => {
+        const message = String((error as Error).message);
+        assert.match(message, /固有分组维度|不是单一总量/);
+        assert.doesNotMatch(message, /隐私/);
+        return true;
+      });
+    }
+
+    // Pinning the intrinsic axis with `eq` or single-value `in` unlocks attribution on remaining dims.
+    for (const filter of [
+      { column: "org_name", op: "eq", value: "Org A" },
+      { column: "org_name", op: "in", values: ["Org A"] },
+    ]) {
+      const card = await query(service, ANALYST, {
+        metrics: [metric.metric_id],
+        clock: "2026-11",
+        filters: [filter],
+      });
+      const attr = await explain(service, ANALYST, { run_id: card.run_id });
+      assert.ok(!attr.dimensions.some((d) => d.key === "org_name"));
+      assert.ok(attr.dimensions.some((d) => d.key === "job_level" && d.status === "explained"));
+      close(sum(split(attr, "job_level")), attr.current_total);
+    }
+
+    // Mixed view: only the explainable measure is offered and chosen when `measure` is omitted.
+    const metrics = [
+      { id: metric.metric_id, as: "by_org_hc" },
+      { id: plain.metric_id, as: "overall_hc" },
+    ];
+    const mixed = await query(service, ANALYST, {
+      metrics,
+      group_by: ["org_name"],
+      clock: "2026-11",
+    });
+    const attr = await explain(service, ANALYST, { run_id: mixed.run_id });
+    assert.equal(attr.measure.key, "overall_hc");
+    assert.deepEqual(
+      attr.measures.map((m) => m.key),
+      ["overall_hc"],
+    );
+    await assert.rejects(
+      explain(service, ANALYST, { run_id: mixed.run_id, measure: "by_org_hc" }),
+      /固有分组维度|不是单一总量/,
+    );
+
+    // A benchmark removes the extra job levels but still aligns both measures by organization.
+    const byLevel = await query(service, ANALYST, {
+      metrics,
+      group_by: ["org_name", "job_level"],
+      filters: [{ column: "org_name", value: "Org A" }],
+      clock: "2026-11",
+    });
+    assert.ok(byLevel.rows.length > 1);
+    const org = mixed.rows.find((row) => row.org_name!.value === "Org A")!;
+    for (const key of ["by_org_hc", "overall_hc"])
+      assert.deepEqual(byLevel.overall_row?.[key], org[key]);
+  }));

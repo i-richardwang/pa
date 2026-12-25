@@ -2,7 +2,7 @@
 // hold to narrow them. `typeCheck` proves it once per node from the checked layers, so later stages
 // never re-derive membership from the untyped graph.
 
-import type { ColumnOrigin, NodeCheck, PopulationCohort } from "./check_context.ts";
+import type { ColumnOrigin, DefinedGraph, NodeCheck, PopulationCohort } from "./check_context.ts";
 import type { JoinKeyPair } from "./ir.ts";
 import { own } from "../protocol/types.ts";
 
@@ -18,6 +18,18 @@ export const observesOutcome = (c: NodeCheck): boolean =>
 /** Where a condition on `column` must hold; empty when it is no source value, `undefined` if unknown. */
 export const originsOf = (p: PopulationCohort, column: string): ColumnOrigin[] | undefined =>
   own(p.lineage, column) ?? own(p.folded, column);
+
+/** Menu discovery and filter injection must agree on which populations a condition reaches. */
+export function filterPlacement(
+  graph: Pick<DefinedGraph, "output" | "output_columns">,
+  key: string,
+) {
+  const cohorts = graph.output.population;
+  const targets = cohorts.map((cohort) => originsOf(cohort, key));
+  const unreached = cohorts.filter((_, i) => !targets[i]?.length);
+  const slices = graph.output_columns.some((c) => c.role === "dimension" && c.key === key);
+  return { targets, unreached, slices };
+}
 
 /** Puts a node's output columns over `earlier`; one without a source hides any namesake below it. */
 function named(
@@ -43,7 +55,9 @@ function partitioned(c: NodeCheck, lineage: Lineage, partition: string[], after:
     const as = visible.includes(name) ? name : copies.get(JSON.stringify(origins));
     if (!origins.length || as === undefined) return [name, []];
     if (partition.includes(as)) return [name, origins];
-    return [name, after ? [{ node: c.node.id, column: as }] : []];
+    if (!after) return [name, []];
+    const fields = origins.flatMap((origin) => origin.fields ?? [origin]);
+    return [name, [{ node: c.node.id, column: as, fields }]];
   };
   return Object.fromEntries(Object.entries(lineage).map(moved));
 }

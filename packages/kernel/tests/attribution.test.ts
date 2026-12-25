@@ -20,8 +20,12 @@ import { UnitRegistry, unfold } from "../src/engine/lifecycle.ts";
 import {
   type AttributionDimension,
   AttributionPayloadSchema,
+  explainable,
+  explainableMeasures,
+  intrinsicDimensions,
   PROTECTED_REASON,
 } from "../src/protocol/attribution.ts";
+import type { CrystalBoxPayload, CrystalDimensionOption } from "../src/protocol/card.ts";
 import type { Scalar } from "../src/protocol/types.ts";
 import { plain, VIEWERS } from "./fixture.ts";
 
@@ -761,4 +765,200 @@ test("a stored attribution keeps its shape", async () => {
   };
   assert.deepEqual(AttributionPayloadSchema.parse(payload), payload);
   assert.ok(!AttributionPayloadSchema.safeParse({ ...payload, run_id: "r2" }).success);
+});
+
+test("explainable requires a single total: intrinsic axes must be pinned to one value and a split axis must remain", () => {
+  const dims: CrystalDimensionOption[] = [
+    { key: "status", title: "状态", scalar: "string", groupable: true },
+    { key: "org", title: "组织", scalar: "string", groupable: true },
+    { key: "fte", title: "FTE", scalar: "number", groupable: false },
+  ];
+  const makeCard = (patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload =>
+    ({
+      run_id: "run_1",
+      trust_badge: "certified",
+      title: "在职分布",
+      clock: { kind: "point", at: "2026-11" },
+      publication_version: "v1",
+      effective_watermarks: {},
+      view_spec: {
+        id: "v1",
+        title: "在职分布",
+        space: "personal",
+        metrics: [{ unit_id: "m_status" }],
+        group_by: [],
+      },
+      columns: [
+        { key: "status", title: "状态", scalar: "string", role: "dimension", suppressible: false },
+        { key: "n", title: "人数", scalar: "number", role: "measure", suppressible: true },
+      ],
+      rows: [{ status: { value: "在职" }, n: { value: 10 } }],
+      meta: {
+        vintage: "v1",
+        clock_points: ["2026-11"],
+        effective_watermarks: {},
+        suppressed_cell_count: 0,
+      },
+      reading: {
+        measures: [],
+        uses: {
+          n: {
+            key: "n",
+            unit_id: "m_status",
+            version: "1",
+            title: "人数",
+            status: "certified",
+            measure_key: "n",
+            site: { step: "n" },
+            reading: { measures: [], uses: {} },
+            bound_args: {
+              group_by: { title: "分组", type: "dimensions", value: [] },
+            },
+          },
+        },
+      },
+      run_facts: { clock_points: ["2026-11"], view_filters: [], gates: [] },
+      can_drilldown: false,
+      controls: { dimensions: dims, org_hierarchy: [], membership_only: false },
+      ...patch,
+    }) as CrystalBoxPayload;
+
+  // Unpinned intrinsic axis cannot yield a single total.
+  assert.equal(explainable(makeCard()), false);
+  // Multi-value `in` does not pin to a single value.
+  assert.equal(
+    explainable(
+      makeCard({
+        view_spec: {
+          ...makeCard().view_spec,
+          filters: [{ column: "status", op: "in", values: ["在职", "试用"] }],
+        },
+      }),
+    ),
+    false,
+  );
+  // Pinning with `eq` or single-value `in` unlocks attribution when another groupable dim remains.
+  for (const filter of [
+    { column: "status", op: "eq" as const, value: "在职" },
+    { column: "status", op: "in" as const, values: ["在职"] },
+  ]) {
+    const pinned = makeCard({ view_spec: { ...makeCard().view_spec, filters: [filter] } });
+    assert.equal(explainable(pinned), true);
+    assert.equal(explainable(pinned, { dimensions: [dims[0]!, dims[2]!] }), false);
+  }
+
+  // Peer comparison where the reference unpins the intrinsic axis is not explainable.
+  const peerUnpinned = makeCard({
+    view_spec: {
+      ...makeCard().view_spec,
+      filters: [{ column: "status", op: "eq", value: "在职" }],
+    },
+    comparison: {
+      kind: "peer",
+      current_label: "在职",
+      reference_label: "全部",
+      comparable: true,
+      formula: "current - reference",
+      reference_run_id: "run_0",
+      reference_clock: { kind: "point", at: "2026-11" },
+      reference_row_count: 2,
+      measure_pairs: [
+        { current: { key: "n", title: "人数" }, reference: { key: "n", title: "人数" } },
+      ],
+      deltas: [],
+      suppressed_delta_count: 0,
+      slice: { filters: [] },
+    },
+  });
+  assert.equal(explainable(peerUnpinned), false);
+
+  // Mixed card: one measure has an unpinned intrinsic axis, another binds it explicitly.
+  const base = makeCard();
+  const mixed = makeCard({
+    columns: [
+      ...base.columns,
+      { key: "total", title: "总人数", scalar: "number", role: "measure", suppressible: true },
+    ],
+    reading: {
+      ...base.reading,
+      uses: {
+        ...base.reading.uses,
+        total: {
+          ...base.reading.uses.n!,
+          key: "total",
+          unit_id: "m_total",
+          measure_key: "total",
+          site: { step: "total" },
+          bound_args: {
+            group_by: { title: "分组", type: "dimensions", value: ["status"] },
+          },
+        },
+      },
+    },
+  });
+  assert.deepEqual(
+    explainableMeasures(mixed).map((c) => c.key),
+    ["total"],
+  );
+  assert.equal(explainable(mixed, { measure: "n" }), false);
+  assert.equal(explainable(mixed, { measure: "total" }), true);
+
+  // Caller-required grouping (e.g. a multi-period stock period) stays in intrinsicDimensions
+  // and keeps that measure unexplainable even when pinned, while sibling measures stay explainable.
+  const requiredPeriodCard = makeCard({
+    view_spec: { ...base.view_spec, group_by: ["status", "org_name"] },
+    columns: [
+      ...base.columns,
+      { key: "org_name", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+      { key: "total", title: "总人数", scalar: "number", role: "measure", suppressible: true },
+    ],
+    reading: {
+      ...base.reading,
+      uses: {
+        n: {
+          ...base.reading.uses.n!,
+          bound_args: {
+            group_by: {
+              title: "分组",
+              type: "dimensions",
+              value: ["status", "org_name"],
+              required: ["status"],
+            },
+          },
+        },
+        total: {
+          ...base.reading.uses.n!,
+          key: "total",
+          unit_id: "m_total",
+          measure_key: "total",
+          site: { step: "total" },
+          bound_args: {
+            group_by: { title: "分组", type: "dimensions", value: ["status", "org_name"] },
+          },
+        },
+      },
+    },
+  });
+  assert.deepEqual(
+    intrinsicDimensions(requiredPeriodCard, "n")?.map((c) => c.key),
+    ["status"],
+  );
+  assert.deepEqual(
+    intrinsicDimensions(requiredPeriodCard, "total")?.map((c) => c.key),
+    [],
+  );
+  assert.deepEqual(
+    explainableMeasures(requiredPeriodCard).map((c) => c.key),
+    ["total"],
+  );
+  assert.equal(explainable(requiredPeriodCard, { measure: "n" }), false);
+  const pinnedRequired = {
+    ...requiredPeriodCard,
+    view_spec: {
+      ...requiredPeriodCard.view_spec,
+      filters: [{ column: "status", op: "eq" as const, value: "在职" }],
+    },
+  };
+  assert.equal(explainable(pinnedRequired, { measure: "n" }), false);
+  assert.equal(explainable(pinnedRequired, { measure: "total" }), true);
 });

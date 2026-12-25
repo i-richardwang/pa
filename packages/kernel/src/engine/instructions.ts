@@ -55,13 +55,13 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - \`select.cols\` 只列业务输出列，不要显式列出内核自动携带的 \`__clock_label\`。
 - \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`），前七个必须写 \`order\`，\`dedupe\` 也是。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
-- 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中；维度列表参数（dimensions）用于 \`aggregate\` / \`survey_summarize\` 的 \`by\`、\`join\` 的 \`on\` 与 \`select\` 的 \`cols\`（写作 \`"by": ["param(group_by)"]\`），传 \`[]\` 表示整体汇总。
+- 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中；维度列表参数（dimensions）用于 \`aggregate\` / \`survey_summarize\` 的 \`by\`、\`join\` 的 \`on\` 与 \`select\` 的 \`cols\`（写作 \`"by": ["param(group_by)"]\`），传 \`[]\` 表示不追加分组，指标固有维度仍保留。
 - 聚合后的算术放到后续 \`derive\`。在数值度量、派生列和窗口函数中用 \`value_unit\` 声明单位，标题省略单位。\`"percent"\` 表示百分比（原值 0.01 显示为 1%），无单位的数值写 \`"number"\`，未声明的比值按原值展示，发布前须明确单位。人均值等其他比值写实际单位（如 \`{"symbol":"件/人"}\`）。\`{"symbol":"件","scale":"万"}\` 以件计算、以万件展示，公式保留原值。数值列加减、比较或合并分支时须有相同的基本单位。带单位的数值参与乘除时，须声明结果单位。
 - 调用认证单元时 \`version\` 写纯版本号字符串（如 \`"1"\`，不要加 \`"v"\` 前缀），或省略以使用最新版本。`;
 
 const METRIC_GUIDE = `### 基于认证口径派生
 切片、分组、排序和趋势直接用 \`query\`，同比或环比用 \`compare_to\`（\`yoy\` / \`mom\`）。
-需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。临时探索用 \`query({ recipe })\` 直接计算，需要命名并留存时用 \`define_metric\`，两者都提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
+需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。若展开会改变转发分组的含义，返回的配方会保留该引用，可单独查阅被引用指标。临时探索用 \`query({ recipe })\` 直接计算，需要命名并留存时用 \`define_metric\`，两者都提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
 可变分组声明 \`params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }]\`，聚合用 \`"by": ["param(group_by)"]\`。按实际源替换列名。每个聚合度量（含 safe_ratio 的分子和分母）都写 \`title\` 说明统计的是什么，中英文均可；改了度量条件，就同步更新过时的 \`title\`。参数优先提供 default，recipe 的本次取值也写在 default。\`define_metric\` 中没有 default 的参数按符号检查，不必提供样例值，运行时再传实际值。`;
 
 const GROUP_PARAMS =
@@ -117,11 +117,12 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 9. **身份与实名**：无实名明细权限时，实名列在读取边界即被移除（PII_UNAUTHORIZED）；个人实体键变为仅可关联的假名，只能用于关联键、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
 10. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
 11. **区分「业务归属」与「查看者权限」**：判断员工是否仍在原部门/原组织，必须显式比较事件时与当前的原子归属列（按部门子树授权时须比较部门键 \`now_<dept_col> = <dept_col>\`，不可用粗粒度组织列跨左关联判定），禁止用左关联非空代替原归属——查看者看不到的范围在左关联中同样为空。
-12. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组；一对多关联扩行或合并后的存量不能求和，须在扩行前汇总。比率（rate）与序数评分（ordinal，如 Likert 1–5 分）不能求和或平均——比率用 safe_ratio 或分子分母重算，序数评分用条件计数（如高分认同度 Top-2 Box / 净推荐值）统计；derive / window 推断出的存量、比率与序数评分不能用 quantity 改标为其他类型（ADDITIVITY_VIOLATION）。
+12. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组；一对多关联扩行或合并后的存量不能求和，须在扩行前汇总。比率（rate）与序数评分（ordinal，如 Likert 1–5 分）不能求和或平均——比率用 safe_ratio 或分子分母重算，序数评分的业务统计方式须由指标定义或用户指定；derive / window 推断出的存量、比率与序数评分不能用 quantity 改标为其他类型（ADDITIVITY_VIOLATION）。
 13. **声明顺序**：声明了 ordered_values 的列（如职级段）只有声明顺序：排序、\`<\` / \`<=\` / \`>\` / \`>=\`、min / max 都按它计算，不按文本。比较的另一侧只能是该列的合法取值（域外取值报 DOMAIN_VIOLATION）或声明顺序完全相同的列；full_join 与 union 也不能把声明顺序不同的列、或有序列与普通文本合并成一列（TYPE_MISMATCH）。
 14. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
 15. **行动导向的治理与拒绝纪律**：严格按报错中的 \`disposition\` 与 \`next_action\` 行动：
-   - **推进型（\`retry_with_fix\`，含语法/时态/归属修正与统计量纲纠偏）**：遇到序数评分不可求均值、存量不可跨期求和等统计量纲限制时，向用户说明量纲原因，并直接按诊断建议改用合法统计量（如高分认同度 / 分位数 / 认证口径）继续完成查询。
+   - **推进型（\`retry_with_fix\`）**：仅在不改变原问题含义的前提下修正执行方式。
+   - **需选择（\`ask_user\`）**：更换统计量、分析范围或业务口径前，说明限制与可选方案，等待用户选择。
    - **终止型（\`stop_and_explain\`，含权限不足、敏感域未授权、无实名明细权限、强匿名逐人拆解、跨组织越权）**：必须停止该受限部分的查询，明确拒绝，逐条列出全部阻断原因并提示核对权限；绝不编数，未经用户确认，不得自动执行用户未要求的降级查询或用其他组织替代。当用户仅询问未授权组织或受限指标、并未询问已授权范围时，直接停止并拒答，禁止调用工具探查或主动展示已授权组织数据“作为参考”。
    - **等待型（\`retry_later\`，服务繁忙或查询排队已满）**：与入参无关，不要修改入参，稍后原样重试一次；仍失败则停止并向用户如实说明。
    - **多子项混合请求**：若用户同一提问同时包含已授权子项与未授权敏感子项，合法计算并返回用户明确问到的已授权子项，同时对无权子项明确拒答。`;

@@ -31,6 +31,11 @@ export const ValueUnitSchema = z.union([
   }),
 ]);
 export type ValueUnit = z.infer<typeof ValueUnitSchema>;
+
+/** Arithmetic always uses the base unit. A missing declaration cannot identify a known unit. */
+export function sameValueUnit(a?: ValueUnit, b?: ValueUnit): boolean {
+  return a === b || (typeof a === "object" && typeof b === "object" && a.symbol === b.symbol);
+}
 export const TimeUnitSchema = z.enum(["day", "month", "year"]);
 export type TimeUnit = z.infer<typeof TimeUnitSchema>;
 export const CalendarGrainSchema = z.enum(["day", "week", "month", "quarter", "year"]);

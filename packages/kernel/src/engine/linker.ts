@@ -1,5 +1,5 @@
 import { isValidIsoDate, ISO_DATE_RE, ISO_MONTH_RE } from "../protocol/schema_primitives.ts";
-import { IDENT_RE, type ParamDef } from "../protocol/schema_primitives.ts";
+import type { ParamDef } from "../protocol/schema_primitives.ts";
 import {
   exprColumns,
   instantiateCall,
@@ -8,11 +8,13 @@ import {
   renameNodeRefs,
   rootSource,
   topoSort,
+  validDimensions,
   type AnalysisUnit,
   type CallNode,
   type GraphNode,
   type UnitResolver,
 } from "./ir.ts";
+import { additionalGroups, groupingOf, MAX_CALL_DEPTH } from "./grouping.ts";
 import { classifyTimeExpr, paramValueToDate, watermarkDate, type TimeBinding } from "./temporal.ts";
 import { diagnostic, KernelError, own, type KernelDiagnostic } from "../protocol/types.ts";
 
@@ -25,6 +27,8 @@ export interface CalledUnit {
   /** The declared one, or the only measure it answers with. */
   primary_measure?: string;
   args: CallNode["args"];
+  /** Keys already supplied by this call or an enclosing call forwarding its dimensions. */
+  fixed?: ReadonlySet<string>;
   params: AnalysisUnit["params"];
 }
 
@@ -43,15 +47,34 @@ export interface LinkedNode {
   callee?: CalledUnit;
 }
 
-const MAX_CALL_DEPTH = 8;
+function bindCall(node: CallNode, callee: AnalysisUnit, fixed: ReadonlySet<string>) {
+  if (!fixed.size) return node;
+  const args = { ...node.args };
+  for (const def of callee.params) {
+    if (def.type !== "dimensions") continue;
+    const arg = own(args, def.name);
+    const columns = arg?.kind === "dimensions" ? arg.columns : !arg && def.default;
+    if (validDimensions(columns))
+      args[def.name] = {
+        kind: "dimensions",
+        columns: additionalGroups(columns, fixed),
+      };
+  }
+  return { ...node, args };
+}
 
 /** Inlines every `call` in dependency order, or with `opened` only those of these linked ids. */
 export function linkCalls(
   unit: AnalysisUnit,
   registry: UnitResolver,
   diags: KernelDiagnostic[],
-  opened?: ReadonlySet<string>,
+  options: {
+    editable?: boolean;
+    opened?: ReadonlySet<string>;
+    fixedOf?: ReturnType<typeof groupingOf>;
+  } = {},
 ): LinkedNode[] | undefined {
+  const { editable, opened, fixedOf = groupingOf(registry) } = options;
   return link(unit, [unit.id], new Map());
 
   function link(
@@ -90,12 +113,26 @@ export function linkCalls(
         );
         return undefined;
       }
+      const fixed = callee.params.some((p) => p.type === "dimensions")
+        ? fixedOf(callee)
+        : new Set<string>();
+      const forwards = callee.params.some(
+        (p) => p.type === "dimensions" && own(node.args, p.name)?.kind === "param",
+      );
+      // Editable recipes have no syntax for changing the scope of a forwarded argument.
+      if (editable && forwards && fixed.size) {
+        out.push(linked);
+        continue;
+      }
+      const bound = bindCall(node, callee, fixed);
       const outputId = `${node.id}__${callee.output}`;
-      const inst = instantiateCall(node, callee, outputId);
+      const inst = instantiateCall(bound, callee, outputId);
       diags.push(...inst.diagnostics);
       if (inst.diagnostics.length) return undefined;
       const { id: unit_id, version, title, status, params } = callee;
-      const called: CalledUnit = { unit_id, version, title, status, args: node.args, params };
+      const called: CalledUnit = { unit_id, version, title, status, args: bound.args, params };
+      if (forwards && (fixed.size || origin?.callee.fixed))
+        called.fixed = new Set([...(origin?.callee.fixed ?? []), ...fixed]);
       const call_path = [...(origin?.call_path ?? []), origin?.authored_step ?? node.id];
       const inner = link(
         { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
@@ -122,8 +159,8 @@ export interface ExpandedNode {
 }
 
 /**
- * Canonical call expansion without aliases: each callee output takes its call node's id, so the
- * result is a plain graph with the same node ids `linkCalls` assigns to callee internals.
+ * An editable expansion keeps any call whose binding cannot be expressed in flat steps.
+ * Each expanded output takes its call node's id.
  */
 export function expandCalls(
   unit: AnalysisUnit,
@@ -131,7 +168,7 @@ export function expandCalls(
   opened?: ReadonlySet<string>,
 ): ExpandedNode[] {
   const diags: KernelDiagnostic[] = [];
-  const linked = linkCalls(unit, registry, diags, opened);
+  const linked = linkCalls(unit, registry, diags, { editable: true, opened });
   if (!linked) throw new KernelError(diags);
   const callOf = new Map(linked.flatMap((f) => (f.alias_of ? [[f.alias_of, f.node.id]] : [])));
   const final = (id: string): string => {
@@ -355,10 +392,6 @@ function paramValueValid(def: ParamDef, value: unknown): boolean {
     case "number_list":
       return list("number");
     case "dimensions":
-      return (
-        Array.isArray(value) &&
-        value.every((v) => typeof v === "string" && IDENT_RE.test(v)) &&
-        new Set(value).size === value.length
-      );
+      return validDimensions(value);
   }
 }

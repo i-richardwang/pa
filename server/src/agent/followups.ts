@@ -1,13 +1,12 @@
 import {
-  activeGroupBy,
+  cardGrouping,
   type AttributionPayload,
-  type CardSourceMeta,
-  cardContext,
   type CrystalBoxPayload,
   explainable,
   explainedTitle,
   pinnedDimensions,
   regroupable,
+  requiredGroupBy,
 } from "@pa/kernel/protocol";
 import type { LegalFollowup } from "../protocol/agent.ts";
 
@@ -20,26 +19,22 @@ const MAX_EXPLAINED = 3;
  * it does not use yet, in catalog order, an attribution unless it was `explained` already, and
  * comparisons it does not show. A card that admits fewer offers fewer.
  */
-export function legalFollowups(
-  payload: CrystalBoxPayload,
-  sources: readonly CardSourceMeta[],
-  explained = false,
-): LegalFollowup[] {
+export function legalFollowups(payload: CrystalBoxPayload, explained = false): LegalFollowup[] {
   const { run_id, title } = payload;
   const kind = payload.comparison?.kind;
-  const grouped = new Set(activeGroupBy(payload));
+  const { axes, required } = cardGrouping(payload);
   const pinned = pinnedDimensions(payload.view_spec);
-  const context = cardContext(payload, sources);
+  const context = payload.controls ?? { dimensions: [] };
   const groupings: LegalFollowup[] = regroupable(payload)
     ? context.dimensions
-        .filter((d) => d.groupable && !grouped.has(d.key) && !pinned.has(d.key))
+        .filter((d) => d.groupable && !axes.includes(d.key) && !pinned.has(d.key))
         .slice(0, MAX_GROUPINGS)
         .map((d) => ({
           kind: "group_by",
           run_id,
           label: `按${d.title}拆分`,
           prompt: `把「${title}」改为按${d.title}拆分`,
-          group_by: [d.key],
+          group_by: [...required, d.key],
         }))
     : [];
   const attribution: LegalFollowup[] =
@@ -71,15 +66,26 @@ export function legalFollowups(
 }
 
 /** Next steps of an attribution: the card it explains, split by the dimensions that tell most. */
-export function attributionFollowups(payload: AttributionPayload): LegalFollowup[] {
+export function attributionFollowups(
+  payload: AttributionPayload,
+  base?: CrystalBoxPayload,
+): LegalFollowup[] {
+  if (base && !regroupable(base)) return [];
+  const required = base ? requiredGroupBy(base) : [];
+  const allowed = base?.controls
+    ? new Set(base.controls.dimensions.filter((d) => d.groupable).map((d) => d.key))
+    : undefined;
   return payload.dimensions
-    .filter((d) => d.status === "explained")
+    .filter(
+      (d) =>
+        d.status === "explained" && !required.includes(d.key) && (!allowed || allowed.has(d.key)),
+    )
     .slice(0, MAX_EXPLAINED)
     .map((d) => ({
       kind: "group_by",
       run_id: payload.base_run_id,
       label: `按${d.title}拆分`,
       prompt: `把「${explainedTitle(payload)}」按${d.title}拆分查看`,
-      group_by: [d.key],
+      group_by: [...required, d.key],
     }));
 }

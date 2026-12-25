@@ -10,6 +10,7 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   filteredHeadcount,
   HEADCOUNT_UNIT,
+  MONTHLY_PLAN,
   ORG_A_OCTOBER,
   PRINCIPALS,
   VINTAGE_1,
@@ -132,6 +133,43 @@ test("certifying stamps a metric as it is: its recipe is unchanged and its evide
         value,
       },
     ]);
+  }));
+
+test("certification drops optional groups but preserves the period of a stock", () =>
+  withKernel(async ({ service }) => {
+    const metric_id = await defined(service, admin, MONTHLY_PLAN);
+    const inspection = await service.metrics.inspectMetric(admin, metric_id);
+    assert.deepEqual(
+      inspection.fixed_dimensions?.map((c) => c.key),
+      ["plan_month"],
+    );
+    const change = await planned(service, { metric_id, id: "monthly_plan", version: "1" });
+    const snapshot = change.evidence.find((e) => e.basis === "snapshot");
+    assert.ok(snapshot);
+    assert.deepEqual(snapshot.figure.params, { by: ["plan_month"] });
+    assert.deepEqual(Object.keys(snapshot.figure.row_where!), ["plan_month"]);
+    assert.equal(snapshot.value, 13);
+  }));
+
+test("a check names the entire row while recorded arguments omit intrinsic axes", () =>
+  withKernel(async ({ service }) => {
+    const metric_id = await defined(service, admin, {
+      ...BY_LEVEL,
+      steps: [
+        ...BY_LEVEL.steps.slice(0, -1),
+        { ...BY_LEVEL.steps.at(-1), by: ["org_name", "param(group_by)"] },
+      ],
+    });
+    const change = await planned(service, {
+      metric_id,
+      id: "staff_by_organization",
+      version: "1",
+      checks: [{ ...P5_IN_ORG_A, params: { group_by: ["org_name"] } }],
+    });
+    const attested = change.evidence.find((e) => e.basis === "attested");
+    assert.ok(attested);
+    assert.deepEqual(attested.figure.row_where, { org_name: "Org A" });
+    assert.deepEqual(attested.figure.params, { level: "P5", group_by: [] });
   }));
 
 test("what a certification will put on record is seen before it is given", () =>

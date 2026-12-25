@@ -1,6 +1,7 @@
 import {
   agentHandoff,
   cardArguments,
+  cardGrouping,
   own,
   resultContext,
   clockSummary,
@@ -19,6 +20,7 @@ import {
   Layers,
   ListPlus,
   Plus,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useState } from "react";
@@ -55,9 +57,15 @@ interface Condition {
 
 function conditionsOf(props: ControlProps): Condition[] {
   const { payload, host } = props;
-  const { orgDirectory: directory, dimensions = [], availableMetrics = [] } = host;
+  const { orgDirectory: directory, availableMetrics = [] } = host;
+  const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
   const { metrics } = payload.view_spec;
   const org = directory && directory.organizations.length + directory.departments.length > 0;
+  const { fixed, extra } = cardGrouping(payload);
+  const canGroup =
+    Boolean(host.edit) &&
+    regroupable(payload) &&
+    (extra.length > 0 || dimensions.some((d) => d.groupable && !fixed.includes(d.key)));
   return [
     {
       key: "clock",
@@ -79,7 +87,7 @@ function conditionsOf(props: ControlProps): Condition[] {
       hideLabel: true,
       Panel: OrgPanel,
     },
-    ...(host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)
+    ...(canGroup
       ? [
           {
             key: "group",
@@ -138,16 +146,60 @@ function conditionsOf(props: ControlProps): Condition[] {
   ];
 }
 
-function canReset(
-  payload: CrystalBoxPayload,
-  { has_default, def, unit_id, measure }: ReturnType<typeof cardArguments>[number],
-) {
+type Argument = ReturnType<typeof cardArguments>[number];
+
+function isImplicit(payload: CrystalBoxPayload, { has_default, def, unit_id, measure }: Argument) {
   if (!has_default) return false;
   const { metrics } = payload.view_spec;
   const ref =
     metrics.find((r) => r.as === measure && r.unit_id === unit_id) ??
     metrics.find((r) => !r.as && r.unit_id === unit_id);
-  return own(ref?.params ?? {}, def.name) != null;
+  return own(ref?.params ?? {}, def.name) == null;
+}
+
+/** A single default (e.g. a cohort year) is useful in place. Several share one disclosure. */
+function ArgumentControls({ payload, host: { edit, busy } }: ControlProps) {
+  const [open, setOpen] = useState(false);
+  const defaults: ReactNode[] = [];
+  const chosen: ReactNode[] = [];
+  for (const arg of cardArguments(payload)) {
+    const { measure, def, value, has_default } = arg;
+    const implicit = isImplicit(payload, arg);
+    const change = (next: unknown) => {
+      setOpen(false);
+      edit?.({ measure, params: { [def.name]: next } });
+    };
+    (implicit ? defaults : chosen).push(
+      <ParamCapsule
+        key={`${measure}.${def.name}`}
+        def={def}
+        value={value}
+        disabled={busy}
+        onReset={edit && has_default && !implicit ? () => change(null) : undefined}
+        onSubmit={edit && change}
+      />,
+    );
+  }
+  return (
+    <>
+      {chosen}
+      {defaults.length < 2 ? (
+        defaults
+      ) : (
+        <ControlPopup
+          icon={<SlidersHorizontal />}
+          label="默认口径"
+          value={`${defaults.length} 项`}
+          popupLabel="默认口径"
+          open={open}
+          onOpenChange={setOpen}
+          disabled={busy}
+        >
+          <div className="flex flex-col items-start gap-1.5">{defaults}</div>
+        </ControlPopup>
+      )}
+    </>
+  );
 }
 
 /** A tile's frame already names the clock. A full-screen result has to stand on its own. */
@@ -261,25 +313,7 @@ export function CardControls({ payload, host, children }: ControlProps & { child
           ),
         )}
       <FilterChips payload={payload} host={host} />
-      {cardArguments(payload).map((arg) => {
-        const { measure, def, value } = arg;
-        return (
-          <ParamCapsule
-            key={`${measure}.${def.name}`}
-            def={def}
-            value={value}
-            disabled={host.busy}
-            onReset={
-              edit && canReset(payload, arg)
-                ? () => edit({ measure, params: { [def.name]: null } })
-                : undefined
-            }
-            onSubmit={
-              edit ? (value) => edit({ measure, params: { [def.name]: value } }) : undefined
-            }
-          />
-        );
-      })}
+      <ArgumentControls payload={payload} host={host} />
       {edit && unset.length > 0 && (
         <div className={unframed}>
           <AddCondition conditions={unset} payload={payload} host={host} edit={edit} />

@@ -36,6 +36,7 @@ steps:
     from: aligned
     cols:
       total_turnover_rate:
+        value_unit: percent
         expr: coalesce(total_leavers, 0) / avg_headcount
         title: 年初至今综合离职率
         quantity: rate

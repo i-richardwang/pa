@@ -89,8 +89,8 @@ export class UnitRegistry implements UnitResolver {
 }
 
 /**
- * Replaces `call` steps by the steps of the units they call, through every level; the callee output
- * takes the call's id. With `onlyCalls`, only those steps of `unit` itself are opened, one level.
+ * Opens editable steps, keeping calls that scope a forwarded grouping to their own grain.
+ * With `onlyCalls`, only those steps of `unit` itself are opened, one level.
  */
 export function unfold(
   unit: AnalysisUnit,

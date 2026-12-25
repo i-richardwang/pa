@@ -1,6 +1,7 @@
 import type {
   CanonicalHybridUnit,
   CardMetricOption,
+  CrystalDimensionOption,
   CardSourceColumn,
   CardSourceMeta,
   ClockSpec,
@@ -11,6 +12,7 @@ import type {
   ParamDef,
   QuantityKind,
   Scalar,
+  ScalarType,
   TimeGrain,
   TrustBadge,
   ViewSpec,
@@ -56,6 +58,9 @@ export interface CertifiedUnitView extends WorkspaceUnit {
 
 /** A metric in full: what it computes, how it is written and what depends on it. */
 export interface MetricInspection {
+  dimensions: CrystalDimensionOption[];
+  /** Output dimensions a user cannot remove, including periods required for valid aggregation. */
+  fixed_dimensions?: { key: string; title: string; scalar: ScalarType }[];
   metric: WorkspaceUnit & { status: TrustBadge; space: "personal" | "project" | "certified" };
   reading: Definition;
   recipe: CanonicalHybridUnit;

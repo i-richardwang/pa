@@ -1,6 +1,5 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  type AnalysisUnit,
   type ClockSpec,
   diagnostic,
   executeUnit,
@@ -15,6 +14,7 @@ import {
 } from "@pa/kernel";
 import type { z } from "zod";
 import type { CertificationEvidence, FigureSpec } from "../protocol/workspace.ts";
+import type { AdmittedMetric } from "./discovery.ts";
 import type { certifyInput } from "./inputs.ts";
 import { frozenClock, resolveFixedClock } from "./query.ts";
 import type { RequestContext } from "./request_context.ts";
@@ -25,9 +25,8 @@ type Attested = Extract<CertificationEvidence, { basis: "attested" }>;
 type Snapshot = Extract<CertificationEvidence, { basis: "snapshot" }>;
 
 /** An official unit about to be certified, and where its figures are computed. */
-interface Candidate {
+interface Candidate extends AdmittedMetric {
   ctx: RequestContext;
-  unit: AnalysisUnit;
   /** The part of the organization its certifier reads, which every figure stands for. */
   org_scope: OrgScope;
   instance: DuckDBInstance;
@@ -154,10 +153,10 @@ async function snapshotOf(
   candidate: Candidate,
   given: Record<string, unknown> | undefined,
 ): Promise<Snapshot | undefined> {
-  const { unit, org_scope } = candidate;
+  const { unit, graph, org_scope } = candidate;
   const params: Record<string, unknown> = {};
   for (const p of unit.params) {
-    if (p.type === "dimensions") params[p.name] = [];
+    if (p.type === "dimensions") params[p.name] = [...graph.required_dimensions];
     else if (p.default === undefined && given) params[p.name] = given[p.name];
     else if (p.default === undefined)
       throw new KernelError([

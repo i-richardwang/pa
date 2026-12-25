@@ -14,7 +14,6 @@ import type {
   StepChange,
 } from "../protocol/diff.ts";
 import type { CanonicalHybridStep } from "../protocol/hybrid_shape.ts";
-import { sameValueUnit } from "../protocol/format.ts";
 import {
   resolveLeafLabels,
   stepTerms,
@@ -26,7 +25,7 @@ import {
   type Site,
   type Term,
 } from "../protocol/reading.ts";
-import { canonical } from "../protocol/schema_primitives.ts";
+import { canonical, sameValueUnit } from "../protocol/schema_primitives.ts";
 import type { DefinedGraph, DefinitionInput } from "./check_context.ts";
 import { readerOf, type DefinitionReader } from "./definition.ts";
 import { unitIdentity } from "./digest.ts";

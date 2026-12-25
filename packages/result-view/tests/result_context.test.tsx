@@ -1,10 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  contextualTitle,
-  type CrystalBoxPayload,
-  emptyMeasureNotes,
-  resultContext,
-} from "@pa/kernel/protocol";
+import { contextualTitle, type CrystalBoxPayload, resultContext } from "@pa/kernel/protocol";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { asTable, pointCard, trend } from "./_card.ts";
 import { cleanup, render } from "./_dom.ts";
@@ -56,22 +51,12 @@ test("独立读表只为指标补足语境，已有的时点列或列名限定�
   expect(contextualTitle(trend, named, { includeClock: true })).toBe(named.title);
 });
 
-test("结果说明限定在本次返回的行，列出对应条件，不推断缺失原因", () => {
+test("整列为空时只保留表内的空值标记", () => {
   const card: CrystalBoxPayload = {
     ...scoped,
-    rows: [{ ...scoped.rows[0]!, headcount: { value: null } }],
+    rows: [{ ...scoped.rows[0]!, headcount: { value: null }, leave_rate: { value: null } }],
   };
-  const notes = emptyMeasureNotes(card);
-  expect(notes).toEqual(["本次结果中，「在职人数（职级 P5）」一列为空。"]);
   const { container } = render(<CrystalBoxCard payload={asTable(card)} />);
-  expect(container.textContent).toContain(notes[0]!);
-  expect(emptyMeasureNotes({ ...card, rows: [] })).toEqual([]);
-  const nonempty: CrystalBoxPayload["rows"] = [
-    { headcount: { value: 0 } },
-    { headcount: { value: null, suppressed: true } },
-    { leave_rate: { value: 0.2 } },
-  ];
-  for (const other of nonempty) {
-    expect(emptyMeasureNotes({ ...card, rows: [...card.rows, other] })).toEqual([]);
-  }
+  expect(container.querySelector("tbody")?.textContent?.match(/—/g)).toHaveLength(2);
+  expect(container.textContent).not.toContain("一列为空");
 });

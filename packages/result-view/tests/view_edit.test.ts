@@ -59,7 +59,22 @@ function card(patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
 }
 
 const view = (patch: Partial<CrystalBoxPayload["view_spec"]>) =>
-  card({ view_spec: { ...card().view_spec, ...patch } });
+  card({
+    view_spec: { ...card().view_spec, ...patch },
+    ...(patch.group_by && {
+      columns: [
+        ...patch.group_by.map((key) => ({
+          key,
+          title: key,
+          scalar: "string" as const,
+          role: "dimension" as const,
+          suppressible: false,
+        })),
+        card().columns[1]!,
+      ],
+      ...called(by(patch.group_by)),
+    }),
+  });
 
 const edit = () => undefined;
 const dim = (key: string, title: string, groupable = true): CrystalDimensionOption => ({
@@ -208,6 +223,38 @@ test("返回上级从视图本身读出：按下级分组且钉住了一个上�
   assert.equal(orgDrillBack(drilled, { ...host, edit: undefined }), undefined);
   // A grouping the metric fixes cannot be changed in either direction.
   assert.equal(orgDrillBack({ ...drilled, ...called({}) }, host), undefined);
+  // A parent that is not groupable or is already an intrinsic output axis cannot be drilled back into.
+  assert.equal(
+    orgDrillBack(drilled, {
+      ...host,
+      dimensions: [dim("org", "组织", false), tiers[1]!, tiers[2]!],
+    }),
+    undefined,
+  );
+  const withIntrinsicOrg = card({
+    view_spec: {
+      ...card().view_spec,
+      group_by: ["dept_1"],
+      filters: [pinned],
+    },
+    columns: [
+      { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+      {
+        key: "dept_1",
+        title: "一级部门",
+        scalar: "string",
+        role: "dimension",
+        suppressible: false,
+      },
+      { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
+    ],
+    ...called(by(["dept_1"])),
+  });
+  assert.equal(orgDrillBack(withIntrinsicOrg, host), undefined);
+  assert.deepEqual(orgDrill(withIntrinsicOrg, host), {
+    column: "dept_1",
+    next: { key: "dept_2", title: "二级部门" },
+  });
 });
 
 test("下钻只认真实的组织取值：空组织、受保护、空串与非文本取值都不可下钻", () => {

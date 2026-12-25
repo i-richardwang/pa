@@ -25,6 +25,7 @@ steps:
       - param(group_by)
     measures:
       q01_favorability:
+        value_unit: percent
         op: safe_ratio
         title: Q01 工作期望清晰认同度
         numerator:

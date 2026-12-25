@@ -38,6 +38,7 @@ steps:
     from: aligned
     cols:
       utilization_rate:
+        value_unit: percent
         expr: safe_div(coalesce(active_headcount, 0), planned_headcount)
         title: 编制使用率
         quantity: rate

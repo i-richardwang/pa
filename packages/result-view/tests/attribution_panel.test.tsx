@@ -541,6 +541,34 @@ describe("卡片上的归因拆解", () => {
     ).toBe(false);
     const overTime = { ...trend, reading: regroupable.reading };
     expect(offered(<CrystalBoxCard payload={overTime} host={explains} />)).toBe(false);
+
+    // A metric with an unpinned intrinsic axis offers no attribution until pinned to one value.
+    const intrinsic = structuredClone(regroupable);
+    intrinsic.view_spec.group_by = [];
+    intrinsic.reading.uses.headcount!.bound_args.by!.value = [];
+    intrinsic.reading.uses.leave_rate!.bound_args.by!.value = [];
+    expect(offered(<CrystalBoxCard payload={intrinsic} host={explains} />)).toBe(false);
+    const pinned = {
+      ...intrinsic,
+      view_spec: {
+        ...intrinsic.view_spec,
+        filters: [{ column: "org_name", op: "eq" as const, value: "Org A" }],
+      },
+    };
+    expect(offered(<CrystalBoxCard payload={pinned} host={explains} />)).toBe(true);
+
+    // Mixed card: focusing an unexplainable measure hides the button; focusing the explainable one shows it.
+    const mixed = structuredClone(regroupable);
+    mixed.reading.uses.leave_rate!.site.step = "leave_rate";
+    mixed.reading.uses.leave_rate!.bound_args = {
+      by: { type: "dimensions", title: "分组维度", value: [] },
+    };
+    expect(offered(<CrystalBoxCard payload={asChart(mixed, "leave_rate")} host={explains} />)).toBe(
+      false,
+    );
+    expect(offered(<CrystalBoxCard payload={asChart(mixed, "headcount")} host={explains} />)).toBe(
+      true,
+    );
   });
 
   test("首次展开才计算，收起再展开沿用结果；切换指标时保留当前结果直到新结果到达", async () => {

@@ -96,9 +96,12 @@ function metricTitle(titles: string[], composed?: ComposedView) {
 }
 
 /** An edit names a call by metric and alias. Without an exact match, only a unique call is implicit. */
-function metricRefs(input: Query, base?: ViewSpec) {
-  return input.metrics?.map(parseMetricRef).map((ref) => {
-    const matches = base?.metrics.filter((m) => m.unit_id === ref.unit_id) ?? [];
+function metricRefs(input: Query, source?: ComposedView) {
+  let retained = false;
+  let added = false;
+  const metrics = input.metrics?.map(parseMetricRef).map((ref) => {
+    const matches = source?.view_spec.metrics.filter((m) => m.unit_id === ref.unit_id) ?? [];
+    if (matches.length) retained = true;
     let previous = matches.find((m) => m.as === ref.as);
     if (!previous && !ref.as) {
       if (matches.length > 1)
@@ -113,13 +116,23 @@ function metricRefs(input: Query, base?: ViewSpec) {
         ]);
       previous = matches[0];
     }
-    if (!previous) return ref;
+    if (!previous) {
+      added = true;
+      return ref;
+    }
     return {
       ...previous,
       ...ref,
       ...(ref.params && { params: { ...previous.params, ...ref.params } }),
     };
   });
+  // A new column must align to the rows already on screen, including intrinsic axes omitted
+  // from view_spec.group_by. Each metric binds only the keys it still needs.
+  const group_by =
+    source && metrics && metrics.length > 1 && retained && added
+      ? source.columns.filter((c) => c.role === "dimension").map((c) => c.key)
+      : undefined;
+  return { metrics, group_by };
 }
 
 /** Submitting the current defaults from a card must not pin them on a view that follows the metric. */
@@ -238,8 +251,8 @@ function queryView(
   const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
-  const metrics =
-    input.recipe && ctx.recipe ? [{ unit_id: ctx.recipe.id }] : metricRefs(input, base);
+  const edited = metricRefs(input, source);
+  const metrics = input.recipe && ctx.recipe ? [{ unit_id: ctx.recipe.id }] : edited.metrics;
   const refs = metrics ?? previous?.metrics;
   for (const ref of refs ?? []) rejectArchivedMetric(ctx, ref.unit_id);
   const first = refs?.[0];
@@ -249,7 +262,7 @@ function queryView(
       diagnostic("REFERENCE_UNKNOWN", "", "官方指标不存在", "请从当前工作区选择官方指标"),
     ]);
   const asked = refs && argumentsOf(ctx, refs, source, options);
-  const group_by = input.group_by ?? asked?.group_by;
+  const group_by = input.group_by ?? asked?.group_by ?? edited.group_by;
   const frame = transformFrame(previous, {
     metrics,
     args: asked?.args,

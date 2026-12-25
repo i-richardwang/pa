@@ -1138,7 +1138,7 @@ function defaultArg(def: ParamDef): BoundArg | undefined {
   return bindArg({ kind: "lit", value }, def);
 }
 
-function validDimensions(value: unknown): value is string[] {
+export function validDimensions(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
     value.every((v) => typeof v === "string" && IDENT_RE.test(v)) &&

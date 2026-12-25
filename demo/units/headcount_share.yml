@@ -40,6 +40,7 @@ steps:
     from: aligned
     cols:
       headcount_share:
+        value_unit: percent
         expr: active_headcount / total_headcount
         title: 在职人数占比
         quantity: rate

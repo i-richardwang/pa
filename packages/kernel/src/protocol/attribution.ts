@@ -1,9 +1,10 @@
 import { z } from "zod";
 import {
+  comparisonPair,
+  groupingArgument,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CrystalDimensionOption,
-  regroupable,
 } from "./card.ts";
 import {
   QuantityKindSchema,
@@ -12,7 +13,7 @@ import {
   type TrustBadge,
   TrustBadgeSchema,
 } from "./schema_primitives.ts";
-import type { OutputColumn, Scalar } from "./types.ts";
+import { own, type OutputColumn, type Scalar } from "./types.ts";
 import type { ViewSpec } from "./view_spec.ts";
 
 /** Prefix of an attribution handle, which shares no id space with cards. */
@@ -172,23 +173,72 @@ export const pinnedDimensions = ({ filters = [] }: ViewSpec): Set<string> =>
       .map((f) => f.column),
   );
 
+/** Output axes left when this measure is taken alone, after dropping the caller's optional groups. */
+export function intrinsicDimensions(payload: CrystalBoxPayload, key: string) {
+  const use = own(payload.reading.uses, key);
+  const grouping = use && groupingArgument(use);
+  if (!grouping || !Array.isArray(grouping.value)) return undefined;
+  const required = new Set(grouping.required ?? []);
+  const extra = new Set(grouping.value.map(String).filter((dim) => !required.has(dim)));
+  return payload.columns.filter((c) => c.role === "dimension" && !extra.has(c.key));
+}
+
 /**
- * Whether a card looks explainable: one point in time, a number to break down, a grouping that can
- * be chosen and a dimension to choose. The attribution itself may still refuse it.
+ * Numeric measure columns of `payload` that can yield a single total to break down: one point in
+ * time, comparable (and paired under the same key when compared), a selectable dimensions
+ * parameter with no caller-required grouping axes and whose intrinsic output axes are each pinned
+ * to one value, and another groupable dimension left to split by. Execution may still refuse for
+ * privacy, permissions or empty rows.
+ */
+export function explainableMeasures(
+  payload: CrystalBoxPayload,
+  {
+    dimensions = payload.controls?.dimensions ?? [],
+  }: { dimensions?: readonly CrystalDimensionOption[] } = {},
+): OutputColumn[] {
+  if (
+    payload.meta.clock_points.length !== 1 ||
+    payload.rows.length === 0 ||
+    payload.comparison?.comparable === false
+  )
+    return [];
+  const pinned = pinnedDimensions(payload.view_spec);
+  const peerFilters =
+    payload.comparison?.kind === "peer" && Array.isArray(payload.comparison.slice?.filters)
+      ? (payload.comparison.slice.filters as ViewSpec["filters"])
+      : undefined;
+  const refPinned = peerFilters
+    ? pinnedDimensions({ ...payload.view_spec, filters: peerFilters })
+    : undefined;
+  if (!dimensions.some((d) => d.groupable && !pinned.has(d.key) && !refPinned?.has(d.key)))
+    return [];
+  return payload.columns.filter((column) => {
+    if (column.role !== "measure" || column.scalar !== "number") return false;
+    if (payload.comparison) {
+      const pair = comparisonPair(payload.comparison, column.key);
+      if (!pair || pair.reference.key !== column.key) return false;
+    }
+    const use = own(payload.reading.uses, column.key);
+    if (use && groupingArgument(use)?.required?.length) return false;
+    return intrinsicDimensions(payload, column.key)?.every(
+      ({ key }) => pinned.has(key) && (!refPinned || refPinned.has(key)),
+    );
+  });
+}
+
+/**
+ * Whether a card (or one selected measure of it) looks explainable: one point in time, a clear
+ * single total to break down, and a dimension to split it by. The attribution itself may still
+ * refuse it for privacy, permissions or an empty total.
  */
 export function explainable(
   payload: CrystalBoxPayload,
-  { dimensions }: { dimensions: readonly CrystalDimensionOption[] },
+  options: { dimensions?: readonly CrystalDimensionOption[]; measure?: string } = {},
 ): boolean {
-  const pinned = pinnedDimensions(payload.view_spec);
-  return (
-    payload.meta.clock_points.length === 1 &&
-    payload.rows.length > 0 &&
-    payload.comparison?.comparable !== false &&
-    payload.columns.some((c) => c.role === "measure" && c.scalar === "number") &&
-    regroupable(payload) &&
-    dimensions.some((d) => d.groupable && !pinned.has(d.key))
-  );
+  const targets = explainableMeasures(payload, options);
+  return options.measure !== undefined
+    ? targets.some((column) => column.key === options.measure)
+    : targets.length > 0;
 }
 
 const name = { key: z.string().min(1), title: z.string() };

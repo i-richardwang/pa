@@ -14,7 +14,6 @@ import {
   ORTHOGONAL_DIMENSIONS_NOTE,
   periodText,
   resultContext,
-  emptyMeasureNotes,
 } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import type { SaveIntent } from "../protocol/artifacts.ts";
@@ -110,7 +109,6 @@ export function comparisonSummary(
     ...(scopeLine
       ? [comparison.kind === "peer" || comparison.kind === "run" ? `当前：${scopeLine}` : scopeLine]
       : []),
-    ...emptyMeasureNotes(payload),
     ...(comparable ? [] : [note ?? "两侧无法逐行对比"]),
     ...(lines.length ? [lines.join("\n")] : []),
     ...(rest > 0 ? [`另有 ${rest} 项变化未列出。`] : []),

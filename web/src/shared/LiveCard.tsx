@@ -1,4 +1,4 @@
-import { type CrystalAgentHandoff, type CrystalBoxPayload, cardContext } from "@pa/kernel/protocol";
+import type { CrystalAgentHandoff, CrystalBoxPayload } from "@pa/kernel/protocol";
 import { type CardHost, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
@@ -14,7 +14,6 @@ import {
   orgDirectoryQueryOptions,
   personalMetricsQueryOptions,
   useRerunCardMutation,
-  workspaceQueryOptions,
 } from "#/queries";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
@@ -64,7 +63,6 @@ export function LiveCard({
 }): ReactElement {
   // A tile reads its catalog only once its controls are asked for.
   const editable = controls ?? (variant !== "tile" || !!expanded);
-  const workspace = useQuery({ ...workspaceQueryOptions, enabled: editable });
   const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: editable });
   const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: editable });
   const personal = useQuery({ ...personalMetricsQueryOptions, enabled: editable });
@@ -100,10 +98,7 @@ export function LiveCard({
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const context = useMemo(
-    () => cardContext(payload, workspace.data?.sources ?? []),
-    [payload, workspace.data?.sources],
-  );
+  const context = payload.controls;
   const availableMetrics = useMemo(
     () => [...(certified.data ?? []), ...(personal.data ?? [])],
     [certified.data, personal.data],
@@ -132,9 +127,9 @@ export function LiveCard({
     },
     busy: busyExternal || rerunning,
     feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
-    dimensions: context.dimensions,
-    orgHierarchy: context.org_hierarchy,
-    membershipOnly: context.membership_only,
+    dimensions: context?.dimensions,
+    orgHierarchy: context?.org_hierarchy,
+    membershipOnly: context?.membership_only,
     listDimensionValues: (column, signal) =>
       fetchCardDimensionValues({ run_id: payload.run_id, column }, signal),
     orgDirectory: directory.data,

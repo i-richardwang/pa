@@ -14,8 +14,7 @@ import {
 } from "./ir.ts";
 import { buildDefinition } from "./definition.ts";
 import { buildRunFacts, type ExecutionFacts } from "./run_facts.ts";
-import type { Definition } from "../protocol/reading.ts";
-import type { ViewFilter } from "../protocol/view_filter.ts";
+import type { Definition, RunFacts } from "../protocol/reading.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { periodStart, elapsedUnits } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
@@ -53,7 +52,7 @@ export interface ExecuteInput {
   /** The definition of the view `unit` was composed from, whose uses bind their own parameters. */
   reading?: Definition;
   /** The view's own filters, already part of `unit`. */
-  view_filters?: readonly ViewFilter[];
+  view_filters?: RunFacts["view_filters"];
 }
 
 export interface ExecutionResult {

@@ -374,6 +374,8 @@ export interface BoundArg {
   type: ParamType;
   /** Absent while the parameter it forwards is unbound. */
   value?: unknown;
+  /** Dimensions in `value` that this call's additivity proof requires the caller to keep. */
+  required?: string[];
   /** An override on the view may be removed to follow this parameter's default. */
   has_default?: true;
   /** The parameter of the calling unit it forwards. */
@@ -416,13 +418,23 @@ const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
   measure_title: z.string().optional(),
   bound_args: z.record(
     z.string(),
-    z.strictObject({
-      title: z.string(),
-      type: ParamTypeSchema,
-      value: z.unknown().optional(),
-      has_default: z.literal(true).optional(),
-      param: z.string().optional(),
-    }),
+    z
+      .strictObject({
+        title: z.string(),
+        type: ParamTypeSchema,
+        value: z.unknown().optional(),
+        required: z.array(z.string().min(1)).min(1).optional(),
+        has_default: z.literal(true).optional(),
+        param: z.string().optional(),
+      })
+      .refine(
+        ({ type, value, required }) =>
+          !required ||
+          (type === "dimensions" &&
+            Array.isArray(value) &&
+            required.every((key) => value.includes(key))),
+        "required 只能用于 dimensions 参数且必须包含在 value 中",
+      ),
   ),
   by: z.array(NamedColumnSchema),
   overall: z.literal(true).optional(),
@@ -521,7 +533,7 @@ export interface RunFacts {
   bound_params: Record<string, unknown>;
   clock_points: string[];
   watermarks: { source_id: string; source_title: string; through: string }[];
-  view_filters: { title: string; filter: ViewFilter }[];
+  view_filters: { title: string; filter: ViewFilter; value_unit?: ValueUnit }[];
   gates: GovernanceGate[];
 }
 export const RunFactsSchema: z.ZodType<RunFacts> = z.strictObject({
@@ -530,7 +542,13 @@ export const RunFactsSchema: z.ZodType<RunFacts> = z.strictObject({
   watermarks: z.array(
     z.strictObject({ source_id: z.string(), source_title: z.string(), through: z.string() }),
   ),
-  view_filters: z.array(z.strictObject({ title: z.string(), filter: ViewFilterSchema })),
+  view_filters: z.array(
+    z.strictObject({
+      title: z.string(),
+      filter: ViewFilterSchema,
+      value_unit: ValueUnitSchema.optional(),
+    }),
+  ),
   gates: z.array(GovernanceGateSchema),
 });
 

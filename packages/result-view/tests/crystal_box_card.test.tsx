@@ -573,12 +573,72 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   cleanup();
 
   const kept = render(<CrystalBoxCard payload={ungrouped} host={host} />);
+  expect(pill(kept.container, "分组").textContent).toContain("组织");
   menu = await openPill(kept.container, "分组", "选择分组维度");
   expect(button(menu, "不追加分组").querySelector("svg")).not.toBeNull();
   expect(menu.textContent).toContain("保留组织");
   expect(menu.querySelector('[aria-label="叠加维度 组织"]')).toBeNull();
   await click(button(menu, "部门"));
   expect(patches.at(-1)).toEqual({ group_by: ["dept_name"] });
+  cleanup();
+
+  // Appended axis next to an intrinsic axis shows both in the summary and only clears the appended one.
+  const appended: CrystalBoxPayload = structuredClone(ungrouped);
+  appended.view_spec.group_by = ["dept_name"];
+  appended.columns = [
+    ungrouped.columns[0]!,
+    {
+      key: "dept_name",
+      title: "部门",
+      scalar: "string",
+      role: "dimension",
+      suppressible: false,
+    },
+    ...ungrouped.columns.slice(1),
+  ];
+  for (const use of Object.values(appended.reading.uses))
+    use.bound_args = {
+      ...use.bound_args,
+      by: { title: "分组维度", type: "dimensions", value: ["dept_name"] },
+    };
+  const withAppended = render(<CrystalBoxCard payload={appended} host={host} />);
+  expect(pill(withAppended.container, "分组").textContent).toContain("组织 × 部门");
+  menu = await openPill(withAppended.container, "分组", "选择分组维度");
+  expect(menu.textContent).toContain("保留组织");
+  await click(button(menu, "不追加分组"));
+  expect(patches.at(-1)).toEqual({ group_by: [] });
+  cleanup();
+
+  // When no extra groupable dimension exists beyond the fixed axis, no empty group popup is offered.
+  const onlyFixed = render(
+    <CrystalBoxCard payload={ungrouped} host={{ ...host, dimensions: [dimensions[0]!] }} />,
+  );
+  expect(hasPill(onlyFixed.container, "分组")).toBe(false);
+  cleanup();
+
+  // An axis intrinsic to one measure can be an explicit grouping for the other.
+  const mixed = structuredClone(regroupable);
+  const second = mixed.reading.uses.leave_rate!;
+  second.site.step = second.key;
+  second.bound_args = { by: { type: "dimensions", title: "分组", value: [] } };
+  const joined = render(<CrystalBoxCard payload={mixed} host={host} />);
+  expect(pill(joined.container, "分组").textContent).toContain("组织");
+  menu = await openPill(joined.container, "分组", "选择分组维度");
+  expect(menu.textContent).toContain("保留组织");
+  expect(menu.querySelector('[aria-label="叠加维度 组织"]')).toBeNull();
+  await click(button(menu, "部门"));
+  expect(patches.at(-1)).toEqual({ group_by: ["org_name", "dept_name"] });
+  cleanup();
+
+  const mixedAppended = structuredClone(mixed);
+  mixedAppended.view_spec.group_by = ["org_name", "dept_name"];
+  mixedAppended.reading.uses.headcount!.bound_args.by!.value = ["org_name", "dept_name"];
+  mixedAppended.reading.uses.leave_rate!.bound_args.by!.value = ["dept_name"];
+  const joinedAppended = render(<CrystalBoxCard payload={mixedAppended} host={host} />);
+  expect(pill(joinedAppended.container, "分组").textContent).toContain("组织 × 部门");
+  menu = await openPill(joinedAppended.container, "分组", "选择分组维度");
+  await click(button(menu, "不追加分组"));
+  expect(patches.at(-1)).toEqual({ group_by: ["org_name"] });
   cleanup();
 
   // A metric whose grouping is part of its definition offers no grouping control and no drill.
@@ -950,22 +1010,28 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
   ]);
   cleanup();
 
-  const drilled: CrystalBoxPayload = {
-    ...regroupable,
-    columns: [{ ...pointCard.columns[0]!, key: "dept_name", title: "部门" }, pointCard.columns[1]!],
-    rows: [
-      { dept_name: { value: "研发部" }, headcount: { value: 700 } },
-      { dept_name: { value: "销售部" }, headcount: { value: 500 } },
+  const drilled = structuredClone(regroupable);
+  drilled.columns = [
+    { ...pointCard.columns[0]!, key: "dept_name", title: "部门" },
+    pointCard.columns[1]!,
+  ];
+  drilled.rows = [
+    { dept_name: { value: "研发部" }, headcount: { value: 700 } },
+    { dept_name: { value: "销售部" }, headcount: { value: 500 } },
+  ];
+  drilled.view_spec = {
+    ...pointCard.view_spec,
+    group_by: ["dept_name"],
+    filters: [
+      { column: "org_name", op: "eq", value: "Org A" },
+      { column: "job_family", op: "eq", value: "技术" },
     ],
-    view_spec: {
-      ...pointCard.view_spec,
-      group_by: ["dept_name"],
-      filters: [
-        { column: "org_name", op: "eq", value: "Org A" },
-        { column: "job_family", op: "eq", value: "技术" },
-      ],
-    },
   };
+  for (const use of Object.values(drilled.reading.uses))
+    use.bound_args = {
+      ...use.bound_args,
+      by: { title: "分组维度", type: "dimensions", value: ["dept_name"] },
+    };
   const deep = render(<CrystalBoxCard payload={drilled} host={host} />);
   const back = button(deep.container, "返回组织");
   expect(back.title).toBe("Org A · 按部门");

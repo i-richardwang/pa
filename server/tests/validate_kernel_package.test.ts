@@ -71,8 +71,8 @@ test("static validation collects every broken unit, call, policy and lifecycle i
   withCopy(false, async ({ pkg }) => {
     const units = join(pkg, "units");
     await writeFile(join(units, "zz_broken.yml"), "id: broken\n  title: [unclosed\n");
-    await edit(join(pkg, "legacy_units.yml"), (t) =>
-      t.replace('"hire_cohort_retention@1": percent\n', ""),
+    await edit(join(units, "hire_cohort_retention.yml"), (t) =>
+      t.replace("        value_unit: percent\n", ""),
     );
     await edit(join(units, "active_fte.yml"), (t) =>
       t.replace("column: fte", "column: fte_missing"),
