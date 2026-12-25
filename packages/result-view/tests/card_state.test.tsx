@@ -4,6 +4,7 @@ import type {
   BaselineComparison,
   CrystalBoxPayload,
   KernelCell,
+  PlotSpec,
   QueryComparison,
 } from "@pa/kernel/protocol";
 import type { CardHost } from "../src/card_host.ts";
@@ -19,8 +20,8 @@ import {
   dimensions,
   labelled,
   measureOf,
-  openMenu,
   openPill,
+  openPlotEditor,
   pickMeasure,
   pill,
   headcountPair,
@@ -106,7 +107,7 @@ test("换到画不成趋势的指标时以表格代替并说明，指标选择�
   await pickMeasure(container, "离职率");
   expect(stage(container)).toBe("table");
   expect(container.querySelector('[data-chart-hint="undrawable"]')?.textContent).toContain(
-    "只有一个时点有数值",
+    "1 个观察时点",
   );
   expect(measureOf(container)).toBe("离职率");
   await pickMeasure(container, "在职人数");
@@ -134,25 +135,29 @@ test("存为视图与添加到看板带上读者选过的展示方式；没选�
   await click(presentation(container, "图表"));
   expect(measureOf(container)).toBe("在职人数");
   await pickMeasure(container, "离职率");
-  const focused = { default_view: "chart", measure: "leave_rate" };
+  const focused = {
+    default_view: "chart",
+    plot: { kind: "series", layers: [{ measure: "leave_rate" }] },
+  };
   expect(await keep()).toEqual([
     ["save", focused],
     ["pin", focused],
   ]);
   await click(presentation(container, "表格"));
   expect(await keep()).toEqual([
-    ["save", { default_view: "table", measure: "leave_rate" }],
-    ["pin", { default_view: "table", measure: "leave_rate" }],
+    ["save", { default_view: "table", plot: focused.plot }],
+    ["pin", { default_view: "table", plot: focused.plot }],
   ]);
 });
 
 test("能画在一起的指标可以合看也可以只看一项，选择器随时说明画的是什么", async () => {
   const { container } = render(<CrystalBoxCard payload={asChart(pointCard)} />);
   expect(measureOf(container)).toBe("全部指标");
-  await pickMeasure(container, "离职率");
+  const editor = await openPlotEditor(container);
+  await click(button(editor, "在职人数"));
   expect(measureOf(container)).toBe("离职率");
   expect(stage(container)).toBe("chart");
-  await pickMeasure(container, "全部指标");
+  await click(button(editor, "全部指标"));
   expect(measureOf(container)).toBe("全部指标");
 });
 
@@ -626,12 +631,18 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
   expect(container.querySelector('[data-chart-hint="coverage"]')).not.toBeNull();
   await click(presentation(container, "图表"));
   expect(measureOf(container)).toBe("在职人数");
-  const menu = await openMenu(container, "切换指标，当前为在职人数");
-  expect(menu.textContent).not.toContain("全部指标");
-  await click(button(menu, "离职率"));
+  const editor = await openPlotEditor(container);
+  expect(editor.textContent).not.toContain("全部指标");
+  await click(button(editor, "离职率"));
+  await click(button(editor, "在职人数"));
+  await click(button(editor, "排行条"));
+  await pressEscape();
   await click(button(container, "存为视图"));
   await click(button(container, "添加到看板"));
-  const chosen = { default_view: "chart" as const, measure: "leave_rate" };
+  const chosen = {
+    default_view: "chart" as const,
+    plot: { kind: "rank" as const, measure: "leave_rate" },
+  };
   expect(kept).toEqual([chosen, chosen]);
   cleanup();
   const reopened = render(
@@ -652,7 +663,9 @@ test("点名列的技术别名被不同指标复用后，先展示完整结果�
   await click(labelled(container, "按「离职率」排序"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
   await click(presentation(container, "图表"));
-  await pickMeasure(container, "离职率");
+  const editor = await openPlotEditor(container);
+  await click(button(editor, "在职人数"));
+  await pressEscape();
   const next = {
     ...pointCard,
     run_id: "run-2",
@@ -673,7 +686,11 @@ test("点名列的技术别名被不同指标复用后，先展示完整结果�
 });
 
 test("点名的图切到表格再切回仍画原列，另存表格重开也记得图表焦点", async () => {
-  for (const payload of [pointCard, trend]) {
+  const cases: [CrystalBoxPayload, PlotSpec][] = [
+    [pointCard, { kind: "rank", measure: "leave_rate" }],
+    [trend, { kind: "series", layers: [{ measure: "leave_rate" }] }],
+  ];
+  for (const [payload, expectedPlot] of cases) {
     const saved: unknown[] = [];
     const host: CardHost = { saveView: (choice) => void saved.push(choice) };
     const { container } = render(
@@ -685,8 +702,8 @@ test("点名的图切到表格再切回仍画原列，另存表格重开也记�
     await click(presentation(container, "图表"));
     expect(measureOf(container)).toBe("离职率");
     await click(button(container, "存为视图"));
-    const table = { default_view: "table" as const, measure: "leave_rate" };
-    expect(saved).toEqual([table, { default_view: "chart", measure: "leave_rate" }]);
+    const table = { default_view: "table" as const, plot: expectedPlot };
+    expect(saved).toEqual([table, { default_view: "chart", plot: expectedPlot }]);
     cleanup();
     const reopened = render(
       <CrystalBoxCard
@@ -700,7 +717,9 @@ test("点名的图切到表格再切回仍画原列，另存表格重开也记�
     cleanup();
   }
   const { container } = render(<CrystalBoxCard payload={asChart(pointCard, "leave_rate")} />);
-  await pickMeasure(container, "全部指标");
+  const editor = await openPlotEditor(container);
+  await click(button(editor, "全部指标"));
+  await pressEscape();
   await click(presentation(container, "表格"));
   await click(presentation(container, "图表"));
   expect(measureOf(container)).toBe("全部指标");

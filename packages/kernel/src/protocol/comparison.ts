@@ -15,6 +15,8 @@ import { own, type KernelRow, type OutputColumn, type QuantityKind, type Scalar 
 import { argumentText, columnTitles, sameMeasureSource } from "./reading.ts";
 import { queryOrderSummary, resultFilters, scopeLabel } from "./result_context.ts";
 import { versionLabel } from "./view_spec.ts";
+import { quantitiesCompatible } from "./presentation.ts";
+export { quantitiesCompatible };
 
 export const QUANTITY_LABEL: Record<QuantityKind, string> = {
   stock: "存量",
@@ -24,13 +26,6 @@ export const QUANTITY_LABEL: Record<QuantityKind, string> = {
   ordinal: "序数",
   attribute: "属性",
 };
-
-export function quantitiesCompatible(a?: QuantityKind, b?: QuantityKind) {
-  if (a === b) return true;
-  if (a && b) return false;
-  const known = a ?? b;
-  return known !== "rate" && known !== "duration" && known !== "ordinal";
-}
 
 type ComparisonOptions = Pick<
   QueryComparison,
@@ -359,17 +354,22 @@ export function alignComparison(
   );
   const hasClock = (p: CrystalBoxPayload) => p.columns.some((c) => c.role === "clock");
   let note: string | undefined;
-  if (!current.rows.length || !reference.rows.length) {
-    const side = current.rows.length ? "对照侧" : reference.rows.length ? "当前侧" : "两侧";
-    note = `${side}结果为空（0 行），无法对比；可能是筛选值未命中，或受组织权限裁剪`;
-  } else if (hasClock(current) !== hasClock(reference))
+  let structurally_incompatible = false;
+  if (hasClock(current) !== hasClock(reference)) {
+    structurally_incompatible = true;
     note = "两侧观察时点结构不同（单期 vs 多期），无法逐行对齐对比";
-  else if (!sameDimensions) note = "两侧分组维度不同，无法逐行对齐对比";
-  else if (!pairs.length) note = "两侧没有可配对的数值指标列";
-  else if (conflict) {
+  } else if (!sameDimensions) {
+    structurally_incompatible = true;
+    note = "两侧分组维度不同，无法逐行对齐对比";
+  } else if (!pairs.length) {
+    structurally_incompatible = true;
+    note = "两侧没有可配对的数值指标列";
+  } else if (conflict) {
+    structurally_incompatible = true;
     const label = (q?: QuantityKind) => (q ? QUANTITY_LABEL[q] : "未标注");
     note = `两侧指标量纲不同（${label(conflict.m.quantity)} vs ${label(conflict.other.quantity)}），不能直接相减对比`;
   } else if (unitConflict) {
+    structurally_incompatible = true;
     const describe = (column: OutputColumn) =>
       isPercent(column)
         ? `${column.title}（%）`
@@ -380,8 +380,14 @@ export function alignComparison(
   } else if (hasClock(current)) {
     const [points, base] = [current.meta.clock_points, reference.meta.clock_points];
     alignClockByIndex ||= !points.some((label) => base.includes(label));
-    if (alignClockByIndex && points.length !== base.length)
+    if (alignClockByIndex && points.length !== base.length) {
+      structurally_incompatible = true;
       note = `两侧观察期数不同（${points.length} 期 vs ${base.length} 期），无法按次序逐期对齐对比`;
+    }
+  }
+  if (!note && (!current.rows.length || !reference.rows.length)) {
+    const side = current.rows.length ? "对照侧" : reference.rows.length ? "当前侧" : "两侧";
+    note = `${side}结果为空（0 行），无法对比；可能是筛选值未命中，或受组织权限裁剪`;
   }
   let suppressed_delta_count = 0;
   let unpaired_value_count = 0;
@@ -471,6 +477,7 @@ export function alignComparison(
   return {
     ...labels,
     comparable: !note,
+    ...(structurally_incompatible && { structurally_incompatible: true as const }),
     ...(note && { note }),
     reference_row_count: reference.rows.length,
     measure_pairs: pairs.map(({ m, other }) => ({

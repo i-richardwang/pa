@@ -1751,10 +1751,113 @@ test("an unknown presentation hint is dropped instead of failing the view", () =
   assert.deepEqual(view.presentation, { default_view: "table", measure: "people" });
 });
 
-test("a view opens as it says, in a drawing where it only names a measure, else as its result asks", () => {
+test("a view opens as it says, in a drawing where it only names a measure or plot, else as its result asks", () => {
   assert.equal(openingView(), undefined);
   assert.equal(openingView({ default_view: "auto" }), undefined);
   assert.equal(openingView({ measure: "people" }), "chart");
   assert.equal(openingView({ default_view: "auto", measure: "people" }), "chart");
   assert.equal(openingView({ default_view: "table", measure: "people" }), "table");
+  assert.equal(openingView({ plot: { kind: "rank", measure: "people" } }), "chart");
+  assert.equal(
+    openingView({ default_view: "table", plot: { kind: "rank", measure: "people" } }),
+    "table",
+  );
+});
+
+test("overriding only presentation on an official view preserves its official space", () => {
+  const official = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      id: "official_headcount",
+      title: "官方在册人数",
+      domain: "规模",
+      space: "official",
+      metrics: [population],
+      presentation: { default_view: "table" },
+    },
+  });
+  assert.equal(official.view_spec.space, "official");
+
+  const redrawn = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      ...official.view_spec,
+      id: "view_deadbeef",
+      space: "personal",
+      presentation: {
+        plot: { kind: "series", layers: [{ measure: "people" }, { measure: "extra" }] },
+      },
+    },
+    inherit: { source: official, sort: true, focus: false },
+  });
+  assert.equal(redrawn.view_spec.id, official.view_spec.id);
+  assert.equal(redrawn.view_spec.space, "official");
+  assert.deepEqual(redrawn.view_spec.presentation, {
+    plot: { kind: "series", layers: [{ measure: "people" }, { measure: "extra" }] },
+  });
+});
+
+test("inherited plot references are dropped when a referenced metric is removed or replaced under the same alias", () => {
+  const base = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      id: "combo_view",
+      title: "人数与答卷",
+      space: "personal",
+      metrics: [population, answers],
+      presentation: {
+        plot: {
+          kind: "series",
+          layers: [{ measure: "people" }, { measure: "responses" }],
+        },
+      },
+    },
+  });
+
+  const filtered = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      ...base.view_spec,
+      filters: [slice],
+    },
+    inherit: { source: base, sort: true, focus: true },
+  });
+  assert.deepEqual(filtered.view_spec.presentation, base.view_spec.presentation);
+
+  const dropped = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      ...base.view_spec,
+      metrics: [population],
+    },
+    inherit: { source: base, sort: true, focus: true },
+  });
+  assert.deepEqual(dropped.view_spec.presentation, { default_view: "table" });
+
+  const singleBase = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      id: "single_rank",
+      title: "人数排行",
+      space: "personal",
+      metrics: [population],
+      presentation: { plot: { kind: "rank", measure: "people" } },
+    },
+  });
+  const replaced = composeView({
+    registry,
+    catalog: fx.catalog,
+    view: {
+      ...singleBase.view_spec,
+      metrics: [{ ...answers, as: "people" }],
+    },
+    inherit: { source: singleBase, sort: true, focus: true },
+  });
+  assert.deepEqual(replaced.view_spec.presentation, { default_view: "table" });
 });

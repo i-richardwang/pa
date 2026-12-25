@@ -29,6 +29,7 @@ import {
   safeSliceDimensions,
   typeCheck,
   unwrapJsonInput,
+  type ViewPresentation,
   type ViewSpec,
 } from "@pa/kernel";
 import {
@@ -38,8 +39,11 @@ import {
   type DimensionValues,
   escapeCsvFormula,
   MAX_DIMENSION_CANDIDATES,
+  normalizePresentation,
   own,
   pinnedDimensions,
+  resolvePresentation,
+  samePresentation,
   type Scalar,
 } from "@pa/kernel/protocol";
 import { ValidationError } from "../platform/errors.ts";
@@ -102,6 +106,12 @@ import type { ViewService } from "./view_service.ts";
 import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
 import { executionDigest, prepareView, visibleView } from "./views.ts";
 
+function withoutPresentation(view: ViewSpec): ViewSpec {
+  if (view.presentation === undefined) return view;
+  const { presentation: _, ...rest } = view;
+  return rest;
+}
+
 function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
   const value = unwrapJsonInput(raw, "params");
@@ -135,8 +145,8 @@ const auditedResult = (card: CrystalBoxPayload, reference?: CrystalBoxPayload) =
   row_count: card.rows.length,
 });
 
-/** The audit of a file, which holds the values of both sides of a comparison. */
-const exportAudit = (
+/** Governance audit facts for an opened card, covering both sides of a comparison. */
+const cardGovernanceAudit = (
   payload: CrystalBoxPayload,
   { checked, referenceChecked }: Pick<OpenCard, "checked" | "referenceChecked">,
   request: AuditRequest,
@@ -223,7 +233,13 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<QueryResult>> {
     const input = queryInput.parse(unwrapJsonInput(raw, "input"));
-    const { from, recipe: submitted, present: _, ...overrides } = input;
+    const {
+      from,
+      recipe: submitted,
+      present: _,
+      presentation: requestedPresentation,
+      ...computeOverrides
+    } = input;
     const { hostContext, ...queryOptions } = options ?? {};
     const ctx = await this.contexts.live(principal);
     const described = (payload: CrystalBoxPayload) =>
@@ -253,13 +269,51 @@ export class QueryExecutionService {
     if (prior && !queryOptions.rerun) {
       const request = this.cards.requestOf(principal, prior.id);
       this.audit.probing(envelope, request);
-      const { payload, composed } = await this.cards.open(principal, prior.id, { live: ctx });
+      const open = await this.cards.open(principal, prior.id, { live: ctx });
+      const { run, payload, composed } = open;
       admitted = composed;
-      if (Object.values({ ...overrides, ...queryOptions }).every((v) => v === undefined))
-        return {
-          value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
-          audit: { ...auditedResult(payload), run_id: payload.run_id, request },
+      if (Object.values({ ...computeOverrides, ...queryOptions }).every((v) => v === undefined)) {
+        const baseAudit = {
+          ...cardGovernanceAudit(payload, open, request),
+          run_id: payload.run_id,
         };
+        this.audit.recording(envelope, baseAudit);
+        const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
+        if (payload.rows.length > max_rows) {
+          return rejected([resultTooLarge(open.checked.output.node.id, max_rows)], baseAudit);
+        }
+        if (requestedPresentation === undefined) {
+          this.lease(principal, run.id);
+          return {
+            value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+            audit: { ...baseAudit, run_id: payload.run_id },
+          };
+        }
+        if (samePresentation(requestedPresentation, payload.view_spec.presentation)) {
+          const { capabilities, verdict } = resolvePresentation(payload, requestedPresentation);
+          if (verdict.status === "invalid") {
+            this.lease(principal, prior.id);
+            throw kernelErrors.presentation(verdict, capabilities, prior.id);
+          }
+          this.lease(principal, run.id);
+          return {
+            value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+            audit: { ...baseAudit, run_id: payload.run_id },
+          };
+        }
+        const next = this.applyPresentation(
+          principal,
+          payload,
+          run.run_id,
+          run.comparison_id,
+          requestedPresentation,
+          { explicit: true, reusableCardId: prior.id },
+        );
+        return {
+          value: { ok: true, payload: next, comparison: next.comparison, ...described(next) },
+          audit: { ...baseAudit, run_id: next.run_id },
+        };
+      }
     }
     const resolve = async (latest: boolean) => {
       if (saved) return this.resolveSaved(principal, saved, latest);
@@ -291,10 +345,24 @@ export class QueryExecutionService {
     try {
       const result = await evaluateQuery(runtime, input, !!saved, queryOptions);
       if (!result.ok) return rejected(result.diagnostics, refused());
-      const payload = this.compared(result.payload, result.comparison);
+      const compared = this.compared(result.payload, result.comparison);
+      const comparisonId = result.comparison ? compared.run_id : undefined;
+      const computedAudit = {
+        ...served(result.payload, result.reference),
+        run_id: compared.run_id,
+      };
+      this.audit.recording(envelope, computedAudit);
+      const payload = this.applyPresentation(
+        principal,
+        compared,
+        result.payload.run_id,
+        comparisonId,
+        requestedPresentation !== undefined ? requestedPresentation : result.presentation,
+        { explicit: requestedPresentation !== undefined, reusableCardId: compared.run_id },
+      );
       return {
         value: { ok: true, payload, comparison: result.comparison, ...described(payload) },
-        audit: { ...served(result.payload, result.reference), run_id: payload.run_id },
+        audit: { ...computedAudit, run_id: payload.run_id },
       };
     } catch (error) {
       if (error instanceof KernelError) return rejected(error.diagnostics, refused());
@@ -346,6 +414,7 @@ export class QueryExecutionService {
     authoring?: () => void,
   ) {
     const audits = new Map<string, CardAudit>();
+    const refSensitivities = new Map<string, string[]>();
     const requests = new Map<string, AuditedView>();
     let refused: CardAudit;
     const runtime: QueryRuntime = {
@@ -363,9 +432,19 @@ export class QueryExecutionService {
       reference: async (cardId) => {
         const run = this.store.getRun(principal, cardId);
         requests.set(run.run_id, runRequest(run));
-        const payload = await this.cards.getCrystalPayload(principal, run.run_id);
+        const open = await this.cards.open(principal, run.run_id);
+        refSensitivities.set(
+          open.payload.run_id,
+          [
+            ...new Set(
+              [open.checked, open.referenceChecked].flatMap((side) =>
+                side ? outputSensitivity(side) : [],
+              ),
+            ),
+          ].sort(),
+        );
         this.lease(principal, run.run_id);
-        return payload;
+        return open.payload;
       },
     };
     const viewOf = (payload: CrystalBoxPayload) =>
@@ -375,8 +454,22 @@ export class QueryExecutionService {
       /** The audit of the run behind `payload`, asked for against `reference` when it compares. */
       served: (payload: CrystalBoxPayload, reference?: CrystalBoxPayload): CardAudit => {
         const view = viewOf(payload);
+        const primary = audits.get(payload.run_id);
+        const refAuditTags = reference ? audits.get(reference.run_id)?.sensitivity_tags : undefined;
+        const refOpenTags = reference ? refSensitivities.get(reference.run_id) : undefined;
+        const sensitivity_tags =
+          primary?.sensitivity_tags || refAuditTags || refOpenTags
+            ? [
+                ...new Set([
+                  ...(primary?.sensitivity_tags ?? []),
+                  ...(refAuditTags ?? []),
+                  ...(refOpenTags ?? []),
+                ]),
+              ].sort()
+            : undefined;
         return {
-          ...audits.get(payload.run_id),
+          ...primary,
+          ...(sensitivity_tags && { sensitivity_tags }),
           ...(reference && auditedResult(payload, reference)),
           ...(view && { request: comparedRequest(view, reference && viewOf(reference)) }),
         };
@@ -405,9 +498,63 @@ export class QueryExecutionService {
   }
 
   /**
+   * Validates an explicit presentation and attaches an immutable presentation handle over the base
+   * run (and optional comparison). When an explicit presentation is invalid, the already-computed
+   * card stays leased and its handle is returned in the error so callers can fix presentation
+   * without recomputing.
+   */
+  private applyPresentation(
+    principal: Principal,
+    payload: CrystalBoxPayload,
+    baseRunId: string,
+    comparisonId: string | undefined,
+    presentation: ViewPresentation | undefined,
+    { explicit, reusableCardId }: { explicit: boolean; reusableCardId: string },
+  ): CrystalBoxPayload {
+    if (explicit && presentation !== undefined) {
+      const { capabilities, verdict } = resolvePresentation(payload, presentation);
+      if (verdict.status === "invalid") {
+        this.lease(principal, reusableCardId);
+        throw kernelErrors.presentation(verdict, capabilities, reusableCardId);
+      }
+    }
+    const normalized = normalizePresentation(presentation);
+    if (!normalized) {
+      const baseCardId = comparisonId ?? baseRunId;
+      this.lease(principal, baseCardId);
+      const rawBase = this.store.findRun(principal, baseRunId);
+      if (rawBase?.view_spec.presentation !== undefined) {
+        const run_id = this.store.recordPresentation(
+          baseRunId,
+          { default_view: "auto" },
+          comparisonId,
+        );
+        return {
+          ...payload,
+          run_id,
+          view_spec: withoutPresentation(payload.view_spec),
+        };
+      }
+      return {
+        ...payload,
+        run_id: baseCardId,
+        view_spec: withoutPresentation(payload.view_spec),
+      };
+    }
+    this.lease(principal, comparisonId ?? baseRunId);
+    const run_id = this.store.recordPresentation(baseRunId, normalized, comparisonId);
+    return {
+      ...payload,
+      run_id,
+      view_spec: { ...payload.view_spec, presentation: normalized },
+    };
+  }
+
+  /**
    * Identity of a run as a value: equal keys promise equal values, so the key covers everything the
    * values are computed from, the view's `org_scope` and an unnamed recipe in full included. The
-   * id of a view nobody named is random and stays out.
+   * id of a view nobody named is random and stays out; presentation is decoupled into its own card
+   * handle.
    */
   private contentKey(
     ctx: RequestContext,
@@ -415,6 +562,7 @@ export class QueryExecutionService {
     checked: CheckedGraph,
     logicDigest: string,
   ): string {
+    const pure = withoutPresentation(view);
     return createHash("sha256")
       .update(
         canonical([
@@ -423,7 +571,7 @@ export class QueryExecutionService {
           this.publications.identityOf(ctx.pkg),
           ctx.policy,
           ctx.historical,
-          ctx.viewerFor(view),
+          ctx.viewerFor(pure),
           ctx.artifactId ?? null,
           // A saved copy can have the same view id and wording as its source. Edits must
           // still restore from the one the caller opened.
@@ -433,8 +581,8 @@ export class QueryExecutionService {
           // formula. Materialized columns carry that reading and must agree on a cache hit.
           checked.output_columns.map(({ value_unit }) => value_unit ?? null),
           checked.suppression,
-          recipeOf(ctx, view) ?? null,
-          { ...view, id: isSyntheticViewId(view.id) ? null : view.id },
+          recipeOf(ctx, pure) ?? null,
+          { ...pure, id: isSyntheticViewId(pure.id) ? null : pure.id },
         ]),
       )
       .digest("hex");
@@ -530,13 +678,16 @@ export class QueryExecutionService {
       can_drilldown: canDrill,
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     };
+    const pureViewSpec = withoutPresentation(view_spec);
+    const pureComposed =
+      view_spec.presentation === undefined ? composed : { ...composed, view_spec: pureViewSpec };
     const executed = {
       id: randomUUID(),
       content_key,
       user_id: principal.userId,
-      view_spec,
+      view_spec: pureViewSpec,
       unit,
-      recipe: recipeOf(ctx, view_spec),
+      recipe: recipeOf(ctx, pureViewSpec),
       clock,
       params: result.checked.params,
       publication_version: manifest.vintage,
@@ -557,7 +708,7 @@ export class QueryExecutionService {
       },
       expires_at,
     };
-    const payload = projectCard({ run: executed, ctx, composed });
+    const payload = projectCard({ run: executed, ctx, composed: pureComposed });
     // Held to the contract before it is stored; what is served is the projection every read gives.
     CrystalBoxPayloadSchema.parse(payload);
     if (this.store.insertRun(executed)) return served(payload);
@@ -770,7 +921,7 @@ export class QueryExecutionService {
             content: crystalCsv(payload),
             row_count: payload.rows.length,
           },
-          audit: exportAudit(payload, card, request),
+          audit: cardGovernanceAudit(payload, card, request),
         };
       },
     );
@@ -798,7 +949,7 @@ export class QueryExecutionService {
               title: escapeCsvFormula(column.title),
             })),
           },
-          audit: exportAudit(payload, card, request),
+          audit: cardGovernanceAudit(payload, card, request),
         };
       },
     );
@@ -850,7 +1001,23 @@ export class QueryExecutionService {
   ): Promise<Audited<CardResult>> {
     const execute = (view: ComposedView) => this.executeCard(principal, ctx, view, envelope);
     const executed = await execute(composed);
-    if (!executed.value.ok || !compareTo) return executed;
+    if (!executed.value.ok) return executed;
+    const baseRunId = executed.value.payload.run_id;
+    const presentation = composed.view_spec.presentation;
+    if (!compareTo) {
+      const payload = this.applyPresentation(
+        principal,
+        executed.value.payload,
+        baseRunId,
+        undefined,
+        presentation,
+        { explicit: false, reusableCardId: baseRunId },
+      );
+      return {
+        value: { ok: true, payload },
+        audit: { ...executed.audit, run_id: payload.run_id },
+      };
+    }
     const view = requestedView(executed.audit?.request);
     let reference: AuditedView | undefined;
     try {
@@ -867,7 +1034,15 @@ export class QueryExecutionService {
         executed.value.payload,
         compareTo,
       );
-      const payload = this.compared(executed.value.payload, comparison);
+      const compared = this.compared(executed.value.payload, comparison);
+      const payload = this.applyPresentation(
+        principal,
+        compared,
+        baseRunId,
+        compared.run_id,
+        presentation,
+        { explicit: false, reusableCardId: compared.run_id },
+      );
       return {
         value: { ok: true, payload },
         audit: {
@@ -881,9 +1056,19 @@ export class QueryExecutionService {
       if (!(error instanceof KernelError)) throw error;
       // The entry says what the card asked for, not the refused reference.
       if (view) this.audit.probing(envelope, { kind: "view", view });
-      const { payload } = executed.value;
+      const payload = this.applyPresentation(
+        principal,
+        executed.value.payload,
+        baseRunId,
+        undefined,
+        presentation,
+        { explicit: false, reusableCardId: baseRunId },
+      );
       const comparison = unavailablePeriod(payload, compareTo, error);
-      return { ...executed, value: { ok: true, payload: { ...payload, comparison } } };
+      return {
+        value: { ok: true, payload: { ...payload, comparison } },
+        audit: { ...executed.audit, run_id: payload.run_id },
+      };
     }
   }
 

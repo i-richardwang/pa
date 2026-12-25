@@ -21,6 +21,8 @@ import {
 import type { ChartModel } from "../src/components/ViewModels.ts";
 import { CHART_CHROME } from "../src/design_tokens.ts";
 import { FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT } from "../src/scene.ts";
+import * as elementSize from "../src/theme/element_size.ts";
+import { setThemePreference } from "../src/theme/theme_store.ts";
 import { cartesian, labelled, series } from "./_model.ts";
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
@@ -474,6 +476,185 @@ test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，�
     expect(drawn).toEqual([{ full: true }, { full: false }, { full: false }]);
   } finally {
     surface.setOption = original;
+    await cleanup();
+  }
+});
+
+test("双向溯源高亮在首次 setOption 之后真实触发，并在主题切换、resize 重建与清除时正确同步", async () => {
+  const ranked: ChartModel = {
+    ...RANK_BAR,
+    records: {
+      points: [
+        [
+          { row: 0, column: "hc" },
+          { row: 1, column: "hc" },
+        ],
+      ],
+    },
+  };
+  const plain = render(<ViewChartCanvas chart={ranked} />);
+  expect(plain.container.querySelector('[data-highlighted="true"]')).toBeNull();
+  cleanup();
+
+  const lit = render(<ViewChartCanvas chart={ranked} highlighted={{ row: 1, column: "hc" }} />);
+  const rows = Array.from(lit.container.querySelectorAll("tbody tr"));
+  expect(rows[0]!.getAttribute("data-highlighted")).toBeNull();
+  expect(rows[1]!.getAttribute("data-highlighted")).toBe("true");
+  cleanup();
+
+  const cart = cartesian([series("在职人数", [100, 140], { color: seriesColorAt(0) })], {
+    records: {
+      points: [
+        [
+          { row: 0, column: "hc" },
+          { row: 1, column: "hc" },
+        ],
+      ],
+    },
+  });
+
+  render(<span />);
+  const events: string[] = [];
+  const probe = echarts.init(null, null, { renderer: "svg", ssr: true, width: 10, height: 10 });
+  const surface = Object.getPrototypeOf(probe) as {
+    setOption: (...args: unknown[]) => void;
+    dispatchAction: (...args: unknown[]) => void;
+  };
+  probe.dispose();
+  const originalSetOption = surface.setOption;
+  const originalDispatch = surface.dispatchAction;
+  surface.setOption = function (this: unknown, ...args: unknown[]) {
+    if ((args[1] as { notMerge?: boolean } | undefined)?.notMerge === true) {
+      events.push("setOption");
+    }
+    return originalSetOption.apply(this, args);
+  };
+  surface.dispatchAction = function (this: unknown, ...args: unknown[]) {
+    const action = args[0] as { type?: string; dataIndex?: number } | undefined;
+    if (action?.type === "highlight" || action?.type === "downplay") {
+      events.push(`${action.type}:${action.dataIndex}`);
+    }
+    return originalDispatch.apply(this, args);
+  };
+
+  const sizeCallbacks = new Set<(size: { width: number; height: number }) => void>();
+  const sizeSpy = spyOn(elementSize, "observeElementSize").mockImplementation((_el, cb) => {
+    sizeCallbacks.add(cb);
+    cb({ width: 640, height: 320 });
+    return () => {
+      sizeCallbacks.delete(cb);
+    };
+  });
+
+  try {
+    const { container, rerender } = render(
+      <ViewChartCanvas chart={cart} highlighted={{ row: 1, column: "hc" }} />,
+    );
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 20));
+    });
+    expect(
+      container.querySelector('[data-slot="chart-canvas"]')?.getAttribute("data-highlighted-index"),
+    ).toBe("1");
+    expect(events).toEqual(["setOption", "highlight:1"]);
+
+    events.length = 0;
+    rerender(<ViewChartCanvas chart={cart} highlighted={{ row: 0, column: "hc" }} />);
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 20));
+    });
+    expect(events).toEqual(["downplay:1", "highlight:0"]);
+
+    events.length = 0;
+    await act(async () => {
+      setThemePreference("dark");
+      await new Promise<void>((done) => setTimeout(done, 20));
+    });
+    expect(events).toEqual(["setOption", "highlight:0"]);
+
+    events.length = 0;
+    await act(async () => {
+      for (const cb of sizeCallbacks) cb({ width: 820, height: 360 });
+      await new Promise<void>((done) => setTimeout(done, 20));
+    });
+    expect(events).toEqual(["setOption", "highlight:0"]);
+
+    events.length = 0;
+    rerender(<ViewChartCanvas chart={cart} highlighted={null} />);
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 20));
+    });
+    expect(events).toEqual(["downplay:0"]);
+  } finally {
+    setThemePreference("light");
+    sizeSpy.mockRestore();
+    surface.setOption = originalSetOption;
+    surface.dispatchAction = originalDispatch;
+    await cleanup();
+  }
+});
+
+test("真实 ECharts SVG 渲染器下，柱图高亮在目标 SVG 柱形上产生可见 stroke 变化，取消高亮后恢复原状", async () => {
+  const barChart = cartesian(
+    [series("在职人数", [120, 45], { mark: "bar", color: seriesColorAt(0) })],
+    {
+      categories: labelled("研发", "市场"),
+      records: {
+        points: [
+          [
+            { row: 0, column: "hc" },
+            { row: 1, column: "hc" },
+          ],
+        ],
+      },
+    },
+  );
+  const sizeSpy = spyOn(elementSize, "observeElementSize").mockImplementation((_el, cb) => {
+    cb({ width: 640, height: 320 });
+    return () => {};
+  });
+
+  try {
+    const { container, rerender } = render(<ViewChartCanvas chart={barChart} highlighted={null} />);
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 30));
+    });
+
+    const barPaths = () =>
+      Array.from(container.querySelectorAll("svg path")).filter(
+        (el) => el.getAttribute("fill") === seriesColorAt(0),
+      );
+    const before = barPaths();
+    expect(before.length).toBe(2);
+    for (const bar of before) {
+      const stroke = bar.getAttribute("stroke");
+      expect(stroke === null || stroke === "none").toBe(true);
+    }
+
+    rerender(<ViewChartCanvas chart={barChart} highlighted={{ row: 1, column: "hc" }} />);
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 30));
+    });
+    const lit = barPaths();
+    expect(lit.length).toBe(2);
+    const [unlitBar, litBar] = [lit[0]!, lit[1]!];
+    const unlitStroke = unlitBar.getAttribute("stroke");
+    expect(unlitStroke === null || unlitStroke === "none").toBe(true);
+    expect(litBar.getAttribute("stroke")).toBe(CHART_CHROME.labelText.light);
+    expect(litBar.getAttribute("stroke-width")).toBe("2");
+
+    rerender(<ViewChartCanvas chart={barChart} highlighted={null} />);
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 30));
+    });
+    const restored = barPaths();
+    expect(restored.length).toBe(2);
+    for (const bar of restored) {
+      const stroke = bar.getAttribute("stroke");
+      expect(stroke === null || stroke === "none").toBe(true);
+    }
+  } finally {
+    sizeSpy.mockRestore();
     await cleanup();
   }
 });

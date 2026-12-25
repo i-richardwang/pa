@@ -459,14 +459,24 @@ test("a query shows its result as asked, and one built on a view keeps that view
       presentation,
     );
 
-    for (const measure of ["gone", "org_name"]) {
-      const refused = await service.queries.runAlgebraicQuery(admin, {
-        ...query,
-        presentation: { measure },
-      });
-      assert.ok(!refused.ok);
-      assert.equal(refused.diagnostics[0]?.code, "PARAM_INVALID");
-      assert.match(refused.diagnostics[0].suggestion, /headcount/);
+    for (const [measure, code] of [
+      ["gone", "MEASURE_UNKNOWN"],
+      ["org_name", "MEASURE_NOT_NUMERIC"],
+    ] as const) {
+      await assert.rejects(
+        service.queries.runAlgebraicQuery(admin, {
+          ...query,
+          presentation: { measure },
+        }),
+        (err: unknown) => {
+          assert.ok(err instanceof KernelRequestError);
+          assert.equal(err.code, code);
+          assert.ok(err.runId);
+          assert.ok(err.plottableMeasures?.some((m) => m.key === "headcount"));
+          assert.match(err.diagnostics?.[0]?.suggestion ?? "", /headcount/);
+          return true;
+        },
+      );
     }
   }));
 
@@ -845,7 +855,7 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     ]);
     const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
     assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
-    assert.ok(schemaLen < 5550, `expected compact query schema < 5550 chars, got ${schemaLen}`);
+    assert.ok(schemaLen < 6600, `expected compact query schema < 6600 chars, got ${schemaLen}`);
 
     await assert.rejects(
       service.catalog.lookupEntities(admin, {}),

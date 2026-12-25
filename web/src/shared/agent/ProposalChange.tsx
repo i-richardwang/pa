@@ -34,7 +34,9 @@ function followsOf(follows: ViewFollows): { label: string; value: string }[] {
 
 /** What a view opens in, by name; nothing where the result decides. */
 const openingOf = (opens?: ViewOpening) =>
-  opens && [viewOption(opens.view, false).label, opens.measure].filter(Boolean).join("：");
+  opens &&
+  (opens.summary ??
+    [viewOption(opens.view, false).label, opens.measure].filter(Boolean).join("："));
 
 /** One part of a change under its own name. */
 function Part({ title, children }: { title: string; children: ReactNode }): ReactElement {

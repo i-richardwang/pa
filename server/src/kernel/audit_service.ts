@@ -51,6 +51,11 @@ export class AuditService {
   private readonly claimed = new WeakSet<ExecutionEnvelope>();
   /** What each action in flight last asked for, kept for the entry of one that fails. */
   private readonly probes = new WeakMap<ExecutionEnvelope, AuditRequest>();
+  /** Computed audit facts for an action in flight, kept if a later step (such as presentation validation) rejects. */
+  private readonly computed = new WeakMap<
+    ExecutionEnvelope,
+    Partial<Omit<KernelAuditEntry, "user_id" | "outcome" | "error_code">>
+  >();
   constructor(store: KernelStore, now: () => Date, authDb?: SqliteDatabase) {
     this.store = store;
     this.now = now;
@@ -63,6 +68,18 @@ export class AuditService {
    */
   probing(envelope: ExecutionEnvelope, request: AuditRequest): void {
     this.probes.set(actionOf(envelope), request);
+  }
+
+  /**
+   * Records already-computed audit facts (such as `run_id`, combined comparison `request`, row and
+   * suppression counts) on `envelope` so a subsequent rejection preserves them in the action's
+   * single audit entry.
+   */
+  recording(
+    envelope: ExecutionEnvelope,
+    facts: Partial<Omit<KernelAuditEntry, "user_id" | "outcome" | "error_code">>,
+  ): void {
+    this.computed.set(actionOf(envelope), facts);
   }
 
   /**
@@ -125,7 +142,9 @@ export class AuditService {
       write(audit ?? {});
       return value;
     } catch (error) {
+      const facts = this.computed.get(actionOf(envelope));
       write({
+        ...facts,
         outcome: "error",
         error_code:
           envelope.signal?.aborted || isAbort(error)

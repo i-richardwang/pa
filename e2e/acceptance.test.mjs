@@ -422,6 +422,47 @@ async function verifyOfficialOverviews(page) {
     .click();
   await card.locator("thead th[aria-sort]").filter({ hasText: "当月净增人数" }).waitFor();
   assert.equal(await panel.count(), 0);
+
+  await button(await openControl(page, stage, /^分组/, "选择分组维度"), "整体（不分组）").click();
+  await card.locator('[data-stage="table"]').waitFor();
+  await button(await openControl(page, stage, /^观察时点/, "选择观察时点"), "近 6 月").click();
+  await card.locator('[data-stage="table"]').waitFor();
+
+  for (const col of ["当月入职人数", "当月离职人数", "在职人数"]) {
+    await card.getByRole("button", { name: new RegExp(`选择「${col}」绘图`) }).click();
+  }
+  await button(card, "绘图").click();
+  const chartStage = card.locator('[data-stage="chart"]');
+  await chartStage.waitFor();
+  await button(card, "切换指标，当前为已绘制 3/6 项").waitFor();
+  const legend = card.locator('[data-slot="chart-legend"]');
+  await legend.waitFor();
+  for (const col of ["当月入职人数", "当月离职人数", "在职人数"]) {
+    assert.ok((await legend.textContent()).includes(col), `Legend must render ${col}`);
+  }
+  assert.equal(await chartStage.getAttribute("data-chart-form"), "line");
+  await card.getByRole("button", { name: /将「在职人数」切换为柱状/ }).click();
+  assert.equal(await chartStage.getAttribute("data-chart-form"), "bar");
+  await button(card.getByRole("group", { name: "视图切换" }), "表格").click();
+  await card.locator('[data-stage="table"]').waitFor();
+  assert.equal(await card.locator("thead th").count(), 7);
+  await button(card.getByRole("group", { name: "视图切换" }), "图表").click();
+  await button(card, "切换指标，当前为已绘制 3/6 项").waitFor();
+  assert.equal(await chartStage.getAttribute("data-chart-form"), "bar");
+
+  await page.goto("/studio?view=headcount_plan_overview");
+  await card.locator('[data-stage="table"]').waitFor();
+  await button(card.getByRole("group", { name: "视图切换" }), "图表").click();
+  const nestedChart = card.locator('[data-stage="chart"]');
+  await nestedChart.waitFor();
+  const graphic = nestedChart.locator('svg path[fill]:not([fill="none"]), [data-bar]');
+  await graphic.first().waitFor();
+  const nestedText = await nestedChart.evaluate((el) => el.textContent ?? "");
+  assert.ok(
+    nestedText.includes("/"),
+    `Nested 2D chart must render composite ' / ' category labels, got: ${nestedText.slice(0, 300)}`,
+  );
+  assert.ok((await graphic.count()) > 0, "Nested 2D chart must render graphic elements");
 }
 
 async function verifyUnitsStudioAndDrilldown(page) {
@@ -1481,7 +1522,12 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const flowCard = readyCard(studioStage);
   await flowCard.locator('[data-stage="table"]').waitFor();
   await button(flowCard, "图表").click();
-  await switchMeasure(page, flowCard, "当月净增人数");
+  await flowCard.getByRole("button", { name: /^切换指标/ }).click();
+  const plotPopup = page.getByRole("dialog", { name: /^切换指标/ });
+  await plotPopup.getByRole("button", { name: "当月净增人数", exact: true }).click();
+  await plotPopup.getByRole("button", { name: "在职人数", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await plotPopup.waitFor({ state: "hidden" });
   await button(flowCard, "切换指标，当前为当月净增人数").waitFor();
   await button(studioStage, "添加到看板").click();
   const pinDialog = page.getByRole("dialog", { name: "添加到看板" });

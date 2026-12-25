@@ -38,7 +38,7 @@ export function useOutsidePress(
 }
 
 /** What a card opens over itself, the innermost first. */
-const LAYERS = ["inline", "popup", "readout", "fullscreen"] as const;
+const LAYERS = ["inline", "popup", "readout", "highlight", "fullscreen"] as const;
 type LayerKind = (typeof LAYERS)[number];
 
 export type EscapeLayer<E = Element> = {

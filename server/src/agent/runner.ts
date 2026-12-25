@@ -382,7 +382,12 @@ export class TurnRun {
       signal: this.signal,
       channel: "agent",
     });
-    if (!outcome.ok) return { status: "failed", content: JSON.stringify(outcome.error) };
+    if (!outcome.ok) {
+      if (typeof outcome.error.run_id === "string") {
+        store.retain(userId, turnId, outcome.error.run_id, false);
+      }
+      return { status: "failed", content: JSON.stringify(outcome.error) };
+    }
     for (const cardId of outcome.referencedRuns ?? []) store.retain(userId, turnId, cardId);
     const { run_id } = outcome.structured;
     const { card } = outcome;

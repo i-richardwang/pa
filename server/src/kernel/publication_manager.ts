@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
-import { resolveInside } from "../platform/resolve_inside.ts";
+import { resolveInside, resolveInsideSync } from "../platform/resolve_inside.ts";
 import type { LiveGovernanceInfo } from "../protocol/workspace.ts";
 import {
   type KernelPackage,
@@ -211,7 +210,33 @@ export class PublicationManager {
   /** The immutable publication directory `current` points to on disk right now, synchronously. */
   liveTarget(): string | null {
     try {
-      return realpathSync(join(this.options.dataDir, "current"));
+      return resolveInsideSync(this.options.dataDir, "current");
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The immutable publication directory `vintage` resolves to on disk right now, synchronously,
+   * matching `resolveVintage` precedence (`current` first, then `versions/<vintage>`) and verifying
+   * that its manifest still declares `vintage`.
+   */
+  vintageTarget(vintage: string): string | null {
+    if (!VINTAGE_RE.test(vintage) || /^\.+$/.test(vintage)) return null;
+    const verify = (dir: string): string | null => {
+      try {
+        const manifestPath = resolveInsideSync(dir, "manifest.json");
+        const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { vintage?: unknown };
+        return parsed.vintage === vintage ? dir : null;
+      } catch {
+        return null;
+      }
+    };
+    const liveDir = this.liveTarget();
+    const liveMatch = liveDir && verify(liveDir);
+    if (liveMatch) return liveMatch;
+    try {
+      return verify(resolveInsideSync(this.options.dataDir, `versions/${vintage}`));
     } catch {
       return null;
     }

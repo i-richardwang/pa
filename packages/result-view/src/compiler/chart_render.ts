@@ -26,18 +26,24 @@ const AXIS_TEXT = CHART_CHROME.axisText.light;
 
 const isReference = (s: ChartSeries) => s.pair !== undefined;
 
-const FOCUSED_Z = 1000;
 const CURRENT_Z = 100;
-/** Points of a second quantity stand on the bars, so no bar may cover them, in focus or not. */
-const POINTS_Z = 1.5 * FOCUSED_Z;
-/** Marks lie over every line, whichever of them is in focus. */
-const MARKS_Z = 2 * FOCUSED_Z;
-const seriesZ = (s: ChartSeries, index: number, focused = false) =>
-  s.mark === "point"
-    ? POINTS_Z + index
-    : focused
-      ? FOCUSED_Z + index
-      : 2 * index + 2 + (isReference(s) ? 0 : CURRENT_Z);
+const FOCUSED_BAR_Z = 300;
+/** Lines and their halos always render above bars in mixed bar+line charts. */
+const LINE_Z = 400;
+const FOCUSED_LINE_Z = 1000;
+/** Points of a second quantity stand on the bars and lines, so neither may cover them. */
+const POINTS_Z = 1500;
+/** Marks lie over every series, whichever of them is in focus. */
+const MARKS_Z = 2000;
+const seriesZ = (s: ChartSeries, index: number, focused = false) => {
+  if (s.mark === "point") return POINTS_Z + index;
+  if (s.mark === "line") {
+    return focused
+      ? FOCUSED_LINE_Z + 2 * index + 2
+      : LINE_Z + 2 * index + 2 + (isReference(s) ? 0 : CURRENT_Z);
+  }
+  return focused ? FOCUSED_BAR_Z + 2 * index + 2 : 2 * index + 2 + (isReference(s) ? 0 : CURRENT_Z);
+};
 
 // ECharts 默认平滑把控制点钳制在相邻两点的包围盒内，曲线不会越过数据极值；系数 1/3 时切线长度与单调三次插值一致。
 const LINE_SMOOTHING = 1 / 3;
@@ -424,7 +430,20 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
         : { color: shown }),
       borderRadius: [radius, radius, 0, 0],
     };
-    return { itemStyle, emphasis: { itemStyle }, ...markPoint };
+    const emphasisItemStyle = isReference(s)
+      ? {
+          color: referenceFill(shown),
+          borderColor: shown,
+          borderWidth: 2,
+        }
+      : {
+          color: shown,
+          borderColor: paint.tone(CHART_CHROME.labelText.light),
+          borderWidth: 2,
+          shadowBlur: 6,
+          shadowColor: withAlpha(shown, 0.35) ?? shown,
+        };
+    return { itemStyle, emphasis: { itemStyle: emphasisItemStyle }, ...markPoint };
   }
   if (s.mark === "point")
     return {

@@ -1,5 +1,5 @@
-import { formatMeasureValue, periodText } from "@pa/kernel/protocol";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { formatMeasureValue, periodText, type SeriesMark } from "@pa/kernel/protocol";
+import { BarChart3, ChartLine, ChevronDown, ChevronUp } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { inFocus } from "../compiler/chart_render.ts";
@@ -31,6 +31,7 @@ export function ChartLegend({
   onFocus,
   picker,
   measureEntry,
+  onToggleMark,
 }: {
   chart: ChartModel;
   /** Latest values the plot leaves for the legend to tell. */
@@ -40,6 +41,8 @@ export function ChartLegend({
   onFocus: (index: number | null) => void;
   picker?: ReactNode;
   measureEntry?: MeasureEntryRender;
+  /** Allows flipping a series layer between bar and line directly from the legend when permitted. */
+  onToggleMark?: (measure: string, next: SeriesMark) => void;
 }) {
   // Opened for one chart; another one starts with its legend folded.
   const [expandedFor, setExpandedFor] = useState<ChartModel | null>(null);
@@ -97,11 +100,62 @@ export function ChartLegend({
             )}
           </>
         );
-        return item.measure && measureEntry ? (
-          <Fragment key={item.measure}>
-            {measureEntry(item.measure, { className, onPoint, children })}
-          </Fragment>
-        ) : (
+        if (item.measure && measureEntry) {
+          const measureKey = item.measure;
+          const canFlip = Boolean(onToggleMark);
+          const entry = measureEntry(measureKey, { className, onPoint, children });
+          if (!canFlip) return <Fragment key={measureKey}>{entry}</Fragment>;
+          const toggleClass =
+            "grid size-4 shrink-0 cursor-pointer place-items-center rounded-xs text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/item:opacity-100 group-focus-within/item:opacity-100 pointer-coarse:opacity-100 pa-focus";
+          if (item.mark === "point") {
+            return (
+              <span
+                key={measureKey}
+                className="group/item inline-flex min-w-0 items-center gap-0.5"
+              >
+                {entry}
+                <button
+                  type="button"
+                  aria-label={`将「${name}」切换为柱状`}
+                  title="切换为柱状"
+                  onClick={() => onToggleMark?.(measureKey, "bar")}
+                  className={toggleClass}
+                >
+                  <BarChart3 aria-hidden="true" className="size-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`将「${name}」切换为折线`}
+                  title="切换为折线"
+                  onClick={() => onToggleMark?.(measureKey, "line")}
+                  className={toggleClass}
+                >
+                  <ChartLine aria-hidden="true" className="size-3" />
+                </button>
+              </span>
+            );
+          }
+          const nextMark: SeriesMark = item.mark === "line" ? "bar" : "line";
+          return (
+            <span key={measureKey} className="group/item inline-flex min-w-0 items-center gap-0.5">
+              {entry}
+              <button
+                type="button"
+                aria-label={`将「${name}」切换为${nextMark === "line" ? "折线" : "柱状"}`}
+                title={nextMark === "line" ? "切换为折线" : "切换为柱状"}
+                onClick={() => onToggleMark?.(measureKey, nextMark)}
+                className={toggleClass}
+              >
+                {nextMark === "line" ? (
+                  <ChartLine aria-hidden="true" className="size-3" />
+                ) : (
+                  <BarChart3 aria-hidden="true" className="size-3" />
+                )}
+              </button>
+            </span>
+          );
+        }
+        return (
           <button
             className={className}
             key={i}

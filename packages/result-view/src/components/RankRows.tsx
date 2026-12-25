@@ -4,7 +4,7 @@ import {
   HIDDEN_LABEL,
   sharedDecimals,
 } from "@pa/kernel/protocol";
-import { ChevronRight, LockKeyhole } from "lucide-react";
+import { ChevronRight, LockKeyhole, Table2 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
@@ -13,7 +13,7 @@ import { observeElementSize } from "../theme/element_size.ts";
 import { drillUnit } from "../view_edit.ts";
 import { DivergingBar } from "./DivergingBar.tsx";
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
-import type { ChartModel, ChartRecordPoint } from "./ViewModels.ts";
+import { type ChartModel, type ChartRecordPoint, highlightedCategoryIndex } from "./ViewModels.ts";
 
 /**
  * Heights a row can take. Between the bounds the rows share out the pane they are given; past the
@@ -69,9 +69,11 @@ export function RankRows({
   dark,
   fill = false,
   onPointClick,
+  onLocatePoint,
   onLabelClick,
   labelClickTitle,
   focused = null,
+  highlighted = null,
 }: {
   /** A ranking of one series, or categories with a bar for each of several. */
   chart: ChartModel;
@@ -79,10 +81,13 @@ export function RankRows({
   /** The rows share out the height their container sets, or take their own under a limit. */
   fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
+  onLocatePoint?: (point: ChartRecordPoint) => void;
   onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
   /** The series its legend entry lights up; the bars of the others fade. */
   focused?: number | null;
+  /** Optional source row/cell to softly highlight in the ranking. */
+  highlighted?: ChartRecordPoint | null;
 }) {
   const pane = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -90,6 +95,7 @@ export function RankRows({
     if (pane.current) return observeElementSize(pane.current, setSize);
   }, []);
   const { categories, series, total, categoryTitle, records } = chart;
+  const highlightedIndex = highlightedCategoryIndex(chart, highlighted);
   const listed = chart.layout === "rank" ? [0] : drawingOrder(chart);
   const several = listed.length > 1;
   const fit = rankFit(
@@ -108,6 +114,7 @@ export function RankRows({
       index,
       own,
       points: records?.points[index],
+      locate: (records?.locate ?? records?.points)?.[index],
       reference: own.pair !== undefined,
       decimals: sharedDecimals([...along, total?.value], own),
       diverging: along.some((v) => v !== null && v < 0) || (benchmark ?? 0) < 0,
@@ -236,13 +243,42 @@ export function RankRows({
                 />
               );
             };
+            const locatePoint = onLocatePoint
+              ? tracks
+                  .map((track) => track.locate?.[i])
+                  .find((p): p is ChartRecordPoint => p != null)
+              : undefined;
+            const locateButton = locatePoint && onLocatePoint && (
+              <button
+                type="button"
+                aria-label={`在表中定位：${label}`}
+                title="在表中定位"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onLocatePoint(locatePoint);
+                }}
+                className="ml-1 inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/rank:opacity-100 group-focus-within/rank:opacity-100 pointer-coarse:opacity-100 pa-focus"
+              >
+                <Table2 aria-hidden="true" className="size-3" />
+              </button>
+            );
             return (
               <RankRow
                 key={category.key}
                 fit={fit}
                 name={name}
                 bar={several ? undefined : barOf(lead)}
-                value={several ? undefined : figureOf(lead)}
+                value={
+                  several ? (
+                    locateButton
+                  ) : (
+                    <span className="inline-flex items-center justify-end">
+                      {figureOf(lead)}
+                      {locateButton}
+                    </span>
+                  )
+                }
+                highlighted={highlightedIndex === i}
                 onClick={tracks.map(openOf).find(Boolean)}
               >
                 {several && (
@@ -297,6 +333,7 @@ function RankRow({
   name,
   bar,
   value,
+  highlighted = false,
   onClick,
   children,
 }: {
@@ -304,13 +341,15 @@ function RankRow({
   name: ReactNode;
   bar: ReactNode;
   value: ReactNode;
+  highlighted?: boolean;
   onClick?: () => void;
   /** Several bars with their figures, under the name. */
   children?: ReactNode;
 }) {
   return (
     <tr
-      className={`hover:bg-trans-2 ${onClick ? "cursor-pointer" : ""}`}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={`group/rank ${highlighted ? "bg-trans-blue" : "hover:bg-trans-2"} ${onClick ? "cursor-pointer" : ""}`}
       style={{ height: fit.row }}
       onClick={onClick}
     >

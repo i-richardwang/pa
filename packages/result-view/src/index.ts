@@ -12,7 +12,7 @@ export { clockSummary } from "@pa/kernel/protocol";
 export { paramPlaceholder, parseParamText } from "./compiler/crystal_live.ts";
 export { tableColumns } from "./compiler/table_columns.ts";
 export { SIGN_TONE } from "./components/sign_tone.ts";
-export { viewOption } from "./components/ViewSwitch.tsx";
+export { viewOption, type ViewVisual } from "./components/ViewSwitch.tsx";
 export { AttributionCard } from "./components/AttributionCard.tsx";
 export { AttributionPanel } from "./components/AttributionPanel.tsx";
 export { CrystalBoxCard } from "./components/CrystalBoxCard.tsx";

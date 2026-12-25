@@ -4,10 +4,12 @@ import {
   isAttributionId,
   parseUnit,
   TrustBadgeSchema,
+  ViewPresentationSchema,
   ViewSpecSchema,
   type ClockSpec,
+  type ViewPresentation,
 } from "@pa/kernel";
-import { canonical } from "@pa/kernel/protocol";
+import { canonical, normalizePresentation } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { AuditChannel, AuditSource } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
@@ -40,7 +42,7 @@ import { recordedViewer } from "./viewer_adapter.ts";
 export const RUN_FORMAT_VERSION = 5;
 
 /** A run as it executed, before it is stored under `content_key`. */
-type NewRun = Omit<KernelRunRecord, "run_id" | "comparison" | "created_at"> & {
+type NewRun = Omit<KernelRunRecord, "run_id" | "comparison_id" | "comparison" | "created_at"> & {
   content_key: string;
 };
 
@@ -308,11 +310,26 @@ export class KernelStore {
     return row ? decodeRun(row) : undefined;
   }
 
-  /** Extends the lease of a run something new is made from: purging it would take that along. */
-  leaseRunById(userId: string, runId: string, expiresAt: string): void {
+  /** Extends the lease of a card's underlying run(s) so purging them does not take the card along. */
+  leaseRunById(userId: string, cardId: string, expiresAt: string): void {
     this.db
-      .prepare("UPDATE kernel_run SET expires_at = max(expires_at, ?) WHERE user_id = ? AND id = ?")
-      .run(expiresAt, userId, runId);
+      .prepare(
+        `UPDATE kernel_run SET expires_at = max(expires_at, ?)
+         WHERE user_id = ? AND id IN (
+           SELECT ?
+           UNION
+           SELECT base_run_id FROM kernel_run_comparison WHERE id = ?
+           UNION
+           SELECT reference_run_id FROM kernel_run_comparison WHERE id = ?
+           UNION
+           SELECT base_run_id FROM kernel_run_presentation WHERE id = ?
+           UNION
+           SELECT c.reference_run_id FROM kernel_run_presentation p
+           JOIN kernel_run_comparison c ON c.id = p.comparison_id
+           WHERE p.id = ?
+         )`,
+      )
+      .run(expiresAt, userId, cardId, cardId, cardId, cardId, cardId);
   }
 
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
@@ -329,6 +346,35 @@ export class KernelStore {
         comparison.reference_run_id,
         createHash("sha256").update(json).digest("hex"),
         json,
+        this.now().toISOString(),
+      ) as Row;
+    return String(row.id);
+  }
+
+  /**
+   * Records an immutable presentation over a run or comparison and returns its card id.
+   * An empty/auto presentation is stored as `{"default_view":"auto"}` to explicitly clear any
+   * legacy presentation embedded on the underlying `kernel_run`.
+   */
+  recordPresentation(
+    baseRunId: string,
+    presentation: ViewPresentation,
+    comparisonId?: string,
+  ): string {
+    const storedPresentation: ViewPresentation = normalizePresentation(presentation) ?? {
+      default_view: "auto",
+    };
+    const json = canonical(storedPresentation);
+    const row = this.db
+      .prepare(
+        "INSERT INTO kernel_run_presentation(id, base_run_id, comparison_id, presentation_json, content_key, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(base_run_id, coalesce(comparison_id, ''), content_key) DO UPDATE SET id = id RETURNING id",
+      )
+      .get(
+        randomUUID(),
+        baseRunId,
+        comparisonId ?? null,
+        json,
+        createHash("sha256").update(json).digest("hex"),
         this.now().toISOString(),
       ) as Row;
     return String(row.id);
@@ -353,15 +399,62 @@ export class KernelStore {
     const compared = this.db
       .prepare("SELECT * FROM kernel_run_comparison WHERE id = ?")
       .get(cardId) as Row | undefined | null;
-    if (!compared) return;
-    const base = held(String(compared.base_run_id));
-    if (!base || !held(String(compared.reference_run_id))) return;
+    if (compared) {
+      const base = held(String(compared.base_run_id));
+      if (!base || !held(String(compared.reference_run_id))) return;
+      const run = decodeRun(base);
+      if (!run) return;
+      return {
+        ...run,
+        id: cardId,
+        comparison_id: cardId,
+        comparison: JSON.parse(String(compared.comparison_json)) as StoredComparison,
+      };
+    }
+    const presented = this.db
+      .prepare("SELECT * FROM kernel_run_presentation WHERE id = ?")
+      .get(cardId) as Row | undefined | null;
+    if (!presented) return;
+    const base = held(String(presented.base_run_id));
+    if (!base) return;
     const run = decodeRun(base);
     if (!run) return;
+    const presentation = stored(
+      ViewPresentationSchema,
+      presented.presentation_json,
+      `presentation of run ${cardId}`,
+    );
+    const normalizedPresentation = normalizePresentation(presentation);
+    let view_spec = run.view_spec;
+    if (normalizedPresentation) {
+      view_spec = { ...run.view_spec, presentation: normalizedPresentation };
+    } else if (run.view_spec.presentation !== undefined) {
+      const { presentation: _, ...rest } = run.view_spec;
+      view_spec = rest;
+    }
+    const comparisonId = text(presented.comparison_id);
+    if (!comparisonId) {
+      return {
+        ...run,
+        id: cardId,
+        view_spec,
+      };
+    }
+    const linked = this.db
+      .prepare("SELECT * FROM kernel_run_comparison WHERE id = ?")
+      .get(comparisonId) as Row | undefined | null;
+    if (
+      !linked ||
+      String(linked.base_run_id) !== run.run_id ||
+      !held(String(linked.reference_run_id))
+    )
+      return;
     return {
       ...run,
       id: cardId,
-      comparison: JSON.parse(String(compared.comparison_json)) as StoredComparison,
+      comparison_id: comparisonId,
+      comparison: JSON.parse(String(linked.comparison_json)) as StoredComparison,
+      view_spec,
     };
   }
 
@@ -384,7 +477,7 @@ export class KernelStore {
           `${ATTRIBUTION_ID_PREFIX}${randomUUID()}`,
           card.user_id,
           card.run_id,
-          card.comparison ? card.id : null,
+          card.comparison_id ?? (card.comparison ? card.id : null),
           findings.measure.key,
           json,
           createHash("sha256")

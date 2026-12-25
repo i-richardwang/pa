@@ -1,4 +1,4 @@
-import { KernelError } from "@pa/kernel";
+import { KernelError, PRESENTATION_ERROR_CODES } from "@pa/kernel";
 import { APIError } from "better-auth";
 import { z } from "zod";
 import { AgentRequestError } from "../agent/index.ts";
@@ -8,6 +8,8 @@ import { codeOfStatus, ForbiddenError, PlatformError } from "../platform/errors.
 import type { Principal } from "../platform/principal.ts";
 import { authErrorMessage, authStatusMessage } from "../protocol/auth_errors.ts";
 import type { AppErrorPayload } from "../protocol/errors.ts";
+
+const PRESENTATION_CODES: ReadonlySet<string> = new Set(PRESENTATION_ERROR_CODES);
 
 export function adminOnly(p: Principal) {
   if (p.role !== "admin") throw new ForbiddenError();
@@ -46,7 +48,12 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
     return {
       status: e.status,
       error: {
-        code: e instanceof KernelRequestError ? e.code : codeOfStatus(e.status),
+        code:
+          e instanceof KernelRequestError
+            ? PRESENTATION_CODES.has(e.code)
+              ? "VALIDATION_ERROR"
+              : (e.code as AppErrorPayload["code"])
+            : codeOfStatus(e.status),
         message: e.message,
         ...(e instanceof KernelRequestError &&
           e.diagnostics?.length && { diagnostics: e.diagnostics }),

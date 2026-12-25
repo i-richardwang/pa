@@ -1,14 +1,20 @@
 import {
   defaultDisposition,
+  diagnostic,
   KernelError,
   type DiagnosticDisposition,
   type KernelDiagnostic,
+  type PlottableMeasureInfo,
+  type PresentationCapabilities,
+  type PresentationErrorCode,
+  type PresentationVerdict,
 } from "@pa/kernel";
 import { z } from "zod";
 import { codeOfStatus, PlatformError } from "../platform/errors.ts";
 
 export type KernelErrorCode =
   | "VALIDATION_ERROR"
+  | PresentationErrorCode
   | "FORBIDDEN"
   | "PII_UNAUTHORIZED"
   | "NOT_FOUND"
@@ -43,17 +49,22 @@ export class KernelRequestError extends PlatformError {
   readonly code: KernelErrorCode;
   readonly diagnostics?: KernelDiagnostic[];
   readonly nextAction?: string;
+  readonly runId?: string;
+  readonly plottableMeasures?: PlottableMeasureInfo[];
   constructor(
     status: number,
     code: KernelErrorCode,
     message: string,
     diagnostics?: KernelDiagnostic[],
     nextAction?: string,
+    extras?: { runId?: string; plottableMeasures?: PlottableMeasureInfo[] },
   ) {
     super(status, message);
     this.code = code;
     this.diagnostics = diagnostics;
     this.nextAction = nextAction;
+    this.runId = extras?.runId;
+    this.plottableMeasures = extras?.plottableMeasures;
   }
 }
 
@@ -81,6 +92,39 @@ export const kernelErrors = {
     ),
   diagnostics: (message: string, diagnostics: KernelDiagnostic[]) =>
     new KernelRequestError(422, "KERNEL_DIAGNOSTICS", message, diagnostics),
+  presentation: (
+    verdict: Extract<PresentationVerdict, { status: "invalid" }>,
+    capabilities: PresentationCapabilities,
+    runId?: string,
+  ) => {
+    const reuse = runId
+      ? `计算结果已保存（run_id: "${runId}"），可直接调用 query({ from: "${runId}", presentation: ... }) 调整展示方式而无需重算。`
+      : "";
+    const suggestion = reuse ? `${verdict.suggestion}。${reuse}` : verdict.suggestion;
+    const nextAction =
+      verdict.disposition === "ask_user"
+        ? `请按 diagnostics[].suggestion 向用户说明可选指标或展示方式，等用户选择后再继续，不要替用户决定。${reuse}`
+        : `请按 diagnostics[].suggestion 修正 presentation 后重试。${reuse}`;
+    return new KernelRequestError(
+      422,
+      verdict.code,
+      verdict.message,
+      [
+        diagnostic(
+          "PARAM_INVALID",
+          "presentation",
+          verdict.message,
+          suggestion,
+          verdict.disposition,
+        ),
+      ],
+      nextAction,
+      {
+        ...(runId && { runId }),
+        plottableMeasures: capabilities.plottable_measures,
+      },
+    );
+  },
   busy: () => new KernelRequestError(429, "TOO_MANY_REQUESTS", "当前分析请求过多，请稍后重试"),
   timeout: (timeoutMs: number) =>
     new KernelRequestError(
@@ -99,6 +143,8 @@ export interface DescribedKernelError {
   next_action: string;
   message: string;
   diagnostics?: KernelDiagnostic[];
+  run_id?: string;
+  plottable_measures?: PlottableMeasureInfo[];
 }
 
 function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic[] {
@@ -166,11 +212,14 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       code: error.code,
       disposition,
       next_action:
-        disposition !== "retry_with_fix" || normalized?.length
+        error.nextAction ??
+        (disposition !== "retry_with_fix" || normalized?.length
           ? guidance[disposition].next_action
-          : (error.nextAction ?? "请按上述报错原因调整参数或重新运行后再继续。"),
+          : "请按上述报错原因调整参数或重新运行后再继续。"),
       message: error.message,
       ...(normalized && { diagnostics: normalized }),
+      ...(error.runId && { run_id: error.runId }),
+      ...(error.plottableMeasures && { plottable_measures: error.plottableMeasures }),
     };
   }
   if (error instanceof KernelError) return describeDiagnosticsFailure(error.diagnostics);

@@ -3,6 +3,7 @@ export * from "./protocol/schema_primitives.ts";
 export * from "./protocol/types.ts";
 export * from "./protocol/clock.ts";
 export * from "./protocol/view_filter.ts";
+export * from "./protocol/presentation.ts";
 export * from "./protocol/view_spec.ts";
 export * from "./protocol/hybrid_shape.ts";
 export * from "./protocol/reading.ts";

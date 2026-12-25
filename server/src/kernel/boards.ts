@@ -555,8 +555,9 @@ export class KernelBoardService {
     return this.kernel.audit.audited(principal, envelope, entry, async () => {
       const { artifact, size, board } = pinRunInput.parse(rawInput);
       const { kind: _, ...target } = board;
-      const { save } = await this.kernel.views.prepareSave(principal, artifact);
+      const { save } = await this.kernel.views.prepareSave(principal, artifact, envelope);
       const { boardId, audit } = this.kernel.work.atomic(() => {
+        envelope.signal?.throwIfAborted();
         const saved = save();
         const tile: NewTile = { kind: "artifact", artifact_id: saved.value.id, size };
         return { boardId: this.addTiles(principal, target, [tile]), audit: saved.audit };

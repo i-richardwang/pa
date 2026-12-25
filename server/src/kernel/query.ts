@@ -190,22 +190,6 @@ export function resolveFixedClock(raw: unknown): ClockSpec {
   return parsed.clock;
 }
 
-/** Refuses to draw a measure that is not among `measures`, the ones the result has. */
-export function requireFocus(
-  { measure }: ViewPresentation = {},
-  measures: readonly { key: string }[],
-) {
-  if (measure === undefined || measures.some((m) => m.key === measure)) return;
-  throw new KernelError([
-    diagnostic(
-      "PARAM_INVALID",
-      "",
-      `结果中没有可以画图的指标列「${measure}」`,
-      `presentation.measure 可填：${measures.map((m) => m.key).join("、") || "无"}`,
-    ),
-  ]);
-}
-
 /**
  * What a query's `params` set on `metrics`: arguments of the metric that yields the column
  * `measure` of `base`, or of the only one. A lone metric's dimensions argument is the grouping of
@@ -338,9 +322,7 @@ function prepareAskedView(
   const query = queryView(ctx, input, base, options);
   const { view, parsed } = query;
   asked(ctx, parsed.kind === "clock" ? { ...view, clock: parsed.clock } : view);
-  const composed = composeQueryView(ctx, query);
-  requireFocus(input.presentation, composed.reading.measures);
-  return composed;
+  return composeQueryView(ctx, query);
 }
 
 /** `view` with every derived metric replaced by the official one it was derived from. */
@@ -387,6 +369,7 @@ type EvaluatedQuery =
       payload: CrystalBoxPayload;
       comparison?: AlignedComparison;
       reference?: CrystalBoxPayload;
+      presentation?: ViewPresentation;
     }
   | Extract<CardResult, { ok: false }>;
 
@@ -454,6 +437,7 @@ export function unavailablePeriod(
     current_label: clockRangeLabel(meta.clock_points) || title,
     reference_label: clockRangeLabel(points) || (kind === "yoy" ? "去年同期" : "上一期"),
     comparable: false,
+    structurally_incompatible: true,
     note: `对照期无法计算：${error.diagnostics.map((d) => d.message).join("；")}`,
     formula: "current - reference",
     ...(reference && { reference_clock: reference }),
@@ -489,6 +473,7 @@ export async function comparePinnedToLatest(
     pinned,
     latest,
     comparison: compareView(latest, pinned, "latest", diffs),
+    presentation: head.view_spec.presentation,
   };
 }
 
@@ -502,15 +487,25 @@ export async function evaluateQuery(
   const kind = input.compare_to;
   if (kind === "latest" && !fromSaved) invalid("latest 对比须从已存视图发起");
   if (kind === "latest") {
-    const { pinned, latest, comparison } = await comparePinnedToLatest(runtime, input, options);
-    return { ok: true, payload: latest, comparison, reference: pinned };
+    const { pinned, latest, comparison, presentation } = await comparePinnedToLatest(
+      runtime,
+      input,
+      options,
+    );
+    return { ok: true, payload: latest, comparison, reference: pinned, presentation };
   }
   const { ctx, view } = await resolve(input.pin_mode === "latest");
   const target = prepareAskedView(runtime, ctx, input, view, options);
+  const presentation = target.view_spec.presentation;
   const payload = await ran(runtime, ctx, target);
-  if (!kind) return { ok: true, payload };
+  if (!kind) return { ok: true, payload, presentation };
   if (kind === "yoy" || kind === "mom")
-    return { ok: true, payload, ...(await comparePeriod(runtime, ctx, target, payload, kind)) };
+    return {
+      ok: true,
+      payload,
+      presentation,
+      ...(await comparePeriod(runtime, ctx, target, payload, kind)),
+    };
   let reference: CrystalBoxPayload;
   const base = target.view_spec;
   if (kind === "baseline") {
@@ -527,5 +522,5 @@ export async function evaluateQuery(
       : typeof kind === "object"
         ? compareRuns(payload, reference, "peer", kind)
         : compareRuns(payload, reference, "run");
-  return { ok: true, payload, reference, comparison };
+  return { ok: true, payload, reference, comparison, presentation };
 }

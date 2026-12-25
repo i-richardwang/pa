@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  presentationMeasures,
   projectedMeasures,
   viewMeasures,
   ViewSpecSchema,
@@ -364,8 +365,12 @@ function resolveReferences(
       ? sameMeasureSource(previous, current)
       : !previous && !current && columns.includes(key);
   };
-  const focus = view.presentation?.measure;
-  if (focus && inherit?.focus && !retained(inherit.source.reading, focus))
+  const refs = presentationMeasures(view.presentation);
+  if (
+    refs.length > 0 &&
+    inherit?.focus &&
+    refs.some((key) => !retained(inherit.source.reading, key))
+  )
     view.presentation = { default_view: "table" };
 
   const original = inherit?.sort && inherit.source.reading;
@@ -432,7 +437,10 @@ function inheritIdentity(
   view.title = named.title;
   if (named.domain !== undefined) view.domain = named.domain;
   if (named.description !== undefined) view.description = named.description;
-  if (canonical({ ...view, space: named.space }) === canonical(named)) view.space = named.space;
+  const { presentation: _viewPres, ...viewBody } = view;
+  const { presentation: _namedPres, ...namedBody } = named;
+  if (canonical({ ...viewBody, space: named.space }) === canonical(namedBody))
+    view.space = named.space;
 }
 
 export function composeView(input: ComposeInput): ComposedView {
