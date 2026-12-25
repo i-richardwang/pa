@@ -8,6 +8,7 @@ import {
   type CheckedGraph,
   type ClockSpec,
   columnSource,
+  commonClosedDomain,
   type ComposedView,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
@@ -16,6 +17,7 @@ import {
   diagnostic,
   type ExecutionMeta,
   executeUnit,
+  filterSourceIds,
   isSyntheticViewId,
   type KernelDiagnostic,
   KernelError,
@@ -32,11 +34,12 @@ import {
 import {
   type CardHostContext,
   canonical,
-  cardContext,
-  cardSourceIds,
+  cardGrouping,
   type DimensionValues,
   escapeCsvFormula,
   MAX_DIMENSION_CANDIDATES,
+  own,
+  pinnedDimensions,
   type Scalar,
 } from "@pa/kernel/protocol";
 import { ValidationError } from "../platform/errors.ts";
@@ -317,9 +320,8 @@ export class QueryExecutionService {
   }
 
   private hostContext(ctx: RequestContext, payload: CrystalBoxPayload): CardHostContext {
-    const sources = visibleSources(ctx);
     return {
-      ...cardContext(payload, sources),
+      ...(payload.controls ?? { dimensions: [], org_hierarchy: [], membership_only: false }),
       org_directory: ctx.orgDirectory(),
       available_metrics: [...visibleCertified(ctx), ...visiblePersonal(ctx)].map(
         ({ option }) => option,
@@ -567,7 +569,7 @@ export class QueryExecutionService {
   }
 
   /**
-   * Computes an exact DuckDB `group_by: []` benchmark row (true weighted rates, averages and
+   * Removes the extra groups to compute an exact DuckDB benchmark (weighted rates, averages and
    * deduplicated totals). Under k-anonymity it is returned only when the grouped result showed
    * every cell (nothing suppressed, no `limit`) over public group keys, so the total cannot be
    * differenced against this result's own rows to recover a hidden cell. That is a heuristic gate,
@@ -594,14 +596,15 @@ export class QueryExecutionService {
     const singleClock =
       result.columns.every((c) => c.role !== "clock") || result.meta.clock_points.length <= 1;
     if (!singleClock) return undefined;
-    const dims = result.columns.filter((c) => c.role === "dimension");
-    if (dims.length === 0) return undefined;
-    if (out.k_anonymity > 1 && !dims.every((d) => out.columns[d.key]?.public_group_key))
+    const { required, fixed, extra, axes } = cardGrouping(composed);
+    const pinned = pinnedDimensions(composed.view_spec);
+    if (!extra.length || fixed.some((key) => !pinned.has(key))) return undefined;
+    if (out.k_anonymity > 1 && !axes.every((key) => out.columns[key]?.public_group_key))
       return undefined;
     try {
       const overall = prepareView(
         ctx,
-        { ...composed.view_spec, group_by: [], sort: undefined, limit: undefined },
+        { ...composed.view_spec, group_by: required, sort: undefined, limit: undefined },
         clock,
       );
       const rollup = await executeUnit({
@@ -1005,8 +1008,13 @@ export class QueryExecutionService {
     };
     return this.audit.audited(principal, envelope, entry, async () => {
       const { run_id, column } = cardDimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
-      const { run, live, payload } = await this.cards.open(principal, run_id);
-      const sources = cardSourceIds(payload, visibleSources(live));
+      const { run, live, composed } = await this.cards.open(principal, run_id);
+      const sources = filterSourceIds(
+        composed.parts.map((p) => p.checked),
+        visibleSources(live),
+        composed.columns,
+        column,
+      );
       return this.probed(live, run.view_spec, sources, column, envelope);
     });
   }
@@ -1049,19 +1057,12 @@ export class QueryExecutionService {
     const { catalog, manifest } = ctx.pkg;
     const visible = policyForViewer(catalog, ctx.policy, viewer);
     const granted = new Set(viewer.capabilities.sensitivities);
-    const sources = [...new Set(sourceIds)]
-      .map((id) => ({ id, spec: catalog.sources[id], vis: visible.sources[id] }))
-      .filter((entry) => entry.spec?.role !== "entity_survival");
-    if (!sources.length) return [];
-    const budgeted = this.gate.budgeted(envelope);
-    const counts = new Map<Scalar, number>();
-    const ordered = new Set<string>();
-    let answered = false;
-    let refusal: KernelDiagnostic[] | undefined;
-    for (const { id, spec, vis } of sources) {
-      if (!spec || !vis || !Object.hasOwn(catalog.sources, id)) continue;
-      const col = spec.columns[column];
-      const colPolicy = vis.columns[column];
+    const eligible = [...new Set(sourceIds)].flatMap((id) => {
+      const spec = own(catalog.sources, id);
+      const vis = own(visible.sources, id);
+      if (!spec || !vis || spec.role === "entity_survival") return [];
+      const col = own(spec.columns, column);
+      const colPolicy = own(vis.columns, column);
       if (
         !col ||
         !colPolicy ||
@@ -1073,13 +1074,25 @@ export class QueryExecutionService {
         (vis.privacy_tier === "strict_anonymous" &&
           !safeSliceDimensions(spec, vis).includes(column))
       )
-        continue;
-      if (col.ordered_values?.length && vis.privacy_tier !== "strict_anonymous") {
-        for (const value of col.ordered_values) ordered.add(value);
-        answered = true;
-        continue;
-      }
-      const probe = spec;
+        return [];
+      return [{ spec, vis, col }];
+    });
+    if (!eligible.length) return [];
+    const closedDomain = commonClosedDomain(eligible.map(({ col }) => col.ordered_values));
+    if (closedDomain && !closedDomain.length) return [];
+    if (
+      closedDomain &&
+      eligible.some(
+        ({ col, vis }) => col.ordered_values?.length && vis.privacy_tier !== "strict_anonymous",
+      )
+    )
+      return closedDomain;
+    const allowed = closedDomain && new Set<Scalar>(closedDomain);
+    const budgeted = this.gate.budgeted(envelope);
+    const counts = new Map<Scalar, number>();
+    let answered = false;
+    let refusal: KernelDiagnostic[] | undefined;
+    for (const { spec, vis } of eligible) {
       const anonymous = vis.privacy_tier === "strict_anonymous";
       // A card may look back to groups since dissolved, so every period offers its values. Anonymous
       // answers stay with the latest wave: pooled waves would lift a small group over the threshold.
@@ -1099,7 +1112,7 @@ export class QueryExecutionService {
                 {
                   id: "agg",
                   op: "survey_summarize",
-                  source: probe.id,
+                  source: spec.id,
                   time,
                   group_by: [column],
                   measures: { n: { op: "count", title: "计数" } },
@@ -1115,7 +1128,7 @@ export class QueryExecutionService {
               space: "personal",
               params: [],
               nodes: [
-                { id: "base", op: "scan", source: probe.id, time },
+                { id: "base", op: "scan", source: spec.id, time },
                 {
                   id: "agg",
                   op: "aggregate",
@@ -1154,7 +1167,8 @@ export class QueryExecutionService {
           cell.suppressed ||
           !count ||
           count.suppressed ||
-          (typeof cell.value !== "string" && typeof cell.value !== "boolean")
+          (typeof cell.value !== "string" && typeof cell.value !== "boolean") ||
+          (allowed && !allowed.has(cell.value))
         )
           return [];
         return [{ value: cell.value, count: typeof count.value === "number" ? count.value : 0 }];
@@ -1163,16 +1177,13 @@ export class QueryExecutionService {
     }
     if (refusal && !answered)
       throw kernelErrors.diagnostics("当前权限与治理策略下无法列出候选取值", refusal);
-    return [
-      ...ordered,
-      ...[...counts]
-        .filter(([v]) => typeof v !== "string" || !ordered.has(v))
-        .map(([value, count]) => ({ value, count }))
-        .toSorted(
-          (a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value), "zh-CN"),
-        )
-        .map((entry) => entry.value),
-    ];
+    if (closedDomain) return closedDomain.filter((v) => counts.has(v));
+    return [...counts]
+      .map(([value, count]) => ({ value, count }))
+      .toSorted(
+        (a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value), "zh-CN"),
+      )
+      .map((entry) => entry.value);
   }
 
   /**

@@ -1,7 +1,6 @@
 import { argumentLabels, type GovernanceGate, type RunFacts } from "../protocol/reading.ts";
 import { canonical } from "../protocol/schema_primitives.ts";
 import { own, type ExecutionMeta } from "../protocol/types.ts";
-import type { ViewFilter } from "../protocol/view_filter.ts";
 import type { CheckedGraph } from "./check_context.ts";
 import { boundArguments } from "./definition.ts";
 import type { ExecutionTrace, SuppressionGate } from "./types.ts";
@@ -24,9 +23,9 @@ const excludes = ({ node }: ExpandedNode) =>
   node.horizon_guard?.policy === "exclude_immature";
 
 /** Resolve the authored call before filter injection replaces its nodes with a plain graph. */
-export function censorSubjects(graph: CheckedGraph, nodes: ExpandedNode[] = graph.nodes) {
+export function censorSubjects(graph: CheckedGraph) {
   const subjects = new Map<string, string>();
-  for (const { node, origin } of nodes.filter(excludes)) {
+  for (const { node, origin } of graph.nodes.filter(excludes)) {
     const title = origin?.callee.title ?? graph.unit.title;
     const labels = argumentLabels(boundArguments(graph, origin?.callee));
     subjects.set(node.id, labels.length ? `${title}（${labels.join("、")}）` : title);
@@ -182,7 +181,7 @@ const thresholds = (gates: SuppressionGate[]) =>
 export function buildRunFacts(
   g: CheckedGraph,
   meta?: ExecutionTrace,
-  viewFilters: readonly ViewFilter[] = [],
+  viewFilters: RunFacts["view_filters"] = [],
   bound: Record<string, unknown> = g.params,
 ): ExecutionFacts {
   const gates: RecordedGate[] = [];
@@ -217,9 +216,6 @@ export function buildRunFacts(
     const k = enforced.find((gate) => gate.node_id === node.id)?.k ?? 0;
     add({ kind: "censored", node_id: node.id, amount, unit, k, excluded });
   }
-  const read = g.nodes.flatMap(({ scan }) => scan?.source ?? []);
-  const titleOf = (column: string) =>
-    read.flatMap(({ columns }) => own(columns, column)?.title ?? [])[0] ?? column;
   return {
     bound_params: bound,
     clock_points: meta?.clock_points ?? g.clock.points.map((p) => p.label),
@@ -230,7 +226,7 @@ export function buildRunFacts(
         through,
       }),
     ),
-    view_filters: viewFilters.map((filter) => ({ title: titleOf(filter.column), filter })),
+    view_filters: viewFilters,
     gates,
   };
 }

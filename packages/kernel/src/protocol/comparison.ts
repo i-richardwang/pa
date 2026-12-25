@@ -8,7 +8,8 @@ import {
   type QueryComparison,
   type QueryComparisonDelta,
 } from "./card.ts";
-import { isPercent, recordedUnit, sameValueUnit, rawMeasureTitle } from "./format.ts";
+import { isPercent, recordedUnit, rawMeasureTitle } from "./format.ts";
+import { sameValueUnit } from "./schema_primitives.ts";
 import { periodText } from "./period.ts";
 import { own, type KernelRow, type OutputColumn, type QuantityKind, type Scalar } from "./types.ts";
 import { argumentText, columnTitles, sameMeasureSource } from "./reading.ts";

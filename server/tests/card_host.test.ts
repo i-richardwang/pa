@@ -13,7 +13,15 @@ import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { QueryResult } from "../src/kernel/query.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import { filteredHeadcount, HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import {
+  CATALOG,
+  filteredHeadcount,
+  HEADCOUNT_UNIT,
+  PRINCIPALS,
+  VINTAGE_2,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -293,7 +301,8 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
       "org_name",
       "perf_rating",
     ]);
-    assert.ok(context.dimensions.every((d) => d.groupable && d.scalar === "string"));
+    // `headcount_by_org` fixes its grouping in the metric definition, so every dimension is filter-only.
+    assert.ok(context.dimensions.every((d) => !d.groupable && d.scalar === "string"));
     assert.equal(context.membership_only, false);
     assert.deepEqual(context.org_directory.organizations, ["Org A", "Org B"]);
     assert.deepEqual(context.org_directory.departments.map((d) => d.department_id).toSorted(), [
@@ -410,3 +419,390 @@ test("/mcp 的 list_dimension_values 只凭本卡片的 widget_token 作答，�
       assert.equal(refused._meta?.payload, undefined);
     }
   }));
+
+test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡主对象列，也不泄漏观测源独有列", () =>
+  withKernel(async ({ service }) => {
+    const values = async (p: Principal, run_id: string, column: string) =>
+      (await service.queries.listCardDimensionValues(p, { run_id, column })).values.toSorted();
+
+    // Main population is `leavers`, qualified via semi_join against `staff` (which lacks `leave_type`).
+    const qualifiedLeavers = await service.metrics.defineMetric(admin, {
+      title: "在职口径内离职人数",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      steps: [
+        { id: "pop", op: "scan", source: "staff", time: "all_history" },
+        { id: "gone", op: "scan", source: "leavers", time: "all_history" },
+        { id: "in_pop", op: "semi_join", left: "gone", right: "pop", on: ["employee_id"] },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "in_pop",
+          by: ["param(group_by)"],
+          measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    });
+    assert.ok(qualifiedLeavers.ok, JSON.stringify(qualifiedLeavers));
+
+    const leaversCard = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: [qualifiedLeavers.metric_id],
+        clock: "2026-10",
+      }),
+    );
+    assert.deepEqual(await values(admin, leaversCard.run_id, "leave_type"), [
+      "involuntary",
+      "voluntary",
+    ]);
+    assert.deepEqual(await values(admin, leaversCard.run_id, "employee_name"), []);
+    // Scoped org still bounds the candidate values on `leavers`.
+    const scopedCard = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: [qualifiedLeavers.metric_id],
+        clock: "2026-10",
+        org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
+      }),
+    );
+    assert.deepEqual(await values(admin, scopedCard.run_id, "leave_type"), ["voluntary"]);
+
+    // Main population is `staff`, left_join `leavers` only observes outcomes: `leave_type` must not leak.
+    const observedStaff = await service.metrics.defineMetric(admin, {
+      title: "在职员工离职观测",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      steps: [
+        { id: "pop", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "gone", op: "scan", source: "leavers", time: "all_history" },
+        {
+          id: "obs",
+          op: "left_join",
+          left: "pop",
+          right: "gone",
+          on: ["employee_id"],
+          right_prefix: "lv_",
+          org_attribution: "left",
+        },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "obs",
+          by: ["param(group_by)"],
+          measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    });
+    assert.ok(observedStaff.ok, JSON.stringify(observedStaff));
+    const observedCard = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: [observedStaff.metric_id],
+        clock: "2026-10",
+      }),
+    );
+    assert.deepEqual(await values(admin, observedCard.run_id, "leave_type"), []);
+    assert.deepEqual(await values(admin, observedCard.run_id, "job_level"), ["P5", "P6"]);
+  }));
+
+test(
+  "demo ytd_leavers 支持按 leave_type 枚举候选值、筛选与分组，其他仅观测或双源指标不泄漏",
+  { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
+  () =>
+    withDemoService(async ({ service }) => {
+      const leavers = ok(
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: ["ytd_leavers"],
+          clock: "2026-11",
+        }),
+      );
+      assert.ok(leavers.controls?.dimensions.some((d) => d.key === "leave_type" && d.groupable));
+      const { values } = await service.queries.listCardDimensionValues(admin, {
+        run_id: leavers.run_id,
+        column: "leave_type",
+      });
+      assert.deepEqual(values.toSorted(), ["主动离职", "其他离职", "被动离职"]);
+
+      const grouped = ok(
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: ["ytd_leavers"],
+          clock: "2026-11",
+          group_by: ["leave_type"],
+          filters: [{ column: "leave_type", op: "eq", value: "主动离职" }],
+        }),
+      );
+      assert.deepEqual(
+        grouped.rows.map((r) => r.leave_type?.value),
+        ["主动离职"],
+      );
+
+      // PII and hidden columns remain closed on ytd_leavers.
+      for (const blocked of ["employee_name", "department_id"]) {
+        const res = await service.queries.listCardDimensionValues(admin, {
+          run_id: leavers.run_id,
+          column: blocked,
+        });
+        assert.deepEqual(res.values, [], blocked);
+      }
+
+      // Observation-only (new_hire_90d_attrition) and dual-population (ytd_total_turnover_rate) do not expose leave_type.
+      for (const metric of ["new_hire_90d_attrition", "ytd_total_turnover_rate"]) {
+        const card = ok(
+          await service.queries.runAlgebraicQuery(admin, {
+            metrics: [metric],
+            clock: "2026-11",
+          }),
+        );
+        const res = await service.queries.listCardDimensionValues(admin, {
+          run_id: card.run_id,
+          column: "leave_type",
+        });
+        assert.deepEqual(res.values, [], metric);
+      }
+    }),
+);
+
+test("跨来源筛选只提供各来源都允许的值，开放取值不限制其他来源", () =>
+  withKernel(async ({ service, publish }) => {
+    const metric = async (source: string, time: string, title: string) => {
+      const result = await service.metrics.defineMetric(admin, {
+        title,
+        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        steps: [
+          { id: "s", op: "scan", source, time },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "s",
+            by: ["param(group_by)"],
+            measures: { [`${source}_n`]: { op: "count_distinct", column: "employee_id", title } },
+          },
+        ],
+      });
+      assert.ok(result.ok);
+      return result.metric_id;
+    };
+    const pair = [
+      await metric("staff", "at(clock)", "在职人数"),
+      await metric("leavers", "all_history", "离职人数"),
+    ];
+    let seq = 0;
+    const withDomains = async (staffDomain?: string[], leaversDomain?: string[]) => {
+      const catalog = structuredClone(CATALOG);
+      catalog.sources.staff.columns.department_id = {
+        ...catalog.sources.staff.columns.department_id,
+        ...(staffDomain && { ordered_values: staffDomain }),
+      };
+      catalog.sources.leavers.columns.department_id = {
+        ...catalog.sources.leavers.columns.department_id,
+        ...(leaversDomain && { ordered_values: leaversDomain }),
+      };
+      const vintage = `${VINTAGE_2}_${++seq}`;
+      await publish(vintage, { catalog });
+      const card = ok(
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: pair,
+          clock: "2026-10",
+          group_by: [],
+        }),
+      );
+      const option = card.controls?.dimensions.find((d) => d.key === "department_id");
+      const fromCard = await service.queries.listCardDimensionValues(admin, {
+        run_id: card.run_id,
+        column: "department_id",
+      });
+      const fromGeneral = await service.queries.listDimensionValues(admin, {
+        source_ids: ["staff", "leavers"],
+        column: "department_id",
+      });
+      assert.deepEqual(fromCard, fromGeneral);
+      assert.equal(option?.groupable, false);
+      assert.equal(option?.ordered_values, undefined);
+      return { card, ...fromCard };
+    };
+    const all = ["D10", "D11", "D20", "D21"];
+    const shared = ["D10", "D20"];
+    for (const [staff, leavers, expected] of [
+      [all, ["D20", "D10", "D99"], shared],
+      [all, all.toReversed(), all],
+      // D11 and D21 are absent from the leavers in this fixture. Only a declared domain limits them.
+      [all, undefined, all],
+      [undefined, shared, shared],
+    ] satisfies [string[] | undefined, string[] | undefined, string[]][]) {
+      const { card, values, truncated } = await withDomains(staff, leavers);
+      assert.deepEqual(values, expected);
+      assert.equal(truncated, false);
+      const run = (patch: object) =>
+        service.queries.rerunCard(admin, { run_id: card.run_id, ...patch });
+      for (const value of values)
+        ok(await run({ filters: [{ column: "department_id", op: "eq", value }] }));
+      for (const value of ["D11", "D99"].filter((v) => !values.includes(v))) {
+        const refused = await run({ filters: [{ column: "department_id", op: "eq", value }] });
+        assert.ok(!refused.ok);
+        assert.equal(refused.diagnostics[0]?.code, "DOMAIN_VIOLATION");
+      }
+      assert.equal((await run({ group_by: ["department_id"] })).ok, false);
+    }
+
+    const extra = Array.from({ length: MAX_DIMENSION_CANDIDATES + 1 }, (_, i) => `B${i}`);
+    const staffWide = ["D10", "D11", "D20", "D21", ...extra];
+    const leaversWide = [
+      "EXTRA",
+      "D20",
+      "D10",
+      ...extra.slice(0, MAX_DIMENSION_CANDIDATES).toReversed(),
+    ];
+    const expectedWide = ["D10", "D20", ...extra.slice(0, MAX_DIMENSION_CANDIDATES - 2)];
+    const wide = await withDomains(staffWide, leaversWide);
+    assert.equal(wide.truncated, true);
+    assert.deepEqual(wide.values, expectedWide);
+
+    assert.deepEqual(
+      await service.queries.listDimensionValues(admin, {
+        source_ids: ["no_such_source"],
+        column: "department_id",
+      }),
+      { column: "department_id", values: [], truncated: false },
+    );
+    await assert.rejects(
+      service.queries.listDimensionValues(admin, { source_ids: [], column: "department_id" }),
+      /source_ids/,
+    );
+    const emptyLookup = await service.catalog.lookupEntities(admin, {
+      dimensions: [{ column: "no_such_column" }],
+    });
+    assert.deepEqual(emptyLookup.found.dimensions?.[0]?.values, []);
+  }));
+
+test("枚举值列表遵守字段权限和匿名问卷的样本限制", () =>
+  withKernel(async ({ service, publish }) => {
+    const catalog = structuredClone(CATALOG);
+    const closed = <T extends object>(col: T, ordered_values: string[]) =>
+      Object.assign({ ...col }, { ordered_values });
+    catalog.sources.staff.columns.perf_rating = closed(catalog.sources.staff.columns.perf_rating, [
+      "A",
+      "B",
+      "C",
+    ]);
+    catalog.sources.pulse.columns.department_id = closed(
+      catalog.sources.pulse.columns.department_id,
+      ["D20", "D10", "D21"],
+    );
+    catalog.sources.pulse.columns.dept_path = closed(catalog.sources.pulse.columns.dept_path, [
+      "/1/D10/",
+      "/1/D20/",
+    ]);
+    catalog.sources.leavers.columns.department_id = closed(
+      catalog.sources.leavers.columns.department_id,
+      ["D10", "D20", "D99"],
+    );
+    await publish(VINTAGE_2, { catalog });
+
+    // Restricted closed domain is visible to admin and withheld from analystA (both card and general).
+    const adminCard = ok(await service.queries.runAlgebraicQuery(admin, query));
+    const analystCard = ok(await service.queries.runAlgebraicQuery(analystA, query));
+    assert.deepEqual(
+      (
+        await service.queries.listCardDimensionValues(admin, {
+          run_id: adminCard.run_id,
+          column: "perf_rating",
+        })
+      ).values,
+      ["A", "B", "C"],
+    );
+    assert.equal(
+      analystCard.controls?.dimensions.some((d) => d.key === "perf_rating"),
+      false,
+    );
+    assert.deepEqual(
+      (
+        await service.queries.listCardDimensionValues(analystA, {
+          run_id: analystCard.run_id,
+          column: "perf_rating",
+        })
+      ).values,
+      [],
+    );
+    assert.deepEqual(
+      (
+        await service.queries.listDimensionValues(analystA, {
+          source_ids: ["staff"],
+          column: "perf_rating",
+        })
+      ).values,
+      [],
+    );
+
+    // Strict anonymous closed domain keeps k-anonymity + latest wave + declared order (D20 before D10; D21 absent).
+    assert.deepEqual(
+      (
+        await service.queries.listDimensionValues(admin, {
+          source_ids: ["pulse"],
+          column: "department_id",
+        })
+      ).values,
+      ["D20", "D10"],
+    );
+    assert.deepEqual(
+      (
+        await service.queries.listDimensionValues(analystA, {
+          source_ids: ["pulse"],
+          column: "department_id",
+        })
+      ).values,
+      ["D10"],
+    );
+    // Non-safe-slice column on strict_anonymous remains closed even with ordered_values.
+    assert.deepEqual(
+      (
+        await service.queries.listDimensionValues(admin, {
+          source_ids: ["pulse"],
+          column: "dept_path",
+        })
+      ).values,
+      [],
+    );
+    // Intersecting strict_anonymous closed domain with another closed source keeps only legal common values.
+    assert.deepEqual(
+      (
+        await service.queries.listDimensionValues(admin, {
+          source_ids: ["pulse", "leavers"],
+          column: "department_id",
+        })
+      ).values,
+      ["D20", "D10"],
+    );
+  }));
+
+test(
+  "Demo 跨来源、离职率与匿名调研卡片的候选筛选值均可执行",
+  { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
+  () =>
+    withDemoService(async ({ service }) => {
+      const specs = [
+        { metrics: ["active_headcount", "ytd_leavers"], clock: "2026-11", group_by: [] },
+        { metrics: ["ytd_total_turnover_rate"], clock: "2026-11" },
+        { metrics: ["q12_q01_favorability"], clock: "2026-11" },
+      ];
+      for (const spec of specs) {
+        const card = ok(await service.queries.runAlgebraicQuery(admin, spec));
+        const categorical = (card.controls?.dimensions ?? []).filter(
+          (d) => d.scalar === "string" || d.scalar === "boolean",
+        );
+        assert.ok(categorical.length > 0, JSON.stringify(spec));
+        for (const dim of categorical) {
+          const { values } = await service.queries.listCardDimensionValues(admin, {
+            run_id: card.run_id,
+            column: dim.key,
+          });
+          assert.ok(values.length > 0, `${JSON.stringify(spec)} -> ${dim.key}`);
+          // Click every value for closed domains and the first value for open dimensions.
+          const toClick = dim.ordered_values?.length ? values : values.slice(0, 1);
+          for (const value of toClick) {
+            ok(
+              await service.queries.rerunCard(admin, {
+                run_id: card.run_id,
+                filters: [{ column: dim.key, op: "eq", value }],
+              }),
+            );
+          }
+        }
+      }
+    }),
+);

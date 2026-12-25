@@ -1,4 +1,4 @@
-import { type CardPayload, type CardSourceMeta, isAttribution } from "@pa/kernel/protocol";
+import { type CardPayload, isAttribution } from "@pa/kernel/protocol";
 import type { AgentProposal, AgentTurnView, TurnCard } from "../protocol/agent.ts";
 import { AgentRequestError, isCardRefused } from "./errors.ts";
 import { attributionFollowups, legalFollowups } from "./followups.ts";
@@ -18,7 +18,6 @@ export interface AgentContext {
   covers: (recorded: string) => boolean;
   /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
   resolveCard: (id: string) => Promise<{ payload: CardPayload; stale: boolean }>;
-  sources: () => readonly CardSourceMeta[];
   /** A metric as one of its versions has it, where the caller may use that version. */
   metricAt: (id: string, version: string) => { title: string } | undefined;
 }
@@ -82,7 +81,6 @@ function clarificationOf({ status, messages = [] }: StoredTurn) {
 export function turnView(
   turn: StoredTurn,
   session: AdmittedSession,
-  live: AgentContext,
   proposals: readonly AgentProposal[],
 ): AgentTurnView {
   const { id, role, content, created_at, status, error, trace } = turn;
@@ -92,6 +90,11 @@ export function turnView(
   const clarification = clarificationOf(turn);
   const explained = ({ run_id }: CardPayload) =>
     shown.some((card) => isAttribution(card) && card.base_run_id === run_id);
+  const baseOf = (card: CardPayload) => {
+    if (!isAttribution(card)) return undefined;
+    const target = session.cards.get(card.base_run_id);
+    return target && !isAttribution(target) ? target : undefined;
+  };
   return {
     id,
     role,
@@ -107,8 +110,8 @@ export function turnView(
       status === "completed" &&
       main && {
         followups: isAttribution(main)
-          ? attributionFollowups(main)
-          : legalFollowups(main, live.sources(), explained(main)),
+          ? attributionFollowups(main, baseOf(main))
+          : legalFollowups(main, explained(main)),
       }),
   };
 }

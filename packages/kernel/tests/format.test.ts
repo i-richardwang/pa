@@ -6,6 +6,7 @@ import {
   formatMeasureDelta,
   formatMeasureValue,
   formatTick,
+  measureName,
   measureTitle,
   rawMeasureTitle,
   sharedDecimals,
@@ -22,6 +23,15 @@ test("显示倍率只作用于读数，各处共用同一基本单位", () => {
   const legacy = { title: "金额（万元）", value_unit: { symbol: "万元" } };
   assert.equal(measureTitle(legacy), legacy.title);
   assert.equal(rawMeasureTitle(legacy), legacy.title);
+  const scaled = { ...column, title: "金额（万元）" };
+  assert.equal(rawMeasureTitle(scaled), "金额（元）");
+  const unscaled = { ...column, title: "金额（元）" };
+  assert.equal(measureTitle(unscaled), "金额（万元）");
+  assert.equal(rawMeasureTitle(unscaled), unscaled.title);
+  assert.equal(measureName({ ...column, title: "金额（含税）" }), "金额（含税）");
+  const scoped = { ...legacy, title: `${measureName(legacy)}（本月）` };
+  assert.equal(measureTitle(scoped), "金额（本月）（万元）");
+  assert.equal(rawMeasureTitle(scoped), "金额（本月）（万元）");
   const digits = sharedDecimals([30000, 31500, null], column);
   assert.equal(digits, 2);
   assert.equal(formatMeasureValue(30000, column, digits), "3.00");

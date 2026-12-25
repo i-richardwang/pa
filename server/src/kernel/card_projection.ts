@@ -1,4 +1,10 @@
-import { alignComparison, clockRangeLabel, projectRunFacts, sameValueUnit } from "@pa/kernel";
+import {
+  analysisControls,
+  alignComparison,
+  clockRangeLabel,
+  projectRunFacts,
+  sameValueUnit,
+} from "@pa/kernel";
 import type {
   AlignedComparison,
   CheckedGraph,
@@ -6,7 +12,7 @@ import type {
   CrystalBoxPayload,
   QueryComparison,
 } from "@pa/kernel";
-import { admitMetric } from "./discovery.ts";
+import { admitMetric, visibleSources } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelRunRecord, StoredComparison } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
@@ -74,6 +80,11 @@ export function projectCard({
     clock,
     publication_version,
     ...values,
+    controls: analysisControls(
+      parts.map((p) => p.checked),
+      visibleSources(ctx),
+      values.columns,
+    ),
     columns: values.columns.map((column) => {
       const measure = column.role === "measure" && measures.get(column.key);
       if (!measure) return column;

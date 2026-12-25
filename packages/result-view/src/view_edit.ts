@@ -10,6 +10,7 @@ import {
   type OutputColumn,
   own,
   regroupable,
+  cardGrouping,
   sameMeasureSource,
   type Scalar,
   type ScalarType,
@@ -77,15 +78,19 @@ export function orgDrill(
   payload: CrystalBoxPayload,
   host: Pick<CardHost, "edit" | "orgHierarchy" | "dimensions">,
 ): OrgDrill | undefined {
-  const hierarchy = host.orgHierarchy ?? [];
+  const hierarchy = host.orgHierarchy ?? payload.controls?.org_hierarchy ?? [];
+  const dims = host.dimensions ?? payload.controls?.dimensions;
   if (!host.edit || hierarchy.length < 2 || !regroupable(payload)) return undefined;
-  const groupBy = activeGroupBy(payload);
-  const deepest = Math.max(...groupBy.map((key) => hierarchy.indexOf(key)));
+  const { fixed, extra, axes } = cardGrouping(payload);
+  const deepest = Math.max(...axes.map((key) => hierarchy.indexOf(key)));
   if (deepest < 0) return undefined;
+  const column = hierarchy[deepest]!;
+  if (fixed.includes(column) || !extra.includes(column)) return undefined;
+  if (dims && !dims.some((d) => d.key === column)) return undefined;
   for (const key of hierarchy.slice(deepest + 1)) {
-    if (groupBy.includes(key)) continue;
-    const next = host.dimensions?.find((d) => d.key === key && d.groupable);
-    if (next) return { column: hierarchy[deepest]!, next: { key, title: next.title } };
+    if (axes.includes(key)) continue;
+    const next = dims?.find((d) => d.key === key && d.groupable);
+    if (next) return { column, next: { key, title: next.title } };
   }
   return undefined;
 }
@@ -110,19 +115,22 @@ export function orgDrillBack(
   payload: CrystalBoxPayload,
   host: Pick<CardHost, "edit" | "orgHierarchy" | "dimensions">,
 ): { value: string; level: string; parent: string; patch: ViewEditPatch } | undefined {
-  const hierarchy = host.orgHierarchy ?? [];
+  const hierarchy = host.orgHierarchy ?? payload.controls?.org_hierarchy ?? [];
+  const dims = host.dimensions ?? payload.controls?.dimensions;
   if (!host.edit || !regroupable(payload)) return undefined;
+  const { required, axes } = cardGrouping(payload);
   const groupBy = activeGroupBy(payload);
   const filters = payload.view_spec.filters ?? [];
   const level = groupBy.findLast((key) => hierarchy.indexOf(key) > 0);
-  if (!level) return undefined;
+  if (!level || required.includes(level)) return undefined;
   for (const parent of hierarchy.slice(0, hierarchy.indexOf(level)).toReversed()) {
     const pinned = filters.find((f) => f.column === parent && f.op === "eq");
-    if (pinned?.op !== "eq" || groupBy.includes(parent)) continue;
+    if (pinned?.op !== "eq" || axes.includes(parent)) continue;
+    if (dims && !dims.some((d) => d.key === parent && d.groupable)) continue;
     return {
       value: scalarLabel(pinned.value),
-      level: columnTitle(level, host.dimensions, payload.columns),
-      parent: columnTitle(parent, host.dimensions, payload.columns),
+      level: columnTitle(level, dims, payload.columns),
+      parent: columnTitle(parent, dims, payload.columns),
       patch: {
         group_by: groupBy.map((key) => (key === level ? parent : key)),
         filters: filters.filter((f) => f !== pinned),

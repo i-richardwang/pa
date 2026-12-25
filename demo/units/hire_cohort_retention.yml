@@ -84,6 +84,7 @@ steps:
       - param(group_by)
     measures:
       origin_org_retention_rate:
+        value_unit: percent
         op: safe_ratio
         title: 12 个月原组织留存率
         numerator:

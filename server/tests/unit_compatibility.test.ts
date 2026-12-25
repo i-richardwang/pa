@@ -27,9 +27,12 @@ const query = async (service: KernelService, input: object) => {
 test("已发布的单位登记保留原始逻辑摘要，新定义不能继承旧版本的登记", async () => {
   const load = (file: string) => readDocument(join(DEMO_KERNEL_DIR, file));
   const catalog = defineCatalog(await load("catalog.yml"));
-  const legacyUnits = parseLegacyUnits(await load("legacy_units.yml"));
+  const legacyUnits = parseLegacyUnits({ "q12_q01_favorability@1": "percent" });
   assert.throws(() => parseLegacyUnits({ "invalid-key": "percent" }), /历史单位/);
-  const raw = await load("units/q12_q01_favorability.yml");
+  const current = await load("units/q12_q01_favorability.yml");
+  const raw = JSON.parse(JSON.stringify(current), (key, value) =>
+    key === "value_unit" ? undefined : value,
+  );
   const original = compileHybridUnit(raw);
   const bound = compilePackageUnit(raw, legacyUnits);
   const registry = new UnitRegistry();
@@ -231,7 +234,7 @@ test("只有整包早于单位声明的历史快照保留旧百分比约定", ()
 test("定格视图可以补全同一份旧定义的单位，修改过的同名声明不能替它注解", () =>
   withKernel(async ({ service, publish, dir }) => {
     const unit = { ...HEADCOUNT_UNIT, id: "staff_count", primary_measure: "headcount" };
-    const release = async (vintage: string, title: string, symbol?: string) => {
+    const release = async (vintage: string, title: string, symbol?: string, checks = {}) => {
       await publish(vintage, { catalog: CATALOG });
       if (symbol)
         await writeFile(
@@ -240,7 +243,7 @@ test("定格视图可以补全同一份旧定义的单位，修改过的同名�
         );
       await writeFile(
         join(dir, "data", "current", "package", "units", "staff_count.json"),
-        JSON.stringify({ ...unit, title }),
+        JSON.stringify({ ...unit, title, ...checks }),
       );
     };
     await release(VINTAGE_2, unit.title);
@@ -261,6 +264,19 @@ test("定格视图可以补全同一份旧定义的单位，修改过的同名�
     assert.equal(await replay(), undefined);
     await release("20261222T000000Z", unit.title, "人");
     assert.deepEqual(await replay(), { symbol: "人" });
-    await release("20261223T000000Z", "其他统计", "件");
+    await release("20261223T000000Z", unit.title, "人", {
+      assertions: undefined,
+      invariants: [
+        {
+          id: "positive",
+          description: "每个有在职记录的组织至少一人",
+          clock: { kind: "latest" },
+          scope: "row",
+          expr: "headcount > 0",
+        },
+      ],
+    });
+    assert.deepEqual(await replay(), { symbol: "人" });
+    await release("20261224T000000Z", "其他统计", "件");
     assert.equal(await replay(), undefined);
   }));

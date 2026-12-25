@@ -158,6 +158,31 @@ describe("核对项", () => {
     expect(read({ row: [{ column: "org_name", value: null }] })).toMatchObject({
       check: { row_where: { org_name: null } },
     });
+
+    // The form identifies the whole row. Only the metric knows how to bind those keys.
+    const withFixed: CheckFrame = { ...frame, fixed: ["org_name"] };
+    expect(readCheck({ ...draft, row: [] }, withFixed)).toEqual({
+      ok: false,
+      hint: "请填写「组织」的取值",
+    });
+    expect(
+      readCheck(
+        {
+          ...draft,
+          row: [
+            { column: "org_name", value: "Org A" },
+            { column: "level", value: "P5" },
+          ],
+        },
+        withFixed,
+      ),
+    ).toMatchObject({
+      ok: true,
+      check: {
+        params: { group_by: ["org_name", "level"], hire_year: 2024 },
+        row_where: { org_name: "Org A", level: "P5" },
+      },
+    });
   });
 
   test("自己填写的分组按那一列的类型核对：数字列是数字，文本列里的数字仍是文本", () => {

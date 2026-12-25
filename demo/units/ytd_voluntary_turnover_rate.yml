@@ -36,6 +36,7 @@ steps:
     from: aligned
     cols:
       voluntary_turnover_rate:
+        value_unit: percent
         expr: coalesce(voluntary_leavers, 0) / avg_headcount
         title: 年初至今主动离职率
         quantity: rate

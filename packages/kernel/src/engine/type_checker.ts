@@ -43,6 +43,7 @@ import {
   reachableNodes,
   resolveParams,
 } from "./linker.ts";
+import { additionalGroups, groupingOf } from "./grouping.ts";
 import { outputTitle, unnamedMeasures } from "./naming.ts";
 import { extractPolicy } from "./policy.ts";
 import { populationOf } from "./population.ts";
@@ -234,6 +235,13 @@ function checkGraph(input: CheckInput) {
   const diags: KernelDiagnostic[] = [];
   const { params: param_defs } = valid.unit;
   const params = resolveParams(param_defs, input.params, diags);
+  const fixedOf = groupingOf(input.registry);
+  const fixed_dimensions = fixedOf(valid.unit);
+  for (const { name, type } of param_defs) {
+    const value = own(params.values, name);
+    if (type === "dimensions" && Array.isArray(value))
+      params.values[name] = additionalGroups(value, fixed_dimensions);
+  }
   const ctx: Ctx = {
     ...input,
     policy: input.policy ?? extractPolicy(input.catalog),
@@ -245,7 +253,7 @@ function checkGraph(input: CheckInput) {
     points: [],
   };
   const failed = () => ({ ok: false as const, diagnostics: dedupeDiagnostics(diags) });
-  const linked = linkCalls(valid.unit, input.registry, diags);
+  const linked = linkCalls(valid.unit, input.registry, diags, { fixedOf });
   if (!linked) return failed();
   const primary_measure = primaryMeasureOf(valid.unit, linked, valid.unit.output);
   const unit: AnalysisUnit = { ...valid.unit, ...(primary_measure && { primary_measure }) };
@@ -271,11 +279,12 @@ function checkGraph(input: CheckInput) {
     const inputIds = nodeInputs(node);
     const inputs = inputIds.map((id) => types.get(id));
     const aliased = alias_of ? types.get(alias_of) : undefined;
+    const fixed = origin?.callee.fixed;
     const result: NodeCheck | undefined = alias_of
       ? aliased && { node, type: aliased, input_types: [aliased] }
       : node.op !== "call" && inputs.every((t) => t)
         ? (CHECKERS[node.op] as Checker<GraphNode>)(
-            ctx,
+            fixed ? { ...ctx, fixed } : ctx,
             withLegacyUnit(node),
             inputs as RelationType[],
           )
@@ -347,6 +356,8 @@ function checkGraph(input: CheckInput) {
     output,
     params: params.values,
     param_defs,
+    fixed_dimensions,
+    required_dimensions: new Set(checked.flatMap((c) => c.required_dimensions ?? [])),
     output_columns: outputColumns(output.type, vectorized, unit),
   };
   return { ok: true as const, graph, linked, points: ctx.points, vectorized };

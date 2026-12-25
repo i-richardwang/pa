@@ -1,6 +1,5 @@
 import {
   agentScope,
-  emptyMeasureNotes,
   isPercent,
   type AttributionPayload,
   type AttributionSlice,
@@ -213,7 +212,6 @@ export function formatQueryForAgent(
 ) {
   const { overall_row, columns, meta, can_drilldown } = payload;
   const table = projectResultTable(payload);
-  const empty = emptyMeasureNotes(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
   return {
     ok: true,
@@ -226,7 +224,6 @@ export function formatQueryForAgent(
     },
     can_drilldown,
     card_presented: extras.card_presented ?? true,
-    ...(empty.length && { empty_measure_notes: empty }),
     ...(!payload.rows.length && {
       empty_result_note: emptyResultNote(payload),
     }),

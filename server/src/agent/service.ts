@@ -224,7 +224,7 @@ export class KernelAgentService {
     const readable = await this.readable(principal, session_id);
     const turn = readable?.session.turns.find((t) => t.id === turn_id);
     if (readable && turn) {
-      const [view] = await this.views(readable.reader, readable.live, readable.session, [turn]);
+      const [view] = await this.views(readable.reader, readable.session, [turn]);
       yield { type: "snapshot", turn: view! };
     }
     // The reader of a locked session learns so by reopening it.
@@ -238,7 +238,7 @@ export class KernelAgentService {
       const live = await this.runtime.agentContext(reader);
       const stored = this.store.find(principal.userId, sessionId);
       const session = stored && (await admitSession(this.store, principal.userId, stored, live));
-      return session && { session, live, reader };
+      return session && { session, reader };
     } catch (error) {
       if (isAccessRevoked(error)) return undefined;
       throw error;
@@ -289,13 +289,12 @@ export class KernelAgentService {
     const live = await this.runtime.agentContext(principal);
     const admitted = await admitSession(this.store, principal.userId, session, live);
     if (!admitted) return { ...record, turns: [], locked: true, locked_reason: SESSION_LOCKED };
-    return { ...record, turns: await this.views(principal, live, admitted, admitted.turns) };
+    return { ...record, turns: await this.views(principal, admitted, admitted.turns) };
   }
 
   /** Some turns of a session as it shows them, each pending proposal planned anew. */
   private async views(
     principal: Principal,
-    live: AgentContext,
     session: AdmittedSession,
     turns: readonly StoredTurn[],
   ): Promise<AgentTurnView[]> {
@@ -303,7 +302,7 @@ export class KernelAgentService {
     for (const stored of session.proposals)
       if (turns.some((t) => t.id === stored.proposal.turn_id))
         proposals.push(await this.reviewed(principal, stored));
-    return turns.map((t) => turnView(t, session, live, proposals));
+    return turns.map((t) => turnView(t, session, proposals));
   }
 
   /**

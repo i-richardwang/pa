@@ -1,6 +1,7 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
+  analysisControls,
   buildDefinition,
   certify,
   type Definition,
@@ -28,6 +29,7 @@ import {
   requireMetric,
   visibleCertified,
   visiblePersonal,
+  visibleSources,
   workspaceUnit,
 } from "./discovery.ts";
 import { kernelErrors } from "./errors.ts";
@@ -35,7 +37,7 @@ import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { type CertifyResult, certifyInput } from "./inputs.ts";
 import { gatherEvidence, settledEvidence } from "./metric_certification.ts";
 import { compileMetric } from "./metric_definition.ts";
-import { authoredRecipe, definitionOf, diffOf, parentOf, refOf } from "./metric_reading.ts";
+import { authoredRecipe, diffOf, parentOf, refOf } from "./metric_reading.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
@@ -325,10 +327,7 @@ export class MetricService {
         if (!preview) this.units.requireFree(official.unit, ctx.units);
         const { orgScope: org_scope } = principal;
         const evidence = await this.gate.run(envelope, (signal) =>
-          gatherEvidence(
-            { ctx, unit: official.unit, org_scope, instance: this.instance, signal },
-            checks,
-          ),
+          gatherEvidence({ ctx, ...official, org_scope, instance: this.instance, signal }, checks),
         );
         const origin = parentOf(ctx, official.unit);
         const parent = origin && admitMetric(ctx, origin);
@@ -471,9 +470,19 @@ export class MetricService {
       boards.set(board.id, entry);
     }
     const parent = parentOf(ctx, unit);
+    const { graph } = admitMetric(ctx, unit);
+    const fixed = graph.output_columns
+      .filter(
+        (c) =>
+          c.role === "dimension" &&
+          (graph.fixed_dimensions.has(c.key) || graph.required_dimensions.has(c.key)),
+      )
+      .map(({ key, title, scalar }) => ({ key, title, scalar }));
     return {
       metric: { ...workspaceUnit(unit), status: unit.status, space: unit.space },
-      reading: definitionOf(ctx, unit),
+      reading: buildDefinition(graph),
+      dimensions: analysisControls([graph], visibleSources(ctx), graph.output_columns).dimensions,
+      ...(fixed.length && { fixed_dimensions: fixed }),
       recipe: authoredRecipe(ctx, unit),
       ...(parent && { derived_from: refOf(parent), diff: diffOf(ctx, parent, unit) }),
       sources: sourcesOf(ctx, unit),

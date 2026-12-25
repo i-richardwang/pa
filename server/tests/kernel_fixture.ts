@@ -377,6 +377,22 @@ export const HEADCOUNT_UNIT = {
   ],
 };
 
+/** A cross-period stock. The organization is optional, the month is required. */
+export const MONTHLY_PLAN = {
+  title: "各组织逐月编制",
+  params: [{ name: "by", type: "dimensions", title: "分组", default: ["org_name", "plan_month"] }],
+  steps: [
+    { id: "base", op: "scan", source: "hc_plan", time: "during(clock - 2 month, clock)" },
+    {
+      id: "grouped",
+      op: "aggregate",
+      from: "base",
+      by: ["param(by)"],
+      measures: { planned: { op: "sum", column: "planned_headcount", title: "计划编制" } },
+    },
+  ],
+};
+
 export function filteredHeadcount(id: string, where: string, title: string, label?: string) {
   return {
     based_on: { unit_id: HEADCOUNT_UNIT.id },

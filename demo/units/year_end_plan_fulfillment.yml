@@ -36,6 +36,7 @@ steps:
     from: aligned
     cols:
       fulfillment_rate:
+        value_unit: percent
         expr: active_headcount / planned_headcount
         title: 年末编制达成率
         quantity: rate

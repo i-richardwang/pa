@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { boundArguments } from "../src/engine/definition.ts";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { columnSource, composeView } from "../src/engine/view.ts";
@@ -11,7 +12,14 @@ import { extractPolicy } from "../src/engine/policy.ts";
 import { logicDigest } from "../src/engine/digest.ts";
 import { parseUnit, type AnalysisUnit } from "../src/engine/ir.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
-import { cardCalls, columnDefinition, regroupable } from "../src/protocol/card.ts";
+import {
+  agentScope,
+  cardCalls,
+  cardGrouping,
+  columnDefinition,
+  regroupable,
+  requiredGroupBy,
+} from "../src/protocol/card.ts";
 import {
   DefinitionSchema,
   formatGovernanceGate,
@@ -453,6 +461,12 @@ test("a view regroups only when every metric in it does", () => {
   assert.equal(regroupable(compose([population, answers])), true);
   const pinned = { unit_id: fixed.id };
   assert.equal(regroupable(compose([pinned])), false);
+  assert.deepEqual(cardGrouping(compose([pinned])), {
+    axes: ["org_name"],
+    fixed: ["org_name"],
+    extra: [],
+    required: [],
+  });
   assert.equal(compose([pinned], { group_by: ["org_name"] }).view_spec.group_by, undefined);
   for (const metrics of [
     [population, pinned],
@@ -461,6 +475,12 @@ test("a view regroups only when every metric in it does", () => {
     const mixture = compose(metrics);
     assert.equal(regroupable(mixture), false);
     assert.deepEqual(mixture.view_spec.group_by, ["org_name"]);
+    assert.deepEqual(cardGrouping(mixture), {
+      axes: ["org_name"],
+      fixed: ["org_name"],
+      extra: [],
+      required: ["org_name"],
+    });
   }
 });
 
@@ -494,6 +514,16 @@ test("fixed output axes align the rows without becoming dimensions of the denomi
     for (const metrics of [refs, refs.toReversed()]) {
       const view = compose(metrics, { group_by });
       assert.deepEqual(view.view_spec.group_by, group_by);
+      const repeated = compose(metrics, { group_by: ["org_name", ...group_by] });
+      assert.deepEqual(repeated.view_spec, view.view_spec);
+      assert.deepEqual(cardGrouping(repeated), {
+        fixed: ["org_name"],
+        extra: group_by,
+        required: [],
+        axes: ["org_name", ...group_by],
+      });
+      assert.deepEqual(repeated.unit, view.unit);
+      assert.deepEqual(repeated.reading, view.reading);
       const result = await run(view.unit, view);
       const keys = result.columns.filter((c) => c.role === "dimension").map((c) => c.key);
       assert.deepEqual(keys, [...group_by, "org_name"]);
@@ -505,6 +535,14 @@ test("fixed output axes align the rows without becoming dimensions of the denomi
           .reduce((sum, other) => sum + Number(other.members), 0);
         assert.equal(row.fraction, Number(row.members) / total);
       }
+      const sliced = compose([refs[1]!], {
+        group_by: [...group_by, "org_name"],
+        filters: [slice],
+      });
+      assert.deepEqual(
+        plain((await run(sliced.unit, sliced)).rows),
+        rows.filter((r) => r.org_name === slice.value).map(({ members: _, ...row }) => row),
+      );
     }
     for (const metrics of [
       [refs[0]!, population],
@@ -512,6 +550,477 @@ test("fixed output axes align the rows without becoming dimensions of the denomi
     ])
       assert.throws(() => compose(metrics, { group_by }), /输出分组与视图不一致/);
   }
+  // The default here repeats the fixed key. It is still needed by the ordinary count.
+  assert.deepEqual(compose(refs).view_spec.group_by, []);
+  for (const metrics of [
+    [refs[1]!, population],
+    [population, refs[1]!],
+  ]) {
+    const together = compose(metrics, { group_by: ["org_name"] });
+    assert.deepEqual(together.view_spec.group_by, ["org_name"]);
+    assert.deepEqual(cardGrouping(together), {
+      fixed: ["org_name"],
+      extra: [],
+      required: ["org_name"],
+      axes: ["org_name"],
+    });
+    assert.deepEqual(together.reading.uses.fraction!.bound_args.dims!.value, []);
+    assert.deepEqual(together.reading.uses.people!.bound_args.dims!.value, ["org_name"]);
+    const rows = plain((await run(together.unit, together)).rows);
+    const sum = rows.reduce((n, row) => n + Number(row.people), 0);
+    for (const row of rows) assert.equal(row.fraction, Number(row.people) / sum);
+  }
+});
+
+test("a called share keeps its denominator through regrouping, editing and filtering", async () => {
+  const grouped = (id: string, by: string[], measure: string) => ({
+    id,
+    op: "aggregate",
+    from: "raw",
+    by,
+    measures: { [measure]: { op: "count_distinct", column: "employee_id", title: "人数" } },
+  });
+  const parts = [
+    scan,
+    grouped("num", ["param(dims)", "org_name"], "members"),
+    grouped("den", ["param(dims)"], "people"),
+    { id: "aligned", op: "left_join", left: "num", right: "den", on: ["param(dims)"] },
+    {
+      id: "calc",
+      op: "derive",
+      from: "aligned",
+      cols: {
+        fraction: { expr: "safe_div(members, people)", title: "占比", value_unit: "percent" },
+      },
+    },
+  ];
+  const metricOf = (id: string, axis: string) =>
+    metric(id, "组织占比", "fraction", [
+      ...parts,
+      { id: "result", op: "select", from: "calc", cols: ["param(dims)", axis, "fraction"] },
+    ]);
+  const org = metricOf("member_share", "org_name");
+  const renamed = metricOf("renamed_share", "org_name as team");
+  const peak = (id: string, source: AnalysisUnit, dims: string | string[]) =>
+    metric(id, "最大占比", "peak", [
+      { ...call, id: "input", unit_id: source.id, args: { dims } },
+      {
+        id: "summary",
+        op: "aggregate",
+        from: "input",
+        by: ["param(dims)"],
+        measures: { peak: { op: "max", column: "fraction", title: "最大占比" } },
+      },
+    ]);
+  const sorted = (numbers: number[]) => numbers.toSorted((a, b) => a - b);
+  const fractions = async (unit: AnalysisUnit, dims: string[]) => {
+    const result = await run(unit, { params: { dims } });
+    return sorted(plain(result.rows).map((r) => Number(r[unit.primary_measure!])));
+  };
+  const expected = sorted([5 / 11, 6 / 11]);
+  for (const [unit, key] of [
+    [org, "org_name"],
+    [renamed, "team"],
+  ] as const) {
+    assert.deepEqual(await fractions(unit, [key]), expected);
+    assert.deepEqual(await fractions(unit, ["org_name"]), expected);
+    const nested = peak(`peak_${key}`, unit, "param(dims)");
+    const literal = peak(`literal_${key}`, unit, [key]);
+    for (const base of [nested, literal]) {
+      const opened = unfold(base, registry);
+      const edited = compileHybridUnit(formatHybridUnit(opened));
+      assert.equal(
+        logicDigest(base, registry, fx.catalog),
+        logicDigest(edited, registry, fx.catalog),
+      );
+      for (const variant of [base, opened, edited])
+        assert.deepEqual(await fractions(variant, [key]), expected);
+    }
+    const view = compose([{ unit_id: nested.id }], {
+      group_by: [key],
+      filters: [{ ...slice, column: key }],
+    });
+    const rows = plain((await run(view.unit, view)).rows);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.peak, 6 / 11);
+    assert.deepEqual(await fractions(nested, []), [6 / 11]);
+  }
+  const omitted = metric("default_member_share", "默认组织占比", "fraction", [
+    { ...call, id: "ratio", unit_id: org.id, args: {} },
+  ]);
+  assert.deepEqual(await fractions(omitted, []), expected);
+  assert.deepEqual(await fractions(unfold(omitted, registry), []), expected);
+  const nested = peak("scoped_peak", org, "param(dims)");
+  const summary = nested.nodes.at(-1)!;
+  assert.equal(summary.op, "aggregate");
+  // Hand-writing both reductions in one scope lets the grouping reach both branches.
+  const oneScope = parseUnit({
+    ...nested,
+    nodes: [...org.nodes, { ...summary, input: org.output }],
+  });
+  assert.deepEqual(await fractions(oneScope, ["org_name"]), [1, 1]);
+  assert.notEqual(
+    logicDigest(nested, registry, fx.catalog),
+    logicDigest(oneScope, registry, fx.catalog),
+  );
+  const wrapper = metric("wrapped_member_share", "转发占比", "fraction", [
+    { ...call, id: "source", unit_id: org.id },
+  ]);
+  const twice = peak("nested_peak", wrapper, "param(dims)");
+  const byJob = await fractions(org, ["job_level"]);
+  assert.deepEqual(await fractions(twice, ["org_name", "job_level"]), byJob);
+  const result = await run(twice, { params: { dims: ["org_name", "job_level"] } });
+  const nestedUse = result.checked.nodes.find((step) => step.node.id === "input")!.callee!;
+  assert.deepEqual(boundArguments(result.checked, nestedUse).dims!.value, ["job_level"]);
+  assert.deepEqual(result.checked.params.dims, ["org_name", "job_level"]);
+});
+
+test("a required period can be supplied without grouping a share denominator by its fixed key", async () => {
+  const stock = (id: string, by: string[]) => ({
+    id,
+    op: "aggregate",
+    from: "raw",
+    by,
+    measures: { [id]: { op: "sum", column: "fte", title: "全职当量" } },
+  });
+  const unit = metric("fte_by_period", "各月全职当量占比", "fraction", [
+    { ...scan, time: "during(clock - 2 month, clock)" },
+    stock("members", ["param(dims)", "org_name"]),
+    stock("total", ["param(dims)"]),
+    { id: "aligned", op: "left_join", left: "members", right: "total", on: ["param(dims)"] },
+    {
+      id: "result",
+      op: "derive",
+      from: "aligned",
+      cols: { fraction: { expr: "safe_div(members,total)", title: "占比", value_unit: "percent" } },
+    },
+  ]);
+  const refs = [{ unit_id: unit.id }];
+  assert.throws(() => compose(refs, { group_by: [] }), /ADDITIVITY_VIOLATION/);
+  assert.throws(() => compose(refs, { group_by: ["job_level"] }), /ADDITIVITY_VIOLATION/);
+  const explicit = compose(refs, { group_by: ["org_name", "snapshot_month"] });
+  assert.deepEqual(explicit.view_spec.group_by, ["snapshot_month"]);
+  assert.deepEqual([...explicit.parts[0]!.checked.fixed_dimensions], ["org_name"]);
+  assert.deepEqual([...explicit.parts[0]!.checked.required_dimensions], ["snapshot_month"]);
+  assert.deepEqual(explicit.reading.uses.fraction!.bound_args.dims, {
+    title: "分组",
+    type: "dimensions",
+    value: ["snapshot_month"],
+    required: ["snapshot_month"],
+  });
+  assert.deepEqual(cardGrouping(explicit), {
+    required: ["snapshot_month"],
+    fixed: ["snapshot_month", "org_name"],
+    extra: [],
+    axes: ["snapshot_month", "org_name"],
+  });
+  assert.deepEqual(agentScope({ ...explicit, clock: ctx.clock }).required_group_by, [
+    "snapshot_month",
+  ]);
+  assert.doesNotThrow(() => DefinitionSchema.parse(explicit.reading));
+  assert.throws(
+    () =>
+      DefinitionSchema.parse({
+        ...explicit.reading,
+        uses: {
+          fraction: {
+            ...explicit.reading.uses.fraction!,
+            bound_args: {
+              dims: {
+                title: "分组",
+                type: "dimensions",
+                value: ["snapshot_month"],
+                required: ["job_level"],
+              },
+            },
+          },
+        },
+      }),
+    /required 只能用于 dimensions/,
+  );
+
+  // Adding an extra dimension keeps snapshot_month required; clearing or switching extra groups works.
+  const withLevel = compose(refs, { group_by: ["snapshot_month", "job_level"] });
+  assert.deepEqual(cardGrouping(withLevel), {
+    required: ["snapshot_month"],
+    fixed: ["snapshot_month", "org_name"],
+    extra: ["job_level"],
+    axes: ["snapshot_month", "org_name", "job_level"],
+  });
+  const cleared = compose(refs, { group_by: requiredGroupBy(withLevel) });
+  assert.deepEqual(cardGrouping(cleared), {
+    required: ["snapshot_month"],
+    fixed: ["snapshot_month", "org_name"],
+    extra: [],
+    axes: ["snapshot_month", "org_name"],
+  });
+  const switched = compose(refs, { group_by: [...requiredGroupBy(withLevel), "department_id"] });
+  assert.deepEqual(cardGrouping(switched), {
+    required: ["snapshot_month"],
+    fixed: ["snapshot_month", "org_name"],
+    extra: ["department_id"],
+    axes: ["snapshot_month", "org_name", "department_id"],
+  });
+
+  const result = await run(explicit.unit, explicit);
+  const rows = plain(result.rows);
+  assert.ok(rows.some((row) => Number(row.fraction) > 0 && Number(row.fraction) < 1));
+  for (const row of rows) {
+    const all = rows
+      .filter((r) => r.snapshot_month === row.snapshot_month)
+      .reduce((sum, r) => sum + Number(r.members), 0);
+    assert.equal(row.total, all);
+  }
+});
+
+test("required caller grouping tracks multi-metric, aliases and nested calls without false locks", async () => {
+  const multiScan = { ...scan, time: "during(clock - 2 month, clock)" };
+  const fteSum = metric("period_fte_sum", "各月全职当量", "total_fte", [
+    multiScan,
+    {
+      id: "summed",
+      op: "aggregate",
+      from: "raw",
+      by: ["param(dims)"],
+      measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
+    },
+  ]);
+
+  // Multi-metric view + metric alias: required combines alignment (org_name) and additivity (snapshot_month).
+  const mixed = compose(
+    [
+      { unit_id: "fte_by_period", as: "fte_share" },
+      { unit_id: total.id, as: "hc" },
+    ],
+    { group_by: ["org_name", "snapshot_month", "job_level"] },
+  );
+  assert.deepEqual(mixed.reading.uses.fte_share!.bound_args.dims!.required, ["snapshot_month"]);
+  assert.equal(mixed.reading.uses.hc!.bound_args.dims!.required, undefined);
+  assert.deepEqual(cardGrouping(mixed), {
+    required: ["org_name", "snapshot_month"],
+    fixed: ["org_name", "snapshot_month"],
+    extra: ["job_level"],
+    axes: ["org_name", "snapshot_month", "job_level"],
+  });
+  const mixedCleared = compose(mixed.view_spec.metrics, { group_by: requiredGroupBy(mixed) });
+  assert.deepEqual(cardGrouping(mixedCleared).extra, []);
+  const mixedSwitched = compose(mixed.view_spec.metrics, {
+    group_by: [...requiredGroupBy(mixed), "department_id"],
+  });
+  assert.deepEqual(cardGrouping(mixedSwitched).extra, ["department_id"]);
+
+  // Period column alias (derive copy and select rename): locks the supplied alias, not a hardcoded column.
+  const derivedAlias = metric("derived_period_fte", "派生月份全职当量", "total_fte", [
+    multiScan,
+    { id: "copy", op: "derive", from: "raw", cols: { report_month: { expr: "snapshot_month" } } },
+    {
+      id: "summed",
+      op: "aggregate",
+      from: "copy",
+      by: ["param(dims)"],
+      measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
+    },
+  ]);
+  const renamedAlias = metric("renamed_period_fte", "重命名月份全职当量", "total_fte", [
+    multiScan,
+    {
+      id: "ren",
+      op: "select",
+      from: "raw",
+      cols: ["snapshot_month as report_month", "fte", "org_name", "job_level"],
+    },
+    {
+      id: "summed",
+      op: "aggregate",
+      from: "ren",
+      by: ["param(dims)"],
+      measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
+    },
+  ]);
+  for (const unit of [derivedAlias, renamedAlias]) {
+    const view = compose([{ unit_id: unit.id }], { group_by: ["report_month", "job_level"] });
+    assert.deepEqual(cardGrouping(view), {
+      required: ["report_month"],
+      fixed: ["report_month"],
+      extra: ["job_level"],
+      axes: ["report_month", "job_level"],
+    });
+  }
+  // Passing both aliases of the same period locks only one witness so the redundant alias stays removable.
+  const bothAliases = compose([{ unit_id: derivedAlias.id }], {
+    group_by: ["report_month", "snapshot_month"],
+  });
+  assert.deepEqual(cardGrouping(bothAliases), {
+    required: ["report_month"],
+    fixed: ["report_month"],
+    extra: ["snapshot_month"],
+    axes: ["report_month", "snapshot_month"],
+  });
+
+  // Nested calls: forwarded dims preserves required; literal dims collapsed via avg does not lock;
+  // literal dims kept in output is fixed (inherent), not required_dimensions.
+  const forwarded = registry.register(
+    compileHybridUnit({
+      id: "wrapped_period_fte",
+      title: "转发各月全职当量",
+      primary_measure: "total_fte",
+      params: [{ name: "outer_dims", type: "dimensions", title: "分组", default: [] }],
+      steps: [{ id: "inner", op: "call", unit_id: fteSum.id, args: { dims: "param(outer_dims)" } }],
+    }),
+  );
+  const fwdView = compose([{ unit_id: forwarded.id }], {
+    group_by: ["snapshot_month", "job_level"],
+  });
+  assert.deepEqual([...fwdView.parts[0]!.checked.required_dimensions], ["snapshot_month"]);
+  assert.deepEqual(cardGrouping(fwdView), {
+    required: ["snapshot_month"],
+    fixed: ["snapshot_month"],
+    extra: ["job_level"],
+    axes: ["snapshot_month", "job_level"],
+  });
+
+  const nestedCollapsedAvg = metric("nested_avg_fte", "月均全职当量（嵌套）", "avg_fte", [
+    {
+      id: "monthly",
+      op: "call",
+      unit_id: fteSum.id,
+      version: "1",
+      args: { dims: ["snapshot_month"] },
+    },
+    {
+      id: "collapsed",
+      op: "aggregate",
+      from: "monthly",
+      by: ["param(dims)"],
+      measures: { avg_fte: { op: "avg", column: "total_fte", title: "月均全职当量" } },
+    },
+  ]);
+  const collapsedView = compose([{ unit_id: nestedCollapsedAvg.id }], { group_by: [] });
+  assert.deepEqual([...collapsedView.parts[0]!.checked.required_dimensions], []);
+  assert.equal(collapsedView.reading.uses.avg_fte!.bound_args.dims!.required, undefined);
+
+  const nestedLiteralKept = metric("literal_period_fte", "固定月度全职当量", "total_fte", [
+    {
+      id: "monthly",
+      op: "call",
+      unit_id: fteSum.id,
+      version: "1",
+      args: { dims: ["snapshot_month"] },
+    },
+  ]);
+  const literalView = compose([{ unit_id: nestedLiteralKept.id }], { group_by: [] });
+  assert.deepEqual([...literalView.parts[0]!.checked.fixed_dimensions], ["snapshot_month"]);
+  assert.deepEqual([...literalView.parts[0]!.checked.required_dimensions], []);
+  assert.deepEqual(cardGrouping(literalView), {
+    required: [],
+    fixed: ["snapshot_month"],
+    extra: [],
+    axes: ["snapshot_month"],
+  });
+
+  // Counterexamples that must NOT lock: single-period stock, same-period during stock,
+  // deduped multi-period stock, aggregate-then-collapse monthly avg, and non-stock with month default.
+  const singleStock = registry.register(
+    compileHybridUnit({
+      id: "single_stock_month_default",
+      title: "单期全职当量",
+      primary_measure: "total_fte",
+      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["snapshot_month"] }],
+      steps: [
+        scan,
+        {
+          id: "summed",
+          op: "aggregate",
+          from: "raw",
+          by: ["param(dims)"],
+          measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
+        },
+      ],
+    }),
+  );
+  const samePeriodStock = metric("same_period_stock", "当月区间全职当量", "total_fte", [
+    { ...scan, time: "during(start_of_month(clock), clock)" },
+    {
+      id: "summed",
+      op: "aggregate",
+      from: "raw",
+      by: ["param(dims)"],
+      measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
+    },
+  ]);
+  const dedupedStock = metric("deduped_stock", "去重跨期全职当量", "total_fte", [
+    multiScan,
+    {
+      id: "latest",
+      op: "dedupe",
+      from: "raw",
+      by: ["employee_id"],
+      order: ["snapshot_month desc"],
+      keep: "first",
+    },
+    {
+      id: "summed",
+      op: "aggregate",
+      from: "latest",
+      by: ["param(dims)"],
+      measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
+    },
+  ]);
+  const nonStockDefault = registry.register(
+    compileHybridUnit({
+      id: "non_stock_month_default",
+      title: "跨期去重人数",
+      primary_measure: "people",
+      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["snapshot_month"] }],
+      steps: [
+        multiScan,
+        {
+          id: "counted",
+          op: "aggregate",
+          from: "raw",
+          by: ["param(dims)"],
+          measures: { people: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    }),
+  );
+  for (const unit of [singleStock, samePeriodStock, dedupedStock, nonStockDefault]) {
+    const view = compose([{ unit_id: unit.id }], { group_by: ["snapshot_month"] });
+    assert.deepEqual([...view.parts[0]!.checked.required_dimensions], [], unit.id);
+    assert.equal(view.reading.uses[unit.primary_measure!]!.bound_args.dims!.required, undefined);
+    assert.deepEqual(cardGrouping(view), {
+      required: [],
+      fixed: [],
+      extra: ["snapshot_month"],
+      axes: ["snapshot_month"],
+    });
+    assert.doesNotThrow(() => compose([{ unit_id: unit.id }], { group_by: [] }), unit.id);
+  }
+  const monthlyAvg = metric("monthly_avg_fte", "月均全职当量", "avg_fte", [
+    multiScan,
+    {
+      id: "monthly",
+      op: "aggregate",
+      from: "raw",
+      by: ["param(dims)", "snapshot_month"],
+      measures: { month_fte: { op: "sum", column: "fte", title: "月度全职当量" } },
+    },
+    {
+      id: "avg",
+      op: "aggregate",
+      from: "monthly",
+      by: ["param(dims)"],
+      measures: { avg_fte: { op: "avg", column: "month_fte", title: "月均全职当量" } },
+    },
+  ]);
+  const avgView = compose([{ unit_id: monthlyAvg.id }], { group_by: ["org_name"] });
+  assert.deepEqual([...avgView.parts[0]!.checked.required_dimensions], []);
+  assert.deepEqual(cardGrouping(avgView), {
+    required: [],
+    fixed: [],
+    extra: ["org_name"],
+    axes: ["org_name"],
+  });
 });
 
 test("fixed metric keys keep their declared order after a matching grouping is submitted", () => {
@@ -538,6 +1047,35 @@ test("fixed metric keys keep their declared order after a matching grouping is s
     ["org_name", "job_level", "heads"],
   );
   assert.deepEqual(compose(view.view_spec.metrics).unit, view.unit);
+});
+
+test("an axis used only inside a metric or fixed by just one union branch stays selectable", () => {
+  const byOrg = {
+    id: "by_org",
+    op: "aggregate",
+    from: "raw",
+    by: ["param(dims)", "org_name"],
+    measures: { n: { op: "count", title: "人数" } },
+  };
+  const projected = metric("extra_columns", "人数", "n", [
+    scan,
+    byOrg,
+    { id: "out", op: "select", from: "by_org", cols: ["param(dims)", "n"] },
+  ]);
+  const stacked = metric("multiple_counts", "多组人数", "n", [
+    scan,
+    byOrg,
+    { ...byOrg, id: "other", by: ["param(dims)"] },
+    { id: "all", op: "union", mode: "all", inputs: ["by_org", "other"] },
+  ]);
+  for (const unit of [projected, stacked]) {
+    const view = compose([{ unit_id: unit.id }], { group_by: ["org_name"] });
+    assert.deepEqual(view.view_spec.group_by, ["org_name"]);
+    assert.deepEqual(
+      view.columns.map((c) => c.key),
+      ["org_name", "n"],
+    );
+  }
 });
 
 test("unsupported, restricted and closed-domain filters fail closed for every reference", () => {

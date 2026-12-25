@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { buildDefinition } from "../src/engine/definition.ts";
 import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
+import { composeView } from "../src/engine/view.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
@@ -13,6 +14,7 @@ import {
   formatGovernanceGate,
   formatRowStep,
   resolveLeafLabels,
+  RunFactsSchema,
   termText,
   type Definition,
   type GovernanceGate,
@@ -385,6 +387,75 @@ describe("run facts", () => {
       everyone.reading,
       "a definition does not depend on its reader",
     );
+  });
+
+  test("一个筛选条件在多个来源或指标间使用同一基本单位，运行事实保留实际字段", async () => {
+    const catalog = structuredClone(fx.catalog);
+    const value_unit = { symbol: "人月" };
+    const source = catalog.sources.staff_snapshot!;
+    source.columns.fte!.value_unit = value_unit;
+    const other = { ...structuredClone(source), id: "other" };
+    catalog.sources.other = other;
+    const registry = new UnitRegistry();
+    const metric = (id: string, steps: object[]) =>
+      registry.register(
+        compileHybridUnit({
+          id,
+          title: id,
+          space: "certified",
+          status: "certified",
+          steps,
+        }),
+      );
+    const counted = (from: string, id: string) => ({
+      ...by_org,
+      from,
+      id,
+      measures: { [id]: { op: "count", title: id } },
+    });
+    const first = [staff, counted("raw", "a")];
+    const second = [{ ...staff, id: "alt", source: "other" }, counted("alt", "b")];
+    metric("first", first);
+    metric("second", second);
+    metric("both", [
+      ...first,
+      ...second,
+      { id: "joined", op: "full_join", left: "a", right: "b", on: ["org_name"] },
+    ]);
+    const filter = { column: "fte", op: "gte", value: 0.5 } as const;
+    const compose = (...ids: string[]) =>
+      composeView({
+        catalog,
+        registry,
+        view: {
+          id: "trial",
+          title: "试算",
+          space: "personal",
+          metrics: ids.map((unit_id) => ({ unit_id })),
+          filters: [filter],
+        },
+      });
+    const composed = compose("first");
+    const result = await executeUnit({
+      ...context,
+      catalog,
+      registry,
+      instance: fx.instance,
+      unit: composed.unit,
+      view_filters: composed.view_filters,
+    });
+    if (!result.ok) assert.fail(JSON.stringify(result.diagnostics));
+    assert.deepEqual(RunFactsSchema.parse(result.result.run_facts).view_filters, [
+      { title: "FTE", filter, value_unit },
+    ]);
+    for (const ids of [["both"], ["first", "second"]]) {
+      other.columns.fte!.value_unit = { ...value_unit, scale: "万" };
+      assert.deepEqual(compose(...ids).view_filters, composed.view_filters);
+      other.columns.fte!.value_unit = { symbol: "小时" };
+      assert.throws(() => compose(...ids), /基本单位不一致/);
+      delete other.columns.fte!.value_unit;
+      assert.throws(() => compose(...ids), /基本单位不一致/);
+    }
   });
 
   test("every protection is worded plainly", () => {

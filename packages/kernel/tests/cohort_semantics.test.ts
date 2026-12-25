@@ -283,7 +283,7 @@ test("right attribution with a prefix resolves every filter column by lineage", 
   assert.equal(row.matched?.value, 1);
   await assert.rejects(
     filtered(total, { column: "after_band", op: "eq", value: "高级" }),
-    /REFERENCE_UNKNOWN.*after_band.*关联补充或派生/,
+    /REFERENCE_UNKNOWN.*after_band.*确定统计对象/,
   );
   const byOrg = unit("right_anchor_by_org", [
     scan,
@@ -495,7 +495,7 @@ test("a filter never reaches below the dedupe or window that decided the filtere
     { ...latest, from: "slim" },
     { ...count, from: "latest" },
   ]);
-  await assert.rejects(filtered(before, band("初级")), /REFERENCE_UNKNOWN.*band.*已被舍弃/);
+  await assert.rejects(filtered(before, band("初级")), /REFERENCE_UNKNOWN.*band.*确定统计对象/);
 });
 
 test("populations sharing a read are each narrowed at their own anchor", async () => {

@@ -1,9 +1,4 @@
-import {
-  cardCalls,
-  cardContext,
-  type CrystalBoxPayload,
-  type DefinitionDiff,
-} from "@pa/kernel/protocol";
+import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -141,7 +136,7 @@ const told = (diff: DefinitionDiff | undefined) =>
 
 function CertifyForm({
   personal,
-  metric: { metric, reading, recipe, derived_from, diff: parentDiff, sources: reads },
+  metric: { metric, reading, recipe, derived_from, diff: parentDiff, dimensions, fixed_dimensions },
   card,
   onDone,
   onAskAiAssist,
@@ -183,19 +178,47 @@ function CertifyForm({
   const observed = previewed?.find(({ basis }) => basis === "snapshot")?.figure;
 
   const frame = useMemo(() => {
-    const read = {
-      columns: [],
-      effective_watermarks: Object.fromEntries(reads.map((s) => [s, ""])),
-    };
     const grouping = params.find(({ type }) => type === "dimensions");
+    const fixed = fixed_dimensions?.length
+      ? fixed_dimensions
+      : !grouping && observed?.row_where
+        ? Object.keys(observed.row_where).map(
+            (key) =>
+              dimensions.find((d) => d.key === key) ?? {
+                key,
+                title: key,
+                scalar: "string" as const,
+              },
+          )
+        : [];
+    const fixedKeys = new Set(fixed.map(({ key }) => key));
+    const selectable = grouping
+      ? dimensions.filter(({ groupable, key }) => groupable && !fixedKeys.has(key))
+      : [];
+    const allDims = [...fixed, ...selectable];
+    const allowedKeys = new Set(allDims.map(({ key }) => key));
+    const groups = card
+      ? cardGroups(card).filter(
+          ({ row }) =>
+            row.every(({ column }) => allowedKeys.has(column)) &&
+            fixed.every(({ key }) => row.some(({ column }) => column === key)),
+        )
+      : [];
+    const defaultGrouping = Array.isArray(grouping?.default)
+      ? grouping.default
+          .map(String)
+          .filter((key) => !fixedKeys.has(key) && selectable.some((d) => d.key === key))
+      : [];
     return {
       params,
       measures: reading.measures,
-      dimensions: cardContext(read, sources).dimensions.filter(({ groupable }) => groupable),
-      groups: card ? cardGroups(card) : [],
-      grouping: Array.isArray(grouping?.default) ? grouping.default.map(String) : [],
+      dimensions: allDims,
+      selectable,
+      fixed: fixed.map(({ key }) => key),
+      groups,
+      grouping: defaultGrouping,
     };
-  }, [card, params, reading, reads, sources]);
+  }, [card, params, reading, dimensions, fixed_dimensions, observed]);
   const checks = drafts.map((draft) => readCheck(draft, frame));
   const first = checks[0]?.ok ? checks[0].check : undefined;
   const leaning = lead.length > 0 || preview.data?.ok === false;
@@ -468,7 +491,10 @@ function CertifyForm({
                 paramText(bound?.[name]?.value ?? usual),
               ]),
             ),
-            row: Object.keys(observed?.row_where ?? {}).map((column) => ({ column, value: "" })),
+            row: (frame.fixed.length > 0
+              ? frame.fixed
+              : Object.keys(observed?.row_where ?? {})
+            ).map((column) => ({ column, value: "" })),
             value: "",
           }}
           drafts={drafts}

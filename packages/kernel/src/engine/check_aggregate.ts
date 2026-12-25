@@ -8,6 +8,7 @@ import {
   at,
   checkBinding,
   checkExpr,
+  checkSumOrAverage,
   checkPredicate,
   cohortLayer,
   columnUnit,
@@ -33,6 +34,7 @@ import {
   additivity,
   exprNullable,
   hasNonNullPeriod,
+  nonNullPeriod,
   inferQuantity,
   measureStock,
   settleQuantity,
@@ -221,11 +223,12 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   }
   const guard: KGuard | undefined = k > 0 ? { key, k } : undefined;
   const planner = suppressionPlanner(node.id, guard && belowK(guard, []));
+  const grouping: GroupingProof = { fixed: node.group_by, dynamic, required: new Set() };
   const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(out, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
-    const value = checkMeasure(ctx, fail, rows, groupBy, name, m, local);
+    const value = checkMeasure(ctx, fail, rows, grouping, name, m, local);
     absorb(use, local);
     for (const part of measureLeaves(m)) {
       answersOnly(`指标「${name}」的条件`, part.where ? exprColumns(part.where) : []);
@@ -244,6 +247,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     input_types: [],
     scan: { ...read.plan, clock_relative: clocked },
     ...(guard && { suppression: { flags: planner.flags, measures: masks } }),
+    ...(grouping.required.size && { required_dimensions: [...grouping.required] }),
     type: {
       columns: out,
       clocked,
@@ -261,18 +265,24 @@ interface MeasureValue extends Pick<ColumnType, "scalar" | "value_unit"> {
   source?: ColumnType;
 }
 
+interface GroupingProof {
+  fixed: string[];
+  dynamic: string[];
+  required: Set<string>;
+}
+
 function checkMeasure(
   ctx: Ctx,
   fail: Fail,
   input: RowScope,
-  groupBy: string[],
+  grouping: GroupingProof,
   name: string,
   m: MeasureSpec,
   use: ExprUse,
 ): MeasureValue {
   if (m.op === "safe_ratio") {
-    const num = checkMeasure(ctx, fail, input, groupBy, `${name}.numerator`, m.numerator, use);
-    const den = checkMeasure(ctx, fail, input, groupBy, `${name}.denominator`, m.denominator, use);
+    const num = checkMeasure(ctx, fail, input, grouping, `${name}.numerator`, m.numerator, use);
+    const den = checkMeasure(ctx, fail, input, grouping, `${name}.denominator`, m.denominator, use);
     if (num.scalar !== "number" || den.scalar !== "number")
       fail(
         "TYPE_MISMATCH",
@@ -306,14 +316,7 @@ function checkMeasure(
     );
   if (col && ["sum", "avg", "quantile", "corr"].includes(m.op) && col.scalar !== "number")
     fail("TYPE_MISMATCH", `指标「${name}」需要数值字段，「${m.column}」不是数值`);
-  if (col?.quantity === "rate" && (m.op === "sum" || m.op === "avg"))
-    fail("ADDITIVITY_VIOLATION", `比率字段「${m.column}」不可直接求和或平均`);
-  if (col?.quantity === "ordinal" && (m.op === "sum" || m.op === "avg"))
-    fail(
-      "ADDITIVITY_VIOLATION",
-      `序数评分字段「${m.column}」不可求和或求算术平均`,
-      "请向用户说明序数评分（如 Likert 1–5 分）不宜求算术平均的原因，并直接改用高分认同度（如 >= 4 占比的 safe_ratio/条件计数）、分位数分布，或直接调用工作区已认证的调研认同率口径继续完成查询",
-    );
+  if (m.op === "sum" || m.op === "avg") checkSumOrAverage(fail, m.column, col?.quantity);
   if (col?.quantity === "stock" && m.op === "sum") {
     const stock = col.stock ?? UNSUMMABLE_STOCK;
     if (stock.kind === "unsummable")
@@ -322,12 +325,19 @@ function checkMeasure(
         `存量字段「${m.column}」经关联扩行、合并、窗口或未证明粒度的加工后可能重复计数，禁止直接求和`,
         "请先按实体去重，或在扩行前完成存量汇总",
       );
-    else if (stock.kind === "per_period" && !hasNonNullPeriod(groupBy, stock.period, input.columns))
-      fail(
-        "ADDITIVITY_VIOLATION",
-        `存量字段「${m.column}」跨多个快照期直接求和会重复计数`,
-        `请按对应时间列分组，或先按实体去重到单期`,
-      );
+    else if (
+      stock.kind === "per_period" &&
+      !hasNonNullPeriod(grouping.fixed, stock.period, input.columns)
+    ) {
+      const period = nonNullPeriod(grouping.dynamic, stock.period, input.columns);
+      if (period) grouping.required.add(period);
+      else
+        fail(
+          "ADDITIVITY_VIOLATION",
+          `存量字段「${m.column}」跨多个快照期直接求和会重复计数`,
+          "请按对应时间列分组，或先按实体去重到单期",
+        );
+    }
   }
   const scalar = m.op === "min" || m.op === "max" ? (col?.scalar ?? "number") : "number";
   const source = measureValueColumn(m) ? col : undefined;
@@ -450,11 +460,12 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
         ? { kind: "all_hidden", flags: hiddenRows }
         : undefined,
   );
+  const grouping: GroupingProof = { fixed: node.group_by, dynamic, required: new Set() };
   const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
-    const value = checkMeasure(ctx, fail, input, groupBy, name, m, local);
+    const value = checkMeasure(ctx, fail, input, grouping, name, m, local);
     absorb(use, local);
     const support = guard && measureGuard(m, guard, deps, false);
     for (const c of support ? missingGuardColumns(support, input.columns) : [])
@@ -515,7 +526,14 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
           ...(exposed && guard && { min_support: guard }),
         }
       : undefined;
-  return { node: resolvedNode, input_types: [input], cross_clock: crossClock, suppression, type };
+  return {
+    node: resolvedNode,
+    input_types: [input],
+    cross_clock: crossClock,
+    suppression,
+    ...(grouping.required.size && { required_dimensions: [...grouping.required] }),
+    type,
+  };
 }
 
 /**

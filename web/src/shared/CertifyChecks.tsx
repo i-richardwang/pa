@@ -39,6 +39,10 @@ const CUSTOM = "custom";
 const sameRow = (a: Row, b: Row) => JSON.stringify(a) === JSON.stringify(b);
 
 interface ChecksFrame extends CheckFrame {
+  /** Extra groupable dimensions the metric allows adding beyond its fixed axes. */
+  selectable: readonly Pick<CheckFrame["dimensions"][number], "key" | "title">[];
+  /** Keys required to identify a row, even without optional groups. */
+  fixed: readonly string[];
   /** The groups of the card at hand, offered as they stand there. */
   groups: readonly Group[];
   /** The columns the metric is grouped by unless told otherwise. */
@@ -116,7 +120,8 @@ function Check({
   onRemove: () => void;
 }): ReactElement {
   const fieldId = useId();
-  const { measures, dimensions, groups, grouping, params } = frame;
+  const { measures, dimensions, selectable, fixed, groups, grouping, params } = frame;
+  const fixedSet = new Set(fixed);
   const options = measures.map((measure) => {
     const unit = unitLabel(measure);
     return { value: measure.key, label: unit ? `${measure.title}（${unit}）` : measure.title };
@@ -134,11 +139,15 @@ function Check({
     !(typeof unit === "object" && unit.scale);
   const patch = (changed: Partial<CheckDraft>) => onChange({ ...draft, ...changed });
   const titleOf = (column: string) => dimensions.find(({ key }) => key === column)?.title ?? column;
-  const free = dimensions.filter(({ key }) => !draft.row.some(({ column }) => column === key));
+  const free = selectable.filter(({ key }) => !draft.row.some(({ column }) => column === key));
   const picked = groups.findIndex(({ row }) => sameRow(row, draft.row));
-  const written = grouping.length > 0 ? grouping : dimensions.slice(0, 1).map(({ key }) => key);
+  const written = fixed.length
+    ? [...fixed, ...grouping]
+    : grouping.length > 0
+      ? grouping
+      : selectable.slice(0, 1).map(({ key }) => key);
   const whom = [
-    { value: OVERALL, label: "整体" },
+    ...(fixed.length === 0 ? [{ value: OVERALL, label: "整体" }] : []),
     ...groups.map(({ label }, at) => ({ value: String(at), label })),
     ...(written.length > 0 ? [{ value: CUSTOM, label: "自己填写分组" }] : []),
   ];
@@ -301,16 +310,20 @@ function Check({
                   value={groupText(value)}
                 />
               </Field>
-              <Button
-                aria-label={`不按${titleOf(column)}分组`}
-                className="shrink-0 text-secondary"
-                onClick={() => patch({ row: draft.row.filter((group) => group.column !== column) })}
-                size="icon-xs"
-                type="button"
-                variant="tertiary"
-              >
-                <XIcon aria-hidden="true" className="size-3" />
-              </Button>
+              {!fixedSet.has(column) ? (
+                <Button
+                  aria-label={`不按${titleOf(column)}分组`}
+                  className="shrink-0 text-secondary"
+                  onClick={() =>
+                    patch({ row: draft.row.filter((group) => group.column !== column) })
+                  }
+                  size="icon-xs"
+                  type="button"
+                  variant="tertiary"
+                >
+                  <XIcon aria-hidden="true" className="size-3" />
+                </Button>
+              ) : null}
             </div>
           ))}
           {free.length > 0 ? (

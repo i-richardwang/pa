@@ -1,4 +1,3 @@
-import { isValidIsoDate } from "../protocol/schema_primitives.ts";
 // Scopes, column lookup and expression typing shared by every graph-node checker.
 
 import {
@@ -15,8 +14,13 @@ import {
   type Expr,
   type ExprType,
 } from "./ir.ts";
-import type { ParamDef, ValueUnit } from "../protocol/schema_primitives.ts";
-import { sameValueUnit } from "../protocol/format.ts";
+import {
+  isValidIsoDate,
+  type ParamDef,
+  sameValueUnit,
+  type ValueUnit,
+} from "../protocol/schema_primitives.ts";
+import { additionalGroups } from "./grouping.ts";
 import { isTimeParam } from "./linker.ts";
 import {
   classifyTimeExpr,
@@ -33,6 +37,7 @@ import {
   diagnostic,
   own,
   type DiagnosticCode,
+  type DiagnosticDisposition,
   type KernelDiagnostic,
   type QuantityKind,
   type ScalarType,
@@ -65,14 +70,29 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   ORG_ATTRIBUTION_AMBIGUOUS: "请在 join 上声明 org_attribution（left / right / explicit）",
   SENSITIVITY_UNAUTHORIZED:
     "当前查看者缺少所需敏感域授权；请停止该受限部分查询并提示用户核对权限（若用户同句明确询问了其他已授权子项，可仅返回已授权子项）",
-  ADDITIVITY_VIOLATION:
-    "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算；序数评分请说明量纲原因并直接改用高分认同度/分位数或已认证调研口径继续完成查询",
+  ADDITIVITY_VIOLATION: "请在同一统计口径内修正计算。存量按期处理，比率用分子分母重算。",
   K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
 };
 export const CONDITIONAL_HINT =
   "请改用 filter、group_by 或 aggregate 的 measure.where 表达条件汇总，以便内核精确校验子群基数";
 
-export type Fail = (code: DiagnosticCode, message: string, hint?: string) => void;
+export type Fail = (
+  code: DiagnosticCode,
+  message: string,
+  hint?: string,
+  disposition?: DiagnosticDisposition,
+) => void;
+
+export function checkSumOrAverage(fail: Fail, name: string, quantity?: QuantityKind) {
+  if (quantity === "rate") fail("ADDITIVITY_VIOLATION", `比率字段「${name}」不可直接求和或平均`);
+  if (quantity === "ordinal")
+    fail(
+      "ADDITIVITY_VIOLATION",
+      `序数评分字段「${name}」不可求和或求算术平均`,
+      "该字段只声明了顺序，等级间距未定义。请说明限制，并向用户确认是否改看评分分布或其他明确的指标。",
+      "ask_user",
+    );
+}
 
 // A constant can take its context's unit. A column without a declaration cannot.
 type ExprUnit = ValueUnit | "constant" | "needs_declaration" | undefined;
@@ -224,6 +244,7 @@ export interface Ctx extends CheckInput {
   diags: KernelDiagnostic[];
   defs: Map<string, ParamDef>;
   resolvedParams: Record<string, unknown>;
+  fixed?: ReadonlySet<string>;
   timeEnds: Record<string, string>;
   timeStarts: Record<string, string>;
   points: ClockPoint[];
@@ -253,12 +274,17 @@ export function resolveDimensionParam(
     );
     return [];
   }
-  return (own(ctx.resolvedParams, paramName) as string[] | undefined) ?? [];
+  return additionalGroups(
+    (own(ctx.resolvedParams, paramName) as string[] | undefined) ?? [],
+    ctx.fixed,
+  );
 }
 
 export function at(ctx: Ctx, nodeId: string): Fail {
-  return (code, message, hint) => {
-    ctx.diags.push(diagnostic(code, nodeId, message, hint ?? HINT[code] ?? "请按提示修正分析图"));
+  return (code, message, hint, disposition) => {
+    ctx.diags.push(
+      diagnostic(code, nodeId, message, hint ?? HINT[code] ?? "请按提示修正分析图", disposition),
+    );
   };
 }
 
@@ -409,7 +435,7 @@ function checkClosedDomain(
     );
 }
 
-export const sameOrder = (a: string[] | undefined, b: string[] | undefined) =>
+export const sameOrder = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /**

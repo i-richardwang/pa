@@ -1,8 +1,9 @@
-import { cardCalls, type CrystalBoxPayload } from "./card.ts";
+import { cardCalls, type CrystalBoxPayload, type CrystalDimensionOption } from "./card.ts";
 import { argumentLabels, argumentText } from "./reading.ts";
 import { clockSummary } from "./period.ts";
 import { own, type OutputColumn } from "./types.ts";
 import { describeFilter } from "./view_filter.ts";
+import { filterFieldTitle, measureName } from "./format.ts";
 
 export function queryOrderSummary(
   { sort, limit }: Pick<CrystalBoxPayload["view_spec"], "sort" | "limit">,
@@ -28,22 +29,28 @@ export function scopeLabel(card: CrystalBoxPayload) {
     .join(" ∩ ");
 }
 
-export function resultFilters(payload: CrystalBoxPayload, fallbackTitle?: (key: string) => string) {
+export function resultFilters(
+  payload: CrystalBoxPayload,
+  dimensions: readonly CrystalDimensionOption[] | undefined = payload.controls?.dimensions,
+) {
   const { run_facts, view_spec, columns } = payload;
   const entries = run_facts.view_filters.length
     ? run_facts.view_filters
     : (view_spec.filters ?? []).map((filter) => ({
         filter,
-        title:
-          fallbackTitle?.(filter.column) ??
-          columns.find((c) => c.key === filter.column)?.title ??
-          filter.column,
+        title: undefined,
+        value_unit: undefined,
       }));
-  return entries.map(({ filter, title }) => ({
-    filter,
-    title,
-    label: describeFilter(filter, title),
-  }));
+  return entries.map(({ filter, title, value_unit }) => {
+    const option =
+      dimensions?.find((d) => d.key === filter.column) ??
+      columns.find((c) => c.role === "dimension" && c.key === filter.column);
+    const field = {
+      title: title ?? option?.title ?? filter.column,
+      value_unit: value_unit ?? option?.value_unit,
+    };
+    return { filter, title: field.title, label: describeFilter(filter, filterFieldTitle(field)) };
+  });
 }
 
 /** One entry per argument of a call, even if the call yields several measures. */
@@ -80,7 +87,7 @@ export function resultContext(payload: CrystalBoxPayload, { measure }: { measure
   };
 }
 
-type Column = Pick<OutputColumn, "key" | "title" | "role">;
+type Column = Pick<OutputColumn, "key" | "title" | "role" | "value_unit">;
 
 function localLabels(payload: CrystalBoxPayload, column: Column) {
   const use = own(payload.reading.uses, column.key);
@@ -107,21 +114,5 @@ export function contextualTitle(
   ].filter(Boolean);
   if ((includeClock || labels.length) && !payload.columns.some((c) => c.role === "clock"))
     labels.unshift(clock);
-  return labels.length ? `${column.title}（${labels.join(" · ")}）` : column.title;
-}
-
-/** Only visible nulls count. A suppressed cell or an absent row tells us nothing about its value. */
-export function emptyMeasureNotes(payload: CrystalBoxPayload) {
-  if (!payload.rows.length) return [];
-  return payload.columns.flatMap((column) => {
-    if (column.role !== "measure") return [];
-    const empty = payload.rows.every((row) => {
-      const cell = own(row, column.key);
-      return cell && !cell.suppressed && cell.value === null;
-    });
-    if (!empty) return [];
-    const args = localLabels(payload, column);
-    const note = args.length ? `（${args.join("、")}）` : "";
-    return [`本次结果中，「${column.title}${note}」一列为空。`];
-  });
+  return labels.length ? `${measureName(column)}（${labels.join(" · ")}）` : column.title;
 }

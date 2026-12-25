@@ -12,6 +12,8 @@ import type { OutputColumn, KernelDiagnostic } from "../protocol/types.ts";
 export interface ColumnOrigin {
   node: string;
   column: string;
+  /** Original fields when a partition moves a predicate downstream of the read. */
+  fields?: { node: string; column: string }[];
 }
 
 /**
@@ -69,6 +71,8 @@ export interface NodeCheck {
   union_flags?: UnionFlag[];
   /** Window output column -> the flag computed beside it. */
   window_flags?: Record<string, WindowFlag>;
+  /** Keys from `node`'s dynamic grouping parameter that its additivity proof relied on. */
+  required_dimensions?: string[];
   input_types: RelationType[];
 }
 
@@ -93,6 +97,10 @@ interface TypedGraph {
   /** Values bound so far; in a definition a parameter without a default has none. */
   params: Record<string, unknown>;
   param_defs: ParamDef[];
+  /** Keys already supplied by the metric when a caller asks for additional groups. */
+  fixed_dimensions: ReadonlySet<string>;
+  /** Keys the caller had to supply through a dimensions parameter for additivity proofs. */
+  required_dimensions: ReadonlySet<string>;
   output_columns: OutputColumn[];
 }
 

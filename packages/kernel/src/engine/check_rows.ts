@@ -5,6 +5,7 @@ import {
   absorb,
   at,
   checkExpr,
+  checkSumOrAverage,
   checkPredicate,
   coalesceRefs,
   columnUnit,
@@ -313,14 +314,7 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
     const summed = w.fn === "sum" || w.fn === "avg";
     if (summed && src && src.scalar !== "number")
       fail("TYPE_MISMATCH", `窗口函数「${w.fn}」需要数值字段，「${w.column}」不是数值`);
-    if (summed && src?.quantity === "rate")
-      fail("ADDITIVITY_VIOLATION", `比率字段「${w.column}」不可直接求和或平均`);
-    if (summed && src?.quantity === "ordinal")
-      fail(
-        "ADDITIVITY_VIOLATION",
-        `序数评分字段「${w.column}」不可在窗口内求和或求算术平均`,
-        "请向用户说明序数评分不宜求算术平均的原因，并直接改用高分认同度（条件计数/safe_ratio）、分位数分布或已认证调研口径继续完成查询",
-      );
+    if (summed && w.column) checkSumOrAverage(fail, w.column, src?.quantity);
     const inferred = windowAdditivity(w, src, node, input);
     if (!inferred)
       fail("ADDITIVITY_VIOLATION", `存量字段「${w.column}」在窗口内跨多个快照期累加会重复计数`);

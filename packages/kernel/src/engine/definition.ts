@@ -28,6 +28,7 @@ import type { ViewMetricRef } from "../protocol/view_spec.ts";
 import { entityKey, type SourceSpec } from "./catalog.ts";
 import type { CheckedGraph, CheckedNode, DefinedGraph } from "./check_context.ts";
 import { digestNodes, fingerprint, rawUnit, sourceFingerprint } from "./digest.ts";
+import { additionalGroups } from "./grouping.ts";
 import { formatTimeBinding } from "./expr_parser.ts";
 import { formatCallArg } from "./hybrid.ts";
 import {
@@ -66,27 +67,36 @@ type Graph = DefinedGraph | CheckedGraph;
 
 /** The argument values of the root metric or one of its calls, under the same bindings. */
 export function boundArguments(
-  { unit, params }: Graph,
+  { unit, params, required_dimensions }: Graph,
   callee?: CalledUnit,
 ): MetricUse["bound_args"] {
   const bound = (callee ?? unit).params.map(
     ({ name, title, type, default: preset }): [string, BoundArg] => {
       const label = { title, type };
-      if (!callee)
+      if (!callee) {
+        const value = own(params, name);
+        const required =
+          type === "dimensions" && Array.isArray(value)
+            ? value.filter((key) => required_dimensions.has(key))
+            : [];
         return [
           name,
           {
             ...label,
-            value: own(params, name),
+            value,
+            ...(required.length && { required }),
             ...(preset != null && type !== "dimensions" && { has_default: true as const }),
           },
         ];
+      }
       const arg = own(callee.args, name);
       if (!arg) return [name, { ...label, value: preset ?? null }];
       const param =
         arg.kind === "param" ? arg.name : arg.kind === "param_ref" ? arg.param : undefined;
       if (!param) return [name, { ...label, value: formatCallArg(arg) }];
-      const value = own(params, param);
+      const raw = own(params, param);
+      const value =
+        type === "dimensions" && Array.isArray(raw) ? additionalGroups(raw, callee.fixed) : raw;
       return [name, { ...label, ...(value !== undefined && { value }), param }];
     },
   );
@@ -129,7 +139,7 @@ class Shared {
   constructor(readonly g: Graph) {
     this.byId = new Map(g.nodes.map((c) => [c.node.id, c]));
     this.digests = digestNodes(
-      g.nodes.map(({ linked: node, alias_of }) => ({ node, alias_of })),
+      g.nodes.map(({ linked: node, alias_of, origin }) => ({ node, alias_of, origin })),
       g.catalog,
     );
   }

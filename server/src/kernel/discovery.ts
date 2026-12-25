@@ -78,6 +78,7 @@ export function visibleSources(ctx: Pick<RequestContext, "pkg" | "analysisFor" |
             ...(c.display_order !== undefined && { display_order: c.display_order }),
             ...(c.description && { description: c.description }),
             ...(c.quantity && { quantity: c.quantity }),
+            ...(c.value_unit && { value_unit: c.value_unit }),
             ...(c.ordered_values && { ordered_values: c.ordered_values }),
             ...(c.identity && { identity: c.identity.class }),
           })),

@@ -25,13 +25,18 @@ import {
   type ViewSpec,
   withRatioParts,
 } from "@pa/kernel";
-import { activeGroupBy, cardContext, pinnedDimensions, sameValueUnit } from "@pa/kernel/protocol";
+import {
+  activeGroupBy,
+  explainableMeasures,
+  intrinsicDimensions,
+  pinnedDimensions,
+  sameValueUnit,
+} from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import { type CardAccess, explained, measuresOf, type OpenCard } from "./card_access.ts";
-import { visibleSources } from "./discovery.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
 import { unnamedRecipe } from "./metric_definition.ts";
@@ -85,11 +90,6 @@ function sideOf({ run, ctx, composed: card }: OpenCard, measure: string): Side {
   if (!source) throw new Error(`No metric of run ${run.run_id} yields ${measure}`);
   const { filters, org_scope } = run.view_spec;
   const { ref, unit: metric } = source;
-  if (!metric.params.some((p) => p.type === "dimensions"))
-    refuse(
-      `「${metric.title}」的分组固定在指标定义里，没有可供拆解的维度`,
-      "请改用可以选择分组维度的指标",
-    );
   const of = (unit: AnalysisUnit): ViewSpec => ({
     id: newViewId(),
     title: metric.title,
@@ -262,25 +262,49 @@ export class AttributionService {
   private measured(base: CrystalBoxPayload, reference?: CrystalBoxPayload, asked?: string) {
     const all = measuresOf(base);
     const opposite = reference && new Map(measuresOf(reference).map((c) => [c.key, c]));
-    const measures = opposite
+    const paired = opposite
       ? all.filter((c) => {
           const peer = opposite.get(c.key);
           return peer && sameValueUnit(c.value_unit, peer.value_unit);
         })
       : all;
-    if (!measures.length)
+    if (!paired.length)
       refuse(
         all.length ? "对比两侧没有同名的数值指标列，无法归因" : "这张卡片没有数值指标列，无法归因",
         "请对展示同一指标的卡片归因",
       );
+    const eligibleKeys = new Set(explainableMeasures(base).map((c) => c.key));
+    const refKeys = reference && new Set(explainableMeasures(reference).map((c) => c.key));
+    const measures = paired.filter(
+      (c) => eligibleKeys.has(c.key) && (!refKeys || refKeys.has(c.key)),
+    );
     if (!asked && measures.length > 1)
       refuse(
         `卡片有多个指标列，请用 measure 指定一个：${named(measures)}`,
         "归因一次只拆解一个指标",
       );
     const measure = asked ? measures.find((c) => c.key === asked) : measures[0];
-    if (!measure) refuse(`卡片没有可归因的指标列「${asked}」`, `可选指标列：${named(measures)}`);
-    return { measure, measures };
+    if (measure) return { measure, measures };
+    const target = asked ? paired.find((c) => c.key === asked) : paired[0];
+    if (!target) refuse(`卡片没有可归因的指标列「${asked}」`, `可选指标列：${named(measures)}`);
+    for (const side of [base, reference]) {
+      if (!side) continue;
+      const fixed = intrinsicDimensions(side, target.key);
+      if (!fixed)
+        refuse(
+          `「${target.title}」的分组固定在指标定义里，没有可供拆解的维度`,
+          "请改用可以选择分组维度的指标",
+        );
+      const pinned = pinnedDimensions(side.view_spec);
+      const missing = fixed.filter((c) => !pinned.has(c.key));
+      if (missing.length)
+        refuse(
+          `「${target.title}」按${missing.map((c) => c.title).join("、")}分别计算，不是单一总量`,
+          "请先用筛选将每个分组限定为单个取值，再做归因拆解",
+        );
+      if (!side.rows.length) refuse("待拆解的结果为空，无法归因", "请调整筛选条件后重新查询");
+    }
+    refuse(`「${target.title}」没有可供拆解的维度`, "请选择有可用分组维度的指标或调整筛选条件");
   }
 
   /** The dimensions to break the total down by, and those the default cap leaves out. */
@@ -294,8 +318,8 @@ export class AttributionService {
     if (reference) for (const key of pinnedDimensions(reference.run.view_spec)) pinned.add(key);
     const shown = activeGroupBy(base.payload);
     const place = (key: string) => (shown.includes(key) ? shown.indexOf(key) : shown.length);
-    const candidates = cardContext(total, visibleSources(base.live))
-      .dimensions.filter((d) => d.groupable && !pinned.has(d.key))
+    const candidates = (total.controls?.dimensions ?? [])
+      .filter((d) => d.groupable && !pinned.has(d.key))
       .map(({ key, title }) => ({ key, title }))
       .toSorted((a, b) => place(a.key) - place(b.key));
     if (!candidates.length)
@@ -364,6 +388,11 @@ class Attributor {
   /** The whole a side's dimensions are parts of. */
   async total(side: Side): Promise<Total> {
     const { card, evidence } = await this.run(side, null);
+    if (evidence.rows.length > 1)
+      refuse(
+        `待拆解的目标返回了 ${evidence.rows.length} 行，不是单一总量，无法归因`,
+        "请先筛选出单一总量后再做归因拆解",
+      );
     const total = attributionTotal(evidence, side.columns);
     if (!total)
       refuse(

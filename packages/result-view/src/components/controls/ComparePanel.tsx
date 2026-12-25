@@ -60,7 +60,7 @@ export function ComparePanel({ payload, host, edit, close }: PanelProps) {
       {option("无对比", !kind, () => pick(null))}
       {option("同比", kind === "yoy", () => pick("yoy"))}
       {option("环比", kind === "mom", () => pick("mom"))}
-      {(host.dimensions?.length ?? 0) > 0 && (
+      {((host.dimensions ?? payload.controls?.dimensions)?.length ?? 0) > 0 && (
         <button
           type="button"
           aria-pressed={kind === "peer"}

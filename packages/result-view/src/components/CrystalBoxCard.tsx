@@ -4,7 +4,7 @@ import {
   comparisonGaps,
   currentColumns,
   type CrystalBoxPayload,
-  explainable,
+  explainableMeasures,
 } from "@pa/kernel/protocol";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
@@ -120,7 +120,8 @@ export function CrystalBoxCard({
   const toggleFullscreen = hosted ? hosted.toggle : () => setOverlay(!overlay);
   const isTile = variant === "tile" && !fullscreen;
   const fill = isTile || fullscreen;
-  const { compareBaseline, explain, dimensions = [] } = host;
+  const { compareBaseline, explain } = host;
+  const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
   const baseline = useRunPanel<BaselineComparison>(
     payload.run_id,
     "官方指标暂时算不出来，请重试。",
@@ -129,10 +130,11 @@ export function CrystalBoxCard({
     compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
   const attribution = useRunPanel<AttributionPayload>(payload.run_id, "无法完成归因拆解。");
   const readable = showsFigure(payload);
-  const explains = readable && explain && explainable(payload, { dimensions });
-  const numbers = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
-  /** The measure being read, or the first one: an attribution breaks down one at a time. */
-  const measure = (numbers.find((c) => c.key === stage.presentation.focus) ?? numbers[0])?.key;
+  const targets = explainableMeasures(payload, { dimensions });
+  /** The measure being read, or the first explainable one: an attribution breaks down one at a time. */
+  const focus = stage.presentation.focus;
+  const measure = focus !== undefined ? targets.find((c) => c.key === focus)?.key : targets[0]?.key;
+  const explains = readable && explain && measure !== undefined;
 
   useModalSurface(overlay, root);
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));

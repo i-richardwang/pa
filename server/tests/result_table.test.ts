@@ -418,12 +418,27 @@ test("每人金额以基本单位导出，差值同单位，变化率仍为比�
   });
 });
 
-test("模型只说明实际返回的空列，不推断隐藏值和零值", () => {
+test("明细金额的筛选条件与汇总金额的展示倍率相互独立", () => {
+  const amount: OutputColumn = {
+    ...measure("amount_sum", "金额合计"),
+    value_unit: { symbol: "元", scale: "万" },
+  };
+  const result = card([amount], [{ amount_sum: 180000 }]);
+  const filter = { column: "amount", op: "gte", value: 100000 } as const;
+  result.view_spec.filters = [filter];
+  result.run_facts.view_filters = [{ filter, title: "金额", value_unit: { symbol: "元" } }];
+  const agent = formatQueryForAgent(result);
+  assert.deepEqual(agent.run_facts.view_filters, result.run_facts.view_filters);
+  assert.match(agent.columns[0]!.title, /明细 · 金额（元）≥100000/);
+  assert.match(lines(result)[0]!, /明细 · 金额（元）≥100000/);
+});
+
+test("模型从结构化单元格区分空值、零值和隐藏值", () => {
   const row = card(
     [measure("missing", "未命中"), measure("zero", "实为零"), measure("guarded", "受保护")],
     [{ missing: null, zero: 0, guarded: "hidden" }],
   );
-  assert.deepEqual(formatQueryForAgent(row).empty_measure_notes, [
-    "本次结果中，「未命中」一列为空。",
-  ]);
+  const read = formatQueryForAgent(row);
+  assert.deepEqual(read.rows, [{ missing: null, zero: 0, guarded: "<suppressed>" }]);
+  assert.equal("empty_measure_notes" in read, false);
 });

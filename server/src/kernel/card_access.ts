@@ -325,8 +325,6 @@ export class CardAccess {
         cards.set(cardId, card);
         return card;
       },
-      /** The sources the caller reads, which decide what a card admits next. */
-      sources: () => visibleSources(live),
       metricAt: (id: string, version: string) => usableMetric(live, id, version),
     };
   }

@@ -25,6 +25,7 @@ steps:
       - param(group_by)
     measures:
       q12_favorability:
+        value_unit: percent
         op: safe_ratio
         title: Q12 学习与成长认同度
         numerator:

@@ -231,3 +231,35 @@ test("every derived metric of a view keeps its own difference from its own paren
       ],
     );
   }));
+
+test("inspectMetric reports fixed_dimensions for fixed and intrinsic-axis metrics, and omits them otherwise", () =>
+  withKernel(async ({ service }) => {
+    const fixed = await service.metrics.inspectMetric(admin, HEADCOUNT_UNIT.id);
+    assert.deepEqual(
+      fixed.fixed_dimensions?.map((d) => d.key),
+      ["org_name"],
+    );
+
+    const selectable = await defined(service, admin, {
+      title: "可选分组人数",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      steps: [HEADCOUNT_UNIT.steps[0], { ...HEADCOUNT_UNIT.steps[1], by: ["param(group_by)"] }],
+    });
+    assert.equal(
+      (await service.metrics.inspectMetric(admin, selectable)).fixed_dimensions,
+      undefined,
+    );
+
+    const intrinsic = await defined(service, admin, {
+      title: "固有轴加可选分组",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { ...HEADCOUNT_UNIT.steps[1], by: ["param(group_by)", "org_name"] },
+      ],
+    });
+    assert.deepEqual(
+      (await service.metrics.inspectMetric(admin, intrinsic)).fixed_dimensions?.map((d) => d.key),
+      ["org_name"],
+    );
+  }));

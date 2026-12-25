@@ -116,11 +116,13 @@ const viewSliceArgs = {
   group_by: z
     .union([viewFields.group_by.unwrap(), z.string()])
     .optional()
-    .describe("统一分组维度，空数组表示整体"),
+    .describe("追加分组维度，重设时须包含原表的 required_group_by"),
   filters: z
     .union([viewFields.filters.unwrap(), z.string()])
     .optional()
-    .describe("视图切片，比较用 value，in/not_in 用 values，is_null/is_not_null 无需值"),
+    .describe(
+      "视图切片，数值条件按汇总前的源字段基本单位输入（百分比用小数），比较用 value，in/not_in 用 values，is_null/is_not_null 无需值",
+    ),
 };
 /** A figure whoever certifies knows from elsewhere, as it reads there: 3.2% is 0.032 to 3 decimals. */
 const certificationCheckInput = z.strictObject({

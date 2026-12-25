@@ -1,6 +1,5 @@
 import {
   type CrystalBoxPayload,
-  emptyMeasureNotes,
   observationExclusions,
   periodText,
   TRUST_BADGE_LABEL,
@@ -253,15 +252,10 @@ export function ResultNotes({
       : payload.meta.suppressed_cell_count;
   const exclusions = observationExclusions(payload, measure, "current", "result");
   const reference = observationExclusions(payload, measure, "reference", "result");
-  const empty = emptyMeasureNotes(payload);
-  if (!suppressed && !exclusions.length && !reference.length && !starred.length && !empty.length)
-    return null;
+  if (!suppressed && !exclusions.length && !reference.length && !starred.length) return null;
   const note = "inline-flex items-center gap-1";
   return (
     <p className="m-0 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-secondary">
-      {empty.map((text) => (
-        <span key={text}>{text}</span>
-      ))}
       {suppressed > 0 && (
         <span className={note} data-governance="suppressed">
           <LockKeyhole className="size-3 shrink-0" />
