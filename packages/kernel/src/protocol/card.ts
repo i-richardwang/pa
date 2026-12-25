@@ -301,6 +301,8 @@ export const QueryComparisonSchema = z.strictObject({
   /** All differences named by the side labels are already visible in the paired columns. */
   labels_by_measure: z.literal(true).optional(),
   comparable: z.boolean(),
+  /** Set only when the two sides cannot be compared structurally (shape, dimensions, pairing, units, or failed reference). */
+  structurally_incompatible: z.literal(true).optional(),
   note: z.string().optional(),
   formula: z.literal("current - reference"),
   /** Left out when the reference could not run; `note` says why. */

@@ -59,7 +59,7 @@ type TileBase =
 interface PlannedTile {
   shown: BoardTileChange;
   tile: TileBase;
-  guard?: Guard;
+  guards?: readonly Guard[];
   /** The card behind a view to save. */
   card?: OpenCard;
 }
@@ -70,6 +70,7 @@ async function planTile(
   boards: KernelBoardService,
   { run_id, view_id, markdown, width, presentation }: z.output<typeof tile>,
   { preset, visibility }: Pick<BoardSummary, "preset" | "visibility">,
+  envelope: ExecutionEnvelope,
 ): Promise<PlannedTile> {
   const w = widths[width ?? (markdown ? "full" : "1/2")];
   if (markdown)
@@ -84,23 +85,24 @@ async function planTile(
     return {
       shown: { kind: "view", title: view.title, view_id, ...follows },
       tile: { kind: "artifact", artifact_id: view_id, size: { w, h: TILE_ROWS.standard } },
-      guard: kernel.views.artifactGuard(p, view),
+      guards: [kernel.views.artifactGuard(p, view)],
     };
   }
-  const { card, wording, draft, size } = await kernel.views.prepareTile(
+  const { card, wording, draft, targetPayload, guards, size } = await kernel.views.prepareTile(
     p,
     { run_id: run_id!, visibility, presentation },
     preset,
+    envelope,
   );
   return {
     shown: {
       kind: "view",
       title: wording.title,
       ...followsOf(draft, card.run.unit.status),
-      ...openingOf(draft, card),
+      ...openingOf(draft, card, targetPayload),
     },
     tile: { kind: "saved", wording, view: draft, size: { ...size, w } },
-    guard: kernel.views.runGuard(p, card.run),
+    guards,
     card,
   };
 }
@@ -120,7 +122,8 @@ export function boardWrite(
   const creates = action === "create";
   return {
     entry: { action: creates ? "board_create" : "board_update", target_id: board_id },
-    plan: async () => {
+    plan: async (envelope) => {
+      const budgeted = kernel.gate.budgeted(envelope);
       const board = creates ? undefined : await boards.get(p, board_id!);
       if (board && board.owner !== "self")
         throw kernelErrors.forbidden("只有看板所有者可以修改该看板");
@@ -133,7 +136,7 @@ export function boardWrite(
       };
       requireRoom((board?.tile_count ?? 0) + tiles.length);
       const planned: PlannedTile[] = [];
-      for (const t of tiles) planned.push(await planTile(kernel, p, boards, t, target));
+      for (const t of tiles) planned.push(await planTile(kernel, p, boards, t, target, budgeted));
       const { preset, visibility } = target;
       // A view runs again for each viewer; text does not, so whoever approves it answers for it.
       const unscoped = visibility === "shared" && (creates || tiles.some((t) => t.markdown));
@@ -146,7 +149,7 @@ export function boardWrite(
         },
         guards: [
           ...(board ? [boards.revisionGuard(p, board)] : []),
-          ...planned.flatMap((t) => t.guard ?? []),
+          ...planned.flatMap((t) => t.guards ?? []),
         ],
         wording: { title: target.title, ...(creates && description && { description }) },
         editable: creates ? ["title", "description"] : [],

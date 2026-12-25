@@ -411,6 +411,15 @@ export async function pickMeasure(scope: ParentNode, title: string) {
   await click(exact(await openMenu(scope, picker.getAttribute("aria-label")!), title));
 }
 
+/** Opens the multi-measure PlotEditor popup from the stage picker button. */
+export async function openPlotEditor(scope: ParentNode) {
+  const picker = scope.querySelector(PICKER);
+  if (!picker) throw new Error("plot editor trigger not found");
+  const label = picker.getAttribute("aria-label")!;
+  await click(picker);
+  return popup(label);
+}
+
 /** One of the presentations a result can be switched to. */
 export const presentation = (scope: ParentNode, name: string) =>
   labelled(labelled(scope, "视图切换"), name) as HTMLButtonElement;

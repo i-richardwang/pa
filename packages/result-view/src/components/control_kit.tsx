@@ -192,11 +192,13 @@ function CheckBox({ checked }: { checked: boolean }) {
 export function CheckRow({
   checked,
   disabled,
+  title,
   onToggle,
   children,
 }: {
   checked: boolean;
   disabled?: boolean;
+  title?: string;
   onToggle: () => void;
   children: ReactNode;
 }) {
@@ -205,6 +207,7 @@ export function CheckRow({
       type="button"
       aria-pressed={checked}
       disabled={disabled}
+      title={title}
       onClick={onToggle}
       className={`${menuItem} justify-start`}
     >

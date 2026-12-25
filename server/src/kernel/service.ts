@@ -55,6 +55,7 @@ export class KernelService {
       this.gate,
       this.work,
     );
+    const maxResultRows = options.maxResultRows ?? MAX_RESULT_ROWS;
     this.views = new ViewService(
       store,
       units,
@@ -63,6 +64,9 @@ export class KernelService {
       this.publications,
       this.audit,
       this.work,
+      instance,
+      this.gate,
+      maxResultRows,
     );
     this.queries = new QueryExecutionService(
       store,
@@ -76,7 +80,7 @@ export class KernelService {
       now,
       {
         runTtlMs: this.runTtlMs,
-        maxResultRows: options.maxResultRows ?? MAX_RESULT_ROWS,
+        maxResultRows,
       },
     );
     this.attributions = new AttributionService(

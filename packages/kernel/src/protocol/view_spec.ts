@@ -3,6 +3,24 @@ import { DomainSchema, IDENT_RE, OrderSpecSchema } from "./schema_primitives.ts"
 import { ClockSpecSchema } from "./clock.ts";
 import { type OrgScope, ScopedOrgScopeSchema } from "./org.ts";
 import { ViewFilterSchema } from "./view_filter.ts";
+import {
+  openingView,
+  PresentationInputSchema,
+  presentationMeasures,
+  samePresentation,
+  ViewPresentationSchema,
+  type PresentationInput,
+  type ViewPresentation,
+} from "./presentation.ts";
+export {
+  openingView,
+  PresentationInputSchema,
+  presentationMeasures,
+  samePresentation,
+  ViewPresentationSchema,
+  type PresentationInput,
+  type ViewPresentation,
+};
 const ident = z.string().regex(IDENT_RE);
 export const ViewMetricRefSchema = z.strictObject({
   unit_id: ident,
@@ -30,19 +48,6 @@ export function projectedMeasures<T extends { key: string }>(
   return measures === "primary" && primary ? outputs.filter(({ key }) => key === primary) : outputs;
 }
 
-/**
- * How a view asks to be shown; what it leaves out, the result decides. Display hints are advisory:
- * one this build does not know is dropped, never rejected.
- */
-export const ViewPresentationSchema = z.object({
-  default_view: z.enum(["auto", "chart", "table", "kpi"]).optional(),
-  /** Key of the one output measure a drawing is about; left out, it is about all of them. */
-  measure: ident.optional(),
-});
-export type ViewPresentation = z.infer<typeof ViewPresentationSchema>;
-/** What a view asks to open in; nothing where it leaves that to the result. */
-export const openingView = ({ default_view = "auto", measure }: ViewPresentation = {}) =>
-  default_view !== "auto" ? default_view : measure ? "chart" : undefined;
 /** Whether `id` is the generated id of a view nobody named, such as an ad-hoc query's. */
 export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
 /** Whether `id` is the content-derived id of a recipe nobody named, such as an ad-hoc query's. */

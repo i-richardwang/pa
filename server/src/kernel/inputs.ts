@@ -11,10 +11,10 @@ import {
   type KernelDiagnostic,
   MAX_ATTRIBUTION_DIMENSIONS,
   MAX_ATTRIBUTION_SLICES,
+  PresentationInputSchema,
   ScalarSchema,
   ViewFilterSchema,
   ViewMetricRefSchema,
-  ViewPresentationSchema,
   ViewSpecSchema,
 } from "@pa/kernel";
 import { z } from "zod";
@@ -64,10 +64,10 @@ export const querySliceInput = z.strictObject({
   filters: z.array(queryFilterInput).optional(),
   org_scope: orgScopeInput.nullable().describe("组织范围取交集，null 清除"),
 });
-/** A view's display hints as a request writes them: one nobody knows is refused, not dropped. */
-const presentationInput = ViewPresentationSchema.strict()
-  .optional()
-  .describe("仅在用户明确要图或表时填。只画一项时 measure 填其输出列名");
+/** A view's display hints as a request writes them: unknown keys and ambiguous plot+measure are refused. */
+const presentationInput = PresentationInputSchema.optional().describe(
+  "仅在明确要求图/表/指标卡时填；plot 支持 series/rank/matrix，measure 填 plottable_measures 原始列名",
+);
 const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
 /** A metric's calculation as its author writes it, before it has an identity. */
 export const recipeInput = z.strictObject({

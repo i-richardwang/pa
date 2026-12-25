@@ -50,10 +50,12 @@ export type RunValues = Pick<
 export type StoredComparison = Pick<AlignedComparison, "kind" | "reference_run_id" | "slice">;
 
 export interface KernelRunRecord {
-  /** Card handle: the run itself, or the comparison record that shows it against a reference. */
+  /** Card handle: the run itself, a comparison record, or a presentation over either. */
   id: string;
   /** The immutable aggregate run behind the card. */
   run_id: string;
+  /** The comparison record handle when the card compares two runs. */
+  comparison_id?: string;
   /** Of a comparison card, and measured against the run it names. */
   comparison?: StoredComparison;
   view_spec: ViewSpec;

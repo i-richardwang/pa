@@ -10,6 +10,7 @@ import {
   SHARE_LABEL,
   pointToDate,
   rawMeasureTitle,
+  resolvePresentation,
   SLICE_LABEL,
 } from "@pa/kernel/protocol";
 import type {
@@ -213,10 +214,30 @@ export function formatQueryForAgent(
   const { overall_row, columns, meta, can_drilldown } = payload;
   const table = projectResultTable(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
+  const { capabilities, verdict } = resolvePresentation(payload);
+  const presentation =
+    verdict.status === "ok"
+      ? {
+          mode: verdict.mode,
+          ...(verdict.plot && { plot: verdict.plot }),
+          summary: verdict.summary,
+        }
+      : verdict.status === "insufficient_data"
+        ? {
+            mode: verdict.fallback,
+            requested: verdict.requested,
+            note: verdict.message,
+          }
+        : {
+            mode: "table" as const,
+            note: verdict.message,
+          };
   return {
     ok: true,
     ...describeRunForAgent(payload),
     columns: table.columns,
+    plottable_measures: capabilities.plottable_measures,
+    presentation,
     ...inlineRows(payload, read, extras.baseUrl),
     ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
     meta: {

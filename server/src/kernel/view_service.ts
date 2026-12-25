@@ -1,14 +1,24 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
+  canonical,
   type ClockBinding,
   type ClockSpec,
+  type ComposedView,
+  executeUnit,
   KernelError,
   narrowViewOrg,
+  normalizePresentation,
   openingView,
+  type PlotSpec,
+  type PresentationPayload,
   type RelativeClockSpec,
   resolveArtifactClock,
+  resolvePresentation,
+  summarizeResolvedPlot,
   type TrustBadge,
+  typeCheck,
   type UnitRegistry,
   unwrapJsonInput,
   type ViewMetricRef,
@@ -33,11 +43,12 @@ import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
+import { projectCard } from "./card_projection.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
-import type { ExecutionEnvelope } from "./execution.ts";
+import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import { frozenClock, prepareQueryView, requireFocus, resolveFixedClock } from "./query.ts";
+import { frozenClock, prepareQueryView, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
@@ -69,7 +80,7 @@ function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefi
 }
 
 function savedClockPin(
-  { clock_pin: pin }: KernelArtifactRecord,
+  { clock_pin: pin }: Pick<KernelArtifactRecord, "clock_pin">,
   relative = pin.mode === "relative",
 ): ClockBinding {
   return relative
@@ -80,7 +91,7 @@ function savedClockPin(
 /** Replays and edits both read the saved intention on the publication admitted for this run. */
 function composeArtifact(
   ctx: RequestContext,
-  artifact: KernelArtifactRecord,
+  artifact: Pick<KernelArtifactRecord, "view_spec" | "logic_pin" | "clock_pin">,
   latest = artifact.logic_pin.mode === "follow",
 ) {
   const { registry, pkg } = ctx;
@@ -143,6 +154,10 @@ interface PreparedSave {
   readonly card: OpenCard;
   readonly wording: Wording;
   readonly draft: ViewDraft;
+  /** Exact single-sided replay payload under `draft`'s target pins, shared with `openingOf`. */
+  readonly targetPayload?: PresentationPayload;
+  /** Guards covering the source run, publication targets and resolved metric logic. */
+  readonly guards: readonly Guard[];
   /** Stores the view; belongs in the transaction of the write that includes it. */
   save(): Audited<ArtifactView>;
 }
@@ -162,15 +177,49 @@ export function followsOf(
   return { follows: follows === "snapshot" ? "pinned" : follows };
 }
 
+function fallbackPlotSummary(
+  plot: PlotSpec,
+  columns: readonly { key: string; title: string }[],
+): string {
+  const titleOf = (key: string) => columns.find((c) => c.key === key)?.title ?? key;
+  if (plot.kind === "matrix") return `透视矩阵（${titleOf(plot.measure)}）`;
+  if (plot.kind === "rank") {
+    const name = titleOf(plot.measure);
+    return plot.value === "delta" ? `排行条（${name} · 差值）` : `排行条（${name}）`;
+  }
+  const marks = new Set(plot.layers.map((l) => l.mark).filter(Boolean));
+  const kind =
+    marks.size === 1
+      ? marks.has("line")
+        ? "折线图"
+        : "柱状图"
+      : marks.has("bar") && marks.has("line")
+        ? "柱线组合图"
+        : "序列图";
+  return `${kind}（${plot.layers.map((l) => titleOf(l.measure)).join("、")}）`;
+}
+
 /** How the view a run is saved as opens, as whoever approves it reads it. */
 export function openingOf(
   { view_spec }: ViewDraft,
   { payload }: OpenCard,
+  targetPayload?: PresentationPayload,
 ): { opens?: ViewOpening } {
   const { presentation } = view_spec;
   const view = openingView(presentation);
   if (!view) return {};
-  const drawn = payload.columns.find((c) => c.key === presentation?.measure);
+  const target = targetPayload ?? { ...payload, comparison: undefined };
+  if (view === "chart" && presentation?.plot) {
+    const { verdict } = resolvePresentation(target, presentation);
+    const summary =
+      verdict.status === "ok" && verdict.mode === "chart"
+        ? verdict.summary
+        : verdict.status === "insufficient_data" && verdict.plot
+          ? summarizeResolvedPlot(target, verdict.plot)
+          : fallbackPlotSummary(presentation.plot, target.columns);
+    return { opens: { view, summary } };
+  }
+  const drawn = target.columns.find((c) => c.key === presentation?.measure);
   return { opens: { view, ...(view === "chart" && drawn && { measure: drawn.title }) } };
 }
 
@@ -224,6 +273,9 @@ export class ViewService {
   private readonly publications: PublicationManager;
   private readonly audit: AuditService;
   private readonly work: UnitOfWork;
+  private readonly instance: DuckDBInstance;
+  private readonly gate: ExecutionGate;
+  private readonly maxResultRows: number;
   constructor(
     store: KernelStore,
     units: UnitRepository,
@@ -232,6 +284,9 @@ export class ViewService {
     publications: PublicationManager,
     audit: AuditService,
     work: UnitOfWork,
+    instance: DuckDBInstance,
+    gate: ExecutionGate,
+    maxResultRows: number,
   ) {
     this.store = store;
     this.units = units;
@@ -240,6 +295,9 @@ export class ViewService {
     this.publications = publications;
     this.audit = audit;
     this.work = work;
+    this.instance = instance;
+    this.gate = gate;
+    this.maxResultRows = maxResultRows;
   }
 
   private commit<T>(principal: Principal, envelope: ExecutionEnvelope, request: WriteRequest<T>) {
@@ -464,15 +522,19 @@ export class ViewService {
   saving(principal: Principal, raw: unknown): WriteRequest<ArtifactView> {
     return {
       entry: { action: "artifact_save", run_id: requestedId(raw, "run_id") },
-      plan: async () => {
+      plan: async (envelope) => {
         const { run_id, ...input } = saveArtifactInput.parse(raw);
-        const { card, wording, draft } = await this.prepareSave(principal, { run_id, ...input });
+        const { card, wording, draft, targetPayload, guards } = await this.prepareSave(
+          principal,
+          { run_id, ...input },
+          envelope,
+        );
         const { run } = card;
         return planWrite({
           kind: "view.save",
           effect: "mutate",
           base: draft,
-          guards: [this.runGuard(principal, run)],
+          guards,
           wording,
           editable: ["title", "description"],
           describe: ({ description }) => ({
@@ -482,7 +544,7 @@ export class ViewService {
             visibility: draft.visibility,
             ...(run.recipe && { promotes_recipe: true }),
             ...followsOf(draft, run.unit.status),
-            ...openingOf(draft, card),
+            ...openingOf(draft, card, targetPayload),
           }),
           store: (base, words) => {
             const { value, audit } = this.keep(principal, card, base, words);
@@ -501,11 +563,182 @@ export class ViewService {
     return this.commit(principal, envelope, this.saving(principal, raw));
   }
 
+  /**
+   * Validates replayability under `draft`'s target pins via `composeArtifact` + `typeCheck`, and
+   * when `needPayload` is true returns the exact single-sided payload for presentation validation
+   * and proposal summary (reusing the source card only when vintage, logic digest, clock labels,
+   * viewer org scope, params, suppression and row cap match).
+   */
+  private async resolveReplayTarget(
+    principal: Principal,
+    card: OpenCard,
+    draft: ViewDraft,
+    envelope: ExecutionEnvelope = {},
+    options: { needPayload: boolean } = { needPayload: true },
+  ): Promise<{ targetPayload?: PresentationPayload; guards: readonly Guard[] }> {
+    envelope.signal?.throwIfAborted();
+    const liveCtx = await this.contexts.live(principal);
+    const publicationTarget = liveCtx.pkg.publication_dir;
+    const latestLogic = draft.logic_pin.mode === "follow";
+    const latestVintage = draft.vintage_pin.mode === "latest";
+    const pkg = latestVintage
+      ? liveCtx.pkg
+      : await this.publications.snapshotForVintage(draft.vintage_pin.publication_version);
+    const buildReplayContext = () => {
+      const origin = card.run.governance.artifact_id
+        ? this.store.findArtifact(principal, card.run.governance.artifact_id)
+        : undefined;
+      return this.contexts.on(principal, pkg, liveCtx.pkg, {
+        ...(origin && { artifact: origin }),
+        ...(card.run.recipe && { recipe: card.run.recipe }),
+        latestLogic,
+      });
+    };
+    const runCtx = buildReplayContext();
+    const { presentation: _, ...pureView } = draft.view_spec;
+    const targetView: ViewSpec = latestLogic
+      ? pureView
+      : {
+          ...pureView,
+          metrics: pureView.metrics.map((ref, i) => ({
+            ...ref,
+            version: draft.logic_pin.metrics[i]?.version ?? ref.version,
+          })),
+        };
+    let composed: ComposedView;
+    try {
+      composed = composeArtifact(runCtx, { ...draft, view_spec: targetView }, latestLogic);
+    } catch (error) {
+      if (error instanceof KernelError) {
+        throw kernelErrors.diagnostics("目标视图在保存后的口径或时点下无法执行", error.diagnostics);
+      }
+      throw error;
+    }
+    const captureLogic = (ctx: RequestContext, resolved?: ComposedView) => {
+      const current =
+        resolved ?? composeArtifact(ctx, { ...draft, view_spec: targetView }, latestLogic);
+      return {
+        logic_digest: executionDigest(
+          current.unit,
+          ctx.registry,
+          ctx.pkg.catalog,
+          current.view_spec,
+        ),
+        metrics: metricPins(ctx.registry, current.view_spec),
+        columns: current.columns,
+        measures: current.reading.measures.map(({ key, title, value_unit }) => ({
+          key,
+          title,
+          ...(value_unit && { value_unit }),
+        })),
+        archived: current.view_spec.metrics
+          .filter((m) => ctx.archivedPersonal.has(m.unit_id))
+          .map((m) => m.unit_id),
+      };
+    };
+    const plannedLogic = captureLogic(runCtx, composed);
+    const guards: Guard[] = [
+      { planned: publicationTarget, now: () => this.contexts.livePublicationTarget() },
+      ...(!latestVintage
+        ? [
+            {
+              planned: pkg.publication_dir,
+              now: () => this.publications.vintageTarget(draft.vintage_pin.publication_version),
+            },
+          ]
+        : []),
+      {
+        planned: plannedLogic,
+        now: () => {
+          try {
+            return captureLogic(buildReplayContext());
+          } catch {
+            return null;
+          }
+        },
+      },
+    ];
+    const clock = composed.view_spec.clock ?? { kind: "latest" };
+    const logicDigest = plannedLogic.logic_digest;
+    const frame = {
+      unit: composed.unit,
+      catalog: pkg.catalog,
+      policy: runCtx.policy,
+      registry: runCtx.registry,
+      viewer: runCtx.analysisFor(composed.view_spec),
+      clock,
+      manifest: pkg.manifest,
+      params: composed.params,
+      require_aggregated: true,
+    };
+    const check = typeCheck(frame);
+    if (!check.ok) {
+      throw kernelErrors.diagnostics("目标视图在保存后的口径或时点下无法执行", check.diagnostics);
+    }
+    if (!options.needPayload) {
+      return { guards };
+    }
+    const maxRows = Math.min(envelope.maxRows ?? Infinity, this.maxResultRows);
+    const targetClockLabels = check.checked.clock.points.map((p) => p.label);
+    if (
+      pkg.manifest.vintage === card.run.publication_version &&
+      logicDigest === card.run.governance.logic_digest &&
+      canonical(plannedLogic.metrics) === canonical(draft.logic_pin.metrics) &&
+      canonical(targetClockLabels) === canonical(card.payload.meta.clock_points) &&
+      canonical(frame.viewer.org_clauses) === canonical(card.run.viewer.org_clauses) &&
+      canonical(check.checked.params) === canonical(card.run.params) &&
+      canonical(check.checked.suppression) === canonical(card.run.governance.suppression) &&
+      card.payload.rows.length <= maxRows
+    ) {
+      return { targetPayload: { ...card.payload, comparison: undefined }, guards };
+    }
+    const executed = await this.gate.run(envelope, (signal) =>
+      executeUnit({
+        ...frame,
+        signal,
+        instance: this.instance,
+        reading: composed.reading,
+        view_filters: composed.view_filters,
+        max_rows: maxRows,
+      }),
+    );
+    if (!executed.ok) {
+      throw kernelErrors.diagnostics(
+        "目标视图在保存后的口径或时点下无法执行",
+        executed.diagnostics,
+      );
+    }
+    const { result } = executed;
+    return {
+      guards,
+      targetPayload: projectCard({
+        run: {
+          id: card.run.id,
+          view_spec: composed.view_spec,
+          clock,
+          publication_version: pkg.manifest.vintage,
+          values: {
+            columns: result.columns,
+            rows: result.rows,
+            meta: result.meta,
+            run_facts: result.run_facts,
+            effective_watermarks: result.meta.effective_watermarks,
+            can_drilldown: false,
+          },
+        },
+        ctx: runCtx,
+        composed,
+      }),
+    };
+  }
+
   /** Authorizes the save of one of the caller's cards, down to the pins it stores. */
   async prepareSave(
     principal: Principal,
     input: z.output<typeof saveArtifactInput>,
+    envelope: ExecutionEnvelope = {},
   ): Promise<PreparedSave> {
+    envelope.signal?.throwIfAborted();
     const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
     const relative =
       input.clock_mode === "relative"
@@ -516,17 +749,60 @@ export class ViewService {
       description = card.payload.view_spec.description,
       presentation,
     } = input;
-    const { columns } = card.run.values;
-    requireFocus(
-      presentation,
-      columns.filter((c) => c.role === "measure" && c.scalar === "number"),
-    );
-    const wording = { title, ...(description?.trim() && { description: description.trim() }) };
     const pinned = draftOf(card, input.visibility, input, relative);
-    const draft = presentation
-      ? { ...pinned, view_spec: { ...pinned.view_spec, presentation } }
-      : pinned;
-    return { card, wording, draft, save: () => this.keep(principal, card, draft, wording) };
+    const effectivePresentation =
+      presentation !== undefined ? presentation : card.payload.view_spec.presentation;
+    const { targetPayload, guards: replayGuards } = await this.resolveReplayTarget(
+      principal,
+      card,
+      pinned,
+      envelope,
+      { needPayload: effectivePresentation !== undefined },
+    );
+    if (effectivePresentation !== undefined && targetPayload) {
+      const { capabilities, verdict } = resolvePresentation(targetPayload, effectivePresentation);
+      if (verdict.status === "invalid") {
+        if (verdict.code === "DELTA_UNAVAILABLE" && card.payload.comparison) {
+          throw kernelErrors.presentation(
+            {
+              ...verdict,
+              message:
+                "已存视图仅重放单侧数据，不保存对照关系，无法以差值排行作为默认展示方式，请改用当前值排行或其他展示方式",
+              suggestion:
+                '请传 presentation 将 plot.value 改为 "current"（或省略），或改用表格、趋势图等不依赖对照的展示方式后再保存',
+            },
+            capabilities,
+          );
+        }
+        throw kernelErrors.presentation(verdict, capabilities);
+      }
+    }
+    const normalized = presentation !== undefined ? normalizePresentation(presentation) : undefined;
+    const wording = { title, ...(description?.trim() && { description: description.trim() }) };
+    let view_spec = pinned.view_spec;
+    if (presentation !== undefined) {
+      if (normalized) {
+        view_spec = { ...view_spec, presentation: normalized };
+      } else {
+        const { presentation: _, ...rest } = view_spec;
+        view_spec = rest;
+      }
+    }
+    const draft = { ...pinned, view_spec };
+    const guards: readonly Guard[] = [this.runGuard(principal, card.run), ...replayGuards];
+    return {
+      card,
+      wording,
+      draft,
+      guards,
+      ...(targetPayload && { targetPayload }),
+      save: () => {
+        if (canonical(guards.map((g) => g.now())) !== canonical(guards.map((g) => g.planned))) {
+          throw kernelErrors.conflict("状态已变化，请确认最新内容后再提交");
+        }
+        return this.keep(principal, card, draft, wording);
+      },
+    };
   }
 
   private keep(
@@ -559,6 +835,7 @@ export class ViewService {
       "intent" | "title" | "description" | "visibility" | "presentation"
     > & { run_id: string },
     preset: BoardSummary["preset"],
+    envelope: ExecutionEnvelope = {},
   ) {
     const { unit, values } = this.store.getRun(principal, input.run_id);
     const prepared = await this.prepareSave(
@@ -571,6 +848,7 @@ export class ViewService {
           relativeClockOf(values),
         ),
       }),
+      envelope,
     );
     return { ...prepared, size: suggestTileSize(values) };
   }

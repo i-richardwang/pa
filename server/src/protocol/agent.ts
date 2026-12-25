@@ -67,10 +67,11 @@ interface ChangeBase {
 }
 /** How a view follows what it was saved from; one that fits neither intent says each pin. */
 export type ViewFollows = { follows: "live" | "pinned" } | ({ follows: "custom" } & PinModes);
-/** What a view asks to open in, with the name of the measure it draws where it draws only one. */
+/** What a view asks to open in, with the plot summary or measure title when it opens a chart. */
 export interface ViewOpening {
   view: "chart" | "table" | "kpi";
   measure?: string;
+  summary?: string;
 }
 export type BoardTileChange =
   /** `view_id` names a saved view; a tile made from a run saves its view with the board. */

@@ -167,6 +167,7 @@ export function writeBriefBoard(
 ): Promise<BoardView> {
   const { preset, visibility } = board;
   return kernel.audit.audited(principal, envelope, { action: "board_create" }, async () => {
+    const budgeted = kernel.gate.budgeted(envelope);
     const writes: (() => NewTile)[] = [];
     for (const piece of pieces) {
       if (piece.kind === "prose") {
@@ -185,16 +186,18 @@ export function writeBriefBoard(
         principal,
         { run_id, visibility, ...named },
         preset,
+        budgeted,
       );
       writes.push(() => ({ kind: "artifact", artifact_id: save().value.id, size }));
     }
-    const id = kernel.work.atomic(() =>
-      boards.addTiles(
+    const id = kernel.work.atomic(() => {
+      envelope.signal?.throwIfAborted();
+      return boards.addTiles(
         principal,
         board,
         writes.map((write) => write()),
-      ),
-    );
+      );
+    });
     return { value: await boards.get(principal, id), audit: { target_id: id } };
   });
 }

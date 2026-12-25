@@ -1,3 +1,4 @@
+import type { SeriesMark } from "@pa/kernel/protocol";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
@@ -21,7 +22,12 @@ import { drillUnit } from "../view_edit.ts";
 import { ChartLegend, type MeasureEntryRender } from "./ChartLegend.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
-import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
+import {
+  type ChartCategory,
+  type ChartModel,
+  type ChartRecordPoint,
+  highlightedCategoryIndex,
+} from "./ViewModels.ts";
 
 echarts.use([
   BarChart,
@@ -192,6 +198,7 @@ function ReadoutLayer({
   onClose,
   onFocus,
   onOpenPoint,
+  onLocatePoint,
 }: {
   chart: ChartModel;
   dark: boolean;
@@ -203,6 +210,7 @@ function ReadoutLayer({
   onClose: () => void;
   onFocus: (series: number | null) => void;
   onOpenPoint?: (point: ChartRecordPoint) => void;
+  onLocatePoint?: (point: ChartRecordPoint) => void;
 }) {
   const model: ReadoutModel | null = readout ? readoutModel(chart, readout.index) : null;
   const { held, open } = useFloatingPresence(
@@ -230,6 +238,7 @@ function ReadoutLayer({
         onClose={onClose}
         onRowHover={onFocus}
         onRowClick={onOpenPoint}
+        onLocatePoint={onLocatePoint}
       />
     </div>
   );
@@ -240,12 +249,18 @@ type ViewChartCanvasProps = {
   /** The chart takes the height its container sets, or its own in one that only sets a limit. */
   fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
+  /** Locates the source row/cell in the table view without replacing real-name drilldown. */
+  onLocatePoint?: (point: ChartRecordPoint) => void;
   /** Answers a category label that names an organization unit. */
   onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
   /** Chooses which series are drawn; it stands at the end of the legend that names them. */
   seriesPicker?: ReactNode;
   measureEntry?: MeasureEntryRender;
+  /** Allows flipping a series layer between bar and line directly from the legend. */
+  onToggleMark?: (measure: string, next: SeriesMark) => void;
+  /** Optional source row/cell to softly highlight on the chart (reserved for bidirectional tracing). */
+  highlighted?: ChartRecordPoint | null;
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
@@ -258,6 +273,7 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
 /** Categories side by side while each has room for its name, and one below the other otherwise. */
 function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
   const { chart, dark } = props;
+  const hasLine = chart.series.some((s) => s.mark === "line");
   // In rows every figure is a bar, whatever stands for it among columns.
   const rows = { ...chart, series: chart.series.map((s) => ({ ...s, mark: "bar" as const })) };
   const frame = useRef<HTMLDivElement>(null);
@@ -266,9 +282,35 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
   useIsomorphicLayoutEffect(() => {
     if (frame.current) return observeElementSize(frame.current, (size) => setWidth(size.width));
   }, []);
+  const fits = namesFit(chart, width);
+  if (hasLine) {
+    const scrollWidth =
+      width > 0 && !fits ? Math.max(width, chart.categories.length * 64 + 80) : undefined;
+    return (
+      <div
+        ref={frame}
+        className={
+          props.fill
+            ? `flex min-h-0 w-full flex-1 flex-col ${scrollWidth ? "overflow-x-auto" : ""}`
+            : `w-full ${scrollWidth ? "overflow-x-auto" : ""}`
+        }
+      >
+        {scrollWidth ? (
+          <div
+            className={props.fill ? "flex min-h-0 flex-1 flex-col" : undefined}
+            style={{ minWidth: scrollWidth }}
+          >
+            <EChartSurface {...props} />
+          </div>
+        ) : (
+          <EChartSurface {...props} />
+        )}
+      </div>
+    );
+  }
   return (
     <div ref={frame} className={props.fill ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
-      {namesFit(chart, width) ? (
+      {fits ? (
         <EChartSurface {...props} />
       ) : (
         <>
@@ -278,6 +320,7 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
             focused={focused}
             onFocus={setFocused}
             measureEntry={props.measureEntry}
+            onToggleMark={props.onToggleMark}
           />
           <RankRows {...props} chart={rows} focused={focused} />
         </>
@@ -289,11 +332,14 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
 function EChartSurface({
   chart,
   onPointClick,
+  onLocatePoint,
   onLabelClick,
   dark,
   fill = false,
   seriesPicker,
   measureEntry,
+  onToggleMark,
+  highlighted = null,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -354,11 +400,16 @@ function EChartSurface({
   }, []);
 
   const pinnedIndex = pinned?.index ?? null;
-  // 整图重建只跟随图形、主题与尺寸；焦点与固定读数各自以补丁叠加，重建后按当前值补上。
-  const overlay = useRef({ focused, pinnedIndex });
-  overlay.current = { focused, pinnedIndex };
+  const highlightedIndex = useMemo(
+    () => highlightedCategoryIndex(chart, highlighted),
+    [chart, highlighted],
+  );
+  // 整图重建只跟随图形、主题与尺寸；焦点、固定读数与溯源高亮各自以补丁/动作叠加，重建后按当前值补上。
+  const overlay = useRef({ focused, pinnedIndex, highlightedIndex });
+  overlay.current = { focused, pinnedIndex, highlightedIndex };
   const appliedFocus = useRef<number | null>(null);
   const appliedPin = useRef<number | null>(null);
+  const appliedHighlight = useRef<number | null>(null);
   const labelAction = onLabelClick !== undefined;
   type EChartOption = Parameters<echarts.ECharts["setOption"]>[0];
   useEffect(() => {
@@ -380,6 +431,10 @@ function EChartSurface({
       current.setOption(pinPatch(true) as EChartOption);
       applyPin(current, active.pinnedIndex);
     }
+    if (active.highlightedIndex !== null) {
+      current.dispatchAction({ type: "highlight", dataIndex: active.highlightedIndex });
+    }
+    appliedHighlight.current = active.highlightedIndex;
   }, [chart, dark, viewport, labelAction]);
   useEffect(() => {
     if (!viewport || appliedFocus.current === focused) return;
@@ -395,6 +450,18 @@ function EChartSurface({
   }, [pinnedIndex]);
 
   useEffect(() => subscribeReadout(instance.current, setIndex), []);
+
+  useEffect(() => {
+    const current = instance.current;
+    if (!current || !viewport || appliedHighlight.current === highlightedIndex) return;
+    if (appliedHighlight.current !== null) {
+      current.dispatchAction({ type: "downplay", dataIndex: appliedHighlight.current });
+    }
+    if (highlightedIndex !== null) {
+      current.dispatchAction({ type: "highlight", dataIndex: highlightedIndex });
+    }
+    appliedHighlight.current = highlightedIndex;
+  }, [viewport, highlightedIndex]);
 
   useEffect(() => {
     const el = container.current;
@@ -446,16 +513,18 @@ function EChartSurface({
         onFocus={setLegendFocus}
         picker={seriesPicker}
         measureEntry={measureEntry}
+        onToggleMark={onToggleMark}
       />
       <div
         data-slot="chart-canvas"
+        data-highlighted-index={highlightedIndex ?? undefined}
         className={fill ? "relative min-h-28 w-full flex-1" : "relative w-full"}
         style={fill ? { flexBasis: TILE_CHART_HEIGHT } : { height: FLOW_CHART_HEIGHT }}
       >
         {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和固定读数是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
         <div
-          className={`absolute inset-0 ${onPointClick ? "cursor-pointer" : ""}`}
+          className={`absolute inset-0 ${onPointClick || onLocatePoint ? "cursor-pointer" : ""}`}
           onClick={() => setPinned(pinned ? null : hover)}
           onMouseLeave={() => setIndex(null)}
           onMouseMove={trackPointer}
@@ -473,6 +542,14 @@ function EChartSurface({
         onClose={() => setPinned(null)}
         onFocus={setCardFocus}
         onOpenPoint={onPointClick}
+        onLocatePoint={
+          onLocatePoint
+            ? (point) => {
+                setPinned(null);
+                onLocatePoint(point);
+              }
+            : undefined
+        }
       />
     </div>
   );

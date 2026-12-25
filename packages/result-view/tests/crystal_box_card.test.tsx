@@ -1985,7 +1985,11 @@ test("观察期只参与筛选时，选中的人数趋势保留入选依据，�
   expect(note).toContain("36 条");
   expect(note).not.toContain("在职人数");
   expect(container.querySelector('[data-governance="starred"]')).toBeNull();
-  expect(compileCrystalChart(payload, { measureKey: "headcount" })!.chart.censored).toBeUndefined();
+  expect(
+    compileCrystalChart(payload, {
+      plot: { kind: "series", layers: [{ measure: "headcount" }] },
+    })!.chart.censored,
+  ).toBeUndefined();
   rerender(
     <CrystalBoxCard
       payload={{

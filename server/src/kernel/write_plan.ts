@@ -117,11 +117,17 @@ export function reword<T, B>(
  * Stores what `plan` holds. One that no longer is what its digests were taken of is refused, and so
  * is one whose guards moved: they are read again under the write lock, so nothing comes between.
  */
-export async function store<T>(plan: Plan<T>, work: UnitOfWork): Promise<Audited<T>> {
+export async function store<T>(
+  plan: Plan<T>,
+  work: UnitOfWork,
+  signal?: AbortSignal,
+): Promise<Audited<T>> {
   const { base, wording, baseDigest, planDigest } = plan;
+  signal?.throwIfAborted();
   if (baseDigestOf(plan) !== baseDigest || planDigestOf(baseDigest, wording) !== planDigest)
     throw planMoved();
   const { value, audit } = work.atomic(() => {
+    signal?.throwIfAborted();
     if (!stands(plan)) throw planMoved();
     return plan.store(base, wording);
   });
@@ -143,9 +149,11 @@ export function commitWrite<T>(
   expected?: string,
 ): Promise<T> {
   return audit.audited(principal, envelope, entry, async () => {
+    envelope.signal?.throwIfAborted();
     const planned = await plan(envelope);
+    envelope.signal?.throwIfAborted();
     requireDigest(planned, expected);
-    return store(planned, work);
+    return store(planned, work, envelope.signal);
   });
 }
 

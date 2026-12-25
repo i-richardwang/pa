@@ -75,7 +75,7 @@ interface TurnProgress {
 }
 
 /** The card a reference `r` stands for; the runs beside it only say what it was made from. */
-const CARD_ID = "coalesce(r.attribution_id, r.comparison_id, r.run_id)";
+const CARD_ID = "coalesce(r.attribution_id, r.presentation_id, r.comparison_id, r.run_id)";
 const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Far longer than any write takes; an execution still open then lost its process. */
 const EXECUTION_TTL_MS = 10 * 60 * 1000;
@@ -341,15 +341,18 @@ export class AgentSessionStore {
   retain(userId: string, turnId: number, cardId: string, presented = false): void {
     const values = [turnId, Number(presented), cardId, userId];
     const card = this.row(
-      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, attribution_id, presented)
-       SELECT ?, id, NULL, NULL, ? FROM kernel_run WHERE id = ? AND user_id = ?
+      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, presentation_id, attribution_id, presented)
+       SELECT ?, id, NULL, NULL, NULL, ? FROM kernel_run WHERE id = ? AND user_id = ?
        UNION ALL
-       SELECT ?, c.base_run_id, c.id, NULL, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
+       SELECT ?, c.base_run_id, c.id, NULL, NULL, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
        UNION ALL
-       SELECT ?, base_run_id, comparison_id, id, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
-       ON CONFLICT(turn_id, coalesce(attribution_id, comparison_id, run_id)) DO UPDATE
+       SELECT ?, p.base_run_id, p.comparison_id, p.id, NULL, ? FROM kernel_run_presentation p JOIN kernel_run b ON b.id = p.base_run_id WHERE p.id = ? AND b.user_id = ?
+       UNION ALL
+       SELECT ?, base_run_id, comparison_id, NULL, id, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
+       ON CONFLICT(turn_id, coalesce(attribution_id, presentation_id, comparison_id, run_id)) DO UPDATE
        SET presented = max(presented, excluded.presented)
        RETURNING turn_id`,
+      ...values,
       ...values,
       ...values,
       ...values,
@@ -357,9 +360,12 @@ export class AgentSessionStore {
     if (!card) throw new Error("A turn may only depend on a stored card of its user");
     this.db
       .prepare(
-        "INSERT OR IGNORE INTO kernel_agent_turn_run(turn_id, run_id) SELECT ?, reference_run_id FROM kernel_run_comparison WHERE id = ?",
+        `INSERT OR IGNORE INTO kernel_agent_turn_run(turn_id, run_id)
+         SELECT ?, c.reference_run_id FROM kernel_run_comparison c WHERE c.id = ?
+         UNION ALL
+         SELECT ?, c.reference_run_id FROM kernel_run_presentation p JOIN kernel_run_comparison c ON c.id = p.comparison_id WHERE p.id = ?`,
       )
-      .run(turnId, cardId);
+      .run(turnId, cardId, turnId, cardId);
   }
 
   turns(userId: string, sessionId: string): StoredTurn[] {

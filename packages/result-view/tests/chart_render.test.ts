@@ -521,7 +521,9 @@ test("对照柱是带描边的浅色柱，与任何当期柱都不同形；明�
       assert.equal(outlined.itemStyle.borderWidth, 1);
       assert.equal(outlined.itemStyle.color, referenceFill(solid.color));
       assert.match(outlined.itemStyle.color, /^rgba\(.+, 0\.2\)$/);
-      assert.deepEqual(outlined.emphasis.itemStyle, outlined.itemStyle);
+      assert.equal(outlined.emphasis.itemStyle.color, outlined.itemStyle.color);
+      assert.equal(outlined.emphasis.itemStyle.borderColor, solid.color);
+      assert.equal(outlined.emphasis.itemStyle.borderWidth, 2);
       assert.equal(solid.borderWidth, undefined);
     }
     const patch = focusPatch(model, 0, state({ dark })).series as Drawn[];
@@ -820,4 +822,69 @@ test("未满期尾段和虚线聚焦只属于受影响的度量", () => {
   assert.equal(byId(patch, tailId(0)), undefined);
   assert.ok(byId(patch, tailId(1)));
   assert.equal(legendLatest(plot, UNSIZED).has(1), false);
+});
+
+test("柱线混合图中折线及其衬底始终高于柱子（含聚焦柱时），点位于最高数据层，双轴不与末值标重叠", () => {
+  const combo = cartesian(
+    [
+      series("月末在职", [120, 130, 140], { mark: "line", quantity: "stock", axis: 0, color: INK }),
+      series("入职人数", [15, 18, 22], {
+        mark: "bar",
+        quantity: "flow",
+        axis: 1,
+        color: SECOND_INK,
+      }),
+      series("离职人数", [8, 10, 12], { mark: "bar", quantity: "flow", axis: 1 }),
+    ],
+    {
+      latest: { index: 2, label: "2026-03" },
+      axes: [
+        { title: "月末在职", quantity: "stock", color: INK },
+        { title: "流量", quantity: "flow" },
+      ],
+    },
+  );
+  const items = drawn(combo, { viewport: { width: 640, height: 320 } });
+  const line = byId(items, seriesId(0))!;
+  const halo = byId(items, haloId(0))!;
+  const bar1 = byId(items, seriesId(1))!;
+  const bar2 = byId(items, seriesId(2))!;
+  assert.ok(halo.z > bar1.z && halo.z > bar2.z);
+  assert.ok(line.z > halo.z);
+  const patch = focusPatch(combo, 1, state({ viewport: { width: 640, height: 320 } }))
+    .series as Drawn[];
+  assert.ok(byId(patch, haloId(0))!.z > byId(patch, seriesId(1))!.z);
+  assert.ok(byId(patch, seriesId(0))!.z > byId(patch, haloId(0))!.z);
+  assert.deepEqual(endValues(combo), []);
+  assert.deepEqual(
+    [...legendLatest(combo, { width: 640, height: 320 })],
+    [
+      [0, 140],
+      [1, 22],
+      [2, 12],
+    ],
+  );
+});
+
+test("有序维度折线图（非时序）：居中对齐类目、绘制折线与衬底、支持暗色主题与线性指针", () => {
+  const ordered = cartesian(
+    [series("在职人数", [40, 120, 95, 30], { mark: "line", quantity: "stock", color: INK })],
+    {
+      temporal: false,
+      categories: labelled("P4", "P5", "P6", "P7"),
+    },
+  );
+  const option = chartOption(ordered, state({ viewport: { width: 520, height: 280 } }));
+  const xAxis = option.xAxis as Drawn;
+  const tooltip = option.tooltip as Drawn;
+  const items = option.series as Drawn[];
+  assert.equal(xAxis.boundaryGap, true);
+  assert.equal(tooltip.axisPointer.type, "line");
+  assert.equal(byId(items, seriesId(0))!.type, "line");
+  assert.ok(byId(items, haloId(0)));
+  assert.equal(byId(items, seriesId(0))!.showSymbol, true);
+
+  const darkItems = drawn(ordered, { dark: true, viewport: { width: 520, height: 280 } });
+  assert.equal(byId(darkItems, seriesId(0))!.itemStyle.color, CHART_CHROME.surface.dark);
+  assert.equal(byId(darkItems, haloId(0))!.lineStyle.color, CHART_CHROME.surface.dark);
 });
