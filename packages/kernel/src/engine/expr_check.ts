@@ -15,7 +15,8 @@ import {
   type Expr,
   type ExprType,
 } from "./ir.ts";
-import type { ParamDef } from "../protocol/schema_primitives.ts";
+import type { ParamDef, ValueUnit } from "../protocol/schema_primitives.ts";
+import { sameValueUnit } from "../protocol/format.ts";
 import { isTimeParam } from "./linker.ts";
 import {
   classifyTimeExpr,
@@ -72,6 +73,70 @@ export const CONDITIONAL_HINT =
   "请改用 filter、group_by 或 aggregate 的 measure.where 表达条件汇总，以便内核精确校验子群基数";
 
 export type Fail = (code: DiagnosticCode, message: string, hint?: string) => void;
+
+// A constant can take its context's unit. A column without a declaration cannot.
+type ExprUnit = ValueUnit | "constant" | "needs_declaration" | undefined;
+
+interface CheckedExpr {
+  scalar: ExprType;
+  unit: ExprUnit;
+}
+
+/** Operators that keep a value's unit can change its display scale, never its raw unit. */
+export function columnUnit(
+  fail: Fail,
+  name: string,
+  scalar: ScalarType,
+  declared?: ValueUnit,
+  inferred?: ExprUnit,
+): Pick<ColumnType, "value_unit"> {
+  if (inferred === "needs_declaration" && !declared)
+    fail(
+      "TYPE_MISMATCH",
+      `字段「${name}」对有单位的值做乘除运算，须声明结果的 value_unit`,
+      "请按结果的实际单位填写 value_unit，比例可用 percent",
+    );
+  const inherited =
+    inferred === "constant" || inferred === "needs_declaration" ? undefined : inferred;
+  const value_unit = declared ?? inherited;
+  if (!value_unit) return {};
+  if (scalar !== "number") fail("TYPE_MISMATCH", `字段「${name}」为非数值列，不能声明 value_unit`);
+  if (declared && inherited && !sameValueUnit(declared, inherited))
+    fail(
+      "TYPE_MISMATCH",
+      `字段「${name}」与原值单位不一致`,
+      "请保留基本单位，仅显示倍率可改用 scale",
+    );
+  return { value_unit };
+}
+
+export function productUnit(left: ExprUnit, right: ExprUnit): ExprUnit {
+  if (left === "constant" && right === "constant") return "constant";
+  return [left, right].some((u) => u && u !== "constant") ? "needs_declaration" : undefined;
+}
+
+function commonUnit(fail: Fail, operation: string, inputs: CheckedExpr[]): ExprUnit {
+  const units = inputs.map((v) => v.unit).filter((u) => u !== "constant");
+  if (!units.length) return "constant";
+  if (units.length === 1) return units[0];
+  if (!units.every((u) => u !== "needs_declaration")) {
+    fail(
+      "TYPE_MISMATCH",
+      `${operation}无法确定乘除结果与其他值的单位是否一致`,
+      "请先在单独的 derive 步骤中为乘除结果声明 value_unit",
+    );
+    return;
+  }
+  if (!units.every((u) => sameValueUnit(u, units[0]))) {
+    fail(
+      "TYPE_MISMATCH",
+      `${operation}的取值单位不一致`,
+      "请使用基本单位相同的字段，未声明单位的字段不能与有单位的字段混用",
+    );
+    return;
+  }
+  return units[0];
+}
 
 export const union = <T>(...lists: T[][]): T[] => [...new Set(lists.flat())];
 export const isClock = (name: string) => name === CLOCK_LABEL || name === CLOCK_POINT;
@@ -396,13 +461,14 @@ export function checkExpr(
   use: ExprUse,
   allowPseudonym = false,
   listSlot = false,
-): ExprType {
+): CheckedExpr {
+  let unit: ExprUnit = e.kind === "lit" || e.kind === "param" ? "constant" : undefined;
   if (e.kind === "lit" && (e.scalar === "date" || e.scalar === "timestamp")) {
     if (typeof e.value !== "string" || !isValidIsoDate(e.value))
       fail("TYPE_MISMATCH", `日期字面量「${String(e.value)}」不是有效的日历日期`);
   } else if (e.kind === "col") {
     use.refs.add(e.name);
-    lookup(fail, rel, e.name, allowPseudonym, use);
+    unit = lookup(fail, rel, e.name, allowPseudonym, use)?.value_unit;
   } else if (e.kind === "param" && !ctx.defs.has(e.name))
     fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
   else if (e.kind === "param" && ctx.defs.get(e.name)?.type === "dimensions")
@@ -423,9 +489,10 @@ export function checkExpr(
   }
   const nullCheck = e.kind === "unary" && e.op !== "not" && e.arg.kind === "col";
   const children = exprChildren(e);
-  const kids = children.map((c, i) =>
+  const operands = children.map((c, i) =>
     checkExpr(ctx, fail, rel, c, use, nullCheck, e.kind === "in_set" && i > 0),
   );
+  const kids = operands.map((v) => v.scalar);
   const want = (types: ExprType[], ok: (t: ExprType) => boolean, message: string) => {
     if (!types.every((t) => t === "null" || ok(t))) fail("TYPE_MISMATCH", message);
   };
@@ -433,9 +500,11 @@ export function checkExpr(
   const compatible = (a: ExprType, aNode: Expr, b: ExprType, bNode: Expr) =>
     sameFamily(a, b) || (isDate(a) && isDateLiteral(bNode)) || (isDate(b) && isDateLiteral(aNode));
   const [first, second] = [kids[0]!, kids[1]!];
-  if (e.kind === "binary" && ARITHMETIC.has(e.op))
+  if (e.kind === "binary" && ARITHMETIC.has(e.op)) {
     want(kids, (t) => t === "number", `算术运算「${e.op}」的两侧必须是数值`);
-  else if (e.kind === "binary" && (e.op === "and" || e.op === "or"))
+    if (e.op === "+" || e.op === "-") unit = commonUnit(fail, `运算「${e.op}」`, operands);
+    else unit = productUnit(operands[0]!.unit, operands[1]!.unit);
+  } else if (e.kind === "binary" && (e.op === "and" || e.op === "or"))
     want(kids, (t) => t === "boolean", `逻辑运算「${e.op}」的两侧必须是布尔条件`);
   else if (e.kind === "binary") {
     if (!compatible(first, e.left, second, e.right))
@@ -476,13 +545,17 @@ export function checkExpr(
       fail("TYPE_MISMATCH", `${e.kind} 的参数必须是日期`);
   }
   const scalarOf = (n: string) => (own(rel.columns, n) ?? internalColumn(rel, n))?.scalar;
-  if (e.kind === "case_when") {
-    const whens = kids.filter((_, i) => i % 2 === 0 && i < e.branches.length * 2);
-    want(whens, (t) => t === "boolean", "case_when 条件必须是布尔表达式");
-  }
   if (e.kind === "case_when" || e.kind === "coalesce") {
+    const isWhen = (i: number) =>
+      e.kind === "case_when" && i % 2 === 0 && i < e.branches.length * 2;
+    if (e.kind === "case_when") {
+      const whens = kids.filter((_, i) => isWhen(i));
+      want(whens, (t) => t === "boolean", "case_when 条件必须是布尔表达式");
+    }
     const branches = valueBranches(e);
-    const types = branches.map((b) => exprScalar(b, scalarOf, ctx.defs));
+    const values = operands.filter((_, i) => !isWhen(i));
+    const types = values.map((v) => v.scalar);
+    unit = commonUnit(fail, e.kind, values);
     const headIdx = types.findIndex((t) => isDate(t));
     const refIdx = headIdx >= 0 ? headIdx : types.findIndex((t) => t !== "null");
     if (refIdx >= 0) {
@@ -491,11 +564,20 @@ export function checkExpr(
         fail("TYPE_MISMATCH", `${e.kind} 各分支取值类型不一致（${types.join("、")}）`);
     }
   }
-  return exprScalar(e, scalarOf, ctx.defs);
+  const scalar = exprScalar(e, scalarOf, ctx.defs);
+  if (scalar === "boolean" && operands.some((v) => v.unit === "needs_declaration"))
+    fail(
+      "TYPE_MISMATCH",
+      "条件中的乘除结果缺少单位",
+      "请先在单独的 derive 步骤中为乘除结果声明 value_unit",
+    );
+  else if (scalar === "boolean" && (e.kind === "binary" || e.kind === "in_set"))
+    commonUnit(fail, "比较运算", operands);
+  return { scalar, unit };
 }
 
 export function checkPredicate(ctx: Ctx, fail: Fail, rel: Scope, e: Expr, use: ExprUse) {
-  const t = checkExpr(ctx, fail, rel, e, use);
+  const { scalar: t } = checkExpr(ctx, fail, rel, e, use);
   if (t !== "boolean" && t !== "null") fail("TYPE_MISMATCH", "筛选条件必须是布尔表达式");
 }
 

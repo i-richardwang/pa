@@ -13,7 +13,7 @@ import type { AnalysisUnit, Expr, GraphNode, LeafMeasure, MeasureSpec } from "..
 import { certify, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
 import { checkDefinition, typeCheck } from "../src/engine/type_checker.ts";
 import { DefinitionDiffSchema, type DefinitionDiff } from "../src/protocol/diff.ts";
-import { formatExactValue } from "../src/protocol/format.ts";
+import { formatExactValue, unitLabel } from "../src/protocol/format.ts";
 import type { CanonicalHybridStep } from "../src/protocol/hybrid_shape.ts";
 import {
   aggregateText,
@@ -88,7 +88,7 @@ describe("1 · a definition leaves its parameters open", () => {
     }
   });
 
-  test("every measure says what kind of number it is, which is how its figures are written", () => {
+  test("every measure says what kind of number it is and published rates retain their formatting", () => {
     for (const unit of demo.units) {
       const columns = define(unit).output_columns;
       for (const { key, quantity } of definitionOf(unit).measures)
@@ -106,6 +106,224 @@ describe("1 · a definition leaves its parameters open", () => {
       assert.equal(formatExactValue(value, measure!, decimals), text);
     assert.equal(formatExactValue(1234567.891, {}), "1,234,567.891");
     assert.equal(formatExactValue(2000, { quantity: "stock" }, 2), "2,000.00");
+  });
+
+  test("units belong to numbers, copies retain them and products require a result unit", () => {
+    const person = { symbol: "人" };
+    const counts = {
+      id: "counts",
+      op: "aggregate",
+      from: "staff",
+      by: ["organization_name"],
+      measures: { n: { ...people, value_unit: person } },
+    };
+    const base = (cols: object) =>
+      recipe([staff, counts, { id: "calc", op: "derive", from: "counts", cols }]);
+    for (const value_unit of [
+      { symbol: " " },
+      { symbol: "%" },
+      { symbol: "人", scale: 100 },
+      { symbol: "人", other: 1 },
+      "rate",
+    ])
+      assert.throws(() => base({ x: { expr: "n / 2", value_unit } }), KernelError);
+    for (const expr of ["n > 0", "organization_name"])
+      assert.throws(() => define(base({ x: { expr, value_unit: person } })), /TYPE_MISMATCH/);
+    assert.throws(() => define(base({ x: { expr: "n", value_unit: "percent" } })), /TYPE_MISMATCH/);
+    for (const expr of ["n * 2", "2 * n", "n / 2", "unsafe_div(1, n)", "coalesce(n * 2 / n, 0)"])
+      assert.throws(() => define(base({ x: expr })), /value_unit/, expr);
+    const declared = base({
+      copy: "n",
+      doubled: { expr: "n * 2", value_unit: person },
+      share: { expr: "coalesce(n * 2 / (n + 1), 0)", value_unit: "percent" },
+    });
+    assert.deepEqual(compileHybridUnit(formatHybridUnit(declared)), declared);
+    assert.deepEqual(
+      definitionOf(declared).measures.map((c) => [c.key, c.value_unit]),
+      [
+        ["n", person],
+        ["copy", person],
+        ["doubled", person],
+        ["share", "percent"],
+      ],
+    );
+    assert.throws(
+      () =>
+        define(
+          recipe([
+            ...formatHybridUnit(declared).steps,
+            {
+              id: "totals",
+              op: "aggregate",
+              from: "calc",
+              by: [],
+              measures: { x: { op: "sum", column: "share" } },
+            },
+          ]),
+        ),
+      /ADDITIVITY_VIOLATION/,
+    );
+  });
+
+  test("sums, differences and alternatives retain the raw unit independently of rate additivity", () => {
+    const each = { symbol: "条/人" };
+    const steps = [
+      staff,
+      {
+        id: "counts",
+        op: "aggregate",
+        from: "staff",
+        by: [],
+        measures: {
+          n: people,
+          entries: { op: "count", value_unit: { symbol: "条" } },
+        },
+      },
+      {
+        id: "average",
+        op: "derive",
+        from: "counts",
+        cols: {
+          per_person: { expr: "entries / n", value_unit: each },
+          scaled: { expr: "entries / n", value_unit: { ...each, scale: "万" } },
+        },
+      },
+    ];
+    const calculated = (cols: object) =>
+      recipe([...steps, { id: "calc", op: "derive", from: "average", cols }], {
+        params: [{ name: "threshold", title: "阈值", type: "number" }],
+      });
+    const cols = {
+      fallback: "coalesce(per_person, 0)",
+      adjusted: "per_person + 0",
+      difference: "per_person - scaled",
+      selected: "case when entries > param(threshold) then per_person else null end",
+      optional: "coalesce(param(threshold), per_person)",
+      rescaled: { expr: "scaled + per_person", value_unit: each },
+    };
+    const measures = definitionOf(calculated(cols)).measures;
+    for (const key of Object.keys(cols)) {
+      const measure = measures.find((m) => m.key === key)!;
+      assert.equal(measure.quantity, "rate", key);
+      assert.deepEqual(measure.value_unit, each);
+      assert.equal(formatExactValue(9000, measure), "9,000");
+    }
+    for (const expr of [
+      "per_person - entries",
+      "n - per_person",
+      "entries + n",
+      "coalesce(per_person, n)",
+      "case when n > 0 then per_person else entries end",
+      "coalesce(entries - n, 0) / n",
+      "entries / n + per_person",
+    ])
+      for (const value_unit of [undefined, each])
+        assert.throws(() => define(calculated({ x: { expr, value_unit } })), /TYPE_MISMATCH/, expr);
+    assert.throws(
+      () => define(calculated({ x: { expr: "per_person + 0", value_unit: "percent" } })),
+      /TYPE_MISMATCH/,
+    );
+    for (const where of [
+      "entries > n",
+      "entries = per_person",
+      "entries IN (0, n)",
+      "entries / n > 0",
+    ])
+      assert.throws(
+        () => define(recipe([...steps, { id: "kept", op: "filter", from: "average", where }])),
+        /TYPE_MISMATCH/,
+        where,
+      );
+  });
+
+  test("safe_ratio validates each component, including units inherited by nested aggregates", () => {
+    const person = { symbol: "人" };
+    const sum = { op: "sum", column: "n" };
+    const ratio = { op: "safe_ratio", numerator: sum, denominator: { op: "count", column: "n" } };
+    const summarize = (measure: object) =>
+      recipe([
+        staff,
+        {
+          id: "counts",
+          op: "aggregate",
+          from: "staff",
+          by: ["organization_name"],
+          measures: { n: { ...people, value_unit: person } },
+        },
+        { id: "totals", op: "aggregate", from: "counts", by: [], measures: { avg: measure } },
+      ]);
+    const declared = { ...ratio, value_unit: { symbol: "人/组" } };
+    const reading = definitionOf(summarize(declared));
+    assert.deepEqual(reading.measures[0]!.value_unit, declared.value_unit);
+    assert.deepEqual(reading.figures["totals.avg.numerator"]!.value_unit, person);
+    assert.equal(reading.figures["totals.avg.denominator"]!.value_unit, undefined);
+    for (const measure of [
+      ratio,
+      { ...declared, numerator: ratio },
+      { ...declared, numerator: { ...sum, value_unit: "percent" } },
+      { ...ratio, numerator: { op: "count", value_unit: person } },
+    ])
+      assert.throws(() => define(summarize(measure)), /TYPE_MISMATCH/);
+  });
+
+  test("a survey aggregate inherits the unit of its answer conversion", () => {
+    const responses = { symbol: "份" };
+    const survey = edited(
+      official("q12_q01_favorability"),
+      "q12_summary",
+      "survey_summarize",
+      (node) => {
+        node.answer_derive!.q01_top2!.value_unit = responses;
+        const rate = node.measures.q01_favorability!;
+        assert.equal(rate.op, "safe_ratio");
+        rate.numerator = { op: "sum", column: "q01_top2", title: rate.numerator.title };
+        rate.value_unit = "percent";
+      },
+    );
+    const reading = definitionOf(survey);
+    assert.equal(reading.measures[0]!.value_unit, "percent");
+    assert.deepEqual(
+      reading.figures["q12_summary.q01_favorability.numerator"]!.value_unit,
+      responses,
+    );
+  });
+
+  test("unions combine only the same raw unit and a window count never inherits the input unit", () => {
+    const person = { symbol: "人" };
+    const counts = (id: string, value_unit?: object) => ({
+      id,
+      op: "aggregate",
+      from: "staff",
+      by: ["organization_name"],
+      measures: { n: { ...people, value_unit } },
+    });
+    const merged = (unit?: object) =>
+      recipe([
+        staff,
+        counts("a", person),
+        counts("b", unit),
+        { id: "both", op: "union", mode: "all", inputs: ["a", "b"] },
+        {
+          id: "each",
+          op: "window",
+          from: "both",
+          by: [],
+          order: [],
+          functions: {
+            total: { fn: "sum", column: "n" },
+            groups: { fn: "count", column: "n" },
+            average: { fn: "avg", column: "n", value_unit: { symbol: "人", scale: "万" } },
+          },
+        },
+      ]);
+    for (const unit of [undefined, { symbol: "件" }])
+      assert.throws(() => define(merged(unit)), /TYPE_MISMATCH/);
+    assert.deepEqual(definitionOf(merged({ symbol: "人", scale: "亿" })).measures.map(unitLabel), [
+      "人",
+      "人",
+      "",
+      "万人",
+    ]);
   });
 
   const required = (type: string, where: string, title = "取值") =>
@@ -239,6 +457,32 @@ function diff(base: AnalysisUnit, head: AnalysisUnit): DefinitionDiff {
 }
 
 describe("2 · one identity", () => {
+  test("the base unit changes the meaning of a number while the scale changes only its display", () => {
+    const counted = (value_unit?: object) =>
+      recipe([
+        staff,
+        {
+          id: "count",
+          op: "aggregate",
+          from: "staff",
+          by: [],
+          measures: { n: { ...people, value_unit } },
+        },
+      ]);
+    const raw = counted({ symbol: "人" });
+    const scaled = counted({ symbol: "人", scale: "万" });
+    assert.equal(diff(raw, scaled).equivalence, "wording");
+    assert.equal(logicDigest(raw, registry, catalog), logicDigest(scaled, registry, catalog));
+    const other = counted({ symbol: "次" });
+    assert.notEqual(logicDigest(other, registry, catalog), logicDigest(scaled, registry, catalog));
+    for (const base of [counted(), other]) {
+      const result = diff(base, raw);
+      assert.equal(result.equivalence, "calculation");
+      assert.deepEqual(changesOf(result), [
+        ["value_unit", base === other ? "次" : undefined, "人"],
+      ]);
+    }
+  });
   test("a call and the steps it stands for are the same calculation", () => {
     for (const unit of demo.units) {
       const flat = unfold(unit, registry);
@@ -632,6 +876,8 @@ function changesOf({ changes, labels }: DefinitionDiff) {
     const say = (side: "before" | "after") => {
       const words = { labels: labels[side === "before" ? "base" : "head"] };
       switch (change.part) {
+        case "value_unit":
+          return change[side] && unitLabel({ value_unit: change[side] });
         case "formula":
         case "condition":
           return change[side] && termText(change[side], words);
@@ -1252,7 +1498,49 @@ describe("7 · known figures are held against a run", async () => {
     );
   });
 
-  test("decimals are whole places from 0 to 12", () => {
+  test("rounded values preserve the resolution of scaled reports and distinguish exact integers", async () => {
+    const measured = recipe([
+      { id: "staff", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+      { id: "sum", op: "aggregate", from: "staff", by: [], measures: { n: people } },
+      {
+        id: "values",
+        op: "derive",
+        from: "sum",
+        cols: {
+          amount: "102257152.18 * n / n",
+          balance: "32400 * n / n",
+          loss: "0 - 32500 * n / n",
+          tail: "102257100.00000001 + n - n",
+          small: "0.0321 * n / n",
+        },
+      },
+    ]);
+    const cases: [string, number, FigureCheckSpec["decimals"], boolean | RegExp][] = [
+      ["amount", 102257152, 0, false],
+      ["amount", 102257152, "units", true],
+      ["amount", 102257000, -3, true],
+      ["amount", 102257000, -2, false],
+      ["amount", 102257152, -3, /1000 的整数倍/],
+      ["balance", 32000, -3, true],
+      ["balance", 32000, -2, false],
+      ["loss", -33000, -3, true],
+      ["loss", -32000, -3, false],
+      ["tail", 102257100, "units", true],
+      ["small", 0, 0, false],
+      ["small", 0, "units", true],
+      ["small", Number.MAX_SAFE_INTEGER + 1, 0, /安全整数/],
+    ];
+    const outcomes = await check(
+      measured,
+      ...cases.map(([column, expect, decimals]) => ({ column, expect, decimals })),
+    );
+    for (const [index, [column, expect, decimals, holds]] of cases.entries()) {
+      const outcome = outcomes[index]!;
+      assert.equal(outcome.passed, holds === true, `${column} ${expect} to ${decimals}`);
+      if (holds instanceof RegExp) assert.match(outcome.detail ?? "", holds);
+    }
+  });
+  test("report precision ranges from hundred millions to 12 decimal places", () => {
     const accepts = (decimals: unknown) =>
       FigureCheckSpecSchema.safeParse({
         clock: { kind: "point", at: "2026-11" },
@@ -1261,8 +1549,8 @@ describe("7 · known figures are held against a run", async () => {
         expect: 0.032,
         decimals,
       }).success;
-    for (const decimals of [0, 3, 12]) assert.equal(accepts(decimals), true);
-    for (const decimals of [-1, 1.5, 13, undefined]) assert.equal(accepts(decimals), false);
+    for (const decimals of [-8, -1, 0, "units", 3, 12]) assert.equal(accepts(decimals), true);
+    for (const decimals of [-9, 1.5, 13, "0", undefined]) assert.equal(accepts(decimals), false);
     // Recorded snapshots keep every significant digit of the stored double.
     assert.equal(formatExactValue(0.03212345678901234, { quantity: "rate" }), "3.212345678901234%");
   });

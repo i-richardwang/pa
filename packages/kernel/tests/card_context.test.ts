@@ -174,6 +174,34 @@ test("组织层级取各来源中最长的一条", () => {
   ]);
 });
 
+test("跨来源结果的独有维度只允许切片，隐藏、身份、匿名或未输出的列不进入候选", () => {
+  const columns: Card["columns"] = ["department_name", "department_id", "employee_id"].map(
+    (key) => ({
+      key,
+      title: key,
+      scalar: "string",
+      role: "dimension",
+      suppressible: false,
+    }),
+  );
+  for (const ids of [
+    ["movement", "employee_snapshot"],
+    ["employee_snapshot", "movement"],
+  ]) {
+    const { dimensions } = cardContext({ ...card(...ids), columns }, [...SOURCES, movement()]);
+    const options = dimensions.map((d) => [d.key, d.groupable]);
+    assert.deepEqual(
+      options.filter(([key]) => key !== "work_location"),
+      [["department_name", false]],
+    );
+  }
+  const anonymous = cardContext({ ...card("employee_snapshot", "q12_survey"), columns }, SOURCES);
+  assert.deepEqual(
+    anonymous.dimensions.map((d) => d.key),
+    ["organization_name", "job_level_band"],
+  );
+});
+
 test("读不到卡片的某个来源时不提供任何维度；没有工作区来源时以卡片自己的维度列兜底", () => {
   assert.deepEqual(cardContext(card("employee_snapshot", "payroll"), SOURCES), {
     dimensions: [],

@@ -4,11 +4,14 @@ import {
   agentHandoff,
   agentHandoffPrompt,
   comparisonGaps,
+  formatMeasureValue,
   observationExclusions,
+  resultContext,
   type CrystalBoxPayload,
 } from "@pa/kernel";
-import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
+import { formatQueryForAgent, formatAttributionForAgent } from "../src/kernel/agent_format.ts";
 import { projectResultTable } from "../src/kernel/result_table.ts";
+import { attributionSummary, comparisonSummary } from "../src/kernel/brief_board.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
 import { PRINCIPALS } from "./kernel_fixture.ts";
@@ -273,14 +276,19 @@ test("失去对照侧的编制权限后，当前侧可读，重开、导出和�
 
 test("排名范围与跨列说明随结果交给模型，保存的文字在目录和重开时一致", demo, () =>
   withDemoService(async ({ service }) => {
-    const card = await query(service, {
-      from: "monthly_workforce_flow",
-      sort: "-leaver_count",
-      limit: 1,
-    });
-    const run_id = card.run_id;
-    const description = card.view_spec.description!;
+    const from = "monthly_workforce_flow";
+    const official = await query(service, { from, clock: undefined });
+    const description = official.view_spec.description!;
     assert.match(description, /其他离职/);
+    const ranked = await query(service, { from, sort: "-leaver_count", limit: 1 });
+    assert.equal(ranked.description, undefined);
+    const ranking = await service.views.saveArtifact(admin, {
+      run_id: ranked.run_id,
+      title: "离职人数排名",
+      description,
+    });
+    const card = await query(service, { from: ranking.id });
+    const run_id = card.run_id;
     const inspected = (await service.catalog.inspectCatalog(admin, { inspect: { run_id } }))
       .run as Record<string, unknown>;
     const model = formatQueryForAgent(card);
@@ -367,5 +375,160 @@ test("对照只取榜首时说明排序和未配对的行，不把其他组织�
       assert.equal(answer.unmatched_limited_count, 2);
       assert.match(answer.coverage_note!, /2 项.*排名范围/);
     }
+  }),
+);
+
+test("组织范围随比较、归因和 CSV 离开原卡片，归因解释全体而非前 N 项", demo, () =>
+  withDemoService(async ({ service }) => {
+    const metrics = ["active_headcount"];
+    for (const name of ["产品与技术事业部", "客户解决方案事业部"]) {
+      const filters = [{ column: "organization_name", value: name }];
+      const card = await query(service, { metrics, filters, group_by: [], compare_to: "mom" });
+      const match = new RegExp(name);
+      assert.match(comparisonSummary(card, card.comparison!), match);
+      const exported = await service.queries.exportCsv(admin, { run_id: card.run_id });
+      assert.match(exported.content.split("\r\n")[0]!, match);
+      assert.match(exported.filename, /2026-11/);
+      const split = await service.attributions.explain(admin, {
+        run_id: card.run_id,
+        dimensions: ["department_name"],
+      });
+      assert.match(attributionSummary(split), match);
+      const reopened = await service.cards.openAttribution(admin, split.run_id);
+      assert.deepEqual(reopened.scope, split.scope);
+      assert.match(formatAttributionForAgent(reopened).scope!.join(" "), match);
+    }
+    const ranked = await query(service, {
+      metrics,
+      group_by: ["organization_name"],
+      sort: "-active_headcount",
+      limit: 1,
+    });
+    const all = await service.attributions.explain(admin, {
+      run_id: ranked.run_id,
+      dimensions: ["department_name"],
+    });
+    assert.equal(all.current_total, ranked.overall_row!.active_headcount!.value);
+    assert.doesNotMatch(attributionSummary(all), /前 1 项/);
+  }),
+);
+
+test("默认与手动设置的入职年份在 CSV 上完全相同，每列只解释自身", demo, () =>
+  withDemoService(async ({ service }) => {
+    const local = ["hire_cohort_company_retention", "new_hire_90d_attrition"];
+    const plain = await query(service, { metrics: local, group_by: [] });
+    const set = await query(service, {
+      metrics: local.map((id, i) => ({ id, params: { hire_year: 2024 + i } })),
+      group_by: [],
+    });
+    const titles = (payload: CrystalBoxPayload) =>
+      projectResultTable(payload).columns.map((c) => c.title);
+    assert.deepEqual(titles(plain), titles(set));
+    const [retention, attrition] = titles(plain);
+    assert.match(retention!, /2024/);
+    assert.doesNotMatch(retention!, /2025/);
+    assert.match(attrition!, /2025/);
+    assert.doesNotMatch(attrition!, /2024/);
+  }),
+);
+
+test("临时指标的分母是部门数时保留原值，声明人均单位后不改变计算", demo, () =>
+  withDemoService(async ({ service }) => {
+    const run = (value_unit?: { symbol: string }) =>
+      query(service, {
+        recipe: {
+          title: "部门平均人数",
+          steps: [
+            { id: "people", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+            {
+              id: "counts",
+              op: "aggregate",
+              from: "people",
+              by: [],
+              measures: {
+                employees: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+                departments: { op: "count_distinct", column: "department_name", title: "部门数" },
+              },
+            },
+            {
+              id: "computed",
+              op: "derive",
+              from: "counts",
+              cols: {
+                average: {
+                  expr: "safe_div(employees, departments)",
+                  title: "部门平均人数",
+                  value_unit,
+                },
+              },
+            },
+            { id: "result", op: "select", from: "computed", cols: ["average"] },
+          ],
+        },
+      });
+    const draft = await run();
+    const typed = await run({ symbol: "人/部门" });
+    const column = draft.columns[0]!;
+    assert.equal(column.quantity, "rate");
+    assert.equal(column.value_unit, "number");
+    assert.equal(formatMeasureValue(draft.rows[0]!.average!.value, column), "187.17");
+    assert.deepEqual(typed.rows, draft.rows);
+    assert.deepEqual(typed.columns[0]!.value_unit, { symbol: "人/部门" });
+  }),
+);
+
+test("部门范围只投影当前可见的选项，读表、导出、对比、归因和重开一致", demo, () =>
+  withDemoService(async ({ service, db }) => {
+    const scope = (department: string) => [{ kind: "scoped", department_ids: [department] }];
+    const org_scope = scope("finance");
+    const inputs = { metrics: ["active_headcount"], group_by: [], org_scope };
+    const card = await query(service, {
+      ...inputs,
+      compare_to: { org_scope: scope("operations") },
+    });
+    const exported = await service.queries.exportCsv(admin, { run_id: card.run_id });
+    const header = exported.content.split("\r\n")[0]!;
+    assert.match(header, /财务/);
+    assert.doesNotMatch(header, /finance|operations/);
+    for (const result of [card, await service.cards.getCrystalPayload(admin, card.run_id)]) {
+      assert.deepEqual(result.view_spec.org_scope, org_scope);
+      assert.deepEqual(result.department_labels, { finance: "财务" });
+      assert.equal(resultContext(result).org, "组织范围：财务");
+      assert.match(result.comparison!.current_label, /财务/);
+      assert.match(result.comparison!.reference_label, /运营/);
+      assert.match(comparisonSummary(result, result.comparison!), /组织范围：财务/);
+      assert.match(formatQueryForAgent(result).columns[0]!.title, /组织范围：财务/);
+      assert.match(agentHandoffPrompt(agentHandoff(result)), /财务/);
+    }
+    const split = await service.attributions.explain(admin, {
+      run_id: card.run_id,
+      dimensions: ["job_family_name"],
+    });
+    const stored = db
+      .prepare("SELECT attribution_json FROM kernel_attribution WHERE id = ?")
+      .get(split.run_id) as { attribution_json: string };
+    assert.doesNotMatch(stored.attribution_json, /"current_label"|"reference_label"|"scope"/);
+    for (const read of [split, await service.cards.openAttribution(admin, split.run_id)]) {
+      assert.match(read.scope!.join(" "), /组织范围：财务/);
+      assert.match(read.current_label, /财务/);
+      assert.match(read.reference_label!, /运营/);
+      assert.match(attributionSummary(read), /组织范围：财务/);
+    }
+    const run = await query(service, inputs);
+    const saved = await service.views.saveArtifact(admin, {
+      run_id: run.run_id,
+      visibility: "shared",
+    });
+    const reader = {
+      ...PRINCIPALS.analystA,
+      orgScope: { kind: "scoped" as const, department_ids: ["engineering"] },
+    };
+    const outside = await service.queries.runArtifactCard(reader, { artifact_id: saved.id });
+    assert.ok(outside.ok);
+    assert.deepEqual(outside.payload.view_spec.org_scope, org_scope);
+    assert.deepEqual(outside.payload.rows, []);
+    const hidden = await service.cards.getCrystalPayload(reader, outside.payload.run_id);
+    assert.equal(resultContext(hidden).org, "组织范围：部门名称不可用");
+    assert.doesNotMatch(JSON.stringify(hidden), /财务/);
   }),
 );

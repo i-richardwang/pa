@@ -8,6 +8,8 @@ import {
   ScalarSchema as scalar,
   ScalarTypeSchema as scalarType,
   TimeUnitSchema,
+  ValueUnitSchema,
+  type ValueUnit,
   CalendarGrainSchema,
   type CalendarGrain,
 } from "../protocol/schema_primitives.ts";
@@ -24,7 +26,12 @@ import {
   type ParamType,
 } from "../protocol/schema_primitives.ts";
 import { ClockSpecSchema, type ClockSpec } from "../protocol/clock.ts";
-import { HybridWindowExprSchema, type HybridWindowExpr } from "../protocol/hybrid_shape.ts";
+import {
+  HybridWindowExprSchema,
+  MeasureLabelSchema,
+  type HybridWindowExpr,
+  type MeasureLabel,
+} from "../protocol/hybrid_shape.ts";
 import {
   HorizonGuardSchema,
   TimeBindingSchema,
@@ -80,10 +87,6 @@ export interface JoinKeyPair {
   right: string;
 }
 export type WindowExpr = HybridWindowExpr;
-interface MeasureLabel {
-  title?: string;
-  quantity?: QuantityKind;
-}
 export type LeafMeasure = MeasureLabel & { where?: Expr } & (
     | { op: "count"; column?: string }
     | { op: "count_distinct" | "sum" | "avg" | "min" | "max"; column: string }
@@ -108,6 +111,11 @@ export function measureLeaves(m: MeasureSpec): LeafMeasure[] {
 export function leafColumns(m: LeafMeasure): string[] {
   if (m.op === "corr") return [m.column, m.column_b];
   return m.column ? [m.column] : [];
+}
+
+/** Aggregates of values keep their input unit and quantity. Counts and correlations do not. */
+export function measureValueColumn(m: LeafMeasure): string | undefined {
+  return m.op === "count" || m.op === "count_distinct" || m.op === "corr" ? undefined : m.column;
 }
 
 /** Every column a measure reads, its `where` conditions included. */
@@ -172,6 +180,7 @@ export interface ColumnSpec {
   };
   pii?: boolean;
   quantity?: QuantityKind;
+  value_unit?: ValueUnit;
   ordered_values?: string[];
   sensitivity?: string[];
 }
@@ -179,6 +188,8 @@ export interface ColumnSpec {
 interface NodeBase {
   id: string;
   label?: string;
+  /** Bound by the package loader only. Survives call expansion without rewriting authored logic. */
+  legacy_unit?: { key: string; unit: ValueUnit };
 }
 export interface ScanNode extends NodeBase {
   op: "scan";
@@ -239,10 +250,8 @@ export interface SelectNode extends NodeBase {
   /** Optional `dimensions` parameter expanded as pass-through columns before `columns`. */
   columns_param?: string;
 }
-export interface DerivedColumn {
+export interface DerivedColumn extends MeasureLabel {
   expr: Expr;
-  title?: string;
-  quantity?: QuantityKind;
 }
 export interface DeriveNode extends NodeBase {
   op: "derive";
@@ -309,6 +318,88 @@ export type GraphNode =
   | SurveySummarizeNode
   | AttachSurvivalNode;
 export type GraphOp = GraphNode["op"];
+
+/** Compatibility annotations belong to the exact published metric, independent of its sources. */
+const LegacyUnitsSchema = z.record(
+  z.string().regex(/^[a-z][a-z0-9_]*@[0-9A-Za-z][0-9A-Za-z.+-]*$/),
+  ValueUnitSchema,
+);
+export type LegacyUnits = z.infer<typeof LegacyUnitsSchema>;
+
+export function parseLegacyUnits(document: unknown): LegacyUnits {
+  const result = LegacyUnitsSchema.safeParse(document);
+  if (result.success) return result.data;
+  throw new KernelError(
+    result.error.issues.map((issue) =>
+      diagnostic(
+        "CATALOG_INVALID",
+        "",
+        `历史单位「${issue.path.join(".")}」不合法`,
+        "请按 指标标识@版本 登记主度量单位",
+      ),
+    ),
+  );
+}
+
+/** Attach the legacy primary reading once, before a package unit is registered or inlined. */
+export function bindLegacyUnit(
+  unit: AnalysisUnit,
+  legacyUnits: Readonly<LegacyUnits> = {},
+  historicalSnapshot = false,
+): AnalysisUnit {
+  const id = `${unit.id}@${unit.version}`;
+  const declared = legacyUnits[id];
+  if (!declared && !historicalSnapshot) return unit;
+  const key = unit.primary_measure;
+  const targets = key
+    ? unit.nodes.flatMap((node) => {
+        const spec =
+          node.op === "derive"
+            ? node.columns[key]
+            : node.op === "aggregate" || node.op === "survey_summarize"
+              ? node.measures[key]
+              : undefined;
+        return spec ? [{ node, spec }] : [];
+      })
+    : [];
+  const target = targets.length === 1 && targets[0];
+  if (!key || !target || target.spec.value_unit) {
+    if (declared)
+      throw new KernelError([
+        diagnostic(
+          "CATALOG_INVALID",
+          "",
+          `历史单位「${id}」须对应一个尚未声明 value_unit 的主指标定义`,
+          "请核对 primary_measure，原定义已声明单位时请移除重复登记",
+        ),
+      ]);
+    return unit;
+  }
+  const { node, spec } = target;
+  // Only a pre-unit immutable snapshot can have the old implicit percentage convention.
+  if (!declared && spec.quantity !== "rate" && !("op" in spec && spec.op === "safe_ratio"))
+    return unit;
+  const legacy_unit = { key, unit: declared ?? "percent" };
+  return {
+    ...unit,
+    nodes: unit.nodes.map((step) => (step === node ? { ...step, legacy_unit } : step)),
+  };
+}
+
+/** Type checking and editing see the declared reading. Digests still see the original expression. */
+export function withLegacyUnit(node: GraphNode): GraphNode {
+  if (!node.legacy_unit) return node;
+  const { key, unit: value_unit } = node.legacy_unit;
+  if (node.op === "derive") {
+    const columns = node.columns;
+    return { ...node, columns: { ...columns, [key]: { ...columns[key]!, value_unit } } };
+  }
+  if (node.op === "aggregate" || node.op === "survey_summarize") {
+    const measures = node.measures;
+    return { ...node, measures: { ...measures, [key]: { ...measures[key]!, value_unit } } };
+  }
+  return node;
+}
 
 export interface RegressionAssertion {
   id: string;
@@ -439,7 +530,7 @@ export const ExprSchema: z.ZodType<Expr> = z.lazy(() =>
   ]),
 );
 
-const measureLabel = { title: z.string().optional(), quantity: quantity.optional() };
+const measureLabel = MeasureLabelSchema.shape;
 const leafMeasure = <Op extends string, Shape extends z.ZodRawShape>(op: Op, shape: Shape) =>
   z.strictObject({ op: z.literal(op), ...shape, where: ExprSchema.optional(), ...measureLabel });
 export const SAFE_RATIO_WHERE =
@@ -481,6 +572,7 @@ export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z
       .optional(),
     pii: z.boolean().optional(),
     quantity: quantity.optional(),
+    value_unit: ValueUnitSchema.optional(),
     ordered_values: z
       .array(z.string().min(1))
       .min(1)
@@ -488,13 +580,16 @@ export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z
       .optional(),
     sensitivity: z.array(z.string().min(1)).optional(),
   })
+  .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 仅用于数值列")
+  .refine(
+    (c) => typeof c.value_unit !== "object" || !c.value_unit.scale,
+    "源字段只声明原值单位，显示倍率 scale 请在指标上设置",
+  )
   .refine((c) => !c.ordered_values || c.scalar === "string", "ordered_values 仅用于文本维度列");
 
 const base = { id: nodeId, label: z.string().optional() };
-const derivedColumns = z.record(
-  ident,
-  z.strictObject({ expr: ExprSchema, title: z.string().optional(), quantity: quantity.optional() }),
-);
+const legacyUnit = z.strictObject({ key: ident, unit: ValueUnitSchema }).optional();
+const derivedColumns = z.record(ident, z.strictObject({ expr: ExprSchema, ...measureLabel }));
 const joinKeys = z.array(z.strictObject({ left: columnRef, right: columnRef }));
 const GraphNodeSchema: z.ZodType<GraphNode> = z
   .discriminatedUnion("op", [
@@ -508,6 +603,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
     z.strictObject({
       ...base,
       op: z.literal("survey_summarize"),
+      legacy_unit: legacyUnit,
       source: ident,
       time: TimeBindingSchema,
       where: ExprSchema.optional(),
@@ -564,6 +660,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
     z.strictObject({
       ...base,
       op: z.literal("derive"),
+      legacy_unit: legacyUnit,
       input: nodeId,
       columns: derivedColumns,
     }),
@@ -604,6 +701,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
     z.strictObject({
       ...base,
       op: z.literal("aggregate"),
+      legacy_unit: legacyUnit,
       input: nodeId,
       group_by: z.array(columnRef),
       group_by_param: ident.optional(),
@@ -624,6 +722,15 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
     }),
   ])
   .superRefine((node, ctx) => {
+    if ("legacy_unit" in node && node.legacy_unit) {
+      const columns = node.op === "derive" ? node.columns : node.measures;
+      if (!Object.hasOwn(columns, node.legacy_unit.key))
+        ctx.addIssue({
+          code: "custom",
+          path: ["legacy_unit"],
+          message: "历史单位对应的主指标不存在",
+        });
+    }
     if (node.op === "select" && node.columns.length === 0 && node.columns_param === undefined)
       ctx.addIssue({
         code: "custom",

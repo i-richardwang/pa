@@ -7,11 +7,12 @@ import {
 } from "./card.ts";
 import {
   QuantityKindSchema,
+  ValueUnitSchema,
   ScalarSchema,
   type TrustBadge,
   TrustBadgeSchema,
 } from "./schema_primitives.ts";
-import type { QuantityKind, Scalar } from "./types.ts";
+import type { OutputColumn, Scalar } from "./types.ts";
 import type { ViewSpec } from "./view_spec.ts";
 
 /** Prefix of an attribution handle, which shares no id space with cards. */
@@ -112,6 +113,8 @@ export interface DimensionName {
   title: string;
 }
 
+type AttributionMeasure = Pick<OutputColumn, "key" | "title" | "quantity" | "value_unit">;
+
 export type AttributionDimension = DimensionName &
   (
     | {
@@ -137,10 +140,12 @@ export interface AttributionPayload {
   mode: AttributionMode;
   title: string;
   trust_badge: TrustBadge;
+  /** Scope of the explained total, independent of the base card’s ranking. */
+  scope?: string[];
   publication_version: string;
-  measure: DimensionName & { quantity?: QuantityKind };
+  measure: AttributionMeasure;
   /** Every measure of the card that can be explained. */
-  measures: DimensionName[];
+  measures: AttributionMeasure[];
   current_label: string;
   reference_label?: string;
   current_total: number;
@@ -187,6 +192,11 @@ export function explainable(
 }
 
 const name = { key: z.string().min(1), title: z.string() };
+const AttributionMeasureSchema: z.ZodType<AttributionMeasure> = z.strictObject({
+  ...name,
+  quantity: QuantityKindSchema.optional(),
+  value_unit: ValueUnitSchema.optional(),
+});
 const optionalNumber = z.number().optional();
 
 const AttributionSliceSchema: z.ZodType<AttributionSlice> = z.strictObject({
@@ -229,9 +239,10 @@ export const AttributionPayloadSchema: z.ZodType<AttributionPayload> = z.strictO
   mode: z.enum(["change", "structure"]),
   title: z.string(),
   trust_badge: TrustBadgeSchema,
+  scope: z.array(z.string()).optional(),
   publication_version: z.string(),
-  measure: z.strictObject({ ...name, quantity: QuantityKindSchema.optional() }),
-  measures: z.array(z.strictObject(name)),
+  measure: AttributionMeasureSchema,
+  measures: z.array(AttributionMeasureSchema),
   current_label: z.string(),
   reference_label: z.string().optional(),
   current_total: z.number(),

@@ -1,7 +1,9 @@
 import {
   cellText,
+  contextualTitle,
   type CrystalBoxPayload,
   type KernelCell,
+  measureTitle,
   type Scalar,
 } from "@pa/kernel/protocol";
 import { useEffect, useMemo, useState } from "react";
@@ -163,7 +165,12 @@ export function useTableView(payload: CrystalBoxPayload): TableView {
     notice,
     copy: async (write) => {
       const text = [
-        columns.map(({ column }) => column.title),
+        columns.map(({ column }) =>
+          measureTitle({
+            ...column,
+            title: contextualTitle(payload, column, { includeClock: true }),
+          }),
+        ),
         ...rows.map(({ row }) => columns.map(({ column: c }) => cellText(row[c.key], c))),
       ]
         .map((cells) => cells.map(tsvCell).join("\t"))

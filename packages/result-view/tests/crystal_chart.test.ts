@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CrystalBoxPayload, KernelCell, QuantityKind } from "@pa/kernel/protocol";
 import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/crystal_chart.ts";
+import { readoutModel } from "../src/compiler/readout.ts";
 import type { ChartModel } from "../src/components/ViewModels.ts";
 import { define } from "./_reading.ts";
 
@@ -842,6 +843,63 @@ test("图元律 · 单个流量随时间成柱，存量与比率成线", () => {
   assert.deepEqual([over("rate").form, over("rate").series[0]?.mark], ["line", "line"]);
   assert.deepEqual(over("rate").axes, [{ title: "指标（%）", quantity: "rate" }]);
   assert.deepEqual(over("flow").latest, { index: 2, label: "2026-11" });
+});
+
+test("单位贯穿图例、双轴、读数与对照系列，绘制和排序保留原值", () => {
+  const books = {
+    ...measureColumn("books", "借阅量", "flow"),
+    value_unit: { symbol: "册", scale: "万" },
+  } as const;
+  const average = {
+    ...measureColumn("average", "人均借阅量", "rate"),
+    value_unit: { symbol: "册/人" },
+  };
+  const payload = basePayload({
+    columns: [orgColumn, books, average],
+    rows: ["A", "B"].map((value, i) => ({
+      org: { value },
+      books: { value: 32500 + i },
+      average: { value: 5 + i },
+    })),
+  });
+  const { chart } = compileCrystalChart(payload)!;
+  assert.deepEqual(
+    chart.axes.map((axis) => axis.title),
+    ["借阅量（万册）", "人均借阅量（册/人）"],
+  );
+  assert.deepEqual(chart.series[0]?.values, [32500, 32501]);
+  assert.deepEqual(
+    readoutModel(chart, 0).rows.map(({ name, value }) => [name, value]),
+    [
+      ["借阅量（万册）", "3.25"],
+      ["人均借阅量（册/人）", "5"],
+    ],
+  );
+  const comparison = comparisonOf(
+    "yoy",
+    payload.rows.map((row) => ({
+      key: { org: String(row.org!.value) },
+      current: Number(row.books!.value),
+      reference: 30000,
+    })),
+    books.key,
+  );
+  comparison.deltas = comparison.deltas.map((d) => ({
+    ...d,
+    quantity: books.quantity,
+    value_unit: books.value_unit,
+  }));
+  const compared = compileCrystalChart({
+    ...payload,
+    columns: [orgColumn, books],
+    comparison,
+  })!.chart;
+  assert.deepEqual(
+    compared.series.map((s) => s.value_unit),
+    [books.value_unit, books.value_unit],
+  );
+  assert.equal(readoutModel(compared, 0).rows[0]?.compared?.reference, "3");
+  assert.equal(readoutModel(compared, 0).rows[0]?.compared?.diff, "+0.25");
 });
 
 test("图元律 · 双量纲分类图以柱为主、点为次，每条轴写明单位；共轴多系列用中性轴", () => {

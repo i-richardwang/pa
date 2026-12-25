@@ -63,9 +63,12 @@ const refused = (node_id: string, message: string) => ({
   diagnostics: [{ code: "LIFECYCLE_INVALID", node_id, message }],
 });
 
-async function openDialog(plan: (data: PlanInput) => unknown = () => planned()) {
+async function openDialog(
+  plan: (data: PlanInput) => unknown = () => planned(),
+  metric = inspection,
+) {
   Object.assign(harness.server.answers, {
-    inspectMetricFn: () => inspection,
+    inspectMetricFn: () => metric,
     planCertificationFn: plan,
     listSourcesFn: () => ({
       sources: [
@@ -231,7 +234,7 @@ test("外部核对只收自己填写的值，可以核对当前卡片的分组�
   await choose(second.getByRole("combobox", { name: "核对对象" }), "自己填写分组");
   await type(own("组织"), "Org B");
   await type(own("职级"), "P6");
-  await type(own("已核实的值"), "3.2%");
+  await type(own("已核实的值"), "0.032");
   await settle();
   expect(plans().slice(-1)).toMatchObject([
     {
@@ -259,10 +262,84 @@ test("外部核对只收自己填写的值，可以核对当前卡片的分组�
   const invalid = () =>
     view.getAllByLabelText("已核实的值").map((input) => input.getAttribute("aria-invalid"));
   expect(invalid()).toEqual([null, "true"]);
-  await type(own("已核实的值"), "5%");
+  await type(own("已核实的值"), "0.05");
   expect(invalid()).toEqual([null, null]);
   await settle();
   expect(publish().disabled).toBe(false);
+});
+
+test("核对按来源单位录入，预览基本单位与精度，切换数值不沿用原来的数字", async () => {
+  const { formula } = reading.measures[0]!;
+  const { view, press, type, field, choose, click } = await openDialog(
+    () =>
+      planned([{ ...snapshot, figure: { ...snapshot.figure, column: "amount" }, value: 30001.25 }]),
+    {
+      ...inspection,
+      recipe: { ...inspection.recipe, primary_measure: "amount" },
+      reading: {
+        ...reading,
+        measures: [
+          { key: "amount", title: "总额", value_unit: { symbol: "元", scale: "万" }, formula },
+          {
+            key: "average",
+            title: "人均费用",
+            quantity: "rate",
+            value_unit: { symbol: "元/人月" },
+            formula,
+          },
+          { key: "rate", title: "占比", value_unit: "percent", formula },
+        ],
+      },
+    },
+  );
+  await press(/^采用建议/);
+  expect(document.querySelector("[data-evidence=snapshot]")?.textContent).toContain(
+    "总额（元）30,001.25",
+  );
+  await press("添加核对数值");
+  const select = view.getByRole("combobox", { name: "数值" });
+  expect(select.textContent).toContain("总额（万元）");
+  const amount = field("已核实的值");
+  expect(amount.value).toBe("");
+  const source = view.getByRole("combobox", { name: "来源单位" });
+  expect(source.textContent).toContain("万元");
+  await type(amount, "3.20");
+  expect(document.getElementById(amount.getAttribute("aria-describedby")!)?.textContent).toContain(
+    "按 32,000 元 核对，精确到 100 元",
+  );
+  await settle();
+  expect(plans().at(-1)).toMatchObject({
+    checks: [{ column: "amount", expect: 32000, decimals: -2 }],
+  });
+  await choose(source, "亿元");
+  await type(amount, "1.02");
+  await settle();
+  expect(plans().at(-1)).toMatchObject({
+    checks: [{ column: "amount", expect: 102000000, decimals: -6 }],
+  });
+  await choose(source, "元");
+  await type(amount, "30001");
+  await click(view.getByRole("checkbox", { name: "来源已四舍五入到个位" }));
+  await settle();
+  expect(plans().at(-1)).toMatchObject({
+    checks: [{ column: "amount", expect: 30001, decimals: "units" }],
+  });
+  await type(amount, "30001.250");
+  await settle();
+  expect(plans().at(-1)).toMatchObject({
+    checks: [{ column: "amount", expect: 30001.25, decimals: 3 }],
+  });
+  await choose(select, "人均费用（元/人月）");
+  expect(field("已核实的值").placeholder).not.toContain("%");
+  expect(field("已核实的值").value).toBe("");
+  expect(source.textContent).toContain("元/人月");
+  await choose(select, "占比（%）");
+  expect(view.queryByRole("combobox", { name: "来源单位" })).toBeNull();
+  await type(field("已核实的值（%）"), "0.8");
+  await settle();
+  expect(plans().at(-1)).toMatchObject({
+    checks: [{ column: "rate", expect: 0.008, decimals: 3 }],
+  });
 });
 
 test("系统算不出留底数值时说明原因且不能发布，填写一项外部核对后按它重新计算", async () => {

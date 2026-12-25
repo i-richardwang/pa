@@ -7,18 +7,19 @@
 
 import { createHash } from "node:crypto";
 import type { Fp } from "../protocol/reading.ts";
-import { canonical, isRecord } from "../protocol/schema_primitives.ts";
+import { canonical, isRecord, type ValueUnit } from "../protocol/schema_primitives.ts";
 import { KernelError, own, type KernelDiagnostic } from "../protocol/types.ts";
 import type { Catalog } from "./catalog.ts";
 import type { DefinedGraph } from "./check_context.ts";
-import type {
-  AnalysisUnit,
-  BinaryOp,
-  DerivedColumn,
-  Expr,
-  GraphNode,
-  MeasureSpec,
-  UnitResolver,
+import {
+  type AnalysisUnit,
+  type BinaryOp,
+  type DerivedColumn,
+  type Expr,
+  type GraphNode,
+  type MeasureSpec,
+  type UnitResolver,
+  withLegacyUnit,
 } from "./ir.ts";
 import { linkCalls, primaryMeasureOf, type LinkedNode } from "./linker.ts";
 
@@ -67,7 +68,17 @@ export function sourceFingerprint(catalog: Catalog, id: string): Fp {
   if (!spec) return fingerprint([id, null]);
   const { logical_table_ref, table_ref, columns, title: _, default_predicate, ...rest } = spec;
   const promised = Object.entries(columns).map(([name, column]) => {
-    const { physical_type, title, description, hidden, groupable, display_order, ...c } = column;
+    // Annotating an existing physical column must not invalidate every query on its source.
+    const {
+      physical_type,
+      title,
+      description,
+      hidden,
+      groupable,
+      display_order,
+      value_unit,
+      ...c
+    } = column;
     return [name, c];
   });
   return fingerprint({
@@ -99,18 +110,24 @@ function exprContent(value: unknown): unknown {
 const each = <T>(record: Record<string, T>, content: (item: T) => unknown) =>
   Object.fromEntries(Object.entries(record).map(([key, item]) => [key, content(item)]));
 
-const untitled = <T extends { title?: string }>({ title: _, ...item }: T) => item;
+/** The unit of the raw number belongs to its meaning. Its display scale goes with the title. */
+export const rawUnit = (unit: ValueUnit) =>
+  typeof unit === "object" ? { symbol: unit.symbol } : unit;
+const untitled = <T extends { title?: string; value_unit?: ValueUnit }>({
+  title: _,
+  ...item
+}: T) => (item.value_unit ? { ...item, value_unit: rawUnit(item.value_unit) } : item);
 const derivedContent = (def: DerivedColumn) => ({ ...untitled(def), expr: exprContent(def.expr) });
 
 function measureContent(m: MeasureSpec): unknown {
-  const { title: _, ...rest } = m;
-  if (rest.op === "safe_ratio")
+  const rest = untitled(m);
+  if (m.op === "safe_ratio")
     return {
       ...rest,
-      numerator: measureContent(rest.numerator),
-      denominator: measureContent(rest.denominator),
+      numerator: measureContent(m.numerator),
+      denominator: measureContent(m.denominator),
     };
-  return { ...rest, ...(rest.where && { where: exprContent(rest.where) }) };
+  return { ...rest, ...(m.where && { where: exprContent(m.where) }) };
 }
 
 function nodeContent(
@@ -118,7 +135,7 @@ function nodeContent(
   input: (id: string) => Fp,
   source: (id: string) => Fp,
 ): Record<string, unknown> {
-  const { id: _, label: _named, ...body } = node;
+  const { id: _, label: _named, legacy_unit: _reading, ...body } = node;
   switch (body.op) {
     case "scan":
       return { ...body, source: source(body.source) };
@@ -158,6 +175,7 @@ function nodeContent(
 export function digestNodes(
   linked: readonly Pick<LinkedNode, "node" | "alias_of">[],
   catalog: Catalog,
+  preserveLegacyPins = false,
 ): Map<string, Fp> {
   const sources = new Map<string, Fp>();
   const source = (id: string) => {
@@ -167,8 +185,10 @@ export function digestNodes(
   };
   const out = new Map<string, Fp>();
   const input = (id: string) => out.get(id)!;
-  for (const { node, alias_of } of linked)
-    out.set(node.id, alias_of ? input(alias_of) : fingerprint(nodeContent(node, input, source)));
+  for (const { node, alias_of } of linked) {
+    const step = preserveLegacyPins ? node : withLegacyUnit(node);
+    out.set(node.id, alias_of ? input(alias_of) : fingerprint(nodeContent(step, input, source)));
+  }
   return out;
 }
 
@@ -207,7 +227,7 @@ export function logicDigest(unit: AnalysisUnit, registry: UnitResolver, catalog:
   if (!linked) throw new KernelError(diagnostics);
   return sha256(
     canonical({
-      calculation: digestNodes(linked, catalog).get(unit.output),
+      calculation: digestNodes(linked, catalog, true).get(unit.output),
       params: parameters(unit),
       primary_measure: primaryMeasureOf(unit, linked, unit.output),
     }),

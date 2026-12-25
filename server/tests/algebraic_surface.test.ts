@@ -1153,7 +1153,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     ).comparison!;
     assert.equal(empty.reference_row_count, 0);
     assert.equal(empty.comparable, false);
-    assert.match(empty.reference_label, /职级=invalid.*2026-11/);
+    assert.match(empty.reference_label, /职级：invalid.*2026-11/);
     assert.match(empty.note!, /对照侧结果为空/);
     assert.doesNotMatch(empty.note!, /lookup|group_by/);
     assert.match(compactComparisonForAgent(empty, []).empty_reference_note!, /lookup.*禁止报为 0/);
@@ -1479,9 +1479,10 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
     ]) {
       const modified = (await run({ from, ...patch })).view_spec!;
       assert.equal(modified.space, "personal");
-      assert.equal(modified.title, official.title);
-      assert.equal(modified.domain, official.domain);
-      assert.equal(modified.description, official.description);
+      assert.notEqual(modified.id, official.id);
+      assert.notEqual(modified.title, official.title);
+      assert.equal(modified.domain, undefined);
+      assert.equal(modified.description, undefined);
     }
     const fresh = (await run({ from, metrics })).view_spec!;
     assert.match(fresh.id, /^view_[a-f0-9]{8}$/);

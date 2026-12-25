@@ -285,6 +285,66 @@ test("a figure is held to the digits it was given to, and only a measure can be 
     assert.ok(certified.ok, JSON.stringify(certified));
   }));
 
+test("a scaled report is certified and read back at its attested precision", () =>
+  withKernel(async ({ service }) => {
+    const metric_id = await defined(service, admin, {
+      ...BY_LEVEL,
+      title: "外部报表核对",
+      steps: [
+        ...BY_LEVEL.steps,
+        {
+          id: "values",
+          op: "derive",
+          from: HEADCOUNT_UNIT.steps[1]!.id,
+          cols: {
+            amount: {
+              expr: "headcount * 8100.045",
+              title: "总额",
+              value_unit: { symbol: "元", scale: "万" },
+            },
+            ratio: { expr: "headcount / 500", title: "占比", value_unit: "percent" },
+            other: { expr: "headcount / 5", title: "另一占比", value_unit: "percent" },
+          },
+        },
+      ],
+      primary_measure: "amount",
+    });
+    const request = { metric_id, id: "report_figures", version: "1" };
+    const amount = { ...P5_IN_ORG_A, column: "amount", expect: 32000, decimals: -3 };
+    const ratio = { ...P5_IN_ORG_A, column: "ratio", expect: 0.008, decimals: 3 };
+    const whole = { ...amount, expect: 32400, decimals: "units" };
+    const checks = [amount, ratio, whole];
+    const plan = await planned(service, { ...request, checks });
+    assert.notEqual(plan.digest, (await planned(service, { ...request, checks: [amount] })).digest);
+    for (const [check, message] of [
+      [{ ...amount, decimals: -2 }, /期望 32000 元，实际为 32400.18 元/],
+      [{ ...ratio, column: "other" }, /期望 0\.8%，实际为 80%/],
+      [{ ...whole, decimals: 0 }, /期望 32400 元，实际为 32400.18 元/],
+    ] as const) {
+      await assert.rejects(
+        planned(service, { ...request, checks: [check] }),
+        (e) => e instanceof KernelError && message.test(e.diagnostics[0]!.message),
+      );
+    }
+    const published = await service.metrics.certifyMetric(
+      admin,
+      { ...request, checks },
+      {},
+      plan.digest,
+    );
+    assert.ok(published.ok, JSON.stringify(published));
+    const record = await recordOf(service, request.id);
+    assert.deepEqual(record.evidence, plan.evidence);
+    assert.deepEqual(
+      record.evidence.filter((e) => e.basis === "attested").map((e) => [e.expect, e.decimals]),
+      [
+        [32000, -3],
+        [0.008, 3],
+        [32400, "units"],
+      ],
+    );
+  }));
+
 test("a certification needs figures that hold, and always takes one of its own", () =>
   withKernel(async ({ service, db }) => {
     const metric_id = await defined(service, admin, BY_LEVEL);

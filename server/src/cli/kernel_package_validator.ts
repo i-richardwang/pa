@@ -17,6 +17,7 @@ import {
   KernelError,
   own,
   parsePolicy,
+  parseLegacyUnits,
   quoteIdent,
   sqlType,
   stampPhysicalTypes,
@@ -670,6 +671,13 @@ export async function validateKernelPackage(
       }
     }
 
+    const legacyPath = files.legacyUnits;
+    const legacyUnits = legacyPath
+      ? await attempt(issues, name(legacyPath), async () =>
+          parseLegacyUnits(await readDocument(legacyPath)),
+        )
+      : undefined;
+    if (legacyPath && !legacyUnits) return report;
     const units: AnalysisUnit[] = [];
     // Registered units are re-parsed copies, so files are keyed by the unique `id@version`.
     const fileOf = new Map<string, string>();
@@ -677,7 +685,7 @@ export async function validateKernelPackage(
     for (const path of files.units) {
       const unitName = name(path);
       const unit = await attempt(issues, unitName, async () =>
-        compilePackageUnit(await readDocument(path)),
+        compilePackageUnit(await readDocument(path), legacyUnits),
       );
       if (!unit) continue;
       const duplicate = fileOf.get(key(unit));
@@ -693,12 +701,16 @@ export async function validateKernelPackage(
       units.push(unit);
       fileOf.set(key(unit), unitName);
     }
-    const latestVersionOf = new Map<string, string>();
-    for (const unit of units) latestVersionOf.set(unit.id, unit.version);
+    const checked = checkUnitsInOrder(units, catalog, policy, manifest, {
+      validateRelease: true,
+      legacyUnits,
+    });
+    if (legacyPath && checked.legacyIssues.length)
+      issues.push(...issuesOf(name(legacyPath), new KernelError(checked.legacyIssues)));
     for (const unit of units) {
       const coveredByFixture =
         fixtureCoveredExact.has(key(unit)) ||
-        (fixtureCoveredLatest.has(unit.id) && latestVersionOf.get(unit.id) === unit.version);
+        (fixtureCoveredLatest.has(unit.id) && checked.latest.get(unit.id) === unit);
       if (!unit.assertions?.length && !unit.invariants?.length && !coveredByFixture)
         issues.push({
           scope: fileOf.get(key(unit))!,
@@ -712,7 +724,6 @@ export async function validateKernelPackage(
     report.invariants.declared = units.reduce((n, u) => n + (u.invariants?.length ?? 0), 0);
     report.fixtures.declared = parsedFixtures.reduce((n, f) => n + f.doc.cases.length, 0);
     const scopeOf = (unit: AnalysisUnit) => `${fileOf.get(key(unit))}（${unit.id}）`;
-    const checked = checkUnitsInOrder(units, catalog, policy, manifest, true);
     for (const { unit, diagnostics } of checked.rejected)
       issues.push(...issuesOf(scopeOf(unit), new KernelError(diagnostics)));
     const views = new Map<ViewDefinition, string>();

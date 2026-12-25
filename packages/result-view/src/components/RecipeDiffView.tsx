@@ -9,6 +9,7 @@ import {
   type StepChange,
   type TermContext,
   termText,
+  unitLabel,
 } from "@pa/kernel/protocol";
 import { TriangleAlert } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
@@ -19,12 +20,13 @@ import { type OpenMetric, Sign, YamlDiff } from "./YamlText.tsx";
 /** How far a definition is from the one it is held against, in a few words. */
 export const DEPARTURE: Record<Equivalence, string> = {
   identical: "两边的定义完全相同",
-  wording: "仅名称、说明或引用版本有调整",
+  wording: "仅名称、说明、显示倍率或引用版本有调整",
   interface: "参数或主度量有调整",
   calculation: "计算有变化",
 };
 
 const PART: Record<DefinitionChange["part"], string> = {
+  value_unit: "数值单位",
   formula: "计算公式",
   aggregate: "统计方式",
   condition: "筛选条件",
@@ -45,6 +47,8 @@ function sideText(
   ctx: TermContext,
 ): string | undefined {
   switch (change.part) {
+    case "value_unit":
+      return unitLabel({ value_unit: change[side] }) || "未声明";
     case "formula":
     case "condition": {
       const term = change[side];

@@ -33,11 +33,11 @@ import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
-import { kernelErrors } from "./errors.ts";
+import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import { frozenClock, requireFocus, resolveFixedClock } from "./query.ts";
+import { frozenClock, prepareQueryView, requireFocus, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
@@ -68,10 +68,38 @@ function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefi
   return parsed.data;
 }
 
-function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): ClockBinding {
-  return pin.mode === "relative" && pin.relative
-    ? { mode: "relative", spec: pin.relative }
+function savedClockPin(
+  { clock_pin: pin }: KernelArtifactRecord,
+  relative = pin.mode === "relative",
+): ClockBinding {
+  return relative
+    ? { mode: "relative", spec: pin.relative ?? { kind: "latest" } }
     : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };
+}
+
+/** Replays and edits both read the saved intention on the publication admitted for this run. */
+function composeArtifact(
+  ctx: RequestContext,
+  artifact: KernelArtifactRecord,
+  latest = artifact.logic_pin.mode === "follow",
+) {
+  const { registry, pkg } = ctx;
+  const pin = savedClockPin(artifact);
+  const composed = prepareView(
+    ctx,
+    artifact.view_spec,
+    pin.mode === "fixed" ? pin.spec : { kind: "latest" },
+    { latest },
+  );
+  if (
+    !latest &&
+    artifact.logic_pin.logic_digest !==
+      executionDigest(composed.unit, registry, pkg.catalog, composed.view_spec)
+  )
+    throw kernelErrors.unreplayable("固定的口径已无法原样重算，升级到最新口径后才能查看");
+  if (pin.mode === "fixed" || pin.spec.kind === "latest") return composed;
+  const clock = resolveArtifactClock(pin, composed.unit, registry, pkg.manifest);
+  return prepareView(ctx, composed.view_spec, clock);
 }
 
 type UnitRef = Pick<ViewMetricRef, "unit_id" | "version">;
@@ -699,6 +727,24 @@ export class ViewService {
     return this.commit(principal, envelope, this.archival(principal, id));
   }
 
+  /** A source can supply wording only. It cannot add its owner's metrics to an edit's resolver. */
+  sourceView(principal: Principal, ctx: RequestContext, id: string) {
+    const preset = ctx.pkg.views.find((v) => v.id === id);
+    if (preset) return visibleView(ctx, preset);
+    const saved = this.store.findArtifact(principal, id);
+    if (!saved || saved.archived_at) return;
+    try {
+      return composeArtifact(ctx, saved);
+    } catch (error) {
+      if (
+        error instanceof KernelError ||
+        (error instanceof KernelRequestError && error.code === "CONFLICT")
+      )
+        return;
+      throw error;
+    }
+  }
+
   /**
    * Resolves each pin of an artifact and composes its view under them, read through each clause of
    * `narrowing` as well as its own `org_scope`. A view the caller's current governance no longer
@@ -737,9 +783,9 @@ export class ViewService {
       : await this.publications.snapshotForVintage(vintage.publication_version);
     const runCtx = this.contexts.on(principal, pkg, ctx.pkg, { artifact, latestLogic });
     const { registry } = runCtx;
-    const trialOrFixed =
-      trialClock ??
-      (relativeClock ? undefined : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
+    const pin: ClockBinding = trialClock
+      ? { mode: "fixed", spec: trialClock }
+      : savedClockPin(artifact, relativeClock);
     const pins = (metrics: LogicPin["metrics"], clock_spec: ClockSpec): ResolvedPins => {
       const { unit_id, unit_version } = pinnedLogic(metrics, view);
       return {
@@ -752,32 +798,27 @@ export class ViewService {
       };
     };
     try {
-      let composed = prepareView(runCtx, view, trialOrFixed ?? { kind: "latest" }, {
-        latest: latestLogic,
-      });
-      if (
-        !latestLogic &&
-        logic.logic_digest !==
-          executionDigest(composed.unit, registry, pkg.catalog, composed.view_spec)
-      )
-        throw kernelErrors.unreplayable("固定的口径已无法原样重算，升级到最新口径后才能查看");
-      const clock =
-        trialOrFixed ??
-        resolveArtifactClock(
-          { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
-          composed.unit,
-          registry,
-          pkg.manifest,
-        );
-      if (artifact.owner_id !== principal.userId && composed.trust_badge !== "certified")
+      const source = composeArtifact(runCtx, artifact, latestLogic);
+      if (artifact.owner_id !== principal.userId && source.trust_badge !== "certified")
         runCtx.artifactId = artifact.id;
-      if (!trialOrFixed && clock.kind !== "latest")
-        composed = prepareView(runCtx, composed.view_spec, clock);
+      runCtx.sourceView = { id: artifact.id, view: source };
+      const clock =
+        trialClock ??
+        (input.clock_override
+          ? resolveArtifactClock(pin, source.unit, registry, pkg.manifest)
+          : source.view_spec.clock!);
+      const composed =
+        trialClock || input.clock_override || narrowing.length
+          ? prepareQueryView(runCtx, { clock, org_scope: view.org_scope }, source)
+          : source;
       const resolved_pins = pins(metricPins(registry, composed.view_spec), clock);
       return { runCtx, resolved_pins, view, composed };
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;
-      const resolved_pins = pins(logic.metrics, trialOrFixed ?? clockPin.clock_spec);
+      const resolved_pins = pins(
+        logic.metrics,
+        pin.mode === "fixed" ? pin.spec : clockPin.clock_spec,
+      );
       return { runCtx, resolved_pins, view, diagnostics: error.diagnostics };
     }
   }

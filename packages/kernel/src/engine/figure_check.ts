@@ -4,6 +4,12 @@ import { canonical, COLUMN_REF_RE, ScalarSchema } from "../protocol/schema_primi
 import type { KernelDiagnostic, OutputColumn, Scalar } from "../protocol/types.ts";
 import { checkCell, executeUnit, type AssertionOutcome, type ExecuteInput } from "./executor.ts";
 
+/** 0 commits to an exact integer. "units" rounds to ones; -3 rounds to thousands. */
+export const FigurePrecisionSchema = z.union([
+  z.number().int().min(-8).max(12),
+  z.literal("units"),
+]);
+
 /**
  * A figure someone already knows, as they read it off a report: 3.2% is `expect: 0.032` to
  * `decimals: 3`. It is held against a run once and is no part of any unit.
@@ -15,8 +21,7 @@ export interface FigureCheckSpec {
   row_where?: Record<string, Scalar>;
   column: string;
   expect: number;
-  /** Decimal places `expect` was rounded to. */
-  decimals: number;
+  decimals: z.infer<typeof FigurePrecisionSchema>;
 }
 export const FigureCheckSpecSchema: z.ZodType<FigureCheckSpec> = z.strictObject({
   clock: ClockSpecSchema,
@@ -24,10 +29,10 @@ export const FigureCheckSpecSchema: z.ZodType<FigureCheckSpec> = z.strictObject(
   row_where: z.record(z.string(), ScalarSchema).optional(),
   column: z.string().regex(COLUMN_REF_RE),
   expect: z.number(),
-  decimals: z.number().int().min(0).max(12),
+  decimals: FigurePrecisionSchema,
 });
 
-export type FigureOutcome = Omit<AssertionOutcome, "id">;
+export type FigureOutcome = Omit<AssertionOutcome, "id"> & { measure?: OutputColumn };
 
 /** Decimal digits a double can distinguish when verifying rounded figures. */
 const DIGITS = 15;
@@ -69,25 +74,28 @@ function roundToUnits(value: number, decimals: number): bigint {
 /** Why no result could bear `figure` out, or could only seem to; nothing where one can. */
 function unverifiable(
   { column, expect, decimals }: FigureCheckSpec,
-  columns: readonly OutputColumn[],
+  found: OutputColumn | undefined,
 ): string | undefined {
-  const found = columns.find(({ key }) => key === column);
   if (!found) return `结果中没有列「${column}」`;
   if (found.role !== "measure") return `只能核对指标度量列，不能核对维度列「${found.title}」`;
   if (!Number.isFinite(expect)) return `期望值 ${expect} 不是有效数字`;
+  const places = decimals === "units" ? 0 : decimals;
   const { sign, digits, exp } = parseDecimal(expect);
-  if (sign !== 0 && -exp > decimals)
-    return `期望值 ${expect} 的小数位数超过了注明的 ${decimals} 位`;
-  if (sign !== 0 && decimals > 0 && digits.length + Math.max(0, exp + decimals) > DIGITS)
+  if (sign !== 0 && -exp > places)
+    return places < 0
+      ? `期望值 ${expect} 应为 ${10 ** -places} 的整数倍`
+      : `期望值 ${expect} 的小数位数超过了注明的 ${places} 位`;
+  if (decimals === 0 && !Number.isSafeInteger(expect)) return "期望值超出了安全整数范围";
+  if (sign !== 0 && decimals !== 0 && digits.length + Math.max(0, exp + places) > DIGITS)
     return `期望值连同小数超过 ${DIGITS} 位有效数字`;
   return undefined;
 }
 
-/** Whether `actual` is what `figure` says: exactly, for a whole number, or once it is rounded. */
-const bearsOut = ({ expect, decimals }: FigureCheckSpec, actual: number): boolean =>
-  decimals === 0
-    ? Math.abs(actual - expect) <= 1e-9
-    : roundToUnits(actual, decimals) === roundToUnits(expect, decimals);
+function bearsOut({ expect, decimals }: FigureCheckSpec, actual: number): boolean {
+  if (decimals === 0) return Math.abs(actual - expect) <= 1e-9;
+  const places = decimals === "units" ? 0 : decimals;
+  return roundToUnits(actual, places) === roundToUnits(expect, places);
+}
 
 /** Holds `figures` against runs of the unit, one outcome each in their order. */
 export async function verifyFigures(
@@ -105,11 +113,12 @@ export async function verifyFigures(
     if (!run.ok) return run;
     runs.set(key, Promise.resolve(run));
     const { columns, rows } = run.result;
-    const detail = unverifiable(figure, columns);
+    const measure = columns.find(({ key }) => key === figure.column);
+    const detail = unverifiable(figure, measure);
     outcomes.push(
       detail
         ? { passed: false, actual: undefined, expected: figure.expect, detail }
-        : checkCell(rows, figure, (actual) => bearsOut(figure, actual)),
+        : { measure, ...checkCell(rows, figure, (actual) => bearsOut(figure, actual)) },
     );
   }
   return { ok: true, outcomes };

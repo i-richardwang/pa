@@ -4,6 +4,7 @@ import {
   type CrystalBoxPayload,
   DEFAULT_ATTRIBUTION_SLICES,
   DomainSchema,
+  FigurePrecisionSchema,
   IdentSchema,
   isSyntheticMetricId,
   isSyntheticViewId,
@@ -38,7 +39,7 @@ export const metricRefInput = z.union([
     unit_id: ident.optional(),
     version: z.string().min(1).optional(),
     as: ident.optional(),
-    params: z.record(ident, z.unknown()).optional(),
+    params: z.record(ident, z.unknown()).optional().describe("参数值，null 恢复默认"),
     measures: ViewMetricRefSchema.shape.measures,
   }),
 ]);
@@ -46,7 +47,7 @@ export const queryFilterInput = z.strictObject({
   column: ident,
   op: z
     .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
-    .describe("判空用 is_null / is_not_null；eq、neq、in、not_in 不接受 null")
+    .describe("判空用 is_null/is_not_null，其他操作不接受 null")
     .optional(),
   value: ScalarSchema.optional(),
   values: z.array(ScalarSchema).min(1).optional(),
@@ -61,7 +62,7 @@ export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
   metrics: z.array(metricRefInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
-  org_scope: orgScopeInput.nullable().describe("组织范围子句须同时满足，null 清除"),
+  org_scope: orgScopeInput.nullable().describe("组织范围取交集，null 清除"),
 });
 /** A view's display hints as a request writes them: one nobody knows is refused, not dropped. */
 const presentationInput = ViewPresentationSchema.strict()
@@ -108,7 +109,7 @@ export const clockInput = z
   .describe(
     '推荐传 JSON 对象：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}（按周 range 使用 YYYY-MM-DD 与 grain:"week"）',
   );
-const paramsInput = jsonish.describe("参数取值对象，键为参数名").optional();
+const paramsInput = jsonish.describe("键为参数名，值为 null 时恢复该参数默认值").optional();
 
 const viewFields = ViewSpecSchema.shape;
 const viewSliceArgs = {
@@ -127,8 +128,10 @@ const certificationCheckInput = z.strictObject({
   params: z.record(z.string(), z.unknown()).optional(),
   row_where: z.record(z.string(), ScalarSchema).optional(),
   column: z.string().min(1),
-  expect: z.number().describe("比率用小数，3.2% 填 0.032"),
-  decimals: z.number().int().min(0).max(12).describe("expect 保留的小数位数"),
+  expect: z.number().describe("基本单位值，3.2% 填 0.032，3.2 万元填 32000 元"),
+  decimals: FigurePrecisionSchema.describe(
+    "基本单位小数位，3.2% 填 3，3.2 万元填 -3。0 为精确整数，units 为四舍五入到个位",
+  ),
 });
 
 /** Which metric to certify and under what official name; how it computes is not up for change. */

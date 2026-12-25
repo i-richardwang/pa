@@ -14,6 +14,7 @@ import type {
   StepChange,
 } from "../protocol/diff.ts";
 import type { CanonicalHybridStep } from "../protocol/hybrid_shape.ts";
+import { sameValueUnit } from "../protocol/format.ts";
 import {
   resolveLeafLabels,
   stepTerms,
@@ -139,9 +140,19 @@ class Comparison {
   /** The same measure on both sides. */
   measure(before: Definition["measures"][number], after: Definition["measures"][number]) {
     const reach = [{ measure: after.key, name_kept: before.title === after.title }];
+    this.units(before, after, reach);
     const [from, to] = [this.base, this.head].map((side) => side.rows(side.output.node.id));
     this.rows(from!, to!, reach, "result");
     this.terms(before.formula, after.formula, reach);
+  }
+
+  private units(
+    before: Pick<Figure, "value_unit">,
+    after: Pick<Figure, "value_unit">,
+    reach: Affected[],
+  ) {
+    if (!sameValueUnit(before.value_unit, after.value_unit))
+      this.report({ part: "value_unit", ...sides(before.value_unit, after.value_unit) }, reach);
   }
 
   /** A measure only one side has. */
@@ -264,6 +275,7 @@ class Comparison {
     const measure = reach.filter((x) => !x.figure);
     const name_kept = title !== undefined && before.site.title === title;
     const within = [...measure, ...measure.map((x) => ({ ...x, figure: b, name_kept }))];
+    this.units(before, after, within);
     this.rows(this.base.rowsById.get(before.rows)!, this.head.rowsById.get(after.rows)!, within);
     this.aggregate(before, after, within);
     this.conditions(conditionsOf(before.where), conditionsOf(after.where), within, after.site);
@@ -454,6 +466,7 @@ function termsIn(change: DefinitionChange, side: "before" | "after"): Term[] {
       return change[side] ? stepTerms(change[side]) : [];
     case "field":
       return change[side] ? [change[side].term] : [];
+    case "value_unit":
     case "grouping":
       return [];
   }

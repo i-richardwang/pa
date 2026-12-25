@@ -8,10 +8,11 @@ import {
   type QueryComparison,
   type QueryComparisonDelta,
 } from "./card.ts";
+import { isPercent, recordedUnit, sameValueUnit, rawMeasureTitle } from "./format.ts";
 import { periodText } from "./period.ts";
 import { own, type KernelRow, type OutputColumn, type QuantityKind, type Scalar } from "./types.ts";
-import { columnTitles, sameMeasureSource } from "./reading.ts";
-import { describeFilter } from "./view_filter.ts";
+import { argumentText, columnTitles, sameMeasureSource } from "./reading.ts";
+import { queryOrderSummary, resultFilters, scopeLabel } from "./result_context.ts";
 import { versionLabel } from "./view_spec.ts";
 
 export const QUANTITY_LABEL: Record<QuantityKind, string> = {
@@ -70,16 +71,6 @@ function pairedExclusions(reference: CrystalBoxPayload, pairs: MeasurePair[]) {
     if (!values.length && !rows.length) return [];
     return [{ ...fact, columns: values, ...(rows.length && { selection: rows }) }];
   });
-}
-
-export function queryOrderSummary(
-  { sort, limit }: Pick<CrystalBoxPayload["view_spec"], "sort" | "limit">,
-  title: (column: string) => string,
-) {
-  const order = sort
-    ?.map(({ column, direction }) => `${title(column)}${direction === "asc" ? "升序" : "降序"}`)
-    .join("、");
-  return [order, limit !== undefined && `前 ${limit} 项`].filter(Boolean).join(" · ") || undefined;
 }
 
 /** The admitted lineage identifies the exact parent version. A shared alias alone proves nothing. */
@@ -143,26 +134,11 @@ function measurePairs(
   }
 }
 
-function scopeLabel(card: CrystalBoxPayload, names: ReadonlyMap<string, string>) {
-  return (
-    card.view_spec.org_scope
-      ?.map(
-        (clause) =>
-          [
-            ...(clause.organizations ?? []),
-            ...(clause.department_ids ?? []).map((id) => names.get(id) ?? id),
-          ].join("、") || "空范围",
-      )
-      .join(" ∩ ") || "全部授权组织"
-  );
-}
-
 /** Read both sides under their own bindings. The numeric alignment is also the pairing for words. */
 function differenceLabels(
   left: CrystalBoxPayload,
   right: CrystalBoxPayload,
   { pairs, unpaired_measures }: ReturnType<typeof measurePairs>,
-  departments: ReadonlyMap<string, string>,
 ) {
   const current: string[] = [],
     reference: string[] = [];
@@ -172,14 +148,15 @@ function differenceLabels(
     reference.push(b);
   }
   const filters = (c: CrystalBoxPayload) =>
-    c.run_facts.view_filters.map(({ filter, title }) => describeFilter(filter, title)).join("、") ||
-    "无筛选";
+    resultFilters(c)
+      .map(({ label }) => label)
+      .join("、") || "无筛选";
   const groups = (c: CrystalBoxPayload) =>
     c.columns
       .filter((col) => col.role === "dimension")
       .map((col) => col.title)
       .join("、") || "整体";
-  add(scopeLabel(left, departments), scopeLabel(right, departments));
+  add(scopeLabel(left) || "全部授权组织", scopeLabel(right) || "全部授权组织");
   add(filters(left), filters(right));
   add(clockRangeLabel(left.meta.clock_points), clockRangeLabel(right.meta.clock_points));
   add(groups(left), groups(right));
@@ -220,7 +197,7 @@ function differenceLabels(
       if (m.title === other.title) byMeasure = false;
       // The column title can already contain the argument that this label spells out.
       const label = (title: string, arg: typeof x) =>
-        `${pairs.length > 1 ? `${title} · ` : ""}${arg?.title ?? x?.title ?? y?.title ?? name}=${arg?.value ?? "未设置"}`;
+        `${pairs.length > 1 ? `${title} · ` : ""}${arg?.title ?? x?.title ?? y?.title ?? name}=${argumentText(arg?.value)}`;
       add(label(a.measure_title ?? a.title, x), label(b.measure_title ?? b.title, y));
     }
   }
@@ -359,7 +336,7 @@ export function comparisonGaps(
 export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
-  options: ComparisonOptions | { kind: "run" | "peer"; departments: ReadonlyMap<string, string> },
+  options: ComparisonOptions | { kind: "run" | "peer" },
 ): AlignedComparison {
   let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);
@@ -371,14 +348,14 @@ export function alignComparison(
   const pairing = measurePairs(current, reference, options.kind);
   const { pairs, unpaired_measures } = pairing;
   const labels =
-    "departments" in options
-      ? {
-          kind: options.kind,
-          ...differenceLabels(current, reference, pairing, options.departments),
-        }
-      : options;
+    "current_label" in options
+      ? options
+      : { kind: options.kind, ...differenceLabels(current, reference, pairing) };
   const exclusions = pairedExclusions(reference, pairs);
   const conflict = pairs.find(({ m, other }) => !quantitiesCompatible(m.quantity, other.quantity));
+  const unitConflict = pairs.find(
+    ({ m, other }) => !sameValueUnit(recordedUnit(m), recordedUnit(other)),
+  );
   const hasClock = (p: CrystalBoxPayload) => p.columns.some((c) => c.role === "clock");
   let note: string | undefined;
   if (!current.rows.length || !reference.rows.length) {
@@ -391,6 +368,14 @@ export function alignComparison(
   else if (conflict) {
     const label = (q?: QuantityKind) => (q ? QUANTITY_LABEL[q] : "未标注");
     note = `两侧指标量纲不同（${label(conflict.m.quantity)} vs ${label(conflict.other.quantity)}），不能直接相减对比`;
+  } else if (unitConflict) {
+    const describe = (column: OutputColumn) =>
+      isPercent(column)
+        ? `${column.title}（%）`
+        : column.value_unit
+          ? rawMeasureTitle(column)
+          : `${column.title}（单位未声明）`;
+    note = `两侧数值单位无法对齐，不能直接相减（${describe(unitConflict.m)} 与 ${describe(unitConflict.other)}）`;
   } else if (hasClock(current)) {
     const [points, base] = [current.meta.clock_points, reference.meta.clock_points];
     alignClockByIndex ||= !points.some((label) => base.includes(label));
@@ -423,6 +408,7 @@ export function alignComparison(
           measure_key: m.key,
           measure_title: m.title,
           ...(m.quantity && { quantity: m.quantity }),
+          ...(m.value_unit && { value_unit: m.value_unit }),
           current_value: a.value,
           reference_value: b.value,
           diff,

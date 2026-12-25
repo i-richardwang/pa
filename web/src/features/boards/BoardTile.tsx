@@ -131,9 +131,11 @@ function TileHeader({
         >
           {title}
         </h3>
-        <div className="flex h-4 items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
           {caption ? (
-            <p className="truncate text-2xs text-secondary leading-4 tabular-nums">{caption}</p>
+            <p className="wrap-anywhere text-2xs text-secondary leading-4 tabular-nums">
+              {caption}
+            </p>
           ) : null}
           {mark}
         </div>
@@ -169,7 +171,7 @@ function ViewTileContent({
   const { title } = tile.artifact;
   const caption = payload
     ? [
-        clockSummary(payload.clock, payload.meta.clock_points),
+        !controlsOpen && clockSummary(payload.clock, payload.meta.clock_points),
         payload.trust_badge === "certified" ? null : TRUST[payload.trust_badge].label,
       ]
         .filter(Boolean)

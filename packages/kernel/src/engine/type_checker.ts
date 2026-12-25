@@ -28,6 +28,7 @@ import {
   dedupeDiagnostics,
   nodeInputs,
   validateUnit,
+  withLegacyUnit,
   type AnalysisUnit,
   type GraphNode,
   type GraphOp,
@@ -140,6 +141,10 @@ function outputColumns(rel: RelationType, vectorized: boolean, unit: AnalysisUni
     scalar: c.scalar,
     role: c.role,
     quantity: c.quantity,
+    // Never infer a percentage from additivity. A unitless quotient is a plain number on the wire.
+    ...(c.quantity === "rate" || c.value_unit
+      ? { value_unit: c.value_unit ?? ("number" as const) }
+      : {}),
     ...(c.ordered_values && { ordered_values: c.ordered_values }),
     suppressible: !!c.suppression_flags?.length,
   }));
@@ -269,7 +274,11 @@ function checkGraph(input: CheckInput) {
     const result: NodeCheck | undefined = alias_of
       ? aliased && { node, type: aliased, input_types: [aliased] }
       : node.op !== "call" && inputs.every((t) => t)
-        ? (CHECKERS[node.op] as Checker<GraphNode>)(ctx, node, inputs as RelationType[])
+        ? (CHECKERS[node.op] as Checker<GraphNode>)(
+            ctx,
+            withLegacyUnit(node),
+            inputs as RelationType[],
+          )
         : undefined;
     types.set(node.id, result?.type);
     if (result) {

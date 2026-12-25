@@ -9,7 +9,10 @@ import {
   type AttributionTable,
   DEFAULT_ATTRIBUTION_SLICES,
   dimensionSignal,
+  dotted,
   type ExplainedDimension,
+  isPercent,
+  measureTitle,
   periodText,
   SLICE_LABEL,
 } from "@pa/kernel/protocol";
@@ -33,7 +36,7 @@ const READING: Record<
     additive: { reading: `各分组的${contribution}相加，等于总变化。` },
     ratio_bennet: {
       reading: `${contribution}是这个分组把整体拉高或拉低了多少，相加等于总变化。`,
-      working: `${contribution} = ${rate_effect} + ${mix_effect}。${rate_effect}来自分组自身比率的变化，${mix_effect}来自分组${weight}的变化。`,
+      working: `${contribution} = ${rate_effect} + ${mix_effect}。${rate_effect}来自分组数值的变化，${mix_effect}来自分组${weight}的变化。`,
     },
     non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的变化。" },
   },
@@ -41,7 +44,7 @@ const READING: Record<
     additive: { reading: "各分组相加，等于总量。" },
     ratio_bennet: {
       reading: `${deviation}是这个分组把整体拉高或拉低了多少，各分组正负相抵。`,
-      working: `${deviation} = ${weight} ×（分组比率 − 整体比率）。`,
+      working: `${deviation} = ${weight} ×（分组数值 − 整体数值）。`,
     },
     non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的数值。" },
   },
@@ -211,7 +214,7 @@ function Breakdown({
         className="flex flex-wrap items-center gap-x-2 text-secondary leading-5"
       >
         {reading}
-        {attribution.measure.quantity === "rate" && <span>pp 即百分点。</span>}
+        {isPercent(attribution.measure) && <span>pp 即百分点。</span>}
         {several && <span data-note="orthogonal">不同维度之间不能相加。</span>}
         {(working || values) && (
           <span className={working ? undefined : "hidden pa-stacked:inline"}>
@@ -306,7 +309,7 @@ export function AttributionPanel({
         {onMeasure && measures.length > 1 ? (
           <MeasurePicker options={measures} active={measure} onChange={onMeasure} />
         ) : (
-          <span className="text-secondary">{measure.title}</span>
+          <span className="text-secondary">{measureTitle(measure)}</span>
         )}
         <strong className="font-medium text-base text-primary tabular-nums">{total}</strong>
         {change && (
@@ -320,6 +323,9 @@ export function AttributionPanel({
             : periodText(current_label)}
         </span>
       </div>
+      {attribution.scope?.length ? (
+        <p className="m-0 wrap-anywhere text-secondary">{dotted(attribution.scope)}</p>
+      ) : null}
       {dimension ? (
         <>
           {explained.length > 1 && (
@@ -329,7 +335,7 @@ export function AttributionPanel({
               options={explained.map((d) => ({
                 value: d.key,
                 label: d.title,
-                title: dimensionSignal(d, measure.quantity),
+                title: dimensionSignal(d, measure),
               }))}
               onChange={setChosen}
             />

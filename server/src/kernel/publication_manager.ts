@@ -160,7 +160,11 @@ export class PublicationManager {
 
   /** Organizations and departments inside the caller's org grant, from sources it may read. */
   async getOrgDirectory(principal: Principal): Promise<KernelOrgDirectoryView> {
-    const { pkg, analysisFor } = await this.viewerContext(principal);
+    return this.directoryFor(principal, await this.snapshot());
+  }
+
+  directoryFor(principal: Principal, pkg: KernelPackage): KernelOrgDirectoryView {
+    const { analysisFor } = viewersOf(principal, pkg.policy);
     const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
     return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
   }

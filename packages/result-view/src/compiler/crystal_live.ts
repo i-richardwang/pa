@@ -5,13 +5,11 @@ import {
   IDENT_RE,
   ISO_DATE_RE,
   ISO_MONTH_RE,
-  ISO_QUARTER_RE,
-  ISO_YEAR_RE,
   isValidIsoDate,
   type ParamDef,
   parseClockShorthand,
-  periodText,
-  spanText,
+  shiftMonth,
+  rangeGrain,
 } from "@pa/kernel/protocol";
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
@@ -22,33 +20,6 @@ const RANGE_SEPARATOR = /\s*(?:\.\.|~|至)\s*/;
 
 export const TREND_MONTHS = [3, 6, 12] as const;
 const CLOCK_EXAMPLES = "2026-11、2026-Q4、2026，或区间 2026-06..2026-11";
-
-const RUN_GRAIN = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
-
-/** What the result is observed at, in words. A run of clocks reads as its two ends. */
-export function clockSummary(clock: ClockSpec, points: readonly string[]): string {
-  switch (clock.kind) {
-    case "point":
-      return periodText(clock.at);
-    case "latest":
-      return points[0] ? `最新 ${periodText(points[0])}` : "最新一期";
-    case "range": {
-      const span = spanText(clock.from, clock.to);
-      // Two months read month by month say so themselves; two dates never do.
-      const told = clock.grain !== "week" && clock.grain === grainOf(clock.from);
-      return told ? span : `${span} · ${RUN_GRAIN[clock.grain]}`;
-    }
-    case "series": {
-      const { points: listed } = clock;
-      const [first = "", last = ""] = [listed[0], listed.at(-1)];
-      const unbroken = listed.every((p, i) => i === 0 || p === shiftMonth(listed[i - 1]!, 1));
-      if (unbroken && listed.length > 2) return spanText(first, last);
-      return listed.length > 3
-        ? `${spanText(first, last)}，共 ${listed.length} 期`
-        : listed.map(periodText).join("、");
-    }
-  }
-}
 
 /** The single point a card is anchored on, or collapses back to from a range or series. */
 export function lastClockPoint({ clock, meta }: ClockView): string | undefined {
@@ -69,12 +40,6 @@ export function anchorMonth(view: ClockView): string | undefined {
   return month && ISO_MONTH_RE.test(month) ? month : undefined;
 }
 
-export function shiftMonth(month: string, delta: number): string {
-  const [year, mon] = month.split("-").map(Number) as [number, number];
-  const index = year * 12 + mon - 1 + delta;
-  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
-}
-
 export function trailingMonths(anchor: string, months: number): ClockSpec {
   return { kind: "range", from: shiftMonth(anchor, 1 - months), to: anchor, grain: "month" };
 }
@@ -87,21 +52,13 @@ const CLOCK_FORMAT = { ok: false as const, hint: `格式示例：${CLOCK_EXAMPLE
 
 type RangeClock = Extract<ClockSpec, { kind: "range" }>;
 
-/** The grain a range between two points written this way is read at. */
-function grainOf(point: string): RangeClock["grain"] | undefined {
-  if (ISO_DATE_RE.test(point)) return "week";
-  if (ISO_MONTH_RE.test(point)) return "month";
-  if (ISO_QUARTER_RE.test(point)) return "quarter";
-  return ISO_YEAR_RE.test(point) ? "year" : undefined;
-}
-
 function rangeBetween(from: string, to: string, current?: ClockSpec): ParsedInput<RangeClock> {
   const held = current?.kind === "range" ? current : undefined;
   if (held?.from === from && held.to === to) return { ok: true, value: held };
-  const written = grainOf(from);
-  if (!written || written !== grainOf(to)) return CLOCK_FORMAT;
+  const written = rangeGrain(from);
+  if (!written || written !== rangeGrain(to)) return CLOCK_FORMAT;
   if (from > to) return { ok: false, hint: "起点不能晚于终点" };
-  const grain = held && grainOf(held.from) === written ? held.grain : written;
+  const grain = held && rangeGrain(held.from) === written ? held.grain : written;
   const value: RangeClock = { kind: "range", from, to, grain };
   return ClockSpecSchema.safeParse(value).success ? { ok: true, value } : CLOCK_FORMAT;
 }

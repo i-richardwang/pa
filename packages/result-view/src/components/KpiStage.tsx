@@ -5,8 +5,10 @@ import {
   formatMeasureDelta,
   formatMeasureValue,
   HIDDEN_LABEL,
+  isPercent,
   periodText,
   signOf,
+  unitLabel,
 } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
 import type { CSSProperties } from "react";
@@ -111,6 +113,10 @@ export function KpiStage({
         </span>
       );
       const name = dotted([groupOf(row), column.title].filter(Boolean));
+      const unit =
+        !cell?.suppressed && typeof cell?.value === "number" && !isPercent(column)
+          ? unitLabel(column)
+          : "";
       return (
         <div key={JSON.stringify([rowIndex, column.key])} className="@container relative min-w-0">
           {/* A lone figure under a title of the same name goes without a second one. */}
@@ -123,7 +129,9 @@ export function KpiStage({
             title={name}
           >
             {!headed && group.length > 0 && `${groupOf(row)} · `}
-            <MeasureName payload={payload} column={column} host={host} />
+            <MeasureName payload={payload} column={column} host={host}>
+              {column.title}
+            </MeasureName>
           </p>
           <div
             className={`mt-0.5 font-medium leading-tight tracking-tight tabular-nums ${size} ${beside ? "flex flex-wrap items-baseline gap-x-2" : ""}`}
@@ -137,6 +145,13 @@ export function KpiStage({
                 cell={cell}
                 onDrill={onDrill ? () => onDrill(drillCell(row, payload)) : undefined}
               />
+            )}
+            {unit && (
+              <span
+                className={`inline-block text-secondary text-sm font-normal tracking-normal ${beside ? "" : "ml-1"}`}
+              >
+                {unit}
+              </span>
             )}
             {beside && change && <span className="text-xs tracking-normal">{change}</span>}
           </div>

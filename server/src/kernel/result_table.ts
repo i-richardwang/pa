@@ -1,9 +1,13 @@
 import {
   comparisonPair,
+  contextualTitle,
   comparisonSides,
   currentColumns,
   deltasByRow,
   escapeCsvFormula,
+  isPercent,
+  periodText,
+  rawMeasureTitle,
   type CrystalBoxPayload,
   type KernelRow,
   type OutputColumn,
@@ -41,7 +45,7 @@ function claim(taken: Set<string>, name: string, alternative: (nth: number) => s
 
 /**
  * What a comparison adds to the rows: the reference, the difference and the relative change. A
- * rate has no relative change, since a percentage of one misleads.
+ * percentage has no relative change, since a percentage of one misleads.
  */
 function comparisonColumns(
   payload: CrystalBoxPayload,
@@ -60,11 +64,19 @@ function comparisonColumns(
       read: (paired) => paired.values().next().value?.reference_clock_label,
     });
 
-  const { reference } = comparisonSides(comparison);
-  for (const { key, title, quantity } of own) {
+  const reference =
+    comparison.kind === "baseline" || comparison.labels_by_measure
+      ? comparisonSides(comparison).reference
+      : periodText(comparison.reference_label);
+  for (const { key, title, quantity, value_unit } of own) {
     const pair = comparisonPair(comparison, key);
     if (!pair) continue;
-    const figure = { scalar: "number", role: "measure", ...(quantity && { quantity }) } as const;
+    const figure = {
+      scalar: "number",
+      role: "measure",
+      ...(quantity && { quantity }),
+      ...(value_unit && { value_unit }),
+    } as const;
     added.push(
       {
         column: {
@@ -79,13 +91,15 @@ function comparisonColumns(
         read: (paired) => tidy(paired.get(key)?.diff),
       },
     );
-    if (quantity !== "rate")
+    if (!isPercent(figure))
       added.push({
         column: {
           key: `${key}__pct_change`,
           title: `${title} 变化率`,
-          ...figure,
+          role: "measure",
+          scalar: "number",
           quantity: "rate",
+          value_unit: "percent",
         },
         read: (paired) => tidy(paired.get(key)?.pct_change),
       });
@@ -102,8 +116,10 @@ const tidy = (value: number | null | undefined) => (value == null ? null : compa
  */
 export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
   const titles = new Set<string>();
-  const own = currentColumns(payload).map(({ suppressible: _, ...column }): TableColumn => {
-    const { key, title } = column;
+  const current = currentColumns(payload);
+  const own = current.map(({ suppressible: _, ...column }): TableColumn => {
+    const { key } = column;
+    const title = rawMeasureTitle({ ...column, title: contextualTitle(payload, column) });
     return {
       ...column,
       title: claim(titles, title, (nth) => `${title}（${key}${nth > 2 ? ` ${nth}` : ""}）`),
@@ -113,8 +129,9 @@ export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
   if (!comparison?.measure_pairs.length) return { columns: own, rows: payload.rows };
 
   const keys = new Set(own.map((c) => c.key));
-  const added = comparisonColumns(payload, own, comparison).map(({ column, read }) => {
-    const { key, title } = column;
+  const added = comparisonColumns(payload, current, comparison).map(({ column, read }) => {
+    const { key } = column;
+    const title = rawMeasureTitle(column);
     return {
       column: {
         ...column,

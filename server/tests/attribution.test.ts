@@ -119,7 +119,8 @@ test("a card's total splits by each dimension on its own and its comparison by t
     assert.equal(whole.base_run_id, card.run_id);
     assert.equal(whole.mode, "structure");
     assert.equal(whole.current_total, card.rows[0]!.headcount!.value);
-    assert.deepEqual(whole.measures, [{ key: "headcount", title: "在职人数" }]);
+    assert.deepEqual(whole.measures, [whole.measure]);
+    assert.equal(whole.measure.title, "在职人数");
     for (const { key } of whole.dimensions) {
       const dimension = split(whole, key);
       assert.equal(dimension.conservation, "additive");
@@ -162,6 +163,56 @@ test("a card's total splits by each dimension on its own and its comparison by t
       }),
     );
     assert.deepEqual(change.unexplored, []);
+  }));
+
+test("attribution keeps the card's unit choices and reports raw figures to the model", () =>
+  withPeople(async ({ service }) => {
+    const unit = { symbol: "人", scale: "万" };
+    const recipe = {
+      ...HEADCOUNT,
+      steps: [
+        HEADCOUNT.steps[0],
+        {
+          ...HEADCOUNT.steps[1],
+          measures: {
+            headcount: {
+              op: "count_distinct",
+              column: "employee_id",
+              title: "在职人数",
+              value_unit: unit,
+            },
+            levels: {
+              op: "count_distinct",
+              column: "job_level",
+              title: "职级数",
+              value_unit: { symbol: "个" },
+            },
+          },
+        },
+      ],
+    };
+    const card = await query(service, ANALYST, { recipe, clock: "2026-11" });
+    const tool = createKernelToolSurface({ kernel: service })
+      .modelToolsFor(ANALYST)
+      .find((t) => t.name === "explain")!;
+    const outcome = await tool.execute(ANALYST, { run_id: card.run_id, measure: "headcount" });
+    assert.ok(outcome.ok);
+    const payload = AttributionPayloadSchema.parse(outcome.card?.payload);
+    assert.deepEqual(
+      payload.measures.map((measure) => measure.value_unit),
+      [unit, { symbol: "个" }],
+    );
+    assert.deepEqual(payload.measure, payload.measures[0]);
+    const read = outcome.structured as Pick<
+      AttributionPayload,
+      "measure" | "measures" | "current_total"
+    >;
+    assert.deepEqual(read.measure, { ...payload.measure, title: "在职人数（人）" });
+    assert.deepEqual(
+      read.measures.map(({ title }) => title),
+      ["在职人数（人）", "职级数（个）"],
+    );
+    assert.equal(read.current_total, card.rows[0]!.headcount!.value);
   }));
 
 test("a card that cannot be explained is refused with what to do instead", () =>

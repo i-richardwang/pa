@@ -7,6 +7,7 @@ import {
   type Definition,
   formatMeasureDelta,
   formatMeasureValue,
+  measureTitle,
   type MetricChange,
   type OutputColumn,
   periodText,
@@ -110,15 +111,21 @@ function ComparisonTable({
   const keyed = overallDelta.length > 0 || deltas.some((d) => Object.keys(d.key_values).length > 0);
   const pairs = comparison.measure_pairs;
   const names = new Map(
-    pairs.map(({ current, reference }) => [
-      current.key,
-      current.title === reference.title ? current.title : `${reference.title} → ${current.title}`,
-    ]),
+    pairs.map(({ current, reference }) => {
+      const title =
+        current.title === reference.title ? current.title : `${reference.title} → ${current.title}`;
+      return [
+        current.key,
+        comparison.comparable ? measureTitle({ ...columns.get(current.key), title }) : title,
+      ];
+    }),
   );
   const named =
     pairs.length > 1 ||
     !!comparison.unpaired_measures ||
     pairs.some(({ current, reference }) => current.title !== reference.title);
+  const sole = !named && pairs[0]?.current;
+  const caption = sole && names.get(sole.key) !== sole.title && names.get(sole.key);
   const shown = new Set([...overallDelta, ...deltas].map((d) => d.measure_key));
   const missing = pairs.filter(
     ({ current, reference }) =>
@@ -154,6 +161,7 @@ function ComparisonTable({
       {rows.length > 0 && (
         <div className="pa-fade-both max-h-72 overflow-auto">
           <table className="w-full border-separate border-spacing-0 whitespace-nowrap tabular-nums">
+            {caption && <caption className="pb-1 text-left text-secondary">{caption}</caption>}
             <thead className="sticky top-0 z-10 bg-surface-primary text-secondary [&_th]:border-trans-10 [&_th]:border-b [&_th]:py-1.5 [&_th]:font-normal">
               <tr>
                 {keyed && <th className="pr-3 text-left">分组</th>}
@@ -166,10 +174,7 @@ function ComparisonTable({
             </thead>
             <tbody className="[&_td]:border-trans-5 [&_td]:border-b [&_td]:py-1.5">
               {rows.map(({ d, overall, delta }) => {
-                const column = columns.get(d.measure_key) ?? {
-                  scalar: "number" as const,
-                  quantity: d.quantity,
-                };
+                const column = columns.get(d.measure_key) ?? d;
                 const group = overall ? "整体" : keyLabel(d.key_values, payload.columns);
                 const clocked = (label: string | undefined) =>
                   label && <span className="mr-1.5 text-secondary">{periodText(label)}</span>;

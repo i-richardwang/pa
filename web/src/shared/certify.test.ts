@@ -4,6 +4,7 @@ import type { MetricInspection } from "@pa/server/console-protocol";
 import {
   type CheckDraft,
   type CheckFrame,
+  attestedText,
   cardGroups,
   isUnitId,
   publishBlocker,
@@ -14,6 +15,14 @@ import {
 } from "./certify";
 
 const frame: CheckFrame = {
+  measures: [
+    { key: "headcount", title: "在职人数" },
+    { key: "amount", title: "总额", value_unit: { symbol: "元", scale: "万" } },
+    { key: "average", title: "人均费用", quantity: "rate", value_unit: { symbol: "元/人月" } },
+    { key: "rate", title: "占比", value_unit: "percent" },
+    { key: "legacy", title: "流失率", quantity: "rate" },
+    { key: "multiple", title: "倍数", quantity: "rate", value_unit: "number" },
+  ],
   params: [
     { name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] },
     { name: "hire_year", type: "year", title: "入职年份", default: 2024 },
@@ -51,22 +60,80 @@ test("业务标识只接受可以长期使用的名字；建议沿用指标自�
   expect(suggestUnitId("m_26c8a81e", metric())).toBe("metric_custom");
 });
 
-test("已核实的值照原样填写，写到几位就按几位核对，百分号决定是不是比率", () => {
+test("录入保留尾零与安全整数，错误分隔符和超出精度的数据不能静默改写", () => {
   for (const [text, expect_, decimals] of [
-    ["3.2%", 0.032, 3],
-    ["4 %", 0.04, 2],
-    ["3.20％", 0.032, 4],
     ["2246", 2246, 0],
     ["1,200", 1200, 0],
+    ["1234567890123456", 1234567890123456, 0],
     ["−3.50", -3.5, 2],
     [".5", 0.5, 1],
   ] as const)
     expect(typedValue(text)).toEqual({ expect: expect_, decimals });
-  for (const text of ["", " ", "abc", "1e3", "-", "%", "1.2.3", `0.${"1".repeat(13)}`])
+  for (const text of [
+    "",
+    " ",
+    "abc",
+    "1e3",
+    "-",
+    "%",
+    "1.2.3",
+    "1 2",
+    "123,45",
+    "9007199254740993",
+    "1234567890123456.1",
+    `0.${"1".repeat(13)}`,
+  ])
     expect(typedValue(text)).toBeUndefined();
 });
 
 describe("核对项", () => {
+  test("核对框使用来源单位，按基本单位保留来源精度", () => {
+    for (const column of ["amount", "average"]) {
+      expect(read({ column, value: "30,000.00", scale: "" })).toMatchObject({
+        check: { expect: 30000, decimals: 2 },
+      });
+      expect(read({ column, value: "3.2%" }).ok).toBe(false);
+    }
+    expect(read({ column: "average", value: "3.2％" })).toEqual({
+      ok: false,
+      hint: "请按「元/人月」填写已核实的值，只填数字",
+    });
+    expect(read({ value: "3.20%" }).ok).toBe(false);
+    expect(read({ column: "multiple", value: "0.8" })).toMatchObject({
+      check: { expect: 0.8, decimals: 1 },
+    });
+    expect(read({ column: "multiple", value: "0.8%" }).ok).toBe(false);
+    for (const column of ["rate", "legacy"]) {
+      for (const value of ["3.20%", "3.20", "3.20 ％"])
+        expect(read({ column, value })).toMatchObject({ check: { expect: 0.032, decimals: 4 } });
+      expect(read({ column, value: "0.8" })).toMatchObject({
+        check: { expect: 0.008, decimals: 3 },
+      });
+      expect(read({ column, value: "0,8%" }).ok).toBe(false);
+    }
+    for (const [value, scale, expect_, decimals] of [
+      ["3.2", undefined, 32000, -3],
+      ["3.20", "万", 32000, -2],
+      ["3.2000", "万", 32000, "units"],
+      ["1.02", "亿", 102000000, -6],
+      ["10225.715218", "万", 102257152.18, 2],
+    ] as const)
+      expect(read({ column: "amount", value, scale })).toMatchObject({
+        check: { expect: expect_, decimals },
+      });
+    expect(read({ value: "0", rounded: true })).toMatchObject({
+      check: { expect: 0, decimals: "units" },
+    });
+    expect(attestedText({ expect: 32000, decimals: -3 }, frame.measures[1]!)).toEqual({
+      text: "32,000",
+      precision: "精确到 1,000 元",
+    });
+    expect(attestedText({ expect: 0.008, decimals: 4 }, frame.measures[3]!)).toEqual({
+      text: "0.80%",
+      precision: "精确到 2 位小数",
+    });
+  });
+
   test("整体数值不带行条件；指定分组时按这些列分组并锁定那一行", () => {
     expect(read({})).toEqual({
       ok: true,
@@ -132,7 +199,8 @@ describe("核对项", () => {
       "请填写「是否实习生」的取值",
     );
     expect(hint({ value: " " })).toBe("请填写已核实的值");
-    expect(hint({ value: "abc" })).toBe("已核实的值只能填数字，比率带上 %");
+    expect(hint({ value: "abc" })).toBe("已核实的值只能填数字");
+    expect(hint({ column: "rate", value: "abc" })).toContain("3.2 或 3.2%");
   });
 
   test("当前卡片的分组各出现一次，被保护的分组不列出，整体卡片没有分组可选", () => {

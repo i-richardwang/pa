@@ -90,6 +90,26 @@ describe("UnitRegistry", () => {
 });
 
 describe("certify", () => {
+  test("探索中的比值默认显示原值，只有声明了单位才能发布", () => {
+    const draft = promotedRetentionDraft();
+    const last = draft.nodes.at(-1)!;
+    assert.ok(last.op === "aggregate");
+    const rate = last.measures.retention_rate!;
+    delete rate.value_unit;
+    const context = validation(new UnitRegistry());
+    const checked = typeCheck({ ...context, unit: draft });
+    assert.ok(checked.ok);
+    assert.equal(
+      checked.checked.output_columns.find((c) => c.key === "retention_rate")?.value_unit,
+      "number",
+    );
+    const publish = () => certify(draft, { version: "1", validation: context });
+    const missing = publish();
+    assert.ok(!missing.ok);
+    assert.match(missing.diagnostics[0]!.message, /retention_rate.*value_unit/);
+    rate.value_unit = "number";
+    assert.equal(publish().ok, true);
+  });
   test("seals a draft as a certified unit without touching what it computes", async () => {
     const registry = new UnitRegistry();
     const draft = promotedRetentionDraft();

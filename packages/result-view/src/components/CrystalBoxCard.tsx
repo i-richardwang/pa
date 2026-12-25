@@ -12,12 +12,11 @@ import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
 import { AttributionSection } from "./AttributionPanel.tsx";
-import { CardControls, showsControls } from "./CardControls.tsx";
-import { ActionFeedback, CardHeader, Description, GovernanceNotes } from "./CardHeader.tsx";
+import { ActiveConditions, CardControls } from "./CardControls.tsx";
+import { ActionFeedback, CardHeader, Description, ResultNotes } from "./CardHeader.tsx";
 import { ChartStage, StageSwitches, useStage } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonPanel, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
-import { sortSummary } from "./controls/SortPanel.tsx";
 import { CardFooter } from "./RunBasis.tsx";
 import { useTableView } from "./table_view.ts";
 
@@ -153,7 +152,7 @@ export function CrystalBoxCard({
   // A figure carries its difference and names what it is held against.
   const inlineDelta = shown === "kpi" && !!payload.comparison?.comparable;
   const compared = isTile && inlineDelta && !comparisonGaps(payload.comparison!);
-  const controlled = (controls ?? !isTile) && showsControls(payload, host);
+  const controlled = controls ?? !isTile;
   const layout = overlay
     ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
     : isTile
@@ -198,15 +197,13 @@ export function CrystalBoxCard({
           {origin}
         </CardHeader>
       )}
+      {!controlled && <ActiveConditions payload={payload} tile={isTile} />}
       {isTile && payload.view_spec.description && (
         <Description key={payload.view_spec.description} compact>
           {payload.view_spec.description}
         </Description>
       )}
       {isTile && origin}
-      {!controlled && payload.view_spec.limit !== undefined && (
-        <p className="shrink-0 text-secondary text-xs">{sortSummary({ payload, host })}</p>
-      )}
       {decision}
       <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
       {controlled && (
@@ -224,7 +221,7 @@ export function CrystalBoxCard({
         stage={stage}
         table={table}
       />
-      <GovernanceNotes
+      <ResultNotes
         payload={payload}
         measure={
           shown === "chart"

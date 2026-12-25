@@ -3,6 +3,7 @@ import {
   type CrystalBoxPayload,
   formatMeasureDelta,
   formatMeasureValue,
+  measureTitle,
   type OutputColumn,
   periodText,
   type QueryComparisonDelta,
@@ -73,9 +74,12 @@ export function TableStage({
   const decimals = new Map(
     columns
       .filter(({ column }) => isNumeric(column))
-      .map(({ column: { key } }) => [
-        key,
-        sharedDecimals([...payload.rows, payload.overall_row].map((row) => row?.[key]?.value)),
+      .map(({ column }) => [
+        column.key,
+        sharedDecimals(
+          [...payload.rows, payload.overall_row].map((row) => row?.[column.key]?.value),
+          column,
+        ),
       ]),
   );
   const lead = columns.find(({ column }) => column.role === "dimension")?.column;
@@ -162,7 +166,7 @@ export function TableStage({
                           {/* The arrow stands in the space between columns, so that it takes none from the figures. */}
                           <button
                             type="button"
-                            aria-label={`按「${c.title}」排序`}
+                            aria-label={`按「${measureTitle(c)}」排序`}
                             onClick={() => toggle(c.key)}
                             className="relative -ml-4 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0"
                           >

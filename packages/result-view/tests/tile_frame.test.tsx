@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import type { CrystalBoxPayload, ViewFilter } from "@pa/kernel/protocol";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { rankFit } from "../src/components/RankRows.tsx";
@@ -6,11 +7,13 @@ import {
   asChart,
   asTable,
   button,
+  calledWith,
   click,
   dimensions,
   labelled,
   measureOf,
   openMenu,
+  orgDirectory,
   pointCard,
   popup,
   presentation,
@@ -307,5 +310,104 @@ test("紧凑卡片、隐藏控件与只读结果都说明查询的排名范围�
     expect(container.textContent).toContain("离职率降序、组织升序 · 前 1 项");
     expect(container.textContent?.split(description)).toHaveLength(2);
     cleanup();
+  }
+});
+
+test("收起控件时保留运行筛选、组织交集和实际参数，展开控件后各条件只显示一次", () => {
+  const filters: ViewFilter[] = [
+    { column: "hire_channel", op: "eq", value: "校招" },
+    { column: "is_manager", op: "eq", value: false },
+    { column: "job_family", op: "not_in", values: ["技术", "运营"] },
+    { column: "tenure_years", op: "gte", value: 3 },
+  ];
+  const payload: CrystalBoxPayload = {
+    ...calledWith(pointCard, {
+      bound_args: {
+        remote: { title: "包含远程", type: "boolean", value: false },
+        level: { title: "职级", type: "string", value: "P5" },
+      },
+    }),
+    department_labels: { d2: "平台组" },
+    view_spec: {
+      ...pointCard.view_spec,
+      description: "默认包含所有招聘渠道",
+      filters,
+      metrics: [{ ...pointCard.view_spec.metrics[0]!, params: { remote: false } }],
+      org_scope: [
+        { kind: "scoped", organizations: ["Org A"] },
+        { kind: "scoped", department_ids: ["d2"] },
+      ],
+    },
+    run_facts: {
+      ...pointCard.run_facts,
+      view_filters: filters.map((filter, index) => ({
+        filter,
+        title: ["招聘渠道", "管理者", "岗位序列", "司龄"][index]!,
+      })),
+    },
+  };
+  const { host } = recorder({ dimensions, orgDirectory });
+  const tile = (controls: boolean) => (
+    <CrystalBoxCard
+      payload={payload}
+      variant="tile"
+      controls={controls}
+      host={controls ? host : undefined}
+    />
+  );
+  const { container, rerender } = render(tile(false));
+  const summary = labelled(container, "生效条件");
+  expect(summary.textContent).toBe(
+    "组织范围：Org A ∩ 平台组 · 招聘渠道：校招 · 管理者：否 · 岗位序列 排除 技术、运营 · 司龄≥3 · 包含远程：否 · 职级：P5",
+  );
+  expect(summary.querySelector("button")).toBeNull();
+  expect(container.textContent).toContain("默认包含所有招聘渠道");
+  rerender(tile(true));
+  expect(container.querySelector('[aria-label="生效条件"]')).toBeNull();
+  const controls = labelled(container, "查询控件");
+  expect(controls.querySelectorAll("[data-filter-chip]")).toHaveLength(4);
+  expect(controls.textContent).toContain("管理者：否");
+  expect(controls.textContent).toContain("Org A ∩ 平台组");
+  expect(container.textContent?.split("招聘渠道：校招")).toHaveLength(2);
+  rerender(<CrystalBoxCard payload={payload} controls={false} />);
+  expect(labelled(container, "生效条件").textContent).toContain("2026年11月");
+  rerender(
+    <CrystalBoxCard payload={{ ...pointCard, run_facts: payload.run_facts }} variant="tile" />,
+  );
+  expect(labelled(container, "生效条件").textContent).toContain("招聘渠道：校招");
+  rerender(<CrystalBoxCard payload={pointCard} variant="tile" />);
+  expect(labelled(container, "生效条件").textContent).toBe("职级：P5");
+  rerender(<CrystalBoxCard payload={calledWith(pointCard, { bound_args: {} })} variant="tile" />);
+  expect(container.querySelector('[aria-label="生效条件"]')).toBeNull();
+});
+
+test("长筛选可在卡片内展开和收起全文，换条件后重新收起", async () => {
+  const { container, rerender } = render(<div />);
+  const prototype = Object.getPrototypeOf(document.createElement("p"));
+  Object.defineProperty(prototype, "scrollHeight", { configurable: true, value: 100 });
+  try {
+    const card = (last: string) => (
+      <CrystalBoxCard
+        variant="tile"
+        payload={{
+          ...pointCard,
+          view_spec: {
+            ...pointCard.view_spec,
+            filters: [{ column: "org_name", op: "in", values: ["北区", "南区", last] }],
+          },
+        }}
+      />
+    );
+    rerender(card("东区"));
+    const summary = () => labelled(container, "生效条件");
+    await click(button(summary(), "全文"));
+    expect(summary().textContent).toContain("组织：北区、南区、东区");
+    await click(button(summary(), "收起"));
+    await click(button(summary(), "全文"));
+    rerender(card("西区"));
+    expect(button(summary(), "全文").getAttribute("aria-expanded")).toBe("false");
+    expect(summary().textContent).toContain("组织：北区、南区、西区");
+  } finally {
+    delete prototype.scrollHeight;
   }
 });

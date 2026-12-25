@@ -1,5 +1,4 @@
 import { orgScopeLabel } from "@pa/result-view";
-import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpIcon,
   AtSignIcon,
@@ -18,7 +17,6 @@ import {
   useState,
 } from "react";
 import { cn } from "#/lib/cn";
-import { orgDirectoryQueryOptions } from "#/queries";
 import { Button, Textarea } from "#/ui/index";
 import { type Mention, mentionKey, useAgentCopilot } from "./copilot_context";
 import { MentionPicker } from "./MentionPicker";
@@ -84,10 +82,6 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
   /** Where the `@` that opened the picker stands in the draft. */
   const [typedAt, setTypedAt] = useState<number>();
   const [picking, setPicking] = useState(false);
-  const directory = useQuery({
-    ...orgDirectoryQueryOptions,
-    enabled: Boolean(handoff?.org_scope?.some((clause) => clause.department_ids?.length)),
-  });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusKey 的变化就是取得焦点的时机
   useEffect(() => {
@@ -141,7 +135,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
                   if (pageIsCard) copilot.excludePage(true);
                 }}
                 removeLabel="移除卡片上下文"
-                title={`${handoff.title} · ${orgScopeLabel(handoff.org_scope, directory.data?.departments)}`}
+                title={`${handoff.title} · ${orgScopeLabel(handoff.org_scope, handoff.department_labels)}`}
               />
             ) : null}
             {page && !pageIsCard ? (

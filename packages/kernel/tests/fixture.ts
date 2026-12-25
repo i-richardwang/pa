@@ -912,6 +912,7 @@ export function retention18mUnit(): AnalysisUnit {
             title: "18 个月后在职",
           },
           retention_rate: {
+            value_unit: "percent",
             op: "safe_ratio",
             title: "18 个月保留率",
             numerator: {
@@ -1261,6 +1262,7 @@ export function promotedRetentionDraft(): AnalysisUnit {
             title: "仍在职",
           },
           retention_rate: {
+            value_unit: "percent",
             op: "safe_ratio",
             title: "保留率",
             numerator: {

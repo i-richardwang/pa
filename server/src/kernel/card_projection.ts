@@ -1,10 +1,9 @@
-import { alignComparison, clockRangeLabel, projectRunFacts } from "@pa/kernel";
+import { alignComparison, clockRangeLabel, projectRunFacts, sameValueUnit } from "@pa/kernel";
 import type {
   AlignedComparison,
   CheckedGraph,
   ComposedView,
   CrystalBoxPayload,
-  KernelOrgDirectoryView,
   QueryComparison,
 } from "@pa/kernel";
 import { admitMetric } from "./discovery.ts";
@@ -51,12 +50,24 @@ export function projectCard({
   for (const { unit } of parts) admitMetric(ctx, unit);
   // Persisted values may carry execution parameter names and labels from a different projection.
   // Only the admitted uses name the measures and their arguments on a card.
-  const titles = new Map(reading.measures.map(({ key, title }) => [key, title]));
-  const { description } = view_spec;
+  const measures = new Map(reading.measures.map((m) => [m.key, m]));
+  const { description, org_scope } = view_spec;
+  const selected = new Set(org_scope?.flatMap((clause) => clause.department_ids ?? []));
+  const department_labels = selected.size
+    ? Object.fromEntries(
+        ctx
+          .orgDirectory()
+          .departments.filter(
+            (d) => selected.has(d.department_id) && d.department_name !== d.department_id,
+          )
+          .map((d) => [d.department_id, d.department_name]),
+      )
+    : undefined;
   return {
     run_id: run.id,
     trust_badge,
     view_spec,
+    ...(department_labels && { department_labels }),
     ...(primary_measure && { primary_measure }),
     title: view_spec.title,
     ...(description && { description }),
@@ -64,8 +75,19 @@ export function projectCard({
     publication_version,
     ...values,
     columns: values.columns.map((column) => {
-      const title = column.role === "measure" && titles.get(column.key);
-      return title && title !== column.title ? { ...column, title } : column;
+      const measure = column.role === "measure" && measures.get(column.key);
+      if (!measure) return column;
+      // Unlabelled historical values acquire the admitted definition's base unit. Never
+      // reinterpret an explicit base unit, or apply a new display scale to an unknown one.
+      const unit = measure.value_unit;
+      const compatible = column.value_unit
+        ? sameValueUnit(unit, column.value_unit)
+        : typeof unit !== "object" || !unit.scale;
+      return {
+        ...column,
+        title: measure.title,
+        ...(unit && compatible && { value_unit: unit }),
+      };
     }),
     ...projectRunFacts(values, composed.censor_scopes, {}),
     reading,
@@ -74,20 +96,14 @@ export function projectCard({
 }
 
 /** The two cards have each passed admission, including when a comparison is reopened. */
-export async function compareRuns(
+export function compareRuns(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
-  orgDirectory: () => Promise<KernelOrgDirectoryView>,
   kind: "peer" | "run",
   slice?: QueryComparison["slice"],
-): Promise<AlignedComparison> {
-  const needsNames = [current, reference].some(({ view_spec }) =>
-    view_spec.org_scope?.some((clause) => clause.department_ids?.length),
-  );
-  const departments = needsNames ? (await orgDirectory()).departments : [];
-  const names = new Map(departments.map((d) => [d.department_id, d.department_name]));
+): AlignedComparison {
   return {
-    ...alignComparison(current, reference, { kind, departments: names }),
+    ...alignComparison(current, reference, { kind }),
     ...(slice && { slice }),
   };
 }
@@ -123,11 +139,9 @@ export function projectComparison(
   current: CrystalBoxPayload,
   base: ComposedView,
   reference: Admission,
-  orgDirectory: () => Promise<KernelOrgDirectoryView>,
 ) {
   const other = projectCard(reference);
-  if (kind === "run" || kind === "peer")
-    return compareRuns(current, other, orgDirectory, kind, slice);
+  if (kind === "run" || kind === "peer") return compareRuns(current, other, kind, slice);
   const changes =
     kind === "latest" ? versionChanges(reference.ctx, reference.composed, base) : undefined;
   return compareView(current, other, kind, changes);

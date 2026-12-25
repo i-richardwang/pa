@@ -53,6 +53,8 @@ function card(
   const points = [...new Set(cells.flatMap((c) => c.__clock_label ?? []))].map(String);
   return {
     run_id: "run_1",
+    reading: { uses: {} },
+    clock: { kind: "latest" },
     title: "测试",
     columns,
     rows: rowsOf(cells),
@@ -390,4 +392,38 @@ test("a preview keeps every difference on its row and lists none apart", () => {
     headcount__delta: null,
     headcount__pct_change: null,
   });
+});
+
+test("每人金额以基本单位导出，差值同单位，变化率仍为比例", () => {
+  const perPerson: OutputColumn = {
+    ...measure("avg", "人均金额", "rate"),
+    value_unit: { symbol: "元/人", scale: "万" },
+  };
+  const make = (avg: number) => card([perPerson], [{ avg }]);
+  const compared = against(make(30000), make(20000));
+  assert.deepEqual(lines(compared), [
+    "人均金额（元/人）,人均金额（2025年10月）（元/人）,人均金额 差值（元/人）,人均金额 变化率",
+    "30000,20000,10000,0.5",
+  ]);
+  const agent = formatQueryForAgent(compared);
+  assert.deepEqual(
+    agent.columns.map((c) => c.value_unit),
+    [perPerson.value_unit, perPerson.value_unit, perPerson.value_unit, "percent"],
+  );
+  assert.deepEqual(agent.rows[0], {
+    avg: 30000,
+    avg__reference: 20000,
+    avg__delta: 10000,
+    avg__pct_change: 0.5,
+  });
+});
+
+test("模型只说明实际返回的空列，不推断隐藏值和零值", () => {
+  const row = card(
+    [measure("missing", "未命中"), measure("zero", "实为零"), measure("guarded", "受保护")],
+    [{ missing: null, zero: 0, guarded: "hidden" }],
+  );
+  assert.deepEqual(formatQueryForAgent(row).empty_measure_notes, [
+    "本次结果中，「未命中」一列为空。",
+  ]);
 });

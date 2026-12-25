@@ -20,24 +20,30 @@ export const ViewFilterSchema = z.discriminatedUnion("op", [
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;
 
+export function scalarLabel(value: Scalar): string {
+  if (value === null) return "空";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return String(value);
+}
+
 const symbols = {
-  eq: "=",
-  neq: "≠",
+  eq: "：",
+  neq: " 排除 ",
   gt: ">",
   gte: "≥",
   lt: "<",
   lte: "≤",
-  in: "∈",
-  not_in: "∉",
+  in: "：",
+  not_in: " 排除 ",
   is_null: "为空",
   is_not_null: "非空",
 };
 export function describeFilter(
   filter: ViewFilter,
   title: string,
-  format: (v: Scalar) => string = String,
+  format: (v: Scalar) => string = scalarLabel,
 ) {
   const symbol = symbols[filter.op];
-  if ("values" in filter) return `${title} ${symbol} ${filter.values.map(format).join("、")}`;
+  if ("values" in filter) return title + symbol + filter.values.map(format).join("、");
   return title + symbol + ("value" in filter ? format(filter.value) : "");
 }

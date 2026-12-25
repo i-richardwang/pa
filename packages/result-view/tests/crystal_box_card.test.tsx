@@ -102,12 +102,12 @@ test("多个派生指标合成一句计数，展开后逐项分组；只改名�
     "期末人数",
   ]);
   expect(labelled(container, "期末人数").textContent).toContain(
-    "仅名称、说明或引用版本有调整，计算逻辑不变",
+    "仅名称、说明、显示倍率或引用版本有调整，计算逻辑不变",
   );
   cleanup();
   const lone = render(<CrystalBoxCard payload={{ ...derived, diffs: [renamed] }} />);
   expect(labelled(lone.container, "派生来源").textContent).toContain(
-    "仅名称、说明或引用版本有调整",
+    "仅名称、说明、显示倍率或引用版本有调整",
   );
 });
 
@@ -346,11 +346,11 @@ test("只读卡片的控件区只陈述：时点是静态文字，参数不可�
   const { container } = render(<CrystalBoxCard payload={pointCard} />);
   const controls = labelled(container, "查询控件");
   expect(controls.textContent).toContain("2026年11月");
-  expect(button(controls, "职级").hasAttribute("disabled")).toBe(true);
+  expect(controls.textContent).toContain("职级P5");
   const editable = Array.from(controls.querySelectorAll("button")).filter(
     (b) => !b.closest('[aria-label="视图切换"]'),
   );
-  expect(editable).toHaveLength(1);
+  expect(editable).toHaveLength(0);
   for (const text of ["对比", "分组", "筛选", "排序", "添加", "让 AI 调整"])
     expect(controls.textContent).not.toContain(text);
   // With nothing to act on, what the figures are read at is still told.
@@ -494,7 +494,7 @@ test("对比控件：同比、环比、切片对照与取消对比都落在 comp
   await click(button(menu, "组织"));
   // A null candidate is not a membership value; "为空" is its own mode.
   expect(Array.from(menu.querySelectorAll("button[aria-pressed]"), (b) => b.textContent)).toEqual([
-    "包含",
+    "只看",
     "排除",
     "为空",
     "非空",
@@ -560,15 +560,25 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   ]);
   cleanup();
 
+  const ungrouped = { ...regroupable, view_spec: { ...regroupable.view_spec, group_by: [] } };
   const overall = render(
     <CrystalBoxCard
-      payload={{ ...regroupable, view_spec: { ...regroupable.view_spec, group_by: [] } }}
+      payload={{ ...ungrouped, columns: ungrouped.columns.filter((c) => c.role !== "dimension") }}
       host={host}
     />,
   );
   expect(hasPill(overall.container, "分组")).toBe(false);
   menu = await openPill(overall.container, "分组", "选择分组维度");
   expect(button(menu, "整体（不分组）").querySelector("svg")).not.toBeNull();
+  cleanup();
+
+  const kept = render(<CrystalBoxCard payload={ungrouped} host={host} />);
+  menu = await openPill(kept.container, "分组", "选择分组维度");
+  expect(button(menu, "不追加分组").querySelector("svg")).not.toBeNull();
+  expect(menu.textContent).toContain("保留组织");
+  expect(menu.querySelector('[aria-label="叠加维度 组织"]')).toBeNull();
+  await click(button(menu, "部门"));
+  expect(patches.at(-1)).toEqual({ group_by: ["dept_name"] });
   cleanup();
 
   // A metric whose grouping is part of its definition offers no grouping control and no drill.
@@ -607,7 +617,7 @@ test("筛选编辑器：枚举、布尔与宿主取值多选，数值与日期�
   expect(button(menu, "应用筛选").hasAttribute("disabled")).toBe(true);
   await click(button(menu, "技术"));
   await click(button(menu, "运营"));
-  expect(menu.textContent).toContain("已选 2 项");
+  expect(menu.textContent).toContain("只看 2 项");
   await click(button(menu, "应用筛选"));
 
   menu = await add("组织");
@@ -650,7 +660,7 @@ test("筛选编辑器：枚举、布尔与宿主取值多选，数值与日期�
   ]);
 });
 
-test("筛选胶囊：可改写、可移除，其余筛选原样保留；严格匿名源只留包含", async () => {
+test("筛选胶囊：可改写、可移除，其余筛选原样保留；严格匿名源只留“只看”", async () => {
   const filtered: CrystalBoxPayload = {
     ...pointCard,
     view_spec: {
@@ -873,6 +883,7 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
 
   const within = (org_scope: NonNullable<CrystalBoxPayload["view_spec"]["org_scope"]>) => ({
     ...pointCard,
+    department_labels: { d2: "平台组" },
     view_spec: { ...pointCard.view_spec, org_scope },
   });
   const scoped = render(

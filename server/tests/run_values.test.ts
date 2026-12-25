@@ -474,11 +474,13 @@ test("a tile compares one reference period and says why when that period cannot 
     const ref = { board_id: board.id, tile_id: board.tiles[0]!.id };
     const runs = () => count(db, "kernel_run");
 
+    const tile = await boards.runTile(admin, ref);
+    assert.notEqual(tile.payload.run_id, ran.payload.run_id);
     const before = runs();
     const compared = await boards.runTile(admin, { ...ref, compare_to: "mom" });
     assert.equal(compared.payload.comparison?.kind, "mom");
     assert.deepEqual(compared.payload.meta.clock_points, ["2026-10"]);
-    // The tile shows the run the view was saved from; only the reference period is new.
+    // The saved view has its own identity. Comparing it adds only the reference period.
     assert.equal(runs(), before + 1);
     const reference = await service.cards.getCrystalPayload(
       admin,
@@ -856,6 +858,7 @@ test("a named view and an ad-hoc query of the same shape are separate runs", () 
           id,
           title: "人数总览",
           space: "official",
+          clock: { kind: "point", at: "2026-10" },
           metrics,
           group_by: ["org_name"],
         }),

@@ -13,7 +13,12 @@ import {
   TermSchema,
 } from "./reading.ts";
 import type { Field, Figure, MetricRef, NamedColumn, RowStep, Site, Term } from "./reading.ts";
-import { ParamDefSchema, type ParamDef } from "./schema_primitives.ts";
+import {
+  ParamDefSchema,
+  ValueUnitSchema,
+  type ParamDef,
+  type ValueUnit,
+} from "./schema_primitives.ts";
 
 /**
  * How far two units are apart. `calculation`: other numbers may come out. `interface`: the same
@@ -35,6 +40,7 @@ const AggregateSchema: z.ZodType<Aggregate> = z.strictObject({
 /** One place where two definitions part ways. A side that has nothing there leaves it out. */
 export type ChangedPart =
   | { part: "formula"; before?: Term; after?: Term }
+  | { part: "value_unit"; before?: ValueUnit; after?: ValueUnit }
   | { part: "aggregate"; before: Aggregate; after: Aggregate }
   /** One condition among those joined by AND, of an aggregate or of a filter step. */
   | { part: "condition"; before?: Term; after?: Term }
@@ -71,6 +77,12 @@ const terms = { before: TermSchema.optional(), after: TermSchema.optional() };
 const steps = { before: RowStepSchema.optional(), after: RowStepSchema.optional() };
 const DefinitionChangeSchema: z.ZodType<DefinitionChange> = z.discriminatedUnion("part", [
   z.strictObject({ ...change, part: z.literal("formula"), ...terms }),
+  z.strictObject({
+    ...change,
+    part: z.literal("value_unit"),
+    before: ValueUnitSchema.optional(),
+    after: ValueUnitSchema.optional(),
+  }),
   z.strictObject({
     ...change,
     part: z.literal("aggregate"),

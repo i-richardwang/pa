@@ -31,7 +31,7 @@ test("缺失单元格与空值单元格同样以次要色显示占位符，且�
 
 test("同一列的数按最长的小数位补齐；整数列与比率不受影响", () => {
   const column = (values: (number | null)[], quantity: "duration" | "rate" = "duration") => {
-    const decimals = sharedDecimals(values);
+    const decimals = sharedDecimals(values, { quantity });
     return values.map((value) => formatMeasureValue(value, { quantity }, decimals));
   };
   expect(column([39.89, 40.3, 39.9, 41, null])).toEqual(["39.89", "40.30", "39.90", "41.00", "—"]);

@@ -519,7 +519,12 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     });
     assert.ok(scopedRun.ok);
     const scopedBoard = await boards.pinRun(admin, {
-      artifact: { run_id: scopedRun.payload.run_id, visibility: "shared" },
+      artifact: {
+        run_id: scopedRun.payload.run_id,
+        visibility: "shared",
+        title: "十月 A 组织人数",
+        description: "A 组织全部部门",
+      },
       size: { w: 6, h: 4 },
       board: { kind: "new", title: "Org A 看板", visibility: "shared" },
     });
@@ -531,6 +536,8 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     const layered = await boards.runTile(admin, { ...scopedTile, org_scope: [d11] });
     assert.deepEqual(plain(layered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
     assert.deepEqual(layered.payload.view_spec.org_scope, [orgA, d11]);
+    assert.equal(layered.payload.title, scopedRun.payload.title);
+    assert.equal(layered.payload.description, undefined);
     assert.deepEqual(
       (await boards.runTile(admin, { ...scopedTile, org_scope: [orgB] })).payload.rows,
       [],
@@ -538,6 +545,14 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     // Repeating the tile's own clause adds nothing, and another grant sees none of its rows.
     const repeated = await boards.runTile(admin, { ...scopedTile, org_scope: [orgA] });
     assert.deepEqual(repeated.payload.view_spec.org_scope, [orgA]);
+    assert.equal(repeated.payload.title, "十月 A 组织人数");
+    assert.equal(repeated.payload.description, "A 组织全部部门");
+    const restored = await service.queries.rerunCard(admin, {
+      run_id: layered.payload.run_id,
+      org_scope: [orgA],
+    });
+    assert.ok(restored.ok);
+    assert.deepEqual(restored.payload.view_spec, repeated.payload.view_spec);
     assert.deepEqual((await boards.runTile(viewerB, scopedTile)).payload.rows, []);
 
     const trial = await run(admin, { clock: "2026-11" });

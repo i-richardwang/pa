@@ -88,8 +88,8 @@ export interface FigureSpec {
 
 /** One figure a metric is certified on. */
 export type CertificationEvidence =
-  /** Known from elsewhere, rounded to `decimals` there, and found to hold. */
-  | { basis: "attested"; figure: FigureSpec; expect: number; decimals: number }
+  /** 0 records an exact integer, "units" a figure rounded to ones in the base unit. */
+  | { basis: "attested"; figure: FigureSpec; expect: number; decimals: number | "units" }
   /** What the metric itself gave when certified, to hold later versions of the data against. */
   | { basis: "snapshot"; figure: FigureSpec; value: number };
 

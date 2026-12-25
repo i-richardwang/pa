@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cardOf } from "../../../tests/agent_harness";
 import { installHappyDom } from "../../../tests/happy_dom";
 import type { TileInput } from "./board_model";
 
@@ -58,6 +59,7 @@ describe("看板编辑", () => {
   /** What the server answers with instead of doing as asked. */
   let refusal: Error | null = null;
   let orgScope: OrgScope | null = null;
+  let tilePayload: ReturnType<typeof cardOf> | null = null;
 
   beforeAll(async () => {
     for (const path of [boardsFnPath, studioFnPath, sessionFnPath])
@@ -69,6 +71,8 @@ describe("看板编辑", () => {
         publication_version: "v2",
       }),
       getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
+      listCertifiedUnitsFn: async () => [],
+      listPersonalMetricsFn: async () => [],
     }));
     mock.module(sessionFnPath, () => ({
       ...originals.get(sessionFnPath),
@@ -85,6 +89,7 @@ describe("看板编辑", () => {
         if (refusal) throw refusal;
       },
       runTileFn: async () => {
+        if (tilePayload) return { payload: tilePayload };
         throw new Error("本测试不运行视图");
       },
       compareTileDriftFn: async () => {
@@ -128,6 +133,7 @@ describe("看板编辑", () => {
     saves = [];
     refusal = null;
     orgScope = null;
+    tilePayload = null;
   });
 
   afterAll(async () => {
@@ -188,6 +194,36 @@ describe("看板编辑", () => {
     return { client, view, press, pressNth, moveNext, fromMenu, pressEscape, write };
   }
   const ids = (save: Save) => save.patch.tiles.map((tile) => tile.id);
+
+  test("看板卡片展开和收起控件时，观察时点与当前筛选始终各显示一次", async () => {
+    tilePayload = cardOf("staff", { title: "在职人数" });
+    const filter = { column: "is_remote", op: "eq", value: false } as const;
+    tilePayload.view_spec.filters = [filter];
+    tilePayload.run_facts.view_filters = [{ filter, title: "远程办公" }];
+    const tile = {
+      id: "v",
+      kind: "artifact",
+      available: true,
+      has_drift: false,
+      artifact_id: "art_1",
+      artifact: { id: "art_1", title: "在职人数" },
+      layout: { x: 0, y: 0, w: 6, h: 8 },
+    } as BoardTileView;
+    const { view, press } = await openBoard(boardOf(1, [tile]));
+    const card = view.getByRole("region", { name: "在职人数" });
+    const check = async (label: string) => {
+      await rtl.within(card).findByRole("region", { name: label });
+      expect(card.textContent?.split("2026年11月")).toHaveLength(2);
+      expect(card.textContent?.split("远程办公：否")).toHaveLength(2);
+    };
+    await check("生效条件");
+    await press("button", "卡片操作：在职人数");
+    await press("menuitem", "调整时点与维度");
+    await check("查询控件");
+    await press("button", "卡片操作：在职人数");
+    await press("menuitem", "收起筛选");
+    await check("生效条件");
+  });
 
   test("撤销提交的是那次修改产生的修订号：无人再改时恢复原布局，已有新编辑时由服务端拒绝", async () => {
     const { view, press, moveNext } = await openBoard(boardOf(3, [text("a", 0), text("b", 4)]));

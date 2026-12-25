@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type CrystalBoxPayload, isPercent, unitLabel } from "@pa/kernel/protocol";
 import { Copy, Diff, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -267,6 +267,7 @@ export function ChartStage({
   const measureOptions = compiled?.measureOptions ?? matrix?.measureOptions ?? [];
   const activeMeasureKey = compiled ? compiled.activeMeasureKey : matrix?.activeMeasure.key;
   const measure = payload.columns.find((c) => c.key === activeMeasureKey);
+  const unit = measure && !isPercent(measure) && unitLabel(measure);
   const floor = compact ? "min-h-0" : FULLSCREEN_FLOOR[shown];
   const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
 
@@ -303,14 +304,16 @@ export function ChartStage({
     ) : (
       // The title often names the only measure already.
       measure &&
-      measure !== titledMeasure(payload) && (
+      (measure === titledMeasure(payload) ? (
+        unit && <span className="text-secondary text-xs">单位 {unit}</span>
+      ) : (
         <MeasureName
           payload={payload}
           column={measure}
           host={host}
           className="-mb-1 truncate pb-1 text-secondary text-xs"
         />
-      )
+      ))
     ));
   const search = shown === "table" && table.search && (
     <SearchField

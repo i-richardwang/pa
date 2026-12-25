@@ -3,16 +3,23 @@ import {
   type CrystalBoxPayload,
   type CrystalDimensionOption,
   dotted,
+  formatExactValue,
+  isPercent,
   isSyntheticMetricId,
   isSyntheticViewId,
+  type MeasureDef,
   type ParamDef,
   type Scalar,
+  unitLabel,
+  unitScale,
+  type ValueUnit,
 } from "@pa/kernel/protocol";
 import { parseParamText } from "@pa/result-view";
 import type { CertifiedUnitView, MetricInspection } from "@pa/server/console-protocol";
 import type { CertifyInput } from "#/queries";
 
 export type SubmittedCheck = NonNullable<CertifyInput["checks"]>[number];
+type SourceScale = "" | "万" | "亿";
 
 /** One figure known from elsewhere, as an administrator is writing it down. */
 export interface CheckDraft {
@@ -27,36 +34,78 @@ export interface CheckDraft {
   row: readonly { column: string; value: Scalar }[];
   /** The value as its source writes it. */
   value: string;
+  scale?: SourceScale;
+  rounded?: boolean;
 }
 
 /** What a draft is checked against: the metric's parameters and the columns it can be grouped by. */
 export interface CheckFrame {
   params: readonly ParamDef[];
+  measures: readonly Pick<MeasureDef, "key" | "title" | "quantity" | "value_unit">[];
   dimensions: readonly Pick<CrystalDimensionOption, "key" | "title" | "scalar">[];
 }
 
-const TYPED_NUMBER = /^([+-]?(?:\d+(?:\.(\d*))?|\.(\d+)))(%?)$/;
-const MAX_DECIMALS = 12;
+const TYPED_NUMBER = /^([+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?|\.(\d+)))\s*(%?)$/;
 
-const numberMatch = (text: string) =>
-  TYPED_NUMBER.exec(
-    text
-      .replaceAll(/[\s,，]/g, "")
-      .replace("−", "-")
-      .replace("％", "%"),
+function numberMatch(text: string) {
+  const match = TYPED_NUMBER.exec(
+    text.trim().replaceAll("，", ",").replace("−", "-").replace("％", "%"),
   );
+  if (!match) return undefined;
+  const raw = match[1]!.replaceAll(",", "");
+  const places = (match[2] ?? match[3] ?? "").length;
+  return { raw, places, percent: !!match[4] };
+}
+
+type CheckColumn = Pick<MeasureDef, "quantity" | "value_unit">;
+
+export function sourceUnit(measure: CheckColumn, scale?: SourceScale): ValueUnit | undefined {
+  if (isPercent(measure)) return "percent";
+  const unit = measure.value_unit;
+  if (typeof unit !== "object" || scale === undefined) return unit;
+  return scale ? { symbol: unit.symbol, scale } : { symbol: unit.symbol };
+}
 
 /**
- * A verified value as its source writes it, and the decimals it was rounded to there: `3.2%` is
- * 0.032 to three decimals, `2246` a whole number.
+ * Shift the decimal point before numeric conversion. Dividing an already-rounded double by 100
+ * can change the last digit, while dropping a trailing zero changes the evidence itself.
  */
-export function typedValue(text: string): { expect: number; decimals: number } | undefined {
+export function typedValue(
+  text: string,
+  unit?: ValueUnit,
+  rounded = false,
+): Pick<SubmittedCheck, "expect" | "decimals"> | undefined {
   const match = numberMatch(text);
-  if (!match) return undefined;
-  const shift = match[4] ? 2 : 0;
-  const decimals = (match[2] ?? match[3] ?? "").length + shift;
-  if (decimals > MAX_DECIMALS) return undefined;
-  return { expect: Number((Number(match[1]) / 10 ** shift).toPrecision(15)), decimals };
+  if (!match || (match.percent && unit !== "percent")) return undefined;
+  const shift = unit === "percent" ? -2 : Math.log10(unitScale({ value_unit: unit }));
+  const decimals = match.places - shift;
+  const expect = Number(`${match.raw}e${shift}`);
+  if (!Number.isFinite(expect) || decimals > 12) return undefined;
+  if (decimals === 0 && !rounded && shift === 0)
+    return Number.isSafeInteger(expect) ? { expect, decimals } : undefined;
+  if (match.raw.replace(".", "").replace(/^[+-]?0*/, "").length > 15) return undefined;
+  return { expect, decimals: decimals === 0 ? "units" : decimals };
+}
+
+export function attestedText(
+  { expect, decimals }: Pick<SubmittedCheck, "expect" | "decimals">,
+  column: CheckColumn,
+) {
+  const places = decimals === "units" ? 0 : decimals;
+  return {
+    text: formatExactValue(expect, column, places),
+    precision: decimals === 0 ? "精确值" : precisionText(places, column),
+  };
+}
+
+function precisionText(places: number, column: CheckColumn): string {
+  const percent = isPercent(column);
+  const shown = places - (percent ? 2 : 0);
+  if (shown > 0) return `精确到 ${shown} 位小数`;
+  const step = formatExactValue(10 ** -shown, {});
+  if (percent) return `精确到 ${step}%`;
+  if (typeof column.value_unit === "object") return `精确到 ${step} ${column.value_unit.symbol}`;
+  return shown === 0 ? "精确到个位" : `精确到 ${step}`;
 }
 
 const YES_NO: Readonly<Record<string, boolean>> = { 是: true, 否: false };
@@ -90,14 +139,14 @@ function groupValue(
   }
   if (scalar !== "number") return { ok: true, value: typed };
   const match = numberMatch(typed);
-  return match && !match[4]
-    ? { ok: true, value: Number(match[1]) }
+  return match && !match.percent && Number.isFinite(Number(match.raw))
+    ? { ok: true, value: Number(match.raw) }
     : { ok: false, hint: `「${title}」的取值只能填数字` };
 }
 
 /** The check a draft amounts to, or the first thing it still lacks. */
 export function readCheck(
-  { column, clock, params, row, value }: CheckDraft,
+  { column, clock, params, row, value, scale, rounded }: CheckDraft,
   frame: CheckFrame,
 ): { ok: true; check: SubmittedCheck } | { ok: false; hint: string } {
   const at = ClockPointSchema.safeParse(clock.trim());
@@ -120,8 +169,20 @@ export function readCheck(
     row_where[group.column] = named.value;
   }
   if (!value.trim()) return { ok: false, hint: "请填写已核实的值" };
-  const known = typedValue(value);
-  if (!known) return { ok: false, hint: "已核实的值只能填数字，比率带上 %" };
+  const measure = frame.measures.find(({ key }) => key === column);
+  if (!measure) return { ok: false, hint: "请选择要核对的数值" };
+  const unit = sourceUnit(measure, scale);
+  const known = typedValue(value, unit, rounded);
+  if (!known && typeof unit === "object")
+    return {
+      ok: false,
+      hint: `请按「${unitLabel({ value_unit: unit })}」填写已核实的值，只填数字`,
+    };
+  if (!known)
+    return {
+      ok: false,
+      hint: unit === "percent" ? "请填写百分比，如 3.2 或 3.2%" : "已核实的值只能填数字",
+    };
   return {
     ok: true,
     check: {

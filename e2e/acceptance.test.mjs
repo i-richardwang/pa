@@ -674,7 +674,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await page.goto("/units?tab=certified");
   const record = await certificationRecord(certifiedUnitTitle);
   const attested = await record.locator('[data-evidence="attested"]').innerText();
-  for (const part of [largest.org, grouped(largest.people), "外部核对，精确到个位", "全部组织"])
+  for (const part of [largest.org, grouped(largest.people), "外部核对，精确值", "全部组织"])
     assert.ok(attested.includes(part), `The attested figure must state ${part}: ${attested}`);
   assert.equal(await record.locator('[data-evidence="snapshot"]').innerText(), told);
   await page.goto("/units?tab=certified");

@@ -19,9 +19,9 @@ function ListHeading({ children }: { children: string }) {
   return <p className="px-2 pt-2 pb-1 font-book text-2xs text-secondary">{children}</p>;
 }
 
-export function orgSummary({ payload, host }: ControlProps): string | undefined {
+export function orgSummary({ payload }: ControlProps): string | undefined {
   const scope = payload.view_spec.org_scope;
-  return scope && orgScopeLabel(scope, host.orgDirectory?.departments ?? []);
+  return scope && orgScopeLabel(scope, payload.department_labels);
 }
 
 export function OrgPanel({ payload, host, edit, close }: PanelProps) {

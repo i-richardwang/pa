@@ -50,13 +50,13 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 | \`sort_limit\` | \`{ "from": "<step>", "order": ["<measure> desc"], "limit": 10 }\` |
 
 - 每个步骤都有唯一 \`id\`（小写 snake_case），可选 \`label\`（中文步骤名）。
-- \`derive.cols\` 的每个值都须是 SQL 表达式字符串（常量也须写成字符串，如 \`"2025"\`、\`"'group_a'"\`）。
+- \`derive.cols\` 可写 SQL 表达式字符串或含 \`expr\` 的对象，常量也写成表达式字符串（如 \`"2025"\`、\`"'group_a'"\`）。
 - \`join.on\`、\`aggregate\` 与 \`window\` 的列参数都须为上游已存在的普通列名（派生关联键或 \`date_diff\` 请先在 \`derive\` 中计算）。
 - \`select.cols\` 只列业务输出列，不要显式列出内核自动携带的 \`__clock_label\`。
 - \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`），前七个必须写 \`order\`，\`dedupe\` 也是。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
 - 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中；维度列表参数（dimensions）用于 \`aggregate\` / \`survey_summarize\` 的 \`by\`、\`join\` 的 \`on\` 与 \`select\` 的 \`cols\`（写作 \`"by": ["param(group_by)"]\`），传 \`[]\` 表示整体汇总。
-- 聚合后的算术（比率、差值、占比）放到后续 \`derive\`；比率与占比默认输出 \`0..1\` 小数，除非需求明确要求乘以 100。
+- 聚合后的算术放到后续 \`derive\`。在数值度量、派生列和窗口函数中用 \`value_unit\` 声明单位，标题省略单位。\`"percent"\` 表示百分比（原值 0.01 显示为 1%），无单位的数值写 \`"number"\`，未声明的比值按原值展示，发布前须明确单位。人均值等其他比值写实际单位（如 \`{"symbol":"件/人"}\`）。\`{"symbol":"件","scale":"万"}\` 以件计算、以万件展示，公式保留原值。数值列加减、比较或合并分支时须有相同的基本单位。带单位的数值参与乘除时，须声明结果单位。
 - 调用认证单元时 \`version\` 写纯版本号字符串（如 \`"1"\`，不要加 \`"v"\` 前缀），或省略以使用最新版本。`;
 
 const METRIC_GUIDE = `### 基于认证口径派生
@@ -86,7 +86,7 @@ const PATTERNS = `### 结构模式 A：队列 → 结局
   { "id": "flows", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock), clock)" },
   { "id": "numerator", "op": "aggregate", "from": "flows", "by": ["param(group_by)"], "measures": { "<num>": { "title": "事件人数", "op": "count_distinct", "column": "<entity_key>" } } },
   { "id": "aligned", "op": "left_join", "left": "denominator", "right": "numerator", "on": ["param(group_by)"] },
-  { "id": "rate", "op": "derive", "from": "aligned", "cols": { "<rate>": { "title": "事件发生率", "expr": "<num> / <den>", "quantity": "rate" } } }
+  { "id": "rate", "op": "derive", "from": "aligned", "cols": { "<rate>": { "title": "事件发生率", "expr": "<num> / <den>", "quantity": "rate", "value_unit": "percent" } } }
 ]}
 \`\`\`
 

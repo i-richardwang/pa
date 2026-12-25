@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render } from "./_dom.ts";
 import type { QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
-import { asChart, asTable, base, pointCard, headcountPair, ratePair } from "./_card.ts";
+import { asChart, asTable, base, choose, pointCard, headcountPair, ratePair } from "./_card.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 
 afterEach(cleanup);
@@ -77,6 +77,87 @@ test("表格逐列配对，零差值和未对比可区分，整体取内核重�
   expect(row("Org B").querySelector("td:nth-child(2) [title]")?.textContent).toMatch(/差值 0$/);
   expect(row("Org B").querySelector("td:last-child")?.textContent).toContain("未对比");
   expect(table.querySelector("tfoot")?.textContent).toContain("+3");
+});
+
+test("表格按显示尺度对齐小数，复制按同一尺度带表头，明细中的差值沿用该单位", async () => {
+  const measure = {
+    ...pointCard.columns[1]!,
+    key: "books",
+    title: "藏书量",
+    value_unit: { symbol: "册", scale: "万" },
+  } as const;
+  const name = { key: measure.key, title: measure.title };
+  const payload = asTable({
+    ...pointCard,
+    columns: [pointCard.columns[0]!, measure],
+    rows: [
+      { org_name: { value: "Org A" }, books: { value: 32500 } },
+      { org_name: { value: "Org B" }, books: { value: 30000 } },
+    ],
+    comparison: {
+      ...comparison,
+      measure_pairs: [{ current: name, reference: name }],
+      deltas: [
+        {
+          ...count,
+          measure_key: measure.key,
+          measure_title: measure.title,
+          value_unit: measure.value_unit,
+          current_value: 32500,
+          reference_value: 30000,
+          diff: 2500,
+          pct_change: 2500 / 30000,
+        },
+      ],
+      overall_delta: undefined,
+    },
+  });
+  const written: string[] = [];
+  const { container } = render(
+    <CrystalBoxCard
+      payload={payload}
+      host={{ copyText: async (text) => written.push(text) > 0 }}
+    />,
+  );
+  const table = container.querySelector('[data-stage="table"]')!;
+  expect(table.querySelector("thead")?.textContent).toContain("藏书量（万册）");
+  expect(table.querySelector("tbody")?.textContent).toContain("3.00");
+  expect(table.querySelector("tbody")?.textContent).toContain("+0.25");
+  await choose(container, "复制表格");
+  expect(written).toEqual(["组织\t藏书量（2026年11月）（万册）\nOrg A\t3.25\nOrg B\t3"]);
+  const panel = container.querySelector('[data-comparison="mom"]')!;
+  fireEvent.click(panel.querySelector("button")!);
+  expect(panel.querySelector("caption")?.textContent).toBe("藏书量（万册）");
+  expect(panel.querySelector('[data-delta="books"]')?.textContent).toContain("+0.25");
+});
+
+test("单指标标题省略时，排行与指标卡仍展示单位，按人平均的数值不转为百分比", () => {
+  const measure = {
+    ...pointCard.columns[2]!,
+    key: "books",
+    title: "人均借阅量",
+    value_unit: { symbol: "册/人" },
+  };
+  const payload = {
+    ...pointCard,
+    title: measure.title,
+    columns: [pointCard.columns[0]!, measure],
+    rows: [
+      { org_name: { value: "Org A" }, books: { value: 4.5 } },
+      { org_name: { value: "Org B" }, books: { value: 3 } },
+    ],
+  };
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} />);
+  expect(container.querySelector('[data-slot="stage-row"]')?.textContent).toContain("单位 册/人");
+  expect(container.querySelector('[data-stage="chart"]')?.textContent).toContain("4.5");
+  rerender(
+    <CrystalBoxCard
+      payload={{ ...payload, columns: [measure], rows: [{ books: { value: 4.5 } }] }}
+    />,
+  );
+  const kpi = container.querySelector('[data-stage="kpi"]')!;
+  expect(kpi.textContent).toContain("4.5册/人");
+  expect(kpi.textContent).not.toContain("%");
 });
 
 test("只有一列配对时，明细点名该指标，未配对列只在表头说明一次", () => {

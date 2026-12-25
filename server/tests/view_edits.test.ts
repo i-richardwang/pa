@@ -328,7 +328,7 @@ test(
       assert.equal(repeated.view_spec.title, saved.title);
       assert.equal(repeated.view_spec.description, saved.description);
       assert.equal(repeated.view_spec.metrics[0]!.params, undefined);
-      const edit = async (run_id: string, hire_year: number) =>
+      const edit = async (run_id: string, hire_year: number | null) =>
         card(await service.queries.rerunCard(admin, { run_id, params: { hire_year } }));
       assert.deepEqual((await edit(original.run_id, 2024)).view_spec, original.view_spec);
       const changed = await query(2025);
@@ -338,6 +338,23 @@ test(
       assert.equal(changed.view_spec.description, undefined);
       assert.deepEqual(changed.view_spec.metrics[0]!.params, { hire_year: 2025 });
       assert.deepEqual((await edit(changed.run_id, 2025)).view_spec, changed.view_spec);
+      const reset = await edit(changed.run_id, null);
+      assert.equal(reset.view_spec.metrics[0]!.params, undefined);
+      assert.deepEqual(reset.rows, original.rows);
+      assert.equal(reset.view_spec.title, saved.title);
+      assert.equal(reset.view_spec.description, saved.description);
+      const other = card(
+        await service.queries.rerunCard(admin, {
+          run_id: changed.run_id,
+          params: { hire_year: null },
+          clock: "2026-09",
+        }),
+      );
+      assert.notEqual(other.view_spec.title, saved.title);
+      assert.equal(other.view_spec.description, undefined);
+      const hireYear = Object.values(reset.reading.uses)[0]!.bound_args.hire_year!;
+      assert.equal(hireYear.has_default, true);
+      assert.equal(hireYear.value, 2024);
     }),
 );
 
@@ -437,3 +454,129 @@ test(
       assert.equal(exact.view_spec.metrics[0]!.params, undefined);
     }),
 );
+
+test("定格最新和滚动近三月的视图按重放后的时点恢复，换期不恢复", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const metrics = ["hire_cohort_company_retention"];
+    const period = { kind: "range", from: "2026-08", to: "2026-10", grain: "month" };
+    for (const [clock, pins] of [
+      ["latest", {}],
+      [
+        period,
+        {
+          logic_mode: "follow",
+          vintage_mode: "latest",
+          clock_mode: "relative",
+          relative_clock: { kind: "trailing", count: 3, unit: "month" },
+        },
+      ],
+    ] as const) {
+      const run = card(
+        await service.queries.runAlgebraicQuery(admin, { metrics, group_by: [], clock }),
+      );
+      const saved = await service.views.saveArtifact(admin, {
+        run_id: run.run_id,
+        title: "入职队列回看",
+        description: "跟踪默认入职年份",
+        ...pins,
+      });
+      const opened = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
+      assert.equal(opened.title, saved.title);
+      assert.equal(opened.description, "跟踪默认入职年份");
+      const trial = async (clock: unknown) =>
+        card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id, clock }));
+      assert.equal((await trial(opened.clock)).run_id, opened.run_id);
+      const shifted = await trial("2026-09");
+      assert.notEqual(shifted.title, saved.title);
+      assert.equal(shifted.description, undefined);
+      const back = card(
+        await service.queries.rerunCard(admin, {
+          run_id: shifted.run_id,
+          clock: opened.clock,
+        }),
+      );
+      assert.equal(back.run_id, opened.run_id);
+      assert.notDeepEqual(opened.clock, run.clock);
+      assert.equal(opened.clock.kind, clock === "latest" ? "point" : "series");
+      const changed = card(
+        await service.queries.rerunCard(admin, {
+          run_id: opened.run_id,
+          params: { hire_year: 2025 },
+        }),
+      );
+      assert.notEqual(changed.title, saved.title);
+      assert.equal(changed.description, undefined);
+      const reset = { run_id: changed.run_id, params: { hire_year: null } };
+      const other = card(await service.queries.rerunCard(admin, { ...reset, clock: "2026-09" }));
+      assert.notEqual(other.title, saved.title);
+      assert.equal(other.description, undefined);
+      const restored = card(await service.queries.rerunCard(admin, reset));
+      assert.deepEqual(restored.view_spec, opened.view_spec);
+      assert.equal(restored.run_id, opened.run_id);
+    }
+  }),
+);
+
+test("清空视图的部门条件会解除命名，仅在仍能读取同一来源时恢复", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const org_scope = [{ kind: "scoped", department_ids: ["finance"] }];
+    const run = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock,
+        org_scope,
+        group_by: [],
+      }),
+    );
+    const saved = await service.views.saveArtifact(admin, {
+      run_id: run.run_id,
+      title: "财务在职人数",
+      description: "仅财务",
+    });
+    const opened = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
+    const rerun = async (run_id: string, scope: typeof org_scope | null) =>
+      card(await service.queries.rerunCard(admin, { run_id, org_scope: scope }));
+    const all = await rerun(opened.run_id, null);
+    assert.equal(all.title, "在职人数");
+    assert.equal(all.description, undefined);
+    assert.notEqual(all.view_spec.id, opened.view_spec.id);
+    assert.notDeepEqual(all.rows, opened.rows);
+    assert.deepEqual((await rerun(all.run_id, org_scope)).view_spec, opened.view_spec);
+    await service.views.archiveArtifact(admin, saved.id);
+    const orphan = await rerun(all.run_id, org_scope);
+    assert.equal(orphan.title, "在职人数");
+    assert.equal(orphan.description, undefined);
+    assert.deepEqual(orphan.rows, opened.rows);
+  }),
+);
+
+test("看板重复叠加同一组部门时保留视图名称，不受部门选择顺序影响", () =>
+  withKernel(async ({ service }) => {
+    const scope = (...department_ids: string[]) => [{ kind: "scoped" as const, department_ids }];
+    const run = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: [HEADCOUNT_UNIT.id],
+        clock,
+        org_scope: scope("D11", "D20"),
+      }),
+    );
+    const saved = await service.views.saveArtifact(admin, {
+      run_id: run.run_id,
+      title: "两部门在职人数",
+      description: "D11 与 D20",
+    });
+    const replay = async (...ids: string[]) =>
+      card(
+        await service.queries.runArtifactCard(
+          admin,
+          { artifact_id: saved.id },
+          { org_scope: scope(...ids) },
+        ),
+      );
+    const equivalent = await replay("D20", "D11");
+    assert.equal(equivalent.title, saved.title);
+    assert.equal(equivalent.description, "D11 与 D20");
+    const narrower = await replay("D11");
+    assert.equal(narrower.title, HEADCOUNT_UNIT.title);
+    assert.equal(narrower.description, undefined);
+  }));

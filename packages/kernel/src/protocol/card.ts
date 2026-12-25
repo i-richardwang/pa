@@ -4,6 +4,7 @@ import {
   ScalarSchema as scalar,
   ScalarTypeSchema,
   QuantityKindSchema as quantityKind,
+  ValueUnitSchema,
   TRUST_BADGE_LABEL,
 } from "./schema_primitives.ts";
 import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
@@ -32,6 +33,8 @@ import {
 
 export interface CrystalBoxPayload {
   view_spec: ViewSpec;
+  /** Only departments selected by this view and visible in the reader's live directory. */
+  department_labels?: Record<string, string>;
   /** The column that answers for a card of a single metric. */
   primary_measure?: string;
   run_id: string;
@@ -141,8 +144,10 @@ export function columnDefinition(
 }
 
 /** Conditions of the authorized view, shared by the model's query, inspection and handoff. */
-export function agentScope(payload: Pick<CrystalBoxPayload, "view_spec" | "clock" | "columns">) {
-  const { view_spec, clock } = payload;
+export function agentScope(
+  payload: Pick<CrystalBoxPayload, "view_spec" | "clock" | "columns" | "department_labels">,
+) {
+  const { view_spec, clock, department_labels } = payload;
   const { description, filters, org_scope, sort, limit } = view_spec;
   return {
     group_by: activeGroupBy(payload),
@@ -150,6 +155,7 @@ export function agentScope(payload: Pick<CrystalBoxPayload, "view_spec" | "clock
     ...(description && { description }),
     ...(filters?.length ? { filters } : {}),
     ...(org_scope && { org_scope }),
+    ...(department_labels && { department_labels }),
     ...(sort?.length ? { sort } : {}),
     ...(limit !== undefined && { limit }),
   };
@@ -201,6 +207,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     group_by,
     clock,
     org_scope,
+    department_labels,
     description,
     filters,
     sort,
@@ -218,6 +225,9 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     `- 分组 group_by：${JSON.stringify(group_by)}`,
     `- 观察时钟：${JSON.stringify(clock)}`,
     ...(org_scope ? [`- 组织范围 org_scope：${JSON.stringify(org_scope)}`] : []),
+    ...(department_labels && Object.keys(department_labels).length
+      ? [`- 部门名称：${JSON.stringify(department_labels)}`]
+      : []),
     ...(filters ? [`- 筛选 filters：${JSON.stringify(filters)}`] : []),
     ...(sort ? [`- 排序 sort：${JSON.stringify(sort)}`] : []),
     ...(limit !== undefined ? [`- 取前 ${limit} 项（limit）`] : []),
@@ -235,15 +245,18 @@ export interface CsvExportResult {
 }
 
 const stringRecord = z.record(z.string(), z.string());
-const OutputColumnSchema: z.ZodType<OutputColumn> = z.strictObject({
-  key: z.string(),
-  title: z.string(),
-  scalar: ScalarTypeSchema,
-  role: z.enum(["clock", "dimension", "measure"]),
-  quantity: quantityKind.optional(),
-  ordered_values: z.array(z.string().min(1)).min(1).optional(),
-  suppressible: z.boolean(),
-});
+const OutputColumnSchema: z.ZodType<OutputColumn> = z
+  .strictObject({
+    key: z.string(),
+    title: z.string(),
+    scalar: ScalarTypeSchema,
+    role: z.enum(["clock", "dimension", "measure"]),
+    quantity: quantityKind.optional(),
+    value_unit: ValueUnitSchema.optional(),
+    ordered_values: z.array(z.string().min(1)).min(1).optional(),
+    suppressible: z.boolean(),
+  })
+  .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 只能用于数值列");
 
 const KernelRowSchema: z.ZodType<KernelRow> = z.record(
   z.string(),
@@ -264,6 +277,7 @@ const QueryComparisonDeltaSchema = z.strictObject({
   measure_key: z.string().min(1),
   measure_title: z.string(),
   quantity: quantityKind.optional(),
+  value_unit: ValueUnitSchema.optional(),
   diff: z.number(),
   pct_change: z.number().nullable(),
   clock_label: z.string().optional(),
@@ -323,6 +337,7 @@ export type QueryComparisonKind = QueryComparison["kind"];
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
 export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
   view_spec: ViewSpecSchema,
+  department_labels: z.record(z.string(), z.string()).optional(),
   primary_measure: z.string().min(1).optional(),
   run_id: z.string().min(1),
   trust_badge: trustBadge,
@@ -442,9 +457,9 @@ export function cardSourceIds(
 }
 
 /**
- * Columns every non-survival source of a card offers alike, so a slice applies to each of its
- * metrics. A source the viewer cannot read leaves nothing to offer; without any workspace source
- * the card's own dimension columns stand in.
+ * Shared columns may regroup every source. An axis already published by the result can also
+ * slice those output rows when one source lacks it. An unreadable source leaves nothing to
+ * offer; without any workspace source the card's own dimension columns stand in.
  */
 export function cardContext(
   payload: Pick<CrystalBoxPayload, "effective_watermarks" | "columns">,
@@ -470,6 +485,7 @@ export function cardContext(
       membership_only: false,
     };
   const [first, ...rest] = readable as [CardSourceMeta, ...CardSourceMeta[]];
+  const membership_only = readable.some((s) => s.privacy_tier === "strict_anonymous");
   const order = new Map(first.columns.map((c) => [c.name, c.display_order ?? 100]));
   const dimensions = first.columns
     .flatMap((col) => dimensionOf(first, col) ?? [])
@@ -487,11 +503,25 @@ export function cardContext(
         (order.get(a.key) ?? 100) - (order.get(b.key) ?? 100) ||
         a.title.localeCompare(b.title, "zh-CN"),
     );
+  if (rest.length && !membership_only) {
+    for (const { key, role, scalar, title } of payload.columns) {
+      if (role !== "dimension" || dimensions.some((d) => d.key === key)) continue;
+      const offered = readable.flatMap((source) =>
+        source.columns.filter((c) => c.name === key).map((c) => dimensionOf(source, c)),
+      );
+      if (
+        offered.length &&
+        offered.length < readable.length &&
+        offered.every((d) => d?.scalar === scalar)
+      )
+        dimensions.push({ key, title, scalar, groupable: false });
+    }
+  }
   return {
     dimensions,
     org_hierarchy:
       readable.map((s) => s.org_hierarchy ?? []).toSorted((a, b) => b.length - a.length)[0] ?? [],
-    membership_only: readable.some((s) => s.privacy_tier === "strict_anonymous"),
+    membership_only,
   };
 }
 

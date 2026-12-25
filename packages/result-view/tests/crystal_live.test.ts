@@ -2,17 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type ClockSpec,
+  clockSummary,
+  shiftMonth,
   type CrystalBoxPayload,
   formatMeasureDelta,
   type QueryComparisonDelta,
 } from "@pa/kernel/protocol";
 import {
-  clockSummary,
   lastClockPoint,
   parseClockText,
   parseParamText,
   anchorMonth,
-  shiftMonth,
   trailingMonths,
   yearToDate,
 } from "../src/compiler/crystal_live.ts";

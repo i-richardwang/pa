@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type AnalysisUnit,
+  type ComposedView,
   type GovernancePolicy,
+  type KernelOrgDirectoryView,
   policyMeet,
   type UnitRegistry,
   type ViewSpec,
@@ -20,8 +23,11 @@ import { type Viewers, viewersOf } from "./viewer_adapter.ts";
 export interface RequestContext extends Viewers {
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
+  sourceView?: { id: string; view: ComposedView };
   /** The recipe nobody named that `registry` also resolves. */
   recipe?: AnalysisUnit;
+  /** Names always come from the live publication, including for a historical run. */
+  orgDirectory: () => KernelOrgDirectoryView;
   pkg: KernelPackage;
   /** `pkg` is a pinned historical publication rather than `current`. */
   historical: boolean;
@@ -58,8 +64,18 @@ function mergedUnits(
   }
   let units = byCurrent.get(current);
   if (!units) {
-    const seen = new Set(historical.map((u) => `${u.id}@${u.version}`));
-    units = [...historical, ...current.filter((u) => !seen.has(`${u.id}@${u.version}`))];
+    const key = (unit: AnalysisUnit) => `${unit.id}@${unit.version}`;
+    const available = new Map(current.map((unit) => [key(unit), unit]));
+    const pinned = historical.map((unit) => {
+      const match = available.get(key(unit));
+      available.delete(key(unit));
+      if (!match?.nodes.some((node) => node.legacy_unit)) return unit;
+      // A later release can supply a missing unit for an unchanged archived definition.
+      // A key alone does not prove that the formulas or their parameters still match.
+      const original = match.nodes.map(({ legacy_unit: _, ...node }) => node);
+      return isDeepStrictEqual({ ...match, nodes: original }, unit) ? match : unit;
+    });
+    units = [...pinned, ...available.values()];
     byCurrent.set(current, units);
   }
   return units;
@@ -110,8 +126,10 @@ export class RequestContexts {
       ? this.units.resolverForArtifact(principal, artifact, units)
       : registry;
     const shown = new Set(artifact?.view_spec.metrics.map((m) => m.unit_id));
+    let directory: KernelOrgDirectoryView | undefined;
     return {
       pkg,
+      orgDirectory: () => (directory ??= this.publications.directoryFor(principal, current)),
       historical,
       policy,
       ...viewersOf(principal, policy),

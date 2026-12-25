@@ -150,6 +150,7 @@ const LogicPinSchema: z.ZodType<KernelArtifactRecord["logic_pin"]> = z.strictObj
 
 const GovernanceSchema: z.ZodType<RunGovernanceSnapshot> = z.strictObject({
   artifact_id: z.string().min(1).optional(),
+  source_view_id: z.string().min(1).optional(),
   logic_digest: z.string().min(1),
   suppression: z.strictObject({
     source_k: z.record(z.string(), z.number()),
@@ -179,6 +180,7 @@ const ValuesShape = z.strictObject({
 const FindingsShape = z.looseObject({
   base_run_id: z.string().min(1),
   measure: z.looseObject({ key: z.string().min(1) }),
+  measures: z.array(z.looseObject({ key: z.string().min(1) })),
   dimensions: z.array(z.looseObject({ key: z.string().min(1) })),
   unexplored: z.array(z.looseObject({ key: z.string().min(1) })),
 });

@@ -2,10 +2,9 @@ import {
   activeGroupBy,
   type CrystalBoxPayload,
   type CrystalDimensionOption,
-  describeFilter,
+  scalarLabel,
   type FilterValue,
   isValidIsoDate,
-  type KernelOrgDirectoryView,
   MAX_RESULT_ROWS,
   type MetricUse,
   type OutputColumn,
@@ -57,18 +56,6 @@ export function metricTitle(
     Object.values(uses).find((use) => use.unit_id === ref.unit_id)?.title ??
     ref.unit_id
   );
-}
-
-export function scalarLabel(value: Scalar): string {
-  if (value === null) return "空";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  return String(value);
-}
-
-export function filterLabel(filter: ViewFilter, title: string): string {
-  if (filter.op === "eq") return `${title}：${scalarLabel(filter.value)}`;
-  if (filter.op === "in") return `${title}：${filter.values.map(scalarLabel).join("、")}`;
-  return describeFilter(filter, title, scalarLabel);
 }
 
 /** Replaces the membership filter of a column, keeping every other filter. */
@@ -148,18 +135,17 @@ export function orgDrillBack(
 /**
  * Names a view's organization scope. One clause is named by its one unit or the count of them;
  * several, such as a tile's own scope under a board viewport, read as their intersection.
- * `departments` lends the names a clause carries only as ids.
  */
 export function orgScopeLabel(
   scope: readonly ScopedOrgScope[] | undefined,
-  departments: KernelOrgDirectoryView["departments"] = [],
+  labels: Readonly<Record<string, string>> = {},
 ): string {
   if (!scope?.length) return "全部可见组织";
   return scope
     .map(({ organizations: orgs = [], department_ids: ids = [] }) => {
       const total = orgs.length + ids.length;
       if (total === 0) return "空范围";
-      const only = orgs[0] ?? departments.find((d) => d.department_id === ids[0])?.department_name;
+      const only = orgs[0] ?? (ids[0] && own(labels, ids[0]));
       return total === 1 && only ? only : `已选 ${total} 个组织范围`;
     })
     .join(" ∩ ");
@@ -179,7 +165,7 @@ export type FilterMode =
 const RANGE_MODES = ["gt", "gte", "lt", "lte"] as const;
 type Order = "number" | "temporal" | "declared";
 const MODE_LABELS: Record<Order | "common", Partial<Record<FilterMode, string>>> = {
-  common: { include: "包含", exclude: "排除", is_null: "为空", is_not_null: "非空" },
+  common: { include: "只看", exclude: "排除", is_null: "为空", is_not_null: "非空" },
   number: { gt: "大于", gte: "大于等于", lt: "小于", lte: "小于等于" },
   temporal: { gt: "晚于", gte: "不早于", lt: "早于", lte: "不晚于" },
   declared: { gt: "高于", gte: "不低于", lt: "低于", lte: "不高于" },

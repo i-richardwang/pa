@@ -71,6 +71,9 @@ test("static validation collects every broken unit, call, policy and lifecycle i
   withCopy(false, async ({ pkg }) => {
     const units = join(pkg, "units");
     await writeFile(join(units, "zz_broken.yml"), "id: broken\n  title: [unclosed\n");
+    await edit(join(pkg, "legacy_units.yml"), (t) =>
+      t.replace('"hire_cohort_retention@1": percent\n', ""),
+    );
     await edit(join(units, "active_fte.yml"), (t) =>
       t.replace("column: fte", "column: fte_missing"),
     );
@@ -94,6 +97,10 @@ test("static validation collects every broken unit, call, policy and lifecycle i
     assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/ytd_total_turnover_rate.yml"));
     assert.ok(issue(report, "ASSERTION_MISSING", "units/monthly_net_change.yml"));
     assert.ok(issue(report, "LIFECYCLE_INVALID", "units/active_headcount.yml"));
+    assert.match(
+      issue(report, "LIFECYCLE_INVALID", "units/hire_cohort_retention.yml")!.message,
+      /value_unit/,
+    );
     assert.ok(issue(report, "GOVERNANCE_INVALID", "数据源 q12_participation"));
     assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
     // Untouched units still pass: each issue is attributed, nothing stops at the first failure.

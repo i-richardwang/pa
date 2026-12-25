@@ -22,6 +22,7 @@ import { IDENT_RE, type OrderSpec } from "../protocol/schema_primitives.ts";
 import {
   SAFE_RATIO_WHERE,
   validateUnit,
+  withLegacyUnit,
   type AnalysisUnit,
   type CallArg,
   type DerivedColumn,
@@ -221,7 +222,7 @@ function compileDeriveColumns(
       if (!isRecord(spec) || spec.expr === undefined)
         throw syntax(
           nodeId,
-          `计算字段「${name}」必须是 SQL 字符串或 { expr, title?, quantity? }`,
+          `计算字段「${name}」必须是 SQL 字符串或 { expr, title?, quantity?, value_unit? }`,
           `例如 "${name}": "a / b"；聚合请用 aggregate，开窗请用 window`,
         );
       return [name, { ...spec, expr: leafExpr(spec.expr, nodeId) }];
@@ -708,6 +709,8 @@ export function compileHybridUnit(input: unknown): AnalysisUnit {
       "Strict-Op Hybrid 用 steps；原始 IR 用 nodes；二选一",
     );
   const nodes = raw.steps !== undefined ? compileHybridSteps(raw.steps) : raw.nodes;
+  if (Array.isArray(nodes) && nodes.some((n) => isRecord(n) && "legacy_unit" in n))
+    throw syntax("", "legacy_unit 仅用于读取历史定义", "请在度量上声明 value_unit");
   if (nodes === undefined)
     throw syntax("", "分析单元缺少 steps", '写作 "steps": [{ "id": "base", "op": "scan", ... }]');
   const last = Array.isArray(nodes) ? nodes.at(-1) : undefined;
@@ -803,7 +806,13 @@ const formatBinding = (time: TimeBinding) =>
 function formatDerived(columns: Record<string, DerivedColumn>) {
   return mapValues(columns, (d): HybridDerivedCol => {
     const expr = formatLeaf(d.expr);
-    if (d.title === undefined && d.quantity === undefined && typeof expr === "string") return expr;
+    if (
+      d.title === undefined &&
+      d.quantity === undefined &&
+      !d.value_unit &&
+      typeof expr === "string"
+    )
+      return expr;
     return { ...d, expr };
   });
 }
@@ -820,7 +829,8 @@ function formatHorizon(hg: HorizonGuard): HybridHorizonGuard {
 const mapValues = <A, B>(record: Record<string, A>, fn: (a: A) => B): Record<string, B> =>
   Object.fromEntries(Object.entries(record).map(([k, v]) => [k, fn(v)]));
 
-export function formatHybridStep(node: GraphNode): CanonicalHybridStep {
+export function formatHybridStep(authored: GraphNode): CanonicalHybridStep {
+  const node = withLegacyUnit(authored);
   const base = { id: node.id, ...(node.label !== undefined ? { label: node.label } : {}) };
   switch (node.op) {
     case "scan":

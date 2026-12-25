@@ -4,6 +4,7 @@ import {
   activeGroupBy,
   type CrystalBoxPayload,
   type CrystalDimensionOption,
+  describeFilter,
   type MetricUse,
   regroupable,
   type ScalarType,
@@ -14,7 +15,6 @@ import {
   columnTitle,
   drillPatch,
   drillUnit,
-  filterLabel,
   filterMode,
   filterModes,
   filterValues,
@@ -251,15 +251,7 @@ test("组织范围标签：未限定、单个组织或部门写名称，其余�
     "已选 2 个组织范围",
   );
   assert.equal(orgScopeLabel([{ kind: "scoped", department_ids: ["d1"] }]), "已选 1 个组织范围");
-  const departments = [
-    {
-      department_id: "d1",
-      department_name: "研发部",
-      department_id_path: "d1",
-      organization: "Org A",
-      parent_id: null,
-    },
-  ];
+  const departments = { d1: "研发部" };
   const label = (department_ids: string[], organizations?: string[]) =>
     orgScopeLabel([{ kind: "scoped", organizations, department_ids }], departments);
   assert.equal(label(["d1"]), "研发部");
@@ -283,18 +275,18 @@ test("组织范围标签：未限定、单个组织或部门写名称，其余�
   );
 });
 
-test("筛选方式随列类型而定：有序列多出范围，严格匿名只留包含", () => {
+test("筛选方式随列类型而定：有序列多出范围，严格匿名只留“只看”", () => {
   const labels = (scalar: ScalarType, membershipOnly = false, ordered_values?: readonly string[]) =>
     filterModes({ scalar, ordered_values }, membershipOnly).map((m) => `${m.mode}:${m.label}`);
   assert.deepEqual(labels("string"), [
-    "include:包含",
+    "include:只看",
     "exclude:排除",
     "is_null:为空",
     "is_not_null:非空",
   ]);
   assert.deepEqual(labels("boolean"), labels("string"));
   assert.deepEqual(labels("number"), [
-    "include:包含",
+    "include:只看",
     "exclude:排除",
     "gt:大于",
     "gte:大于等于",
@@ -308,7 +300,7 @@ test("筛选方式随列类型而定：有序列多出范围，严格匿名只�
   // Declared values are an order too: a text column that has them takes a range, as MCP does.
   const declared = ["初级", "中级", "高级"];
   assert.deepEqual(labels("string", false, declared), [
-    "include:包含",
+    "include:只看",
     "exclude:排除",
     "gt:高于",
     "gte:不低于",
@@ -318,9 +310,9 @@ test("筛选方式随列类型而定：有序列多出范围，严格匿名只�
     "is_not_null:非空",
   ]);
   assert.deepEqual(labels("string", false, []), labels("string"));
-  assert.deepEqual(labels("string", true, declared), ["include:包含"]);
+  assert.deepEqual(labels("string", true, declared), ["include:只看"]);
   for (const scalar of ["string", "number", "date"] as const)
-    assert.deepEqual(labels(scalar, true), ["include:包含"]);
+    assert.deepEqual(labels(scalar, true), ["include:只看"]);
 });
 
 test("编辑结果折回筛选：成员按取值个数落在 eq/in 与 neq/not_in，范围只收一个非布尔边界", () => {
@@ -376,14 +368,22 @@ test("已有筛选读回编辑状态，再折回时与原筛选一致", () => {
 });
 
 test("筛选胶囊文案：成员筛选直述取值，布尔与空值用中文", () => {
-  assert.equal(filterLabel({ column: "c", op: "eq", value: "上海" }, "城市"), "城市：上海");
+  assert.equal(describeFilter({ column: "c", op: "eq", value: "上海" }, "城市"), "城市：上海");
   assert.equal(
-    filterLabel({ column: "c", op: "in", values: ["上海", "北京"] }, "城市"),
+    describeFilter({ column: "c", op: "in", values: ["上海", "北京"] }, "城市"),
     "城市：上海、北京",
   );
-  assert.equal(filterLabel({ column: "c", op: "eq", value: true }, "管理者"), "管理者：是");
-  assert.match(filterLabel({ column: "c", op: "gte", value: 3 }, "司龄"), /司龄.*3/);
-  assert.match(filterLabel({ column: "c", op: "is_null" }, "司龄"), /司龄/);
+  assert.equal(describeFilter({ column: "c", op: "eq", value: true }, "管理者"), "管理者：是");
+  assert.equal(
+    describeFilter({ column: "c", op: "neq", value: false }, "管理者"),
+    "管理者 排除 否",
+  );
+  assert.equal(
+    describeFilter({ column: "c", op: "not_in", values: ["上海", "北京"] }, "城市"),
+    "城市 排除 上海、北京",
+  );
+  assert.match(describeFilter({ column: "c", op: "gte", value: 3 }, "司龄"), /司龄.*3/);
+  assert.match(describeFilter({ column: "c", op: "is_null" }, "司龄"), /司龄/);
 });
 
 test("取值按列类型解析：日期保持字符串，非法输入不产生筛选值", () => {

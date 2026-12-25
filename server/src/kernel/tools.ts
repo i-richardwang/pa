@@ -1,4 +1,5 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
+import { isPercent, emptyMeasureNotes } from "@pa/kernel/protocol";
 import type {
   AttributionPayload,
   BaselineComparison,
@@ -458,7 +459,7 @@ const EXPORT_NOTES = [
   "维度编码列建议按字符串读取（如 dtype=str），避免丢失前导零。",
 ];
 const RATE_NOTE =
-  "quantity 为 rate 的列都是小数原值：比率与变化率的 0.01 即 1%，比率差值的 0.01 即 1 个百分点。";
+  "百分比列用小数原值，0.01 即 1%，差值 0.01 即 1 个百分点。百分比列标明 value_unit 为 percent。";
 const BLANK_COMPARISON_NOTE =
   "对比列留空表示没有可计算的结果（数值受保护、仅一侧有该分组，或参照为零、为空），不是 0。";
 const UNSAVED_LINK = "（一次性下载链接未持久保存，如需下载请重新调用 create_export）";
@@ -580,12 +581,13 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
                 encoding: "utf-8-sig",
                 suppressed_mark: SUPPRESSED_MARK,
                 suppressed_cell_count: payload.meta.suppressed_cell_count,
-                columns: columns.map(({ key, title, role, scalar, quantity }) => ({
+                columns: columns.map(({ key, title, role, scalar, quantity, value_unit }) => ({
                   key,
                   title,
                   role,
                   scalar,
                   ...(quantity && { quantity }),
+                  ...(value_unit && { value_unit }),
                 })),
                 ...(overall_row && { overall_row: compactRow(overall_row, payload.columns) }),
                 ...(comparison && {
@@ -593,7 +595,8 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
                 }),
                 notes: [
                   ...EXPORT_NOTES,
-                  ...(columns.some((c) => c.quantity === "rate") ? [RATE_NOTE] : []),
+                  ...emptyMeasureNotes(payload),
+                  ...(columns.some(isPercent) ? [RATE_NOTE] : []),
                   ...(columns.length > payload.columns.length ? [BLANK_COMPARISON_NOTE] : []),
                 ],
               };

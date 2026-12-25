@@ -1,14 +1,14 @@
 import {
+  clockSummary,
   type CrystalBoxPayload,
   type GovernanceGate,
   type QueryComparison,
+  resultFilters,
   formatGovernanceGate,
   periodText,
 } from "@pa/kernel/protocol";
 import { useId, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { clockSummary } from "../compiler/crystal_live.ts";
-import { filterLabel } from "../view_edit.ts";
 import { CopyButton } from "./CopyButton.tsx";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { Entry, Facts } from "./ReadingView.tsx";
@@ -51,7 +51,7 @@ export function RunBasis({
   payload: CrystalBoxPayload;
   copyText?: CardHost["copyText"];
 }) {
-  const { clock_points, watermarks, view_filters, gates } = payload.run_facts;
+  const { clock_points, watermarks, gates } = payload.run_facts;
   const through = Map.groupBy(watermarks, (w) => w.through);
   return (
     <div data-run-basis className="space-y-2 text-xs leading-5">
@@ -72,8 +72,8 @@ export function RunBasis({
           ))}
         </Entry>
         <Entry term="当前筛选">
-          {view_filters.map(({ title, filter }) => (
-            <p key={JSON.stringify(filter)}>{filterLabel(filter, title)}</p>
+          {resultFilters(payload).map(({ label, filter }) => (
+            <p key={JSON.stringify(filter)}>{label}</p>
           ))}
         </Entry>
         <Entry term="数据保护">

@@ -225,7 +225,9 @@ test("删除的步骤、参数、主度量与引用内部的改动都写明位�
 test("计算没变时按改动的性质说明；引用换版本写明从哪版到哪版并能打开新版", async () => {
   const renamed: DefinitionDiff = { ...p5Diff, ...NOTHING, equivalence: "wording" };
   const { container } = render(<RecipeDiffView diff={renamed} />);
-  expect(container.textContent).toBe("仅名称、说明或引用版本有调整，计算逻辑不变。定义改动");
+  expect(container.textContent).toBe(
+    "仅名称、说明、显示倍率或引用版本有调整，计算逻辑不变。定义改动",
+  );
   cleanup();
 
   const called = render(

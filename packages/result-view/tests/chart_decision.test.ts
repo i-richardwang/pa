@@ -126,6 +126,22 @@ test("分轴复用内核的量纲兼容律：同量纲共轴，未标注只与�
   assert.equal(unitCount(measures("stock", "rate", "duration")), 3);
 });
 
+test("共轴要求基本单位与显示尺度均相同，缺失的量纲只能借用同一单位的量纲", () => {
+  const stock = { quantity: "stock" } as const;
+  const books = { ...stock, value_unit: { symbol: "册" } };
+  const copies = { ...stock, value_unit: { scale: "万", symbol: "册" } } as const;
+  const shared = { value_unit: { symbol: "册", scale: "万" } } as const;
+  const people = { ...stock, value_unit: { symbol: "人" } };
+  assert.deepEqual(assignAxes([people, shared, copies]), [0, 1, 1]);
+  assert.deepEqual(assignAxes([books, copies]), [0, 1]);
+  assert.deepEqual(assignAxes([books, stock]), [0, 1]);
+  assert.equal(unitCount([people, books, copies]), 3);
+  assert.equal(plotsTogether([people, books, copies], false), false);
+  assert.equal(opensDrawn("trend", [people, books]), false);
+  const perReader = { quantity: "rate", value_unit: { symbol: "册/人" } } as const;
+  assert.deepEqual(assignAxes([perReader, { quantity: "rate", value_unit: "percent" }]), [0, 1]);
+});
+
 test("分轴与量纲计数不随度量的先后而变：互不兼容的已标注量纲从不共轴", () => {
   const orders = <T>(items: T[]): T[][] =>
     items.length < 2

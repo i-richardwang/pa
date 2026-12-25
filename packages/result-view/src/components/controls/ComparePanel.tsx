@@ -1,4 +1,9 @@
-import { type CrystalBoxPayload, periodText, type QueryComparisonKind } from "@pa/kernel/protocol";
+import {
+  type CrystalBoxPayload,
+  periodText,
+  type QueryComparisonKind,
+  type ViewFilter,
+} from "@pa/kernel/protocol";
 import { Check, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { menuItem } from "../control_kit.tsx";
@@ -24,6 +29,15 @@ export function ComparePanel({ payload, host, edit, close }: PanelProps) {
     close();
     edit({ compare_to });
   };
+  // The peer receives a complete filter list. Only the chosen column changes.
+  const compare = (column: string, next?: ViewFilter) => {
+    const base = payload.view_spec.filters ?? [];
+    const at = base.findIndex((filter) => filter.column === column);
+    const filters = base.filter((filter) => filter.column !== column);
+    if (next) filters.splice(at < 0 ? filters.length : at, 0, next);
+    close();
+    edit({ compare_to: { filters } });
+  };
   const option = (label: string, active: boolean, onClick: () => void) => (
     <button type="button" aria-pressed={active} className={menuItem} onClick={onClick}>
       {label}
@@ -37,10 +51,8 @@ export function ComparePanel({ payload, host, edit, close }: PanelProps) {
         host={host}
         applyLabel="应用对照"
         onCancel={() => setSlicing(false)}
-        onApply={(filter) => {
-          close();
-          edit({ compare_to: { filters: [filter] } });
-        }}
+        onApply={(filter) => compare(filter.column, filter)}
+        onCompareAll={compare}
       />
     );
   return (

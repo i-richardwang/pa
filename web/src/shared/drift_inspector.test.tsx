@@ -46,6 +46,29 @@ test("两侧是同一个月时月份属于分组名称，标题旁不写", () =>
   expect(count([delta("Org A", same)], "2026年11月")).toBe(1);
 });
 
+test("只比较一个指标时表头写一次显示单位，多个指标各行注明自己的单位", () => {
+  const amount = (org: string) => ({
+    ...delta(org, ["2026年10月", "2026年11月"]),
+    measure_key: "amount",
+    measure_title: "总额",
+    value_unit: { symbol: "元", scale: "万" },
+    reference_value: 10000,
+    current_value: 12000,
+    diff: 2000,
+  });
+  const rows = [amount("Org A"), amount("Org B")];
+  expect(count(rows, "总额（万元）")).toBe(1);
+  expect(count(rows, "+0.2")).toBe(2);
+  const average = {
+    ...amount("Org A"),
+    measure_key: "average",
+    measure_title: "人均费用",
+    value_unit: { symbol: "元/人月" },
+  };
+  expect(count([...rows, average], "总额（万元）")).toBe(2);
+  expect(count([...rows, average], "人均费用（元/人月）")).toBe(1);
+});
+
 test("只出现在一个版本里的分组如实说明，两个版本齐全时不提", () => {
   const html = (patch: Partial<QueryComparison>) =>
     renderToStaticMarkup(
