@@ -468,7 +468,7 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
     );
     assert.equal(exported.mime_type, "text/csv; charset=utf-8");
     assert.equal(exported.row_count, 4);
-    assert.match(exported.filename, /^部门在职人数_[A-Za-z0-9]{8}\.csv$/);
+    assert.match(exported.filename, /^部门在职人数_2026-10_[A-Za-z0-9]{8}\.csv$/);
     assert.ok(exported.content.startsWith("﻿"));
     assert.deepEqual(exported.content.slice(1).split("\r\n"), [
       "部门,在职人数",
@@ -503,6 +503,11 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
 
 test("crystalCsv quotes RFC 4180 fields and neutralizes spreadsheet formulas", () => {
   const payload = {
+    view_spec: {},
+    reading: { uses: {} },
+    clock: { kind: "latest" },
+    meta: { clock_points: [] },
+    run_facts: { view_filters: [] },
     columns: [
       { key: "name", title: "=HEADER()", scalar: "string", role: "dimension", suppressible: false },
       { key: "flag", title: "标记", scalar: "boolean", role: "dimension", suppressible: false },

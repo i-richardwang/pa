@@ -109,7 +109,7 @@ export function RankRows({
       own,
       points: records?.points[index],
       reference: own.pair !== undefined,
-      decimals: sharedDecimals([...along, total?.value]),
+      decimals: sharedDecimals([...along, total?.value], own),
       diverging: along.some((v) => v !== null && v < 0) || (benchmark ?? 0) < 0,
       extent:
         along.reduce<number>(

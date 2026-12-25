@@ -1,10 +1,12 @@
-import type {
-  CrystalBoxPayload,
-  CrystalDimensionOption,
-  FilterValue,
-  ViewFilter,
+import {
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+  resultFilters,
+  type FilterValue,
+  scalarLabel,
+  type ViewFilter,
 } from "@pa/kernel/protocol";
-import { ArrowLeft, Check, ChevronRight, Filter, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Filter } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
@@ -13,7 +15,6 @@ import {
   FILTER_BOUND_HINT,
   FILTER_VALUE_HINT,
   type FilterMode,
-  filterLabel,
   filterMode,
   filterModes,
   filterValues,
@@ -21,12 +22,12 @@ import {
   isRangeMode,
   parseFilterValue,
   parseFilterValues,
-  scalarLabel,
 } from "../view_edit.ts";
 import {
   CheckRow,
   chip,
   conditionFrame,
+  ClearCondition,
   ControlPopup,
   field,
   ListNote,
@@ -37,7 +38,7 @@ import {
   SearchField,
   Segmented,
 } from "./control_kit.tsx";
-import type { PanelProps } from "./controls/control_props.ts";
+import type { ControlProps, PanelProps } from "./controls/control_props.ts";
 import { LoadingMark } from "./LoadingMark.tsx";
 
 type Candidates = {
@@ -101,15 +102,18 @@ function dimensionOf(
   payload: CrystalBoxPayload,
   sample?: FilterValue,
 ): CrystalDimensionOption {
-  return (
-    host.dimensions?.find((d) => d.key === column) ?? {
-      key: column,
-      title: columnTitle(column, host.dimensions, payload.columns),
-      scalar:
-        typeof sample === "number" ? "number" : typeof sample === "boolean" ? "boolean" : "string",
-      groupable: false,
-    }
-  );
+  const known = host.dimensions?.find((d) => d.key === column);
+  const title =
+    payload.run_facts.view_filters.find(({ filter }) => filter.column === column)?.title ??
+    columnTitle(column, host.dimensions, payload.columns);
+  if (known) return { ...known, title };
+  return {
+    key: column,
+    title,
+    scalar:
+      typeof sample === "number" ? "number" : typeof sample === "boolean" ? "boolean" : "string",
+    groupable: false,
+  };
 }
 
 /** Two steps in one popup: pick a column, then say which of its values to keep. */
@@ -120,6 +124,7 @@ export function FilterEditor({
   applyLabel,
   onApply,
   onCancel,
+  onCompareAll,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
@@ -127,6 +132,7 @@ export function FilterEditor({
   applyLabel: string;
   onApply: (filter: ViewFilter) => void;
   onCancel: () => void;
+  onCompareAll?: (column: string) => void;
 }) {
   const start = initial ? filterValues(initial) : [];
   const [dimension, setDimension] = useState(
@@ -145,7 +151,11 @@ export function FilterEditor({
     const shown = options.filter((d) => `${d.title} ${d.key}`.toLowerCase().includes(needle));
     return (
       <div className="flex flex-col gap-1">
-        <p className="px-2 pb-1 font-book text-2xs text-secondary">选择要筛选的列</p>
+        <p className="px-2 pb-1 font-book text-2xs text-secondary">
+          {onCompareAll && payload.view_spec.filters?.length
+            ? "选择对照要替换的列，保留其他列的筛选"
+            : "选择要筛选的列"}
+        </p>
         {options.length > 8 && <SearchField label="搜索列" value={search} onChange={setSearch} />}
         <div className="pa-fade-y max-h-64 space-y-0.5 overflow-y-auto">
           {shown.map((option) => (
@@ -156,6 +166,14 @@ export function FilterEditor({
               onClick={() => {
                 setDimension(option);
                 setSearch("");
+                if (!onCompareAll) return;
+                const current = payload.view_spec.filters?.filter((f) => f.column === option.key);
+                if (current?.length !== 1) return;
+                const prior = current[0]!;
+                const values = filterValues(prior);
+                setMode(filterMode(prior));
+                setPicked(values);
+                setText(values.map(scalarLabel).join(", "));
               }}
             >
               <span className="truncate">{option.title}</span>
@@ -199,7 +217,7 @@ export function FilterEditor({
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          className={`${quietButton} inline-flex items-center gap-1 text-primary`}
+          className={`${quietButton} inline-flex min-w-0 items-center gap-1 text-primary`}
           onClick={() => {
             setDimension(undefined);
             setPicked([]);
@@ -209,15 +227,27 @@ export function FilterEditor({
             setMode("include");
           }}
         >
-          <ArrowLeft className="size-3" />
-          {dimension.title}
+          <ArrowLeft className="size-3 shrink-0" />
+          <span className="truncate">{dimension.title}</span>
         </button>
-        {list && picked.length > 0 && (
-          <button type="button" className={quietButton} onClick={() => setPicked([])}>
-            清空
+        {list && (picked.length > 0 || unlisted) && (
+          <button
+            type="button"
+            className={`${quietButton} shrink-0`}
+            onClick={() => {
+              setPicked([]);
+              setUnlisted("");
+            }}
+          >
+            清空选择
           </button>
         )}
       </div>
+      {onCompareAll && payload.view_spec.filters?.some((f) => f.column === dimension.key) && (
+        <button type="button" className={menuItem} onClick={() => onCompareAll(dimension.key)}>
+          对照侧不限{dimension.title}
+        </button>
+      )}
       {modes.length > 1 && (
         <Segmented
           label="筛选方式"
@@ -317,7 +347,13 @@ export function FilterEditor({
             />
           )
         )}
-        <PopupFooter note={list && values.length > 0 ? `已选 ${values.length} 项` : undefined}>
+        <PopupFooter
+          note={
+            list && values.length > 0
+              ? `${mode === "exclude" ? "排除" : "只看"} ${values.length} 项`
+              : undefined
+          }
+        >
           <button type="button" className={quietButton} onClick={onCancel}>
             取消
           </button>
@@ -330,31 +366,30 @@ export function FilterEditor({
   );
 }
 
+function activeFilters({ payload, host }: ControlProps) {
+  return resultFilters(payload, (key) => columnTitle(key, host.dimensions, payload.columns));
+}
+
 function FilterChip({
   payload,
   host,
   index,
-}: {
-  payload: CrystalBoxPayload;
-  host: CardHost;
-  index: number;
-}) {
+  entry: { filter, title, label },
+}: ControlProps & { index: number; entry: ReturnType<typeof activeFilters>[number] }) {
   const [open, setOpen] = useState(false);
-  const filters = payload.view_spec.filters ?? [];
-  const filter = filters[index]!;
-  const title = columnTitle(filter.column, host.dimensions, payload.columns);
-  const label = filterLabel(filter, title);
-  const edit = host.edit;
+  const filters = payload.view_spec.filters;
+  const edit = filters && host.edit;
   if (!edit)
     return (
-      <span data-filter-chip={filter.column} className={chip}>
+      <span data-filter-chip={filter.column} className={chip} title={label}>
         <Filter />
-        <span className="truncate text-primary">{label}</span>
+        <span className="wrap-anywhere text-primary">{label}</span>
       </span>
     );
   return (
     <span
       data-filter-chip={filter.column}
+      title={label}
       className={`inline-flex max-w-full items-center rounded-md ${conditionFrame}`}
     >
       <ControlPopup
@@ -380,31 +415,24 @@ function FilterChip({
           }}
         />
       </ControlPopup>
-      <button
-        type="button"
+      <ClearCondition
         disabled={host.busy}
-        aria-label={`移除筛选 ${title}`}
-        onClick={() => edit({ filters: filters.filter((_, i) => i !== index) })}
-        className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-tertiary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus"
-      >
-        <X className="size-3" />
-      </button>
+        label={`移除筛选 ${title}`}
+        onClear={() => edit({ filters: filters.filter((_, i) => i !== index) })}
+      />
     </span>
   );
 }
 
 /** The view's filters, each as a chip that edits it. */
-export function FilterChips({ payload, host }: { payload: CrystalBoxPayload; host: CardHost }) {
-  const texts = (payload.view_spec.filters ?? []).map((filter) => JSON.stringify(filter));
-  return texts.map((text, index) => (
-    <FilterChip
-      // Two filters may read alike; the later one is told apart by how many came before it.
-      key={JSON.stringify([text, texts.slice(0, index).filter((t) => t === text).length])}
-      payload={payload}
-      host={host}
-      index={index}
-    />
-  ));
+export function FilterChips(props: ControlProps) {
+  const counts = new Map<string, number>();
+  return activeFilters(props).map((entry, index) => {
+    const text = JSON.stringify(entry.filter);
+    const count = counts.get(text) ?? 0;
+    counts.set(text, count + 1);
+    return <FilterChip key={`${text}:${count}`} {...props} entry={entry} index={index} />;
+  });
 }
 
 /** Adds one filter to those the view has. */

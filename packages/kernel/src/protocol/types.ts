@@ -4,6 +4,7 @@ import type {
   ScalarSchema,
   QuantityKindSchema,
   TimeGrainSchema,
+  ValueUnit,
 } from "./schema_primitives.ts";
 export type ScalarType = z.infer<typeof ScalarTypeSchema>;
 export type QuantityKind = z.infer<typeof QuantityKindSchema>;
@@ -113,6 +114,7 @@ export interface OutputColumn {
   scalar: ScalarType;
   role: "clock" | "dimension" | "measure";
   quantity?: QuantityKind;
+  value_unit?: ValueUnit;
   ordered_values?: string[];
   suppressible: boolean;
 }

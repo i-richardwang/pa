@@ -5,6 +5,7 @@ import {
   diagnostic,
   executeUnit,
   type ExecutionResult,
+  formatExactValue,
   KernelError,
   type OrgScope,
   resolveUnitClock,
@@ -117,16 +118,22 @@ async function verify(candidate: Candidate, attested: readonly Attested[]) {
     })),
   );
   if (!verified.ok) throw new KernelError(verified.diagnostics);
-  const failed = verified.outcomes.flatMap(({ passed, expected, actual, detail }, i) => {
+  const failed = verified.outcomes.flatMap(({ passed, expected, actual, detail, measure }, i) => {
     if (passed) return [];
     const item = `第 ${i + 1} 项核对`;
+    const { decimals } = attested[i]!;
+    const unit = measure?.value_unit;
+    const show = (value: number, places?: number) =>
+      formatExactValue(value, measure ?? {}, places).replaceAll(",", "") +
+      (typeof unit === "object" ? ` ${unit.symbol}` : "");
+    const found = typeof actual === "number" ? `实际为 ${show(actual)}` : foundInstead(actual);
     return [
       diagnostic(
         "LIFECYCLE_INVALID",
         `checks.${i}`,
         detail
           ? `${item}无法进行：${detail}`
-          : `${item}没有对上：期望 ${expected}，${foundInstead(actual)}`,
+          : `${item}没有对上：期望 ${show(expected, decimals === "units" ? 0 : decimals)}，${found}`,
         "核对计算方法或期望值后再试",
       ),
     ];

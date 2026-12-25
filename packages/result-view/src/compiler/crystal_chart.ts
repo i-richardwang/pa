@@ -1,10 +1,12 @@
 import {
   type CrystalBoxPayload,
   HIDDEN_LABEL,
+  measureTitle,
   observationExclusions,
   type KernelCell,
   type OutputColumn,
   QUANTITY_LABEL,
+  unitLabel,
 } from "@pa/kernel/protocol";
 import { comparisonLookup, comparisonNames } from "./comparison.ts";
 import { CHART_CHROME, CHART_SERIES } from "../design_tokens.ts";
@@ -156,10 +158,15 @@ function axesOf(drafts: readonly Draft[]): ChartAxis[] {
     const [column, ...others] = new Map(
       on.map(({ draft }) => [draft.column.key, draft.column]),
     ).values();
-    const title =
-      column && others.length === 0 ? column.title : quantity ? QUANTITY_LABEL[quantity] : "数值";
+    const unit = column && unitLabel(column);
+    const fallback = quantity ? QUANTITY_LABEL[quantity] : "数值";
     return {
-      title: `${title}${quantity === "rate" ? "（%）" : ""}`,
+      title:
+        column && others.length === 0
+          ? unit
+            ? `${column.title}（${unit}）`
+            : column.title
+          : unit || fallback,
       quantity,
       ...(dual && on.length === 1 && { color: seriesColorAt(on[0]!.i) }),
     };
@@ -201,13 +208,13 @@ function plot(
     const color = seriesColorAt(i);
     const deltas = comparison ? sources.map((row) => row && lookup(row, draft.column.key)) : [];
     const compared = deltas.some(Boolean);
+    const { quantity, value_unit } = draft.column;
+    const reading = { quantity, value_unit, axis: draft.axis, mark: draft.mark };
     series.push({
+      ...reading,
       name: draft.name,
       color,
-      quantity: draft.column.quantity,
       values,
-      axis: draft.axis,
-      mark: draft.mark,
       ...(several && { measure: draft.column.key }),
       ...((several || comparison) && { censored: exclusions.get(draft.column.key) }),
       ...(cells.some((c) => c?.suppressed) && { suppressed: cells.map((c) => !!c?.suppressed) }),
@@ -226,12 +233,10 @@ function plot(
         ),
       );
       references.push({
+        ...reading,
         name: drafts.length === 1 ? names.reference : `${draft.name} · 对照`,
         color: drafts.length === 1 ? CHART_CHROME.reference.light : color,
-        quantity: draft.column.quantity,
         values: deltas.map((d) => d?.reference_value ?? null),
-        axis: draft.axis,
-        mark: draft.mark,
         pair: i,
         censored: deltas.flatMap((delta, j) =>
           delta?.reference_clock_label && excluded.has(delta.reference_clock_label)
@@ -338,7 +343,7 @@ function compileTrend(
       payload,
       clocks.map(clockCategory),
       picked.map((m, i) => ({
-        name: m.title,
+        name: measureTitle(m),
         column: m,
         axis: axes[i]!,
         mark: seriesMark("trend", m.quantity, axes[i]!),
@@ -494,7 +499,7 @@ function compileCategorical(
         payload,
         entries.map((e) => e.category),
         measures.map((m, i) => ({
-          name: m.title,
+          name: measureTitle(m),
           column: m,
           axis: axes[i]!,
           mark: seriesMark("categorical", m.quantity, axes[i]!),
@@ -518,7 +523,7 @@ function compileCategorical(
     categories,
     [
       {
-        name: active.title,
+        name: measureTitle(active),
         column: active,
         axis: 0,
         mark: "bar",
@@ -550,7 +555,7 @@ function compileCategorical(
     form === "delta_rank"
       ? {
           ...lead,
-          name: `${active.title} · 差值`,
+          name: `${lead.name} · 差值`,
           values: (lead.deltas ?? []).map((d) => d?.diff ?? null),
           deltaOnly: true,
         }

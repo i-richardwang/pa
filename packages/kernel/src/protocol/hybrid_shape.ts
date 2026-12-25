@@ -7,8 +7,8 @@ import {
   ParamDefSchema,
   QuantityKindSchema,
   TrustBadgeSchema,
+  ValueUnitSchema,
 } from "./schema_primitives.ts";
-import type { QuantityKind } from "./types.ts";
 
 export const JOIN_STEP_OPS = [
   "left_join",
@@ -44,7 +44,13 @@ const column = z.string().regex(COLUMN_REF_RE);
 const groupKey = textOf(`${COLUMN}|${PARAM}`);
 const joinKey = textOf(`${COLUMN}(?: = ${COLUMN})?|${PARAM}`);
 const order = textOf(`${COLUMN} (?:asc|desc)`);
-const label = { title: z.string().optional(), quantity: QuantityKindSchema.optional() };
+export const MeasureLabelSchema = z.strictObject({
+  title: z.string().optional(),
+  quantity: QuantityKindSchema.optional(),
+  value_unit: ValueUnitSchema.optional(),
+});
+export type MeasureLabel = z.infer<typeof MeasureLabelSchema>;
+const label = MeasureLabelSchema.shape;
 
 /** SQL text, or the syntax tree of the few expressions no text parses back to unchanged. */
 const HybridExprSchema = z.union([z.string().min(1), z.looseObject({ kind: z.string().min(1) })]);
@@ -78,13 +84,11 @@ const HybridLeafMeasureSchema = z.discriminatedUnion("op", [
 ]);
 export type HybridMeasure =
   | z.infer<typeof HybridLeafMeasureSchema>
-  | {
+  | (MeasureLabel & {
       op: "safe_ratio";
       numerator: HybridMeasure;
       denominator: HybridMeasure;
-      title?: string;
-      quantity?: QuantityKind;
-    };
+    });
 export const HybridMeasureSchema: z.ZodType<HybridMeasure> = z.lazy(() =>
   z.union([
     HybridLeafMeasureSchema,

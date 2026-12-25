@@ -2,6 +2,7 @@ import {
   type Definition,
   dotted,
   formatExactValue,
+  rawMeasureTitle,
   type MeasureDef,
   type OrgScope,
   type ParamDef,
@@ -13,7 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { orgDirectoryQueryOptions, workspaceQueryOptions } from "#/queries";
 import { formatParamDefault } from "./catalog";
-import { groupText } from "./certify";
+import { attestedText, groupText } from "./certify";
 
 type Departments = readonly { department_id: string; department_name: string }[];
 
@@ -27,28 +28,18 @@ function scopeText(scope: OrgScope, departments: Departments): string {
   return [...organizations, ...names].join("、") || "空范围";
 }
 
-/** The last place a figure was given to, in the unit it reads in. */
-function precisionText(decimals: number, rate: boolean): string {
-  const shown = decimals - (rate ? 2 : 0);
-  if (shown > 0) return `精确到 ${shown} 位小数`;
-  return rate ? `精确到 ${10 ** -shown}%` : "精确到个位";
-}
-
 /**
  * The value on record, in the unit of its column: one from elsewhere as precisely as it was written
  * there and no more, the system's own to its last digit.
  */
 function figureText(
   evidence: CertificationEvidence,
-  column: Partial<Pick<MeasureDef, "quantity">>,
+  column: Pick<MeasureDef, "quantity" | "value_unit">,
 ): { text: string; basis: string } {
   if (evidence.basis === "snapshot")
     return { text: formatExactValue(evidence.value, column), basis: "回归快照" };
-  const { expect, decimals } = evidence;
-  return {
-    text: formatExactValue(expect, column, decimals),
-    basis: `外部核对，${precisionText(decimals, column.quantity === "rate")}`,
-  };
+  const { text, precision } = attestedText(evidence, column);
+  return { text, basis: `外部核对，${precision}` };
 }
 
 /** The figures a metric is certified on, and whether each came from elsewhere or from itself. */
@@ -91,7 +82,9 @@ export function CheckList({
         return (
           <li data-evidence={basis} key={JSON.stringify([basis, figure])}>
             <div className="flex items-baseline justify-between gap-3">
-              <span className="min-w-0 break-words">{measure?.title ?? figure.column}</span>
+              <span className="min-w-0 break-words">
+                {measure ? rawMeasureTitle(measure) : figure.column}
+              </span>
               <span className="flex shrink-0 items-baseline gap-2">
                 <span className="tabular-nums">{value.text}</span>
                 <span className="text-secondary">{value.basis}</span>

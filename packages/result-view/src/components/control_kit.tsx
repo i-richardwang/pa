@@ -1,14 +1,38 @@
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { CardPopup } from "./CardPopup.tsx";
 
 /** What the card is set to, one condition at a time: quiet text that answers a pointer. */
 export const chip =
-  "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
+  "inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
 export const chipButton = `${chip} cursor-pointer enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 pa-focus`;
 /** Marks a condition the reader can change; one that is only stated goes without. */
 export const conditionFrame =
   "border border-trans-10 bg-surface-control shadow-control hover:border-trans-15 dark:border-trans-5 dark:hover:border-trans-10";
+
+export function ClearCondition({
+  label,
+  disabled,
+  onClear,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClear: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      onClick={onClear}
+      className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-tertiary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus"
+    >
+      <X className="size-3" />
+    </button>
+  );
+}
+
 /** A short word about the text it stands beside. */
 export const tag =
   "inline-flex h-[18px] max-w-full shrink-0 items-center rounded-sm bg-trans-5 px-1.5 text-2xs text-secondary";
@@ -95,7 +119,7 @@ export function ControlPopup({
       onOpenChange={onOpenChange}
       disabled={disabled}
       wide={wide}
-      className={plain ? chipButton : `${chipButton} ${conditionFrame}`}
+      className={`${chipButton} min-w-0 text-left ${plain ? "" : conditionFrame}`}
       label={popupLabel}
       trigger={
         <>
@@ -111,7 +135,7 @@ export function ControlPopup({
           >
             {label}
           </span>
-          {value && <span className="truncate text-primary tabular-nums">{value}</span>}
+          {value && <span className="wrap-anywhere py-1 text-primary tabular-nums">{value}</span>}
         </>
       }
     >

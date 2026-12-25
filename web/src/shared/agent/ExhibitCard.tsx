@@ -96,9 +96,8 @@ function ExhibitFrame({
         </div>
         {subtitle ? (
           <p
-            className="truncate text-2xs text-secondary leading-5 tabular-nums"
+            className="wrap-anywhere text-2xs text-secondary leading-5 tabular-nums"
             data-exhibit-slice
-            title={subtitle}
           >
             {subtitle}
           </p>

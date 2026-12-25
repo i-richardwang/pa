@@ -2,6 +2,7 @@ import {
   type CrystalBoxPayload,
   columnDefinition,
   dotted,
+  measureTitle,
   type OutputColumn,
   TRUST_BADGE_LABEL,
 } from "@pa/kernel/protocol";
@@ -47,7 +48,7 @@ export function MeasureDefinition({
     <div className="space-y-3 p-1.5 text-xs leading-5">
       <div>
         <h3 className="flex flex-wrap items-center gap-x-2 font-medium text-primary text-sm">
-          {column.title}
+          {measureTitle(column)}
           {status !== "certified" && <span className={tag}>{TRUST_BADGE_LABEL[status]}</span>}
         </h3>
         {origin.length > 0 && <p className="text-secondary">{dotted(origin)}</p>}
@@ -92,7 +93,7 @@ export function MeasureDefinition({
   );
 }
 
-export const measureLabel = ({ title }: OutputColumn) => `「${title}」的口径`;
+export const measureLabel = (column: OutputColumn) => `「${measureTitle(column)}」的口径`;
 
 /** The name of a measure where a result shows it, which opens its definition. */
 export function MeasureName({
@@ -115,7 +116,7 @@ export function MeasureName({
       wide
       onPoint={onPoint}
       className={`cursor-pointer rounded-xs text-left underline decoration-dotted decoration-trans-25 underline-offset-4 hover:text-primary hover:decoration-current aria-expanded:text-primary pa-focus ${className}`}
-      trigger={children ?? entry.column.title}
+      trigger={children ?? measureTitle(entry.column)}
     >
       <MeasureDefinition {...entry} />
     </CardPopup>

@@ -202,6 +202,12 @@ const essential = (scope: ParentNode) =>
     .map((th) => th.textContent);
 const reading = (scope: ParentNode) => scope.querySelector<HTMLElement>("[data-conservation]");
 
+test("独立归因卡使用归因自身的计算范围", () => {
+  const scope = ["组织范围：第一事业部", "职级：P5"];
+  const { container } = render(<AttributionCard attribution={{ ...headcount, scope }} host={{}} />);
+  expect(container.textContent).toContain("组织范围：第一事业部 · 职级：P5");
+});
+
 test("测试用的归因结果都符合协议", () => {
   for (const payload of [headcount, leaveRate])
     expect(AttributionPayloadSchema.parse(payload)).toEqual(payload);
@@ -321,6 +327,35 @@ describe("归因面板", () => {
     expect(slice(container, "Org A").others).toContain("水平效应 +0.85 pp");
     expect(slice(container, "Org C").cells).toContain("−0.25 pp");
     expect(slice(container, "Org C").badge).toBe("新增");
+  });
+
+  test("人均指标的归因沿用人均单位，贡献占比与权重仍按百分比读", () => {
+    const { container } = render(
+      <AttributionPanel
+        attribution={{
+          ...leaveRate,
+          measure: {
+            key: "books",
+            title: "人均借阅量",
+            quantity: "rate",
+            value_unit: { symbol: "册/人" },
+          },
+        }}
+      />,
+    );
+    expect(container.textContent).toContain("人均借阅量（册/人）");
+    expect(container.textContent).toContain("0.04 → 0.05");
+    expect(container.textContent).not.toMatch(/pp|百分点/);
+    expect(slice(container, "Org A").cells).toEqual([
+      "Org A",
+      "",
+      "+0.01",
+      "125.0%",
+      "0.05 → 0.06",
+      "+0.01",
+      "0",
+      "60.0% → 70.0%",
+    ]);
   });
 
   test("比率的构成：条形是把整体拉高或拉低的幅度", async () => {
@@ -464,6 +499,30 @@ describe("归因面板", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("无权访问");
     await pickMeasure(container, "离职率");
     expect(asked).toEqual(["leave_rate"]);
+  });
+
+  test("归因的指标切换菜单显示各自的单位", async () => {
+    const amount = {
+      key: "amount",
+      title: "总额",
+      value_unit: { symbol: "元", scale: "万" },
+    } as const;
+    const average = {
+      key: "average",
+      title: "人均费用",
+      quantity: "rate",
+      value_unit: { symbol: "元/人月" },
+    } as const;
+    const asked: string[] = [];
+    const { container } = render(
+      <AttributionPanel
+        attribution={{ ...headcount, measure: amount, measures: [amount, average] }}
+        onMeasure={(measure) => void asked.push(measure)}
+      />,
+    );
+    expect(container.textContent).toContain("总额（万元）");
+    await pickMeasure(container, "人均费用（元/人月）");
+    expect(asked).toEqual(["average"]);
   });
 });
 

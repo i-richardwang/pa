@@ -1,11 +1,10 @@
-import type { QuantityKind, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
+import type { OutputColumn, QuantityKind, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
 
 export type ChartMark = "line" | "bar" | "point";
 
-export type ChartSeries = {
+export type ChartSeries = Pick<OutputColumn, "quantity" | "value_unit"> & {
   name: string;
   color: string;
-  quantity?: QuantityKind;
   values: (number | null)[];
   axis: 0 | 1;
   mark: ChartMark;

@@ -16,6 +16,21 @@ export const QuantityKindSchema = z.enum([
   "ordinal",
   "attribute",
 ]);
+/** Raw numbers are in 'symbol' or, for percentages, fractions. Scale is for display only. */
+export const ValueUnitSchema = z.union([
+  z.literal("percent"),
+  z.literal("number"),
+  z.strictObject({
+    symbol: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .regex(/^[^%％\r\n]+$/, "百分比请使用 percent"),
+    scale: z.enum(["万", "亿"]).optional(),
+  }),
+]);
+export type ValueUnit = z.infer<typeof ValueUnitSchema>;
 export const TimeUnitSchema = z.enum(["day", "month", "year"]);
 export type TimeUnit = z.infer<typeof TimeUnitSchema>;
 export const CalendarGrainSchema = z.enum(["day", "week", "month", "quarter", "year"]);

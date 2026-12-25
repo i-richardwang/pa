@@ -38,6 +38,7 @@ import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./s
 import { SUPPRESSION_PREFIX, type UnionFlag } from "./suppression.ts";
 import { watermarkDate, type HorizonGuard } from "./temporal.ts";
 import type { JoinPlan, NodeCheck } from "./check_context.ts";
+import { sameValueUnit } from "../protocol/format.ts";
 import { own } from "../protocol/types.ts";
 import {
   UNSUMMABLE_STOCK,
@@ -73,6 +74,8 @@ function checkKeys(
     const r = lookup(fail, R, right, true, use);
     if (l && r && !sameFamily(l.scalar, r.scalar))
       fail("TYPE_MISMATCH", `关联键「${left}」与「${right}」类型不一致`);
+    else if (l && r && !sameValueUnit(l.value_unit, r.value_unit))
+      fail("TYPE_MISMATCH", `关联键「${left}」与「${right}」的基本单位不一致或仅一侧声明了单位`);
     else if (l?.identity && r?.identity && l.identity.entity !== r.identity.entity)
       fail("TYPE_MISMATCH", `关联键实体不一致：「${l.identity.entity}」与「${r.identity.entity}」`);
   }
@@ -497,6 +500,8 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
   const conditional = taints.some((t) => t?.conditional) || (guarded && !identity);
   const crossEntity = taints.some((t) => t?.cross_entity);
   const deps = union(...taints.map((t) => t?.non_null_deps ?? []));
+  if (!cols.every((c) => sameValueUnit(c.value_unit, first.value_unit)))
+    fail("TYPE_MISMATCH", `合并字段「${name}」的基本单位不一致或部分来源没有声明单位`);
   // Merged values must share one declared order, or sorting and comparing them has no meaning.
   if (!cols.every((c) => sameOrder(c.ordered_values, first.ordered_values)))
     fail(
@@ -510,6 +515,7 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
     ...(physical && { physical_type: physical }),
     title: first.title,
     ...(quantity && { quantity }),
+    ...(first.value_unit && { value_unit: first.value_unit }),
     ...(first.ordered_values && { ordered_values: first.ordered_values }),
     ...(quantity === "stock" && { stock: UNSUMMABLE_STOCK }),
     ...(identity && { identity }),

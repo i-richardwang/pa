@@ -1,9 +1,55 @@
 import type { QueryComparisonDelta } from "./card.ts";
-import type { KernelCell, OutputColumn, QuantityKind, Scalar } from "./types.ts";
+import type { KernelCell, OutputColumn, Scalar } from "./types.ts";
+import type { ValueUnit } from "./schema_primitives.ts";
 import { periodText } from "./period.ts";
 
 /** What a cell below the anonymity threshold reads as. */
 export const HIDDEN_LABEL = "已隐藏";
+
+type UnitColumn = Pick<OutputColumn, "quantity" | "value_unit">;
+
+/** Old wire payloads predate value_unit. New quotients already carry at least "number". */
+export function recordedUnit({ value_unit, quantity }: UnitColumn): ValueUnit | undefined {
+  return value_unit ?? (quantity === "rate" ? "percent" : undefined);
+}
+
+export function isPercent(column: UnitColumn): boolean {
+  return recordedUnit(column) === "percent";
+}
+
+/** Arithmetic always uses the base unit. A missing declaration cannot identify a known unit. */
+export function sameValueUnit(a?: ValueUnit, b?: ValueUnit): boolean {
+  return a === b || (typeof a === "object" && typeof b === "object" && a.symbol === b.symbol);
+}
+
+export function unitLabel(column: UnitColumn): string {
+  const unit = column.value_unit;
+  return typeof unit === "object" ? (unit.scale ?? "") + unit.symbol : isPercent(column) ? "%" : "";
+}
+
+// Legacy headings can already carry their exact unit. Preserve an authored title verbatim.
+function titled(title: string, symbol: string): string {
+  const suffix = `（${symbol}）`;
+  return title.endsWith(suffix) ? title : title + suffix;
+}
+
+/** Percent signs travel with the figure. Other units appear once above the column. */
+export function measureTitle(column: UnitColumn & { title: string }): string {
+  const unit = column.value_unit;
+  return typeof unit === "object" ? titled(column.title, unitLabel(column)) : column.title;
+}
+
+/** Raw numbers in evidence and exports retain their full precision and base unit. */
+export function rawMeasureTitle({ title, value_unit }: UnitColumn & { title: string }): string {
+  return typeof value_unit === "object" ? titled(title, value_unit.symbol) : title;
+}
+
+const SCALES = { 万: 1e4, 亿: 1e8 };
+
+/** How many base units a scaled unit represents. Percentages use Intl's percent style. */
+export function unitScale({ value_unit }: UnitColumn): number {
+  return typeof value_unit === "object" && value_unit.scale ? SCALES[value_unit.scale] : 1;
+}
 
 /** Facts on one line. A closing full-width bracket already holds the space that comes before a dot. */
 export const dotted = (facts: readonly unknown[]): string =>
@@ -43,27 +89,34 @@ const numberText = (format: Intl.NumberFormat, value: number) =>
  * Decimals the longest of these figures reads with; the others of a column are filled up to it, so
  * that they line up by the point.
  */
-export function sharedDecimals(values: Iterable<Scalar | undefined>): number {
+export function sharedDecimals(values: Iterable<Scalar | undefined>, column: UnitColumn): number {
+  if (isPercent(column)) return 1;
+  const scale = unitScale(column);
   let digits = 0;
   for (const value of values) {
     if (typeof value !== "number") continue;
-    const hundredths = Math.round(Math.abs(value) * 100) % 100;
-    digits = Math.max(digits, hundredths % 10 ? 2 : hundredths ? 1 : 0);
+    const shown = value / scale;
+    if (Number.isInteger(shown)) continue;
+    const fraction = FORMATS.negative.decimal
+      .formatToParts(shown)
+      .find((part) => part.type === "fraction");
+    if (fraction?.value.length === 2) return 2;
+    if (fraction) digits = 1;
   }
   return digits;
 }
 
 export function formatMeasureValue(
   value: Scalar | undefined,
-  column: Partial<Pick<OutputColumn, "quantity" | "scalar">>,
+  column: UnitColumn,
   /** What `sharedDecimals` found for the column the figure stands in. */
   decimals = 0,
 ): string {
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value !== "number") return cellLabel(value);
   return numberText(
-    column.quantity === "rate" ? FORMATS.negative.percent : ALIGNED[decimals]!,
-    value,
+    isPercent(column) ? FORMATS.negative.percent : ALIGNED[decimals]!,
+    value / unitScale(column),
   );
 }
 
@@ -71,12 +124,8 @@ export function formatMeasureValue(
  * A figure on record in the unit of its column: to the `decimals` it was given to, zeros included,
  * or else to every digit a double is sure of.
  */
-export function formatExactValue(
-  value: number,
-  { quantity }: Partial<Pick<OutputColumn, "quantity">>,
-  decimals?: number,
-): string {
-  const rate = quantity === "rate";
+export function formatExactValue(value: number, column: UnitColumn, decimals?: number): string {
+  const rate = isPercent(column);
   const digits = decimals === undefined ? undefined : Math.max(decimals - (rate ? 2 : 0), 0);
   const precision =
     digits === undefined
@@ -86,8 +135,8 @@ export function formatExactValue(
 }
 
 /** A mark on an axis, which stands alone and goes without trailing zeros. */
-export const formatTick = (value: number, column: Partial<Pick<OutputColumn, "quantity">>) =>
-  numberText(FORMATS.negative[column.quantity === "rate" ? "tick" : "decimal"], value);
+export const formatTick = (value: number, column: UnitColumn) =>
+  numberText(FORMATS.negative[isPercent(column) ? "tick" : "decimal"], value / unitScale(column));
 
 /** A cell of any column as it reads: a clock in words, a hidden value by its name. */
 export function cellText(cell: KernelCell | undefined, column: OutputColumn): string {
@@ -103,29 +152,28 @@ export function signOf(text: string): Sign {
   return text.startsWith("+") ? 1 : text.startsWith("−") ? -1 : 0;
 }
 
-/** A difference as it reads. That of a rate is in points alone: a percentage of one misleads. */
-export function formatMeasureDelta({
-  quantity,
-  diff,
-  pct_change,
-}: Pick<QueryComparisonDelta, "diff" | "quantity" | "pct_change">) {
+/** Differences of percentages are in points. */
+export function formatMeasureDelta(
+  column: Pick<QueryComparisonDelta, "diff" | "quantity" | "value_unit" | "pct_change">,
+) {
+  const { diff, pct_change } = column;
   const signed = FORMATS.exceptZero;
-  const text =
-    quantity === "rate"
-      ? `${numberText(signed.points, diff * 100)} pp`
-      : numberText(signed.decimal, diff);
+  const percent = isPercent(column);
+  const text = percent
+    ? `${numberText(signed.points, diff * 100)} pp`
+    : numberText(signed.decimal, diff / unitScale(column));
   return {
     diff: text,
     sign: signOf(text),
-    change:
-      pct_change === null || quantity === "rate" ? null : numberText(signed.percent, pct_change),
+    change: pct_change === null || percent ? null : numberText(signed.percent, pct_change),
   };
 }
 
 /** A signed part of a total; the parts of a rate are often hundredths of a point. */
-export function formatContribution(value: number, quantity: QuantityKind | undefined) {
+export function formatContribution(value: number, column: UnitColumn) {
   const { decimal, finePoints } = FORMATS.exceptZero;
-  const text =
-    quantity === "rate" ? `${numberText(finePoints, value * 100)} pp` : numberText(decimal, value);
+  const text = isPercent(column)
+    ? `${numberText(finePoints, value * 100)} pp`
+    : numberText(decimal, value / unitScale(column));
   return { text, sign: signOf(text) };
 }

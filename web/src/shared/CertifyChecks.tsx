@@ -1,9 +1,10 @@
-import type { MeasureDef } from "@pa/kernel/protocol";
+import { unitLabel } from "@pa/kernel/protocol";
 import { paramPlaceholder } from "@pa/result-view";
 import { PlusIcon, XIcon } from "lucide-react";
 import { type ReactElement, useId } from "react";
 import {
   Button,
+  CheckboxField,
   Field,
   FieldLabel,
   Hint,
@@ -19,7 +20,16 @@ import {
   SelectValue,
   SheetSection,
 } from "#/ui/index";
-import { type CheckDraft, type CheckFrame, groupText, MAX_CHECKS, typedGroup } from "./certify";
+import {
+  attestedText,
+  type CheckDraft,
+  type CheckFrame,
+  groupText,
+  MAX_CHECKS,
+  sourceUnit,
+  typedGroup,
+  typedValue,
+} from "./certify";
 
 type Row = CheckDraft["row"];
 type Group = { label: string; row: Row };
@@ -29,7 +39,6 @@ const CUSTOM = "custom";
 const sameRow = (a: Row, b: Row) => JSON.stringify(a) === JSON.stringify(b);
 
 interface ChecksFrame extends CheckFrame {
-  measures: readonly MeasureDef[];
   /** The groups of the card at hand, offered as they stand there. */
   groups: readonly Group[];
   /** The columns the metric is grouped by unless told otherwise. */
@@ -108,6 +117,21 @@ function Check({
 }): ReactElement {
   const fieldId = useId();
   const { measures, dimensions, groups, grouping, params } = frame;
+  const options = measures.map((measure) => {
+    const unit = unitLabel(measure);
+    return { value: measure.key, label: unit ? `${measure.title}（${unit}）` : measure.title };
+  });
+  const selected = measures.find(({ key }) => key === draft.column);
+  const unit = selected && sourceUnit(selected, draft.scale);
+  const scales =
+    typeof unit === "object"
+      ? (["", "万", "亿"] as const).map((value) => ({ value, label: value + unit.symbol }))
+      : [];
+  const known = typedValue(draft.value, unit, draft.rounded);
+  const reading = selected && known && attestedText(known, selected);
+  const whole =
+    (known?.decimals === 0 || known?.decimals === "units") &&
+    !(typeof unit === "object" && unit.scale);
   const patch = (changed: Partial<CheckDraft>) => onChange({ ...draft, ...changed });
   const titleOf = (column: string) => dimensions.find(({ key }) => key === column)?.title ?? column;
   const free = dimensions.filter(({ key }) => !draft.row.some(({ column }) => column === key));
@@ -144,17 +168,21 @@ function Check({
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2">
         <Select
-          items={measures.map(({ key, title }) => ({ value: key, label: title }))}
-          onValueChange={(column) => column && patch({ column })}
+          items={options}
+          onValueChange={(column) =>
+            column &&
+            column !== draft.column &&
+            patch({ column, scale: undefined, value: "", rounded: false })
+          }
           value={draft.column}
         >
           <SelectTrigger label="数值">
             <SelectValue />
           </SelectTrigger>
           <SelectPopup>
-            {measures.map(({ key, title }) => (
-              <SelectItem key={key} value={key}>
-                {title}
+            {options.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
               </SelectItem>
             ))}
           </SelectPopup>
@@ -185,17 +213,56 @@ function Check({
             ))}
           </SelectPopup>
         </Select>
-        <Field>
-          <FieldLabel htmlFor={`${fieldId}-value`}>已核实的值</FieldLabel>
-          <Input
-            aria-invalid={refused ? true : undefined}
-            autoComplete="off"
-            id={`${fieldId}-value`}
-            onChange={(event) => patch({ value: event.target.value })}
-            placeholder="照原样填写，如 2246 或 3.2%"
-            value={draft.value}
-          />
-        </Field>
+        <div className="flex min-w-0 gap-1">
+          <Field className="min-w-0">
+            <FieldLabel htmlFor={`${fieldId}-value`}>
+              {unit === "percent" ? "已核实的值（%）" : "已核实的值"}
+            </FieldLabel>
+            <Input
+              aria-describedby={reading ? `${fieldId}-reading` : undefined}
+              aria-invalid={refused ? true : undefined}
+              autoComplete="off"
+              id={`${fieldId}-value`}
+              onChange={(event) => patch({ value: event.target.value, rounded: false })}
+              placeholder={unit === "percent" ? "如 3.2 或 3.2%" : "如 2246"}
+              value={draft.value}
+            />
+          </Field>
+          {typeof unit === "object" && (
+            <Select<NonNullable<CheckDraft["scale"]>>
+              items={scales}
+              onValueChange={(scale) => scale !== null && patch({ scale, rounded: false })}
+              value={unit.scale ?? ""}
+            >
+              <SelectTrigger className="w-auto max-w-1/2 shrink-0" label="来源单位">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {scales.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          )}
+        </div>
+        {reading && (
+          <div className="col-span-full flex flex-wrap items-center justify-between gap-2">
+            <Hint id={`${fieldId}-reading`}>
+              按 {reading.text}
+              {typeof unit === "object" ? ` ${unit.symbol}` : ""} 核对，{reading.precision}
+            </Hint>
+            {whole && (
+              <CheckboxField
+                checked={draft.rounded ?? false}
+                className="text-xs"
+                label="来源已四舍五入到个位"
+                onCheckedChange={(rounded) => patch({ rounded })}
+              />
+            )}
+          </div>
+        )}
         {params.map((def) =>
           def.type === "dimensions" ? null : (
             <Field key={def.name}>

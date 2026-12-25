@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
 import type { GovernanceGate, RunFacts } from "@pa/kernel/protocol";
 import { CardFooter, RunBasis } from "../src/components/RunBasis.tsx";
-import { GovernanceNotes } from "../src/components/CardHeader.tsx";
+import { ResultNotes } from "../src/components/CardHeader.tsx";
 import { base, button, click } from "./_card.ts";
 
 afterEach(cleanup);
@@ -85,7 +85,7 @@ test("无法归到具体列的排除只在运行依据中说明事实，不点�
   };
   const { container } = render(
     <>
-      <GovernanceNotes payload={payload} />
+      <ResultNotes payload={payload} />
       <RunBasis payload={payload} />
     </>,
   );

@@ -19,6 +19,7 @@ import {
   type TermContext,
   termText,
   TRUST_BADGE_LABEL,
+  unitLabel,
   versionLabel,
 } from "@pa/kernel/protocol";
 import { ChevronRight } from "lucide-react";
@@ -44,6 +45,12 @@ interface Scope extends Leads {
 const inlineLink =
   "cursor-pointer rounded-xs text-left text-interactive-strong underline-offset-4 hover:underline pa-focus";
 const aside = "border-trans-10 border-l pl-3 text-secondary";
+
+function unitText(column: Pick<MeasureDef, "quantity" | "value_unit">): string {
+  const unit = column.value_unit;
+  const label = unitLabel(column);
+  return typeof unit === "object" && unit.scale ? `${unit.symbol}（显示为${label}）` : label;
+}
 
 /** One heading of a definition list and what stands under it; nothing when that is empty. */
 export function Entry({ term, children }: { term: string; children: ReactNode }) {
@@ -253,6 +260,7 @@ function RowsBranch({
         {figures.map(([key, figure]) => {
           const text = aggregateText(figure, ctx);
           const by = summedAgain.has(key) ? figure.by.map(({ title }) => title) : [];
+          const unit = named && unitText(figure);
           return (
             <Fact key={key} site={figure.site} onJumpStep={onJumpStep}>
               {named && ctx.labels[key] !== text && (
@@ -260,6 +268,7 @@ function RowsBranch({
               )}
               {by.length > 0 && `先按${by.join("、")}分组，`}
               {text}
+              {unit && `，单位 ${unit}`}
               {figure.where && `，仅计 ${termText(figure.where, ctx)}`}
               {!marked && isKept(key, scope) && <Kept />}
             </Fact>
@@ -350,7 +359,9 @@ function UseBranch({
   const label = ctx.labels[use.key]!;
   const inner = { ...ctx, labels: resolveLeafLabels(measure, reading) };
   const formula = measure && isDrawn(measure, reading, inner, use.title) && measure.formula;
+  const unit = measure && unitText(measure);
   const notes = [
+    ...(unit ? [`单位 ${unit}`] : []),
     ...(summedAgain && use.by.length
       ? [`先按${use.by.map(({ title }) => title).join("、")}分组`]
       : []),
@@ -556,7 +567,10 @@ function Measure({
   const several = measures.length > 1;
   const leaves = leavesOf([formula], definition);
   const drawn = isDrawn(measure, definition, ctx, title);
-  const named = formula.t === "use" && uses[formula.key]?.title === measure.title;
+  const called = formula.t === "use" ? uses[formula.key] : undefined;
+  const named = called?.title === measure.title;
+  const source = called?.reading.measures[0];
+  const unit = !nested && unitText(measure);
   // A mark goes where the name it is about stands: on the measure unless a part below has it.
   const renamed =
     (formula.t === "use" && !named && isKept(formula.key, scope, [measure.title])) ||
@@ -569,6 +583,13 @@ function Measure({
           {measure.title}
           {renamed && <Kept />}
         </h4>
+      )}
+      {unit && (!source || unit !== unitText(source)) && (
+        <Facts>
+          <Entry term="数值单位">
+            <p>{unit}</p>
+          </Entry>
+        </Facts>
       )}
       {drawn && (
         <p

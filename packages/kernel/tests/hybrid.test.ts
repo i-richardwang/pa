@@ -982,6 +982,18 @@ describe("browser-safe protocol subpath", () => {
       );
     }
     assert.deepEqual(CrystalBoxPayloadSchema.parse(roundTripped), roundTripped);
+    const asPercent = payload.columns.map((c) =>
+      c.scalar === "number" ? { ...c, value_unit: "percent" } : c,
+    );
+    const withUnits = JSON.parse(JSON.stringify({ ...payload, columns: asPercent }));
+    assert.deepEqual(CrystalBoxPayloadSchema.parse(withUnits), withUnits);
+    for (const [scalar, value_unit] of [
+      ["string", "percent"],
+      ["number", { symbol: "人", scale: "十" }],
+    ]) {
+      const columns = [{ ...payload.columns[0], scalar, value_unit }];
+      assert.equal(CrystalBoxPayloadSchema.safeParse({ ...payload, columns }).success, false);
+    }
     assert.equal(
       CrystalBoxPayloadSchema.safeParse({ ...roundTripped, trust_badge: "official" }).success,
       false,

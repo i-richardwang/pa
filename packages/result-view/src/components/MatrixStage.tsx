@@ -41,7 +41,10 @@ export function MatrixStage({
       ),
     [matrix],
   );
-  const decimals = sharedDecimals(matrix.rows.flatMap((r) => r.cells.map((e) => e.cell?.value)));
+  const decimals = sharedDecimals(
+    matrix.rows.flatMap((r) => r.cells.map((e) => e.cell?.value)),
+    matrix.activeMeasure,
+  );
   const drillOf = (column: string) => (orgDrill?.column === column ? orgDrill : undefined);
   return (
     <div data-stage="matrix" className={`pa-fade-both ${scrollPane(fill)}`}>

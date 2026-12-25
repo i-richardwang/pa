@@ -1,3 +1,4 @@
+import type { ClockSpec } from "./clock.ts";
 import { ISO_DATE_RE, ISO_MONTH_RE, ISO_QUARTER_RE, ISO_YEAR_RE } from "./schema_primitives.ts";
 
 /** A clock point split where it is read: its year, and the rest once the year is known. */
@@ -54,4 +55,47 @@ export function axisPeriods(points: readonly string[], drawn: (index: number) =>
     named = year;
     return periodText(point);
   });
+}
+
+/** The grain a range between two points written this way is read at. */
+export function rangeGrain(
+  point: string,
+): Extract<ClockSpec, { kind: "range" }>["grain"] | undefined {
+  if (ISO_DATE_RE.test(point)) return "week";
+  if (ISO_MONTH_RE.test(point)) return "month";
+  if (ISO_QUARTER_RE.test(point)) return "quarter";
+  return ISO_YEAR_RE.test(point) ? "year" : undefined;
+}
+
+export function shiftMonth(month: string, delta: number): string {
+  const [year, mon] = month.split("-").map(Number) as [number, number];
+  const index = year * 12 + mon - 1 + delta;
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
+}
+
+const RUN_GRAIN = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
+
+/** What the result is observed at, in words. A run of clocks reads as its two ends. */
+export function clockSummary(clock: ClockSpec, points: readonly string[]): string {
+  switch (clock.kind) {
+    case "point":
+      return periodText(clock.at);
+    case "latest":
+      return points[0] ? `最新 ${periodText(points[0])}` : "最新一期";
+    case "range": {
+      const span = spanText(clock.from, clock.to);
+      // Two months read month by month say so themselves; two dates never do.
+      const told = clock.grain !== "week" && clock.grain === rangeGrain(clock.from);
+      return told ? span : `${span} · ${RUN_GRAIN[clock.grain]}`;
+    }
+    case "series": {
+      const { points: listed } = clock;
+      const [first = "", last = ""] = [listed[0], listed.at(-1)];
+      const unbroken = listed.every((p, i) => i === 0 || p === shiftMonth(listed[i - 1]!, 1));
+      if (unbroken && listed.length > 2) return spanText(first, last);
+      return listed.length > 3
+        ? `${spanText(first, last)}，共 ${listed.length} 期`
+        : listed.map(periodText).join("、");
+    }
+  }
 }

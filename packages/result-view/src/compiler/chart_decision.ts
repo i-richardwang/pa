@@ -1,4 +1,5 @@
 import {
+  canonical,
   type CrystalBoxPayload,
   type OutputColumn,
   type QuantityKind,
@@ -65,6 +66,7 @@ export function resultShape(payload: CrystalBoxPayload): ResultShape {
 
 export type ViewMode = "kpi" | "chart" | "table";
 const KPI_GRID_ROWS = 12;
+type AxisMeasure = Pick<OutputColumn, "quantity" | "value_unit">;
 
 /**
  * Presentations a result can switch between. A multi-row result keeps its switcher whatever its
@@ -88,10 +90,7 @@ export function stageModes(shape: ResultShape, prefersKpi: boolean): ViewMode[] 
  * best drawn. Several are read across row by row, as in a table, unless they run along time alone
  * in one unit.
  */
-export function opensDrawn(
-  stage: Stage,
-  measures: readonly Pick<OutputColumn, "quantity">[],
-): boolean {
+export function opensDrawn(stage: Stage, measures: readonly AxisMeasure[]): boolean {
   return measures.length === 1 || (stage === "trend" && unitCount(measures) === 1);
 }
 
@@ -103,35 +102,33 @@ export const MAX_MULTI_MEASURES = 4;
 export const MAX_MATRIX_COLUMNS = 24;
 
 /**
- * The unit each measure is read in. Labelled units are settled first; every unlabelled measure then
- * reads along the first of them it is compatible with, and in a unit of its own when there is none.
- * Compatibility is not transitive, so two labelled units never meet through an unlabelled one.
+ * A single tick formatter serves the whole axis. Within each unit and scale, an unknown quantity
+ * can join the first compatible one, but must never connect two incompatible quantities.
  */
-function measureUnits(
-  measures: readonly Pick<OutputColumn, "quantity">[],
-): (QuantityKind | undefined)[] {
-  const shared = measures.find(
-    (m) => m.quantity !== undefined && quantitiesCompatible(undefined, m.quantity),
-  )?.quantity;
-  return measures.map((m) => m.quantity ?? shared);
+function measureUnits(measures: readonly AxisMeasure[]) {
+  const shared = new Map<string, QuantityKind>();
+  const units = measures.map(({ value_unit: unit, quantity }) => {
+    const key = canonical(unit ?? null);
+    if (quantity && quantitiesCompatible(undefined, quantity) && !shared.has(key))
+      shared.set(key, quantity);
+    return key;
+  });
+  return units.map((key, i) => `${key}:${measures[i]!.quantity ?? shared.get(key)}`);
 }
 
 /** Axis of each measure, for at most two units: the first unit takes the primary axis. */
-export function assignAxes(measures: readonly Pick<OutputColumn, "quantity">[]): (0 | 1)[] {
+export function assignAxes(measures: readonly AxisMeasure[]): (0 | 1)[] {
   const units = measureUnits(measures);
   return units.map((unit) => (unit === units[0] ? 0 : 1));
 }
 
 /** Number of units that cannot share an axis; more than two cannot be drawn together. */
-export function unitCount(measures: readonly Pick<OutputColumn, "quantity">[]): number {
+export function unitCount(measures: readonly AxisMeasure[]): number {
   return new Set(measureUnits(measures)).size;
 }
 
 /** Whether several measures are drawn together, or one at a time behind a measure picker. */
-export function plotsTogether(
-  measures: readonly Pick<OutputColumn, "quantity">[],
-  compared: boolean,
-): boolean {
+export function plotsTogether(measures: readonly AxisMeasure[], compared: boolean): boolean {
   return (
     !compared &&
     measures.length > 1 &&
@@ -159,7 +156,7 @@ type CategoricalForm = "rank" | "grouped_bars" | "comparison_bars" | "delta_rank
 /** How one dimension at one clock is drawn. */
 export function categoricalForm(input: {
   categories: number;
-  measures: readonly Pick<OutputColumn, "quantity">[];
+  measures: readonly AxisMeasure[];
   compared: boolean;
   /** The reader's own choice between paired bars and differences. */
   deltaOnly?: boolean;

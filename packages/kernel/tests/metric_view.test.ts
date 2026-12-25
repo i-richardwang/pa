@@ -167,6 +167,54 @@ test("metric metadata survives lifecycle operations and only the output contract
   assert.equal(sealed.unit.primary_measure, total.primary_measure);
 });
 
+test("a unit travels through calls and aliases without rescaling an operand or changing additivity", async () => {
+  const people = { symbol: "人", scale: "万" };
+  const perPerson = { symbol: "条/人" };
+  const records = metric("records", "记录量", "entries", [
+    scan,
+    {
+      id: "counts",
+      op: "aggregate",
+      from: "raw",
+      by: ["param(dims)"],
+      measures: {
+        n: { op: "count_distinct", column: "employee_id", title: "人数", value_unit: people },
+        entries: { op: "count", title: "记录量", value_unit: { symbol: "条" } },
+      },
+    },
+  ]);
+  const average = metric("entries_per_person", "人均记录量", "average", [
+    { ...call, unit_id: records.id, id: "from_records" },
+    {
+      id: "calc",
+      op: "derive",
+      from: "from_records",
+      cols: {
+        each: { expr: "entries / n", title: "人均记录量", value_unit: perPerson },
+      },
+    },
+    { id: "pass", op: "select", from: "calc", cols: ["param(dims)", "each as average"] },
+  ]);
+  const view = compose([{ unit_id: average.id, as: "per_person" }, { unit_id: records.id }], {
+    group_by: [],
+  });
+  const result = await run(view.unit, view);
+  for (const cols of [
+    view.columns,
+    result.columns,
+    view.reading.measures,
+    result.reading.measures,
+  ]) {
+    const first = cols.find((c) => c.key === "per_person")!;
+    assert.equal(first.quantity, "rate");
+    assert.deepEqual(first.value_unit, perPerson);
+    assert.deepEqual(cols.find((c) => c.key === "entries")?.value_unit, { symbol: "条" });
+  }
+  const reading = view.reading.uses.per_person!.reading;
+  assert.deepEqual(reading.uses["from_records.n"]!.reading.measures[0]!.value_unit, people);
+  assert.equal(result.rows[0]!.per_person!.value, 1);
+});
+
 test("a lone metric keeps every measure, drill lineage, derived diff and trust precedence", async () => {
   const single = compose([population], { group_by: [] });
   assert.deepEqual(
@@ -372,6 +420,7 @@ test("calls of one metric are told apart by the arguments that differ, and keep 
       assert.deepEqual(columnDefinition(view, `y${year}`)?.bound_args.promo_year, {
         title: "晋升年份",
         type: "year",
+        has_default: true,
         value: year,
       });
     }
@@ -412,6 +461,56 @@ test("a view regroups only when every metric in it does", () => {
     const mixture = compose(metrics);
     assert.equal(regroupable(mixture), false);
     assert.deepEqual(mixture.view_spec.group_by, ["org_name"]);
+  }
+});
+
+test("fixed output axes align the rows without becoming dimensions of the denominator", async () => {
+  const byOrg = metric("org_counts", "各组织人数", "members", [
+    scan,
+    {
+      id: "counts",
+      op: "aggregate",
+      from: "raw",
+      by: ["param(dims)", "org_name"],
+      measures: { members: { op: "count_distinct", column: "employee_id", title: "组织人数" } },
+    },
+  ]);
+  const byOrgShare = metric("org_share", "组织人数占比", "fraction", [
+    { ...call, id: "part", unit_id: byOrg.id },
+    { ...call, id: "overall" },
+    { id: "matched", op: "left_join", left: "part", right: "overall", on: ["param(dims)"] },
+    {
+      id: "computed",
+      op: "derive",
+      from: "matched",
+      cols: {
+        fraction: { title: "占比", expr: "safe_div(members, people)", value_unit: "percent" },
+      },
+    },
+    { id: "out", op: "select", from: "computed", cols: ["param(dims)", "org_name", "fraction"] },
+  ]);
+  const refs = [byOrg, byOrgShare].map(({ id }) => ({ unit_id: id }));
+  for (const group_by of [[], ["job_level"]]) {
+    for (const metrics of [refs, refs.toReversed()]) {
+      const view = compose(metrics, { group_by });
+      assert.deepEqual(view.view_spec.group_by, group_by);
+      const result = await run(view.unit, view);
+      const keys = result.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+      assert.deepEqual(keys, [...group_by, "org_name"]);
+      const rows = plain(result.rows);
+      assert.ok(rows.length > 1);
+      for (const row of rows) {
+        const total = rows
+          .filter((other) => other.job_level === row.job_level)
+          .reduce((sum, other) => sum + Number(other.members), 0);
+        assert.equal(row.fraction, Number(row.members) / total);
+      }
+    }
+    for (const metrics of [
+      [refs[0]!, population],
+      [population, refs[0]!],
+    ])
+      assert.throws(() => compose(metrics, { group_by }), /输出分组与视图不一致/);
   }
 });
 

@@ -18,7 +18,6 @@ import {
   MAX_ATTRIBUTION_DIMENSIONS,
   type MeasuredColumns,
   type MeasuredSide,
-  type OutputColumn,
   rankDimensions,
   RATIO_PARTS,
   unfold,
@@ -26,12 +25,12 @@ import {
   type ViewSpec,
   withRatioParts,
 } from "@pa/kernel";
-import { activeGroupBy, cardContext, pinnedDimensions } from "@pa/kernel/protocol";
+import { activeGroupBy, cardContext, pinnedDimensions, sameValueUnit } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
-import { type CardAccess, explained, type OpenCard } from "./card_access.ts";
+import { type CardAccess, explained, measuresOf, type OpenCard } from "./card_access.ts";
 import { visibleSources } from "./discovery.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
@@ -57,10 +56,6 @@ interface Side {
   view: ViewSpec;
   columns: MeasuredColumns;
 }
-
-/** Numeric measures of a card, the only ones a total can be broken down for. */
-const measuresOf = (run: KernelRunRecord): OutputColumn[] =>
-  run.values.columns.filter((c) => c.role === "measure" && c.scalar === "number");
 
 /** `metric` with the two quantities of the ratio `measure` beside it, when it is one. */
 function companionOf(
@@ -195,7 +190,7 @@ export class AttributionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<AttributionPayload>> {
     const [base, reference] = await this.sides(principal, cardId);
-    const { measure, measures } = this.measured(base.run, reference?.run, input.measure);
+    const { measure, measures } = this.measured(base.payload, reference?.payload, input.measure);
     const work = new Attributor(principal, this.queries, this.store, this.gate.budgeted(envelope));
     const current = await work.total(sideOf(base, measure.key));
     const before = reference && (await work.total(sideOf(reference, measure.key)));
@@ -204,20 +199,13 @@ export class AttributionService {
     for (const dimension of chosen)
       dimensions.push(await work.dimension(dimension, current, before));
     const { payload } = base;
-    const { comparison, publication_version } = payload;
+    const { publication_version } = payload;
     const findings = {
       base_run_id: base.run.id,
       mode: before ? ("change" as const) : ("structure" as const),
       publication_version,
-      measure: {
-        key: measure.key,
-        title: measure.title,
-        ...(measure.quantity && { quantity: measure.quantity }),
-      },
-      measures: measures.map(({ key, title }) => ({ key, title })),
-      current_label:
-        comparison?.current_label ?? (clockRangeLabel(payload.meta.clock_points) || payload.title),
-      ...(comparison && { reference_label: comparison.reference_label }),
+      measure,
+      measures,
       current_total: current.total.value,
       ...(before && {
         reference_total: before.total.value,
@@ -233,7 +221,7 @@ export class AttributionService {
       ...work.members,
     ]);
     return {
-      value: { ...findings, ...explained(payload), run_id },
+      value: { ...findings, ...explained(payload, measure.key), run_id },
       audit: {
         ...viewLogic(payload.view_spec),
         publication_version,
@@ -271,10 +259,15 @@ export class AttributionService {
   }
 
   /** The measure to explain and every one that could be; a card of several has to be told which. */
-  private measured(base: KernelRunRecord, reference?: KernelRunRecord, asked?: string) {
+  private measured(base: CrystalBoxPayload, reference?: CrystalBoxPayload, asked?: string) {
     const all = measuresOf(base);
-    const opposite = reference && new Set(measuresOf(reference).map((c) => c.key));
-    const measures = opposite ? all.filter((c) => opposite.has(c.key)) : all;
+    const opposite = reference && new Map(measuresOf(reference).map((c) => [c.key, c]));
+    const measures = opposite
+      ? all.filter((c) => {
+          const peer = opposite.get(c.key);
+          return peer && sameValueUnit(c.value_unit, peer.value_unit);
+        })
+      : all;
     if (!measures.length)
       refuse(
         all.length ? "对比两侧没有同名的数值指标列，无法归因" : "这张卡片没有数值指标列，无法归因",

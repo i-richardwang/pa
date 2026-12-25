@@ -257,3 +257,23 @@ test("分组名受保护的行计入受保护的数值，不当作新增或消�
   assert.equal(result.suppressed_delta_count, 1);
   assert.deepEqual(counts(result), [undefined, undefined, undefined, undefined]);
 });
+
+test("单位不同或只有一侧声明时拒绝相减，同一单位的显示倍率不改变差值", () => {
+  const current = card([["A", 30000]]);
+  const reference = card([["A", 3]]);
+  const amount = current.columns[1]!;
+  amount.value_unit = { symbol: "元", scale: "万" };
+  for (const unit of [undefined, { symbol: "人" }, "percent"] as const) {
+    reference.columns[1]!.value_unit = unit;
+    const result = align(current, reference);
+    assert.equal(result.comparable, false);
+    assert.match(result.note!, /单位/);
+    assert.deepEqual(result.deltas, []);
+    assert.equal(result.measure_pairs.length, 1);
+  }
+  reference.columns[1]!.value_unit = { symbol: "元" };
+  const result = align(current, reference);
+  assert.equal(result.deltas[0]?.diff, 29997);
+  assert.deepEqual(result.deltas[0]?.value_unit, amount.value_unit);
+  assert.deepEqual(QueryComparisonSchema.parse(result), result);
+});

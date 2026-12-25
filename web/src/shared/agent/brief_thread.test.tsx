@@ -151,6 +151,25 @@ describe("回答中的卡片", () => {
     expect(slices).toEqual(["按组织 · 2026年11月", "按职级 · 环比 · 2026年11月", "2026年11月"]);
   });
 
+  test("同名卡片的筛选直接可见，标题与结果之间只显示一次观察时点", async () => {
+    const channels = ["校招", "社招"];
+    const cards = channels.map((value, index) => {
+      const card = cardOf(`run_${index}`, { title: "入职人数" });
+      const filter = { column: "hire_channel", op: "eq", value } as const;
+      card.view_spec.filters = [filter];
+      card.view_spec.description = "默认包含所有招聘渠道";
+      card.run_facts.view_filters = [{ filter, title: "招聘渠道" }];
+      return card;
+    });
+    const { exhibit } = await openThread([asked(1, "对比校招和社招入职人数"), answered(2, cards)]);
+    for (const [index, value] of channels.entries()) {
+      const card = exhibit(`run_${index}`);
+      expect(card.querySelector('[aria-label="生效条件"]')?.textContent).toBe(`招聘渠道：${value}`);
+      expect(card.textContent?.split("2026年11月")).toHaveLength(2);
+      expect(card.querySelector('[aria-label="查询控件"]')).toBeNull();
+    }
+  });
+
   test("分组说明不提表格里省去的编码列", async () => {
     const coded = cardOf("run_a", {
       rows: [{ org_code: { value: "rd" }, org: { value: "研发" }, headcount: { value: 1200 } }],
@@ -590,7 +609,7 @@ describe("提案", () => {
     expect(view.getByText("official_headcount")).toBeTruthy();
     const checks = rowsOf(view.getByRole("region", { name: "核对基准" }));
     expect(checks).toEqual([
-      "在职人数1,200外部核对，精确到个位2026年11月 · Org A · 全部组织",
+      "在职人数1,200外部核对，精确值2026年11月 · Org A · 全部组织",
       "在职人数2,000回归快照2026年11月 · 全部组织",
     ]);
     expect(view.getByRole("button", { name: "发布" })).toBeTruthy();

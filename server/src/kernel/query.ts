@@ -36,7 +36,6 @@ import {
   querySliceInput,
 } from "./inputs.ts";
 import { versionChanges } from "./metric_reading.ts";
-import type { PublicationManager } from "./publication_manager.ts";
 import type { RequestContext } from "./request_context.ts";
 import { newViewId, prepareView } from "./views.ts";
 
@@ -132,26 +131,19 @@ function keepImplicitArguments(source: ComposedView, metrics: ViewSpec["metrics"
     );
     if (!previous) continue;
     const explicit = previous.ref.params;
-    for (const { name, type } of previous.unit.params) {
+    for (const { name, type, default: preset } of previous.unit.params) {
+      if (type === "dimensions" || !Object.hasOwn(ref.params, name)) continue;
+      // Null clears an override. Storing the current default would pin it on future runs.
+      const reset = ref.params[name] === null && preset != null;
       if (
-        type === "dimensions" ||
-        !Object.hasOwn(ref.params, name) ||
-        Object.hasOwn(explicit ?? {}, name)
+        reset ||
+        (!Object.hasOwn(explicit ?? {}, name) &&
+          canonical(ref.params[name]) === canonical(previous.checked.params[name]))
       )
-        continue;
-      if (canonical(ref.params[name]) === canonical(previous.checked.params[name]))
         delete ref.params[name];
     }
-    if (!explicit && !Object.keys(ref.params).length) delete ref.params;
+    if (!Object.keys(ref.params).length) delete ref.params;
   }
-}
-
-function callSet(metrics: ViewSpec["metrics"]) {
-  return canonical(
-    metrics
-      .map(({ unit_id, as, measures, params = {} }) => canonical([unit_id, as, measures, params]))
-      .sort(),
-  );
 }
 
 export interface QueryOptions {
@@ -273,28 +265,23 @@ function queryView(
     clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
   });
   if (source) keepImplicitArguments(source, frame.metrics);
-  const same = base && callSet(base.metrics) === callSet(frame.metrics);
-  const presentation = input.presentation ?? base?.presentation;
-  const title = options.title ?? (same ? base.title : undefined);
   const view = frameToViewSpec(frame, {
-    id: same ? base.id : newViewId(),
-    title: title ?? unit?.title ?? frame.metrics[0]!.unit_id,
-    domain: same ? base.domain : undefined,
-    description: same ? base.description : undefined,
-    presentation,
-    space: base?.space,
+    id: newViewId(),
+    title: options.title ?? unit?.title ?? frame.metrics[0]!.unit_id,
+    presentation: input.presentation ?? base?.presentation,
   });
   const inherit = source && {
-    source: source.view_spec,
-    sort: input.sort === undefined ? source.reading : undefined,
-    focus: input.presentation === undefined ? source.reading : undefined,
+    source,
+    origin: ctx.sourceView?.view,
+    sort: input.sort === undefined,
+    focus: input.presentation === undefined,
   };
-  return { view, parsed, inherit, named: title !== undefined };
+  return { view, parsed, inherit, title: options.title };
 }
 
 function composeQueryView(
   ctx: RequestContext,
-  { view, parsed, inherit, named }: ReturnType<typeof queryView>,
+  { view, parsed, inherit, title }: ReturnType<typeof queryView>,
 ) {
   const clock =
     parsed.kind === "clock"
@@ -306,18 +293,19 @@ function composeQueryView(
           ctx.pkg.manifest,
         );
   const composed = prepareView(ctx, view, clock, { inherit });
-  if (!named && composed.parts.length > 1) {
-    const title = metricTitle(
+  if (!title && composed.view_spec.id === view.id && composed.parts.length > 1)
+    title = metricTitle(
       composed.parts.map(({ unit }) => unit.title),
       composed,
     );
+  if (title) {
     composed.view_spec.title = title;
     composed.unit.title = title;
   }
   return composed;
 }
 
-function prepareQueryView(
+export function prepareQueryView(
   ctx: RequestContext,
   input: Query,
   base?: ComposedView,
@@ -391,7 +379,6 @@ type EvaluatedQuery =
 
 /** What one caller's query runs on; every member acts for that caller. */
 export interface QueryRuntime {
-  orgDirectory: () => ReturnType<PublicationManager["getOrgDirectory"]>;
   /** The context and base view the query starts from, on pinned or latest logic and data. */
   resolve: (latest: boolean) => Promise<{ ctx: RequestContext; view?: ComposedView }>;
   /** Told the view the caller asked for, before anything decides whether it may run. */
@@ -416,18 +403,12 @@ async function ran(
 export async function comparePeriod(
   runtime: Pick<QueryRuntime, "execute">,
   ctx: RequestContext,
+  source: ComposedView,
   payload: CrystalBoxPayload,
   kind: "yoy" | "mom",
 ) {
-  const reference = await ran(
-    runtime,
-    ctx,
-    prepareView(
-      ctx,
-      { ...payload.view_spec, space: "personal", limit: undefined },
-      shiftComparisonClock(payload.meta.clock_points, kind, payload.clock),
-    ),
-  );
+  const clock = shiftComparisonClock(payload.meta.clock_points, kind, payload.clock);
+  const reference = await ran(runtime, ctx, prepareQueryView(ctx, { clock, limit: null }, source));
   return {
     reference,
     comparison: compareView(payload, reference, kind),
@@ -504,7 +485,7 @@ export async function evaluateQuery(
   fromSaved: boolean,
   options?: QueryOptions,
 ): Promise<EvaluatedQuery> {
-  const { orgDirectory, resolve } = runtime;
+  const { resolve } = runtime;
   const kind = input.compare_to;
   if (kind === "latest" && !fromSaved) invalid("latest 对比须从已存视图发起");
   if (kind === "latest") {
@@ -516,7 +497,7 @@ export async function evaluateQuery(
   const payload = await ran(runtime, ctx, target);
   if (!kind) return { ok: true, payload };
   if (kind === "yoy" || kind === "mom")
-    return { ok: true, payload, ...(await comparePeriod(runtime, ctx, payload, kind)) };
+    return { ok: true, payload, ...(await comparePeriod(runtime, ctx, target, payload, kind)) };
   let reference: CrystalBoxPayload;
   const base = target.view_spec;
   if (kind === "baseline") {
@@ -531,7 +512,7 @@ export async function evaluateQuery(
     kind === "baseline"
       ? compareView(payload, reference, kind)
       : typeof kind === "object"
-        ? await compareRuns(payload, reference, orgDirectory, "peer", kind)
-        : await compareRuns(payload, reference, orgDirectory, "run");
+        ? compareRuns(payload, reference, "peer", kind)
+        : compareRuns(payload, reference, "run");
   return { ok: true, payload, reference, comparison };
 }

@@ -4,7 +4,7 @@ import { YAML } from "bun";
 import { defineCatalog } from "../src/engine/catalog.ts";
 import type { CheckedGraph } from "../src/engine/check_context.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
-import type { AnalysisUnit } from "../src/engine/ir.ts";
+import { bindLegacyUnit, parseLegacyUnits, type AnalysisUnit } from "../src/engine/ir.ts";
 import { UnitRegistry, type ValidationContext } from "../src/engine/lifecycle.ts";
 import { extractPolicy, parsePolicy, policyMeet } from "../src/engine/policy.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
@@ -13,9 +13,11 @@ import { KernelError } from "../src/protocol/types.ts";
 const DEMO = join(import.meta.dirname, "../../../demo");
 const read = (path: string): unknown => YAML.parse(readFileSync(join(DEMO, path), "utf8"));
 
+const catalog = defineCatalog(read("catalog.yml"));
+const legacyUnits = parseLegacyUnits(read("legacy_units.yml"));
 const units = readdirSync(join(DEMO, "units"))
   .toSorted()
-  .map((file) => compileHybridUnit(read(join("units", file))));
+  .map((file) => bindLegacyUnit(compileHybridUnit(read(join("units", file))), legacyUnits));
 
 /** The demo's official metrics, each registered once the ones it calls are. */
 function registered(): UnitRegistry {
@@ -30,7 +32,6 @@ function registered(): UnitRegistry {
   return registry;
 }
 
-const catalog = defineCatalog(read("catalog.yml"));
 const policy = policyMeet(extractPolicy(catalog), parsePolicy(read("policy.yml")));
 
 /** The demo package as a viewer who may read everything checks it. */

@@ -26,6 +26,7 @@ import { derivedDiff } from "./diff.ts";
 import { expandCalls, reachableNodes, resolveParams } from "./linker.ts";
 import { censorScopes, censorSubjects } from "./run_facts.ts";
 import { buildViewDefinition, type ViewMetricPart } from "./definition.ts";
+import { frameOfView } from "./frame.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { observesOutcome, originsOf } from "./population.ts";
@@ -55,7 +56,7 @@ interface ComposeInput extends Partial<Pick<CheckInput, "viewer" | "policy" | "m
   registry: UnitResolver;
   catalog: Catalog;
   /** What came from an earlier composition, rather than a fresh choice by the caller. */
-  inherit?: { source: ViewSpec; sort?: Definition; focus?: Definition };
+  inherit?: { source: ComposedView; origin?: ComposedView; sort: boolean; focus: boolean };
 }
 export interface ComposedView {
   unit: AnalysisUnit;
@@ -346,10 +347,10 @@ function resolveReferences(
       : !previous && !current && columns.includes(key);
   };
   const focus = view.presentation?.measure;
-  if (focus && inherit?.focus && !retained(inherit.focus, focus))
+  if (focus && inherit?.focus && !retained(inherit.source.reading, focus))
     view.presentation = { default_view: "table" };
 
-  const original = inherit?.sort;
+  const original = inherit?.sort && inherit.source.reading;
   const removed: string[] = [];
   const order = view.sort?.filter(({ column }) => {
     if (original && !retained(original, column)) {
@@ -367,7 +368,7 @@ function resolveReferences(
   // Omitting sort inherits it. Clearing it on a ranked view cannot silently select the first column.
   if (
     view.limit !== undefined &&
-    (removed.length || (inherit?.source.limit !== undefined && !order?.length))
+    (removed.length || (inherit?.source.view_spec.limit !== undefined && !order?.length))
   ) {
     delete view.sort;
     return { limit: view.limit, removed };
@@ -376,6 +377,44 @@ function resolveReferences(
   else if (view.limit !== undefined)
     view.sort = [{ column: lead ?? columns[0]!, direction: lead ? "desc" : "asc" }];
   else delete view.sort;
+}
+
+/** Compare what the calls actually bound. Moving columns or reordering a selection is immaterial. */
+function frameKey({ view_spec, parts }: Pick<ComposedView, "view_spec" | "parts">) {
+  const { metrics: _, org_scope, filters, ...conditions } = frameOfView(view_spec);
+  const metrics = parts
+    .map(({ ref, checked }) => canonical({ ...ref, params: checked.params }))
+    .sort();
+  const selection = (values: string[] = []) => [...new Set(values)].sort();
+  const scope = selection(
+    org_scope?.map(({ organizations, department_ids }) =>
+      canonical([selection(organizations), selection(department_ids)]),
+    ),
+  );
+  const predicates = selection(
+    filters?.map((f) =>
+      canonical("values" in f ? { ...f, values: selection(f.values.map((v) => canonical(v))) } : f),
+    ),
+  );
+  return canonical({ ...conditions, metrics, scope, predicates });
+}
+
+/** Both sides have resolved versions, grouping, clock pins and references before a name can carry. */
+function inheritIdentity(
+  view: ViewSpec,
+  parts: ViewMetricPart[],
+  { source, origin }: NonNullable<ComposeInput["inherit"]>,
+) {
+  const key = frameKey({ view_spec: view, parts });
+  const named = [origin, source].find(
+    (candidate) => candidate && frameKey(candidate) === key,
+  )?.view_spec;
+  if (!named) return;
+  view.id = named.id;
+  view.title = named.title;
+  if (named.domain !== undefined) view.domain = named.domain;
+  if (named.description !== undefined) view.description = named.description;
+  if (canonical({ ...view, space: named.space }) === canonical(named)) view.space = named.space;
 }
 
 export function composeView(input: ComposeInput): ComposedView {
@@ -411,9 +450,13 @@ export function composeView(input: ComposeInput): ComposedView {
   // the grouping, but the metric version determines the keys and their order on every replay.
   const selectable = refs.some(({ unit }) => unit.params.some((p) => p.type === "dimensions"));
   const fixed = selectable ? undefined : view.group_by;
-  let groups = selectable ? view.group_by : undefined;
+  // A dimensions argument is a choice of extra axes. A metric can also keep fixed axes
+  // in its output. Align those rows, without feeding their keys back into another call
+  // (for instance a denominator computed over the whole set of categories).
+  let requested = selectable ? view.group_by : undefined;
+  let groups: string[] | undefined;
   const calls = refs.map(({ unit, ref }) => {
-    const { values, dimension } = metricParams(unit, ref, groups);
+    const { values, dimension } = metricParams(unit, ref, requested);
     const check = typeCheck({ ...context, unit, params: values });
     if (!check.ok) throw new KernelError(check.diagnostics);
     const checked = check.checked;
@@ -425,10 +468,12 @@ export function composeView(input: ComposeInput): ComposedView {
       keys.every((k) => own(type.columns, k)?.role === "dimension") &&
       (dimensions.every((k) => keys.includes(k)) ||
         (!whole && type.unique_keys.some((key) => key.every((k) => keys.includes(k)))));
-    const group_by = groups ?? (dimension ? (own(values, dimension.name) as string[]) : dimensions);
-    const keys = whole && dimension ? dimensions : group_by;
+    const group_by =
+      requested ?? (dimension ? (own(values, dimension.name) as string[]) : dimensions);
+    const keys = groups ?? (dimension && (whole || !compatible(group_by)) ? dimensions : group_by);
     if (
       !compatible(keys) ||
+      (!whole && group_by.some((key) => !keys.includes(key))) ||
       (fixed && (fixed.length !== keys.length || fixed.some((k) => !keys.includes(k))))
     )
       reject(
@@ -458,7 +503,8 @@ export function composeView(input: ComposeInput): ComposedView {
         reject("COLUMN_CONFLICT", `输出指标列「${key}」重名`, "请用 as 为每个指标设置不同的列名");
       shown.add(key);
     }
-    groups = keys;
+    requested ??= group_by;
+    groups ??= keys;
     const part = { id: measures[0]?.key ?? unit.id, ref, unit, checked, measures };
     return { part, values, group_by, keys };
   });
@@ -563,8 +609,7 @@ export function composeView(input: ComposeInput): ComposedView {
     columns,
     primary_measure ?? measures[0],
   );
-  // A caller can spell out structural defaults and still be reading the exact published view.
-  if (input.inherit && canonical(view) !== canonical(input.inherit.source)) view.space = "personal";
+  if (input.inherit) inheritIdentity(view, parts, input.inherit);
   if (view.sort) {
     nodes.push({
       id: "sorted",

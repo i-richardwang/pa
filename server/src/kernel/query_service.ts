@@ -53,7 +53,7 @@ import {
 } from "./audit_request.ts";
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
-import { crystalCsv, csvFilename } from "./card_actions.ts";
+import { crystalCsv, exportFilename } from "./card_actions.ts";
 import { composedRun, projectCard } from "./card_projection.ts";
 import {
   admitMetric,
@@ -224,7 +224,7 @@ export class QueryExecutionService {
     const { hostContext, ...queryOptions } = options ?? {};
     const ctx = await this.contexts.live(principal);
     const described = (payload: CrystalBoxPayload) =>
-      hostContext ? { context: this.hostContext(principal, ctx, payload) } : {};
+      hostContext ? { context: this.hostContext(ctx, payload) } : {};
     const preset = from ? ctx.pkg.views.find((v) => v.id === from) : undefined;
     const official = preset && visibleView(ctx, preset);
     if (preset && !official) throw kernelErrors.notFound("视图不存在或不可见");
@@ -267,15 +267,22 @@ export class QueryExecutionService {
       if (prior) {
         const allowHistorical = !!queryOptions.rerun && !latest;
         const runCtx = await this.cards.contextOf(principal, prior, ctx.pkg, { allowHistorical });
+        const origin = prior.governance.source_view_id;
+        if (origin) {
+          const view = this.views.sourceView(principal, runCtx, origin);
+          if (view) runCtx.sourceView = { id: origin, view };
+        }
         return { ctx: runCtx, view: admitted ?? composedRun(runCtx, prior) };
       }
-      return { ctx, view: official };
+      return {
+        ctx: official ? { ...ctx, sourceView: { id: official.view_spec.id, view: official } } : ctx,
+        view: official,
+      };
     };
     // Held to the directory once the asked view is on record, so a refusal is audited as asked.
     const authoring = () => {
-      this.authored(principal, ctx, input.org_scope);
-      if (typeof input.compare_to === "object")
-        this.authored(principal, ctx, input.compare_to?.org_scope);
+      this.authored(ctx, input.org_scope);
+      if (typeof input.compare_to === "object") this.authored(ctx, input.compare_to?.org_scope);
     };
     const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
@@ -296,10 +303,9 @@ export class QueryExecutionService {
    * An organization scope a caller writes names only what their directory shows. Replays never
    * come here: a saved scope the viewer cannot see admits no rows instead of failing.
    */
-  private authored(principal: Principal, ctx: RequestContext, scope: ViewSpec["org_scope"] | null) {
+  private authored(ctx: RequestContext, scope: ViewSpec["org_scope"] | null) {
     if (!scope) return;
-    const sources = new Set(visibleSources(ctx).map((s) => s.id));
-    const directory = ctx.pkg.orgDirectory.visibleDirectory(principal, sources);
+    const directory = ctx.orgDirectory();
     try {
       for (const clause of scope) validateOrgSelection(clause, directory);
     } catch (error) {
@@ -310,18 +316,11 @@ export class QueryExecutionService {
     }
   }
 
-  private hostContext(
-    principal: Principal,
-    ctx: RequestContext,
-    payload: CrystalBoxPayload,
-  ): CardHostContext {
+  private hostContext(ctx: RequestContext, payload: CrystalBoxPayload): CardHostContext {
     const sources = visibleSources(ctx);
     return {
       ...cardContext(payload, sources),
-      org_directory: ctx.pkg.orgDirectory.visibleDirectory(
-        principal,
-        new Set(sources.map((s) => s.id)),
-      ),
+      org_directory: ctx.orgDirectory(),
       available_metrics: [...visibleCertified(ctx), ...visiblePersonal(ctx)].map(
         ({ option }) => option,
       ),
@@ -348,7 +347,6 @@ export class QueryExecutionService {
     const requests = new Map<string, AuditedView>();
     let refused: CardAudit;
     const runtime: QueryRuntime = {
-      orgDirectory: () => this.publications.getOrgDirectory(principal),
       resolve,
       asked: (ctx, view) => {
         this.audit.probing(envelope, { kind: "view", view: askedRequest(ctx, view) });
@@ -425,7 +423,13 @@ export class QueryExecutionService {
           ctx.historical,
           ctx.viewerFor(view),
           ctx.artifactId ?? null,
+          // A saved copy can have the same view id and wording as its source. Edits must
+          // still restore from the one the caller opened.
+          ...(ctx.sourceView ? [ctx.sourceView.id] : []),
           checked.params,
+          // Archived definitions can gain a confirmed reading without changing their pinned
+          // formula. Materialized columns carry that reading and must agree on a cache hit.
+          checked.output_columns.map(({ value_unit }) => value_unit ?? null),
           checked.suppression,
           recipeOf(ctx, view) ?? null,
           { ...view, id: isSyntheticViewId(view.id) ? null : view.id },
@@ -546,6 +550,7 @@ export class QueryExecutionService {
       governance: {
         logic_digest,
         ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
+        ...(ctx.sourceView && { source_view_id: ctx.sourceView.id }),
         suppression: result.checked.suppression,
       },
       expires_at,
@@ -757,7 +762,7 @@ export class QueryExecutionService {
         return {
           value: {
             run_id,
-            filename: csvFilename(payload.title, run_id),
+            filename: exportFilename(payload, run_id),
             mime_type: CSV_MIME_TYPE,
             content: crystalCsv(payload),
             row_count: payload.rows.length,
@@ -784,7 +789,7 @@ export class QueryExecutionService {
         return {
           value: {
             payload,
-            filename: csvFilename(payload.title, cardId),
+            filename: exportFilename(payload, cardId),
             columns: projectResultTable(payload).columns.map((column) => ({
               ...column,
               title: escapeCsvFormula(column.title),
@@ -855,6 +860,7 @@ export class QueryExecutionService {
           },
         },
         ctx,
+        composed,
         executed.value.payload,
         compareTo,
       );

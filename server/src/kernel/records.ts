@@ -16,6 +16,8 @@ import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 export interface RunGovernanceSnapshot {
   /** The shared view of another owner whose private units the run read. */
   artifact_id?: string;
+  /** Identifies the named view for restoring its wording after edits. Confers no access. */
+  source_view_id?: string;
   logic_digest: string;
   /** `CheckedGraph.suppression` at execution. */
   suppression: SuppressionContract;
@@ -77,7 +79,10 @@ export interface AttributionMember {
   run_id: string;
 }
 /** What an attribution found; the card it explains names it when it is read. */
-export type AttributionFindings = Omit<AttributionPayload, "run_id" | "title" | "trust_badge">;
+export type AttributionFindings = Omit<
+  AttributionPayload,
+  "run_id" | "title" | "trust_badge" | "scope" | "current_label" | "reference_label"
+>;
 export interface AttributionRecord {
   findings: AttributionFindings;
   members: AttributionMember[];

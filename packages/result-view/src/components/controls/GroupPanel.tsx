@@ -14,8 +14,12 @@ export const groupSummary = ({ payload, host }: ControlProps) =>
 
 export function GroupPanel({ payload, host, edit, close }: PanelProps) {
   const current = useMemo(() => activeGroupBy(payload), [payload]);
+  const fixed = payload.columns.filter((c) => c.role === "dimension" && !current.includes(c.key));
   const [draft, setDraft] = useState<string[] | null>(null);
-  const options = (host.dimensions ?? []).filter((d) => d.groupable);
+  const options = (host.dimensions ?? []).filter(
+    (d) => d.groupable && !fixed.some((c) => c.key === d.key),
+  );
+  const clearLabel = fixed.length ? "不追加分组" : "整体（不分组）";
   const commit = (group_by: string[]) => {
     close();
     edit({ group_by });
@@ -25,9 +29,13 @@ export function GroupPanel({ payload, host, edit, close }: PanelProps) {
   const order = draft ?? (current.length > 1 ? current : []);
   return (
     <>
-      <p className="px-2 pb-1.5 text-2xs text-secondary">点名称切换，点右侧 + 交叉分组</p>
+      <p className="px-2 pb-1.5 text-2xs text-secondary">
+        {fixed.length
+          ? `保留${fixed.map((c) => c.title).join("、")}，可追加分组`
+          : "点名称切换，点右侧 + 交叉分组"}
+      </p>
       <button type="button" className={menuItem} onClick={() => commit([])}>
-        整体（不分组）
+        {clearLabel}
         {current.length === 0 && !stacking && <Check className="size-3.5 text-blue-base" />}
       </button>
       <div className="mt-1 pa-fade-y max-h-56 space-y-0.5 overflow-y-auto border-trans-10 border-t pt-1">
@@ -60,7 +68,7 @@ export function GroupPanel({ payload, host, edit, close }: PanelProps) {
         })}
       </div>
       {draft && (
-        <PopupFooter note={draft.length ? `已选 ${draft.length} 个维度` : "整体"}>
+        <PopupFooter note={draft.length ? `已选 ${draft.length} 个维度` : clearLabel}>
           <button type="button" className={quietButton} onClick={() => setDraft(null)}>
             取消
           </button>

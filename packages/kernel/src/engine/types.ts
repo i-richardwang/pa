@@ -1,4 +1,4 @@
-import type { TimeUnit } from "../protocol/schema_primitives.ts";
+import type { TimeUnit, ValueUnit } from "../protocol/schema_primitives.ts";
 import type { ExecutionMeta, QuantityKind, ScalarType, TimeGrain } from "../protocol/types.ts";
 import type { Expr, PhysicalScalarType } from "./ir.ts";
 
@@ -75,6 +75,7 @@ export interface ColumnType {
   physical_type?: PhysicalScalarType;
   title: string;
   quantity?: QuantityKind;
+  value_unit?: ValueUnit;
   /** Declared logical category order for string dimensions (propagated to charts and sorting). */
   ordered_values?: string[];
   /** `subject`: the key identifies the relation's own rows rather than a referenced entity. */

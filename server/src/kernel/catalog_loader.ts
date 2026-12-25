@@ -3,9 +3,11 @@ import { basename, extname, join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
+  bindLegacyUnit,
   type Catalog,
   checkDefinition,
   type ClockSpec,
+  compareUnitVersions,
   compileHybridUnit,
   compileInvariants,
   composeView,
@@ -14,11 +16,14 @@ import {
   type GovernancePolicy,
   isRecord,
   type KernelDiagnostic,
+  type LegacyUnits,
+  parseLegacyUnits,
   KernelError,
   type Publication,
   type PublicationManifest,
   parseManifestFiles,
   parsePolicy,
+  publicationUnitIssues,
   policyMeet,
   typeCheck,
   UnitRegistry,
@@ -100,6 +105,7 @@ async function findDocument(dir: string, stem: string): Promise<string | undefin
 interface PackageFiles {
   catalog: string | undefined;
   policy: string | undefined;
+  legacyUnits: string | undefined;
   /** Unit documents under `units/`, sorted by file name. */
   units: string[];
   views: string[];
@@ -111,6 +117,7 @@ export async function packageFiles(dir: string): Promise<PackageFiles> {
   return {
     catalog: await findDocument(dir, "catalog"),
     policy: await findDocument(dir, "policy"),
+    legacyUnits: await findDocument(dir, "legacy_units"),
     views: await listDocumentFiles(dir, "views"),
     units: await listDocumentFiles(dir, "units"),
     fixtures: await listDocumentFiles(dir, "fixtures"),
@@ -171,6 +178,7 @@ export async function publicationCacheKey(
         manifest,
         files.catalog,
         files.policy,
+        files.legacyUnits,
         await resolveOptional(publicationDir, "package"),
         await resolveOptional(dir, "units"),
         await resolveOptional(dir, "views"),
@@ -200,7 +208,7 @@ export function packageChecker(policy: GovernancePolicy): ViewerContext {
 }
 
 /** Compiles one package unit document; a package may only bundle certified units. */
-export function compilePackageUnit(document: unknown): AnalysisUnit {
+export function compilePackageUnit(document: unknown, legacyUnits: LegacyUnits = {}): AnalysisUnit {
   const unit = compileHybridUnit(document);
   if (unit.status !== "certified" || unit.space !== "certified")
     throw new KernelError([
@@ -211,7 +219,7 @@ export function compilePackageUnit(document: unknown): AnalysisUnit {
         "将 status 与 space 设为 certified",
       ),
     ]);
-  return unit;
+  return bindLegacyUnit(unit, legacyUnits);
 }
 
 /** The standalone policy met with the catalog's inline policy; without one, the inline policy. */
@@ -304,26 +312,45 @@ interface UnitRejection {
 
 /**
  * Type-checks and registers units callees first, each on its own definition and with
- * `everyAssertion` at the clock and params of each of its tests too. A unit whose callee is missing
- * or rejected is rejected as well.
+ * `validateRelease` at every test binding, with explicit units required on the latest definitions.
+ * A unit whose callee is missing or rejected is rejected as well.
  */
 export function checkUnitsInOrder(
   units: AnalysisUnit[],
   catalog: Catalog,
   policy: GovernancePolicy,
   manifest: Publication,
-  everyAssertion = false,
-): { registry: UnitRegistry; registered: AnalysisUnit[]; rejected: UnitRejection[] } {
+  {
+    validateRelease = false,
+    legacyUnits,
+  }: { validateRelease?: boolean; legacyUnits?: LegacyUnits } = {},
+) {
   const registry = new UnitRegistry();
   const viewer = packageChecker(policy);
   const pending = [...units];
+  const latest = new Map(units.toSorted(compareUnitVersions).map((u) => [u.id, u]));
+  const keys = new Set(units.map((unit) => `${unit.id}@${unit.version}`));
+  const legacyIssues = Object.keys(legacyUnits ?? {})
+    .filter((key) => !keys.has(key))
+    .map((key) =>
+      diagnostic(
+        "REFERENCE_UNKNOWN",
+        "",
+        `历史单位引用了不存在的指标版本「${key}」`,
+        "请核对 legacy_units 的指标 ID 和版本",
+      ),
+    );
   const registered: AnalysisUnit[] = [];
   const rejected: UnitRejection[] = [];
   const check = (unit: AnalysisUnit): KernelDiagnostic[] => {
     const context = { unit, catalog, policy, registry, viewer, manifest };
     const standing = checkDefinition(context);
     if (!standing.ok) return standing.diagnostics;
-    const tests = everyAssertion ? [...(unit.assertions ?? []), ...(unit.invariants ?? [])] : [];
+    if (validateRelease && latest.get(unit.id) === unit) {
+      const issues = publicationUnitIssues(standing.checked);
+      if (issues.length) return issues;
+    }
+    const tests = validateRelease ? [...(unit.assertions ?? []), ...(unit.invariants ?? [])] : [];
     for (const { clock, params } of tests) {
       const result = typeCheck({ ...context, clock, params });
       if (!result.ok) return result.diagnostics;
@@ -361,7 +388,7 @@ export function checkUnitsInOrder(
       if (diagnostics.length) rejected.push({ unit, diagnostics });
     }
   }
-  return { registry, registered, rejected };
+  return { registry, registered, rejected, latest, legacyIssues };
 }
 
 /** Loads a kernel semantic package against the publication `dataDir/current` points to. */
@@ -444,8 +471,44 @@ export async function loadPublication(
   );
   if (issues.length) throw new Error(issues.map((i) => `${i.scope}：${i.message}`).join("；"));
   const refused: KernelDiagnostic[] = [];
-  const units = await compiled(files.units, compilePackageUnit, refused);
-  const { registry, registered, rejected } = checkUnitsInOrder(units, catalog, policy, manifest);
+  const legacyUnits = files.legacyUnits
+    ? parseLegacyUnits(await readDocument(files.legacyUnits))
+    : undefined;
+  const authored = await compiled(
+    files.units,
+    (document) => compilePackageUnit(document, legacyUnits),
+    refused,
+  );
+  // Only an immutable, wholly pre-unit bundle used the old implicit percentage convention.
+  // Do not consult a moving package or infer defaults for a new metric in a mixed bundle.
+  const historical =
+    dir !== packageDir &&
+    !legacyUnits &&
+    Object.values(catalog.sources).every((source) =>
+      Object.values(source.columns).every((column) => !column.value_unit),
+    ) &&
+    !authored.some((unit) =>
+      unit.nodes.some((step) => {
+        const columns =
+          step.op === "derive"
+            ? step.columns
+            : step.op === "aggregate" || step.op === "survey_summarize"
+              ? step.measures
+              : step.op === "window"
+                ? step.functions
+                : {};
+        return Object.values(columns).some((column) => column.value_unit);
+      }),
+    );
+  const units = historical ? authored.map((unit) => bindLegacyUnit(unit, {}, true)) : authored;
+  const { registry, registered, rejected, legacyIssues } = checkUnitsInOrder(
+    units,
+    catalog,
+    policy,
+    manifest,
+    { legacyUnits },
+  );
+  refused.push(...legacyIssues);
   for (const { unit, diagnostics } of rejected)
     refused.push(...about(`指标「${unit.id}」`, diagnostics));
   const views = await compiled(files.views, compilePackageView, refused);

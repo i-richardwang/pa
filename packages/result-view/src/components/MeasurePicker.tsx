@@ -1,5 +1,8 @@
+import { measureTitle, type OutputColumn } from "@pa/kernel/protocol";
 import { ChevronDown } from "lucide-react";
 import { CardMenu } from "./CardMenu.tsx";
+
+type Option = Pick<OutputColumn, "key" | "title" | "value_unit" | "quantity">;
 
 /** The measure being read, and the way to another one of the same result. */
 export function MeasurePicker({
@@ -7,25 +10,26 @@ export function MeasurePicker({
   active,
   onChange,
 }: {
-  options: readonly { key: string; title: string }[];
-  active: { key: string; title: string };
+  options: readonly Option[];
+  active: Option;
   onChange: (key: string) => void;
 }) {
+  const title = measureTitle(active);
   return (
     <CardMenu
-      label={`切换指标，当前为${active.title}`}
+      label={`切换指标，当前为${title}`}
       className="-ml-1.5 inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 text-primary text-xs hover:bg-trans-5 aria-expanded:bg-trans-5 pa-focus"
       trigger={
         <>
-          <span className="truncate font-book">{active.title}</span>
+          <span className="truncate font-book">{title}</span>
           <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
         </>
       }
-      entries={options.map(({ key, title }) => ({
-        key,
-        label: title,
-        checked: key === active.key,
-        onSelect: () => onChange(key),
+      entries={options.map((option) => ({
+        key: option.key,
+        label: measureTitle(option),
+        checked: option.key === active.key,
+        onSelect: () => onChange(option.key),
       }))}
     />
   );

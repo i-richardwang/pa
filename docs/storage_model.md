@@ -8,8 +8,8 @@
 | --- | --- |
 | `user_authorization`、`business_term` | 账号角色、组织、敏感域、实名下钻授权与业务术语。部门授权只记部门编号 |
 | `kernel_unit` | 指标定义与版本，血缘只记父版本。个人指标归档写入 `archived_at`，保留历史引用 |
-| `kernel_certification` | 官方版本的认证依据：逻辑摘要、发布人、数据发布与发布人当时可见的组织范围。`evidence_json` 逐项保存 `attested` 与 `snapshot`，每项写明时点、全部参数、行、列与组织范围，前者另记 `expect` 与 `decimals`，后者记算出的 `value`。仅管理员可读，且其组织范围须覆盖发布人当时的范围。随语义包发布的指标由包验证，没有记录；没有留下记录的控制台版本如实标明 |
-| `kernel_run` | 不可变的运行值：视图、查看者快照、聚合结果与治理证据，四者必填。`values_json` 只保存算出的列、行、执行信息与 `run_facts`，标题、信任状态、口径与差异在读取时按当前账号重新给出。查看者快照中的敏感域只记这次运行实际读取的部分。`format_version` 记载载荷格式。同一用户的同一内容键只存一行，重复运行直接复用。内容键涵盖视图的 `org_scope`、未登记的配方全文与载荷格式。未登记的配方存于 `recipe_json`，不进 `kernel_unit`，保存视图时才登记为个人指标 |
+| `kernel_certification` | 官方版本的认证依据：逻辑摘要、发布人、数据发布与发布人当时可见的组织范围。`evidence_json` 逐项保存 `attested` 与 `snapshot`，每项写明时点、全部参数、行、列与组织范围，前者另记基本单位的 `expect` 与[核对精度](metric_architecture.md) `decimals`，后者记算出的 `value`。仅管理员可读，且其组织范围须覆盖发布人当时的范围。随语义包发布的指标由包验证，没有记录；没有留下记录的控制台版本如实标明 |
+| `kernel_run` | 不可变的运行值：视图、查看者快照、聚合结果与治理证据，四者必填。`values_json` 只保存算出的列、行、执行信息与 `run_facts`，标题、信任状态、口径与差异在读取时按当前账号重新给出。查看者快照中的敏感域只记这次运行实际读取的部分。治理记录中的 `source_view_id` 只用于从仍可访问的原视图恢复名称和说明，不授予任何访问权。`format_version` 记载载荷格式。同一用户的同一内容键只存一行，重复运行直接复用。内容键涵盖视图的 `org_scope`、未登记的配方全文与载荷格式。未登记的配方存于 `recipe_json`，不进 `kernel_unit`，保存视图时才登记为个人指标 |
 | `kernel_run_comparison` | 两次运行之间的不可变对比记录，其 ID 与运行 ID 同属卡片句柄 |
 | `kernel_attribution`、`kernel_attribution_run` | 一张卡片的不可变归因结果，ID 以 `attr_` 开头，以及它读取的全部运行。`dimension` 指明运行属于哪个维度，为空表示整个归因共用 |
 | `kernel_artifact` | 已存视图、所有者、可见性、必填的视图定义与三项版本策略。逻辑锁为 `{ mode, metrics, params, logic_digest }` |

@@ -108,6 +108,41 @@ test("算式只会重复指标名时不画，直接说明统计方式、来源�
   ]);
 });
 
+test("口径写明基本单位和显示单位，单一引用的单位收起后仍可见", async () => {
+  const unit = { symbol: "人", scale: "万" } as const;
+  const measure = { ...headcount.measures[0]!, value_unit: unit };
+  const reading = { ...headcount, measures: [measure] };
+  const single = render(<ReadingView reading={reading} title={measure.title} />);
+  expect(entries(single.container)).toContainEqual(["数值单位", ["人（显示为万人）"]]);
+  const uses = usesOf(use("staff", "headcount", reading));
+  const called = define([{ ...measure, formula: leaf({ uses }, "staff.value") }], { uses });
+  const { container } = render(<ReadingView reading={called} />);
+  expect(container.textContent!.split("人（显示为万人）")).toHaveLength(2);
+  await click(exact(container, "在职人数"));
+  expect(container.textContent).toContain("单位 人（显示为万人）");
+});
+
+test("比值口径区分人均单位与百分比，并写明分项单位", () => {
+  const numerator = "summary.rate.numerator";
+  const figures = {
+    ...attrition.figures,
+    [numerator]: { ...attrition.figures[numerator]!, value_unit: { symbol: "人" } },
+  };
+  const base = { ...attrition.measures[0]!, quantity: "rate" as const };
+  const measures = [
+    { ...base, key: "average", title: "人均费用", value_unit: { symbol: "元/人月" } },
+    { ...base, key: "percent", value_unit: "percent" as const },
+    { ...base, key: "legacy" },
+  ];
+  const { container } = render(<ReadingView reading={{ ...attrition, figures, measures }} />);
+  expect(entries(container).filter(([term]) => term === "数值单位")).toEqual([
+    ["数值单位", ["元/人月"]],
+    ["数值单位", ["%"]],
+    ["数值单位", ["%"]],
+  ]);
+  expect(container.textContent).toContain("按员工编号去重计数，单位 人");
+});
+
 test("同一批记录的分子分母只列一次来源，条件写在各自的数上；计算字段只列名称，点开才写算法", async () => {
   const { container } = render(<ReadingView reading={attrition} title="新员工流失" />);
   expect(container.querySelector("h4")?.textContent).toBe("90 天流失率");

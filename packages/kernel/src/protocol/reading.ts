@@ -8,13 +8,15 @@ import {
   TimeUnitSchema,
   TRUST_BADGE_LABEL,
   TrustBadgeSchema,
+  ValueUnitSchema,
   type CalendarGrain,
   type ParamType,
   type TimeUnit,
   type TrustBadge,
+  type ValueUnit,
 } from "./schema_primitives.ts";
 import { own, type QuantityKind, type Scalar } from "./types.ts";
-import { ViewFilterSchema, type ViewFilter } from "./view_filter.ts";
+import { scalarLabel, ViewFilterSchema, type ViewFilter } from "./view_filter.ts";
 import { versionLabel } from "./view_spec.ts";
 
 /**
@@ -182,6 +184,7 @@ export interface Figure {
   /** `title`: the name the author gave the measure; absent where a draft gives none. */
   site: Site;
   fn: MeasureOp;
+  value_unit?: ValueUnit;
   of?: Term;
   /** The second column of `corr`. */
   of_b?: Term;
@@ -197,6 +200,7 @@ const FigureSchema: z.ZodType<Figure> = z.strictObject({
   fp: FpSchema,
   site: SiteSchema,
   fn: MeasureOpSchema,
+  value_unit: ValueUnitSchema.optional(),
   of: TermSchema.optional(),
   of_b: TermSchema.optional(),
   quantile: z.number().optional(),
@@ -370,6 +374,8 @@ export interface BoundArg {
   type: ParamType;
   /** Absent while the parameter it forwards is unbound. */
   value?: unknown;
+  /** An override on the view may be removed to follow this parameter's default. */
+  has_default?: true;
   /** The parameter of the calling unit it forwards. */
   param?: string;
 }
@@ -414,6 +420,7 @@ const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
       title: z.string(),
       type: ParamTypeSchema,
       value: z.unknown().optional(),
+      has_default: z.literal(true).optional(),
       param: z.string().optional(),
     }),
   ),
@@ -426,8 +433,8 @@ const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
 export interface MeasureDef {
   key: string;
   title: string;
-  /** What kind of number it is, which says how to write it: a `rate` in percent. */
   quantity?: QuantityKind;
+  value_unit?: ValueUnit;
   formula: Term;
 }
 export interface Definition {
@@ -449,6 +456,7 @@ export const DefinitionSchema: z.ZodType<Definition> = z.strictObject({
       key: z.string(),
       title: z.string(),
       quantity: QuantityKindSchema.optional(),
+      value_unit: ValueUnitSchema.optional(),
       formula: TermSchema,
     }),
   ),
@@ -596,7 +604,7 @@ const GRAIN_LABEL: Record<CalendarGrain, string> = {
 function valueText(value: unknown): string {
   if (Array.isArray(value)) return value.map(valueText).join("、");
   if (value === null) return "空";
-  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value === "boolean") return scalarLabel(value);
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
@@ -1048,10 +1056,17 @@ export function resolveLeafLabels(
   return labels;
 }
 
+/** The same argument in a query control, a caption or a comparison. */
+export function argumentText(value: unknown): string {
+  if (value == null) return "未设置";
+  if (Array.isArray(value) && !value.length) return "整体";
+  return valueText(value);
+}
+
 /** How a metric call qualifies its title, independent of the grouping of the view. */
 export function argumentLabels(args: MetricUse["bound_args"]): string[] {
   return Object.values(args).flatMap(({ title, type, value }) =>
-    type === "dimensions" || value === undefined ? [] : [`${title} ${valueText(value)}`],
+    type === "dimensions" || value === undefined ? [] : [`${title} ${argumentText(value)}`],
   );
 }
 

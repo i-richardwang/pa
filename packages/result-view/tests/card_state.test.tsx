@@ -287,7 +287,11 @@ test("复制的表格每行一条、每格一列：格内的制表与换行换�
   );
   await choose(container, "复制表格");
   expect(written).toEqual([
-    ["组织\t在职人数\t离职率", "研发 一部 （北京）\t1,200\t4.2%", "Org B\t800\t5.0%"].join("\n"),
+    [
+      "组织\t在职人数（2026年11月 · 职级 P5）\t离职率（2026年11月 · 职级 P5）",
+      "研发 一部 （北京）\t1,200\t4.2%",
+      "Org B\t800\t5.0%",
+    ].join("\n"),
   ]);
   expect(status(container)).toBe("已复制");
 

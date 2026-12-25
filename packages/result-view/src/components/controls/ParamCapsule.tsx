@@ -1,14 +1,8 @@
-import type { ParamDef } from "@pa/kernel/protocol";
+import { argumentText, type ParamDef } from "@pa/kernel/protocol";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { type ParsedInput, paramPlaceholder, parseParamText } from "../../compiler/crystal_live.ts";
 import { useEscapeLayer } from "../../theme/dismiss.ts";
-import { chip, chipButton, conditionFrame } from "../control_kit.tsx";
-
-function displayParam(value: unknown): string {
-  if (Array.isArray(value)) return value.length ? value.join("、") : "整体";
-  if (value === undefined || value === null) return "未设置";
-  return String(value);
-}
+import { chip, chipButton, ClearCondition, conditionFrame } from "../control_kit.tsx";
 
 /** A scalar parameter edited in place: the chip turns into its own one-line form. */
 export function ParamCapsule({
@@ -16,11 +10,13 @@ export function ParamCapsule({
   value,
   disabled,
   onSubmit,
+  onReset,
 }: {
   def: ParamDef;
   value: unknown;
   disabled?: boolean;
   onSubmit?: (value: unknown) => void;
+  onReset?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -43,28 +39,47 @@ export function ParamCapsule({
     setEditing(false);
   };
   useEscapeLayer("inline", active, formRef, cancel);
-  const shown = displayParam(value);
-  if (!active)
-    return (
+  const shown = argumentText(value);
+  if (!active) {
+    const toggle = def.type === "boolean";
+    const content = (
+      <>
+        <span className="wrap-anywhere">{def.title}</span>
+        <span className="wrap-anywhere text-primary tabular-nums">{shown}</span>
+      </>
+    );
+    if (!onSubmit) return <span className={chip}>{content}</span>;
+    const button = (
       <button
         ref={chipRef}
         type="button"
-        disabled={!onSubmit || disabled}
+        {...(toggle && { role: "switch", "aria-label": def.title, "aria-checked": value === true })}
+        disabled={disabled}
         onClick={() => {
+          if (toggle) return onSubmit(value !== true);
           setDraft(Array.isArray(value) ? value.join(", ") : value == null ? "" : String(value));
           setHint(null);
           setEditing(true);
         }}
-        className={onSubmit ? `${chipButton} ${conditionFrame}` : chipButton}
+        className={onReset ? chipButton : `${chipButton} ${conditionFrame}`}
       >
-        <span>{def.title}</span> <span className="text-primary tabular-nums">{shown}</span>
+        {content}
       </button>
     );
+    return onReset ? (
+      <span className={`inline-flex max-w-full items-center rounded-md ${conditionFrame}`}>
+        {button}
+        <ClearCondition label={`恢复默认值 ${def.title}`} disabled={disabled} onClear={onReset} />
+      </span>
+    ) : (
+      button
+    );
+  }
   return (
     <form
       ref={formRef}
       data-card-layer="inline"
-      className={`${chip} h-auto min-h-7 flex-wrap bg-trans-5`}
+      className={`${chip} flex-wrap bg-trans-5`}
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
         const parsed: ParsedInput<unknown> = parseParamText(def, draft);

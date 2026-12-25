@@ -13,6 +13,7 @@ import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   base,
   button,
+  calledWith,
   click,
   deferred,
   dimensions,
@@ -67,6 +68,85 @@ test("卡片转为忙碌时打开的浮层与就地编辑就此关闭，恢复�
 
 const pickColumn = async (scope: ParentNode, title: string) => click(button(scope, title));
 
+test("布尔参数用中文显示，切换时直接提交布尔值，只读时只显示当前值", async () => {
+  const card = (value: boolean) =>
+    calledWith(pointCard, {
+      bound_args: { remote: { type: "boolean", title: "含远程办公", value } },
+    });
+  const { patches, host } = recorder();
+  const { container, rerender } = render(<CrystalBoxCard payload={card(false)} host={host} />);
+  for (const value of [false, true]) {
+    rerender(<CrystalBoxCard payload={card(value)} host={host} />);
+    const control = labelled(container, "含远程办公");
+    expect(control.getAttribute("role")).toBe("switch");
+    expect(control.getAttribute("aria-checked")).toBe(String(value));
+    expect(control.textContent).toEndWith(value ? "是" : "否");
+    await click(control);
+    expect(container.querySelector('[data-card-layer="inline"]')).toBeNull();
+  }
+  expect(patches).toEqual([
+    { measure: "headcount", params: { remote: true } },
+    { measure: "headcount", params: { remote: false } },
+  ]);
+  rerender(<CrystalBoxCard payload={card(false)} host={{ ...host, busy: true }} />);
+  expect(labelled(container, "含远程办公").hasAttribute("disabled")).toBe(true);
+  rerender(<CrystalBoxCard payload={card(true)} />);
+  const controls = labelled(container, "查询控件");
+  expect(controls.textContent).toContain("含远程办公是");
+  expect(controls.textContent).not.toMatch(/true|false/);
+  expect(controls.querySelector('[role="switch"]')).toBeNull();
+});
+
+test("同一排除条件在只读卡使用运行时标题，移除后可从筛选列表重新添加", async () => {
+  const filter: ViewFilter = { column: "job_family", op: "not_in", values: ["技术", "运营"] };
+  const payload = {
+    ...withView(pointCard, { filters: [filter] }),
+    run_facts: { ...pointCard.run_facts, view_filters: [{ filter, title: "岗位序列" }] },
+  };
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} />);
+  expect(container.querySelector("[data-filter-chip]")?.textContent).toBe(
+    "岗位序列 排除 技术、运营",
+  );
+  const { patches, host } = recorder({ dimensions });
+  rerender(<CrystalBoxCard payload={payload} host={host} />);
+  await click(labelled(container, "移除筛选 岗位序列"));
+  expect(patches).toEqual([{ filters: [] }]);
+  rerender(<CrystalBoxCard payload={pointCard} host={host} />);
+  const editor = await openPill(container, "筛选", "添加筛选");
+  await click(button(editor, "岗位序列"));
+  await click(button(editor, "排除"));
+  await click(button(editor, "技术"));
+  await click(button(editor, "运营"));
+  expect(editor.textContent).toContain("排除 2 项");
+  await submit(editor);
+  expect(patches.at(-1)).toEqual({ filters: [filter] });
+});
+
+test("切片对照只替换所选列的筛选，也可仅解除对照侧该列的限制", async () => {
+  const held: ViewFilter = { column: "tenure_years", op: "gte", value: 3 };
+  const prior: ViewFilter = { column: "job_family", op: "not_in", values: ["技术", "运营"] };
+  const { patches, host } = recorder({ dimensions });
+  const { container } = render(
+    <CrystalBoxCard payload={withView(pointCard, { filters: [prior, held] })} host={host} />,
+  );
+  const compare = async () => {
+    const editor = await openPill(container, "对比", "选择对比方式");
+    await click(button(editor, "切片对照"));
+    expect(editor.textContent).toContain("保留其他列的筛选");
+    await click(button(editor, "岗位序列"));
+    return editor;
+  };
+  const editor = await compare();
+  expect(button(labelled(editor, "筛选方式"), "排除").getAttribute("aria-pressed")).toBe("true");
+  await click(button(editor, "技术"));
+  await submit(editor);
+  await click(button(await compare(), "对照侧不限岗位序列"));
+  expect(patches).toEqual([
+    { compare_to: { filters: [{ column: "job_family", op: "neq", value: "运营" }, held] } },
+    { compare_to: { filters: [held] } },
+  ]);
+});
+
 const listing =
   (values: Scalar[], truncated = false) =>
   async (column: string): Promise<DimensionValues> => ({ column, values, truncated });
@@ -83,6 +163,11 @@ test("候选值未列全时既可勾选也可直接输入其余取值，两者�
   const { patches, host } = recorder({ dimensions, listDimensionValues: listing(listed, true) });
   const editor = await filterEditor(host, "部门");
   expect(editor.textContent).toContain(`仅列出前 ${MAX_DIMENSION_CANDIDATES} 项`);
+  await click(button(editor, "城市6"));
+  await type(labelled(editor, "输入部门取值"), "仁川");
+  await click(button(editor, "清空选择"));
+  expect((labelled(editor, "输入部门取值") as HTMLInputElement).value).toBe("");
+  expect((button(editor, "应用筛选") as HTMLButtonElement).disabled).toBe(true);
   await click(button(editor, "城市7"));
   await type(labelled(editor, "输入部门取值"), "漠河，城市7");
   await submit(editor);
@@ -350,6 +435,7 @@ test("只限定一个部门时，组织范围写出部门名称", () => {
     <CrystalBoxCard
       payload={{
         ...pointCard,
+        department_labels: { d2: "平台组" },
         view_spec: {
           ...pointCard.view_spec,
           org_scope: [{ kind: "scoped", department_ids: ["d2"] }],
@@ -530,4 +616,83 @@ test("新指标的排名候选只取自冲突响应，不补回旧维度和目�
       sort: [{ column: "hire_count", direction: "desc" }],
     },
   ]);
+});
+
+test("多指标卡按调用列出所有有效参数，默认值与手动设置读法一致，同名参数只改指定指标", async () => {
+  const first = pointCard.reading.uses.headcount!;
+  const second = {
+    ...first,
+    key: "other",
+    site: { step: "other" },
+    title: "人数对照",
+    bound_args: { level: { ...first.bound_args.level!, value: "P6" } },
+  };
+  const payload = {
+    ...pointCard,
+    reading: { ...pointCard.reading, uses: { headcount: first, other: second } },
+    view_spec: {
+      ...pointCard.view_spec,
+      metrics: [
+        { unit_id: first.unit_id, params: { level: "P5" } },
+        { unit_id: first.unit_id, as: "other" },
+      ],
+    },
+  };
+  const { host, patches } = recorder();
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const bar = container.querySelector('[aria-label="查询控件"]')!;
+  expect(bar.textContent).toContain("P5");
+  expect(bar.textContent).toContain("P6");
+  await click(button(bar, "人数对照"));
+  await type(bar.querySelector("input")!, "P7");
+  await submit(bar);
+  expect(patches).toEqual([{ measure: "other", params: { level: "P7" } }]);
+  rerender(<CrystalBoxCard payload={payload} />);
+  expect(labelled(container, "查询控件").textContent).toContain("P5");
+  expect(labelled(container, "查询控件").textContent).toContain("P6");
+  rerender(<CrystalBoxCard payload={payload} variant="tile" />);
+  const text = labelled(container, "生效条件").textContent;
+  expect(text).toBe("在职人数（按组织）· 职级：P5 · 人数对照 · 职级：P6");
+  rerender(
+    <CrystalBoxCard
+      payload={withView(payload, {
+        metrics: [
+          { unit_id: first.unit_id },
+          { unit_id: first.unit_id, as: "other", params: { level: "P6" } },
+        ],
+      })}
+      variant="tile"
+    />,
+  );
+  expect(labelled(container, "生效条件").textContent).toBe(text);
+});
+
+test("恢复默认值只清除有默认值的那次调用，必填参数和只读卡不提供清除", async () => {
+  const first = pointCard.reading.uses.headcount!;
+  const other = {
+    ...first,
+    key: "other",
+    site: { step: "other" },
+    title: "人数对照",
+    bound_args: { level: { ...first.bound_args.level!, value: "P6", has_default: true as const } },
+  };
+  const payload = {
+    ...pointCard,
+    reading: { ...pointCard.reading, uses: { headcount: first, other } },
+    view_spec: {
+      ...pointCard.view_spec,
+      metrics: [
+        { unit_id: first.unit_id, params: { level: "P5" } },
+        { unit_id: first.unit_id, as: "other", params: { level: "P6" } },
+      ],
+    },
+  };
+  const { host, patches } = recorder();
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const selector = '[aria-label^="恢复默认值"]';
+  expect(container.querySelectorAll(selector)).toHaveLength(1);
+  await click(labelled(container, "恢复默认值 人数对照 · 职级"));
+  expect(patches).toEqual([{ measure: "other", params: { level: null } }]);
+  rerender(<CrystalBoxCard payload={payload} />);
+  expect(container.querySelector(selector)).toBeNull();
 });

@@ -3,6 +3,7 @@ import {
   type Definition,
   dotted,
   formatMeasureDelta,
+  measureTitle,
   formatMeasureValue,
   type QueryComparison,
   type QueryComparisonDelta,
@@ -66,8 +67,14 @@ function DeltaTable({
   dated: boolean;
 }): ReactElement {
   const named = new Set(rows.map(({ entry }) => entry.measure_key)).size > 1;
+  const sole = !named && rows[0]?.entry;
+  const titleOf = (entry: QueryComparisonDelta) =>
+    measureTitle({ ...entry, title: entry.measure_title });
   return (
     <Table>
+      {sole && titleOf(sole) !== sole.measure_title && (
+        <caption className="caption-top pb-1 text-left text-secondary">{titleOf(sole)}</caption>
+      )}
       <TableHeader>
         <TableRow>
           <TableHead className="w-full pl-0">分组</TableHead>
@@ -92,7 +99,7 @@ function DeltaTable({
               <TableCell className="wrap-anywhere w-full min-w-24 whitespace-normal break-keep py-2 pl-0">
                 {group}
                 {named ? (
-                  <span className="block text-2xs text-secondary">{entry.measure_title}</span>
+                  <span className="block text-2xs text-secondary">{titleOf(entry)}</span>
                 ) : null}
               </TableCell>
               {side(entry.reference_value, entry.reference_clock_label)}

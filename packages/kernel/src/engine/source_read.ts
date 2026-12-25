@@ -114,6 +114,7 @@ function columnFromSpec(
     ...(physical && { physical_type: physical }),
     title: spec.title,
     quantity: spec.quantity,
+    ...(spec.value_unit && { value_unit: spec.value_unit }),
     ...(spec.ordered_values && { ordered_values: [...spec.ordered_values] }),
     ...(id && { identity: { entity: id.entity, class: cls, person, subject } }),
     nullable: true,

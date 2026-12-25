@@ -10,12 +10,14 @@ import {
   checkExpr,
   checkPredicate,
   cohortLayer,
+  columnUnit,
   CONDITIONAL_HINT,
   dimension,
   isClock,
   lookup,
   newUse,
   orgTaint,
+  productUnit,
   protection,
   rejectCrossEntity,
   relabelViolation,
@@ -42,6 +44,7 @@ import {
   exprColumns,
   leafColumns,
   measureLeaves,
+  measureValueColumn,
   type AggregateNode,
   type Expr,
   type MeasureSpec,
@@ -70,7 +73,7 @@ import {
   type SuppressionContract,
   type SuppressionGate,
 } from "./types.ts";
-import { own, type ScalarType } from "../protocol/types.ts";
+import { own } from "../protocol/types.ts";
 
 /** Safe-slice equality / IN (same-column OR allowed) and time comparisons, joined by AND. */
 function strictSafe(e: Expr, slice: (c: string) => boolean, time: (c: string) => boolean): boolean {
@@ -180,7 +183,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   for (const [name, def] of Object.entries(node.answer_derive ?? {})) {
     if (own(rows.columns, name)) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
     const local = newUse();
-    const t = checkExpr(ctx, fail, baseRows, def.expr, local);
+    const { scalar: t, unit } = checkExpr(ctx, fail, baseRows, def.expr, local);
     use.clock ||= local.clock;
     answersOnly(`作答换算「${name}」`, local.refs);
     const inferred = inferQuantity(def.expr, (n) => own(baseColumns, n));
@@ -192,6 +195,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
       scalar,
       ...(physical && { physical_type: physical }),
       title: def.title ?? name,
+      ...columnUnit(fail, name, scalar, def.value_unit, unit),
       ...additivity(settled ?? inferred),
       nullable: exprNullable(def.expr, (n) => own(baseColumns, n)),
       sensitivity: [...local.refs].flatMap((r) => own(baseColumns, r)?.sensitivity ?? []),
@@ -221,7 +225,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(out, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
-    const scalar = checkMeasure(ctx, fail, rows, groupBy, name, m, local);
+    const value = checkMeasure(ctx, fail, rows, groupBy, name, m, local);
     absorb(use, local);
     for (const part of measureLeaves(m)) {
       answersOnly(`指标「${name}」的条件`, part.where ? exprColumns(part.where) : []);
@@ -229,7 +233,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     }
     const flag = guard && planner.allocate([measureGuard(m, guard, () => [], true)]);
     if (flag) masks[name] = flag;
-    out[name] = measureColumn(fail, m, name, scalar, rows, groupBy, local, flag);
+    out[name] = measureColumn(fail, m, name, value, rows, groupBy, local, flag);
   }
   const clocked = bindingClock || use.clock;
   const keptOrg = orgColumns(source.org_scope).filter((c) => groupBy.includes(c));
@@ -253,6 +257,10 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   };
 }
 
+interface MeasureValue extends Pick<ColumnType, "scalar" | "value_unit"> {
+  source?: ColumnType;
+}
+
 function checkMeasure(
   ctx: Ctx,
   fail: Fail,
@@ -261,16 +269,20 @@ function checkMeasure(
   name: string,
   m: MeasureSpec,
   use: ExprUse,
-): ScalarType {
+): MeasureValue {
   if (m.op === "safe_ratio") {
-    const num = checkMeasure(ctx, fail, input, groupBy, name, m.numerator, use);
-    const den = checkMeasure(ctx, fail, input, groupBy, name, m.denominator, use);
-    if (num !== "number" || den !== "number")
-      fail("TYPE_MISMATCH", `指标「${name}」的比率分子与分母必须是数值（当前为 ${num} / ${den}）`);
-    return "number";
+    const num = checkMeasure(ctx, fail, input, groupBy, `${name}.numerator`, m.numerator, use);
+    const den = checkMeasure(ctx, fail, input, groupBy, `${name}.denominator`, m.denominator, use);
+    if (num.scalar !== "number" || den.scalar !== "number")
+      fail(
+        "TYPE_MISMATCH",
+        `指标「${name}」的比率分子与分母必须是数值（当前为 ${num.scalar} / ${den.scalar}）`,
+      );
+    const unit = productUnit(num.value_unit, den.value_unit);
+    return { scalar: "number", ...columnUnit(fail, name, "number", m.value_unit, unit) };
   }
   const local = newUse();
-  const whereType = m.where && checkExpr(ctx, fail, input, m.where, local);
+  const whereType = m.where && checkExpr(ctx, fail, input, m.where, local).scalar;
   if (whereType && whereType !== "boolean" && whereType !== "null")
     fail("TYPE_MISMATCH", `指标「${name}」的 where 必须是布尔条件`);
   const counting = m.op === "count" || m.op === "count_distinct";
@@ -317,26 +329,22 @@ function checkMeasure(
         `请按对应时间列分组，或先按实体去重到单期`,
       );
   }
-  return m.op === "min" || m.op === "max" ? (col?.scalar ?? "number") : "number";
+  const scalar = m.op === "min" || m.op === "max" ? (col?.scalar ?? "number") : "number";
+  const source = measureValueColumn(m) ? col : undefined;
+  return { scalar, source, ...columnUnit(fail, name, scalar, m.value_unit, source?.value_unit) };
 }
-
-const UNIT_KEEPING = new Set(["sum", "min", "max", "avg", "quantile"]);
 
 /** A stock summed per period stays a stock of that period, so a later cross-period sum fails. */
 function measureColumn(
   fail: Fail,
   m: MeasureSpec,
   name: string,
-  scalar: ScalarType,
+  { scalar, source: valueCol, value_unit }: MeasureValue,
   input: RowScope,
   groupBy: string[],
   use: ExprUse,
   flag: string | undefined,
 ): ColumnType {
-  const valueCol =
-    m.op !== "safe_ratio" && m.column && UNIT_KEEPING.has(m.op)
-      ? own(input.columns, m.column)
-      : undefined;
   const inferred: Additivity = { quantity: m.op === "safe_ratio" ? "rate" : valueCol?.quantity };
   const settled = settleQuantity(inferred, m.quantity);
   if (!settled) relabelViolation(fail, `指标「${name}」`, inferred, m.quantity!);
@@ -351,6 +359,7 @@ function measureColumn(
     scalar,
     ...(physical && { physical_type: physical }),
     title: m.title ?? name,
+    ...(value_unit && { value_unit }),
     ...additivity({ quantity: kind, stock }),
     ...(ordered && { ordered_values: ordered }),
     nullable: !counted,
@@ -445,7 +454,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
-    const scalar = checkMeasure(ctx, fail, input, groupBy, name, m, local);
+    const value = checkMeasure(ctx, fail, input, groupBy, name, m, local);
     absorb(use, local);
     const support = guard && measureGuard(m, guard, deps, false);
     for (const c of support ? missingGuardColumns(support, input.columns) : [])
@@ -459,7 +468,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
       ...(cohort ? inheritedSuppression(cohort, m) : []),
     ]);
     if (flag) masks[name] = flag;
-    columns[name] = measureColumn(fail, m, name, scalar, input, groupBy, local, flag);
+    columns[name] = measureColumn(fail, m, name, value, input, groupBy, local, flag);
   }
   const crossClock = use.clock && !input.clocked;
   const keptOrg = input.org_columns.filter((c) => groupBy.includes(c));

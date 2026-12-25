@@ -1,5 +1,7 @@
 import {
   agentScope,
+  emptyMeasureNotes,
+  isPercent,
   type AttributionPayload,
   type AttributionSlice,
   CONSERVATION_LABEL,
@@ -8,6 +10,7 @@ import {
   ORTHOGONAL_DIMENSIONS_NOTE,
   SHARE_LABEL,
   pointToDate,
+  rawMeasureTitle,
   SLICE_LABEL,
 } from "@pa/kernel/protocol";
 import type {
@@ -61,7 +64,7 @@ export const compactChanges = (changes: readonly MetricChange[]) =>
 
 /**
  * An overall difference; what the columns of the result say already is left out, and so is the
- * relative change of a rate, as in those columns.
+ * relative change of a percentage, as in those columns.
  */
 function compactOverallDelta(
   deltas: readonly QueryComparisonDelta[],
@@ -70,7 +73,7 @@ function compactOverallDelta(
   const keys = new Set(columns.map((c) => c.key));
   return deltas.map(({ measure_title, quantity, pct_change, ...entry }) => ({
     ...entry,
-    ...(quantity !== "rate" && { pct_change }),
+    ...(!isPercent({ quantity, value_unit: entry.value_unit }) && { pct_change }),
     ...(!keys.has(entry.measure_key) && { measure_title, quantity }),
   }));
 }
@@ -210,6 +213,7 @@ export function formatQueryForAgent(
 ) {
   const { overall_row, columns, meta, can_drilldown } = payload;
   const table = projectResultTable(payload);
+  const empty = emptyMeasureNotes(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
   return {
     ok: true,
@@ -222,6 +226,7 @@ export function formatQueryForAgent(
     },
     can_drilldown,
     card_presented: extras.card_presented ?? true,
+    ...(empty.length && { empty_measure_notes: empty }),
     ...(!payload.rows.length && {
       empty_result_note: emptyResultNote(payload),
     }),
@@ -241,6 +246,11 @@ const compactSlice = ({ key, status, ...figures }: AttributionSlice) => ({
 
 const SLICE_FIELDS = Object.keys(SLICE_LABEL) as (keyof typeof SLICE_LABEL)[];
 
+const rawMeasure = (measure: AttributionPayload["measure"]) => ({
+  ...measure,
+  title: rawMeasureTitle(measure),
+});
+
 /** What the figures the slices of `dimensions` hold are called, so no reader has to translate them. */
 function fieldLabels({ mode, dimensions }: AttributionPayload): Record<string, string> {
   const slices = dimensions.flatMap((d) => (d.status === "explained" ? d.slices : []));
@@ -259,7 +269,16 @@ export function formatAttributionForAgent(
     top_n = DEFAULT_ATTRIBUTION_SLICES,
   }: { card_presented?: boolean; top_n?: number } = {},
 ) {
-  const { dimensions, unexplored, current_total, reference_total, delta, ...head } = payload;
+  const {
+    dimensions,
+    unexplored,
+    measure,
+    measures,
+    current_total,
+    reference_total,
+    delta,
+    ...head
+  } = payload;
   const left = (status: "protected" | "skipped") => {
     const entries = dimensions.flatMap((d) =>
       d.status === status ? [{ key: d.key, title: d.title, reason: d.reason }] : [],
@@ -269,6 +288,8 @@ export function formatAttributionForAgent(
   return {
     ok: true,
     ...head,
+    measure: rawMeasure(measure),
+    measures: measures.map(rawMeasure),
     current_total: compactNumber(current_total),
     ...(reference_total !== undefined && { reference_total: compactNumber(reference_total) }),
     ...(delta !== undefined && { delta: compactNumber(delta) }),

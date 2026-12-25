@@ -40,7 +40,7 @@ function mergeStocks(proofs: (StockProof | undefined)[]): StockProof {
   return same ? first : UNSUMMABLE_STOCK;
 }
 
-/** A true ratio divides by a column/measure; dividing by a constant scales without changing unit. */
+/** Division by a constant preserves additivity. A column in the denominator creates a rate. */
 const isRatio = (e: Expr) =>
   e.kind === "binary" && (e.op === "/" || e.op === "safe_div") && exprColumns(e.right).length > 0;
 

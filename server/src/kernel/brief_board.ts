@@ -10,8 +10,11 @@ import {
   formatMeasureDelta,
   formatMeasureValue,
   isAttribution,
+  measureTitle,
   ORTHOGONAL_DIMENSIONS_NOTE,
   periodText,
+  resultContext,
+  emptyMeasureNotes,
 } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import type { SaveIntent } from "../protocol/artifacts.ts";
@@ -79,16 +82,24 @@ const SUMMARY_DELTAS = 8;
  * only be told, as of when they were measured.
  */
 export function comparisonSummary(
-  { title, meta, columns }: CrystalBoxPayload,
+  payload: CrystalBoxPayload,
   comparison: NonNullable<CrystalBoxPayload["comparison"]>,
 ): string {
+  const { title, meta, columns } = payload;
+  const { scope, order } = resultContext(payload);
+  const scopeLine = [...scope, payload.view_spec.limit !== undefined && order]
+    .filter(Boolean)
+    .join(" · ");
   const { current_label, reference_label, note, comparable, suppressed_delta_count } = comparison;
   const deltas = [...(comparison.overall_delta ?? []), ...comparison.deltas];
   const lines = deltas.slice(0, SUMMARY_DELTAS).map((delta) => {
     const group = Object.values(delta.key_values).map((value) => cellLabel(value));
     const column = columns.find((c) => c.key === delta.measure_key) ?? {};
     const { diff, change } = formatMeasureDelta(delta);
-    const name = [...(group.length ? group : ["整体"]), delta.measure_title].join(" · ");
+    const name = [
+      ...(group.length ? group : ["整体"]),
+      measureTitle({ ...delta, title: delta.measure_title }),
+    ].join(" · ");
     return `- ${name}：${formatMeasureValue(delta.current_value, column)}（${[diff, change].filter(Boolean).join("，")}）`;
   });
   const rest = deltas.length - lines.length;
@@ -96,6 +107,10 @@ export function comparisonSummary(
   return [
     `**${title}**`,
     `${periodText(current_label)} 对比 ${periodText(reference_label)} · 观察时点 ${meta.clock_points.map(periodText).join("、")}`,
+    ...(scopeLine
+      ? [comparison.kind === "peer" || comparison.kind === "run" ? `当前：${scopeLine}` : scopeLine]
+      : []),
+    ...emptyMeasureNotes(payload),
     ...(comparable ? [] : [note ?? "两侧无法逐行对比"]),
     ...(lines.length ? [lines.join("\n")] : []),
     ...(rest > 0 ? [`另有 ${rest} 项变化未列出。`] : []),
@@ -128,7 +143,8 @@ export function attributionSummary(payload: AttributionPayload): string {
   });
   return [
     `**${title}**`,
-    `${measure.title} ${total}${change ? `（${change.text}）` : ""} · ${reference ? `${current} 对比 ${reference}` : current}`,
+    `${measureTitle(measure)} ${total}${change ? `（${change.text}）` : ""} · ${reference ? `${current} 对比 ${reference}` : current}`,
+    ...(payload.scope?.length ? [payload.scope.join(" · ")] : []),
     ...(lines.length ? [lines.join("\n")] : []),
     ORTHOGONAL_DIMENSIONS_NOTE,
   ].join("\n\n");

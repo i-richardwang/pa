@@ -5,13 +5,23 @@ import { parseUnit, type AnalysisUnit, type GraphNode, type UnitResolver } from 
 import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
 import { resolveClockPin } from "./temporal.ts";
 import { checkDefinition } from "./type_checker.ts";
-import type { DefinitionInput } from "./check_context.ts";
+import type { DefinitionInput, DefinedGraph } from "./check_context.ts";
 
 function lifecycleError(message: string, suggestion: string, node_id = ""): KernelError {
   return new KernelError([diagnostic("LIFECYCLE_INVALID", node_id, message, suggestion)]);
 }
 
 type UnitSpace = AnalysisUnit["space"];
+
+// Dependency order and file names say nothing about the current definition. Numeric runs
+// in version identifiers compare as numbers; distinguish spellings such as 01 and 1 too.
+const versionOrder = new Intl.Collator("en", { numeric: true });
+export function compareUnitVersions(a: AnalysisUnit, b: AnalysisUnit): number {
+  return (
+    versionOrder.compare(a.version, b.version) ||
+    (a.version === b.version ? 0 : a.version < b.version ? -1 : 1)
+  );
+}
 
 /** Versioned unit store. Certified discovery never surfaces personal or project units. */
 export class UnitRegistry implements UnitResolver {
@@ -55,7 +65,7 @@ export class UnitRegistry implements UnitResolver {
         `单元「${unit.id}」已登记在「${versions[0]!.space}」空间`,
         "请使用新的单元 ID",
       );
-    this.units.set(unit.id, [...versions, unit]);
+    this.units.set(unit.id, [...versions, unit].sort(compareUnitVersions));
     return unit;
   }
 
@@ -185,7 +195,27 @@ export function certify(draft: AnalysisUnit, options: CertifyOptions): Lifecycle
     nodes,
   };
   const checked = checkDefinition({ ...validation, unit });
-  return checked.ok ? { ok: true, unit: checked.checked.unit } : checked;
+  if (!checked.ok) return checked;
+  const issues = publicationUnitIssues(checked.checked);
+  return issues.length
+    ? { ok: false, diagnostics: issues }
+    : { ok: true, unit: checked.checked.unit };
+}
+
+/** Check the declared/inherited unit before the raw-number display default is applied. */
+export function publicationUnitIssues(checked: DefinedGraph): KernelDiagnostic[] {
+  return Object.entries(checked.output.type.columns).flatMap(([key, column]) =>
+    column.role === "measure" && column.quantity === "rate" && !column.value_unit
+      ? [
+          diagnostic(
+            "LIFECYCLE_INVALID",
+            checked.unit.output,
+            `请在发布前为比值列「${key}」声明 value_unit`,
+            "比例用 percent，无单位的数值用 number，其余填写实际单位",
+          ),
+        ]
+      : [],
+  );
 }
 
 /** Resolves a trailing clock pin against the watermark `latest` would resolve to for `unit`. */

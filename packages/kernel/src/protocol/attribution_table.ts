@@ -6,7 +6,7 @@ import {
   SLICE_LABEL,
 } from "./attribution.ts";
 import { formatContribution, formatMeasureValue, type Sign } from "./format.ts";
-import type { QuantityKind, Scalar } from "./types.ts";
+import type { Scalar } from "./types.ts";
 
 interface AttributionRow {
   key: string;
@@ -38,16 +38,16 @@ const span = (reference: string, current: string) => `${reference} → ${current
 /** What is broken down: a value, or two values and the change between them. */
 export function attributionHeadline({
   mode,
-  measure: { quantity },
+  measure,
   current_total,
   reference_total,
   delta,
 }: AttributionPayload): { total: string; change?: { text: string; sign: Sign } } {
-  const current = formatMeasureValue(current_total, { quantity });
+  const current = formatMeasureValue(current_total, measure);
   return mode === "change" && delta !== undefined
     ? {
-        total: span(formatMeasureValue(reference_total, { quantity }), current),
-        change: formatContribution(delta, quantity),
+        total: span(formatMeasureValue(reference_total, measure), current),
+        change: formatContribution(delta, measure),
       }
     : { total: current };
 }
@@ -55,23 +55,23 @@ export function attributionHeadline({
 /** Why a dimension stands where it does among the others, by the figure whose size ranks it. */
 export function dimensionSignal(
   { signal }: Pick<ExplainedDimension, "signal">,
-  quantity: QuantityKind | undefined,
+  measure: AttributionPayload["measure"],
 ): string | undefined {
   if (!signal) return undefined;
   return signal.kind === "concentration"
     ? `集中度 ${percent(signal.value)}`
-    : `分组间差异 ${formatContribution(signal.value, quantity).text.replace(/^\+/, "")}`;
+    : `分组间差异 ${formatContribution(signal.value, measure).text.replace(/^\+/, "")}`;
 }
 
 export function attributionTable(
-  { mode, measure: { quantity } }: Pick<AttributionPayload, "mode" | "measure">,
+  { mode, measure }: Pick<AttributionPayload, "mode" | "measure">,
   { conservation, slices }: ExplainedDimension,
 ): AttributionTable {
   const change = mode === "change";
   const ratio = conservation === "ratio_bennet";
-  const value = (v: Scalar | undefined) => formatMeasureValue(v, { quantity });
+  const value = (v: Scalar | undefined) => formatMeasureValue(v, measure);
   const part = (v: number | undefined) =>
-    v === undefined ? "—" : formatContribution(v, quantity).text;
+    v === undefined ? "—" : formatContribution(v, measure).text;
   const columns: {
     title: string;
     role: AttributionColumnRole;
@@ -147,7 +147,7 @@ export function attributionTable(
         size === null
           ? { text: "—", sign: 0 as const }
           : signed
-            ? formatContribution(size, quantity)
+            ? formatContribution(size, measure)
             : { text: value(size), sign: Math.sign(size) as Sign };
       return {
         key: JSON.stringify(slice.key),

@@ -1,4 +1,4 @@
-import { encodeCsv } from "@pa/kernel/protocol";
+import { encodeCsv, clockRangeLabel } from "@pa/kernel/protocol";
 import type { CrystalBoxPayload } from "@pa/kernel";
 import { projectResultTable } from "./result_table.ts";
 
@@ -18,12 +18,16 @@ export function crystalCsv(payload: CrystalBoxPayload) {
     ),
   ]);
 }
-/** A file name of whole characters, which a download's header can encode. */
-export function csvFilename(title: string, runId: string): string {
+export function exportFilename(payload: CrystalBoxPayload, runId: string) {
+  return csvFilename(payload.title, runId, clockRangeLabel(payload.meta.clock_points));
+}
+
+/** Keep the observation period even when a long title needs shortening. */
+export function csvFilename(title: string, runId: string, period = ""): string {
   const name = title
     .normalize("NFKC")
     .replace(/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}\s]+/gu, "_")
     .replace(/^[._]+|[._]+$/g, "");
   const safe = [...name].slice(0, 60).join("") || "pa_export";
-  return `${safe}_${runId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8)}.csv`;
+  return `${safe}${period ? `_${period}` : ""}_${runId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8)}.csv`;
 }

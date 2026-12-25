@@ -9,7 +9,12 @@ import {
   suppressionSubsumes,
   typeCheck,
 } from "@pa/kernel";
-import { attributionTitle } from "@pa/kernel/protocol";
+import {
+  attributionTitle,
+  clockRangeLabel,
+  recordedUnit,
+  resultContext,
+} from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
 import { type Admission, composedRun, projectCard, projectComparison } from "./card_projection.ts";
@@ -37,11 +42,30 @@ export interface OpenCard extends Admission {
   referenceChecked?: CheckedGraph;
 }
 
+/** Numeric measures of a card, the only ones a total can be broken down for. */
+export const measuresOf = (card: CrystalBoxPayload): AttributionPayload["measures"] =>
+  card.columns
+    .filter((c) => c.role === "measure" && c.scalar === "number")
+    .map((column) => {
+      const { key, title, quantity } = column;
+      const value_unit = recordedUnit(column);
+      return { key, title, ...(quantity && { quantity }), ...(value_unit && { value_unit }) };
+    });
+
 /** What an attribution takes from the card it explains. */
-export const explained = ({ title, trust_badge }: CrystalBoxPayload) => ({
-  title: attributionTitle(title),
-  trust_badge,
-});
+export function explained(card: CrystalBoxPayload, measure: string) {
+  const { scope, clock } = resultContext(card, { measure });
+  const compared = card.comparison?.kind === "peer" || card.comparison?.kind === "run";
+  const summary = compared ? [`当前：${[clock, ...scope].join(" · ")}`] : scope;
+  return {
+    title: attributionTitle(card.title),
+    trust_badge: card.trust_badge,
+    current_label:
+      card.comparison?.current_label ?? (clockRangeLabel(card.meta.clock_points) || card.title),
+    ...(card.comparison && { reference_label: card.comparison.reference_label }),
+    ...(summary.length && { scope: summary }),
+  };
+}
 
 /** A run whose meaning can no longer be told, such as one of a metric that is gone, is refused. */
 function projected<T>(project: () => T): T {
@@ -138,10 +162,8 @@ export class CardAccess {
       const { comparison } = card;
       const run = this.store.getRun(principal, comparison.reference_run_id);
       const against = await this.admit(principal, run, live.pkg, true);
-      const told = await projected(() =>
-        projectComparison(comparison, payload, admission.composed, against, () =>
-          this.publications.getOrgDirectory(principal),
-        ),
+      const told = projected(() =>
+        projectComparison(comparison, payload, admission.composed, against),
       );
       payload = { ...payload, comparison: told };
       reference = against;
@@ -240,9 +262,17 @@ export class CardAccess {
       findings.unexplored.length -
       dimensions.length -
       unexplored.length;
+    // Historical findings kept presentation fields. Only select keys from the stored
+    // analysis. Titles and units come from the same admitted card as a fresh explanation.
+    const selected = new Set(findings.measures.map(({ key }) => key));
+    const measures = measuresOf(card).filter(({ key }) => selected.has(key));
+    const measure = measures.find(({ key }) => key === findings.measure.key);
+    if (!measure) throw kernelErrors.forbidden(REVOKED);
     return AttributionPayloadSchema.parse({
       ...findings,
-      ...explained(card),
+      measure,
+      measures,
+      ...explained(card, findings.measure.key),
       run_id: id,
       dimensions,
       unexplored,

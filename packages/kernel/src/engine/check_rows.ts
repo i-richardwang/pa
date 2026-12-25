@@ -7,6 +7,7 @@ import {
   checkExpr,
   checkPredicate,
   coalesceRefs,
+  columnUnit,
   conditionalExpr,
   guardTaint,
   internalColumn,
@@ -165,7 +166,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
       }
       fail(code, message, suggestion);
     };
-    const t = checkExpr(ctx, deriveFail, input, def.expr, local);
+    const { scalar: t, unit } = checkExpr(ctx, deriveFail, input, def.expr, local);
     absorb(use, local);
     const src = [...local.refs].flatMap((r) => own(input.columns, r) ?? []);
     const inheritedDeps = src.map((c) => c.guard_taint?.non_null_deps ?? []);
@@ -187,6 +188,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
       scalar,
       ...(physical && { physical_type: physical }),
       title: def.title ?? name,
+      ...columnUnit(fail, name, scalar, def.value_unit, unit),
       ...additivity(settled ?? inferred),
       ...(copy?.ordered_values && { ordered_values: copy.ordered_values }),
       ...(copy?.identity && { identity: copy.identity }),
@@ -343,10 +345,18 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
     };
     const flagged = read.partition.length + read.frame.length > 0;
     if (flagged) windowFlags[name] = read;
+    const scalar = NUMERIC_WINDOW.has(w.fn) ? "number" : (src?.scalar ?? "string");
     columns[name] = {
-      scalar: NUMERIC_WINDOW.has(w.fn) ? "number" : (src?.scalar ?? "string"),
+      scalar,
       ...(physical && { physical_type: physical }),
       title: w.title ?? name,
+      ...columnUnit(
+        fail,
+        name,
+        scalar,
+        w.value_unit,
+        COUNTING_WINDOW.has(w.fn) ? undefined : src?.value_unit,
+      ),
       ...additivity(settled ?? inferred ?? {}),
       ...(copies && src?.ordered_values && { ordered_values: src.ordered_values }),
       ...(identity && { identity }),

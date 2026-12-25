@@ -248,7 +248,7 @@ test("律 3 · 五个变化轴的任意组合都能生成精确标签", () => {
   ] as const) {
     const axes = [
       ["甲部", "乙部"],
-      ["无筛选", "职级=P5"],
+      ["无筛选", "职级：P5"],
       ["2026-11", "2025-01..2025-02"],
       ["组织、职级", "职级、组织"],
       [current, reference],
@@ -257,7 +257,6 @@ test("律 3 · 五个变化轴的任意组合都能生成精确标签", () => {
       const selected = axes.filter((_, i) => mask & (1 << i));
       const result = alignComparison(card(left, 0), card(mask & 16 ? right : left, mask), {
         kind: "peer",
-        departments: new Map(),
       });
       assert.equal(result.current_label, selected.map((pair) => pair[0]).join(" · ") || "当前");
       assert.equal(result.reference_label, selected.map((pair) => pair[1]).join(" · ") || "对照");

@@ -27,11 +27,12 @@ import { own } from "../protocol/types.ts";
 import type { ViewMetricRef } from "../protocol/view_spec.ts";
 import { entityKey, type SourceSpec } from "./catalog.ts";
 import type { CheckedGraph, CheckedNode, DefinedGraph } from "./check_context.ts";
-import { digestNodes, fingerprint, sourceFingerprint } from "./digest.ts";
+import { digestNodes, fingerprint, rawUnit, sourceFingerprint } from "./digest.ts";
 import { formatTimeBinding } from "./expr_parser.ts";
 import { formatCallArg } from "./hybrid.ts";
 import {
   exprColumns,
+  measureValueColumn,
   nodeInputs,
   type AggregateNode,
   type AnalysisUnit,
@@ -71,7 +72,15 @@ export function boundArguments(
   const bound = (callee ?? unit).params.map(
     ({ name, title, type, default: preset }): [string, BoundArg] => {
       const label = { title, type };
-      if (!callee) return [name, { ...label, value: own(params, name) }];
+      if (!callee)
+        return [
+          name,
+          {
+            ...label,
+            value: own(params, name),
+            ...(preset != null && type !== "dimensions" && { has_default: true as const }),
+          },
+        ];
       const arg = own(callee.args, name);
       if (!arg) return [name, { ...label, value: preset ?? null }];
       const param =
@@ -522,6 +531,13 @@ export class DefinitionReader {
     const where = m.where && writer.expr(m.where);
     const quantile = m.op === "quantile" ? m.quantile : undefined;
     const grouping = this.grouping(c, node, column);
+    const source = measureValueColumn(m);
+    const inherited = source
+      ? survey
+        ? own(node.answer_derive ?? {}, source)
+        : own(c.input_types[0]!.columns, source)
+      : undefined;
+    const value_unit = m.value_unit ?? inherited?.value_unit;
     const figure: Figure = {
       fp: fingerprint([
         "figure",
@@ -529,9 +545,11 @@ export class DefinitionReader {
         [of?.fp, of_b?.fp, quantile, where?.fp],
         rows.fp,
         grouping.fp,
+        ...(value_unit ? [rawUnit(value_unit)] : []),
       ]),
       site: this.site(c, m.title ?? ""),
       fn: m.op,
+      ...(value_unit && { value_unit }),
       ...(of && { of }),
       ...(of_b && { of_b }),
       ...(quantile !== undefined && { quantile }),
@@ -587,8 +605,8 @@ export class DefinitionReader {
     this.callees.set(c.node.id, reader);
     const column = own(c.type.columns, name)!;
     const measure_title = outputTitle(name, column, callee);
-    const { quantity } = column;
-    const reading = reader.definition([{ key: name, title: measure_title, quantity }]);
+    const { quantity, value_unit } = column;
+    const reading = reader.definition([{ key: name, title: measure_title, quantity, value_unit }]);
     this.called.set(key, { unit_id, output, measure: name });
     const by = dimensionsOf(c);
     this.uses.set(key, {
@@ -878,10 +896,11 @@ export class DefinitionReader {
 
     const from = this.rows(id);
     const formulas = measures.map(
-      ({ key, title, quantity }): MeasureDef => ({
+      ({ key, title, quantity, value_unit }): MeasureDef => ({
         key,
         title,
         ...(quantity && { quantity }),
+        ...(value_unit && { value_unit }),
         formula: this.term(id, key),
       }),
     );
@@ -1007,17 +1026,25 @@ export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definitio
   });
   const titles = columnTitles(uses);
   const measures = uses.map(({ key, reading }, i): MeasureDef => {
-    const { quantity, formula } = reading.measures[0]!;
+    const { quantity, value_unit, formula } = reading.measures[0]!;
     return {
       key,
       title: titles[i]!,
       ...(quantity && { quantity }),
+      ...(value_unit && { value_unit }),
       formula: { t: "use", key, fp: formula.fp },
     };
   });
   const contexts = [...new Set(parts.map(({ checked }) => checked.output.type.org_context))];
   return {
-    fp: fingerprint(["view", unorderedFps(measures.map((m) => m.formula))]),
+    fp: fingerprint([
+      "view",
+      measures
+        .map(({ formula, value_unit }) =>
+          value_unit ? fingerprint([formula.fp, rawUnit(value_unit)]) : formula.fp,
+        )
+        .toSorted(),
+    ]),
     measures,
     figures: {},
     uses: Object.fromEntries(uses.map((use) => [use.key, use])),
