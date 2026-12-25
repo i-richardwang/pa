@@ -405,4 +405,56 @@ describe("crystal_card", () => {
     });
     expect(await values).toBe("answered");
   });
+
+  test("CardVisit 显式绑定下钻路径：重算成功更新访问，失败与新工具结果互不串台", async () => {
+    const { lifecycle, host, calls, state } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const visit0 = state().visit!;
+    expect(visit0.drillPath).toEqual([]);
+
+    const step = {
+      hierarchyId: "org",
+      fromColumn: "org",
+      toColumn: "dept",
+      valueLabel: "A",
+      previousColumnFilters: [{ column: "org", op: "in" as const, values: ["A", "B"] }],
+      appliedFilter: { column: "org", op: "eq" as const, value: "A" },
+    };
+    host().edit!({ group_by: ["dept"] }, undefined, () => [step]);
+    await calls[0]!.answer({
+      content: [],
+      _meta: { payload: { ...payload, run_id: "run_shared" }, widget_token: "tok_b" },
+    });
+    const visit1 = state().visit!;
+    expect(visit1).not.toBe(visit0);
+    expect(visit1.drillPath).toEqual([step]);
+
+    // Failed rerun keeps current visit intact without committing a new drillPath.
+    host().edit!({ group_by: ["org"] }, undefined, () => []);
+    await calls[1]!.answer({ isError: true, content: [{ type: "text", text: "网络故障" }] });
+    expect(state().visit).toBe(visit1);
+
+    // A fresh tool result sharing the same run_id starts a clean stateless visit.
+    lifecycle.onToolResult(delivery("run_shared", "tok_c"));
+    expect(state().visit).not.toBe(visit1);
+    expect(state().visit?.drillPath).toEqual([]);
+
+    // Stale FORBIDDEN response from an earlier card whose Promise resolved right before a new tool
+    // result arrived must NEVER wipe the new card's widgetToken or write the stale error.
+    host().edit!({ limit: 5 });
+    const staleCall = calls.at(-1)!;
+    const forbidden = JSON.stringify({ code: "FORBIDDEN", message: "旧卡凭证过期" });
+    // Resolve Promise first, then deliver a new card synchronously before microtasks resume.
+    const resolving = staleCall.answer({
+      isError: true,
+      content: [{ type: "text", text: forbidden }],
+    });
+    lifecycle.onToolResult(delivery("run_new", "tok_new"));
+    await resolving;
+    expect(state()).toMatchObject({
+      widgetToken: "tok_new",
+      actionError: null,
+      payload: { run_id: "run_new" },
+    });
+  });
 });

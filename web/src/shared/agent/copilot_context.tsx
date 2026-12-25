@@ -1,4 +1,5 @@
 import type { CrystalAgentHandoff } from "@pa/kernel/protocol";
+import type { CardVisit } from "@pa/result-view";
 import type { AgentTurnView } from "@pa/server/console-protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -116,6 +117,12 @@ export interface AgentCopilot {
   focusComposer: () => void;
   /** Whether the focus is still to be taken; asking takes it. */
   claimFocus: () => boolean;
+  /** One-shot `CardVisit` being handed off from the copilot drawer into Studio. */
+  inspectVisit: CardVisit | undefined;
+  /** Sets (or clears) the `CardVisit` to open when navigating into Studio. */
+  stageInspectVisit: (visit: CardVisit | undefined) => void;
+  /** Clears any staged `CardVisit` once Studio has mounted. */
+  clearInspectVisit: () => void;
 }
 
 const CopilotContext = createContext<AgentCopilot | null>(null);
@@ -167,6 +174,7 @@ export function AgentCopilotProvider({
   const [draft, setDraft] = useState("");
   const [mentions, setMentions] = useState<readonly Mention[]>([]);
   const [handoff, setHandoff] = useState<CrystalAgentHandoff>();
+  const [inspectVisit, setInspectVisit] = useState<CardVisit>();
   const [page, setPage] = useState<PageContext>();
   const [excludedPage, setExcludedPage] = useState<PageContext>();
   const [focusKey, setFocusKey] = useState(0);
@@ -372,6 +380,9 @@ export function AgentCopilotProvider({
       focusWanted.current = false;
       return wanted;
     }, []),
+    inspectVisit,
+    stageInspectVisit: setInspectVisit,
+    clearInspectVisit: useCallback(() => setInspectVisit(undefined), []),
   };
 
   return (

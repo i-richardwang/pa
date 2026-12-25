@@ -6,8 +6,10 @@ import type {
   DefinitionDiff,
   KernelOrgDirectoryView,
   MetricUse,
+  RankingConflict,
 } from "@pa/kernel/protocol";
-import type { CardHost, ViewEditPatch } from "../src/card_host.ts";
+import { type CardHost, type CardVisit, cardVisit, type ViewEditPatch } from "../src/card_host.ts";
+import type { DrillHistoryEntry } from "../src/view_edit.ts";
 import { act, fireEvent } from "./_dom.ts";
 import { cardOf, column, define, figure, leaf, literal, op, read, rows, step } from "./_reading.ts";
 
@@ -426,7 +428,23 @@ export const presentation = (scope: ParentNode, name: string) =>
 
 export function recorder(host: CardHost = {}) {
   const patches: ViewEditPatch[] = [];
-  return { patches, host: { ...host, edit: (patch: ViewEditPatch) => void patches.push(patch) } };
+  let lastNextDrillPath: ((next: CrystalBoxPayload) => readonly DrillHistoryEntry[]) | undefined;
+  return {
+    patches,
+    apply: (next: CrystalBoxPayload): CardVisit =>
+      cardVisit(next, lastNextDrillPath ? lastNextDrillPath(next) : []),
+    host: {
+      ...host,
+      edit: (
+        patch: ViewEditPatch,
+        _choose?: (conflict: RankingConflict) => void,
+        nextDrillPath?: (next: CrystalBoxPayload) => readonly DrillHistoryEntry[],
+      ) => {
+        patches.push(patch);
+        lastNextDrillPath = nextDrillPath;
+      },
+    },
+  };
 }
 
 export function deferred<T>() {

@@ -42,21 +42,29 @@ export function createUserService(
   }
   async function checkedGrant(input: unknown) {
     const a = AuthorizationGrantSchema.parse(input);
-    if (
-      a.orgScope.kind === "scoped" &&
-      (a.orgScope.organizations?.length || a.orgScope.department_ids?.length)
-    ) {
-      validateOrgSelection(a.orgScope, await governance.orgDirectory());
+    const snapshot = await governance.governanceSnapshot();
+    const domains = snapshot.sensitiveDomains;
+    if (a.role !== "admin") {
+      if (a.allowDrilldown && a.role === "viewer")
+        throw new ValidationError("只有分析师和管理员可获实名明细权限");
+      if (
+        a.sensitiveScopes.some((id) => !domains.some((s) => s.id === id && grantableBy(s, a.role)))
+      )
+        throw new ValidationError(
+          "敏感数据范围无效或当前角色不可授予，请检查 sensitiveScopes 与角色设置",
+        );
     }
-    const domains = governance.sensitiveDomains();
-    if (a.role === "admin") return { ...a, sensitiveScopes: [], allowDrilldown: true };
-    if (a.allowDrilldown && a.role === "viewer")
-      throw new ValidationError("只有分析师和管理员可获实名明细权限");
-    if (a.sensitiveScopes.some((id) => !domains.some((s) => s.id === id && grantableBy(s, a.role))))
-      throw new ValidationError(
-        "敏感数据范围无效或当前角色不可授予，请检查 sensitiveScopes 与角色设置",
-      );
-    return a;
+    const normalized: AuthorizationGrant =
+      a.role === "admin" ? { ...a, sensitiveScopes: [], allowDrilldown: true } : a;
+    if (
+      normalized.orgScope.kind === "scoped" &&
+      (normalized.orgScope.organizations?.length || normalized.orgScope.department_ids?.length)
+    ) {
+      const targetSensitivities =
+        normalized.role === "admin" ? undefined : new Set(normalized.sensitiveScopes);
+      validateOrgSelection(normalized.orgScope, snapshot.orgDirectory(targetSensitivities));
+    }
+    return normalized;
   }
   function grant(id: string, a: AuthorizationGrant) {
     db.prepare(

@@ -194,12 +194,14 @@ export function CheckRow({
   disabled,
   title,
   onToggle,
+  note,
   children,
 }: {
   checked: boolean;
   disabled?: boolean;
   title?: string;
   onToggle: () => void;
+  note?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -212,7 +214,10 @@ export function CheckRow({
       className={`${menuItem} justify-start`}
     >
       <CheckBox checked={checked} />
-      <span className="min-w-0 flex-1 truncate">{children}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="min-w-0 truncate">{children}</span>
+        {note && <span className="shrink-0 text-2xs text-tertiary">{note}</span>}
+      </span>
     </button>
   );
 }

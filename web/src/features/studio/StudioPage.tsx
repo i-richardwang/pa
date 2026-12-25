@@ -4,7 +4,7 @@ import {
   type CrystalBoxPayload,
   type ViewPresentation,
 } from "@pa/kernel/protocol";
-import { LoadingMark } from "@pa/result-view";
+import { cardVisit, LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTitle } from "#/lib/page_title";
@@ -92,10 +92,12 @@ export function StudioPage({
     onForked: (payload) => {
       if (agentEnabled) askAbout(payload, FORK_PROMPT);
     },
+    handedOff: copilot.inspectVisit,
+    onClearHandedOff: copilot.clearInspectVisit,
   });
   useSessionAddress(search, onSearchChange);
   const { addressed: inspecting, current } = cards;
-  const card = current?.card;
+  const card = current?.visit.payload;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
   // While the brief has the canvas, the card stays in the history but is no longer the page.
   useRegisterPageContext(
@@ -133,14 +135,18 @@ export function StudioPage({
       navigate: on.navigate,
       rerun: (followup) =>
         tune({ input: followupEdit(followup) }).then(
-          (next) => on.openRun(next.run_id, next),
+          (next) => on.openRun(next.run_id, cardVisit(next)),
           (reason: unknown) => toastMutationFailure("重算失败", reason),
         ),
     }),
     [tune, on],
   );
   const ledger = useMemo(
-    () => studioLedger(cards.entries, conversationCards(turns)),
+    () =>
+      studioLedger(
+        cards.entries.map(({ visit, at }) => ({ card: visit.payload, at })),
+        conversationCards(turns),
+      ),
     [cards.entries, turns],
   );
 
@@ -226,12 +232,12 @@ export function StudioPage({
               <LiveCard
                 busy={cards.opening}
                 key={current.lineage}
-                onAskAgent={agentEnabled ? () => askAbout(current.card) : undefined}
+                onAskAgent={agentEnabled ? () => askAbout(current.visit.payload) : undefined}
                 onCertify={publishable ? () => setDialog("certify") : undefined}
-                onPayloadChange={cards.amend}
                 onPinToBoard={keepIn("board")}
                 onSaveView={keepIn("save")}
-                payload={current.card}
+                onVisitChange={cards.amend}
+                visit={current.visit}
               />
             ) : cards.opening ? (
               <LoadingMark className="py-24" />

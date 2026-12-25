@@ -4,6 +4,8 @@ import {
   diagnostic,
   formatExpr,
   KernelError,
+  projectHierarchies,
+  projectHierarchyLevels,
   safeSliceDimensions,
   type UnitRegistry,
 } from "@pa/kernel";
@@ -50,6 +52,25 @@ export function visibleSources(ctx: Pick<RequestContext, "pkg" | "analysisFor" |
         return g.pii || g.sensitivity.some((t) => !granted.has(t));
       });
       const slices = safeSliceDimensions(s, p);
+      const sliceSet = new Set(slices);
+      const hierarchyColumns = new Set(
+        columns
+          .filter(
+            ([name, c]) =>
+              !withheld.some(([w]) => w === name) &&
+              !c.hidden &&
+              !c.identity &&
+              name !== s.time_column &&
+              (c.scalar === "string" || c.scalar === "boolean") &&
+              c.groupable !== false &&
+              (p.privacy_tier !== "strict_anonymous" || sliceSet.has(name)),
+          )
+          .map(([name]) => name),
+      );
+      const sourceHierarchies = projectHierarchies(catalog.hierarchies, hierarchyColumns);
+      const orgHierarchy = s.org_scope?.hierarchy
+        ? projectHierarchyLevels(s.org_scope.hierarchy, hierarchyColumns)
+        : undefined;
       return {
         id: s.id,
         title: s.title,
@@ -59,11 +80,8 @@ export function visibleSources(ctx: Pick<RequestContext, "pkg" | "analysisFor" |
         time_column: s.time_column,
         time_grain: s.time_grain,
         watermark: manifest.watermarks[s.id] ?? null,
-        ...(s.org_scope?.hierarchy && {
-          org_hierarchy: s.org_scope.hierarchy.filter((key) =>
-            Object.hasOwn(visible.sources[s.id]!.columns, key),
-          ),
-        }),
+        ...(orgHierarchy !== undefined && { org_hierarchy: orgHierarchy }),
+        ...(sourceHierarchies.length > 0 && { hierarchies: sourceHierarchies }),
         ...(s.org_scope && { org_context: s.org_scope.context_label }),
         ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
         ...(slices.length > 0 && { safe_slice_dimensions: slices }),

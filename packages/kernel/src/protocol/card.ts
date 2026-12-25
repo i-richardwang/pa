@@ -344,6 +344,23 @@ export type AlignedComparison = QueryComparison &
   Required<Pick<QueryComparison, "reference_run_id" | "reference_clock">>;
 export type QueryComparisonKind = QueryComparison["kind"];
 
+export interface CardHierarchy {
+  id: string;
+  title: string;
+  levels: readonly string[];
+  level_tiers?: Readonly<Record<string, string>>;
+  /** True when one or more coarser levels declared before `levels[0]` were trimmed out. */
+  trimmed_coarser?: boolean;
+}
+
+export const CardHierarchySchema: z.ZodType<CardHierarchy> = z.strictObject({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  levels: z.array(z.string().min(1)).min(2),
+  level_tiers: z.record(z.string().min(1), z.string().min(1)).optional(),
+  trimmed_coarser: z.boolean().optional(),
+});
+
 const CardContextSchema = z.strictObject({
   dimensions: z.array(
     z.strictObject({
@@ -356,6 +373,7 @@ const CardContextSchema = z.strictObject({
     }),
   ),
   org_hierarchy: z.array(z.string()),
+  hierarchies: z.array(CardHierarchySchema).optional(),
   membership_only: z.boolean(),
 });
 
@@ -450,6 +468,8 @@ export interface CardContext {
   dimensions: CrystalDimensionOption[];
   /** Organization levels from coarse to fine; grouping by one can drill into the next. */
   org_hierarchy: readonly string[];
+  /** General drillable dimension hierarchies whose remaining groupable levels have at least two steps. */
+  hierarchies?: readonly CardHierarchy[];
   /** Strict-anonymous sources take only membership filters on their safe slice dimensions. */
   membership_only: boolean;
 }

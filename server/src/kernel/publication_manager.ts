@@ -40,8 +40,12 @@ export class PublicationManager {
   private readonly resolvingVintages = new Map<string, Promise<KernelPackage>>();
   private readonly identities = new WeakMap<KernelPackage, string>();
 
-  private async load(dir: string, fingerprint: PublicationFingerprint): Promise<KernelPackage> {
-    const pkg = await loadPublication(this.instance, this.options.packageDir, dir);
+  private async load(
+    dir: string,
+    fingerprint: PublicationFingerprint,
+    options?: { allowLegacyMissingOrgDirectory?: boolean },
+  ): Promise<KernelPackage> {
+    const pkg = await loadPublication(this.instance, this.options.packageDir, dir, options);
     this.identities.set(pkg, createHash("sha256").update(fingerprint.key).digest("hex"));
     return pkg;
   }
@@ -128,13 +132,15 @@ export class PublicationManager {
     );
     let entry = this.vintages.get(vintage);
     if (entry?.fingerprint.key !== fingerprint.key) {
-      const pkg = this.load(dir, fingerprint).then((loaded) => {
-        if (loaded.manifest.vintage !== vintage)
-          throw kernelErrors.conflict(
-            `数据版本目录 ${vintage} 的发布清单声明为 ${loaded.manifest.vintage}，拒绝重放`,
-          );
-        return loaded;
-      });
+      const pkg = this.load(dir, fingerprint, { allowLegacyMissingOrgDirectory: true }).then(
+        (loaded) => {
+          if (loaded.manifest.vintage !== vintage)
+            throw kernelErrors.conflict(
+              `数据版本目录 ${vintage} 的发布清单声明为 ${loaded.manifest.vintage}，拒绝重放`,
+            );
+          return loaded;
+        },
+      );
       entry = { fingerprint, pkg };
       pkg.catch(() => {
         if (this.vintages.get(vintage)?.pkg === pkg) this.vintages.delete(vintage);
@@ -164,8 +170,29 @@ export class PublicationManager {
 
   directoryFor(principal: Principal, pkg: KernelPackage): KernelOrgDirectoryView {
     const { analysisFor } = viewersOf(principal, pkg.policy);
-    const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
-    return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
+    const viewer = analysisFor(WHOLE_GRANT);
+    const visible = policyForViewer(pkg.catalog, pkg.policy, viewer);
+    return pkg.orgDirectory.visibleDirectory(
+      principal,
+      new Set(Object.keys(visible.sources)),
+      new Set(viewer.capabilities.sensitivities),
+    );
+  }
+
+  departmentLabelsFor(
+    principal: Principal,
+    pkg: KernelPackage,
+    ids: Iterable<string>,
+  ): Record<string, string> {
+    const { analysisFor } = viewersOf(principal, pkg.policy);
+    const viewer = analysisFor(WHOLE_GRANT);
+    const visible = policyForViewer(pkg.catalog, pkg.policy, viewer);
+    return pkg.orgDirectory.resolveDepartmentLabels(
+      principal,
+      ids,
+      new Set(Object.keys(visible.sources)),
+      new Set(viewer.capabilities.sensitivities),
+    );
   }
   /** The `current` publication, its retained history and the governance the caller reads under. */
   async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {

@@ -106,10 +106,10 @@ export function AccessFields({
         {orgScope.kind === "scoped" ? (
           <>
             <OrgTree
-              className="items-start gap-x-6 sm:grid sm:grid-cols-[2fr_3fr] [&>[data-slot=org-tree-selected]]:col-span-full [&>div]:col-span-full [&>div]:w-full"
               directory={directory.data}
               error={directory.error}
               isLoading={directory.isLoading}
+              layout="split"
               maxHeightClassName="max-h-56"
               onChange={(selection) => onChange({ orgScope: { kind: "scoped", ...selection } })}
               onRetry={directory.retry}

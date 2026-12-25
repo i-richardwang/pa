@@ -1,35 +1,45 @@
-import type { RankingConflict } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, RankingConflict } from "@pa/kernel/protocol";
 import { useState } from "react";
-import type { ViewEditPatch } from "../../card_host.ts";
-import { columnTitle } from "../../view_edit.ts";
+import type { CardHost, ViewEditPatch } from "../../card_host.ts";
+import { columnTitle, type DrillHistoryEntry } from "../../view_edit.ts";
 import { CardPopup } from "../CardPopup.tsx";
 import { chipButton, PopupFooter, quietButton } from "../control_kit.tsx";
 import type { ControlProps } from "./control_props.ts";
 
 interface PendingRanking extends RankingConflict {
-  runId: string;
+  visitKey: unknown;
   patch: ViewEditPatch;
+  nextDrillPath?: (next: CrystalBoxPayload) => readonly DrillHistoryEntry[];
 }
 
 const directions = { desc: "降序", asc: "升序" } as const;
 
 /** Changing any ranking key, including one used only to break ties, can change which rows enter Top N. */
-export function useRankingChoice({ payload, host }: ControlProps) {
+export function useRankingChoice({
+  payload,
+  host,
+  visitKey,
+}: ControlProps & { visitKey: unknown }) {
   const [pending, setPending] = useState<PendingRanking | null>(null);
   const { edit } = host;
-  if (pending && (pending.runId !== payload.run_id || !edit)) setPending(null);
+  if (pending && (pending.visitKey !== visitKey || !edit)) setPending(null);
   if (!edit) return { host };
 
   const close = () => setPending(null);
-  const request = (patch: ViewEditPatch) => {
+  const request: NonNullable<CardHost["edit"]> = (patch, _choose, nextDrillPath) => {
     close();
-    edit(patch, (conflict) => setPending({ ...conflict, runId: payload.run_id, patch }));
+    edit(
+      patch,
+      (conflict) => setPending({ ...conflict, visitKey, patch, nextDrillPath }),
+      nextDrillPath,
+    );
   };
   const editor = { ...host, edit: request };
   if (!pending || host.busy) return { host: editor };
   const { limit, removed, options } = pending;
   const names = removed.map((key) => columnTitle(key, host.dimensions, payload.columns));
-  const apply = (resolution: ViewEditPatch) => request({ ...pending.patch, ...resolution });
+  const apply = (resolution: ViewEditPatch) =>
+    request({ ...pending.patch, ...resolution }, undefined, pending.nextDrillPath);
   return {
     host: editor,
     decision: (

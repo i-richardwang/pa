@@ -45,7 +45,8 @@ export function GlobalCopilotDrawer({
 }: {
   onNavigate: (href: string) => void;
 }): ReactElement {
-  const { sessionId, selectSession, closeCopilot, focusComposer } = useAgentCopilot();
+  const { sessionId, selectSession, closeCopilot, focusComposer, stageInspectVisit } =
+    useAgentCopilot();
   const panel = useRef<HTMLElement>(null);
 
   // Focus goes back to whatever opened the drawer, unless it has already moved on.
@@ -59,13 +60,14 @@ export function GlobalCopilotDrawer({
 
   const host = useMemo<BriefHost>(
     () => ({
-      inspect: (runId) => {
+      inspect: (runId, visit) => {
+        stageInspectVisit(visit);
         closeCopilot();
         onNavigate(studioHref(sessionId, runId));
       },
       navigate: onNavigate,
     }),
-    [closeCopilot, onNavigate, sessionId],
+    [stageInspectVisit, closeCopilot, onNavigate, sessionId],
   );
 
   return (

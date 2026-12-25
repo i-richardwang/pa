@@ -7,6 +7,7 @@ import {
   MAX_GROUPED_BAR_CATEGORIES,
   MAX_TREND_SERIES,
   type PlotSpec,
+  scalarLabel,
   semanticDimensions,
   type SeriesMark,
   unitLabel,
@@ -32,7 +33,14 @@ import {
   scopeChoices,
 } from "../compiler/stage_presentation.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
-import { drillPatch, orgDrill } from "../view_edit.ts";
+import {
+  allDrills,
+  drillPatch,
+  drillUnit,
+  type DrillValue,
+  type OrgDrill,
+  resolveDrillTarget,
+} from "../view_edit.ts";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import {
@@ -430,6 +438,7 @@ export function ChartStage({
   stage,
   table,
   highlighted: controlledHighlight,
+  onDrillGroup: providedDrillGroup,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
@@ -443,6 +452,7 @@ export function ChartStage({
   table: TableView;
   /** Optional source row/cell to softly highlight on the active chart or matrix. */
   highlighted?: ChartRecordPoint | null;
+  onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const { presentation, choices, choose } = stage;
@@ -491,11 +501,16 @@ export function ChartStage({
 
   const busy = !!host.busy;
   const onDrill = payload.can_drilldown && !busy ? host.drilldown : undefined;
-  const drill = busy ? undefined : orgDrill(payload, host);
+  const drills = busy ? [] : allDrills(payload, host);
   const onDrillGroup =
-    drill && host.edit
-      ? (value: string) => host.edit?.(drillPatch(payload, drill, value))
+    drills.length > 0 && host.edit
+      ? (providedDrillGroup ??
+        ((drill: OrgDrill, value: DrillValue | null) =>
+          host.edit?.(drillPatch(payload, drill, value, host.orgDirectory))))
       : undefined;
+  const chartDrill = compiled
+    ? drills.find((d) => d.column === compiled.categoryColumn)
+    : undefined;
   const drawing = mode === "chart";
   const plottableColumns = useMemo(() => {
     const byKey = new Map(payload.columns.map((c) => [c.key, c]));
@@ -821,8 +836,26 @@ export function ChartStage({
                 : undefined
             }
             onLocatePoint={onLocateInTable}
-            onLabelClick={compiled.categoryColumn === drill?.column ? onDrillGroup : undefined}
-            labelClickTitle={drill ? `下钻查看下级${drill.next.title}` : undefined}
+            onLabelClick={
+              chartDrill && onDrillGroup ? (value) => onDrillGroup(chartDrill, value) : undefined
+            }
+            canClickNullLabel={Boolean(chartDrill?.allowNull)}
+            labelClickTitle={
+              chartDrill
+                ? (category) => {
+                    const value = drillUnit(category) ?? null;
+                    const target = resolveDrillTarget(
+                      payload,
+                      chartDrill,
+                      value,
+                      host.orgDirectory,
+                    );
+                    return value === null
+                      ? `下钻查看直属下级${target.title}`
+                      : `下钻查看「${scalarLabel(value)}」下级${target.title}`;
+                  }
+                : undefined
+            }
             onPointClick={
               onDrill
                 ? (point) => {
@@ -839,10 +872,11 @@ export function ChartStage({
           payload={payload}
           matrix={matrix}
           fill={fill}
+          orgDirectory={host.orgDirectory}
           highlighted={activeHighlight}
           onLocatePoint={onLocateInTable}
           onDrill={onDrill}
-          orgDrill={drill}
+          drills={drills}
           onDrillGroup={onDrillGroup}
         />
       ) : (
@@ -853,7 +887,7 @@ export function ChartStage({
           view={table}
           host={host}
           onDrill={onDrill}
-          orgDrill={drill}
+          drills={drills}
           onDrillGroup={onDrillGroup}
           selectableColumns={canPlotFromTable ? plottableKeys : undefined}
           selectedColumns={canPlotFromTable ? selectedColumns : undefined}

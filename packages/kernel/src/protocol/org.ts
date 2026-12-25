@@ -2,7 +2,8 @@ import { z } from "zod";
 
 /** Organization narrowing and the directory it chooses from. */
 
-export const EntityIdSchema = z.string().trim().min(1).max(300);
+export const MAX_ENTITY_ID_LENGTH = 300;
+export const EntityIdSchema = z.string().trim().min(1).max(MAX_ENTITY_ID_LENGTH);
 export const EntityIdsSchema = z.array(EntityIdSchema).max(500);
 
 const OrgSelectionSchema = z.strictObject({
@@ -33,6 +34,10 @@ export interface KernelOrgDepartment {
   organization: string | null;
   /** Nearest visible department whose path is a proper prefix of this one's. */
   parent_id: string | null;
+  tier_key?: string;
+  tier_label?: string;
+  /** Top-level organization this tree node represents, when the node itself is an org root. */
+  represents_org?: string;
 }
 
 export interface KernelOrgDirectoryView {
@@ -49,6 +54,9 @@ export const KernelOrgDirectoryViewSchema: z.ZodType<KernelOrgDirectoryView> = z
       department_id_path: z.string(),
       organization: z.string().nullable(),
       parent_id: z.string().nullable(),
+      tier_key: z.string().min(1).optional(),
+      tier_label: z.string().min(1).optional(),
+      represents_org: z.string().min(1).optional(),
     }),
   ),
 });

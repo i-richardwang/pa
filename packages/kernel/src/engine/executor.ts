@@ -141,7 +141,7 @@ async function parquetTopLevelColumns(
 }
 
 /** Live DuckDB column types grouped by lowercased identifier (DuckDB matches columns case-insensitively). */
-async function inspectPhysicalColumns(
+export async function inspectPhysicalColumns(
   conn: DuckDBConnection,
   tableRef: string,
 ): Promise<Map<string, { name: string; type: string }[]>> {
@@ -259,6 +259,8 @@ export async function stampPhysicalTypes(
     }
     if (diagnostics.length) throw new KernelError(diagnostics);
     return {
+      ...(catalog.org_directory && { org_directory: catalog.org_directory }),
+      ...(catalog.hierarchies && { hierarchies: catalog.hierarchies }),
       sources: Object.fromEntries(sources),
       ...(immutableVintage && { verified_vintage: immutableVintage }),
     };

@@ -2,9 +2,11 @@ import type {
   AttributionPayload,
   BaselineComparison,
   CanonicalHybridUnit,
+  CardHierarchy,
   CardMetricOption,
   ClockSpec,
   CrystalAgentHandoff,
+  CrystalBoxPayload,
   CrystalDimensionOption,
   DimensionValues,
   KernelOrgDirectoryView,
@@ -16,6 +18,32 @@ import type {
   ViewPresentation,
   ViewSpec,
 } from "@pa/kernel/protocol";
+
+export type DrillHistoryEntry = {
+  hierarchyId: string;
+  fromColumn: string;
+  toColumn: string;
+  valueLabel: string;
+  previousColumnFilters: readonly ViewFilter[];
+  appliedFilter: ViewFilter;
+};
+
+/**
+ * One presentation-layer visit to a card: pairs an immutable query result with the session's drill
+ * path that reached it. Distinct visits to the same content-addressed `run_id` are distinct
+ * `CardVisit` objects so navigation, request cancellation and drill-back share one identity.
+ */
+export interface CardVisit {
+  readonly payload: CrystalBoxPayload;
+  readonly drillPath: readonly DrillHistoryEntry[];
+}
+
+export function cardVisit(
+  payload: CrystalBoxPayload,
+  drillPath: readonly DrillHistoryEntry[] = [],
+): CardVisit {
+  return { payload, drillPath };
+}
 
 /**
  * One edit of the view behind a card. A host forwards it unchanged beside the card's `run_id` as
@@ -41,8 +69,16 @@ export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel
 
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {
-  /** Show the new card, or keep this one and offer the reader the authorized ranking choices. */
-  edit?: (patch: ViewEditPatch, choose?: (conflict: RankingConflict) => void) => void;
+  /**
+   * Show the new card, or keep this one and offer the reader the authorized ranking choices.
+   * When `nextDrillPath` is supplied, the host calls it with the new payload once this specific
+   * edit request succeeds to build the next `CardVisit`.
+   */
+  edit?: (
+    patch: ViewEditPatch,
+    choose?: (conflict: RankingConflict) => void,
+    nextDrillPath?: (next: CrystalBoxPayload) => readonly DrillHistoryEntry[],
+  ) => void;
   /** A host request for this card is in flight; the current result stays on screen. */
   busy?: boolean;
   feedback?: { error?: string | null; notice?: string | null; dismiss?: () => void };
@@ -51,6 +87,8 @@ export interface CardHost {
   dimensions?: readonly CrystalDimensionOption[];
   /** Organization levels from coarse to fine; grouping by one can drill into the next. */
   orgHierarchy?: readonly string[];
+  /** General drillable dimension hierarchies from coarse to fine. */
+  hierarchies?: readonly CardHierarchy[];
   /** The card's sources take only membership filters. */
   membershipOnly?: boolean;
   /** Candidate values of one filterable column, limited to what the card's viewer may see. */

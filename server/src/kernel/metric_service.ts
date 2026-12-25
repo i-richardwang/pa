@@ -481,7 +481,12 @@ export class MetricService {
     return {
       metric: { ...workspaceUnit(unit), status: unit.status, space: unit.space },
       reading: buildDefinition(graph),
-      dimensions: analysisControls([graph], visibleSources(ctx), graph.output_columns).dimensions,
+      dimensions: analysisControls(
+        [graph],
+        visibleSources(ctx),
+        graph.output_columns,
+        ctx.pkg.catalog.hierarchies,
+      ).dimensions,
       ...(fixed.length && { fixed_dimensions: fixed }),
       recipe: authoredRecipe(ctx, unit),
       ...(parent && { derived_from: refOf(parent), diff: diffOf(ctx, parent, unit) }),

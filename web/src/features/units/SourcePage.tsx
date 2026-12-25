@@ -33,9 +33,15 @@ const kindOf = ({ quantity, scalar }: Column): string =>
   quantity ? QUANTITY_LABEL[quantity] : SCALAR_LABELS[scalar];
 
 function noteOf(column: Column, source: WorkspaceSource): string | undefined {
-  const level = (source.org_hierarchy?.indexOf(column.name) ?? -1) + 1;
+  const hierarchyNotes = (source.hierarchies ?? []).flatMap((h) => {
+    const idx = h.levels.indexOf(column.name);
+    return idx >= 0 ? [`${h.title}第 ${idx + 1} 级`] : [];
+  });
+  const level =
+    hierarchyNotes.length === 0 ? (source.org_hierarchy?.indexOf(column.name) ?? -1) + 1 : 0;
   const notes = [
     column.description,
+    ...hierarchyNotes,
     level > 0 ? `组织第 ${level} 级` : undefined,
     column.ordered_values?.join(" → "),
   ].filter(Boolean);

@@ -1,3 +1,21 @@
+org_directory:
+  table_ref: org_units.parquet
+
+hierarchies:
+  org:
+    title: 组织架构
+    levels:
+      - organization_name
+      - department_name
+    level_tiers:
+      organization_name: organization
+      department_name: department
+  job:
+    title: 职务体系
+    levels:
+      - job_family_name
+      - job_title
+
 column_sets:
   org_dimensions:
     organization_name:

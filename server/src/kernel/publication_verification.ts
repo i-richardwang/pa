@@ -1,18 +1,24 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { lstat, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type Catalog,
   defineCatalog,
+  extractPolicy,
   type GovernancePolicy,
   governs,
   ISO_MONTH_RE,
   isRecord,
   KernelError,
+  type OrgDirectorySpec,
   type PublicationManifest,
   parseManifest,
   parseManifestFiles,
   periodStart,
+  policyMeet,
+  policySensitivities,
   quoteIdent,
   sameStructure,
   type SourceSpec,
@@ -21,6 +27,7 @@ import {
   truncatePeriodSql,
   watermarkDate,
 } from "@pa/kernel";
+import { readAndValidateOrgDirectory } from "../platform/org_directory_io.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { readDocument } from "./package_documents.ts";
 
@@ -230,14 +237,108 @@ export async function verifyOrderedDomains(
   }
 }
 
+async function verifyOrgDirectory(
+  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
+  orgDir: OrgDirectorySpec,
+  manifest: PublicationManifest,
+  issues: PackageIssue[],
+  knownSensitivities?: ReadonlySet<string>,
+): Promise<void> {
+  const scope = orgDir.logical_table_ref
+    ? `组织目录 ${orgDir.logical_table_ref}`
+    : "组织目录 org_directory";
+  if (orgDir.logical_table_ref && !Object.hasOwn(manifest.files, orgDir.logical_table_ref)) {
+    issues.push({
+      scope,
+      code: "PUBLICATION_INVALID",
+      message: `发布清单未登记组织目录文件「${orgDir.logical_table_ref}」`,
+      suggestion: "重新发布并在 manifest.json 中登记该文件",
+    });
+  }
+
+  const read = await attempt(issues, scope, () =>
+    readAndValidateOrgDirectory(conn, orgDir.table_ref, { knownSensitivities }),
+  );
+  if (!read) return;
+  for (const issue of read.issues) {
+    issues.push({
+      scope,
+      code: "PUBLICATION_INVALID",
+      message: issue.message,
+      suggestion: issue.suggestion,
+    });
+  }
+}
+
+export interface VerifyPublicationOptions {
+  strict?: boolean;
+  /** Optional standalone policy met with the catalog's inline policy to validate org_directory sensitivities. */
+  standalonePolicy?: GovernancePolicy;
+  /** Skips org_directory sensitivity domain validation only when a standalone policy failed to parse separately. */
+  skipOrgDirectorySensitivities?: boolean;
+  /**
+   * Permits omitting `org_directory` only when replaying a historical publication that lacks its
+   * own catalog snapshot, did not register the file in `manifest.files`, and has no such file on
+   * disk.
+   */
+  allowLegacyMissingOrgDirectory?: boolean;
+}
+
+async function shouldOmitLegacyOrgDirectory(
+  rawCatalog: unknown,
+  files: PublicationManifest["files"],
+  publicationDir: string,
+): Promise<boolean> {
+  if (!isRecord(rawCatalog) || !isRecord(rawCatalog.org_directory)) return false;
+  const ref = rawCatalog.org_directory.table_ref;
+  if (typeof ref !== "string" || !ref.endsWith(".parquet")) return false;
+  const logicalRef = ref.replaceAll("\\", "/");
+  if (Object.hasOwn(files, logicalRef)) return false;
+  if (isAbsolute(ref)) return false;
+  const base = await realpath(publicationDir);
+  const candidate = resolve(base, ref);
+  const rel = relative(base, candidate);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  try {
+    await lstat(candidate);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") return false;
+  }
+  let parentRel = dirname(rel);
+  while (parentRel !== "." && parentRel !== "") {
+    try {
+      await lstat(resolve(base, parentRel));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        const next = dirname(parentRel);
+        if (next === parentRel) break;
+        parentRel = next;
+        continue;
+      }
+      return false;
+    }
+    try {
+      const resolvedParent = await resolveInside(base, parentRel);
+      return (await stat(resolvedParent)).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function verifyPublication(
   instance: DuckDBInstance,
   rawCatalog: unknown,
   catalogName: string,
   publicationDir: string,
   issues: PackageIssue[],
-  strict = false,
+  options: VerifyPublicationOptions = {},
 ) {
+  const { strict = false, standalonePolicy, skipOrgDirectorySensitivities = false } = options;
   const check = <T>(scope: string, fn: () => T | Promise<T>) =>
     strict ? fn() : attempt(issues, scope, fn);
   const scope = "发布清单 manifest.json";
@@ -257,16 +358,37 @@ export async function verifyPublication(
     }),
   );
   if (strict && issues.length) return;
+  let effectiveRawCatalog = rawCatalog;
+  if (
+    options.allowLegacyMissingOrgDirectory &&
+    isRecord(rawCatalog) &&
+    (await shouldOmitLegacyOrgDirectory(rawCatalog, files, publicationDir))
+  ) {
+    const { org_directory: _, ...withoutOrgDir } = rawCatalog;
+    effectiveRawCatalog = withoutOrgDir;
+  }
   const catalog = await check(catalogName, async () =>
-    stampPhysicalTypes(instance, defineCatalog(await bindTables(rawCatalog, publicationDir))),
+    stampPhysicalTypes(
+      instance,
+      defineCatalog(await bindTables(effectiveRawCatalog, publicationDir)),
+    ),
   );
   if (!catalog) return undefined;
   const manifest = await check(scope, () => normalizeManifest(raw, catalog));
   if (!manifest) return undefined;
   await verifyWatermarks(instance, catalog, manifest, issues);
+  const effectivePolicy = standalonePolicy
+    ? policyMeet(extractPolicy(catalog), standalonePolicy)
+    : extractPolicy(catalog);
+  const knownSensitivities = skipOrgDirectorySensitivities
+    ? undefined
+    : new Set(policySensitivities(effectivePolicy));
   const conn = await instance.connect();
   try {
     await verifyOrderedDomains(conn, catalog, issues);
+    if (catalog.org_directory) {
+      await verifyOrgDirectory(conn, catalog.org_directory, manifest, issues, knownSensitivities);
+    }
   } finally {
     conn.closeSync();
   }
@@ -288,7 +410,22 @@ export async function bindTables(raw: unknown, publicationDir: string): Promise<
           }
         : source;
   }
-  return { ...raw, sources: bound };
+  let org_directory = raw.org_directory;
+  if (isRecord(org_directory)) {
+    const ref = org_directory.table_ref;
+    if (typeof ref === "string" && ref.endsWith(".parquet")) {
+      org_directory = {
+        ...org_directory,
+        table_ref: await resolveInside(publicationDir, ref),
+        logical_table_ref: ref.replaceAll("\\", "/"),
+      };
+    }
+  }
+  return {
+    ...raw,
+    sources: bound,
+    ...(org_directory !== undefined && { org_directory }),
+  };
 }
 
 /**

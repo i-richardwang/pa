@@ -59,16 +59,7 @@ export function projectCard({
   const measures = new Map(reading.measures.map((m) => [m.key, m]));
   const { description, org_scope } = view_spec;
   const selected = new Set(org_scope?.flatMap((clause) => clause.department_ids ?? []));
-  const department_labels = selected.size
-    ? Object.fromEntries(
-        ctx
-          .orgDirectory()
-          .departments.filter(
-            (d) => selected.has(d.department_id) && d.department_name !== d.department_id,
-          )
-          .map((d) => [d.department_id, d.department_name]),
-      )
-    : undefined;
+  const department_labels = selected.size ? ctx.departmentLabels(selected) : undefined;
   return {
     run_id: run.id,
     trust_badge,
@@ -84,6 +75,7 @@ export function projectCard({
       parts.map((p) => p.checked),
       visibleSources(ctx),
       values.columns,
+      ctx.pkg.catalog.hierarchies,
     ),
     columns: values.columns.map((column) => {
       const measure = column.role === "measure" && measures.get(column.key);

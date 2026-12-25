@@ -36,7 +36,12 @@ import type { QueryExecutionService } from "./query_service.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import type { ViewService } from "./view_service.ts";
-import { policyForViewer, unitVisibleToViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
+import {
+  grantableSensitivities,
+  policyForViewer,
+  unitVisibleToViewer,
+  WHOLE_GRANT,
+} from "./viewer_adapter.ts";
 import { hasDrift, viewSummary, visibleView } from "./views.ts";
 
 /** What a catalog also lists when the runtime around the kernel provides it. */
@@ -177,7 +182,12 @@ function orgResults(
   const cap = Math.min(100, input.limit ?? 50);
   const parents = new Set(
     directory.departments
-      .filter((d) => parent === d.department_name || parent === d.department_id)
+      .filter(
+        (d) =>
+          parent === d.department_name ||
+          parent === d.department_id ||
+          (parent !== undefined && parent === d.represents_org),
+      )
       .map((d) => d.department_id),
   );
   const organizations = directory.organizations.filter(
@@ -185,7 +195,9 @@ function orgResults(
   );
   const departments = directory.departments.filter(
     (d) =>
-      (!parent || d.organization === parent || (d.parent_id && parents.has(d.parent_id))) &&
+      (!parent ||
+        (d.represents_org !== parent &&
+          (d.organization === parent || (d.parent_id !== null && parents.has(d.parent_id))))) &&
       [d.department_id, d.department_name, d.organization ?? ""].some((v) => matches(v, search)),
   );
   return {
@@ -362,7 +374,12 @@ export class CatalogService {
         return {
           ...authoredRecipe(ctx, recipe),
           reading: buildDefinition(graph),
-          controls: analysisControls([graph], sources, graph.output_columns),
+          controls: analysisControls(
+            [graph],
+            sources,
+            graph.output_columns,
+            ctx.pkg.catalog.hierarchies,
+          ),
         };
       });
     if (i.views) {
@@ -573,9 +590,22 @@ export class CatalogService {
    * viewer holding no grants can see.
    */
   governance(): GovernanceDirectory {
+    const principalFor = (sensitivities?: ReadonlySet<string>): Principal =>
+      sensitivities === undefined
+        ? { ...PUBLIC_PRINCIPAL, role: "admin" }
+        : { ...PUBLIC_PRINCIPAL, sensitiveScopes: [...sensitivities] };
     return {
       sensitiveDomains: () => this.publications.sensitiveDomains(),
-      orgDirectory: () => this.publications.getOrgDirectory({ ...PUBLIC_PRINCIPAL, role: "admin" }),
+      orgDirectory: (sensitivities) =>
+        this.publications.getOrgDirectory(principalFor(sensitivities)),
+      governanceSnapshot: async () => {
+        const pkg = await this.publications.snapshot();
+        return {
+          sensitiveDomains: grantableSensitivities(pkg.policy),
+          orgDirectory: (sensitivities) =>
+            this.publications.directoryFor(principalFor(sensitivities), pkg),
+        };
+      },
       hasPublicMember: (id) => this.publicMemberIds().has(id),
     };
   }

@@ -273,6 +273,20 @@ ORGANIZATION_CODES = {
     "企业职能中心": "corporate",
 }
 
+ORG_UNITS_COLUMNS = (
+    ("unit_id", "VARCHAR"),
+    ("name", "VARCHAR"),
+    ("parent_id", "VARCHAR"),
+    ("path", "VARCHAR"),
+    ("organization", "VARCHAR"),
+    ("tier_key", "VARCHAR"),
+    ("tier_label", "VARCHAR"),
+    ("represents_org", "VARCHAR"),
+    ("sensitivity", "VARCHAR"),
+    ("sort_order", "INTEGER"),
+    ("status", "VARCHAR"),
+)
+
 
 def department_paths() -> dict[str, str]:
     specs = {spec.code: spec for spec in DEPARTMENTS}
@@ -289,6 +303,58 @@ def department_paths() -> dict[str, str]:
 
 
 DEPARTMENT_PATHS = department_paths()
+
+
+def org_units_rows() -> list[tuple[object, ...]]:
+    rows: list[tuple[object, ...]] = [
+        (
+            code,
+            org_name,
+            None,
+            f"/{code}/",
+            org_name,
+            "organization",
+            "事业部",
+            org_name,
+            None,
+            index * 10,
+            "active",
+        )
+        for index, (org_name, code) in enumerate(ORGANIZATION_CODES.items(), start=1)
+    ]
+    for index, spec in enumerate(DEPARTMENTS, start=1):
+        rows.append(
+            (
+                spec.code,
+                spec.department_name,
+                spec.parent or ORGANIZATION_CODES[spec.organization_name],
+                DEPARTMENT_PATHS[spec.code],
+                spec.organization_name,
+                "sub_department" if spec.parent else "department",
+                "子部门" if spec.parent else "部门",
+                None,
+                None,
+                index * 10,
+                "active",
+            )
+        )
+    rows.append(
+        (
+            "legacy_support",
+            "旧版客服组",
+            "customer_solutions",
+            "/customer_solutions/legacy_support/",
+            "客户解决方案事业部",
+            "department",
+            "部门",
+            None,
+            None,
+            900,
+            "archived",
+        )
+    )
+    return rows
+
 
 SURNAMES = (
     "陈",
@@ -920,6 +986,25 @@ def write_fact(
     return metadata
 
 
+def write_org_units(
+    connection: duckdb.DuckDBPyConnection,
+    staging: Path,
+) -> dict[str, object]:
+    rows = org_units_rows()
+    parquet_path = staging / "org_units.parquet"
+    ddl = ", ".join(f'"{column}" {data_type}' for column, data_type in ORG_UNITS_COLUMNS)
+    placeholders = ", ".join("?" for _ in ORG_UNITS_COLUMNS)
+    parquet_literal = str(parquet_path).replace("'", "''")
+    connection.execute(f"CREATE OR REPLACE TEMP TABLE _org_units ({ddl})")
+    connection.executemany(f"INSERT INTO _org_units VALUES ({placeholders})", rows)
+    connection.execute(f"COPY _org_units TO '{parquet_literal}' (FORMAT PARQUET)")
+    connection.execute("DROP TABLE _org_units")
+    row_count = connection.execute(
+        "SELECT count(*) FROM read_parquet(?)", [str(parquet_path)]
+    ).fetchone()[0]
+    return {"rows": row_count, "sha256": file_sha256(parquet_path)}
+
+
 def validate(staging: Path, history_start: date, anchor: date) -> dict[str, object]:
     snapshot = staging / "employee_month_snapshot_fact.parquet"
     hires = staging / "employee_hire_event_fact.parquet"
@@ -1141,15 +1226,18 @@ def main() -> None:
     try:
         facts, history_start = simulate(anchor)
         files = {
-            f"{name}.parquet": write_fact(
-                connection,
-                staging,
-                name,
-                spec.columns,
-                facts[name],
-                available_through=anchor if spec.publish_through_anchor else None,
-            )
-            for name, spec in FACTS.items()
+            **{
+                f"{name}.parquet": write_fact(
+                    connection,
+                    staging,
+                    name,
+                    spec.columns,
+                    facts[name],
+                    available_through=anchor if spec.publish_through_anchor else None,
+                )
+                for name, spec in FACTS.items()
+            },
+            "org_units.parquet": write_org_units(connection, staging),
         }
         validation = validate(staging, history_start, anchor)
         sources = yaml.safe_load(

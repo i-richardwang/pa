@@ -62,7 +62,13 @@ function HostedCrystalWidget() {
           onMeasure={state.widgetToken === null ? undefined : card.explainMeasure}
         />
       ) : (
-        <CrystalBoxCard host={card.host(state)} key={state.delivery} payload={state.payload} />
+        <CrystalBoxCard
+          drillPath={state.visit?.drillPath}
+          host={card.host(state)}
+          key={state.delivery}
+          payload={state.payload}
+          visitKey={state.visit ?? state.payload}
+        />
       )}
     </div>
   );

@@ -85,11 +85,19 @@ async function bindPublication(
   catalogName: string,
   dataDir: string,
   report: KernelPackageReport,
+  options: { standalonePolicy?: GovernancePolicy; skipOrgDirectorySensitivities?: boolean } = {},
 ): Promise<Bound | undefined> {
   const { issues } = report;
   const publicationDir = await attempt(issues, "发布目录", () => resolveInside(dataDir, "current"));
   if (!publicationDir) return undefined;
-  const result = await verifyPublication(instance, rawCatalog, catalogName, publicationDir, issues);
+  const result = await verifyPublication(
+    instance,
+    rawCatalog,
+    catalogName,
+    publicationDir,
+    issues,
+    options,
+  );
   if (!result) return;
   report.publication = { vintage: result.manifest.vintage, verified_files: result.verified };
   return result;
@@ -613,21 +621,25 @@ export async function validateKernelPackage(
   const rawCatalog = await attempt(issues, catalogName, () => readDocument(catalogPath));
   if (rawCatalog === undefined) return report;
 
+  const policyPath = files.policy;
+  const policyName = policyPath ? name(policyPath) : "目录内联策略";
+  const standalone = policyPath
+    ? await attempt(issues, policyName, async () => parsePolicy(await readDocument(policyPath)))
+    : undefined;
+
   const instance = dataDir ? await DuckDBInstance.create(":memory:") : undefined;
   try {
     const bound =
       instance && dataDir
-        ? await bindPublication(instance, rawCatalog, catalogName, dataDir, report)
+        ? await bindPublication(instance, rawCatalog, catalogName, dataDir, report, {
+            standalonePolicy: standalone,
+            skipOrgDirectorySensitivities: Boolean(policyPath && !standalone),
+          })
         : await bindStatic(rawCatalog, catalogName, issues);
     if (!bound) return report;
     const { catalog, manifest } = bound;
     report.sources = Object.keys(catalog.sources);
 
-    const policyPath = files.policy;
-    const policyName = policyPath ? name(policyPath) : "目录内联策略";
-    const standalone = policyPath
-      ? await attempt(issues, policyName, async () => parsePolicy(await readDocument(policyPath)))
-      : undefined;
     if (policyPath && !standalone) return report;
     const policy = governingPolicy(catalog, standalone);
     verifyGovernance(catalog, standalone, policy, policyName, issues);

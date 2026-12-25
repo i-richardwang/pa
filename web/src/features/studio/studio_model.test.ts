@@ -125,26 +125,47 @@ describe("studio_model", () => {
     });
   });
 
-  test("inheritableOrgScope 只沿用当前目录可见的组织范围，超出目录的共享范围不污染新查询", () => {
+  test("inheritableOrgScope 只沿用当前目录可见的合法范围，排除历史遗留的 represents_org 部门与归档部门", () => {
     const dir = {
-      organizations: ["Org A"],
+      organizations: ["产品与技术事业部"],
       departments: [
         {
-          department_id: "D1",
-          department_name: "研发部",
-          department_id_path: "/D1/",
-          organization: "Org A",
+          department_id: "technology",
+          department_name: "产品与技术事业部",
+          department_id_path: "/technology/",
+          organization: "产品与技术事业部",
           parent_id: null,
+          represents_org: "产品与技术事业部",
+        },
+        {
+          department_id: "engineering",
+          department_name: "工程研发",
+          department_id_path: "/technology/engineering/",
+          organization: "产品与技术事业部",
+          parent_id: "technology",
         },
       ],
     };
-    const visible = [{ kind: "scoped" as const, organizations: ["Org A"], department_ids: ["D1"] }];
-    const foreignOrg = [{ kind: "scoped" as const, organizations: ["Org B"] }];
-    const foreignDept = [{ kind: "scoped" as const, department_ids: ["D99"] }];
-    expect(inheritableOrgScope(visible, dir)).toEqual(visible);
+    const orgScope = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
+    const deptScope = [{ kind: "scoped" as const, department_ids: ["engineering"] }];
+    const combinedScope = [
+      {
+        kind: "scoped" as const,
+        organizations: ["产品与技术事业部"],
+        department_ids: ["engineering"],
+      },
+    ];
+    const legacyRepDept = [{ kind: "scoped" as const, department_ids: ["technology"] }];
+    const legacyArchivedDept = [{ kind: "scoped" as const, department_ids: ["legacy_support"] }];
+    const foreignOrg = [{ kind: "scoped" as const, organizations: ["企业职能中心"] }];
+
+    expect(inheritableOrgScope(orgScope, dir)).toEqual(orgScope);
+    expect(inheritableOrgScope(deptScope, dir)).toEqual(deptScope);
+    expect(inheritableOrgScope(combinedScope, dir)).toEqual(combinedScope);
+    expect(inheritableOrgScope(legacyRepDept, dir)).toBeNull();
+    expect(inheritableOrgScope(legacyArchivedDept, dir)).toBeNull();
     expect(inheritableOrgScope(foreignOrg, dir)).toBeNull();
-    expect(inheritableOrgScope(foreignDept, dir)).toBeNull();
-    expect(inheritableOrgScope(visible, undefined)).toBeNull();
+    expect(inheritableOrgScope(orgScope, undefined)).toBeNull();
   });
 
   test("resolvedPinsBadge 以业务状态呈现随数据更新、固定不变与自定义更新", () => {

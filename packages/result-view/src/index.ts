@@ -5,8 +5,26 @@ export {
   type ThemePreference,
 } from "./theme/theme_store.ts";
 export { useDarkTheme } from "./theme/use_dark_theme.ts";
-export type { CardHost, CrystalDrillCell, ViewEditPatch } from "./card_host.ts";
+export {
+  type CardHost,
+  type CardVisit,
+  cardVisit,
+  type CrystalDrillCell,
+  type DrillHistoryEntry,
+  type ViewEditPatch,
+} from "./card_host.ts";
 export { orgScopeLabel } from "./view_edit.ts";
+export {
+  buildOrgDirectoryModel,
+  countVisibleOrgRows,
+  hasSelectedAncestor,
+  isLegacyRepresentedDeptSelected,
+  isNodeExplicitlySelected,
+  ORG_HISTORY_ATTRIBUTION_NOTE,
+  representedOrgOf,
+  searchOrgTree,
+  visibleOrgRows,
+} from "./org_directory_model.ts";
 export { LoadingMark } from "./components/LoadingMark.tsx";
 export { clockSummary } from "@pa/kernel/protocol";
 export { paramPlaceholder, parseParamText } from "./compiler/crystal_live.ts";

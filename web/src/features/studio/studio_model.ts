@@ -99,7 +99,11 @@ export function inheritableOrgScope(
 ): ViewSpec["org_scope"] | null {
   if (!scope?.length || !directory) return null;
   const orgs = new Set(directory.organizations);
-  const depts = new Set(directory.departments.map((d) => d.department_id));
+  const depts = new Set(
+    directory.departments
+      .filter((d) => !(d.represents_org && orgs.has(d.represents_org)))
+      .map((d) => d.department_id),
+  );
   const known = scope.every(
     (clause) =>
       (clause.organizations ?? []).every((o) => orgs.has(o)) &&

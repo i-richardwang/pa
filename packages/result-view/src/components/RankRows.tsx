@@ -10,10 +10,15 @@ import { focusedColor, themedColor } from "../chart_config.ts";
 import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
 import { scrollPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
-import { drillUnit } from "../view_edit.ts";
+import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { DivergingBar } from "./DivergingBar.tsx";
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
-import { type ChartModel, type ChartRecordPoint, highlightedCategoryIndex } from "./ViewModels.ts";
+import {
+  type ChartCategory,
+  type ChartModel,
+  type ChartRecordPoint,
+  highlightedCategoryIndex,
+} from "./ViewModels.ts";
 
 /**
  * Heights a row can take. Between the bounds the rows share out the pane they are given; past the
@@ -71,6 +76,7 @@ export function RankRows({
   onPointClick,
   onLocatePoint,
   onLabelClick,
+  canClickNullLabel = false,
   labelClickTitle,
   focused = null,
   highlighted = null,
@@ -82,8 +88,9 @@ export function RankRows({
   fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
   onLocatePoint?: (point: ChartRecordPoint) => void;
-  onLabelClick?: (value: string) => void;
-  labelClickTitle?: string;
+  onLabelClick?: (value: DrillValue | null) => void;
+  canClickNullLabel?: boolean;
+  labelClickTitle?: string | ((category: ChartCategory) => string);
   /** The series its legend entry lights up; the bars of the others fade. */
   focused?: number | null;
   /** Optional source row/cell to softly highlight in the ranking. */
@@ -168,19 +175,29 @@ export function RankRows({
         <tbody>
           {categories.map((category, i) => {
             const { label } = category;
-            const unit = onLabelClick && drillUnit(category);
+            const unit = drillUnit(category);
+            const clickable =
+              onLabelClick !== undefined &&
+              (unit !== undefined ||
+                (canClickNullLabel && category.raw === null && !category.suppressed));
             const openOf = ({ points }: Track) => {
               const point = points?.[i];
               return point && onPointClick ? () => onPointClick(point) : undefined;
             };
-            const name = unit ? (
+            const nameTitle =
+              typeof labelClickTitle === "function"
+                ? labelClickTitle(category)
+                : labelClickTitle
+                  ? `${labelClickTitle}：${label}`
+                  : label;
+            const name = clickable ? (
               <button
                 type="button"
                 className="group/name flex min-w-0 max-w-full cursor-pointer items-center rounded-xs text-left hover:text-interactive-strong pa-focus"
-                title={labelClickTitle ? `${labelClickTitle}：${label}` : label}
+                title={nameTitle}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onLabelClick?.(unit);
+                  onLabelClick?.(unit ?? null);
                 }}
               >
                 <span className="truncate">{label}</span>

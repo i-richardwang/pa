@@ -59,7 +59,7 @@ class DemoDataTest(unittest.TestCase):
                     meta["rows"],
                     duckdb.sql(
                         "SELECT count(*) FROM read_parquet(?)", params=[str(file)]
-                    ).fetchone()[0],
+                    ).fetchall()[0][0],
                 )
             generation = json.loads((root / "current" / "generation.json").read_text())
             self.assertEqual(first["vintage"], generation["vintage"])
@@ -99,12 +99,15 @@ class DemoDataTest(unittest.TestCase):
                     "employee_hire_event_fact.parquet",
                     "employee_leave_event_fact.parquet",
                     "employee_month_snapshot_fact.parquet",
+                    "org_units.parquet",
                     "q12_survey_participation_fact.parquet",
                     "q12_survey_response_fact.parquet",
                 },
             )
             with duckdb.connect() as connection:
                 for file_name, metadata in generation["files"].items():
+                    if file_name == "org_units.parquet":
+                        continue
                     with self.subTest(file=file_name):
                         file = str(root / "current" / file_name)
                         paths = connection.execute(
@@ -126,6 +129,65 @@ class DemoDataTest(unittest.TestCase):
                         self.assertEqual(metadata["period_to"], expected_end.isoformat())
                         self.assertEqual(metadata["available_through"], f"{expected_end:%Y-%m}")
                         self.assertRegex(metadata["sha256"], r"^[0-9a-f]{64}$")
+
+                org_file = str(root / "current" / "org_units.parquet")
+                org_rows = connection.execute(
+                    """SELECT unit_id, name, parent_id, path, organization, tier_key, tier_label,
+                              represents_org, sensitivity, sort_order, status
+                       FROM read_parquet(?) ORDER BY sort_order, unit_id""",
+                    [org_file],
+                ).fetchall()
+                self.assertEqual(len(org_rows), 3 + len(DEPARTMENTS) + 1)
+                self.assertEqual(first["files"]["org_units.parquet"]["rows"], len(org_rows))
+                by_id = {row[0]: row for row in org_rows}
+                for code, expected_org, order in (
+                    ("technology", "产品与技术事业部", 10),
+                    ("customer_solutions", "客户解决方案事业部", 20),
+                    ("corporate", "企业职能中心", 30),
+                ):
+                    row = by_id[code]
+                    self.assertEqual(
+                        row,
+                        (
+                            code,
+                            expected_org,
+                            None,
+                            f"/{code}/",
+                            expected_org,
+                            "organization",
+                            "事业部",
+                            expected_org,
+                            None,
+                            order,
+                            "active",
+                        ),
+                    )
+                for spec in DEPARTMENTS:
+                    row = by_id[spec.code]
+                    self.assertEqual(row[1], spec.department_name)
+                    self.assertEqual(row[3], DEPARTMENT_PATHS[spec.code])
+                    self.assertEqual(row[4], spec.organization_name)
+                    self.assertEqual(row[5], "sub_department" if spec.parent else "department")
+                    self.assertEqual(row[6], "子部门" if spec.parent else "部门")
+                    self.assertIsNone(row[7])
+                    self.assertIsNone(row[8])
+                    self.assertEqual(row[10], "active")
+                self.assertEqual(
+                    by_id["legacy_support"],
+                    (
+                        "legacy_support",
+                        "旧版客服组",
+                        "customer_solutions",
+                        "/customer_solutions/legacy_support/",
+                        "客户解决方案事业部",
+                        "department",
+                        "部门",
+                        None,
+                        None,
+                        900,
+                        "archived",
+                    ),
+                )
 
     def test_departments_nest_inside_their_own_organization(self) -> None:
         specs = {spec.code: spec for spec in DEPARTMENTS}
@@ -499,9 +561,12 @@ class DemoDataTest(unittest.TestCase):
             self.assertEqual(manifest["schema_version"], 3)
             self.assertEqual(set(manifest["watermarks"]), set(catalog["sources"]))
             self.assertLessEqual(table_refs, set(manifest["files"]))
+            self.assertIn(catalog["org_directory"]["table_ref"], manifest["files"])
 
             with duckdb.connect() as connection:
                 for file_name in manifest["files"]:
+                    if file_name == "org_units.parquet":
+                        continue
                     org_violations = connection.execute(
                         """
                         SELECT count(*) FROM (

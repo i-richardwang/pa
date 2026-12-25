@@ -953,7 +953,9 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
   const narrowed = await openPill(scoped.container, "组织范围", "选择组织范围");
   expect(button(narrowed, "Org A").getAttribute("aria-pressed")).toBe("true");
   await type(labelled(narrowed, "搜索组织或部门"), "平台");
-  expect(narrowed.textContent).not.toContain("研发部");
+  expect(narrowed.textContent).toContain("研发部");
+  expect(narrowed.textContent).toContain("平台组");
+  expect(narrowed.textContent).not.toContain("Org B");
   await type(labelled(narrowed, "搜索组织或部门"), "不存在");
   expect(narrowed.textContent).toContain("没有匹配的组织或部门");
   await type(labelled(narrowed, "搜索组织或部门"), "平台");
@@ -1047,6 +1049,79 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
     <CrystalBoxCard payload={{ ...drilled, reading: pointCard.reading }} host={host} />,
   );
   expect(fixed).not.toContain("返回组织");
+});
+
+test("混合分支空值行在表格中可点击下钻并在卡片控件中一步返回，匿名源禁用空值下钻", async () => {
+  const hybridDims = [
+    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
+    { key: "dept_set", title: "部门集", scalar: "string" as const, groupable: true },
+    { key: "org_l1", title: "一级部门", scalar: "string" as const, groupable: true },
+  ];
+  const hybridHierarchies = [
+    {
+      id: "org",
+      title: "组织架构",
+      levels: ["organization_name", "dept_set", "org_l1"],
+      level_tiers: {
+        organization_name: "organization",
+        dept_set: "dept_set",
+        org_l1: "org_l1",
+      },
+    },
+  ];
+  const atDeptSet = asTable(
+    calledWith(
+      {
+        ...regroupable,
+        view_spec: {
+          ...regroupable.view_spec,
+          group_by: ["dept_set"],
+          filters: [{ column: "organization_name", op: "eq", value: "CTO" }],
+        },
+        columns: [
+          {
+            key: "dept_set",
+            title: "部门集",
+            scalar: "string",
+            role: "dimension",
+            suppressible: false,
+          },
+          regroupable.columns[1]!,
+        ],
+        rows: [
+          { dept_set: { value: "云平台事业群" }, headcount: { value: 300 } },
+          { dept_set: { value: null }, headcount: { value: 50 } },
+        ],
+      },
+      {
+        bound_args: { by: { title: "分组维度", type: "dimensions", value: ["dept_set"] } },
+      },
+    ),
+  );
+  const { patches, host } = recorder({
+    dimensions: hybridDims,
+    hierarchies: hybridHierarchies,
+  });
+  const { container } = render(<CrystalBoxCard payload={atDeptSet} host={host} />);
+  const nullBtn = container.querySelector('button[title="下钻查看直属下级一级部门"]');
+  expect(nullBtn).not.toBeNull();
+  await click(nullBtn!);
+  expect(patches).toEqual([
+    {
+      group_by: ["org_l1"],
+      filters: [
+        { column: "organization_name", op: "eq", value: "CTO" },
+        { column: "dept_set", op: "is_null" },
+      ],
+    },
+  ]);
+  cleanup();
+
+  // Anonymous source (membershipOnly) must NOT allow clicking the null row.
+  const anon = render(
+    <CrystalBoxCard payload={atDeptSet} host={{ ...host, membershipOnly: true }} />,
+  );
+  expect(anon.container.querySelector('button[title="下钻查看直属下级一级部门"]')).toBeNull();
 });
 
 test("多度量分组趋势先给全表，主动切到折线图后可切换指标", async () => {

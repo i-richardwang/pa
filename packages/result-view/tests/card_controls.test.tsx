@@ -1,16 +1,22 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import {
+  type CardHierarchy,
   type CrystalBoxPayload,
   type DimensionValues,
+  type KernelOrgDirectoryView,
   MAX_DIMENSION_CANDIDATES,
   type RankingConflict,
   type Scalar,
   type ViewFilter,
 } from "@pa/kernel/protocol";
-import type { CardHost, ViewEditPatch } from "../src/card_host.ts";
+import { type CardHost, type CardVisit, cardVisit, type ViewEditPatch } from "../src/card_host.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
+import { ORG_HISTORY_ATTRIBUTION_NOTE } from "../src/org_directory_model.ts";
+import type { DrillHistoryEntry } from "../src/view_edit.ts";
 import {
+  asTable,
   base,
   button,
   calledWith,
@@ -32,7 +38,9 @@ import {
   type,
 } from "./_card.ts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+});
 
 const withView = (
   payload: CrystalBoxPayload,
@@ -792,4 +800,1263 @@ test("恢复默认值只清除有默认值的那次调用，必填参数和只�
   expect(patches).toEqual([{ measure: "other", params: { level: null } }]);
   rerender(<CrystalBoxCard payload={payload} />);
   expect(container.querySelector(selector)).toBeNull();
+});
+
+const unifiedOrgDirectory: KernelOrgDirectoryView = {
+  organizations: ["产品与技术事业部", "企业职能中心", "财务专项"],
+  departments: [
+    {
+      department_id: "technology",
+      department_name: "产品与技术事业部",
+      department_id_path: "/technology/",
+      organization: "产品与技术事业部",
+      parent_id: null,
+      tier_key: "organization",
+      tier_label: "事业部",
+      represents_org: "产品与技术事业部",
+    },
+    {
+      department_id: "engineering",
+      department_name: "工程研发",
+      department_id_path: "/technology/engineering/",
+      organization: "产品与技术事业部",
+      parent_id: "technology",
+      tier_key: "department",
+      tier_label: "部门",
+    },
+    {
+      department_id: "data",
+      department_name: "数据分析",
+      department_id_path: "/technology/engineering/data/",
+      organization: "产品与技术事业部",
+      parent_id: "engineering",
+      tier_key: "sub_department",
+      tier_label: "子部门",
+    },
+    {
+      department_id: "corporate",
+      department_name: "企业职能中心",
+      department_id_path: "/corporate/",
+      organization: "企业职能中心",
+      parent_id: null,
+      tier_key: "organization",
+      tier_label: "事业部",
+      represents_org: "企业职能中心",
+    },
+    {
+      department_id: "finance",
+      department_name: "财务",
+      department_id_path: "/corporate/finance/",
+      organization: "企业职能中心",
+      parent_id: "corporate",
+      tier_key: "department",
+      tier_label: "部门",
+    },
+  ],
+};
+
+test("OrgPanel 统一单树：represents_org 映射 organizations、树外组织单列、父选禁用子孙并保留历史显式子勾选", async () => {
+  const { patches, host } = recorder({ orgDirectory: unifiedOrgDirectory });
+  const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
+  const menu = await openPill(container, "组织范围", "选择组织范围");
+
+  // Represented orgs live in the tree with tier_label; off-tree org sits under 其他组织.
+  expect(menu.textContent).toContain("组织架构");
+  expect(menu.textContent).toContain("其他组织");
+  expect(menu.textContent).toContain("财务专项");
+  expect(menu.textContent).toContain("事业部");
+  expect(menu.textContent).toContain(ORG_HISTORY_ATTRIBUTION_NOTE);
+  // Represented org must not be duplicated in the standalone org section.
+  expect(menu.textContent?.split("产品与技术事业部").length).toBe(2);
+
+  await click(labelled(menu, "展开 产品与技术事业部"));
+  await click(labelled(menu, "展开 工程研发"));
+  await click(button(menu, "产品与技术事业部"));
+
+  // Descendants become checked + disabled while expand/collapse buttons stay enabled.
+  const engBtn = button(menu, "工程研发") as HTMLButtonElement;
+  const dataBtn = button(menu, "数据分析") as HTMLButtonElement;
+  expect(engBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(engBtn.disabled).toBe(true);
+  expect(dataBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(dataBtn.disabled).toBe(true);
+  expect((labelled(menu, "收起 工程研发") as HTMLButtonElement).disabled).toBe(false);
+
+  // Clicking disabled descendant does not add it to department_ids.
+  await click(engBtn);
+  await click(button(menu, "财务专项"));
+  await click(button(menu, "应用范围"));
+  expect(patches).toEqual([
+    {
+      org_scope: [
+        { kind: "scoped", organizations: ["产品与技术事业部", "财务专项"], department_ids: [] },
+      ],
+    },
+  ]);
+  cleanup();
+
+  // Historical explicit child selection under a selected parent stays interactive and removable.
+  const legacyPayload = withView(pointCard, {
+    org_scope: [
+      {
+        kind: "scoped",
+        organizations: ["产品与技术事业部"],
+        department_ids: ["engineering"],
+      },
+    ],
+  });
+  const legacy = recorder({ orgDirectory: unifiedOrgDirectory });
+  const legacyView = render(<CrystalBoxCard payload={legacyPayload} host={legacy.host} />);
+  const legacyMenu = await openPill(legacyView.container, "组织范围", "选择组织范围");
+  await click(labelled(legacyMenu, "展开 产品与技术事业部"));
+  await click(labelled(legacyMenu, "展开 工程研发"));
+  const legacyEng = button(legacyMenu, "工程研发") as HTMLButtonElement;
+  const legacyData = button(legacyMenu, "数据分析") as HTMLButtonElement;
+  expect(legacyEng.getAttribute("aria-pressed")).toBe("true");
+  expect(legacyEng.disabled).toBe(false);
+  expect(legacyData.getAttribute("aria-pressed")).toBe("true");
+  expect(legacyData.disabled).toBe(true);
+  // Search by tier_label keeps tree structure and disabled/enabled states consistent.
+  await type(labelled(legacyMenu, "搜索组织或部门"), "子部门");
+  expect(legacyMenu.textContent).toContain("产品与技术事业部");
+  expect(legacyMenu.textContent).toContain("工程研发");
+  expect(legacyMenu.textContent).toContain("数据分析");
+  expect((button(legacyMenu, "数据分析") as HTMLButtonElement).disabled).toBe(true);
+  expect((button(legacyMenu, "工程研发") as HTMLButtonElement).disabled).toBe(false);
+  // Removing the explicit child keeps the parent selected.
+  await click(button(legacyMenu, "工程研发"));
+  await click(button(legacyMenu, "应用范围"));
+  expect(legacy.patches).toEqual([
+    {
+      org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"], department_ids: [] }],
+    },
+  ]);
+});
+
+test("结果卡透传 orgDirectory 执行非均衡跳过下钻，并支持非组织多层级下钻与返回", async () => {
+  const skipDims = [
+    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
+    { key: "dept_set", title: "部门集", scalar: "string" as const, groupable: true },
+    { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
+  ];
+  const skipHierarchies: CardHierarchy[] = [
+    {
+      id: "org",
+      title: "组织架构",
+      levels: ["organization_name", "dept_set", "department_name"],
+      level_tiers: {
+        organization_name: "organization",
+        dept_set: "dept_set",
+        department_name: "department",
+      },
+    },
+  ];
+  const payload = asTable(
+    calledWith(
+      {
+        ...regroupable,
+        view_spec: { ...regroupable.view_spec, group_by: ["organization_name"] },
+        columns: [
+          {
+            key: "organization_name",
+            title: "事业部",
+            scalar: "string",
+            role: "dimension",
+            suppressible: false,
+          },
+          regroupable.columns[1]!,
+        ],
+        rows: [{ organization_name: { value: "企业职能中心" }, headcount: { value: 200 } }],
+      },
+      {
+        bound_args: {
+          by: { title: "分组维度", type: "dimensions", value: ["organization_name"] },
+        },
+      },
+    ),
+  );
+  const { patches, host } = recorder({
+    dimensions: skipDims,
+    hierarchies: skipHierarchies,
+    orgDirectory: unifiedOrgDirectory,
+  });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const drillBtn = button(container, "企业职能中心");
+  expect(drillBtn.title).toBe("下钻查看「企业职能中心」下级部门");
+  await click(drillBtn);
+  // 企业职能中心 has no dept_set children in unifiedOrgDirectory -> skips straight to department_name.
+  expect(patches).toEqual([
+    {
+      group_by: ["department_name"],
+      filters: [{ column: "organization_name", op: "eq", value: "企业职能中心" }],
+    },
+  ]);
+});
+
+test("OrgPanel 展示并允许显式移除已归档部门与遗留 represents_org 部门项，且不静默删掉", async () => {
+  // 1. Historical archived department_id (`legacy_support`) is displayed as removable chip with label.
+  const archivedPayload: CrystalBoxPayload = {
+    ...pointCard,
+    department_labels: { legacy_support: "旧版客服组" },
+    view_spec: {
+      ...pointCard.view_spec,
+      org_scope: [{ kind: "scoped", department_ids: ["legacy_support"] }],
+    },
+  };
+  const { patches, host } = recorder({ orgDirectory: unifiedOrgDirectory });
+  const { container } = render(<CrystalBoxCard payload={archivedPayload} host={host} />);
+  const menu = await openPill(container, "组织范围", "选择组织范围");
+  const unavailable = menu.querySelector('[data-slot="org-unavailable"]')!;
+  expect(unavailable).not.toBeNull();
+  expect(unavailable.textContent).toContain("旧版客服组");
+  expect(unavailable.textContent).toContain("历史范围");
+
+  // Without removing it, legacy_support stays intact (never silently dropped).
+  await click(button(menu, "应用范围"));
+  expect(patches).toEqual([
+    { org_scope: [{ kind: "scoped", organizations: [], department_ids: ["legacy_support"] }] },
+  ]);
+
+  // Removing the archived chip and selecting an active org submits only the active org.
+  const reopened = await openPill(container, "组织范围", "选择组织范围");
+  await click(labelled(reopened, "移除部门 旧版客服组"));
+  expect(reopened.querySelector('[data-slot="org-unavailable"]')).toBeNull();
+  await click(button(reopened, "产品与技术事业部"));
+  await click(button(reopened, "应用范围"));
+  expect(patches.at(-1)).toEqual({
+    org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"], department_ids: [] }],
+  });
+  cleanup();
+
+  // 2. Legacy `department_ids: ["technology"]` (a `represents_org` node) is consistent:
+  //    parent is NOT unchecked while children are disabled, shown as removable legacy chip,
+  //    and checking the tree node writes only to `organizations`.
+  const legacyRepPayload: CrystalBoxPayload = {
+    ...pointCard,
+    department_labels: { technology: "产品与技术事业部" },
+    view_spec: {
+      ...pointCard.view_spec,
+      org_scope: [{ kind: "scoped", organizations: [], department_ids: ["technology"] }],
+    },
+  };
+  const legacyRec = recorder({ orgDirectory: unifiedOrgDirectory });
+  const legacyView = render(<CrystalBoxCard payload={legacyRepPayload} host={legacyRec.host} />);
+  const legacyMenu = await openPill(legacyView.container, "组织范围", "选择组织范围");
+  expect(legacyMenu.querySelector('[data-slot="org-unavailable"]')?.textContent).toContain(
+    "历史部门项",
+  );
+  await click(labelled(legacyMenu, "展开 产品与技术事业部"));
+  const treeTech = Array.from(
+    legacyMenu.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+  ).find((b) => b.textContent?.includes("产品与技术事业部"))!;
+  const treeEng = button(legacyMenu, "工程研发") as HTMLButtonElement;
+  expect(treeTech.getAttribute("aria-pressed")).toBe("false");
+  expect(treeEng.getAttribute("aria-pressed")).toBe("false");
+  expect(treeEng.disabled).toBe(false);
+
+  // Clicking the tree node selects `organizations`, disabling children while NOT silently deleting legacy `technology`.
+  await click(treeTech);
+  expect(treeTech.getAttribute("aria-pressed")).toBe("true");
+  expect(treeEng.getAttribute("aria-pressed")).toBe("true");
+  expect(treeEng.disabled).toBe(true);
+  // Explicitly remove the legacy department chip so only canonical `organizations` remains.
+  await click(labelled(legacyMenu, "移除部门 产品与技术事业部"));
+  await click(button(legacyMenu, "应用范围"));
+  expect(legacyRec.patches).toEqual([
+    {
+      org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"], department_ids: [] }],
+    },
+  ]);
+});
+
+test("OrgPanel 5000 节点目录分页、搜索祖先不占命中配额且支持显示更多与取消父选", async () => {
+  // Build 5000-node directory: 10 orgs * 500 depts (with deep chain under org 0).
+  const departments: KernelOrgDirectoryView["departments"] = [];
+  const organizations: string[] = [];
+  for (let o = 0; o < 10; o++) {
+    const orgName = `事业部${o}`;
+    const orgId = `org_${o}`;
+    organizations.push(orgName);
+    departments.push({
+      department_id: orgId,
+      department_name: orgName,
+      department_id_path: `/${orgId}/`,
+      organization: orgName,
+      parent_id: null,
+      tier_key: "organization",
+      tier_label: "事业部",
+      represents_org: orgName,
+    });
+    for (let d = 0; d < 499; d++) {
+      const id = `d_${o}_${d}`;
+      const parentId = o === 0 && d > 0 && d < 8 ? `d_0_${d - 1}` : orgId;
+      departments.push({
+        department_id: id,
+        department_name: o === 0 && d === 7 ? "深层目标节点" : `部门_${o}_${d}`,
+        department_id_path: `/${orgId}/${id}/`,
+        organization: orgName,
+        parent_id: parentId,
+        tier_key: "department",
+        tier_label: "部门",
+      });
+    }
+  }
+  const largeDir: KernelOrgDirectoryView = { organizations, departments };
+  const payload = withView(pointCard, {
+    org_scope: [{ kind: "scoped", organizations: ["事业部0"], department_ids: ["d_0_0"] }],
+  });
+  const { patches, host } = recorder({ orgDirectory: largeDir });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const menu = await openPill(container, "组织范围", "选择组织范围");
+
+  // Expand org_0 (> 200 visible rows) -> shows incremental 「显示更多」 button.
+  await click(labelled(menu, "展开 事业部0"));
+  const showMore = button(menu, "显示更多（还有");
+  expect(showMore.textContent).toContain("个部门）");
+  await click(showMore);
+
+  // Unchecking parent 事业部0 keeps explicit child d_0_0 selected.
+  await click(button(menu, "事业部0"));
+  expect((button(menu, "部门_0_0") as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
+  expect((button(menu, "部门_0_0") as HTMLButtonElement).disabled).toBe(false);
+
+  // Search for deep node retains full ancestor chain without truncating out the leaf.
+  await type(labelled(menu, "搜索组织或部门"), "深层目标节点");
+  expect(menu.textContent).toContain("事业部0");
+  expect(menu.textContent).toContain("深层目标节点");
+
+  // Broad search exceeding 200 matches offers incremental 「显示更多」 for matches.
+  await type(labelled(menu, "搜索组织或部门"), "部门_1_");
+  const moreMatches = button(menu, "显示更多（还有");
+  expect(moreMatches.textContent).toContain("个匹配）");
+  await click(moreMatches);
+
+  await click(button(menu, "应用范围"));
+  expect(patches).toEqual([
+    { org_scope: [{ kind: "scoped", organizations: [], department_ids: ["d_0_0"] }] },
+  ]);
+});
+
+test("双层级交叉表格与矩阵支持独立下钻、按行精确悬停提示与双返回按钮", async () => {
+  const dualDims = [
+    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
+    { key: "dept_set", title: "部门集", scalar: "string" as const, groupable: true },
+    { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
+    { key: "job_family_name", title: "职族", scalar: "string" as const, groupable: true },
+    { key: "job_title", title: "职位名称", scalar: "string" as const, groupable: true },
+  ];
+  const dualHierarchies: CardHierarchy[] = [
+    {
+      id: "org",
+      title: "组织架构",
+      levels: ["organization_name", "dept_set", "department_name"],
+      level_tiers: {
+        organization_name: "organization",
+        dept_set: "dept_set",
+        department_name: "department",
+      },
+    },
+    { id: "job", title: "职务体系", levels: ["job_family_name", "job_title"] },
+  ];
+  // Add a dept_set child under technology so technology drills to dept_set while corporate skips to department_name.
+  const dirWithSet: KernelOrgDirectoryView = {
+    ...unifiedOrgDirectory,
+    departments: [
+      ...unifiedOrgDirectory.departments,
+      {
+        department_id: "tech_set",
+        department_name: "云平台群",
+        department_id_path: "/technology/tech_set/",
+        organization: "产品与技术事业部",
+        parent_id: "technology",
+        tier_key: "dept_set",
+        tier_label: "部门集",
+      },
+    ],
+  };
+
+  // 1. Matrix view: row axis (organization_name) and col axis (job_family_name) both drillable with exact per-row hover titles.
+  const matrixPayload = calledWith(
+    {
+      ...regroupable,
+      view_spec: {
+        ...regroupable.view_spec,
+        group_by: ["organization_name", "job_family_name"],
+      },
+      columns: [
+        {
+          key: "organization_name",
+          title: "事业部",
+          scalar: "string",
+          role: "dimension",
+          suppressible: false,
+        },
+        {
+          key: "job_family_name",
+          title: "职族",
+          scalar: "string",
+          role: "dimension",
+          suppressible: false,
+        },
+        regroupable.columns[1]!,
+      ],
+      rows: [
+        {
+          organization_name: { value: "产品与技术事业部" },
+          job_family_name: { value: "软件工程" },
+          headcount: { value: 120 },
+        },
+        {
+          organization_name: { value: "产品与技术事业部" },
+          job_family_name: { value: "财务" },
+          headcount: { value: 15 },
+        },
+        {
+          organization_name: { value: "企业职能中心" },
+          job_family_name: { value: "财务" },
+          headcount: { value: 40 },
+        },
+      ],
+    },
+    {
+      bound_args: {
+        by: {
+          title: "分组维度",
+          type: "dimensions",
+          value: ["organization_name", "job_family_name"],
+        },
+      },
+    },
+  );
+  const { patches, host } = recorder({
+    dimensions: dualDims,
+    hierarchies: dualHierarchies,
+    orgDirectory: dirWithSet,
+  });
+  const { container } = render(<CrystalBoxCard payload={matrixPayload} host={host} />);
+  expect(container.querySelector('[data-stage="matrix"]')).not.toBeNull();
+  expect(button(container, "产品与技术事业部").title).toBe(
+    "下钻查看「产品与技术事业部」下级部门集",
+  );
+  expect(button(container, "企业职能中心").title).toBe("下钻查看「企业职能中心」下级部门");
+  expect(button(container, "软件工程").title).toBe("下钻查看「软件工程」下级职位名称");
+
+  await click(button(container, "软件工程"));
+  expect(patches).toEqual([
+    {
+      group_by: ["organization_name", "job_title"],
+      filters: [{ column: "job_family_name", op: "eq", value: "软件工程" }],
+    },
+  ]);
+  cleanup();
+
+  // 2. Table view after both chains are drilled shows two independent back buttons.
+  const drilledBoth = asTable(
+    calledWith(
+      {
+        ...regroupable,
+        view_spec: {
+          ...regroupable.view_spec,
+          group_by: ["department_name", "job_title"],
+          filters: [
+            { column: "organization_name", op: "eq", value: "产品与技术事业部" },
+            { column: "job_family_name", op: "eq", value: "软件工程" },
+          ],
+        },
+        columns: [
+          {
+            key: "department_name",
+            title: "部门",
+            scalar: "string",
+            role: "dimension",
+            suppressible: false,
+          },
+          {
+            key: "job_title",
+            title: "职位名称",
+            scalar: "string",
+            role: "dimension",
+            suppressible: false,
+          },
+          regroupable.columns[1]!,
+        ],
+        rows: [
+          {
+            department_name: { value: "工程研发" },
+            job_title: { value: "后端工程师" },
+            headcount: { value: 60 },
+          },
+        ],
+      },
+      {
+        bound_args: {
+          by: { title: "分组维度", type: "dimensions", value: ["department_name", "job_title"] },
+        },
+      },
+    ),
+  );
+  const backRec = recorder({
+    dimensions: dualDims,
+    hierarchies: dualHierarchies,
+    orgDirectory: dirWithSet,
+  });
+  const backView = render(<CrystalBoxCard payload={drilledBoth} host={backRec.host} />);
+  expect(button(backView.container, "返回事业部").title).toBe("产品与技术事业部 · 按部门");
+  expect(button(backView.container, "返回职族").title).toBe("软件工程 · 按职位名称");
+  await click(button(backView.container, "返回职族"));
+  expect(backRec.patches).toEqual([
+    {
+      group_by: ["department_name", "job_family_name"],
+      filters: [{ column: "organization_name", op: "eq", value: "产品与技术事业部" }],
+    },
+  ]);
+});
+
+test("现行目录为空时，持有历史组织范围的卡片仍可打开组织面板移除或清除范围", async () => {
+  const emptyDir: KernelOrgDirectoryView = { organizations: [], departments: [] };
+  const archivedPayload: CrystalBoxPayload = {
+    ...pointCard,
+    department_labels: { legacy_support: "旧版客服组" },
+    view_spec: {
+      ...pointCard.view_spec,
+      org_scope: [{ kind: "scoped", department_ids: ["legacy_support"] }],
+    },
+  };
+  const { patches, host } = recorder({ orgDirectory: emptyDir });
+  const { container } = render(<CrystalBoxCard payload={archivedPayload} host={host} />);
+
+  // Org capsule is interactive even though directory has 0 organizations and 0 departments.
+  const menu = await openPill(container, "组织范围", "选择组织范围");
+  expect(menu.querySelector('[data-slot="org-unavailable"]')?.textContent).toContain("旧版客服组");
+  await click(labelled(menu, "移除部门 旧版客服组"));
+  await click(button(menu, "应用范围"));
+  expect(patches).toEqual([{ org_scope: null }]);
+  cleanup();
+
+  // Without an active org_scope, an empty directory remains non-editable (not offered under 添加).
+  const noScopeRec = recorder({ orgDirectory: emptyDir });
+  const noScopeView = render(<CrystalBoxCard payload={pointCard} host={noScopeRec.host} />);
+  const addMenu = await openPill(noScopeView.container, "添加", "添加条件");
+  expect(addMenu.textContent).not.toContain("组织范围");
+});
+
+test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支持布尔层级下钻显示中文", async () => {
+  const dualDims = [
+    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
+    { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
+    { key: "job_family_name", title: "职族", scalar: "string" as const, groupable: true },
+    { key: "job_title", title: "职位名称", scalar: "string" as const, groupable: true },
+  ];
+  const dualHierarchies: CardHierarchy[] = [
+    { id: "org", title: "组织架构", levels: ["organization_name", "department_name"] },
+    { id: "job", title: "职务体系", levels: ["job_family_name", "job_title"] },
+  ];
+  const makeTable = (
+    groupBy: string[],
+    filters: CrystalBoxPayload["view_spec"]["filters"],
+    rows: CrystalBoxPayload["rows"],
+  ) =>
+    asTable(
+      calledWith(
+        {
+          ...regroupable,
+          view_spec: { ...regroupable.view_spec, group_by: groupBy, filters },
+          columns: [
+            ...groupBy.map((key) => ({
+              key,
+              title: dualDims.find((d) => d.key === key)?.title ?? key,
+              scalar: "string" as const,
+              role: "dimension" as const,
+              suppressible: false,
+            })),
+            regroupable.columns[1]!,
+          ],
+          rows,
+        },
+        {
+          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+        },
+      ),
+    );
+
+  const initialFilters = [
+    {
+      column: "organization_name",
+      op: "in" as const,
+      values: ["产品与技术事业部", "企业职能中心"],
+    },
+  ];
+  const step0 = makeTable(["organization_name", "job_family_name"], initialFilters, [
+    {
+      organization_name: { value: "产品与技术事业部" },
+      job_family_name: { value: "软件工程" },
+      headcount: { value: 120 },
+    },
+  ]);
+  const { patches, apply, host } = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+  const visit0 = cardVisit(step0);
+  const { container, rerender } = render(
+    <CrystalBoxCard
+      payload={visit0.payload}
+      drillPath={visit0.drillPath}
+      visitKey={visit0}
+      host={host}
+    />,
+  );
+
+  // Drill org first, then job_family_name (target the table stage so filter chips aren't matched).
+  const tableOf = () => container.querySelector('[data-stage="table"]') as HTMLElement;
+  await click(button(tableOf(), "产品与技术事业部"));
+  const patch1 = patches.at(-1)!;
+  const visit1 = apply({
+    ...makeTable(patch1.group_by!, patch1.filters, [
+      {
+        department_name: { value: "工程研发" },
+        job_family_name: { value: "软件工程" },
+        headcount: { value: 80 },
+      },
+    ]),
+    run_id: "step_1",
+  });
+  rerender(
+    <CrystalBoxCard
+      payload={visit1.payload}
+      drillPath={visit1.drillPath}
+      visitKey={visit1}
+      host={host}
+    />,
+  );
+
+  await click(button(tableOf(), "软件工程"));
+  const patch2 = patches.at(-1)!;
+  const visit2 = apply({
+    ...makeTable(patch2.group_by!, patch2.filters, [
+      {
+        department_name: { value: "工程研发" },
+        job_title: { value: "后端工程师" },
+        headcount: { value: 50 },
+      },
+    ]),
+    run_id: "step_2",
+  });
+  rerender(
+    <CrystalBoxCard
+      payload={visit2.payload}
+      drillPath={visit2.drillPath}
+      visitKey={visit2}
+      host={host}
+    />,
+  );
+
+  // Return job first, then org -> original `in` filter is restored verbatim.
+  await click(button(container, "返回职族"));
+  const back1 = patches.at(-1)!;
+  const visit3 = apply({
+    ...makeTable(back1.group_by!, back1.filters, [
+      {
+        department_name: { value: "工程研发" },
+        job_family_name: { value: "软件工程" },
+        headcount: { value: 80 },
+      },
+    ]),
+    run_id: "step_3",
+  });
+  rerender(
+    <CrystalBoxCard
+      payload={visit3.payload}
+      drillPath={visit3.drillPath}
+      visitKey={visit3}
+      host={host}
+    />,
+  );
+
+  await click(button(container, "返回事业部"));
+  expect(patches.at(-1)).toEqual({
+    group_by: ["organization_name", "job_family_name"],
+    filters: initialFilters,
+  });
+  cleanup();
+
+  // Pre-existing `dept_set is_null` is preserved when skipping from `region_name` to `org_l1` and returning.
+  const regionDims = [
+    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
+    { key: "region_name", title: "大区", scalar: "string" as const, groupable: true },
+    { key: "dept_set", title: "部门集", scalar: "string" as const, groupable: true },
+    { key: "org_l1", title: "一级部门", scalar: "string" as const, groupable: true },
+  ];
+  const regionHierarchies: CardHierarchy[] = [
+    {
+      id: "org",
+      title: "组织架构",
+      levels: ["organization_name", "region_name", "dept_set", "org_l1"],
+      level_tiers: {
+        organization_name: "organization",
+        region_name: "region",
+        dept_set: "dept_set",
+        org_l1: "org_l1",
+      },
+    },
+  ];
+  const regionDir: KernelOrgDirectoryView = {
+    organizations: ["A"],
+    departments: [
+      {
+        department_id: "org_a",
+        department_name: "A",
+        department_id_path: "/org_a/",
+        organization: "A",
+        parent_id: null,
+        tier_key: "organization",
+        represents_org: "A",
+      },
+      {
+        department_id: "region_a",
+        department_name: "华东",
+        department_id_path: "/org_a/region_a/",
+        organization: "A",
+        parent_id: "org_a",
+        tier_key: "region",
+      },
+      {
+        department_id: "dept_jia",
+        department_name: "甲部门",
+        department_id_path: "/org_a/region_a/dept_jia/",
+        organization: "A",
+        parent_id: "region_a",
+        tier_key: "org_l1",
+      },
+    ],
+  };
+  const makeRegionTable = (
+    groupBy: string[],
+    filters: CrystalBoxPayload["view_spec"]["filters"],
+    rows: CrystalBoxPayload["rows"],
+  ) =>
+    asTable(
+      calledWith(
+        {
+          ...regroupable,
+          view_spec: { ...regroupable.view_spec, group_by: groupBy, filters },
+          columns: [
+            ...groupBy.map((key) => ({
+              key,
+              title: regionDims.find((d) => d.key === key)?.title ?? key,
+              scalar: "string" as const,
+              role: "dimension" as const,
+              suppressible: false,
+            })),
+            regroupable.columns[1]!,
+          ],
+          rows,
+        },
+        {
+          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+        },
+      ),
+    );
+  const preNullPayload = makeRegionTable(
+    ["region_name"],
+    [{ column: "dept_set", op: "is_null" }],
+    [{ region_name: { value: "华东" }, headcount: { value: 30 } }],
+  );
+  const skipRec = recorder({
+    dimensions: regionDims,
+    hierarchies: regionHierarchies,
+    orgDirectory: regionDir,
+  });
+  const skipView = render(<CrystalBoxCard payload={preNullPayload} host={skipRec.host} />);
+  await click(
+    button(skipView.container.querySelector('[data-stage="table"]') as HTMLElement, "华东"),
+  );
+  const skipPatch = skipRec.patches.at(-1)!;
+  expect(skipPatch).toEqual({
+    group_by: ["org_l1"],
+    filters: [
+      { column: "dept_set", op: "is_null" },
+      { column: "region_name", op: "eq", value: "华东" },
+    ],
+  });
+  const skipVisit = skipRec.apply({
+    ...makeRegionTable(skipPatch.group_by!, skipPatch.filters, [
+      { org_l1: { value: "甲部门" }, headcount: { value: 30 } },
+    ]),
+    run_id: "skip_1",
+  });
+  skipView.rerender(
+    <CrystalBoxCard
+      payload={skipVisit.payload}
+      drillPath={skipVisit.drillPath}
+      visitKey={skipVisit}
+      host={skipRec.host}
+    />,
+  );
+  await click(button(skipView.container, "返回大区"));
+  expect(skipRec.patches.at(-1)).toEqual({
+    group_by: ["region_name"],
+    filters: [{ column: "dept_set", op: "is_null" }],
+  });
+  cleanup();
+
+  // Boolean hierarchy in TableStage renders 是/否 and drills with boolean value.
+  const boolDims = [
+    { key: "is_lead", title: "是否管理者", scalar: "boolean" as const, groupable: true },
+    { key: "job_title", title: "职位名称", scalar: "string" as const, groupable: true },
+  ];
+  const boolHierarchies: CardHierarchy[] = [
+    { id: "lead_job", title: "管理岗体系", levels: ["is_lead", "job_title"] },
+  ];
+  const boolPayload = asTable(
+    calledWith(
+      {
+        ...regroupable,
+        view_spec: { ...regroupable.view_spec, group_by: ["is_lead"] },
+        columns: [
+          {
+            key: "is_lead",
+            title: "是否管理者",
+            scalar: "boolean",
+            role: "dimension",
+            suppressible: false,
+          },
+          regroupable.columns[1]!,
+        ],
+        rows: [
+          { is_lead: { value: true }, headcount: { value: 25 } },
+          { is_lead: { value: false }, headcount: { value: 175 } },
+        ],
+      },
+      {
+        bound_args: { by: { title: "分组维度", type: "dimensions", value: ["is_lead"] } },
+      },
+    ),
+  );
+  const boolRec = recorder({ dimensions: boolDims, hierarchies: boolHierarchies });
+  const boolView = render(<CrystalBoxCard payload={boolPayload} host={boolRec.host} />);
+  const yesBtn = button(
+    boolView.container.querySelector('[data-stage="table"] tbody') as HTMLElement,
+    "是",
+  );
+  expect(yesBtn.title).toBe("下钻查看「是」下级职位名称");
+  await click(yesBtn);
+  expect(boolRec.patches).toEqual([
+    {
+      group_by: ["job_title"],
+      filters: [{ column: "is_lead", op: "eq", value: true }],
+    },
+  ]);
+});
+
+test("探索页后退前进与对话卡片跨组件交接保留下钻历史，无损恢复原 in 与 eq 筛选（含双轴）", async () => {
+  const dualDims = [
+    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
+    { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
+    { key: "job_family_name", title: "职族", scalar: "string" as const, groupable: true },
+    { key: "job_title", title: "职位名称", scalar: "string" as const, groupable: true },
+  ];
+  const dualHierarchies: CardHierarchy[] = [
+    { id: "org", title: "组织架构", levels: ["organization_name", "department_name"] },
+    { id: "job", title: "职务体系", levels: ["job_family_name", "job_title"] },
+  ];
+  const makeRun = (
+    runId: string,
+    groupBy: string[],
+    filters: CrystalBoxPayload["view_spec"]["filters"],
+    rows: CrystalBoxPayload["rows"],
+  ): CrystalBoxPayload =>
+    asTable(
+      calledWith(
+        {
+          ...regroupable,
+          run_id: runId,
+          view_spec: { ...regroupable.view_spec, group_by: groupBy, filters },
+          columns: [
+            ...groupBy.map((key) => ({
+              key,
+              title: dualDims.find((d) => d.key === key)?.title ?? key,
+              scalar: "string" as const,
+              role: "dimension" as const,
+              suppressible: false,
+            })),
+            regroupable.columns[1]!,
+          ],
+          rows,
+        },
+        {
+          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+        },
+      ),
+    );
+
+  const renderVisit = (
+    visit: CardVisit,
+    host: CardHost,
+    extra: Partial<Parameters<typeof CrystalBoxCard>[0]> = {},
+  ) => (
+    <CrystalBoxCard
+      payload={visit.payload}
+      drillPath={visit.drillPath}
+      visitKey={visit}
+      host={host}
+      {...extra}
+    />
+  );
+
+  // 1. Studio back/forward with pre-existing `in` filter: visit0 -> visit1 -> back -> forward -> 返回事业部.
+  const inFilters: ViewFilter[] = [
+    { column: "organization_name", op: "in", values: ["产品与技术事业部", "企业职能中心"] },
+  ];
+  const inVisit0 = cardVisit(
+    makeRun("run_in_0", ["organization_name"], inFilters, [
+      { organization_name: { value: "产品与技术事业部" }, headcount: { value: 120 } },
+    ]),
+  );
+  const inRec = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+  const inView = render(renderVisit(inVisit0, inRec.host));
+  await click(
+    button(
+      inView.container.querySelector('[data-stage="table"]') as HTMLElement,
+      "产品与技术事业部",
+    ),
+  );
+  const inPatch1 = inRec.patches.at(-1)!;
+  const inVisit1 = inRec.apply(
+    makeRun("run_in_1", inPatch1.group_by!, inPatch1.filters, [
+      { department_name: { value: "工程研发" }, headcount: { value: 80 } },
+    ]),
+  );
+  inView.rerender(renderVisit(inVisit1, inRec.host));
+  // Studio Back to inVisit0, then Studio Forward back to inVisit1.
+  inView.rerender(renderVisit(inVisit0, inRec.host));
+  inView.rerender(renderVisit(inVisit1, inRec.host));
+  await click(button(inView.container, "返回事业部"));
+  expect(inRec.patches.at(-1)).toEqual({
+    group_by: ["organization_name"],
+    filters: inFilters,
+  });
+  cleanup();
+
+  // 2. Studio back/forward with pre-existing `eq` filter: returning restores `eq`, never widens to all orgs.
+  const eqFilters: ViewFilter[] = [
+    { column: "organization_name", op: "eq", value: "产品与技术事业部" },
+  ];
+  const eqVisit0 = cardVisit(
+    makeRun("run_eq_0", ["organization_name"], eqFilters, [
+      { organization_name: { value: "产品与技术事业部" }, headcount: { value: 120 } },
+    ]),
+  );
+  const eqRec = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+  const eqView = render(renderVisit(eqVisit0, eqRec.host));
+  await click(
+    button(
+      eqView.container.querySelector('[data-stage="table"]') as HTMLElement,
+      "产品与技术事业部",
+    ),
+  );
+  const eqPatch1 = eqRec.patches.at(-1)!;
+  const eqVisit1 = eqRec.apply(
+    makeRun("run_eq_1", eqPatch1.group_by!, eqPatch1.filters, [
+      { department_name: { value: "工程研发" }, headcount: { value: 80 } },
+    ]),
+  );
+  eqView.rerender(renderVisit(eqVisit1, eqRec.host));
+  eqView.rerender(renderVisit(eqVisit0, eqRec.host));
+  eqView.rerender(renderVisit(eqVisit1, eqRec.host));
+  await click(button(eqView.container, "返回事业部"));
+  expect(eqRec.patches.at(-1)).toEqual({
+    group_by: ["organization_name"],
+    filters: eqFilters,
+  });
+  cleanup();
+
+  // 3. Cross-component handoff (ExhibitCard #1 unmounts while LiveCard builds CardVisit for Studio Card #2) + dual-axis drill & back.
+  const crossVisit0 = cardVisit(
+    makeRun("run_cross_0", ["organization_name", "job_family_name"], inFilters, [
+      {
+        organization_name: { value: "产品与技术事业部" },
+        job_family_name: { value: "软件工程" },
+        headcount: { value: 120 },
+      },
+    ]),
+  );
+  let crossPatch1: ViewEditPatch | undefined;
+  let crossBuildPath1: ((next: CrystalBoxPayload) => readonly DrillHistoryEntry[]) | undefined;
+  const exhibitHost: CardHost = {
+    dimensions: dualDims,
+    hierarchies: dualHierarchies,
+    edit: (patch, _choose, nextDrillPath) => {
+      crossPatch1 = patch;
+      crossBuildPath1 = nextDrillPath;
+    },
+  };
+  const exhibitCard = render(
+    renderVisit(crossVisit0, exhibitHost, { variant: "tile", controls: false }),
+  );
+  await click(
+    button(
+      exhibitCard.container.querySelector('[data-stage="table"]') as HTMLElement,
+      "产品与技术事业部",
+    ),
+  );
+  exhibitCard.unmount();
+
+  const crossPayload1 = makeRun("run_cross_1", crossPatch1!.group_by!, crossPatch1!.filters, [
+    {
+      department_name: { value: "工程研发" },
+      job_family_name: { value: "软件工程" },
+      headcount: { value: 80 },
+    },
+  ]);
+  const crossVisit1 = cardVisit(crossPayload1, crossBuildPath1?.(crossPayload1) ?? []);
+  const studioRec = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+  const studioCard = render(renderVisit(crossVisit1, studioRec.host));
+  // Drill second axis (职族 -> 职位名称) in Studio.
+  await click(
+    button(studioCard.container.querySelector('[data-stage="table"]') as HTMLElement, "软件工程"),
+  );
+  const crossPatch2 = studioRec.patches.at(-1)!;
+  const crossVisit2 = studioRec.apply(
+    makeRun("run_cross_2", crossPatch2.group_by!, crossPatch2.filters, [
+      {
+        department_name: { value: "工程研发" },
+        job_title: { value: "后端工程师" },
+        headcount: { value: 50 },
+      },
+    ]),
+  );
+  studioCard.rerender(renderVisit(crossVisit2, studioRec.host));
+  studioCard.rerender(renderVisit(crossVisit1, studioRec.host));
+  studioCard.rerender(renderVisit(crossVisit2, studioRec.host));
+
+  await click(button(studioCard.container, "返回职族"));
+  const backJobPatch = studioRec.patches.at(-1)!;
+  const crossVisit3 = studioRec.apply(
+    makeRun("run_cross_3", backJobPatch.group_by!, backJobPatch.filters, [
+      {
+        department_name: { value: "工程研发" },
+        job_family_name: { value: "软件工程" },
+        headcount: { value: 80 },
+      },
+    ]),
+  );
+  studioCard.rerender(renderVisit(crossVisit3, studioRec.host));
+
+  await click(button(studioCard.container, "返回事业部"));
+  expect(studioRec.patches.at(-1)).toEqual({
+    group_by: ["organization_name", "job_family_name"],
+    filters: inFilters,
+  });
+  cleanup();
+
+  // 4. Concurrent StrictMode drills hitting the EXACT SAME server-deduplicated `run_id`
+  //    (both completion orders, empty-history return vs `in [A, B]` drill, plus independent Card C).
+  const makeSortedRun = (
+    runId: string,
+    groupBy: string[],
+    filters: ViewFilter[] | undefined,
+    rows: CrystalBoxPayload["rows"],
+    sort: NonNullable<CrystalBoxPayload["view_spec"]["sort"]>,
+  ): CrystalBoxPayload => {
+    const base = makeRun(runId, groupBy, filters, rows);
+    return { ...base, view_spec: { ...base.view_spec, sort } };
+  };
+
+  for (const aReturnsFirst of [true, false]) {
+    const sharedOrgFilter: ViewFilter[] = [
+      { column: "organization_name", op: "eq", value: "产品与技术事业部" },
+    ];
+    const cardA0 = cardVisit(
+      makeRun(
+        `run_empty_a0_${aReturnsFirst}`,
+        ["department_name", "job_title"],
+        [...sharedOrgFilter, { column: "job_family_name", op: "eq", value: "软件工程" }],
+        [
+          {
+            department_name: { value: "工程研发" },
+            job_title: { value: "后端工程师" },
+            headcount: { value: 50 },
+          },
+        ],
+      ),
+    );
+    const cardB0 = cardVisit(
+      makeRun("run_empty_b0", ["organization_name", "job_family_name"], inFilters, [
+        {
+          organization_name: { value: "产品与技术事业部" },
+          job_family_name: { value: "软件工程" },
+          headcount: { value: 120 },
+        },
+      ]),
+    );
+    const recA = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+    const recB = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+    const viewA = render(<StrictMode>{renderVisit(cardA0, recA.host)}</StrictMode>);
+    const viewB = render(<StrictMode>{renderVisit(cardB0, recB.host)}</StrictMode>);
+
+    await click(button(viewA.container, "返回职族"));
+    await click(
+      button(
+        viewB.container.querySelector('[data-stage="table"]') as HTMLElement,
+        "产品与技术事业部",
+      ),
+    );
+
+    // Server deduplication returns the EXACT SAME `run_id` and payload shape for A, B, and independent C.
+    const sharedTarget = makeRun(
+      "run_dedup_R",
+      recB.patches.at(-1)!.group_by!,
+      recB.patches.at(-1)!.filters,
+      [
+        {
+          department_name: { value: "工程研发" },
+          job_family_name: { value: "软件工程" },
+          headcount: { value: 80 },
+        },
+      ],
+    );
+    const recC = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+    const viewC = render(
+      <StrictMode>{renderVisit(cardVisit(sharedTarget), recC.host)}</StrictMode>,
+    );
+    await click(button(viewC.container, "返回事业部"));
+    expect(recC.patches.at(-1)).toEqual({
+      group_by: ["organization_name", "job_family_name"],
+      filters: [],
+    });
+
+    if (aReturnsFirst) {
+      const visitA1 = recA.apply(sharedTarget);
+      viewA.rerender(<StrictMode>{renderVisit(visitA1, recA.host)}</StrictMode>);
+      const visitB1 = recB.apply(sharedTarget);
+      viewB.rerender(<StrictMode>{renderVisit(visitB1, recB.host)}</StrictMode>);
+    } else {
+      const visitB1 = recB.apply(sharedTarget);
+      viewB.rerender(<StrictMode>{renderVisit(visitB1, recB.host)}</StrictMode>);
+      const visitA1 = recA.apply(sharedTarget);
+      viewA.rerender(<StrictMode>{renderVisit(visitA1, recA.host)}</StrictMode>);
+    }
+
+    await click(button(viewA.container, "返回事业部"));
+    expect(recA.patches.at(-1)).toEqual({
+      group_by: ["organization_name", "job_family_name"],
+      filters: [],
+    });
+    await click(button(viewB.container, "返回事业部"));
+    expect(recB.patches.at(-1)).toEqual({
+      group_by: ["organization_name", "job_family_name"],
+      filters: inFilters,
+    });
+    cleanup();
+  }
+
+  // 5. Top-N ranking conflict: abandoning leaves no drillPath; switching to another visit with the
+  //    SAME run_id closes the pending popup; resolving Top-N preserves the drillPath on the next visit.
+  let triggerRanking: ((conflict: RankingConflict) => void) | undefined;
+  let lastBuildPath: ((next: CrystalBoxPayload) => readonly DrillHistoryEntry[]) | undefined;
+  const rankPatches: ViewEditPatch[] = [];
+  const rankHost: CardHost = {
+    dimensions: dualDims,
+    hierarchies: dualHierarchies,
+    edit: (patch, choose, nextDrillPath) => {
+      rankPatches.push(patch);
+      triggerRanking = choose;
+      lastBuildPath = nextDrillPath;
+    },
+  };
+  const rankPayload0 = makeRun("run_rank_same", ["organization_name"], inFilters, [
+    { organization_name: { value: "产品与技术事业部" }, headcount: { value: 120 } },
+  ]);
+  const rankVisit0 = cardVisit(rankPayload0);
+  const rankView = render(<StrictMode>{renderVisit(rankVisit0, rankHost)}</StrictMode>);
+  await click(
+    button(
+      rankView.container.querySelector('[data-stage="table"]') as HTMLElement,
+      "产品与技术事业部",
+    ),
+  );
+  await act(async () => {
+    triggerRanking?.({
+      limit: 5,
+      removed: ["organization_name"],
+      options: [{ key: "headcount", title: "在职人数" }],
+    });
+  });
+  expect(popupOpen("重新选择排名依据")).toBe(true);
+  // Switching to another CardVisit sharing the exact same run_id immediately dismisses the popup.
+  const otherRankVisit = cardVisit(rankPayload0);
+  rankView.rerender(<StrictMode>{renderVisit(otherRankVisit, rankHost)}</StrictMode>);
+  expect(popupOpen("重新选择排名依据")).toBe(false);
+
+  // Trigger conflict again, then resolve by picking sort -> resulting CardVisit preserves `inFilters`.
+  await click(
+    button(
+      rankView.container.querySelector('[data-stage="table"]') as HTMLElement,
+      "产品与技术事业部",
+    ),
+  );
+  await act(async () => {
+    triggerRanking?.({
+      limit: 5,
+      removed: ["organization_name"],
+      options: [{ key: "headcount", title: "在职人数" }],
+    });
+  });
+  await click(button(popup("重新选择排名依据"), "降序"));
+  const resolvedPatch = rankPatches.at(-1)!;
+  const resolvedPayload = makeSortedRun(
+    "run_rank_resolved",
+    resolvedPatch.group_by!,
+    resolvedPatch.filters,
+    [{ department_name: { value: "工程研发" }, headcount: { value: 80 } }],
+    [{ column: "headcount", direction: "desc" }],
+  );
+  const resolvedVisit = cardVisit(resolvedPayload, lastBuildPath?.(resolvedPayload) ?? []);
+  rankView.rerender(<StrictMode>{renderVisit(resolvedVisit, rankHost)}</StrictMode>);
+  await click(button(rankView.container, "返回事业部"));
+  expect(rankPatches.at(-1)).toEqual({
+    group_by: ["organization_name"],
+    filters: inFilters,
+  });
+  cleanup();
+
+  // 6. Non-drill CardControls edit (e.g. changing sort) preserves valid drillPath on the new visit,
+  //    while removing the drill filter prunes it cleanly.
+  const ctrlRec = recorder({ dimensions: dualDims, hierarchies: dualHierarchies });
+  const ctrl0 = cardVisit(
+    makeRun("run_ctrl_0", ["organization_name"], inFilters, [
+      { organization_name: { value: "产品与技术事业部" }, headcount: { value: 120 } },
+    ]),
+  );
+  const ctrlView = render(<StrictMode>{renderVisit(ctrl0, ctrlRec.host)}</StrictMode>);
+  await click(
+    button(
+      ctrlView.container.querySelector('[data-stage="table"]') as HTMLElement,
+      "产品与技术事业部",
+    ),
+  );
+  const ctrlPatch1 = ctrlRec.patches.at(-1)!;
+  const ctrl1 = ctrlRec.apply(
+    makeRun("run_ctrl_1", ctrlPatch1.group_by!, ctrlPatch1.filters, [
+      { department_name: { value: "工程研发" }, headcount: { value: 80 } },
+      { department_name: { value: "平台研发" }, headcount: { value: 40 } },
+    ]),
+  );
+  ctrlView.rerender(<StrictMode>{renderVisit(ctrl1, ctrlRec.host)}</StrictMode>);
+  const sortMenu = await openPill(ctrlView.container, "排序", "排序与前 N 项");
+  await click(button(labelled(sortMenu, "排序列"), "在职人数"));
+  await submit(sortMenu);
+  const ctrl2 = ctrlRec.apply(
+    makeSortedRun(
+      "run_ctrl_2",
+      ctrl1.payload.view_spec.group_by!,
+      ctrl1.payload.view_spec.filters,
+      ctrl1.payload.rows,
+      [{ column: "headcount", direction: "desc" }],
+    ),
+  );
+  ctrlView.rerender(<StrictMode>{renderVisit(ctrl2, ctrlRec.host)}</StrictMode>);
+  await click(button(ctrlView.container, "返回事业部"));
+  expect(ctrlRec.patches.at(-1)).toEqual({
+    group_by: ["organization_name"],
+    filters: inFilters,
+  });
 });
