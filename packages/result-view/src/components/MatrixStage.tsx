@@ -1,10 +1,15 @@
-import { type CrystalBoxPayload, formatMeasureDelta, sharedDecimals } from "@pa/kernel/protocol";
+import {
+  type CrystalBoxPayload,
+  formatMeasureDelta,
+  type KernelOrgDirectoryView,
+  sharedDecimals,
+} from "@pa/kernel/protocol";
 import { Table2 } from "lucide-react";
 import { type CSSProperties, useMemo, useState } from "react";
 import type { CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { scrollPane } from "../scene.ts";
-import type { OrgDrill } from "../view_edit.ts";
+import type { DrillValue, OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
@@ -16,7 +21,9 @@ export function MatrixStage({
   payload,
   matrix,
   fill,
+  orgDirectory,
   onDrill,
+  drills,
   orgDrill,
   onDrillGroup,
   highlighted = null,
@@ -25,9 +32,11 @@ export function MatrixStage({
   payload: CrystalBoxPayload;
   matrix: CompiledCrystalMatrix;
   fill: boolean;
+  orgDirectory?: KernelOrgDirectoryView;
   onDrill?: (cell: CrystalDrillCell) => void;
+  drills?: readonly OrgDrill[];
   orgDrill?: OrgDrill;
-  onDrillGroup?: (value: string) => void;
+  onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
   /** Optional source row/cell to softly highlight in the matrix. */
   highlighted?: ChartRecordPoint | null;
   onLocatePoint?: (point: ChartRecordPoint) => void;
@@ -52,7 +61,10 @@ export function MatrixStage({
     matrix.rows.flatMap((r) => r.cells.map((e) => e.cell?.value)),
     matrix.activeMeasure,
   );
-  const drillOf = (column: string) => (orgDrill?.column === column ? orgDrill : undefined);
+  const activeDrills = drills ?? (orgDrill ? [orgDrill] : []);
+  const drillOf = (column: string) => activeDrills.find((d) => d.column === column);
+  const colDrill = drillOf(matrix.colDim.key);
+  const rowDrill = drillOf(matrix.rowDim.key);
   return (
     <div data-stage="matrix" className={`pa-fade-both ${scrollPane(fill)}`}>
       <table
@@ -77,8 +89,12 @@ export function MatrixStage({
                 <DrillLabel
                   cell={category}
                   label={category.label}
-                  drill={drillOf(matrix.colDim.key)}
-                  onDrill={onDrillGroup}
+                  drill={colDrill}
+                  payload={payload}
+                  orgDirectory={orgDirectory}
+                  onDrill={
+                    colDrill && onDrillGroup ? (value) => onDrillGroup(colDrill, value) : undefined
+                  }
                 />
               </th>
             ))}
@@ -91,8 +107,12 @@ export function MatrixStage({
                 <DrillLabel
                   cell={r.category}
                   label={r.category.label}
-                  drill={drillOf(matrix.rowDim.key)}
-                  onDrill={onDrillGroup}
+                  drill={rowDrill}
+                  payload={payload}
+                  orgDirectory={orgDirectory}
+                  onDrill={
+                    rowDrill && onDrillGroup ? (value) => onDrillGroup(rowDrill, value) : undefined
+                  }
                 />
               </td>
               {r.cells.map((entry, colIdx) => {

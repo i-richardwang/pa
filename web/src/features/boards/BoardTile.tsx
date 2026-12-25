@@ -1,6 +1,12 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
-import { clockSummary, LoadingMark, TileCaliber, TRUST } from "@pa/result-view";
+import {
+  type CardVisit,
+  cardVisit,
+  clockSummary,
+  LoadingMark,
+  TileCaliber,
+  TRUST,
+} from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   DownloadIcon,
@@ -9,7 +15,7 @@ import {
   Maximize2Icon,
   SlidersHorizontalIcon,
 } from "lucide-react";
-import { type ReactElement, type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
@@ -101,7 +107,10 @@ export function BoardTile(props: BoardTileProps): ReactElement {
       </TileFrame>
     );
   }
-  return <ViewTileContent {...props} tile={tile} />;
+  const tileInput = tileRunInput(props.boardId, tile.id, props.viewport);
+  return (
+    <ViewTileContent key={JSON.stringify(tileInput)} {...props} tile={tile} tileInput={tileInput} />
+  );
 }
 
 function TileHeader({
@@ -146,28 +155,29 @@ function TileHeader({
 }
 
 function ViewTileContent({
-  boardId,
   tile,
-  viewport,
+  tileInput,
   editing,
   onCompare,
   onOpenInStudio,
-}: BoardTileProps & { tile: ViewTile }): ReactElement {
-  const run = useQuery(tileRunQueryOptions(tileRunInput(boardId, tile.id, viewport)));
+}: BoardTileProps & { tile: ViewTile; tileInput: ReturnType<typeof tileRunInput> }): ReactElement {
+  const run = useQuery(tileRunQueryOptions(tileInput));
   const { exporting, exportCsv } = useCardExportCsv({
     onExported: (title) => toastManager.add({ type: "success", title }),
     onFailed: (description) =>
       toastManager.add({ type: "error", title: "导出 CSV 失败", description }),
   });
-  // A re-run from the card's own controls replaces this tile's card until the viewport changes.
-  const [edited, setEdited] = useState<{ base: string; payload: CrystalBoxPayload } | null>(null);
+  // `ViewTileContent` remounts per viewport key; keying `edited` on `baseVisit` also resets local
+  // edits if the same viewport refetches a newer payload (e.g. after a single-tile upgrade).
+  const baseVisit = useMemo(() => (run.data ? cardVisit(run.data.payload) : undefined), [run.data]);
+  const [edited, setEdited] = useState<{ base: CardVisit; visit: CardVisit } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   /** Where the card shows its own switches; it shows none while the board is being edited. */
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const error = errorText(run.error);
-  const base = run.data?.payload.run_id ?? null;
-  const payload = base ? (edited?.base === base ? edited.payload : run.data?.payload) : undefined;
+  const visit = baseVisit ? (edited?.base === baseVisit ? edited.visit : baseVisit) : undefined;
+  const payload = visit?.payload;
   const { title } = tile.artifact;
   const caption = payload
     ? [
@@ -271,17 +281,17 @@ function ViewTileContent({
               </Button>
             ) : null}
           </div>
-        ) : !payload || !base ? (
+        ) : !visit || !baseVisit ? (
           <LoadingMark className="m-auto" />
         ) : (
           <LiveCard
             controls={controlsOpen || undefined}
             expanded={expanded}
             onExpandedChange={setExpanded}
-            onPayloadChange={(next) => setEdited({ base, payload: next })}
-            payload={payload}
+            onVisitChange={(next) => setEdited({ base: baseVisit, visit: next })}
             tools={tools}
             variant="tile"
+            visit={visit}
           />
         )}
       </div>

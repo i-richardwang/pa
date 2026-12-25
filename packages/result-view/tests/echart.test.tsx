@@ -17,6 +17,7 @@ import {
   subscribeReadout,
   ViewChartCanvas,
   watchLabelClicks,
+  watchLabelHover,
 } from "../src/components/EChart.tsx";
 import type { ChartModel } from "../src/components/ViewModels.ts";
 import { CHART_CHROME } from "../src/design_tokens.ts";
@@ -415,9 +416,9 @@ test("多系列对比的图例只有一枚中性对照标记，不借用任何�
   }
 });
 
-test("类目标签的点击只认真实的组织取值，且止于标签不再固定读数", () => {
+test("类目标签的点击支持文本与布尔层级取值，且止于标签不再固定读数", () => {
   let click: (params: unknown) => void = () => {};
-  const units: string[] = [];
+  const units: (string | boolean)[] = [];
   let stopped = 0;
   watchLabelClicks(
     {
@@ -430,15 +431,110 @@ test("类目标签的点击只认真实的组织取值，且止于标签不再�
       { key: "a", label: "研发", raw: "研发" },
       { key: "b", label: "未分类", raw: null },
       { key: "c", label: "已隐藏", raw: null, suppressed: true },
+      { key: "d", label: "是", raw: true },
     ],
     (unit) => units.push(unit),
   );
   const event = { event: { stopPropagation: () => void stopped++ } };
-  for (const dataIndex of [0, 1, 2, 9, undefined])
+  for (const dataIndex of [0, 1, 2, 3, 9, undefined])
     click({ targetType: "axisLabel", dataIndex, event });
   click({ targetType: "axisName", dataIndex: 0, event });
-  expect(units).toEqual(["研发"]);
-  expect(stopped).toBe(1);
+  expect(units).toEqual(["研发", true]);
+  expect(stopped).toBe(2);
+});
+
+test("宽屏 EChartSurface 消费动态 labelClickTitle：悬停分类轴标签展示跳层目标，移出清除", async () => {
+  // 1. Unit check on watchLabelHover for xAxis/yAxis, suppressed/null cells, and mouseout.
+  const handlers: Record<string, (params: unknown) => void> = {};
+  const titles: (string | undefined)[] = [];
+  const release = watchLabelHover(
+    {
+      on: (event, handler) => {
+        handlers[event] = handler;
+      },
+      off: (event) => {
+        delete handlers[event];
+      },
+    },
+    () => ({
+      categories: [
+        { key: "tech", label: "产品与技术事业部", raw: "产品与技术事业部" },
+        { key: "corp", label: "企业职能中心", raw: "企业职能中心" },
+        { key: "hidden", label: "已隐藏", raw: null, suppressed: true },
+      ],
+      canClick: true,
+      canClickNull: false,
+      title: (cat) =>
+        cat.raw === "企业职能中心"
+          ? "下钻查看「企业职能中心」下级一级部门"
+          : `下钻查看「${cat.label}」下级部门集`,
+    }),
+    (next) => titles.push(next),
+  );
+  handlers.mouseover!({ componentType: "xAxis", targetType: "axisLabel", dataIndex: 0 });
+  handlers.mouseover!({ componentType: "yAxis", targetType: "axisLabel", dataIndex: 1 });
+  handlers.mouseover!({ componentType: "xAxis", targetType: "axisLabel", dataIndex: 2 });
+  handlers.mouseout!({ componentType: "xAxis", targetType: "axisLabel" });
+  expect(titles).toEqual([
+    "下钻查看「产品与技术事业部」下级部门集",
+    "下钻查看「企业职能中心」下级一级部门",
+    undefined,
+    undefined,
+  ]);
+  release();
+
+  // 2. Full ViewChartCanvas wide EChartSurface integration: container title updates via ECharts mouseover/mouseout.
+  render(<i />);
+  const measured = spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  measured.mockReturnValue({ width: 900, height: 300 } as DOMRect);
+  let overHandler: ((params: unknown) => void) | undefined;
+  let outHandler: ((params: unknown) => void) | undefined;
+  const probe = echarts.init(null, null, { renderer: "svg", ssr: true, width: 10, height: 10 });
+  const surface = Object.getPrototypeOf(probe) as {
+    on: (...args: unknown[]) => unknown;
+  };
+  probe.dispose();
+  const originalOn = surface.on;
+  surface.on = function (this: unknown, ...args: unknown[]) {
+    if (args[0] === "mouseover" && typeof args[1] === "function")
+      overHandler = args[1] as (params: unknown) => void;
+    if (args[0] === "mouseout" && typeof args[1] === "function")
+      outHandler = args[1] as (params: unknown) => void;
+    return originalOn.apply(this, args);
+  };
+  try {
+    const chart = cartesian([series("在职人数", [120, 45], { mark: "bar" })], {
+      temporal: false,
+      categories: labelled("产品与技术事业部", "企业职能中心"),
+    });
+    const asked: string[] = [];
+    const { container } = render(
+      <ViewChartCanvas
+        chart={chart}
+        onLabelClick={() => {}}
+        labelClickTitle={(cat) => {
+          asked.push(String(cat.raw));
+          return cat.raw === "企业职能中心"
+            ? "下钻查看「企业职能中心」下级一级部门"
+            : "下钻查看「产品与技术事业部」下级部门集";
+        }}
+      />,
+    );
+    const canvas = container.querySelector('[data-slot="chart-canvas"] > div') as HTMLElement;
+    expect(overHandler).toBeDefined();
+    expect(outHandler).toBeDefined();
+    overHandler!({ componentType: "xAxis", targetType: "axisLabel", dataIndex: 0 });
+    expect(canvas.title).toBe("下钻查看「产品与技术事业部」下级部门集");
+    overHandler!({ componentType: "xAxis", targetType: "axisLabel", dataIndex: 1 });
+    expect(canvas.title).toBe("下钻查看「企业职能中心」下级一级部门");
+    expect(asked).toEqual(["产品与技术事业部", "企业职能中心"]);
+    outHandler!({ componentType: "xAxis", targetType: "axisLabel" });
+    expect(canvas.getAttribute("title")).toBeNull();
+  } finally {
+    surface.on = originalOn;
+    measured.mockRestore();
+    await cleanup();
+  }
 });
 
 test("固定的读数随图表缩放，仍停在它所读的位置旁；尺寸未知时不动", () => {

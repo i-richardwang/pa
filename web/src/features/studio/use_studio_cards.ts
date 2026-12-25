@@ -1,4 +1,5 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type CardVisit, cardVisit } from "@pa/result-view";
 import type { ResolvedPins } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -14,9 +15,9 @@ import {
   targetSearch,
 } from "./studio_model";
 
-/** One card Studio has shown. Cards edited from one another share a `lineage`. */
+/** One card visit Studio has shown. Visits edited from one another share a `lineage`. */
 type Entry = {
-  card: CrystalBoxPayload;
+  visit: CardVisit;
   pins: ResolvedPins | null;
   lineage: number;
   at: number;
@@ -33,26 +34,43 @@ export function useStudioCards({
   onSearchChange,
   ready,
   onForked,
+  handedOff,
+  onClearHandedOff,
 }: {
   search: StudioSearch;
   onSearchChange: (update: (current: StudioSearch) => StudioSearch) => void;
   /** Whether it is known if there is an agent to hand a forked card to. */
   ready: boolean;
   onForked: (payload: CrystalBoxPayload) => void;
+  /** Declarative one-shot `CardVisit` handed off from an outside surface (e.g. GlobalCopilotDrawer). */
+  handedOff?: CardVisit;
+  onClearHandedOff?: () => void;
 }) {
   const orgDirectory = useQuery(orgDirectoryQueryOptions);
   const open = useOpenCardMutation();
   const [launches] = useState(createRequestCoordinator);
-  // The page is its history: the card on screen is the entry at `index`.
-  const [history, setHistory] = useState<{ entries: Entry[]; index: number }>({
-    entries: [],
-    index: -1,
-  });
-  const current = history.entries[history.index];
-  const lineages = useRef(0);
-  /** Key of the target on screen, so that the page's own address changes launch nothing. */
-  const shown = useRef<string | null>(null);
   const target = studioTarget(search);
+  const initialVisit =
+    target?.kind === "run" && handedOff?.payload.run_id === target.id ? handedOff : undefined;
+  // The page is its history: the card on screen is the entry at `index`.
+  const [history, setHistory] = useState<{ entries: Entry[]; index: number }>(() =>
+    initialVisit
+      ? {
+          entries: [{ visit: initialVisit, pins: null, lineage: 1, at: Date.now() }],
+          index: 0,
+        }
+      : { entries: [], index: -1 },
+  );
+  const current = history.entries[history.index];
+  const lineages = useRef(initialVisit ? 1 : 0);
+  /** Key of the target on screen, so that the page's own address changes launch nothing. */
+  const shown = useRef<string | null>(initialVisit && target ? targetKey(target) : null);
+  /** True only while a `launch` request is in flight for `shown.current`. */
+  const launching = useRef(false);
+
+  useEffect(() => {
+    if (handedOff) onClearHandedOff?.();
+  }, [handedOff, onClearHandedOff]);
 
   function address(next: StudioTarget): void {
     shown.current = targetKey(next);
@@ -68,26 +86,32 @@ export function useStudioCards({
   }
   /** Whatever else comes on screen abandons the launch in flight, whose answer is then dropped. */
   function abandonLaunch(): void {
+    launching.current = false;
     launches.invalidate();
     open.reset();
   }
-  /** Shows a card as the newest entry and points the address at its run. */
-  function record(entry: Pick<Entry, "card" | "pins">, lineage = ++lineages.current): void {
+  /** Shows a card visit as the newest entry and points the address at its run. */
+  function record(entry: Pick<Entry, "visit" | "pins">, lineage = ++lineages.current): void {
     abandonLaunch();
     show({ ...entry, lineage });
-    address({ kind: "run", id: entry.card.run_id });
+    address({ kind: "run", id: entry.visit.payload.run_id });
   }
   function launch(next: StudioTarget, then?: (payload: CrystalBoxPayload) => void): void {
     const handle = launches.begin();
     if (!handle) return;
-    const org = inheritableOrgScope(current?.card.view_spec.org_scope, orgDirectory.data);
+    launching.current = true;
+    const org = inheritableOrgScope(current?.visit.payload.view_spec.org_scope, orgDirectory.data);
     open.mutate(
       { launch: cardLaunch(next, org), signal: handle.signal },
       {
         onSuccess: ({ payload, pins }) => {
           if (!launches.isCurrent(handle)) return;
-          show({ card: payload, pins, lineage: ++lineages.current });
+          launching.current = false;
+          show({ visit: cardVisit(payload), pins, lineage: ++lineages.current });
           then?.(payload);
+        },
+        onError: () => {
+          if (launches.isCurrent(handle)) launching.current = false;
         },
       },
     );
@@ -101,7 +125,7 @@ export function useStudioCards({
     if (!entry) return;
     abandonLaunch();
     setHistory({ ...history, index });
-    address({ kind: "run", id: entry.card.run_id });
+    address({ kind: "run", id: entry.visit.payload.run_id });
   }
 
   // An address the page did not write itself (a link, the launcher of another page, the browser's
@@ -116,11 +140,15 @@ export function useStudioCards({
   };
   const addressKey = target ? targetKey(target) : null;
   useEffect(() => followAddress.current(addressKey, ready), [addressKey, ready]);
-  // Leaving the page abandons its launch and forgets the target, so that a remount opens it again.
+  // Leaving the page abandons any launch in flight; if StrictMode replays mount, forget `shown`
+  // only when an in-flight launch was actually aborted so a pre-loaded handed-off visit stays put.
   useEffect(
     () => () => {
       launches.invalidate();
-      shown.current = null;
+      if (launching.current) {
+        launching.current = false;
+        shown.current = null;
+      }
     },
     [launches],
   );
@@ -135,15 +163,34 @@ export function useStudioCards({
     failure: open.error,
     retry: () => target && launch(target),
     start,
-    /** Shows the card an edit of the one on screen produced. */
-    amend: (card: CrystalBoxPayload) =>
-      current && record({ card, pins: current.pins }, current.lineage),
-    /** Opens a run, from the page's own history when it is still there. */
-    openRun: (runId: string, payload?: CrystalBoxPayload) => {
-      const index = history.entries.findLastIndex((entry) => entry.card.run_id === runId);
-      if (index >= 0) go(index);
-      else if (payload) record({ card: payload, pins: null });
-      else start({ kind: "run", id: runId });
+    /** Shows the card visit an edit of the one on screen produced. */
+    amend: (visit: CardVisit) => current && record({ visit, pins: current.pins }, current.lineage),
+    /**
+     * Opens a run. A handed-off `CardVisit` is matched by visit identity (or recorded verbatim).
+     * Opening by bare `run_id` reuses the latest stateless visit in history or records a fresh
+     * stateless visit without guessing drill history.
+     */
+    openRun: (runId: string, handedOff?: CardVisit) => {
+      if (handedOff) {
+        const same = history.entries.findLastIndex((entry) => entry.visit === handedOff);
+        if (same >= 0) go(same);
+        else record({ visit: handedOff, pins: null });
+        return;
+      }
+      const stateless = history.entries.findLastIndex(
+        (entry) => entry.visit.payload.run_id === runId && entry.visit.drillPath.length === 0,
+      );
+      if (stateless >= 0) {
+        go(stateless);
+        return;
+      }
+      const index = history.entries.findLastIndex((entry) => entry.visit.payload.run_id === runId);
+      if (index >= 0) {
+        const existing = history.entries[index]!;
+        record({ visit: cardVisit(existing.visit.payload), pins: existing.pins });
+      } else {
+        start({ kind: "run", id: runId });
+      }
     },
     back: history.index > 0 ? () => go(history.index - 1) : undefined,
     forward: history.index + 1 < history.entries.length ? () => go(history.index + 1) : undefined,

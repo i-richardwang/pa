@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { type CrystalBoxPayload, TRUST_BADGE_LABEL } from "@pa/kernel/protocol";
+import { TRUST_BADGE_LABEL } from "@pa/kernel/protocol";
+import type { CardVisit } from "@pa/result-view";
 import {
   type AgentProposal,
   type AgentTurnView,
@@ -76,10 +77,10 @@ const proposal = (patch: Partial<AgentProposal> = {}): AgentProposal => {
 /** The thread of one stored conversation, with what its host was asked to do. */
 async function openThread(turns: AgentTurnView[], rerun?: BriefHost["rerun"]) {
   harness.server.sessions = [sessionOf("s1", turns)];
-  const opened: [string, CrystalBoxPayload | undefined][] = [];
+  const opened: [string, CardVisit | undefined][] = [];
   const visited: string[] = [];
   const host: BriefHost = {
-    inspect: (runId, payload) => void opened.push([runId, payload]),
+    inspect: (runId, visit) => void opened.push([runId, visit]),
     navigate: (href) => void visited.push(href),
     ...(rerun && { rerun }),
   };

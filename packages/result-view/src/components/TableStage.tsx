@@ -13,10 +13,10 @@ import {
 } from "@pa/kernel/protocol";
 import { ArrowDown, ArrowDownUp, ArrowUp, BarChart3, Check } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import type { CrystalDrillCell } from "../card_host.ts";
+import type { CardHost, CrystalDrillCell } from "../card_host.ts";
 import { comparisonLookup, comparisonNames, distinctReference } from "../compiler/comparison.ts";
 import { scrollPane } from "../scene.ts";
-import { drillUnit, type OrgDrill } from "../view_edit.ts";
+import { canDrillNullCell, drillUnit, type DrillValue, type OrgDrill } from "../view_edit.ts";
 import { quietButton } from "./control_kit.tsx";
 import { DrillLabel } from "./DrillLabel.tsx";
 import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
@@ -61,6 +61,7 @@ export function TableStage({
   view,
   host,
   onDrill,
+  drills,
   orgDrill,
   onDrillGroup,
   selectableColumns,
@@ -70,14 +71,16 @@ export function TableStage({
   highlighted = null,
   onHighlight,
   onLocateCell,
-}: Omit<MeasureEntry, "column"> & {
+}: Omit<MeasureEntry, "column" | "host"> & {
+  host: MeasureEntry["host"] & Pick<CardHost, "orgDirectory">;
   fill: boolean;
   /** A tile leaves out columns that are only the code of another, so that the figures fit. */
   tile?: boolean;
   view: TableView;
   onDrill?: (cell: CrystalDrillCell) => void;
+  drills?: readonly OrgDrill[];
   orgDrill?: OrgDrill;
-  onDrillGroup?: (value: string) => void;
+  onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
   /** Plottable numeric measure column keys that can be selected from headers to chart directly. */
   selectableColumns?: ReadonlySet<string>;
   selectedColumns?: readonly string[];
@@ -89,6 +92,8 @@ export function TableStage({
   /** Keyboard-accessible action to jump straight from a table cell to its mark on the chart. */
   onLocateCell?: (point: ChartRecordPoint) => void;
 }) {
+  const activeDrills = drills ?? (orgDrill ? [orgDrill] : []);
+  const drillOf = (column: string) => activeDrills.find((d) => d.column === column);
   const { rows, sort, chosen, toggle } = view;
   const columns = tile ? view.columns.filter(({ code }) => !code) : view.columns;
   const highlightedCellRef = useRef<HTMLTableCellElement | null>(null);
@@ -328,6 +333,12 @@ export function TableStage({
                   {columns.map(({ column: c, code }) => {
                     const raw = cellValue(row[c.key]);
                     const text = cellText(row[c.key], c);
+                    const cellObj = { raw, suppressed: row[c.key]?.suppressed };
+                    const colDrill = drillOf(c.key);
+                    const canDrill =
+                      colDrill !== undefined &&
+                      onDrillGroup !== undefined &&
+                      (drillUnit(cellObj) !== undefined || canDrillNullCell(cellObj, colDrill));
                     const isHighlighted =
                       highlighted !== null &&
                       highlighted.row === position &&
@@ -372,12 +383,14 @@ export function TableStage({
                             : "bg-surface-primary group-hover/row:bg-surface-secondary"
                         } ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-primary"}`}
                       >
-                        {orgDrill?.column === c.key && drillUnit({ raw }) ? (
+                        {canDrill ? (
                           <DrillLabel
-                            cell={{ raw }}
-                            label={String(raw)}
-                            drill={orgDrill}
-                            onDrill={onDrillGroup}
+                            cell={cellObj}
+                            label={text}
+                            drill={colDrill}
+                            payload={payload}
+                            orgDirectory={host.orgDirectory}
+                            onDrill={(value) => onDrillGroup(colDrill, value)}
                           />
                         ) : isNumeric(c) || row[c.key]?.suppressed ? (
                           measureCell(

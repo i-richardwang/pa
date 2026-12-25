@@ -11,6 +11,15 @@ import type { CardHost } from "../card_host.ts";
 import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
+import {
+  type DrillBack,
+  type DrillHistoryEntry,
+  drillPatch,
+  type DrillValue,
+  type OrgDrill,
+  pruneDrillHistory,
+  recordDrillHistory,
+} from "../view_edit.ts";
 import { AttributionSection } from "./AttributionPanel.tsx";
 import { ActiveConditions, CardControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader, Description, ResultNotes } from "./CardHeader.tsx";
@@ -22,6 +31,10 @@ import { useTableView } from "./table_view.ts";
 
 interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
+  /** Session drill path for this visit; defaults to empty (stateless). */
+  drillPath?: readonly DrillHistoryEntry[];
+  /** Opaque identity of the current visit so switching visits resets pending choices even on same `run_id`. */
+  visitKey?: unknown;
   /** What the surface showing the card lends it; a bare card is read-only. */
   host?: CardHost;
   /** `tile`: the card fills a frame that already carries its title and actions. */
@@ -39,6 +52,7 @@ interface CrystalBoxCardProps {
 }
 
 const BARE_HOST: CardHost = {};
+const EMPTY_DRILL_PATH: readonly DrillHistoryEntry[] = [];
 
 type Panel<T> = { runId: string; open: boolean; loading: boolean; data?: T; error?: string };
 
@@ -94,6 +108,8 @@ function useRunPanel<T>(runId: string, failure: string) {
  */
 export function CrystalBoxCard({
   payload: source,
+  drillPath = EMPTY_DRILL_PATH,
+  visitKey,
   host: provided = BARE_HOST,
   variant = "default",
   controls,
@@ -108,9 +124,39 @@ export function CrystalBoxCard({
   const root = useRef<HTMLElement>(null);
   const baselinePanelId = useId();
   const attributionPanelId = useId();
-  const { host, decision } = useRankingChoice({ payload, host: provided });
+  const visitIdentity = visitKey ?? source;
+  const { host: rankingHost, decision } = useRankingChoice({
+    payload,
+    host: provided,
+    visitKey: visitIdentity,
+  });
   const stage = useStage(payload);
   const table = useTableView(payload);
+  const drillHistory = useMemo(() => pruneDrillHistory(drillPath, payload), [drillPath, payload]);
+  // Non-drill edits preserve any still-valid drill entries on the new visit and prune invalidated ones.
+  const host: CardHost = rankingHost.edit
+    ? {
+        ...rankingHost,
+        edit: (patch, choose, nextDrillPath) =>
+          rankingHost.edit!(
+            patch,
+            choose,
+            nextDrillPath ?? ((next) => pruneDrillHistory(drillHistory, next)),
+          ),
+      }
+    : rankingHost;
+  const onDrillGroup = host.edit
+    ? (drill: OrgDrill, value: DrillValue | null) => {
+        const patch = drillPatch(payload, drill, value, host.orgDirectory);
+        const nextHistory = recordDrillHistory(drillHistory, payload, drill, value, host);
+        rankingHost.edit?.(patch, undefined, (next) => pruneDrillHistory(nextHistory, next));
+      }
+    : undefined;
+  const onDrillBack = host.edit
+    ? (back: DrillBack) => {
+        rankingHost.edit?.(back.patch, undefined, (next) => pruneDrillHistory(drillHistory, next));
+      }
+    : undefined;
   const [selfExpanded, setSelfExpanded] = useState(false);
   const hosted = host.fullscreen;
   // 全屏只切换同一节点的布局，卡片内的视图、度量、排序、搜索与读数都留在原处。
@@ -209,7 +255,12 @@ export function CrystalBoxCard({
       {decision}
       <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
       {controlled && (
-        <CardControls payload={payload} host={host}>
+        <CardControls
+          payload={payload}
+          host={host}
+          drillHistory={drillHistory}
+          onDrillBack={onDrillBack}
+        >
           {!isTile && readable && <StageSwitches stage={stage} />}
         </CardControls>
       )}
@@ -222,6 +273,7 @@ export function CrystalBoxCard({
         tools={tools}
         stage={stage}
         table={table}
+        onDrillGroup={onDrillGroup}
       />
       <ResultNotes
         payload={payload}

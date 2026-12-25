@@ -32,6 +32,15 @@ export {
 
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 
+/** Every sensitivity domain the policy declares on a source, column, or sensitivity_domains map. */
+export function policySensitivities(policy: GovernancePolicy): string[] {
+  const tags = Object.values(policy.sources).flatMap((s) => [
+    ...s.sensitivity,
+    ...Object.values(s.columns).flatMap((c) => c.sensitivity),
+  ]);
+  return sorted([...tags, ...Object.keys(policy.sensitivity_domains ?? {})]);
+}
+
 export const sameStructure = (a: SourcePolicy, b: SourcePolicy): boolean =>
   StructureSchema.keyof().options.every((f) => a[f] === b[f]);
 

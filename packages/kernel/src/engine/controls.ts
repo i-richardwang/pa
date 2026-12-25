@@ -1,11 +1,13 @@
 import type {
   CardContext,
+  CardHierarchy,
   CardSourceMeta,
   CardSourceColumn,
   CrystalDimensionOption,
 } from "../protocol/card.ts";
 import { sameValueUnit } from "../protocol/schema_primitives.ts";
 import { own, type OutputColumn } from "../protocol/types.ts";
+import type { DimensionHierarchySpec } from "./catalog.ts";
 import type { CheckedGraph, DefinedGraph } from "./check_context.ts";
 import { sameOrder } from "./expr_check.ts";
 import { filterPlacement } from "./population.ts";
@@ -210,10 +212,50 @@ export function filterSourceIds(
   return analysisFields(graphs, sources, columns)?.field(key)?.sourceIds ?? [];
 }
 
+/** Filters an ordered list of hierarchy column names to the caller's allowed column set. */
+export function projectHierarchyLevels(
+  levels: readonly string[],
+  allowedColumns: ReadonlySet<string>,
+): string[] {
+  return levels.filter((col) => allowedColumns.has(col));
+}
+
+/**
+ * Projects catalog hierarchies onto an allowed column set, retaining only hierarchies with at
+ * least 2 surviving levels and trimming `level_tiers` to the surviving levels.
+ */
+export function projectHierarchies(
+  catalogHierarchies: Readonly<Record<string, DimensionHierarchySpec>> | undefined,
+  allowedColumns: ReadonlySet<string>,
+): CardHierarchy[] {
+  if (!catalogHierarchies) return [];
+  const hierarchies: CardHierarchy[] = [];
+  for (const [id, spec] of Object.entries(catalogHierarchies)) {
+    const levels = projectHierarchyLevels(spec.levels, allowedColumns);
+    if (levels.length < 2) continue;
+    const tierEntries = spec.level_tiers
+      ? levels.flatMap((col) => {
+          const tier = own(spec.level_tiers!, col);
+          return tier ? [[col, tier] as const] : [];
+        })
+      : [];
+    const trimmedCoarser = spec.levels[0] !== levels[0];
+    hierarchies.push({
+      id,
+      title: spec.title,
+      levels,
+      ...(tierEntries.length > 0 && { level_tiers: Object.fromEntries(tierEntries) }),
+      ...(trimmedCoarser && { trimmed_coarser: true }),
+    });
+  }
+  return hierarchies;
+}
+
 export function analysisControls(
   graphs: Graph[],
   sources: readonly CardSourceMeta[],
   columns: OutputColumn[],
+  catalogHierarchies?: Readonly<Record<string, DimensionHierarchySpec>>,
 ): CardContext {
   const analysis = analysisFields(graphs, sources, columns);
   if (!analysis) return { dimensions: [], org_hierarchy: [], membership_only: false };
@@ -231,10 +273,15 @@ export function analysisControls(
         a.option.title.localeCompare(b.option.title, "zh-CN"),
     )
     .map((f) => f.option);
+  const hierarchies = projectHierarchies(catalogHierarchies, groups);
+  const org_hierarchy =
+    active
+      .map((s) => projectHierarchyLevels(s.org_hierarchy ?? [], groups))
+      .toSorted((a, b) => b.length - a.length)[0] ?? [];
   return {
     dimensions,
-    org_hierarchy:
-      active.map((s) => s.org_hierarchy ?? []).toSorted((a, b) => b.length - a.length)[0] ?? [],
+    org_hierarchy,
+    ...(hierarchies.length > 0 && { hierarchies }),
     membership_only: active.some((s) => s.privacy_tier === "strict_anonymous"),
   };
 }

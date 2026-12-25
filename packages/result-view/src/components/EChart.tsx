@@ -18,7 +18,7 @@ import { FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT } from "../scene.ts";
 import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
-import { drillUnit } from "../view_edit.ts";
+import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { ChartLegend, type MeasureEntryRender } from "./ChartLegend.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
@@ -137,14 +137,21 @@ type LabelSource = {
   on: (event: "click", query: string, handler: (params: unknown) => void) => void;
 };
 
+type LabelHoverSource = {
+  on: (event: "mouseover" | "mouseout", handler: (params: unknown) => void) => void;
+  off?: (event: "mouseover" | "mouseout", handler: (params: unknown) => void) => void;
+  isDisposed?: () => boolean;
+};
+
 /**
- * Reports a click on a category label that names an organization unit. Such a click ends at the
- * label: it does not also reach the chart, where a click pins the readout.
+ * Reports a click on a category label that names a drillable hierarchy value. Such a click ends at
+ * the label: it does not also reach the chart, where a click pins the readout.
  */
 export function watchLabelClicks(
   instance: LabelSource,
   categories: () => readonly ChartCategory[],
-  onUnit: (unit: string) => void,
+  onUnit: (unit: DrillValue) => void,
+  onNull?: { canClick: () => boolean; click: () => void },
 ): void {
   instance.on("click", "xAxis", (params) => {
     const { targetType, dataIndex, event } = params as {
@@ -153,11 +160,77 @@ export function watchLabelClicks(
       event?: { event?: Pick<Event, "stopPropagation"> };
     };
     const category = targetType === "axisLabel" ? categories()[dataIndex ?? -1] : undefined;
-    const unit = category && drillUnit(category);
-    if (!unit) return;
-    event?.event?.stopPropagation();
-    onUnit(unit);
+    if (!category) return;
+    const unit = drillUnit(category);
+    if (unit !== undefined) {
+      event?.event?.stopPropagation();
+      onUnit(unit);
+    } else if (onNull?.canClick() && category.raw === null && !category.suppressed) {
+      event?.event?.stopPropagation();
+      onNull.click();
+    }
   });
+}
+
+function resolveLabelTitle(
+  category: ChartCategory,
+  title: string | ((category: ChartCategory) => string) | undefined,
+): string | undefined {
+  if (!title) return undefined;
+  return typeof title === "function" ? title(category) : `${title}：${category.label}`;
+}
+
+/** Tracks hover over clickable category axis labels and reports their dynamic drill title. */
+export function watchLabelHover(
+  instance: LabelHoverSource,
+  read: () => {
+    categories: readonly ChartCategory[];
+    canClick: boolean;
+    canClickNull: boolean;
+    title: string | ((category: ChartCategory) => string) | undefined;
+  },
+  onTitle: (title: string | undefined) => void,
+): () => void {
+  const onOver = (params: unknown) => {
+    const { componentType, targetType, dataIndex } = params as {
+      componentType?: string;
+      targetType?: string;
+      dataIndex?: number;
+    };
+    if ((componentType !== "xAxis" && componentType !== "yAxis") || targetType !== "axisLabel") {
+      onTitle(undefined);
+      return;
+    }
+    const { categories, canClick, canClickNull, title } = read();
+    const category = categories[dataIndex ?? -1];
+    if (
+      !category ||
+      !canClick ||
+      (drillUnit(category) === undefined &&
+        !(canClickNull && category.raw === null && !category.suppressed))
+    ) {
+      onTitle(undefined);
+      return;
+    }
+    onTitle(resolveLabelTitle(category, title));
+  };
+  const onOut = (params: unknown) => {
+    const { componentType, targetType } = params as {
+      componentType?: string;
+      targetType?: string;
+    };
+    if ((componentType === "xAxis" || componentType === "yAxis") && targetType === "axisLabel") {
+      onTitle(undefined);
+    }
+  };
+  instance.on("mouseover", onOver);
+  instance.on("mouseout", onOut);
+  return () => {
+    if (!instance.isDisposed?.()) {
+      instance.off?.("mouseover", onOver);
+      instance.off?.("mouseout", onOut);
+    }
+  };
 }
 
 // 仅按 present 布尔值驱动进出动画，最新值存入 ref 避免对象引用变化反复触发 effect
@@ -251,9 +324,10 @@ type ViewChartCanvasProps = {
   onPointClick?: (point: ChartRecordPoint) => void;
   /** Locates the source row/cell in the table view without replacing real-name drilldown. */
   onLocatePoint?: (point: ChartRecordPoint) => void;
-  /** Answers a category label that names an organization unit. */
-  onLabelClick?: (value: string) => void;
-  labelClickTitle?: string;
+  /** Answers a category label that names a drillable hierarchy unit (or null on an optional tier). */
+  onLabelClick?: (value: DrillValue | null) => void;
+  canClickNullLabel?: boolean;
+  labelClickTitle?: string | ((category: ChartCategory) => string);
   /** Chooses which series are drawn; it stands at the end of the legend that names them. */
   seriesPicker?: ReactNode;
   measureEntry?: MeasureEntryRender;
@@ -334,6 +408,8 @@ function EChartSurface({
   onPointClick,
   onLocatePoint,
   onLabelClick,
+  canClickNullLabel = false,
+  labelClickTitle,
   dark,
   fill = false,
   seriesPicker,
@@ -380,8 +456,18 @@ function EChartSurface({
   useOutsidePress(pinned !== null, block, () => setPinned(null));
   useEscapeLayer("readout", pinned !== null, block, () => setPinned(null));
 
-  const labels = useRef({ categories: chart.categories, onLabelClick });
-  labels.current = { categories: chart.categories, onLabelClick };
+  const labels = useRef({
+    categories: chart.categories,
+    onLabelClick,
+    canClickNullLabel,
+    labelClickTitle,
+  });
+  labels.current = {
+    categories: chart.categories,
+    onLabelClick,
+    canClickNullLabel,
+    labelClickTitle,
+  };
   useEffect(() => {
     const el = container.current;
     if (!el) return;
@@ -392,8 +478,27 @@ function EChartSurface({
       created as LabelSource,
       () => labels.current.categories,
       (unit) => labels.current.onLabelClick?.(unit),
+      {
+        canClick: () => Boolean(labels.current.canClickNullLabel && labels.current.onLabelClick),
+        click: () => labels.current.onLabelClick?.(null),
+      },
+    );
+    const releaseLabelHover = watchLabelHover(
+      created as LabelHoverSource,
+      () => ({
+        categories: labels.current.categories,
+        canClick: labels.current.onLabelClick !== undefined,
+        canClickNull: labels.current.canClickNullLabel,
+        title: labels.current.labelClickTitle,
+      }),
+      (next) => {
+        if (next) el.title = next;
+        else el.removeAttribute("title");
+      },
     );
     return () => {
+      releaseLabelHover();
+      el.removeAttribute("title");
       instance.current = null;
       created.dispose();
     };
@@ -415,6 +520,7 @@ function EChartSurface({
   useEffect(() => {
     const current = instance.current;
     if (!current || !viewport) return;
+    container.current?.removeAttribute("title");
     const state: RenderState = {
       dark,
       viewport,
@@ -526,7 +632,10 @@ function EChartSurface({
         <div
           className={`absolute inset-0 ${onPointClick || onLocatePoint ? "cursor-pointer" : ""}`}
           onClick={() => setPinned(pinned ? null : hover)}
-          onMouseLeave={() => setIndex(null)}
+          onMouseLeave={() => {
+            setIndex(null);
+            container.current?.removeAttribute("title");
+          }}
           onMouseMove={trackPointer}
           ref={container}
         />

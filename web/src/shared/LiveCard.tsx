@@ -1,5 +1,5 @@
-import type { CrystalAgentHandoff, CrystalBoxPayload } from "@pa/kernel/protocol";
-import { type CardHost, CrystalBoxCard } from "@pa/result-view";
+import type { CrystalAgentHandoff } from "@pa/kernel/protocol";
+import { type CardHost, type CardVisit, cardVisit, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { copyText } from "#/lib/clipboard";
@@ -33,8 +33,8 @@ export function definitionHost(run_id: string): Pick<CardHost, "copyText" | "met
  * action re-checks the caller's live grant.
  */
 export function LiveCard({
-  payload,
-  onPayloadChange,
+  visit,
+  onVisitChange,
   busy: busyExternal = false,
   onAskAgent,
   onSaveView,
@@ -46,9 +46,9 @@ export function LiveCard({
   expanded,
   onExpandedChange,
 }: {
-  payload: CrystalBoxPayload;
-  /** Shows the card an edit produced. */
-  onPayloadChange: (payload: CrystalBoxPayload) => void;
+  visit: CardVisit;
+  /** Shows the card visit an edit produced. */
+  onVisitChange: (visit: CardVisit) => void;
   /** The surface is opening another card in place of this one. */
   busy?: boolean;
   onAskAgent?: (handoff: CrystalAgentHandoff) => void;
@@ -61,6 +61,7 @@ export function LiveCard({
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }): ReactElement {
+  const { payload, drillPath } = visit;
   // A tile reads its catalog only once its controls are asked for.
   const editable = controls ?? (variant !== "tile" || !!expanded);
   const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: editable });
@@ -73,9 +74,9 @@ export function LiveCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const { exportCsv } = useCardExportCsv({ onExported: setNotice, onFailed: setActionError });
 
-  // An edit in flight, its messages and the open real-name records all belong to the run on
-  // screen: they end with it, before the next one is painted.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: run_id 不在回调里读取，它的变化本身就是收尾的时机
+  // An edit in flight, its messages and the open real-name records all belong to this visit:
+  // switching to another visit — even one sharing the same content-addressed `run_id` — ends them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: visit 对象引用变化本身就是收尾的时机
   useLayoutEffect(
     () => () => {
       edits.invalidate();
@@ -84,7 +85,7 @@ export function LiveCard({
       setNotice(null);
       setDrill(null);
     },
-    [payload.run_id, edits, resetRerun],
+    [visit, edits, resetRerun],
   );
   useLayoutEffect(() => {
     if (!busyExternal) return;
@@ -105,7 +106,7 @@ export function LiveCard({
   );
 
   const host: CardHost = {
-    edit: (patch, choose) => {
+    edit: (patch, choose, nextDrillPath) => {
       const handle = edits.begin();
       if (!handle) return;
       setActionError(null);
@@ -113,7 +114,8 @@ export function LiveCard({
         { input: { run_id: payload.run_id, ...patch }, signal: handle.signal },
         {
           onSuccess: (next) => {
-            if (edits.isCurrent(handle)) onPayloadChange(next);
+            if (!edits.isCurrent(handle)) return;
+            onVisitChange(cardVisit(next, nextDrillPath ? nextDrillPath(next) : []));
           },
           onError: (error) => {
             if (!edits.isCurrent(handle)) return;
@@ -129,6 +131,7 @@ export function LiveCard({
     feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
     dimensions: context?.dimensions,
     orgHierarchy: context?.org_hierarchy,
+    hierarchies: context?.hierarchies,
     membershipOnly: context?.membership_only,
     listDimensionValues: (column, signal) =>
       fetchCardDimensionValues({ run_id: payload.run_id, column }, signal),
@@ -152,12 +155,14 @@ export function LiveCard({
     <>
       <CrystalBoxCard
         controls={controls}
-        tools={tools}
+        drillPath={drillPath}
         expanded={expanded}
         host={host}
         onExpandedChange={onExpandedChange}
         payload={payload}
+        tools={tools}
         variant={variant}
+        visitKey={visit}
       />
       <RecordsSheet onClose={() => setDrill(null)} target={drill} />
     </>

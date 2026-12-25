@@ -7,14 +7,20 @@ import { createKeyService } from "../core/key_service.ts";
 import { createUserService } from "../core/user_service.ts";
 import {
   governingPolicy,
+  type KernelPackage,
+  loadPublication,
   packageFiles,
   readDocument,
   semanticDir,
 } from "../kernel/catalog_loader.ts";
-import { bindTables } from "../kernel/publication_verification.ts";
-import { grantableSensitivities } from "../kernel/viewer_adapter.ts";
+import {
+  grantableSensitivities,
+  policyForViewer,
+  principalToViewer,
+  WHOLE_GRANT,
+} from "../kernel/viewer_adapter.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
-import { KernelOrgDirectory } from "../platform/org_directory.ts";
+import type { Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
@@ -47,24 +53,53 @@ export async function withAccounts<T>(
       defineCatalog(raw),
       docs.policy ? parsePolicy(await readDocument(docs.policy)) : undefined,
     );
-    const governance: GovernanceDirectory = {
-      sensitiveDomains: () => grantableSensitivities(policy),
-      hasPublicMember: () => false,
-      async orgDirectory() {
-        if (!publication) throw new Error("组织授权需要已发布的数据目录");
+    let verifiedPackage: Promise<KernelPackage> | undefined;
+    const loadVerified = () => {
+      if (!publication) throw new Error("组织授权需要已发布的数据目录");
+      verifiedPackage ??= (async () => {
         const { DuckDBInstance } = await import("@duckdb/node-api");
         const instance = await DuckDBInstance.create(":memory:");
         try {
-          return (
-            await KernelOrgDirectory.load(
-              instance,
-              defineCatalog(await bindTables(raw, publication)),
-              policy,
-            )
-          ).visibleDirectory(localAdmin);
+          return await loadPublication(instance, config.packageDir, publication);
         } finally {
           instance.closeSync();
         }
+      })();
+      return verifiedPackage;
+    };
+    const directoryFromPackage = (loaded: KernelPackage, sensitivities?: ReadonlySet<string>) => {
+      const targetPrincipal: Principal =
+        sensitivities === undefined
+          ? localAdmin
+          : { ...localAdmin, role: "viewer", sensitiveScopes: [...sensitivities] };
+      const viewer = principalToViewer(targetPrincipal, loaded.policy, WHOLE_GRANT);
+      const visible = policyForViewer(loaded.catalog, loaded.policy, viewer);
+      return loaded.orgDirectory.visibleDirectory(
+        targetPrincipal,
+        new Set(Object.keys(visible.sources)),
+        new Set(viewer.capabilities.sensitivities),
+      );
+    };
+    const governance: GovernanceDirectory = {
+      sensitiveDomains: () => grantableSensitivities(policy),
+      hasPublicMember: () => false,
+      async orgDirectory(sensitivities) {
+        return directoryFromPackage(await loadVerified(), sensitivities);
+      },
+      async governanceSnapshot() {
+        if (!publication) {
+          return {
+            sensitiveDomains: grantableSensitivities(policy),
+            orgDirectory: () => {
+              throw new Error("组织授权需要已发布的数据目录");
+            },
+          };
+        }
+        const loaded = await loadVerified();
+        return {
+          sensitiveDomains: grantableSensitivities(loaded.policy),
+          orgDirectory: (sensitivities) => directoryFromPackage(loaded, sensitivities),
+        };
       },
     };
     const accounts = await openAuth(config);

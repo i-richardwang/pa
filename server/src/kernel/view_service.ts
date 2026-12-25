@@ -25,6 +25,8 @@ import {
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
+import { ValidationError } from "../platform/errors.ts";
+import { validateOrgSelection } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { ViewFollows, ViewOpening } from "../protocol/agent.ts";
 import {
@@ -740,6 +742,7 @@ export class ViewService {
   ): Promise<PreparedSave> {
     envelope.signal?.throwIfAborted();
     const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
+    this.validateAddedOrgScope(principal, card);
     const relative =
       input.clock_mode === "relative"
         ? (relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const })
@@ -803,6 +806,32 @@ export class ViewService {
         return this.keep(principal, card, draft, wording);
       },
     };
+  }
+
+  /**
+   * Checks any `org_scope` clause not already inherited from the run's source view against the
+   * caller's live org directory so viewport-narrowed replays cannot persist archived or
+   * top-level-representative department ids as a new saved view.
+   */
+  private validateAddedOrgScope(principal: Principal, card: OpenCard) {
+    const clauses = card.payload.view_spec.org_scope;
+    if (!clauses?.length) return;
+    const sourceId = card.run.governance.source_view_id;
+    const inherited = sourceId
+      ? (this.store.findArtifact(principal, sourceId)?.view_spec.org_scope ??
+        card.ctx.pkg.views.find((v) => v.id === sourceId)?.org_scope ??
+        card.live.pkg.views.find((v) => v.id === sourceId)?.org_scope)
+      : undefined;
+    const inheritedKeys = new Set((inherited ?? []).map((clause) => canonical(clause)));
+    const added = clauses.filter((clause) => !inheritedKeys.has(canonical(clause)));
+    if (!added.length) return;
+    const directory = card.live.orgDirectory();
+    try {
+      for (const clause of added) validateOrgSelection(clause, directory);
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      throw kernelErrors.validation(error.message);
+    }
   }
 
   private keep(

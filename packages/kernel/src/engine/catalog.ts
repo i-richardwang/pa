@@ -63,8 +63,22 @@ export interface SourceSpec {
   columns: Record<string, ColumnSpec>;
 }
 
+export interface OrgDirectorySpec {
+  table_ref: string;
+  /** Optional publication-relative table path recorded by the host loader. */
+  logical_table_ref?: string;
+}
+
+export interface DimensionHierarchySpec {
+  title: string;
+  levels: string[];
+  level_tiers?: Record<string, string>;
+}
+
 export interface Catalog {
   verified_vintage?: string;
+  org_directory?: OrgDirectorySpec;
+  hierarchies?: Record<string, DimensionHierarchySpec>;
   sources: Record<string, SourceSpec>;
 }
 
@@ -75,14 +89,30 @@ export type Publication = Pick<PublicationManifest, "vintage" | "published_at" |
 const ident = z.string().regex(IDENT_RE);
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
+const tableRefSchema = z
+  .string()
+  .min(1)
+  .refine((s) => TABLE_RE.test(s) || s.endsWith(".parquet"), "须为表名或 Parquet 路径");
+
+const OrgDirectorySpecSchema: z.ZodType<OrgDirectorySpec> = z.strictObject({
+  table_ref: tableRefSchema,
+  logical_table_ref: z.string().min(1).optional(),
+});
+
+const DimensionHierarchySpecSchema: z.ZodType<DimensionHierarchySpec> = z.strictObject({
+  title: z.string().min(1),
+  levels: z
+    .array(ident)
+    .min(2, "层级至少需要 2 个列")
+    .refine((xs) => new Set(xs).size === xs.length, "层级列不能重复"),
+  level_tiers: z.record(ident, z.string().min(1)).optional(),
+});
+
 const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
   id: ident,
   title: z.string().min(1),
   role: z.enum(SOURCE_ROLES),
-  table_ref: z
-    .string()
-    .min(1)
-    .refine((s) => TABLE_RE.test(s) || s.endsWith(".parquet"), "须为表名或 Parquet 路径"),
+  table_ref: tableRefSchema,
   logical_table_ref: z.string().min(1).optional(),
   privacy_tier: z.enum(PRIVACY_TIERS),
   entity: ident.optional(),
@@ -110,6 +140,8 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
 });
 
 const CatalogSchema = z.strictObject({
+  org_directory: OrgDirectorySpecSchema.optional(),
+  hierarchies: z.record(ident, DimensionHierarchySpecSchema).optional(),
   sources: z.record(ident, SourceSpecSchema),
 });
 
@@ -382,6 +414,49 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
   return { ...restRoot, sources: expandedSources };
 }
 
+function validateHierarchies(catalog: Catalog): KernelDiagnostic[] {
+  if (!catalog.hierarchies) return [];
+  const allColumns = new Set(Object.values(catalog.sources).flatMap((s) => Object.keys(s.columns)));
+  const out: KernelDiagnostic[] = [];
+  for (const [id, spec] of Object.entries(catalog.hierarchies)) {
+    const levelSet = new Set(spec.levels);
+    for (const col of spec.levels) {
+      if (!allColumns.has(col))
+        out.push(
+          diagnostic(
+            "CATALOG_INVALID",
+            "",
+            `分析层级「${id}」引用了未知列「${col}」`,
+            "层级中的每一列都必须在至少一个数据源的 columns 中声明",
+          ),
+        );
+    }
+    if (spec.level_tiers) {
+      for (const [col, tier] of Object.entries(spec.level_tiers)) {
+        if (!levelSet.has(col))
+          out.push(
+            diagnostic(
+              "CATALOG_INVALID",
+              "",
+              `分析层级「${id}」的 level_tiers 包含不属于 levels 的列「${col}」`,
+              "level_tiers 的键必须属于该层级的 levels",
+            ),
+          );
+        if (!tier.trim())
+          out.push(
+            diagnostic(
+              "CATALOG_INVALID",
+              "",
+              `分析层级「${id}」的 level_tiers.${col} 不能为空字符串`,
+              "为层级映射提供非空 tier_key",
+            ),
+          );
+      }
+    }
+  }
+  return out;
+}
+
 /** Validates a catalog; role semantics are enforced here so the type checker can trust them. */
 export function defineCatalog(input: unknown): Catalog {
   const expanded = expandColumnSets(input, "目录", ColumnSpecSchema);
@@ -399,12 +474,15 @@ export function defineCatalog(input: unknown): Catalog {
     );
   const catalog = parsed.data;
   const sources = Object.entries(catalog.sources);
-  const diagnostics = sources.flatMap(([key, s]) => {
-    const others = new Set(
-      sources.filter(([k]) => k !== key).flatMap(([, o]) => orgColumns(o.org_scope)),
-    );
-    return validateSource(key, s, others);
-  });
+  const diagnostics = [
+    ...sources.flatMap(([key, s]) => {
+      const others = new Set(
+        sources.filter(([k]) => k !== key).flatMap(([, o]) => orgColumns(o.org_scope)),
+      );
+      return validateSource(key, s, others);
+    }),
+    ...validateHierarchies(catalog),
+  ];
   if (diagnostics.length) throw new KernelError(diagnostics);
   return catalog;
 }

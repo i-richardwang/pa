@@ -29,6 +29,7 @@ const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 test("stored sensitivity grants are clipped to the roles the live policy allows", () => {
   const governance = (allowed_roles?: ("viewer" | "analyst" | "admin")[]) => ({
     orgDirectory: () => Promise.reject(new Error("unused")),
+    governanceSnapshot: () => Promise.reject(new Error("unused")),
     hasPublicMember: () => false,
     sensitiveDomains: () => [
       { id: "restricted_perf", title: "绩效", ...(allowed_roles && { allowed_roles }) },

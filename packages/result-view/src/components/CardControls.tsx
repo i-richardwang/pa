@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { orgDrillBack, sortable } from "../view_edit.ts";
+import { allDrillBacks, type DrillBack, type DrillHistoryEntry, sortable } from "../view_edit.ts";
 import { Description } from "./CardHeader.tsx";
 import { chip, chipButton, ControlPopup, menuItem } from "./control_kit.tsx";
 import { ClockPanel } from "./controls/ClockPanel.tsx";
@@ -60,7 +60,9 @@ function conditionsOf(props: ControlProps): Condition[] {
   const { orgDirectory: directory, availableMetrics = [] } = host;
   const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
   const { metrics } = payload.view_spec;
-  const org = directory && directory.organizations.length + directory.departments.length > 0;
+  const hasOrgItems =
+    Boolean(directory) && directory!.organizations.length + directory!.departments.length > 0;
+  const org = Boolean(directory) && (hasOrgItems || Boolean(payload.view_spec.org_scope?.length));
   const { fixed, extra } = cardGrouping(payload);
   const canGroup =
     Boolean(host.edit) &&
@@ -283,9 +285,19 @@ const unframed = "max-w-full @max-lg:-ml-1.5";
  * The card's query controls: every one edits the view through `host.edit`. What only changes how
  * the result is read stands at the end of the same row, where it stays while the result changes.
  */
-export function CardControls({ payload, host, children }: ControlProps & { children?: ReactNode }) {
+export function CardControls({
+  payload,
+  host,
+  drillHistory,
+  onDrillBack,
+  children,
+}: ControlProps & {
+  drillHistory?: readonly DrillHistoryEntry[];
+  onDrillBack?: (back: DrillBack) => void;
+  children?: ReactNode;
+}) {
   const { edit } = host;
-  const back = orgDrillBack(payload, host);
+  const backs = allDrillBacks(payload, host, drillHistory);
   const conditions = conditionsOf({ payload, host });
   const unset = conditions.filter((c) => !c.value && !c.readOnly);
   return (
@@ -319,18 +331,20 @@ export function CardControls({ payload, host, children }: ControlProps & { child
           <AddCondition conditions={unset} payload={payload} host={host} edit={edit} />
         </div>
       )}
-      {back && edit && (
-        <button
-          type="button"
-          disabled={host.busy}
-          title={`${back.value} · 按${back.level}`}
-          className={`${chipButton} ${unframed}`}
-          onClick={() => edit(back.patch)}
-        >
-          <ArrowLeft />
-          返回{back.parent}
-        </button>
-      )}
+      {edit &&
+        backs.map((back) => (
+          <button
+            key={`${back.parent}:${back.level}:${back.value}`}
+            type="button"
+            disabled={host.busy}
+            title={`${back.value} · 按${back.level}`}
+            className={`${chipButton} ${unframed}`}
+            onClick={() => (onDrillBack ? onDrillBack(back) : edit(back.patch))}
+          >
+            <ArrowLeft />
+            返回{back.parent}
+          </button>
+        ))}
       {/* Borderless buttons line up with the card by their icons; framed chips by their frames. */}
       <div className="-mr-1.5 ml-auto flex max-w-[calc(100%+var(--spacing)*1.5)] flex-wrap items-center justify-end empty:hidden">
         {host.handoff && (

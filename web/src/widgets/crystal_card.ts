@@ -4,10 +4,11 @@ import {
   type CardPayload,
   CardPayloadSchema,
   type CrystalAgentHandoff,
+  type CrystalBoxPayload,
   isAttribution,
   type RankingConflict,
 } from "@pa/kernel/protocol";
-import type { CardHost } from "@pa/result-view";
+import { type CardHost, type CardVisit, cardVisit, type DrillHistoryEntry } from "@pa/result-view";
 import { createRequestCoordinator, isAbortError } from "#/lib/request_coordinator";
 import {
   type BrowserDownload,
@@ -43,6 +44,8 @@ export const EXPORTING_NOTICE = "正在导出 CSV…";
 
 type CrystalWidgetState = HostShellState & {
   payload: CardPayload | null;
+  /** Explicit presentation-layer visit for a CrystalBoxPayload (null for attributions or empty). */
+  visit: CardVisit | null;
   context: CardHostContext | null;
   /** Authorizes the app tools for the card on screen; without it the card is read-only. */
   widgetToken: string | null;
@@ -76,6 +79,7 @@ export function createCrystalCard(
   const store = createHostStore<CrystalWidgetState>({
     ...HOST_SHELL_INITIAL,
     payload: null,
+    visit: null,
     delivery: 0,
     status: WAITING_STATUS,
     error: null,
@@ -93,7 +97,13 @@ export function createCrystalCard(
   function show(next: Partial<CrystalWidgetState> & Pick<CrystalWidgetState, "payload">): void {
     for (const requests of [reruns, exports, handoffs]) requests.invalidate();
     onScreen = cards.begin();
-    store.set({ ...CARD_RESET, ...next });
+    const visit =
+      next.visit !== undefined
+        ? next.visit
+        : next.payload && !isAttribution(next.payload)
+          ? cardVisit(next.payload)
+          : null;
+    store.set({ ...CARD_RESET, ...next, visit });
   }
   function fail(message: string): void {
     show({ payload: null, error: message, status: message });
@@ -110,12 +120,16 @@ export function createCrystalCard(
     extra?: Record<string, unknown>,
   ): Promise<T> {
     const { payload, widgetToken } = store.get();
-    if (!payload || !widgetToken || !onScreen) throw new Error("卡片已不在当前页面。");
+    const screen = onScreen;
+    if (!payload || !widgetToken || !screen) throw new Error("卡片已不在当前页面。");
     const cardId = isAttribution(payload) ? payload.base_run_id : payload.run_id;
     const result = await app.callServerTool(
       { name, arguments: cardArguments(cardId, widgetToken, extra) },
-      { signal: AbortSignal.any([signal, onScreen.signal]) },
+      { signal: AbortSignal.any([signal, screen.signal]) },
     );
+    if (signal.aborted || !cards.isCurrent(screen)) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
     const delivered = deliver(result);
     if (delivered.ok) return delivered.value;
     // A refused card stays readable, and says why it can do nothing more for as long as it is shown.
@@ -130,6 +144,7 @@ export function createCrystalCard(
     ask: (signal: AbortSignal) => Promise<Replacement>,
     failure: string,
     choose?: (conflict: RankingConflict) => void,
+    nextDrillPath?: (next: CrystalBoxPayload) => readonly DrillHistoryEntry[],
   ): Promise<void> {
     const handle = reruns.begin();
     if (!handle) return;
@@ -140,14 +155,19 @@ export function createCrystalCard(
       if ("ranking" in next) {
         store.set({ busy: false });
         choose?.(next.ranking);
-      } else show(next);
+      } else if (next.payload && !isAttribution(next.payload)) {
+        const visit = cardVisit(next.payload, nextDrillPath ? nextDrillPath(next.payload) : []);
+        show({ ...next, visit });
+      } else {
+        show({ ...next, visit: null });
+      }
     } catch (error) {
       if (isAbortError(error, handle.signal) || !reruns.isCurrent(handle)) return;
       store.set({ busy: false, actionError: extractErrorMessage(error, failure) });
     }
   }
 
-  const rerunCard: NonNullable<CardHost["edit"]> = (patch, choose) =>
+  const rerunCard: NonNullable<CardHost["edit"]> = (patch, choose, nextDrillPath) =>
     void replace(
       (signal) =>
         callCardTool<Replacement>(
@@ -172,6 +192,7 @@ export function createCrystalCard(
         ),
       "无法按新条件重算卡片。",
       choose,
+      nextDrillPath,
     );
 
   const explain = ({ measure }: { measure?: string }, signal: AbortSignal) =>
@@ -302,6 +323,7 @@ export function createCrystalCard(
       },
       dimensions: context?.dimensions,
       orgHierarchy: context?.org_hierarchy,
+      hierarchies: context?.hierarchies,
       membershipOnly: context?.membership_only,
       orgDirectory: context?.org_directory,
       availableMetrics: context?.available_metrics,

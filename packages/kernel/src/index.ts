@@ -21,4 +21,10 @@ export * from "./engine/expr_parser.ts";
 export * from "./engine/hybrid.ts";
 export * from "./engine/instructions.ts";
 export * from "./engine/metric_revision.ts";
-export { analysisControls, commonClosedDomain, filterSourceIds } from "./engine/controls.ts";
+export {
+  analysisControls,
+  commonClosedDomain,
+  filterSourceIds,
+  projectHierarchies,
+  projectHierarchyLevels,
+} from "./engine/controls.ts";

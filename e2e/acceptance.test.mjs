@@ -1173,13 +1173,38 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await drilled.waitFor({ state: "detached" });
   await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
 
-  // 5. The organization control narrows the active card, then resets cleanly back to full grant.
+  // 5. The unified organization tree narrows the active card with foolproof parent-child linkage,
+  //    then resets cleanly back to full grant.
   const orgs = await add("组织范围", "选择组织范围");
-  await button(orgs, "产品与技术事业部").click();
+  await orgs.getByText(/按各历史时期实际归属生效/).waitFor();
+  await orgs.getByRole("button", { name: "展开 产品与技术事业部" }).click();
+  const techBtn = orgs.getByRole("button", { name: /^产品与技术事业部/ });
+  await techBtn.getByText("事业部", { exact: true }).waitFor();
+  await techBtn.click();
+  const engBtn = orgs.getByRole("button", { name: /^工程研发/ });
+  assert.equal(await engBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(await engBtn.isDisabled(), true);
   await button(orgs, "应用范围").click();
   await controlPill(stage, "产品与技术事业部").waitFor();
   await button(await pick("产品与技术事业部", "选择组织范围"), "清除组织范围").click();
   await withoutControl(page, stage, /^组织范围/);
+
+  // General multi-hierarchy drill: drill down 职族 -> 职位名称, then return to 职族.
+  await button(await pick(/^分组/, "选择分组维度"), "职族").click();
+  await controlPill(stage, /^分组\s*职族$/).waitFor();
+  await button(readyCard(stage).getByRole("group", { name: "视图切换" }), "表格").click();
+  const jobDrillBtn = readyCard(stage)
+    .locator('[data-stage="table"] tbody td:first-child button')
+    .filter({ hasText: /^软件工程$/ });
+  await jobDrillBtn.waitFor();
+  assert.equal(await jobDrillBtn.count(), 1, "职族「软件工程」下钻入口应唯一");
+  await jobDrillBtn.click();
+  await controlPill(stage, /返回职族/).waitFor();
+  await controlPill(stage, /^分组\s*职位名称$/).waitFor();
+  await controlPill(stage, /返回职族/).click();
+  await controlPill(stage, /^分组\s*职族$/).waitFor();
+  await button(await pick(/^分组/, "选择分组维度"), "事业部（一级组织）").click();
+  await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
 
   // An organization named on a chart's axis is a way down, just as its name in a table row is.
   await button(await add("对比", "选择对比方式"), "同比").click();
@@ -1713,14 +1738,17 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   );
   await admin.keyboard.press("Escape");
 
+  // Verify unified OrgTree renders in admin user form with tier labels, foolproof disabling and hint,
+  // and actually persists `represents_org` selection exclusively into `organizations` (not `department_ids`).
+  const scopedViewerEmail = "scoped-org@example.test";
   await button(admin, "新建成员").click();
-  const dialog = admin.getByRole("dialog", { name: "新建成员" });
-  await dialog.getByLabel("姓名").fill("验收成员");
-  await dialog.getByLabel("邮箱").fill(viewerEmail);
-  await dialog.getByLabel(/初始密码/).fill(password);
+  const scopedDialog = admin.getByRole("dialog", { name: "新建成员" });
+  await scopedDialog.getByLabel("姓名").fill("受限验收成员");
+  await scopedDialog.getByLabel("邮箱").fill(scopedViewerEmail);
+  await scopedDialog.getByLabel(/初始密码/).fill(password);
 
   // Verify `allowDrilldown` is disabled for default `viewer` role.
-  const detailCheckbox = dialog.getByRole("checkbox", { name: /实名明细/ });
+  const detailCheckbox = scopedDialog.getByRole("checkbox", { name: /实名明细/ });
   await detailCheckbox.waitFor();
   assert.equal(
     await detailCheckbox.isDisabled(),
@@ -1728,6 +1756,43 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
     "allowDrilldown must be disabled for viewer role",
   );
 
+  const orgTreeSection = scopedDialog.getByRole("region", { name: "组织架构" });
+  await orgTreeSection.waitFor();
+  await scopedDialog.getByText(/按各历史时期实际归属生效/).waitFor();
+  assert.equal(await scopedDialog.getByRole("region", { name: "组织", exact: true }).count(), 0);
+  await orgTreeSection.getByRole("button", { name: "展开产品与技术事业部" }).click();
+  await orgTreeSection.getByText("产品与技术事业部", { exact: true }).click();
+  const childCheck = orgTreeSection.locator("label", { hasText: "工程研发" }).getByRole("checkbox");
+  assert.equal(await childCheck.isChecked(), true);
+  assert.equal(await childCheck.isDisabled(), true);
+
+  await button(scopedDialog, "创建成员").click();
+  await scopedDialog.waitFor({ state: "hidden" });
+  await admin.reload();
+  const scopedRow = admin.getByRole("row").filter({ hasText: scopedViewerEmail });
+  await scopedRow.waitFor();
+  await scopedRow.getByText("产品与技术事业部").waitFor();
+  await scopedRow.click();
+  const editSheet = admin.getByRole("dialog", { name: "受限验收成员" });
+  await editSheet.waitFor();
+  const selectedRegion = editSheet.getByRole("region", { name: "已选范围" });
+  await selectedRegion
+    .getByRole("button", { name: "移除组织产品与技术事业部", exact: true })
+    .waitFor();
+  assert.equal(
+    await selectedRegion.getByRole("button", { name: /^移除部门/ }).count(),
+    0,
+    "Persisted represents_org selection must write only to organizations, never department_ids",
+  );
+  await admin.keyboard.press("Escape");
+  await editSheet.waitFor({ state: "hidden" });
+
+  // Create the full-org viewer account used by subsequent board & role checks.
+  await button(admin, "新建成员").click();
+  const dialog = admin.getByRole("dialog", { name: "新建成员" });
+  await dialog.getByLabel("姓名").fill("验收成员");
+  await dialog.getByLabel("邮箱").fill(viewerEmail);
+  await dialog.getByLabel(/初始密码/).fill(password);
   await dialog.getByRole("radio", { name: "全部组织" }).click();
   await button(dialog, "创建成员").click();
   await dialog.waitFor({ state: "hidden" });

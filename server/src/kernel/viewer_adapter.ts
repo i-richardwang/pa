@@ -4,6 +4,7 @@ import {
   own,
   governs,
   implicitScanColumns,
+  policySensitivities,
   rlsFor,
   type AnalysisUnit,
   type Catalog,
@@ -45,14 +46,7 @@ export function viewersOf(principal: Principal, policy: GovernancePolicy): Viewe
   return { viewerFor, analysisFor: (view) => withoutDrilldown(viewerFor(view)) };
 }
 
-/** Every sensitivity domain the policy declares on a source or column. */
-export function policySensitivities(policy: GovernancePolicy): string[] {
-  const tags = Object.values(policy.sources).flatMap((s) => [
-    ...s.sensitivity,
-    ...Object.values(s.columns).flatMap((c) => c.sensitivity),
-  ]);
-  return [...new Set([...tags, ...Object.keys(policy.sensitivity_domains ?? {})])].sort();
-}
+export { policySensitivities };
 
 export function grantableSensitivities(policy: GovernancePolicy): GrantableSensitivity[] {
   return policySensitivities(policy).map((id) => ({

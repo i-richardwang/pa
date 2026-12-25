@@ -1984,28 +1984,101 @@ test(
           allowDrilldown: false,
           sensitiveScopes: [],
         });
-      const directory = async (p: Principal) =>
-        Object.fromEntries(
-          (await service.publications.getOrgDirectory(p)).departments.map((d) => [
-            d.department_id,
-            [d.department_name, d.parent_id],
-          ]),
-        );
-      const whole = await directory(ADMIN);
-      assert.equal(Object.keys(whole).length, 12);
+      const wholeDir = await service.publications.getOrgDirectory(ADMIN);
+      const whole = Object.fromEntries(
+        wholeDir.departments.map((d) => [d.department_id, [d.department_name, d.parent_id]]),
+      );
+      assert.equal(Object.keys(whole).length, 15);
+      assert.deepEqual(wholeDir.organizations, [
+        "产品与技术事业部",
+        "客户解决方案事业部",
+        "企业职能中心",
+      ]);
+      assert.equal(whole.legacy_support, undefined, "archived department must not appear in tree");
       assert.deepEqual(
-        Object.entries(whole).filter(([, [, parent]]) => parent),
+        wholeDir.departments
+          .filter((d) => d.parent_id === null)
+          .map((d) => [d.department_id, d.represents_org, d.tier_key, d.tier_label]),
         [
-          ["professional_services", ["专业服务", "customer_success"]],
-          ["data", ["数据分析", "engineering"]],
+          ["technology", "产品与技术事业部", "organization", "事业部"],
+          ["customer_solutions", "客户解决方案事业部", "organization", "事业部"],
+          ["corporate", "企业职能中心", "organization", "事业部"],
+        ],
+      );
+      assert.deepEqual(
+        wholeDir.departments
+          .filter((d) => d.tier_key === "sub_department")
+          .map((d) => [d.department_id, [d.department_name, d.parent_id]]),
+        [
           ["design", ["用户体验", "product"]],
+          ["data", ["数据分析", "engineering"]],
+          ["professional_services", ["专业服务", "customer_success"]],
         ],
       );
       const engineering = scoped([], ["engineering"]);
-      assert.deepEqual(await directory(engineering), {
-        engineering: ["工程研发", null],
-        data: ["数据分析", "engineering"],
+      const engDir = await service.publications.getOrgDirectory(engineering);
+      assert.deepEqual(engDir.organizations, []);
+      assert.deepEqual(engDir.departments, [
+        {
+          department_id: "engineering",
+          department_name: "工程研发",
+          department_id_path: "/engineering/",
+          organization: null,
+          parent_id: null,
+          tier_key: "department",
+          tier_label: "部门",
+        },
+        {
+          department_id: "data",
+          department_name: "数据分析",
+          department_id_path: "/engineering/data/",
+          organization: null,
+          parent_id: "engineering",
+          tier_key: "sub_department",
+          tier_label: "子部门",
+        },
+      ]);
+      const pkg = await service.publications.snapshot();
+      assert.deepEqual(service.publications.departmentLabelsFor(ADMIN, pkg, ["legacy_support"]), {
+        legacy_support: "旧版客服组",
       });
+      assert.deepEqual(
+        service.publications.departmentLabelsFor(ANALYST_PRODUCT_TECH, pkg, ["legacy_support"]),
+        {},
+      );
+      const hcCard = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+        }),
+      );
+      assert.deepEqual(hcCard.controls?.hierarchies, [
+        {
+          id: "org",
+          title: "组织架构",
+          levels: ["organization_name", "department_name"],
+          level_tiers: { organization_name: "organization", department_name: "department" },
+        },
+        {
+          id: "job",
+          title: "职务体系",
+          levels: ["job_family_name", "job_title"],
+        },
+      ]);
+      const q12Card = ok(
+        await service.queries.runAlgebraicQuery(ANALYST_ALL, {
+          from: "q12_engagement_overview",
+          clock: "2026-11",
+        }),
+      );
+      assert.deepEqual(q12Card.controls?.hierarchies, [
+        {
+          id: "org",
+          title: "组织架构",
+          levels: ["organization_name", "department_name"],
+          level_tiers: { organization_name: "organization", department_name: "department" },
+        },
+      ]);
       const depts = (...department_ids: string[]): ScopedOrgScope => ({
         kind: "scoped",
         department_ids,

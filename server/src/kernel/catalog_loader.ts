@@ -440,14 +440,24 @@ async function compiled<T>(
  * types are verified and stamped through `instance` before any unit is checked against them. A
  * package with units or views it cannot serve is refused with the reasons of all of them at once.
  */
+export interface LoadPublicationOptions {
+  /**
+   * Permits omitting `org_directory` only for historical vintages that lack an embedded catalog
+   * snapshot, did not register the file in `manifest.files`, and have no such file on disk.
+   */
+  allowLegacyMissingOrgDirectory?: boolean;
+}
+
 export async function loadPublication(
   instance: DuckDBInstance,
   packageDir: string,
   publicationDir: string,
+  options: LoadPublicationOptions = {},
 ): Promise<KernelPackage> {
   const dir = await semanticDir(packageDir, publicationDir);
   const files = await packageFiles(dir);
   if (!files.catalog) throw new Error("Kernel package is missing catalog.yml or catalog.json");
+  const standalone = files.policy ? parsePolicy(await readDocument(files.policy)) : undefined;
   const issues: PackageIssue[] = [];
   const result = await verifyPublication(
     instance,
@@ -455,12 +465,16 @@ export async function loadPublication(
     files.catalog,
     publicationDir,
     issues,
-    true,
+    {
+      strict: true,
+      standalonePolicy: standalone,
+      allowLegacyMissingOrgDirectory:
+        Boolean(options.allowLegacyMissingOrgDirectory) && dir === packageDir,
+    },
   );
   if (!result || issues.length)
     throw new Error(issues.map((i) => `${i.scope}：${i.message}`).join("；"));
   const { catalog, manifest } = result;
-  const standalone = files.policy ? parsePolicy(await readDocument(files.policy)) : undefined;
   const policy = governingPolicy(catalog, standalone);
   verifyGovernance(
     catalog,

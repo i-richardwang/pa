@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, tes
 import { dirname, resolve } from "node:path";
 import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import { UNTOLD } from "../../../tests/definitions";
-import type { CardHost } from "@pa/result-view";
+import { type CardHost, type CardVisit, cardVisit } from "@pa/result-view";
 import * as resultView from "@pa/result-view";
 import {
   defaultScheduler,
@@ -249,30 +249,30 @@ describe("卡片请求的取消与取代", () => {
   describe("LiveCard", () => {
     async function renderCard() {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      const shown: string[] = [];
-      const tree = (payload: CrystalBoxPayload, busy = false) => (
+      const shown: CardVisit[] = [];
+      const initial = cardVisit(card("run_a"));
+      const tree = (visit: CardVisit, busy = false) => (
         <QueryClientProvider client={client}>
-          <LiveCard
-            busy={busy}
-            onPayloadChange={(next) => shown.push(next.run_id)}
-            payload={payload}
-          />
+          <LiveCard busy={busy} onVisitChange={(next) => shown.push(next)} visit={visit} />
         </QueryClientProvider>
       );
-      const view = await rtl.act(async () => rtl.render(tree(card("run_a"))));
+      const view = await rtl.act(async () => rtl.render(tree(initial)));
       expect(host.orgDirectory).toBeDefined();
       const text = (id: string) => view.getByTestId(id).textContent;
       return {
         view,
+        initial,
         shown,
+        shownIds: () => shown.map((v) => v.payload.run_id),
         text,
-        show: (payload: CrystalBoxPayload, busy?: boolean) => view.rerender(tree(payload, busy)),
+        show: (next: CrystalBoxPayload | CardVisit, busy?: boolean) =>
+          view.rerender(tree("payload" in next ? next : cardVisit(next), busy)),
         edit: (limit: number) => rtl.act(async () => host.edit?.({ limit })),
       };
     }
 
     test("重算时的排名冲突通过控制台错误合同回到原卡，等待选择", async () => {
-      const { shown, text } = await renderCard();
+      const { shownIds, text } = await renderCard();
       const choices: unknown[] = [];
       const ranking = {
         limit: 3,
@@ -293,12 +293,12 @@ describe("卡片请求的取消与取代", () => {
       expect(choices).toEqual([ranking]);
       expect(asked("rerunCard")).toHaveLength(1);
       expect(host.busy).toBe(false);
-      expect(shown).toEqual([]);
+      expect(shownIds()).toEqual([]);
       expect(text("error")).toBe("");
     });
 
     test("新编辑中止并取代上一次重算，先发后到的旧结果与旧报错都不上屏", async () => {
-      const { shown, edit, text } = await renderCard();
+      const { shownIds, edit, text } = await renderCard();
       await edit(1);
       await edit(2);
       await edit(3);
@@ -312,12 +312,12 @@ describe("卡片请求的取消与取代", () => {
       await third!.answer(card("run_third"));
       await first!.answer(card("run_first"));
       await second!.fail(new Error("旧请求报错"));
-      expect(shown).toEqual(["run_third"]);
+      expect(shownIds()).toEqual(["run_third"]);
       expect(text("error")).toBe("");
     });
 
     test("卡片换成另一次运行：中止重算，并清掉报错、提示与打开的实名明细", async () => {
-      const { view, shown, show, edit, text } = await renderCard();
+      const { view, shownIds, show, edit, text } = await renderCard();
       await rtl.act(async () => host.exportCsv?.());
       await asked("exportCsv")[0]!.answer({
         filename: "headcount.csv",
@@ -344,7 +344,7 @@ describe("卡片请求的取消与取代", () => {
       expect(host.busy).toBe(false);
       await rtl.waitFor(() => expect(view.queryByText("构成记录")).toBeNull());
       await rerun.answer(card("run_late"));
-      expect(shown).toEqual([]);
+      expect(shownIds()).toEqual([]);
 
       // Coming back to the first run does not bring its records back.
       await rtl.act(async () => show(card("run_a")));
@@ -352,13 +352,29 @@ describe("卡片请求的取消与取代", () => {
       expect(asked("inspectRecords")).toHaveLength(1);
     });
 
+    test("切换到同一 run_id 的另一条访问（CardVisit）也会立即中止在途重算并丢弃迟到响应", async () => {
+      const { shownIds, show, edit, text } = await renderCard();
+      await edit(1);
+      const rerun = asked("rerunCard")[0]!;
+      expect(rerun.signal?.aborted).toBe(false);
+
+      // Switch to a distinct CardVisit that shares the exact same run_id (`run_a`).
+      await rtl.act(async () => show(cardVisit(card("run_a"))));
+      expect(rerun.signal?.aborted).toBe(true);
+      expect(host.busy).toBe(false);
+      expect(text("error")).toBe("");
+
+      await rerun.answer(card("run_late_from_visit_1"));
+      expect(shownIds()).toEqual([]);
+    });
+
     test("卸载或页面改开另一张卡片时，进行中的重算被中止且结果作废", async () => {
       const opening = await renderCard();
       await opening.edit(1);
-      await rtl.act(async () => opening.show(card("run_a"), true));
+      await rtl.act(async () => opening.show(opening.initial, true));
       expect(asked("rerunCard")[0]!.signal?.aborted).toBe(true);
       await asked("rerunCard")[0]!.answer(card("run_late"));
-      expect(opening.shown).toEqual([]);
+      expect(opening.shownIds()).toEqual([]);
       opening.view.unmount();
 
       const leaving = await renderCard();
@@ -366,7 +382,7 @@ describe("卡片请求的取消与取代", () => {
       leaving.view.unmount();
       expect(asked("rerunCard")[1]!.signal?.aborted).toBe(true);
       await asked("rerunCard")[1]!.answer(card("run_late"));
-      expect(leaving.shown).toEqual([]);
+      expect(leaving.shownIds()).toEqual([]);
     });
   });
 

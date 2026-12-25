@@ -8,6 +8,7 @@ import {
 import type { TurnCard } from "@pa/server/console-protocol";
 import {
   AttributionPanel,
+  cardVisit,
   clockSummary,
   LoadingMark,
   tableColumns,
@@ -16,7 +17,7 @@ import {
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { LockKeyholeIcon, Maximize2Icon } from "lucide-react";
-import { type ReactElement, type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { definitionHost, LiveCard } from "#/shared/LiveCard";
@@ -127,6 +128,7 @@ function QueryExhibit({
   const [expanded, setExpanded] = useState(false);
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const rerun = useRerunCardMutation();
+  const visit = useMemo(() => cardVisit(payload), [payload]);
   const { run_id } = payload;
   return (
     <ExhibitFrame
@@ -159,7 +161,7 @@ function QueryExhibit({
           <OpenCardButton
             hint="打开这张卡片，更换分组、时间或指标"
             label="调整"
-            onClick={() => host.inspect(run_id, payload)}
+            onClick={() => host.inspect(run_id, visit)}
           />
         </>
       }
@@ -174,7 +176,7 @@ function QueryExhibit({
               onClick={() =>
                 rerun.mutate(
                   { input: { run_id, pin_mode: "latest" } },
-                  { onSuccess: (next) => host.inspect(next.run_id, next) },
+                  { onSuccess: (next) => host.inspect(next.run_id, cardVisit(next)) },
                 )
               }
               size="xs"
@@ -197,13 +199,13 @@ function QueryExhibit({
           controls={false}
           expanded={expanded}
           onExpandedChange={setExpanded}
-          onPayloadChange={(next) => {
+          onVisitChange={(next) => {
             setExpanded(false);
-            host.inspect(next.run_id, next);
+            host.inspect(next.payload.run_id, next);
           }}
-          payload={payload}
           tools={tools}
           variant="tile"
+          visit={visit}
         />
       </div>
     </ExhibitFrame>

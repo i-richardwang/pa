@@ -60,6 +60,9 @@ describe("看板编辑", () => {
   let refusal: Error | null = null;
   let orgScope: OrgScope | null = null;
   let tilePayload: ReturnType<typeof cardOf> | null = null;
+  let rerunHandler:
+    | ((input: unknown, signal?: AbortSignal) => Promise<ReturnType<typeof cardOf>>)
+    | null = null;
 
   beforeAll(async () => {
     for (const path of [boardsFnPath, studioFnPath, sessionFnPath])
@@ -73,6 +76,10 @@ describe("看板编辑", () => {
       getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
       listCertifiedUnitsFn: async () => [],
       listPersonalMetricsFn: async () => [],
+      rerunCardFn: async ({ data, signal }: { data: unknown; signal?: AbortSignal }) => {
+        if (rerunHandler) return rerunHandler(data, signal);
+        throw new Error("本测试不重算卡片");
+      },
     }));
     mock.module(sessionFnPath, () => ({
       ...originals.get(sessionFnPath),
@@ -134,6 +141,7 @@ describe("看板编辑", () => {
     refusal = null;
     orgScope = null;
     tilePayload = null;
+    rerunHandler = null;
   });
 
   afterAll(async () => {
@@ -584,5 +592,106 @@ describe("看板编辑", () => {
     const { view } = await openBoard({ ...boardOf(1, [narrative("v1")]), owner: "shared" });
     expect(view.getByText(STALE)).toBeTruthy();
     expect(view.queryByRole("button", { name: "编辑文本" })).toBeNull();
+  });
+
+  test("看板视图卡片在两个命中同一 run_id 的缓存视口间切换时，立即中止旧视口在途重算且不串台", async () => {
+    const viewTile = {
+      id: "t_view",
+      position: 0,
+      kind: "artifact",
+      available: true,
+      artifact_id: "v_1",
+      layout: { x: 0, y: 0, w: 12, h: 6 },
+      has_drift: false,
+      artifact: {
+        id: "v_1",
+        title: "在职人数",
+        space: "official",
+        description: null,
+        updated_at: "2026-11-01T00:00:00Z",
+      },
+    } as unknown as BoardTileView;
+    const sharedPayload = cardOf("run_shared_tile");
+    sharedPayload.view_spec.sort = [{ column: "headcount", direction: "desc" }];
+    tilePayload = sharedPayload;
+    stored = boardOf(1, [viewTile]);
+
+    const signals: (AbortSignal | undefined)[] = [];
+    let resolvePending: ((card: ReturnType<typeof cardOf>) => void) | undefined;
+    rerunHandler = (_input, signal) => {
+      signals.push(signal);
+      return new Promise((resolve) => {
+        resolvePending = resolve;
+      });
+    };
+
+    const Actions = () => <>{ui.useTitlebarActions()}</>;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderAt = (month: string | null) => (
+      <QueryClientProvider client={client}>
+        <ui.TooltipProvider>
+          <ui.ToastProvider>
+            <ui.ShellChromeProvider>
+              <Actions />
+              <BoardPage
+                boardId={stored.id}
+                onNavigateList={() => {}}
+                onOpenArtifactInStudio={() => {}}
+                onOpenBoard={() => {}}
+                onViewportChange={() => {}}
+                viewport={{ org: null, month, latest: false }}
+              />
+            </ui.ShellChromeProvider>
+          </ui.ToastProvider>
+        </ui.TooltipProvider>
+      </QueryClientProvider>
+    );
+
+    const rendered = await rtl.act(async () => rtl.render(renderAt("2026-10")));
+    const view = rtl.within(document.body);
+    // Warm the cache for the second viewport (which also resolves to the exact same `run_shared_tile`).
+    await rtl.act(async () => rendered.rerender(renderAt("2026-11")));
+    await rtl.act(async () => rendered.rerender(renderAt("2026-10")));
+
+    // Open controls and trigger an in-flight edit on viewport 2026-10.
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("button", { name: "卡片操作：在职人数" }));
+    });
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("menuitem", { name: "调整时点与维度" }));
+    });
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("button", { name: /^排序/ }));
+    });
+    const dialogEl = await view.findByRole("dialog", { name: "排序与前 N 项" });
+    await rtl.act(async () => {
+      rtl.fireEvent.click(rtl.within(dialogEl).getByRole("button", { name: "离职率" }));
+    });
+    await rtl.act(async () => {
+      rtl.fireEvent.submit(dialogEl.querySelector("form")!);
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Switch to the already-cached viewport 2026-11 (same run_id!) while the edit is still in flight.
+    await rtl.act(async () => rendered.rerender(renderAt("2026-11")));
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Late response from viewport 2026-10 carries a distinct visible table cell and MUST NOT appear.
+    await rtl.act(async () => {
+      resolvePending?.(
+        cardOf("run_stale_from_2026_10", {
+          rows: [
+            {
+              org: { value: "旧视口迟到组织" },
+              headcount: { value: 9999 },
+              leave_rate: { value: 0.99 },
+            },
+          ],
+        }),
+      );
+    });
+    expect(document.body.textContent).toContain("Org A");
+    expect(document.body.textContent).not.toContain("旧视口迟到组织");
   });
 });

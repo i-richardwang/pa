@@ -28,6 +28,8 @@ export interface RequestContext extends Viewers {
   recipe?: AnalysisUnit;
   /** Names always come from the live publication, including for a historical run. */
   orgDirectory: () => KernelOrgDirectoryView;
+  /** Resolves department labels (including archived units) from the live publication. */
+  departmentLabels: (ids: Iterable<string>) => Record<string, string>;
   pkg: KernelPackage;
   /** `pkg` is a pinned historical publication rather than `current`. */
   historical: boolean;
@@ -137,6 +139,7 @@ export class RequestContexts {
     return {
       pkg,
       orgDirectory: () => (directory ??= this.publications.directoryFor(principal, current)),
+      departmentLabels: (ids) => this.publications.departmentLabelsFor(principal, current, ids),
       historical,
       policy,
       ...viewersOf(principal, policy),

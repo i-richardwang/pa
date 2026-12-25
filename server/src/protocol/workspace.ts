@@ -1,5 +1,6 @@
 import type {
   CanonicalHybridUnit,
+  CardHierarchy,
   CardMetricOption,
   CrystalDimensionOption,
   CardSourceColumn,
@@ -30,6 +31,7 @@ export interface WorkspaceSource extends CardSourceMeta {
   title: string;
   time_grain: TimeGrain;
   watermark: string | null;
+  hierarchies?: CardHierarchy[];
   org_context?: string;
   k_anonymity?: number;
   columns: WorkspaceColumn[];
