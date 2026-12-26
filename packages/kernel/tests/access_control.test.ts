@@ -15,6 +15,7 @@ import {
   checkDefinition,
   typeCheckAnalysis,
   typeCheckDrilldown,
+  checkDrillPlan,
 } from "../src/engine/type_checker.ts";
 import type { AnalysisViewer, DrilldownViewer } from "../src/engine/types.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
@@ -377,7 +378,7 @@ describe("4 · AnalysisViewer vs DrilldownViewer isolation", () => {
     if (!res.ok) assert.ok(res.diagnostics.some((d) => d.code === "PII_UNAUTHORIZED"));
   });
 
-  test("DrilldownViewer releases only explicitly granted pii_columns and scopes DrillLineage.readable_columns", () => {
+  test("DrilldownViewer releases only explicitly granted pii_columns and restricts the checked record projection", () => {
     const dualPiiCatalog = defineCatalog({
       sources: {
         ...fx.catalog.sources,
@@ -444,24 +445,29 @@ describe("4 · AnalysisViewer vs DrilldownViewer isolation", () => {
     assert.equal(denyPerf.ok, false);
     if (!denyPerf.ok) assert.ok(denyPerf.diagnostics.some((d) => d.code === "ACCESS_UNAUTHORIZED"));
 
-    // DrillLineage.readable_columns reflects only authorized columns.
-    const aggCheck = typeCheckDrilldown({
-      unit: recipe([
-        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "a", op: "aggregate", from: "s", by: ["org_name"], measures: { n: { op: "count" } } },
-      ]),
-      catalog: dualPiiCatalog,
-      registry: new UnitRegistry(),
-      viewer: drillViewer,
-      clock: NOV,
-      manifest: fx.manifest,
-    });
+    const aggCheck = checkDrillPlan(
+      {
+        unit: recipe([
+          { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "s",
+            by: ["org_name"],
+            measures: { n: { op: "count" } },
+          },
+        ]),
+        catalog: dualPiiCatalog,
+        registry: new UnitRegistry(),
+        viewer: drillViewer,
+        clock: NOV,
+        manifest: fx.manifest,
+      },
+      "a",
+      "n",
+    );
     assert.ok(aggCheck.ok);
-    const lineage =
-      aggCheck.checked.output.type.layer === "cohort"
-        ? aggCheck.checked.output.type.drill_source
-        : undefined;
-    assert.ok(lineage);
+    const lineage = aggCheck.checked;
     assert.ok(lineage.readable_columns.includes("employee_name"));
     assert.ok(lineage.readable_columns.includes("employee_id"));
     assert.ok(lineage.readable_columns.includes("fte"));

@@ -88,7 +88,7 @@ docker compose ps
 
 模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，通过统一的 `metrics[]` 数组支持已登记指标、`inline` 完整 DAG 与 `aggregate` 单源简写并排混查，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 登记或修订个人指标（支持 `steps`、`aggregate` 及通过 `from_run` / `from_view` 从已有卡片或视图显式提取局部指标），`save_view` 独立保存或归档视图（随视图保留局部指标，不自动登记个人指标），`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`metric_recipe`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 
-只读重开 `query({ from: run_id })`（含仅修改呈现）保留原结果和对照。计算编辑和 `rerun_card` 重算时，省略 `compare_to` 只继承可重放的同比（`yoy`）、环比（`mom`）、基线（`baseline`）和切片对照（`peer`）。一次性 `run` 和 `latest` 对照不自动继承。传 `compare_to: null` 显式清除对照。
+只读重开 `query({ from: run_id })` 或仅换图时，保留原结果和对照。保存视图或加入看板时，局部指标与业务对照（同比、环比、时间平移、固定时点、筛选或组织切片）一起保存。指定独立 `metrics` 的对照切片、`baseline`、`latest` 和另一张卡片的 `run_id` 属于诊断对比，不写入视图。编辑运行或调用 `rerun_card` 时，省略 `compare_to` 会继承业务对照、适用的 `baseline` 或指标切片，传 `null` 则清除对照。
 
 ## 语义包
 

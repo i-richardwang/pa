@@ -127,9 +127,12 @@ function SaveMetricForm({
           ...(trimmedDescription && { description: trimmedDescription }),
         }));
       if (signal.aborted) return;
-      const directory = payload.view_spec.org_scope
-        ? await client.fetchQuery({ ...orgDirectoryQueryOptions, staleTime: 0 })
-        : undefined;
+      const { org_scope, compare_to } = payload.view_spec;
+      const directory =
+        org_scope ||
+        (typeof compare_to === "object" && "org_scope" in compare_to && compare_to.org_scope)
+          ? await client.fetchQuery({ ...orgDirectoryQueryOptions, staleTime: 0 })
+          : undefined;
       if (signal.aborted) return;
       const next = await openCard.mutateAsync({
         launch: savedMetricLaunch(payload, saved, directory),

@@ -14,7 +14,6 @@ import type {
   PlotSpec,
   RankingConflict,
   ResultProfile,
-  Scalar,
   ScopedOrgScope,
   ViewFilter,
   ViewMetricRef,
@@ -33,7 +32,7 @@ export type NonEmptySaveOptions = readonly [SaveOption, ...SaveOption[]];
 
 /**
  * Explicit save projection over a card's current reading state for a concrete save target.
- * Guarantees every submittable option is structurally valid for single-sided replay; when
+ * Guarantees every submittable option is structurally valid for replay; when
  * `kind === "choose"`, `options[0]` is always the authoritative default choice.
  */
 export type SavePlan =
@@ -75,6 +74,7 @@ export type SaveRequest =
  * Immutable snapshot of the interpreted saveable presentation state captured when Save / Pin is clicked.
  */
 export interface SaveSource {
+  readonly businessComparison?: boolean;
   readonly sourceProfile: ResultProfile;
   readonly baseline?: ViewPresentation;
   readonly untouched: boolean;
@@ -119,7 +119,7 @@ export interface ViewEditPatch {
   filters?: ViewFilter[];
   sort?: NonNullable<ViewSpec["sort"]>;
   limit?: number | null;
-  compare_to?: "yoy" | "mom" | { filters: ViewFilter[] } | null;
+  compare_to?: ViewSpec["compare_to"] | null;
   metrics?: ViewMetricRef[];
   /** Arguments of one metric: the one behind the column `measure`, or the card's only one. */
   params?: Record<string, unknown>;
@@ -127,7 +127,7 @@ export interface ViewEditPatch {
   org_scope?: ScopedOrgScope[] | null;
 }
 
-export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
+export type CrystalDrillCell = { measure: string; row: number | "overall" };
 
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {

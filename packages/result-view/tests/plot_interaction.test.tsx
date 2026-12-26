@@ -134,7 +134,6 @@ const wideSixMeasures: CrystalBoxPayload = {
       avg_salary: { value: 25800 },
     },
   ],
-  can_drilldown: false,
 };
 
 const monthlyHiresFlow: CrystalBoxPayload = {
@@ -155,7 +154,6 @@ const singleMeasureCategory: CrystalBoxPayload = {
     org_name: org_name!,
     headcount: headcount!,
   })),
-  can_drilldown: false,
 };
 
 test("viewOption 根据统一 ChartForm 返回对应图标与标签", () => {
@@ -570,7 +568,9 @@ test("差值排行条支持「在表中定位」并高亮对应单元格，但�
   const drilled: unknown[] = [];
   const deltaRankPayload: CrystalBoxPayload = {
     ...singleMeasureCategory,
-    can_drilldown: true,
+    columns: singleMeasureCategory.columns.map((c) =>
+      c.role === "measure" ? { ...c, drilldown: { kind: "records", dimensions: [] } } : c,
+    ),
     view_spec: {
       ...singleMeasureCategory.view_spec,
       presentation: {
@@ -697,12 +697,15 @@ test("矩阵全部受保护退回表格时保留降级原因与指标切换器�
 test("表格单元格提供键盘可达的「在图中定位」按钮，且表内搜索过滤掉定位行时显示提示并可一键清除筛选", async () => {
   const searchableSingle: CrystalBoxPayload = {
     ...wide,
-    columns: [wide.columns[0]!, wide.columns[1]!],
     rows: wide.rows.map(({ org_name, headcount }) => ({
       org_name: org_name!,
       headcount: headcount!,
     })),
-    can_drilldown: true,
+    columns: wide.columns
+      .slice(0, 2)
+      .map((c) =>
+        c.role === "measure" ? { ...c, drilldown: { kind: "records", dimensions: [] } } : c,
+      ),
   };
   const drilled: unknown[] = [];
   const { container } = render(
@@ -723,6 +726,15 @@ test("表格单元格提供键盘可达的「在图中定位」按钮，且表�
   expect(notice?.textContent).toContain("所定位的记录已被当前筛选隐藏");
   expect(container.querySelector('tbody td[data-highlighted="true"]')).toBeNull();
 
+  const filteredCell = container.querySelector("tbody [data-drilldown-cell]")!;
+  await click(filteredCell);
+  expect(drilled).toEqual([
+    {
+      measure: "headcount",
+      row: searchableSingle.rows.findIndex((r) => r.org_name?.value === "分组 2"),
+    },
+  ]);
+  drilled.length = 0;
   await click(button(notice!, "清除筛选"));
   expect(searchInput.value).toBe("");
   expect(container.querySelector('[data-slot="highlight-notice"]')).toBeNull();

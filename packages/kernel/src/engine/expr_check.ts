@@ -45,7 +45,6 @@ import {
 import type {
   CohortRelation,
   ColumnType,
-  DrillLineage,
   EntityRelation,
   KGuard,
   RelationBase,
@@ -193,7 +192,7 @@ export function guardTaint(
 
 /** A grouping column on the far side of an aggregate; entity-layer aggregates keep org-crop provenance. */
 export function dimension(c: ColumnType, staysEntity = false): ColumnType {
-  const { suppression_flags, guard_taint: _taint, scope_tag, ...plain } = c;
+  const { suppression_flags, guard_taint: _taint, drill_source: _drill, scope_tag, ...plain } = c;
   return {
     ...plain,
     role: "dimension",
@@ -690,7 +689,6 @@ export function cohortLayer(
   rowFlags: string[],
   k: number,
   fromAnonymous: boolean,
-  drill?: DrillLineage,
 ): Omit<CohortRelation, keyof RelationBase> {
   return {
     layer: "cohort",
@@ -698,7 +696,6 @@ export function cohortLayer(
     row_suppression_flags: rowFlags,
     k_anonymity: k,
     from_anonymous: fromAnonymous,
-    ...(drill && { drill_source: drill }),
   };
 }
 
@@ -734,17 +731,26 @@ export function relabelViolation(
   );
 }
 
-/**
- * Same layer with patched relation-level fields. A non-passthrough operator passes its `use`, so its
- * entity result takes `orgTaint`; row-reshaping cohort operators end the drill lineage.
- */
+export function remapDrill(col: ColumnType, to: (key: string) => string | undefined) {
+  const source = col.drill_source;
+  if (!source) return;
+  const group_bindings = [];
+  for (const binding of source.group_bindings) {
+    const output_key = to(binding.output_key);
+    if (!output_key) {
+      delete col.drill_source;
+      return;
+    }
+    group_bindings.push({ ...binding, output_key });
+  }
+  col.drill_source = { ...source, group_bindings };
+}
+
 export function refine(
   input: RelationType,
   patch: Partial<RelationBase>,
   use: ExprUse | undefined,
-  keepDrill: boolean,
 ): RelationType {
   if (input.layer === "entity") return { ...input, ...patch, ...(use && orgTaint(use, input)) };
-  const { drill_source, ...rest } = input;
-  return { ...rest, ...patch, ...(keepDrill && drill_source && { drill_source }) };
+  return { ...input, ...patch };
 }

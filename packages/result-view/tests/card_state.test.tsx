@@ -321,28 +321,18 @@ test("复制的表格每行一条、每格一列：格内的制表与换行换�
   }
 });
 
-test("对比变为不可比时面板自行展开说明，换回可比后不沿用旧的开合", async () => {
+test("不可比原因随卡片更新，不另画明细表", async () => {
   const at = (patch: Partial<QueryComparison> = {}) => ({
     ...pointCard,
     comparison: comparisonOver(pointCard, () => 5, patch),
   });
   const { container, rerender } = render(<CrystalBoxCard payload={at()} />);
-  const toggle = () => container.querySelector("[data-comparison] > button")!;
-  const open = () => toggle().getAttribute("aria-expanded");
-  expect(open()).toBe("false");
   const note = "请核对分组";
   rerender(<CrystalBoxCard payload={at({ comparable: false, note, deltas: [] })} />);
-  expect(open()).toBe("true");
   expect(container.textContent).toContain(note);
-  await click(toggle());
-  expect(open()).toBe("false");
+  expect(container.querySelector("[data-comparison] table")).toBeNull();
   rerender(<CrystalBoxCard payload={at()} />);
-  expect(open()).toBe("false");
-  await click(toggle());
-  rerender(<CrystalBoxCard payload={{ ...at(), run_id: "run-2" }} />);
-  expect(open()).toBe("true");
-  rerender(<CrystalBoxCard payload={at({ reference_label: "2024-11" })} />);
-  expect(open()).toBe("false");
+  expect(container.textContent).not.toContain(note);
 });
 
 test("未能逐项对比的分组如实说明，全部对上时不提", async () => {
@@ -351,15 +341,13 @@ test("未能逐项对比的分组如实说明，全部对上时不提", async ()
     comparison: comparisonOver(pointCard, () => 5, patch),
   });
   const { container, rerender } = render(<CrystalBoxCard payload={at({})} />);
-  const toggle = () => container.querySelector("[data-comparison] > button")!;
   const gaps = () => container.querySelector("[data-comparison-gaps]");
-  await click(toggle());
-  expect(toggle().textContent).not.toContain("部分未对比");
+
   expect(gaps()).toBeNull();
   rerender(
     <CrystalBoxCard payload={at({ unmatched_current_count: 2, unpaired_value_count: 1 })} />,
   );
-  expect(toggle().textContent).toContain("部分未对比");
+
   expect(gaps()?.textContent).toMatch(/另有 2 项仅.+有、1 个数值有一侧为空，未计算差值。/);
 });
 
@@ -501,7 +489,7 @@ test("键盘焦点离开透视表后列高亮随之清除", async () => {
       th.className.includes("text-primary"),
     ).length;
   const [first, second] = Array.from(
-    container.querySelectorAll<HTMLElement>('tbody button[title="查看构成记录"]'),
+    container.querySelectorAll<HTMLElement>('tbody button[data-drilldown-cell="true"]'),
   );
   await act(() => first!.focus());
   expect(lit()).toBe(1);
@@ -522,8 +510,7 @@ test("四舍五入为零的差值在指标卡、对比表与差值排行里都�
     container.querySelectorAll(".text-chart-positive, .text-chart-negative, [data-bar]").length;
   const kpi = render(<CrystalBoxCard payload={{ ...single, comparison: hair }} />);
   expect(stage(kpi.container)).toBe("kpi");
-  await click(kpi.container.querySelector("[data-comparison] > button")!);
-  expect(kpi.container.querySelectorAll("[data-delta]").length).toBeGreaterThan(0);
+  expect(kpi.container.querySelector("[data-comparison] table")).toBeNull();
   expect(toned(kpi.container)).toBe(0);
   cleanup();
 

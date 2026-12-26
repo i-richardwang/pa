@@ -55,7 +55,7 @@ import {
   type MeasureSpec,
   type SurveySummarizeNode,
 } from "./ir.ts";
-import { bindingSpansPeriods, findSource, readSource } from "./source_read.ts";
+import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import {
   belowK,
   countsKey,
@@ -79,6 +79,7 @@ import {
   type SuppressionGate,
 } from "./types.ts";
 import { own } from "../protocol/types.ts";
+import { canonical } from "../protocol/schema_primitives.ts";
 
 /** Safe-slice equality / IN (same-column OR allowed) and time comparisons, joined by AND. */
 function strictSafe(e: Expr, slice: (c: string) => boolean, time: (c: string) => boolean): boolean {
@@ -128,6 +129,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     : node;
   nonEmpty(fail, groupBy, node.measures);
   const bindingClock = checkBinding(ctx, fail, node.time);
+  checkPublished(ctx, fail, source, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
   const read = readSource(ctx, node.id, governed, node.time, bindingClock, spans, false);
   if (read.piiImplicit.length) {
@@ -401,7 +403,7 @@ function measureColumn(
 }
 
 /** The single drilldown projection: columns of `rel` this viewer may read as entity records. */
-function readableColumns(rel: RelationType): string[] {
+export function readableColumns(rel: RelationType): string[] {
   return Object.entries(rel.columns)
     .filter(
       ([name, col]) =>
@@ -412,31 +414,37 @@ function readableColumns(rel: RelationType): string[] {
     .map(([name]) => name);
 }
 
-/**
- * The rows of a group its cells count, provided every measure counts the same ones: a cell then
- * stands for one set of records. `undefined` when measures select differently, or count distinct
- * entities over rows a join repeated. A ratio is a share of its denominator's rows.
- */
-function countedRows(
-  measures: MeasureSpec[],
-  input: EntityRelation,
-): Pick<DrillLineage, "row_filter"> | undefined {
-  const base = (m: MeasureSpec): Exclude<MeasureSpec, { op: "safe_ratio" }> =>
-    m.op === "safe_ratio" ? base(m.denominator) : m;
-  const counted = measures.map(base);
-  if (input.repeats_records && counted.some((m) => m.op === "count_distinct")) return undefined;
-  const filters = counted.map((m): Expr | undefined => {
-    const counts = m.op === "count" || m.op === "count_distinct";
-    if (!counts || !m.column || !own(input.columns, m.column)?.nullable) return m.where;
-    const present: Expr = {
-      kind: "unary",
-      op: "is_not_null",
-      arg: { kind: "col", name: m.column },
-    };
-    return m.where ? { kind: "binary", op: "and", left: m.where, right: present } : present;
-  });
-  if (new Set(filters.map((f) => JSON.stringify(f))).size > 1) return undefined;
-  return filters[0] ? { row_filter: filters[0] } : {};
+function conjuncts(expr?: Expr): string[] {
+  if (!expr) return [];
+  return expr.kind === "binary" && expr.op === "and"
+    ? [...conjuncts(expr.left), ...conjuncts(expr.right)]
+    : [canonical(expr)];
+}
+
+function drillKind(m: MeasureSpec, input: EntityRelation): DrillLineage["kind"] | undefined {
+  if (m.op !== "safe_ratio")
+    return input.repeats_records && m.op === "count_distinct" ? undefined : "records";
+  const { numerator: n, denominator: d } = m;
+  if (
+    (n.op !== "count" && n.op !== "count_distinct") ||
+    n.op !== d.op ||
+    n.column !== d.column ||
+    (n.op === "count_distinct" && input.repeats_records)
+  )
+    return;
+  const conditions = new Set(conjuncts(n.where));
+  return conjuncts(d.where).every((c) => conditions.has(c)) ? "denominator" : undefined;
+}
+
+export function measureRowFilter(m: MeasureSpec, input: EntityRelation): Expr | undefined {
+  if (m.op === "safe_ratio") return measureRowFilter(m.denominator, input);
+  let filter = m.where;
+  for (const name of leafColumns(m)) {
+    if (!own(input.columns, name)?.nullable) continue;
+    const present: Expr = { kind: "unary", op: "is_not_null", arg: { kind: "col", name } };
+    filter = filter ? { kind: "binary", op: "and", left: filter, right: present } : present;
+  }
+  return filter;
 }
 
 export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): NodeCheck {
@@ -517,18 +525,19 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     unique_keys: uniqueKeys([groups]),
     sources: input.sources,
   };
-  const counted =
-    entity?.drillable_base && !crossClock
-      ? countedRows(Object.values(node.measures), entity)
-      : undefined;
-  const drill: DrillLineage | undefined = counted && {
-    pre_node_id: node.input,
-    agg_node_id: node.id,
-    output_to_group: Object.fromEntries(groups.map((g) => [g, g])),
-    pre_clocked: input.clocked,
-    ...counted,
-    readable_columns: readableColumns(input),
-  };
+  if (entity?.drillable_base && !staysEntity && !crossClock) {
+    const group_bindings = groups.map((group_key) => ({ group_key, output_key: group_key }));
+    for (const [measure_key, m] of Object.entries(node.measures)) {
+      const kind = drillKind(m, entity);
+      if (kind)
+        columns[measure_key]!.drill_source = {
+          agg_node_id: node.id,
+          measure_key,
+          group_bindings,
+          kind,
+        };
+    }
+  }
   const k = cohort ? cohort.k_anonymity : (guard?.k ?? 0);
   const type: RelationType =
     entity && entityGroup
@@ -541,7 +550,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
           drillable_base: false,
           ...orgTaint(use, entity),
         }
-      : { ...common, ...cohortLayer(flags, planner.rowFlags, k, !!cohort?.from_anonymous, drill) };
+      : { ...common, ...cohortLayer(flags, planner.rowFlags, k, !!cohort?.from_anonymous) };
   const suppression: AggregateSuppression | undefined =
     flags.length || exposed
       ? {

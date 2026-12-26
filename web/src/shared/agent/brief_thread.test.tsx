@@ -129,7 +129,8 @@ describe("回答", () => {
 
 describe("回答中的卡片", () => {
   test("精调把卡片交给宿主，简报中的卡片保持原样", async () => {
-    const card = cardOf("run_a", { can_drilldown: true });
+    const card = cardOf("run_a");
+    card.columns[1]!.drilldown = { kind: "records", dimensions: ["org"] };
     const { opened, press, exhibit, view } = await openThread([
       asked(1, "人数"),
       answered(2, [card]),

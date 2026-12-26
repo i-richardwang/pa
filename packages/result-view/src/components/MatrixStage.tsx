@@ -11,7 +11,7 @@ import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { scrollPane } from "../scene.ts";
 import type { DrillValue, OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
-import { drillCell, ValueCell } from "./ValueCell.tsx";
+import { ValueCell } from "./ValueCell.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
 
 /** Share of the hue in the lightest and the strongest cell; the figure stays readable on both. */
@@ -134,7 +134,7 @@ export function MatrixStage({
                   entry.rowIndex >= 0 &&
                   entry.rowIndex === highlighted.row &&
                   (!highlighted.column || highlighted.column === matrix.activeMeasure.key);
-                const canLocate = Boolean(onLocatePoint && entry.rowIndex >= 0 && v !== null);
+                const canLocate = Boolean(onLocatePoint && entry.rowIndex >= 0 && v != null);
                 return (
                   <td
                     onMouseEnter={() => setHover(col)}
@@ -153,8 +153,9 @@ export function MatrixStage({
                       column={matrix.activeMeasure}
                       decimals={decimals}
                       onDrill={
-                        onDrill && sourceRow
-                          ? () => onDrill(drillCell(sourceRow, payload))
+                        onDrill && matrix.activeMeasure.drilldown && sourceRow && v != null
+                          ? () =>
+                              onDrill({ measure: matrix.activeMeasure.key, row: entry.rowIndex })
                           : undefined
                       }
                     />

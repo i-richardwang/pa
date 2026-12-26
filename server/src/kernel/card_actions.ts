@@ -1,13 +1,11 @@
-import { encodeCsv, clockRangeLabel } from "@pa/kernel/protocol";
+import { encodeCsv, clockRangeLabel, type ResultTable } from "@pa/kernel/protocol";
 import type { CrystalBoxPayload } from "@pa/kernel";
-import { projectResultTable } from "./result_table.ts";
 
 /** Marker for k-anonymity suppressed cells; matches the card so exports never carry the value. */
 export const SUPPRESSED_MARK = "—";
 
 /** The projected table as a file; a cell no comparison fills stays empty. */
-export function crystalCsv(payload: CrystalBoxPayload) {
-  const { columns, rows } = projectResultTable(payload);
+export function crystalCsv({ columns, rows }: ResultTable) {
   return encodeCsv([
     columns.map((c) => c.title),
     ...rows.map((row) =>

@@ -1,3 +1,5 @@
+import { canonicalGroupKey } from "./check_rows.ts";
+import { isPercent } from "../protocol/format.ts";
 import { z } from "zod";
 import {
   presentationMeasures,
@@ -25,6 +27,7 @@ import {
 import {
   canonical,
   metricParameters,
+  ordersComparison,
   type ParamDef,
   sameValueUnit,
 } from "../protocol/schema_primitives.ts";
@@ -39,11 +42,16 @@ import type { GovernancePolicy } from "./policy_validate.ts";
 import { observesOutcome, filterPlacement } from "./population.ts";
 import { typeCheckAnalysis } from "./type_checker.ts";
 import type { AnalysisCheckInput, CheckedGraph, CheckedNode } from "./check_context.ts";
-import { diagnostic, KernelError, own, type DiagnosticCode } from "../protocol/types.ts";
+import {
+  diagnostic,
+  KernelError,
+  own,
+  type DiagnosticCode,
+  type Scalar,
+} from "../protocol/types.ts";
 import type { MetricChange } from "../protocol/diff.ts";
 import { sameMeasureSource, type Definition, type RunFacts } from "../protocol/reading.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
-import type { Scalar } from "../protocol/types.ts";
 import type { ColumnType } from "./types.ts";
 
 /** A view as a semantic package declares it, with the checks its certification runs. */
@@ -756,12 +764,21 @@ export function composeView(input: ComposeInput): ComposedView {
   const conflict = resolveReferences(view, input.inherit, reading, columns, lead);
   if (input.inherit) inheritIdentity(view, parts, input.inherit);
   if (view.sort) {
+    const ranked = view.sort.some(ordersComparison);
+    for (const order of view.sort) {
+      if (ordersComparison(order) && (!view.compare_to || !measures.includes(order.column)))
+        reject(
+          "PARAM_INVALID",
+          "差值排序需要业务对照和数值指标列",
+          "请指定 compare_to 与指标列，或改用当前值排序",
+        );
+    }
     nodes.push({
       id: "sorted",
       op: "sort_limit",
       input: "result",
-      order_by: view.sort,
-      ...(view.limit !== undefined && { limit: view.limit }),
+      order_by: view.sort.map(({ column, direction }) => ({ column, direction })),
+      ...(!ranked && view.limit !== undefined && { limit: view.limit }),
     });
   }
   const unit = parseUnit({
@@ -800,6 +817,24 @@ export function composeView(input: ComposeInput): ComposedView {
         ranking: { ...ranking, options },
       },
     ]);
+  }
+  if (view.sort?.some(ordersComparison)) {
+    for (const order of view.sort.filter(ordersComparison)) {
+      const col = check.checked.output_columns.find((c) => c.key === order.column);
+      if (col?.scalar !== "number" || (order.value === "pct_change" && isPercent(col)))
+        reject(
+          "PARAM_INVALID",
+          "变化率排序仅用于非百分比数值，百分比请按百分点差值排序",
+          "请使用数值指标与 value: delta",
+        );
+    }
+    // A stable post-alignment sort preserves the same canonical tie order as SQL Top N.
+    const out = check.checked.output.type;
+    const keys = out.layer === "cohort" && canonicalGroupKey(out);
+    if (!keys) reject("GRAPH_INVALID", "差值排序缺少唯一分组键", "请按明确维度汇总后再排序");
+    const sorted = unit.nodes.at(-1);
+    if (sorted?.op === "sort_limit" && keys.length)
+      sorted.order_by = keys.map((column) => ({ column, direction: "asc" }));
   }
   const diffs = parts.flatMap(({ id, unit }): MetricChange[] => {
     const diff = derivedDiff(unit, context);

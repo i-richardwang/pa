@@ -12,6 +12,7 @@ import {
 import {
   attributionTitle,
   clockRangeLabel,
+  ordersComparison,
   recordedUnit,
   resultContext,
 } from "@pa/kernel/protocol";
@@ -19,7 +20,13 @@ import { recordedGrantSnapshot } from "../platform/access.ts";
 import type { Principal } from "../platform/principal.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
 import type { Audited, AuditService } from "./audit_service.ts";
-import { type Admission, composedRun, projectCard, projectComparison } from "./card_projection.ts";
+import {
+  type Admission,
+  comparedCard,
+  composedRun,
+  projectComparison,
+  projectRun,
+} from "./card_projection.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { usableMetric, visibleSources } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
@@ -42,6 +49,7 @@ export interface OpenCard extends Admission {
   stale: boolean;
   /** The graph of the run a comparison is held against, whose values the card shows too. */
   referenceChecked?: CheckedGraph;
+  overallChecked?: CheckedGraph;
 }
 
 /** Numeric measures of a card, the only ones a total can be broken down for. */
@@ -178,9 +186,13 @@ export class CardAccess {
     { live: given, fallbackToCurrent = true, envelope }: OpenOptions = {},
   ): Promise<OpenCard> {
     const card = this.store.getRun(principal, cardId);
+    // An uncut input to a comparison rank has no independently visible rows.
+    if (!card.comparison && card.view_spec.sort?.some(ordersComparison))
+      throw kernelErrors.validation("差值排行必须连同对照一起读取，请使用完整对比卡片");
     const live = given ?? (await this.contexts.live(principal));
     const admission = await this.admit(principal, card, live.pkg, fallbackToCurrent);
-    let payload = projected(() => projectCard(admission));
+    const projection = projected(() => projectRun(admission));
+    let payload = projection.payload;
     let reference: Admission | undefined;
     if (card.comparison) {
       const { comparison } = card;
@@ -189,11 +201,12 @@ export class CardAccess {
       const told = projected(() =>
         projectComparison(comparison, payload, admission.composed, against),
       );
-      payload = { ...payload, comparison: told };
+      payload = comparedCard(payload, told);
       reference = against;
     }
     const opened: OpenCard = {
       ...admission,
+      overallChecked: projection.overallChecked,
       payload,
       ...(reference && { referenceChecked: reference.checked }),
       live,
@@ -348,7 +361,7 @@ export class CardAccess {
         value: payload,
         audit: {
           publication_version: payload.publication_version,
-          row_count: payload.rows.length,
+          row_count: payload.rows.length + (payload.comparison?.reference_only?.length ?? 0),
           suppressed_cell_count: payload.meta.suppressed_cell_count,
         },
       };
@@ -381,7 +394,7 @@ export class CardAccess {
           value: { payload, stale },
           audit: {
             publication_version: payload.publication_version,
-            row_count: payload.rows.length,
+            row_count: payload.rows.length + (payload.comparison?.reference_only?.length ?? 0),
             suppressed_cell_count: payload.meta.suppressed_cell_count,
           },
         };

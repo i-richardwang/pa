@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   alignComparison,
+  projectResultTable,
   BaselineComparisonSchema,
   type CanonicalHybridUnit,
   columnDefinition,
@@ -431,7 +432,14 @@ test("alignComparison aligns identical key sets only and reports pct_change agai
   const payload = (
     rows: KernelRow[],
     columns = [column("org", "dimension"), column("rate", "measure", "rate")],
-  ) => ({ columns, rows, run_facts: { gates: [] } }) as unknown as CrystalBoxPayload;
+  ) =>
+    ({
+      columns,
+      rows,
+      meta: { clock_points: [] },
+      view_spec: {},
+      run_facts: { gates: [] },
+    }) as unknown as CrystalBoxPayload;
   const derived = payload([
     { org: { value: "A" }, rate: { value: 0.1 } },
     { org: { value: "B" }, rate: { value: 0.2 } },
@@ -536,10 +544,10 @@ test("crystalCsv quotes RFC 4180 fields and neutralizes spreadsheet formulas", (
     ],
   } as unknown as CrystalBoxPayload;
   assert.equal(
-    crystalCsv(payload),
+    crystalCsv(projectResultTable(payload)),
     `﻿'=HEADER(),标记,"数值, 单位"\r\n'=CMD(),是,-1.5\r\n"'+1 ""quoted""",否,—\r\n"'@SUM(A1)\nnext",,\r\n'\tTAB,是,0\r\n`,
   );
-  assert.ok(!crystalCsv(payload).includes("42"));
+  assert.ok(!crystalCsv(projectResultTable(payload)).includes("42"));
   assert.equal(csvFilename('Q4 报表/汇总:"终"‮', "ab-cd_1234-5678"), "Q4_报表_汇总_终_abcd1234.csv");
   assert.equal(csvFilename("...", "r1"), "pa_export_r1.csv");
 });
@@ -708,7 +716,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     // Calling inspect_records on /mcp is rejected because the tool is physically absent.
     const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
       name: "inspect_records",
-      arguments: { run_id: point.run_id, cell_coordinates: { org_name: "Org A" } },
+      arguments: { run_id: point.run_id, measure: "headcount", row: 0 },
     });
     assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
 

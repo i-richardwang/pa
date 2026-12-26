@@ -1,6 +1,7 @@
 import {
   type AnalysisUnit,
   ClockSpecSchema,
+  ComparisonShiftSchema,
   type CrystalBoxPayload,
   DEFAULT_ATTRIBUTION_SLICES,
   DomainSchema,
@@ -38,7 +39,7 @@ export const inlineMetricInput = z.strictObject({
   title: z.string().trim().min(1).max(200),
   steps: jsonList,
   output: ident.optional(),
-  params: jsonList.optional().describe("参数定义与可选默认值，本次调用实参写在同层 params"),
+  params: jsonList.optional().describe("参数定义，实参写在 inline 外"),
   based_on: basedOnInput.optional(),
   primary_measure: ident.optional(),
 });
@@ -70,7 +71,7 @@ export const metricItemInput = z.union([
   z.strictObject({
     inline: inlineMetricInput,
     as: ident.optional(),
-    params: z.record(ident, z.unknown()).optional().describe("本次调用实参，省略则取参数默认值"),
+    params: z.record(ident, z.unknown()).optional().describe("调用实参"),
     measures: ViewMetricRefSchema.shape.measures,
   }),
   z.strictObject({
@@ -83,7 +84,7 @@ export const queryFilterInput = z.strictObject({
   column: ident,
   op: z
     .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
-    .describe("判空用 is_null/is_not_null，其他操作不接受 null")
+    .describe("仅用 is_null/is_not_null 判空")
     .optional(),
   value: ScalarSchema.optional(),
   values: z.array(ScalarSchema).min(1).optional(),
@@ -98,11 +99,13 @@ export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
   metrics: z.array(metricItemInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
-  org_scope: orgScopeInput.nullable().describe("组织范围取交集，null 清除"),
+  org_scope: orgScopeInput
+    .nullable()
+    .describe("多条取交集。对照侧指定则替换主侧，null 清除，仍受授权和看板限制"),
 });
 /** A view's display hints as a request writes them: unknown keys are refused. */
 const presentationInput = PresentationInputSchema.optional().describe(
-  "默认按结果自动推荐展示方式，仅在明确要求图/表/指标卡时填；需指定柱/线/组合/排行/矩阵时在 plot（series/rank/matrix）中填写，列名只用 plottable_measures 原始列名",
+  "仅按明确要求指定图表，plot 引用 plottable_measures 原始列名",
 );
 const queryFields = querySliceInput.extend({
   clock: querySliceInput.shape.clock.describe(
@@ -114,14 +117,16 @@ const queryFields = querySliceInput.extend({
   sort: z
     .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
     .optional()
-    .describe("-列名 降序，+列名 或 列名 升序"),
+    .describe(
+      "-列名降序，+列名升序。业务对照可按差值 delta、绝对差 abs_delta 或非百分比变化率 pct_change 排序",
+    ),
   limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
   compare_to: z
-    .union([z.string().min(1), querySliceInput])
+    .union([z.string().min(1), querySliceInput, ComparisonShiftSchema])
     .nullable()
     .optional()
     .describe(
-      "yoy、mom、baseline、latest（已存视图）、run_id 或对照切片；from 已有 run_id 时省略继承可重放对照（yoy/mom/baseline/切片），一次性 run 与 latest 不自动继承，传 null 取消对照",
+      "省略继承业务对照（yoy、mom、shift、固定时点或切片）、baseline 和指标切片，null 清除。一次性对比用 latest（已存视图）或 run_id",
     ),
   presentation: presentationInput,
   present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
@@ -280,7 +285,7 @@ export const rerunCardInput = z.strictObject({
   sort: queryFields.shape.sort,
   limit: queryFields.shape.limit,
   compare_to: queryFields.shape.compare_to.describe(
-    "省略时沿用卡片已有的同比、环比、官方指标或切片对照，null 取消对比",
+    "省略时沿用卡片已有的业务对照、官方指标或指标切片对照，null 取消对比",
   ),
   pin_mode: queryFields.shape.pin_mode,
   org_scope: queryFields.shape.org_scope,

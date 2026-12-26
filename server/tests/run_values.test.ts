@@ -153,8 +153,8 @@ test("a run served again is its own card, down to the names made up for its view
     for (const card of cards) assert.deepEqual(await stored(card), card);
     await publish(VINTAGE_2);
     for (const card of cards) {
-      const { drilldown_dimensions: _, ...expected } = card;
-      assert.deepEqual(await stored(card), { ...expected, can_drilldown: false });
+      const columns = card.columns.map(({ drilldown: _d, ...col }) => col);
+      assert.deepEqual(await stored(card), { ...card, columns });
     }
   }));
 
@@ -202,11 +202,14 @@ test("a comparison is an immutable record over two runs and its card restores wh
     const [storedComparison] = all(db, "SELECT comparison_json FROM kernel_run_comparison");
     assert.deepEqual(JSON.parse(String(storedComparison!.comparison_json)), {
       kind: "mom",
+      compare_to: "mom",
+      point_pairs: [{ current_label: "2026-10", reference_label: "2026-09" }],
       reference_run_id: reference,
     });
     assert.equal(new Set([base, card, reference]).size, 3);
     assert.deepEqual(compared.payload, {
       ...plain.payload,
+      view_spec: { ...plain.payload.view_spec, compare_to: "mom" },
       run_id: card,
       comparison: compared.comparison,
     });

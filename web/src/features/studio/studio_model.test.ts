@@ -183,6 +183,32 @@ describe("studio_model", () => {
       ).toThrow("重新选择组织范围");
   });
 
+  test("提取后保留对照侧的显式清空与时间平移，拒绝丢弃整条不可见的组织子句", () => {
+    const launch = (compare_to: CrystalBoxPayload["view_spec"]["compare_to"]) =>
+      savedMetricLaunch(
+        {
+          ...payload,
+          view_spec: {
+            ...payload.view_spec,
+            metrics: [{ unit_id: "local_deadbeef", local: true }],
+            compare_to,
+          },
+        },
+        { metric_id: "m_new", version: "1" },
+        { organizations: ["Org A"], departments: [] },
+      );
+    for (const peer of [{ org_scope: null }, { shift: { months: -3 } }, "yoy"] as const)
+      expect(launch(peer)).toHaveProperty("input.compare_to", peer);
+    expect(() =>
+      launch({
+        org_scope: [
+          { kind: "scoped", organizations: ["Org A"] },
+          { kind: "scoped", organizations: ["Org B"] },
+        ],
+      }),
+    ).toThrow("重新选择组织范围");
+  });
+
   test("inheritableOrgScope 只沿用当前目录可见的合法范围，排除历史遗留的 represents_org 部门与归档部门", () => {
     const dir = {
       organizations: ["产品与技术事业部"],

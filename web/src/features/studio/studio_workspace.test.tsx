@@ -298,7 +298,7 @@ test("对比差值卡片存为视图时在弹窗内展示单侧保存选项并�
   await press("显示差值");
   await press("存为视图");
   const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
-  expect(dialog.getByText(/已存视图仅重放单侧数据/)).toBeTruthy();
+  expect(dialog.getByText(/目标视图不支持当前差值排行/)).toBeTruthy();
   // 选择「折线图」保留底层单侧折线保存
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "折线图" }));
@@ -1540,7 +1540,11 @@ test("提取保留覆盖默认值的实参，剔除目录外组织，首次打�
   const { localCard, savedCard } = localMetricCards(true);
   localCard.view_spec.space = "shared";
   harness.server.answers.getOrgDirectoryFn = () => ({ organizations: ["Org B"], departments: [] });
-  localCard.view_spec.org_scope = [{ kind: "scoped", organizations: ["Org A", "Org B"] }];
+  delete localCard.view_spec.org_scope;
+  localCard.view_spec.compare_to = {
+    org_scope: [{ kind: "scoped", organizations: ["Org A", "Org B"] }],
+  };
+  localCard.view_spec.sort = [{ column: "headcount", direction: "desc", value: "delta" }];
   harness.server.answers.runQueryFn = () => {
     throw new AppClientError({ code: "KERNEL_DIAGNOSTICS", message: "查询失败，请重试" });
   };
@@ -1557,7 +1561,11 @@ test("提取保留覆盖默认值的实参，剔除目录外组织，首次打�
   expect(harness.called("runQueryFn")).toHaveLength(2);
   for (const query of harness.called("runQueryFn")) {
     expect(query).toMatchObject({ metrics: [{ unit_id: "m_1234abcd", params: { level: "P5" } }] });
-    expect(query).toHaveProperty("org_scope", [{ kind: "scoped", organizations: ["Org B"] }]);
+    expect(query).not.toHaveProperty("org_scope");
+    expect(query).toHaveProperty("compare_to.org_scope", [
+      { kind: "scoped", organizations: ["Org B"] },
+    ]);
+    expect(query).toHaveProperty("sort", localCard.view_spec.sort);
   }
   expect(address).toEqual({ run: "run_saved_personal" });
 });

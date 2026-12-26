@@ -1,17 +1,15 @@
 import { randomBytes } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  type CheckedGraph,
-  type CheckedNode,
+  checkDrillPlan,
+  measureColumns,
+  own,
   CLOCK_LABEL,
   coerceSafeScalar,
   compileDrilldown,
-  type DrillLineage,
   orderColumnSql,
   quoteIdent,
   type Scalar,
-  ScalarSchema,
-  typeCheckDrilldown,
   UnsafeIntegerError,
   verifyScannedSources,
 } from "@pa/kernel";
@@ -21,23 +19,21 @@ import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import type { DrilldownColumn, DrilldownPage } from "../protocol/drilldown.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
-import type { CardAccess } from "./card_access.ts";
-import { KernelRequestError, kernelErrors } from "./errors.ts";
+import { frozenClock } from "./views.ts";
+import type { OpenCard, CardAccess } from "./card_access.ts";
+import { type KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
-import type { KernelRunRecord } from "./records.ts";
-import type { RequestContext } from "./request_context.ts";
 
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
 
-const scalar = ScalarSchema;
 export const inspectRecordsInput = z.strictObject({
   run_id: z.string().min(1).max(200),
   search: z.string().trim().max(200).optional(),
   sort_by: z.string().min(1).max(200).optional(),
   sort_dir: z.enum(["asc", "desc"]).optional(),
-  cell_coordinates: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/), scalar),
-  clock_label: z.string().min(1).max(40).optional(),
+  measure: z.string().regex(/^[a-z][a-z0-9_]*$/),
+  row: z.union([z.number().int().min(0), z.literal("overall")]),
   offset: z.number().int().min(0).default(0),
   limit: z.number().int().min(1).max(DRILLDOWN_MAX_LIMIT).default(DRILLDOWN_DEFAULT_LIMIT),
 });
@@ -47,99 +43,77 @@ function unavailable(message: string): KernelRequestError {
   return kernelErrors.forbidden(`该单元格不支持明细下钻：${message}`);
 }
 
-function assertDrillable(checked: CheckedGraph): { lineage: DrillLineage; pre: CheckedNode } {
-  const out = checked.output.type;
-  const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-  if (!lineage)
-    throw unavailable(
-      "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口或合并",
-    );
-  const pre = checked.nodes.find((c) => c.node.id === lineage.pre_node_id);
-  if (!pre) throw unavailable("找不到汇总前的明细关系");
-  return { lineage, pre };
+type Address = z.output<typeof inspectRecordsInput>;
+
+function resolveCell(card: OpenCard, { row, measure }: Address) {
+  const { checked, overallChecked, payload } = card;
+  const scope: DrilldownPage["scope"] = row === "overall" ? "overall" : "cell";
+  const target = row === "overall" ? payload.overall_row : payload.rows[row];
+  if (!target) throw kernelErrors.notFound("该单元格不在本次分析结果中");
+  const column = payload.columns.find((c) => c.key === measure && c.role === "measure");
+  const cell = own(target, measure);
+  if (!column || !cell || cell.suppressed || cell.value == null)
+    throw unavailable("该数值不可见或为空");
+  const graph = row === "overall" ? overallChecked : checked;
+  const lineage = graph && own(graph.output.type.columns, measure)?.drill_source;
+  if (!graph || !lineage) throw unavailable("无法确定该指标的构成记录");
+
+  const agg = graph.nodes.find((c) => c.node.id === lineage.agg_node_id);
+  const timed = agg?.input_types[0]?.clocked && graph.clock.vectorized;
+  const clock = timed ? target[CLOCK_LABEL] : undefined;
+  if (timed && (clock?.suppressed || typeof clock?.value !== "string"))
+    throw unavailable("观察时点不可见");
+  const clock_label = typeof clock?.value === "string" ? clock.value : undefined;
+  const coordinates = lineage.group_bindings.map(({ output_key: key }) => {
+    const coord = own(target, key);
+    if (!coord || coord.suppressed) throw unavailable("分组字段不可见");
+    return {
+      key,
+      title:
+        payload.columns.find((c) => c.key === key)?.title ??
+        graph.output.type.columns[key]?.title ??
+        key,
+      value: coord.value,
+    };
+  });
+  return { graph, lineage, coordinates, clock_label, scope, measure_title: column.title };
 }
 
-/** Whether cells of this checked result can be expanded into entity records at all. */
-export function canDrilldown(checked: CheckedGraph): boolean {
-  try {
-    assertDrillable(checked);
-    return true;
-  } catch (error) {
-    if (error instanceof KernelRequestError) return false;
-    throw error;
-  }
-}
-
-function cellMatches(
-  run: KernelRunRecord,
-  coordinates: Record<string, Scalar>,
-  clockLabel: string | undefined,
-): "visible" | "suppressed" | "missing" | "unknown" {
-  const keys = new Set(run.values.columns.map((c) => c.key));
-  const wanted: Record<string, Scalar> = { ...coordinates };
-  if (clockLabel !== undefined && keys.has(CLOCK_LABEL)) wanted[CLOCK_LABEL] = clockLabel;
-  if (!Object.keys(wanted).every((k) => keys.has(k))) return "unknown";
-  const row = run.values.rows.find((r) =>
-    Object.entries(wanted).every(([k, v]) => (r[k]?.value ?? null) === v),
-  );
-  if (!row) return "missing";
-  return Object.values(row).some((cell) => cell.suppressed) ? "suppressed" : "visible";
-}
-
-/**
- * Re-executes the pre-aggregation relation of an authorized run filtered to one cell, as a viewer
- * who may read real names; rows are never persisted.
- */
 async function inspectRunRecords(
   instance: DuckDBInstance,
-  ctx: RequestContext,
-  run: KernelRunRecord,
-  input: z.output<typeof inspectRecordsInput>,
+  card: OpenCard,
+  target: ReturnType<typeof resolveCell>,
+  input: Address,
   signal: AbortSignal,
   onDataRead?: (sources: readonly string[]) => void,
 ): Promise<{ page: DrilldownPage; accessed_sources: string[] }> {
+  const { ctx, live, run } = card;
+  const { graph, lineage, clock_label, scope, measure_title } = target;
   const { catalog, manifest } = ctx.pkg;
-  const check = typeCheckDrilldown({
-    unit: run.unit,
-    catalog,
-    policy: ctx.policy,
-    registry: ctx.registry,
-    viewer: ctx.drilldownFor(run.view_spec),
-    clock: run.clock,
-    manifest,
-    params: run.params,
-    require_aggregated: true,
-  });
+  const check = checkDrillPlan(
+    {
+      unit: graph.unit,
+      catalog,
+      policy: ctx.policy,
+      registry: ctx.registry,
+      viewer: live.access.drilldownViewerForClauses(run.viewer.org_clauses),
+      clock: frozenClock(run.clock, run.values.meta.clock_points),
+      manifest,
+      params: graph.params,
+      require_aggregated: true,
+    },
+    lineage.agg_node_id,
+    lineage.measure_key,
+  );
   if (!check.ok)
     throw kernelErrors.forbidden("当前权限下该分析已无法通过治理校验", check.diagnostics);
   const checked = check.checked;
-  const { lineage, pre } = assertDrillable(checked);
-  const outputToGroup = new Map(Object.entries(lineage.output_to_group));
-
-  const expectedDims = [...outputToGroup.keys()];
-  const keys = Object.keys(input.cell_coordinates);
-  const unknown = keys.filter((k) => !outputToGroup.has(k));
-  const missing = expectedDims.filter((k) => !Object.hasOwn(input.cell_coordinates, k));
-  if (unknown.length || missing.length)
-    throw kernelErrors.validation(
-      `单元格坐标须与分组维度完全一致（${expectedDims.join("、") || "整体"}）${unknown.length ? `；未知维度：${unknown.join("、")}` : ""}${missing.length ? `；缺少维度：${missing.join("、")}` : ""}`,
-    );
-  // The kernel's single drilldown projection: one predicate decides coordinates and columns.
-  const readable = new Set(lineage.readable_columns);
-  const blocked = keys.filter((k) => !readable.has(outputToGroup.get(k)!));
-  if (blocked.length) throw kernelErrors.forbidden(`无权按维度「${blocked.join("、")}」定位明细`);
-  const labels = checked.clock.points.map((p) => p.label);
-  if (checked.clock.vectorized && input.clock_label === undefined)
-    throw kernelErrors.validation(
-      `该结果包含多个观察时点，须指定 clock_label（${labels.join("、")}）`,
-    );
-  if (input.clock_label !== undefined && !labels.includes(input.clock_label))
-    throw kernelErrors.validation(`clock_label「${input.clock_label}」不在该结果的观察时点中`);
-  const cell = cellMatches(run, input.cell_coordinates, input.clock_label);
-  if (cell === "missing") throw kernelErrors.notFound("该单元格不在本次分析结果中");
-  if (cell === "suppressed") throw unavailable("该单元格低于隐私保护阈值，已隐藏");
-  if (cell !== "visible") throw unavailable("单元格坐标无法与结果列对齐，拒绝下钻");
-
+  const { pre } = checked;
+  const readable = new Set(checked.readable_columns);
+  if (lineage.group_bindings.some((b) => !readable.has(b.group_key)))
+    throw unavailable("分组字段不可读");
+  if (clock_label && !checked.clock.points.some((p) => p.label === clock_label))
+    throw unavailable("观察时点不匹配");
   // The codes of a department come after everything else where its name is there to read.
   const codes = new Set(
     checked.nodes.flatMap(({ scan }) => {
@@ -149,15 +123,29 @@ async function inspectRunRecords(
         : [];
     }),
   );
+  const related = new Set(measureColumns(checked.measure));
+  const priority = (key: string) => {
+    const col = pre.type.columns[key]!;
+    if (codes.has(key)) return 3;
+    if (
+      !col.identity &&
+      col.origins?.some((ref) => {
+        const sourcePolicy = own(ctx.policy.sources, ref.source);
+        return !!sourcePolicy && own(sourcePolicy.columns, ref.column)?.pii === true;
+      })
+    )
+      return 0;
+    return related.has(key) || col.identity?.subject ? 1 : 2;
+  };
   const columns: DrilldownColumn[] = Object.entries(pre.type.columns)
     .filter(([name]) => readable.has(name))
     .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }))
-    .toSorted((a, b) => Number(codes.has(a.key)) - Number(codes.has(b.key)));
+    .toSorted((a, b) => priority(a.key) - priority(b.key));
   if (!columns.length) throw unavailable("没有当前账号可查看的明细字段");
 
   const coordinates = Object.fromEntries(
-    [...outputToGroup].map(([k, preCol]) => {
-      const value = input.cell_coordinates[k] ?? null;
+    lineage.group_bindings.map(({ group_key: preCol, output_key: k }, i) => {
+      const value = target.coordinates[i]!.value;
       const wide = pre.type.columns[preCol]?.physical_type === "int64";
       if (wide && typeof value === "number" && !Number.isSafeInteger(value))
         throw kernelErrors.validation(`维度「${k}」的整数坐标超出 JavaScript 安全精度，拒绝下钻`);
@@ -166,8 +154,7 @@ async function inspectRunRecords(
   );
   const cellSql = compileDrilldown(
     checked,
-    lineage,
-    { coordinates, ...(checked.clock.vectorized && { clock_label: input.clock_label }) },
+    { coordinates, clock_label },
     randomBytes(32).toString("hex"),
   );
   const params: Scalar[] = [...cellSql.params];
@@ -198,6 +185,7 @@ async function inspectRunRecords(
   const conn = await instance.connect();
   const interrupt = () => conn.interrupt();
   let total: number;
+  let total_records: number;
   let rows: Record<string, Scalar>[];
   try {
     signal.throwIfAborted();
@@ -212,12 +200,13 @@ async function inspectRunRecords(
     onDataRead?.(Object.keys(checked.accessed_sources).sort());
     const page = await conn.runAndReadAll(
       `${cellSql.sql}, matched AS (SELECT d.* FROM cell_rows d${searchClause}),
- stats AS (SELECT (SELECT suppressed FROM cell_gate) AS suppressed, count(*) AS total FROM matched),
+ stats AS (SELECT (SELECT suppressed FROM cell_gate) AS suppressed, (SELECT count(*) FROM cell_rows) AS records,count(*) AS total FROM matched),
  page AS (SELECT ${projection},row_number() OVER(ORDER BY ${order}) AS __pa_position FROM matched d ORDER BY __pa_position LIMIT ${input.limit} OFFSET ${input.offset})
- SELECT stats.total AS __pa_total,stats.suppressed AS __pa_suppressed,page.* FROM stats LEFT JOIN page ON true ORDER BY page.__pa_position`,
+ SELECT stats.records AS __pa_records,stats.total AS __pa_total,stats.suppressed AS __pa_suppressed,page.* FROM stats LEFT JOIN page ON true ORDER BY page.__pa_position`,
       params,
     );
     const result = page.getRowObjectsJson();
+    total_records = Number(coerceSafeScalar(result[0]?.__pa_records, "number") ?? 0);
     total = Number(coerceSafeScalar(result[0]?.__pa_total, "number") ?? 0);
     if (result[0]?.__pa_suppressed !== false) throw unavailable("该单元格低于隐私保护阈值，已隐藏");
     rows = result
@@ -238,6 +227,14 @@ async function inspectRunRecords(
     page: {
       run_id: run.id,
       title: run.view_spec.title,
+      measure: input.measure,
+      measure_title,
+      scope,
+      kind: lineage.kind,
+      coordinates: target.coordinates,
+      ...(clock_label && { clock_label }),
+      unique_entity: checked.unique_entity,
+      total_records,
       total_matched: total,
       offset: input.offset,
       limit: input.limit,
@@ -279,25 +276,40 @@ export class DrilldownService {
         throw kernelErrors.validation(
           parsed.error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
         );
-      const { run_id, cell_coordinates, clock_label, offset, limit, search } = parsed.data;
-      const request: AuditRequest = {
+      const { run_id, measure, row, offset, limit, search } = parsed.data;
+      const view = this.cards.requestOf(principal, run_id).view;
+      const baseRequest: AuditRequest = {
         kind: "records",
-        view: this.cards.requestOf(principal, run_id).view,
-        cell_coordinates,
-        ...(clock_label !== undefined && { clock_label }),
+        view,
+        measure,
+        scope: row === "overall" ? "overall" : "cell",
+        cell_coordinates: {},
         offset,
         limit,
         searched: !!search,
       };
+      this.audit.probing(envelope, baseRequest);
+      const card = await this.cards.open(principal, run_id);
+      if (card.stale) throw kernelErrors.stale();
+      const { run } = card;
+      if (
+        row === "overall" &&
+        !card.overallChecked &&
+        !card.live.access.drilldownSourceIds().length
+      )
+        throw kernelErrors.pii();
+      const target = resolveCell(card, parsed.data);
+      const { clock_label, scope } = target;
+      const request: AuditRequest = {
+        ...baseRequest,
+        scope,
+        cell_coordinates: Object.fromEntries(target.coordinates.map((c) => [c.key, c.value])),
+        ...(clock_label !== undefined && { clock_label }),
+      };
       this.audit.probing(envelope, request);
-      const { run, ctx, live, checked, stale } = await this.cards.open(principal, run_id);
-      if (!live.canDrilldownGraph(checked)) {
-        if (canDrilldown(checked) || !live.access.drilldownSourceIds().length)
-          throw kernelErrors.pii();
-      }
-      if (stale) throw kernelErrors.stale();
+      if (!card.live.canDrilldownLineage(target.graph, target.lineage)) throw kernelErrors.pii();
       const { page, accessed_sources } = await this.gate.run(envelope, (signal) =>
-        inspectRunRecords(this.instance, ctx, run, parsed.data, signal, (sources) =>
+        inspectRunRecords(this.instance, card, target, parsed.data, signal, (sources) =>
           this.audit.recordAccessedSources(envelope, sources),
         ),
       );

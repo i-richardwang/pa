@@ -12,7 +12,7 @@ import { scrollPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { DivergingBar } from "./DivergingBar.tsx";
-import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
+import { DRILL_VALUE_CLASS, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import {
   type ChartCategory,
   type ChartModel,
@@ -230,8 +230,10 @@ export function RankRows({
               return (
                 <button
                   type="button"
-                  className="cursor-pointer rounded-xs pa-focus"
-                  aria-label={`查看明细：${label} ${text}`}
+                  className={DRILL_VALUE_CLASS}
+                  title={`查看「${track.own.name}」构成记录`}
+                  aria-label={`查看明细：${label} ${several ? `${track.own.name} ` : ""}${text}`}
+                  data-drilldown-cell="true"
                   onClick={(e) => {
                     e.stopPropagation();
                     open();
@@ -260,25 +262,26 @@ export function RankRows({
                 />
               );
             };
-            const locatePoint = onLocatePoint
-              ? tracks
-                  .map((track) => track.locate?.[i])
-                  .find((p): p is ChartRecordPoint => p != null)
-              : undefined;
-            const locateButton = locatePoint && onLocatePoint && (
-              <button
-                type="button"
-                aria-label={`在表中定位：${label}`}
-                title="在表中定位"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onLocatePoint(locatePoint);
-                }}
-                className="ml-1 inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/rank:opacity-100 group-focus-within/rank:opacity-100 pointer-coarse:opacity-100 pa-focus"
-              >
-                <Table2 aria-hidden="true" className="size-3" />
-              </button>
-            );
+            const locateButton = (track: Track) => {
+              const locatePoint = track.locate?.[i];
+              return (
+                locatePoint &&
+                onLocatePoint && (
+                  <button
+                    type="button"
+                    aria-label={`在表中定位：${label}${several ? ` ${track.own.name}` : ""}`}
+                    title="在表中定位"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onLocatePoint(locatePoint);
+                    }}
+                    className="ml-1 inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/rank:opacity-100 group-focus-within/rank:opacity-100 pointer-coarse:opacity-100 pa-focus"
+                  >
+                    <Table2 aria-hidden="true" className="size-3" />
+                  </button>
+                )
+              );
+            };
             return (
               <RankRow
                 key={category.key}
@@ -286,23 +289,21 @@ export function RankRows({
                 name={name}
                 bar={several ? undefined : barOf(lead)}
                 value={
-                  several ? (
-                    locateButton
-                  ) : (
+                  several ? null : (
                     <span className="inline-flex items-center justify-end">
                       {figureOf(lead)}
-                      {locateButton}
+                      {locateButton(lead)}
                     </span>
                   )
                 }
                 highlighted={highlightedIndex === i}
-                onClick={tracks.map(openOf).find(Boolean)}
+                onClick={several ? undefined : openOf(lead)}
               >
                 {several && (
                   <div
                     className="relative grid items-center gap-x-3 text-2xs leading-none"
                     style={{
-                      gridTemplateColumns: `minmax(0, 1fr) ${Math.ceil(figures * 1.25)}px`,
+                      gridTemplateColumns: `minmax(0, 1fr) ${Math.ceil(figures * 1.25) + (onLocatePoint ? 24 : 0)}px`,
                       gridAutoRows: LINES.line,
                     }}
                   >
@@ -314,6 +315,7 @@ export function RankRows({
                         >
                           <span className="sr-only">{track.own.name} </span>
                           {figureOf(track)}
+                          {locateButton(track)}
                         </span>
                       </Fragment>
                     ))}

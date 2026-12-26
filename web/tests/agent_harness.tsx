@@ -81,7 +81,6 @@ export function cardOf(run_id: string, patch: Partial<CrystalBoxPayload> = {}): 
       view_filters: [],
       gates: [],
     },
-    can_drilldown: false,
     ...patch,
   };
 }

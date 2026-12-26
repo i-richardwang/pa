@@ -175,15 +175,17 @@ const GovernanceSchema: z.ZodType<RunGovernanceSnapshot> = z.strictObject({
 });
 
 /** The parts of `RunValues` and no other; what each holds was checked on write. */
-const ValuesShape = z.strictObject({
-  columns: z.array(z.unknown()),
-  rows: z.array(z.unknown()),
-  overall_row: z.looseObject({}).optional(),
-  meta: z.looseObject({}),
-  run_facts: z.looseObject({}),
-  effective_watermarks: z.record(z.string(), z.string()),
-  drillable_dimensions: z.array(z.string()).optional(),
-} satisfies Record<keyof RunValues, z.ZodType>);
+const ValuesShape = z
+  .strictObject({
+    columns: z.array(z.unknown()),
+    rows: z.array(z.unknown()),
+    overall_row: z.looseObject({}).optional(),
+    meta: z.looseObject({}),
+    run_facts: z.looseObject({}),
+    effective_watermarks: z.record(z.string(), z.string()),
+    drillable_dimensions: z.array(z.string()).optional(),
+  } satisfies Record<keyof RunValues | "drillable_dimensions", z.ZodType>)
+  .transform(({ drillable_dimensions: _legacy, ...values }) => values);
 /** As much of stored findings as opening them takes; the rest is checked with the whole payload. */
 const FindingsShape = z.looseObject({
   base_run_id: z.string().min(1),
@@ -353,8 +355,13 @@ export class KernelStore {
 
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
   recordComparison(baseRunId: string, comparison: StoredComparison): string {
-    const { kind, reference_run_id, slice } = comparison;
-    const json = canonical({ kind, reference_run_id, ...(slice && { slice }) });
+    const { kind, reference_run_id, slice, point_pairs, compare_to } = comparison;
+    const json = canonical({
+      kind,
+      reference_run_id,
+      ...(compare_to ? { compare_to } : slice ? { slice } : {}),
+      ...(point_pairs && { point_pairs }),
+    });
     const row = this.db
       .prepare(
         "INSERT INTO kernel_run_comparison(id, base_run_id, reference_run_id, content_key, comparison_json, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(base_run_id, reference_run_id, content_key) WHERE content_key IS NOT NULL DO UPDATE SET id = id RETURNING id",
@@ -444,11 +451,15 @@ export class KernelStore {
       if (!base || !held(String(compared.reference_run_id))) return;
       const run = decodeRun(base);
       if (!run) return;
+      const comparison = JSON.parse(String(compared.comparison_json)) as StoredComparison;
       return {
         ...run,
         id: cardId,
         comparison_id: cardId,
-        comparison: JSON.parse(String(compared.comparison_json)) as StoredComparison,
+        comparison,
+        view_spec: comparison.compare_to
+          ? { ...run.view_spec, compare_to: comparison.compare_to }
+          : run.view_spec,
       };
     }
     const presented = this.db
@@ -489,12 +500,15 @@ export class KernelStore {
       !held(String(linked.reference_run_id))
     )
       return;
+    const comparison = JSON.parse(String(linked.comparison_json)) as StoredComparison;
     return {
       ...run,
       id: cardId,
       comparison_id: comparisonId,
-      comparison: JSON.parse(String(linked.comparison_json)) as StoredComparison,
-      view_spec,
+      comparison,
+      view_spec: comparison.compare_to
+        ? { ...view_spec, compare_to: comparison.compare_to }
+        : view_spec,
     };
   }
 

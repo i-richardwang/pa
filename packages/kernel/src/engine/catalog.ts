@@ -86,7 +86,10 @@ export interface Catalog {
 /** The `manifest.json` of a publication: its identity, watermarks and the digest of every file. */
 export type PublicationManifest = z.infer<typeof PublicationManifestSchema>;
 /** What an analysis reads of a publication; the files behind it are the host's to verify. */
-export type Publication = Pick<PublicationManifest, "vintage" | "published_at" | "watermarks">;
+export type Publication = Pick<
+  PublicationManifest,
+  "vintage" | "published_at" | "watermarks" | "coverage_starts"
+>;
 const ident = z.string().regex(IDENT_RE);
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
@@ -170,6 +173,7 @@ const PublicationManifestSchema = z.strictObject({
   vintage: z.string().min(1),
   published_at: z.string().min(1),
   watermarks: z.record(z.string(), WatermarkSchema),
+  coverage_starts: z.record(z.string(), WatermarkSchema).optional(),
   files: z.record(z.string().min(1), PublishedFileSchema),
 });
 /** The digest table every supported manifest version carries. */

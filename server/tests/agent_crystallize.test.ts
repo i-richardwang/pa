@@ -64,7 +64,7 @@ const texts = ({ tiles }: BoardView) =>
     t.kind === "markdown" ? [[t.markdown_text, t.authored_publication_version]] : [],
   );
 
-test("an answer becomes a board in one request: text dated by its cards, cards as views, a comparison in words", () =>
+test("an answer becomes a board in one request: text dated by its cards, cards as views, a live comparison tile", () =>
   withKernel(async ({ service, db }) => {
     const agent = agentFor(service, db, scripted(ANSWER).provider);
     const { session_id, turn } = await answered(agent);
@@ -85,17 +85,15 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
     );
     assert.deepEqual(
       board.tiles.map((t) => t.kind),
-      ["markdown", "artifact", "artifact", "markdown"],
+      ["markdown", "artifact", "artifact", "artifact"],
     );
-    const [text, comparison] = texts(board);
+    const [text] = texts(board);
     assert.deepEqual(text, ["人数平稳。\n\n环比见卡片。", VINTAGE_1]);
-    assert.match(comparison![0]!, /2026年11月 对比 2026年10月[\s\S]*- Org A · /);
-    assert.equal(comparison![1], VINTAGE_1);
     const views = board.tiles.flatMap((t) =>
       t.kind === "artifact" && t.available ? [t.artifact] : [],
     );
     assert.deepEqual(
-      views.map((v) => [v.title, v.description, v.vintage_pin.mode, v.clock_pin.mode]),
+      views.slice(0, 2).map((v) => [v.title, v.description, v.vintage_pin.mode, v.clock_pin.mode]),
       [
         ["组织人数", "口径见说明", "latest", "relative"],
         [RECIPE.title, undefined, "pinned", "fixed"],
@@ -108,6 +106,14 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
       "the inline metric stays a draft local metric on the saved view",
     );
     assert.equal(count(db, "kernel_unit"), 0, "saving an inline view registers no personal metric");
+    assert.equal(views[2]!.view_spec.compare_to, "mom");
+    assert.equal(views[2]!.clock_pin.mode, "relative");
+    const replay = await service.queries.runArtifactCard(
+      analystA,
+      { artifact_id: views[2]!.id },
+      { compare_to: "yoy" },
+    );
+    assert.ok(replay.ok && replay.payload.comparison?.kind === "mom");
     const cells = board.tiles.flatMap(({ layout: { x, y, w, h } }) =>
       Array.from({ length: w * h }, (_, i) => `${x + (i % w)},${y + Math.floor(i / w)}`),
     );

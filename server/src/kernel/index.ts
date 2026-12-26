@@ -13,7 +13,6 @@ export {
 } from "./boards.ts";
 export { loadKernelPackage, type KernelPackage } from "./catalog_loader.ts";
 export {
-  canDrilldown,
   DRILLDOWN_DEFAULT_LIMIT,
   DRILLDOWN_MAX_LIMIT,
   inspectRecordsInput,

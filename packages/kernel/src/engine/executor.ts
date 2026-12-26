@@ -225,7 +225,7 @@ function physicalMismatches(
 /** Verifies every scanned source of a checked graph against its live DuckDB storage schema. */
 export async function verifyScannedSources(
   conn: DuckDBConnection,
-  checked: CheckedGraph,
+  checked: Pick<CheckedGraph, "nodes">,
 ): Promise<KernelDiagnostic[]> {
   const scanned = new Map(checked.nodes.flatMap((c) => (c.scan ? [[c.scan.source.id, c]] : [])));
   const diagnostics: KernelDiagnostic[] = [];

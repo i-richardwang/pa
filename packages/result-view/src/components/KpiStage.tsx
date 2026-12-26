@@ -16,7 +16,7 @@ import { comparisonLookup, comparisonNames } from "../compiler/comparison.ts";
 import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
-import { ValueCell, drillCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
+import { ValueCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 
 /** A figure held back says so in words: at the size of a figure a dash would read as one. */
@@ -104,6 +104,7 @@ export function KpiStage({
       const entry = lookup(row, column.key);
       const reference =
         payload.comparison && comparisonNames(payload.comparison, column.key).reference;
+      const base = payload.comparison?.reference_rows?.[rowIndex]?.[column.key];
       const delta = entry && formatMeasureDelta(entry);
       // The relative change stands in only where it reads in the difference's direction.
       const relative = delta?.change && signOf(delta.change) === delta.sign;
@@ -143,7 +144,11 @@ export function KpiStage({
               <ValueCell
                 column={column}
                 cell={cell}
-                onDrill={onDrill ? () => onDrill(drillCell(row, payload)) : undefined}
+                onDrill={
+                  onDrill && column.drilldown
+                    ? () => onDrill({ measure: column.key, row: rowIndex })
+                    : undefined
+                }
               />
             )}
             {unit && (
@@ -155,6 +160,11 @@ export function KpiStage({
             )}
             {beside && change && <span className="text-xs tracking-normal">{change}</span>}
           </div>
+          {!entry && base && (
+            <p className="text-secondary text-xs tabular-nums">
+              {periodText(reference ?? "对照")} · {cellText(base, column)}
+            </p>
+          )}
           {change && (
             <p className={`text-secondary text-xs tabular-nums ${beside ? "" : "mt-1"}`}>
               {!beside && change}

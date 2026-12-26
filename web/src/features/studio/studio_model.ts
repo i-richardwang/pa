@@ -168,11 +168,21 @@ export function savedMetricLaunch(
   directory: KernelOrgDirectoryView | undefined,
 ): CardLaunch {
   const { params, as, measures } = view.metrics[0]!;
-  const org_scope = visibleOrgScope(view.org_scope, directory)?.scope;
-  if (view.org_scope?.length && !org_scope)
-    throw new Error(
-      "原组织范围包含当前不可见的组织或部门，无法自动打开。请返回原卡片重新选择组织范围。",
-    );
+  const clip = (scope: ViewSpec["org_scope"]) => {
+    if (!scope?.length) return undefined;
+    const visible = visibleOrgScope(scope, directory);
+    if (!visible)
+      throw new Error(
+        "原组织范围包含当前不可见的组织或部门，无法自动打开。请返回原卡片重新选择组织范围。",
+      );
+    return visible.scope;
+  };
+  const org_scope = clip(view.org_scope);
+  const peer = view.compare_to;
+  const compare_to =
+    typeof peer === "object" && "org_scope" in peer && peer.org_scope
+      ? { ...peer, org_scope: clip(peer.org_scope) }
+      : peer;
   return {
     kind: "query",
     input: {
@@ -180,6 +190,7 @@ export function savedMetricLaunch(
       group_by: view.group_by,
       clock: view.clock ?? clock,
       ...(org_scope && { org_scope }),
+      ...(compare_to && { compare_to }),
       sort: view.sort,
       limit: view.limit,
     },

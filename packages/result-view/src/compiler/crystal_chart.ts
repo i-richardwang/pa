@@ -1,5 +1,6 @@
 import {
   analyzeResult,
+  columnDrilldown,
   compositeCategoryKey,
   createDeltaIndex,
   type CrystalBoxPayload,
@@ -193,7 +194,10 @@ function plotChart(
   temporal: boolean,
   deltaIndex: DeltaRowIndex<QueryComparisonDelta>,
 ): ChartModel {
-  const comparison = payload.comparison?.comparable ? payload.comparison : undefined;
+  const comparison =
+    payload.comparison?.comparable || payload.comparison?.reference_rows
+      ? payload.comparison
+      : undefined;
   const lookup = deltaIndex.lookup;
   const series: ChartSeries[] = [];
   const references: ChartSeries[] = [];
@@ -221,7 +225,12 @@ function plotChart(
     const values = cells.map(numericOf);
     const color = seriesColorAt(i);
     const deltas = comparison ? sources.map((row) => row && lookup(row, draft.column.key)) : [];
-    const compared = deltas.some(Boolean);
+    const referenceValues = draft.rows.map((row, j) => {
+      const cell =
+        row === undefined ? undefined : comparison?.reference_rows?.[row]?.[draft.column.key];
+      return cell ? numericOf(cell) : (deltas[j]?.reference_value ?? null);
+    });
+    const compared = referenceValues.some((v) => v !== null);
     const { quantity, value_unit } = draft.column;
     const reading = { quantity, value_unit, axis: draft.axis, mark: draft.mark };
     series.push({
@@ -250,7 +259,7 @@ function plotChart(
         ...reading,
         name: drafts.length === 1 ? names.reference : `${draft.name} · 对照`,
         color: drafts.length === 1 ? CHART_CHROME.reference.light : color,
-        values: deltas.map((d) => d?.reference_value ?? null),
+        values: referenceValues,
         pair: i,
         censored: deltas.flatMap((delta, j) =>
           delta?.reference_clock_label && excluded.has(delta.reference_clock_label)
@@ -281,7 +290,15 @@ function plotChart(
     ...(latestIndex >= 0 && {
       latest: { index: latestIndex, label: categories[latestIndex]!.label },
     }),
-    records: { points: [...points, ...references.map(() => categories.map(() => null))] },
+    records: {
+      locate: [...points, ...references.map(() => categories.map(() => null))],
+      points: [
+        ...points.map((track, i) =>
+          columnDrilldown(payload, drafts[i]!.column.key) ? track : track.map(() => null),
+        ),
+        ...references.map(() => categories.map(() => null)),
+      ],
+    },
     ...(censored.length > 0 && { censored }),
   };
 }
@@ -478,13 +495,15 @@ export function compileResolvedChart(
       ...(overall && { total: overall }),
       records: {
         points: [isDelta ? categories.map(() => null) : base.records!.points[0]!],
-        ...(isDelta && {
-          locate: [
-            visible.map((r, idx) =>
-              lead.deltas?.[idx]?.diff == null ? null : { row: r, column: active.key },
-            ),
-          ],
-        }),
+        ...(!isDelta
+          ? { locate: [base.records!.locate![0]!] }
+          : {
+              locate: [
+                visible.map((r, idx) =>
+                  lead.deltas?.[idx]?.diff == null ? null : { row: r, column: active.key },
+                ),
+              ],
+            }),
       },
     },
     categoryColumn,

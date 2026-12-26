@@ -138,6 +138,40 @@ test("data validation verifies the publication, physical types and every demo as
   );
 });
 
+test("发布区间覆盖所有记录，完整周期源首末期有行，旧清单兼容", { skip: !HAS_DEMO_DATA }, () =>
+  withCopy(true, async ({ pkg, data, publication }) => {
+    const manifestPath = join(publication, "manifest.json");
+    const original = await readFile(manifestPath, "utf8");
+    const early = JSON.parse(original);
+    early.coverage_starts = { ...early.coverage_starts, employee_snapshot: "2020-01" };
+    await writeFile(manifestPath, JSON.stringify(early));
+    const coverage = await validateKernelPackage(pkg, data);
+    assert.match(
+      issue(coverage, "PUBLICATION_INVALID", "数据源 employee_snapshot")?.message ?? "",
+      /历史覆盖起点.*2020-01/,
+    );
+    early.coverage_starts.employee_snapshot = "2021-12";
+    early.watermarks.leave_events = "2026-10";
+    early.coverage_starts.hire_events = "2022-01";
+    early.coverage_starts.q12_survey = "2027-01";
+    await writeFile(manifestPath, JSON.stringify(early));
+    const invalid = await validateKernelPackage(pkg, data);
+    for (const [source, reason] of [
+      ["leave_events", /水位线.*实际最新/],
+      ["hire_events", /历史覆盖起点.*实际最早/],
+      ["q12_survey", /历史覆盖起点.*晚于水位线/],
+    ] as const)
+      assert.match(
+        issue(invalid, "PUBLICATION_INVALID", `数据源 ${source}`)?.message ?? "",
+        reason,
+      );
+    early.watermarks = JSON.parse(original).watermarks;
+    delete early.coverage_starts;
+    await writeFile(manifestPath, JSON.stringify(early));
+    assert.equal((await validateKernelPackage(pkg, data)).issues.length, 0);
+  }),
+);
+
 test(
   "data validation fails closed on assertion drift, governance, watermark, digest and type tampering",
   { skip: !HAS_DEMO_DATA },
@@ -203,7 +237,7 @@ test(
       const gapped = await validateKernelPackage(pkg, data);
       assert.match(
         issue(gapped, "PUBLICATION_INVALID", "数据源 employee_snapshot")?.message ?? "",
-        /2026-11.*不存在.*2026-12-01/,
+        /2026-11.*2026-12-01/,
       );
       await cp(
         join(

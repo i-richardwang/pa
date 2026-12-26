@@ -29,7 +29,7 @@ export const QUANTITY_LABEL: Record<QuantityKind, string> = {
 
 type ComparisonOptions = Pick<
   QueryComparison,
-  "kind" | "current_label" | "reference_label" | "diffs"
+  "kind" | "current_label" | "reference_label" | "diffs" | "point_pairs"
 >;
 
 const measures = (p: CrystalBoxPayload) =>
@@ -92,7 +92,7 @@ function measurePairs(
   for (const m of left) {
     const other =
       named.get(m.key) ?? (left.length === 1 && right.length === 1 ? right[0] : undefined);
-    if (other && (kind !== "run" || related(m, other))) {
+    if (other && ((kind !== "run" && kind !== "peer") || related(m, other))) {
       pairs.push(pair(m, other));
       named.delete(other.key);
     } else unpaired.push(m.title);
@@ -157,7 +157,10 @@ function differenceLabels(
   add(clockRangeLabel(left.meta.clock_points), clockRangeLabel(right.meta.clock_points));
   add(groups(left), groups(right));
   // Local order alone changes no membership. A ranked slice does.
-  if (left.view_spec.limit !== undefined || right.view_spec.limit !== undefined) {
+  if (
+    !left.view_spec.compare_to &&
+    (left.view_spec.limit !== undefined || right.view_spec.limit !== undefined)
+  ) {
     const range = (card: CrystalBoxPayload) =>
       card.view_spec.limit === undefined
         ? "不限条数"
@@ -235,10 +238,9 @@ export function deltasByRow(payload: CrystalBoxPayload) {
 }
 
 /** The rows of `p` by projected key; `hidden` counts those whose own key is protected. */
-function indexRows(p: CrystalBoxPayload, keys: string[], byIndex: boolean) {
+function indexRows(p: CrystalBoxPayload, keys: string[], points?: Map<string, string>) {
   const index = new Map<string, KernelRow[]>();
   let hidden = 0;
-  const points = byIndex ? new Map(p.meta.clock_points.map((label, i) => [label, i])) : undefined;
   const clocked = p.columns.some((c) => c.role === "clock");
   for (const row of p.rows) {
     if (keys.some((k) => row[k]?.suppressed)) {
@@ -328,9 +330,17 @@ export function comparisonGaps(
 export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
-  options: ComparisonOptions | { kind: "run" | "peer" },
+  options:
+    | ComparisonOptions
+    | { kind: "run" | "peer"; point_pairs?: QueryComparison["point_pairs"] },
 ): AlignedComparison {
-  let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
+  const point_pairs =
+    options.point_pairs ??
+    current.meta.clock_points.map((current_label) => ({
+      current_label,
+      reference_label: current_label,
+    }));
+  const referenceLabels = new Map(point_pairs.map((p) => [p.reference_label, p.current_label]));
   const currentDims = dimensions(current);
   const referenceDims = dimensions(reference);
   const referenceKeys = new Set(referenceDims);
@@ -375,10 +385,15 @@ export function alignComparison(
     note = `两侧数值单位无法对齐，不能直接相减（${describe(unitConflict.m)} 与 ${describe(unitConflict.other)}）`;
   } else if (hasClock(current)) {
     const [points, base] = [current.meta.clock_points, reference.meta.clock_points];
-    alignClockByIndex ||= !points.some((label) => base.includes(label));
-    if (alignClockByIndex && points.length !== base.length) {
+    const currentLabels = new Set(point_pairs.map((p) => p.current_label));
+    if (
+      points.length !== base.length ||
+      point_pairs.length !== points.length ||
+      points.some((label) => !currentLabels.has(label)) ||
+      base.some((label) => !referenceLabels.has(label))
+    ) {
       structurally_incompatible = true;
-      note = `两侧观察期数不同（${points.length} 期 vs ${base.length} 期），无法按次序逐期对齐对比`;
+      note = `两侧观察期数不同（${points.length} 期 vs ${base.length} 期），缺少一一对应的时点配对`;
     }
   }
   if (!note && (!current.rows.length || !reference.rows.length)) {
@@ -422,14 +437,21 @@ export function alignComparison(
   }
   const deltas: ReturnType<typeof compare> = [];
   const gaps: ComparisonGaps = {};
-  if (!note) {
+  const reference_rows: (KernelRow | null)[] = current.rows.map(() => null);
+  const reference_only: KernelRow[] = [];
+  const positions = new Map(current.rows.map((row, i) => [row, i]));
+  const valuesOf = (row: KernelRow): KernelRow =>
+    Object.fromEntries(
+      pairs.flatMap(({ m, other }) => (row[other.key] ? [[m.key, row[other.key]!]] : [])),
+    );
+  if (!structurally_incompatible) {
     let matched = false;
     let sharedKey = false;
     let ambiguous = 0;
     let currentOnly = 0;
     let referenceOnly = 0;
-    const rows = indexRows(current, keys, alignClockByIndex);
-    const refs = indexRows(reference, keys, alignClockByIndex);
+    const rows = indexRows(current, keys);
+    const refs = indexRows(reference, keys, referenceLabels);
     for (const key of new Set([...rows.index.keys(), ...refs.index.keys()])) {
       const [row, ...moreRows] = rows.index.get(key) ?? [];
       const [base, ...moreBases] = refs.index.get(key) ?? [];
@@ -438,8 +460,18 @@ export function alignComparison(
       if (moreRows.length || moreBases.length)
         ambiguous += moreRows.length + moreBases.length + Number(!!row) + Number(!!base);
       else if (!base) currentOnly++;
-      else if (!row) referenceOnly++;
-      else {
+      else if (!row) {
+        referenceOnly++;
+        const label = base.__clock_label?.value;
+        reference_only.push({
+          ...Object.fromEntries(keys.map((key) => [key, base[key]!])),
+          ...(typeof label === "string" && {
+            __clock_label: { value: referenceLabels.get(label)! },
+          }),
+          ...valuesOf(base),
+        });
+      } else {
+        reference_rows[positions.get(row)!] = valuesOf(base);
         matched = true;
         deltas.push(...compare(row, base, Object.fromEntries(keys.map((k) => [k, row[k]!.value]))));
       }
@@ -454,14 +486,14 @@ export function alignComparison(
     if (limited) gaps.unmatched_limited_count = limited;
     if (ambiguous) gaps.ambiguous_key_count = ambiguous;
     if (unpaired_value_count) gaps.unpaired_value_count = unpaired_value_count;
-    if (!matched)
+    if (!matched && !note)
       note =
         keys.length && !sharedKey
           ? "两侧分组键值无交集，无法逐行对齐；可改为不分组，或按两侧共有的维度分组后再对比"
           : "两侧没有可唯一对齐的行，无法逐行对比";
   }
   const overall =
-    !note && current.overall_row && reference.overall_row
+    !structurally_incompatible && current.overall_row && reference.overall_row
       ? compare(current.overall_row, reference.overall_row, {})
       : undefined;
   if (!note && !deltas.length)
@@ -472,6 +504,13 @@ export function alignComparison(
         : "可对齐的数值至少有一侧为空，无法计算差值";
   return {
     ...labels,
+    point_pairs,
+    ...(!structurally_incompatible && {
+      reference_rows,
+      ...(reference_only.length && !capped(current) && { reference_only }),
+      ...((current.view_spec.limit === undefined || current.overall_row) &&
+        reference.overall_row && { reference_overall: valuesOf(reference.overall_row) }),
+    }),
     comparable: !note,
     ...(structurally_incompatible && { structurally_incompatible: true as const }),
     ...(note && { note }),

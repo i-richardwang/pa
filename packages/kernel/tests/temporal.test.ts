@@ -578,34 +578,34 @@ describe("clock shorthand and comparisons", () => {
   });
 
   test("shifts month and day labels in order, clamping leap years and short months", () => {
-    assert.deepEqual(shiftComparisonClock(["2025-01"], "mom"), { kind: "point", at: "2024-12" });
-    assert.deepEqual(shiftComparisonClock(["2024-02-29"], "yoy"), {
+    assert.deepEqual(shiftedClock(["2025-01"], "mom"), { kind: "point", at: "2024-12" });
+    assert.deepEqual(shiftedClock(["2024-02-29"], "yoy"), {
       kind: "point",
       at: "2023-02-28",
     });
-    assert.deepEqual(shiftComparisonClock(["2025-01-31", "2024-03-31", "2025-03"], "mom"), {
+    assert.deepEqual(shiftedClock(["2025-01-31", "2024-03-31", "2025-03"], "mom"), {
       kind: "series",
       points: ["2024-12-31", "2024-02-29", "2025-02"],
     });
-    assert.deepEqual(shiftComparisonClock(["2025-01", "2025-04"], "yoy"), {
+    assert.deepEqual(shiftedClock(["2025-01", "2025-04"], "yoy"), {
       kind: "series",
       points: ["2024-01", "2024-04"],
     });
-    assert.deepEqual(shiftComparisonClock(["2024-Q1", "2024-Q2"], "mom"), {
+    assert.deepEqual(shiftedClock(["2024-Q1", "2024-Q2"], "mom"), {
       kind: "series",
       points: ["2023-Q4", "2024-Q1"],
     });
-    assert.deepEqual(shiftComparisonClock(["2025-Q3", "2025"], "yoy"), {
+    assert.deepEqual(shiftedClock(["2025-Q3", "2025"], "yoy"), {
       kind: "series",
       points: ["2024-Q3", "2024"],
     });
-    assert.deepEqual(resolveClock(shiftComparisonClock(["2025-Q1", "2025"], "yoy"), undefined), [
+    assert.deepEqual(resolveClock(shiftedClock(["2025-Q1", "2025"], "yoy"), undefined), [
       { label: "2024-Q1", date: "2024-03-31" },
       { label: "2024", date: "2024-12-31" },
     ]);
-    assert.throws(() => shiftComparisonClock(["2024"], "mom"), /CLOCK_INVALID.*仅支持同比/);
+    assert.throws(() => shiftedClock(["2024"], "mom"), /CLOCK_INVALID.*仅支持同比/);
     for (const points of [[], ["2024-Q0"], ["2025-01", "2025-02-29"], ["2024-13"]])
-      assert.throws(() => shiftComparisonClock(points, "mom"), invalid);
+      assert.throws(() => shiftedClock(points, "mom"), invalid);
   });
 
   test("two points that shift onto one day have no one-to-one reference", () => {
@@ -615,7 +615,7 @@ describe("clock shorthand and comparisons", () => {
       [["2026-03", "2026-03-30"], "mom", "2026-02-28"],
     ] as const)
       assert.throws(
-        () => shiftComparisonClock(points, kind),
+        () => shiftedClock(points, kind),
         new RegExp(`CLOCK_INVALID.*「${points[0]}」与「${points[1]}」都落到 ${target}`),
       );
   });
@@ -623,19 +623,38 @@ describe("clock shorthand and comparisons", () => {
   test("a weekly series keeps its weekday under both comparisons", () => {
     const spec: ClockSpec = { kind: "range", from: "2026-03-02", to: "2026-03-30", grain: "week" };
     const points = resolveClock(spec, undefined).map((p) => p.label);
-    assert.deepEqual(shiftComparisonClock(points, "mom", spec), {
+    assert.deepEqual(shiftedClock(points, "mom", spec), {
       kind: "series",
       points: ["2026-02-23", "2026-03-02", "2026-03-09", "2026-03-16", "2026-03-23"],
     });
-    const yoy = shiftComparisonClock(points, "yoy", spec);
+    const yoy = shiftedClock(points, "yoy", spec);
+    assert.deepEqual(shiftedClock(points, { shift: { years: -1 } }, spec), yoy);
+    assert.deepEqual(
+      shiftedClock(points, { shift: { months: -1 } }, spec),
+      shiftedClock(points, "mom", spec),
+    );
+    assert.deepEqual(shiftedClock(["2026-11-02"], { shift: { years: -2 } }, spec), {
+      kind: "point",
+      at: "2024-11-04",
+    });
     assert.deepEqual(yoy, {
       kind: "series",
       points: ["2025-03-03", "2025-03-10", "2025-03-17", "2025-03-24", "2025-03-31"],
     });
     // The same days without a weekly clock move by calendar month.
-    assert.deepEqual(shiftComparisonClock(["2026-03-02", "2026-03-09"], "mom"), {
+    assert.deepEqual(shiftedClock(["2026-03-02", "2026-03-09"], "mom"), {
       kind: "series",
       points: ["2026-02-02", "2026-02-09"],
     });
   });
+});
+
+function shiftedClock(...args: Parameters<typeof shiftComparisonClock>) {
+  return shiftComparisonClock(...args).clock;
+}
+test("混合粒度环比保留原始配对", () => {
+  assert.deepEqual(shiftComparisonClock(["2026-02", "2026-Q1"], "mom").point_pairs, [
+    { current_label: "2026-02", reference_label: "2026-01" },
+    { current_label: "2026-Q1", reference_label: "2025-Q4" },
+  ]);
 });

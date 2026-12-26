@@ -17,6 +17,7 @@ export type ReadoutRow = {
   compared?: { reference: string; diff: string; change: string | null; sign: Sign };
   suppressed?: boolean;
   point?: ChartRecordPoint;
+  locate?: ChartRecordPoint;
 };
 export type ReadoutModel = { header: string; rows: ReadoutRow[] };
 
@@ -44,6 +45,7 @@ export function readoutModel(model: ChartModel, index: number): ReadoutModel {
     const delta = item.deltas?.[index];
     const suppressed = item.suppressed?.[index];
     const point = model.records?.points[i]?.[index];
+    const locate = model.records?.locate?.[i]?.[index];
     const text = delta && formatMeasureDelta(delta);
     const current = item.censored?.includes(label);
     const reference = references.has(i);
@@ -67,6 +69,7 @@ export function readoutModel(model: ChartModel, index: number): ReadoutModel {
         },
       }),
       ...(point && !suppressed && { point }),
+      ...(locate && !point && !suppressed && { locate }),
     };
   });
   const header = model.temporal ? periodText(label) : label;

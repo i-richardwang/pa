@@ -38,6 +38,8 @@ export type AuditRequest =
   | {
       kind: "records";
       view: AuditedView;
+      measure?: string;
+      scope?: "cell" | "overall";
       cell_coordinates: Record<string, Scalar>;
       clock_label?: string;
       offset: number;

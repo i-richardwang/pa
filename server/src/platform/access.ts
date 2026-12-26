@@ -3,6 +3,7 @@ import {
   analysisAccessSubsumes,
   type Catalog,
   type CheckedGraph,
+  type DrillLineage,
   clausesWithin,
   type DrilldownSourceAccess,
   type DrilldownViewer,
@@ -236,9 +237,9 @@ export interface EffectiveAccess {
   readableSourceIds(): ReadonlySet<string>;
   drilldownSourceIds(): string[];
   analysisViewer(view?: ViewScope): AnalysisViewer;
-  drilldownViewer(view?: ViewScope): DrilldownViewer;
+  drilldownViewerForClauses(clauses: readonly OrgClause[]): DrilldownViewer;
   canDrilldownSource(sourceId: string): boolean;
-  canDrilldownGraph(checked: CheckedGraph): boolean;
+  canDrilldownLineage(checked: CheckedGraph, lineage: DrillLineage): boolean;
   projectCatalog(): CatalogProjection;
   grantSnapshot(): EffectiveGrantSnapshot;
   subsumesRun(recorded: RecordedRunViewer, catalog?: Catalog, view?: ViewScope): boolean;
@@ -412,23 +413,16 @@ export function compileEffectiveAccess(
         }
       : baseAnalysisViewer;
 
-  const drilldownViewer = (view: ViewScope = WHOLE_GRANT): DrilldownViewer =>
-    view.org_scope?.length
-      ? {
-          mode: "drilldown",
-          viewer_id: principal.userId,
-          org_clauses: orgClauses(orgScope, view.org_scope),
-          sources: drilldownSources,
-        }
-      : baseDrilldownViewer;
+  const drilldownViewerForClauses = (clauses: readonly OrgClause[]): DrilldownViewer => ({
+    ...baseDrilldownViewer,
+    org_clauses: cloneClauses(clauses),
+  });
 
-  const canDrilldownGraph = (checked: CheckedGraph): boolean => {
-    const out = checked.output.type;
-    const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-    if (!lineage) return false;
-    const pre = checked.nodes.find((c) => c.node.id === lineage.pre_node_id);
+  const canDrilldownLineage = (checked: CheckedGraph, lineage: DrillLineage): boolean => {
+    const agg = checked.nodes.find((c) => c.node.id === lineage.agg_node_id);
+    const pre = agg?.node.op === "aggregate" && agg.input_types[0];
     if (!pre) return false;
-    const required = pre.type.sources.filter(
+    const required = pre.sources.filter(
       (id) => own(checked.catalog.sources, id)?.role !== "entity_survival",
     );
     return required.length > 0 && required.every((id) => canDrilldownSource(id));
@@ -473,9 +467,9 @@ export function compileEffectiveAccess(
     readableSourceIds,
     drilldownSourceIds,
     analysisViewer,
-    drilldownViewer,
+    drilldownViewerForClauses,
     canDrilldownSource,
-    canDrilldownGraph,
+    canDrilldownLineage,
     projectCatalog,
     grantSnapshot,
     subsumesRun,

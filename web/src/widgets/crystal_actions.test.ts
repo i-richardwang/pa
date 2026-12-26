@@ -54,7 +54,6 @@ const payload: CrystalBoxPayload = {
     view_filters: [],
     gates: [],
   },
-  can_drilldown: false,
 };
 
 const handoff: CrystalAgentHandoff = {

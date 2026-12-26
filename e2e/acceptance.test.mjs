@@ -405,10 +405,29 @@ async function verifyOfficialOverviews(page) {
     await page.goto(`/studio?view=${id}`);
     await card.locator('[data-stage="table"] thead').waitFor();
     assert.equal(await card.locator("thead th").count(), count, id);
+    assert.equal(
+      (await card.locator("tbody [data-drilldown-cell]").count()) > 0,
+      id !== "q12_engagement_overview",
+      id,
+    );
     assert.equal(await button(card, "口径说明").count(), 0);
   }
 
   await card.getByText(/离职总数包含其他离职/).waitFor();
+  const sheet = page.getByRole("dialog", { name: "构成记录" });
+  const customer = card.locator("tbody tr").filter({ hasText: "客户解决方案事业部" });
+  for (const [name, count] of [
+    ["当月离职人数", 14],
+    ["当月主动离职人数", 9],
+  ]) {
+    const cell = customer.locator(`[data-drilldown-cell][title="查看「${name}」构成记录"]`);
+    assert.equal(await cell.evaluate((el) => getComputedStyle(el).textDecorationStyle), "dotted");
+    await cell.click();
+    await sheet.getByText(`共 ${count} 条`, { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
+  }
+  assert.equal(await customer.locator('[data-drilldown-cell][title*="净增"]').count(), 0);
   const net = columnButton(card, "当月净增人数");
   const order = () => card.locator("tbody td:first-child").allTextContents();
   const before = await order();
@@ -513,7 +532,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   assert.match((await download).suggestedFilename(), /\.csv$/);
 
   // Reading the definition leaves the drill targets in place.
-  const drillable = card.locator('button[title="查看构成记录"]');
+  const drillable = card.locator('button[data-drilldown-cell="true"]');
   await drillable.first().waitFor();
   assert.ok(
     (await drillable.count()) > 0,
@@ -540,6 +559,13 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
 
+  const overall = card.locator("tfoot [data-drilldown-cell]").first();
+  const total = await overall.textContent();
+  await overall.click();
+  await sheet.getByText(/整体/).first().waitFor();
+  await sheet.getByText(`共 ${total} 条`, { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
   await cardAction(page, readyCard(stage), "存为视图");
   const dialog = page.getByRole("dialog", { name: "存为视图" });
   await dialog.getByLabel("名称", { exact: true }).fill(savedTitle);
@@ -620,8 +646,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await trustedCard(stage, "derived").waitFor();
 
-  await derivedCard.locator('section[data-comparison="mom"] > button').click();
-  await derivedCard.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
+  await derivedCard.locator('[data-stage="table"] [data-delta]').first().waitFor();
+  assert.equal(await derivedCard.locator("[data-comparison] table").count(), 0);
   // Compare derived card against its certified baseline and verify real delta rows render.
   await button(derivedCard, "对比官方指标").click();
   const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
@@ -637,7 +663,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(clockMenu, "最新一期").click();
   await controlPill(stage, /^观察时点\s*最新/).waitFor();
   await controlPill(stage, /^对比\s*环比$/).waitFor();
-  await readyCard(stage).locator('section[data-comparison="mom"]').waitFor();
+  await readyCard(stage).locator('section[data-comparison="mom"]').waitFor({ state: "attached" });
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
 
   // The conversation still presents the card it showed: an edit is another card, listed beside it.
@@ -933,16 +959,16 @@ async function verifyProposalAndBriefBoard(page, session) {
   await readyCard(stage).getByRole("heading", { name: proposedViewTitle, exact: true }).waitFor();
   await button(page, "返回对话").click();
 
-  // The whole conversation becomes a board: prose stays text and cards become live views. A
-  // comparison cannot replay as one, so it is told in words.
+  // Business comparisons replay with the board.
   await sessionAction(page, "存为看板");
   const dialog = page.getByRole("dialog", { name: "存为看板" });
   await dialog.getByLabel("名称", { exact: true }).fill(briefBoardTitle);
   const comparison = dialog
     .locator('[data-piece="card"]')
-    .filter({ hasText: "保留为文字摘要" })
+    .filter({ hasText: derivedCardTitle })
     .first();
   await comparison.waitFor();
+  assert.equal(await comparison.getByText("保留为文字摘要").count(), 0);
   assert.ok(await comparison.getByRole("checkbox").isChecked());
   await assertNoNativeControls(dialog, "Save as board dialog");
   const pieces = await dialog.locator("[data-piece]").count();
@@ -978,7 +1004,7 @@ async function verifyAttribution(page, mockLlm) {
   await page.goto(`/studio?metrics=active_headcount,${turnoverRate}`);
   await readyCard(stage).getByRole("heading").first().waitFor();
   await button(await addControl(page, stage, "对比", "选择对比方式"), "同比").click();
-  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
   await button(readyCard(stage), "归因拆解").click();
 
   // Headcount sums up; its groups' changes are therefore the change itself.
@@ -1039,7 +1065,7 @@ async function verifyAttribution(page, mockLlm) {
 
   await button(exhibit, "打开原卡片").click();
   await page.waitForURL((url) => url.searchParams.get("run")?.startsWith("attr_") === false);
-  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
 }
 
 async function verifyGlobalCopilot(page, mockLlm, dashboard) {
@@ -1048,6 +1074,7 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   const drawer = page.getByRole("complementary", { name: "AI 助手" });
   const composer = drawer.getByLabel("向 AI 助手提问");
   const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+  await button(page, "AI 助手").waitFor();
   assert.equal(await drawer.count(), 0);
   await page.keyboard.press("ControlOrMeta+j");
   await composer.waitFor();
@@ -1362,8 +1389,24 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(await pick(/^分组/, "选择分组维度"), "事业部（一级组织）").click();
   await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
 
-  // An organization named on a chart's axis is a way down, just as its name in a table row is.
-  await button(await add("对比", "选择对比方式"), "同比").click();
+  await button(await add("对比", "选择对比方式"), "两年前同期").click();
+  await controlPill(stage, /^对比\s*2 年前同期$/).waitFor();
+  const fixed = await pick(/^对比/, "选择对比方式");
+  await button(fixed, "指定对照时间…").click();
+  assert.equal(await fixed.getByLabel("偏移期数").inputValue(), "2");
+  await button(fixed, "固定时点").click();
+  await fixed.getByLabel("对照时点").fill("2024-11");
+  await button(fixed, "应用对照时间").click();
+  await controlPill(stage, /^对比.*2024年11月/).waitFor();
+  const revisit = await pick(/^对比/, "选择对比方式");
+  await button(revisit, "指定对照时间…").click();
+  assert.equal(await revisit.getByLabel("对照时点").inputValue(), "2024-11");
+  await revisit.getByLabel("对照时点").fill("2023-01");
+  await button(revisit, "返回").click();
+  await button(revisit, "指定对照时间…").click();
+  assert.equal(await revisit.getByLabel("对照时点").inputValue(), "2024-11");
+  await button(revisit, "返回").click();
+  await button(revisit, "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await button(readyCard(stage).getByRole("group", { name: "视图切换" }), "图表").click();
   await readyCard(stage)
@@ -1383,7 +1426,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   assert.equal(await page.getByRole("main").count(), 1);
   await button(await add("对比", "选择对比方式"), "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
-  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor({ state: "attached" });
   // Over several clocks a row limit would cut through the groups, so only an order is offered.
   const sorting = await add("排序", "排序");
   assert.equal(await sorting.getByLabel("前 N 项（留空看全部）").count(), 0);
@@ -1396,7 +1439,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await controlPill(stage, /^排序.*在职人数降序$/).waitFor();
   // Sorting was another edit of the same view: the year-over-year comparison is still on the card.
   await controlPill(stage, /^对比\s*同比$/).waitFor();
-  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor({ state: "attached" });
   await page.waitForURL((url) => url.searchParams.has("run"));
   await button(page, "后退").click();
   await withoutControl(page, stage, /^排序/);
@@ -1592,6 +1635,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const filters = page.getByRole("group", { name: "筛选" });
   await button(filters, "同比").click();
   await page.waitForURL((url) => url.searchParams.get("compare") === "yoy");
+  await filters.getByText("已有对照的视图保留原对照").waitFor();
   await readyCard(tile).waitFor();
   await boardAction(page, "演示");
   await button(page, "退出演示 · Esc").waitFor();
@@ -2042,7 +2086,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
     "Restricted user must only see their authorized organization",
   );
   assert.equal(
-    await scopedCard.locator('button[title="查看构成记录"]').count(),
+    await scopedCard.locator('button[data-drilldown-cell="true"]').count(),
     0,
     "Without source drilldown grant, cells must not expose drilldown entry",
   );
@@ -2053,7 +2097,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const deptCard = readyCard(scopedStage);
   await deptCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await ensureTable(deptCard);
-  assert.equal(await deptCard.locator('button[title="查看构成记录"]').count(), 0);
+  assert.equal(await deptCard.locator('button[data-drilldown-cell="true"]').count(), 0);
   const pureAggregateRunUrl = scopedUser.url();
 
   // 4. Enable controlled drilldown + employee_name on the pack -> user can now drill down with PII column.
@@ -2073,7 +2117,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const drillReadyCard = readyCard(scopedStage);
   await drillReadyCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await ensureTable(drillReadyCard);
-  const drillBtn = drillReadyCard.locator('button[title="查看构成记录"]').first();
+  const drillBtn = drillReadyCard.locator('button[data-drilldown-cell="true"]').first();
   await drillBtn.waitFor();
   await drillBtn.click();
   const drillSheet = scopedUser.getByRole("dialog", { name: "构成记录" });
@@ -2098,7 +2142,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await reopenedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await ensureTable(reopenedCard);
   assert.equal(
-    await reopenedCard.locator('button[title="查看构成记录"]').count(),
+    await reopenedCard.locator('button[data-drilldown-cell="true"]').count(),
     0,
     "After revoking drilldown, existing pure-aggregate card stays readable without drilldown entry",
   );
@@ -2529,7 +2573,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   // Calling removed inspect_records must be rejected.
   const inspectAttempt = await mcpCall("tools/call", {
     name: "inspect_records",
-    arguments: { run_id: runId, cell_coordinates: {} },
+    arguments: { run_id: runId, measure: "headcount", row: 0 },
   });
   assert.ok(
     inspectAttempt.error || inspectAttempt.result?.isError === true,
@@ -2842,18 +2886,23 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.ok(appInfo.name && appInfo.version, JSON.stringify(appInfo));
   assert.deepEqual(appCapabilities.availableDisplayModes, ["inline", "fullscreen"]);
   await widget.locator('article[aria-busy="false"][data-trust="certified"]').waitFor();
-  await widget.locator('section[data-comparison="mom"] > button').click();
-  await widget.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
   const views = widget.getByRole("group", { name: "视图切换" });
   await button(views, "表格").click();
   await widget.locator("tbody tr").first().waitFor();
+  await widget.locator('[data-stage="table"] [data-delta]').first().waitFor();
+  await button(widget.locator("thead"), "差值").first().click();
+  await widget.locator('thead th[aria-sort="descending"]').first().waitFor();
+  assert.equal(await widget.locator("[data-comparison] table").count(), 0);
   assert.equal(
-    await widget.locator('button[title="查看构成记录"]').count(),
+    await widget.locator('button[data-drilldown-cell="true"]').count(),
     0,
     "MCP widget must never render real-name drilldown buttons",
   );
   // The card says where record detail lives instead of offering it.
-  assert.equal(shown.result._meta.payload.can_drilldown, true);
+  assert.equal(
+    shown.result._meta.payload.columns.some((c) => c.drilldown),
+    true,
+  );
   assert.equal(
     await widget.locator("[data-drill-hint]").innerText(),
     "实名明细需在 PA Web 控制台查看",
@@ -3044,8 +3093,15 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.equal(reruns.at(-1).args.limit, 3);
   assert.equal(reruns.at(-1).meta.payload.rows.length, 3);
   await button(await add("对比", "选择对比方式"), "同比").click();
-  await widget.locator('section[data-comparison="yoy"]').waitFor();
+  await widget.locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
   assert.equal(reruns.at(-1).args.compare_to, "yoy");
+  await widget.locator('[data-stage="table"] [data-delta]').first().waitFor();
+  const deltaOrder = await pick(/^排序.*前 3 项$/, "排序与前 N 项");
+  await button(deltaOrder, "差值").click();
+  await button(deltaOrder, "应用排序").click();
+  await controlPill(widget, /^排序.*差值.*前 3 项$/).waitFor();
+  assert.equal(reruns.at(-1).args.sort[0].value, "delta");
+  await button(views, "图表").click();
   await button(widget, "显示差值").click();
   await button(widget, "分组对比").waitFor();
   await button(await pick(/^排序.*前 3 项$/, "排序与前 N 项"), "清除排序与限制").click();

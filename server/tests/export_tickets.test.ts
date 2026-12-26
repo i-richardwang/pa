@@ -193,6 +193,7 @@ test(
       assert.ok(read.overall_row);
       const made = await run("create_export", { run_id: read.run_id });
       assert.deepEqual(made.overall_row, read.overall_row);
+      assert.equal(made.row_count, read.total_rows);
       const { overall_delta } = read.comparison as { overall_delta: unknown[] };
       assert.equal(overall_delta.length, 1);
       assert.deepEqual(made.comparison, read.comparison);

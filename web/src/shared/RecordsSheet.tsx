@@ -1,4 +1,9 @@
-import type { CrystalBoxPayload, Scalar } from "@pa/kernel/protocol";
+import {
+  formatMeasureValue,
+  periodText,
+  type CrystalBoxPayload,
+  type Scalar,
+} from "@pa/kernel/protocol";
 import type { DrilldownPage } from "@pa/server/console-protocol";
 import { type CrystalDrillCell, LoadingMark } from "@pa/result-view";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
@@ -39,12 +44,11 @@ function display(value: Scalar | undefined): string {
 }
 
 function drillContextLabel({ payload, cell }: DrillTarget): string {
-  const parts = Object.entries(cell.coordinates).map(([key, value]) => {
-    const title = payload.columns.find((c) => c.key === key)?.title ?? key;
-    return `${title} ${value === null ? "未分类" : String(value)}`;
-  });
-  if (cell.clockLabel) parts.unshift(cell.clockLabel);
-  return [payload.title, ...parts].join(" · ");
+  const column = payload.columns.find((c) => c.key === cell.measure);
+  const row = cell.row === "overall" ? payload.overall_row : payload.rows[cell.row];
+  return column
+    ? `${column.title} · ${formatMeasureValue(row?.[cell.measure]?.value ?? null, column)}`
+    : payload.title;
 }
 
 /**
@@ -61,7 +65,7 @@ export function RecordsSheet({
   fetchRecords?: DrilldownFetcher;
 }): ReactElement {
   const identity = target
-    ? JSON.stringify([target.payload.run_id, target.cell.coordinates, target.cell.clockLabel])
+    ? JSON.stringify([target.payload.run_id, target.cell.measure, target.cell.row])
     : "";
   return (
     <Sheet onOpenChange={(open) => !open && onClose()} open={target != null}>
@@ -102,9 +106,7 @@ function RecordsBody({
   const seqRef = useRef(0);
 
   const runId = target.payload.run_id;
-  const clockLabel = target.cell.clockLabel;
-  const coordinatesKey = JSON.stringify(target.cell.coordinates);
-
+  const { row, measure } = target.cell;
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt 只用于重新请求同一页
   useEffect(() => {
     const seq = ++seqRef.current;
@@ -114,8 +116,8 @@ function RecordsBody({
     void fetchRecords(
       {
         run_id: runId,
-        cell_coordinates: JSON.parse(coordinatesKey) as Record<string, Scalar>,
-        ...(clockLabel && { clock_label: clockLabel }),
+        row,
+        measure,
         offset,
         ...(sort && { sort_by: sort.key, sort_dir: sort.dir }),
         ...(term && { search: term }),
@@ -138,15 +140,7 @@ function RecordsBody({
       seqRef.current += 1;
       controller.abort();
     };
-  }, [runId, coordinatesKey, clockLabel, offset, fetchRecords, sort, term, attempt]);
-
-  // Clear local PII state immediately when the inspected cell changes or the sheet unmounts.
-  useEffect(() => {
-    if (runId || coordinatesKey || clockLabel) {
-      setPage(null);
-    }
-    return () => setPage(null);
-  }, [runId, coordinatesKey, clockLabel]);
+  }, [runId, measure, row, offset, fetchRecords, sort, term, attempt]);
 
   // Another page starts from its first row; the columns the reader scrolled to stay in view.
   const scroller = useRef<HTMLDivElement>(null);
@@ -157,6 +151,27 @@ function RecordsBody({
 
   return (
     <>
+      {page && (
+        <div className="shrink-0 space-y-0.5 px-6 pb-2 text-secondary text-xs">
+          <p className="text-primary">
+            {[
+              page.clock_label
+                ? periodText(page.clock_label)
+                : target.payload.meta?.clock_points.length === 1
+                  ? periodText(target.payload.meta.clock_points[0]!)
+                  : undefined,
+              page.scope === "overall" || !page.coordinates.length ? "整体" : undefined,
+              ...page.coordinates.map(
+                (c) => `${c.title} ${c.value === null ? "未分类" : display(c.value)}`,
+              ),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          {page.kind === "denominator" && <Hint>分母队列构成记录</Hint>}
+          {!page.unique_entity && <Hint>参与计算的原始记录（同一主体可能对应多条记录）</Hint>}
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 pt-1" data-slot="sheet-panel">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <Hint>实名明细，AI 不可见；每次查阅都会记入审计日志。</Hint>
@@ -198,8 +213,8 @@ function RecordsBody({
           />
         )}
       </div>
-      {page && page.rows.length > 0 && !fetchError ? (
-        <RecordsFooter onOffset={setOffset} page={page} />
+      {page && !fetchError ? (
+        <RecordsFooter searched={!!term} onOffset={setOffset} page={page} />
       ) : null}
     </>
   );
@@ -283,10 +298,12 @@ function RecordsTable({
  * that went away or was disabled meanwhile would drop the keyboard's place.
  */
 function RecordsFooter({
+  searched,
   page,
   onOffset,
 }: {
   page: DrilldownPage;
+  searched: boolean;
   onOffset: (offset: number) => void;
 }): ReactElement {
   const pages = Math.max(Math.ceil(page.total_matched / page.limit), 1);
@@ -305,7 +322,8 @@ function RecordsFooter({
   return (
     <footer className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-trans-10 border-t-0.5 px-6 py-2 text-secondary text-xs tabular-nums">
       <span title={page.publication_version}>
-        共 {page.total_matched.toLocaleString("zh-CN")} 条
+        {searched && `匹配 ${page.total_matched.toLocaleString("zh-CN")} / `}共{" "}
+        {page.total_records.toLocaleString("zh-CN")} 条
       </span>
       {pages > 1 ? (
         <div className="-mr-2 flex items-center gap-1">

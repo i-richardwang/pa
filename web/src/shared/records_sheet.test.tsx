@@ -92,6 +92,7 @@ function installHappyDom() {
 const samplePayload = {
   run_id: "run_drill_1",
   title: "在职人数（按组织）",
+  rows: [{ active_headcount: { value: 75 } }],
   columns: [
     {
       key: "organization_name",
@@ -114,6 +115,14 @@ const pageOne: DrilldownPage = {
   run_id: "run_drill_1",
   title: "在职人数（按组织）",
   total_matched: 75,
+  total_records: 75,
+  measure: "active_headcount",
+  measure_title: "在职人数",
+  kind: "records",
+  unique_entity: true,
+  scope: "cell",
+  coordinates: [{ key: "organization_name", title: "组织", value: "研发中心" }],
+  clock_label: "2026-11",
   offset: 0,
   limit: 50,
   has_more: true,
@@ -180,7 +189,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
 
     const target = {
       payload: samplePayload,
-      cell: { coordinates: { organization_name: "研发中心" }, clockLabel: "2026-11" },
+      cell: { measure: "active_headcount", row: 0 },
     };
 
     const view = rtl.render(
@@ -243,7 +252,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
         onClose={() => undefined}
         target={{
           payload: samplePayload,
-          cell: { coordinates: { organization_name: "研发中心" } },
+          cell: { measure: "active_headcount", row: 0 },
         }}
       />,
     );
@@ -259,6 +268,33 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     expect((view.getByLabelText("跳至页码") as HTMLInputElement).value).toBe("2");
   });
 
+  test("同行切换指标立即清空实名行，分母和多期记录单独说明", async () => {
+    let finish: (page: DrilldownPage) => void = () => {};
+    const fetchRecords: typeof studioQueries.fetchDrilldownRecords = async ({ measure }) =>
+      measure === "active_headcount"
+        ? pageOne
+        : new Promise((resolve) => {
+            finish = resolve;
+          });
+    const sheet = (measure: string) => (
+      <RecordsSheet
+        target={{ payload: samplePayload, cell: { measure, row: 0 } }}
+        fetchRecords={fetchRecords}
+        onClose={() => {}}
+      />
+    );
+    const view = rtl.render(sheet("active_headcount"));
+    await view.findByText("张明");
+    view.rerender(sheet("retention"));
+    expect(view.queryByText("张明")).toBeNull();
+    await rtl.act(async () =>
+      finish({ ...pageTwo, measure: "retention", kind: "denominator", unique_entity: false }),
+    );
+    await view.findByText("李华");
+    expect(view.getByText("分母队列构成记录")).toBeTruthy();
+    expect(view.getByText(/参与计算的原始记录/)).toBeTruthy();
+  });
+
   test("读取失败可以重试同一页；没有权限时重试无用，只说明原因", async () => {
     const answers = [
       () => Promise.reject(new TypeError("Failed to fetch")),
@@ -268,7 +304,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     const asked: studioQueries.InspectRecordsInput[] = [];
     const target = {
       payload: samplePayload,
-      cell: { coordinates: { organization_name: "研发中心" } },
+      cell: { measure: "active_headcount", row: 0 },
     };
     const view = rtl.render(
       <RecordsSheet

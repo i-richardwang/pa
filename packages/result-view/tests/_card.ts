@@ -107,6 +107,7 @@ export const base: CrystalBoxPayload = {
       title: "在职人数",
       scalar: "number",
       role: "measure",
+      drilldown: { kind: "records", dimensions: ["org_name"] },
       quantity: "stock",
       suppressible: true,
     },
@@ -115,6 +116,7 @@ export const base: CrystalBoxPayload = {
       title: "离职率",
       scalar: "number",
       role: "measure",
+      drilldown: { kind: "records", dimensions: ["org_name"] },
       quantity: "rate",
       suppressible: true,
     },
@@ -162,7 +164,6 @@ export const base: CrystalBoxPayload = {
       },
     ],
   },
-  can_drilldown: true,
 };
 
 /** The same card, each of its columns called as `extra` has it. */

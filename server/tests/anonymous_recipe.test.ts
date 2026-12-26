@@ -553,7 +553,7 @@ test("saving a view or board tile with local metrics keeps local_units on the vi
 
     // Board tiles with local metrics also keep personal metrics directory clean.
     const boards = new KernelBoardService({ kernel: service, db });
-    const second = card(await askInline(service, byLevel));
+    const second = card(await askInline(service, byLevel, { clock: "latest", compare_to: "mom" }));
     const created = await manageBoard(service, admin, boards, {
       action: "create",
       title: "临时分析",
@@ -572,6 +572,8 @@ test("saving a view or board tile with local metrics keeps local_units on the vi
       assert.ok(run.payload, JSON.stringify(run));
       assert.equal(singleCall(run.payload).unit_id, singleCall(source).unit_id);
       assert.equal(run.payload.title, source.title);
+      assert.equal(run.payload.view_spec.compare_to, source.view_spec.compare_to);
+      assert.deepEqual(run.payload.comparison?.deltas, source.comparison?.deltas);
     }
     const shared = await boards.runTile(analystA, {
       board_id: board.id,
@@ -1590,3 +1592,88 @@ test("extraction checks persisted bindings, scope, role and bans inside the writ
     authDb.close();
   }
 });
+
+test("local metrics survive business ranking, presentation handles, snapshot replay and cell inspection", () =>
+  withKernel(async ({ service, db }) => {
+    const query = (input: object) => service.queries.runAlgebraicQuery(admin, input).then(card);
+    const compare_to = { clock: { kind: "point", at: "2026-09" } };
+    const ranked = await query({
+      metrics: [{ inline: byLevel }, { aggregate: p5Aggregate }],
+      group_by: ["org_name"],
+      clock,
+      compare_to,
+      sort: [{ column: "p5_count", value: "delta", direction: "desc" }],
+      limit: 1,
+    });
+    assert.equal(ranked.rows.length, 1);
+    assert.equal(ranked.comparison?.deltas.length, 2);
+    const shown = await query({ from: ranked.run_id, presentation: { default_view: "table" } });
+    const saved = await service.views.saveViewByIntent(admin, {
+      run_id: shown.run_id,
+      intent: "snapshot",
+    });
+    assert.equal(service.views.findArtifact(admin, saved.id)?.local_units?.length, 2);
+    const replay = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
+    for (const current of [await query({ from: shown.run_id }), replay]) {
+      assert.deepEqual(current.rows, ranked.rows);
+      assert.deepEqual(current.view_spec.compare_to, compare_to);
+      assert.deepEqual(current.comparison?.deltas, ranked.comparison?.deltas);
+      for (const measure of ["headcount", "p5_count"]) {
+        assert.ok(current.columns.find((c) => c.key === measure)?.drilldown);
+        const page = await service.drilldown.inspectRecords(admin, {
+          run_id: current.run_id,
+          measure,
+          row: 0,
+        });
+        assert.equal(page.total_records, current.rows[0]![measure]!.value);
+      }
+    }
+    for (const from of [saved.id, shown.run_id]) {
+      const edited = await query({ from, clock: "2026-11" });
+      assert.deepEqual(edited.view_spec.compare_to, compare_to);
+      const cleared = await query({ from, compare_to: null });
+      assert.equal(cleared.comparison, undefined);
+      assert.equal(cleared.view_spec.sort, undefined);
+      assert.equal(cleared.view_spec.limit, undefined);
+      assert.equal(cleared.rows.length, 2);
+      const limited = await service.queries.runAlgebraicQuery(admin, {
+        from,
+        compare_to: null,
+        limit: 1,
+      });
+      assert.ok(!limited.ok);
+      assert.equal(limited.diagnostics[0]?.disposition, "ask_user");
+    }
+    assert.deepEqual(units(db), []);
+  }));
+
+test("a peer with its own local formula replays on edit without adding that formula to the current view", () =>
+  withKernel(async ({ service, db }) => {
+    const query = (input: object) => service.queries.runAlgebraicQuery(admin, input).then(card);
+    const peer = { metrics: [{ aggregate: p5Aggregate, as: "headcount" }] };
+    const original = await query({ metrics: [{ inline: byLevel }], clock, compare_to: peer });
+    const edited = card(
+      await service.queries.rerunCard(admin, { run_id: original.run_id, clock: "2026-11" }),
+    );
+    for (const current of [original, await query({ from: original.run_id }), edited]) {
+      assert.equal(current.comparison?.kind, "peer");
+      assert.deepEqual(current.comparison?.slice, peer);
+      assert.equal(current.view_spec.compare_to, undefined);
+      const { run } = await service.cards.open(admin, current.run_id);
+      const ref = await service.cards.open(admin, run.comparison!.reference_run_id);
+      assert.deepEqual(
+        run.local_units?.map((u) => u.title),
+        [byLevel.title],
+      );
+      assert.deepEqual(
+        ref.run.local_units?.map((u) => u.title),
+        [p5Aggregate.title],
+      );
+      assert.deepEqual(ref.run.clock, current.clock);
+    }
+    const cleared = await query({ from: edited.run_id, compare_to: null });
+    assert.equal(cleared.comparison, undefined);
+    const saved = await service.views.saveViewByIntent(admin, { run_id: original.run_id });
+    assert.equal(saved.view_spec.compare_to, undefined);
+    assert.deepEqual(units(db), []);
+  }));

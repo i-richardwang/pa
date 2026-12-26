@@ -627,15 +627,18 @@ async function writeParquet(dir: string, marks?: Record<string, string>): Promis
   const conn = await instance.connect();
   try {
     for (const [name, table] of Object.entries(TABLES)) {
+      const mark = marks?.[name];
       const rows =
-        marks?.[name] === "2026-12" && ["staff", "survival"].includes(name)
+        mark === "2026-12" && ["staff", "survival"].includes(name)
           ? [
               ...table.rows,
               ...table.rows
                 .filter((r) => r[0] === "2026-11-01")
                 .map((r) => ["2026-12-01", ...r.slice(1)]),
             ]
-          : table.rows;
+          : mark && name === "leavers"
+            ? table.rows.filter((r) => String(r[0]) <= mark)
+            : table.rows;
       const columns = table.columns.split(", ");
       const projection = columns
         .map((c) => (DATE_COLUMNS.has(c) ? `CAST(${c} AS DATE) AS ${c}` : c))

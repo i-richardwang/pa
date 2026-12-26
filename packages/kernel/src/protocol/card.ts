@@ -63,9 +63,14 @@ export interface CrystalBoxPayload {
   /** Each derived metric shown against its official parent. */
   diffs?: MetricChange[];
   comparison?: QueryComparison;
-  can_drilldown: boolean;
-  /** Output columns that key a drilldown cell, in the order `drilldown.ts` expects them. */
-  drilldown_dimensions?: string[];
+}
+
+export function hasDrilldown(payload: CrystalBoxPayload) {
+  return payload.columns.some((c) => c.role === "measure" && c.drilldown);
+}
+
+export function columnDrilldown(payload: CrystalBoxPayload, key: string) {
+  return payload.columns.find((c) => c.role === "measure" && c.key === key)?.drilldown;
 }
 
 /** A derived run re-run against its certified parent under the same clock and shared params. */
@@ -173,7 +178,7 @@ export function agentScope(
   >,
 ) {
   const { view_spec, clock, department_labels } = payload;
-  const { description, filters, org_scope, sort, limit } = view_spec;
+  const { description, filters, org_scope, sort, limit, compare_to } = view_spec;
   const degenerate_terms = degenerateMeasures(payload);
   const required = regroupable(payload) ? requiredGroupBy(payload) : [];
   return {
@@ -184,6 +189,7 @@ export function agentScope(
     ...(description && { description }),
     ...(filters?.length ? { filters } : {}),
     ...(org_scope && { org_scope }),
+    ...(compare_to && { compare_to }),
     ...(department_labels && { department_labels }),
     ...(sort?.length ? { sort } : {}),
     ...(limit !== undefined && { limit }),
@@ -237,6 +243,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     metrics,
     group_by,
     clock,
+    compare_to,
     org_scope,
     department_labels,
     description,
@@ -256,6 +263,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     }),
     `- 分组 group_by：${JSON.stringify(group_by)}`,
     `- 观察时钟：${JSON.stringify(clock)}`,
+    ...(compare_to ? [`- 业务对照 compare_to ${JSON.stringify(compare_to)}`] : []),
     ...(org_scope ? [`- 组织范围 org_scope：${JSON.stringify(org_scope)}`] : []),
     ...(department_labels && Object.keys(department_labels).length
       ? [`- 部门名称：${JSON.stringify(department_labels)}`]
@@ -287,7 +295,15 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z
     value_unit: ValueUnitSchema.optional(),
     ordered_values: z.array(z.string().min(1)).min(1).optional(),
     suppressible: z.boolean(),
+    drilldown: z
+      .strictObject({
+        kind: z.enum(["records", "denominator"]),
+        dimensions: z.array(z.string()),
+        overall: z.boolean().optional(),
+      })
+      .optional(),
   })
+  .refine((c) => !c.drilldown || c.role === "measure")
   .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 只能用于数值列");
 
 const KernelRowSchema: z.ZodType<KernelRow> = z.record(
@@ -332,6 +348,13 @@ export const QueryComparisonSchema = z.strictObject({
   /** Left out when the reference could not run; `note` says why. */
   reference_run_id: z.string().min(1).optional(),
   reference_clock: ClockSpecSchema.optional(),
+  point_pairs: z
+    .array(z.strictObject({ current_label: z.string(), reference_label: z.string() }))
+    .optional(),
+  /** Only admitted, paired values, indexed by current row. Unmatched groups retain their keys. */
+  reference_rows: z.array(KernelRowSchema.nullable()).optional(),
+  reference_only: z.array(KernelRowSchema).optional(),
+  reference_overall: KernelRowSchema.optional(),
   reference_row_count: z.number().int().nonnegative(),
   /** Each side names its own columns, even when no row can contribute a difference. */
   measure_pairs: z.array(
@@ -422,8 +445,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   run_facts: RunFactsSchema,
   diffs: z.array(MetricChangeSchema).optional(),
   comparison: QueryComparisonSchema.optional(),
-  can_drilldown: z.boolean(),
-  drilldown_dimensions: z.array(z.string()).optional(),
 });
 
 export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictObject({

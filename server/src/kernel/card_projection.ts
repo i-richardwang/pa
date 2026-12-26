@@ -1,9 +1,17 @@
 import {
   analysisControls,
+  compareTableValues,
+  ordersComparison,
+  deltasByRow,
+  type KernelRow,
+  type OrderSpec,
+  type Scalar,
   alignComparison,
   clockRangeLabel,
   projectRunFacts,
   sameValueUnit,
+  shiftComparisonClock,
+  resolveClock,
 } from "@pa/kernel";
 import type {
   AlignedComparison,
@@ -16,6 +24,7 @@ import { admitMetric, visibleSources } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelRunRecord, StoredComparison } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
+import { checkOverall } from "./overall.ts";
 import { prepareView } from "./views.ts";
 
 /** A run its reader may still see, and what admitting it established. */
@@ -43,19 +52,20 @@ export function composedRun(
   return prepareView(ctx, view_spec, clock);
 }
 
+type Projection = Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded };
+
+export function projectCard(input: Projection): CrystalBoxPayload {
+  return projectRun(input).payload;
+}
+
 /**
  * The card of a run: the values it computed, and what they mean as `ctx` tells it now. A run stores
  * values alone, so this is the only place that names a metric, its parent or how they differ, and
  * it names nothing the caller may not read at this moment.
  */
-export function projectCard({
-  run,
-  ctx,
-  checked,
-  composed,
-}: Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded }): CrystalBoxPayload {
+export function projectRun({ run, ctx, checked, composed }: Projection) {
   const { values, clock, publication_version } = run;
-  const { drillable_dimensions, ...restValues } = values;
+
   const { view_spec, parts, primary_measure, reading, diffs, trust_badge } = composed;
   for (const { unit } of parts) admitMetric(ctx, unit);
   // Persisted values may carry execution parameter names and labels from a different projection.
@@ -64,9 +74,13 @@ export function projectCard({
   const { description, org_scope } = view_spec;
   const selected = new Set(org_scope?.flatMap((clause) => clause.department_ids ?? []));
   const department_labels = selected.size ? ctx.departmentLabels(selected) : undefined;
-  const can_drilldown =
-    !ctx.historical && ctx.canDrilldownGraph(checked) && drillable_dimensions !== undefined;
-  return {
+  const live = !ctx.historical && publication_version === ctx.pkg.manifest.vintage;
+  const overall = live ? checkOverall(ctx, composed, checked, values) : undefined;
+  const source = (graph: CheckedGraph | undefined, key: string) => {
+    const lineage = graph?.output.type.columns[key]?.drill_source;
+    return graph && lineage && ctx.canDrilldownLineage(graph, lineage) ? lineage : undefined;
+  };
+  const payload: CrystalBoxPayload = {
     run_id: run.id,
     trust_badge,
     view_spec,
@@ -76,9 +90,7 @@ export function projectCard({
     ...(description && { description }),
     clock,
     publication_version,
-    ...restValues,
-    can_drilldown,
-    ...(can_drilldown && { drilldown_dimensions: drillable_dimensions }),
+    ...values,
     controls: analysisControls(
       parts.map((p) => p.checked),
       visibleSources(ctx),
@@ -88,8 +100,10 @@ export function projectCard({
     columns: values.columns.map((column) => {
       const measure = column.role === "measure" && measures.get(column.key);
       if (!measure) return column;
-      // Unlabelled historical values acquire the admitted definition's base unit. Never
-      // reinterpret an explicit base unit, or apply a new display scale to an unknown one.
+      const lineage = live && source(checked, column.key);
+      const cell = values.overall_row?.[column.key];
+      const canOverall = cell?.value != null && !cell.suppressed && source(overall, column.key);
+      // Never reinterpret an explicit base unit or apply a new scale to an unknown one.
       const unit = measure.value_unit;
       const compatible = column.value_unit
         ? sameValueUnit(unit, column.value_unit)
@@ -97,6 +111,13 @@ export function projectCard({
       return {
         ...column,
         title: measure.title,
+        ...(lineage && {
+          drilldown: {
+            kind: lineage.kind,
+            dimensions: lineage.group_bindings.map((b) => b.output_key),
+            ...(canOverall && { overall: true }),
+          },
+        }),
         ...(unit && compatible && { value_unit: unit }),
       };
     }),
@@ -104,6 +125,20 @@ export function projectCard({
     reading,
     ...(diffs?.length && { diffs }),
   };
+  return { payload, overallChecked: overall };
+}
+
+/** Series are paired in declaration order, before the executor orders rows by date. */
+function declaredPoints({ clock, meta }: CrystalBoxPayload) {
+  if (clock.kind === "series") return clock.points;
+  if (clock.kind === "range") return resolveClock(clock, undefined).map((p) => p.label);
+  return meta.clock_points;
+}
+function declaredPairs(current: CrystalBoxPayload, reference: CrystalBoxPayload) {
+  const labels = declaredPoints(reference);
+  return declaredPoints(current).flatMap((current_label, i) =>
+    labels[i] ? [{ current_label, reference_label: labels[i]! }] : [],
+  );
 }
 
 /** The two cards have each passed admission, including when a comparison is reopened. */
@@ -112,9 +147,10 @@ export function compareRuns(
   reference: CrystalBoxPayload,
   kind: "peer" | "run",
   slice?: QueryComparison["slice"],
+  point_pairs = declaredPairs(current, reference),
 ): AlignedComparison {
   return {
-    ...alignComparison(current, reference, { kind }),
+    ...alignComparison(current, reference, { kind, point_pairs }),
     ...(slice && { slice }),
   };
 }
@@ -125,6 +161,7 @@ export function compareView(
   reference: CrystalBoxPayload,
   kind: Exclude<QueryComparison["kind"], "peer" | "run">,
   changes?: QueryComparison["diffs"],
+  point_pairs?: QueryComparison["point_pairs"],
 ): AlignedComparison {
   const diffs = kind === "baseline" ? current.diffs : changes;
   const [current_label, reference_label] =
@@ -140,20 +177,120 @@ export function compareView(
     kind,
     current_label,
     reference_label,
+    point_pairs:
+      point_pairs ??
+      (kind === "mom" || kind === "yoy"
+        ? shiftComparisonClock(current.meta.clock_points, kind, current.clock).point_pairs
+        : declaredPairs(current, reference)),
     ...(diffs?.length && { diffs }),
   });
 }
 
 /** Reopen from the admitted sides. Old records can contain labels and deltas from a prior projection. */
 export function projectComparison(
-  { kind, slice }: StoredComparison,
+  { kind, slice, point_pairs, compare_to }: StoredComparison,
   current: CrystalBoxPayload,
   base: ComposedView,
   reference: Admission,
 ) {
   const other = projectCard(reference);
-  if (kind === "run" || kind === "peer") return compareRuns(current, other, kind, slice);
+  if (kind === "run" || kind === "peer")
+    return compareRuns(
+      current,
+      other,
+      kind,
+      typeof compare_to === "object" ? compare_to : slice,
+      point_pairs,
+    );
   const changes =
     kind === "latest" ? versionChanges(reference.ctx, reference.composed, base) : undefined;
-  return compareView(current, other, kind, changes);
+  return compareView(current, other, kind, changes, point_pairs);
+}
+
+/** The immutable sides stay complete. Every card read, including drilldown, uses this selection. */
+export function comparedCard(
+  payload: CrystalBoxPayload,
+  comparison: AlignedComparison,
+): CrystalBoxPayload {
+  const { sort, limit } = payload.view_spec;
+  const card = { ...payload, comparison };
+  if (!sort?.some(ordersComparison)) return card;
+  const lookup = deltasByRow(card);
+  const value = (row: KernelRow, order: OrderSpec): Scalar => {
+    const cell = row[order.column];
+    if (!ordersComparison(order)) {
+      if (cell?.suppressed || cell?.value == null) return null;
+      return cell.value;
+    }
+    const delta = lookup(row)?.get(order.column);
+    if (!delta) return null;
+    return order.value === "pct_change"
+      ? delta.pct_change
+      : order.value === "abs_delta"
+        ? Math.abs(delta.diff)
+        : delta.diff;
+  };
+  const groups = new Map<Scalar, number[]>();
+  for (const [i, row] of payload.rows.entries()) {
+    const clock = row.__clock_label?.value ?? null;
+    if (!groups.has(clock)) groups.set(clock, []);
+    groups.get(clock)!.push(i);
+  }
+  const domains = sort.map(
+    (order) => payload.columns.find((c) => c.key === order.column)?.ordered_values,
+  );
+  const values = payload.rows.map((row) => sort.map((order) => value(row, order)));
+  const indices = [...groups.values()].flatMap((group) =>
+    group
+      .sort((i, j) => {
+        for (const [pos, order] of sort.entries()) {
+          const by = compareTableValues(
+            values[i]![pos]!,
+            values[j]![pos]!,
+            order.direction,
+            domains[pos],
+          );
+          if (by) return by;
+        }
+        return 0;
+      })
+      .slice(0, limit),
+  );
+  const rows = indices.map((i) => payload.rows[i]!);
+  const suppressed_cell_count = rows.reduce(
+    (n, row) => n + Object.values(row).filter((c) => c.suppressed).length,
+    0,
+  );
+  const selected = {
+    ...comparison,
+    reference_rows: indices.map((i) => comparison.reference_rows?.[i] ?? null),
+    deltas: rows.flatMap((row) => [...(lookup(row)?.values() ?? [])]),
+  };
+  if (limit !== undefined) {
+    delete selected.reference_only;
+    delete selected.unmatched_limited_count;
+    delete selected.unmatched_reference_count;
+    delete selected.unmatched_current_count;
+    delete selected.unpaired_value_count;
+    let missing = 0,
+      empty = 0,
+      hidden = 0;
+    for (const [i, row] of rows.entries()) {
+      const ref = selected.reference_rows[i];
+      if (!ref) {
+        missing++;
+        continue;
+      }
+      for (const {
+        current: { key },
+      } of selected.measure_pairs) {
+        if (row[key]?.suppressed || ref[key]?.suppressed) hidden++;
+        else if (row[key]?.value == null || ref[key]?.value == null) empty++;
+      }
+    }
+    if (missing) selected.unmatched_current_count = missing;
+    if (empty) selected.unpaired_value_count = empty;
+    selected.suppressed_delta_count = hidden;
+  }
+  return { ...card, rows, meta: { ...payload.meta, suppressed_cell_count }, comparison: selected };
 }

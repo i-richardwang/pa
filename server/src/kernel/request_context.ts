@@ -2,9 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type AnalysisUnit,
   type AnalysisViewer,
-  type CheckedGraph,
   type ComposedView,
-  type DrilldownViewer,
   type GovernancePolicy,
   type KernelOrgDirectoryView,
   policyMeet,
@@ -21,15 +19,13 @@ import type { UnitRepository } from "./unit_repository.ts";
 
 /**
  * What one caller reads on one publication: its data, governance, compiled `EffectiveAccess` and
- * resolvable units. Every analysis read passes its view to `analysisFor`, and only controlled
- * drilldown calls `drilldownFor`.
+ * resolvable units. Every analysis read passes its view to `analysisFor`.
  */
 export interface RequestContext {
   readonly access: EffectiveAccess;
   analysisFor(view: ViewScope): AnalysisViewer;
-  drilldownFor(view: ViewScope): DrilldownViewer;
   projectCatalog(): CatalogProjection;
-  canDrilldownGraph(checked: CheckedGraph): boolean;
+  canDrilldownLineage: EffectiveAccess["canDrilldownLineage"];
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
   sourceView?: { id: string; view: ComposedView };
@@ -219,9 +215,8 @@ export class RequestContexts {
     return {
       access,
       analysisFor: (view) => access.analysisViewer(view),
-      drilldownFor: (view) => access.drilldownViewer(view),
       projectCatalog: () => access.projectCatalog(),
-      canDrilldownGraph: (checked) => access.canDrilldownGraph(checked),
+      canDrilldownLineage: access.canDrilldownLineage,
       pkg,
       orgDirectory: () => (directory ??= this.publications.directoryFor(principal, current)),
       departmentLabels: (ids) => this.publications.departmentLabelsFor(principal, current, ids),

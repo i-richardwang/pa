@@ -47,19 +47,20 @@ import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import { type CardAccess, cardSources, type OpenCard } from "./card_access.ts";
-import { projectCard } from "./card_projection.ts";
+import { comparedCard, projectCard } from "./card_projection.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import { localUnit } from "./metric_definition.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import { frozenClock, prepareQueryView, resolveFixedClock } from "./query.ts";
+import { compareBusiness, prepareQueryView, referenceView, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import { localUnitsOf, type RequestContext, type RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import {
   artifactSpec,
+  frozenClock,
   executionDigest,
   metricPins,
   prepareView,
@@ -165,7 +166,7 @@ interface PreparedSave {
   readonly card: OpenCard;
   readonly wording: Wording;
   readonly draft: ViewDraft;
-  /** Exact single-sided replay payload under `draft`'s target pins, shared with `openingOf`. */
+  /** Exact replay payload under `draft`'s target pins, shared with `openingOf`. */
   readonly targetPayload?: PresentationPayload;
   /** Guards covering the source run, publication targets and resolved metric logic. */
   readonly guards: readonly Guard[];
@@ -197,7 +198,8 @@ export function openingOf(
   const { presentation } = view_spec;
   const view = openingView(presentation);
   if (!view) return {};
-  const target = targetPayload ?? { ...payload, comparison: undefined };
+  const target =
+    targetPayload ?? (view_spec.compare_to ? payload : { ...payload, comparison: undefined });
   if (view === "chart" && presentation?.plot) {
     const { verdict } = resolvePresentation(target, presentation);
     const summary =
@@ -238,7 +240,7 @@ function draftOf(
 }
 
 /**
- * Drops a stored `presentation` only when it is structurally `invalid` on the exact single-sided
+ * Drops a stored `presentation` only when it is structurally `invalid` on the exact
  * replay payload (e.g. a frozen report or upgraded metric whose structure no longer supports the
  * old plot), preserving valid and temporarily `insufficient_data` plots intact.
  */
@@ -630,7 +632,7 @@ export class ViewService {
 
   /**
    * Validates replayability under `draft`'s target pins via `composeArtifact` + `typeCheck`, and
-   * when `needPayload` is true returns the exact single-sided payload for presentation validation
+   * when `needPayload` is true returns the exact payload for presentation validation
    * and proposal summary (reusing the source card only when vintage, logic digest, clock labels,
    * viewer org scope, params, suppression and row cap match).
    */
@@ -732,6 +734,32 @@ export class ViewService {
     if (!check.ok) {
       throw kernelErrors.diagnostics("目标视图在保存后的口径或时点下无法执行", check.diagnostics);
     }
+    const business = composed.view_spec.compare_to;
+    if (business) {
+      try {
+        const ref = referenceView(
+          runCtx,
+          composed,
+          check.checked.clock.points.map((p) => p.label),
+          business,
+        ).composed;
+        const verified = typeCheckAnalysis({
+          ...frame,
+          unit: ref.unit,
+          clock: ref.view_spec.clock!,
+          params: ref.params,
+          viewer: runCtx.analysisFor(ref.view_spec),
+        });
+        if (!verified.ok) throw new KernelError(verified.diagnostics);
+      } catch (error) {
+        if (error instanceof KernelError)
+          throw kernelErrors.diagnostics(
+            "对照视图在保存后的口径或时点下无法执行",
+            error.diagnostics,
+          );
+        throw error;
+      }
+    }
     if (!options.needPayload) {
       return { guards };
     }
@@ -747,34 +775,42 @@ export class ViewService {
       canonical(check.checked.suppression) === canonical(card.run.governance.suppression) &&
       card.payload.rows.length <= maxRows
     ) {
-      return { targetPayload: { ...card.payload, comparison: undefined }, guards };
+      return {
+        targetPayload: composed.view_spec.compare_to
+          ? card.payload
+          : { ...card.payload, comparison: undefined },
+        guards,
+      };
     }
-    const executed = await this.gate.run(envelope, (signal) =>
-      executeUnit({
-        ...frame,
-        signal,
-        instance: this.instance,
-        reading: composed.reading,
-        view_filters: composed.view_filters,
-        max_rows: maxRows,
-        onDataRead: (sources) =>
-          this.audit.recordAccessedSources(envelope, [...cardSources(card), ...sources]),
-      }),
-    );
-    if (!executed.ok) {
-      throw kernelErrors.diagnostics(
-        "目标视图在保存后的口径或时点下无法执行",
-        executed.diagnostics,
+    const execute = async (_ctx: RequestContext, side: ComposedView) => {
+      const at = side.view_spec.clock!;
+      const executed = await this.gate.run(envelope, (signal) =>
+        executeUnit({
+          ...frame,
+          unit: side.unit,
+          params: side.params,
+          clock: at,
+          viewer: runCtx.analysisFor(side.view_spec),
+          signal,
+          instance: this.instance,
+          reading: side.reading,
+          view_filters: side.view_filters,
+          max_rows: maxRows,
+          onDataRead: (sources) =>
+            this.audit.recordAccessedSources(envelope, [...cardSources(card), ...sources]),
+        }),
       );
-    }
-    const { result } = executed;
-    return {
-      guards,
-      targetPayload: projectCard({
+      if (!executed.ok)
+        throw kernelErrors.diagnostics(
+          "目标视图在保存后的口径或时点下无法执行",
+          executed.diagnostics,
+        );
+      const { result } = executed;
+      const payload = projectCard({
         run: {
           id: card.run.id,
-          view_spec: composed.view_spec,
-          clock,
+          view_spec: side.view_spec,
+          clock: at,
           publication_version: pkg.manifest.vintage,
           values: {
             columns: result.columns,
@@ -786,9 +822,18 @@ export class ViewService {
         },
         ctx: runCtx,
         checked: result.checked,
-        composed,
-      }),
+        composed: side,
+      });
+      return { ok: true as const, payload };
     };
+    const { payload } = await execute(runCtx, composed);
+    const targetPayload = business
+      ? comparedCard(
+          payload,
+          (await compareBusiness({ execute }, runCtx, composed, payload, business)).comparison,
+        )
+      : payload;
+    return { guards, targetPayload };
   }
 
   /** Authorizes the save of one of the caller's cards, down to the pins it stores. */
@@ -833,7 +878,7 @@ export class ViewService {
             {
               ...verdict,
               message:
-                "已存视图仅重放单侧数据，不保存对照关系，无法以差值排行作为默认展示方式，请改用当前值排行或其他展示方式",
+                "该诊断对比无法作为业务对照重放，无法以差值排行作为默认展示方式，请改用当前值排行或其他展示方式",
               suggestion:
                 '请传 presentation 将 plot.value 改为 "current"（或省略），或改用表格、趋势图等不依赖对照的展示方式后再保存',
             },
@@ -877,16 +922,26 @@ export class ViewService {
    * top-level-representative department ids as a new saved view.
    */
   private validateAddedOrgScope(principal: Principal, card: OpenCard) {
-    const clauses = card.payload.view_spec.org_scope;
-    if (!clauses?.length) return;
+    const selections = (spec?: ViewSpec) => {
+      const peer = spec?.compare_to;
+      return {
+        current: spec?.org_scope ?? [],
+        reference: typeof peer === "object" && "org_scope" in peer ? (peer.org_scope ?? []) : [],
+      };
+    };
+    const clauses = selections(card.payload.view_spec);
+    if (!clauses.current.length && !clauses.reference.length) return;
     const sourceId = card.run.governance.source_view_id;
     const inherited = sourceId
-      ? (this.store.findArtifact(principal, sourceId)?.view_spec.org_scope ??
-        card.ctx.pkg.views.find((v) => v.id === sourceId)?.org_scope ??
-        card.live.pkg.views.find((v) => v.id === sourceId)?.org_scope)
+      ? (this.store.findArtifact(principal, sourceId)?.view_spec ??
+        card.ctx.pkg.views.find((v) => v.id === sourceId) ??
+        card.live.pkg.views.find((v) => v.id === sourceId))
       : undefined;
-    const inheritedKeys = new Set((inherited ?? []).map((clause) => canonical(clause)));
-    const added = clauses.filter((clause) => !inheritedKeys.has(canonical(clause)));
+    const previous = selections(inherited);
+    const added = (["current", "reference"] as const).flatMap((side) => {
+      const inheritedKeys = new Set(previous[side].map((clause) => canonical(clause)));
+      return clauses[side].filter((clause) => !inheritedKeys.has(canonical(clause)));
+    });
     if (!added.length) return;
     const directory = card.live.orgDirectory();
     try {
@@ -1200,7 +1255,11 @@ export class ViewService {
           : source.view_spec.clock!);
       const composed =
         trialClock || input.clock_override || narrowing.length
-          ? prepareQueryView(runCtx, { clock, org_scope: view.org_scope }, source)
+          ? prepareQueryView(
+              runCtx,
+              { clock, org_scope: view.org_scope, compare_to: view.compare_to },
+              source,
+            )
           : source;
       const resolved_pins = pins(metricPins(registry, composed.view_spec), clock);
       return { runCtx, resolved_pins, view, composed };

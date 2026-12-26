@@ -1,3 +1,4 @@
+import { hasDrilldown } from "@pa/kernel/protocol";
 import { strict as assert } from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -245,7 +246,12 @@ const ACCESS_UNITS = [
       { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
     ],
     steps: [
-      { id: "base", op: "scan", source: "hire_events", time: "during(clock, clock)" },
+      {
+        id: "base",
+        op: "scan",
+        source: "hire_events",
+        time: "during(start_of_month(clock), clock)",
+      },
       {
         id: "agg",
         op: "aggregate",
@@ -662,27 +668,57 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
       clock: "2026-10",
     });
     assert.ok(hc.ok);
-    assert.equal(hc.payload.can_drilldown, true);
-    assert.deepEqual(hc.payload.drilldown_dimensions, ["organization_name"]);
+    assert.equal(hasDrilldown(hc.payload), true);
+    assert.deepEqual(hc.payload.columns.find((c) => c.drilldown)?.drilldown?.dimensions, [
+      "organization_name",
+    ]);
     const hcPage = await service.drilldown.inspectRecords(user, {
       run_id: hc.payload.run_id,
-      cell_coordinates: { organization_name: "研发部" },
+      measure: "active_headcount",
+      row: hc.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
     });
     assert.equal(hcPage.total_matched, 4);
     assert.ok(hcPage.rows.some((r) => r.employee_name === "张三"));
 
+    const mixed = await service.queries.runAlgebraicQuery(user, {
+      metrics: ["active_headcount", "monthly_hires"],
+      clock: "2026-10",
+      group_by: ["organization_name"],
+    });
+    assert.ok(mixed.ok, JSON.stringify(mixed));
+    assert.deepEqual(
+      mixed.payload.columns.filter((c) => c.drilldown).map((c) => c.key),
+      ["active_headcount"],
+    );
+    const row = mixed.payload.rows.findIndex((r) => r.organization_name?.value === "研发部");
+    const detail = await service.drilldown.inspectRecords(user, {
+      run_id: mixed.payload.run_id,
+      row,
+      measure: "active_headcount",
+    });
+    assert.equal(detail.total_records, 4);
+    assert.equal(detail.columns[0]?.key, "employee_name");
+    await assert.rejects(
+      service.drilldown.inspectRecords(user, {
+        run_id: mixed.payload.run_id,
+        row,
+        measure: "hire_count",
+      }),
+      (e) => e instanceof KernelRequestError && e.code === "PII_UNAUTHORIZED",
+    );
     const hires = await service.queries.runAlgebraicQuery(user, {
       metrics: ["monthly_hires"],
       group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.ok(hires.ok);
-    assert.equal(hires.payload.can_drilldown, false);
-    assert.equal(hires.payload.drilldown_dimensions, undefined);
+    assert.equal(hasDrilldown(hires.payload), false);
+    assert.equal(hires.payload.columns.find((c) => c.drilldown)?.drilldown?.dimensions, undefined);
     await assert.rejects(
       service.drilldown.inspectRecords(user, {
         run_id: hires.payload.run_id,
-        cell_coordinates: { organization_name: "研发部" },
+        measure: "hire_count",
+        row: hires.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
       }),
       (e) => e instanceof KernelRequestError && e.status === 403 && e.code === "PII_UNAUTHORIZED",
     );
@@ -711,14 +747,15 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
       },
     });
 
-    // Existing aggregate card stays open and flips can_drilldown to false live.
+    // Existing aggregate card stays open and loses drilldown immediately.
     const reopened = await service.cards.getCrystalPayload(user, hc.payload.run_id);
-    assert.equal(reopened.can_drilldown, false);
-    assert.equal(reopened.drilldown_dimensions, undefined);
+    assert.equal(hasDrilldown(reopened), false);
+    assert.equal(reopened.columns.find((c) => c.drilldown)?.drilldown?.dimensions, undefined);
     await assert.rejects(
       service.drilldown.inspectRecords(user, {
         run_id: hc.payload.run_id,
-        cell_coordinates: { organization_name: "研发部" },
+        measure: "active_headcount",
+        row: hc.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
       }),
       (e) => e instanceof KernelRequestError && e.status === 403 && e.code === "PII_UNAUTHORIZED",
     );
@@ -1048,10 +1085,11 @@ test("7. entity_survival auto-attaches for any granted same-entity source and st
     assert.equal(retention.ok, true, JSON.stringify(retention));
     if (retention.ok) {
       assert.equal(retention.payload.rows[0]?.retention_rate?.value, 0.75);
-      assert.equal(retention.payload.can_drilldown, true);
+      assert.equal(hasDrilldown(retention.payload), true);
       const drill = await service.drilldown.inspectRecords(recruiter, {
         run_id: retention.payload.run_id,
-        cell_coordinates: { organization_name: "研发部" },
+        measure: "retention_rate",
+        row: retention.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
       });
       assert.equal(drill.total_matched, 4);
       assert.ok(drill.rows.some((r) => r.employee_name === "吴十"));

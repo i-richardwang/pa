@@ -120,9 +120,12 @@ export function recommendOpening(
   profile: ResultProfile,
   payload: PresentationPayload,
 ): OpeningRecommendation {
-  if (profile.rowCount === 0) return { kind: "empty" };
+  if (profile.rowCount === 0)
+    return payload.comparison?.reference_only?.length ? { kind: "table" } : { kind: "empty" };
   if (profile.allMeasures.length === 0) return { kind: "table" };
   if (profile.isPureKpi) return { kind: "kpi" };
+  if (payload.view_spec.compare_to && !profile.isMultiClock && profile.dimensions.length)
+    return { kind: "table" };
   if (
     profile.rowCount === 1 ||
     profile.numericMeasures.length === 0 ||

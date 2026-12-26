@@ -19,6 +19,7 @@ import {
 import {
   type CanonicalHybridUnit,
   columnDefinition,
+  hasDrilldown,
   observationExclusions,
   type CrystalBoxPayload,
   type ScopedOrgScope,
@@ -33,6 +34,7 @@ import type { KernelService } from "../src/kernel/service.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
 
 import {
+  demoTest,
   DEMO_DATA_DIR,
   DEMO_KERNEL_DIR,
   DEMO_PACK_IDS,
@@ -467,7 +469,7 @@ test(
       );
       assert.equal(hc.trust_badge, "certified");
       assert.equal(hc.primary_measure, "active_headcount");
-      assert.equal(hc.can_drilldown, true);
+      assert.equal(hasDrilldown(hc), true);
       const hcRows = plain(hc.rows).toSorted((a, b) =>
         String(a.organization_name).localeCompare(String(b.organization_name)),
       );
@@ -662,7 +664,7 @@ test(
         }),
       );
       assert.equal(q12.trust_badge, "certified");
-      assert.equal(q12.can_drilldown, false);
+      assert.equal(hasDrilldown(q12), false);
       const ptQ12 = plain(q12.rows).find((r) => r.organization_name === "产品与技术事业部");
       assert.equal(ptQ12?.respondents, 808);
       assert.ok(Math.abs(Number(ptQ12?.q01_favorability) - 0.831683) < 0.0001);
@@ -730,10 +732,11 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(piiRun.can_drilldown, true);
+      assert.equal(hasDrilldown(piiRun), true);
       const drillPage = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
         run_id: piiRun.run_id,
-        cell_coordinates: { organization_name: "产品与技术事业部" },
+        measure: "active_headcount",
+        row: piiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
         limit: 5,
       });
       assert.equal(drillPage.total_matched, 1078);
@@ -761,7 +764,8 @@ test(
         for (let offset = 0; offset < drillPage.total_matched; offset += 100) {
           const page = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
             run_id: piiRun.run_id,
-            cell_coordinates: { organization_name: "产品与技术事业部" },
+            measure: "active_headcount",
+            row: piiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
             sort_by: "job_level_band",
             sort_dir,
             offset,
@@ -786,7 +790,8 @@ test(
         );
         return service.drilldown.inspectRecords(ADMIN, {
           run_id: run.run_id,
-          cell_coordinates: { organization_name },
+          measure: run.columns.find((c) => c.drilldown)!.key,
+          row: run.rows.findIndex((r) => r.organization_name?.value === organization_name),
         });
       };
       const leavers = await recordsOf("monthly_leavers", "客户解决方案事业部");
@@ -801,6 +806,10 @@ test(
       // The attrition cohort lists each new hire once, however often they later left.
       const newHires = await recordsOf("new_hire_90d_attrition", "客户解决方案事业部");
       assert.equal(newHires.total_matched, 226);
+      assert.equal(newHires.kind, "denominator");
+      const retained = await recordsOf("hire_cohort_retention", "客户解决方案事业部");
+      assert.equal(retained.kind, "denominator");
+      assert.ok(retained.total_records > 0);
 
       const noPiiRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
@@ -809,11 +818,12 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(noPiiRun.can_drilldown, false);
+      assert.equal(hasDrilldown(noPiiRun), false);
       await assert.rejects(
         service.drilldown.inspectRecords(ANALYST_PRODUCT_TECH, {
           run_id: noPiiRun.run_id,
-          cell_coordinates: { organization_name: "产品与技术事业部" },
+          measure: "active_headcount",
+          row: noPiiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
         }),
         (err: unknown) =>
           err instanceof KernelRequestError &&
@@ -1320,7 +1330,7 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(health.can_drilldown, false);
+      assert.equal(hasDrilldown(health), false);
       const [ptHealth, ...others] = plain(health.rows);
       assert.equal(others.length, 0);
       assert.equal(ptHealth?.organization_name, "产品与技术事业部");
@@ -1366,7 +1376,7 @@ test(
           "2026-11",
         ),
       );
-      assert.equal(participation.can_drilldown, false);
+      assert.equal(hasDrilldown(participation), false);
       const slices = plain(participation.rows);
       assert.equal(slices.length, 20);
       const hrExpert = slices.find(
@@ -1952,7 +1962,7 @@ test(
       }
       const rate = await run({ metrics, compare_to: { metrics: ["ytd_voluntary_turnover_rate"] } });
       assert.equal(rate.comparison?.comparable, false);
-      assert.match(rate.comparison.note!, /存量 vs 比率/);
+      assert.match(rate.comparison.note!, /没有可配对/);
       assert.deepEqual(rate.comparison.deltas, []);
       const years = await run({ metrics, clock: "last_2_years" });
       assert.equal(years.payload.meta.clock_points.length, 2);
@@ -2587,4 +2597,247 @@ test(
         }
       }
     }),
+);
+
+test("业务时点配对、历史下界与对照重放使用同一份声明", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const run = async (input: unknown) => ok(await service.queries.runAlgebraicQuery(ADMIN, input));
+    const base = { metrics: ["active_headcount"], group_by: [] };
+    const mixed = await run({ ...base, clock: ["2026-02", "2026-Q1"], compare_to: "mom" });
+    const pair = (card: CrystalBoxPayload) =>
+      card.comparison!.deltas.map((d) => [d.clock_label, d.reference_clock_label]);
+    assert.deepEqual(pair(mixed), [
+      ["2026-02", "2026-01"],
+      ["2026-Q1", "2025-Q4"],
+    ]);
+    assert.deepEqual(pair(await service.cards.getCrystalPayload(ADMIN, mixed.run_id)), pair(mixed));
+    const peer = await run({
+      ...base,
+      clock: ["2026-10", "2026-11"],
+      compare_to: { clock: ["2026-09", "2026-10"] },
+    });
+    assert.deepEqual(pair(peer), [
+      ["2026-10", "2026-09"],
+      ["2026-11", "2026-10"],
+    ]);
+    const years = await run({ ...base, clock: "last_2_years", compare_to: "yoy" });
+    assert.equal(pair(years).length, 2);
+    for (const [alias, shift] of [
+      ["yoy", { years: -1 }],
+      ["mom", { months: -1 }],
+    ] as const) {
+      const byName = await run({ ...base, clock: "2026-11", compare_to: alias });
+      const byOffset = await run({ ...base, clock: "2026-11", compare_to: { shift } });
+      assert.equal(byOffset.run_id, byName.run_id);
+      assert.equal(byOffset.view_spec.compare_to, alias);
+      assert.equal(byOffset.comparison?.kind, alias);
+    }
+    const first = await run({ metrics: ["monthly_leavers"], clock: "2021-12", group_by: [] });
+    assert.ok(Number(first.rows[0]?.leaver_count?.value) > 0);
+    const rate = { metrics: ["ytd_total_turnover_rate"], group_by: [] };
+    const q12 = await run({ metrics: ["q12_q01_favorability"], group_by: [], clock: "2026-11" });
+    const unrelated = await run({ ...rate, clock: "2026-11", compare_to: q12.run_id });
+    assert.equal(unrelated.comparison?.structurally_incompatible, true);
+    assert.deepEqual(unrelated.comparison?.deltas, []);
+    const missing = await service.queries.runAlgebraicQuery(ADMIN, {
+      ...rate,
+      clock: "2022-12",
+      compare_to: "yoy",
+    });
+    assert.ok(
+      !missing.ok &&
+        missing.diagnostics.some(
+          (d) => d.code === "CLOCK_INVALID" && d.message.includes("历史覆盖不足"),
+        ),
+    );
+    for (const compare_to of [{ shift: { years: -2 } }, { clock: "2024-11" }]) {
+      const card = await run({ ...rate, clock: "2026-11", compare_to });
+      assert.deepEqual(card.comparison?.reference_clock, { kind: "point", at: "2024-11" });
+      assert.ok(card.comparison?.deltas.length);
+      for (const edited of [
+        await run({ from: card.run_id, clock: "2026-10" }),
+        ok(await service.queries.rerunCard(ADMIN, { run_id: card.run_id, clock: "2026-10" })),
+      ]) {
+        assert.deepEqual(edited.comparison?.reference_clock, {
+          kind: "point",
+          at: compare_to.shift ? "2024-10" : "2024-11",
+        });
+      }
+      assert.equal((await run({ from: card.run_id, compare_to: null })).comparison, undefined);
+      for (const intent of ["live", "snapshot"]) {
+        const saved = await service.views.saveViewByIntent(ADMIN, {
+          run_id: card.run_id,
+          intent,
+          title: "历史对照",
+        });
+        assert.deepEqual(saved.view_spec.compare_to, card.view_spec.compare_to);
+        const replay = ok(
+          await service.queries.runArtifactCard(
+            ADMIN,
+            { artifact_id: saved.id },
+            { compare_to: "yoy" },
+          ),
+        );
+        assert.deepEqual(replay.comparison?.deltas, card.comparison?.deltas);
+        const trial = ok(
+          await service.queries.runArtifactCard(ADMIN, { artifact_id: saved.id, clock: "2026-09" }),
+        );
+        assert.deepEqual(trial.comparison?.reference_clock, {
+          kind: "point",
+          at: compare_to.shift ? "2024-09" : "2024-11",
+        });
+        const reopened = ok(
+          await service.queries.runArtifactCard(ADMIN, { artifact_id: saved.id }),
+        );
+        assert.deepEqual(reopened.comparison?.deltas, card.comparison?.deltas);
+      }
+    }
+  }),
+);
+
+test("超过百行的对比按完整差值取前五，重开和实名下钻只认最终行", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const group_by = ["department_name", "job_level_band", "gender", "tenure_band"];
+    const input = { metrics: ["active_headcount"], group_by, clock: "2026-11", compare_to: "yoy" };
+    const full = ok(await service.queries.runAlgebraicQuery(ADMIN, input));
+    assert.ok(full.rows.length > 100);
+    const ranked = {
+      ...input,
+      sort: [{ column: "active_headcount", direction: "desc", value: "delta" }],
+      limit: 5,
+    };
+    const rank = ok(await service.queries.runAlgebraicQuery(ADMIN, ranked));
+    const capped = await service.queries.runAlgebraicQuery(ADMIN, ranked, undefined, {
+      maxRows: 100,
+    });
+    assert.ok(!capped.ok && capped.diagnostics.some((d) => d.code === "RESULT_TOO_LARGE"));
+    const saved = await service.views.saveViewByIntent(ADMIN, {
+      run_id: rank.run_id,
+      intent: "live",
+      title: "同比前五",
+    });
+    const replay = ok(await service.queries.runArtifactCard(ADMIN, { artifact_id: saved.id }));
+    assert.deepEqual(replay.rows, rank.rows);
+    assert.deepEqual(replay.comparison?.deltas, rank.comparison?.deltas);
+    const expected = full
+      .comparison!.deltas.map((d) => d.diff)
+      .sort((a, b) => b - a)
+      .slice(0, 5);
+    assert.equal(rank.rows.length, 5);
+    assert.deepEqual(
+      rank.comparison?.deltas.map((d) => d.diff),
+      expected,
+    );
+    assert.deepEqual(
+      await service.cards.getCrystalPayload(ADMIN, rank.run_id),
+      JSON.parse(JSON.stringify(rank)),
+    );
+    assert.equal(formatQueryForAgent(rank).total_rows, 5);
+    const expectedDeltas = full.comparison!.deltas;
+    for (const value of ["abs_delta", "pct_change"] as const) {
+      const sorted = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          ...ranked,
+          sort: [{ ...ranked.sort[0], value }],
+        }),
+      );
+      const score = (d: (typeof expectedDeltas)[number]) =>
+        value === "abs_delta" ? Math.abs(d.diff) : d.pct_change;
+      const scores = expectedDeltas.map(score).filter((v): v is number => v !== null);
+      assert.deepEqual(
+        sorted.comparison!.deltas.map(score),
+        scores.sort((a, b) => b - a).slice(0, 5),
+      );
+    }
+    const plain = ok(
+      await service.queries.rerunCard(ADMIN, { run_id: rank.run_id, compare_to: null }),
+    );
+    assert.equal(plain.comparison, undefined);
+    assert.equal(plain.view_spec.limit, undefined);
+    assert.equal(plain.view_spec.sort, undefined);
+    assert.equal(hasDrilldown(rank), true);
+    const drill = (row: number) =>
+      service.drilldown.inspectRecords(ADMIN, {
+        run_id: rank.run_id,
+        measure: "active_headcount",
+        row,
+        limit: 1,
+      });
+    const top = await drill(0);
+    assert.ok(top.rows.length);
+    assert.equal(top.total_records, rank.rows[0]!.active_headcount!.value);
+    assert.deepEqual(
+      Object.fromEntries(top.coordinates.map((c) => [c.key, c.value])),
+      Object.fromEntries(group_by.map((key) => [key, rank.rows[0]![key]!.value])),
+    );
+    await assert.rejects(drill(rank.rows.length), /不在本次分析结果中/);
+  }),
+);
+
+demoTest(
+  "official views expose only reconstructable columns and audit only their source",
+  async ({ service, db }) => {
+    for (const id of [
+      "monthly_workforce_flow",
+      "workforce_structure_by_level",
+      "ytd_turnover_overview",
+      "headcount_plan_overview",
+      "org_health_snapshot",
+      "q12_engagement_overview",
+    ]) {
+      const card = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, { from: id, clock: "2026-11" }),
+      );
+      assert.equal(hasDrilldown(card), id !== "q12_engagement_overview", id);
+      if (id === "monthly_workforce_flow") {
+        const row = card.rows.findIndex((r) => r.organization_name?.value === "客户解决方案事业部");
+        for (const [measure, n] of [
+          ["leaver_count", 14],
+          ["voluntary_leaver_count", 9],
+        ] as const) {
+          const page = await service.drilldown.inspectRecords(ADMIN, {
+            run_id: card.run_id,
+            row,
+            measure,
+          });
+          assert.equal(page.total_records, n);
+          assert.equal(page.total_matched, n);
+        }
+        assert.equal(card.columns.find((c) => c.key === "net_change")?.drilldown, undefined);
+      }
+      if (id === "org_health_snapshot") {
+        assert.equal(card.columns.find((c) => c.key === "respondents")?.drilldown, undefined);
+        const page = await service.drilldown.inspectRecords(ADMIN, {
+          run_id: card.run_id,
+          row: 0,
+          measure: "active_headcount",
+        });
+        assert.equal(page.total_records, card.rows[0]!.active_headcount!.value);
+        const audit = db
+          .prepare(
+            "SELECT accessed_sources_json FROM kernel_audit_log WHERE action='inspect_records' ORDER BY id DESC LIMIT 1",
+          )
+          .get() as { accessed_sources_json: string };
+        assert.deepEqual(JSON.parse(audit.accessed_sources_json), ["employee_snapshot"]);
+      }
+    }
+    const hc = ok(
+      await service.queries.runAlgebraicQuery(ADMIN, {
+        metrics: ["active_headcount"],
+        group_by: ["organization_name"],
+        clock: "2026-11",
+      }),
+    );
+    assert.ok(hc.columns.find((c) => c.key === "active_headcount")?.drilldown?.overall);
+    const page = await service.drilldown.inspectRecords(ADMIN, {
+      run_id: hc.run_id,
+      row: "overall",
+      measure: "active_headcount",
+      search: "不存在的员工",
+    });
+    assert.equal(page.total_records, hc.overall_row!.active_headcount!.value);
+    assert.equal(page.total_matched, 0);
+    assert.deepEqual(page.coordinates, []);
+    assert.equal(page.unique_entity, true);
+  },
 );

@@ -984,7 +984,6 @@ describe("browser-safe protocol subpath", () => {
           })!,
         },
       ],
-      can_drilldown: false,
     };
     const roundTripped = JSON.parse(JSON.stringify(payload));
     for (const steps of [[], [{ id: "bad", op: "unknown" }], [{ id: "bad id", op: "scan" }]]) {

@@ -9,7 +9,7 @@ import {
 } from "@pa/kernel";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
-import { projectResultTable } from "../src/kernel/result_table.ts";
+import { projectResultTable } from "@pa/kernel/protocol";
 
 const clock: OutputColumn = {
   key: "__clock_label",
@@ -81,10 +81,15 @@ const against = (
     kind: "yoy",
     current_label: "2026-10",
     reference_label: "2025-10",
+    point_pairs: current.meta.clock_points.map((current_label) => ({
+      current_label,
+      reference_label: current_label.replace("2026", "2025"),
+    })),
     ...options,
   }),
 });
-const lines = (payload: CrystalBoxPayload) => crystalCsv(payload).slice(1).trimEnd().split("\r\n");
+const lines = (payload: CrystalBoxPayload) =>
+  crystalCsv(projectResultTable(payload)).slice(1).trimEnd().split("\r\n");
 const titles = (payload: CrystalBoxPayload) =>
   projectResultTable(payload).columns.map((c) => c.title);
 
@@ -95,13 +100,16 @@ test("paired headers survive a comparison with no numeric difference, but need a
   assert.deepEqual(lines(plain), ["组织,在职人数", "A,6"]);
   const compared = against(plain, card([org, headcount], [{ org: "A", headcount: 4 }]));
   assert.deepEqual(lines(compared), [
-    "组织,在职人数,在职人数（2025年10月）,在职人数 差值,在职人数 变化率",
-    "A,6,4,2,0.5",
+    "组织,在职人数（2025年10月）,在职人数（最新一期）,在职人数 差值,在职人数 变化率",
+    "A,4,6,2,0.5",
   ]);
   for (const value of [null, "hidden"]) {
     const unavailable = against(plain, card([org, headcount], [{ org: "A", headcount: value }]));
     assert.equal(unavailable.comparison!.comparable, false);
-    assert.deepEqual(lines(unavailable), [lines(compared)[0], "A,6,,,"]);
+    assert.deepEqual(lines(unavailable), [
+      lines(compared)[0],
+      value === "hidden" ? "A,—,6,—,—" : "A,,6,,",
+    ]);
   }
   const unpaired = against(plain, card([org], [{ org: "A" }]));
   assert.deepEqual(lines(unpaired), lines(plain));
@@ -133,15 +141,16 @@ test("comparison cells follow their own row, whatever the order, and stay empty 
     { reference_label: "一个长得放不进表头的对照名称" },
   );
   assert.deepEqual(lines(compared), [
-    "组织,在职人数,在职人数（一个长得放不进表头的对照名称）,在职人数 差值,在职人数 变化率",
-    "new,3,,,",
-    "A,6,8,-2,-0.25",
-    "—,5,,,",
-    "protected,—,,,",
-    "zero,2,0,2,",
-    ",8,10,-2,-0.2",
+    "组织,在职人数（一个长得放不进表头的对照名称）,在职人数（最新一期）,在职人数 差值,在职人数 变化率",
+    "new,,3,,",
+    "A,8,6,-2,-0.25",
+    "—,,5,,",
+    "protected,9,—,—,—",
+    "zero,0,2,2,",
+    ",10,8,-2,-0.2",
+    "gone,7,,,",
   ]);
-  assert.ok(!crystalCsv(compared).includes("gone"));
+  assert.ok(crystalCsv(projectResultTable(compared)).includes("gone"));
 });
 
 test("several measures and clock points each keep their columns, with the period every row is held against", () => {
@@ -158,13 +167,13 @@ test("several measures and clock points each keep their columns, with the period
     ]),
     { current_label: "2026-09..2026-10", reference_label: "2025-09..2025-10" },
   );
-  // Aligned by position in the series, so the reference's own points come in its order.
+  // The reference rows arrive in reverse order.
   const points = compared.comparison!.deltas.map((d) => [d.clock_label, d.reference_clock_label]);
   assert.equal(new Set(points.map(([, reference]) => reference)).size, 2);
   const { columns: projected, rows } = projectResultTable(compared);
   assert.deepEqual(
     projected
-      .slice(columns.length)
+      .filter((c) => !columns.some((original) => original.key === c.key))
       .map(({ key, role, scalar, quantity }) => [key, role, scalar, quantity]),
     [
       ["__reference_clock_label", "clock", "string", undefined],
@@ -175,15 +184,15 @@ test("several measures and clock points each keep their columns, with the period
       ["rate__delta", "measure", "number", "rate"],
     ],
   );
-  assert.equal(projected[columns.length]!.title, "对照时点");
+  assert.equal(projected[0]!.title, "对照时点");
   for (const row of rows) {
     const point = row.__clock_label!.value;
     const [, reference] = points.find(([current]) => current === point)!;
     assert.equal(row.__reference_clock_label!.value, reference);
   }
-  // 0.3 - 0.1 leaves a binary tail, which neither a file nor a model is shown.
-  assert.equal(rows[0]!.rate__delta!.value, 0.2);
-  assert.equal(rows[1]!.rate__reference!.value, null);
+
+  assert.equal(rows[0]!.rate__delta!.value, 0.1);
+  assert.equal(rows[1]!.rate__reference!.value, 0.1);
 });
 
 test("a series names its reference points even when protection leaves a single difference", () => {
@@ -208,7 +217,7 @@ test("a series names its reference points even when protection leaves a single d
   assert.ok(kept.some((c) => c.title === "对照时点"));
   assert.deepEqual(
     rows.map((row) => row.__reference_clock_label!.value),
-    [null, "2025-10"],
+    ["2025-09", "2025-10"],
   );
   // One point on either side is named by the headers.
   const single = (label: string) => card(columns, [{ __clock_label: label, headcount: 6 }]);
@@ -262,16 +271,13 @@ test("no two columns share a title or a key, whatever measures and aliases are c
   assert.equal(table.rows[0]!.headcount__delta!.value, 1);
 });
 
-test("a baseline is headed 官方 and another measure on the other side goes by its own name", () => {
+test("a baseline is headed 官方 and unrelated peer measures are not paired", () => {
   const current = card([headcount], [{ headcount: 6 }]);
   const leavers = card([measure("leavers", "离职人数", "stock")], [{ leavers: 2 }]);
   assert.deepEqual(titles(against(current, leavers, { kind: "peer", reference_label: "同期" })), [
     "在职人数",
-    "离职人数（同期）",
-    "在职人数 差值",
-    "在职人数 变化率",
   ]);
-  assert.equal(titles(against(current, current, { kind: "baseline" }))[1], "在职人数（官方）");
+  assert.equal(titles(against(current, current, { kind: "baseline" }))[0], "在职人数（官方）");
 });
 
 const many = (count: number, columns = [org, headcount], extra: Cells = {}) =>
@@ -388,9 +394,9 @@ test("a preview keeps every difference on its row and lists none apart", () => {
   assert.deepEqual(formatQueryForAgent(protectedRow).rows[0], {
     org: "A",
     headcount: "<suppressed>",
-    headcount__reference: null,
-    headcount__delta: null,
-    headcount__pct_change: null,
+    headcount__reference: 3,
+    headcount__delta: "<suppressed>",
+    headcount__pct_change: "<suppressed>",
   });
 });
 
@@ -402,8 +408,8 @@ test("每人金额以基本单位导出，差值同单位，变化率仍为比�
   const make = (avg: number) => card([perPerson], [{ avg }]);
   const compared = against(make(30000), make(20000));
   assert.deepEqual(lines(compared), [
-    "人均金额（元/人）,人均金额（2025年10月）（元/人）,人均金额 差值（元/人）,人均金额 变化率",
-    "30000,20000,10000,0.5",
+    "人均金额（2025年10月）（元/人）,人均金额（最新一期）（元/人）,人均金额 差值（元/人）,人均金额 变化率",
+    "20000,30000,10000,0.5",
   ]);
   const agent = formatQueryForAgent(compared);
   assert.deepEqual(
@@ -441,4 +447,48 @@ test("模型从结构化单元格区分空值、零值和隐藏值", () => {
   const read = formatQueryForAgent(row);
   assert.deepEqual(read.rows, [{ missing: null, zero: 0, guarded: "<suppressed>" }]);
   assert.equal("empty_measure_notes" in read, false);
+});
+
+test("单侧为空保留对侧原值与仅对照侧存在的分组", () => {
+  const cols = [org, headcount];
+  const payload = against(
+    card(cols, [{ org: "A", headcount: null }]),
+    card(cols, [
+      { org: "A", headcount: 4 },
+      { org: "B", headcount: 8 },
+    ]),
+  );
+  const table = projectResultTable(payload);
+  assert.deepEqual(
+    table.rows.map((row) => [
+      row.org?.value,
+      row.headcount?.value,
+      row.headcount__reference?.value,
+      row.headcount__delta?.value,
+    ]),
+    [
+      ["A", null, 4, null],
+      ["B", null, 8, null],
+    ],
+  );
+  assert.deepEqual(
+    formatQueryForAgent(payload).rows.map((r) => r.headcount__reference),
+    [4, 8],
+  );
+});
+
+test("展开对照表时扁平列不携带交互下钻元数据，且智能体摘要仅报告可下钻的当前指标", () => {
+  const drillable: OutputColumn = {
+    ...headcount,
+    drilldown: { kind: "records", dimensions: ["org"], overall: true },
+  };
+  const payload = against(
+    card([org, drillable], [{ org: "A", headcount: 6 }]),
+    card([org, headcount], [{ org: "A", headcount: 4 }]),
+  );
+  const table = projectResultTable(payload);
+  assert.ok(table.columns.every((col) => !("drilldown" in col)));
+  const agent = formatQueryForAgent(payload);
+  assert.equal(agent.can_drilldown, true);
+  assert.deepEqual(agent.drillable_measures, ["headcount"]);
 });

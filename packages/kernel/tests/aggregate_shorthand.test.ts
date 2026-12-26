@@ -189,7 +189,6 @@ describe("local metric references & versionLabel", () => {
       meta: ran.result.meta,
       reading: composed.reading,
       run_facts: runFacts,
-      can_drilldown: false,
     });
     assert.equal(handoff.metrics[0]?.local, undefined);
     assert.equal(handoff.metrics[1]?.local, true);
