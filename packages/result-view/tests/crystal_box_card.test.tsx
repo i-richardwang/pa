@@ -140,7 +140,13 @@ test("图表只提示当前度量受影响的观察期，回到全表仍能定�
   const focused = (measure: string) =>
     renderHtml(
       <CrystalBoxCard
-        payload={{ ...trend, view_spec: { ...trend.view_spec, presentation: { measure } } }}
+        payload={{
+          ...trend,
+          view_spec: {
+            ...trend.view_spec,
+            presentation: { plot: { kind: "series", layers: [{ measure }] } },
+          },
+        }}
       />,
     );
   expect(focused("headcount")).toContain('data-governance="censored"');
@@ -1561,6 +1567,7 @@ test("升序排名图和表格保持一致，限一行时仍显示整体基准",
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr"), (r) => r.textContent?.match(/[ABC]/)?.[0]);
   expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
+  await click(button(labelled(container, "图型"), "排行条"));
   expect(labels().slice(0, 3)).toEqual(["A", "C", "B"]);
   await click(presentation(container, "表格"));
   expect(labels()).toEqual(["A", "C", "B"]);
@@ -2036,7 +2043,10 @@ test("观察期只参与筛选时，选中的人数趋势保留入选依据，�
   const subject = "入职队列 12 个月公司留存率（入职年份 2025）";
   const payload: CrystalBoxPayload = {
     ...trend,
-    view_spec: { ...trend.view_spec, presentation: { measure: "headcount" } },
+    view_spec: {
+      ...trend.view_spec,
+      presentation: { plot: { kind: "series", layers: [{ measure: "headcount" }] } },
+    },
     run_facts: {
       ...trend.run_facts,
       gates: [
@@ -2070,7 +2080,10 @@ test("观察期只参与筛选时，选中的人数趋势保留入选依据，�
       payload={{
         ...payload,
         run_id: "unrelated",
-        view_spec: { ...payload.view_spec, presentation: { measure: "leave_rate" } },
+        view_spec: {
+          ...payload.view_spec,
+          presentation: { plot: { kind: "series", layers: [{ measure: "leave_rate" }] } },
+        },
       }}
     />,
   );

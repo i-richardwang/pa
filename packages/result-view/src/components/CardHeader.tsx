@@ -4,7 +4,6 @@ import {
   periodText,
   TRUST_BADGE_LABEL,
   type TrustBadge,
-  type ViewPresentation,
 } from "@pa/kernel/protocol";
 import {
   BookmarkPlus,
@@ -22,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { CardHost } from "../card_host.ts";
+import type { CardHost, SaveSource } from "../card_host.ts";
 import { ActionButton, type Disclosure } from "./ActionButton.tsx";
 import { CardMenu, type MenuAction, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
@@ -123,7 +122,7 @@ export function CardHeader({
   fullscreen,
   onToggleFullscreen,
   onCopyTable,
-  presentation,
+  saveSource,
   attribution,
   children,
 }: {
@@ -133,8 +132,8 @@ export function CardHeader({
   onToggleFullscreen?: () => void;
   /** Present while the table is on stage and the host can write to the clipboard. */
   onCopyTable?: () => void;
-  /** How the reader chose to see the result, which a view saved from here keeps. */
-  presentation?: ViewPresentation;
+  /** Immutable snapshot of the reader's saveable presentation state. */
+  saveSource: SaveSource;
   /** The attribution panel of a card that can be explained. */
   attribution?: Disclosure & { toggle: () => void };
   /** What else is said about the result, along with its description. */
@@ -142,7 +141,7 @@ export function CardHeader({
 }) {
   const action = (key: string, label: string, icon: ReactNode, onSelect?: () => void) =>
     onSelect ? [{ key, label, icon, onSelect, disabled: host.busy }] : [];
-  const saving = (save: CardHost["saveView"]) => save && (() => save(presentation));
+  const saving = (save: CardHost["saveView"]) => save && (() => save(saveSource));
   const actions: Action[] = [
     ...action(
       "explain",

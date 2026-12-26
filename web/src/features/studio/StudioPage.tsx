@@ -1,10 +1,5 @@
-import {
-  agentHandoff,
-  cardCalls,
-  type CrystalBoxPayload,
-  type ViewPresentation,
-} from "@pa/kernel/protocol";
-import { cardVisit, LoadingMark } from "@pa/result-view";
+import { agentHandoff, cardCalls, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import { cardVisit, LoadingMark, type SaveSource } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTitle } from "#/lib/page_title";
@@ -51,7 +46,28 @@ const FORK_PROMPT = "请基于这项官方指标派生一个新指标：";
 /** The column a conversation is read in; its composer shares it. */
 const COLUMN = "mx-auto w-full max-w-3xl md:px-6";
 
-type StudioDialog = "save" | "board" | "certify" | "brief" | "delete";
+type SessionDialog = {
+  token: number;
+  kind: "brief" | "delete";
+  sessionId: string;
+};
+
+type CardDialog =
+  | {
+      token: number;
+      kind: "save" | "board";
+      addressKey: string;
+      visitId: number;
+      runId: string;
+      saveSource: SaveSource;
+    }
+  | {
+      token: number;
+      kind: "certify";
+      addressKey: string;
+      visitId: number;
+      runId: string;
+    };
 
 /**
  * One workspace for two operators: the conversation with the agent and the cards tuned by hand,
@@ -73,8 +89,9 @@ export function StudioPage({
   const session = useQuery(sessionQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
   const sessionTitle = useSessionTitle();
-  const [dialog, setDialog] = useState<StudioDialog>();
-  const [presentation, setPresentation] = useState<ViewPresentation>();
+  const dialogTokens = useRef(0);
+  const [sessionDialog, setSessionDialog] = useState<SessionDialog | null>(null);
+  const [cardDialog, setCardDialog] = useState<CardDialog | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalog, setCatalog] = useState<CatalogState>(CATALOG_START);
   const { mutateAsync: tune } = useRerunCardMutation();
@@ -128,6 +145,32 @@ export function StudioPage({
     focused.current = focusKey;
     if (inspecting) on.leave();
   }, [focusKey, inspecting, on]);
+
+  // Card-bound modals synchronously invalidate when navigation/pending/failure changes the settled visit
+  // and are cleared so returning to an earlier run never reopens a stale dialog (L1).
+  const activeCardDialog =
+    cards.settled &&
+    current &&
+    card &&
+    cardDialog !== null &&
+    cardDialog.addressKey === cards.addressKey &&
+    cardDialog.visitId === current.visitId &&
+    cardDialog.runId === card.run_id
+      ? cardDialog
+      : null;
+
+  useEffect(() => {
+    if (cardDialog && !activeCardDialog) setCardDialog(null);
+  }, [cardDialog, activeCardDialog]);
+
+  // Session-bound modals (delete / brief) bind to the opened `sessionId` so switching sessions never
+  // mutates or deletes a different conversation (L2).
+  const activeSessionDialog =
+    sessionDialog !== null && sessionDialog.sessionId === sessionId ? sessionDialog : null;
+
+  useEffect(() => {
+    if (sessionDialog && !activeSessionDialog) setSessionDialog(null);
+  }, [sessionDialog, activeSessionDialog]);
 
   const host = useMemo<BriefHost>(
     () => ({
@@ -185,26 +228,58 @@ export function StudioPage({
           <StudioActions
             ledger={reading ? ledger : []}
             onCatalog={() => setCatalogOpen(true)}
-            onDeleteSession={reading && saved ? () => setDialog("delete") : undefined}
+            onDeleteSession={
+              reading && saved && sessionId
+                ? () =>
+                    setSessionDialog({
+                      token: ++dialogTokens.current,
+                      kind: "delete",
+                      sessionId,
+                    })
+                : undefined
+            }
             onNewSession={agentEnabled && (inspecting || begun) ? on.newSession : undefined}
             onOpenRun={on.openRun}
-            onSaveAsBoard={reading && boardable ? () => setDialog("brief") : undefined}
+            onSaveAsBoard={
+              reading && boardable && sessionId
+                ? () =>
+                    setSessionDialog({
+                      token: ++dialogTokens.current,
+                      kind: "brief",
+                      sessionId,
+                    })
+                : undefined
+            }
           />
         ) : null,
-      [reading, inspecting, agentEnabled, begun, saved, boardable, ledger, on],
+      [reading, inspecting, agentEnabled, begun, saved, boardable, ledger, on, sessionId],
     ),
   );
 
-  const dialogProps = (name: StudioDialog) => ({
-    open: dialog === name,
-    onOpenChange: (open: boolean) => setDialog(open ? name : undefined),
-  });
-  /** Opens a dialog that keeps the card as its reader sees it now. */
-  const keepIn = (name: "save" | "board") => (chosen?: ViewPresentation) => {
-    setPresentation(chosen);
-    setDialog(name);
+  const closeCardDialog = (token: number) =>
+    setCardDialog((cur) => (cur?.token === token ? null : cur));
+  const closeSessionDialog = (token: number) =>
+    setSessionDialog((cur) => (cur?.token === token ? null : cur));
+
+  /** Opens a dialog strictly bound to the currently settled visit, address, and instance token (L1). */
+  const keepIn = (name: "save" | "board") => (saveSource: SaveSource) => {
+    if (!cards.settled || !cards.addressKey || !current || !card) return;
+    setCardDialog({
+      token: ++dialogTokens.current,
+      kind: name,
+      addressKey: cards.addressKey,
+      visitId: current.visitId,
+      runId: card.run_id,
+      saveSource,
+    });
   };
   const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
+  const saveToken = activeCardDialog?.kind === "save" ? activeCardDialog.token : undefined;
+  const boardToken = activeCardDialog?.kind === "board" ? activeCardDialog.token : undefined;
+  const certifyToken = activeCardDialog?.kind === "certify" ? activeCardDialog.token : undefined;
+  const deleteToken =
+    activeSessionDialog?.kind === "delete" ? activeSessionDialog.token : undefined;
+  const briefToken = activeSessionDialog?.kind === "brief" ? activeSessionDialog.token : undefined;
   const catalogProps = {
     state: catalog,
     onState: setCatalog,
@@ -233,9 +308,20 @@ export function StudioPage({
                 busy={cards.opening}
                 key={current.lineage}
                 onAskAgent={agentEnabled ? () => askAbout(current.visit.payload) : undefined}
-                onCertify={publishable ? () => setDialog("certify") : undefined}
-                onPinToBoard={keepIn("board")}
-                onSaveView={keepIn("save")}
+                onCertify={
+                  publishable && cards.settled && cards.addressKey
+                    ? () =>
+                        setCardDialog({
+                          token: ++dialogTokens.current,
+                          kind: "certify",
+                          addressKey: cards.addressKey!,
+                          visitId: current.visitId,
+                          runId: current.visit.payload.run_id,
+                        })
+                    : undefined
+                }
+                onPinToBoard={cards.settled ? keepIn("board") : undefined}
+                onSaveView={cards.settled ? keepIn("save") : undefined}
                 onVisitChange={cards.amend}
                 visit={current.visit}
               />
@@ -265,35 +351,56 @@ export function StudioPage({
 
       <CatalogSheet {...catalogProps} onOpenChange={setCatalogOpen} open={catalogOpen} />
       <DeleteSessionDialog
-        onClose={() => setDialog(undefined)}
-        sessionId={dialog === "delete" ? sessionId : undefined}
+        onClose={() => {
+          if (deleteToken !== undefined) closeSessionDialog(deleteToken);
+        }}
+        sessionId={
+          activeSessionDialog?.kind === "delete" ? activeSessionDialog.sessionId : undefined
+        }
       />
-      {sessionId ? (
+      {activeSessionDialog?.kind === "brief" ? (
         <CrystallizeBriefDialog
-          {...dialogProps("brief")}
           onOpenBoard={openBoard}
-          sessionId={sessionId}
+          onOpenChange={(open) => {
+            if (!open && briefToken !== undefined) closeSessionDialog(briefToken);
+          }}
+          open
+          sessionId={activeSessionDialog.sessionId}
           title={sessionTitle}
           turns={turns}
         />
       ) : null}
       {card ? (
         <>
-          <SaveArtifactDialog {...dialogProps("save")} payload={card} presentation={presentation} />
-          <PinToBoardDialog
-            {...dialogProps("board")}
-            onOpenBoard={openBoard}
+          <SaveArtifactDialog
+            instanceKey={saveToken}
+            onOpenChange={(open) => {
+              if (!open && saveToken !== undefined) closeCardDialog(saveToken);
+            }}
+            open={saveToken !== undefined}
             payload={card}
-            presentation={presentation}
+            saveSource={activeCardDialog?.kind === "save" ? activeCardDialog.saveSource : undefined}
+          />
+          <PinToBoardDialog
+            instanceKey={boardToken}
+            onOpenBoard={openBoard}
+            onOpenChange={(open) => {
+              if (!open && boardToken !== undefined) closeCardDialog(boardToken);
+            }}
+            open={boardToken !== undefined}
+            payload={card}
+            saveSource={
+              activeCardDialog?.kind === "board" ? activeCardDialog.saveSource : undefined
+            }
           />
           {publishable ? (
             <CertifyDialog
-              {...dialogProps("certify")}
+              key={certifyToken ?? "closed"}
               card={card}
               onAskAiAssist={
                 agentEnabled
                   ? () => {
-                      setDialog(undefined);
+                      if (certifyToken !== undefined) closeCardDialog(certifyToken);
                       askAbout(card, certifyAssistPrompt(card));
                       toastManager.add({
                         type: "info",
@@ -302,6 +409,10 @@ export function StudioPage({
                     }
                   : undefined
               }
+              onOpenChange={(open) => {
+                if (!open && certifyToken !== undefined) closeCardDialog(certifyToken);
+              }}
+              open={certifyToken !== undefined}
               personal={{
                 id: publishable.unit_id,
                 version: publishable.version,

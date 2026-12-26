@@ -15,7 +15,7 @@ import { own, type KernelRow, type OutputColumn, type QuantityKind, type Scalar 
 import { argumentText, columnTitles, sameMeasureSource } from "./reading.ts";
 import { queryOrderSummary, resultFilters, scopeLabel } from "./result_context.ts";
 import { versionLabel } from "./view_spec.ts";
-import { quantitiesCompatible } from "./presentation.ts";
+import { comparisonDeltaKey, comparisonRowKey, quantitiesCompatible } from "./presentation/spec.ts";
 export { quantitiesCompatible };
 
 export const QUANTITY_LABEL: Record<QuantityKind, string> = {
@@ -223,18 +223,13 @@ export function deltasByRow(payload: CrystalBoxPayload) {
   const clock = payload.columns.find((c) => c.role === "clock")?.key;
   const index = new Map<string, Map<string, QueryComparisonDelta>>();
   for (const delta of payload.comparison?.deltas ?? []) {
-    const key = JSON.stringify([
-      ...keys.map((k) => delta.key_values[k]),
-      clock && delta.clock_label,
-    ]);
+    const key = comparisonDeltaKey(keys, clock, delta.key_values, delta.clock_label);
     const paired = index.get(key) ?? new Map<string, QueryComparisonDelta>();
     index.set(key, paired.set(delta.measure_key, delta));
   }
   return (row: KernelRow): ReadonlyMap<string, QueryComparisonDelta> | undefined => {
-    if (keys.some((k) => !row[k] || row[k]?.suppressed)) return undefined;
-    const point = clock ? row[clock] : undefined;
-    if (clock && (point?.suppressed || point?.value == null)) return undefined;
-    return index.get(JSON.stringify([...keys.map((k) => row[k]!.value), point?.value]));
+    const key = comparisonRowKey(keys, clock, row);
+    return key === undefined ? undefined : index.get(key);
   };
 }
 

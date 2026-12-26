@@ -20,6 +20,10 @@ type Entry = {
   visit: CardVisit;
   pins: ResolvedPins | null;
   lineage: number;
+  /** Unique monotonic visit instance id distinguishing even A→B→A or same-run revisits (L1). */
+  visitId: number;
+  /** Authoritative address key that loaded this entry. */
+  addressKey: string;
   at: number;
 };
 
@@ -50,21 +54,32 @@ export function useStudioCards({
   const open = useOpenCardMutation();
   const [launches] = useState(createRequestCoordinator);
   const target = studioTarget(search);
+  const addressKey = target ? targetKey(target) : null;
   const initialVisit =
     target?.kind === "run" && handedOff?.payload.run_id === target.id ? handedOff : undefined;
   // The page is its history: the card on screen is the entry at `index`.
   const [history, setHistory] = useState<{ entries: Entry[]; index: number }>(() =>
-    initialVisit
+    initialVisit && addressKey
       ? {
-          entries: [{ visit: initialVisit, pins: null, lineage: 1, at: Date.now() }],
+          entries: [
+            {
+              visit: initialVisit,
+              pins: null,
+              lineage: 1,
+              visitId: 1,
+              addressKey,
+              at: Date.now(),
+            },
+          ],
           index: 0,
         }
       : { entries: [], index: -1 },
   );
   const current = history.entries[history.index];
   const lineages = useRef(initialVisit ? 1 : 0);
+  const visits = useRef(initialVisit ? 1 : 0);
   /** Key of the target on screen, so that the page's own address changes launch nothing. */
-  const shown = useRef<string | null>(initialVisit && target ? targetKey(target) : null);
+  const shown = useRef<string | null>(initialVisit && addressKey ? addressKey : null);
   /** True only while a `launch` request is in flight for `shown.current`. */
   const launching = useRef(false);
 
@@ -76,11 +91,13 @@ export function useStudioCards({
     shown.current = targetKey(next);
     onSearchChange((prev) => targetSearch(next, prev.session));
   }
-  function show(entry: Omit<Entry, "at">): void {
+  function show(entry: Omit<Entry, "at" | "visitId">): void {
+    const visitId = ++visits.current;
     setHistory((h) => {
-      const entries = [...h.entries.slice(0, h.index + 1), { ...entry, at: Date.now() }].slice(
-        -HISTORY_LIMIT,
-      );
+      const entries = [
+        ...h.entries.slice(0, h.index + 1),
+        { ...entry, visitId, at: Date.now() },
+      ].slice(-HISTORY_LIMIT);
       return { entries, index: entries.length - 1 };
     });
   }
@@ -93,13 +110,15 @@ export function useStudioCards({
   /** Shows a card visit as the newest entry and points the address at its run. */
   function record(entry: Pick<Entry, "visit" | "pins">, lineage = ++lineages.current): void {
     abandonLaunch();
-    show({ ...entry, lineage });
-    address({ kind: "run", id: entry.visit.payload.run_id });
+    const nextTarget: StudioTarget = { kind: "run", id: entry.visit.payload.run_id };
+    show({ ...entry, lineage, addressKey: targetKey(nextTarget) });
+    address(nextTarget);
   }
   function launch(next: StudioTarget, then?: (payload: CrystalBoxPayload) => void): void {
     const handle = launches.begin();
     if (!handle) return;
     launching.current = true;
+    const requestedKey = targetKey(next);
     const org = inheritableOrgScope(current?.visit.payload.view_spec.org_scope, orgDirectory.data);
     open.mutate(
       { launch: cardLaunch(next, org), signal: handle.signal },
@@ -107,7 +126,12 @@ export function useStudioCards({
         onSuccess: ({ payload, pins }) => {
           if (!launches.isCurrent(handle)) return;
           launching.current = false;
-          show({ visit: cardVisit(payload), pins, lineage: ++lineages.current });
+          show({
+            visit: cardVisit(payload),
+            pins,
+            lineage: ++lineages.current,
+            addressKey: requestedKey,
+          });
           then?.(payload);
         },
         onError: () => {
@@ -124,8 +148,16 @@ export function useStudioCards({
     const entry = history.entries[index];
     if (!entry) return;
     abandonLaunch();
-    setHistory({ ...history, index });
-    address({ kind: "run", id: entry.visit.payload.run_id });
+    const nextTarget: StudioTarget = { kind: "run", id: entry.visit.payload.run_id };
+    const nextKey = targetKey(nextTarget);
+    const visitId = ++visits.current;
+    setHistory((h) => ({
+      entries: h.entries.map((item, i) =>
+        i === index ? { ...item, visitId, addressKey: nextKey } : item,
+      ),
+      index,
+    }));
+    address(nextTarget);
   }
 
   // An address the page did not write itself (a link, the launcher of another page, the browser's
@@ -138,7 +170,6 @@ export function useStudioCards({
     shown.current = key;
     launch(target, target.kind === "fork" ? onForked : undefined);
   };
-  const addressKey = target ? targetKey(target) : null;
   useEffect(() => followAddress.current(addressKey, ready), [addressKey, ready]);
   // Leaving the page abandons any launch in flight; if StrictMode replays mount, forget `shown`
   // only when an in-flight launch was actually aborted so a pre-loaded handed-off visit stays put.
@@ -153,9 +184,21 @@ export function useStudioCards({
     [launches],
   );
 
+  // Authoritative loaded-card match (L1): true ONLY when the loaded visit answers the current route
+  // address and no launch is pending or failed.
+  const settled =
+    current !== undefined &&
+    addressKey !== null &&
+    !open.isPending &&
+    !open.error &&
+    (current.addressKey === addressKey ||
+      (target?.kind === "run" && current.visit.payload.run_id === target.id));
+
   return {
     /** Whether the address names a card, which then has the canvas. */
     addressed: target !== null,
+    addressKey,
+    settled,
     entries: history.entries,
     current,
     opening: open.isPending,

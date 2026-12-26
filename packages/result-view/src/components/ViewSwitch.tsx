@@ -1,44 +1,46 @@
-import type { PlotSpec } from "@pa/kernel/protocol";
-import { BarChart3, ChartBarDecreasing, ChartLine, Grid3X3, Hash, Table2 } from "lucide-react";
-import type { ViewMode } from "../compiler/chart_decision.ts";
+import type { ChartForm, PresentationMode } from "@pa/kernel/protocol";
+import {
+  BarChart3,
+  ChartBarDecreasing,
+  ChartLine,
+  ChartNoAxesCombined,
+  Grid3X3,
+  Hash,
+  Table2,
+} from "lucide-react";
 
 const MODE = {
   kpi: { label: "指标卡", icon: Hash },
   bar: { label: "图表", icon: BarChart3 },
   line: { label: "图表", icon: ChartLine },
+  combo: { label: "图表", icon: ChartNoAxesCombined },
   rank: { label: "图表", icon: ChartBarDecreasing },
   matrix: { label: "透视表", icon: Grid3X3 },
   table: { label: "表格", icon: Table2 },
 } as const;
 
 export type ViewVisual = {
-  plotKind?: PlotSpec["kind"];
-  isLine?: boolean;
+  form?: ChartForm;
 };
 
-/** What a presentation is called and drawn as; accepts legacy `matrix` boolean or `ViewVisual`. */
-export function viewOption(mode: ViewMode, visual: boolean | ViewVisual = false) {
+/** What a presentation is called and drawn as. */
+export function viewOption(mode: PresentationMode, visual?: ViewVisual) {
   if (mode !== "chart") return MODE[mode];
-  const plotKind = typeof visual === "boolean" ? (visual ? "matrix" : undefined) : visual.plotKind;
-  const isLine = typeof visual === "boolean" ? false : Boolean(visual.isLine);
-  if (plotKind === "matrix") return MODE.matrix;
-  if (plotKind === "rank") return MODE.rank;
-  if (isLine) return MODE.line;
-  return MODE.bar;
+  return MODE[visual?.form ?? "bar"];
 }
 
 /** The presentations one result can be read in, as icons that say their names on request. */
 export function ViewSwitch({
   modes,
   mode,
-  visual = false,
+  visual,
   onChange,
 }: {
-  modes: readonly ViewMode[];
-  mode: ViewMode;
+  modes: readonly PresentationMode[];
+  mode: PresentationMode;
   /** The chart form this result draws or opens into. */
-  visual?: boolean | ViewVisual;
-  onChange: (mode: ViewMode) => void;
+  visual?: ViewVisual;
+  onChange: (mode: PresentationMode) => void;
 }) {
   if (modes.length < 2) return null;
   return (

@@ -1,8 +1,17 @@
-import type { CrystalBoxPayload, ViewPresentation } from "@pa/kernel/protocol";
-import type { BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
-import { LoadingMark } from "@pa/result-view";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  LoadingMark,
+  planSavePresentation,
+  type SaveSource,
+  saveSourceForPayload,
+} from "@pa/result-view";
+import {
+  type BoardPreset,
+  type BoardVisibility,
+  suggestTileSize,
+} from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
+import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { boardsQueryOptions, usePinRunMutation } from "#/queries";
 import {
@@ -13,7 +22,7 @@ import {
   VISIBILITY_OPTIONS,
 } from "#/shared/Choice";
 import { PRESET_LABELS } from "#/shared/labels";
-import { boardPin } from "#/shared/saved_view";
+import { boardPinForm, saveArtifactInput, saveTargetForPins } from "#/shared/saved_view";
 import {
   Alert,
   AlertTitle,
@@ -37,6 +46,12 @@ import {
   SelectValue,
   toastManager,
 } from "#/ui/index";
+import {
+  isPresentationConflict,
+  planWithConflictRecovery,
+  resolveSaveSelection,
+  SavePresentationChoice,
+} from "./SavePresentationChoice";
 
 const PRESET_OPTIONS: readonly ChoiceOption<BoardPreset>[] = [
   { value: "dashboard", label: PRESET_LABELS.dashboard },
@@ -52,15 +67,18 @@ const NEW_BOARD = "new";
  */
 export function PinToBoardDialog({
   payload,
-  presentation,
+  saveSource,
+  instanceKey,
   open,
   onOpenChange,
   onPinned,
   onOpenBoard,
 }: {
   payload: CrystalBoxPayload;
-  /** How its reader chose to see the card, where they chose at all. */
-  presentation?: ViewPresentation;
+  /** Immutable snapshot of the reader's saveable presentation state. */
+  saveSource?: SaveSource;
+  /** Unique modal instance identity so reopening the same run starts fresh. */
+  instanceKey?: number | string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPinned?: (boardId: string) => void;
@@ -71,14 +89,14 @@ export function PinToBoardDialog({
       <DialogPopup className="sm:max-w-lg">
         {open ? (
           <PinToBoardForm
-            key={payload.run_id}
+            key={instanceKey ?? payload.run_id}
             onDone={(boardId) => {
               onOpenChange(false);
               onPinned?.(boardId);
             }}
             onOpenBoard={onOpenBoard}
             payload={payload}
-            presentation={presentation}
+            saveSource={saveSource}
           />
         ) : null}
       </DialogPopup>
@@ -86,20 +104,28 @@ export function PinToBoardDialog({
   );
 }
 
+interface PinFailure {
+  readonly strategyKey: string;
+  readonly conflict: boolean;
+  readonly error: unknown;
+}
+
 function PinToBoardForm({
   payload,
-  presentation,
+  saveSource,
   onDone,
   onOpenBoard,
 }: {
   payload: CrystalBoxPayload;
-  presentation?: ViewPresentation;
+  saveSource?: SaveSource;
   onDone: (boardId: string) => void;
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
   const fieldId = useId();
   const boards = useQuery(boardsQueryOptions({ scope: "mine" }));
   const pin = usePinRunMutation();
+  const inFlightRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const editableBoards = useMemo(
     () => (boards.data ?? []).filter((b) => b.owner === "self" && !b.archived),
@@ -112,19 +138,54 @@ function PinToBoardForm({
   const [newBoardPreset, setNewBoardPreset] = useState<BoardPreset>("dashboard");
   const [newBoardVisibility, setNewBoardVisibility] = useState<BoardVisibility>("private");
   const [intentOverride, setIntentOverride] = useState<"live" | "snapshot" | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [choiceId, setChoiceId] = useState<string>("");
+  const [submitFailure, setSubmitFailure] = useState<PinFailure | null>(null);
 
+  // L2: once the reader explicitly selected a board, never silently redirect to another board if it vanishes.
+  const explicitTargetMissing =
+    target !== undefined && target !== NEW_BOARD && !editableBoards.some((b) => b.id === target);
   const activeBoard =
     target === NEW_BOARD
       ? undefined
-      : (editableBoards.find((b) => b.id === target) ??
-        editableBoards.find((b) => b.preset === "dashboard") ??
-        editableBoards[0]);
+      : target !== undefined
+        ? editableBoards.find((b) => b.id === target)
+        : (editableBoards.find((b) => b.preset === "dashboard") ?? editableBoards[0]);
+  const creatingNew = target === NEW_BOARD || (target === undefined && !activeBoard);
   const targetPreset = activeBoard?.preset ?? newBoardPreset;
   const targetShared = (activeBoard?.visibility ?? newBoardVisibility) === "shared";
   const intent: "live" | "snapshot" =
     targetPreset === "report" ? "snapshot" : (intentOverride ?? "live");
+  const visibility: BoardVisibility = targetShared ? "shared" : "private";
 
+  // S1: derive final effective pins ONCE and share between save planning and submission.
+  const effectivePins = useMemo(
+    () => boardPinForm(payload, { title: title.trim() || payload.title, visibility, intent }),
+    [payload, title, visibility, intent],
+  );
+  const strategyKey = JSON.stringify({
+    board: activeBoard?.id ?? (creatingNew ? `new:${newBoardPreset}` : ""),
+    logic: effectivePins.logic_mode,
+    vintage: effectivePins.vintage_mode,
+    clock: effectivePins.clock_mode,
+    relative: effectivePins.clock_mode === "relative" ? effectivePins.relative : null,
+  });
+  const failureForStrategy = submitFailure?.strategyKey === strategyKey ? submitFailure : null;
+
+  const source = useMemo(() => saveSource ?? saveSourceForPayload(payload), [saveSource, payload]);
+  const saveTarget = useMemo(
+    () => saveTargetForPins(payload, effectivePins),
+    [payload, effectivePins],
+  );
+  const basePlan = useMemo(() => planSavePresentation(source, saveTarget), [source, saveTarget]);
+  const plan = planWithConflictRecovery(basePlan, Boolean(failureForStrategy?.conflict));
+  const { selectedOption, presentation: effectivePresentation } = resolveSaveSelection(
+    plan,
+    choiceId,
+  );
+
+  const submitError = failureForStrategy
+    ? (errorText(failureForStrategy.error) ?? "添加到看板失败")
+    : null;
   const notes = [
     ...(targetPreset === "report" ? ["定稿汇报的数字固定不变，停在现在的结果。"] : []),
     ...(activeBoard && targetShared
@@ -135,21 +196,31 @@ function PinToBoardForm({
   const canSubmit =
     Boolean(title.trim()) &&
     boards.data !== undefined &&
-    Boolean(activeBoard ?? newBoardTitle.trim()) &&
-    !pin.isPending;
+    !explicitTargetMissing &&
+    Boolean(activeBoard ?? (creatingNew && newBoardTitle.trim())) &&
+    !submitting;
+
+  function clearNonConflictFailure(): void {
+    if (!inFlightRef.current) {
+      setSubmitFailure((current) => (current?.conflict ? current : null));
+    }
+  }
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!canSubmit) return;
-    setSubmitError(null);
+    if (!canSubmit || inFlightRef.current) return;
+    const submittedStrategyKey = strategyKey;
+    inFlightRef.current = true;
+    setSubmitting(true);
     try {
-      const visibility: BoardVisibility = targetShared ? "shared" : "private";
       const pinned = await pin.mutateAsync({
-        ...boardPin(payload, { title: title.trim(), visibility, intent, presentation }),
+        artifact: saveArtifactInput(payload.run_id, effectivePins, effectivePresentation),
+        size: suggestTileSize(payload),
         board: activeBoard
           ? { kind: "existing", id: activeBoard.id, revision: activeBoard.revision }
           : { kind: "new", title: newBoardTitle.trim(), preset: newBoardPreset, visibility },
       });
+      setSubmitFailure(null);
       toastManager.add({
         type: "success",
         title: `已添加到${activeBoard ? "看板" : "新看板"}「${pinned.title}」`,
@@ -159,7 +230,14 @@ function PinToBoardForm({
       });
       onDone(pinned.id);
     } catch (error) {
-      setSubmitError(errorText(error) ?? "添加到看板失败");
+      setSubmitFailure({
+        strategyKey: submittedStrategyKey,
+        conflict: isPresentationConflict(error),
+        error,
+      });
+    } finally {
+      inFlightRef.current = false;
+      setSubmitting(false);
     }
   }
 
@@ -181,7 +259,10 @@ function PinToBoardForm({
             <Input
               id={`${fieldId}-title`}
               maxLength={200}
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => {
+                clearNonConflictFailure();
+                setTitle(event.target.value);
+              }}
               value={title}
             />
           </Field>
@@ -189,48 +270,68 @@ function PinToBoardForm({
           {boards.isPending ? (
             <LoadingMark className="py-4" />
           ) : (
-            <Select
-              items={[
-                ...editableBoards.map(({ id, title: label }) => ({ value: id, label })),
-                { value: NEW_BOARD, label: "新建看板" },
-              ]}
-              onValueChange={(next) => next && setTarget(next)}
-              value={activeBoard?.id ?? NEW_BOARD}
-            >
-              <SelectTrigger label="看板">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                {editableBoards.map((board) => (
-                  <SelectItem key={board.id} value={board.id}>
-                    {board.title}
-                  </SelectItem>
-                ))}
-                <SelectItem value={NEW_BOARD}>新建看板</SelectItem>
-              </SelectPopup>
-            </Select>
+            <div className="grid gap-1.5">
+              <Select
+                items={[
+                  ...editableBoards.map(({ id, title: label }) => ({ value: id, label })),
+                  { value: NEW_BOARD, label: "新建看板" },
+                ]}
+                onValueChange={(next) => {
+                  if (!next) return;
+                  if (!inFlightRef.current) setSubmitFailure(null);
+                  setTarget(next);
+                }}
+                value={explicitTargetMissing ? "" : (activeBoard?.id ?? NEW_BOARD)}
+              >
+                <SelectTrigger label="看板">
+                  <SelectValue placeholder="请选择看板" />
+                </SelectTrigger>
+                <SelectPopup>
+                  {editableBoards.map((board) => (
+                    <SelectItem key={board.id} value={board.id}>
+                      {board.title}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value={NEW_BOARD}>新建看板</SelectItem>
+                </SelectPopup>
+              </Select>
+              {explicitTargetMissing ? (
+                <Hint className="text-danger leading-5">
+                  所选看板已不可用，请重新选择目标看板或新建看板。
+                </Hint>
+              ) : null}
+            </div>
           )}
 
-          {boards.data && !activeBoard ? (
+          {boards.data && creatingNew ? (
             <>
               <Field>
                 <FieldLabel htmlFor={`${fieldId}-board-title`}>新看板名称</FieldLabel>
                 <Input
                   id={`${fieldId}-board-title`}
                   maxLength={200}
-                  onChange={(event) => setNewBoardTitle(event.target.value)}
+                  onChange={(event) => {
+                    clearNonConflictFailure();
+                    setNewBoardTitle(event.target.value);
+                  }}
                   value={newBoardTitle}
                 />
               </Field>
               <ChoiceLine
                 label="类型"
-                onChange={setNewBoardPreset}
+                onChange={(next) => {
+                  if (!inFlightRef.current) setSubmitFailure(null);
+                  setNewBoardPreset(next);
+                }}
                 options={PRESET_OPTIONS}
                 value={newBoardPreset}
               />
               <ChoiceLine
                 label="谁能看"
-                onChange={setNewBoardVisibility}
+                onChange={(next) => {
+                  clearNonConflictFailure();
+                  setNewBoardVisibility(next);
+                }}
                 options={VISIBILITY_OPTIONS}
                 value={newBoardVisibility}
               />
@@ -240,16 +341,24 @@ function PinToBoardForm({
           {targetPreset === "report" ? null : (
             <ChoiceCards
               label="更新方式"
-              onChange={setIntentOverride}
+              onChange={(next) => {
+                if (!inFlightRef.current) setSubmitFailure(null);
+                setIntentOverride(next);
+              }}
               options={UPDATE_OPTIONS}
               value={intent}
             />
           )}
+          <SavePresentationChoice
+            onChange={setChoiceId}
+            plan={plan}
+            selectedOption={selectedOption}
+          />
           {notes.length > 0 ? <Hint className="leading-5">{notes.join("")}</Hint> : null}
         </DialogPanel>
         <DialogFooter>
           <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-          <Button disabled={!canSubmit} loading={pin.isPending} type="submit" variant="primary">
+          <Button disabled={!canSubmit} loading={submitting} type="submit" variant="primary">
             添加
           </Button>
         </DialogFooter>

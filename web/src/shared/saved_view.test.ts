@@ -110,7 +110,10 @@ describe("saved_view", () => {
   });
 
   test("读者选过的展示方式随存视图与上板一起带上，没选过时不写", () => {
-    const presentation = { default_view: "chart", measure: "headcount" } as const;
+    const presentation = {
+      default_view: "chart",
+      plot: { kind: "rank", measure: "headcount" },
+    } as const;
     const form = defaultPinForm(payload);
     const tile = { title: "上板视图", visibility: "private", intent: "live" } as const;
     expect(saveArtifactInput("run_1", form, presentation).presentation).toEqual(presentation);

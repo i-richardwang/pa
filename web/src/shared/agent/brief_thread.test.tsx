@@ -494,8 +494,8 @@ describe("提案", () => {
     };
     expect(await shown(savedView)).toBeUndefined();
     expect(await shown({ ...savedView, opens: { view: "table" } })).toBe("表格");
-    const net = { view: "chart", measure: "净增" } as const;
-    expect(await shown({ ...savedView, opens: net })).toBe("图表：净增");
+    const net = { view: "chart", summary: "排行条（净增）" } as const;
+    expect(await shown({ ...savedView, opens: net })).toBe("排行条（净增）");
   });
 
   test("看板提案展示每段文字的完整正文；共享看板的文字另作提醒", async () => {
@@ -515,7 +515,7 @@ describe("提案", () => {
           kind: "view",
           title: "人员流动",
           follows: "live",
-          opens: { view: "chart", measure: "净增" },
+          opens: { view: "chart", summary: "排行条（净增）" },
         },
         {
           kind: "view",
@@ -534,7 +534,7 @@ describe("提案", () => {
     expect(card.querySelector("strong")?.textContent).toBe("减少");
     expect(rowsOf(view.getByRole("region", { name: "内容（4 项）" })).slice(0, 3)).toEqual([
       "视图在职人数随数据更新view_a",
-      "视图人员流动图表：净增 · 随数据更新由分析结果新建，随看板一起保存",
+      "视图人员流动排行条（净增） · 随数据更新由分析结果新建，随看板一起保存",
       "视图在职人数口径：固定为现在的口径 · 数据版本：始终用最新数据 · 观察时点：随数据往后推由分析结果新建，随看板一起保存",
     ]);
     expect(view.getByRole("alert").textContent).toBe(

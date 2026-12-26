@@ -9,7 +9,7 @@ import {
   type SaveIntent,
   suggestTileSize,
 } from "@pa/server/console-protocol";
-import { clockSummary } from "@pa/result-view";
+import { clockSummary, type SaveTarget } from "@pa/result-view";
 import { matches } from "./catalog";
 
 export type PinForm = {
@@ -68,6 +68,36 @@ export function saveArtifactInput(runId: string, form: PinForm, presentation?: V
   };
 }
 
+/**
+ * Derives the exact `SaveTarget` from the final effective pins that will be submitted (S1),
+ * shared by both Save View and Pin to Board so planning and submission never drift.
+ */
+export function saveTargetForPins(
+  payload: CrystalBoxPayload,
+  pins: Pick<PinForm, "logic_mode" | "vintage_mode" | "clock_mode" | "relative">,
+): SaveTarget {
+  const isSnapshot =
+    pins.logic_mode === "pinned" && pins.vintage_mode === "pinned" && pins.clock_mode === "fixed";
+  if (isSnapshot) return { kind: "source" };
+  const targetMultiClock =
+    pins.clock_mode === "relative"
+      ? pins.relative.kind === "trailing" && pins.relative.count > 1
+      : payload.meta.clock_points.length > 1;
+  return { kind: "rebind", clock: targetMultiClock ? "multi" : "single" };
+}
+
+/** Final pin form used when pinning a card onto a board (shared by planning & submission). */
+export function boardPinForm(
+  payload: CrystalBoxPayload,
+  {
+    title,
+    visibility,
+    intent,
+  }: Pick<PinForm, "title" | "visibility"> & { intent: Exclude<SaveIntent, "custom"> },
+): PinForm {
+  return applySaveIntent({ ...defaultPinForm(payload), title, visibility }, intent, payload);
+}
+
 /** The saved view and the tile size a card takes when it is put on a board. */
 export function boardPin(
   payload: CrystalBoxPayload,
@@ -81,7 +111,7 @@ export function boardPin(
     presentation?: ViewPresentation;
   },
 ) {
-  const form = applySaveIntent({ ...defaultPinForm(payload), title, visibility }, intent, payload);
+  const form = boardPinForm(payload, { title, visibility, intent });
   return {
     artifact: saveArtifactInput(payload.run_id, form, presentation),
     size: suggestTileSize(payload),

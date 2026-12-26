@@ -3,8 +3,7 @@ import {
   type CrystalBoxPayload,
   formatMeasureDelta,
   formatMeasureValue,
-  MAX_MULTI_MEASURES,
-  measureAxisCompatible,
+  measureSelectionIssue,
   measureTitle,
   type OutputColumn,
   periodText,
@@ -245,18 +244,11 @@ export function TableStage({
                   );
                   const canSelect = Boolean(onToggleColumn && selectableColumns?.has(c.key));
                   const isSelected = canSelect && selectedColumns.includes(c.key);
-                  const incompatible =
-                    canSelect &&
-                    !isSelected &&
-                    ((singleMeasureOnly && selectedColumns.length >= 1) ||
-                      !measureAxisCompatible(selectedColMeta, c));
-                  const selectReason = !incompatible
-                    ? undefined
-                    : singleMeasureOnly
-                      ? "当前图表结构一次仅支持绘制 1 项指标"
-                      : selectedColumns.length >= MAX_MULTI_MEASURES
-                        ? `最多同时选择 ${MAX_MULTI_MEASURES} 列绘图`
-                        : "一张图最多两种量纲，该列量纲与已选列不兼容";
+                  const selectReason =
+                    canSelect && !isSelected
+                      ? measureSelectionIssue(singleMeasureOnly, selectedColMeta, c)
+                      : undefined;
+                  const incompatible = selectReason !== undefined;
                   return (
                     <th
                       key={c.key}

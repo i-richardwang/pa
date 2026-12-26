@@ -1,12 +1,14 @@
-import type {
-  CanonicalHybridStep,
-  CanonicalHybridUnit,
-  CrystalBoxPayload,
-  CrystalDimensionOption,
-  DefinitionDiff,
-  KernelOrgDirectoryView,
-  MetricUse,
-  RankingConflict,
+import {
+  isMultiClockStructure,
+  type CanonicalHybridStep,
+  type CanonicalHybridUnit,
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+  type DefinitionDiff,
+  type KernelOrgDirectoryView,
+  type MetricUse,
+  type PlotSpec,
+  type RankingConflict,
 } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, type ViewEditPatch } from "../src/card_host.ts";
 import type { DrillHistoryEntry } from "../src/view_edit.ts";
@@ -279,13 +281,20 @@ export const asTable = (payload: CrystalBoxPayload): CrystalBoxPayload => ({
 });
 
 /** The same card under a view that asks for a drawing, of `measure` alone where it names one. */
-export const asChart = (payload: CrystalBoxPayload, measure?: string): CrystalBoxPayload => ({
-  ...payload,
-  view_spec: {
-    ...payload.view_spec,
-    presentation: { default_view: "chart", ...(measure && { measure }) },
-  },
-});
+export const asChart = (payload: CrystalBoxPayload, measure?: string): CrystalBoxPayload => {
+  const plot: PlotSpec | undefined = measure
+    ? isMultiClockStructure(payload)
+      ? { kind: "series", layers: [{ measure }] }
+      : { kind: "rank", measure }
+    : undefined;
+  return {
+    ...payload,
+    view_spec: {
+      ...payload.view_spec,
+      presentation: { default_view: "chart", ...(plot && { plot }) },
+    },
+  };
+};
 
 export const dimensions: CrystalDimensionOption[] = [
   { key: "org_name", title: "组织", scalar: "string", groupable: true },

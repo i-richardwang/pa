@@ -10,7 +10,14 @@ export {
   type CardVisit,
   cardVisit,
   type CrystalDrillCell,
+  type CurrentPlot,
   type DrillHistoryEntry,
+  type NonEmptySaveOptions,
+  type SaveOption,
+  type SavePlan,
+  type SaveRequest,
+  type SaveSource,
+  type SaveTarget,
   type ViewEditPatch,
 } from "./card_host.ts";
 export { orgScopeLabel } from "./view_edit.ts";
@@ -28,6 +35,11 @@ export {
 export { LoadingMark } from "./components/LoadingMark.tsx";
 export { clockSummary } from "@pa/kernel/protocol";
 export { paramPlaceholder, parseParamText } from "./compiler/crystal_live.ts";
+export {
+  defaultPresentationOf,
+  planSavePresentation,
+  saveSourceForPayload,
+} from "./compiler/stage_presentation.ts";
 export { tableColumns } from "./compiler/table_columns.ts";
 export { SIGN_TONE } from "./components/sign_tone.ts";
 export { viewOption, type ViewVisual } from "./components/ViewSwitch.tsx";

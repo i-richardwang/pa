@@ -524,7 +524,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
+        "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
       visibility: "model",
       inputSchema: queryInput,
       outputSchema: queryOutput,

@@ -11,11 +11,11 @@ import {
   narrowViewOrg,
   normalizePresentation,
   openingView,
-  type PlotSpec,
   type PresentationPayload,
   type RelativeClockSpec,
   resolveArtifactClock,
   resolvePresentation,
+  summarizePlotSpec,
   summarizeResolvedPlot,
   type TrustBadge,
   typeCheck,
@@ -179,28 +179,6 @@ export function followsOf(
   return { follows: follows === "snapshot" ? "pinned" : follows };
 }
 
-function fallbackPlotSummary(
-  plot: PlotSpec,
-  columns: readonly { key: string; title: string }[],
-): string {
-  const titleOf = (key: string) => columns.find((c) => c.key === key)?.title ?? key;
-  if (plot.kind === "matrix") return `透视矩阵（${titleOf(plot.measure)}）`;
-  if (plot.kind === "rank") {
-    const name = titleOf(plot.measure);
-    return plot.value === "delta" ? `排行条（${name} · 差值）` : `排行条（${name}）`;
-  }
-  const marks = new Set(plot.layers.map((l) => l.mark).filter(Boolean));
-  const kind =
-    marks.size === 1
-      ? marks.has("line")
-        ? "折线图"
-        : "柱状图"
-      : marks.has("bar") && marks.has("line")
-        ? "柱线组合图"
-        : "序列图";
-  return `${kind}（${plot.layers.map((l) => titleOf(l.measure)).join("、")}）`;
-}
-
 /** How the view a run is saved as opens, as whoever approves it reads it. */
 export function openingOf(
   { view_spec }: ViewDraft,
@@ -218,11 +196,10 @@ export function openingOf(
         ? verdict.summary
         : verdict.status === "insufficient_data" && verdict.plot
           ? summarizeResolvedPlot(target, verdict.plot)
-          : fallbackPlotSummary(presentation.plot, target.columns);
+          : summarizePlotSpec(target.columns, presentation.plot);
     return { opens: { view, summary } };
   }
-  const drawn = target.columns.find((c) => c.key === presentation?.measure);
-  return { opens: { view, ...(view === "chart" && drawn && { measure: drawn.title }) } };
+  return { opens: { view } };
 }
 
 /** The view `card` shows, under `modes`; a clock that moves follows `relative`. */
@@ -251,9 +228,24 @@ function draftOf(
   };
 }
 
+/**
+ * Drops a stored `presentation` only when it is structurally `invalid` on the exact single-sided
+ * replay payload (e.g. a frozen report or upgraded metric whose structure no longer supports the
+ * old plot), preserving valid and temporarily `insufficient_data` plots intact.
+ */
+function sanitizeDraftPresentation(payload: PresentationPayload, view_spec: ViewSpec): ViewSpec {
+  if (!view_spec.presentation) return view_spec;
+  const { verdict } = resolvePresentation(payload, view_spec.presentation);
+  if (verdict.status !== "invalid") return view_spec;
+  const { presentation: _, ...rest } = view_spec;
+  return rest;
+}
+
 /** The view `card` shows with nothing left to move. */
-export const lockedDraft = (card: OpenCard, visibility: ViewDraft["visibility"]): ViewDraft =>
-  draftOf(card, visibility, pinsForIntent("snapshot", card.run.unit.status));
+export const lockedDraft = (card: OpenCard, visibility: ViewDraft["visibility"]): ViewDraft => {
+  const draft = draftOf(card, visibility, pinsForIntent("snapshot", card.run.unit.status));
+  return { ...draft, view_spec: sanitizeDraftPresentation(card.payload, draft.view_spec) };
+};
 
 /** The logic `card` ran: one pin per metric of its view and the run's digest. */
 const logicPinOf = (
@@ -404,8 +396,14 @@ export class ViewService {
     };
     if (board.preset === "report" && !isArtifactFullyLocked(pins))
       throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
-    if (copyOnWrite) return this.insertDraft(principal, card, { ...latest, ...pins }, artifact).id;
-    const view_spec = logic ? card.payload.view_spec : artifact.view_spec;
+    if (copyOnWrite) {
+      const view_spec = sanitizeDraftPresentation(card.payload, latest.view_spec);
+      return this.insertDraft(principal, card, { ...latest, view_spec, ...pins }, artifact).id;
+    }
+    const view_spec = sanitizeDraftPresentation(
+      card.payload,
+      logic ? card.payload.view_spec : artifact.view_spec,
+    );
     this.store.updateArtifactPins(principal.userId, { id: artifact.id, view_spec, ...pins });
     return artifact.id;
   }

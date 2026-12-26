@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,9 +14,6 @@ import {
   type KernelPackageReport,
 } from "../src/cli/kernel_package_validator.ts";
 
-const DEMO_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
-const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
-const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 const CLI = fileURLToPath(new URL("../src/cli/validate_package.ts", import.meta.url));
 const DECLARED_ASSERTIONS = 65;
 

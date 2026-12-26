@@ -1,27 +1,23 @@
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { test } from "node:test";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite } from "../src/storage/sqlite.ts";
+import { DEMO_DATA_DIR, DEMO_DATA_EXPLICIT, DEMO_KERNEL_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
 
-export const DEMO_KERNEL_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
-export const DEMO_DATA_DIR = fileURLToPath(
-  new URL("../../data/demo_semantic_data", import.meta.url),
-);
-export const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
+export { DEMO_DATA_DIR, DEMO_DATA_EXPLICIT, DEMO_KERNEL_DIR, HAS_DEMO_DATA };
 
-export async function withDemoService(
-  fn: (ctx: {
-    db: Awaited<ReturnType<typeof openSqlite>>;
-    service: KernelService;
-    webDir: string;
-    boards: KernelBoardService;
-  }) => Promise<void>,
-) {
+export interface DemoServiceContext {
+  db: Awaited<ReturnType<typeof openSqlite>>;
+  service: KernelService;
+  webDir: string;
+  boards: KernelBoardService;
+}
+
+export async function withDemoService(fn: (ctx: DemoServiceContext) => Promise<void>) {
   const tmp = await mkdtemp(join(tmpdir(), "pa-demo-kernel-"));
   const webDir = join(tmp, "web");
   await mkdir(join(webDir, "widget"), { recursive: true });
@@ -41,4 +37,16 @@ export async function withDemoService(
     db.close();
     await rm(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * Registers a Demo-backed test that automatically skips when local Demo data is absent, while
+ * failing hard if an explicit `PA_DEMO_DATA_DIR` was configured with missing/invalid data (C1).
+ */
+export function demoTest(
+  name: string,
+  fn: (ctx: DemoServiceContext) => Promise<void>,
+  options: { timeout?: number } = {},
+) {
+  test(name, { ...options, skip: !HAS_DEMO_DATA }, () => withDemoService(fn));
 }

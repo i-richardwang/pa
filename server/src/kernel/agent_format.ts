@@ -219,7 +219,7 @@ export function formatQueryForAgent(
     verdict.status === "ok"
       ? {
           mode: verdict.mode,
-          ...(verdict.plot && { plot: verdict.plot }),
+          ...(verdict.mode === "chart" && { plot: verdict.spec }),
           summary: verdict.summary,
         }
       : verdict.status === "insufficient_data"

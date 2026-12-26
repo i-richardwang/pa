@@ -440,7 +440,7 @@ async function verifyOfficialOverviews(page) {
   for (const col of ["当月入职人数", "当月离职人数", "在职人数"]) {
     assert.ok((await legend.textContent()).includes(col), `Legend must render ${col}`);
   }
-  assert.equal(await chartStage.getAttribute("data-chart-form"), "line");
+  assert.equal(await chartStage.getAttribute("data-chart-form"), "combo");
   await card.getByRole("button", { name: /将「在职人数」切换为柱状/ }).click();
   assert.equal(await chartStage.getAttribute("data-chart-form"), "bar");
   await button(card.getByRole("group", { name: "视图切换" }), "表格").click();

@@ -1,3 +1,4 @@
+import { analyzeResult } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
 import {
   type CardVisit,
@@ -178,6 +179,10 @@ function ViewTileContent({
   const error = errorText(run.error);
   const visit = baseVisit ? (edited?.base === baseVisit ? edited.visit : baseVisit) : undefined;
   const payload = visit?.payload;
+  const readable = useMemo(
+    () => (payload ? analyzeResult(payload).hasReadableFigure : false),
+    [payload],
+  );
   const { title } = tile.artifact;
   const caption = payload
     ? [
@@ -252,7 +257,7 @@ function ViewTileContent({
                 <SlidersHorizontalIcon aria-hidden="true" />
                 {controlsOpen ? "收起筛选" : "调整时点与维度"}
               </MenuItem>
-              {payload ? (
+              {payload && readable ? (
                 <MenuItem disabled={exporting} onClick={() => exportCsv(payload.run_id)}>
                   <DownloadIcon aria-hidden="true" />
                   导出 CSV
