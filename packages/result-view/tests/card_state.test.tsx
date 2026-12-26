@@ -7,7 +7,8 @@ import type {
   PlotSpec,
   QueryComparison,
 } from "@pa/kernel/protocol";
-import type { CardHost } from "../src/card_host.ts";
+import type { CardHost, SaveSource } from "../src/card_host.ts";
+import { defaultPresentationOf, planSavePresentation } from "../src/compiler/stage_presentation.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   asChart,
@@ -117,9 +118,10 @@ test("换到画不成趋势的指标时以表格代替并说明，指标选择�
 
 test("存为视图与添加到看板带上读者选过的展示方式；没选过就不带", async () => {
   const kept: unknown[][] = [];
+  const planned = (source: SaveSource) => defaultPresentationOf(planSavePresentation(source));
   const host: CardHost = {
-    saveView: (...given) => void kept.push(["save", ...given]),
-    pinToBoard: (...given) => void kept.push(["pin", ...given]),
+    saveView: (source) => void kept.push(["save", planned(source)]),
+    pinToBoard: (source) => void kept.push(["pin", planned(source)]),
   };
   const { container } = render(<CrystalBoxCard payload={trend} host={host} />);
   const keep = async () => {
@@ -145,8 +147,14 @@ test("存为视图与添加到看板带上读者选过的展示方式；没选�
   ]);
   await click(presentation(container, "表格"));
   expect(await keep()).toEqual([
-    ["save", { default_view: "table", plot: focused.plot }],
-    ["pin", { default_view: "table", plot: focused.plot }],
+    ["save", { default_view: "table" }],
+    ["pin", { default_view: "table" }],
+  ]);
+  await click(presentation(container, "图表"));
+  expect(measureOf(container)).toBe("离职率");
+  expect(await keep()).toEqual([
+    ["save", focused],
+    ["pin", focused],
   ]);
 });
 
@@ -622,9 +630,10 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
     rows: pointCard.rows.map((row) => ({ ...row, band: { value: "P5" } })),
   };
   const kept: unknown[] = [];
+  const planned = (source: SaveSource) => defaultPresentationOf(planSavePresentation(source));
   const host: CardHost = {
-    saveView: (value) => void kept.push(value),
-    pinToBoard: (value) => void kept.push(value),
+    saveView: (source) => void kept.push(planned(source)),
+    pinToBoard: (source) => void kept.push(planned(source)),
   };
   const { container } = render(<CrystalBoxCard payload={asChart(mixed)} host={host} />);
   expect(stage(container)).toBe("table");
@@ -685,14 +694,21 @@ test("点名列的技术别名被不同指标复用后，先展示完整结果�
   expect(measureOf(container)).toBe("全部指标");
 });
 
-test("点名的图切到表格再切回仍画原列，另存表格重开也记得图表焦点", async () => {
+test("点名的图切到表格再切回仍画原列，另存表格只保存表格，显式带 plot 的旧表格预设重开仍记图表焦点", async () => {
   const cases: [CrystalBoxPayload, PlotSpec][] = [
     [pointCard, { kind: "rank", measure: "leave_rate" }],
     [trend, { kind: "series", layers: [{ measure: "leave_rate" }] }],
   ];
   for (const [payload, expectedPlot] of cases) {
     const saved: unknown[] = [];
-    const host: CardHost = { saveView: (choice) => void saved.push(choice) };
+    const savedPlans: unknown[] = [];
+    const host: CardHost = {
+      saveView: (source) => {
+        const plan = planSavePresentation(source);
+        saved.push(defaultPresentationOf(plan));
+        savedPlans.push(plan.kind);
+      },
+    };
     const { container } = render(
       <CrystalBoxCard payload={asChart(payload, "leave_rate")} host={host} />,
     );
@@ -702,13 +718,25 @@ test("点名的图切到表格再切回仍画原列，另存表格重开也记�
     await click(presentation(container, "图表"));
     expect(measureOf(container)).toBe("离职率");
     await click(button(container, "存为视图"));
-    const table = { default_view: "table" as const, plot: expectedPlot };
-    expect(saved).toEqual([table, { default_view: "chart", plot: expectedPlot }]);
+    // 回到与初始打开完全一致的图表时，savePlan 为 inherit（chosen 为 undefined），服务端原样继承 expectedPlot
+    expect(saved).toEqual([{ default_view: "table" }, undefined]);
+    expect(savedPlans).toEqual(["replace", "inherit"]);
     cleanup();
+    const reopenedSaved: unknown[] = [];
     const reopened = render(
       <CrystalBoxCard
         variant="tile"
-        payload={{ ...payload, view_spec: { ...payload.view_spec, presentation: table } }}
+        host={{
+          saveView: (source) =>
+            void reopenedSaved.push(defaultPresentationOf(planSavePresentation(source))),
+        }}
+        payload={{
+          ...payload,
+          view_spec: {
+            ...payload.view_spec,
+            presentation: { default_view: "table", plot: expectedPlot },
+          },
+        }}
       />,
     );
     expect(stage(reopened.container)).toBe("table");

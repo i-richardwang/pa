@@ -866,7 +866,7 @@ test("柱线混合图中折线及其衬底始终高于柱子（含聚焦柱时�
   );
 });
 
-test("有序维度折线图（非时序）：居中对齐类目、绘制折线与衬底、支持暗色主题与线性指针", () => {
+test("分类折线图（非时序）：直线段（smooth: false）、始终显示数据点、无面积填充、居中对齐类目并支持暗色主题", () => {
   const ordered = cartesian(
     [series("在职人数", [40, 120, 95, 30], { mark: "line", quantity: "stock", color: INK })],
     {
@@ -874,15 +874,20 @@ test("有序维度折线图（非时序）：居中对齐类目、绘制折线�
       categories: labelled("P4", "P5", "P6", "P7"),
     },
   );
-  const option = chartOption(ordered, state({ viewport: { width: 520, height: 280 } }));
+  const option = chartOption(ordered, state({ viewport: { width: 64, height: 280 } }));
   const xAxis = option.xAxis as Drawn;
   const tooltip = option.tooltip as Drawn;
   const items = option.series as Drawn[];
   assert.equal(xAxis.boundaryGap, true);
   assert.equal(tooltip.axisPointer.type, "line");
-  assert.equal(byId(items, seriesId(0))!.type, "line");
-  assert.ok(byId(items, haloId(0)));
-  assert.equal(byId(items, seriesId(0))!.showSymbol, true);
+  const main = byId(items, seriesId(0))!;
+  const halo = byId(items, haloId(0))!;
+  assert.equal(main.type, "line");
+  assert.equal(main.smooth, false);
+  assert.equal(main.showSymbol, true);
+  assert.equal(main.areaStyle, undefined);
+  assert.equal(halo.smooth, false);
+  assert.equal(halo.showSymbol, true);
 
   const darkItems = drawn(ordered, { dark: true, viewport: { width: 520, height: 280 } });
   assert.equal(byId(darkItems, seriesId(0))!.itemStyle.color, CHART_CHROME.surface.dark);

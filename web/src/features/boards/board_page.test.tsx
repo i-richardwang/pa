@@ -694,4 +694,36 @@ describe("看板编辑", () => {
     expect(document.body.textContent).toContain("Org A");
     expect(document.body.textContent).not.toContain("旧视口迟到组织");
   });
+
+  test("全受保护瓦片菜单隐藏「导出 CSV」，有可读数值时保留导出入口", async () => {
+    const tile = {
+      id: "v_suppressed",
+      kind: "artifact",
+      available: true,
+      has_drift: false,
+      artifact_id: "art_suppressed",
+      artifact: { id: "art_suppressed", title: "在职人数" },
+      layout: { x: 0, y: 0, w: 6, h: 8 },
+    } as BoardTileView;
+
+    tilePayload = cardOf("run_suppressed", {
+      title: "在职人数",
+      rows: [
+        {
+          org: { value: "Org A" },
+          headcount: { value: null, suppressed: true },
+          leave_rate: { value: null, suppressed: true },
+        },
+      ],
+    });
+    const suppressedView = await openBoard(boardOf(1, [tile]));
+    await suppressedView.press("button", "卡片操作：在职人数");
+    expect(suppressedView.view.queryByRole("menuitem", { name: "导出 CSV" })).toBeNull();
+    rtl.cleanup();
+
+    tilePayload = cardOf("run_readable", { title: "在职人数" });
+    const readableView = await openBoard(boardOf(1, [tile]));
+    await readableView.press("button", "卡片操作：在职人数");
+    expect(readableView.view.queryByRole("menuitem", { name: "导出 CSV" })).not.toBeNull();
+  });
 });

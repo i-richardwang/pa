@@ -8,7 +8,6 @@ import {
 } from "@pa/kernel/protocol";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
 import {
@@ -55,12 +54,6 @@ const BARE_HOST: CardHost = {};
 const EMPTY_DRILL_PATH: readonly DrillHistoryEntry[] = [];
 
 type Panel<T> = { runId: string; open: boolean; loading: boolean; data?: T; error?: string };
-
-/** Whether the card reads out any figure: without one there is nothing to break down, export or look up. */
-const showsFigure = ({ rows, columns }: CrystalBoxPayload) => {
-  const measures = columns.filter((c) => c.role === "measure");
-  return rows.some((row) => measures.some((c) => row[c.key]?.value != null));
-};
 
 /** A panel opened on request: fetched on first opening, then kept for the run it is about. */
 function useRunPanel<T>(runId: string, failure: string) {
@@ -175,7 +168,8 @@ export function CrystalBoxCard({
   const comparesBaseline =
     compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
   const attribution = useRunPanel<AttributionPayload>(payload.run_id, "无法完成归因拆解。");
-  const readable = showsFigure(payload);
+  const readable = stage.presentation.capabilities.has_readable_figure;
+  const stageKind = stage.presentation.stageKind;
   const targets = explainableMeasures(payload, { dimensions });
   /** The measure being read, or the first explainable one: an attribution breaks down one at a time. */
   const focus = stage.presentation.focus;
@@ -211,7 +205,7 @@ export function CrystalBoxCard({
       ref={root}
       aria-busy={!!host.busy}
       data-trust={payload.trust_badge}
-      data-stage-kind={decideStage(resultShape(payload))}
+      data-stage-kind={stageKind}
       className={`group/card ${layout} text-primary`}
       {...(overlay && {
         role: "dialog",
@@ -231,7 +225,7 @@ export function CrystalBoxCard({
               ? () => void table.copy(host.copyText!)
               : undefined
           }
-          presentation={stage.presentation.chosen}
+          saveSource={stage.presentation.saveSource}
           attribution={
             explains
               ? {
@@ -293,7 +287,9 @@ export function CrystalBoxCard({
           named={
             inlineDelta ||
             (shown === "table" && payload.comparison.comparable) ||
-            (shown === "chart" && !!compiled?.chart.comparison && !compiled.deltaOnly)
+            (shown === "chart" &&
+              !!compiled?.chart.comparison &&
+              !(compiled.plot.kind === "rank" && compiled.plot.value === "delta"))
           }
         />
       )}

@@ -79,14 +79,19 @@ test("categorical rank and grouped bars honor ascending and secondary sorts with
       active_headcount: { value: i + 1 },
     })),
   });
-  const rank = compileCrystalChart(payload)!.chart;
-  assert.equal(rank.layout, "rank");
-  assert.deepEqual(labelsOf(rank), ["A", "C", "B"]);
-  assert.deepEqual(rank.series[0]?.values, [1, 2, 3]);
+  const ordered = compileCrystalChart(payload)!.chart;
+  assert.equal(ordered.layout, "cartesian");
+  assert.deepEqual(labelsOf(ordered), ["A", "C", "B"]);
+  assert.deepEqual(ordered.series[0]?.values, [1, 2, 3]);
   assert.deepEqual(
-    rank.records?.points[0]?.map((p) => p?.row),
+    ordered.records?.points[0]?.map((p) => p?.row),
     [0, 1, 2],
   );
+  const rank = compileCrystalChart(payload, {
+    plot: { kind: "rank", measure: "active_headcount" },
+  })!.chart;
+  assert.equal(rank.layout, "rank");
+  assert.deepEqual(labelsOf(rank), ["A", "C", "B"]);
   const secondary = "voluntary_turnover_rate";
   const grouped = compileCrystalChart({
     ...payload,
@@ -723,17 +728,17 @@ test("多时点先呈现主指标，超出容量或两个量纲后每项均可�
     3,
   );
 });
-test("画在一起的指标也可以只画一项，画了哪些、能否合画都如实给出", () => {
+test("画在一起的指标也可以只画一项，画了哪些都如实给出", () => {
   const pair = { ...trend, columns: trend.columns.slice(0, 3) };
   const together = compileCrystalChart(pair)!;
   const keys = together.measureOptions.map((m) => m.key);
   assert.equal(keys.length, 2);
-  assert.deepEqual([together.drawn, together.together], [keys, true]);
+  assert.deepEqual(together.drawn, keys);
   assert.equal(together.activeMeasureKey, undefined);
   const one = compileCrystalChart(pair, {
     plot: { kind: "series", layers: [{ measure: keys[1]! }] },
   })!;
-  assert.deepEqual([one.drawn, one.together, one.activeMeasureKey], [[keys[1]], true, keys[1]]);
+  assert.deepEqual([one.drawn, one.activeMeasureKey], [[keys[1]], keys[1]]);
 
   const blank = {
     ...pair,
@@ -741,7 +746,7 @@ test("画在一起的指标也可以只画一项，画了哪些、能否合画�
   };
   assert.deepEqual(compileCrystalChart(blank)!.drawn, [keys[0]]);
   const all = compileCrystalChart(trend)!;
-  assert.deepEqual([all.drawn, all.together], [["m4"], false]);
+  assert.deepEqual(all.drawn, ["m4"]);
 });
 test("并列柱沿用结果的行序，只画一项才按它从高到低排", () => {
   const payload = basePayload({
@@ -925,7 +930,7 @@ test("图元律 · 双量纲分类图以柱为主、点为次，每条轴写明�
   });
   const dual = compileCrystalChart(payload)!.chart;
   assert.equal(dual.layout, "cartesian");
-  assert.equal(dual.form, "bar");
+  assert.equal(dual.form, "combo");
   assert.deepEqual(
     dual.series.map((item) => [item.name, item.mark, item.axis]),
     [
@@ -998,7 +1003,7 @@ test("对比编码律 · 分类对比默认成对柱；超过 12 组自动改为
     });
 
   const paired = compileCrystalChart(payload(4))!;
-  assert.equal(paired.deltaOnly, false);
+  assert.equal(paired.plot.kind, "series");
   assert.equal(paired.chart.layout, "cartesian");
   assert.deepEqual(
     paired.chart.series.map((item) => [item.name, item.mark, item.pair]),
@@ -1010,7 +1015,7 @@ test("对比编码律 · 分类对比默认成对柱；超过 12 组自动改为
   assert.deepEqual(paired.chart.series[1]!.values, [95, 96, 97, 98]);
 
   const crowded = compileCrystalChart(payload(13))!;
-  assert.equal(crowded.deltaOnly, true);
+  assert.deepEqual(crowded.plot, { kind: "rank", measure: "hc", value: "delta" });
   assert.equal(crowded.chart.layout, "rank");
   assert.equal(crowded.chart.series.length, 1);
   assert.equal(crowded.chart.series[0]!.deltaOnly, true);
@@ -1030,7 +1035,10 @@ test("对比编码律 · 分类对比默认成对柱；超过 12 组自动改为
       .chart.layout,
     "rank",
   );
-  assert.equal(compileCrystalChart({ ...payload(4), comparison: undefined })!.deltaOnly, undefined);
+  assert.equal(
+    compileCrystalChart({ ...payload(4), comparison: undefined })!.chart.series[0]!.deltaOnly,
+    undefined,
+  );
 });
 
 test("治理图层 · 受保护单元格在模型中与缺失分开标记，且不可下钻", () => {
@@ -1343,7 +1351,7 @@ test("差值排行先按差值大小排列再截取前 15 项；视图自带排�
     ),
   });
   const ranked = compileCrystalChart(payload)!;
-  assert.equal(ranked.deltaOnly, true);
+  assert.equal(ranked.chart.series[0]!.deltaOnly, true);
   assert.equal(ranked.rankedByDelta, true);
   assert.deepEqual([ranked.totalCategories, ranked.shownCategories], [19, 15]);
   assert.deepEqual(
@@ -1419,7 +1427,7 @@ test("显式 PlotSpec 图元覆盖：flow 可画折线，stock 可画竖柱，6 
     },
   })!;
   assert.equal(combo.chart.layout, "cartesian");
-  assert.equal(combo.chart.form, "line");
+  assert.equal(combo.chart.form, "combo");
   assert.deepEqual(combo.drawn, ["hires", "leavers", "headcount"]);
   assert.deepEqual(
     combo.chart.series.map((s) => [s.name, s.mark, s.axis]),
@@ -1443,7 +1451,7 @@ test("显式 PlotSpec 图元覆盖：flow 可画折线，stock 可画竖柱，6 
   assert.equal(stockBar.chart.series[0]!.mark, "bar");
 });
 
-test("有序维度（如 P4..P9）支持显式折线图并按声明顺序排列；无序维度拒绝折线", () => {
+test("有序维度与无序分类均支持显式折线图：有序维度按声明顺序排列，无序维度保持结果行序", () => {
   const ordered = basePayload({
     columns: [
       {
@@ -1479,12 +1487,12 @@ test("有序维度（如 P4..P9）支持显式折线图并按声明顺序排列�
     ...ordered,
     columns: [{ ...ordered.columns[0]!, ordered_values: undefined }, ordered.columns[1]!],
   };
-  assert.equal(
-    compileCrystalChart(unordered, {
-      plot: { kind: "series", layers: [{ measure: "hc", mark: "line" }] },
-    }),
-    null,
-  );
+  const unorderedLine = compileCrystalChart(unordered, {
+    plot: { kind: "series", layers: [{ measure: "hc", mark: "line" }] },
+  })!;
+  assert.equal(unorderedLine.chart.layout, "cartesian");
+  assert.equal(unorderedLine.chart.form, "line");
+  assert.deepEqual(labelsOf(unorderedLine.chart), ["P7", "P4", "P9", "P5", "P8", "P6"]);
 });
 
 test("单指标分类下 series 编译为 cartesian 竖柱，rank 编译为 rank 排行条，互不混淆", () => {
@@ -1709,7 +1717,7 @@ test("趋势与分组趋势遇到重复坐标时拒绝编译而非静默覆盖",
   );
 });
 
-test("有序维度按指标降序排序时，折线图保持 ordered_values 自然顺序；纯柱图与排行继续尊重视图排序", () => {
+test("显式排序在柱/线/排行间始终严格一致；无显式排序时有序维度按自然顺序升序", () => {
   const bands = ["25以下", "25-34", "35-44", "45-54", "55以上"];
   const payload = basePayload({
     view_spec: sortedView("active_headcount", "desc"),
@@ -1740,31 +1748,61 @@ test("有序维度按指标降序排序时，折线图保持 ordered_values 自�
     ],
   });
 
+  const sortedOrder = ["35-44", "45-54", "25-34", "55以上", "25以下"];
   const lineChart = compileCrystalChart(payload, {
     plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
   })!;
-  assert.deepEqual(labelsOf(lineChart.chart), bands);
-  assert.deepEqual(lineChart.chart.series[0]?.values, [80, 280, 500, 350, 120]);
-  assert.deepEqual(
-    lineChart.chart.records?.points[0]?.map((p) => p?.row),
-    [4, 2, 0, 1, 3],
-  );
-
-  const descDimLine = compileCrystalChart(
-    { ...payload, view_spec: sortedView("age_band", "desc") },
-    { plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] } },
-  )!;
-  assert.deepEqual(labelsOf(descDimLine.chart), [...bands].reverse());
+  assert.deepEqual(labelsOf(lineChart.chart), sortedOrder);
+  assert.deepEqual(lineChart.chart.series[0]?.values, [500, 350, 280, 120, 80]);
 
   const barChart = compileCrystalChart(payload, {
     plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "bar" }] },
   })!;
-  assert.deepEqual(labelsOf(barChart.chart), ["35-44", "45-54", "25-34", "55以上", "25以下"]);
+  assert.deepEqual(labelsOf(barChart.chart), sortedOrder);
 
   const rankChart = compileCrystalChart(payload, {
     plot: { kind: "rank", measure: "active_headcount" },
   })!;
-  assert.deepEqual(labelsOf(rankChart.chart), ["35-44", "45-54", "25-34", "55以上", "25以下"]);
+  assert.deepEqual(labelsOf(rankChart.chart), sortedOrder);
+
+  const unsortedLine = compileCrystalChart(
+    { ...payload, view_spec: { ...payload.view_spec, sort: undefined } },
+    { plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] } },
+  )!;
+  assert.deepEqual(labelsOf(unsortedLine.chart), bands);
+  assert.deepEqual(unsortedLine.chart.series[0]?.values, [80, 280, 500, 350, 120]);
+  assert.deepEqual(
+    unsortedLine.chart.records?.points[0]?.map((p) => p?.row),
+    [4, 2, 0, 1, 3],
+  );
+});
+
+test("缺失中间月份的趋势图保留完整 clock_points 并在缺口处断开为 null；无对照时拒绝非法 rank(delta)", () => {
+  const clocks = ["2026-08", "2026-09", "2026-10", "2026-11"];
+  const gappedTrend = basePayload({
+    meta: { ...basePayload({}).meta, clock_points: clocks },
+    columns: [clockColumn, measureColumn("hc", "在职人数", "stock")],
+    rows: [
+      { clock: { value: "2026-08" }, hc: { value: 100 } },
+      { clock: { value: "2026-10" }, hc: { value: 120 } },
+      { clock: { value: "2026-11" }, hc: { value: 130 } },
+    ],
+  });
+  const compiled = compileCrystalChart(gappedTrend)!;
+  assert.deepEqual(labelsOf(compiled.chart), clocks);
+  assert.deepEqual(compiled.chart.series[0]?.values, [100, null, 120, 130]);
+
+  const singleClock = basePayload({
+    columns: [orgColumn, measureColumn("hc", "在职人数", "stock")],
+    rows: [
+      { org: { value: "A" }, hc: { value: 10 } },
+      { org: { value: "B" }, hc: { value: 20 } },
+    ],
+  });
+  assert.equal(
+    compileCrystalChart(singleClock, { plot: { kind: "rank", measure: "hc", value: "delta" } }),
+    null,
+  );
 });
 
 test("趋势分组同时含真实字符串「未分类」、null 与受保护单元格时仅空值消歧，受保护保持「已隐藏」", () => {

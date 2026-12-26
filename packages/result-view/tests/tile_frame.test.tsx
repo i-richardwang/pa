@@ -218,18 +218,47 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
   const drawn = await entries();
   expect(drawn.map((e) => [e.textContent, e.getAttribute("aria-checked")])).toEqual([
     ["指标卡", "false"],
-    ["图表", "true"],
+    ["排行条", "false"],
+    ["柱状图", "false"],
+    ["折线图", "false"],
+    ["组合图", "true"],
     ["表格", "false"],
   ]);
-  await click(drawn[2]!);
+  await click(drawn.find((e) => e.textContent === "表格")!);
   expect(stage(container)).toBe("table");
   await click((await entries()).at(-1)!);
   expect(written).toHaveLength(1);
 
-  // A list of names can only be a table, which leaves the copy alone.
-  rerender(card({ ...pointCard, columns: pointCard.columns.slice(0, 1) }, tools));
+  // A table-only result with readable numbers leaves the copy button alone without folding.
+  const tableOnly = {
+    ...pointCard,
+    rows: Array.from({ length: 13 }, (_, i) => ({
+      org_name: { value: "Org A" },
+      headcount: { value: 100 + i },
+      leave_rate: { value: 0.04 },
+    })),
+  };
+  rerender(card(tableOnly, tools));
   expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
   expect(labelled(tools, "复制表格").parentElement?.className).not.toContain("hidden");
+
+  // A card with no readable numbers hides switches and copy consistently on tiles too.
+  rerender(
+    card(
+      {
+        ...pointCard,
+        rows: pointCard.rows.map((r) => ({
+          ...r,
+          headcount: { value: null, suppressed: true },
+          leave_rate: { value: null, suppressed: true },
+        })),
+      },
+      tools,
+    ),
+  );
+  expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
+  expect(tools.querySelector('[aria-label="视图切换"]')).toBeNull();
+  expect(tools.querySelector('[aria-label="复制表格"]')).toBeNull();
   tools.remove();
 });
 

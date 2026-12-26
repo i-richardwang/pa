@@ -10,7 +10,10 @@ import type {
   CrystalDimensionOption,
   DimensionValues,
   KernelOrgDirectoryView,
+  PlotLayer,
+  PlotSpec,
   RankingConflict,
+  ResultProfile,
   Scalar,
   ScopedOrgScope,
   ViewFilter,
@@ -18,6 +21,65 @@ import type {
   ViewPresentation,
   ViewSpec,
 } from "@pa/kernel/protocol";
+
+export interface SaveOption {
+  id: string;
+  label: string;
+  description?: string;
+  presentation: ViewPresentation;
+}
+
+export type NonEmptySaveOptions = readonly [SaveOption, ...SaveOption[]];
+
+/**
+ * Explicit save projection over a card's current reading state for a concrete save target.
+ * Guarantees every submittable option is structurally valid for single-sided replay; when
+ * `kind === "choose"`, `options[0]` is always the authoritative default choice.
+ */
+export type SavePlan =
+  | { readonly kind: "inherit" }
+  | { readonly kind: "replace"; readonly presentation: ViewPresentation }
+  | {
+      readonly kind: "choose";
+      readonly reason: string;
+      readonly options: NonEmptySaveOptions;
+    };
+
+/** Whether a save targets the exact source run (snapshot) or rebinds to a single/multi-clock target. */
+export type SaveTarget = { kind: "source" } | { kind: "rebind"; clock: "single" | "multi" };
+
+/** Single-sided chart plot (never carries comparison-only `rank(delta)`). */
+export type CurrentPlot =
+  | Exclude<PlotSpec, { kind: "rank" }>
+  | { readonly kind: "rank"; readonly measure: string; readonly value?: "current" };
+
+/**
+ * Closed 6-variant algebraic sum type representing the exact interpreted presentation request
+ * handed to the save planner. Carries zero raw rows, hidden multi-layer session memory, or
+ * contradictory boolean combinations.
+ */
+export type SaveRequest =
+  | { readonly kind: "auto" }
+  | { readonly kind: "surface"; readonly mode: "table" | "kpi" }
+  | { readonly kind: "bare"; readonly expansion: CurrentPlot | null }
+  | { readonly kind: "plot"; readonly plot: CurrentPlot; readonly focus?: string }
+  | {
+      readonly kind: "delta";
+      readonly measure: string;
+      readonly series?: PlotLayer;
+      readonly autoDelta: boolean;
+    }
+  | { readonly kind: "broken"; readonly reason: "focus_lost" | "form_incompatible" };
+
+/**
+ * Immutable snapshot of the interpreted saveable presentation state captured when Save / Pin is clicked.
+ */
+export interface SaveSource {
+  readonly sourceProfile: ResultProfile;
+  readonly baseline?: ViewPresentation;
+  readonly untouched: boolean;
+  readonly request: SaveRequest;
+}
 
 export type DrillHistoryEntry = {
   hierarchyId: string;
@@ -116,9 +178,9 @@ export interface CardHost {
 
   /** Real-name records behind one cell: the web console alone lends this. */
   drilldown?: (cell: CrystalDrillCell) => void;
-  /** `presentation` is what the reader chose to see; without a choice the view keeps its own. */
-  saveView?: (presentation?: ViewPresentation) => void;
-  pinToBoard?: (presentation?: ViewPresentation) => void;
+  /** Single immutable save source passed to Save View / Pin to Board dialogs. */
+  saveView?: (source: SaveSource) => void;
+  pinToBoard?: (source: SaveSource) => void;
   /** Publishes the card's metric as an official one. */
   certify?: () => void;
 }

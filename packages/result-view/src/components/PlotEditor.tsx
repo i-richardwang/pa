@@ -1,27 +1,42 @@
 import {
-  MAX_MULTI_MEASURES,
-  measureAxisCompatible,
+  type ChartForm,
+  measureSelectionIssue,
   measureTitle,
   type OutputColumn,
   type PlotLayer,
-  type PlotSpec,
-  type PresentationCapabilities,
   type ResolvedPlot,
   type ResolvedSeriesMark,
   type SeriesMark,
 } from "@pa/kernel/protocol";
-import { BarChart3, ChartLine, ChevronDown } from "lucide-react";
-import type { StageChoices } from "../compiler/stage_presentation.ts";
+import {
+  BarChart3,
+  ChartBarDecreasing,
+  ChartLine,
+  ChartNoAxesCombined,
+  ChevronDown,
+  Grid3X3,
+} from "lucide-react";
+import type { StageAction } from "../compiler/stage_presentation.ts";
 import { CardPopup } from "./CardPopup.tsx";
 import { CheckRow, quietButton, Segmented } from "./control_kit.tsx";
 
-export const PLOT_KIND_LABEL: Record<PlotSpec["kind"], string> = {
-  series: "坐标图",
+export const CHART_FORM_LABEL: Record<ChartForm, string> = {
   rank: "排行条",
+  bar: "柱状图",
+  line: "折线图",
+  combo: "组合图",
   matrix: "透视表",
 };
 
-/** Compact bar/line switch for a series layer, inline on the stage row or inside the plot popup. */
+export const CHART_FORM_ICON: Record<ChartForm, typeof BarChart3> = {
+  rank: ChartBarDecreasing,
+  bar: BarChart3,
+  line: ChartLine,
+  combo: ChartNoAxesCombined,
+  matrix: Grid3X3,
+};
+
+/** Compact bar/line switch for a series layer inside the plot editor popup. */
 export function MarkSwitch({
   mark,
   onChange,
@@ -69,52 +84,52 @@ export function MarkSwitch({
   );
 }
 
-/** Switches between the mathematically valid plot kinds for the current result shape. */
-export function PlotKindSwitch({
-  kinds,
+/** Unified chart form switcher shared across full cards, popups and compact frames. */
+export function ChartFormSwitch({
+  forms,
   value,
   onChange,
 }: {
-  kinds: readonly PlotSpec["kind"][];
-  value: PlotSpec["kind"];
-  onChange: (kind: PlotSpec["kind"]) => void;
+  forms: readonly ChartForm[];
+  value: ChartForm;
+  onChange: (form: ChartForm) => void;
 }) {
-  if (kinds.length < 2) return null;
+  if (forms.length < 2) return null;
   return (
     <Segmented
       label="图型"
       value={value}
-      options={kinds.map((kind) => ({ value: kind, label: PLOT_KIND_LABEL[kind] }))}
+      options={forms.map((form) => ({ value: form, label: CHART_FORM_LABEL[form] }))}
       onChange={onChange}
     />
   );
 }
 
-function preserveLayer(layer: { measure: string }, explicit?: readonly PlotLayer[]): PlotLayer {
-  const mark = explicit?.find((e) => e.measure === layer.measure)?.mark;
-  return mark ? { measure: layer.measure, mark } : { measure: layer.measure };
-}
-
 /**
- * Multi-measure & plot-kind editor for chart stage: selects up to 4 measures across at most 2
- * compatible units, lets each series layer flip between bar and line when order permits, and
- * offers valid plot kind switches at the bottom.
+ * Multi-measure & chart-form editor: selects 1–4 compatible measures across at most 2 axes, lets
+ * every series layer flip between bar and line, and offers the unified `ChartFormSwitch` at bottom.
  */
 export function PlotEditor({
   options,
   activePlot,
-  explicitLayers,
-  capabilities,
+  activeForm,
+  availableForms,
+  rememberedSelection,
   together,
-  onChange,
+  canEditMarks,
+  dispatch,
 }: {
   options: readonly OutputColumn[];
   activePlot: ResolvedPlot;
-  explicitLayers?: readonly PlotLayer[];
-  capabilities: PresentationCapabilities;
+  activeForm: ChartForm;
+  availableForms: readonly ChartForm[];
+  /** Multi-layer selection remembered while temporarily viewing single-focus `rank` or `matrix`. */
+  rememberedSelection: readonly PlotLayer[] | null;
   /** True only when every measure in the result can be plotted together in one chart. */
   together: boolean;
-  onChange: (patch: StageChoices) => void;
+  /** True only when the current series chart has readable readings and allows per-layer mark edits. */
+  canEditMarks: boolean;
+  dispatch: (action: StageAction) => void;
 }) {
   const byKey = new Map(options.map((col) => [col.key, col]));
   const drawnKeys =
@@ -123,7 +138,8 @@ export function PlotEditor({
     const col = byKey.get(key);
     return col ? [col] : [];
   });
-  const allSelected = together && drawnKeys.length === options.length;
+  const allSelected =
+    together && activePlot.kind === "series" && drawnKeys.length === options.length;
   const sole = drawnKeys.length === 1 ? byKey.get(drawnKeys[0]!) : undefined;
   const triggerText = allSelected
     ? "全部指标"
@@ -132,64 +148,14 @@ export function PlotEditor({
       : `已绘制 ${drawnKeys.length}/${options.length} 项`;
   const triggerLabel = `切换指标，当前为${triggerText}`;
   const isMatrix = activePlot.kind === "matrix";
-
-  function toggleMeasure(option: OutputColumn) {
-    if (isMatrix) {
-      onChange({ mode: "chart", plot: { kind: "matrix", measure: option.key } });
-      return;
-    }
-    const checked = drawnKeys.includes(option.key);
-    if (checked) {
-      if (drawnKeys.length <= 1 || activePlot.kind !== "series") return;
-      const nextLayers = activePlot.layers
-        .filter((l) => l.measure !== option.key)
-        .map((l) => preserveLayer(l, explicitLayers));
-      onChange({ mode: "chart", plot: { kind: "series", layers: nextLayers } });
-      return;
-    }
-    if (activePlot.kind === "rank") {
-      onChange({
-        mode: "chart",
-        plot: {
-          kind: "series",
-          layers: [{ measure: activePlot.measure }, { measure: option.key }],
-        },
-      });
-      return;
-    }
-    const nextLayers = [
-      ...activePlot.layers.map((l) => preserveLayer(l, explicitLayers)),
-      { measure: option.key },
-    ];
-    onChange({ mode: "chart", plot: { kind: "series", layers: nextLayers } });
-  }
-
-  function setLayerMark(measureKey: string, mark: SeriesMark) {
-    if (activePlot.kind !== "series") return;
-    const nextLayers = activePlot.layers.map((l) =>
-      l.measure === measureKey ? { measure: l.measure, mark } : preserveLayer(l, explicitLayers),
-    );
-    onChange({ mode: "chart", plot: { kind: "series", layers: nextLayers } });
-  }
-
-  function switchKind(kind: PlotSpec["kind"]) {
-    if (kind === activePlot.kind) return;
-    const lead = drawnKeys[0] ?? options[0]?.key;
-    if (!lead) return;
-    if (kind === "series") {
-      onChange({ mode: "chart", plot: { kind: "series", layers: [{ measure: lead }] } });
-    } else if (kind === "rank") {
-      onChange({ mode: "chart", plot: { kind: "rank", measure: lead } });
-    } else {
-      onChange({ mode: "chart", plot: { kind: "matrix", measure: lead } });
-    }
-  }
-
-  const hasIncompatible =
-    !isMatrix &&
-    options.some(
-      (opt) => !drawnKeys.includes(opt.key) && !measureAxisCompatible(selectedCols, opt),
-    );
+  const isSingleFocus = activePlot.kind === "rank" || isMatrix;
+  const firstIssue = isMatrix
+    ? undefined
+    : options
+        .map((opt) =>
+          drawnKeys.includes(opt.key) ? undefined : measureSelectionIssue(false, selectedCols, opt),
+        )
+        .find((issue) => issue !== undefined);
 
   return (
     <CardPopup
@@ -214,7 +180,7 @@ export function PlotEditor({
           <button
             type="button"
             disabled={allSelected}
-            onClick={() => onChange({ mode: "chart", plot: undefined })}
+            onClick={() => dispatch({ type: "select_all_measures" })}
             className={quietButton}
           >
             全部指标
@@ -225,19 +191,14 @@ export function PlotEditor({
         {options.map((option) => {
           const title = measureTitle(option);
           const checked = drawnKeys.includes(option.key);
-          const compatible = isMatrix || checked || measureAxisCompatible(selectedCols, option);
+          const reason =
+            isMatrix || checked ? undefined : measureSelectionIssue(false, selectedCols, option);
           const cannotUncheck = !isMatrix && checked && drawnKeys.length <= 1;
-          const disabled = cannotUncheck || !compatible;
-          const reason = !compatible
-            ? selectedCols.length >= MAX_MULTI_MEASURES
-              ? `最多同图 ${MAX_MULTI_MEASURES} 项指标`
-              : "一张图最多两种量纲"
-            : undefined;
+          const disabled = cannotUncheck || reason !== undefined;
           const layer =
             checked && activePlot.kind === "series"
               ? activePlot.layers.find((l) => l.measure === option.key)
               : undefined;
-          const canFlipMark = Boolean(layer && capabilities.line_allowed);
           return (
             <div key={option.key} className="flex items-center gap-1">
               <div className="min-w-0 flex-1">
@@ -245,37 +206,42 @@ export function PlotEditor({
                   checked={checked}
                   disabled={disabled}
                   title={reason}
-                  onToggle={() => toggleMeasure(option)}
+                  onToggle={() => dispatch({ type: "toggle_measure", key: option.key })}
                 >
                   {title}
                 </CheckRow>
               </div>
-              {canFlipMark && layer && (
+              {canEditMarks && layer && (
                 <MarkSwitch
                   compact
                   measureName={title}
                   mark={layer.mark}
-                  onChange={(next) => setLayerMark(option.key, next)}
+                  onChange={(next) =>
+                    dispatch({ type: "set_layer_mark", key: option.key, mark: next })
+                  }
                 />
               )}
             </div>
           );
         })}
       </div>
-      {hasIncompatible && (
-        <p data-plot-limit className="mt-1.5 px-1 text-2xs text-secondary">
-          {selectedCols.length >= MAX_MULTI_MEASURES
-            ? `最多同图 ${MAX_MULTI_MEASURES} 项指标`
-            : "一张图最多两种量纲，其余不兼容指标暂不可叠加"}
+      {isSingleFocus && rememberedSelection && rememberedSelection.length > 1 && (
+        <p className="mt-1.5 px-1 text-2xs text-tertiary">
+          已保留 {rememberedSelection.length} 项组合，切回柱状/折线/组合图可恢复
         </p>
       )}
-      {capabilities.kinds.length > 1 && (
-        <div className="mt-2 flex items-center justify-between gap-2 border-trans-10 border-t pt-2 px-1">
+      {firstIssue && (
+        <p data-plot-limit className="mt-1.5 px-1 text-2xs text-secondary">
+          {firstIssue}
+        </p>
+      )}
+      {availableForms.length > 1 && (
+        <div className="mt-2 flex items-center justify-between gap-2 border-trans-10 border-t px-1 pt-2">
           <span className="shrink-0 text-2xs text-secondary">图型</span>
-          <PlotKindSwitch
-            kinds={capabilities.kinds}
-            value={activePlot.kind}
-            onChange={switchKind}
+          <ChartFormSwitch
+            forms={availableForms}
+            value={activeForm}
+            onChange={(form) => dispatch({ type: "set_form", form })}
           />
         </div>
       )}

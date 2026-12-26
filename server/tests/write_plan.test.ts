@@ -511,8 +511,11 @@ test("a view keeps the way its author asked to see it, tells it before it is sto
   withKernel(async ({ service, db }) => {
     const { boards, plan, run } = toolsOf(service, db, admin);
     const run_id = await runOf(service, admin);
-    const presentation = { default_view: "chart", measure: "headcount" } as const;
-    const opens = { view: "chart", measure: "在职人数" };
+    const presentation = {
+      default_view: "chart",
+      plot: { kind: "rank", measure: "headcount" },
+    } as const;
+    const opens = { view: "chart", summary: "排行条（在职人数）" };
 
     const undecided = await plan("save_view", { run_id });
     assert.ok(undecided.kind === "view.save");
@@ -560,8 +563,11 @@ test("a view keeps the way its author asked to see it, tells it before it is sto
 
     const before = written(db);
     for (const input of [
-      { run_id, presentation: { default_view: "chart", measure: "org_name" } },
-      { run_id, presentation: { default_view: "chart", measure: "gone" } },
+      {
+        run_id,
+        presentation: { default_view: "chart", plot: { kind: "rank", measure: "org_name" } },
+      },
+      { run_id, presentation: { default_view: "chart", plot: { kind: "rank", measure: "gone" } } },
       { run_id, presentation: { sort_by: "headcount" } },
       { action: "archive", view_id: drawn.id, presentation },
     ])

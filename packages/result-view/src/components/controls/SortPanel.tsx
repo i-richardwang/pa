@@ -1,7 +1,11 @@
-import { type CrystalBoxPayload, MAX_RESULT_ROWS, queryOrderSummary } from "@pa/kernel/protocol";
+import {
+  analyzeResult,
+  type CrystalBoxPayload,
+  MAX_RESULT_ROWS,
+  queryOrderSummary,
+} from "@pa/kernel/protocol";
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
-import { resultShape } from "../../compiler/chart_decision.ts";
 import { columnTitle, parseLimit } from "../../view_edit.ts";
 import {
   field,
@@ -26,7 +30,7 @@ export function sortSummary({ payload, host }: ControlProps): string | undefined
  * groups, so it can be lifted but not set.
  */
 export const limitable = (payload: CrystalBoxPayload): boolean =>
-  payload.view_spec.limit !== undefined || resultShape(payload).clocks <= 1;
+  payload.view_spec.limit !== undefined || analyzeResult(payload).clockCount <= 1;
 
 export function SortPanel({ payload, host, edit, close }: PanelProps) {
   const view = payload.view_spec;

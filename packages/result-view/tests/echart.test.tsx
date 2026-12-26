@@ -132,6 +132,53 @@ test("分组多到写不下名称时改成横条：每组写出名称，对照�
   cleanup();
 });
 
+test("窄屏下双轴柱点图保持 ECharts 画布并横向滚动，绝不把菱形 point 静默改写为全柱横条", () => {
+  const names = [
+    "工程研发",
+    "销售",
+    "客户成功",
+    "产品管理",
+    "数据分析",
+    "专业服务",
+    "财务",
+    "法务",
+  ];
+  const dualPoint = cartesian(
+    [
+      series(
+        "在职人数",
+        names.map((_, i) => 100 - i * 5),
+        { mark: "bar", axis: 0 },
+      ),
+      series(
+        "离职率",
+        names.map((_, i) => 0.02 + i * 0.005),
+        { mark: "point", axis: 1 },
+      ),
+    ],
+    {
+      temporal: false,
+      categories: labelled(...names),
+      axes: [
+        { title: "在职人数（人）", quantity: "stock" },
+        { title: "离职率（%）", quantity: "rate" },
+      ],
+    },
+  );
+  render(<i />);
+  const measured = spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  measured.mockReturnValue({ width: 240, height: 300 } as DOMRect);
+  try {
+    const { container } = render(<ViewChartCanvas chart={dualPoint} />);
+    expect(container.querySelector('[data-slot="chart-canvas"]')).not.toBeNull();
+    expect(container.querySelector("table")).toBeNull();
+    expect(container.firstElementChild?.className).toContain("overflow-x-auto");
+  } finally {
+    measured.mockRestore();
+    cleanup();
+  }
+});
+
 test("聚焦只改变颜色与层级，不改变绘图区尺寸", () => {
   const patches = (focused: number | null, dark = false) =>
     focusPatch(MULTI_BAR, focused, state({ dark })).series as Record<string, unknown>[];

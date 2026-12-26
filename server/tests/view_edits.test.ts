@@ -52,7 +52,10 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service }) => {
-      const presentation = { default_view: "chart", measure: "leaver_count" };
+      const presentation = {
+        default_view: "chart" as const,
+        plot: { kind: "rank" as const, measure: "leaver_count" },
+      };
       const first = card(
         await service.queries.runAlgebraicQuery(admin, {
           from: "monthly_workforce_flow",
@@ -141,7 +144,7 @@ test(
           clock,
           sort,
           limit: 1,
-          presentation: { measure: ranked },
+          presentation: { plot: { kind: "rank", measure: ranked } },
         }),
       );
       const edit = (patch: object) =>

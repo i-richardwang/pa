@@ -1,590 +1,2461 @@
 import {
+  analyzeResult,
   canonical,
+  type ChartForm,
+  chartFormOf,
+  createPresentationContext,
   type CrystalBoxPayload,
-  isMultiClockStructure,
+  defaultSeriesMark,
+  hasWindowRecovery,
+  type InsufficientDataReason,
+  MAX_GROUPED_BAR_CATEGORIES,
+  measureAxisCompatible,
   normalizePresentation,
   openingView,
+  type OutputColumn,
+  own,
+  type PlotLayer,
   type PlotSpec,
+  plotSpecFromResolved,
+  plotsTogether,
   type PresentationCapabilities,
+  type PresentationContext,
+  type PresentationMode,
+  type PresentationVerdict,
   presentationMeasures,
+  profileForTargetClock,
+  type ProjectedPlot,
+  type QueryComparisonDelta,
+  recommendPlotForMeasures,
   type ResolvedPlot,
-  resolvePresentation,
-  semanticDimensions,
+  type ResultProfile,
+  type ResultStageKind,
+  type SeriesMark,
+  validateBareChart,
+  validatePlot,
   type ViewPresentation,
 } from "@pa/kernel/protocol";
+import type {
+  CurrentPlot,
+  NonEmptySaveOptions,
+  SaveOption,
+  SavePlan,
+  SaveRequest,
+  SaveSource,
+  SaveTarget,
+} from "../card_host.ts";
 import { columnOrigin, sameOrigin } from "../view_edit.ts";
-import type { ViewMode } from "./chart_decision.ts";
 import {
-  type CompileCrystalChartOptions,
   type CompiledCrystalChart,
   type CompiledCrystalMatrix,
-  compileCrystalChart,
-  compileCrystalMatrix,
-  orderedMeasures,
+  compileResolvedChart,
+  compileResolvedMatrix,
 } from "./crystal_chart.ts";
 
-/** How the reader chose to read the rows; none of it asks for another result. */
-export interface StageChoices extends Omit<CompileCrystalChartOptions, "plot"> {
-  /** Reader-chosen mode; choosing `"chart"` without `plot` requests the full chart. */
-  mode?: ViewMode;
-  /** 读者显式选择的绘图声明；切回 table 时保留，再切回 chart 时无损还原。 */
-  plot?: PlotSpec;
-  focusLost?: boolean;
-}
+export {
+  type ChartForm,
+  chartFormOf,
+  type CurrentPlot,
+  defaultSeriesMark,
+  type NonEmptySaveOptions,
+  type SaveOption,
+  type SavePlan,
+  type SaveRequest,
+  type SaveSource,
+  type SaveTarget,
+};
 
-export interface StagePresentation {
-  /** Presentations on offer. */
-  modes: ViewMode[];
-  /** The one selected, by the reader, by the view or by what the result is. */
-  mode: ViewMode;
-  /** What is on screen: a chart without enough readings leaves its place to the table. */
-  shown: "empty" | "kpi" | "chart" | "matrix" | "table";
-  /** Plot and mode capabilities reported by `@pa/kernel/protocol`. */
-  capabilities: PresentationCapabilities;
-  /** Active resolved plot when in chart/matrix mode (including insufficient-data fallback). */
-  activePlot?: ResolvedPlot;
-  /** Resolved plot that switching to chart mode will render; informs the view switcher icon. */
-  previewPlot?: ResolvedPlot;
-  compiled: CompiledCrystalChart | null;
-  matrix: CompiledCrystalMatrix | null;
-  /** The single measure in focus, when the active or retained plot names exactly one measure. */
-  focus?: string;
-  /** Explicit `PlotSpec` retained across mode switches (`chart -> table -> chart`). */
-  retainedPlot?: PlotSpec;
-  /** The view or prior choice asks for a plot/measure that is no longer valid for this result. */
-  focusLost: boolean;
-  /** Chart was requested without a specific plot, and cannot cover all measures. */
-  chartUnavailable: boolean;
-  /** Diagnostic explanation when falling back to table or when runtime data is insufficient. */
-  notice?: string;
-  /** What a switch to the drawing chooses: restores retained plot, auto-chart, or first valid default. */
-  drawing: Pick<StageChoices, "mode" | "plot">;
-  /** The reader's own choice, as a view keeps it; unset while the view or the result decides. */
-  chosen?: ViewPresentation;
-}
+// ============================================================================
+// 1. Reading Memory (Algebraic Sum Types + Single Layer Basket Algebra)
+// ============================================================================
 
-/** Converts a `ResolvedPlot` back to a persistable `PlotSpec` (`"point"` is auto-assigned, never serialized). */
-export function plotSpecFromResolved(plot: ResolvedPlot, omitMarks = false): PlotSpec {
-  if (plot.kind === "matrix") return { kind: "matrix", measure: plot.measure };
-  if (plot.kind === "rank") {
-    return plot.value === "delta"
-      ? { kind: "rank", measure: plot.measure, value: "delta" }
-      : { kind: "rank", measure: plot.measure };
-  }
-  return {
-    kind: "series",
-    layers: plot.layers.map((layer) =>
-      omitMarks || layer.mark === "point"
-        ? { measure: layer.measure }
-        : { measure: layer.measure, mark: layer.mark },
-    ),
-  };
-}
+export type NonEmptyLayers = readonly [PlotLayer, ...PlotLayer[]];
+export type ComparisonOverlay = "paired" | "delta";
+export type ExplicitChartForm = "series" | "rank" | "matrix";
 
-function compileForPlot(
-  payload: CrystalBoxPayload,
-  plot: ResolvedPlot,
-  choices: StageChoices,
-): { compiled: CompiledCrystalChart | null; matrix: CompiledCrystalMatrix | null } {
-  if (plot.kind === "matrix") {
-    return { compiled: null, matrix: compileCrystalMatrix(payload, plot.measure) };
-  }
-  return {
-    compiled: compileCrystalChart(payload, {
-      plot,
-      showAllCategories: choices.showAllCategories,
-      selectedSeries: choices.selectedSeries,
-    }),
-    matrix: null,
-  };
-}
-
-function presentationOptions(choices: StageChoices) {
-  return {
-    showAllCategories: choices.showAllCategories,
-    selectedSeries: choices.selectedSeries,
-  };
-}
-
-function hasWindowRecovery(compiled: CompiledCrystalChart | null): boolean {
-  return Boolean(
-    compiled && (compiled.totalCategories !== undefined || compiled.allSeriesNames !== undefined),
-  );
-}
-
-function probeDrawing(
-  payload: CrystalBoxPayload,
-  capabilities: PresentationCapabilities,
-  retainedPlot: PlotSpec | undefined,
-  choices: StageChoices,
-): {
-  available: boolean;
-  drawing: Pick<StageChoices, "mode" | "plot">;
-  previewPlot?: ResolvedPlot;
-} {
-  const presOpts = presentationOptions(choices);
-  if (retainedPlot) {
-    const check = resolvePresentation(
-      payload,
-      { default_view: "chart", plot: retainedPlot },
-      presOpts,
-    );
-    if (check.verdict.status === "ok" && check.verdict.plot) {
-      const { compiled, matrix } = compileForPlot(payload, check.verdict.plot, choices);
-      if (compiled || matrix)
-        return {
-          available: true,
-          drawing: { mode: "chart", plot: retainedPlot },
-          previewPlot: check.verdict.plot,
-        };
-    } else if (
-      check.verdict.status === "insufficient_data" &&
-      check.verdict.reason !== "empty" &&
-      check.verdict.plot
-    ) {
-      const resolved = check.verdict.plot;
-      const { compiled, matrix } = compileForPlot(payload, resolved, choices);
-      if (compiled || matrix || resolved.kind === "matrix") {
-        return {
-          available: true,
-          drawing: { mode: "chart", plot: retainedPlot },
-          previewPlot: resolved,
-        };
-      }
-    }
-  }
-
-  if (payload.rows.length < 2 || capabilities.kinds.length === 0) {
-    return { available: false, drawing: { mode: "chart" } };
-  }
-
-  const full = resolvePresentation(payload, { default_view: "chart" }, presOpts);
-  if (full.verdict.status === "ok" && full.verdict.mode === "chart" && full.verdict.plot) {
-    const { compiled, matrix } = compileForPlot(payload, full.verdict.plot, choices);
-    if (compiled || matrix)
-      return { available: true, drawing: { mode: "chart" }, previewPlot: full.verdict.plot };
-  } else if (
-    full.verdict.status === "insufficient_data" &&
-    full.verdict.reason !== "empty" &&
-    full.verdict.plot
-  ) {
-    const { compiled } = compileForPlot(payload, full.verdict.plot, choices);
-    if (hasWindowRecovery(compiled)) {
-      return { available: true, drawing: { mode: "chart" }, previewPlot: full.verdict.plot };
-    }
-  }
-
-  // Wide/incompatible tables: select primary_measure or first drawable single measure.
-  const measures = orderedMeasures(payload, payload.primary_measure);
-  if (measures.length === 0) return { available: false, drawing: { mode: "chart" } };
-
-  if (payload.primary_measure) {
-    const primary = measures.find((m) => m.key === payload.primary_measure);
-    if (primary) {
-      const res = resolvePresentation(
-        payload,
-        { default_view: "chart", measure: primary.key },
-        presOpts,
-      );
-      if (res.verdict.status === "ok" && res.verdict.plot) {
-        const { compiled, matrix } = compileForPlot(payload, res.verdict.plot, choices);
-        if (compiled || matrix) {
-          return {
-            available: true,
-            drawing: { mode: "chart", plot: plotSpecFromResolved(res.verdict.plot, true) },
-            previewPlot: res.verdict.plot,
-          };
-        }
-      } else if (
-        res.verdict.status === "insufficient_data" &&
-        res.verdict.reason !== "empty" &&
-        res.verdict.plot &&
-        measures.length > 1
-      ) {
-        const resolved = res.verdict.plot;
-        const { compiled, matrix } = compileForPlot(payload, resolved, choices);
-        if (compiled || matrix || resolved.kind === "matrix") {
-          return {
-            available: true,
-            drawing: { mode: "chart", plot: plotSpecFromResolved(resolved, true) },
-            previewPlot: resolved,
-          };
-        }
-      }
-    }
-  }
-
-  for (const measure of measures) {
-    const res = resolvePresentation(
-      payload,
-      { default_view: "chart", measure: measure.key },
-      presOpts,
-    );
-    if (res.verdict.status === "ok" && res.verdict.plot) {
-      const { compiled, matrix } = compileForPlot(payload, res.verdict.plot, choices);
-      if (compiled || matrix) {
-        return {
-          available: true,
-          drawing: { mode: "chart", plot: plotSpecFromResolved(res.verdict.plot, true) },
-          previewPlot: res.verdict.plot,
-        };
-      }
-    }
-  }
-
-  return { available: false, drawing: { mode: "chart" } };
+export interface ViewportState {
+  readonly showAllCategories?: boolean;
+  readonly selectedSeries?: readonly string[];
 }
 
 /**
- * The one answer to what a card shows for its payload and the reader's choices. Delegates policy
- * resolution to `@pa/kernel/protocol`'s `resolvePresentation` and compiles the active plot.
+ * Validated measure basket: 1..MAX_MULTI_MEASURES unique compatible numeric measures in reader order.
+ * Original per-layer explicit `mark` is kept strictly separate from temporary `uniformMark`.
  */
-export function resolveStagePresentation(
-  payload: CrystalBoxPayload,
-  choices: StageChoices = {},
-): StagePresentation {
-  const saved = payload.view_spec.presentation;
-  const readerChose = choices.mode !== undefined || choices.plot !== undefined;
-  const chosenMode: ViewMode | undefined = readerChose ? (choices.mode ?? "chart") : undefined;
+export interface Basket {
+  readonly layers: NonEmptyLayers;
+  readonly focus: string;
+  readonly uniformMark?: SeriesMark;
+}
 
-  const effective: ViewPresentation | undefined = choices.focusLost
-    ? { default_view: "table" }
-    : readerChose
-      ? { default_view: chosenMode, ...(choices.plot && { plot: choices.plot }) }
-      : saved;
+/**
+ * Single focus owner by construction:
+ * - `baseline`: follows saved `plot` / automatic recommendation.
+ * - `chart_fallback`: temporary chart-entry fallback when a saved bare `chart` or broken `plot`
+ *   cannot currently render; automatically yields back to bare `chart` once full readability returns.
+ * - `comparison`: explicit comparison overlay without a measure basket (owns `measure`).
+ * - `selection`: explicit measure basket (`basket.focus` is the sole focus owner).
+ */
+export type ChartMemory =
+  | { readonly kind: "baseline" }
+  | { readonly kind: "chart_fallback" }
+  | { readonly kind: "comparison"; readonly measure: string; readonly overlay: ComparisonOverlay }
+  | {
+      readonly kind: "selection";
+      readonly basket: Basket;
+      readonly form?: ExplicitChartForm;
+      readonly overlay?: ComparisonOverlay;
+    };
 
-  const presOpts = presentationOptions(choices);
-  const { capabilities, verdict } = resolvePresentation(payload, effective, presOpts);
-
-  const explicitPlotRequested =
-    !choices.focusLost && Boolean(effective?.plot || effective?.measure);
-  const wantedChart =
-    !choices.focusLost &&
-    (chosenMode === "chart" || (!readerChose && openingView(saved) === "chart"));
-
-  let retainedPlot: PlotSpec | undefined;
-  if (!choices.focusLost) {
-    if (choices.plot) {
-      const check =
-        effective?.default_view === "chart"
-          ? { verdict }
-          : resolvePresentation(payload, { default_view: "chart", plot: choices.plot }, presOpts);
-      if (check.verdict.status !== "invalid") {
-        retainedPlot = normalizePresentation({ plot: choices.plot })?.plot;
+/**
+ * Three-phase reading session:
+ * - `follow`: untouched reader following saved presentation / automatic recommendation.
+ * - `focus_lost`: focused measure disappeared or changed origin; sticky across recomputations until
+ *   the reader explicitly takes a stage action.
+ * - `override`: explicit mode + orthogonal chart memory.
+ */
+export type ReadingSession = Readonly<{ viewport: ViewportState }> &
+  (
+    | { readonly phase: "follow" }
+    | { readonly phase: "focus_lost" }
+    | {
+        readonly phase: "override";
+        readonly mode: PresentationMode;
+        readonly chart: ChartMemory;
       }
-    } else if (!readerChose) {
-      if (saved?.plot) {
-        const check =
-          openingView(saved) === "chart"
-            ? { verdict }
-            : resolvePresentation(payload, { default_view: "chart", plot: saved.plot }, presOpts);
-        if (check.verdict.status !== "invalid") {
-          retainedPlot = normalizePresentation({ plot: saved.plot })?.plot;
-        }
-      } else if (saved?.measure) {
-        const check =
-          openingView(saved) === "chart"
-            ? { verdict }
-            : resolvePresentation(
-                payload,
-                { default_view: "chart", measure: saved.measure },
-                presOpts,
-              );
-        if (
-          (check.verdict.status === "ok" || check.verdict.status === "insufficient_data") &&
-          check.verdict.plot
-        ) {
-          retainedPlot = plotSpecFromResolved(check.verdict.plot, true);
-        }
-      }
+  );
+
+export interface MeasureSignature {
+  readonly origin: ReturnType<typeof columnOrigin>;
+  readonly scalar: OutputColumn["scalar"];
+  readonly quantity: OutputColumn["quantity"];
+  readonly valueUnit: string;
+}
+
+/** Purely structural payload identity (zero runtime row/comparability contamination). */
+export interface PayloadContext {
+  readonly dims: readonly string[];
+  readonly measures: ReadonlyMap<string, MeasureSignature>;
+  readonly multiClock: boolean;
+  readonly dimCount: number;
+  readonly comparisonKind?: string;
+  readonly comparisonReferenceMetricsKey: string;
+  readonly deltaCapable: boolean;
+  readonly pairedKeys: readonly string[];
+  readonly pairSignatures: readonly string[];
+  readonly singleMeasureOnly: boolean;
+  readonly presetKey: string;
+  readonly presetOpening: PresentationMode | undefined;
+  readonly presetMeasures: readonly string[];
+}
+
+export type ScopedReadingSession = ReadingSession & { readonly context: PayloadContext };
+
+export type StageAction =
+  | { type: "switch_mode"; mode: PresentationMode }
+  | { type: "set_form"; form: ChartForm }
+  | { type: "toggle_measure"; key: string }
+  | { type: "select_measure"; key: string }
+  | { type: "set_layer_mark"; key: string; mark: SeriesMark }
+  | { type: "select_all_measures" }
+  | { type: "toggle_delta" }
+  | { type: "plot_columns"; keys: string[] }
+  | { type: "set_show_all_categories"; showAll: boolean }
+  | { type: "set_selected_series"; selectedSeries: string[] | undefined };
+
+export interface DeltaToggle {
+  active: boolean;
+  label: string;
+}
+
+export interface StagePresentation {
+  modes: PresentationMode[];
+  mode: PresentationMode;
+  shown: "empty" | "kpi" | "chart" | "matrix" | "table";
+  stageKind: ResultStageKind;
+  capabilities: PresentationCapabilities;
+  activePlot?: ResolvedPlot;
+  activeForm?: ChartForm;
+  previewPlot?: ResolvedPlot;
+  previewForm?: ChartForm;
+  availableForms: ChartForm[];
+  compiled: CompiledCrystalChart | null;
+  matrix: CompiledCrystalMatrix | null;
+  focus?: string;
+  retainedPlot?: PlotSpec;
+  /** Remembered multi-layer selection while temporarily viewing single-focus `rank` or `matrix`. */
+  rememberedLayers: readonly PlotLayer[] | null;
+  /** Whether every numeric measure in this result can be drawn together in one series chart. */
+  canDrawAllMeasures: boolean;
+  /** Whether per-layer bar/line mark editing is allowed on the current drawn series chart. */
+  canEditMarks: boolean;
+  /** Present when the current comparison chart can enter or exit delta view. */
+  deltaToggle?: DeltaToggle;
+  /** True when the current delta ranking came from the >12-category automatic recommendation. */
+  autoDelta: boolean;
+  focusLost: boolean;
+  chartUnavailable: boolean;
+  notice?: string;
+  /** Single immutable save source consumed lazily by Save View / Pin to Board dialogs. */
+  saveSource: SaveSource;
+}
+
+export interface ActionPlan {
+  allowed: boolean;
+  session: ReadingSession;
+  reason?: string;
+}
+
+type StageContext = PresentationContext<CrystalBoxPayload, QueryComparisonDelta>;
+type PlotOrigin = "intent" | "saved" | "auto";
+
+const CHART_FORMS_ORDER: readonly ChartForm[] = ["rank", "bar", "line", "combo", "matrix"];
+
+export function emptySession(viewport: ViewportState = {}): ReadingSession {
+  return { phase: "follow", viewport };
+}
+
+const isNumeric = (p: ResultProfile, key: string | null | undefined): key is string => {
+  const col = key ? own(p.colByKey, key) : undefined;
+  return col?.role === "measure" && col.scalar === "number";
+};
+
+const layerOf = (measure: string, mark?: SeriesMark): PlotLayer =>
+  mark ? { measure, mark } : { measure };
+
+/** Reads the effective explicit mark for `key` on a basket without mutating stored layer marks. */
+export function markOf(
+  basket: Pick<Basket, "layers" | "uniformMark">,
+  key: string,
+): SeriesMark | undefined {
+  return basket.uniformMark ?? basket.layers.find((l) => l.measure === key)?.mark;
+}
+
+function makeBasket(
+  layers: NonEmptyLayers,
+  focus: string,
+  uniformMark?: SeriesMark,
+  primary?: string,
+): Basket {
+  if (layers.length === 1 && uniformMark) {
+    const sole = layers[0];
+    return { layers: [layerOf(sole.measure, uniformMark)], focus: sole.measure };
+  }
+  const clampedFocus = layers.some((l) => l.measure === focus)
+    ? focus
+    : primary && layers.some((l) => l.measure === primary)
+      ? primary
+      : layers[0].measure;
+  return {
+    layers,
+    focus: clampedFocus,
+    ...(layers.length > 1 && uniformMark && { uniformMark }),
+  };
+}
+
+function sameStringList(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameBasket(a: Basket, b: Basket): boolean {
+  if (a === b) return true;
+  if (
+    a.focus !== b.focus ||
+    a.uniformMark !== b.uniformMark ||
+    a.layers.length !== b.layers.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.layers.length; i++) {
+    if (a.layers[i]!.measure !== b.layers[i]!.measure || a.layers[i]!.mark !== b.layers[i]!.mark) {
+      return false;
     }
   }
+  return true;
+}
 
-  let compiled: CompiledCrystalChart | null = null;
-  let matrix: CompiledCrystalMatrix | null = null;
-  let activePlot: ResolvedPlot | undefined;
-  let mode: ViewMode = "table";
-  let shown: StagePresentation["shown"] = "table";
-  let focusLost = Boolean(choices.focusLost);
-  let chartUnavailable = false;
-  let notice: string | undefined;
+function sameChartMemory(a: ChartMemory, b: ChartMemory): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "baseline" || a.kind === "chart_fallback") return true;
+  if (a.kind === "comparison" && b.kind === "comparison") {
+    return a.measure === b.measure && a.overlay === b.overlay;
+  }
+  if (a.kind === "selection" && b.kind === "selection") {
+    return a.form === b.form && a.overlay === b.overlay && sameBasket(a.basket, b.basket);
+  }
+  return false;
+}
 
-  const dims = semanticDimensions(payload.columns, payload.rows);
-  const allMeasures = payload.columns.filter((c) => c.role === "measure");
-  const isPureKpi =
-    payload.rows.length === 1 &&
-    (dims.length === 0 ||
-      (dims.length === 1 && allMeasures.length === 1 && payload.view_spec.limit === undefined));
+function sameViewport(a: ViewportState, b: ViewportState): boolean {
+  return (
+    a.showAllCategories === b.showAllCategories &&
+    sameStringList(a.selectedSeries, b.selectedSeries)
+  );
+}
 
-  if (verdict.status === "ok") {
-    if (verdict.mode === "chart" && verdict.plot) {
-      const built = compileForPlot(payload, verdict.plot, choices);
-      if (built.compiled || built.matrix) {
-        compiled = built.compiled;
-        matrix = built.matrix;
-        activePlot = verdict.plot;
-        mode = "chart";
-        shown = compiled ? (compiled.undrawable ? "table" : "chart") : "matrix";
-      } else {
-        mode = payload.rows.length === 0 ? "kpi" : "table";
-        shown = payload.rows.length === 0 ? "empty" : mode;
-        focusLost = focusLost || (wantedChart && explicitPlotRequested);
-        chartUnavailable = !focusLost && wantedChart;
+function sameSession(a: ReadingSession, b: ReadingSession): boolean {
+  if (a === b) return true;
+  if (a.phase !== b.phase || !sameViewport(a.viewport, b.viewport)) return false;
+  if (a.phase === "override" && b.phase === "override") {
+    return a.mode === b.mode && sameChartMemory(a.chart, b.chart);
+  }
+  return true;
+}
+
+function parsePlotSpec(
+  spec: PlotSpec,
+  p: ResultProfile,
+  primary: string | undefined,
+  preserveForm: boolean,
+): { basket: Basket; form?: ExplicitChartForm; overlay?: ComparisonOverlay } | null {
+  if (spec.kind === "rank") {
+    if (!isNumeric(p, spec.measure)) return null;
+    return spec.value === "delta"
+      ? {
+          basket: makeBasket([layerOf(spec.measure)], spec.measure, undefined, primary),
+          ...(preserveForm && { overlay: "delta" as const }),
+        }
+      : {
+          basket: makeBasket([layerOf(spec.measure)], spec.measure, undefined, primary),
+          ...(preserveForm && { form: "rank" as const }),
+        };
+  }
+  if (spec.kind === "matrix") {
+    if (!isNumeric(p, spec.measure)) return null;
+    return {
+      basket: makeBasket([layerOf(spec.measure)], spec.measure, undefined, primary),
+      ...(preserveForm && { form: "matrix" as const }),
+    };
+  }
+  const seen = new Set<string>();
+  const valid: PlotLayer[] = [];
+  const cols: OutputColumn[] = [];
+  for (const l of spec.layers) {
+    if (seen.has(l.measure)) continue;
+    const col = own(p.colByKey, l.measure);
+    if (col?.role !== "measure" || col.scalar !== "number") continue;
+    if (cols.length > 0 && !measureAxisCompatible(cols, col)) return null;
+    seen.add(l.measure);
+    valid.push(layerOf(l.measure, l.mark));
+    cols.push(col);
+  }
+  if (valid.length === 0) return null;
+  const layers = valid as [PlotLayer, ...PlotLayer[]];
+  const focus = primary && layers.some((l) => l.measure === primary) ? primary : layers[0].measure;
+  return {
+    basket: makeBasket(layers, focus, undefined, primary),
+    ...(preserveForm && { form: "series" as const }),
+  };
+}
+
+/**
+ * Single canonical layer basket algebra (never accepts or creates chart `form`):
+ * - Always preserves relative order and original per-layer marks of existing basket members.
+ * - Keeps `uniformMark` unbaked when returning a subset of existing basket members, and only
+ *   materializes it onto old members when adding brand-new measures so new measures take default marks.
+ */
+type BasketChange =
+  | { readonly kind: "focus"; readonly key: string }
+  | { readonly kind: "pair_from_focus"; readonly withKey: string }
+  | { readonly kind: "toggle_series"; readonly key: string }
+  | { readonly kind: "all" };
+
+function changeBasket(
+  p: ResultProfile,
+  base: Basket,
+  change: BasketChange,
+  primary?: string,
+): { ok: true; basket: Basket } | { ok: false; reason: string } {
+  const existingKeys = new Set(base.layers.map((l) => l.measure));
+
+  switch (change.kind) {
+    case "focus": {
+      if (!isNumeric(p, change.key)) return { ok: false, reason: "指标不可绘制" };
+      if (existingKeys.has(change.key)) {
+        return { ok: true, basket: makeBasket(base.layers, change.key, base.uniformMark, primary) };
       }
-    } else {
-      mode = verdict.mode;
-      shown = payload.rows.length === 0 ? "empty" : mode;
-      // If the reader narrowed a crowded trend's series picker down to a 1-clock subset while in
-      // auto mode, keep chart mode active (falling back to table) so the series picker stays visible.
-      if (!readerChose && !saved && verdict.mode === "table" && choices.selectedSeries?.length) {
-        const retry = resolvePresentation(payload, { default_view: "chart" }, presOpts);
-        if (
-          retry.verdict.status === "insufficient_data" &&
-          retry.verdict.reason !== "empty" &&
-          retry.verdict.plot
-        ) {
-          const built = compileForPlot(payload, retry.verdict.plot, choices);
-          if (built.compiled?.allSeriesNames) {
-            compiled = {
-              ...built.compiled,
-              undrawable:
-                built.compiled.undrawable ??
-                (retry.verdict.reason === "one_clock" ? "one_clock" : "no_readings"),
-            };
-            activePlot = retry.verdict.plot;
-            mode = "chart";
-            shown = "table";
-            notice = retry.verdict.message;
+      return {
+        ok: true,
+        basket: makeBasket([layerOf(change.key)], change.key, undefined, primary),
+      };
+    }
+
+    case "pair_from_focus": {
+      const [a, b] = [own(p.colByKey, base.focus), own(p.colByKey, change.withKey)];
+      if (!a || !b || !measureAxisCompatible([a], b)) {
+        return { ok: false, reason: "所选指标量纲不兼容或超出同图上限" };
+      }
+      if (existingKeys.has(change.withKey)) {
+        // Restoring an already-remembered pair preserves original relative order, marks, and unbaked uniformMark.
+        const pairLayers = base.layers.filter(
+          (l) => l.measure === base.focus || l.measure === change.withKey,
+        ) as [PlotLayer, ...PlotLayer[]];
+        return {
+          ok: true,
+          basket: makeBasket(pairLayers, base.focus, base.uniformMark, primary),
+        };
+      }
+      // Brand-new measure: materialize focus's effective mark and give the new measure default mark.
+      const layers: NonEmptyLayers = [
+        layerOf(base.focus, markOf(base, base.focus)),
+        layerOf(change.withKey),
+      ];
+      return { ok: true, basket: makeBasket(layers, base.focus, undefined, primary) };
+    }
+
+    case "toggle_series": {
+      if (existingKeys.has(change.key)) {
+        if (base.layers.length <= 1) return { ok: false, reason: "至少保留一项指标" };
+        const remaining = base.layers.filter((l) => l.measure !== change.key) as [
+          PlotLayer,
+          ...PlotLayer[],
+        ];
+        return {
+          ok: true,
+          basket: makeBasket(remaining, base.focus, base.uniformMark, primary),
+        };
+      }
+      const cols = base.layers
+        .map((l) => own(p.colByKey, l.measure))
+        .filter((c): c is OutputColumn => Boolean(c));
+      const candidate = own(p.colByKey, change.key);
+      if (!candidate || !measureAxisCompatible(cols, candidate)) {
+        return { ok: false, reason: "所选指标量纲不兼容或超出同图上限" };
+      }
+      const [firstLayer, ...restLayers] = base.layers;
+      const nextLayers: NonEmptyLayers = [
+        layerOf(firstLayer.measure, markOf(base, firstLayer.measure)),
+        ...restLayers.map((l) => layerOf(l.measure, markOf(base, l.measure))),
+        layerOf(change.key),
+      ];
+      return { ok: true, basket: makeBasket(nextLayers, base.focus, undefined, primary) };
+    }
+
+    case "all": {
+      const hasNewMeasure = p.numericMeasures.some((m) => !existingKeys.has(m.key));
+      // Preserve explicit multi-layer axis ordering when expanding from 2+ layers; single layer uses column order.
+      const orderedKeys: string[] = [];
+      const seen = new Set<string>();
+      if (base.layers.length > 1) {
+        for (const l of base.layers) {
+          if (isNumeric(p, l.measure) && !seen.has(l.measure)) {
+            seen.add(l.measure);
+            orderedKeys.push(l.measure);
           }
         }
       }
-    }
-  } else if (verdict.status === "insufficient_data") {
-    notice = verdict.message;
-    if (payload.rows.length === 0) {
-      mode = "kpi";
-      shown = "empty";
-    } else if ((explicitPlotRequested || wantedChart) && verdict.plot) {
-      const resolved = verdict.plot;
-      const built = compileForPlot(payload, resolved, choices);
-      if (
-        explicitPlotRequested
-          ? Boolean(built.compiled || built.matrix || resolved.kind === "matrix")
-          : hasWindowRecovery(built.compiled)
-      ) {
-        compiled = built.compiled
-          ? {
-              ...built.compiled,
-              undrawable:
-                built.compiled.undrawable ??
-                (verdict.reason === "one_clock" ? "one_clock" : "no_readings"),
-            }
-          : null;
-        matrix = null;
-        activePlot = resolved;
-        mode = "chart";
-        shown = "table";
-      } else {
-        mode = "table";
-        shown = "table";
-        chartUnavailable = true;
+      for (const m of p.numericMeasures) {
+        if (!seen.has(m.key)) {
+          seen.add(m.key);
+          orderedKeys.push(m.key);
+        }
       }
-    } else {
-      mode = "table";
-      shown = "table";
-      chartUnavailable = wantedChart;
+      if (orderedKeys.length === 0) return { ok: false, reason: "没有可绘指标" };
+      const layers = orderedKeys.map((key) => {
+        if (!existingKeys.has(key)) return layerOf(key);
+        return layerOf(
+          key,
+          hasNewMeasure ? markOf(base, key) : base.layers.find((l) => l.measure === key)?.mark,
+        );
+      }) as [PlotLayer, ...PlotLayer[]];
+      const validated = validatePlot(p, { kind: "series", layers });
+      if (!validated.ok) return { ok: false, reason: validated.message };
+      const nextUniform = hasNewMeasure ? undefined : base.uniformMark;
+      return {
+        ok: true,
+        basket: makeBasket(layers, base.focus, nextUniform, primary),
+      };
     }
-  } else {
-    notice = verdict.message;
-    focusLost = focusLost || (wantedChart && explicitPlotRequested);
-    chartUnavailable = !focusLost && wantedChart;
-    mode =
-      payload.rows.length === 0
-        ? "kpi"
-        : isPureKpi && !dims.length && allMeasures.length <= 1
-          ? "kpi"
-          : "table";
-    shown = payload.rows.length === 0 ? "empty" : mode;
+  }
+}
+
+// ============================================================================
+// 2. Single Authoritative Interpreter (`interpret(ctx, session)`)
+// ============================================================================
+
+type ChartEvaluation =
+  | {
+      readonly kind: "valid";
+      readonly spec: PlotSpec;
+      readonly plot: ResolvedPlot;
+      readonly projection: ProjectedPlot;
+      readonly availability: "drawable" | InsufficientDataReason;
+      readonly notice?: string;
+    }
+  | {
+      readonly kind: "invalid";
+      readonly reason: "focus_lost" | "form_incompatible";
+      readonly notice?: string;
+    };
+
+interface ReadingDecision {
+  readonly mode: PresentationMode;
+  readonly shown: StagePresentation["shown"];
+  readonly chart?: ChartEvaluation;
+  readonly origin: PlotOrigin;
+  /** True when `chart` is valid and usable as an active chart on stage (drawable or kept undrawable). */
+  readonly chartActive: boolean;
+  readonly focusLost: boolean;
+  readonly chartUnavailable: boolean;
+  readonly notice?: string;
+  readonly autoDelta: boolean;
+  readonly deltaToggle?: DeltaToggle;
+  readonly rememberedLayers: readonly PlotLayer[] | null;
+  readonly saveSource: SaveSource;
+}
+
+const invalidFallbackMode = (p: ResultProfile): PresentationMode =>
+  p.rowCount === 0 || (p.isPureKpi && p.dimensions.length === 0 && p.allMeasures.length <= 1)
+    ? "kpi"
+    : "table";
+
+function canDrawAllNumericMeasures(payload: CrystalBoxPayload, p: ResultProfile): boolean {
+  if (!p.hasReadableFigure || p.singleMeasureOnly || !p.supportsSeries) return false;
+  if (p.numericMeasures.length <= 1 || p.numericMeasures.length !== p.allMeasures.length)
+    return false;
+  if (!plotsTogether(p.numericMeasures, p.deltaCapable)) return false;
+  if (!p.isMultiClock && p.rowCount > MAX_GROUPED_BAR_CATEGORIES) return false;
+  return p.numericMeasures.every((m) =>
+    payload.rows.some((row) => {
+      const cell = row[m.key];
+      return (
+        cell && !cell.suppressed && typeof cell.value === "number" && Number.isFinite(cell.value)
+      );
+    }),
+  );
+}
+
+/** Projects a selection memory (`basket`, `form`, `overlay`) into a single `PlotSpec` on `profile`. */
+function projectSelectionSpec(
+  basket: Basket,
+  form: ExplicitChartForm | undefined,
+  overlay: ComparisonOverlay | undefined,
+  p: ResultProfile,
+): PlotSpec | null {
+  if (!isNumeric(p, basket.focus)) return null;
+  if (
+    overlay === "delta" &&
+    p.supportsRank &&
+    p.deltaCapable &&
+    p.deltaPairedKeys.has(basket.focus)
+  ) {
+    return { kind: "rank", measure: basket.focus, value: "delta" };
+  }
+  if (form === "matrix") return { kind: "matrix", measure: basket.focus };
+  if (form === "rank") return { kind: "rank", measure: basket.focus };
+  if (form === "series") {
+    if (p.singleMeasureOnly || overlay === "paired") {
+      return { kind: "series", layers: [layerOf(basket.focus, markOf(basket, basket.focus))] };
+    }
+    return {
+      kind: "series",
+      layers: basket.layers.map((l) => layerOf(l.measure, markOf(basket, l.measure))),
+    };
+  }
+  // `form === undefined`: overlay "paired" always projects single focus; otherwise respect structural cardinality.
+  if (overlay === "paired") {
+    return { kind: "series", layers: [layerOf(basket.focus, markOf(basket, basket.focus))] };
+  }
+  if (basket.layers.length > 1 && !p.singleMeasureOnly) {
+    return {
+      kind: "series",
+      layers: basket.layers.map((l) => layerOf(l.measure, markOf(basket, l.measure))),
+    };
+  }
+  const rec = recommendPlotForMeasures(p, [basket.focus]);
+  if (!rec) return null;
+  if (rec.kind === "series") {
+    const m = markOf(basket, basket.focus);
+    return m ? { kind: "series", layers: [layerOf(basket.focus, m)] } : rec;
+  }
+  return rec;
+}
+
+/** Projects a `comparison` memory (no basket, owns `measure`) while respecting matching `saved.plot` form/mark. */
+function projectComparisonSpec(
+  measure: string,
+  overlay: ComparisonOverlay,
+  savedPlot: PlotSpec | undefined,
+  p: ResultProfile,
+): { spec: PlotSpec | null; underlyingSeries?: PlotLayer; underliesRank: boolean } {
+  if (!isNumeric(p, measure)) return { spec: null, underliesRank: false };
+  // Inherit explicit form/mark from `saved.plot` ONLY when `saved.plot` is about this exact `measure`.
+  let savedForm: ExplicitChartForm | undefined;
+  let savedMark: SeriesMark | undefined;
+  if (savedPlot) {
+    if (savedPlot.kind === "rank" && savedPlot.measure === measure && savedPlot.value !== "delta") {
+      savedForm = "rank";
+    } else if (savedPlot.kind === "matrix" && savedPlot.measure === measure) {
+      savedForm = "matrix";
+    } else if (
+      savedPlot.kind === "series" &&
+      savedPlot.layers.length === 1 &&
+      savedPlot.layers[0]!.measure === measure
+    ) {
+      savedForm = "series";
+      savedMark = savedPlot.layers[0]!.mark;
+    }
+  }
+  const basket = makeBasket([layerOf(measure, savedMark)], measure);
+  const spec = projectSelectionSpec(basket, savedForm, overlay, p);
+  return {
+    spec,
+    ...(savedForm === "series" && { underlyingSeries: layerOf(measure, savedMark) }),
+    underliesRank: savedForm === "rank",
+  };
+}
+
+function evaluationFromVerdict(verdict: PresentationVerdict): ChartEvaluation {
+  if (verdict.status === "ok" && verdict.mode === "chart") {
+    const { plot, projection } = verdict;
+    if ((plot.kind === "matrix") === (projection.kind === "matrix")) {
+      return { kind: "valid", spec: verdict.spec, plot, projection, availability: "drawable" };
+    }
+  }
+  if (verdict.status === "insufficient_data" && verdict.plot && verdict.projection) {
+    return {
+      kind: "valid",
+      spec: verdict.spec ?? plotSpecFromResolved(verdict.plot, true),
+      plot: verdict.plot,
+      projection: verdict.projection,
+      availability: verdict.reason,
+      notice: verdict.message,
+    };
+  }
+  if (verdict.status === "invalid") {
+    const missing = verdict.code === "MEASURE_UNKNOWN" || verdict.code === "MEASURE_NOT_NUMERIC";
+    return {
+      kind: "invalid",
+      reason: missing ? "focus_lost" : "form_incompatible",
+      notice: verdict.message,
+    };
+  }
+  return {
+    kind: "invalid",
+    reason: "form_incompatible",
+    ...(verdict.status === "insufficient_data" && { notice: verdict.message }),
+  };
+}
+
+function isChartUsable(
+  p: ResultProfile,
+  evaluation: ChartEvaluation,
+  hasExplicitPlot: boolean,
+): boolean {
+  if (evaluation.kind !== "valid") return false;
+  if (evaluation.availability === "drawable") return true;
+  return p.rowCount > 0 && (hasExplicitPlot || hasWindowRecovery(evaluation.projection));
+}
+
+function toCurrentPlot(spec: PlotSpec): CurrentPlot | null {
+  if (spec.kind === "rank" && spec.value === "delta") return null;
+  return spec as CurrentPlot;
+}
+
+function focusOfPlot(plot: ResolvedPlot): string | undefined {
+  return plot.kind === "series"
+    ? plot.layers.length === 1
+      ? plot.layers[0]!.measure
+      : undefined
+    : plot.measure;
+}
+
+interface EvaluatedChartRequest {
+  readonly evaluation: ChartEvaluation;
+  readonly origin: PlotOrigin;
+  readonly hasExplicitPlot: boolean;
+  readonly isBareRequest: boolean;
+  readonly underlyingSeries?: PlotLayer;
+  readonly underliesRank: boolean;
+  readonly focusHint?: string;
+}
+
+/** Single interpreter for chart memory (`baseline | comparison | selection`). */
+function evaluateChartMemory(
+  ctx: StageContext,
+  memory: ChartMemory,
+  viewport: ViewportState,
+): EvaluatedChartRequest {
+  const { payload, profile: p } = ctx;
+  const saved = payload.view_spec.presentation;
+
+  if (memory.kind === "selection") {
+    if (!isNumeric(p, memory.basket.focus)) {
+      return {
+        evaluation: { kind: "invalid", reason: "focus_lost" },
+        origin: "intent",
+        hasExplicitPlot: true,
+        isBareRequest: false,
+        underliesRank: memory.form === "rank",
+      };
+    }
+    const spec = projectSelectionSpec(memory.basket, memory.form, memory.overlay, p);
+    if (!spec) {
+      return {
+        evaluation: {
+          kind: "invalid",
+          reason: "form_incompatible",
+          notice: "当前结果结构不支持绘图，已展示表格。",
+        },
+        origin: "intent",
+        hasExplicitPlot: true,
+        isBareRequest: false,
+        underliesRank: memory.form === "rank",
+      };
+    }
+    const { verdict } = ctx.resolve({ default_view: "chart", plot: spec }, viewport);
+    return {
+      evaluation: evaluationFromVerdict(verdict),
+      origin: "intent",
+      hasExplicitPlot: true,
+      isBareRequest: false,
+      ...(memory.form === "series" && {
+        underlyingSeries: layerOf(memory.basket.focus, markOf(memory.basket, memory.basket.focus)),
+      }),
+      underliesRank: memory.form === "rank",
+      focusHint: memory.basket.focus,
+    };
   }
 
-  const probed = probeDrawing(payload, capabilities, retainedPlot, choices);
-  const canChart = Boolean(compiled || matrix || activePlot || probed.available);
-
-  let modes: ViewMode[];
-  if (payload.rows.length === 0) {
-    modes = ["kpi"];
-  } else if (isPureKpi) {
-    modes = [
-      "kpi",
-      ...(canChart ? (["chart"] as const) : []),
-      ...(dims.length > 0 || allMeasures.length > 1 || mode === "table"
-        ? (["table"] as const)
-        : []),
-    ];
-  } else {
-    const canKpi =
-      allMeasures.length > 0 &&
-      (openingView(saved) === "kpi" || chosenMode === "kpi" || capabilities.can_kpi);
-    modes = [
-      ...(canKpi ? (["kpi"] as const) : []),
-      ...(canChart ? (["chart"] as const) : []),
-      "table",
-    ];
+  if (memory.kind === "comparison") {
+    if (!isNumeric(p, memory.measure)) {
+      return {
+        evaluation: { kind: "invalid", reason: "focus_lost" },
+        origin: "intent",
+        hasExplicitPlot: true,
+        isBareRequest: false,
+        underliesRank: false,
+      };
+    }
+    const { spec, underlyingSeries, underliesRank } = projectComparisonSpec(
+      memory.measure,
+      memory.overlay,
+      saved?.plot,
+      p,
+    );
+    if (!spec) {
+      return {
+        evaluation: {
+          kind: "invalid",
+          reason: "form_incompatible",
+          notice: "当前结果结构不支持绘图，已展示表格。",
+        },
+        origin: "intent",
+        hasExplicitPlot: true,
+        isBareRequest: false,
+        underliesRank,
+      };
+    }
+    const { verdict } = ctx.resolve({ default_view: "chart", plot: spec }, viewport);
+    return {
+      evaluation: evaluationFromVerdict(verdict),
+      origin: "intent",
+      hasExplicitPlot: true,
+      isBareRequest: false,
+      ...(underlyingSeries && { underlyingSeries }),
+      underliesRank,
+      focusHint: memory.measure,
+    };
   }
 
-  const focusPlot = activePlot ?? retainedPlot;
-  const focus =
-    focusPlot?.kind === "rank" || focusPlot?.kind === "matrix"
-      ? focusPlot.measure
-      : focusPlot?.kind === "series" && focusPlot.layers.length === 1
-        ? focusPlot.layers[0]!.measure
+  if (memory.kind === "chart_fallback") {
+    if (saved?.default_view === "chart" && !saved.plot) {
+      const { verdict } = ctx.resolve(saved, viewport);
+      const bareEval: ChartEvaluation =
+        verdict.status === "invalid"
+          ? { kind: "invalid", reason: "form_incompatible", notice: verdict.message }
+          : evaluationFromVerdict(verdict);
+      if (isChartUsable(p, bareEval, false)) {
+        return {
+          evaluation: bareEval,
+          origin: "saved",
+          hasExplicitPlot: false,
+          isBareRequest: true,
+          underliesRank: false,
+        };
+      }
+    }
+    const { verdict } = ctx.chartDefault(viewport);
+    return {
+      evaluation: evaluationFromVerdict(verdict),
+      origin: "auto",
+      hasExplicitPlot: false,
+      isBareRequest: false,
+      underliesRank: false,
+    };
+  }
+
+  // `memory.kind === "baseline"`
+  if (saved?.plot) {
+    const { verdict } = ctx.resolve({ default_view: "chart", plot: saved.plot }, viewport);
+    const underlyingSeries =
+      saved.plot.kind === "series" && saved.plot.layers.length === 1
+        ? saved.plot.layers[0]
         : undefined;
+    return {
+      evaluation: evaluationFromVerdict(verdict),
+      origin: "saved",
+      hasExplicitPlot: true,
+      isBareRequest: false,
+      ...(underlyingSeries && { underlyingSeries }),
+      underliesRank: saved.plot.kind === "rank" && saved.plot.value !== "delta",
+      focusHint: saved.plot.kind === "series" ? saved.plot.layers[0]?.measure : saved.plot.measure,
+    };
+  }
+  if (saved?.default_view === "chart") {
+    const { verdict } = ctx.resolve(saved, viewport);
+    const evaluation: ChartEvaluation =
+      verdict.status === "invalid"
+        ? { kind: "invalid", reason: "form_incompatible", notice: verdict.message }
+        : evaluationFromVerdict(verdict);
+    return {
+      evaluation,
+      origin: "saved",
+      hasExplicitPlot: false,
+      isBareRequest: true,
+      underliesRank: false,
+    };
+  }
+  const { verdict } = ctx.chartDefault(viewport);
+  return {
+    evaluation: evaluationFromVerdict(verdict),
+    origin: "auto",
+    hasExplicitPlot: false,
+    isBareRequest: false,
+    underliesRank: false,
+  };
+}
 
-  // Saved views replay single-sided, so a comparison-only delta plot is stripped when saving as table/kpi.
-  const hasDeltaOnlyPlot = retainedPlot?.kind === "rank" && retainedPlot.value === "delta";
-  const saveablePlot = chosenMode !== "chart" && hasDeltaOnlyPlot ? undefined : retainedPlot;
-  const initialView = openingView(saved);
-  const initialSingleSidedOverride =
-    !readerChose &&
-    !focusLost &&
-    (initialView === "table" || initialView === "kpi") &&
-    saved?.plot?.kind === "rank" &&
-    saved.plot.value === "delta"
-      ? ({ default_view: initialView } satisfies ViewPresentation)
+function buildDeltaToggle(
+  ctx: StageContext,
+  chartActive: boolean,
+  evaluation: ChartEvaluation | undefined,
+  underliesRank: boolean,
+): DeltaToggle | undefined {
+  const { profile: p } = ctx;
+  if (!chartActive || evaluation?.kind !== "valid" || !p.supportsRank) return undefined;
+  const { plot } = evaluation;
+  if (plot.kind === "rank" && plot.value === "delta") {
+    return { active: true, label: underliesRank ? "显示当前值" : "分组对比" };
+  }
+  if (
+    p.compared &&
+    ((plot.kind === "series" && plot.layers.length === 1) || plot.kind === "rank")
+  ) {
+    const mKey = plot.kind === "series" ? plot.layers[0]!.measure : plot.measure;
+    if (p.deltaPairedKeys.has(mKey) && ctx.deltaIndex().hasReading(mKey)) {
+      return { active: false, label: "显示差值" };
+    }
+  }
+  return undefined;
+}
+
+function computeAutoDelta(
+  p: ResultProfile,
+  session: ReadingSession,
+  saved: ViewPresentation | undefined,
+  evaluation: ChartEvaluation | undefined,
+): boolean {
+  if (evaluation?.kind !== "valid") return false;
+  if (evaluation.plot.kind !== "rank" || evaluation.plot.value !== "delta") return false;
+  const explicitDelta =
+    (session.phase === "override" &&
+      ((session.chart.kind === "comparison" && session.chart.overlay === "delta") ||
+        (session.chart.kind === "selection" && session.chart.overlay === "delta"))) ||
+    ((session.phase === "follow" ||
+      (session.phase === "override" && session.chart.kind === "baseline")) &&
+      saved?.plot?.kind === "rank" &&
+      saved.plot.value === "delta");
+  if (explicitDelta) return false;
+  const totalCategories =
+    evaluation.projection.kind === "categorical"
+      ? evaluation.projection.totalCategories
+      : p.rowCount;
+  return totalCategories > MAX_GROUPED_BAR_CATEGORIES;
+}
+
+function saveRequestFromChart(evalReq: EvaluatedChartRequest, autoDelta: boolean): SaveRequest {
+  const { evaluation } = evalReq;
+  if (evaluation.kind === "invalid") {
+    return { kind: "broken", reason: evaluation.reason };
+  }
+  const { spec, plot } = evaluation;
+  if (plot.kind === "rank" && plot.value === "delta") {
+    return {
+      kind: "delta",
+      measure: plot.measure,
+      ...(evalReq.underlyingSeries && { series: evalReq.underlyingSeries }),
+      autoDelta,
+    };
+  }
+  const currentPlot = toCurrentPlot(spec);
+  if (evalReq.isBareRequest) {
+    return { kind: "bare", expansion: currentPlot };
+  }
+  if (currentPlot) {
+    const focus = evalReq.focusHint ?? focusOfPlot(plot);
+    return { kind: "plot", plot: currentPlot, ...(focus && { focus }) };
+  }
+  return { kind: "broken", reason: "form_incompatible" };
+}
+
+function rememberedLayersOf(
+  session: ReadingSession,
+  saved: ViewPresentation | undefined,
+): readonly PlotLayer[] | null {
+  if (session.phase === "override" && session.chart.kind === "selection") {
+    return session.chart.basket.layers;
+  }
+  if (
+    session.phase === "follow" ||
+    (session.phase === "override" && session.chart.kind === "baseline")
+  ) {
+    return saved?.plot?.kind === "series" ? saved.plot.layers : null;
+  }
+  return null;
+}
+
+/**
+ * The SINGLE authoritative interpreter for `(ctx, session)`.
+ * Display, action planning, and save planning all consume this one decision without re-deriving
+ * intent or special-casing 0-row emptiness.
+ */
+function interpret(ctx: StageContext, session: ReadingSession): ReadingDecision {
+  const { payload, profile: p } = ctx;
+  const saved = payload.view_spec.presentation;
+  const rememberedLayers = rememberedLayersOf(session, saved);
+
+  // Phase 1: sticky unresolved `focus_lost`
+  if (session.phase === "focus_lost") {
+    const mode = invalidFallbackMode(p);
+    return {
+      mode,
+      shown: p.rowCount === 0 ? "empty" : mode,
+      chart: { kind: "invalid", reason: "focus_lost" },
+      origin: "intent",
+      chartActive: false,
+      focusLost: true,
+      chartUnavailable: false,
+      autoDelta: false,
+      rememberedLayers: null,
+      saveSource: {
+        sourceProfile: p,
+        ...(saved && { baseline: saved }),
+        untouched: false,
+        request: { kind: "broken", reason: "focus_lost" },
+      },
+    };
+  }
+
+  // Phase 2: untouched `follow`
+  if (session.phase === "follow") {
+    const opening = openingView(saved);
+    if (opening === "table" || opening === "kpi") {
+      // Resolve the declared table/kpi surface directly so a stale/delta background `saved.plot`
+      // never fails a valid table/kpi surface into `broken`.
+      const { verdict } = ctx.resolve({ default_view: opening }, session.viewport);
+      if (verdict.status === "invalid") {
+        const missing =
+          verdict.code === "MEASURE_UNKNOWN" || verdict.code === "MEASURE_NOT_NUMERIC";
+        const reason = missing ? "focus_lost" : "form_incompatible";
+        const mode = invalidFallbackMode(p);
+        return {
+          mode,
+          shown: p.rowCount === 0 ? "empty" : mode,
+          chart: { kind: "invalid", reason, notice: verdict.message },
+          origin: "saved",
+          chartActive: false,
+          focusLost: missing,
+          chartUnavailable: !missing,
+          notice: verdict.message,
+          autoDelta: false,
+          rememberedLayers,
+          saveSource: {
+            sourceProfile: p,
+            ...(saved && { baseline: saved }),
+            untouched: false,
+            request: { kind: "broken", reason },
+          },
+        };
+      }
+      const mode: PresentationMode =
+        verdict.status === "ok" ? verdict.mode : verdict.fallback === "empty" ? "kpi" : "table";
+      return {
+        mode,
+        shown: p.rowCount === 0 ? "empty" : mode,
+        origin: "saved",
+        chartActive: false,
+        focusLost: false,
+        chartUnavailable: false,
+        ...(verdict.status === "insufficient_data" && { notice: verdict.message }),
+        autoDelta: false,
+        rememberedLayers,
+        saveSource: {
+          sourceProfile: p,
+          ...(saved && { baseline: saved }),
+          untouched: true,
+          request: { kind: "surface", mode: opening },
+        },
+      };
+    }
+
+    if (!opening) {
+      const { verdict } = ctx.resolve(saved, session.viewport);
+      if (verdict.status === "ok" && verdict.mode === "chart") {
+        const evaluation = evaluationFromVerdict(verdict);
+        const chartActive = isChartUsable(p, evaluation, false);
+        const autoDelta = computeAutoDelta(p, session, saved, evaluation);
+        const deltaToggle = buildDeltaToggle(ctx, chartActive, evaluation, false);
+        const shown: StagePresentation["shown"] =
+          chartActive && evaluation.kind === "valid"
+            ? evaluation.plot.kind === "matrix"
+              ? "matrix"
+              : "chart"
+            : p.rowCount === 0
+              ? "empty"
+              : "table";
+        return {
+          mode: chartActive ? "chart" : invalidFallbackMode(p),
+          shown,
+          chart: evaluation,
+          origin: "auto",
+          chartActive,
+          focusLost: false,
+          chartUnavailable: !chartActive && p.rowCount > 0,
+          autoDelta,
+          ...(deltaToggle && { deltaToggle }),
+          rememberedLayers,
+          saveSource: {
+            sourceProfile: p,
+            ...(saved && { baseline: saved }),
+            untouched: true,
+            request: { kind: "auto" },
+          },
+        };
+      }
+      const mode: PresentationMode =
+        verdict.status === "ok"
+          ? verdict.mode
+          : verdict.status === "insufficient_data" && verdict.reason === "empty"
+            ? "kpi"
+            : invalidFallbackMode(p);
+      return {
+        mode,
+        shown: p.rowCount === 0 ? "empty" : mode,
+        origin: "auto",
+        chartActive: false,
+        focusLost: false,
+        chartUnavailable: false,
+        ...(verdict.status === "insufficient_data" && { notice: verdict.message }),
+        autoDelta: false,
+        rememberedLayers,
+        saveSource: {
+          sourceProfile: p,
+          ...(saved && { baseline: saved }),
+          untouched: true,
+          request: { kind: "auto" },
+        },
+      };
+    }
+
+    // `opening === "chart"` (saved explicit chart or saved bare `chart`)
+    const evalReq = evaluateChartMemory(ctx, { kind: "baseline" }, session.viewport);
+    return decisionFromEvaluatedChart(ctx, session, evalReq, true, rememberedLayers);
+  }
+
+  // Phase 3: explicit `override`
+  if (session.mode === "table" || session.mode === "kpi") {
+    const { verdict } = ctx.resolve({ default_view: session.mode }, session.viewport);
+    const mode: PresentationMode =
+      verdict.status === "ok"
+        ? verdict.mode
+        : verdict.status === "insufficient_data"
+          ? verdict.fallback === "empty"
+            ? "kpi"
+            : "table"
+          : invalidFallbackMode(p);
+    return {
+      mode,
+      shown: p.rowCount === 0 ? "empty" : mode,
+      origin: "intent",
+      chartActive: false,
+      focusLost: false,
+      chartUnavailable: false,
+      ...(verdict.status !== "ok" && { notice: verdict.message }),
+      autoDelta: false,
+      rememberedLayers,
+      saveSource: {
+        sourceProfile: p,
+        ...(saved && { baseline: saved }),
+        untouched: false,
+        request: { kind: "surface", mode: session.mode },
+      },
+    };
+  }
+
+  // `override` with `mode === "chart"`
+  const evalReq = evaluateChartMemory(ctx, session.chart, session.viewport);
+  return decisionFromEvaluatedChart(ctx, session, evalReq, false, rememberedLayers);
+}
+
+function decisionFromEvaluatedChart(
+  ctx: StageContext,
+  session: ReadingSession,
+  evalReq: EvaluatedChartRequest,
+  untouched: boolean,
+  rememberedLayers: readonly PlotLayer[] | null,
+): ReadingDecision {
+  const { payload, profile: p } = ctx;
+  const saved = payload.view_spec.presentation;
+  const { evaluation } = evalReq;
+  const autoDelta = computeAutoDelta(p, session, saved, evaluation);
+  const request = saveRequestFromChart(evalReq, autoDelta);
+  const saveSource: SaveSource = {
+    sourceProfile: p,
+    ...(saved && { baseline: saved }),
+    untouched: untouched && evaluation.kind === "valid",
+    request,
+  };
+
+  if (evaluation.kind === "invalid") {
+    const mode = invalidFallbackMode(p);
+    const focusLost = evaluation.reason === "focus_lost";
+    return {
+      mode,
+      shown: p.rowCount === 0 ? "empty" : mode,
+      chart: evaluation,
+      origin: evalReq.origin,
+      chartActive: false,
+      focusLost,
+      chartUnavailable: !focusLost && p.rowCount > 0,
+      ...(evaluation.notice && { notice: evaluation.notice }),
+      autoDelta: false,
+      rememberedLayers,
+      saveSource,
+    };
+  }
+
+  const usable = isChartUsable(p, evaluation, evalReq.hasExplicitPlot);
+  if (usable) {
+    const shown: StagePresentation["shown"] =
+      evaluation.availability === "drawable"
+        ? evaluation.plot.kind === "matrix"
+          ? "matrix"
+          : "chart"
+        : "table";
+    const deltaToggle = buildDeltaToggle(ctx, true, evaluation, evalReq.underliesRank);
+    return {
+      mode: "chart",
+      shown,
+      chart: evaluation,
+      origin: evalReq.origin,
+      chartActive: true,
+      focusLost: false,
+      chartUnavailable: false,
+      ...(evaluation.notice && { notice: evaluation.notice }),
+      autoDelta,
+      ...(deltaToggle && { deltaToggle }),
+      rememberedLayers,
+      saveSource,
+    };
+  }
+
+  const mode = p.rowCount === 0 ? "kpi" : "table";
+  return {
+    mode,
+    shown: p.rowCount === 0 ? "empty" : "table",
+    chart: evaluation,
+    origin: evalReq.origin,
+    chartActive: false,
+    focusLost: false,
+    chartUnavailable: p.rowCount > 0,
+    ...(evaluation.notice && { notice: evaluation.notice }),
+    autoDelta: false,
+    rememberedLayers,
+    saveSource,
+  };
+}
+
+// ============================================================================
+// 3. Action Planning (Single Enter-Chart Strategy + Pure Session Reducer)
+// ============================================================================
+
+function releaseIncompatibleForm(
+  form: ExplicitChartForm | undefined,
+  p: ResultProfile,
+): ExplicitChartForm | undefined {
+  if (form === "matrix" && !p.supportsMatrix) return undefined;
+  if (form === "rank" && !p.supportsRank) return undefined;
+  return form;
+}
+
+/**
+ * Thin enter-chart planner: generates candidate sessions in priority order and validates each
+ * exclusively through `interpret(ctx, candidate)` — zero duplicate adjudication.
+ */
+function planEnterChart(
+  ctx: StageContext,
+  session: ReadingSession,
+  currentDecision: ReadingDecision,
+): { plan: ActionPlan; decision: ReadingDecision } | null {
+  const { payload, profile: p } = ctx;
+  const saved = payload.view_spec.presentation;
+  const primary = payload.primary_measure;
+  const { viewport } = session;
+
+  if (
+    currentDecision.mode === "chart" &&
+    currentDecision.chartActive &&
+    !currentDecision.focusLost
+  ) {
+    return { plan: { allowed: true, session }, decision: currentDecision };
+  }
+
+  const candidates: ReadingSession[] = [];
+  const push = (s: ReadingSession) => {
+    if (!candidates.some((c) => sameSession(c, s))) candidates.push(s);
+  };
+
+  if (session.phase === "override") {
+    // 1. If returning to an untouched baseline that already opens as a chart, return cleanly to `follow`.
+    if (session.chart.kind === "baseline") {
+      push({ phase: "follow", viewport });
+    }
+    // 2. Try the exact remembered chart memory in chart mode.
+    push({ phase: "override", mode: "chart", chart: session.chart, viewport });
+
+    // 3. Release incompatible explicit form while preserving full basket.
+    if (session.chart.kind === "selection") {
+      const released = releaseIncompatibleForm(session.chart.form, p);
+      if (released !== session.chart.form) {
+        push({
+          phase: "override",
+          mode: "chart",
+          chart: { kind: "selection", basket: session.chart.basket, form: released },
+          viewport,
+        });
+      }
+    } else if (session.chart.kind === "baseline" && saved?.plot) {
+      const parsed = parsePlotSpec(saved.plot, p, primary, true);
+      if (parsed) {
+        const released = releaseIncompatibleForm(parsed.form, p);
+        if (released !== parsed.form) {
+          push({
+            phase: "override",
+            mode: "chart",
+            chart: { kind: "selection", basket: parsed.basket, form: released },
+            viewport,
+          });
+        }
+      }
+    }
+  } else if (session.phase === "follow") {
+    if (saved?.plot) {
+      push({ phase: "override", mode: "chart", chart: { kind: "baseline" }, viewport });
+      const parsed = parsePlotSpec(saved.plot, p, primary, true);
+      if (parsed) {
+        const released = releaseIncompatibleForm(parsed.form, p);
+        if (released !== parsed.form) {
+          push({
+            phase: "override",
+            mode: "chart",
+            chart: { kind: "selection", basket: parsed.basket, form: released },
+            viewport,
+          });
+        }
+      }
+    }
+  }
+
+  // Fallback: protocol automatic chart default (kept non-sticky via `chart_fallback` when saved
+  // bare `chart` or `plot` is only temporarily unusable so recovering readability restores it).
+  if (p.rowCount > 0 && p.numericMeasures.length > 0 && ctx.capabilities.kinds.length > 0) {
+    push({
+      phase: "override",
+      mode: "chart",
+      chart:
+        !saved?.plot && saved?.default_view !== "chart"
+          ? { kind: "baseline" }
+          : { kind: "chart_fallback" },
+      viewport,
+    });
+  }
+
+  for (const candidate of candidates) {
+    const decision = interpret(ctx, candidate);
+    if (decision.mode === "chart" && decision.chartActive && !decision.focusLost) {
+      return {
+        plan: { allowed: true, session: sameSession(session, candidate) ? session : candidate },
+        decision,
+      };
+    }
+  }
+  return null;
+}
+
+/** Extracts the canonical editable selection base without ever stamping `form` from `auto`. */
+function editableSelectionOf(
+  ctx: StageContext,
+  session: ReadingSession,
+  decision: ReadingDecision,
+): { basket: Basket; form?: ExplicitChartForm; overlay?: ComparisonOverlay } | null {
+  const { payload, profile: p } = ctx;
+  const saved = payload.view_spec.presentation;
+  const primary = payload.primary_measure;
+
+  if (session.phase === "override") {
+    if (session.chart.kind === "selection") {
+      return {
+        basket: session.chart.basket,
+        form: session.chart.form,
+        overlay: session.chart.overlay,
+      };
+    }
+    if (session.chart.kind === "comparison") {
+      const { measure, overlay } = session.chart;
+      if (!isNumeric(p, measure)) return null;
+      if (saved?.plot) {
+        const parsed = parsePlotSpec(saved.plot, p, primary, true);
+        if (parsed && parsed.basket.layers.length === 1 && parsed.basket.focus === measure) {
+          return { basket: parsed.basket, form: parsed.form, overlay };
+        }
+      }
+      return { basket: makeBasket([layerOf(measure)], measure, undefined, primary), overlay };
+    }
+  }
+
+  if (decision.chartActive && decision.chart?.kind === "valid") {
+    if (decision.origin === "saved" && saved?.plot) {
+      return parsePlotSpec(saved.plot, p, primary, true);
+    }
+    return parsePlotSpec(plotSpecFromResolved(decision.chart.plot, true), p, primary, false);
+  }
+
+  const entered = planEnterChart(ctx, session, decision);
+  if (!entered) return null;
+  return editableSelectionOf(ctx, entered.plan.session, entered.decision);
+}
+
+function planActionWithCtx(
+  ctx: StageContext,
+  session: ReadingSession,
+  action: StageAction,
+  providedDecision?: ReadingDecision,
+  providedEnter?: { plan: ActionPlan; decision: ReadingDecision } | null,
+): ActionPlan {
+  const deny = (reason: string): ActionPlan => ({ allowed: false, session, reason });
+  const noop = (): ActionPlan => ({ allowed: true, session });
+  const accept = (next: ReadingSession): ActionPlan => ({
+    allowed: true,
+    session: sameSession(session, next) ? session : next,
+  });
+
+  const { payload, profile: p } = ctx;
+  const primary = payload.primary_measure;
+
+  if (action.type === "set_show_all_categories") {
+    return accept({
+      ...session,
+      viewport: { ...session.viewport, showAllCategories: action.showAll },
+    });
+  }
+  if (action.type === "set_selected_series") {
+    return accept({
+      ...session,
+      viewport: { ...session.viewport, selectedSeries: action.selectedSeries },
+    });
+  }
+
+  const decision = providedDecision ?? interpret(ctx, session);
+  const currentChartMemory: ChartMemory =
+    session.phase === "override" ? session.chart : { kind: "baseline" };
+
+  switch (action.type) {
+    case "switch_mode": {
+      if (action.mode !== "chart") {
+        if (decision.mode === action.mode && !decision.focusLost) return noop();
+        if (action.mode === "kpi") {
+          const canKpi =
+            p.allMeasures.length > 0 &&
+            (openingView(payload.view_spec.presentation) === "kpi" || ctx.capabilities.can_kpi);
+          if (!canKpi) return deny("当前结果不支持指标卡");
+        }
+        return accept({
+          phase: "override",
+          mode: action.mode,
+          chart: session.phase === "focus_lost" ? { kind: "baseline" } : currentChartMemory,
+          viewport: session.viewport,
+        });
+      }
+      if (decision.mode === "chart" && decision.chartActive && !decision.focusLost) return noop();
+      const entered =
+        providedEnter !== undefined ? providedEnter : planEnterChart(ctx, session, decision);
+      return entered ? accept(entered.plan.session) : deny("当前结果无法成图");
+    }
+
+    case "set_form": {
+      if (!p.hasReadableFigure) return deny("当前结果没有可读数值");
+      // Compositional law (A4): direct form selection from table/kpi === switch_mode(chart) -> set_form.
+      if (decision.mode !== "chart" || !decision.chartActive || decision.focusLost) {
+        const entered =
+          providedEnter !== undefined ? providedEnter : planEnterChart(ctx, session, decision);
+        if (!entered) return deny("当前结果无法成图");
+        const nested = planActionWithCtx(ctx, entered.plan.session, action, entered.decision);
+        return nested.allowed ? accept(nested.session) : deny(nested.reason ?? "目标图型不可用");
+      }
+      const activePlot = decision.chart?.kind === "valid" ? decision.chart.plot : undefined;
+      if (activePlot && chartFormOf(activePlot) === action.form) return noop();
+
+      const base = editableSelectionOf(ctx, session, decision);
+      if (!base) return deny("当前结果无法成图");
+
+      let nextBasket: Basket;
+      let nextForm: ExplicitChartForm;
+      if (action.form === "rank" || action.form === "matrix") {
+        nextBasket = base.basket;
+        nextForm = action.form;
+      } else if (action.form === "combo") {
+        if (p.singleMeasureOnly || base.basket.layers.length < 2) {
+          return deny("组合图需要至少两项同图指标");
+        }
+        nextBasket = makeBasket(base.basket.layers, base.basket.focus, undefined, primary);
+        nextForm = "series";
+      } else {
+        // `bar` or `line`: preserve multi-layer basket & original per-layer marks via `uniformMark`.
+        nextBasket =
+          base.basket.layers.length === 1
+            ? makeBasket(
+                [layerOf(base.basket.focus, action.form)],
+                base.basket.focus,
+                undefined,
+                primary,
+              )
+            : makeBasket(base.basket.layers, base.basket.focus, action.form, primary);
+        nextForm = "series";
+      }
+
+      const nextOverlay = base.overlay === "delta" ? undefined : base.overlay;
+      const spec = projectSelectionSpec(nextBasket, nextForm, nextOverlay, p);
+      if (!spec) return deny("目标图型在当前结构下不可用");
+      const validated = validatePlot(p, spec);
+      if (!validated.ok) return deny(validated.message);
+      if (chartFormOf(validated.plot) !== action.form) {
+        return deny("目标图型与当前结果形态不匹配");
+      }
+      const candidate: ReadingSession = {
+        phase: "override",
+        mode: "chart",
+        chart: {
+          kind: "selection",
+          basket: nextBasket,
+          form: nextForm,
+          ...(nextOverlay && { overlay: nextOverlay }),
+        },
+        viewport: session.viewport,
+      };
+      const evalNext = interpret(ctx, candidate);
+      if (!evalNext.chartActive) return deny("目标图型在当前数据下无法成图");
+      return accept(candidate);
+    }
+
+    case "toggle_measure": {
+      if (!p.hasReadableFigure) return deny("当前结果没有可读数值");
+      if (!isNumeric(p, action.key) || decision.mode !== "chart" || !decision.chartActive) {
+        return deny("指标不可绘制");
+      }
+      const base = editableSelectionOf(ctx, session, decision);
+      if (!base) return deny("当前结果无法成图");
+      const activePlot = decision.chart?.kind === "valid" ? decision.chart.plot : undefined;
+      const visualKind: ExplicitChartForm =
+        base.form ??
+        (activePlot?.kind === "matrix"
+          ? "matrix"
+          : activePlot?.kind === "rank" && activePlot.value !== "delta"
+            ? "rank"
+            : "series");
+
+      if (visualKind === "matrix") {
+        if (action.key === base.basket.focus) return noop();
+        const next = changeBasket(p, base.basket, { kind: "focus", key: action.key }, primary);
+        if (!next.ok) return deny(next.reason);
+        return accept({
+          phase: "override",
+          mode: "chart",
+          chart: { kind: "selection", basket: next.basket, ...(base.form && { form: base.form }) },
+          viewport: session.viewport,
+        });
+      }
+
+      if (p.singleMeasureOnly) {
+        const nested = planActionWithCtx(
+          ctx,
+          session,
+          { type: "select_measure", key: action.key },
+          decision,
+        );
+        return nested.allowed ? accept(nested.session) : deny(nested.reason ?? "指标不可绘制");
+      }
+
+      if (visualKind === "rank") {
+        if (action.key === base.basket.focus) return noop();
+        if (!p.supportsSeries) {
+          const next = changeBasket(p, base.basket, { kind: "focus", key: action.key }, primary);
+          if (!next.ok) return deny(next.reason);
+          return accept({
+            phase: "override",
+            mode: "chart",
+            chart: {
+              kind: "selection",
+              basket: next.basket,
+              ...(base.form && { form: base.form }),
+              ...(base.overlay && { overlay: base.overlay }),
+            },
+            viewport: session.viewport,
+          });
+        }
+        const paired = changeBasket(
+          p,
+          base.basket,
+          { kind: "pair_from_focus", withKey: action.key },
+          primary,
+        );
+        if (!paired.ok) return deny(paired.reason);
+        // Releasing `"rank"` never fabricates `"series"` (A1).
+        const nextForm = base.form === "rank" ? undefined : base.form;
+        return accept({
+          phase: "override",
+          mode: "chart",
+          chart: { kind: "selection", basket: paired.basket, ...(nextForm && { form: nextForm }) },
+          viewport: session.viewport,
+        });
+      }
+
+      const toggled = changeBasket(
+        p,
+        base.basket,
+        { kind: "toggle_series", key: action.key },
+        primary,
+      );
+      if (!toggled.ok) return deny(toggled.reason);
+      return accept({
+        phase: "override",
+        mode: "chart",
+        chart: {
+          kind: "selection",
+          basket: toggled.basket,
+          ...(base.form && { form: base.form }),
+          ...(base.overlay && { overlay: base.overlay }),
+        },
+        viewport: session.viewport,
+      });
+    }
+
+    case "select_measure": {
+      if (!p.hasReadableFigure) return deny("当前结果没有可读数值");
+      if (!isNumeric(p, action.key)) return deny("指标不可绘制");
+
+      // Strict idempotency: re-selecting the already-drawn single measure never mutates or freezes auto-delta.
+      const activePlot =
+        decision.mode === "chart" &&
+        decision.chartActive &&
+        !decision.focusLost &&
+        decision.chart?.kind === "valid"
+          ? decision.chart.plot
+          : undefined;
+      const activeSingleKey = activePlot ? focusOfPlot(activePlot) : undefined;
+      if (activeSingleKey === action.key) return noop();
+
+      const base = editableSelectionOf(ctx, session, decision);
+      const savedWasDelta =
+        (session.phase === "follow" ||
+          (session.phase === "override" && session.chart.kind === "baseline")) &&
+        payload.view_spec.presentation?.plot?.kind === "rank" &&
+        payload.view_spec.presentation.plot.value === "delta";
+      const explicitDelta =
+        base?.overlay === "delta" || (base?.overlay === undefined && savedWasDelta);
+      const nextOverlay: ComparisonOverlay | undefined = explicitDelta
+        ? p.deltaPairedKeys.has(action.key)
+          ? "delta"
+          : undefined
+        : base?.overlay === "paired"
+          ? "paired"
+          : undefined;
+
+      if (!base) {
+        const basket = makeBasket([layerOf(action.key)], action.key, undefined, primary);
+        return accept({
+          phase: "override",
+          mode: "chart",
+          chart: { kind: "selection", basket, ...(nextOverlay && { overlay: nextOverlay }) },
+          viewport: session.viewport,
+        });
+      }
+
+      const singleFocusProjection =
+        p.singleMeasureOnly || base.form === "matrix" || base.form === "rank";
+      if (singleFocusProjection && base.basket.layers.some((l) => l.measure === action.key)) {
+        const basket = makeBasket(base.basket.layers, action.key, base.basket.uniformMark, primary);
+        return accept({
+          phase: "override",
+          mode: "chart",
+          chart: {
+            kind: "selection",
+            basket,
+            ...(base.form && { form: base.form }),
+            ...(nextOverlay && { overlay: nextOverlay }),
+          },
+          viewport: session.viewport,
+        });
+      }
+
+      // Preserve `action.key`'s own explicit mark if already in basket; only inherit single-layer mark when switching a 1-layer series.
+      const ownLayer = base.basket.layers.find((l) => l.measure === action.key);
+      const chosenMark = ownLayer
+        ? markOf(base.basket, action.key)
+        : base.form === "series" && base.basket.layers.length === 1
+          ? markOf(base.basket, base.basket.focus)
+          : undefined;
+      const basket = makeBasket([layerOf(action.key, chosenMark)], action.key, undefined, primary);
+      return accept({
+        phase: "override",
+        mode: "chart",
+        chart: {
+          kind: "selection",
+          basket,
+          ...(base.form && { form: base.form }),
+          ...(nextOverlay && { overlay: nextOverlay }),
+        },
+        viewport: session.viewport,
+      });
+    }
+
+    case "set_layer_mark": {
+      if (!p.hasReadableFigure) return deny("当前结果没有可读数值");
+      if (
+        decision.mode !== "chart" ||
+        decision.shown !== "chart" ||
+        decision.chart?.kind !== "valid" ||
+        decision.chart.plot.kind !== "series"
+      ) {
+        return deny("当前图型不支持逐层切换柱/线");
+      }
+      const activeLayer = decision.chart.plot.layers.find((l) => l.measure === action.key);
+      if (!activeLayer) return deny("指标不在当前图表中");
+      if (activeLayer.mark === action.mark) return noop();
+
+      const base = editableSelectionOf(ctx, session, decision);
+      if (!base?.basket.layers.some((l) => l.measure === action.key)) {
+        return deny("指标不在当前图表中");
+      }
+      const nextLayers = base.basket.layers.map((l) =>
+        layerOf(l.measure, l.measure === action.key ? action.mark : markOf(base.basket, l.measure)),
+      ) as [PlotLayer, ...PlotLayer[]];
+      const nextBasket = makeBasket(nextLayers, base.basket.focus, undefined, primary);
+      const spec = projectSelectionSpec(nextBasket, "series", base.overlay, p);
+      if (!spec || !validatePlot(p, spec).ok) return deny("目标标记组合不合法");
+      return accept({
+        phase: "override",
+        mode: "chart",
+        chart: {
+          kind: "selection",
+          basket: nextBasket,
+          form: "series",
+          ...(base.overlay && { overlay: base.overlay }),
+        },
+        viewport: session.viewport,
+      });
+    }
+
+    case "select_all_measures": {
+      if (!canDrawAllNumericMeasures(payload, p)) {
+        return deny("当前结果无法将全部指标画在同一张图上");
+      }
+      const activePlot = decision.chart?.kind === "valid" ? decision.chart.plot : undefined;
+      const hasOverlay =
+        session.phase === "override" &&
+        ((session.chart.kind === "comparison" && session.chart.overlay !== undefined) ||
+          (session.chart.kind === "selection" && session.chart.overlay !== undefined));
+      if (
+        !hasOverlay &&
+        decision.mode === "chart" &&
+        decision.chartActive &&
+        !decision.focusLost &&
+        activePlot?.kind === "series" &&
+        activePlot.layers.length === p.numericMeasures.length
+      ) {
+        return noop();
+      }
+
+      const sourceBase =
+        session.phase === "override" && session.chart.kind === "selection"
+          ? { basket: session.chart.basket, form: session.chart.form }
+          : payload.view_spec.presentation?.plot
+            ? parsePlotSpec(payload.view_spec.presentation.plot, p, primary, true)
+            : null;
+
+      const seedBasket =
+        sourceBase?.basket ??
+        makeBasket(
+          [layerOf(primary && isNumeric(p, primary) ? primary : p.numericMeasures[0]!.key)],
+          primary && isNumeric(p, primary) ? primary : p.numericMeasures[0]!.key,
+          undefined,
+          primary,
+        );
+      const expanded = changeBasket(p, seedBasket, { kind: "all" }, primary);
+      if (!expanded.ok) return deny(expanded.reason);
+      // Measure expansion never fabricates `"series"` when no series form was locked (A1).
+      const nextForm = sourceBase?.form === "series" ? "series" : undefined;
+      return accept({
+        phase: "override",
+        mode: "chart",
+        chart: {
+          kind: "selection",
+          basket: expanded.basket,
+          ...(nextForm && { form: nextForm }),
+        },
+        viewport: session.viewport,
+      });
+    }
+
+    case "toggle_delta": {
+      if (
+        !p.hasReadableFigure ||
+        decision.mode !== "chart" ||
+        !decision.chartActive ||
+        !decision.deltaToggle ||
+        decision.chart?.kind !== "valid"
+      ) {
+        return deny("当前图表不支持差值切换");
+      }
+      const nextOverlay: ComparisonOverlay = decision.deltaToggle.active ? "paired" : "delta";
+      if (session.phase === "override" && session.chart.kind === "selection") {
+        return accept({
+          phase: "override",
+          mode: "chart",
+          chart: { ...session.chart, overlay: nextOverlay },
+          viewport: session.viewport,
+        });
+      }
+      const actedMeasure = focusOfPlot(decision.chart.plot);
+      if (!actedMeasure) return deny("当前图表不支持差值切换");
+      return accept({
+        phase: "override",
+        mode: "chart",
+        chart: { kind: "comparison", measure: actedMeasure, overlay: nextOverlay },
+        viewport: session.viewport,
+      });
+    }
+
+    case "plot_columns": {
+      if (!p.hasReadableFigure || action.keys.length === 0) return deny("没有可绘指标");
+      const uniqueKeys = [...new Set(action.keys)];
+      const rec = recommendPlotForMeasures(p, uniqueKeys);
+      if (!rec) return deny("所选列无法组成合法图表");
+      const layers = uniqueKeys.map((k) => layerOf(k)) as [PlotLayer, ...PlotLayer[]];
+      const basket = makeBasket(layers, layers[0].measure, undefined, primary);
+      const candidate: ReadingSession = {
+        phase: "override",
+        mode: "chart",
+        chart: { kind: "selection", basket },
+        viewport: session.viewport,
+      };
+      if (!interpret(ctx, candidate).chartActive) {
+        return deny("所选列在当前数据下无法成图");
+      }
+      return accept(candidate);
+    }
+  }
+}
+
+/** Pure, previewable action planner sharing one protocol context. */
+export function planAction(
+  payload: CrystalBoxPayload,
+  session: ReadingSession,
+  action: StageAction,
+): ActionPlan {
+  return planActionWithCtx(createPresentationContext(payload), session, action);
+}
+
+/** Pure reducer over canonical `ReadingSession`; delegates completely to `planAction`. */
+export function reduceSession(
+  session: ReadingSession,
+  action: StageAction,
+  payload: CrystalBoxPayload,
+): ReadingSession {
+  const plan = planAction(payload, session, action);
+  return plan.allowed ? plan.session : session;
+}
+
+// ============================================================================
+// 4. Pure Target-Driven Save Projection (`planSavePresentation`)
+// ============================================================================
+
+/** Convenience snapshot for standalone callers without an active reading session. */
+export function saveSourceForPayload(
+  payload: CrystalBoxPayload,
+  session: ReadingSession = emptySession(),
+): SaveSource {
+  return interpret(createPresentationContext(payload), session).saveSource;
+}
+
+/** Extracts the default single-sided presentation from a `SavePlan` (`undefined` means inherit). */
+export function defaultPresentationOf(plan: SavePlan): ViewPresentation | undefined {
+  if (plan.kind === "inherit") return undefined;
+  if (plan.kind === "replace") return plan.presentation;
+  return plan.options[0].presentation;
+}
+
+function formLabelOf(form: ChartForm): string {
+  switch (form) {
+    case "line":
+      return "折线图";
+    case "bar":
+      return "柱状图";
+    case "combo":
+      return "组合图";
+    case "rank":
+      return "排行条";
+    case "matrix":
+      return "透视表";
+  }
+}
+
+function isBaselineValidOnTarget(
+  baseline: ViewPresentation | undefined,
+  targetProfile: ResultProfile,
+  target: SaveTarget,
+): boolean {
+  if (!baseline) return true;
+  if (baseline.plot) {
+    if (!validatePlot(targetProfile, baseline.plot).ok) return false;
+    if (baseline.default_view === "kpi") return targetProfile.allMeasures.length > 0;
+    return true;
+  }
+  if (baseline.default_view === "kpi") return targetProfile.allMeasures.length > 0;
+  if (baseline.default_view === "chart") {
+    if (
+      target.kind === "rebind" &&
+      targetProfile.numericMeasures.length > 1 &&
+      !targetProfile.isMultiClock
+    ) {
+      return false;
+    }
+    return validateBareChart(targetProfile).ok;
+  }
+  return true;
+}
+
+function planPlotOnTarget(
+  plot: CurrentPlot,
+  focus: string | undefined,
+  targetProfile: ResultProfile,
+  tableOption: SaveOption,
+  autoOption: SaveOption,
+): SavePlan {
+  if (validatePlot(targetProfile, plot).ok) {
+    return {
+      kind: "replace",
+      presentation: normalizePresentation({ default_view: "chart", plot })!,
+    };
+  }
+
+  const titleOf = (key: string) => own(targetProfile.colByKey, key)?.title ?? key;
+  const options: SaveOption[] = [];
+  let reason = "当前图表形态在目标视图结构下不适用，请选择保存后的展示方式。";
+
+  if (
+    plot.kind === "series" &&
+    plot.layers.length > 1 &&
+    targetProfile.isMultiClock &&
+    targetProfile.dimensions.length === 1
+  ) {
+    reason = "目标时间范围为多时点分组趋势，一次仅支持展示 1 项指标。";
+    const orderedLayers = focus
+      ? [
+          ...plot.layers.filter((l) => l.measure === focus),
+          ...plot.layers.filter((l) => l.measure !== focus),
+        ]
+      : plot.layers;
+    for (const layer of orderedLayers) {
+      const singlePlot: PlotSpec = { kind: "series", layers: [layerOf(layer.measure, layer.mark)] };
+      const res = validatePlot(targetProfile, singlePlot);
+      if (!res.ok) continue;
+      const formLabel = formLabelOf(chartFormOf(res.plot));
+      const name = titleOf(layer.measure);
+      options.push({
+        id: `series:${layer.measure}`,
+        label: `${name} · ${formLabel}`,
+        description: `保留「${name}」按${formLabel}展示`,
+        presentation: normalizePresentation({ default_view: "chart", plot: singlePlot })!,
+      });
+    }
+    options.push({ ...tableOption, description: "以完整数据表保存全部指标" });
+  } else if (targetProfile.isMultiClock) {
+    reason = "目标时间范围为多时点，原单时点图型不适用。";
+    const m = plot.kind === "series" ? plot.layers[0]?.measure : plot.measure;
+    if (m) {
+      const explicitMark =
+        plot.kind === "series" ? plot.layers.find((l) => l.measure === m)?.mark : undefined;
+      const trendPlot: PlotSpec = { kind: "series", layers: [layerOf(m, explicitMark)] };
+      const res = validatePlot(targetProfile, trendPlot);
+      if (res.ok) {
+        const formLabel = formLabelOf(chartFormOf(res.plot));
+        options.push({
+          id: "trend_series",
+          label: formLabel,
+          description: `目标时间范围为多时点，按${formLabel}展示`,
+          presentation: normalizePresentation({ default_view: "chart", plot: trendPlot })!,
+        });
+      }
+    }
+    options.push(tableOption);
+  } else if (!targetProfile.isMultiClock && targetProfile.dimensions.length === 0) {
+    reason = "目标时间范围为单时点且无分组维度，无法绘制趋势图。";
+    if (targetProfile.canKpi) {
+      options.push({
+        id: "kpi",
+        label: "指标卡",
+        description: "按单时点指标卡展示",
+        presentation: { default_view: "kpi" },
+      });
+    }
+    options.push(tableOption);
+  } else {
+    options.push(autoOption, tableOption);
+  }
+
+  return { kind: "choose", reason, options: options as [SaveOption, ...SaveOption[]] };
+}
+
+/**
+ * Pure target projection over an already-interpreted `SaveSource`.
+ * Never inspects raw rows, never invokes `projectSelectionSpec`, and never checks `shown === "empty"`.
+ */
+export function planSavePresentation(
+  source: SaveSource,
+  target: SaveTarget = { kind: "source" },
+): SavePlan {
+  const { sourceProfile, baseline, untouched, request } = source;
+  const targetMultiClock =
+    target.kind === "source" ? sourceProfile.isMultiClock : target.clock === "multi";
+  const targetProfile = profileForTargetClock(
+    sourceProfile,
+    targetMultiClock,
+    target.kind === "source",
+  );
+  const baselineValidOnTarget = isBaselineValidOnTarget(baseline, targetProfile, target);
+
+  const tableOption: SaveOption = {
+    id: "table",
+    label: "表格",
+    description: "以完整数据表保存",
+    presentation: { default_view: "table" },
+  };
+  const autoOption: SaveOption = {
+    id: "auto",
+    label: "自动适配",
+    description: "清除原图表设置，由目标结果自动决定展示方式",
+    presentation: { default_view: "auto" },
+  };
+
+  switch (request.kind) {
+    case "auto":
+      return baselineValidOnTarget
+        ? { kind: "inherit" }
+        : { kind: "replace", presentation: { default_view: "auto" } };
+
+    case "surface":
+      if (untouched && !baseline?.plot && baselineValidOnTarget) {
+        return { kind: "inherit" };
+      }
+      return { kind: "replace", presentation: { default_view: request.mode } };
+
+    case "broken":
+      return {
+        kind: "choose",
+        reason:
+          request.reason === "focus_lost"
+            ? "原图表聚焦的指标已不存在，请选择保存后的展示方式。"
+            : "原图表形态与当前结果结构不兼容，请选择保存后的展示方式。",
+        options: [autoOption, tableOption],
+      };
+
+    case "delta": {
+      if (untouched && request.autoDelta && baselineValidOnTarget) {
+        return { kind: "inherit" };
+      }
+      const options: SaveOption[] = [];
+      const rankPlot: PlotSpec = { kind: "rank", measure: request.measure };
+      if (validatePlot(targetProfile, rankPlot).ok) {
+        options.push({
+          id: "rank_current",
+          label: "当前值排行",
+          description: "按当前侧数值排行展示",
+          presentation: { default_view: "chart", plot: rankPlot },
+        });
+      }
+      if (request.series || (options.length === 0 && targetProfile.isMultiClock)) {
+        const seriesPlot: PlotSpec = {
+          kind: "series",
+          layers: [layerOf(request.measure, request.series?.mark)],
+        };
+        const validated = validatePlot(targetProfile, seriesPlot);
+        if (validated.ok) {
+          const label = formLabelOf(chartFormOf(validated.plot));
+          const clockShifted = targetMultiClock !== sourceProfile.isMultiClock;
+          options.push({
+            id: "underlying_series",
+            label,
+            description: clockShifted
+              ? `在目标时间范围下按${label}展示（当前侧数据）`
+              : `保留原${label}（当前侧数据）`,
+            presentation: { default_view: "chart", plot: seriesPlot },
+          });
+        }
+      }
+      options.push(tableOption);
+      return {
+        kind: "choose",
+        reason: "已存视图仅重放单侧数据，不保存对照关系。",
+        options: options as [SaveOption, ...SaveOption[]],
+      };
+    }
+
+    case "bare": {
+      if (untouched && baselineValidOnTarget) {
+        return { kind: "inherit" };
+      }
+      if (request.expansion) {
+        return planPlotOnTarget(
+          request.expansion,
+          undefined,
+          targetProfile,
+          tableOption,
+          autoOption,
+        );
+      }
+      const allowBare =
+        target.kind === "source"
+          ? validateBareChart(targetProfile).ok
+          : validateBareChart(targetProfile).ok &&
+            !(targetProfile.numericMeasures.length > 1 && !targetProfile.isMultiClock);
+      if (allowBare) {
+        return { kind: "replace", presentation: { default_view: "chart" } };
+      }
+      return {
+        kind: "choose",
+        reason: "当前图表设置无法在目标视图中直接重放，请选择保存后的展示方式。",
+        options: [autoOption, tableOption],
+      };
+    }
+
+    case "plot": {
+      if (untouched && baselineValidOnTarget && baseline?.plot !== undefined) {
+        return { kind: "inherit" };
+      }
+      return planPlotOnTarget(request.plot, request.focus, targetProfile, tableOption, autoOption);
+    }
+  }
+}
+
+// ============================================================================
+// 5. Stage Assembly (Compile Final Winner At Most Once)
+// ============================================================================
+
+/**
+ * The single answer to what a card shows for `payload` and its canonical `ReadingSession`.
+ * Analyzes `payload` once, builds delta indices lazily at most once, runs all menu/entry previews
+ * with zero chart compilation, and compiles the winning chart or matrix at most once.
+ */
+export function resolveStagePresentation(
+  payload: CrystalBoxPayload,
+  provided?: ReadingSession,
+): StagePresentation {
+  const session = provided ?? emptySession();
+  const ctx = createPresentationContext(payload);
+  const { profile: p, capabilities } = ctx;
+  const decision = interpret(ctx, session);
+  const { mode, shown, focusLost, chartUnavailable, notice } = decision;
+
+  const activePlot =
+    decision.chartActive && decision.chart?.kind === "valid" ? decision.chart.plot : undefined;
+  const activeProjection =
+    decision.chartActive && decision.chart?.kind === "valid"
+      ? decision.chart.projection
       : undefined;
 
-  const chosen: ViewPresentation | undefined =
-    readerChose && !focusLost
-      ? (normalizePresentation({
-          default_view: chosenMode,
-          ...(saveablePlot && { plot: saveablePlot }),
-        }) ?? { default_view: chosenMode })
-      : initialSingleSidedOverride;
+  const entered =
+    decision.mode === "chart" && decision.chartActive && !focusLost
+      ? { plan: { allowed: true, session }, decision }
+      : planEnterChart(ctx, session, decision);
+  const previewPlot =
+    activePlot ??
+    (entered?.decision.chartActive && entered.decision.chart?.kind === "valid"
+      ? entered.decision.chart.plot
+      : undefined);
+  const canChart = Boolean(activePlot || previewPlot);
+
+  const canKpi =
+    p.allMeasures.length > 0 &&
+    (mode === "kpi" ||
+      openingView(payload.view_spec.presentation) === "kpi" ||
+      capabilities.can_kpi);
+  const modes: PresentationMode[] = !p.hasReadableFigure
+    ? [p.rowCount === 0 ? "kpi" : "table"]
+    : p.rowCount === 0
+      ? ["kpi"]
+      : p.isPureKpi
+        ? [
+            "kpi",
+            ...(canChart ? (["chart"] as const) : []),
+            ...(p.dimensions.length > 0 || p.allMeasures.length > 1 || mode === "table"
+              ? (["table"] as const)
+              : []),
+          ]
+        : [
+            ...(canKpi ? (["kpi"] as const) : []),
+            ...(canChart ? (["chart"] as const) : []),
+            "table",
+          ];
+
+  const activeForm = activePlot ? chartFormOf(activePlot) : undefined;
+  const previewForm = previewPlot ? chartFormOf(previewPlot) : undefined;
+  const availableForms = !p.hasReadableFigure
+    ? []
+    : CHART_FORMS_ORDER.filter(
+        (form) =>
+          planActionWithCtx(ctx, session, { type: "set_form", form }, decision, entered).allowed,
+      );
+
+  // Compile winning chart or matrix AT MOST ONCE (ZERO compilation on table/kpi/empty/probing — P1).
+  let compiled: CompiledCrystalChart | null = null;
+  let matrix: CompiledCrystalMatrix | null = null;
+  if (mode === "chart" && activePlot && activeProjection) {
+    if (activePlot.kind === "matrix" && activeProjection.kind === "matrix") {
+      if (shown === "matrix") {
+        matrix = compileResolvedMatrix(payload, activePlot, activeProjection, p);
+      }
+    } else if (activePlot.kind !== "matrix" && activeProjection.kind !== "matrix") {
+      const built = compileResolvedChart(
+        payload,
+        activePlot,
+        activeProjection,
+        p,
+        ctx.deltaIndex(),
+      );
+      if (built) {
+        compiled =
+          shown === "table"
+            ? {
+                ...built,
+                undrawable:
+                  built.undrawable ??
+                  (activeProjection.undrawable === "one_clock" ? "one_clock" : "no_readings"),
+              }
+            : built;
+      }
+    }
+  }
+
+  // Retained plot derived strictly from the single interpreter (never diverges from preview/active).
+  let retainedPlot: PlotSpec | undefined;
+  let retainedResolved: ResolvedPlot | undefined;
+  if (!focusLost) {
+    if (
+      decision.chart?.kind === "valid" &&
+      decision.origin !== "auto" &&
+      (decision.chartActive || p.rowCount === 0)
+    ) {
+      retainedPlot = decision.chart.spec;
+      retainedResolved = decision.chart.plot;
+    } else if (session.phase === "override" && session.mode !== "chart") {
+      const memEval = evaluateChartMemory(ctx, session.chart, session.viewport);
+      if (
+        memEval.origin !== "auto" &&
+        memEval.evaluation.kind === "valid" &&
+        (isChartUsable(p, memEval.evaluation, memEval.hasExplicitPlot) || p.rowCount === 0)
+      ) {
+        retainedPlot = memEval.evaluation.spec;
+        retainedResolved = memEval.evaluation.plot;
+      }
+    } else if (session.phase === "follow" && payload.view_spec.presentation?.plot) {
+      const baseEval = evaluateChartMemory(ctx, { kind: "baseline" }, session.viewport);
+      if (baseEval.evaluation.kind === "valid") {
+        retainedPlot = baseEval.evaluation.spec;
+        retainedResolved = baseEval.evaluation.plot;
+      }
+    }
+  }
+
+  const fp = activePlot ?? retainedResolved;
+  const focus = fp ? focusOfPlot(fp) : undefined;
+  const canDrawAllMeasures = canDrawAllNumericMeasures(payload, p);
+  const canEditMarks = Boolean(
+    p.hasReadableFigure && mode === "chart" && shown === "chart" && activePlot?.kind === "series",
+  );
 
   return {
     modes,
     mode,
     shown,
+    stageKind: p.stageKind,
     capabilities,
     ...(activePlot && { activePlot }),
-    ...(probed.previewPlot && { previewPlot: probed.previewPlot }),
+    ...(activeForm && { activeForm }),
+    ...(previewPlot && { previewPlot }),
+    ...(previewForm && { previewForm }),
+    availableForms,
     compiled,
     matrix,
     ...(focus && { focus }),
     ...(retainedPlot && { retainedPlot }),
+    rememberedLayers: decision.rememberedLayers,
+    canDrawAllMeasures,
+    canEditMarks,
+    ...(decision.deltaToggle && { deltaToggle: decision.deltaToggle }),
+    autoDelta: decision.autoDelta,
     focusLost,
     chartUnavailable,
     ...(notice && { notice }),
-    drawing: probed.drawing,
-    ...(chosen && { chosen }),
+    saveSource: decision.saveSource,
   };
 }
 
-/** Stable through reruns with the same columns, even when their readings change. */
-function structureOf(payload: CrystalBoxPayload) {
-  const sources = new Map(
-    payload.columns
-      .filter((c) => c.role === "measure")
-      .map(({ key }) => [key, columnOrigin(payload, key)]),
-  );
-  const rawDimKeys = payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
-  const multiClock = isMultiClockStructure(payload);
-  const comparisonKind = payload.comparison?.kind;
+// ============================================================================
+// 6. Session Re-Scoping Across Recomputations (`scopeSession`)
+// ============================================================================
+
+function contextOf(payload: CrystalBoxPayload): PayloadContext {
+  const p = analyzeResult(payload);
+  const measures = new Map<string, MeasureSignature>();
+  for (const col of payload.columns) {
+    if (col.role !== "measure") continue;
+    measures.set(col.key, {
+      origin: columnOrigin(payload, col.key),
+      scalar: col.scalar,
+      quantity: col.quantity,
+      valueUnit: canonical(col.value_unit ?? null),
+    });
+  }
+  const dims = payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
   return {
-    layout: JSON.stringify([rawDimKeys, [...sources], multiClock, comparisonKind]),
-    sources,
-    multiClock,
-    dimCount: rawDimKeys.length,
-    comparisonKind,
-    preset: canonical(normalizePresentation(payload.view_spec.presentation) ?? null),
+    dims,
+    measures,
+    multiClock: p.isMultiClock,
+    dimCount: dims.length,
+    comparisonKind: payload.comparison?.kind,
+    comparisonReferenceMetricsKey: canonical(payload.comparison?.slice?.metrics ?? null),
+    deltaCapable: p.deltaCapable,
+    pairedKeys: [...p.deltaPairedKeys].toSorted(),
+    pairSignatures: p.pairSignatures,
+    singleMeasureOnly: p.singleMeasureOnly,
+    presetKey: canonical(normalizePresentation(payload.view_spec.presentation) ?? null),
+    presetOpening: openingView(payload.view_spec.presentation),
     presetMeasures: presentationMeasures(payload.view_spec.presentation),
   };
 }
 
-export interface ScopedChoices extends StageChoices {
-  structure: ReturnType<typeof structureOf>;
+function sameLayout(a: PayloadContext, b: PayloadContext): boolean {
+  if (
+    a.multiClock !== b.multiClock ||
+    a.comparisonKind !== b.comparisonKind ||
+    a.comparisonReferenceMetricsKey !== b.comparisonReferenceMetricsKey ||
+    a.deltaCapable !== b.deltaCapable ||
+    !sameStringList(a.pairSignatures, b.pairSignatures) ||
+    a.dims.length !== b.dims.length ||
+    a.measures.size !== b.measures.size
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.dims.length; i++) {
+    if (a.dims[i] !== b.dims[i]) return false;
+  }
+  for (const [key, sigA] of a.measures) {
+    const sigB = b.measures.get(key);
+    if (
+      !sigB ||
+      !sameOrigin(sigA.origin, sigB.origin) ||
+      sigA.scalar !== sigB.scalar ||
+      sigA.quantity !== sigB.quantity ||
+      sigA.valueUnit !== sigB.valueUnit
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Keeps compatible layers in original order while guaranteeing `focus` is never evicted for `layers[0]`. */
+function filterCompatibleLayers(
+  layers: readonly PlotLayer[],
+  focus: string | undefined,
+  p: ResultProfile,
+): PlotLayer[] {
+  const focusLayer = focus ? layers.find((l) => l.measure === focus) : undefined;
+  const keptSet = new Set<string>();
+  const keptCols: OutputColumn[] = [];
+  const tryAdd = (layer: PlotLayer) => {
+    if (keptSet.has(layer.measure)) return;
+    const col = own(p.colByKey, layer.measure);
+    if (col?.role !== "measure" || col.scalar !== "number") return;
+    if (keptCols.length > 0 && !measureAxisCompatible(keptCols, col)) return;
+    keptSet.add(layer.measure);
+    keptCols.push(col);
+  };
+  if (focusLayer) tryAdd(focusLayer);
+  for (const layer of layers) tryAdd(layer);
+  return layers.filter((l) => keptSet.has(l.measure));
 }
 
 /**
- * Re-scopes reader choices after a payload update. Preserves plot layers whose measure columns
- * kept the same metric origin; filters removed layers or flags `focusLost` when all origins change.
+ * Re-scopes `ReadingSession` after a payload update:
+ * - Strictly idempotent when structural context + preset are unchanged (temporary empty rows/reference stay untouched).
+ * - `focus_lost` is sticky across ALL recomputations until the reader explicitly takes a stage action.
+ * - `follow` never freezes `auto`; only transitions to `focus_lost` if a saved preset measure disappeared.
  */
-export function scopeChoices(
+export function scopeSession(
   payload: CrystalBoxPayload,
-  choices: ScopedChoices | null,
-): ScopedChoices {
-  const structure = structureOf(payload);
-  if (!choices) return { structure };
-  const { structure: prior, mode, plot } = choices;
-  if (structure.layout === prior.layout && structure.preset === prior.preset) return choices;
+  prior: ScopedReadingSession | null,
+): ScopedReadingSession {
+  const next = contextOf(payload);
+  if (!prior) return { ...emptySession(), context: next };
 
-  const originRetained = (key: string) =>
-    !prior.sources.has(key) ||
-    (structure.sources.has(key) && sameOrigin(prior.sources.get(key), structure.sources.get(key)));
+  const prev = prior.context;
+  const layoutUnchanged = sameLayout(prev, next);
+  const presetUnchanged = prev.presetKey === next.presetKey;
+  if (layoutUnchanged && presetUnchanged) return prior;
 
-  const comparisonChanged = prior.comparisonKind !== structure.comparisonKind;
-  const shapeChanged =
-    prior.multiClock !== structure.multiClock || prior.dimCount !== structure.dimCount;
-
-  if (plot) {
-    // A comparison-mode toggle without an explicit mode choice resets when comparison kind changes.
-    if (comparisonChanged && mode === undefined) {
-      return { structure };
-    }
-    if (plot.kind === "series") {
-      const kept = plot.layers.filter((l) => originRetained(l.measure));
-      if (kept.length === 0) {
-        return {
-          structure,
-          mode,
-          plot: undefined,
-          ...((!mode || mode === "chart") && { focusLost: true }),
-        };
-      }
-      // When temporal or grouping shape changes, drop stale explicit marks (e.g. bar/line) or reset
-      // if the new shape no longer admits the previous multi-layer layout.
-      const layers = shapeChanged ? kept.map(({ measure }) => ({ measure })) : kept;
-      const next: PlotSpec =
-        !shapeChanged && kept.length === plot.layers.length ? plot : { kind: "series", layers };
-      if (shapeChanged) {
-        const check = resolvePresentation(payload, { default_view: "chart", plot: next });
-        if (check.verdict.status === "invalid") return { structure, mode };
-      }
-      return { structure, mode, plot: next };
-    }
-    if (!originRetained(plot.measure)) {
-      return {
-        structure,
-        mode,
-        plot: undefined,
-        ...((!mode || mode === "chart") && { focusLost: true }),
-      };
-    }
-    if (shapeChanged) {
-      // Switching e.g. single-clock rank/matrix -> multi-clock trend keeps the focused measure on series.
-      const check = resolvePresentation(payload, { default_view: "chart", plot });
-      if (check.verdict.status === "invalid") {
-        const migrated: PlotSpec = { kind: "series", layers: [{ measure: plot.measure }] };
-        const ok = resolvePresentation(payload, { default_view: "chart", plot: migrated });
-        return {
-          structure,
-          mode,
-          ...(ok.verdict.status !== "invalid" && { plot: migrated }),
-        };
-      }
-    }
-    if (plot.kind === "rank" && plot.value === "delta" && !payload.comparison?.comparable) {
-      return { structure, mode, plot: { kind: "rank", measure: plot.measure } };
-    }
-    return { structure, mode, plot };
+  // Sticky focus_lost: toggling comparison / filters / clock never silently clears an unresolved focus loss (A2 / S4).
+  if (prior.phase === "focus_lost") {
+    return { phase: "focus_lost", viewport: {}, context: next };
   }
 
-  // No explicit reader plot: check if an inherited saved presentation lost any referenced measure origin.
-  if (!mode && structure.preset === prior.preset && prior.presetMeasures.length > 0) {
-    if (!prior.presetMeasures.every(originRetained)) {
-      return { structure, focusLost: true };
-    }
+  const retained = (key: string): boolean => {
+    const nextSig = next.measures.get(key);
+    if (nextSig?.scalar !== "number") return false;
+    const prevSig = prev.measures.get(key);
+    return !prevSig || sameOrigin(prevSig.origin, nextSig.origin);
+  };
+
+  // Detect lost saved preset measures even when server rewrote `view_spec.presentation` to `{ default_view: "table" }`.
+  const presetLost =
+    prev.presetOpening === "chart" &&
+    prev.presetMeasures.length > 0 &&
+    !prev.presetMeasures.every(retained) &&
+    (presetUnchanged || next.presetKey === canonical({ default_view: "table" }));
+
+  if (prior.phase === "follow") {
+    if (presetLost) return { phase: "focus_lost", viewport: {}, context: next };
+    return {
+      phase: "follow",
+      viewport: layoutUnchanged ? prior.viewport : {},
+      context: next,
+    };
   }
 
-  return { structure, mode };
+  // `prior.phase === "override"`
+  const { mode, chart } = prior;
+
+  if (chart.kind === "chart_fallback") {
+    return {
+      phase: "override",
+      mode,
+      chart: { kind: "chart_fallback" },
+      viewport: {},
+      context: next,
+    };
+  }
+
+  if (chart.kind === "baseline") {
+    if (presetLost && mode !== "table" && mode !== "kpi") {
+      return { phase: "focus_lost", viewport: {}, context: next };
+    }
+    return {
+      phase: "override",
+      mode,
+      chart: { kind: "baseline" },
+      viewport: {},
+      context: next,
+    };
+  }
+
+  if (chart.kind === "comparison") {
+    if (!retained(chart.measure)) {
+      return mode === "table" || mode === "kpi"
+        ? { phase: "override", mode, chart: { kind: "baseline" }, viewport: {}, context: next }
+        : { phase: "focus_lost", viewport: {}, context: next };
+    }
+    const keepComparison =
+      layoutUnchanged && next.deltaCapable && next.pairedKeys.includes(chart.measure);
+    return {
+      phase: "override",
+      mode,
+      chart: keepComparison ? chart : { kind: "baseline" },
+      viewport: {},
+      context: next,
+    };
+  }
+
+  // `chart.kind === "selection"`
+  const p = analyzeResult(payload);
+  const { basket, form, overlay } = chart;
+  const focusRetained = retained(basket.focus);
+  const wasSingleFocus =
+    form === "rank" || form === "matrix" || basket.layers.length === 1 || prev.singleMeasureOnly;
+
+  // Reference safety (A2): losing the focused measure of a single-focus chart never silently promotes another measure.
+  if (wasSingleFocus && !focusRetained) {
+    return mode === "table" || mode === "kpi"
+      ? { phase: "override", mode, chart: { kind: "baseline" }, viewport: {}, context: next }
+      : { phase: "focus_lost", viewport: {}, context: next };
+  }
+
+  const retainedLayers = basket.layers.filter((l) => retained(l.measure));
+  const compatible = filterCompatibleLayers(
+    retainedLayers,
+    focusRetained ? basket.focus : undefined,
+    p,
+  );
+  if (compatible.length === 0) {
+    return mode === "table" || mode === "kpi"
+      ? { phase: "override", mode, chart: { kind: "baseline" }, viewport: {}, context: next }
+      : { phase: "focus_lost", viewport: {}, context: next };
+  }
+
+  const shapeChanged = prev.multiClock !== next.multiClock || prev.dimCount !== next.dimCount;
+  const nextLayers = (
+    shapeChanged ? compatible.map(({ measure }) => ({ measure })) : compatible
+  ) as [PlotLayer, ...PlotLayer[]];
+  const nextUniform = shapeChanged ? undefined : basket.uniformMark;
+  const nextForm = shapeChanged ? releaseIncompatibleForm(form, p) : form;
+  const nextBasket = makeBasket(
+    nextLayers,
+    focusRetained ? basket.focus : nextLayers[0].measure,
+    nextUniform,
+    payload.primary_measure,
+  );
+  const keepOverlay =
+    layoutUnchanged && next.deltaCapable && next.pairedKeys.includes(nextBasket.focus);
+
+  return {
+    phase: "override",
+    mode,
+    chart: {
+      kind: "selection",
+      basket: nextBasket,
+      ...(nextForm && { form: nextForm }),
+      ...(keepOverlay && overlay && { overlay }),
+    },
+    viewport: {},
+    context: next,
+  };
 }

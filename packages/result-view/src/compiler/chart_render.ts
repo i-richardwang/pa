@@ -336,6 +336,7 @@ type Paint = { state: RenderState; layout: Layout; tone: (color: string) => stri
 
 /** Whether the readings lie far enough apart for each to be drawn as a point of its line. */
 function showsPoints(model: ChartModel, { plot }: Layout): boolean {
+  if (!model.temporal) return true;
   return plot.width <= 0 || model.categories.length <= plot.width / SYMBOL_SPACING;
 }
 
@@ -458,7 +459,7 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
       ? { width: 1.5, color: shown, type: [4, 3] }
       : { width: LINE_WIDTH, color: shown, cap: "round", join: "round" },
     itemStyle: { color: surface, borderColor: shown, borderWidth: POINT.stroke },
-    ...(solo && !isReference(s) && { areaStyle: areaGradient(shown) }),
+    ...(Boolean(model.temporal) && solo && !isReference(s) && { areaStyle: areaGradient(shown) }),
     emphasis: {
       scale: 1.35,
       // 显式指定线色，防止 ECharts 悬停时自动提亮颜色
@@ -590,7 +591,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       ...base,
       type: "line",
       data: settledValues(s, tailStart(model, s)),
-      smooth: LINE_SMOOTHING,
+      smooth: model.temporal ? LINE_SMOOTHING : false,
       showSymbol,
       symbol: "circle",
       symbolSize: isReference(s) ? 3 : POINT.size,
@@ -608,7 +609,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         z: seriesZ(s, i) - 1,
         yAxisIndex: s.axis,
         silent: true,
-        smooth: LINE_SMOOTHING,
+        smooth: model.temporal ? LINE_SMOOTHING : false,
         showSymbol,
         symbol: "circle",
         symbolSize: POINT_HALO_SIZE,
@@ -627,7 +628,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         z: seriesZ(s, i),
         yAxisIndex: s.axis,
         silent: true,
-        smooth: LINE_SMOOTHING,
+        smooth: model.temporal ? LINE_SMOOTHING : false,
         showSymbol: true,
         symbol: "circle",
         symbolSize: POINT.size,

@@ -344,12 +344,10 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
   return <CategoryCanvas {...props} dark={dark} />;
 }
 
-/** Categories side by side while each has room for its name, and one below the other otherwise. */
+/** Categories side by side while each has room for its name; single-axis bar charts fold to rows otherwise, while lines/dual-axis/points scroll horizontally to stay faithful. */
 function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
   const { chart, dark } = props;
-  const hasLine = chart.series.some((s) => s.mark === "line");
-  // In rows every figure is a bar, whatever stands for it among columns.
-  const rows = { ...chart, series: chart.series.map((s) => ({ ...s, mark: "bar" as const })) };
+  const canFoldToRank = chart.axes.length === 1 && chart.series.every((s) => s.mark === "bar");
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [focused, setFocused] = useState<number | null>(null);
@@ -357,7 +355,7 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
     if (frame.current) return observeElementSize(frame.current, (size) => setWidth(size.width));
   }, []);
   const fits = namesFit(chart, width);
-  if (hasLine) {
+  if (!canFoldToRank) {
     const scrollWidth =
       width > 0 && !fits ? Math.max(width, chart.categories.length * 64 + 80) : undefined;
     return (
@@ -389,14 +387,14 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
       ) : (
         <>
           <ChartLegend
-            chart={rows}
+            chart={chart}
             dark={dark}
             focused={focused}
             onFocus={setFocused}
             measureEntry={props.measureEntry}
             onToggleMark={props.onToggleMark}
           />
-          <RankRows {...props} chart={rows} focused={focused} />
+          <RankRows {...props} chart={chart} focused={focused} />
         </>
       )}
     </div>

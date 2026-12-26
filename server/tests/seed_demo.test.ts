@@ -1,18 +1,13 @@
 import { strict as assert } from "node:assert";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_PACKAGE_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
 import { seedDemo } from "../src/cli/seed_demo.ts";
 import { readConfig } from "../src/config.ts";
 import { localAdmin } from "../src/core/auth.ts";
 import { openRuntime } from "../src/runtime.ts";
-
-const DEMO_PACKAGE_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
-const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
-const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 
 test("seed_demo seeds shared cards, a live dashboard, a frozen report and public-member terms once", {
   skip: !HAS_DEMO_DATA,

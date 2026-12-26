@@ -1746,18 +1746,27 @@ test("an unknown presentation hint is dropped instead of failing the view", () =
     title: "概览",
     space: "personal",
     metrics: [population],
-    presentation: { default_view: "table", measure: "people", sort_by: "people", sort_dir: "desc" },
+    presentation: {
+      default_view: "table",
+      plot: { kind: "rank", measure: "people" },
+      sort_by: "people",
+      sort_dir: "desc",
+    },
   });
-  assert.deepEqual(view.presentation, { default_view: "table", measure: "people" });
+  assert.deepEqual(view.presentation, {
+    default_view: "table",
+    plot: { kind: "rank", measure: "people" },
+  });
 });
 
-test("a view opens as it says, in a drawing where it only names a measure or plot, else as its result asks", () => {
+test("a view opens as it says, in a drawing where it only names a plot, else as its result asks", () => {
   assert.equal(openingView(), undefined);
   assert.equal(openingView({ default_view: "auto" }), undefined);
-  assert.equal(openingView({ measure: "people" }), "chart");
-  assert.equal(openingView({ default_view: "auto", measure: "people" }), "chart");
-  assert.equal(openingView({ default_view: "table", measure: "people" }), "table");
   assert.equal(openingView({ plot: { kind: "rank", measure: "people" } }), "chart");
+  assert.equal(
+    openingView({ default_view: "auto", plot: { kind: "rank", measure: "people" } }),
+    "chart",
+  );
   assert.equal(
     openingView({ default_view: "table", plot: { kind: "rank", measure: "people" } }),
     "table",

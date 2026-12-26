@@ -59,7 +59,7 @@ export function highlightedCategoryIndex(
 
 /** A chart as data: what is drawn, with no trace of the library that draws it. */
 export type ChartModel = {
-  form: "line" | "bar";
+  form: "line" | "bar" | "combo";
   layout: "cartesian" | "rank";
   /** The categories are clock points in their order. */
   temporal?: boolean;

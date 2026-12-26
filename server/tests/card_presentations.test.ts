@@ -3,8 +3,9 @@ import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { CrystalBoxPayload } from "@pa/kernel";
-import { resolvePresentation } from "@pa/kernel/protocol";
+import { PresentationInputSchema, resolvePresentation } from "@pa/kernel/protocol";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
+import { describeError } from "../src/core/contracts.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { writeBriefBoard } from "../src/kernel/brief_board.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -22,7 +23,7 @@ import {
   scripted,
   sessionOf,
 } from "./agent_fixture.ts";
-import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
 import {
   CATALOG,
   certifyDefinition,
@@ -89,11 +90,15 @@ test(
       assert.deepEqual(formatted.presentation?.plot, {
         kind: "series",
         layers: [
-          { measure: "hire_count", mark: "bar", axis: 0 },
-          { measure: "leaver_count", mark: "bar", axis: 0 },
-          { measure: "month_end_headcount", mark: "line", axis: 1 },
+          { measure: "hire_count", mark: "bar" },
+          { measure: "leaver_count", mark: "bar" },
+          { measure: "month_end_headcount", mark: "line" },
         ],
       });
+      assert.equal(
+        PresentationInputSchema.safeParse({ plot: formatted.presentation?.plot }).success,
+        true,
+      );
       assert.equal(
         formatted.presentation?.summary,
         "柱线组合图（当月入职人数、当月离职人数、在职人数）",
@@ -326,16 +331,15 @@ test(
       assert.equal(unknownField.ok, false);
       assert.equal(unknownField.error.code, "VALIDATION_ERROR");
 
-      const ambiguous = await queryTool.execute(admin, {
+      const legacyMeasure = await queryTool.execute(admin, {
         metrics: ["active_headcount"],
         clock: "2026-11",
         presentation: {
           measure: "active_headcount",
-          plot: { kind: "rank", measure: "active_headcount" },
         },
       });
-      assert.equal(ambiguous.ok, false);
-      assert.equal(ambiguous.error.code, "VALIDATION_ERROR");
+      assert.equal(legacyMeasure.ok, false);
+      assert.equal(legacyMeasure.error.code, "VALIDATION_ERROR");
 
       const executeCard = service.queries.executeCard.bind(service.queries);
       let executions = 0;
@@ -386,10 +390,25 @@ test(
       assert.equal(executions, execAfterThreeAxes);
       assert.ok(fixedAxes.card);
 
-      const unorderedLine = await queryTool.execute(admin, {
+      const badMatrix = await queryTool.execute(admin, {
         metrics: ["active_headcount"],
         clock: "2026-11",
         group_by: ["organization_name"],
+        presentation: {
+          plot: {
+            kind: "matrix",
+            measure: "active_headcount",
+          },
+        },
+      });
+      assert.equal(badMatrix.ok, false);
+      assert.equal(badMatrix.error.code, "MATRIX_UNSUPPORTED");
+      assert.equal(badMatrix.error.disposition, "retry_with_fix");
+      assert.ok(badMatrix.error.run_id);
+      const execAfterBadMatrix = executions;
+
+      const fixedLine = await queryTool.execute(admin, {
+        from: badMatrix.error.run_id,
         presentation: {
           plot: {
             kind: "series",
@@ -397,23 +416,14 @@ test(
           },
         },
       });
-      assert.equal(unorderedLine.ok, false);
-      assert.equal(unorderedLine.error.code, "LINE_REQUIRES_ORDER");
-      assert.equal(unorderedLine.error.disposition, "retry_with_fix");
-      assert.ok(unorderedLine.error.run_id);
-      const execAfterUnordered = executions;
-
-      const fixedBar = await queryTool.execute(admin, {
-        from: unorderedLine.error.run_id,
-        presentation: {
-          plot: {
-            kind: "series",
-            layers: [{ measure: "active_headcount", mark: "bar" }],
-          },
-        },
-      });
-      assert.equal(fixedBar.ok, true);
-      assert.equal(executions, execAfterUnordered);
+      assert.equal(fixedLine.ok, true);
+      assert.equal(executions, execAfterBadMatrix);
+      assert.equal(
+        PresentationInputSchema.safeParse({
+          plot: (fixedLine.structured.presentation as { plot?: unknown })?.plot,
+        }).success,
+        true,
+      );
 
       const derivedCol = await queryTool.execute(admin, {
         metrics: ["monthly_hires"],
@@ -588,11 +598,11 @@ test(
       const badSave = await saveTool.propose!(admin, {
         run_id: plainPresented.run_id,
         presentation: {
-          plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
+          plot: { kind: "matrix", measure: "active_headcount" },
         },
       });
       assert.equal(badSave.ok, false);
-      assert.equal(badSave.error.code, "LINE_REQUIRES_ORDER");
+      assert.equal(badSave.error.code, "MATRIX_UNSUPPORTED");
 
       const oneClockTrend = okPayload(
         await service.queries.runAlgebraicQuery(admin, {
@@ -951,7 +961,7 @@ test(
     }),
 );
 
-test("历史 RUN_FORMAT_VERSION=5 带旧 presentation.measure 的底层运行清除偏好时续租、返回独立句柄且原句柄不变", () =>
+test("底层运行内嵌 presentation 清除偏好时续租、返回独立句柄且原句柄不变", () =>
   withKernel(async ({ service, db }) => {
     const base = okPayload(
       await service.queries.runAlgebraicQuery(admin, {
@@ -963,9 +973,10 @@ test("历史 RUN_FORMAT_VERSION=5 带旧 presentation.measure 的底层运行清
     const row = db
       .prepare("SELECT view_spec_json FROM kernel_run WHERE id = ?")
       .get(base.run_id) as { view_spec_json: string };
+    const embeddedPres = { plot: { kind: "rank" as const, measure: "headcount" } };
     const legacyViewSpec = {
       ...JSON.parse(row.view_spec_json),
-      presentation: { measure: "headcount" },
+      presentation: embeddedPres,
     };
     const almostExpired = new Date(Date.now() + 2_000).toISOString();
     db.prepare("UPDATE kernel_run SET view_spec_json = ?, expires_at = ? WHERE id = ?").run(
@@ -975,7 +986,7 @@ test("历史 RUN_FORMAT_VERSION=5 带旧 presentation.measure 的底层运行清
     );
 
     const legacyOpen = await service.cards.getCrystalPayload(admin, base.run_id);
-    assert.deepEqual(legacyOpen.view_spec.presentation, { measure: "headcount" });
+    assert.deepEqual(legacyOpen.view_spec.presentation, embeddedPres);
 
     const cleared = okPayload(
       await service.queries.runAlgebraicQuery(admin, {
@@ -1000,7 +1011,7 @@ test("历史 RUN_FORMAT_VERSION=5 带旧 presentation.measure 的底层运行清
     const reopenedCleared = await service.cards.getCrystalPayload(admin, cleared.run_id);
     assert.equal(reopenedCleared.view_spec.presentation, undefined);
     const reopenedLegacy = await service.cards.getCrystalPayload(admin, base.run_id);
-    assert.deepEqual(reopenedLegacy.view_spec.presentation, { measure: "headcount" });
+    assert.deepEqual(reopenedLegacy.view_spec.presentation, embeddedPres);
   }));
 
 test(
@@ -1196,7 +1207,7 @@ test(
 );
 
 test(
-  "固定单月区间（2026-11..2026-11）按实际解析时点数判定单时点，拒绝折线、允许排行并一致重放",
+  "固定单月区间（2026-11..2026-11）按实际解析时点数判定单时点，允许排行并一致重放；formatQueryForAgent 输出的 plot 原样通过输入校验",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, boards }) => {
@@ -1213,16 +1224,30 @@ test(
       );
       assert.deepEqual(singleMonthRange.meta.clock_points, ["2026-11"]);
 
-      const badSave = await saveTool.propose!(admin, {
-        run_id: singleMonthRange.run_id,
-        title: "单月区间误存折线",
-        intent: "snapshot",
-        presentation: {
-          plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
-        },
+      const dualNominal = okPayload(
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
+          clock: "2026-11",
+          group_by: ["organization_name"],
+          presentation: {
+            plot: {
+              kind: "series",
+              layers: [{ measure: "active_headcount" }, { measure: "voluntary_turnover_rate" }],
+            },
+          },
+        }),
+      );
+      const formattedDual = formatQueryForAgent(dualNominal);
+      assert.equal(formattedDual.presentation?.mode, "chart");
+      assert.ok("plot" in formattedDual.presentation && formattedDual.presentation.plot);
+      assert.deepEqual(formattedDual.presentation.plot, {
+        kind: "series",
+        layers: [{ measure: "active_headcount" }, { measure: "voluntary_turnover_rate" }],
       });
-      assert.equal(badSave.ok, false);
-      assert.equal(badSave.error.code, "LINE_REQUIRES_ORDER");
+      assert.equal(
+        PresentationInputSchema.safeParse({ plot: formattedDual.presentation.plot }).success,
+        true,
+      );
 
       const okSave = await saveTool.propose!(admin, {
         run_id: singleMonthRange.run_id,
@@ -2016,3 +2041,326 @@ test("跟随最新口径的保存守卫指标版本与显示名称变更，旧�
       .n;
     assert.equal(count, 0);
   }));
+
+test("视图升级在指标列键变更导致原 presentation 失效时自动清理失效声明，定稿保留合法声明", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const v1Run = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["headcount_by_org"],
+        clock: "2026-10",
+        group_by: ["org_name"],
+        presentation: {
+          default_view: "chart",
+          plot: { kind: "rank", measure: "headcount" },
+        },
+      }),
+    );
+    const saved = await service.views.saveArtifact(admin, {
+      run_id: v1Run.run_id,
+      title: "在岗人数排行",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "latest",
+      clock_mode: "fixed",
+    });
+    assert.deepEqual(saved.view_spec.presentation, {
+      default_view: "chart",
+      plot: { kind: "rank", measure: "headcount" },
+    });
+
+    // 定稿看板：原声明仍合法，定稿副本完整保留 presentation
+    const liveBoard = await boards.create(admin, {
+      title: "经营看板",
+      preset: "dashboard",
+      visibility: "private",
+      tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 8 } }],
+    });
+    const report = await boards.cloneFreeze(admin, liveBoard.id, { title: "月度定稿" });
+    const frozenTile = report.tiles[0]!;
+    assert.equal(frozenTile.kind, "artifact");
+    if (frozenTile.kind === "artifact" && frozenTile.available) {
+      assert.deepEqual(frozenTile.artifact.view_spec.presentation, {
+        default_view: "chart",
+        plot: { kind: "rank", measure: "headcount" },
+      });
+    }
+
+    // 指标 v2 将列键 headcount 改名为 hc 后升级视图：失效 presentation 应被清理为自动展示
+    const renamedV2 = {
+      title: "在岗人数（列键变更）",
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        {
+          id: "by_org",
+          op: "aggregate",
+          from: "base",
+          by: ["org_name"],
+          measures: {
+            hc: { op: "count_distinct", column: "employee_id", title: "在岗人数" },
+          },
+        },
+      ],
+    };
+    await certifyDefinition(service, admin, renamedV2, {
+      id: HEADCOUNT_UNIT.id,
+      version: "2",
+      checks: [{ ...ORG_A_OCTOBER, column: "hc" }],
+    });
+    await service.queries.upgradeArtifact(admin, saved.id, "logic");
+    const upgraded = await service.views.getArtifact(admin, saved.id);
+    assert.equal(upgraded.view_spec.presentation, undefined);
+    const replayed = okPayload(
+      await service.queries.runArtifactCard(admin, { artifact_id: saved.id }),
+    );
+    assert.equal(resolvePresentation(replayed).verdict.status, "ok");
+  }));
+
+demoTest(
+  "P1-1：Demo 零行显式差值排行拒绝省略 presentation 继承，携带单侧 rank(current) 动态与定稿保存均通过",
+  async ({ service }) => {
+    const emptyDelta = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: "2026-11",
+        group_by: ["organization_name"],
+        filters: [{ column: "organization_name", op: "eq", value: "__NO_SUCH_ORG__" }],
+        compare_to: "yoy",
+        presentation: {
+          default_view: "chart",
+          plot: { kind: "rank", measure: "active_headcount", value: "delta" },
+        },
+      }),
+    );
+    assert.equal(emptyDelta.rows.length, 0);
+
+    // 未覆盖 presentation 时服务端正确拦截 DELTA_UNAVAILABLE
+    await assert.rejects(
+      service.views.prepareSave(admin, {
+        run_id: emptyDelta.run_id,
+        title: "空结果差值",
+        visibility: "private",
+        logic_mode: "follow",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: { kind: "latest" },
+      }),
+      (err: unknown) => err instanceof KernelRequestError && err.code === "DELTA_UNAVAILABLE",
+    );
+
+    // 传入单侧 rank(current) 覆盖后，动态保存与固定快照均可通过服务端预检
+    const livePrepared = await service.views.prepareSave(admin, {
+      run_id: emptyDelta.run_id,
+      title: "空结果单侧动态",
+      visibility: "private",
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative_clock: { kind: "latest" },
+      presentation: {
+        default_view: "chart",
+        plot: { kind: "rank", measure: "active_headcount" },
+      },
+    });
+    assert.equal(livePrepared.draft.view_spec.presentation?.plot?.kind, "rank");
+
+    const snapPrepared = await service.views.prepareSave(admin, {
+      run_id: emptyDelta.run_id,
+      title: "空结果单侧快照",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+      presentation: {
+        default_view: "chart",
+        plot: { kind: "rank", measure: "active_headcount" },
+      },
+    });
+    assert.equal(snapPrepared.draft.view_spec.presentation?.plot?.kind, "rank");
+  },
+);
+
+demoTest(
+  "S1 & S2 & S5 真实 Demo 闭环：11→13 组显式双层动态保存通过、非连续双月 pinRun 动静分流、显式 auto 清理冲突",
+  async ({ service, boards }) => {
+    // 1. P1-4 / S2: 2026-09 有 11 个年龄分组，latest(2026-11) 有 13 个分组
+    const sep11 = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount", "avg_age"],
+        clock: "2026-09",
+        group_by: ["age"],
+        filters: [{ column: "job_title", op: "eq", value: "初级体验设计师" }],
+      }),
+    );
+    assert.ok(sep11.rows.length <= 12);
+
+    // 裸 chart 在 13 组的 latest 上仍被服务端正确拒绝
+    await assert.rejects(
+      service.views.prepareSave(admin, {
+        run_id: sep11.run_id,
+        title: "裸 chart 动态保存",
+        visibility: "private",
+        logic_mode: "follow",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: { kind: "latest" },
+        presentation: { default_view: "chart" },
+      }),
+      (err: unknown) => err instanceof KernelRequestError && err.code === "SERIES_UNSUPPORTED",
+    );
+
+    // S2 产出的显式双层 series 动态保存与真实重放全部成功
+    const explicitLive = await service.views.saveViewByIntent(admin, {
+      run_id: sep11.run_id,
+      title: "显式双层动态保存",
+      intent: "live",
+      presentation: {
+        default_view: "chart",
+        plot: {
+          kind: "series",
+          layers: [{ measure: "active_headcount" }, { measure: "avg_age" }],
+        },
+      },
+    });
+    const replayedLive = okPayload(
+      await service.queries.runArtifactCard(admin, { artifact_id: explicitLive.id }),
+    );
+    assert.ok(replayedLive.rows.length > 12);
+    assert.equal(resolvePresentation(replayedLive).verdict.status, "ok");
+
+    // 2. P1-3 / S1: 非连续双月折线图 pinRun 到动态看板（kpi/table）与定稿汇报（继承折线）均成功
+    const twoMonths = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: ["2026-01", "2026-11"],
+        group_by: [],
+        presentation: {
+          plot: {
+            kind: "series",
+            layers: [{ measure: "active_headcount", mark: "line" }],
+          },
+        },
+      }),
+    );
+    const liveDash = await boards.create(admin, {
+      title: "动态看板",
+      preset: "dashboard",
+      visibility: "private",
+    });
+    const reportBoard = await boards.create(admin, {
+      title: "定稿汇报",
+      preset: "report",
+      visibility: "private",
+    });
+
+    // 动态看板若错误继承双月折线，服务端拒绝 SERIES_UNSUPPORTED
+    await assert.rejects(
+      boards.pinRun(admin, {
+        artifact: {
+          run_id: twoMonths.run_id,
+          title: "非法继承",
+          visibility: "private",
+          logic_mode: "follow",
+          vintage_mode: "latest",
+          clock_mode: "relative",
+          relative_clock: { kind: "latest" },
+        },
+        board: { kind: "existing", id: liveDash.id, revision: liveDash.revision },
+        size: { w: 6, h: 4 },
+      }),
+      (err: unknown) => err instanceof KernelRequestError && err.code === "SERIES_UNSUPPORTED",
+    );
+
+    // S1 规划出的 { default_view: "kpi" } 或 S5 恢复选项 { default_view: "auto" } 均成功入看板
+    const pinnedKpi = await boards.pinRun(admin, {
+      artifact: {
+        run_id: twoMonths.run_id,
+        title: "单点指标卡",
+        visibility: "private",
+        logic_mode: "follow",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: { kind: "latest" },
+        presentation: { default_view: "kpi" },
+      },
+      board: { kind: "existing", id: liveDash.id, revision: liveDash.revision },
+      size: { w: 6, h: 4 },
+    });
+    assert.equal(pinnedKpi.tiles.length, 1);
+
+    const pinnedAuto = await boards.pinRun(admin, {
+      artifact: {
+        run_id: twoMonths.run_id,
+        title: "自动适配恢复",
+        visibility: "private",
+        logic_mode: "follow",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: { kind: "latest" },
+        presentation: { default_view: "auto" },
+      },
+      board: { kind: "existing", id: pinnedKpi.id, revision: pinnedKpi.revision },
+      size: { w: 6, h: 4 },
+    });
+    assert.equal(pinnedAuto.tiles.length, 2);
+
+    // 定稿汇报固定双月时点，原样继承折线图成功
+    const pinnedReport = await boards.pinRun(admin, {
+      artifact: {
+        run_id: twoMonths.run_id,
+        title: "双月折线定稿",
+        visibility: "private",
+        logic_mode: "pinned",
+        vintage_mode: "pinned",
+        clock_mode: "fixed",
+      },
+      board: { kind: "existing", id: reportBoard.id, revision: reportBoard.revision },
+      size: { w: 6, h: 4 },
+    });
+    assert.equal(pinnedReport.tiles.length, 1);
+
+    // 3. P1-1 / S5: 真实 23→25 列矩阵超限在 describeError 中保持 VALIDATION_ERROR + node_id: "presentation" 合同，且零写入
+    const matrix23 = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: "2026-09",
+        group_by: ["gender", "age"],
+        filters: [
+          {
+            column: "job_title",
+            op: "in",
+            values: ["人力资源经理", "初级产品经理"],
+          },
+        ],
+        presentation: {
+          default_view: "chart",
+          plot: { kind: "matrix", measure: "active_headcount" },
+        },
+      }),
+    );
+    let capturedError: unknown;
+    try {
+      await service.views.prepareSave(admin, {
+        run_id: matrix23.run_id,
+        title: "23→25矩阵动态",
+        visibility: "private",
+        logic_mode: "follow",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: { kind: "latest" },
+      });
+    } catch (err) {
+      capturedError = err;
+    }
+    assert.ok(capturedError instanceof KernelRequestError);
+    assert.equal(capturedError.code, "MATRIX_UNSUPPORTED");
+    const wire = describeError(capturedError);
+    assert.equal(wire.status, 422);
+    assert.equal(wire.error.code, "VALIDATION_ERROR");
+    assert.ok(
+      wire.error.diagnostics?.some(
+        (d) => d.code === "PARAM_INVALID" && d.node_id === "presentation",
+      ),
+    );
+  },
+);

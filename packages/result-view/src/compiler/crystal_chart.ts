@@ -1,30 +1,29 @@
 import {
+  analyzeResult,
   compositeCategoryKey,
+  createDeltaIndex,
   type CrystalBoxPayload,
   DEFAULT_TOP_CATEGORIES,
+  type DeltaRowIndex,
   HIDDEN_LABEL,
-  isMultiClockStructure,
   type KernelCell,
   type KernelRow,
-  MAX_GROUPED_BAR_CATEGORIES,
-  MAX_MATRIX_COLUMNS,
-  MAX_TREND_SERIES,
   measureTitle,
   observationExclusions,
-  orderCategoryRowIndices,
+  orderedMeasureCandidates,
   type OutputColumn,
   type PlotSpec,
-  plottableMeasures,
-  plotsTogether,
+  type ProjectedPlot,
+  projectPlot,
   QUANTITY_LABEL,
+  type QueryComparisonDelta,
   type ResolvedPlot,
+  resolveChartDefault,
   resolvePresentation,
-  selectTrendGroupKeys,
-  semanticDimensions,
+  type ResultProfile,
   unitLabel,
+  validatePlot,
 } from "@pa/kernel/protocol";
-import { comparisonLookup, comparisonNames } from "./comparison.ts";
-import { CHART_CHROME, CHART_SERIES } from "../design_tokens.ts";
 import type {
   ChartAxis,
   ChartCategory,
@@ -33,13 +32,15 @@ import type {
   ChartRecordPoint,
   ChartSeries,
 } from "../components/ViewModels.ts";
+import { CHART_CHROME, CHART_SERIES } from "../design_tokens.ts";
+import { comparisonNames } from "./comparison.ts";
 
 export interface CompileCrystalChartOptions {
-  /** Resolved plot or PlotSpec to compile; omitted lets the payload resolve its default chart. */
-  plot?: ResolvedPlot | PlotSpec;
+  /** Declarative `PlotSpec` to validate, project and compile; omitted resolves the chart default. */
+  plot?: PlotSpec;
   /** For large categorical series/rankings (> 15 rows), show every row instead of Top 15. */
   showAllCategories?: boolean;
-  /** For multi-clock trends with > 8 groups, explicit selected group names (capped at 8). */
+  /** For multi-clock trends with > 8 groups, explicit selected group names or keys (capped at 8). */
   selectedSeries?: readonly string[];
 }
 
@@ -60,10 +61,6 @@ export interface CompiledCrystalChart {
   activeMeasureKey?: string;
   /** The measures drawn. */
   drawn: string[];
-  /** All numeric measures fit one drawing together, so "all measures" is also offered. */
-  together: boolean;
-  /** Set when one dimension is compared: whether differences are shown instead of paired bars. */
-  deltaOnly?: boolean;
   /** Differences are ranked by size because the view sets no order of its own. */
   rankedByDelta?: boolean;
   /** Total category count when categorical chart exceeds the default top window. */
@@ -150,12 +147,6 @@ function byDeclared({ ordered_values: declared = [] }: OutputColumn) {
   return (a: ChartCategory, b: ChartCategory) => rank(a) - rank(b);
 }
 
-function isResolvedPlot(plot: ResolvedPlot | PlotSpec): plot is ResolvedPlot {
-  if (plot.kind === "matrix") return true;
-  if (plot.kind === "rank") return plot.value !== undefined;
-  return plot.layers.every((l) => "axis" in l && l.mark !== undefined);
-}
-
 /** One current series before its values are read: a measure over the payload row of each category. */
 type Draft = {
   name: string;
@@ -189,14 +180,21 @@ function axesOf(drafts: readonly Draft[]): ChartAxis[] {
   });
 }
 
+function chartFormFromSeries(series: readonly ChartSeries[]): ChartModel["form"] {
+  const marks = new Set(series.map((s) => s.mark));
+  if (marks.size <= 1) return marks.has("line") ? "line" : "bar";
+  return "combo";
+}
+
 function plotChart(
   payload: CrystalBoxPayload,
   categories: ChartCategory[],
   drafts: Draft[],
   temporal: boolean,
+  deltaIndex: DeltaRowIndex<QueryComparisonDelta>,
 ): ChartModel {
-  const lookup = comparisonLookup(payload);
   const comparison = payload.comparison?.comparable ? payload.comparison : undefined;
+  const lookup = deltaIndex.lookup;
   const series: ChartSeries[] = [];
   const references: ChartSeries[] = [];
   const points: (ChartRecordPoint | null)[][] = [];
@@ -273,7 +271,7 @@ function plotChart(
     : -1;
   const all = [...series, ...references];
   return {
-    form: series.some((s) => s.mark === "line") ? "line" : "bar",
+    form: chartFormFromSeries(series),
     layout: "cartesian",
     ...(temporal && { temporal }),
     categories,
@@ -286,20 +284,6 @@ function plotChart(
     records: { points: [...points, ...references.map(() => categories.map(() => null))] },
     ...(censored.length > 0 && { censored }),
   };
-}
-
-export function orderedMeasures(payload: CrystalBoxPayload, preferred?: string): OutputColumn[] {
-  const measures = plottableMeasures(payload.columns);
-  return measures.toSorted((a, b) => Number(b.key === preferred) - Number(a.key === preferred));
-}
-
-function orderedClocks(payload: CrystalBoxPayload, clockKey: string): string[] {
-  const present = new Set<string>();
-  for (const row of payload.rows) {
-    const raw = row[clockKey]?.value;
-    if (typeof raw === "string") present.add(raw);
-  }
-  return [...new Set([...payload.meta.clock_points, ...present])].filter((c) => present.has(c));
 }
 
 /**
@@ -318,301 +302,141 @@ function overallOf(
     : { value, label: "整体基准", kind: "benchmark" };
 }
 
-/** A trend needs readings at two clocks. */
-function trendGap(clocks: number): Pick<CompiledCrystalChart, "undrawable"> {
-  return clocks >= 2 ? {} : { undrawable: clocks === 0 ? "no_readings" : "one_clock" };
+function projectionUndrawable(
+  reason: ProjectedPlot["undrawable"],
+): CompiledCrystalChart["undrawable"] {
+  return reason === "no_readings" || reason === "one_clock" ? reason : undefined;
 }
 
-/** "All" includes text and empty columns too, even though they would leave no mark. */
-const canDrawAll = ({ columns, rows }: CrystalBoxPayload) =>
-  columns.every(
-    (c) =>
-      c.role !== "measure" ||
-      (c.scalar === "number" && rows.some((row) => numericOf(row[c.key]) !== null)),
-  );
-
-function compileTrend(
+/**
+ * Core pure chart compiler consuming a protocol-validated `ResolvedPlot` and its precomputed
+ * `ProjectedPlot` directly without duplicating sorting, truncation, or group selection.
+ */
+export function compileResolvedChart(
   payload: CrystalBoxPayload,
-  clockKey: string,
-  measures: OutputColumn[],
-  plot: Extract<ResolvedPlot, { kind: "series" }>,
-  explicit: boolean,
+  plot: Exclude<ResolvedPlot, { kind: "matrix" }>,
+  projection: Exclude<ProjectedPlot, { kind: "matrix" }>,
+  providedProfile?: ResultProfile,
+  providedDeltaIndex?: DeltaRowIndex<QueryComparisonDelta>,
 ): CompiledCrystalChart | null {
+  const profile = providedProfile ?? analyzeResult(payload);
+  const deltaIndex = providedDeltaIndex ?? createDeltaIndex<QueryComparisonDelta>(payload);
+  const measures = orderedMeasureCandidates(profile, payload.primary_measure);
+  if (measures.length === 0) return null;
   const colByKey = new Map(measures.map((m) => [m.key, m]));
-  const picked = plot.layers.map((layer) => ({
-    layer,
-    column: colByKey.get(layer.measure),
-  }));
-  if (picked.length === 0 || picked.some((p) => !p.column)) return null;
+  const undrawable = projectionUndrawable(projection.undrawable);
 
-  const clocks = orderedClocks(payload, clockKey);
-  const clockIndex = new Map(clocks.map((c, i) => [c, i]));
-  const rows: (number | undefined)[] = clocks.map(() => undefined);
-  for (let r = 0; r < payload.rows.length; r++) {
-    const clk = payload.rows[r]![clockKey]?.value;
-    const pos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
-    if (pos === undefined) continue;
-    // Duplicate clock coordinate: reject instead of silently overwriting an earlier row.
-    if (rows[pos] !== undefined) return null;
-    rows[pos] = r;
-  }
+  if (projection.kind === "trend") {
+    if (plot.kind !== "series" || !profile.clockColumn) return null;
+    const picked = plot.layers.map((layer) => ({ layer, column: colByKey.get(layer.measure) }));
+    if (picked.length === 0 || picked.some((p) => !p.column)) return null;
 
-  const populated = rows.filter(
-    (r) =>
-      r !== undefined &&
-      picked.some(({ column }) => numericOf(payload.rows[r]![column!.key]) !== null),
-  ).length;
-  if (populated < 2 && !explicit && picked.length === measures.length) return null;
-
-  const together = plotsTogether(measures, !!payload.comparison?.comparable) && canDrawAll(payload);
-  return {
-    plot,
-    categoryColumn: clockKey,
-    ...trendGap(populated),
-    chart: plotChart(
-      payload,
-      clocks.map(clockCategory),
-      picked.map(({ layer, column }) => ({
-        name: measureTitle(column!),
-        column: column!,
-        axis: layer.axis,
-        mark: layer.mark,
-        rows,
-      })),
-      true,
-    ),
-    measureOptions: measures.length > 1 ? measures : [],
-    ...(picked.length === 1 && { activeMeasureKey: picked[0]!.column!.key }),
-    drawn: picked.map(({ column }) => column!.key),
-    together,
-  };
-}
-
-function compileGroupedTrend(
-  payload: CrystalBoxPayload,
-  clockKey: string,
-  dim: OutputColumn,
-  measures: OutputColumn[],
-  plot: Extract<ResolvedPlot, { kind: "series" }>,
-  selectedSeries: readonly string[] | undefined,
-  explicit: boolean,
-): CompiledCrystalChart | null {
-  if (plot.layers.length !== 1) return null;
-  const layer = plot.layers[0]!;
-  const active = measures.find((m) => m.key === layer.measure);
-  if (!active) return null;
-
-  const clocks = orderedClocks(payload, clockKey);
-  const clockIndex = new Map(clocks.map((c, i) => [c, i]));
-  const rawGroups = new Map<string, ChartCategory>();
-  const latestByGroup = new Map<string, { clockPos: number; value: number }>();
-  const seenCells = new Set<string>();
-  const positions: { id: string; clockPos: number | undefined; value: number | null }[] = [];
-
-  for (let r = 0; r < payload.rows.length; r++) {
-    const row = payload.rows[r]!;
-    const group = categoryOf(row, [dim], r);
-    const id = group.key;
-    if (!rawGroups.has(id)) rawGroups.set(id, group);
-    const clk = row[clockKey]?.value;
-    const clockPos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
-    if (clockPos !== undefined) {
-      const cellKey = JSON.stringify([id, clockPos]);
-      // Duplicate (group, clock) coordinate: reject instead of silently overwriting.
-      if (seenCells.has(cellKey)) return null;
-      seenCells.add(cellKey);
-    }
-    const value = numericOf(row[active.key]);
-    if (clockPos !== undefined && value !== null) {
-      const prev = latestByGroup.get(id);
-      if (!prev || clockPos >= prev.clockPos) latestByGroup.set(id, { clockPos, value });
-    }
-    positions.push({ id, clockPos, value });
-  }
-
-  const activeKeys = selectTrendGroupKeys(
-    payload.rows,
-    { key: clockKey },
-    dim,
-    active.key,
-    payload.meta.clock_points,
-    selectedSeries,
-  );
-  const groups = activeKeys.flatMap((key) => {
-    const group = rawGroups.get(key);
-    return group ? [group] : [];
-  });
-
-  // A crowded trend is picked by structured group key so colliding labels (e.g. "未分类" vs null) stay distinct.
-  const crowded = rawGroups.size > MAX_TREND_SERIES;
-  let named: ChartCategory[] = [];
-  if (crowded) {
-    const unordered = [...rawGroups.values()];
-    const allGroups = dim.ordered_values?.length
-      ? unordered.toSorted(byDeclared(dim))
-      : unordered.toSorted(
-          (a, b) =>
-            descending(latestByGroup.get(a.key)?.value, latestByGroup.get(b.key)?.value) ||
-            byLabel(a, b),
-        );
-    named = allGroups.filter((g) => !g.suppressed);
-  }
-  const hasWordedUnclassified = [...rawGroups.values()].some(
-    (g) => !g.suppressed && g.raw === UNGROUPED_LABEL,
-  );
-  const displayLabel = (g: ChartCategory) =>
-    hasWordedUnclassified && !g.suppressed && g.raw === null ? `${g.label}（空值）` : g.label;
-  const groupIndex = new Map(groups.map((g, i) => [g.key, i]));
-  const rows = groups.map(() => clocks.map((): number | undefined => undefined));
-  const populated = new Set<number>();
-  positions.forEach(({ id, clockPos, value }, r) => {
-    const g = groupIndex.get(id);
-    if (g === undefined || clockPos === undefined) return;
-    rows[g]![clockPos] = r;
-    if (value !== null) populated.add(clockPos);
-  });
-  if (populated.size < 2 && !explicit && measures.length === 1 && !crowded) return null;
-
-  return {
-    plot,
-    categoryColumn: clockKey,
-    ...trendGap(populated.size),
-    chart: {
-      ...plotChart(
+    return {
+      plot,
+      categoryColumn: profile.clockColumn.key,
+      ...(undrawable && { undrawable }),
+      chart: plotChart(
         payload,
-        clocks.map(clockCategory),
-        groups.map((group, i) => ({
-          name: displayLabel(group),
-          column: active,
-          axis: 0,
+        projection.clocks.map(clockCategory),
+        picked.map(({ layer, column }) => ({
+          name: measureTitle(column!),
+          column: column!,
+          axis: layer.axis,
           mark: layer.mark,
-          rows: rows[i]!,
+          rows: projection.rowByClock,
         })),
         true,
+        deltaIndex,
       ),
-      ...(!dim.ordered_values?.length && { ranked: true }),
-    },
-    measureOptions: measures.length > 1 ? measures : [],
-    activeMeasureKey: active.key,
-    drawn: [active.key],
-    together: false,
-    ...(crowded && {
-      allSeriesNames: named.map((g) => g.label),
-      selectedSeriesNames: groups.map((g) => g.label),
-      allSeriesOptions: named.map((g) => ({ key: g.key, label: displayLabel(g) })),
-      selectedSeriesKeys: groups.map((g) => g.key),
-    }),
-  };
-}
+      measureOptions: measures.length > 1 ? measures : [],
+      ...(picked.length === 1 && { activeMeasureKey: picked[0]!.column!.key }),
+      drawn: picked.map(({ column }) => column!.key),
+    };
+  }
 
-function compileCategoricalSeries(
-  payload: CrystalBoxPayload,
-  dims: OutputColumn[],
-  measures: OutputColumn[],
-  plot: Extract<ResolvedPlot, { kind: "series" }>,
-  options: CompileCrystalChartOptions,
-  explicit: boolean,
-): CompiledCrystalChart | null {
-  if (dims.length === 0 || plot.layers.length === 0) return null;
-  const colByKey = new Map(measures.map((m) => [m.key, m]));
-  const picked = plot.layers.map((layer) => ({
-    layer,
-    column: colByKey.get(layer.measure),
-  }));
-  if (picked.some((p) => !p.column)) return null;
-  if (picked.length > 1 && payload.comparison?.comparable) return null;
+  if (projection.kind === "grouped_trend") {
+    if (plot.kind !== "series" || plot.layers.length !== 1 || !profile.clockColumn) return null;
+    const dim = profile.dimensions[0];
+    const layer = plot.layers[0]!;
+    const active = colByKey.get(layer.measure);
+    if (!dim || !active) return null;
 
-  const arrived = payload.rows.map((row, r) => ({
-    row: r,
-    category: categoryOf(row, dims, r),
-  }));
-  if (new Set(arrived.map((e) => e.category.key)).size < arrived.length) return null;
+    return {
+      plot,
+      categoryColumn: profile.clockColumn.key,
+      ...(undrawable && { undrawable }),
+      chart: {
+        ...plotChart(
+          payload,
+          projection.clocks.map(clockCategory),
+          projection.groups.map((group, i) => ({
+            name: group.label,
+            column: active,
+            axis: 0,
+            mark: layer.mark,
+            rows: projection.rowsByGroup[i]!,
+          })),
+          true,
+          deltaIndex,
+        ),
+        ...(!dim.ordered_values?.length && { ranked: true }),
+      },
+      measureOptions: measures.length > 1 ? measures : [],
+      activeMeasureKey: active.key,
+      drawn: [active.key],
+      ...(projection.crowded && {
+        allSeriesNames: projection.allSeriesOptions.map((o) => o.label),
+        selectedSeriesNames: projection.groups.map((g) => g.label),
+        allSeriesOptions: projection.allSeriesOptions,
+        selectedSeriesKeys: projection.selectedSeriesKeys,
+      }),
+    };
+  }
 
-  const single = picked.length === 1 ? picked[0]!.column! : undefined;
-  const reading = (r: number, col: OutputColumn) => numericOf(payload.rows[r]![col.key]);
-  const lookup = comparisonLookup(payload);
-  const compared =
-    single !== undefined &&
-    !!payload.comparison?.comparable &&
-    payload.rows.some((row) => lookup(row, single.key)?.diff != null);
-
-  const entries = orderCategoryRowIndices(payload, dims, plot).map((r) => arrived[r]!);
-
-  const truncated = !options.showAllCategories && entries.length > DEFAULT_TOP_CATEGORIES;
-  const shown = truncated ? entries.slice(0, DEFAULT_TOP_CATEGORIES) : entries;
-  const blank = shown.every((e) => picked.every(({ column }) => reading(e.row, column!) === null));
-  if (blank && !explicit && measures.length === 1) return null;
-
-  const together =
-    !payload.comparison?.comparable &&
-    plotsTogether(measures, false) &&
-    entries.length <= MAX_GROUPED_BAR_CATEGORIES &&
-    canDrawAll(payload);
-
-  const chart = plotChart(
-    payload,
-    shown.map((e) => e.category),
-    picked.map(({ layer, column }) => ({
-      name: measureTitle(column!),
-      column: column!,
-      axis: layer.axis,
-      mark: layer.mark,
-      rows: shown.map((e) => e.row),
-    })),
-    false,
-  );
-  return {
-    plot,
-    chart,
-    categoryColumn: dims.length === 1 ? dims[0]!.key : dims.map((d) => d.key).join(" / "),
-    ...(blank && { undrawable: "no_readings" as const }),
-    measureOptions: measures.length > 1 ? measures : [],
-    ...(single && { activeMeasureKey: single.key }),
-    drawn: picked.map(({ column }) => column!.key),
-    together,
-    ...(compared && { deltaOnly: false }),
-    ...(entries.length > DEFAULT_TOP_CATEGORIES && {
-      totalCategories: entries.length,
-      shownCategories: shown.length,
-    }),
-  };
-}
-
-function compileRank(
-  payload: CrystalBoxPayload,
-  dims: OutputColumn[],
-  measures: OutputColumn[],
-  plot: Extract<ResolvedPlot, { kind: "rank" }>,
-  options: CompileCrystalChartOptions,
-  explicit: boolean,
-): CompiledCrystalChart | null {
+  // Categorical projection (`series` or `rank`)
+  const dims = profile.dimensions;
   if (dims.length === 0) return null;
-  const active = measures.find((m) => m.key === plot.measure);
+  const visible = projection.visibleIndices;
+  const categories = visible.map((r) => categoryOf(payload.rows[r]!, dims, r));
+  const categoryColumn = dims.length === 1 ? dims[0]!.key : dims.map((d) => d.key).join(" / ");
+  const windowMeta =
+    projection.totalCategories > DEFAULT_TOP_CATEGORIES
+      ? { totalCategories: projection.totalCategories, shownCategories: projection.shownCategories }
+      : {};
+
+  if (plot.kind === "series") {
+    const picked = plot.layers.map((layer) => ({ layer, column: colByKey.get(layer.measure) }));
+    if (picked.length === 0 || picked.some((p) => !p.column)) return null;
+    const single = picked.length === 1 ? picked[0]!.column! : undefined;
+
+    return {
+      plot,
+      chart: plotChart(
+        payload,
+        categories,
+        picked.map(({ layer, column }) => ({
+          name: measureTitle(column!),
+          column: column!,
+          axis: layer.axis,
+          mark: layer.mark,
+          rows: visible,
+        })),
+        false,
+        deltaIndex,
+      ),
+      categoryColumn,
+      ...(undrawable && { undrawable }),
+      measureOptions: measures.length > 1 ? measures : [],
+      ...(single && { activeMeasureKey: single.key }),
+      drawn: picked.map(({ column }) => column!.key),
+      ...windowMeta,
+    };
+  }
+
+  const active = colByKey.get(plot.measure);
   if (!active) return null;
-
-  const arrived = payload.rows.map((row, r) => ({
-    row: r,
-    category: categoryOf(row, dims, r),
-  }));
-  if (new Set(arrived.map((e) => e.category.key)).size < arrived.length) return null;
-
-  const lookup = comparisonLookup(payload);
-  const reading = (r: number) => numericOf(payload.rows[r]![active.key]);
-  const diffs = payload.rows.map((row) =>
-    payload.comparison?.comparable ? (lookup(row, active.key)?.diff ?? null) : null,
-  );
-  const compared = diffs.some((diff) => diff !== null);
+  const compared = profile.compared && deltaIndex.hasReading(active.key);
   const isDelta = plot.value === "delta";
-  const rankedByDelta = isDelta && !payload.view_spec.sort?.length;
-  const entries = orderCategoryRowIndices(payload, dims, plot).map((r) => arrived[r]!);
-
-  const truncated = !options.showAllCategories && entries.length > DEFAULT_TOP_CATEGORIES;
-  const shown = truncated ? entries.slice(0, DEFAULT_TOP_CATEGORIES) : entries;
-  const categories = shown.map((e) => e.category);
-  const blank = isDelta
-    ? shown.every((e) => diffs[e.row] === null)
-    : shown.every((e) => reading(e.row) === null);
-  if (blank && !explicit && measures.length === 1) return null;
 
   const base = plotChart(
     payload,
@@ -623,13 +447,14 @@ function compileRank(
         column: active,
         axis: 0,
         mark: "bar",
-        rows: shown.map((e) => e.row),
+        rows: visible,
       },
     ],
     false,
+    deltaIndex,
   );
   const lead = base.series[0]!;
-  const complete = !truncated && payload.view_spec.limit === undefined;
+  const complete = !projection.truncated && payload.view_spec.limit === undefined;
   const overall = compared ? undefined : overallOf(payload, active, complete);
   const series: ChartSeries = isDelta
     ? {
@@ -639,11 +464,6 @@ function compileRank(
         deltaOnly: true,
       }
     : lead;
-  const together =
-    !payload.comparison?.comparable &&
-    plotsTogether(measures, false) &&
-    entries.length <= MAX_GROUPED_BAR_CATEGORIES &&
-    canDrawAll(payload);
 
   return {
     plot,
@@ -660,141 +480,38 @@ function compileRank(
         points: [isDelta ? categories.map(() => null) : base.records!.points[0]!],
         ...(isDelta && {
           locate: [
-            shown.map((e) => (diffs[e.row] === null ? null : { row: e.row, column: active.key })),
+            visible.map((r, idx) =>
+              lead.deltas?.[idx]?.diff == null ? null : { row: r, column: active.key },
+            ),
           ],
         }),
       },
     },
-    categoryColumn: dims.length === 1 ? dims[0]!.key : dims.map((d) => d.key).join(" / "),
-    ...(blank && { undrawable: "no_readings" as const }),
+    categoryColumn,
+    ...(undrawable && { undrawable }),
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
     drawn: [active.key],
-    together,
-    ...(compared && { deltaOnly: isDelta }),
-    ...(rankedByDelta && { rankedByDelta }),
-    ...(entries.length > DEFAULT_TOP_CATEGORIES && {
-      totalCategories: entries.length,
-      shownCategories: shown.length,
-    }),
+    ...(projection.rankedByDelta && { rankedByDelta: true }),
+    ...windowMeta,
   };
 }
 
-/** Resolves a default chart plot when `compileCrystalChart` is called without an explicit plot. */
-function defaultChartPlot(
+/**
+ * Core pure matrix compiler consuming a protocol-validated matrix plot and projection.
+ */
+export function compileResolvedMatrix(
   payload: CrystalBoxPayload,
-  measures: OutputColumn[],
-  options: CompileCrystalChartOptions,
-): ResolvedPlot | null {
-  if (payload.rows.length < 2 || measures.length === 0) return null;
-  const presOpts = {
-    showAllCategories: options.showAllCategories,
-    selectedSeries: options.selectedSeries,
-  };
-  const auto = resolvePresentation(payload, {}, presOpts);
-  if (auto.verdict.status === "ok" && auto.verdict.mode === "chart" && auto.verdict.plot) {
-    return auto.verdict.plot.kind === "matrix" ? null : auto.verdict.plot;
-  }
-  const allChart = resolvePresentation(payload, { default_view: "chart" }, presOpts);
-  if (
-    allChart.verdict.status === "ok" &&
-    allChart.verdict.mode === "chart" &&
-    allChart.verdict.plot
-  ) {
-    return allChart.verdict.plot.kind === "matrix" ? null : allChart.verdict.plot;
-  }
-  if (
-    options.selectedSeries?.length &&
-    allChart.verdict.status === "insufficient_data" &&
-    allChart.verdict.reason !== "empty" &&
-    allChart.verdict.plot
-  ) {
-    return allChart.verdict.plot.kind === "matrix" ? null : allChart.verdict.plot;
-  }
-  // Multi-measure fallback: pick primary_measure (or first measure with readings).
-  const preferred =
-    measures.find((m) => payload.rows.some((r) => numericOf(r[m.key]) !== null)) ?? measures[0]!;
-  const single = resolvePresentation(
-    payload,
-    { default_view: "chart", measure: preferred.key },
-    presOpts,
-  );
-  if (single.verdict.status === "ok" && single.verdict.mode === "chart" && single.verdict.plot) {
-    return single.verdict.plot.kind === "matrix" ? null : single.verdict.plot;
-  }
-  return null;
-}
-
-/** Compiles a `CrystalBoxPayload` into a chart model for the given or resolved `ResolvedPlot`. */
-export function compileCrystalChart(
-  payload: CrystalBoxPayload,
-  options: CompileCrystalChartOptions = {},
-): CompiledCrystalChart | null {
-  const measures = orderedMeasures(payload, payload.primary_measure);
-  if (measures.length === 0) return null;
-
-  const explicit = options.plot !== undefined;
-  let resolved: ResolvedPlot | null = null;
-  if (options.plot) {
-    if (isResolvedPlot(options.plot)) {
-      resolved = options.plot;
-    } else {
-      const checked = resolvePresentation(
-        payload,
-        { default_view: "chart", plot: options.plot },
-        { showAllCategories: options.showAllCategories, selectedSeries: options.selectedSeries },
-      );
-      if (checked.verdict.status === "invalid") return null;
-      resolved =
-        (checked.verdict.status === "ok" || checked.verdict.status === "insufficient_data") &&
-        checked.verdict.plot
-          ? checked.verdict.plot
-          : null;
-    }
-  } else {
-    resolved = defaultChartPlot(payload, measures, options);
-  }
-  if (!resolved || resolved.kind === "matrix") return null;
-
-  const clock = payload.columns.find((c) => c.role === "clock");
-  const dims = semanticDimensions(payload.columns, payload.rows);
-  const multiClock = isMultiClockStructure(payload);
-
-  if (resolved.kind === "series") {
-    if (multiClock && clock) {
-      if (dims.length === 0) return compileTrend(payload, clock.key, measures, resolved, explicit);
-      if (dims.length === 1)
-        return compileGroupedTrend(
-          payload,
-          clock.key,
-          dims[0]!,
-          measures,
-          resolved,
-          options.selectedSeries,
-          explicit,
-        );
-      return null;
-    }
-    return compileCategoricalSeries(payload, dims, measures, resolved, options, explicit);
-  }
-  if (multiClock) return null;
-  return compileRank(payload, dims, measures, resolved, options, explicit);
-}
-
-/** Compiles a single-clock 2-dimension cross result into an interactive 2D pivot matrix. */
-export function compileCrystalMatrix(
-  payload: CrystalBoxPayload,
-  measureKey?: string,
+  plot: Extract<ResolvedPlot, { kind: "matrix" }>,
+  projection: Extract<ProjectedPlot, { kind: "matrix" }>,
+  providedProfile?: ResultProfile,
 ): CompiledCrystalMatrix | null {
-  const dims = semanticDimensions(payload.columns, payload.rows);
-  if (isMultiClockStructure(payload) || dims.length !== 2) return null;
-  const measures = orderedMeasures(payload, payload.primary_measure);
-  if (measures.length === 0) return null;
+  const profile = providedProfile ?? analyzeResult(payload);
+  const measures = orderedMeasureCandidates(profile, payload.primary_measure);
+  const activeMeasure = measures.find((m) => m.key === plot.measure);
+  if (!activeMeasure) return null;
 
-  const [rowDim, colDim] = dims as [OutputColumn, OutputColumn];
-  const preferred = measureKey ?? payload.primary_measure;
-  const activeMeasure = measures.find((m) => m.key === preferred) ?? measures[0]!;
-
+  const { rowDim, colDim } = projection;
   const rowGroups = new Map<string, ChartCategory>();
   const colGroups = new Map<string, ChartCategory>();
   const cells = new Map<string, { cell: KernelCell | undefined; rowIndex: number }>();
@@ -813,11 +530,6 @@ export function compileCrystalMatrix(
     const value = numericOf(cell);
     if (value !== null) rowSums.set(rowGroup.key, (rowSums.get(rowGroup.key) ?? 0) + value);
   }
-
-  if (colGroups.size < 2 || colGroups.size > MAX_MATRIX_COLUMNS) return null;
-  // Where the groups of one dimension each belong to a single group of the other, nothing crosses.
-  const nested = cells.size === colGroups.size || cells.size === rowGroups.size;
-  if (rowGroups.size > 1 && nested) return null;
 
   const columns = colDim.ordered_values?.length
     ? [...colGroups.values()].toSorted(byDeclared(colDim))
@@ -846,4 +558,80 @@ export function compileCrystalMatrix(
       ),
     })),
   };
+}
+
+/**
+ * Convenience wrapper validating and projecting through `@pa/kernel/protocol` before compiling.
+ * Never bypasses protocol validation.
+ */
+export function compileCrystalChart(
+  payload: CrystalBoxPayload,
+  options: CompileCrystalChartOptions = {},
+): CompiledCrystalChart | null {
+  const presOpts = {
+    showAllCategories: options.showAllCategories,
+    selectedSeries: options.selectedSeries,
+  };
+  if (options.plot) {
+    const { verdict } = resolvePresentation(
+      payload,
+      { default_view: "chart", plot: options.plot },
+      presOpts,
+    );
+    if (verdict.status === "ok" && verdict.mode === "chart") {
+      if (verdict.plot.kind === "matrix" || verdict.projection.kind === "matrix") return null;
+      return compileResolvedChart(payload, verdict.plot, verdict.projection);
+    }
+    if (
+      verdict.status === "insufficient_data" &&
+      verdict.reason !== "empty" &&
+      verdict.plot &&
+      verdict.projection &&
+      verdict.plot.kind !== "matrix" &&
+      verdict.projection.kind !== "matrix"
+    ) {
+      return compileResolvedChart(payload, verdict.plot, verdict.projection);
+    }
+    return null;
+  }
+
+  if (payload.rows.length < 2) return null;
+  const { verdict } = resolveChartDefault(payload, presOpts);
+  if (verdict.status === "ok" && verdict.mode === "chart") {
+    if (verdict.plot.kind === "matrix" || verdict.projection.kind === "matrix") return null;
+    return compileResolvedChart(payload, verdict.plot, verdict.projection);
+  }
+  if (
+    verdict.status === "insufficient_data" &&
+    verdict.reason !== "empty" &&
+    verdict.plot &&
+    verdict.projection &&
+    verdict.plot.kind !== "matrix" &&
+    verdict.projection.kind !== "matrix" &&
+    ((options.selectedSeries?.length &&
+      verdict.projection.kind === "grouped_trend" &&
+      verdict.projection.crowded) ||
+      (verdict.projection.kind === "categorical" && verdict.projection.hiddenReadings))
+  ) {
+    return compileResolvedChart(payload, verdict.plot, verdict.projection);
+  }
+  return null;
+}
+
+/** Compiles a single-clock 2-dimension cross result into an interactive 2D pivot matrix. */
+export function compileCrystalMatrix(
+  payload: CrystalBoxPayload,
+  measureKey?: string,
+): CompiledCrystalMatrix | null {
+  const profile = analyzeResult(payload);
+  if (!profile.supportsMatrix || profile.rowCount === 0) return null;
+  const measures = orderedMeasureCandidates(profile, payload.primary_measure);
+  if (measures.length === 0) return null;
+  const preferred = measureKey ?? payload.primary_measure;
+  const active = measures.find((m) => m.key === preferred) ?? measures[0]!;
+  const validated = validatePlot(profile, { kind: "matrix", measure: active.key });
+  if (!validated.ok || validated.plot.kind !== "matrix") return null;
+  const projection = projectPlot(profile, payload, validated.plot);
+  if (projection.kind !== "matrix") return null;
+  return compileResolvedMatrix(payload, validated.plot, projection, profile);
 }

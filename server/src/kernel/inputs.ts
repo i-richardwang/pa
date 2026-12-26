@@ -64,9 +64,9 @@ export const querySliceInput = z.strictObject({
   filters: z.array(queryFilterInput).optional(),
   org_scope: orgScopeInput.nullable().describe("组织范围取交集，null 清除"),
 });
-/** A view's display hints as a request writes them: unknown keys and ambiguous plot+measure are refused. */
+/** A view's display hints as a request writes them: unknown keys are refused. */
 const presentationInput = PresentationInputSchema.optional().describe(
-  "仅在明确要求图/表/指标卡时填；plot 支持 series/rank/matrix，measure 填 plottable_measures 原始列名",
+  "默认按结果自动推荐展示方式，仅在明确要求图/表/指标卡时填；需指定柱/线/组合/排行/矩阵时在 plot（series/rank/matrix）中填写，列名只用 plottable_measures 原始列名",
 );
 const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
 /** A metric's calculation as its author writes it, before it has an identity. */

@@ -1,11 +1,11 @@
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { strict as assert } from "node:assert";
-import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_PACKAGE_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
 import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
@@ -801,10 +801,6 @@ test("the agent is configured only by a complete model endpoint", () => {
   assert.throws(() => readConfig({ ...env, PA_AGENT_MAX_STEPS: "51" }));
   assert.throws(() => readConfig({ ...env, PA_AGENT_BASE_URL: "ftp://llm.example.test" }));
 });
-
-const DEMO_PACKAGE_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
-const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
-const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 
 test("the runtime starts boards without a model and adds the agent only when one is configured", {
   skip: !HAS_DEMO_DATA,

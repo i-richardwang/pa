@@ -442,7 +442,10 @@ test("a query shows its result as asked, and one built on a view keeps that view
   withKernel(async ({ service }) => {
     const ask = async (input: object) =>
       success(await service.queries.runAlgebraicQuery(admin, input)).payload;
-    const presentation = { default_view: "chart", measure: "headcount" };
+    const presentation = {
+      default_view: "chart" as const,
+      plot: { kind: "rank" as const, measure: "headcount" },
+    };
     assert.equal((await ask(query)).view_spec.presentation, undefined);
     const drawn = await ask({ ...query, presentation });
     assert.deepEqual(drawn.view_spec.presentation, presentation);
@@ -466,7 +469,7 @@ test("a query shows its result as asked, and one built on a view keeps that view
       await assert.rejects(
         service.queries.runAlgebraicQuery(admin, {
           ...query,
-          presentation: { measure },
+          presentation: { plot: { kind: "rank", measure } },
         }),
         (err: unknown) => {
           assert.ok(err instanceof KernelRequestError);

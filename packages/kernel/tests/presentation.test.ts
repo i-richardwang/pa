@@ -2,8 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   alignComparison,
+  analyzeResult,
   assignAxes,
+  buildDeltaLookup,
+  chartFormOf,
+  comparisonDeltaKey,
+  comparisonRowKey,
   compositeCategoryKey,
+  defaultSeriesMark,
+  deltasByRow,
   hasUniqueCategories,
   hasUniqueTrendCoordinates,
   isCodeColumnFor,
@@ -14,23 +21,34 @@ import {
   MAX_MULTI_MEASURES,
   MAX_VALUE_AXES,
   measureAxisCompatible,
+  measureSelectionIssue,
   openingView,
+  orderCategoryRowIndices,
+  orderedTrendClocks,
   PlotSpecSchema,
+  plotSpecFromResolved,
   plottableMeasures,
   plotsTogether,
   PresentationInputSchema,
   presentationMeasures,
+  projectPlot,
+  recommendOpening,
+  recommendPlotForMeasures,
+  resolveChartDefault,
   resolvePresentation,
   samePresentation,
   selectTrendGroupKeys,
   semanticDimensions,
+  summarizePlotSpec,
   unitCount,
   ViewPresentationSchema,
+  type ChartForm,
   type CrystalBoxPayload,
   type KernelRow,
   type OutputColumn,
   type PresentationPayload,
   type QuantityKind,
+  type ResultStageKind,
   type ViewPresentation,
 } from "../src/protocol.ts";
 
@@ -172,10 +190,10 @@ test("PlotSpecSchema, PresentationInputSchema and ViewPresentationSchema enforce
   assert.deepEqual(
     ViewPresentationSchema.parse({
       default_view: "table",
-      measure: "hc",
+      plot: { kind: "rank", measure: "hc" },
       future_hint: 123,
     }),
-    { default_view: "table", measure: "hc" },
+    { default_view: "table", plot: { kind: "rank", measure: "hc" } },
   );
 
   assert.equal(
@@ -185,10 +203,8 @@ test("PlotSpecSchema, PresentationInputSchema and ViewPresentationSchema enforce
     }).success,
     true,
   );
-  assert.equal(PresentationInputSchema.safeParse({ measure: "hc" }).success, true);
   assert.equal(
     PresentationInputSchema.safeParse({
-      plot: { kind: "rank", measure: "hc" },
       measure: "hc",
     }).success,
     false,
@@ -205,7 +221,6 @@ test("PlotSpecSchema, PresentationInputSchema and ViewPresentationSchema enforce
 test("openingView, presentationMeasures and samePresentation handle all forms consistently", () => {
   assert.equal(openingView(), undefined);
   assert.equal(openingView({ default_view: "auto" }), undefined);
-  assert.equal(openingView({ measure: "hc" }), "chart");
   assert.equal(openingView({ plot: { kind: "rank", measure: "hc" } }), "chart");
   assert.equal(
     openingView({ default_view: "auto", plot: { kind: "matrix", measure: "hc" } }),
@@ -219,7 +234,6 @@ test("openingView, presentationMeasures and samePresentation handle all forms co
 
   assert.deepEqual(presentationMeasures(), []);
   assert.deepEqual(presentationMeasures({ default_view: "table" }), []);
-  assert.deepEqual(presentationMeasures({ measure: "hc" }), ["hc"]);
   assert.deepEqual(presentationMeasures({ plot: { kind: "rank", measure: "rate" } }), ["rate"]);
   assert.deepEqual(presentationMeasures({ plot: { kind: "matrix", measure: "hc" } }), ["hc"]);
   assert.deepEqual(
@@ -359,7 +373,9 @@ test("6-measure wide trend table opens as table automatically, and draws 3 expli
 
   const auto = resolvePresentation(payload);
   assert.deepEqual(auto.capabilities.kinds, ["series"]);
-  assert.equal(auto.capabilities.line_allowed, true);
+  assert.equal(auto.capabilities.axis_order, "clock");
+  assert.equal(auto.capabilities.single_measure_only, false);
+  assert.equal(auto.capabilities.has_readable_figure, true);
   assert.equal(auto.capabilities.delta_allowed, false);
   assert.equal(auto.verdict.status, "ok");
   assert.equal(auto.verdict.mode, "table");
@@ -382,6 +398,10 @@ test("6-measure wide trend table opens as table automatically, and draws 3 expli
       { measure: "hc", mark: "line", axis: 1 },
     ],
   });
+  assert.deepEqual(combo.verdict.spec, {
+    kind: "series",
+    layers: [{ measure: "hires" }, { measure: "exits" }, { measure: "hc" }],
+  });
   assert.equal(combo.verdict.summary, "柱线组合图（入职人数、离职人数、月末在职人数）");
 
   const swapped = resolvePresentation(payload, {
@@ -394,6 +414,7 @@ test("6-measure wide trend table opens as table automatically, and draws 3 expli
     },
   });
   assert.equal(swapped.verdict.status, "ok");
+  assert.equal(swapped.verdict.mode, "chart");
   assert.deepEqual(swapped.verdict.plot, {
     kind: "series",
     layers: [
@@ -401,9 +422,16 @@ test("6-measure wide trend table opens as table automatically, and draws 3 expli
       { measure: "hc", mark: "bar", axis: 1 },
     ],
   });
+  assert.deepEqual(swapped.verdict.spec, {
+    kind: "series",
+    layers: [
+      { measure: "hires", mark: "line" },
+      { measure: "hc", mark: "bar" },
+    ],
+  });
 });
 
-test("ordered dimension allows explicit line mark, while unordered nominal dimension rejects line", () => {
+test("both ordered and nominal dimensions allow explicit line mark, and dual-axis nominal combo strips auto point in spec", () => {
   const levelDim = dim("job_level", "职级", ["P5", "P6", "P7"]);
   const orgDim = dim("org_name", "组织");
   const rateCol = num("vol_rate", "主动离职率", { quantity: "rate", value_unit: "percent" });
@@ -426,8 +454,9 @@ test("ordered dimension allows explicit line mark, while unordered nominal dimen
       ],
     },
   });
-  assert.equal(orderedLine.capabilities.line_allowed, true);
+  assert.equal(orderedLine.capabilities.axis_order, "ordered");
   assert.equal(orderedLine.verdict.status, "ok");
+  assert.equal(orderedLine.verdict.mode, "chart");
   assert.deepEqual(orderedLine.verdict.plot, {
     kind: "series",
     layers: [
@@ -439,8 +468,9 @@ test("ordered dimension allows explicit line mark, while unordered nominal dimen
   const nominalPayload = makePayload(
     [orgDim, hcCol, rateCol],
     [
-      row({ org_name: "研发中心", hc: 300, vol_rate: 0.06 }),
       row({ org_name: "产品中心", hc: 120, vol_rate: 0.04 }),
+      row({ org_name: "研发中心", hc: 300, vol_rate: 0.06 }),
+      row({ org_name: "运营中心", hc: 200, vol_rate: 0.05 }),
     ],
   );
   const nominalLine = resolvePresentation(nominalPayload, {
@@ -449,10 +479,15 @@ test("ordered dimension allows explicit line mark, while unordered nominal dimen
       layers: [{ measure: "vol_rate", mark: "line" }],
     },
   });
-  assert.equal(nominalLine.capabilities.line_allowed, false);
-  assert.equal(nominalLine.verdict.status, "invalid");
-  assert.equal(nominalLine.verdict.code, "LINE_REQUIRES_ORDER");
-  assert.equal(nominalLine.verdict.disposition, "retry_with_fix");
+  assert.equal(nominalLine.capabilities.axis_order, "nominal");
+  assert.equal(nominalLine.verdict.status, "ok");
+  assert.equal(nominalLine.verdict.mode, "chart");
+  assert.deepEqual(nominalLine.verdict.plot, {
+    kind: "series",
+    layers: [{ measure: "vol_rate", mark: "line", axis: 0 }],
+  });
+  assert.equal(nominalLine.verdict.projection.kind, "categorical");
+  assert.deepEqual(nominalLine.verdict.projection.orderedIndices, [0, 1, 2]);
 
   const nominalCombo = resolvePresentation(nominalPayload, {
     plot: {
@@ -461,6 +496,7 @@ test("ordered dimension allows explicit line mark, while unordered nominal dimen
     },
   });
   assert.equal(nominalCombo.verdict.status, "ok");
+  assert.equal(nominalCombo.verdict.mode, "chart");
   assert.deepEqual(nominalCombo.verdict.plot, {
     kind: "series",
     layers: [
@@ -468,6 +504,14 @@ test("ordered dimension allows explicit line mark, while unordered nominal dimen
       { measure: "vol_rate", mark: "point", axis: 1 },
     ],
   });
+  assert.deepEqual(nominalCombo.verdict.spec, {
+    kind: "series",
+    layers: [{ measure: "hc" }, { measure: "vol_rate" }],
+  });
+  assert.equal(
+    PresentationInputSchema.safeParse({ plot: nominalCombo.verdict.spec }).success,
+    true,
+  );
 });
 
 test("rejects >4 measures and >2 axes with ask_user disposition", () => {
@@ -539,12 +583,14 @@ test("nested 2D allows series/rank and rejects matrix; non-nested 2D allows matr
     plot: { kind: "rank", measure: "hc" },
   });
   assert.equal(nestedRank.verdict.status, "ok");
+  assert.equal(nestedRank.verdict.mode, "chart");
   assert.deepEqual(nestedRank.verdict.plot, { kind: "rank", measure: "hc", value: "current" });
 
   const nestedSeries = resolvePresentation(nestedPayload, {
     plot: { kind: "series", layers: [{ measure: "hc" }, { measure: "plan" }] },
   });
   assert.equal(nestedSeries.verdict.status, "ok");
+  assert.equal(nestedSeries.verdict.mode, "chart");
   assert.deepEqual(nestedSeries.verdict.plot, {
     kind: "series",
     layers: [
@@ -628,6 +674,7 @@ test("rank and rank(delta) validation and comparison single-measure constraint",
   });
   assert.equal(okDelta.capabilities.delta_allowed, true);
   assert.equal(okDelta.verdict.status, "ok");
+  assert.equal(okDelta.verdict.mode, "chart");
   assert.deepEqual(okDelta.verdict.plot, { kind: "rank", measure: "vol_rate", value: "delta" });
   assert.equal(okDelta.verdict.summary, "排行条（主动离职率 · 差值）");
 
@@ -776,23 +823,6 @@ test("default_view table/kpi remembers valid plot while still rejecting invalid 
   });
   assert.equal(tableWithBadPlot.verdict.status, "invalid");
   assert.equal(tableWithBadPlot.verdict.code, "RANK_UNSUPPORTED");
-});
-
-test("legacy measure presentation maps cleanly to resolved plot and validates unknown columns", () => {
-  const orgDim = dim("org_name", "组织");
-  const hcCol = num("hc", "在职人数", { quantity: "stock" });
-  const payload = makePayload(
-    [orgDim, hcCol],
-    [row({ org_name: "研发中心", hc: 300 }), row({ org_name: "产品中心", hc: 120 })],
-  );
-  const ok = resolvePresentation(payload, { measure: "hc" });
-  assert.equal(ok.verdict.status, "ok");
-  assert.equal(ok.verdict.mode, "chart");
-  assert.deepEqual(ok.verdict.plot, { kind: "rank", measure: "hc", value: "current" });
-
-  const missing = resolvePresentation(payload, { measure: "unknown_col" });
-  assert.equal(missing.verdict.status, "invalid");
-  assert.equal(missing.verdict.code, "MEASURE_UNKNOWN");
 });
 
 test("5-layer series passes Zod schema and resolves to TOO_MANY_MEASURES with ask_user", () => {
@@ -1302,42 +1332,419 @@ test("department_id + department_name 0 行时仍判定 1 个语义维度，真�
   assert.equal(twoDimsRes.verdict.code, "SERIES_UNSUPPORTED");
 });
 
-test("有序维度带 limit 且按指标排序时禁止连折线（LINE_REQUIRES_ORDER），无 limit 或按自身排序允许折线", () => {
-  const ageBand = dim("age_band", "年龄段", ["25以下", "25-34", "35-44", "45-54", "55以上"]);
+test("analyzeResult 识别 5 种轴序（clock/date/ordered/numeric/nominal）且日期维度绝不误升为 isMultiClock", () => {
+  const hcCol = num("hc", "在职人数", { quantity: "stock", value_unit: { symbol: "人" } });
+  const hireDateDim: OutputColumn = {
+    key: "hire_date",
+    title: "入职日期",
+    scalar: "date",
+    role: "dimension",
+    suppressible: false,
+  };
+  const updatedAtDim: OutputColumn = {
+    key: "updated_at",
+    title: "更新时间",
+    scalar: "timestamp",
+    role: "dimension",
+    suppressible: false,
+  };
+  const levelDim = dim("job_level", "职级", ["P5", "P6", "P7"]);
+  const ageNumDim: OutputColumn = {
+    key: "age",
+    title: "年龄",
+    scalar: "number",
+    role: "dimension",
+    suppressible: false,
+  };
+  const orgDim = dim("org_name", "组织");
+
+  const clockProfile = analyzeResult(
+    makePayload(
+      [clockCol, hcCol],
+      [row({ __clock_label: "2026-10", hc: 100 }), row({ __clock_label: "2026-11", hc: 110 })],
+    ),
+  );
+  assert.equal(clockProfile.axisOrder, "clock");
+  assert.equal(clockProfile.isMultiClock, true);
+  assert.equal(clockProfile.clockCount, 2);
+
+  const dateProfile = analyzeResult(
+    makePayload(
+      [hireDateDim, hcCol],
+      [row({ hire_date: "2026-03-01", hc: 15 }), row({ hire_date: "2026-01-01", hc: 10 })],
+    ),
+  );
+  assert.equal(dateProfile.axisOrder, "date");
+  assert.equal(dateProfile.isMultiClock, false);
+  assert.equal(isOrderedDimension(hireDateDim), true);
+
+  const tsProfile = analyzeResult(
+    makePayload(
+      [updatedAtDim, hcCol],
+      [
+        row({ updated_at: "2026-01-01T10:00:00Z", hc: 10 }),
+        row({ updated_at: "2026-01-01T12:00:00Z", hc: 12 }),
+      ],
+    ),
+  );
+  assert.equal(tsProfile.axisOrder, "date");
+  assert.equal(tsProfile.isMultiClock, false);
+  assert.equal(isOrderedDimension(updatedAtDim), true);
+
+  const orderedProfile = analyzeResult(
+    makePayload(
+      [levelDim, hcCol],
+      [row({ job_level: "P6", hc: 200 }), row({ job_level: "P5", hc: 100 })],
+    ),
+  );
+  assert.equal(orderedProfile.axisOrder, "ordered");
+  assert.equal(orderedProfile.isMultiClock, false);
+  assert.equal(isOrderedDimension(levelDim), true);
+
+  const numericProfile = analyzeResult(
+    makePayload([ageNumDim, hcCol], [row({ age: 35, hc: 50 }), row({ age: 25, hc: 80 })]),
+  );
+  assert.equal(numericProfile.axisOrder, "numeric");
+  assert.equal(numericProfile.isMultiClock, false);
+  assert.equal(isOrderedDimension(ageNumDim), true);
+
+  const nominalProfile = analyzeResult(
+    makePayload(
+      [orgDim, hcCol],
+      [row({ org_name: "研发", hc: 100 }), row({ org_name: "产品", hc: 50 })],
+    ),
+  );
+  assert.equal(nominalProfile.axisOrder, "nominal");
+  assert.equal(nominalProfile.isMultiClock, false);
+  assert.equal(isOrderedDimension(orgDim), false);
+});
+
+test("横轴排序诚实性：显式排序在柱/线切换时纹丝不动；无显式排序时自然序升序、无序 series 保持查询行序", () => {
+  const levelDim = dim("job_level", "职级", ["P5", "P6", "P7", "P8"]);
+  const orgDim = dim("org_name", "组织");
+  const hireDateDim: OutputColumn = {
+    key: "hire_date",
+    title: "入职日期",
+    scalar: "date",
+    role: "dimension",
+    suppressible: false,
+  };
+  const ageNumDim: OutputColumn = {
+    key: "age",
+    title: "年龄",
+    scalar: "number",
+    role: "dimension",
+    suppressible: false,
+  };
   const hcCol = num("hc", "在职人数", { quantity: "stock" });
-  const rows = [
-    row({ age_band: "35-44", hc: 500 }),
-    row({ age_band: "45-54", hc: 320 }),
-    row({ age_band: "25-34", hc: 280 }),
-  ];
+  const rateCol = num("rate", "离职率", { quantity: "rate", value_unit: "percent" });
 
-  const limitedByMeasure = makePayload([ageBand, hcCol], rows, {
-    view_spec: { sort: [{ column: "hc", direction: "desc" }], limit: 3 },
+  // 1. Explicitly sorted ordered dimension keeps exact query order across bar <-> line
+  const sortedLevelPayload = makePayload(
+    [levelDim, hcCol],
+    [
+      row({ job_level: "P7", hc: 500 }),
+      row({ job_level: "P5", hc: 320 }),
+      row({ job_level: "P8", hc: 120 }),
+      row({ job_level: "P6", hc: 80 }),
+    ],
+    { view_spec: { sort: [{ column: "hc", direction: "desc" }] } },
+  );
+  const barRes = resolvePresentation(sortedLevelPayload, {
+    plot: { kind: "series", layers: [{ measure: "hc", mark: "bar" }] },
   });
-  const rejected = resolvePresentation(limitedByMeasure, {
+  const lineRes = resolvePresentation(sortedLevelPayload, {
     plot: { kind: "series", layers: [{ measure: "hc", mark: "line" }] },
   });
-  assert.equal(rejected.capabilities.line_allowed, false);
-  assert.equal(rejected.verdict.status, "invalid");
-  assert.equal(rejected.verdict.code, "LINE_REQUIRES_ORDER");
+  assert.equal(barRes.verdict.status, "ok");
+  assert.equal(barRes.verdict.mode, "chart");
+  assert.equal(lineRes.verdict.status, "ok");
+  assert.equal(lineRes.verdict.mode, "chart");
+  assert.equal(barRes.verdict.projection.kind, "categorical");
+  assert.equal(lineRes.verdict.projection.kind, "categorical");
+  assert.deepEqual(barRes.verdict.projection.orderedIndices, [0, 1, 2, 3]);
+  assert.deepEqual(lineRes.verdict.projection.orderedIndices, [0, 1, 2, 3]);
 
-  const fullByMeasure = makePayload([ageBand, hcCol], rows, {
-    view_spec: { sort: [{ column: "hc", direction: "desc" }] },
-  });
-  const allowedFull = resolvePresentation(fullByMeasure, {
-    plot: { kind: "series", layers: [{ measure: "hc", mark: "line" }] },
-  });
-  assert.equal(allowedFull.capabilities.line_allowed, true);
-  assert.equal(allowedFull.verdict.status, "ok");
+  // 2. Unsorted ordered / date / numeric dimensions follow natural ascending order for both bar & line
+  const unsortedLevel = makePayload(
+    [levelDim, hcCol],
+    [
+      row({ job_level: "P7", hc: 500 }),
+      row({ job_level: "P5", hc: 320 }),
+      row({ job_level: "P6", hc: 80 }),
+    ],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedLevel, [levelDim], {
+      kind: "series",
+      layers: [{ measure: "hc", mark: "bar", axis: 0 }],
+    }),
+    [1, 2, 0],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedLevel, [levelDim], {
+      kind: "series",
+      layers: [{ measure: "hc", mark: "line", axis: 0 }],
+    }),
+    [1, 2, 0],
+  );
 
-  const limitedBySelf = makePayload([ageBand, hcCol], rows, {
-    view_spec: { sort: [{ column: "age_band", direction: "asc" }], limit: 3 },
+  const unsortedDate = makePayload(
+    [hireDateDim, hcCol],
+    [
+      row({ hire_date: "2026-03-01", hc: 30 }),
+      row({ hire_date: "2026-01-15", hc: 10 }),
+      row({ hire_date: "2026-02-10", hc: 20 }),
+    ],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedDate, [hireDateDim], {
+      kind: "series",
+      layers: [{ measure: "hc", mark: "line", axis: 0 }],
+    }),
+    [1, 2, 0],
+  );
+
+  const unsortedNum = makePayload(
+    [ageNumDim, hcCol],
+    [row({ age: 40, hc: 20 }), row({ age: 25, hc: 90 }), row({ age: 30, hc: 50 })],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedNum, [ageNumDim], {
+      kind: "series",
+      layers: [{ measure: "hc", mark: "line", axis: 0 }],
+    }),
+    [1, 2, 0],
+  );
+
+  // 3. Unsorted nominal series preserves query row order (never artificially sorts desc); rank sorts desc
+  const unsortedNominal = makePayload(
+    [orgDim, hcCol, rateCol],
+    [
+      row({ org_name: "行政部", hc: 50, rate: 0.02 }),
+      row({ org_name: "研发部", hc: 400, rate: 0.08 }),
+      row({ org_name: "市场部", hc: 180, rate: 0.05 }),
+    ],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedNominal, [orgDim], {
+      kind: "series",
+      layers: [{ measure: "hc", mark: "line", axis: 0 }],
+    }),
+    [0, 1, 2],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedNominal, [orgDim], {
+      kind: "series",
+      layers: [
+        { measure: "hc", mark: "bar", axis: 0 },
+        { measure: "rate", mark: "point", axis: 1 },
+      ],
+    }),
+    [0, 1, 2],
+  );
+  assert.deepEqual(
+    orderCategoryRowIndices(unsortedNominal, [orgDim], {
+      kind: "rank",
+      measure: "hc",
+      value: "current",
+    }),
+    [1, 2, 0],
+  );
+});
+
+test("缺失时点诚实性：多时点趋势整月缺行时在 clocks 中保留空位（rowIndex = undefined）", () => {
+  const hcCol = num("hc", "在职人数", { quantity: "stock" });
+  const orgDim = dim("org_name", "组织");
+  const clocks = ["2026-01", "2026-02", "2026-03", "2026-04"];
+
+  const ungrouped = makePayload(
+    [clockCol, hcCol],
+    [
+      row({ __clock_label: "2026-01", hc: 100 }),
+      row({ __clock_label: "2026-03", hc: 120 }),
+      row({ __clock_label: "2026-04", hc: 125 }),
+    ],
+    { meta: { clock_points: clocks } },
+  );
+  assert.deepEqual(orderedTrendClocks(ungrouped.rows, clockCol.key, clocks), clocks);
+  const res = resolvePresentation(ungrouped);
+  assert.equal(res.verdict.status, "ok");
+  assert.equal(res.verdict.mode, "chart");
+  assert.equal(res.verdict.projection.kind, "trend");
+  assert.deepEqual(res.verdict.projection.clocks, clocks);
+  assert.deepEqual(res.verdict.projection.rowByClock, [0, undefined, 1, 2]);
+  assert.equal(res.verdict.projection.populatedClocks, 3);
+
+  const grouped = makePayload(
+    [clockCol, orgDim, hcCol],
+    [
+      row({ __clock_label: "2026-01", org_name: "研发", hc: 80 }),
+      row({ __clock_label: "2026-03", org_name: "研发", hc: 90 }),
+      row({ __clock_label: "2026-01", org_name: "产品", hc: 20 }),
+      row({ __clock_label: "2026-04", org_name: "产品", hc: 25 }),
+    ],
+    { meta: { clock_points: clocks } },
+  );
+  const gRes = resolvePresentation(grouped);
+  assert.equal(gRes.verdict.status, "ok");
+  assert.equal(gRes.verdict.mode, "chart");
+  assert.equal(gRes.verdict.projection.kind, "grouped_trend");
+  assert.deepEqual(gRes.verdict.projection.clocks, clocks);
+  assert.deepEqual(gRes.verdict.projection.rowsByGroup, [
+    [0, undefined, 1, undefined],
+    [2, undefined, undefined, 3],
+  ]);
+  assert.equal(gRes.verdict.projection.populatedClocks, 3);
+});
+
+test("推荐引擎在 5 种轴序、单/多指标与 resolveChartDefault 下行为一致", () => {
+  const people = { symbol: "人" };
+  const hires = num("hires", "入职人数", { quantity: "flow", value_unit: people });
+  const hc = num("hc", "在职人数", { quantity: "stock", value_unit: people });
+  const rate = num("rate", "离职率", { quantity: "rate", value_unit: "percent" });
+  const tenure = num("tenure", "司龄", { quantity: "duration", value_unit: { symbol: "年" } });
+  const hireDateDim: OutputColumn = {
+    key: "hire_date",
+    title: "入职日期",
+    scalar: "date",
+    role: "dimension",
+    suppressible: false,
+  };
+  const levelDim = dim("job_level", "职级", ["P5", "P6", "P7"]);
+  const orgDim = dim("org_name", "组织");
+
+  // Date dimension: stock -> line, flow -> bar, auto opens as series chart
+  const dateStockPayload = makePayload(
+    [hireDateDim, hc],
+    [row({ hire_date: "2026-01-01", hc: 100 }), row({ hire_date: "2026-02-01", hc: 110 })],
+  );
+  const dateStockAuto = resolvePresentation(dateStockPayload);
+  assert.equal(dateStockAuto.verdict.status, "ok");
+  assert.equal(dateStockAuto.verdict.mode, "chart");
+  assert.deepEqual(dateStockAuto.verdict.plot, {
+    kind: "series",
+    layers: [{ measure: "hc", mark: "line", axis: 0 }],
   });
-  const allowedPrefix = resolvePresentation(limitedBySelf, {
-    plot: { kind: "series", layers: [{ measure: "hc", mark: "line" }] },
+
+  const dateFlowPayload = makePayload(
+    [hireDateDim, hires],
+    [row({ hire_date: "2026-01-01", hires: 10 }), row({ hire_date: "2026-02-01", hires: 15 })],
+  );
+  const dateFlowAuto = resolvePresentation(dateFlowPayload);
+  assert.equal(dateFlowAuto.verdict.status, "ok");
+  assert.equal(dateFlowAuto.verdict.mode, "chart");
+  assert.deepEqual(dateFlowAuto.verdict.plot, {
+    kind: "series",
+    layers: [{ measure: "hires", mark: "bar", axis: 0 }],
   });
-  assert.equal(allowedPrefix.capabilities.line_allowed, true);
-  assert.equal(allowedPrefix.verdict.status, "ok");
+
+  // Ordered dimension single measure: auto opens as vertical bar series (not rank!)
+  const orderedSinglePayload = makePayload(
+    [levelDim, hc],
+    [row({ job_level: "P5", hc: 100 }), row({ job_level: "P6", hc: 200 })],
+  );
+  const orderedAuto = resolvePresentation(orderedSinglePayload);
+  assert.equal(orderedAuto.verdict.status, "ok");
+  assert.equal(orderedAuto.verdict.mode, "chart");
+  assert.deepEqual(orderedAuto.verdict.plot, {
+    kind: "series",
+    layers: [{ measure: "hc", mark: "bar", axis: 0 }],
+  });
+
+  // Nominal dimension single measure: auto opens as rank
+  const nominalSinglePayload = makePayload(
+    [orgDim, hc],
+    [row({ org_name: "研发", hc: 200 }), row({ org_name: "产品", hc: 100 })],
+  );
+  const nominalAuto = resolvePresentation(nominalSinglePayload);
+  assert.equal(nominalAuto.verdict.status, "ok");
+  assert.equal(nominalAuto.verdict.mode, "chart");
+  assert.deepEqual(nominalAuto.verdict.plot, {
+    kind: "rank",
+    measure: "hc",
+    value: "current",
+  });
+
+  // Wide 3-axis table: auto opens as table, resolveChartDefault picks primary_measure (or first readable)
+  const wideThreeAxes = makePayload(
+    [orgDim, hc, rate, tenure],
+    [
+      row({ org_name: "研发", hc: 200, rate: 0.05, tenure: 3.1 }),
+      row({ org_name: "产品", hc: 100, rate: 0.03, tenure: 2.5 }),
+    ],
+    { primary_measure: "rate" },
+  );
+  const wideProfile = analyzeResult(wideThreeAxes);
+  assert.deepEqual(recommendOpening(wideProfile, wideThreeAxes), { kind: "table" });
+  const chartDef = resolveChartDefault(wideThreeAxes);
+  assert.equal(chartDef.verdict.status, "ok");
+  assert.equal(chartDef.verdict.mode, "chart");
+  assert.deepEqual(chartDef.verdict.spec, { kind: "rank", measure: "rate" });
+  assert.equal(PresentationInputSchema.safeParse({ plot: chartDef.verdict.spec }).success, true);
+
+  // defaultSeriesMark & recommendPlotForMeasures & summarizePlotSpec / plotSpecFromResolved
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: false, axisOrder: "date", compared: false }, hires, 0),
+    "bar",
+  );
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: false, axisOrder: "date", compared: false }, hc, 0),
+    "line",
+  );
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: false, axisOrder: "date", compared: true }, hc, 0),
+    "bar",
+  );
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: true, axisOrder: "clock", compared: true }, hc, 0),
+    "line",
+  );
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: true, axisOrder: "clock", compared: true }, hires, 0),
+    "bar",
+  );
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: false, axisOrder: "ordered", compared: false }, hc, 0),
+    "bar",
+  );
+  assert.equal(
+    defaultSeriesMark({ isMultiClock: false, axisOrder: "ordered", compared: false }, rate, 1),
+    "point",
+  );
+  assert.deepEqual(recommendPlotForMeasures(wideProfile, ["hc", "rate"]), {
+    kind: "series",
+    layers: [{ measure: "hc" }, { measure: "rate" }],
+  });
+  assert.equal(recommendPlotForMeasures(wideProfile, ["hc", "rate", "tenure"]), undefined);
+  assert.equal(
+    summarizePlotSpec([hc, rate], {
+      kind: "series",
+      layers: [
+        { measure: "hc", mark: "bar" },
+        { measure: "rate", mark: "line" },
+      ],
+    }),
+    "柱线组合图（在职人数、离职率）",
+  );
+  assert.deepEqual(
+    plotSpecFromResolved({
+      kind: "series",
+      layers: [
+        { measure: "hc", mark: "bar", axis: 0 },
+        { measure: "rate", mark: "point", axis: 1 },
+      ],
+    }),
+    { kind: "series", layers: [{ measure: "hc", mark: "bar" }, { measure: "rate" }] },
+  );
+  // Direct projectPlot sanity check
+  const directProj = projectPlot(wideProfile, wideThreeAxes, {
+    kind: "rank",
+    measure: "hc",
+    value: "current",
+  });
+  assert.equal(directProj.kind, "categorical");
+  assert.deepEqual(directProj.visibleIndices, [0, 1]);
 });
 
 test("多指标分类全部受保护时 default_view: chart 返回 insufficient_data(no_readings) 而非 SERIES_UNSUPPORTED", () => {
@@ -1472,4 +1879,450 @@ test("两侧排行受 limit 截断无交集时，rank(delta) 归入 insufficient
   assert.equal(res.verdict.reason, "no_readings");
   assert.deepEqual(res.verdict.plot, { kind: "rank", measure: "hc", value: "delta" });
   assert.match(res.verdict.message, /无交集/);
+});
+
+test("默认图元往返幂等：单时点日期存量对比默认柱状且不固化 mark，重解析零漂移", () => {
+  const people = { symbol: "人" };
+  const hireDateDim: OutputColumn = {
+    key: "hire_date",
+    title: "入职日期",
+    scalar: "date",
+    role: "dimension",
+    suppressible: false,
+  };
+  const levelDim = dim("job_level", "职级", ["P5", "P6", "P7"]);
+  const orgDim = dim("org_name", "组织");
+  const hc = num("hc", "在职人数", { quantity: "stock", value_unit: people });
+  const hires = num("hires", "入职人数", { quantity: "flow", value_unit: people });
+  const rate = num("rate", "离职率", { quantity: "rate", value_unit: "percent" });
+
+  const dateCompared = makePayload(
+    [hireDateDim, hc],
+    [
+      row({ hire_date: "2026-01-01", hc: 100 }),
+      row({ hire_date: "2026-02-01", hc: 120 }),
+      row({ hire_date: "2026-03-01", hc: 115 }),
+    ],
+    {
+      comparison: {
+        comparable: true,
+        measure_pairs: [
+          {
+            current: { key: "hc", title: "在职人数" },
+            reference: { key: "hc", title: "在职人数" },
+          },
+        ],
+        deltas: [
+          { measure_key: "hc", key_values: { hire_date: "2026-01-01" }, diff: 10 },
+          { measure_key: "hc", key_values: { hire_date: "2026-02-01" }, diff: 20 },
+        ],
+      },
+    },
+  );
+
+  // Recommend without hardcoding mark, resolves to bar, and round-trips identically
+  const profile = analyzeResult(dateCompared);
+  assert.deepEqual(recommendPlotForMeasures(profile, ["hc"]), {
+    kind: "series",
+    layers: [{ measure: "hc" }],
+  });
+
+  const cases: { label: string; payload: PresentationPayload; presentation?: ViewPresentation }[] =
+    [
+      { label: "date stock compared (auto)", payload: dateCompared },
+      {
+        label: "date stock compared (explicit chart)",
+        payload: dateCompared,
+        presentation: { default_view: "chart" },
+      },
+      {
+        label: "multi-clock stock compared (trend line)",
+        payload: makePayload(
+          [clockCol, hc],
+          [row({ __clock_label: "2026-10", hc: 100 }), row({ __clock_label: "2026-11", hc: 110 })],
+          {
+            comparison: {
+              comparable: true,
+              measure_pairs: [
+                {
+                  current: { key: "hc", title: "在职人数" },
+                  reference: { key: "hc", title: "在职人数" },
+                },
+              ],
+              deltas: [
+                { measure_key: "hc", key_values: {}, clock_label: "2026-10", diff: 5 },
+                { measure_key: "hc", key_values: {}, clock_label: "2026-11", diff: 10 },
+              ],
+            },
+          },
+        ),
+      },
+      {
+        label: "multi-clock flow compared (trend bar)",
+        payload: makePayload(
+          [clockCol, hires],
+          [
+            row({ __clock_label: "2026-10", hires: 10 }),
+            row({ __clock_label: "2026-11", hires: 15 }),
+          ],
+          {
+            comparison: {
+              comparable: true,
+              measure_pairs: [
+                {
+                  current: { key: "hires", title: "入职人数" },
+                  reference: { key: "hires", title: "入职人数" },
+                },
+              ],
+              deltas: [
+                { measure_key: "hires", key_values: {}, clock_label: "2026-10", diff: 2 },
+                { measure_key: "hires", key_values: {}, clock_label: "2026-11", diff: 3 },
+              ],
+            },
+          },
+        ),
+      },
+      {
+        label: "date stock uncompared (line)",
+        payload: makePayload(
+          [hireDateDim, hc],
+          [row({ hire_date: "2026-01-01", hc: 100 }), row({ hire_date: "2026-02-01", hc: 120 })],
+        ),
+      },
+      {
+        label: "ordered dual-axis (bar + point)",
+        payload: makePayload(
+          [levelDim, hc, rate],
+          [
+            row({ job_level: "P5", hc: 100, rate: 0.05 }),
+            row({ job_level: "P6", hc: 200, rate: 0.03 }),
+          ],
+        ),
+        presentation: { default_view: "chart" },
+      },
+      {
+        label: "nominal compared <=12 rows (bar)",
+        payload: makePayload(
+          [orgDim, hc],
+          [row({ org_name: "研发", hc: 100 }), row({ org_name: "产品", hc: 80 })],
+          {
+            comparison: {
+              comparable: true,
+              measure_pairs: [
+                {
+                  current: { key: "hc", title: "在职人数" },
+                  reference: { key: "hc", title: "在职人数" },
+                },
+              ],
+              deltas: [{ measure_key: "hc", key_values: { org_name: "研发" }, diff: 5 }],
+            },
+          },
+        ),
+      },
+    ];
+
+  for (const { label, payload, presentation } of cases) {
+    const first = resolvePresentation(payload, presentation);
+    assert.equal(first.verdict.status, "ok", label);
+    assert.equal(first.verdict.mode, "chart", label);
+    if (first.verdict.spec.kind === "series") {
+      for (const layer of first.verdict.spec.layers) {
+        assert.equal(layer.mark, undefined, `${label}: spec should not solidify auto mark`);
+      }
+    }
+    const roundTrip = resolvePresentation(payload, {
+      default_view: "chart",
+      plot: first.verdict.spec,
+    });
+    assert.equal(roundTrip.verdict.status, "ok", `${label} round-trip`);
+    assert.equal(roundTrip.verdict.mode, "chart", `${label} round-trip`);
+    assert.deepEqual(roundTrip.verdict.plot, first.verdict.plot, `${label} plot drift`);
+    assert.deepEqual(roundTrip.verdict.spec, first.verdict.spec, `${label} spec drift`);
+  }
+
+  const dateComparedAuto = resolvePresentation(dateCompared);
+  assert.equal(dateComparedAuto.verdict.status, "ok");
+  assert.equal(dateComparedAuto.verdict.mode, "chart");
+  assert.deepEqual(dateComparedAuto.verdict.plot, {
+    kind: "series",
+    layers: [{ measure: "hc", mark: "bar", axis: 0 }],
+  });
+});
+
+test("resolveChartDefault 唯一视口口径：16 行截断下主指标仅第 16 行可读时默认选次指标，展开全部选主指标", () => {
+  const orgDim = dim("org_name", "组织");
+  const primary = num("primary_m", "主指标", { quantity: "stock" });
+  const secondary = num("secondary_m", "次指标", { quantity: "stock" });
+  const rows = Array.from({ length: 16 }, (_, i) =>
+    row({
+      org_name: `部门${String(i + 1).padStart(2, "0")}`,
+      primary_m: i === 15 ? 42 : { suppressed: true },
+      secondary_m: 100 + i,
+    }),
+  );
+  const payload = makePayload([orgDim, primary, secondary], rows, {
+    primary_measure: "primary_m",
+    view_spec: { sort: [{ column: "org_name", direction: "asc" }] },
+  });
+
+  const truncated = resolveChartDefault(payload);
+  assert.equal(truncated.verdict.status, "ok");
+  assert.equal(truncated.verdict.mode, "chart");
+  assert.deepEqual(truncated.verdict.spec, { kind: "rank", measure: "secondary_m" });
+
+  const expanded = resolveChartDefault(payload, { showAllCategories: true });
+  assert.equal(expanded.verdict.status, "ok");
+  assert.equal(expanded.verdict.mode, "chart");
+  assert.deepEqual(expanded.verdict.spec, { kind: "rank", measure: "primary_m" });
+});
+
+test("chartFormOf 统一所有图型，含 bar+point 等多图元组合均归为 combo", () => {
+  const cases: [Parameters<typeof chartFormOf>[0], ChartForm][] = [
+    [{ kind: "rank", measure: "hc", value: "current" }, "rank"],
+    [{ kind: "rank", measure: "hc", value: "delta" }, "rank"],
+    [{ kind: "matrix", measure: "hc" }, "matrix"],
+    [{ kind: "series", layers: [{ measure: "hc", mark: "bar", axis: 0 }] }, "bar"],
+    [
+      {
+        kind: "series",
+        layers: [
+          { measure: "hires", mark: "bar", axis: 0 },
+          { measure: "exits", mark: "bar", axis: 0 },
+        ],
+      },
+      "bar",
+    ],
+    [{ kind: "series", layers: [{ measure: "hc", mark: "line", axis: 0 }] }, "line"],
+    [
+      {
+        kind: "series",
+        layers: [
+          { measure: "hc", mark: "line", axis: 0 },
+          { measure: "rate", mark: "line", axis: 1 },
+        ],
+      },
+      "line",
+    ],
+    [
+      {
+        kind: "series",
+        layers: [
+          { measure: "hires", mark: "bar", axis: 0 },
+          { measure: "hc", mark: "line", axis: 1 },
+        ],
+      },
+      "combo",
+    ],
+    [
+      {
+        kind: "series",
+        layers: [
+          { measure: "hc", mark: "bar", axis: 0 },
+          { measure: "rate", mark: "point", axis: 1 },
+        ],
+      },
+      "combo",
+    ],
+    [
+      {
+        kind: "series",
+        layers: [
+          { measure: "hc", mark: "line", axis: 0 },
+          { measure: "rate", mark: "point", axis: 1 },
+        ],
+      },
+      "combo",
+    ],
+  ];
+  for (const [plot, expected] of cases) {
+    assert.equal(chartFormOf(plot), expected);
+  }
+});
+
+test("ResultProfile 派生 isPureKpi 与 stageKind 覆盖全部 7 种舞台形态", () => {
+  const orgDim = dim("org", "组织");
+  const levelDim = dim("level", "职级", ["P5", "P6"]);
+  const locDim = dim("loc", "地点");
+  const hc = num("hc", "在职人数", { quantity: "stock" });
+  const rate = num("rate", "离职率", { quantity: "rate", value_unit: "percent" });
+  const note = textMeasure("note", "备注");
+
+  const check = (
+    payload: PresentationPayload,
+    expectedKpi: boolean,
+    expectedStage: ResultStageKind,
+  ) => {
+    const p = analyzeResult(payload);
+    assert.equal(p.isPureKpi, expectedKpi);
+    assert.equal(p.stageKind, expectedStage);
+  };
+
+  check(makePayload([hc], []), false, "empty");
+  check(makePayload([orgDim], [row({ org: "研发" })]), false, "table");
+  check(makePayload([hc], [row({ hc: 100 })]), true, "kpi");
+  check(makePayload([hc, rate], [row({ hc: 100, rate: 0.05 })]), true, "kpi");
+  check(makePayload([orgDim, hc], [row({ org: "研发", hc: 100 })]), true, "kpi");
+  check(
+    makePayload([orgDim, hc], [row({ org: "研发", hc: 100 })], { view_spec: { limit: 1 } }),
+    false,
+    "table",
+  );
+  check(
+    makePayload([orgDim, hc, rate], [row({ org: "研发", hc: 100, rate: 0.05 })]),
+    false,
+    "table",
+  );
+  check(
+    makePayload([orgDim, note], [row({ org: "研发", note: "A" }), row({ org: "产品", note: "B" })]),
+    false,
+    "table",
+  );
+  check(
+    makePayload(
+      [clockCol, hc],
+      [row({ __clock_label: "2026-10", hc: 100 }), row({ __clock_label: "2026-11", hc: 110 })],
+    ),
+    false,
+    "trend",
+  );
+  check(
+    makePayload(
+      [clockCol, orgDim, hc],
+      [
+        row({ __clock_label: "2026-10", org: "研发", hc: 100 }),
+        row({ __clock_label: "2026-11", org: "研发", hc: 110 }),
+      ],
+    ),
+    false,
+    "grouped_trend",
+  );
+  check(
+    makePayload(
+      [clockCol, orgDim, locDim, hc],
+      [
+        row({ __clock_label: "2026-10", org: "研发", loc: "北京", hc: 100 }),
+        row({ __clock_label: "2026-11", org: "研发", loc: "上海", hc: 110 }),
+      ],
+    ),
+    false,
+    "table",
+  );
+  check(
+    makePayload([orgDim, hc], [row({ org: "研发", hc: 100 }), row({ org: "产品", hc: 80 })]),
+    false,
+    "categorical",
+  );
+  check(
+    makePayload(
+      [orgDim, levelDim, hc],
+      [
+        row({ org: "研发", level: "P5", hc: 60 }),
+        row({ org: "研发", level: "P6", hc: 40 }),
+        row({ org: "产品", level: "P5", hc: 30 }),
+        row({ org: "产品", level: "P6", hc: 20 }),
+      ],
+    ),
+    false,
+    "matrix",
+  );
+  check(
+    makePayload(
+      [orgDim, levelDim, locDim, hc],
+      [
+        row({ org: "研发", level: "P5", loc: "北京", hc: 60 }),
+        row({ org: "研发", level: "P6", loc: "上海", hc: 40 }),
+        row({ org: "产品", level: "P5", loc: "上海", hc: 30 }),
+      ],
+    ),
+    false,
+    "table",
+  );
+});
+
+test("measureSelectionIssue 统一校验单指标上限、最多指标数与最多两种量纲", () => {
+  const people = { symbol: "人" };
+  const hires = { quantity: "flow" as const, value_unit: people };
+  const exits = { quantity: "flow" as const, value_unit: people };
+  const hc = { quantity: "stock" as const, value_unit: people };
+  const rate = { quantity: "rate" as const, value_unit: "percent" as const };
+
+  assert.equal(measureSelectionIssue(true, [], hires), undefined);
+  assert.equal(measureSelectionIssue(true, [hires], exits), "当前图表结构一次仅支持绘制 1 项指标");
+  assert.equal(
+    measureSelectionIssue(false, [hires, exits, hires, exits], hc),
+    `最多同图 ${MAX_MULTI_MEASURES} 项指标`,
+  );
+  assert.equal(measureSelectionIssue(false, [hires, hc], rate), "一张图最多两种量纲");
+  assert.equal(measureSelectionIssue(false, [hires, hc], exits), undefined);
+});
+
+test("comparisonRowKey / comparisonDeltaKey 在 deltasByRow 与 buildDeltaLookup 之间行键口径一致", () => {
+  const orgDim = dim("org", "组织");
+  const hc = num("hc", "在职人数", { quantity: "stock" });
+
+  // Single-clock with normal value, null value, suppressed cell, and missing column
+  const singleRowOk = row({ org: "研发", hc: 100 });
+  const singleRowNull = row({ org: null, hc: 20 });
+  const singleRowSupp = row({ org: { suppressed: true }, hc: 10 });
+  const singleRowMissing = row({ hc: 5 });
+
+  assert.equal(
+    comparisonRowKey(["org"], undefined, singleRowOk),
+    comparisonDeltaKey(["org"], undefined, { org: "研发" }),
+  );
+  assert.equal(
+    comparisonRowKey(["org"], undefined, singleRowNull),
+    comparisonDeltaKey(["org"], undefined, { org: null }),
+  );
+  assert.equal(comparisonRowKey(["org"], undefined, singleRowSupp), undefined);
+  assert.equal(comparisonRowKey(["org"], undefined, singleRowMissing), undefined);
+
+  // Multi-clock with clock key
+  const trendRowOk = row({ __clock_label: "2026-11", org: "研发", hc: 100 });
+  const trendRowSuppClock = row({
+    __clock_label: { suppressed: true },
+    org: "研发",
+    hc: 100,
+  });
+  const trendRowNullClock = row({ __clock_label: null, org: "研发", hc: 100 });
+
+  assert.equal(
+    comparisonRowKey(["org"], "__clock_label", trendRowOk),
+    comparisonDeltaKey(["org"], "__clock_label", { org: "研发" }, "2026-11"),
+  );
+  assert.equal(comparisonRowKey(["org"], "__clock_label", trendRowSuppClock), undefined);
+  assert.equal(comparisonRowKey(["org"], "__clock_label", trendRowNullClock), undefined);
+
+  const payload = {
+    columns: [clockCol, orgDim, hc],
+    rows: [trendRowOk, trendRowSuppClock, trendRowNullClock],
+    meta: { clock_points: ["2026-11"] },
+    view_spec: {},
+    comparison: {
+      comparable: true,
+      measure_pairs: [
+        { current: { key: "hc", title: "在职人数" }, reference: { key: "hc", title: "在职人数" } },
+      ],
+      deltas: [
+        {
+          measure_key: "hc",
+          measure_title: "在职人数",
+          key_values: { org: "研发" },
+          clock_label: "2026-11",
+          current_value: 100,
+          reference_value: 90,
+          diff: 10,
+          pct_change: 10 / 90,
+        },
+      ],
+    },
+  } as unknown as CrystalBoxPayload;
+
+  const lookup = buildDeltaLookup(payload, "hc");
+  const byRow = deltasByRow(payload);
+  assert.ok(lookup);
+  for (const r of [trendRowOk, trendRowSuppClock, trendRowNullClock, singleRowMissing]) {
+    assert.equal(lookup(r), byRow(r)?.get("hc")?.diff ?? null);
+  }
+  assert.equal(lookup(trendRowOk), 10);
 });
