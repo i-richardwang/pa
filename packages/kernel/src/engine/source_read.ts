@@ -6,6 +6,7 @@
 import {
   anonymousKey,
   entityKey,
+  explicitPerPeriodGrains,
   implicitSourceGrain,
   isPersonIdentity,
   orgColumns,
@@ -329,18 +330,21 @@ export function readSource(
   const rls = rlsFor(ctx.viewer, source);
   const scan = `${nodeId}:${source.id}`;
   const orgCols = orgColumns(source.org_scope);
-  const units = source.role === "org_aggregate" ? orgCols : [entityKey(source)];
-  const structural = new Set([
-    source.time_column,
-    entityKey(source),
-    anonymousKey(source),
-    ...orgCols,
-  ]);
-  const nonNull = new Set([...structural, ...(source.unique_keys?.flat() ?? [])]);
+  const grain = implicitSourceGrain(source);
+  const units = source.role === "org_aggregate" ? (grain ?? []) : [entityKey(source)];
+  const nonNull = new Set(
+    [
+      source.time_column,
+      entityKey(source),
+      anonymousKey(source),
+      ...(source.role === "org_aggregate" && !grain ? [] : orgCols),
+      ...(source.unique_keys?.flat() ?? []),
+    ].filter((c): c is string => c !== undefined),
+  );
   const cropped = croppedColumns(source, rls);
   const hasUnitGrain =
     (source.role === "entity_state" || source.role === "org_aggregate") &&
-    implicitSourceGrain(source) !== undefined;
+    (grain !== undefined || explicitPerPeriodGrains(source).length > 0);
   const viewer = ctx.viewer;
   const allowedAnalysisCols =
     viewer.sources === "all"
@@ -384,7 +388,7 @@ export function readSource(
       col.stock = !hasUnitGrain
         ? UNSUMMABLE_STOCK
         : spans
-          ? { kind: "per_period", period: scan, unit: scan }
+          ? { kind: "per_period", period: scan, ...(grain && { unit: scan }) }
           : SINGLE_STOCK;
     if (cropped.has(name)) col.scope_tag = "cropped_org";
     columns[name] = col;

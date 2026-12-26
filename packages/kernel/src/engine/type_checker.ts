@@ -116,9 +116,19 @@ function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
   const orgCols = orgColumns(source.org_scope);
   const grain = implicitSourceGrain(source);
   const implicitKeys = grain ? [spans ? [...grain, source.time_column] : grain] : [];
-  const declaredKeys = (source.unique_keys ?? []).filter((uk) =>
-    uk.every((col) => Object.hasOwn(policy.columns, col) && !policy.columns[col]!.pii),
-  );
+  const declaredKeys = (source.unique_keys ?? [])
+    .filter((uk) =>
+      uk.every((col) => Object.hasOwn(policy.columns, col) && !policy.columns[col]!.pii),
+    )
+    .map((uk) =>
+      !spans &&
+      source.role === "org_aggregate" &&
+      source.time_grain !== "wave" &&
+      uk.length > 1 &&
+      uk.includes(source.time_column)
+        ? uk.filter((c) => c !== source.time_column)
+        : uk,
+    );
   const base: RelationBase = {
     columns: read.columns,
     clocked,

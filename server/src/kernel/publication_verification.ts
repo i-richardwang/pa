@@ -252,14 +252,23 @@ export async function verifyUniqueKeys(
 
     for (const key of source.unique_keys ?? []) {
       const sorted = [...new Set(key)].sort();
-      const dedupeKey = `explicit\0${sourceKey}\0${sorted.join("\0")}`;
+      const bucketed =
+        source.role === "org_aggregate" &&
+        source.time_grain !== "wave" &&
+        key.includes(source.time_column);
+      const dedupeKey = `explicit\0${sourceKey}\0${bucketed ? source.time_grain : ""}\0${sorted.join("\0")}`;
       if (checked.has(dedupeKey)) continue;
       checked.add(dedupeKey);
       const scope = `${scopePrefix}数据源 ${source.id} · 唯一键 (${key.join(", ")})`;
       const quoted = key.map((c) => `s.${quoteIdent(c)}`);
       const anyNull = quoted.map((c) => `${c} IS NULL`).join(" OR ");
       const allPresent = quoted.map((c) => `${c} IS NOT NULL`).join(" AND ");
-      const cols = quoted.join(", ");
+      const groupExprs = bucketed
+        ? [
+            ...key.filter((c) => c !== source.time_column).map((c) => `s.${quoteIdent(c)}`),
+            truncatePeriodSql(source.time_grain, `s.${quoteIdent(source.time_column)}`),
+          ].join(", ")
+        : quoted.join(", ");
       const nullCount = await attempt(issues, scope, async () => {
         const reader = await conn.runAndReadAll(
           `SELECT count(*) AS n FROM ${from} WHERE ${anyNull}`,
@@ -277,7 +286,7 @@ export async function verifyUniqueKeys(
       }
       const dupStats = await attempt(issues, scope, async () => {
         const reader = await conn.runAndReadAll(
-          `SELECT count(*) AS dup_groups, max(n) AS max_dup FROM (SELECT count(*) AS n FROM ${from} WHERE ${allPresent} GROUP BY ${cols} HAVING count(*) > 1)`,
+          `SELECT count(*) AS dup_groups, max(n) AS max_dup FROM (SELECT count(*) AS n FROM ${from} WHERE ${allPresent} GROUP BY ${groupExprs} HAVING count(*) > 1)`,
           rows.params,
         );
         const row = reader.getRowObjectsJson()[0];
@@ -287,7 +296,9 @@ export async function verifyUniqueKeys(
         issues.push({
           scope,
           code: "PUBLICATION_INVALID",
-          message: `声明的唯一键（${key.join("、")}）在物理数据中存在 ${dupStats.dupGroups} 组重复行（单组最多 ${dupStats.maxDup} 行）`,
+          message: bucketed
+            ? `数据源按时间粒度（${source.time_grain}）截断后，声明的唯一键（${key.join("、")}）存在 ${dupStats.dupGroups} 组重复行（单组最多 ${dupStats.maxDup} 行）`
+            : `声明的唯一键（${key.join("、")}）在物理数据中存在 ${dupStats.dupGroups} 组重复行（单组最多 ${dupStats.maxDup} 行）`,
           suggestion: "去重物理数据或补齐 catalog.yml 的 unique_keys 使其真正唯一",
         });
       }

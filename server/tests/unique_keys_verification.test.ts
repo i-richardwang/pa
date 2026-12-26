@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { defineCatalog } from "@pa/kernel";
+import { compileHybridUnit, defineCatalog, typeCheck, UnitRegistry } from "@pa/kernel";
 import { validateKernelPackage } from "../src/cli/kernel_package_validator.ts";
 import {
   type PackageIssue,
@@ -304,3 +304,179 @@ test("validateKernelPackage rejects synthetic fixtures violating per-bucket impl
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("multi-dimensional org_aggregate with explicit unique_keys permits nullable orgs, multi-slice rows and enforces per-period stock proof", () =>
+  withMemoryDuck(async (_duck, conn) => {
+    await conn.run(`CREATE TABLE org_cost AS SELECT * FROM (VALUES
+      ('r1', 'OrgA', DATE '2026-09-01', '工资', 100.0),
+      ('r2', 'OrgA', DATE '2026-09-01', '差旅', 20.0),
+      ('r3', NULL::VARCHAR, DATE '2026-09-01', '工资', 5.0)
+    ) t(record_key, org, dt, cat, amount)`);
+    await conn.run(`CREATE TABLE dept_plan AS SELECT * FROM (VALUES
+      ('d1', 'OrgA', '/1/d1/', DATE '2026-09-01', '通用类', 10.0),
+      ('d1', 'OrgA', '/1/d1/', DATE '2026-09-01', '用工类', 4.0),
+      ('d0', NULL::VARCHAR, '/d0/', DATE '2026-09-01', '通用类', 2.0)
+    ) t(dept, org, path, dt, kind, plan_hc)`);
+    await conn.run(`CREATE TABLE dept_plan_dup AS SELECT * FROM (VALUES
+      ('d1', 'OrgA', '/1/d1/', DATE '2026-09-01', '通用类', 10.0),
+      ('d1', 'OrgA', '/1/d1/', DATE '2026-09-30', '通用类', 12.0)
+    ) t(dept, org, path, dt, kind, plan_hc)`);
+
+    const catalog = defineCatalog({
+      sources: {
+        org_cost: {
+          id: "org_cost",
+          title: "组织费用",
+          role: "org_aggregate",
+          table_ref: "org_cost",
+          privacy_tier: "governed_business",
+          time_column: "dt",
+          time_grain: "month",
+          unique_keys: [["record_key"]],
+          org_scope: { org_column: "org", context_label: "组织" },
+          columns: {
+            record_key: { scalar: "string", title: "主键" },
+            dt: { scalar: "date", title: "月份" },
+            org: { scalar: "string", title: "组织" },
+            cat: { scalar: "string", title: "科目" },
+            amount: { scalar: "number", title: "金额", quantity: "flow" },
+          },
+        },
+        dept_plan: {
+          id: "dept_plan",
+          title: "部门编制计划",
+          role: "org_aggregate",
+          table_ref: "dept_plan",
+          privacy_tier: "governed_business",
+          time_column: "dt",
+          time_grain: "month",
+          unique_keys: [["dept", "dt", "kind"]],
+          org_scope: {
+            org_column: "org",
+            dept_id_column: "dept",
+            dept_path_column: "path",
+            context_label: "组织",
+          },
+          columns: {
+            dt: { scalar: "date", title: "月份" },
+            org: { scalar: "string", title: "组织" },
+            dept: { scalar: "string", title: "部门" },
+            path: { scalar: "string", title: "部门路径" },
+            kind: { scalar: "string", title: "员工类型" },
+            plan_hc: { scalar: "number", title: "编制", quantity: "stock" },
+          },
+        },
+      },
+    });
+    const issues: PackageIssue[] = [];
+    await verifyUniqueKeys(conn, catalog, issues);
+    assert.deepEqual(issues, []);
+
+    const dupCatalog = defineCatalog({
+      sources: {
+        dept_plan_dup: {
+          ...catalog.sources.dept_plan!,
+          id: "dept_plan_dup",
+          table_ref: "dept_plan_dup",
+        },
+      },
+    });
+    const dupIssues: PackageIssue[] = [];
+    await verifyUniqueKeys(conn, dupCatalog, dupIssues);
+    assert.equal(dupIssues.length, 1);
+    assert.equal(dupIssues[0]!.code, "PUBLICATION_INVALID");
+    assert.match(dupIssues[0]!.message, /month.*1 组重复行/);
+
+    const manifest = {
+      vintage: "v1",
+      published_at: "2026-10-01T00:00:00Z",
+      watermarks: { org_cost: "2026-09", dept_plan: "2026-09" },
+    };
+    const viewer = {
+      mode: "analysis" as const,
+      viewer_id: "all",
+      org_clauses: [],
+      sources: "all" as const,
+    };
+    const clock = { kind: "point" as const, at: "2026-09" };
+
+    // Single-period stock sum on multi-dim org_aggregate succeeds.
+    const singlePlan = compileHybridUnit({
+      id: "single_plan",
+      steps: [
+        { id: "s", op: "scan", source: "dept_plan", time: "at(clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["org"],
+          measures: { hc: { op: "sum", column: "plan_hc", quantity: "stock" } },
+        },
+      ],
+    });
+    const singleCheck = typeCheck({
+      unit: singlePlan,
+      catalog,
+      registry: new UnitRegistry(),
+      viewer,
+      clock,
+      manifest,
+    });
+    assert.equal(singleCheck.ok, true, JSON.stringify(!singleCheck.ok && singleCheck.diagnostics));
+
+    // Cross-period stock sum without grouping by dt is still rejected.
+    const multiPlan = compileHybridUnit({
+      id: "multi_plan",
+      steps: [
+        { id: "s", op: "scan", source: "dept_plan", time: "during(clock - 1 month, clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["org"],
+          measures: { hc: { op: "sum", column: "plan_hc", quantity: "stock" } },
+        },
+      ],
+    });
+    const multiCheck = typeCheck({
+      unit: multiPlan,
+      catalog,
+      registry: new UnitRegistry(),
+      viewer,
+      clock,
+      manifest,
+    });
+    assert.equal(multiCheck.ok, false);
+    if (!multiCheck.ok) {
+      assert.equal(multiCheck.diagnostics[0]?.code, "ADDITIVITY_VIOLATION");
+    }
+
+    // Partial-key self-join (joining only on dept without kind) degrades stock and is rejected.
+    const partialSelfJoin = compileHybridUnit({
+      id: "partial_self_join",
+      steps: [
+        { id: "l", op: "scan", source: "dept_plan", time: "at(clock)" },
+        { id: "r", op: "scan", source: "dept_plan", time: "at(clock)" },
+        { id: "j", op: "inner_join", left: "l", right: "r", on: ["dept"], right_prefix: "r_" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "j",
+          by: [],
+          measures: { hc: { op: "sum", column: "plan_hc", quantity: "stock" } },
+        },
+      ],
+    });
+    const joinCheck = typeCheck({
+      unit: partialSelfJoin,
+      catalog,
+      registry: new UnitRegistry(),
+      viewer,
+      clock,
+      manifest,
+    });
+    assert.equal(joinCheck.ok, false);
+    if (!joinCheck.ok) {
+      assert.equal(joinCheck.diagnostics[0]?.code, "ADDITIVITY_VIOLATION");
+    }
+  }));
