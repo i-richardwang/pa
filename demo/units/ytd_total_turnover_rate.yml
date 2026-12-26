@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: base
     op: call
@@ -50,6 +48,8 @@ output: clean
 assertions:
   - id: customer_solutions_total_rate_2026_11
     description: 2026 年 1–11 月客户解决方案事业部综合离职率约 16.06%（143 / 890.17）
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

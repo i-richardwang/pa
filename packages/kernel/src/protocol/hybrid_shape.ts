@@ -274,3 +274,21 @@ export const HybridUnitSchema = z.strictObject({
   lineage: z.strictObject({ parent_id: IdentSchema, parent_version: z.string().min(1) }).optional(),
 });
 export type CanonicalHybridUnit = z.infer<typeof HybridUnitSchema>;
+
+export const BasedOnSchema = z.strictObject({
+  unit_id: IdentSchema,
+  version: z.string().min(1).optional(),
+});
+export type BasedOn = z.infer<typeof BasedOnSchema>;
+
+/** Single-source aggregate shorthand that desugars mechanically into a standard Hybrid unit. */
+export const AggregateShorthandSchema = z.strictObject({
+  title: z.string().trim().min(1),
+  source: IdentSchema,
+  time: z.string().trim().min(1),
+  where: z.string().trim().min(1).optional(),
+  measures: measures.refine((m) => Object.keys(m).length > 0, "measures 至少需要声明 1 个度量"),
+  based_on: BasedOnSchema.optional(),
+  primary_measure: IdentSchema.optional(),
+});
+export type AggregateShorthand = z.infer<typeof AggregateShorthandSchema>;

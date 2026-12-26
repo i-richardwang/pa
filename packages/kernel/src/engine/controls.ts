@@ -5,7 +5,7 @@ import type {
   CardSourceColumn,
   CrystalDimensionOption,
 } from "../protocol/card.ts";
-import { sameValueUnit } from "../protocol/schema_primitives.ts";
+import { isCategorical, metricParameters, sameValueUnit } from "../protocol/schema_primitives.ts";
 import { own, type OutputColumn } from "../protocol/types.ts";
 import type { DimensionHierarchySpec } from "./catalog.ts";
 import type { CheckedGraph, DefinedGraph } from "./check_context.ts";
@@ -21,8 +21,8 @@ type Graph = CheckedGraph | DefinedGraph;
  * stops carrying new columns, without affecting predicates on the rows it consumed.
  */
 function groupKeys(graph: Graph, keys: ReadonlySet<string>) {
-  const params = graph.param_defs.filter((p) => p.type === "dimensions");
-  if (params.length !== 1) return new Set<string>();
+  const { grouping } = metricParameters(graph.param_defs);
+  if (!grouping) return new Set<string>();
   const eligible = new Set(
     [...keys].filter((k) => !graph.fixed_dimensions.has(k) && !graph.required_dimensions.has(k)),
   );
@@ -37,7 +37,7 @@ function groupKeys(graph: Graph, keys: ReadonlySet<string>) {
     const carries = new Set<string>();
     outputs.set(id, carries);
     for (const key of eligible) {
-      const takes = (name?: string) => name === params[0]!.name && !origin?.callee.fixed?.has(key);
+      const takes = (name?: string) => name === grouping.name && !origin?.callee.fixed?.has(key);
       const column = own(type.columns, key);
       let added = false;
       switch (linked.op) {
@@ -179,8 +179,7 @@ function analysisFields(
     }
     const [col] = input;
     if (!col) return;
-    const categorical = col.scalar === "string" || col.scalar === "boolean";
-    if (categorical && input.some((c) => c.groupable === false)) return;
+    const categorical = isCategorical(col.scalar);
     const output = columns.find((c) => c.key === key);
     if (output && output.role !== "dimension") return;
     const compatible = (c: CardSourceColumn | OutputColumn) =>
@@ -194,11 +193,11 @@ function analysisFields(
       key,
       title: output?.title ?? col.title,
       scalar: col.scalar,
-      groupable: categorical && commonOrder,
+      groupable: input.every((c) => c.groupable !== false) && commonOrder,
       ...(col.value_unit && { value_unit: col.value_unit }),
       ...(col.ordered_values && commonOrder && { ordered_values: col.ordered_values }),
     };
-    return { option, order: col.display_order ?? 100, sourceIds };
+    return { option, categorical, order: col.display_order ?? 100, sourceIds };
   }
   return { active, field };
 }
@@ -269,6 +268,7 @@ export function analysisControls(
     .sort(
       (a, b) =>
         Number(b.option.groupable) - Number(a.option.groupable) ||
+        Number(b.categorical) - Number(a.categorical) ||
         a.order - b.order ||
         a.option.title.localeCompare(b.option.title, "zh-CN"),
     )

@@ -59,6 +59,8 @@ export function visibleSources(
       scalar: c.scalar,
       ...(c.hidden !== undefined && { hidden: c.hidden }),
       groupable: c.groupable,
+      filterable: c.filterable,
+      enumerable: c.enumerable,
       ...(c.display_order !== undefined && { display_order: c.display_order }),
       ...(c.description !== undefined && { description: c.description }),
       ...(c.quantity !== undefined && { quantity: c.quantity }),

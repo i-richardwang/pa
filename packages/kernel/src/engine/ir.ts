@@ -1197,6 +1197,8 @@ export function instantiateCall(
               '例如传入 ["dimension_key"]、[] 或 "param(group_by)"',
             ),
           );
+      } else if (def.default === undefined) {
+        dimLiterals.set(def.name, []);
       } else if (validDimensions(def.default)) {
         dimLiterals.set(def.name, def.default);
       }

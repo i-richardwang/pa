@@ -4,8 +4,8 @@ import {
   type CrystalDimensionOption,
   dotted,
   formatExactValue,
+  isLocalUnitId,
   isPercent,
-  isSyntheticMetricId,
   isSyntheticViewId,
   type MeasureDef,
   type ParamDef,
@@ -40,6 +40,7 @@ export interface CheckDraft {
 
 /** What a draft is checked against: the metric's parameters and the columns it can be grouped by. */
 export interface CheckFrame {
+  groupParam?: string;
   params: readonly ParamDef[];
   measures: readonly Pick<MeasureDef, "key" | "title" | "quantity" | "value_unit">[];
   dimensions: readonly Pick<CrystalDimensionOption, "key" | "title" | "scalar">[];
@@ -154,12 +155,8 @@ export function readCheck(
   const at = ClockPointSchema.safeParse(clock.trim());
   if (!at.success) return { ok: false, hint: "时点格式示例：2026-11、2026-Q4、2026" };
   const bound: Record<string, unknown> = {};
-  const [grouping, ...others] = frame.params.filter(({ type }) => type === "dimensions");
-  for (const { name } of others) bound[name] = [];
-  // The kernel removes intrinsic keys at each call boundary and keeps required grouping arguments.
-  if (grouping) bound[grouping.name] = row.map((group) => group.column);
+  if (frame.groupParam) bound[frame.groupParam] = row.map((group) => group.column);
   for (const def of frame.params) {
-    if (def.type === "dimensions") continue;
     const parsed = parseParamText(def, params[def.name] ?? "");
     if (!parsed.ok) return parsed;
     bound[def.name] = parsed.value;
@@ -261,13 +258,13 @@ const UNIT_ID = /^[a-z][a-z0-9_]*$/;
 const GENERATED_ID = /^m_[0-9a-f]{8}$/;
 
 export const isUnitId = (id: string): boolean =>
-  UNIT_ID.test(id) && !isSyntheticViewId(id) && !isSyntheticMetricId(id);
+  UNIT_ID.test(id) && !isSyntheticViewId(id) && !isLocalUnitId(id);
 
 /** An official identifier for a metric: its own name, or what it is about when it has none. */
 export function suggestUnitId(
   id: string,
   { derived_from, recipe }: Pick<MetricInspection, "derived_from" | "recipe">,
 ): string {
-  if (!GENERATED_ID.test(id) && !isSyntheticMetricId(id)) return `${id}_official`;
+  if (!GENERATED_ID.test(id) && !isLocalUnitId(id)) return `${id}_official`;
   return `${derived_from?.id ?? recipe.primary_measure ?? "metric"}_custom`;
 }

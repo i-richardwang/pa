@@ -33,8 +33,8 @@ export interface RequestContext {
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
   sourceView?: { id: string; view: ComposedView };
-  /** The recipe nobody named that `registry` also resolves. */
-  recipe?: AnalysisUnit;
+  /** Run-local metric definitions that `registry` also resolves, keyed by `unit.id`. */
+  localUnits: ReadonlyMap<string, AnalysisUnit>;
   /** Names always come from the live publication, including for a historical run. */
   orgDirectory: () => KernelOrgDirectoryView;
   /** Resolves department labels (including archived units) from the live publication. */
@@ -46,15 +46,45 @@ export interface RequestContext {
   policy: GovernancePolicy;
   /** Package units `registry` starts from. */
   units: readonly AnalysisUnit[];
+  /** Certified units plus only the caller's own personal units (never foreign shared private units). */
+  ownRegistry: UnitRegistry;
   registry: UnitRegistry;
   quarantined: QuarantinedUnit[];
   /** The caller's personal metric ids whose every version is archived: replay-only, never new use. */
   archivedPersonal: ReadonlySet<string>;
 }
 
-/** The recipe nobody named that `view` reads, if any: only the run itself holds its logic. */
-export const recipeOf = ({ recipe }: RequestContext, view: ViewSpec): AnalysisUnit | undefined =>
-  recipe && view.metrics.some((m) => m.unit_id === recipe.id) ? recipe : undefined;
+/** Reachable run-local definitions referenced by `view`, sorted by id for deterministic keys and storage. */
+export function localUnitsOf(ctx: RequestContext, view: ViewSpec): AnalysisUnit[] {
+  if (!ctx.localUnits.size) return [];
+  const seen = new Map<string, AnalysisUnit>();
+  const pending = view.metrics.map((m) => m.unit_id);
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (seen.has(id)) continue;
+    const unit = ctx.localUnits.get(id);
+    if (!unit) continue;
+    seen.set(id, unit);
+    for (const node of unit.nodes) {
+      if (node.op === "call") pending.push(node.unit_id);
+    }
+  }
+  return [...seen.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** Returns a derived context with additional run-local definitions overlaid onto `registry`. */
+export function withLocalUnits(
+  ctx: RequestContext,
+  added: readonly AnalysisUnit[],
+): RequestContext {
+  if (!added.length) return ctx;
+  const localUnits = new Map(ctx.localUnits);
+  for (const unit of added) localUnits.set(unit.id, unit);
+  return {
+    ...ctx,
+    localUnits,
+    registry: ctx.registry.overlay(added),
+  };
+}
 
 // Regression checks can change independently of the archived definition they exercise.
 function definition({ assertions: _tests, invariants: _checks, ...unit }: AnalysisUnit) {
@@ -118,6 +148,11 @@ export class RequestContexts {
     return this.publications.liveTarget();
   }
 
+  /** The immutable directory a pinned vintage resolves to right now, for synchronous transaction guards. */
+  vintageTarget(vintage: string): string | null {
+    return this.publications.vintageTarget(vintage);
+  }
+
   /**
    * The caller on `vintage` under the meet of its governance and `current`. When `fallbackToCurrent`
    * is set, a purged historical publication falls back to `current` instead of throwing CONFLICT.
@@ -145,9 +180,9 @@ export class RequestContexts {
   /**
    * The caller on `pkg` while `current` is live. A historical publication is read under the meet of
    * its own governance and the live one, so a replay obeys both and never resurrects revoked
-   * access, and never offers drilldown. `artifact` adds the units a shared view brings along and
-   * admits the archived metrics it already shows; `recipe` adds the one an ad-hoc run computes;
-   * `latestLogic` resolves units as `current` does.
+   * access, and never offers drilldown. `artifact` adds the units a shared view brings along
+   * (including its own `local_units`) and admits the archived metrics it already shows;
+   * `localUnits` adds run-local definitions; `latestLogic` resolves units as `current` does.
    */
   on(
     principal: Principal,
@@ -155,9 +190,13 @@ export class RequestContexts {
     current: KernelPackage,
     {
       artifact,
-      recipe,
+      localUnits: extraLocalUnits,
       latestLogic = false,
-    }: { artifact?: KernelArtifactRecord; recipe?: AnalysisUnit; latestLogic?: boolean } = {},
+    }: {
+      artifact?: KernelArtifactRecord;
+      localUnits?: readonly AnalysisUnit[];
+      latestLogic?: boolean;
+    } = {},
   ): RequestContext {
     const historical = pkg !== current;
     const policy = historical ? policyMeet(pkg.policy, current.policy) : pkg.policy;
@@ -168,6 +207,9 @@ export class RequestContexts {
     const resolvable = artifact
       ? this.units.resolverForArtifact(principal, artifact, units)
       : registry;
+    const localMap = new Map<string, AnalysisUnit>();
+    for (const unit of artifact?.local_units ?? []) localMap.set(unit.id, unit);
+    for (const unit of extraLocalUnits ?? []) localMap.set(unit.id, unit);
     const shown = new Set(artifact?.view_spec.metrics.map((m) => m.unit_id));
     let directory: KernelOrgDirectoryView | undefined;
     return {
@@ -182,8 +224,9 @@ export class RequestContexts {
       historical,
       policy,
       units,
-      registry: recipe ? resolvable.overlay(recipe) : resolvable,
-      ...(recipe && { recipe }),
+      ownRegistry: registry,
+      registry: localMap.size ? resolvable.overlay([...localMap.values()]) : resolvable,
+      localUnits: localMap,
       quarantined,
       archivedPersonal: shown.size
         ? new Set([...archivedPersonal].filter((id) => !shown.has(id)))

@@ -110,8 +110,6 @@ export type WriteChange = ChangeBase &
         source_title: string;
         description?: string;
         visibility: BoardVisibility;
-        /** The recipe behind the card becomes one of the author's metrics too. */
-        promotes_recipe?: true;
         /** Left out where the result decides how the view opens. */
         opens?: ViewOpening;
       } & ViewFollows)

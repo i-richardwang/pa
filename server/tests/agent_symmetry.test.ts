@@ -987,7 +987,13 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // Before 0015 a run kept the whole card, and a comparison was written into the run it belonged
       // to, under the run's own id.
       const asCard = (run: Stored, payload: typeof card): Stored => {
-        const { content_key: _, format_version: __, recipe_json: ___, ...kept } = run;
+        const {
+          content_key: _,
+          format_version: __,
+          recipe_json: ___,
+          local_units_json: _____,
+          ...kept
+        } = run;
         const { values_json: ____, ...rest } = kept;
         const { trust_badge } = payload;
         return { ...rest, mode: "compose", trust_badge, payload_json: JSON.stringify(payload) };

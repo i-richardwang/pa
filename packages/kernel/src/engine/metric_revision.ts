@@ -20,7 +20,7 @@ interface MetricRevisionInput
   output?: string;
   params?: unknown;
 }
-interface RevisionEnvironment
+export interface RevisionEnvironment
   extends Pick<DefinitionInput, "catalog" | "policy" | "viewer" | "registry" | "manifest"> {
   prev?: AnalysisUnit;
   parent?: AnalysisUnit;

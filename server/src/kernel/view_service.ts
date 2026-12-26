@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
@@ -7,6 +7,7 @@ import {
   type ClockSpec,
   type ComposedView,
   executeUnit,
+  isLocalUnitId,
   KernelError,
   narrowViewOrg,
   normalizePresentation,
@@ -49,12 +50,13 @@ import { projectCard } from "./card_projection.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
+import { localUnit } from "./metric_definition.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import { frozenClock, prepareQueryView, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
-import type { RequestContext, RequestContexts } from "./request_context.ts";
+import { localUnitsOf, type RequestContext, type RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import { FIRST_VERSION, type UnitRepository } from "./unit_repository.ts";
+import type { UnitRepository } from "./unit_repository.ts";
 import { executionDigest, metricPins, prepareView, viewDrift, visibleView } from "./views.ts";
 import {
   commitWrite,
@@ -339,9 +341,11 @@ export class ViewService {
   }
 
   /**
-   * Stores `draft` as a view of the caller's own, over metrics of their own. A recipe nobody named
-   * becomes a new personal metric. A card of another owner's shared view reads that owner's private
-   * metrics; the view takes its own copy of each, so it never depends on them.
+   * Stores `draft` as a view of the caller's own, keeping reachable run-local definitions embedded on
+   * the view without registering them in `kernel_unit`. When saving from another owner's shared
+   * view, any private metrics referenced directly or called inside local definitions are copied
+   * into the caller's personal space so the saved view never depends on another owner's private
+   * metrics.
    */
   insertDraft(
     principal: Principal,
@@ -349,13 +353,50 @@ export class ViewService {
     { view_spec, logic_pin, ...draft }: ViewDraft,
     { title, description }: Wording,
   ): KernelArtifactRecord {
-    const own = run.recipe
-      ? this.recipeNamer(principal, ctx, run.recipe)
-      : run.governance.artifact_id
-        ? this.unitCopier(principal, ctx)
-        : undefined;
+    const reachableLocals = localUnitsOf(ctx, view_spec);
+    if (!run.governance.artifact_id) {
+      return this.store.insertArtifact({
+        ...draft,
+        id: randomUUID(),
+        owner_id: principal.userId,
+        title,
+        ...(description && { description }),
+        view_spec: {
+          ...view_spec,
+          title,
+          description,
+        },
+        ...(reachableLocals.length && { local_units: reachableLocals }),
+        logic_pin,
+      });
+    }
+    const copyUnit = this.unitCopier(principal, ctx);
+    const localIdMap = new Map<string, AnalysisUnit>();
+    const copiedLocals: AnalysisUnit[] = [];
+    for (const unit of reachableLocals) {
+      let changed = false;
+      const nodes = unit.nodes.map((node) => {
+        if (node.op !== "call") return node;
+        const copied = copyUnit(node);
+        if (copied.unit_id === node.unit_id && copied.version === node.version) return node;
+        changed = true;
+        return {
+          ...node,
+          unit_id: copied.unit_id,
+          ...(copied.version !== undefined && { version: copied.version }),
+        };
+      });
+      const rewritten = changed ? localUnit({ ...unit, nodes }) : unit;
+      localIdMap.set(unit.id, rewritten);
+      copiedLocals.push(rewritten);
+    }
+    copiedLocals.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const owned = <R extends UnitRef>(refs: R[]) =>
-      own ? refs.map((ref) => ({ ...ref, ...own(ref) })) : refs;
+      refs.map((ref) => {
+        const local = localIdMap.get(ref.unit_id);
+        if (local) return { ...ref, unit_id: local.id, version: local.version };
+        return { ...ref, ...copyUnit(ref) };
+      });
     return this.store.insertArtifact({
       ...draft,
       id: randomUUID(),
@@ -368,6 +409,7 @@ export class ViewService {
         description,
         metrics: owned(view_spec.metrics),
       },
+      ...(copiedLocals.length && { local_units: copiedLocals }),
       logic_pin: { ...logic_pin, metrics: owned(logic_pin.metrics) },
     });
   }
@@ -404,27 +446,26 @@ export class ViewService {
       card.payload,
       logic ? card.payload.view_spec : artifact.view_spec,
     );
-    this.store.updateArtifactPins(principal.userId, { id: artifact.id, view_spec, ...pins });
+    const local_units = logic ? localUnitsOf(card.ctx, view_spec) : artifact.local_units;
+    this.store.updateArtifactPins(principal.userId, {
+      id: artifact.id,
+      view_spec,
+      ...(local_units?.length && { local_units }),
+      ...pins,
+    });
     return artifact.id;
   }
 
-  /** Registers `recipe` as the first version of a new personal metric, which its references take. */
-  private recipeNamer(principal: Principal, ctx: RequestContext, recipe: AnalysisUnit) {
-    const [id, version] = [this.units.newPersonalId(ctx.units), FIRST_VERSION];
-    this.units.registerUnit(principal.userId, { ...recipe, id, version }, ctx.units);
-    return (ref: UnitRef): UnitRef => (ref.unit_id === recipe.id ? { unit_id: id, version } : ref);
-  }
-
   /**
-   * Copies uncertified units into the caller's personal space together with every uncertified unit
-   * they call, each once however many callers share it. A copy keeps its version, which pinned
-   * logic digests cover.
+   * Copies another owner's uncertified units into the caller's personal space together with every
+   * foreign uncertified unit they call, each once however many callers share it. Certified units
+   * and units already owned by the caller are kept in place without duplicating.
    */
   private unitCopier(principal: Principal, ctx: RequestContext) {
     const copies = new Map<AnalysisUnit, UnitRef>();
     const own = (ref: UnitRef): UnitRef => {
       const unit = resolveForCopy(ctx.registry, ref);
-      if (unit.status === "certified") return ref;
+      if (unit.status === "certified" || ctx.ownRegistry.resolve(unit.id, unit.version)) return ref;
       let copy = copies.get(unit);
       if (!copy) {
         const nodes = unit.nodes.map((node) => {
@@ -432,7 +473,11 @@ export class ViewService {
           const { unit_id, version } = own(node);
           return { ...node, unit_id, ...(version !== undefined && { version }) };
         });
-        const id = `${unit.id.slice(0, 40)}_${randomBytes(4).toString("hex")}`;
+        const prefix = unit.id.slice(0, 40);
+        const id = this.units.newPersonalId(
+          ctx.units,
+          isLocalUnitId(prefix) || prefix === "local" ? undefined : prefix,
+        );
         this.units.registerUnit(
           principal.userId,
           { ...unit, id, space: "personal", nodes },
@@ -446,12 +491,26 @@ export class ViewService {
     return own;
   }
 
+  private artifactContext(
+    principal: Principal,
+    a: KernelArtifactRecord,
+    ctx: RequestContext,
+  ): RequestContext {
+    const localUnits = new Map(ctx.localUnits);
+    for (const unit of a.local_units ?? []) localUnits.set(unit.id, unit);
+    return {
+      ...ctx,
+      localUnits,
+      registry: this.units.resolverForArtifact(principal, a, ctx.units),
+    };
+  }
+
   private readableArtifact(
     principal: Principal,
     a: KernelArtifactRecord,
     ctx: RequestContext,
   ): ArtifactView | undefined {
-    const own = { ...ctx, registry: this.units.resolverForArtifact(principal, a, ctx.units) };
+    const own = this.artifactContext(principal, a, ctx);
     return visibleView(own, a.view_spec) ? this.artifactView(principal, a, own) : undefined;
   }
 
@@ -542,7 +601,6 @@ export class ViewService {
             source_title: run.view_spec.title,
             ...(description && { description }),
             visibility: draft.visibility,
-            ...(run.recipe && { promotes_recipe: true }),
             ...followsOf(draft, run.unit.status),
             ...openingOf(draft, card, targetPayload),
           }),
@@ -591,7 +649,7 @@ export class ViewService {
         : undefined;
       return this.contexts.on(principal, pkg, liveCtx.pkg, {
         ...(origin && { artifact: origin }),
-        ...(card.run.recipe && { recipe: card.run.recipe }),
+        ...(card.run.local_units?.length && { localUnits: card.run.local_units }),
         latestLogic,
       });
     };
@@ -845,10 +903,13 @@ export class ViewService {
   ): Audited<ArtifactView> {
     const { live } = card;
     const artifact = this.insertDraft(principal, card, draft, wording);
-    const registry = this.units.resolverFor(principal, live.units);
     const { unit_id, unit_version } = pinnedLogic(artifact.logic_pin.metrics, artifact.view_spec);
     return {
-      value: this.artifactView(principal, artifact, { ...live, registry }),
+      value: this.artifactView(
+        principal,
+        artifact,
+        this.artifactContext(principal, artifact, live),
+      ),
       audit: { target_id: artifact.id, unit_id, unit_version },
     };
   }
@@ -932,7 +993,8 @@ export class ViewService {
                 "此视图正用于共享看板，不能改为仅自己可见；请先在对应看板中移除",
               );
           }
-          return this.artifactView(p, this.store.changeArtifact(p, id, patch), ctx);
+          const updated = this.store.changeArtifact(p, id, patch);
+          return this.artifactView(p, updated, this.artifactContext(p, updated, ctx));
         }),
       };
     });
@@ -1022,7 +1084,14 @@ export class ViewService {
           }),
           store: ({ target_id }) => {
             const archived = this.store.archiveArtifact(principal, target_id);
-            return { value: () => this.artifactView(principal, archived, ctx) };
+            return {
+              value: () =>
+                this.artifactView(
+                  principal,
+                  archived,
+                  this.artifactContext(principal, archived, ctx),
+                ),
+            };
           },
         });
       },
@@ -1044,7 +1113,17 @@ export class ViewService {
     const saved = this.store.findArtifact(principal, id);
     if (!saved || saved.archived_at) return;
     try {
-      return composeArtifact(ctx, saved);
+      const wordingCtx = saved.local_units?.length
+        ? {
+            ...ctx,
+            localUnits: new Map([
+              ...ctx.localUnits,
+              ...saved.local_units.map((u) => [u.id, u] as const),
+            ]),
+            registry: ctx.registry.overlay(saved.local_units),
+          }
+        : ctx;
+      return composeArtifact(wordingCtx, saved);
     } catch (error) {
       if (
         error instanceof KernelError ||

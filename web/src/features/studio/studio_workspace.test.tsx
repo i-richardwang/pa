@@ -36,18 +36,19 @@ function Studio({ initial, visited }: { initial: StudioSearch; visited: string[]
     <modules.ShellChrome>
       <modules.StudioPage
         onNavigate={(href) => visited.push(href)}
-        onSearchChange={setSearch}
+        onSearchChange={(update) => setSearch(update)}
         search={search}
       />
     </modules.ShellChrome>
   );
 }
 
-async function openStudio(initial: StudioSearch, enabled = true) {
+async function openStudio(initial: StudioSearch, enabled = true, strict = false) {
   harness.server.answers.getStudioContextFn = () => ({ agent_enabled: enabled });
   harness.server.answers.getCardFn ??= ({ run_id }: { run_id: string }) => cardOf(run_id);
   const visited: string[] = [];
-  const page = await harness.mount(<Studio initial={initial} visited={visited} />, enabled);
+  const studio = <Studio initial={initial} visited={visited} />;
+  const page = await harness.mount(strict ? <StrictMode>{studio}</StrictMode> : studio, enabled);
   const focus = () =>
     page.view.queryByRole("region", { name: "AI 对话" })
       ? "brief"
@@ -191,6 +192,7 @@ test("地址里的卡片或对话已不存在时说明原因并给出去处，�
 test("存为视图带上当时选定的展示方式；没选过则由结果决定", async () => {
   harness.server.answers.saveArtifactFn = () => ({ title: "视图" });
   const { press, view } = await openStudio({ run: "run_a" }, false);
+  const reads = harness.called("listPersonalMetricsFn").length;
   const save = async () => {
     await press("存为视图");
     const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
@@ -200,6 +202,7 @@ test("存为视图带上当时选定的展示方式；没选过则由结果决�
     return (harness.called("saveArtifactFn").at(-1) as { presentation?: object }).presentation;
   };
   expect(await save()).toBeUndefined();
+  expect(harness.called("listPersonalMetricsFn")).toHaveLength(reads + 1);
   await press("图表");
   expect(await save()).toEqual({
     default_view: "chart",
@@ -863,6 +866,7 @@ test("S1 (P1-3) · 非连续双月折线图添加到动态看板显示单侧选�
   harness.server.answers.pinRunFn = () => ({ id: "b_dash", title: "经营动态看板" });
 
   const { press, view } = await openStudio({ run: "run_two_months" }, false);
+  const reads = harness.called("listPersonalMetricsFn").length;
   await press("添加到看板");
   const dialog = harness.rtl.within(view.getByRole("dialog", { name: "添加到看板" }));
   // 默认动态看板将非连续双月转为 latest（单时点），必须呈现「指标卡 / 表格」选项而非直接继承折线
@@ -885,6 +889,7 @@ test("S1 (P1-3) · 非连续双月折线图添加到动态看板显示单侧选�
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dialog.getByRole("button", { name: "添加" }));
   });
+  expect(harness.called("listPersonalMetricsFn")).toHaveLength(reads + 1);
   expect(harness.called("pinRunFn").at(-1)).toMatchObject({
     artifact: {
       run_id: "run_two_months",
@@ -1341,4 +1346,229 @@ test("终局收敛 · 弹窗冲突归属 strategyKey：改名称不抹除已选�
   expect(lastPin.artifact.clock_mode).toBe("fixed");
   expect(lastPin.artifact.presentation).toBeUndefined();
   expect(view.queryByRole("dialog", { name: "添加到看板" })).toBeNull();
+});
+
+function localMetricCards(hasDefault = false) {
+  const localCard = cardOf("run_local", {
+    title: "研发部定制人数（按组织）",
+    trust_badge: "draft",
+  });
+  localCard.view_spec = {
+    ...localCard.view_spec,
+    space: "personal",
+    metrics: [
+      { unit_id: "local_deadbeef", version: "local", local: true, params: { level: "P5" } },
+    ],
+    group_by: ["org"],
+    org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
+    sort: [{ column: "headcount", direction: "desc" }],
+    limit: 5,
+  };
+  localCard.reading = {
+    ...localCard.reading,
+    uses: {
+      headcount: {
+        key: "headcount",
+        unit_id: "local_deadbeef",
+        version: "local",
+        local: true,
+        title: "研发部定制人数",
+        status: "draft",
+        measure_key: "headcount",
+        measure_title: "人数",
+        by: [],
+        bound_args: {
+          level: {
+            title: "职级",
+            type: "string",
+            value: "P5",
+            ...(hasDefault && { has_default: true }),
+          },
+        },
+        site: { step: "headcount" },
+        reading: countOf("人数", "员工月末快照"),
+      },
+    },
+  };
+  const savedCard = cardOf("run_saved_personal", {
+    title: "核心在职人数",
+    trust_badge: "draft",
+  });
+  savedCard.view_spec = {
+    ...localCard.view_spec,
+    space: "personal",
+    metrics: [{ unit_id: "m_1234abcd", version: "1", params: { level: "P5" } }],
+  };
+  savedCard.reading = {
+    ...savedCard.reading,
+    uses: {
+      headcount: {
+        ...localCard.reading.uses.headcount!,
+        unit_id: "m_1234abcd",
+        version: "1",
+        local: undefined,
+        title: "核心在职人数",
+      },
+    },
+  };
+
+  harness.server.answers.getOrgDirectoryFn = () => ({ organizations: ["Org A"], departments: [] });
+  harness.server.answers.getSessionFn = () => ({ principal: { role: "admin" } });
+  harness.server.answers.getCardFn = ({ run_id }: { run_id: string }) =>
+    run_id === "run_local" ? localCard : cardOf(run_id);
+  harness.server.answers.runQueryFn = () => savedCard;
+  harness.server.answers.listCertifiedUnitsFn = () => [
+    { id: "active_headcount", title: "在职人数", domain: "人员规模" },
+  ];
+
+  const saved = { metric_id: "m_1234abcd", version: "1", title: savedCard.title };
+  harness.server.answers.defineMetricFn = () => saved;
+  return { localCard, savedCard, saved };
+}
+
+async function openMetricForm({ press, choose, view }: Awaited<ReturnType<typeof openStudio>>) {
+  await press("更多操作");
+  await choose("存为个人指标");
+  return harness.rtl.within(view.getByRole("dialog", { name: "存为个人指标" }));
+}
+
+test("StrictMode 下提取带必填实参的局部指标，定义失败可重试，保留分组、时点、组织与排名并按运行跳转", async () => {
+  localMetricCards();
+  let defineCalls = 0;
+  harness.server.answers.defineMetricFn = (input: {
+    from_run?: { run_id: string };
+    title?: string;
+    domain?: string;
+    description?: string;
+  }) => {
+    defineCalls += 1;
+    if (defineCalls === 1) {
+      throw new AppClientError({ code: "KERNEL_DIAGNOSTICS", message: "定义校验失败，请重试" });
+    }
+    return {
+      metric_id: "m_1234abcd",
+      version: "1",
+      status: "draft",
+      title: input.title ?? "核心在职人数",
+      domain: input.domain,
+    };
+  };
+
+  const { press, view } = await openStudio({ run: "run_local" }, false, true);
+  await press("更多操作");
+  expect(view.queryByRole("menuitem", { name: "发布为官方指标" })).toBeNull();
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(view.getByRole("menuitem", { name: "存为个人指标" }));
+  });
+
+  const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为个人指标" }));
+  const titleInput = dialog.getByLabelText("名称") as HTMLInputElement;
+  expect(titleInput.value).toBe("研发部定制人数");
+
+  // 切页立即关闭弹窗，返回原卡片不会自动弹回
+  await follow({ run: "run_other" });
+  expect(view.queryByRole("dialog", { name: "存为个人指标" })).toBeNull();
+  await follow({ run: "run_local" });
+  expect(view.queryByRole("dialog", { name: "存为个人指标" })).toBeNull();
+
+  // 重新打开、填写名称/业务域/说明并验证失败提示与重试闭环
+  await press("更多操作");
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(view.getByRole("menuitem", { name: "存为个人指标" }));
+  });
+  const reopened = harness.rtl.within(view.getByRole("dialog", { name: "存为个人指标" }));
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.change(reopened.getByLabelText("名称"), {
+      target: { value: "核心在职人数" },
+    });
+    harness.rtl.fireEvent.click(reopened.getByRole("button", { name: "人员规模" }));
+    harness.rtl.fireEvent.change(reopened.getByLabelText("说明（可选）"), {
+      target: { value: "研发口径留存" },
+    });
+    harness.rtl.fireEvent.click(reopened.getByRole("button", { name: "存为个人指标" }));
+  });
+  expect(reopened.getByRole("alert").textContent).toBe("定义校验失败，请重试");
+
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(reopened.getByRole("button", { name: "存为个人指标" }));
+  });
+  expect(harness.called("defineMetricFn").at(-1)).toEqual({
+    from_run: { run_id: "run_local" },
+    title: "核心在职人数",
+    domain: "人员规模",
+    description: "研发口径留存",
+  });
+  expect(view.queryByRole("dialog", { name: "存为个人指标" })).toBeNull();
+  expect(address).toEqual({ run: "run_saved_personal" });
+  expect(harness.called("runQueryFn")).toEqual([
+    {
+      metrics: [{ unit_id: "m_1234abcd", version: "1", params: { level: "P5" } }],
+      group_by: ["org"],
+      clock: { kind: "point", at: "2026-11" },
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
+      sort: [{ column: "headcount", direction: "desc" }],
+      limit: 5,
+    },
+  ]);
+  await press("后退");
+  expect(address).toEqual({ run: "run_local" });
+  await press("前进");
+  expect(address).toEqual({ run: "run_saved_personal" });
+  expect(harness.called("runQueryFn")).toHaveLength(1);
+
+  // 跳转到具名个人指标后，管理员立即看到「发布为官方指标」且不再显示「存为个人指标」
+  await press("更多操作");
+  expect(view.queryByRole("menuitem", { name: "存为个人指标" })).toBeNull();
+  expect(view.getByRole("menuitem", { name: "发布为官方指标" })).toBeTruthy();
+});
+
+test("提取保留覆盖默认值的实参，剔除目录外组织，首次打开失败只重试查询", async () => {
+  const { localCard, savedCard } = localMetricCards(true);
+  localCard.view_spec.space = "shared";
+  harness.server.answers.getOrgDirectoryFn = () => ({ organizations: ["Org B"], departments: [] });
+  harness.server.answers.runQueryFn = () => {
+    throw new AppClientError({ code: "KERNEL_DIAGNOSTICS", message: "查询失败，请重试" });
+  };
+  const page = await openStudio({ run: "run_local" }, false, true);
+  const dialog = await openMetricForm(page);
+  await page.press("存为个人指标");
+  expect(dialog.getByRole("alert").textContent).toContain("查询失败");
+  expect(address).toEqual({ run: "run_local" });
+  harness.server.answers.runQueryFn = () => savedCard;
+  await page.press("重新打开");
+  expect(harness.called("defineMetricFn")).toEqual([
+    { from_run: { run_id: "run_local" }, title: "研发部定制人数" },
+  ]);
+  expect(harness.called("runQueryFn")).toHaveLength(2);
+  for (const query of harness.called("runQueryFn")) {
+    expect(query).toMatchObject({ metrics: [{ unit_id: "m_1234abcd", params: { level: "P5" } }] });
+    expect(query).not.toHaveProperty("org_scope");
+  }
+  expect(address).toEqual({ run: "run_saved_personal" });
+});
+
+test("StrictMode 下关闭并重开同一卡片重置表单，旧定义与切页后的首次查询均不能跳转", async () => {
+  const { saved, savedCard } = localMetricCards();
+  const write = Promise.withResolvers<typeof saved>();
+  const read = Promise.withResolvers<typeof savedCard>();
+  harness.server.answers.defineMetricFn = () => write.promise;
+  harness.server.answers.runQueryFn = () => read.promise;
+  const page = await openStudio({ run: "run_local" }, false, true);
+  const first = await openMetricForm(page);
+  await page.type(first.getByLabelText("名称"), "旧表单");
+  await page.type(first.getByLabelText("说明（可选）"), "旧说明");
+  await page.press("存为个人指标");
+  expect(harness.called("defineMetricFn")).toHaveLength(1);
+  await page.press("取消");
+  const fresh = await openMetricForm(page);
+  await harness.rtl.act(async () => write.resolve(saved));
+  expect(harness.called("runQueryFn")).toHaveLength(0);
+  expect((fresh.getByLabelText("名称") as HTMLInputElement).value).toBe("研发部定制人数");
+  expect((fresh.getByLabelText("说明（可选）") as HTMLTextAreaElement).value).toBe("");
+  await page.press("存为个人指标");
+  expect(harness.called("runQueryFn")).toHaveLength(1);
+  await follow({ run: "run_other" });
+  await harness.rtl.act(async () => read.resolve(savedCard));
+  expect(address).toEqual({ run: "run_other" });
+  expect(page.view.queryByRole("dialog", { name: "存为个人指标" })).toBeNull();
 });

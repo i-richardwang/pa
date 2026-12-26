@@ -10,8 +10,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: base
     label: 读取观察时点月末在职快照
@@ -34,6 +32,8 @@ output: by_org
 assertions:
   - id: product_tech_2026_11
     description: 2026 年 11 月产品与技术事业部在职 1078 人
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11
@@ -43,6 +43,8 @@ assertions:
     expect: 1078
   - id: customer_solutions_2026_11
     description: 2026 年 11 月客户解决方案事业部在职 898 人
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11
@@ -52,6 +54,8 @@ assertions:
     expect: 898
 invariants:
   - id: non_negative_active_headcount
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

@@ -6,7 +6,7 @@ import {
   DomainSchema,
   FigurePrecisionSchema,
   IdentSchema,
-  isSyntheticMetricId,
+  isLocalUnitId,
   isSyntheticViewId,
   type KernelDiagnostic,
   MAX_ATTRIBUTION_DIMENSIONS,
@@ -32,14 +32,51 @@ const clockShorthandSchema = z.union([
   z.array(z.string()),
   z.record(z.string(), z.unknown()),
 ]);
-export const metricRefInput = z.union([
+const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
+const basedOnInput = z.strictObject({ unit_id: ident, version: z.string().min(1).optional() });
+/** A metric's full Hybrid DAG definition, separated from call-site arguments. */
+export const inlineMetricInput = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  steps: jsonList,
+  output: ident.optional(),
+  params: jsonList.optional().describe("参数定义与可选默认值，本次调用实参写在同层 params"),
+  based_on: basedOnInput.optional(),
+  primary_measure: ident.optional(),
+});
+/**
+ * Single-source aggregate shorthand shape for compact tool schemas; `compileAggregateShorthand`
+ * validates every measure against `AggregateShorthandSchema` with structured Chinese hints.
+ */
+const aggregateShapeInput = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  source: ident,
+  time: z.string().trim().min(1),
+  where: z.string().trim().min(1).optional(),
+  measures: z.record(ident, z.record(z.string(), z.unknown())),
+  based_on: basedOnInput.optional(),
+  primary_measure: ident.optional(),
+});
+export const aggregateMetricInput = z.union([aggregateShapeInput, z.string()]);
+/** One metric slot in a query: named metric, local reference, inline DAG, or aggregate shorthand. */
+export const metricItemInput = z.union([
   ident,
   z.strictObject({
-    id: ident.optional(),
-    unit_id: ident.optional(),
+    unit_id: ident,
     version: z.string().min(1).optional(),
+    local: z.literal(true).optional(),
     as: ident.optional(),
     params: z.record(ident, z.unknown()).optional().describe("参数值，null 恢复默认"),
+    measures: ViewMetricRefSchema.shape.measures,
+  }),
+  z.strictObject({
+    inline: inlineMetricInput,
+    as: ident.optional(),
+    params: z.record(ident, z.unknown()).optional().describe("本次调用实参，省略则取参数默认值"),
+    measures: ViewMetricRefSchema.shape.measures,
+  }),
+  z.strictObject({
+    aggregate: aggregateMetricInput,
+    as: ident.optional(),
     measures: ViewMetricRefSchema.shape.measures,
   }),
 ]);
@@ -60,7 +97,7 @@ export const orgScopeInput = ViewSpecSchema.shape.org_scope;
 /** One side of a comparison: the slice a query and its peer may each choose. */
 export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
-  metrics: z.array(metricRefInput).min(1).optional(),
+  metrics: z.array(metricItemInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
   org_scope: orgScopeInput.nullable().describe("组织范围取交集，null 清除"),
 });
@@ -68,22 +105,11 @@ export const querySliceInput = z.strictObject({
 const presentationInput = PresentationInputSchema.optional().describe(
   "默认按结果自动推荐展示方式，仅在明确要求图/表/指标卡时填；需指定柱/线/组合/排行/矩阵时在 plot（series/rank/matrix）中填写，列名只用 plottable_measures 原始列名",
 );
-const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
-/** A metric's calculation as its author writes it, before it has an identity. */
-export const recipeInput = z.strictObject({
-  title: z.string().trim().min(1).max(200),
-  steps: jsonList,
-  output: ident.optional(),
-  params: jsonList.optional().describe("参数定义，本次取值写在 default"),
-  based_on: z.strictObject({ unit_id: ident, version: z.string().optional() }).optional(),
-  primary_measure: ident.optional(),
-});
 const queryFields = querySliceInput.extend({
   clock: querySliceInput.shape.clock.describe(
     "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
   ),
   from: z.string().min(1).optional().describe("官方视图、已存视图或本人的 run_id"),
-  recipe: recipeInput.optional().describe("临时配方，直接计算而不登记指标"),
   pin_mode: z.enum(["pinned", "latest"]).optional(),
   group_by: ViewSpecSchema.shape.group_by,
   sort: z
@@ -93,15 +119,15 @@ const queryFields = querySliceInput.extend({
   limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
   compare_to: z
     .union([z.string().min(1), querySliceInput])
+    .nullable()
     .optional()
-    .describe("yoy、mom、baseline、latest（已存视图）、run_id 或对照切片"),
+    .describe(
+      "yoy、mom、baseline、latest（已存视图）、run_id 或对照切片；from 已有 run_id 时省略继承可重放对照（yoy/mom/baseline/切片），一次性 run 与 latest 不自动继承，传 null 取消对照",
+    ),
   presentation: presentationInput,
   present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
 });
-export const queryInput = queryFields.refine(
-  ({ recipe, from, metrics }) => !recipe || (from === undefined && metrics === undefined),
-  "recipe 不能与 from 或 metrics 同传",
-);
+export const queryInput = queryFields;
 
 const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
 export const clockInput = z
@@ -141,7 +167,7 @@ export const certifyInput = z.strictObject({
   metric_id: ident.describe("个人指标"),
   version_to_certify: z.string().optional(),
   id: ident.refine(
-    (id) => !isSyntheticViewId(id) && !isSyntheticMetricId(id),
+    (id) => !isSyntheticViewId(id) && !isLocalUnitId(id) && id !== "local",
     "请使用业务指标标识",
   ),
   version: z.string().min(1).max(40),
@@ -257,9 +283,9 @@ export const rerunCardInput = z.strictObject({
   metrics: queryFields.shape.metrics,
   sort: queryFields.shape.sort,
   limit: queryFields.shape.limit,
-  compare_to: queryFields.shape.compare_to
-    .nullable()
-    .describe("省略时沿用卡片已有的同比、环比、官方指标或切片对照，null 取消对比"),
+  compare_to: queryFields.shape.compare_to.describe(
+    "省略时沿用卡片已有的同比、环比、官方指标或切片对照，null 取消对比",
+  ),
   pin_mode: queryFields.shape.pin_mode,
   org_scope: queryFields.shape.org_scope,
   run_id: z.string().min(1),

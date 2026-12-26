@@ -182,9 +182,10 @@ function differenceLabels(
     const calls = JSON.stringify([a.site.step, b.site.step]);
     if (described.has(calls)) continue;
     described.add(calls);
-    if (a.version !== b.version) {
+    const [va, vb] = [versionLabel(a), versionLabel(b)];
+    if (va !== vb) {
       byMeasure = false;
-      add(`${a.title} ${versionLabel(a)}`, `${b.title} ${versionLabel(b)}`);
+      add(`${a.title} ${va}`, `${b.title} ${vb}`);
     }
     for (const name of new Set([...Object.keys(a.bound_args), ...Object.keys(b.bound_args)])) {
       const x = own(a.bound_args, name),

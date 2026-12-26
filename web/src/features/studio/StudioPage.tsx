@@ -28,12 +28,15 @@ import { Catalog, CATALOG_START, CatalogSheet, type CatalogState } from "./Catal
 import { OfficialViews } from "./OfficialViews";
 import { PinToBoardDialog } from "./PinToBoardDialog";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
+import { SaveMetricDialog } from "./SaveMetricDialog";
 import { CardTitle, StudioActions } from "./StudioTitlebar";
 import {
   certifiable,
   certifyAssistPrompt,
+  extractableMetric,
   followupEdit,
   studioLedger,
+  type ChangeStudioSearch,
   type StudioSearch,
   type StudioTarget,
 } from "./studio_model";
@@ -63,7 +66,7 @@ type CardDialog =
     }
   | {
       token: number;
-      kind: "certify";
+      kind: "certify" | "save_metric";
       addressKey: string;
       visitId: number;
       runId: string;
@@ -80,7 +83,7 @@ export function StudioPage({
   onNavigate,
 }: {
   search: StudioSearch;
-  onSearchChange: (update: (current: StudioSearch) => StudioSearch) => void;
+  onSearchChange: ChangeStudioSearch;
   onNavigate: (href: string) => void;
 }): ReactElement {
   const copilot = useAgentCopilot();
@@ -115,6 +118,7 @@ export function StudioPage({
   useSessionAddress(search, onSearchChange);
   const { addressed: inspecting, current } = cards;
   const card = current?.visit.payload;
+  const extractable = card ? extractableMetric(card) : undefined;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
   // While the brief has the canvas, the card stays in the history but is no longer the page.
   useRegisterPageContext(
@@ -276,6 +280,8 @@ export function StudioPage({
   const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
   const saveToken = activeCardDialog?.kind === "save" ? activeCardDialog.token : undefined;
   const boardToken = activeCardDialog?.kind === "board" ? activeCardDialog.token : undefined;
+  const saveMetricToken =
+    activeCardDialog?.kind === "save_metric" ? activeCardDialog.token : undefined;
   const certifyToken = activeCardDialog?.kind === "certify" ? activeCardDialog.token : undefined;
   const deleteToken =
     activeSessionDialog?.kind === "delete" ? activeSessionDialog.token : undefined;
@@ -321,6 +327,18 @@ export function StudioPage({
                     : undefined
                 }
                 onPinToBoard={cards.settled ? keepIn("board") : undefined}
+                onSaveMetric={
+                  extractable && cards.settled && cards.addressKey
+                    ? () =>
+                        setCardDialog({
+                          token: ++dialogTokens.current,
+                          kind: "save_metric",
+                          addressKey: cards.addressKey!,
+                          visitId: current.visitId,
+                          runId: current.visit.payload.run_id,
+                        })
+                    : undefined
+                }
                 onSaveView={cards.settled ? keepIn("save") : undefined}
                 onVisitChange={cards.amend}
                 visit={current.visit}
@@ -393,6 +411,18 @@ export function StudioPage({
               activeCardDialog?.kind === "board" ? activeCardDialog.saveSource : undefined
             }
           />
+          {extractable ? (
+            <SaveMetricDialog
+              defaultTitle={extractable.title}
+              instanceKey={saveMetricToken}
+              onOpenChange={(open) => {
+                if (!open && saveMetricToken !== undefined) closeCardDialog(saveMetricToken);
+              }}
+              onSaved={cards.openSavedMetric}
+              open={saveMetricToken !== undefined}
+              payload={card}
+            />
+          ) : null}
           {publishable ? (
             <CertifyDialog
               key={certifyToken ?? "closed"}

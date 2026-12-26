@@ -45,19 +45,83 @@ const errorCodes = (fn: () => unknown) => {
 };
 
 describe("UnitRegistry", () => {
-  test("an overlay resolves one more unit without listing it or touching its base", () => {
+  test("an overlay resolves one or many local units without listing them or touching its base", () => {
     const base = new UnitRegistry();
     base.register(ytdTurnoverUnit());
-    const unit = { ...promotedRetentionDraft(), id: "metric_0a1b2c3d", version: "draft" };
-    const overlaid = base.overlay(unit);
-    for (const registry of [overlaid, overlaid.clone()]) {
-      assert.equal(registry.resolve(unit.id), unit);
-      assert.equal(registry.resolve(unit.id, "draft"), unit);
-      assert.equal(registry.resolve(unit.id, "1"), undefined);
+    const localA = { ...promotedRetentionDraft(), id: "local_a", version: "draft" };
+    const localB = {
+      ...promotedRetentionDraft(),
+      id: "local_b",
+      title: "局部留存 B",
+      version: "1",
+    };
+    const localAUpdated = { ...localA, title: "局部留存 A（更新）" };
+
+    const single = base.overlay(localA);
+    for (const registry of [single, single.clone()]) {
+      assert.equal(registry.resolve(localA.id), localA);
+      assert.equal(registry.resolve(localA.id, "draft"), localA);
+      assert.equal(registry.resolve(localA.id, "1"), undefined);
       assert.ok(registry.resolve("ytd_voluntary_turnover_rate"));
       assert.deepEqual(registry.listSpace("personal"), []);
+      assert.deepEqual(registry.versions(localA.id), []);
     }
-    assert.equal(base.resolve(unit.id), undefined);
+    assert.equal(base.resolve(localA.id), undefined);
+
+    // Multiple local definitions via array or chained overlay, with idempotent overwrite by id.
+    const batch = base.overlay([localA, localB]);
+    const chained = base.overlay(localA).overlay(localB);
+    for (const registry of [batch, chained, batch.clone()]) {
+      assert.equal(registry.resolve(localA.id), localA);
+      assert.equal(registry.resolve(localB.id), localB);
+      assert.equal(registry.resolve(localB.id, "1"), localB);
+      assert.equal(registry.resolve(localB.id, "2"), undefined);
+      assert.deepEqual(
+        registry.listCertified().map((u) => u.id),
+        ["ytd_voluntary_turnover_rate"],
+      );
+      assert.deepEqual(registry.listSpace("personal"), []);
+      assert.deepEqual(
+        registry.listSpace("certified").map((u) => u.id),
+        ["ytd_voluntary_turnover_rate"],
+      );
+      assert.deepEqual(registry.versions(localA.id), []);
+      assert.deepEqual(registry.versions(localB.id), []);
+    }
+
+    const overwritten = batch.overlay(localAUpdated);
+    assert.equal(overwritten.resolve(localA.id), localAUpdated);
+    assert.equal(overwritten.resolve(localB.id), localB);
+    assert.equal(batch.resolve(localA.id), localA);
+
+    const emptyOverlay = batch.overlay([]);
+    assert.equal(emptyOverlay.resolve(localA.id), localA);
+    assert.equal(emptyOverlay.resolve(localB.id), localB);
+    assert.equal(base.resolve(localB.id), undefined);
+  });
+
+  test("register and certify reject the reserved local_ unit id prefix", () => {
+    const registry = new UnitRegistry();
+    const localDraft = { ...promotedRetentionDraft(), id: "local_reserved" };
+    assert.deepEqual(
+      errorCodes(() => registry.register(localDraft)),
+      ["LIFECYCLE_INVALID"],
+    );
+    const certifiedDefault = certify(localDraft, {
+      version: "1",
+      validation: validation(registry),
+    });
+    assert.ok(
+      !certifiedDefault.ok && certifiedDefault.diagnostics[0]?.code === "LIFECYCLE_INVALID",
+    );
+    const certifiedRenamed = certify(promotedRetentionDraft(), {
+      id: "local_bad_cert",
+      version: "1",
+      validation: validation(registry),
+    });
+    assert.ok(
+      !certifiedRenamed.ok && certifiedRenamed.diagnostics[0]?.code === "LIFECYCLE_INVALID",
+    );
   });
 
   test("separates certified discovery from personal space", () => {

@@ -177,7 +177,7 @@ test("inspection, live and reopened cards only offer operations that reach the p
         !deduplicate,
       );
       assert.ok(!dimensions.some((d) => d.key === "employee_id" || d.key === "perf_rating"));
-      assert.ok(!legalFollowups(payload).some((f) => f.kind === "group_by"));
+      assert.ok(legalFollowups(payload).some((f) => f.kind === "group_by"));
       assert.deepEqual(
         (await service.metrics.inspectMetric(analystA, metric.metric_id)).dimensions,
         dimensions,

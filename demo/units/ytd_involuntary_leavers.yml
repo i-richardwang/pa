@@ -10,8 +10,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: population
     label: 读取年初至今在职人员基数（含期初月末）
@@ -47,6 +45,8 @@ output: leaves_by_org
 assertions:
   - id: product_tech_involuntary_2026_11
     description: 2026 年 1–11 月产品与技术事业部被动离职 19 人
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

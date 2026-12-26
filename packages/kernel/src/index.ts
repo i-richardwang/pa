@@ -22,6 +22,7 @@ export * from "./engine/expr_parser.ts";
 export * from "./engine/hybrid.ts";
 export * from "./engine/instructions.ts";
 export * from "./engine/metric_revision.ts";
+export * from "./engine/aggregate_shorthand.ts";
 export {
   analysisControls,
   commonClosedDomain,

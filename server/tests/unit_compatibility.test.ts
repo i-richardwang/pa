@@ -78,7 +78,9 @@ test("部门平均人数换用聚合比值、普通除法或安全除法，数�
               },
             },
           ];
-      const draft = await query(service, { recipe: { title: "部门平均人数", steps } });
+      const draft = await query(service, {
+        metrics: [{ inline: { title: "部门平均人数", steps } }],
+      });
       const column = draft.columns[0]!;
       assert.equal(column.value_unit, "number");
       assert.equal(formatMeasureValue(draft.rows[0]!.value!.value, column), "187.17");
@@ -158,21 +160,25 @@ test("字段单位传给求和，允许更改显示倍率并拒绝改写基本�
     };
     await publish(VINTAGE_2, { catalog });
     const request = (value_unit?: object) => ({
-      recipe: {
-        title: "计划人数",
-        steps: [
-          { id: "plan", op: "scan", source: "hc_plan", time: "at(clock)" },
-          {
-            id: "total",
-            op: "aggregate",
-            from: "plan",
-            by: [],
-            measures: {
-              total: { op: "sum", column: "planned_headcount", title: "计划人数", value_unit },
-            },
+      metrics: [
+        {
+          inline: {
+            title: "计划人数",
+            steps: [
+              { id: "plan", op: "scan", source: "hc_plan", time: "at(clock)" },
+              {
+                id: "total",
+                op: "aggregate",
+                from: "plan",
+                by: [],
+                measures: {
+                  total: { op: "sum", column: "planned_headcount", title: "计划人数", value_unit },
+                },
+              },
+            ],
           },
-        ],
-      },
+        },
+      ],
     });
     const raw = await query(service, request());
     const scaled = await query(service, request({ symbol: "人", scale: "万" }));

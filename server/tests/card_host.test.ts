@@ -72,7 +72,7 @@ test("编辑卡片时省略 compare_to 沿用同比、环比与官方指标，nu
     assert.ok(metric.ok);
     const derived = ok(
       await service.queries.runAlgebraicQuery(admin, {
-        metrics: [{ id: metric.metric_id, version: metric.version }],
+        metrics: [{ unit_id: metric.metric_id, version: metric.version }],
         clock: "2026-10",
         compare_to: "baseline",
       }),
@@ -169,7 +169,7 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
     assert.ok(survey.ok);
     const anonymous = ok(
       await service.queries.runAlgebraicQuery(admin, {
-        metrics: [{ id: survey.metric_id, version: survey.version }],
+        metrics: [{ unit_id: survey.metric_id, version: survey.version }],
         clock: "2026-10",
       }),
     );

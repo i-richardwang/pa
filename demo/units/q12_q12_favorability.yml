@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: q12_summary
     label: Q12 学习与成长认同度
@@ -40,6 +38,8 @@ output: q12_summary
 assertions:
   - id: q12_favorability_product_tech_2026_09
     description: 2026 年 9 月期产品与技术事业部 Q12 学习与成长认同度约 78.47%
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

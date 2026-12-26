@@ -49,15 +49,6 @@ export class KernelService {
       publications: this.publications,
     });
     this.cards = new CardAccess(store, this.publications, contexts, this.audit);
-    this.metrics = new MetricService(
-      store,
-      units,
-      contexts,
-      this.audit,
-      instance,
-      this.gate,
-      this.work,
-    );
     const maxResultRows = options.maxResultRows ?? MAX_RESULT_ROWS;
     this.views = new ViewService(
       store,
@@ -70,6 +61,17 @@ export class KernelService {
       instance,
       this.gate,
       maxResultRows,
+    );
+    this.metrics = new MetricService(
+      store,
+      units,
+      contexts,
+      this.cards,
+      this.views,
+      this.audit,
+      instance,
+      this.gate,
+      this.work,
     );
     this.queries = new QueryExecutionService(
       store,

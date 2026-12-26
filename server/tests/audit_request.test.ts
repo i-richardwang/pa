@@ -525,22 +525,26 @@ test("every live DuckDB read and admitted card/attribution open records accessed
 
     // P2-2: reopening an attribution records admitted sources; refused reopen records none.
     const totalCard = await service.queries.runAlgebraicQuery(admin, {
-      recipe: {
-        title: "可归因在职人数",
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
-        steps: [
-          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
-          {
-            id: "a",
-            op: "aggregate",
-            from: "s",
-            by: ["param(group_by)"],
-            measures: {
-              headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
-            },
+      metrics: [
+        {
+          inline: {
+            title: "可归因在职人数",
+            params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+            steps: [
+              { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+              {
+                id: "a",
+                op: "aggregate",
+                from: "s",
+                by: ["param(group_by)"],
+                measures: {
+                  headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+                },
+              },
+            ],
           },
-        ],
-      },
+        },
+      ],
       clock: "2026-10",
     });
     assert.ok(totalCard.ok, JSON.stringify(totalCard));
@@ -572,21 +576,25 @@ test("every live DuckDB read and admitted card/attribution open records accessed
 
     // A partially redacted attribution reopen excludes sources belonging exclusively to dropped dimensions.
     const leaversRun = await service.queries.runAlgebraicQuery(admin, {
-      recipe: {
-        title: "离职人数",
-        steps: [
-          { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
-          {
-            id: "a",
-            op: "aggregate",
-            from: "l",
-            by: ["org_name"],
-            measures: {
-              leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
-            },
+      metrics: [
+        {
+          inline: {
+            title: "离职人数",
+            steps: [
+              { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
+              {
+                id: "a",
+                op: "aggregate",
+                from: "l",
+                by: ["org_name"],
+                measures: {
+                  leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
+                },
+              },
+            ],
           },
-        ],
-      },
+        },
+      ],
       clock: "2026-10",
     });
     assert.equal(leaversRun.ok, true);
@@ -767,22 +775,26 @@ test("outermost actions own audit rows across certification, card open, board fr
 
     // P2-2: direct Web card & attribution re-open (openCrystalCard / openShownCard) audits both ok & refused opens.
     const staffRun = await service.queries.runAlgebraicQuery(admin, {
-      recipe: {
-        title: "可归因人数",
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
-        steps: [
-          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
-          {
-            id: "a",
-            op: "aggregate",
-            from: "s",
-            by: ["param(group_by)"],
-            measures: {
-              headcount: { op: "count_distinct", column: "employee_id", title: "人数" },
-            },
+      metrics: [
+        {
+          inline: {
+            title: "可归因人数",
+            params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+            steps: [
+              { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+              {
+                id: "a",
+                op: "aggregate",
+                from: "s",
+                by: ["param(group_by)"],
+                measures: {
+                  headcount: { op: "count_distinct", column: "employee_id", title: "人数" },
+                },
+              },
+            ],
           },
-        ],
-      },
+        },
+      ],
       clock: "2026-10",
     });
     assert.ok(staffRun.ok);
@@ -841,22 +853,26 @@ test("outermost actions own audit rows across certification, card open, board fr
 
     // P2-3: multi-tile freeze_report dry_run, stale digest conflict & real proposal commit audit BOTH sources once.
     const leaversRun = await service.queries.runAlgebraicQuery(admin, {
-      recipe: {
-        title: "离职人数",
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
-        steps: [
-          { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
-          {
-            id: "a",
-            op: "aggregate",
-            from: "l",
-            by: ["param(group_by)"],
-            measures: {
-              leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
-            },
+      metrics: [
+        {
+          inline: {
+            title: "离职人数",
+            params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+            steps: [
+              { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
+              {
+                id: "a",
+                op: "aggregate",
+                from: "l",
+                by: ["param(group_by)"],
+                measures: {
+                  leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
+                },
+              },
+            ],
           },
-        ],
-      },
+        },
+      ],
       clock: "2026-10",
     });
     assert.ok(leaversRun.ok);

@@ -29,21 +29,17 @@ test("observesOutcome 次要流不抹掉左侧统计对象维度：离职系列�
     assert.equal(byKey.has("employee_id"), false, `${unitId} must exclude identity key`);
     assert.equal(byKey.has("employee_name"), false, `${unitId} must exclude PII column`);
     assert.equal(byKey.has("department_id"), false, `${unitId} must exclude hidden column`);
-    assert.equal(
-      byKey.get("period_month")?.groupable,
-      false,
-      `${unitId} period_month is range filter`,
-    );
+    assert.equal(byKey.get("period_month")?.groupable, true, `${unitId} period_month is groupable`);
     assert.equal(ctx.membership_only, false);
     assert.deepEqual(ctx.org_hierarchy, ["organization_name", "department_name"]);
   }
 });
 
-test("hire_cohort_retention 保留入职流可用日期列 period_month 筛选，排除自身时间列 record_date", () => {
+test("hire_cohort_retention 保留入职流可用日期列 period_month 分组和筛选，排除自身时间列 record_date", () => {
   const ctx = controlsForUnit("hire_cohort_retention");
   const byKey = new Map(ctx.dimensions.map((d) => [d.key, d]));
   assert.equal(byKey.get("period_month")?.scalar, "date");
-  assert.equal(byKey.get("period_month")?.groupable, false);
+  assert.equal(byKey.get("period_month")?.groupable, true);
   assert.equal(byKey.has("record_date"), false);
   assert.equal(byKey.get("organization_name")?.groupable, true);
   assert.equal(byKey.has("fte"), false);
@@ -54,7 +50,7 @@ test("ytd_avg_headcount 保持多阶段动态传递，ytd_turnover_rate 排除�
   const avgKeys = new Map(avg.dimensions.map((d) => [d.key, d]));
   assert.equal(avgKeys.get("organization_name")?.groupable, true);
   assert.equal(avgKeys.get("job_level_band")?.groupable, true);
-  assert.equal(avgKeys.get("fte")?.groupable, false);
+  assert.equal(avgKeys.get("fte")?.groupable, true);
   assert.equal(avgKeys.has("period_month"), false);
 
   for (const unitId of [

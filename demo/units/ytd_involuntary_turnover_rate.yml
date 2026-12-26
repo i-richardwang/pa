@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: base
     op: call
@@ -49,6 +47,8 @@ steps:
 output: clean
 assertions:
   - id: involuntary_turnover_rate_2026_11
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

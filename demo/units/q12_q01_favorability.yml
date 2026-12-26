@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: q12_summary
     label: Q01 工作期望清晰认同度
@@ -40,6 +38,8 @@ output: q12_summary
 assertions:
   - id: q01_favorability_product_tech_2026_09
     description: 2026 年 9 月期产品与技术事业部 Q01 工作期望清晰认同度约 83.17%
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

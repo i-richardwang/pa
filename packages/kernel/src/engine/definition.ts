@@ -90,7 +90,7 @@ export function boundArguments(
         ];
       }
       const arg = own(callee.args, name);
-      if (!arg) return [name, { ...label, value: preset ?? null }];
+      if (!arg) return [name, { ...label, value: preset ?? (type === "dimensions" ? [] : null) }];
       const param =
         arg.kind === "param" ? arg.name : arg.kind === "param_ref" ? arg.param : undefined;
       if (!param) return [name, { ...label, value: formatCallArg(arg) }];
@@ -1013,7 +1013,7 @@ export interface ViewMetricPart {
  * column's own key and read as that metric reads by itself.
  */
 export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definition {
-  const uses = parts.flatMap(({ id, checked, measures }) => {
+  const uses = parts.flatMap(({ id, ref, checked, measures }) => {
     const { unit, output } = checked;
     const reader = readerOf(checked);
     const bound_args = boundArguments(checked);
@@ -1023,6 +1023,7 @@ export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definitio
         key,
         unit_id: unit.id,
         version: unit.version,
+        ...(ref.local && { local: true as const }),
         title: unit.title,
         status: unit.status,
         measure_key: from,

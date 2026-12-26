@@ -50,7 +50,7 @@ export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePa
   const metrics = (patch.metrics ?? base?.metrics)?.map((ref, i) =>
     i === args?.metric ? { ...ref, params: { ...ref.params, ...args.values } } : ref,
   );
-  if (!metrics?.length) invalid("请指定 from、metrics 或 recipe");
+  if (!metrics?.length) invalid("请指定 from 或 metrics");
   const sort = patch.sort ?? base?.sort;
   const filters = patch.filters ?? base?.filters;
   const group_by = patch.group_by ?? base?.group_by;

@@ -271,20 +271,24 @@ test("a file announces its headers as it writes them, and any title can name it"
     const [scan, aggregate] = byDepartment.steps;
     const title = `${"汉".repeat(59)}📊`;
     const run = await shownTo(service, localAdmin, {
-      recipe: {
-        title,
-        steps: [
-          scan,
-          {
-            ...aggregate,
-            by: ["org_name"],
-            measures: {
-              a: { op: "count_distinct", column: "employee_id", title: "=x" },
-              b: { op: "count_distinct", column: "employee_id", title: "'=x" },
-            },
+      metrics: [
+        {
+          inline: {
+            title,
+            steps: [
+              scan,
+              {
+                ...aggregate,
+                by: ["org_name"],
+                measures: {
+                  a: { op: "count_distinct", column: "employee_id", title: "=x" },
+                  b: { op: "count_distinct", column: "employee_id", title: "'=x" },
+                },
+              },
+            ],
           },
-        ],
-      },
+        },
+      ],
       clock: "2026-10",
     });
     const made = await create(localAdmin, run.run_id);

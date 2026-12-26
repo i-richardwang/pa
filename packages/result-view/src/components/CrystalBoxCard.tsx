@@ -2,6 +2,8 @@ import {
   type AttributionPayload,
   type BaselineComparison,
   comparisonGaps,
+  degenerateMeasures,
+  regroupable,
   currentColumns,
   type CrystalBoxPayload,
   explainableMeasures,
@@ -258,6 +260,17 @@ export function CrystalBoxCard({
           {!isTile && readable && <StageSwitches stage={stage} />}
         </CardControls>
       )}
+      {degenerateMeasures(payload).map(({ measure, title, reason, operation, whole_measure }) => (
+        <p key={measure + operation} className="text-xs text-secondary" data-degenerate>
+          「{title}」{reason}。
+          {whole_measure &&
+          operation === "/" &&
+          regroupable(payload) &&
+          (host.dimensions ?? payload.controls?.dimensions)?.some((d) => d.groupable)
+            ? "选择分组可查看各组占比。"
+            : null}
+        </p>
+      ))}
       <ChartStage
         payload={payload}
         host={host}

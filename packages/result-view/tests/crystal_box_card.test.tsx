@@ -573,7 +573,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
       host={host}
     />,
   );
-  expect(hasPill(overall.container, "分组")).toBe(false);
+  expect(pill(overall.container, "分组").textContent).toContain("整体");
   menu = await openPill(overall.container, "分组", "选择分组维度");
   expect(button(menu, "整体（不分组）").querySelector("svg")).not.toBeNull();
   cleanup();
@@ -1344,12 +1344,13 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
         exportCsv: () => calls.push("export"),
         pinToBoard: () => calls.push("pin"),
         saveView: () => calls.push("save"),
+        saveMetric: () => calls.push("saveMetric"),
         certify: () => calls.push("certify"),
       }}
     />,
   );
   for (const text of ["让 AI 调整", "添加到看板", "存为视图"]) await click(button(container, text));
-  for (const text of ["发布为官方指标", "导出 CSV"]) await choose(container, text);
+  for (const text of ["存为个人指标", "发布为官方指标", "导出 CSV"]) await choose(container, text);
   expect(handoffs).toEqual([
     {
       run_id: "run-1",
@@ -1368,9 +1369,9 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
       clock: { kind: "point", at: "2026-11" },
     },
   ]);
-  expect(calls).toEqual(["pin", "save", "certify", "export"]);
+  expect(calls).toEqual(["pin", "save", "saveMetric", "certify", "export"]);
   const bare = renderHtml(<CrystalBoxCard payload={pointCard} />);
-  for (const text of ["导出 CSV", "添加到看板", "存为视图", "发布为官方指标"])
+  for (const text of ["导出 CSV", "添加到看板", "存为视图", "存为个人指标", "发布为官方指标"])
     expect(bare).not.toContain(text);
 });
 

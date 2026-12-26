@@ -9,10 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
-      - department_id
-      - department_name
 steps:
   - id: plan
     op: call
@@ -52,6 +48,8 @@ output: clean
 assertions:
   - id: sales_utilization_2026_11
     description: 2026 年 11 月销售部门编制使用率约 92.21%（296 / 321）
+    params:
+      group_by: [organization_name, department_id, department_name]
     clock:
       kind: point
       at: 2026-11

@@ -178,7 +178,7 @@ test("every derived metric of a view keeps its own difference from its own paren
     const p5 = await defined(service, admin, P5);
     const p6 = await defined(service, admin, P6);
     const result = await service.queries.runAlgebraicQuery(admin, {
-      metrics: [{ id: p5, as: "p5" }, HEADCOUNT_UNIT.id, { id: p6, as: "p6" }],
+      metrics: [{ unit_id: p5, as: "p5" }, HEADCOUNT_UNIT.id, { unit_id: p6, as: "p6" }],
       clock: "2026-10",
     });
     assert.ok(result.ok, JSON.stringify(result));

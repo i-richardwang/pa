@@ -16,6 +16,7 @@ import {
   LockKeyhole,
   Maximize2,
   Minimize2,
+  Save,
   ShieldCheck,
   Split,
   X,
@@ -151,6 +152,7 @@ export function CardHeader({
     ).map((entry) => ({ ...entry, disclosure: attribution })),
     ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
     ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
+    ...action("saveMetric", "存为个人指标", <Save />, host.saveMetric),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
     ...action("copy", "复制表格", <Copy />, onCopyTable).map((entry) => ({
       ...entry,

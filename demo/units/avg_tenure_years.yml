@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - job_level_band
 steps:
   - id: base
     label: 读取观察时点月末在职快照
@@ -32,6 +30,8 @@ output: by_level
 assertions:
   - id: expert_avg_tenure_2026_11
     description: 2026 年 11 月专家职级平均司龄约 10.75 年
+    params:
+      group_by: [job_level_band]
     clock:
       kind: point
       at: 2026-11

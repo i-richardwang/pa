@@ -1,5 +1,6 @@
 import {
   analysisControls,
+  metricParameters,
   alignComparison,
   clockRangeLabel,
   projectRunFacts,
@@ -36,10 +37,23 @@ type Recorded = Pick<
 >;
 
 /** The view of a stored run as it composes in `ctx`. */
-export const composedRun = (
+export function composedRun(
   ctx: RequestContext,
-  { view_spec, clock }: Pick<KernelRunRecord, "view_spec" | "clock">,
-): ComposedView => prepareView(ctx, view_spec, clock);
+  { view_spec, clock, values }: Pick<KernelRunRecord, "view_spec" | "clock" | "values">,
+): ComposedView {
+  // Legacy records can omit the grouping. Recover it from the recorded output, never from current defaults.
+  if (
+    view_spec.group_by === undefined &&
+    view_spec.metrics.some(({ unit_id, version }) => {
+      const unit = ctx.registry.resolve(unit_id, version);
+      return unit && metricParameters(unit.params).grouping;
+    })
+  ) {
+    const group_by = values.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+    return prepareView(ctx, { ...view_spec, group_by }, clock);
+  }
+  return prepareView(ctx, view_spec, clock);
+}
 
 /**
  * The card of a run: the values it computed, and what they mean as `ctx` tells it now. A run stores

@@ -27,7 +27,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 25 }, (_, i) => i + 1),
+        Array.from({ length: 26 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','user','[]')",
@@ -47,10 +47,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0026_fixture.sql"),
+        join(migrations, "0027_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [26]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [27]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='user'").get() as {
@@ -60,7 +60,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0027_fixture.sql"),
+        join(migrations, "0028_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -68,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 26);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 27);
     } finally {
       db.close();
     }
@@ -918,7 +918,7 @@ test("0025 migrates roles to user/admin, creates access packs, clears transient 
           VALUES('p1','s1',1,'u_admin','board','mutate','标题','d','{}','2026');
       `);
 
-      assert.deepEqual(await migrateDatabase(db), [25]);
+      assert.deepEqual(await migrateDatabase(db), [25, 26]);
 
       assert.deepEqual(
         db

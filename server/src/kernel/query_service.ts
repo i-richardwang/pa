@@ -45,6 +45,7 @@ import {
   samePresentation,
   type Scalar,
 } from "@pa/kernel/protocol";
+import type { z } from "zod";
 import type { ViewScope } from "../platform/access.ts";
 import { ValidationError } from "../platform/errors.ts";
 import { validateOrgSelection } from "../platform/governance.ts";
@@ -84,7 +85,6 @@ import {
   runIdInput,
   type UpgradeTarget,
 } from "./inputs.ts";
-import { compileRecipe } from "./metric_definition.ts";
 import { authoredRecipe } from "./metric_reading.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
@@ -98,9 +98,9 @@ import {
   unavailablePeriod,
   replayedComparison,
 } from "./query.ts";
-import type { KernelArtifactRecord, RunValues } from "./records.ts";
+import type { KernelArtifactRecord, KernelRunRecord, RunValues } from "./records.ts";
 import { projectResultTable } from "./result_table.ts";
-import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
+import { localUnitsOf, type RequestContext, type RequestContexts } from "./request_context.ts";
 import { type KernelStore, RUN_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
 import { executionDigest, prepareView, visibleView } from "./views.ts";
@@ -170,6 +170,45 @@ interface ArtifactRunOptions {
   compare_to?: "yoy" | "mom";
 }
 
+type ParsedQuery = z.output<typeof queryInput>;
+
+/** Closed sum type normalizing every query request into either a cached card open or an evaluation. */
+type QueryIntent =
+  | {
+      kind: "open_result";
+      prior: KernelRunRecord;
+      presentation?: ViewPresentation;
+    }
+  | {
+      kind: "evaluate_analysis";
+      source:
+        | { kind: "fresh" }
+        | { kind: "official_view"; view: ComposedView }
+        | { kind: "saved_view"; artifact: KernelArtifactRecord }
+        | { kind: "prior_run"; run: KernelRunRecord };
+      input: ParsedQuery;
+      presentation?: ViewPresentation;
+      queryOptions: Omit<QueryOptions, "hostContext">;
+    };
+
+function hasComputeEdits(input: ParsedQuery, options: Omit<QueryOptions, "hostContext">): boolean {
+  return (
+    input.metrics !== undefined ||
+    input.clock !== undefined ||
+    input.group_by !== undefined ||
+    input.filters !== undefined ||
+    input.sort !== undefined ||
+    input.limit !== undefined ||
+    input.org_scope !== undefined ||
+    input.compare_to !== undefined ||
+    input.pin_mode !== undefined ||
+    options.params !== undefined ||
+    options.measure !== undefined ||
+    options.title !== undefined ||
+    options.certifiedOnly !== undefined
+  );
+}
+
 interface QueryLimits {
   runTtlMs: number;
   maxResultRows: number;
@@ -229,13 +268,7 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<QueryResult>> {
     const input = queryInput.parse(unwrapJsonInput(raw, "input"));
-    const {
-      from,
-      recipe: submitted,
-      present: _,
-      presentation: requestedPresentation,
-      ...computeOverrides
-    } = input;
+    const { from, present: _, presentation: requestedPresentation } = input;
     const { hostContext, ...queryOptions } = options ?? {};
     const ctx = await this.contexts.live(principal);
     const described = (payload: CrystalBoxPayload) =>
@@ -261,91 +294,135 @@ export class QueryExecutionService {
         `找不到视图或运行记录「${from}」，请用 catalog 核对可见视图与指标`,
       );
     }
-    let admitted: ComposedView | undefined;
-    if (prior && !queryOptions.rerun) {
-      const request = this.cards.requestOf(principal, prior.id);
+
+    const intent: QueryIntent =
+      prior && !queryOptions.rerun && !hasComputeEdits(input, queryOptions)
+        ? { kind: "open_result", prior, presentation: requestedPresentation }
+        : {
+            kind: "evaluate_analysis",
+            source: official
+              ? { kind: "official_view", view: official }
+              : saved
+                ? { kind: "saved_view", artifact: saved }
+                : prior
+                  ? { kind: "prior_run", run: prior }
+                  : { kind: "fresh" },
+            input,
+            presentation: requestedPresentation,
+            queryOptions,
+          };
+
+    if (intent.kind === "open_result") {
+      const request = this.cards.requestOf(principal, intent.prior.id);
       this.audit.probing(envelope, request);
-      const reusing = Object.values({ ...computeOverrides, ...queryOptions }).every(
-        (v) => v === undefined,
-      );
-      const open = await this.cards.open(principal, prior.id, {
-        live: ctx,
-        ...(reusing && { envelope }),
-      });
-      const { run, payload, composed } = open;
-      admitted = composed;
-      if (reusing) {
-        const baseAudit = {
-          ...cardGovernanceAudit(payload, open, request),
-          run_id: payload.run_id,
-        };
-        this.audit.recording(envelope, baseAudit);
-        const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
-        if (payload.rows.length > max_rows) {
-          return rejected([resultTooLarge(open.checked.output.node.id, max_rows)], baseAudit);
-        }
-        if (requestedPresentation === undefined) {
-          this.lease(principal, run.id);
-          return {
-            value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
-            audit: { ...baseAudit, run_id: payload.run_id },
-          };
-        }
-        if (samePresentation(requestedPresentation, payload.view_spec.presentation)) {
-          const { capabilities, verdict } = resolvePresentation(payload, requestedPresentation);
-          if (verdict.status === "invalid") {
-            this.lease(principal, prior.id);
-            throw kernelErrors.presentation(verdict, capabilities, prior.id);
-          }
-          this.lease(principal, run.id);
-          return {
-            value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
-            audit: { ...baseAudit, run_id: payload.run_id },
-          };
-        }
-        const next = this.applyPresentation(
-          principal,
-          payload,
-          run.run_id,
-          run.comparison_id,
-          requestedPresentation,
-          { explicit: true, reusableCardId: prior.id },
-        );
-        return {
-          value: { ok: true, payload: next, comparison: next.comparison, ...described(next) },
-          audit: { ...baseAudit, run_id: next.run_id },
-        };
-      }
-    }
-    const resolve = async (latest: boolean) => {
-      if (saved) return this.resolveSaved(principal, saved, latest);
-      if (submitted) {
-        const recipe = compileRecipe(ctx, submitted);
-        return { ctx: this.contexts.on(principal, ctx.pkg, ctx.pkg, { recipe }) };
-      }
-      if (prior) {
-        const allowHistorical = !!queryOptions.rerun && !latest;
-        const runCtx = await this.cards.contextOf(principal, prior, ctx.pkg, { allowHistorical });
-        const origin = prior.governance.source_view_id;
-        if (origin) {
-          const view = this.views.sourceView(principal, runCtx, origin);
-          if (view) runCtx.sourceView = { id: origin, view };
-        }
-        return { ctx: runCtx, view: admitted ?? composedRun(runCtx, prior) };
-      }
-      return {
-        ctx: official ? { ...ctx, sourceView: { id: official.view_spec.id, view: official } } : ctx,
-        view: official,
+      const open = await this.cards.open(principal, intent.prior.id, { live: ctx, envelope });
+      const { run, payload } = open;
+      const baseAudit = {
+        ...cardGovernanceAudit(payload, open, request),
+        run_id: payload.run_id,
       };
+      this.audit.recording(envelope, baseAudit);
+      const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
+      if (payload.rows.length > max_rows) {
+        return rejected([resultTooLarge(open.checked.output.node.id, max_rows)], baseAudit);
+      }
+      if (intent.presentation === undefined) {
+        this.lease(principal, run.id);
+        return {
+          value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+          audit: { ...baseAudit, run_id: payload.run_id },
+        };
+      }
+      if (samePresentation(intent.presentation, payload.view_spec.presentation)) {
+        const { capabilities, verdict } = resolvePresentation(payload, intent.presentation);
+        if (verdict.status === "invalid") {
+          this.lease(principal, intent.prior.id);
+          throw kernelErrors.presentation(verdict, capabilities, intent.prior.id);
+        }
+        this.lease(principal, run.id);
+        return {
+          value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+          audit: { ...baseAudit, run_id: payload.run_id },
+        };
+      }
+      const next = this.applyPresentation(
+        principal,
+        payload,
+        run.run_id,
+        run.comparison_id,
+        intent.presentation,
+        { explicit: true, reusableCardId: intent.prior.id },
+      );
+      return {
+        value: { ok: true, payload: next, comparison: next.comparison, ...described(next) },
+        audit: { ...baseAudit, run_id: next.run_id },
+      };
+    }
+
+    const { source } = intent;
+    if (source.kind === "prior_run") {
+      this.audit.probing(envelope, this.cards.requestOf(principal, source.run.id));
+    }
+    const inheritedCompareTo =
+      source.kind === "prior_run" && intent.input.compare_to === undefined
+        ? replayedComparison(source.run.comparison)
+        : undefined;
+    const effectiveInput: ParsedQuery =
+      source.kind === "prior_run"
+        ? {
+            ...intent.input,
+            compare_to:
+              intent.input.compare_to === undefined
+                ? inheritedCompareTo
+                : (intent.input.compare_to ?? undefined),
+          }
+        : {
+            ...intent.input,
+            compare_to: intent.input.compare_to ?? undefined,
+          };
+    const evalOptions: Omit<QueryOptions, "hostContext"> = {
+      ...intent.queryOptions,
+      ...(inheritedCompareTo !== undefined && { inheritedComparison: true }),
+    };
+
+    const resolve = async (latest: boolean) => {
+      switch (source.kind) {
+        case "saved_view":
+          return this.resolveSaved(principal, source.artifact, latest);
+        case "prior_run": {
+          const runCtx = await this.cards.contextOf(principal, source.run, ctx.pkg, {
+            allowHistorical: !latest,
+          });
+          const origin = source.run.governance.source_view_id;
+          if (origin) {
+            const view = this.views.sourceView(principal, runCtx, origin);
+            if (view) runCtx.sourceView = { id: origin, view };
+          }
+          return { ctx: runCtx, view: composedRun(runCtx, source.run) };
+        }
+        case "official_view":
+          return {
+            ctx: { ...ctx, sourceView: { id: source.view.view_spec.id, view: source.view } },
+            view: source.view,
+          };
+        case "fresh":
+          return { ctx };
+      }
     };
     // Held to the directory once the asked view is on record, so a refusal is audited as asked.
     const authoring = () => {
-      this.authored(ctx, input.org_scope);
-      if (typeof input.compare_to === "object") this.authored(ctx, input.compare_to?.org_scope);
+      this.authored(ctx, effectiveInput.org_scope);
+      if (effectiveInput.compare_to && typeof effectiveInput.compare_to === "object")
+        this.authored(ctx, effectiveInput.compare_to.org_scope);
     };
     const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
-      const result = await evaluateQuery(runtime, input, !!saved, queryOptions);
+      const result = await evaluateQuery(
+        runtime,
+        effectiveInput,
+        source.kind === "saved_view",
+        evalOptions,
+      );
       if (!result.ok) return rejected(result.diagnostics, refused());
       const compared = this.compared(result.payload, result.comparison);
       const comparisonId = result.comparison ? compared.run_id : undefined;
@@ -359,8 +436,8 @@ export class QueryExecutionService {
         compared,
         result.payload.run_id,
         comparisonId,
-        requestedPresentation !== undefined ? requestedPresentation : result.presentation,
-        { explicit: requestedPresentation !== undefined, reusableCardId: compared.run_id },
+        intent.presentation !== undefined ? intent.presentation : result.presentation,
+        { explicit: intent.presentation !== undefined, reusableCardId: compared.run_id },
       );
       return {
         value: { ok: true, payload, comparison: result.comparison, ...described(payload) },
@@ -563,6 +640,7 @@ export class QueryExecutionService {
     view: ViewSpec,
     checked: CheckedGraph,
     logicDigest: string,
+    internalAttribution = false,
   ): string {
     const pure = withoutPresentation(view);
     return createHash("sha256")
@@ -578,12 +656,13 @@ export class QueryExecutionService {
           // A saved copy can have the same view id and wording as its source. Edits must
           // still restore from the one the caller opened.
           ...(ctx.sourceView ? [ctx.sourceView.id] : []),
+          ...(internalAttribution ? ["internal_attribution"] : []),
           checked.params,
           // Archived definitions can gain a confirmed reading without changing their pinned
           // formula. Materialized columns carry that reading and must agree on a cache hit.
           checked.output_columns.map(({ value_unit }) => value_unit ?? null),
           checked.suppression,
-          recipeOf(ctx, pure) ?? null,
+          localUnitsOf(ctx, pure),
           { ...pure, id: isSyntheticViewId(pure.id) ? null : pure.id },
         ]),
       )
@@ -600,6 +679,7 @@ export class QueryExecutionService {
     ctx: RequestContext,
     composed: ComposedView,
     envelope: ExecutionEnvelope,
+    options?: { internalAttribution?: boolean },
   ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
@@ -643,7 +723,8 @@ export class QueryExecutionService {
         },
       };
     };
-    const content_key = this.contentKey(ctx, view_spec, checked, logic_digest);
+    const internalAttribution = options?.internalAttribution === true;
+    const content_key = this.contentKey(ctx, view_spec, checked, logic_digest, internalAttribution);
     const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
     if ((this.store.storedRowCount(principal.userId, content_key) ?? 0) > max_rows) {
       this.audit.recordAccessedSources(envelope, sources);
@@ -691,13 +772,14 @@ export class QueryExecutionService {
     const pureViewSpec = withoutPresentation(view_spec);
     const pureComposed =
       view_spec.presentation === undefined ? composed : { ...composed, view_spec: pureViewSpec };
+    const local_units = localUnitsOf(ctx, pureViewSpec);
     const executed = {
       id: randomUUID(),
       content_key,
       user_id: principal.userId,
       view_spec: pureViewSpec,
       unit,
-      recipe: recipeOf(ctx, pureViewSpec),
+      ...(local_units.length && { local_units }),
       clock,
       params: result.checked.params,
       publication_version: manifest.vintage,
@@ -715,6 +797,7 @@ export class QueryExecutionService {
         logic_digest,
         ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
         ...(ctx.sourceView && { source_view_id: ctx.sourceView.id }),
+        ...(internalAttribution && { internal_attribution: true as const }),
         suppression: result.checked.suppression,
       },
       expires_at,
@@ -1402,17 +1485,14 @@ export class QueryExecutionService {
   ): Promise<QueryResult> {
     const entry = { action: "card_rerun", run_id: requestedId(raw, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
-      const { run_id, params, measure, group_by, filters, compare_to, ...edits } =
-        rerunCardInput.parse(unwrapJsonInput(raw, "input"));
-      const source = this.store.getRun(principal, run_id);
+      const { run_id, params, measure, group_by, filters, ...edits } = rerunCardInput.parse(
+        unwrapJsonInput(raw, "input"),
+      );
+      this.store.getRun(principal, run_id);
       return this.evaluate(
         principal,
         {
           ...edits,
-          compare_to:
-            compare_to === undefined
-              ? replayedComparison(source.comparison)
-              : (compare_to ?? undefined),
           from: run_id,
           group_by: unwrapJsonInput(group_by, "group_by"),
           filters: unwrapJsonInput(filters, "filters"),

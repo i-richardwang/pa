@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: leaves
     label: 读取观察月份离职事件
@@ -33,6 +31,8 @@ output: leaves_by_org
 assertions:
   - id: customer_solutions_leavers_2026_11
     description: 2026 年 11 月客户解决方案事业部离职 14 人（主动 9 人、被动 4 人）
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

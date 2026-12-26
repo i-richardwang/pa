@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  type AnalysisUnit,
   ATTRIBUTION_ID_PREFIX,
   isAttributionId,
   parseUnit,
@@ -39,7 +40,7 @@ import type {
  * Part of every run's identity and of every stored row: raise it when `RunValues` changes. A row
  * another format wrote is not a run this build can read.
  */
-export const RUN_FORMAT_VERSION = 6;
+export const RUN_FORMAT_VERSION = 7;
 
 /** A run as it executed, before it is stored under `content_key`. */
 type NewRun = Omit<KernelRunRecord, "run_id" | "comparison_id" | "comparison" | "created_at"> & {
@@ -156,6 +157,7 @@ const LogicPinSchema: z.ZodType<KernelArtifactRecord["logic_pin"]> = z.strictObj
 const GovernanceSchema: z.ZodType<RunGovernanceSnapshot> = z.strictObject({
   artifact_id: z.string().min(1).optional(),
   source_view_id: z.string().min(1).optional(),
+  internal_attribution: z.literal(true).optional(),
   logic_digest: z.string().min(1),
   suppression: z.strictObject({
     source_k: z.record(z.string(), z.number()),
@@ -189,15 +191,27 @@ const FindingsShape = z.looseObject({
   unexplored: z.array(z.looseObject({ key: z.string().min(1) })),
 });
 
+/** Decodes stored run-local unit definitions; returns undefined when absent or empty. */
+function decodeLocalUnits(json: unknown, what: string): AnalysisUnit[] | undefined {
+  const raw = text(json);
+  if (!raw) return undefined;
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error(`Stored ${what} is malformed`);
+  if (!parsed.length) return undefined;
+  return parsed.map((item) => parseUnit(item));
+}
+
 function toArtifact(row: Row): KernelArtifactRecord {
   const id = String(row.id);
   // A saved name or description can differ from the source view's wording.
   const view = stored(ViewSpecSchema, row.view_spec_json, `view of artifact ${id}`);
   const title = String(row.title);
   const description = text(row.description) ?? view.description;
+  const local_units = decodeLocalUnits(row.local_units_json, `local units of artifact ${id}`);
   return {
     id,
     view_spec: { ...view, title, ...(description !== undefined && { description }) },
+    ...(local_units && { local_units }),
     owner_id: String(row.owner_id),
     title,
     ...(description && { description }),
@@ -217,13 +231,14 @@ function decodeRun(row: Row): KernelRunRecord | undefined {
   const id = String(row.id);
   const viewer = recordedRunViewer(String(row.viewer_json));
   if (!viewer) throw new Error(`Stored run ${id} is malformed`);
+  const local_units = decodeLocalUnits(row.local_units_json, `local units of run ${id}`);
   return {
     id,
     run_id: id,
     view_spec: stored(ViewSpecSchema, row.view_spec_json, `view of run ${id}`),
     user_id: String(row.user_id),
     unit: parseUnit(JSON.parse(String(row.unit_json))),
-    ...(text(row.recipe_json) && { recipe: parseUnit(JSON.parse(String(row.recipe_json))) }),
+    ...(local_units && { local_units }),
     clock: JSON.parse(String(row.clock_json)) as ClockSpec,
     params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
     publication_version: String(row.publication_version),
@@ -268,7 +283,7 @@ export class KernelStore {
     if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     const inserted = this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, format_version, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, values_json, viewer_json, governance_json, view_spec_json, recipe_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
+        "INSERT INTO kernel_run(id, user_id, format_version, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, values_json, viewer_json, governance_json, view_spec_json, local_units_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
       )
       .get(
         run.id,
@@ -284,7 +299,7 @@ export class KernelStore {
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
         JSON.stringify(run.view_spec),
-        run.recipe ? JSON.stringify(run.recipe) : null,
+        run.local_units?.length ? JSON.stringify(run.local_units) : null,
         run.content_key,
         this.now().toISOString(),
         run.expires_at,
@@ -523,7 +538,7 @@ export class KernelStore {
     const at = this.now().toISOString();
     this.db
       .prepare(
-        "INSERT INTO kernel_artifact(id, owner_id, title, description, visibility, logic_pin_json, vintage_pin_json, clock_pin_json, view_spec_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_artifact(id, owner_id, title, description, visibility, logic_pin_json, vintage_pin_json, clock_pin_json, view_spec_json, local_units_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         artifact.id,
@@ -535,6 +550,7 @@ export class KernelStore {
         JSON.stringify(artifact.vintage_pin),
         JSON.stringify(artifact.clock_pin),
         JSON.stringify(artifact.view_spec),
+        artifact.local_units?.length ? JSON.stringify(artifact.local_units) : null,
         at,
         at,
       );
@@ -565,18 +581,19 @@ export class KernelStore {
     ownerId: string,
     update: Pick<
       KernelArtifactRecord,
-      "id" | "logic_pin" | "vintage_pin" | "clock_pin" | "view_spec"
+      "id" | "logic_pin" | "vintage_pin" | "clock_pin" | "view_spec" | "local_units"
     >,
   ): void {
     this.db
       .prepare(
-        "UPDATE kernel_artifact SET logic_pin_json = ?, vintage_pin_json = ?, clock_pin_json = ?, view_spec_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+        "UPDATE kernel_artifact SET logic_pin_json = ?, vintage_pin_json = ?, clock_pin_json = ?, view_spec_json = ?, local_units_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
       )
       .run(
         JSON.stringify(update.logic_pin),
         JSON.stringify(update.vintage_pin),
         JSON.stringify(update.clock_pin),
         JSON.stringify(update.view_spec),
+        update.local_units?.length ? JSON.stringify(update.local_units) : null,
         this.now().toISOString(),
         update.id,
         ownerId,

@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: year_end_plan
     label: 读取当年年末（或最新）编制计划
@@ -32,6 +30,8 @@ steps:
 output: plan_by_org
 assertions:
   - id: planned_headcount_2026_11
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

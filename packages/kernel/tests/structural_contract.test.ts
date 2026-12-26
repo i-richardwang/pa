@@ -82,10 +82,19 @@ describe("1 · a definition leaves its parameters open", () => {
     for (const unit of demo.units) {
       const { params } = define(unit);
       for (const p of unit.params) {
-        const expected = p.default ?? (p.type === "dimensions" ? [] : undefined);
+        const expected = p.type === "dimensions" ? [] : p.default;
         assert.deepEqual(params[p.name], expected, `${unit.id}.${p.name}`);
       }
     }
+  });
+
+  test("legacy grouping defaults are validated without binding them to the definition", () => {
+    const unit = structuredClone(official("avg_age"));
+    const grouping = unit.params.find((p) => p.type === "dimensions")!;
+    grouping.default = ["job_level_band"];
+    assert.deepEqual(define(unit).params[grouping.name], []);
+    grouping.default = ["job_level_band", "job_level_band"];
+    assert.throws(() => define(unit), /PARAM_INVALID/);
   });
 
   test("every measure says what kind of number it is and published rates retain their formatting", () => {
@@ -700,7 +709,7 @@ describe("3 · names and degenerate formulas", () => {
   test("a share grouped by nothing is a figure over itself", () => {
     const share = official("headcount_share");
     for (const unit of [share, unfold(share, registry)]) {
-      const [open, bound] = [{}, { group_by: [] }].map(
+      const [open, bound] = [{ group_by: ["job_level_band"] }, {}].map(
         (params) => buildDefinition(checkDemo(unit, params)).measures[0]!,
       );
       assert.deepEqual(degenerateTerms(open!.formula), []);
@@ -1034,8 +1043,7 @@ describe("4 · a diff points at what changed and nothing else", () => {
         JSON.stringify(n.columns).replaceAll('"leaver_count"', '"voluntary_leavers"'),
       );
     });
-    const joined = (metric: string) =>
-      `与「${metric}」合并对齐，两侧都保留（按事业部（一级组织）匹配）`;
+    const joined = (metric: string) => `与「${metric}」合并对齐，两侧都保留`;
     const [monthly, yearly] = ["当月离职人数", "年初至今主动离职人数"];
     assert.deepEqual(changesOf(diff(net, column)), [
       ["result", joined(monthly), joined(yearly)],

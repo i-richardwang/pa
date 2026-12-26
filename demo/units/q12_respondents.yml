@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: q12_summary
     label: 有效答卷人数
@@ -26,6 +24,8 @@ steps:
 output: q12_summary
 assertions:
   - id: respondents_2026_11
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

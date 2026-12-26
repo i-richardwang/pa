@@ -388,6 +388,7 @@ export interface MetricUse {
   key: string;
   unit_id: string;
   version: string;
+  local?: true;
   title: string;
   status: TrustBadge;
   measure_key: string;
@@ -412,6 +413,7 @@ const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
   key: z.string(),
   unit_id: z.string(),
   version: z.string(),
+  local: z.literal(true).optional(),
   title: z.string(),
   status: TrustBadgeSchema,
   measure_key: z.string(),
@@ -1031,7 +1033,7 @@ export function resolveLeafLabels(
         Object.values(use.bound_args).map(({ title, value }) =>
           value === undefined ? `${title} = 〈${title}〉` : `${title} = ${valueText(value)}`,
         ),
-        [`v${use.version}`],
+        [versionLabel(use)],
         [use.unit_id],
         [`步骤「${use.site.step}」`],
         [key],

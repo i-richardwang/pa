@@ -9,10 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
-      - department_id
-      - department_name
 steps:
   - id: plan
     label: 读取观察月份部门计划编制
@@ -35,6 +31,8 @@ output: plan_by_dept
 assertions:
   - id: engineering_plan_2026_11
     description: 2026 年 11 月工程研发部门计划编制 637
+    params:
+      group_by: [organization_name, department_id, department_name]
     clock:
       kind: point
       at: 2026-11

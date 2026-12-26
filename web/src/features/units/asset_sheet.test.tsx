@@ -25,7 +25,7 @@ const VIEW = {
   title: "组织健康度",
   description: "规模与流动",
   metrics: [
-    { unit_id: "turnover", version: "1" },
+    { unit_id: "turnover", version: "1", params: { year: 2023 } },
     { unit_id: "headcount", version: "1" },
     { unit_id: "unseen_metric", version: "1" },
   ],
@@ -408,7 +408,21 @@ describe("字典详情抽屉", () => {
     expect(text).not.toContain("user_internal_id");
   });
 
-  test("指标详情显示固定拆分并从可追加维度中排除固定轴，且只列可分组维度", async () => {
+  test("从视图打开指标仍显示定义中的业务参数", async () => {
+    extra = {
+      metric: {
+        ...inspect("turnover").metric,
+        params: [{ name: "year", title: "入职年份", type: "year", default: 2025 }],
+      },
+    };
+    const { page, click } = await openDetails(ORG_HEALTH);
+    await click(page.getByRole("button", { name: "离职率" }));
+    const section = page.getByText("计算参数").closest("section")!;
+    expect(section.textContent).toContain("入职年份2025");
+    expect(section.textContent).not.toContain("2023");
+  });
+
+  test("固有粒度在计算方式中说明，分组不占用计算参数区", async () => {
     extra = {
       metric: {
         ...inspect("headcount").metric,
@@ -422,10 +436,8 @@ describe("字典详情抽屉", () => {
       ],
     };
     const { page } = await openDetails({ kind: "metric", id: "headcount", title: "在职人数" });
-    const section = page.getByText("拆分与参数").closest("section")!;
-    expect(section.textContent).toContain("固定拆分组织");
-    expect(section.textContent).toContain("默认追加拆分不追加");
-    expect(section.textContent).toContain("还可以按城市");
-    expect(section.textContent).not.toContain("全职当量");
+    expect(page.queryByText("拆分与参数")).toBeNull();
+    expect(page.queryByText("计算参数")).toBeNull();
+    expect(page.getByText("计算方式").closest("section")!.textContent).toContain("按组织分别计算");
   });
 });

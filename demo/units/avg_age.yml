@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - job_level_band
 steps:
   - id: base
     label: 读取观察时点月末在职快照
@@ -31,6 +29,8 @@ steps:
 output: by_level
 assertions:
   - id: avg_age_2026_11
+    params:
+      group_by: [job_level_band]
     clock:
       kind: point
       at: 2026-11

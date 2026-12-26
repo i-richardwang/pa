@@ -83,6 +83,9 @@ export const OrderSpecSchema = z.strictObject({
 });
 export type OrderSpec = z.infer<typeof OrderSpecSchema>;
 
+export const isCategorical = (scalar: z.infer<typeof ScalarTypeSchema>) =>
+  scalar === "string" || scalar === "boolean";
+
 export const ParamTypeSchema = z.enum([
   "string",
   "number",
@@ -101,6 +104,13 @@ export interface ParamDef {
   title: string;
   default?: unknown;
 }
+/** The recipe keeps the forwarding parameter. Only business arguments belong in a metric reference. */
+export function metricParameters(params: readonly ParamDef[]) {
+  const business = params.filter((p) => p.type !== "dimensions");
+  const dimensions = params.filter((p) => p.type === "dimensions");
+  return { business, dimensions, grouping: dimensions.length === 1 ? dimensions[0] : undefined };
+}
+
 export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
   name: IdentSchema,
   type: ParamTypeSchema,

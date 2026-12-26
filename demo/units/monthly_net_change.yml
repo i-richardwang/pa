@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: hires
     op: call
@@ -49,6 +47,8 @@ output: clean
 assertions:
   - id: product_tech_net_change_2026_11
     description: 2026 年 11 月产品与技术事业部净增 2 人（入职 12 − 离职 10）
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

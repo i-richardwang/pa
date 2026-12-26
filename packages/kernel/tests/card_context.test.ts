@@ -70,7 +70,7 @@ test("不同指标各自保留固有维度，交叉分析中只有共同追加�
   assert.deepEqual(cardGrouping(reset).fixed, [org, dept]);
 });
 
-test("普通指标的默认分组可以移除，旧卡片缺少分组时仍可读取输出维度", () => {
+test("普通指标的追加分组可以移除，旧卡片缺少分组时仍可读取输出维度", () => {
   const card = composeView({
     ...demo,
     view: {
@@ -78,6 +78,7 @@ test("普通指标的默认分组可以移除，旧卡片缺少分组时仍可�
       title: "人数",
       space: "personal",
       metrics: [{ unit_id: "active_headcount" }],
+      group_by: [org],
     },
   });
   assert.deepEqual(cardGrouping(card), { required: [], fixed: [], extra: [org], axes: [org] });

@@ -24,6 +24,8 @@ import type {
 /** The published sources, metrics and views a caller may work with, and their governance. */
 
 interface WorkspaceColumn extends CardSourceColumn {
+  filterable?: boolean;
+  enumerable?: boolean;
   description?: string;
   quantity?: QuantityKind;
 }

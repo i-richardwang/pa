@@ -1,5 +1,5 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
-import { isPercent } from "@pa/kernel/protocol";
+import { agentScope, isPercent, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import type {
   AttributionPayload,
   BaselineComparison,
@@ -52,7 +52,7 @@ import {
 } from "./write_plan.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势与展示卡片。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、数据源/字段授权、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写内联公式或指标定义前用 include_guide。用 lookup 核对组织及筛选值。临时探索、派生计算或单源汇总直接在 query.metrics 中用 aggregate 简写或 inline 完整 DAG，并与官方指标自由并排组合；需要跨分析复用公式或后续认证为官方指标时用 define_metric（支持直接写 steps、aggregate，或用 from_run / from_view 从已有卡片或视图显式提取局部指标），派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势、对照与展示卡片（支持 from 已有 run_id 继续调整，省略 compare_to 继承可重放对照——同比/环比/基线/切片对照，一次性 run 与 latest 不自动继承；传 null 取消对照）。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图（随视图保留局部指标，不自动登记个人指标），用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、数据源/字段授权、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -161,7 +161,23 @@ export interface KernelToolSurface {
 const jsonObject = z.record(z.string(), z.unknown());
 const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
 
+const groupingOutput = {
+  group_by: z.array(z.string()),
+  required_group_by: z.array(z.string()).optional(),
+  degenerate_terms: z
+    .array(
+      z.strictObject({
+        measure: z.string(),
+        title: z.string(),
+        reason: z.string(),
+        operation: z.enum(["/", "-"]),
+        whole_measure: z.boolean(),
+      }),
+    )
+    .optional(),
+};
 const queryOutput = z.looseObject({
+  ...groupingOutput,
   ok: z.literal(true),
   run_id: z.string(),
   trust_badge: trustBadge,
@@ -204,6 +220,7 @@ const cardOutput = z.strictObject({
   run_id: z.string(),
   title: z.string(),
   trust_badge: trustBadge,
+  ...groupingOutput,
 });
 const baselineSummary = z.strictObject({
   derived_run_id: z.string(),
@@ -246,8 +263,18 @@ function annotationsFromEffects(effects: readonly KernelToolEffect[]): KernelToo
 const archiving = ({ action }: { action?: string }): ProposalEffect =>
   action === "archive" ? "destructive" : "mutate";
 
-const cardSummary = (card: { run_id: string; title: string; trust_badge: string }) =>
-  cardOutput.parse({ run_id: card.run_id, title: card.title, trust_badge: card.trust_badge });
+function cardSummary(card: CrystalBoxPayload) {
+  const { run_id, title, trust_badge } = card;
+  const { group_by, required_group_by, degenerate_terms } = agentScope(card);
+  return cardOutput.parse({
+    run_id,
+    title,
+    trust_badge,
+    group_by,
+    required_group_by,
+    degenerate_terms,
+  });
+}
 
 const replied = (value: Record<string, unknown>): KernelToolOutcome => ({
   ok: true,
@@ -565,7 +592,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "define_metric",
       title: "定义个人指标",
       description:
-        "静态编译 Strict-Op Hybrid steps 并发布个人草稿。based_on 指定官方父指标以生成派生及差异。传已有个人 metric_id 可新增版本。",
+        "登记或修订个人指标。支持三种互斥来源：Strict-Op Hybrid steps、aggregate 单源简写，或通过 from_run / from_view 从已有卡片/视图显式提取局部指标。based_on 指定官方父指标以生成派生及差异；传已有个人 metric_id 可新增版本。",
       visibility: "model",
       writes: ["mutate"],
       inputSchema: defineInput,
@@ -577,7 +604,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "用 metrics、from 或临时配方 recipe 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
+        "用 metrics 或 from 求值。metrics 每项可为具名指标 ID / { unit_id, version?, local?, as?, params?, measures? }、单源简写 { aggregate, as?, measures? } 或完整 DAG { inline, params?, as?, measures? }，可自由并排混查。params 只传业务参数，group_by 统一分组，新查询省略时取最小合法粒度（通常为整体）。degenerate_terms 提示同值相除或相减。支持分组、筛选、排序、Top N、对照（from 已有 run_id 时省略 compare_to 继承可重放对照——同比/环比/基线/切片对照，一次性 run 与 latest 不自动继承；传 null 取消对照），filters 默认 eq，差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
       visibility: "model",
       inputSchema: queryInput,
       outputSchema: queryOutput,
@@ -689,7 +716,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "save_view",
       title: "保存或归档视图",
       description:
-        "按 run_id 保存，临时配方随之登记为个人指标。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
+        "按 run_id 保存视图（随视图保留局部指标，不自动登记个人指标；需跨分析复用公式请用 define_metric 提取）。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
       visibility: "model",
       writes: ["mutate", "destructive"],
       effectOf: archiving,
@@ -704,7 +731,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             name: "board",
             title: "编排看板",
             description:
-              "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 自动保存，也可填 view_id 或 markdown，按 width 自动排版。",
+              "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 保存为视图瓦片（保留局部指标，不自动登记个人指标），也可填 view_id 或 markdown，按 width 自动排版。",
             visibility: "model",
             writes: ["mutate", "destructive"],
             effectOf: archiving,

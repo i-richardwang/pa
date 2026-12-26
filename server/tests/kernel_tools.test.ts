@@ -779,6 +779,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       run_id: payload.run_id,
       title: "在职人数（按组织）",
       trust_badge: "certified",
+      group_by: ["org_name"],
     });
     assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
     assert.deepEqual(

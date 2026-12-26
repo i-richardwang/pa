@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - job_level_band
 steps:
   - id: grouped
     op: call
@@ -54,6 +52,8 @@ output: clean
 assertions:
   - id: mid_level_share_2026_11
     description: 2026 年 11 月中级职级占在职总人数（2246）约 37.31%
+    params:
+      group_by: [job_level_band]
     clock:
       kind: point
       at: 2026-11

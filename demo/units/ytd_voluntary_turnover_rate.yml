@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: base
     op: call
@@ -50,6 +48,8 @@ output: clean
 assertions:
   - id: corporate_functions_voluntary_rate_2026_11
     description: 2026 年 1–11 月企业职能中心主动离职率约 7.81%（21 / 268.92）
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

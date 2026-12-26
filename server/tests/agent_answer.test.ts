@@ -594,7 +594,19 @@ test("a write that would be refused is corrected by the model, not proposed", ()
   withKernel(async ({ service, db }) => {
     const invalid = [
       { title: "缺少步骤" },
-      { ...DEFINITION, steps: [{ id: "base", op: "scan", source: "missing", time: "at(clock)" }] },
+      {
+        ...DEFINITION,
+        steps: [
+          { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "agg",
+            op: "aggregate",
+            from: "base",
+            by: ["missing_col"],
+            measures: { n: { op: "count" } },
+          },
+        ],
+      },
       "{not json",
     ];
     const { provider } = scripted([

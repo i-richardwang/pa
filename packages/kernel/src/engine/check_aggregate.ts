@@ -231,7 +231,12 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   }
   const guard: KGuard | undefined = k > 0 ? { key, k } : undefined;
   const planner = suppressionPlanner(node.id, guard && belowK(guard, []));
-  const grouping: GroupingProof = { fixed: node.group_by, dynamic, required: new Set() };
+  const grouping: GroupingProof = {
+    fixed: node.group_by,
+    param: node.group_by_param,
+    dynamic,
+    required: new Set(),
+  };
   const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(out, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
@@ -275,6 +280,7 @@ interface MeasureValue extends Pick<ColumnType, "scalar" | "value_unit"> {
 }
 
 interface GroupingProof {
+  param?: string;
   fixed: string[];
   dynamic: string[];
   required: Set<string>;
@@ -340,12 +346,17 @@ function checkMeasure(
     ) {
       const period = nonNullPeriod(grouping.dynamic, stock.period, input.columns);
       if (period) grouping.required.add(period);
-      else
+      else {
+        if (grouping.param && ctx.missingPeriods) {
+          const key = nonNullPeriod(Object.keys(input.columns), stock.period, input.columns);
+          if (key) ctx.missingPeriods.add(key);
+        }
         fail(
           "ADDITIVITY_VIOLATION",
           `存量字段「${m.column}」跨多个快照期直接求和会重复计数`,
           "请按对应时间列分组，或先按实体去重到单期",
         );
+      }
     }
   }
   const scalar = m.op === "min" || m.op === "max" ? (col?.scalar ?? "number") : "number";
@@ -467,7 +478,12 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
         ? { kind: "all_hidden", flags: hiddenRows }
         : undefined,
   );
-  const grouping: GroupingProof = { fixed: node.group_by, dynamic, required: new Set() };
+  const grouping: GroupingProof = {
+    fixed: node.group_by,
+    param: node.group_by_param,
+    dynamic,
+    required: new Set(),
+  };
   const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);

@@ -9,8 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: leaves
     label: 读取观察月份离职事件
@@ -33,6 +31,8 @@ steps:
 output: leaves_by_org
 assertions:
   - id: involuntary_leaver_count_2026_11
+    params:
+      group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

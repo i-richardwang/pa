@@ -234,7 +234,19 @@ async function shanghaiHeadcount({ semanticDir }) {
 const MODEL_TURNS = {
   [ASK_DERIVED]: [
     () => ({ text: "先核对目录中的官方口径。", calls: [["catalog", {}]] }),
-    () => ({ calls: [["query", { recipe: derivedRecipe, limit: 5, compare_to: "mom" }]] }),
+    () => ({
+      calls: [
+        [
+          "query",
+          {
+            metrics: [{ inline: derivedRecipe }],
+            group_by: ["organization_name"],
+            limit: 5,
+            compare_to: "mom",
+          },
+        ],
+      ],
+    }),
     ([, analyzed]) => {
       assert.ok(analyzed.run_id, JSON.stringify(analyzed).slice(0, 400));
       const top = analyzed.rows.reduce((a, b) => (b.active_headcount > a.active_headcount ? b : a));
@@ -244,7 +256,14 @@ const MODEL_TURNS = {
     },
   ],
   [ASK_PROPOSAL]: [
-    () => ({ calls: [["query", { recipe: derivedRecipe, limit: 5 }]] }),
+    () => ({
+      calls: [
+        [
+          "query",
+          { metrics: [{ inline: derivedRecipe }], group_by: ["organization_name"], limit: 5 },
+        ],
+      ],
+    }),
     ([{ run_id }]) => ({
       calls: [["save_view", { run_id, intent: "live", title: "助手草拟的视图名" }]],
     }),
@@ -477,6 +496,11 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await card.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await trustedCard(stage, "certified").waitFor();
 
+  await controlPill(stage, /^分组\s*整体$/).waitFor();
+  const group = await openControl(page, stage, /^分组/, "选择分组维度");
+  await group.getByLabel("搜索分组字段").fill("事业部");
+  await button(group, "事业部（一级组织）").click();
+  await controlPill(stage, /^分组\s*事业部/).waitFor();
   await button(card, "表格").click();
   await columnButton(card, "在职人数").click();
   const definition = page.getByRole("dialog", { name: "「在职人数」的口径", exact: true });
@@ -629,13 +653,18 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await openUsedCard(page, derivedCardTitle, "对话引用");
   await page.waitForURL((url) => url.searchParams.get("run") === presentedRun);
 
-  // Nobody has named the assistant's recipe yet: its user does so by saving the card as a view.
+  // A run-local metric card can be saved as a view (keeping local_units on the view without
+  // silently registering a personal metric) or explicitly extracted into "My Metrics", and cannot
+  // be certified until it is extracted as a named personal metric.
   assert.equal(await offersCardAction(page, readyCard(stage), "发布为官方指标"), false);
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为视图"), true);
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
   await cardAction(page, readyCard(stage), "存为视图");
   const saveDialog = page.getByRole("dialog", { name: "存为视图" });
   await saveDialog.getByLabel("名称", { exact: true }).fill(derivedCardTitle);
   await button(saveDialog, "存为视图").click();
   await saveDialog.waitFor({ state: "hidden" });
+
   await page.goto("/units?tab=artifacts");
   await button(
     page.getByRole("row").filter({ hasText: derivedCardTitle }),
@@ -643,9 +672,100 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   ).click();
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await trustedCard(stage, "derived").waitFor();
+  assert.equal(await offersCardAction(page, readyCard(stage), "发布为官方指标"), false);
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
+  const savedDerivedViewUrl = page.url();
 
-  // An administrator publishes the derived card as an official metric: AI assist closes the modal
-  // cleanly, and publishing waits for an explicit business identifier.
+  // Saving a view that carries a local metric must NOT pollute "My Metrics".
+  await page.goto("/units?tab=personal");
+  await page.getByText("还没有自己的指标").waitFor();
+  assert.equal(
+    await assetRow(page, derivedCardTitle).count(),
+    0,
+    "Saving a local-metric view must not silently register a personal metric",
+  );
+
+  // Explicitly extract the local metric into "My Metrics", then smoothly inspect the personal
+  // metric card where certification becomes available.
+  await page.goto(savedDerivedViewUrl);
+  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+
+  // Local metric definition drawer (metric_recipe) must resolve cleanly from a saved view's local_units.
+  if ((await button(readyCard(stage), "表格").count()) > 0) {
+    await button(readyCard(stage), "表格").click();
+  }
+  await readyCard(stage).locator('[data-stage="table"] thead').waitFor();
+  await columnButton(readyCard(stage), "在职人数").click();
+  const localCaliber = page.getByRole("dialog", { name: "「在职人数」的口径", exact: true });
+  await localCaliber.waitFor();
+  await localCaliber.getByRole("button", { name: /完整定义/ }).click();
+  await localCaliber.locator("[data-step]").first().waitFor();
+  await page.keyboard.press("Escape");
+  await localCaliber.waitFor({ state: "hidden" });
+
+  // Adding a view filter temporarily hides "存为个人指标" because filters belong to the view,
+  // and removing it restores extraction eligibility.
+  const filterEditor = await addControl(page, stage, "筛选", "添加筛选");
+  await button(filterEditor, "工作地点").click();
+  await button(filterEditor, "上海").click();
+  await button(filterEditor, "应用筛选").click();
+  await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
+  assert.equal(
+    await offersCardAction(page, readyCard(stage), "存为个人指标"),
+    false,
+    "Filtered local-metric card must not offer saving as a personal metric",
+  );
+  await controlPill(stage, "移除筛选 工作地点").click();
+  await readyCard(stage)
+    .locator('[data-filter-chip="work_location"]')
+    .waitFor({ state: "detached" });
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
+
+  const sourceUrl = page.url();
+  const sourceRun = new URL(sourceUrl).searchParams.get("run");
+  assert.ok(sourceRun);
+  await controlPill(stage, /^分组\s*事业部/).waitFor();
+  await controlPill(stage, /^排序.*前 5 项$/).waitFor();
+  await cardAction(page, readyCard(stage), "存为个人指标");
+  const saveMetricDialog = page.getByRole("dialog", { name: "存为个人指标" });
+  await saveMetricDialog.waitFor();
+  await assertNoNativeControls(saveMetricDialog, "SaveMetricDialog");
+  assert.equal(
+    await saveMetricDialog.getByLabel("名称", { exact: true }).inputValue(),
+    derivedCardTitle,
+  );
+  await button(saveMetricDialog, "存为个人指标").click();
+  await saveMetricDialog.waitFor({ state: "hidden" });
+  await page.waitForURL(
+    (url) =>
+      url.pathname === "/studio" &&
+      url.searchParams.has("run") &&
+      url.searchParams.get("run") !== sourceRun,
+  );
+  const personalUrl = page.url();
+  assert.deepEqual(
+    [...new URL(personalUrl).searchParams.keys()].filter((key) => key !== "session"),
+    ["run"],
+  );
+  await page.goBack();
+  await page.waitForURL(sourceUrl);
+  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
+  await page.goForward();
+  await page.waitForURL(personalUrl);
+  await controlPill(stage, /^分组\s*事业部/).waitFor();
+  await page.reload();
+  await controlPill(stage, /^排序.*前 5 项$/).waitFor();
+  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await trustedCard(stage, "derived").waitFor();
+  assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), false);
+  assert.equal(await offersCardAction(page, readyCard(stage), "发布为官方指标"), true);
+
+  await controlPill(stage, /^分组\s*事业部/).waitFor();
+
+  // An administrator publishes the extracted personal metric as an official metric: AI assist
+  // closes the modal cleanly, and publishing waits for an explicit non-reserved business identifier.
   await cardAction(page, readyCard(stage), "发布为官方指标");
   const assistDialog = page.getByRole("dialog", { name: "发布为官方指标" });
   await button(assistDialog, "让 AI 起草").click();
@@ -667,8 +787,10 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   assert.ok(await button(certifyDialog, "发布").isDisabled());
   await idField.fill("view_1234abcd");
   assert.ok(await button(certifyDialog, "发布").isDisabled());
+  await idField.fill("local_1234abcd");
+  assert.ok(await button(certifyDialog, "发布").isDisabled());
   await certifyDialog.getByRole("button", { name: /采用建议/ }).click();
-  assert.doesNotMatch(await idField.inputValue(), /^view_[0-9a-f]{8}$/);
+  assert.doesNotMatch(await idField.inputValue(), /^(?:view_[0-9a-f]{8}|local_)/);
   await idField.fill(certifiedUnitId);
   // What is published is read first, then what the server computed for the record: the figure the
   // published file holds, with its point in time, every parameter and whom it covers.
@@ -725,17 +847,30 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
 
   // One's own metric is published from the dictionary as well, without opening its card first.
   await page.goto("/units?tab=personal");
+  assert.equal(
+    await page.locator("tbody tr").count(),
+    1,
+    "Only the explicitly extracted personal metric should appear in My Metrics",
+  );
   await rowAction(page, assetRow(page, derivedCardTitle), "发布为官方指标");
   const fromList = page.getByRole("dialog", { name: "发布为官方指标" });
   await fromList.locator('[data-evidence="snapshot"]').waitFor();
   assert.equal(await fromList.locator('[data-evidence="snapshot"]').innerText(), told);
   await button(fromList, "取消").click();
 
+  await rowAction(page, assetRow(page, derivedCardTitle), "查看数据");
+  await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("unit"));
+  const personalUnitId = new URL(page.url()).searchParams.get("unit");
+  assert.ok(
+    personalUnitId && !personalUnitId.startsWith("local_"),
+    `Extracted personal metric id must not use reserved local_ prefix, got: ${personalUnitId}`,
+  );
   await page.goto("/units");
   // The details of a metric keep its recipe folded and draw what is built on it.
   await button(page, "在职人数").click();
   const headcount = page.getByRole("dialog", { name: "在职人数", exact: true });
   await headcount.getByRole("heading", { name: "上下游", exact: true }).waitFor();
+  assert.equal(await headcount.getByText(/拆分与参数|计算参数/).count(), 0);
   const recipeToggle = headcount.getByRole("button", { name: /完整定义/ });
   assert.equal(await recipeToggle.getAttribute("aria-expanded"), "false");
   await recipeToggle.click();
@@ -822,6 +957,13 @@ async function verifyProposalAndBriefBoard(page, session) {
   const boardPath = new URL(page.url()).pathname;
   await page.goto("/units?tab=artifacts");
   await page.getByRole("row").filter({ hasText: proposedViewTitle }).waitFor();
+  // Confirming an agent save_view proposal on a local metric must not add another personal metric.
+  await page.goto("/units?tab=personal");
+  assert.equal(
+    await page.locator("tbody tr").count(),
+    1,
+    "Agent save_view proposal on a local metric must not register a personal metric",
+  );
   return boardPath;
 }
 
@@ -1004,6 +1146,15 @@ async function verifyReadableFailure(page, errors) {
 async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   const callsBefore = mockLlm.getRequestCount();
   const stage = page.getByRole("region", { name: "探索结果" });
+
+  await page.goto("/studio?unit=headcount_share");
+  await readyCard(stage)
+    .locator("p[data-degenerate]")
+    .filter({ hasText: "选择分组可查看各组占比" })
+    .waitFor();
+  await button(await openControl(page, stage, /^分组/, "选择分组维度"), "职级").click();
+  await controlPill(stage, /^分组\s*职级$/).waitFor();
+  assert.equal(await readyCard(stage).locator("p[data-degenerate]").count(), 0);
 
   // 1. Parameter capsule edit on new_hire_90d_attrition: 2025 -> 2026 triggers right-censoring pill.
   await page.goto("/studio?unit=new_hire_90d_attrition");
@@ -1872,6 +2023,11 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const scopedStage = scopedUser.getByRole("region", { name: "探索结果" });
   const scopedCard = readyCard(scopedStage);
   await scopedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await button(
+    await openControl(scopedUser, scopedStage, /^分组/, "选择分组维度"),
+    "事业部（一级组织）",
+  ).click();
+  await controlPill(scopedStage, /^分组\s*事业部/).waitFor();
   await ensureTable(scopedCard);
   const visibleOrgs = await scopedCard
     .locator('[data-stage="table"] tbody tr td:first-child')
@@ -2357,6 +2513,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     name: "query",
     arguments: {
       metrics: [{ unit_id: "active_headcount" }],
+      group_by: ["organization_name"],
       clock: { kind: "latest" },
       compare_to: "mom",
     },
@@ -2468,6 +2625,127 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     "rerun_card must mint a fresh _meta.widget_token bound to the new run_id",
   );
 
+  // Unified first-class metric model over /mcp: reject legacy top-level recipe / id alias,
+  // compose official + inline aggregate shorthand in one step (0 define_metric), resolve omitted
+  // grouping independently of column order, keep local_units off personal catalog on
+  // save_view, and reject reserved local_ ids in certify_metric.
+  for (const legacyArgs of [
+    { recipe: derivedRecipe, clock: { kind: "latest" } },
+    { metrics: [{ id: "active_headcount" }], clock: { kind: "latest" } },
+  ]) {
+    const legacy = await mcpCall("tools/call", { name: "query", arguments: legacyArgs });
+    assert.ok(
+      legacy.error || legacy.result?.isError === true,
+      `Legacy query shape must be rejected: ${JSON.stringify(legacyArgs)}`,
+    );
+  }
+  const shanghaiAggregate = {
+    title: "上海在职人数简写",
+    source: "employee_snapshot",
+    time: "at(clock)",
+    where: "work_location = '上海'",
+    measures: {
+      shanghai_headcount: {
+        op: "count_distinct",
+        column: "employee_id",
+        title: "上海在职人数",
+        quantity: "stock",
+      },
+    },
+  };
+  for (const metrics of [
+    ["active_headcount", { aggregate: shanghaiAggregate }],
+    [{ aggregate: shanghaiAggregate }, "active_headcount"],
+  ]) {
+    const overall = await mcpCall("tools/call", {
+      name: "query",
+      arguments: { metrics, clock: { kind: "latest" }, present: false },
+    });
+    assert.ok(!overall.result.isError, JSON.stringify(overall.result.content));
+    assert.deepEqual(overall.result.structuredContent.group_by, []);
+    assert.equal(overall.result.structuredContent.rows.length, 1);
+    assert.equal(overall.result.structuredContent.rows[0].active_headcount, 2246);
+  }
+  const mixAB = await mcpCall("tools/call", {
+    name: "query",
+    arguments: {
+      metrics: ["active_headcount", { aggregate: shanghaiAggregate }],
+      group_by: ["organization_name"],
+      clock: { kind: "latest" },
+      present: false,
+    },
+  });
+  const mixBA = await mcpCall("tools/call", {
+    name: "query",
+    arguments: {
+      metrics: [{ aggregate: shanghaiAggregate }, "active_headcount"],
+      group_by: ["organization_name"],
+      clock: { kind: "latest" },
+      present: false,
+    },
+  });
+  assert.ok(!mixAB.result.isError, JSON.stringify(mixAB));
+  assert.ok(!mixBA.result.isError, JSON.stringify(mixBA));
+  const byOrg = (rows) =>
+    [...rows]
+      .sort((a, b) => String(a.organization_name).localeCompare(String(b.organization_name)))
+      .map((r) => ({
+        organization_name: r.organization_name,
+        active_headcount: r.active_headcount,
+        shanghai_headcount: r.shanghai_headcount,
+      }));
+  const rowsAB = byOrg(mixAB.result.structuredContent.rows);
+  const rowsBA = byOrg(mixBA.result.structuredContent.rows);
+  assert.ok(rowsAB.length > 0 && rowsAB.some((r) => r.shanghai_headcount > 0));
+  assert.deepEqual(rowsAB, rowsBA, "Swapping metric column order must not alter composed results");
+  for (const row of rowsAB) {
+    assert.ok(
+      row.shanghai_headcount <= row.active_headcount,
+      `Shanghai headcount must not exceed total headcount: ${JSON.stringify(row)}`,
+    );
+  }
+  const savedMix = await mcpCall("tools/call", {
+    name: "save_view",
+    arguments: {
+      run_id: mixAB.result.structuredContent.run_id,
+      intent: "live",
+      title: "MCP混查临时视图",
+    },
+  });
+  assert.ok(!savedMix.result.isError, JSON.stringify(savedMix));
+  const savedMixViewId = savedMix.result.structuredContent.view_id;
+  const catalogAfterMix = await mcpCall("tools/call", { name: "catalog", arguments: {} });
+  assert.equal(
+    JSON.stringify(catalogAfterMix.result.structuredContent).includes("上海在职人数简写"),
+    false,
+    "save_view on a local aggregate query must not register a personal metric",
+  );
+  const replayedMix = await mcpCall("tools/call", {
+    name: "query",
+    arguments: { from: savedMixViewId, present: false },
+  });
+  assert.ok(!replayedMix.result.isError, JSON.stringify(replayedMix));
+  assert.deepEqual(byOrg(replayedMix.result.structuredContent.rows), rowsAB);
+  const archivedMix = await mcpCall("tools/call", {
+    name: "save_view",
+    arguments: { action: "archive", view_id: savedMixViewId },
+  });
+  assert.ok(!archivedMix.result.isError, JSON.stringify(archivedMix));
+
+  for (const badCertify of [
+    { metric_id: "local_1234abcd", id: "shanghai_mcp_official", version: "1" },
+    { metric_id: "active_headcount", id: "local_1234abcd", version: "1" },
+  ]) {
+    const rejected = await mcpCall("tools/call", {
+      name: "certify_metric",
+      arguments: badCertify,
+    });
+    assert.ok(
+      rejected.error || rejected.result?.isError === true,
+      `certify_metric must reject reserved local_ identifier: ${JSON.stringify(badCertify)}`,
+    );
+  }
+
   const resource = await mcpCall("resources/read", { uri: "ui://pa/crystal.html" });
   assert.match(resource.result.contents[0].text, /<!doctype html>/i);
 
@@ -2576,7 +2854,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     await widget.locator("[data-drill-hint]").innerText(),
     "实名明细需在 PA Web 控制台查看",
   );
-  for (const action of ["添加到看板", "存为视图", "发布为官方指标"])
+  for (const action of ["添加到看板", "存为视图", "存为个人指标", "发布为官方指标"])
     assert.equal(
       await offersCardAction(widget, widget, action),
       false,
@@ -2624,7 +2902,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await button(await pick(/^分组/, "选择分组维度"), "事业部（一级组织）").click();
   await controlPill(widget, /^分组\s*事业部（一级组织）$/).waitFor();
   await button(await pick(/^分组/, "选择分组维度"), "整体（不分组）").click();
-  await withoutControl(page, widget, /^分组/);
+  await controlPill(widget, /^分组\s*整体$/).waitFor();
   assert.equal(reruns.length, 3);
   for (const [i, edit] of [
     { filters: [] },
@@ -2639,7 +2917,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     });
   }
   assert.equal(reruns[2].meta.payload.rows.length, 1);
-  const ascending = await queryCard({ sort: "active_headcount" });
+  const ascending = await queryCard({ group_by: ["organization_name"], sort: "active_headcount" });
   await widget.locator('[data-stage="chart"]').waitFor();
   await button(views, "表格").click();
   const labels = widget.locator("tbody tr td:first-child");
@@ -2666,6 +2944,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     measure: "active_headcount",
   });
   const secondary = await queryCard({
+    group_by: ["organization_name"],
     metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
     sort: "-voluntary_turnover_rate",
   });
@@ -2681,6 +2960,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   );
   // Deleting the rank key must not issue a wider query while the reader is choosing.
   const rankedFlow = await queryCard({
+    group_by: ["organization_name"],
     metrics: ["active_headcount", "monthly_hires", "monthly_leavers"],
     sort: "-leaver_count",
     limit: 1,
@@ -2737,7 +3017,11 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await withoutControl(page, widget, /^排序/);
   assert.equal(reruns.at(-1).args.limit, null);
   assert.equal(reruns.at(-1).meta.payload.view_spec.limit, undefined);
-  const top = await queryCard({ sort: "-active_headcount", limit: 1 });
+  const top = await queryCard({
+    group_by: ["organization_name"],
+    sort: "-active_headcount",
+    limit: 1,
+  });
   await widget
     .locator("thead")
     .getByText(/主动离职率/)
@@ -2866,6 +3150,39 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.ok(switched.arguments.measure);
   assert.equal(await widget.getByRole("alert").count(), 0);
   await assertNoNativeControls(widget, "MCP attribution widget");
+
+  // A composed card carrying an inline aggregate shorthand works end-to-end inside the MCP widget:
+  // reading its local metric recipe and rerunning with another grouping both preserve local_units.
+  const widgetMix = await mcpCall("tools/call", {
+    name: "query",
+    arguments: {
+      metrics: ["active_headcount", { aggregate: shanghaiAggregate }],
+      group_by: ["organization_name"],
+      clock: { kind: "latest" },
+    },
+  });
+  assert.ok(!widgetMix.result.isError, JSON.stringify(widgetMix));
+  await showCard(widgetMix.result._meta);
+  await widget.locator('[data-stage="table"]').waitFor();
+  await columnButton(widget, "上海在职人数").click();
+  const localWidgetCaliber = widget.getByRole("dialog", {
+    name: "「上海在职人数」的口径",
+    exact: true,
+  });
+  await localWidgetCaliber.waitFor();
+  await localWidgetCaliber.getByRole("button", { name: /完整定义/ }).click();
+  await localWidgetCaliber.locator("[data-step]").first().waitFor();
+  const localRecipeCall = await lastCall();
+  assert.equal(localRecipeCall.name, "metric_recipe");
+  assert.equal(localRecipeCall.arguments.measure, "shanghai_headcount");
+  await page.keyboard.press("Escape");
+  await localWidgetCaliber.waitFor({ state: "hidden" });
+
+  await button(await pick(/^分组/, "选择分组维度"), "职级").click();
+  await controlPill(widget, /^分组\s*职级$/).waitFor();
+  await widget.locator("thead").getByText("上海在职人数").waitFor();
+  assert.equal(await widget.getByRole("alert").count(), 0);
+  await assertNoNativeControls(widget, "MCP composed local-metric widget");
 }
 
 /** Copies the source demo publication into an isolated versioned directory so E2E can atomically publish v2. */

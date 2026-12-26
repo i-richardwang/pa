@@ -1,6 +1,6 @@
 import {
   type CrystalBoxPayload,
-  isSyntheticMetricId,
+  isLocalMetricRef,
   type KernelOrgDirectoryView,
   type ViewSpec,
 } from "@pa/kernel/protocol";
@@ -26,6 +26,11 @@ export type StudioSearch = {
   /** Reopen an agent conversation. */
   session?: string;
 };
+
+export type ChangeStudioSearch = (
+  update: (current: StudioSearch) => StudioSearch,
+  history?: "push",
+) => void;
 
 const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact", "fork", "session"] as const;
 
@@ -139,6 +144,27 @@ export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | nu
   }
 }
 
+/** Reuse the call and its output keys, never the local identity or the source view's grants. */
+export function savedMetricLaunch(
+  { view_spec: view, clock }: CrystalBoxPayload,
+  saved: { metric_id: string; version: string },
+  directory: KernelOrgDirectoryView | undefined,
+): CardLaunch {
+  const { params, as, measures } = view.metrics[0]!;
+  const org_scope = inheritableOrgScope(view.org_scope, directory);
+  return {
+    kind: "query",
+    input: {
+      metrics: [{ unit_id: saved.metric_id, version: saved.version, params, as, measures }],
+      group_by: view.group_by,
+      clock: view.clock ?? clock,
+      ...(org_scope && { org_scope }),
+      sort: view.sort,
+      limit: view.limit,
+    },
+  };
+}
+
 export interface LedgerItem {
   run_id: string;
   /** The card an attribution explains, which is what opening it shows. */
@@ -193,8 +219,9 @@ export function followupEdit(followup: CardFollowup) {
 }
 
 /**
- * Whether a card shows one metric as it is defined, which is what can be published: a filter or a
- * second metric belongs to the view, and an unnamed recipe is saved, and so named, first.
+ * Whether a card shows one named non-official metric as it is defined, which can be published: a
+ * filter or a second metric belongs to the view, and a run-local metric must be saved as a
+ * personal metric first.
  */
 export function certifiable({ trust_badge, view_spec }: CrystalBoxPayload): boolean {
   const [metric, ...others] = view_spec.metrics;
@@ -203,8 +230,28 @@ export function certifiable({ trust_badge, view_spec }: CrystalBoxPayload): bool
     !!metric &&
     others.length === 0 &&
     !view_spec.filters?.length &&
-    !isSyntheticMetricId(metric.unit_id)
+    !isLocalMetricRef(metric)
   );
+}
+
+export interface ExtractableMetric {
+  unit_id: string;
+  title: string;
+}
+
+/**
+ * The single run-local metric a card evaluates on its own, eligible to be saved as a personal
+ * metric; filters or additional metrics belong to the view rather than the metric definition.
+ */
+export function extractableMetric(payload: CrystalBoxPayload): ExtractableMetric | undefined {
+  const [metric, ...others] = payload.view_spec.metrics;
+  if (!metric || others.length > 0 || payload.view_spec.filters?.length) return undefined;
+  if (!isLocalMetricRef(metric)) return undefined;
+  const uses = Object.values(payload.reading.uses);
+  const use =
+    uses.find((u) => u.unit_id === metric.unit_id && u.local === true) ??
+    uses.find((u) => u.unit_id === metric.unit_id);
+  return { unit_id: metric.unit_id, title: use?.title ?? payload.title };
 }
 
 export function certifyAssistPrompt(payload: CrystalBoxPayload): string {

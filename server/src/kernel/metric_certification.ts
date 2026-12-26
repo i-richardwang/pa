@@ -2,6 +2,7 @@ import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type ClockSpec,
   diagnostic,
+  metricParameters,
   executeUnit,
   type ExecutionResult,
   formatExactValue,
@@ -171,9 +172,10 @@ async function snapshotOf(
 ): Promise<{ evidence: Snapshot; governance: EvidenceGovernance } | undefined> {
   const { unit, graph, org_scope } = candidate;
   const params: Record<string, unknown> = {};
-  for (const p of unit.params) {
-    if (p.type === "dimensions") params[p.name] = [...graph.required_dimensions];
-    else if (p.default === undefined && given) params[p.name] = given[p.name];
+  const { business, dimensions } = metricParameters(unit.params);
+  for (const p of dimensions) params[p.name] = graph.params[p.name];
+  for (const p of business) {
+    if (p.default === undefined && given) params[p.name] = given[p.name];
     else if (p.default === undefined)
       throw new KernelError([
         diagnostic(

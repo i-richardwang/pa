@@ -1,4 +1,9 @@
-import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
+import {
+  metricParameters,
+  cardCalls,
+  type CrystalBoxPayload,
+  type DefinitionDiff,
+} from "@pa/kernel/protocol";
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -150,7 +155,10 @@ function CertifyForm({
     () => [...new Set((units.data ?? []).flatMap((unit) => unit.domain?.trim() || []))],
     [units.data],
   );
-  const { params } = metric;
+  const { business: params, grouping } = useMemo(
+    () => metricParameters(metric.params),
+    [metric.params],
+  );
   const bound = card && cardCalls(card)[0]?.bound_args;
   const diff = told(parentDiff);
 
@@ -179,7 +187,6 @@ function CertifyForm({
   const observed = previewed?.find(({ basis }) => basis === "snapshot")?.figure;
 
   const frame = useMemo(() => {
-    const grouping = params.find(({ type }) => type === "dimensions");
     const fixed = fixed_dimensions?.length
       ? fixed_dimensions
       : !grouping && observed?.row_where
@@ -205,11 +212,6 @@ function CertifyForm({
             fixed.every(({ key }) => row.some(({ column }) => column === key)),
         )
       : [];
-    const defaultGrouping = Array.isArray(grouping?.default)
-      ? grouping.default
-          .map(String)
-          .filter((key) => !fixedKeys.has(key) && selectable.some((d) => d.key === key))
-      : [];
     return {
       params,
       measures: reading.measures,
@@ -217,9 +219,9 @@ function CertifyForm({
       selectable,
       fixed: fixed.map(({ key }) => key),
       groups,
-      grouping: defaultGrouping,
+      groupParam: grouping?.name,
     };
-  }, [card, params, reading, dimensions, fixed_dimensions, observed]);
+  }, [card, params, grouping, reading, dimensions, fixed_dimensions, observed]);
   const checks = drafts.map((draft) => readCheck(draft, frame));
   const first = checks[0]?.ok ? checks[0].check : undefined;
   const leaning = lead.length > 0 || preview.data?.ok === false;
@@ -448,7 +450,7 @@ function CertifyForm({
           {plan.error && !taken && !planning ? (
             <LoadFailure error={plan.error} retry={() => void plan.refetch()} />
           ) : snapshots.length > 0 ? (
-            <CheckList evidence={snapshots} params={params} reading={reading} />
+            <CheckList evidence={snapshots} params={metric.params} reading={reading} />
           ) : evidence ? (
             <Hint>最新结果为空或受最小样本量保护，这次只以外部核对为准。</Hint>
           ) : preview.isFetching ? (

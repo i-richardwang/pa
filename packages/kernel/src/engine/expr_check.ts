@@ -255,6 +255,7 @@ export interface Ctx extends CheckInput {
   defs: Map<string, ParamDef>;
   resolvedParams: Record<string, unknown>;
   fixed?: ReadonlySet<string>;
+  missingPeriods?: Set<string>;
   timeEnds: Record<string, string>;
   timeStarts: Record<string, string>;
   points: ClockPoint[];

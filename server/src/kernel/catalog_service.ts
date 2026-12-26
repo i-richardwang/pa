@@ -1,6 +1,7 @@
 import {
   type AnalysisViewer,
   analysisControls,
+  metricParameters,
   buildDefinition,
   buildExploreGuide,
   diagnostic,
@@ -172,7 +173,8 @@ function metricIndexItem({
   WorkspaceUnit,
   "id" | "version" | "title" | "domain" | "description" | "primary_measure" | "params"
 >) {
-  const names = params.filter((p) => p.type !== "dimensions").map((p) => p.name);
+  const { business, grouping } = metricParameters(params);
+  const names = business.map((p) => p.name);
   return {
     id,
     version,
@@ -180,7 +182,7 @@ function metricIndexItem({
     domain,
     ...(description && { description: brief(description) }),
     primary_measure: primary_measure === id ? undefined : primary_measure,
-    supports_group_by: params.some((p) => p.type === "dimensions"),
+    supports_group_by: !!grouping,
     ...(names.length && { params: names }),
   };
 }
@@ -390,8 +392,12 @@ export class CatalogService {
         const { unit, graph } = admitMetric(ctx, requireMetric(ctx, id));
         const opened = Array.isArray(i.unfold) ? i.unfold : undefined;
         const recipe = i.unfold ? admitMetric(ctx, unfold(unit, ctx.registry, opened)).unit : unit;
+        const { business, grouping } = metricParameters(unit.params);
         return {
           ...authoredRecipe(ctx, recipe),
+          business_params: business,
+          supports_group_by: !!grouping,
+          required_group_by: [...graph.required_dimensions],
           reading: buildDefinition(graph),
           controls: analysisControls(
             [graph],

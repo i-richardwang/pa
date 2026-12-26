@@ -9,10 +9,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
-      - department_id
-      - department_name
 steps:
   - id: plan
     op: call
@@ -50,6 +46,8 @@ output: clean
 assertions:
   - id: engineering_gap_2026_11
     description: 2026 年 11 月工程研发部门计划编制 637、实际在职 590，编制缺口 47
+    params:
+      group_by: [organization_name, department_id, department_name]
     clock:
       kind: point
       at: 2026-11

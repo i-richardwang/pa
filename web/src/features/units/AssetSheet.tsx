@@ -103,7 +103,6 @@ export function AssetSheet({
         </SheetHeader>
         <Page
           ask={copilot.enabled ? ask : undefined}
-          from={from}
           id={page.id}
           key={pageKey(page)}
           navigation={navigation}

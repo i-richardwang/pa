@@ -1,6 +1,6 @@
 id: hire_cohort_company_retention
 title: 入职队列 12 个月公司留存率
-description: 指定年份入职的员工中，满 12 个月时仍在公司的比例。入职未满 12 个月的不计入，默认按入职组织分组。
+description: 指定年份入职的员工中，满 12 个月时仍在公司的比例。入职未满 12 个月的不计入。
 domain: 人员流动
 primary_measure: company_retention_rate
 version: "1"
@@ -14,8 +14,6 @@ params:
   - name: group_by
     type: dimensions
     title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: hires
     label: 读取指定入职年份的入职事件
@@ -89,6 +87,7 @@ assertions:
       kind: point
       at: "2026-11"
     params:
+      group_by: [organization_name]
       hire_year: 2024
     row_where:
       organization_name: 产品与技术事业部

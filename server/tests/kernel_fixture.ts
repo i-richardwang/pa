@@ -425,7 +425,7 @@ export async function defineAndQuery(
   const metric = await service.metrics.defineMetric(principal, definition);
   if (!metric.ok) return metric;
   return service.queries.runAlgebraicQuery(principal, {
-    metrics: [{ id: metric.metric_id, version: metric.version }],
+    metrics: [{ unit_id: metric.metric_id, version: metric.version }],
     clock,
     group_by,
   });

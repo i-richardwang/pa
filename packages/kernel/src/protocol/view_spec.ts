@@ -25,6 +25,7 @@ const ident = z.string().regex(IDENT_RE);
 export const ViewMetricRefSchema = z.strictObject({
   unit_id: ident,
   version: z.string().min(1).optional(),
+  local: z.literal(true).optional(),
   as: ident.optional(),
   params: z.record(ident, z.unknown()).optional(),
   /**
@@ -34,6 +35,9 @@ export const ViewMetricRefSchema = z.strictObject({
   measures: z.enum(["primary", "all"]).optional(),
 });
 export type ViewMetricRef = z.infer<typeof ViewMetricRefSchema>;
+
+/** Whether a metric reference resolves against run-local definitions rather than the metric store. */
+export const isLocalMetricRef = (ref: Pick<ViewMetricRef, "local">): boolean => ref.local === true;
 
 export function viewMeasures(ref: ViewMetricRef, only: boolean) {
   return ref.measures ?? (only && !ref.as ? "all" : "primary");
@@ -50,11 +54,13 @@ export function projectedMeasures<T extends { key: string }>(
 
 /** Whether `id` is the generated id of a view nobody named, such as an ad-hoc query's. */
 export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
-/** Whether `id` is the content-derived id of a recipe nobody named, such as an ad-hoc query's. */
-export const isSyntheticMetricId = (id: string) => /^metric_[0-9a-f]{8}$/.test(id);
-/** A metric's version as readers see it; a recipe nobody named has none to show. */
-export const versionLabel = ({ unit_id, version }: { unit_id: string; version: string }) =>
-  isSyntheticMetricId(unit_id) ? "临时版" : `v${version}`;
+/** Reserved prefix for run-local metric ids; registered metrics must not claim it. */
+export const LOCAL_UNIT_ID_PREFIX = "local_";
+/** Prefix check for id reservation only; local membership is decided by `isLocalMetricRef`. */
+export const isLocalUnitId = (id: string) => id.startsWith(LOCAL_UNIT_ID_PREFIX);
+/** A metric's version as readers see it; a run-local metric has none to show. */
+export const versionLabel = ({ local, version }: { local?: boolean; version: string }) =>
+  local === true ? "临时版" : `v${version}`;
 
 /** Most rows a result may hold. A query with more is refused, never cut. */
 export const MAX_RESULT_ROWS = 10_000;

@@ -1,3 +1,4 @@
+import { pointToStartDate } from "../protocol/clock.ts";
 import { isValidIsoDate, ISO_DATE_RE, ISO_MONTH_RE } from "../protocol/schema_primitives.ts";
 import type { ParamDef } from "../protocol/schema_primitives.ts";
 import {
@@ -275,44 +276,99 @@ export function reachableNodes(linked: LinkedNode[], output: string): Set<string
   return seen;
 }
 
-/** Sources upstream of `output` read by `scan` / `attach_survival` exactly at a clock projection. */
-function clockAnchorSources(linked: LinkedNode[], output: string): string[] {
+/** Every source reachable upstream of `output`, deduplicated and lexically ordered. */
+export function reachableSources(linked: LinkedNode[], output: string): string[] {
   const reachable = reachableNodes(linked, output);
-  const sources: string[] = [];
+  const sources = new Set<string>();
   for (const { node: n } of linked) {
     if (!reachable.has(n.id)) continue;
-    if ((n.op === "scan" || n.op === "attach_survival") && clockExact(n.time))
-      if (!sources.includes(n.source)) sources.push(n.source);
+    if (n.op === "scan" || n.op === "survey_summarize" || n.op === "attach_survival")
+      sources.add(n.source);
   }
-  return sources;
+  return [...sources].toSorted();
+}
+
+/** Sources upstream of `output` read exactly at a clock projection, deduplicated and ordered. */
+export function clockAnchorSources(linked: LinkedNode[], output: string): string[] {
+  const reachable = reachableNodes(linked, output);
+  const sources = new Set<string>();
+  for (const { node: n } of linked) {
+    if (!reachable.has(n.id)) continue;
+    if (
+      (n.op === "scan" || n.op === "survey_summarize" || n.op === "attach_survival") &&
+      clockExact(n.time)
+    )
+      sources.add(n.source);
+  }
+  return [...sources].toSorted();
 }
 
 /**
- * Watermark `latest` resolves to: the earliest across clock-exact sources (the last period every
- * one of them has published), else the output's anchor source.
+ * Deterministic tie-breaker for watermarks resolving to the same date (e.g. "2026-11" vs
+ * "2026-11-30"): prefers the finer-grained spelling (later period start), then lexical order.
+ */
+function compareTiedWatermarks(a: string, b: string): number {
+  const startDiff = pointToStartDate(b).localeCompare(pointToStartDate(a));
+  if (startDiff !== 0) return startDiff;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Order-independent watermark selection:
+ * - When any source is read at an exact clock projection, picks the earliest date among those
+ *   sources (the last period every one of them has published), failing if any lacks a watermark.
+ * - When no source requires an exact clock projection (e.g. `latest_on_or_before(clock)` or
+ *   `all_history`), picks the latest date across all reachable sources with a watermark so no
+ *   source is truncated by an older peer.
+ * Same-date ties of differing granularity resolve deterministically without consulting column order.
+ */
+export function latestWatermarkFromSets(
+  exactSources: readonly string[],
+  allSources: readonly string[],
+  watermarks: Record<string, string>,
+): string | undefined {
+  const anchors = [...new Set(exactSources)].toSorted();
+  if (anchors.length) {
+    const missing = anchors.filter((s) => !own(watermarks, s));
+    if (missing.length)
+      throw new KernelError([
+        diagnostic(
+          "CLOCK_INVALID",
+          "",
+          `数据源「${missing.join("、")}」缺少水位线，无法解析最新观察时点`,
+          "请先发布这些数据源的水位线，或改用固定观察时点",
+        ),
+      ]);
+    const marks = [...new Set(anchors.map((s) => own(watermarks, s)!))];
+    const earliest = marks.map(watermarkDate).toSorted()[0]!;
+    return marks.filter((m) => watermarkDate(m) === earliest).toSorted(compareTiedWatermarks)[0];
+  }
+  const marks = [
+    ...new Set(
+      [...new Set(allSources)].flatMap((s) => {
+        const mark = own(watermarks, s);
+        return mark ? [mark] : [];
+      }),
+    ),
+  ];
+  if (!marks.length) return undefined;
+  const latest = marks.map(watermarkDate).toSorted().at(-1)!;
+  return marks.filter((m) => watermarkDate(m) === latest).toSorted(compareTiedWatermarks)[0];
+}
+
+/**
+ * Watermark `latest` resolves to for a linked graph, completely independent of metric order.
  */
 export function latestWatermark(
   linked: LinkedNode[],
   output: string,
   watermarks: Record<string, string>,
 ): string | undefined {
-  const anchors = clockAnchorSources(linked, output);
-  const primary = anchorSource(linked, output);
-  if (!anchors.length) return primary ? own(watermarks, primary) : undefined;
-  const missing = anchors.filter((s) => !own(watermarks, s));
-  if (missing.length)
-    throw new KernelError([
-      diagnostic(
-        "CLOCK_INVALID",
-        "",
-        `数据源「${missing.join("、")}」缺少水位线，无法解析最新观察时点`,
-        "请先发布这些数据源的水位线，或改用固定观察时点",
-      ),
-    ]);
-  const date = (s: string) => watermarkDate(own(watermarks, s)!);
-  const earliest = anchors.map(date).toSorted()[0]!;
-  const tied = anchors.filter((s) => date(s) === earliest);
-  return own(watermarks, primary && tied.includes(primary) ? primary : tied[0]!);
+  return latestWatermarkFromSets(
+    clockAnchorSources(linked, output),
+    reachableSources(linked, output),
+    watermarks,
+  );
 }
 
 export interface ResolvedParams {
@@ -330,9 +386,8 @@ export function isTimeParam(def: ParamDef): boolean {
 }
 
 /**
- * Binds `defs` to the values provided, then to their defaults. Without `provided` this is a
- * definition rather than a run: a parameter that has no default stays open, and a list of
- * dimensions among them is empty.
+ * Definitions leave missing business arguments open. Legacy defaults for dimensions apply only
+ * to direct runs and omitted IR call arguments, never to discovery or a view's grouping.
  */
 export function resolveParams(
   defs: ParamDef[],
@@ -354,15 +409,15 @@ export function resolveParams(
         ),
       );
   for (const def of defs) {
-    const given = own(provided ?? {}, def.name) ?? def.default;
-    const value = given ?? (!provided && def.type === "dimensions" ? [] : undefined);
+    const fallback = def.type === "dimensions" && def.default === undefined ? [] : def.default;
+    const value = own(provided ?? {}, def.name) ?? fallback;
     if (value === undefined) {
       if (!provided) continue;
       invalid(`参数「${def.title}」缺少取值且无默认值`, `请传入「${def.name}」`);
     } else if (!paramValueValid(def, value))
       invalid(`参数「${def.title}」的取值与类型 ${def.type} 不符`, "请按参数类型传值");
     else {
-      out.values[def.name] = value;
+      out.values[def.name] = !provided && def.type === "dimensions" ? [] : value;
       if (!isTimeParam(def)) continue;
       const type = def.type as "date" | "month" | "year";
       out.ends[def.name] = paramValueToDate(type, value, "end");

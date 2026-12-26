@@ -42,6 +42,7 @@ cases:
     description: 有效答卷 4 份低于 k = 5 阈值时必须隐藏认同度
     unit_id: q12_q01_favorability
     clock: { kind: point, at: "2026-11" }
+    params: { group_by: [organization_name] }
     row_where: { organization_name: "SmallOrg" }
     column: q01_favorability
     expect_suppressed: true
@@ -49,6 +50,7 @@ cases:
     description: 有效答卷恰达 k = 5（4/5 高分）时精确返回 0.8
     unit_id: q12_q01_favorability
     clock: { kind: point, at: "2026-11" }
+    params: { group_by: [organization_name] }
     row_where: { organization_name: "NormalOrg" }
     column: q01_favorability
     expect: 0.8
@@ -56,6 +58,7 @@ cases:
     description: 缺失编制计划行时达成率返回 NULL 而非伪造 0
     unit_id: year_end_plan_fulfillment
     clock: { kind: point, at: "2026-11" }
+    params: { group_by: [organization_name] }
     row_where: { organization_name: "AlphaOrg" }
     column: fulfillment_rate
     expect: null

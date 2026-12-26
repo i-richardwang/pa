@@ -14,6 +14,7 @@ import {
   compareArtifactDriftFn,
   upgradeArtifactFn,
   compareBaselineFn,
+  defineMetricFn,
   metricRecipeFn,
   deleteAgentSessionFn,
   dismissAgentProposalFn,
@@ -115,7 +116,7 @@ export function useSaveArtifactMutation() {
     mutationFn: (input: SaveArtifactInput) => saveArtifactFn({ data: input }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all });
-      // Saving the card of an unnamed recipe registers it as a personal metric.
+      // Saving another owner's shared view may copy private dependencies into My Metrics.
       void queryClient.invalidateQueries({ queryKey: queryKeys.personalMetrics });
     },
   });
@@ -197,6 +198,16 @@ export function certificationRecordQueryOptions(unit_id: string, version: string
     queryFn: ({ signal }) => getCertificationRecordFn({ data: { unit_id, version }, signal }),
   });
 }
+export type DefineMetricInput = Parameters<typeof defineMetricFn>[0]["data"];
+
+export function useDefineMetricMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (data: DefineMetricInput) => defineMetricFn({ data }),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.personalMetrics }),
+  });
+}
+
 export type CertifyInput = Parameters<typeof certifyMetricFn>[0]["data"];
 type CertifyPlanInput = Parameters<typeof planCertificationFn>[0]["data"];
 /**

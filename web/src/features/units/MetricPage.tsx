@@ -1,4 +1,4 @@
-import { periodText } from "@pa/kernel/protocol";
+import { metricParameters, periodText } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -8,7 +8,6 @@ import { copyText } from "#/lib/clipboard";
 import {
   certifiedUnitsQueryOptions,
   inspectMetricQueryOptions,
-  officialViewsQueryOptions,
   personalMetricsQueryOptions,
   sessionQueryOptions,
   workspaceQueryOptions,
@@ -80,10 +79,7 @@ function DataSources({
 }
 
 /** One metric in full, from what it means to what is built on it. */
-export function MetricPage({ id, version, from, open, navigation, ask }: PageProps): ReactElement {
-  const views = useQuery({ ...officialViewsQueryOptions, enabled: from?.kind === "view" });
-  const view = from?.kind === "view" ? views.data?.find((item) => item.id === from.id) : undefined;
-  const viewRef = view?.metrics.find((ref) => ref.unit_id === id);
+export function MetricPage({ id, version, open, navigation, ask }: PageProps): ReactElement {
   const query = useQuery(inspectMetricQueryOptions(id, version));
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
   const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: version !== undefined });
@@ -113,24 +109,7 @@ export function MetricPage({ id, version, from, open, navigation, ask }: PagePro
       </PageBody>
     );
 
-  const grouping = metric.params.find((param) => param.type === "dimensions");
-  const fixed = d.fixed_dimensions ?? [];
-  const fixedKeys = new Set(fixed.map((item) => item.key));
-  const rawGroupDefault = grouping ? (view?.group_by ?? grouping.default) : undefined;
-  const extraDefaults = Array.isArray(rawGroupDefault)
-    ? rawGroupDefault.map(String).filter((key) => !fixedKeys.has(key))
-    : undefined;
-  const defaults = new Set(extraDefaults ?? []);
-  const dimensions = grouping
-    ? d.dimensions.filter(
-        (dimension) =>
-          dimension.groupable && !defaults.has(dimension.key) && !fixedKeys.has(dimension.key),
-      )
-    : [];
-  const dimTitle = (key: string) =>
-    d.dimensions.find((item) => item.key === key)?.title ??
-    fixed.find((item) => item.key === key)?.title ??
-    formatParamDefault(grouping!, sources, [key]);
+  const { business } = metricParameters(metric.params);
   const openMetric = (ref: { id: string; version: string; title?: string }) =>
     open({
       kind: "metric",
@@ -198,6 +177,11 @@ export function MetricPage({ id, version, from, open, navigation, ask }: PagePro
         </SheetSection>
       ) : null}
       <SheetSection title="计算方式">
+        {d.fixed_dimensions?.length ? (
+          <p className="text-secondary text-sm">
+            按{d.fixed_dimensions.map((item) => item.title).join(" × ")}分别计算
+          </p>
+        ) : null}
         <DefinitionView
           copyText={copyText}
           diff={d.diff}
@@ -208,33 +192,13 @@ export function MetricPage({ id, version, from, open, navigation, ask }: PagePro
         />
       </SheetSection>
       <DataSources ids={d.sources} open={open} sources={sources} />
-      {metric.params.length > 0 || fixed.length > 0 ? (
-        <SheetSection title="拆分与参数">
+      {business.length > 0 ? (
+        <SheetSection title="计算参数">
           <MetaList
-            items={[
-              ...(fixed.length > 0
-                ? [{ label: "固定拆分", value: fixed.map((item) => item.title).join(" × ") }]
-                : []),
-              ...metric.params.map((param) =>
-                param === grouping
-                  ? {
-                      label: fixed.length > 0 ? "默认追加拆分" : "默认拆分",
-                      value:
-                        extraDefaults === undefined
-                          ? "必填"
-                          : extraDefaults.length === 0
-                            ? fixed.length > 0
-                              ? "不追加"
-                              : "整体"
-                            : extraDefaults.map(dimTitle).join(" × "),
-                    }
-                  : {
-                      label: param.title,
-                      value: formatParamDefault(param, sources, viewRef?.params?.[param.name]),
-                    },
-              ),
-              { label: "还可以按", value: dimensions.map((item) => item.title).join("、") },
-            ]}
+            items={business.map((param) => ({
+              label: param.title,
+              value: formatParamDefault(param, sources),
+            }))}
           />
         </SheetSection>
       ) : null}

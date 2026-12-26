@@ -9,8 +9,6 @@ export type PageProps = {
   id: string;
   /** The version of a metric to show; the current one when absent. */
   version?: string;
-  /** The page the reader came from, which may have chosen a version or defaults for this one. */
-  from?: AssetPage;
   open: (page: AssetPage) => void;
   navigation: UnitsNavigation;
   /** Hands the page to the agent; absent without one. */

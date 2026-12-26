@@ -161,6 +161,8 @@ test("没找到的内容只留目录里的对象，优先使用服务端解析�
   expect(missingSubject("query", "active_headcount", "在职人数")).toBe("在职人数");
   expect(missingSubject("query", "人均产出")).toBe("人均产出");
   expect(missingSubject("query", null)).toBe("未指明的内容");
+  expect(missingSubject("query", "local_0a1b2c3d")).toBe("临时指标");
+  expect(missingSubject("query", "local_0a1b2c3d", "研发离职率")).toBe("研发离职率");
   expect(missingSubject("query", "metric_1f2e")).toBe("未公开或已归档的指标");
   expect(missingSubject("board_tile_run", "0a-1b")).toBe("未公开或已归档的看板");
   expect(missingSubject("artifact_run", "0a-1b")).toBe("未公开或已归档的视图");
@@ -178,12 +180,17 @@ test("来源只在不是本人直接操作控制台时说明", () => {
 });
 
 test("对象直接读取服务端解析标题与权限包名称，无权或已删对象不露出标识", () => {
-  const asking = (ids: string[], metric_titles?: Record<string, string>) =>
+  const asking = (
+    refs: (string | { unit_id: string; local?: true })[],
+    metric_titles?: Record<string, string>,
+  ) =>
     entry({
       metric_titles,
       request: {
         kind: "view",
-        view: { metrics: ids.map((unit_id) => ({ unit_id })) },
+        view: {
+          metrics: refs.map((ref) => (typeof ref === "string" ? { unit_id: ref } : ref)),
+        },
       } as unknown as AuditLogEntry["request"],
     });
 
@@ -239,7 +246,19 @@ test("对象直接读取服务端解析标题与权限包名称，无权或已�
     expect(subject?.known).toBe(false);
     expect(subject?.title).not.toMatch(/b9|a9|secret_metric/);
   }
-  expect(auditSubject(asking(["metric_0a1b2c3d"]))?.title).toBe("临时指标");
+  expect(
+    auditSubject(
+      asking([{ unit_id: "local_0a1b2c3d", local: true }], { local_0a1b2c3d: "研发离职率" }),
+    ),
+  ).toEqual({ title: "研发离职率", known: true });
+  expect(auditSubject(asking([{ unit_id: "local_0a1b2c3d", local: true }]))).toEqual({
+    title: "临时指标",
+    known: false,
+  });
+  expect(auditSubject(entry({ unit_id: "local_0a1b2c3d" }))).toEqual({
+    title: "临时指标",
+    known: false,
+  });
   expect(auditSubject(entry({ action: "audit_export" }))).toBeNull();
 });
 

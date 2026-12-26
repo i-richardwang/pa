@@ -204,9 +204,7 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["job_level_band"] }],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
@@ -592,6 +590,7 @@ test("2. column-allowlist pack authorizes only granted columns without leaking u
     // active_headcount and active_fte work (structural keys auto-included).
     const hc = await service.queries.runAlgebraicQuery(reader, {
       metrics: ["active_headcount"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.equal(hc.ok, true);
@@ -599,6 +598,7 @@ test("2. column-allowlist pack authorizes only granted columns without leaking u
 
     const fte = await service.queries.runAlgebraicQuery(reader, {
       metrics: ["active_fte"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.equal(fte.ok, true);
@@ -658,6 +658,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
 
     const hc = await service.queries.runAlgebraicQuery(user, {
       metrics: ["active_headcount"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.ok(hc.ok);
@@ -672,6 +673,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
 
     const hires = await service.queries.runAlgebraicQuery(user, {
       metrics: ["monthly_hires"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.ok(hires.ok);
@@ -750,6 +752,19 @@ test("4. revoking an unread column preserves cards; revoking a read column locks
       clock: "2026-10",
     });
     assert.ok(hc.ok && age.ok);
+    assert.deepEqual(age.payload.view_spec.group_by, []);
+    assert.equal(age.payload.rows[0]?.avg_age?.value, 219 / 7);
+    assert.ok(
+      (await service.catalog.discoverWorkspace(user)).certified_units.some(
+        (u) => u.id === "avg_age",
+      ),
+    );
+    assert.ok(!age.payload.controls?.dimensions.some((d) => d.key === "job_level_band"));
+    const denied = await service.queries.rerunCard(user, {
+      run_id: age.payload.run_id,
+      group_by: ["job_level_band"],
+    });
+    assert.equal(denied.ok, false);
 
     // 1. Revoke unread column `gender`: both active_headcount and avg_age cards stay open.
     const packV2 = await services.accessPacks.update(localAdmin, pack.id, {
@@ -1027,6 +1042,7 @@ test("7. entity_survival auto-attaches for any granted same-entity source and st
 
     const retention = await service.queries.runAlgebraicQuery(recruiter, {
       metrics: ["hire_cohort_company_retention"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.equal(retention.ok, true, JSON.stringify(retention));
@@ -1256,7 +1272,7 @@ test("9. migration 0025 preserves legacy audit sensitivity_tags_json separately 
     ).run("legacy_user", "query", '["restricted_plan"]', "2026-10-01T00:00:00.000Z");
 
     const applied = await migrateDatabase(db, migrationsDir);
-    assert.deepEqual(applied, [25]);
+    assert.deepEqual(applied, [25, 26]);
 
     const userRow = db
       .prepare("SELECT role, revision FROM user_authorization WHERE user_id = ?")

@@ -18,6 +18,8 @@ export interface RunGovernanceSnapshot {
   artifact_id?: string;
   /** Identifies the named view for restoring its wording after edits. Confers no access. */
   source_view_id?: string;
+  /** Marks an internal companion or slice run created by `AttributionService`. */
+  internal_attribution?: true;
   logic_digest: string;
   /** `CheckedGraph.suppression` at execution. */
   suppression: SuppressionContract;
@@ -66,8 +68,8 @@ export interface KernelRunRecord {
   user_id: string;
   /** The composed view, whose `status` is the trust of the run as a whole. */
   unit: AnalysisUnit;
-  /** The metric behind the view when nobody named it; no unit table holds it. */
-  recipe?: AnalysisUnit;
+  /** Reachable run-local definitions used by this run, sorted by id; no unit table holds them. */
+  local_units?: AnalysisUnit[];
   clock: ClockSpec;
   params: Record<string, unknown>;
   publication_version: string;
@@ -96,6 +98,8 @@ export interface AttributionRecord {
 
 export interface KernelArtifactRecord {
   view_spec: ViewSpec;
+  /** Reachable run-local definitions owned by this saved view, sorted by id. */
+  local_units?: AnalysisUnit[];
   id: string;
   owner_id: string;
   title: string;

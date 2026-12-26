@@ -396,6 +396,17 @@ test(
       assert.equal(cohort?.supports_group_by, true);
       assert.deepEqual(cohort?.params, ["hire_year"]);
       assert.ok(!("params" in map.metrics.find((m) => m.id === "active_headcount")!));
+      const inspected = await service.catalog.inspectCatalog(ADMIN, {
+        inspect: { metrics: ["new_hire_90d_attrition", "active_headcount"] },
+      });
+      assert.partialDeepStrictEqual(inspected.metrics, [
+        {
+          supports_group_by: true,
+          business_params: [{ name: "hire_year" }],
+          required_group_by: [],
+        },
+        { supports_group_by: true, business_params: [], required_group_by: [] },
+      ]);
       const bytes = Buffer.byteLength(JSON.stringify(map));
       assert.ok(bytes < 10_000, String(bytes));
 
@@ -419,6 +430,14 @@ test(
       assert.deepEqual(snapSource.org_hierarchy, ["organization_name", "department_name"]);
       assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.hidden, true);
       assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.groupable, false);
+      assert.partialDeepStrictEqual(
+        snapSource.columns.find((c) => c.name === "age"),
+        {
+          groupable: true,
+          filterable: true,
+          enumerable: false,
+        },
+      );
       assert.equal(snapSource.columns.find((c) => c.name === "department_name")?.display_order, 20);
       const info = await service.catalog.getLiveGovernanceInfo(ADMIN);
       assert.equal(
@@ -442,6 +461,7 @@ test(
       const hc = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -488,6 +508,7 @@ test(
       const trend = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
         }),
       );
@@ -565,6 +586,7 @@ test(
       const plan2025 = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["year_end_plan_fulfillment"],
+          group_by: ["organization_name"],
           clock: "2025-11",
         }),
       );
@@ -581,6 +603,7 @@ test(
       const planLatest = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["year_end_plan_fulfillment"],
+          group_by: ["organization_name"],
           clock: { kind: "latest" },
         }),
       );
@@ -593,6 +616,7 @@ test(
       const cohort2024 = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["hire_cohort_retention"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -608,7 +632,7 @@ test(
       const cohort2025 = ok(
         await service.queries.runAlgebraicQuery(
           ADMIN,
-          { metrics: ["hire_cohort_retention"], clock: "2026-11" },
+          { metrics: ["hire_cohort_retention"], group_by: ["organization_name"], clock: "2026-11" },
           { params: { hire_year: 2025 } },
         ),
       );
@@ -621,7 +645,7 @@ test(
       const scopedCohort = ok(
         await service.queries.runAlgebraicQuery(
           ANALYST_PRODUCT_TECH,
-          { metrics: ["hire_cohort_retention"], clock: "2026-11" },
+          { metrics: ["hire_cohort_retention"], group_by: ["organization_name"], clock: "2026-11" },
           { params: { hire_year: 2024 } },
         ),
       );
@@ -702,6 +726,7 @@ test(
       const piiRun = ok(
         await service.queries.runAlgebraicQuery(DETAIL_ANALYST, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -755,6 +780,7 @@ test(
         const run = ok(
           await service.queries.runAlgebraicQuery(ADMIN, {
             metrics: [metric],
+            group_by: ["organization_name"],
             clock: "2026-11",
           }),
         );
@@ -779,6 +805,7 @@ test(
       const noPiiRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -968,6 +995,7 @@ test(
       const hc = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -1001,6 +1029,7 @@ test(
       const scoped = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -1020,6 +1049,7 @@ test(
       const cohort = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["hire_cohort_retention"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -1133,6 +1163,7 @@ test(
           ADMIN,
           await softwareTurnover(service, "软件工程职族 YTD 主动离职率（按组织）"),
           "2026-11",
+          ["organization_name"],
         ),
       );
       assert.equal(sweByOrg.trust_badge, "derived");
@@ -1233,6 +1264,7 @@ test(
       const attrition = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["new_hire_90d_attrition"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -1275,6 +1307,7 @@ test(
       const gapTrend = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["headcount_plan_gap"],
+          group_by: ["organization_name", "department_id"],
           clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
         }),
       );
@@ -1636,6 +1669,7 @@ test(
       const narrowed = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
           org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }],
         }),
@@ -1667,6 +1701,7 @@ test(
       const viewerRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
+          group_by: ["organization_name"],
           clock: "2026-11",
         }),
       );
@@ -1864,6 +1899,7 @@ test(
       const total = await run({ metrics, group_by: [] });
       const top = await run({
         metrics,
+        group_by: ["organization_name"],
         sort: ["-active_headcount", "+organization_name"],
         limit: 1,
         compare_to: "yoy",
@@ -1879,7 +1915,12 @@ test(
       assert.equal(view.payload.rows.length, 2);
       assert.equal(view.payload.trust_badge, "certified");
       for (const compare_to of ["yoy", "mom"]) {
-        const trend = await run({ metrics, clock: "last_2_months", compare_to });
+        const trend = await run({
+          metrics,
+          group_by: ["organization_name"],
+          clock: "last_2_months",
+          compare_to,
+        });
         assert.deepEqual(trend.payload.meta.clock_points, ["2026-10", "2026-11"]);
         const changes = trend.comparison!.deltas.filter(
           (d) => d.key_values.organization_name === "产品与技术事业部",
@@ -1924,7 +1965,11 @@ test(
   () =>
     withDemoService(async ({ service, db }) => {
       const grouped = (clock: string) =>
-        service.queries.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock });
+        service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          group_by: ["organization_name"],
+          clock,
+        });
       // Each execution opens one connection; the overall row is the last a grouped query opens.
       const { instance } = service as unknown as {
         instance: { connect: () => Promise<unknown> };
@@ -2278,6 +2323,7 @@ test(
             ok(
               await service.queries.runAlgebraicQuery(ADMIN, {
                 metrics: ["ytd_leavers"],
+                group_by: ["organization_name"],
                 clock: "2026-11",
                 ...(filters.length && { filters }),
               }),
@@ -2379,14 +2425,14 @@ test(
         op: "call",
         unit_id: "active_headcount",
         version: "1",
-        args: {},
+        args: { group_by: ["organization_name"] },
       };
       const rates = {
         id: "rates",
         op: "call",
         unit_id: "hire_cohort_company_retention",
         version: "1",
-        args: { hire_year: 2025 },
+        args: { hire_year: 2025, group_by: ["organization_name"] },
       };
       const join = (op: string, right = "rates") => ({
         id: "combined",
@@ -2435,7 +2481,10 @@ test(
           ],
         };
         const card = ok(
-          await service.queries.runAlgebraicQuery(ADMIN, { clock: "2026-11", recipe }),
+          await service.queries.runAlgebraicQuery(ADMIN, {
+            clock: "2026-11",
+            metrics: [{ inline: recipe }],
+          }),
         );
         const read = await service.cards.getCrystalPayload(ADMIN, card.run_id);
         for (const { run_facts } of [card, read, formatQueryForAgent(card)]) {
@@ -2465,16 +2514,20 @@ test(
           await service.queries.runAlgebraicQuery(ADMIN, {
             clock: "2026-11",
             filters: [{ column: "organization_name", op: "is_not_null" }],
-            recipe: {
-              title: "按留存率选出事业部",
-              params: [{ name: "year", title: "年份", type: "year", default: 2025 }],
-              steps: [
-                staff,
-                { ...rates, args: { hire_year: "param(year)" } },
-                join("left_join"),
-                ...tail,
-              ],
-            },
+            metrics: [
+              {
+                inline: {
+                  title: "按留存率选出事业部",
+                  params: [{ name: "year", title: "年份", type: "year", default: 2025 }],
+                  steps: [
+                    staff,
+                    { ...rates, args: { ...rates.args, hire_year: "param(year)" } },
+                    join("left_join"),
+                    ...tail,
+                  ],
+                },
+              },
+            ],
           }),
         );
       const all = await run(largest("combined"));
@@ -2496,5 +2549,42 @@ test(
       assert.equal(scoped?.subject, scope?.subject);
       assert.deepEqual(scoped?.columns, ["company_retention_rate"]);
       assert.deepEqual(scoped?.selection, ["active_headcount", "company_retention_rate"]);
+    }),
+);
+
+test(
+  "omitted grouping is overall in either order and raw numeric and date dimensions run as advertised",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const run = async (...metrics: string[]) =>
+        ok(await service.queries.runAlgebraicQuery(ADMIN, { metrics, clock: "2026-11" }));
+      const a = await run("active_headcount", "avg_age");
+      const b = await run("avg_age", "active_headcount");
+      assert.deepEqual(a.view_spec.group_by, []);
+      assert.deepEqual(b.view_spec.group_by, []);
+      assert.equal(a.rows.length, 1);
+      assert.deepEqual(plain(a.rows), plain(b.rows));
+      const share = await run("headcount_share");
+      assert.equal(share.rows[0]?.headcount_share?.value, 1);
+      assert.equal(formatQueryForAgent(share).degenerate_terms?.[0]?.operation, "/");
+      for (const [card, keys] of [
+        [a, ["age_band", "age", "tenure_years"]],
+        [await run("ytd_leavers"), ["period_month"]],
+        [share, ["job_level_band"]],
+      ] as const) {
+        for (const key of keys) {
+          assert.ok(
+            card.controls?.dimensions.some((d) => d.key === key && d.groupable),
+            key,
+          );
+          const grouped = ok(
+            await service.queries.rerunCard(ADMIN, { run_id: card.run_id, group_by: [key] }),
+          );
+          assert.ok(grouped.rows.length > 1, key);
+          assert.deepEqual(grouped.view_spec.group_by, [key]);
+          assert.equal(formatQueryForAgent(grouped).degenerate_terms, undefined);
+        }
+      }
     }),
 );

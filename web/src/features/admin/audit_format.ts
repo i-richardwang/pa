@@ -1,4 +1,4 @@
-import { type DiagnosticCode, isSyntheticMetricId } from "@pa/kernel/protocol";
+import { type DiagnosticCode, isLocalMetricRef, isLocalUnitId } from "@pa/kernel/protocol";
 import type {
   AppErrorCode,
   AuditCounts,
@@ -176,8 +176,8 @@ export function auditSubject({
   metric_titles,
   request,
 }: AuditLogEntry): { title: string; known: boolean } | null {
-  const requested =
-    request && "view" in request ? request.view.metrics.map((metric) => metric.unit_id) : [];
+  const requestedRefs = request && "view" in request ? request.view.metrics : [];
+  const requested = requestedRefs.map((metric) => metric.unit_id);
   const known = target_title ?? unit_title;
   if (known) return { title: known, known: true };
   if (request?.kind === "access_pack" && request.pack_name) {
@@ -200,7 +200,8 @@ export function auditSubject({
     return { title: "已删除的数据权限包", known: false };
   if (target_id && action.startsWith("user_")) return { title: "已注销成员", known: false };
   const asked = unit_id ? [unit_id, ...requested] : requested;
-  if (asked.some(isSyntheticMetricId)) return { title: "临时指标", known: false };
+  if (requestedRefs.some(isLocalMetricRef) || asked.some(isLocalUnitId))
+    return { title: "临时指标", known: false };
   if (asked.length > 0) return { title: "目录中没有的指标", known: false };
   return null;
 }
@@ -219,6 +220,7 @@ export function missingSubject(action: string, id: string | null, resolvedTitle?
   if (resolvedTitle) return resolvedTitle;
   if (action.startsWith("board_")) return "未公开或已归档的看板";
   if (action.startsWith("artifact_")) return "未公开或已归档的视图";
+  if (isLocalUnitId(id)) return "临时指标";
   return id.startsWith("metric_") ? "未公开或已归档的指标" : id;
 }
 

@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   composeView,
   diagnostic,
-  isSyntheticMetricId,
+  isLocalMetricRef,
+  isLocalUnitId,
   KernelError,
   logicDigest,
   resolveArtifactClock,
@@ -43,6 +44,7 @@ function findQuarantined(
 
 interface ViewContext extends MetricReader {
   quarantined?: readonly QuarantinedUnit[];
+  localUnits?: ReadonlyMap<string, AnalysisUnit>;
 }
 
 export function viewSummary({
@@ -63,6 +65,7 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): ComposedView | un
   const viewer = ctx.analysisFor(view);
   try {
     for (const ref of view.metrics) {
+      if (isLocalMetricRef(ref) && !ctx.localUnits?.has(ref.unit_id)) return undefined;
       const unit = registry.resolve(ref.unit_id, ref.version);
       if (!unit || !unitVisibleToViewer(unit, registry, catalog, policy, manifest, viewer))
         return undefined;
@@ -92,6 +95,7 @@ function resolveMetric(
   id: string,
   version?: string,
   quarantined?: readonly QuarantinedUnit[],
+  local?: boolean,
 ) {
   const metric = registry.resolve(id, version);
   if (!metric && quarantined) {
@@ -104,8 +108,8 @@ function resolveMetric(
         "REFERENCE_UNKNOWN",
         "",
         `找不到指标 ${id}`,
-        isSyntheticMetricId(id)
-          ? "临时配方没有登记，请用 from 引用它的 run_id，或重新提交 recipe"
+        local || isLocalUnitId(id)
+          ? "临时局部指标未登记到指标目录，请用 from 引用其所属的 run_id 或 view_id，或在 metrics 中重新提交 inline / aggregate"
           : "请核对指标标识和版本",
       ),
     ]);
@@ -128,11 +132,31 @@ export function prepareView(
     pkg: { catalog, manifest },
   } = ctx;
   const viewer = ctx.analysisFor(view);
-  const metrics = view.metrics.map((ref) => ({
-    ...ref,
-    version: resolveMetric(registry, ref.unit_id, latest ? undefined : ref.version, ctx.quarantined)
-      .version,
-  }));
+  const metrics = view.metrics.map((ref) => {
+    const isLocal = isLocalMetricRef(ref) || Boolean(ctx.localUnits?.has(ref.unit_id));
+    if (isLocal && !ctx.localUnits?.has(ref.unit_id)) {
+      throw new KernelError([
+        diagnostic(
+          "REFERENCE_UNKNOWN",
+          "",
+          `找不到局部指标 ${ref.unit_id}`,
+          "临时局部指标仅在所属运行或视图上下文中有效，请用 from 引用其所属的 run_id 或 view_id，或在 metrics 中重新提交 inline / aggregate",
+        ),
+      ]);
+    }
+    const unit = resolveMetric(
+      registry,
+      ref.unit_id,
+      latest ? undefined : ref.version,
+      ctx.quarantined,
+      isLocal,
+    );
+    return {
+      ...ref,
+      version: unit.version,
+      ...(isLocal && { local: true as const }),
+    };
+  });
   return composeView({
     view: { ...view, clock, metrics },
     inherit,
@@ -151,12 +175,19 @@ export function executionDigest(
   view: ViewSpec,
 ) {
   const dependencies = view.metrics.map((ref) => {
-    const metric = resolveMetric(registry, ref.unit_id, ref.version);
+    const metric = resolveMetric(
+      registry,
+      ref.unit_id,
+      ref.version,
+      undefined,
+      isLocalMetricRef(ref),
+    );
     // Private dependencies get new IDs on copy-on-write. Their version and logic stay fixed, and
-    // an unnamed recipe already counts as the first version that saving it registers.
+    // a run-local metric normalizes to FIRST_VERSION so extracting it to a v1 personal metric
+    // keeps the execution digest unchanged.
     return [
       metric.status === "certified" ? metric.id : null,
-      isSyntheticMetricId(metric.id) ? FIRST_VERSION : metric.version,
+      isLocalMetricRef(ref) ? FIRST_VERSION : metric.version,
       logicDigest(metric, registry, catalog),
     ];
   });

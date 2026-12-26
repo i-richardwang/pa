@@ -103,6 +103,7 @@ test("adding an ordinary metric inherits the table grain across Web and query ed
     const base = okCard(
       await service.queries.runAlgebraicQuery(admin, {
         metrics: [m.levelShare],
+        group_by: ["org_name"],
         clock,
         sort: "-level_share",
         limit: 2,
@@ -155,8 +156,8 @@ test("adding an ordinary metric inherits the table grain across Web and query ed
       await service.queries.runAlgebraicQuery(admin, {
         from: base.run_id,
         metrics: [
-          { id: m.levelShare, as: "s" },
-          { id: m.ordinaryCount, as: "n" },
+          { unit_id: m.levelShare, as: "s" },
+          { unit_id: m.ordinaryCount, as: "n" },
         ],
         sort: "-s",
       }),
@@ -216,6 +217,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
     const single = okCard(
       await service.queries.runAlgebraicQuery(admin, {
         metrics: [m.levelShare],
+        group_by: ["org_name"],
         clock,
         sort: "+job_level",
         limit: 1,
@@ -266,7 +268,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
         metrics: [m.ordinaryCount],
       }),
     );
-    assert.deepEqual(swapped.view_spec.group_by, ["department_id"]);
+    assert.deepEqual(swapped.view_spec.group_by, []);
 
     const pair = okCard(
       await service.queries.runAlgebraicQuery(admin, {
@@ -274,7 +276,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
         clock,
       }),
     );
-    assert.deepEqual(pair.view_spec.group_by, ["org_name"]);
+    assert.deepEqual(pair.view_spec.group_by, []);
     for (const edit of [
       { metrics: [m.levelShare] },
       { metrics: [m.levelCount, m.levelShare] },
@@ -284,7 +286,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
       const edited = okCard(
         await service.queries.rerunCard(admin, { run_id: pair.run_id, ...edit }),
       );
-      assert.deepEqual(edited.view_spec.group_by, ["org_name"]);
+      assert.deepEqual(edited.view_spec.group_by, []);
     }
 
     const combined = okCard(

@@ -6,6 +6,7 @@ import {
   type CrystalBoxPayload,
   type CrystalDimensionOption,
   type FilterValue,
+  isLocalMetricRef,
   isValidIsoDate,
   type KernelOrgDepartment,
   type KernelOrgDirectoryView,
@@ -57,10 +58,13 @@ export function metricTitle(
   { reading: { measures, uses } }: Pick<CrystalBoxPayload, "reading">,
   available: NonNullable<CardHost["availableMetrics"]> = [],
 ): string {
+  const local = isLocalMetricRef(ref);
+  const useValues = Object.values(uses);
   return (
     measures.find((m) => m.key === ref.as)?.title ??
-    available.find((m) => m.id === ref.unit_id)?.title ??
-    Object.values(uses).find((use) => use.unit_id === ref.unit_id)?.title ??
+    (!local ? available.find((m) => m.id === ref.unit_id)?.title : undefined) ??
+    useValues.find((use) => use.unit_id === ref.unit_id && Boolean(use.local) === local)?.title ??
+    useValues.find((use) => use.unit_id === ref.unit_id)?.title ??
     ref.unit_id
   );
 }

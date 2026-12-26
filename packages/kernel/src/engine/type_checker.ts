@@ -48,10 +48,13 @@ import {
 } from "./ir.ts";
 import {
   anchorSource,
+  clockAnchorSources,
   latestWatermark,
+  latestWatermarkFromSets,
   linkCalls,
   primaryMeasureOf,
   reachableNodes,
+  reachableSources,
   resolveParams,
 } from "./linker.ts";
 import { additionalGroups, groupingOf } from "./grouping.ts";
@@ -252,8 +255,41 @@ export function resolveUnitClock(
   return clockPoints(linked, unit.output, clock, manifest.watermarks);
 }
 
+/**
+ * Resolves `clock` symmetrically across multiple units (matching `composeView`'s multi-metric
+ * watermark semantics) so pre-composition audit entries never depend on metric order.
+ */
+export function resolveUnitsClock(
+  units: readonly AnalysisUnit[],
+  registry: UnitResolver,
+  manifest: Publication,
+  clock: ClockSpec,
+): ClockPoint[] {
+  if (clock.kind !== "latest") return resolveClock(clock, undefined);
+  const exact: string[] = [];
+  const all: string[] = [];
+  for (const unit of units) {
+    const diags: KernelDiagnostic[] = [];
+    const linked = linkCalls(unit, registry, diags);
+    if (!linked) throw new KernelError(diags);
+    exact.push(...clockAnchorSources(linked, unit.output));
+    all.push(...reachableSources(linked, unit.output));
+  }
+  return resolveClock(clock, latestWatermarkFromSets(exact, all, manifest.watermarks));
+}
+
 /** The checks both phases share. `params` is absent for a definition, which leaves them open. */
-function checkGraph(input: CheckInput) {
+function checkGraph(input: CheckInput, minimum = false) {
+  if (!minimum) return checkBoundGraph(input);
+  const missingPeriods = new Set<string>();
+  const result = checkBoundGraph(input, [], missingPeriods);
+  // Recheck the whole graph: a required key must survive every projection, call and join.
+  return !result.ok && missingPeriods.size
+    ? checkBoundGraph(input, [...missingPeriods].sort())
+    : result;
+}
+
+function checkBoundGraph(input: CheckInput, groups?: string[], missingPeriods?: Set<string>) {
   const grants = orgClauseIssues(input.viewer);
   if (grants.length) return { ok: false as const, diagnostics: grants };
   const valid = validateUnit(input.unit);
@@ -264,7 +300,7 @@ function checkGraph(input: CheckInput) {
   const fixedOf = groupingOf(input.registry);
   const fixed_dimensions = fixedOf(valid.unit);
   for (const { name, type } of param_defs) {
-    const value = own(params.values, name);
+    const value = groups ?? own(params.values, name);
     if (type === "dimensions" && Array.isArray(value))
       params.values[name] = additionalGroups(value, fixed_dimensions);
   }
@@ -274,6 +310,7 @@ function checkGraph(input: CheckInput) {
     diags,
     defs: new Map(param_defs.map((p) => [p.name, p])),
     resolvedParams: params.values,
+    missingPeriods,
     timeEnds: params.ends,
     timeStarts: params.starts,
     points: [],
@@ -281,6 +318,13 @@ function checkGraph(input: CheckInput) {
   const failed = () => ({ ok: false as const, diagnostics: dedupeDiagnostics(diags) });
   const linked = linkCalls(valid.unit, input.registry, diags, { fixedOf });
   if (!linked) return failed();
+  // Verify source access and governance before resolving clock watermarks so unauthorized or
+  // missing sources never leak existence via `CLOCK_INVALID`.
+  for (const { node } of linked) {
+    if (node.op === "scan" || node.op === "survey_summarize" || node.op === "attach_survival")
+      findSource(ctx, at(ctx, node.id), node.source);
+  }
+  if (diags.length) return failed();
   const primary_measure = primaryMeasureOf(valid.unit, linked, valid.unit.output);
   const unit: AnalysisUnit = { ...valid.unit, ...(primary_measure && { primary_measure }) };
   try {
@@ -384,21 +428,21 @@ function checkGraph(input: CheckInput) {
 }
 
 /**
- * Verifies a unit as its author wrote it. Parameters with a default take it; any other stays a
+ * Verifies a unit as its author wrote it. Business parameters with a default take it; any other stays a
  * symbol, neither missing nor given a made-up value, and what depends on its value is left to the
  * run that binds it.
  */
 export function checkDefinition(input: DefinitionInput): DefinitionResult {
   const { clock = { kind: "latest" }, ...rest } = input;
-  const result = checkGraph({ ...rest, clock, params: undefined });
+  const result = checkGraph({ ...rest, clock, params: undefined }, true);
   return result.ok
     ? { ok: true, checked: { phase: "definition", ...result.graph, viewer: input.viewer } }
     : result;
 }
 
 /** Static type and governance verification of one run. Every diagnostic is reported before execution. */
-export function typeCheck(input: CheckInput): CheckResult {
-  const result = checkGraph({ ...input, params: input.params ?? {} });
+export function typeCheck(input: CheckInput, minimum = false): CheckResult {
+  const result = checkGraph({ ...input, params: input.params ?? {} }, minimum);
   if (!result.ok) return result;
   const { graph, linked, points, vectorized } = result;
   const sources = union(graph.nodes.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));
@@ -421,8 +465,8 @@ export function typeCheck(input: CheckInput): CheckResult {
 }
 
 /** Type-checks an ordinary analysis run: accepts only `AnalysisViewer` and defaults `require_aggregated` to true. */
-export function typeCheckAnalysis(input: AnalysisCheckInput): CheckResult {
-  return typeCheck({ ...input, require_aggregated: input.require_aggregated ?? true });
+export function typeCheckAnalysis(input: AnalysisCheckInput, minimum = false): CheckResult {
+  return typeCheck({ ...input, require_aggregated: input.require_aggregated ?? true }, minimum);
 }
 
 /** Type-checks a controlled drilldown run: accepts only `DrilldownViewer`. */
