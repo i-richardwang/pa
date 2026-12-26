@@ -168,7 +168,7 @@ const catalog = defineCatalog({
       privacy_tier: "governed_business",
       time_column: "dt",
       time_grain: "month",
-      unique_keys: [["code"]],
+      unique_keys: [["org", "dt"], ["code"]],
       org_scope: { org_column: "org", context_label: "组织" },
       columns: {
         dt: { scalar: "date", title: "月份" },

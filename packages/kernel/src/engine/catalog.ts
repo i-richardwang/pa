@@ -208,7 +208,10 @@ export function entityKey(source: SourceSpec): string | undefined {
 
 /**
  * Structural per-period grain implied by a source's role (calendar-bucketed grains only; `wave`
- * binds date ranges rather than a single truncated point).
+ * binds date ranges rather than a single truncated point). For `org_aggregate`, explicit
+ * `unique_keys` override the default org-only grain so multi-dimensional aggregate tables (e.g.,
+ * cost categories or employee classes, including nullable group-control org rows) declare their
+ * true physical grain instead of falsely assuming one row per `(org_columns, time@grain)`.
  */
 export function implicitSourceGrain(source: SourceSpec): string[] | undefined {
   if (source.time_grain === "wave") return undefined;
@@ -217,10 +220,28 @@ export function implicitSourceGrain(source: SourceSpec): string[] | undefined {
     return key ? [key] : undefined;
   }
   if (source.role === "org_aggregate") {
+    if (source.unique_keys?.length) return undefined;
     const cols = orgColumns(source.org_scope);
     return cols.length ? cols : undefined;
   }
   return undefined;
+}
+
+/**
+ * Calendar-bucketed per-period grains declared via `unique_keys` on a non-wave `org_aggregate`
+ * source (every declared key containing `time_column`, with `time_column` stripped). Verified at
+ * `time_grain` bucket granularity by publication verification.
+ */
+export function explicitPerPeriodGrains(source: SourceSpec): string[][] {
+  if (
+    source.role !== "org_aggregate" ||
+    source.time_grain === "wave" ||
+    !source.unique_keys?.length
+  )
+    return [];
+  return source.unique_keys
+    .filter((k) => k.includes(source.time_column))
+    .map((k) => k.filter((c) => c !== source.time_column));
 }
 
 /** Response key of a strict-anonymous survey; its distinct count is the k-anonymity support. */
