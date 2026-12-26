@@ -22,7 +22,7 @@ import {
 } from "./ir.ts";
 import type { OrderSpec, ParamDef } from "../protocol/schema_primitives.ts";
 import { pointToDate, pointToStartDate } from "../protocol/clock.ts";
-import type { SuppressionCondition } from "./suppression.ts";
+import { belowK, type SuppressionCondition } from "./suppression.ts";
 import {
   isPeriodEdge,
   namesDay,
@@ -34,7 +34,7 @@ import {
 } from "./temporal.ts";
 import type { TimeUnit } from "../protocol/schema_primitives.ts";
 import { CLOCK_LABEL, CLOCK_POINT, isClock } from "./expr_check.ts";
-import type { CheckedGraph, CheckedNode, ScanPlan } from "./check_context.ts";
+import type { CheckedDrillPlan, CheckedGraph, CheckedNode, ScanPlan } from "./check_context.ts";
 import {
   type TimeGrain,
   own,
@@ -42,7 +42,7 @@ import {
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import type { ColumnType, DrillLineage, RelationType } from "./types.ts";
+import type { ColumnType, RelationType } from "./types.ts";
 
 /** A wave is an irregular observation identified by its own day, like a `day` period. */
 export function truncatePeriodSql(grain: TimeGrain, sql: string): string {
@@ -728,12 +728,8 @@ class GraphCompiler {
     return this.summarize(c, from, scope("i"), node.group_by, node.measures);
   }
 
-  /**
-   * CTEs behind one cell: `cell_rows`, the pre-aggregation rows it counts, and `cell_gate`, whether
-   * any threshold of the aggregate would suppress a cell made of exactly those rows.
-   */
-  cellRecords(lineage: DrillLineage, cell: DrillCell): string {
-    const agg = this.byId.get(lineage.agg_node_id)!;
+  cellRecords(plan: CheckedDrillPlan, cell: DrillCell): string {
+    const { agg, measure_key, row_filter } = plan;
     const pre = agg.input_types[0]!;
     const s = this.scope("i", pre, pre.clocked);
     const conds = Object.entries(cell.coordinates).map(([name, value]) => {
@@ -742,17 +738,25 @@ class GraphCompiler {
       const column = temporal ? `CAST(${s.col(name)} AS VARCHAR)` : s.col(name);
       return `${column} = ${this.b.bind(value)}`;
     });
-    if (lineage.pre_clocked && cell.clock_label !== undefined)
+    if (pre.clocked && cell.clock_label !== undefined)
       conds.push(`${s.col(CLOCK_LABEL)} = ${this.b.bind(cell.clock_label)}`);
-    if (lineage.row_filter) conds.push(`(${this.expr(lineage.row_filter, s)})`);
     const where = conds.length ? ` WHERE ${conds.join(" AND ")}` : "";
-    const gates = (agg.suppression?.flags ?? []).map((f) => this.suppressed(f.condition, s));
+    const flags = new Set(agg.type.layer === "cohort" ? agg.type.row_suppression_flags : []);
+    const mask = agg.suppression?.measures[measure_key];
+    if (mask) flags.add(mask);
+    const gates = (agg.suppression?.flags ?? [])
+      .filter((f) => flags.has(f.name))
+      .map((f) => this.suppressed(f.condition, s));
+    if (agg.suppression?.min_support)
+      gates.push(this.suppressed(belowK(agg.suppression.min_support, []), s));
     const gate = gates.length
-      ? `${gates.join(" OR ")} AS suppressed FROM cell_rows AS i`
+      ? `${gates.join(" OR ")} AS suppressed FROM group_rows AS i`
       : "FALSE AS suppressed";
+    const filter = row_filter ? ` WHERE ${this.expr(row_filter, s)}` : "";
     return [
-      `cell_rows AS MATERIALIZED (SELECT i.* FROM ${this.from(this.resolve(lineage.pre_node_id), false)}${where})`,
+      `group_rows AS MATERIALIZED (SELECT i.* FROM ${this.from(this.resolve(plan.pre.node.id), false)}${where})`,
       `cell_gate AS (SELECT ${gate})`,
+      `cell_rows AS MATERIALIZED (SELECT i.* FROM group_rows AS i${filter})`,
     ].join(",\n");
   }
 
@@ -1147,7 +1151,7 @@ function horizonOf(c: CheckedNode): HorizonGuard | undefined {
 }
 
 function statement(
-  g: CheckedGraph,
+  g: GraphInputs,
   salt: string,
   build: (gc: GraphCompiler) => string,
 ): CompiledStatement {
@@ -1196,13 +1200,12 @@ export interface DrillCell {
  * further parameters continue after its own.
  */
 export function compileDrilldown(
-  g: CheckedGraph,
-  lineage: DrillLineage,
+  g: CheckedDrillPlan,
   cell: DrillCell,
   salt: string,
 ): CompiledStatement {
   return statement(g, salt, (gc) =>
-    gc.withClause(gc.ancestors([lineage.pre_node_id]), () => gc.cellRecords(lineage, cell)),
+    gc.withClause(gc.ancestors([g.pre.node.id]), () => gc.cellRecords(g, cell)),
   );
 }
 

@@ -1,4 +1,4 @@
-import type { CrystalAgentHandoff } from "@pa/kernel/protocol";
+import { hasDrilldown, type CrystalAgentHandoff } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
@@ -145,7 +145,7 @@ export function LiveCard({
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     handoff: onAskAgent,
-    drilldown: payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined,
+    drilldown: hasDrilldown(payload) ? (cell) => setDrill({ payload, cell }) : undefined,
     saveView: onSaveView,
     pinToBoard: onPinToBoard,
     certify: onCertify,

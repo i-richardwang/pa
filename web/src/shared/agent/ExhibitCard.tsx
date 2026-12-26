@@ -1,4 +1,5 @@
 import {
+  hasDrilldown,
   type AttributionPayload,
   type CrystalBoxPayload,
   dotted,
@@ -135,7 +136,7 @@ function QueryExhibit({
       actions={
         <>
           <div className="absolute top-0 right-full flex h-5 items-center bg-surface-primary pl-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/exhibit:opacity-100 has-data-popup-open:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:pl-0 pointer-coarse:opacity-100">
-            {payload.can_drilldown ? (
+            {hasDrilldown(payload) ? (
               <span
                 aria-label="实名明细只有你能看到，AI 看不到"
                 className="p-1 text-tertiary pointer-coarse:hidden"

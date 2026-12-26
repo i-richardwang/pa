@@ -237,3 +237,9 @@ export function hasDrift(drift: ArtifactDrift): boolean {
     drift.closure?.status === "drifted"
   );
 }
+
+/** A fixed clock is a concrete point or series; `latest` freezes to the points it resolved to. */
+export function frozenClock(spec: ClockSpec, points: string[]): ClockSpec {
+  if (spec.kind !== "latest") return spec;
+  return points.length === 1 ? { kind: "point", at: points[0]! } : { kind: "series", points };
+}

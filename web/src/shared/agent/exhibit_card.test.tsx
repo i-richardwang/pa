@@ -56,7 +56,6 @@ const CARD_PAYLOAD: CrystalBoxPayload = {
     view_filters: [],
     gates: [],
   },
-  can_drilldown: false,
 } as unknown as CrystalBoxPayload;
 
 describe("ExhibitCard 权限撤销后禁止在错误状态下继续渲染旧卡片", () => {

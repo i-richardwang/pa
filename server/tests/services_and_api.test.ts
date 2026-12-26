@@ -234,7 +234,8 @@ test("user administration validates grants and packIds against live kernel gover
       if (analystRun.ok) {
         const page = await service.drilldown.inspectRecords(analystPrincipal, {
           run_id: analystRun.payload.run_id,
-          cell_coordinates: { org_name: "Org A" },
+          measure: "headcount",
+          row: 0,
         });
         assert.equal(page.total_matched, 6);
       }

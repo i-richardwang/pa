@@ -1,3 +1,4 @@
+import { RankRows } from "../src/components/RankRows.tsx";
 import type { Sign } from "@pa/kernel/protocol";
 import { expect, test } from "bun:test";
 import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
@@ -214,5 +215,60 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
     expect(container.querySelector('[data-slot="readout-actions"]')).toBeNull();
     expect(queryByRole("button", { name: /系列0/ })).toBeNull();
   }
+  cleanup();
+});
+
+test("固定读数逐系列区分明细和表格定位，多轨排行只打开所点数值", () => {
+  const a = { row: 2, column: "a" },
+    b = { row: 2, column: "b" };
+  const opened: string[] = [],
+    located: string[] = [];
+  const read = render(
+    <ReadoutCard
+      pinned
+      dark={false}
+      model={{
+        header: "",
+        rows: [
+          { name: "在职", value: "4", point: a },
+          { name: "净增", value: "1", locate: b },
+        ],
+      }}
+      onRowClick={(p) => opened.push(p.column)}
+      onLocatePoint={(p) => located.push(p.column)}
+    />,
+  );
+  fireEvent.click(read.getByText("净增"));
+  fireEvent.click(read.getByText("在职"));
+  expect(opened).toEqual(["a"]);
+  expect(located).toEqual(["b"]);
+  cleanup();
+  const rank = render(
+    <RankRows
+      dark={false}
+      chart={{
+        form: "bar",
+        layout: "cartesian",
+        categories: [{ key: "x", label: "研发", raw: "研发" }],
+        series: ["在职", "离职"].map((name, i) => ({
+          name,
+          color: "#000000",
+          axis: 0,
+          mark: "bar",
+          values: [i + 1],
+        })),
+        axes: [],
+        records: { points: [[a], [b]] },
+      }}
+      onPointClick={(p) => opened.push(p.column)}
+    />,
+  );
+  fireEvent.click(rank.getByText("研发"));
+  const second = rank.getByText("2");
+  expect(second.getAttribute("data-drilldown-cell")).toBe("true");
+  expect(second.getAttribute("title")).toBe("查看「离职」构成记录");
+  expect(second.className).toContain("decoration-dotted");
+  fireEvent.click(second);
+  expect(opened).toEqual(["a", "b"]);
   cleanup();
 });

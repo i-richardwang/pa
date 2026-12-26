@@ -37,19 +37,11 @@ export interface QuarantinedUnit {
   diagnostics: KernelDiagnostic[];
 }
 
-/**
- * What a run computed, which never changes. Permission-dependent fields (`can_drilldown`,
- * `drilldown_dimensions`, reading, diffs) are projected live by `projectCard`; only the pure
- * structural `drillable_dimensions` of a drillable graph are retained here.
- */
 export type RunValues = Pick<
   CrystalBoxPayload,
   "columns" | "rows" | "overall_row" | "effective_watermarks"
 > &
-  Pick<ExecutionResult, "meta" | "run_facts"> & {
-    /** Output dimension keys of a structurally drillable graph; independent of user permissions. */
-    drillable_dimensions?: string[];
-  };
+  Pick<ExecutionResult, "meta" | "run_facts">;
 /** The comparison links two immutable runs. Its alignment is computed after admitting both. */
 export type StoredComparison = Pick<
   AlignedComparison,

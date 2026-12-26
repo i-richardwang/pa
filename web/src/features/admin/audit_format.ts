@@ -232,6 +232,17 @@ export function auditDetail({
   return ran?.known ? ran.title : null;
 }
 
+export function auditCell({ request, metric_titles }: AuditLogEntry) {
+  if (request?.kind !== "records") return;
+  const key = request.measure;
+  const name = key && metric_titles && Object.hasOwn(metric_titles, key) ? metric_titles[key] : key;
+  return (
+    [request.scope === "overall" ? "整体" : request.scope === "cell" ? "分组" : undefined, name]
+      .filter(Boolean)
+      .join(" · ") || undefined
+  );
+}
+
 const RUN_GAP_MS = 5 * 60_000;
 
 /**

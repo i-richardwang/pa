@@ -176,6 +176,7 @@ const queryOutput = z.looseObject({
   truncation_note: z.string().optional(),
   console_url: z.string().optional(),
   can_drilldown: z.boolean(),
+  drillable_measures: z.array(z.string()),
 });
 const exportOutput = z.looseObject({
   ok: z.literal(true),

@@ -28,6 +28,7 @@ import {
 import {
   auditActionLabel,
   auditContext,
+  auditCell,
   auditDetail,
   auditError,
   auditRuns,
@@ -216,6 +217,7 @@ function EntrySheet({
             { label: "时间", value: formatExactTime(entry.created_at) },
             { label: "来源", value: auditContext(entry) ?? "控制台" },
             { label: "对象", value: auditSubject(entry)?.title },
+            { label: "下钻单元格", value: auditCell(entry) },
             {
               label: "结果",
               value:

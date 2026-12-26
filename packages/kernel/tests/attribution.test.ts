@@ -818,7 +818,6 @@ test("explainable requires a single total: intrinsic axes must be pinned to one 
         },
       },
       run_facts: { clock_points: ["2026-11"], view_filters: [], gates: [] },
-      can_drilldown: false,
       controls: { dimensions: dims, org_hierarchy: [], membership_only: false },
       ...patch,
     }) as CrystalBoxPayload;

@@ -108,7 +108,14 @@ export interface KernelCell {
 }
 export type KernelRow = Record<string, KernelCell>;
 
+export interface ColumnDrilldown {
+  kind: "records" | "denominator";
+  dimensions: string[];
+  overall?: boolean;
+}
+
 export interface OutputColumn {
+  drilldown?: ColumnDrilldown;
   key: string;
   title: string;
   scalar: ScalarType;

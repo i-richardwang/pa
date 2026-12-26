@@ -6,6 +6,7 @@ import type {
   DefinitionInput,
   DefinitionResult,
   DrilldownCheckInput,
+  DrillPlanResult,
   NodeCheck,
   PopulationCohort,
 } from "./check_context.ts";
@@ -15,7 +16,13 @@ export type * from "./check_context.ts";
 // can execute. Operator checkers live in `check_rows`, `check_relations` and `check_aggregate`.
 
 import { entityKey, implicitSourceGrain, orgColumns, type Publication } from "./catalog.ts";
-import { checkAggregate, checkSurveySummarize, suppressionContract } from "./check_aggregate.ts";
+import {
+  checkAggregate,
+  checkSurveySummarize,
+  measureRowFilter,
+  readableColumns,
+  suppressionContract,
+} from "./check_aggregate.ts";
 import { checkAttachSurvival, checkJoin, checkUnion } from "./check_relations.ts";
 import {
   checkDedupe,
@@ -253,7 +260,7 @@ export function resolveUnitClock(
 }
 
 /** The checks both phases share. `params` is absent for a definition, which leaves them open. */
-function checkGraph(input: CheckInput) {
+function checkNodes(input: CheckInput, aggregate?: string) {
   const grants = orgClauseIssues(input.viewer);
   if (grants.length) return { ok: false as const, diagnostics: grants };
   const valid = validateUnit(input.unit);
@@ -281,8 +288,8 @@ function checkGraph(input: CheckInput) {
   const failed = () => ({ ok: false as const, diagnostics: dedupeDiagnostics(diags) });
   const linked = linkCalls(valid.unit, input.registry, diags, { fixedOf });
   if (!linked) return failed();
-  const primary_measure = primaryMeasureOf(valid.unit, linked, valid.unit.output);
-  const unit: AnalysisUnit = { ...valid.unit, ...(primary_measure && { primary_measure }) };
+  const unit = valid.unit;
+  const needed = aggregate && reachableNodes(linked, aggregate);
   try {
     ctx.points = clockPoints(linked, unit.output, input.clock, input.manifest.watermarks);
   } catch (error) {
@@ -294,6 +301,7 @@ function checkGraph(input: CheckInput) {
   const checked: CheckedNode[] = [];
   const populations = new Map<string, PopulationCohort[]>();
   for (const { node, origin, alias_of, callee } of linked) {
+    if (needed && !needed.has(node.id)) continue;
     if (types.has(node.id)) {
       at(ctx, node.id)(
         "GRAPH_INVALID",
@@ -341,6 +349,26 @@ function checkGraph(input: CheckInput) {
       });
     }
   }
+  return {
+    ok: true as const,
+    ctx,
+    checked,
+    linked,
+    unit,
+    params,
+    param_defs,
+    fixed_dimensions,
+    diags,
+    failed,
+  };
+}
+
+function checkGraph(input: CheckInput) {
+  const result = checkNodes(input);
+  if (!result.ok) return result;
+  const { ctx, checked, linked, params, param_defs, fixed_dimensions, diags, failed } = result;
+  const primary_measure = primaryMeasureOf(result.unit, linked, result.unit.output);
+  const unit: AnalysisUnit = { ...result.unit, ...(primary_measure && { primary_measure }) };
   const reachable = reachableNodes(linked, unit.output);
   const nodes = checked.filter((c) => reachable.has(c.node.id));
   const output = nodes.find((c) => c.node.id === unit.output);
@@ -428,4 +456,49 @@ export function typeCheckAnalysis(input: AnalysisCheckInput): CheckResult {
 /** Type-checks a controlled drilldown run: accepts only `DrilldownViewer`. */
 export function typeCheckDrilldown(input: DrilldownCheckInput): CheckResult {
   return typeCheck(input);
+}
+
+/** Only the admitted aggregate's ancestors may be read with record privileges. */
+export function checkDrillPlan(
+  input: DrilldownCheckInput,
+  agg_node_id: string,
+  measure_key: string,
+): DrillPlanResult {
+  const result = checkNodes({ ...input, params: input.params ?? {} }, agg_node_id);
+  if (!result.ok) return result;
+  const { checked: nodes, ctx, param_defs, params } = result;
+  const agg = nodes.find((c) => c.node.id === agg_node_id);
+  const node = agg?.node;
+  const pre = node?.op === "aggregate" && nodes.find((c) => c.node.id === node.input);
+  const measure = node?.op === "aggregate" && own(node.measures, measure_key);
+  const lineage = agg && own(agg.type.columns, measure_key)?.drill_source;
+  if (!agg || !pre || pre.type.layer !== "entity" || !measure || !lineage) {
+    at(ctx, agg_node_id)("GRAPH_INVALID", "无法还原该度量的汇总来源");
+    return result.failed();
+  }
+  checkOutput(ctx, agg);
+  if (ctx.diags.length) return result.failed();
+  const readable_columns = readableColumns(pre.type);
+  const keys = new Set([...lineage.group_bindings.map((b) => b.group_key), pre.type.primary_key]);
+  return {
+    ok: true,
+    checked: {
+      nodes,
+      agg,
+      pre,
+      measure,
+      measure_key,
+      param_defs,
+      params: params.values,
+      clock: { spec: input.clock, points: ctx.points, vectorized: ctx.points.length > 1 },
+      readable_columns,
+      row_filter: measureRowFilter(measure, pre.type),
+      unique_entity:
+        !!pre.type.primary_key && pre.type.unique_keys.some((key) => key.every((k) => keys.has(k))),
+      accessed_sources: mergeAccessed(
+        agg.type.accessed_sources,
+        ...readable_columns.map((k) => originsToMap(pre.type.columns[k]?.origins)),
+      ),
+    },
+  };
 }

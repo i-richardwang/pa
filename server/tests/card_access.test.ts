@@ -41,8 +41,7 @@ const refused = (status: number, code: string) => (error: unknown) => {
 const actions = (service: KernelService, p: Principal, run_id: string) => ({
   open: () => service.cards.getCrystalPayload(p, run_id),
   save: () => service.views.saveArtifact(p, { run_id, visibility: "shared" }),
-  drill: () =>
-    service.drilldown.inspectRecords(p, { run_id, cell_coordinates: { org_name: "Org A" } }),
+  drill: () => service.drilldown.inspectRecords(p, { run_id, measure: "headcount", row: 0 }),
   values: () => service.queries.listCardDimensionValues(p, { run_id, column: "org_name" }),
   export: () => service.queries.exportCsv(p, { run_id }),
   baseline: () => service.queries.compareBaseline(p, { run_id }),

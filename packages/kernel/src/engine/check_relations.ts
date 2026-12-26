@@ -9,6 +9,7 @@ import {
   at,
   checkBinding,
   cohortLayer,
+  remapDrill,
   colsOf,
   guardTaint,
   hasLogicalColumn,
@@ -438,6 +439,25 @@ export function checkJoin(
         ...key,
         ...protection(union(l.suppression_flags ?? [], (r.suppression_flags ?? []).map(flagTo))),
       };
+    }
+  }
+  if (L.layer === "cohort" && !semiLike) {
+    const exact = (p: JoinKeyPair) => exactPair(own(L.columns, p.left), own(R.columns, p.right));
+    if (full) {
+      for (const name of Object.keys(L.columns)) {
+        remapDrill(columns[name]!, (key) => {
+          const pair = resolvedOn.find((p) => p.left === key);
+          return pair && !exact(pair) ? undefined : key;
+        });
+      }
+    }
+    for (const { to } of merged.right_columns) {
+      remapDrill(columns[to]!, (key) => {
+        const retained = merged.right_columns.find((col) => col.from === key);
+        const pair = resolvedOn.find((p) => p.right === key && exact(p));
+        if (full && pair) return pair.left;
+        return retained?.to ?? pair?.left;
+      });
     }
   }
   let [orgContext, orgCols] = [L.org_context, L.org_columns];

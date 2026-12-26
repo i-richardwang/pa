@@ -171,15 +171,17 @@ const GovernanceSchema: z.ZodType<RunGovernanceSnapshot> = z.strictObject({
 });
 
 /** The parts of `RunValues` and no other; what each holds was checked on write. */
-const ValuesShape = z.strictObject({
-  columns: z.array(z.unknown()),
-  rows: z.array(z.unknown()),
-  overall_row: z.looseObject({}).optional(),
-  meta: z.looseObject({}),
-  run_facts: z.looseObject({}),
-  effective_watermarks: z.record(z.string(), z.string()),
-  drillable_dimensions: z.array(z.string()).optional(),
-} satisfies Record<keyof RunValues, z.ZodType>);
+const ValuesShape = z
+  .strictObject({
+    columns: z.array(z.unknown()),
+    rows: z.array(z.unknown()),
+    overall_row: z.looseObject({}).optional(),
+    meta: z.looseObject({}),
+    run_facts: z.looseObject({}),
+    effective_watermarks: z.record(z.string(), z.string()),
+    drillable_dimensions: z.array(z.string()).optional(),
+  } satisfies Record<keyof RunValues | "drillable_dimensions", z.ZodType>)
+  .transform(({ drillable_dimensions: _legacy, ...values }) => values);
 /** As much of stored findings as opening them takes; the rest is checked with the whole payload. */
 const FindingsShape = z.looseObject({
   base_run_id: z.string().min(1),

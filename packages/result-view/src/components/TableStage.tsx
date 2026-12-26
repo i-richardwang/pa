@@ -18,7 +18,7 @@ import { DrillLabel } from "./DrillLabel.tsx";
 import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 import { cellValue, MAX_RENDERED_ROWS, type TableView } from "./table_view.ts";
-import { drillCell, ValueCell } from "./ValueCell.tsx";
+import { ValueCell } from "./ValueCell.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
 
 /** The first column stays in sight while the others scroll under it. */
@@ -123,9 +123,10 @@ export function TableStage({
   function measureCell(
     row: CrystalBoxPayload["rows"][number],
     column: OutputColumn,
-    total = false,
+    position: number | "overall",
     locate?: () => void,
   ) {
+    const total = position === "overall";
     const cell = row[column.key];
     const field = fields.get(column.key);
     if (!cell?.suppressed && (field?.value === "delta" || field?.value === "pct_change")) {
@@ -146,8 +147,13 @@ export function TableStage({
         column={column}
         decimals={decimals.get(column.key)}
         onDrill={
-          onDrill && !total && original(column.key) && isNumeric(column)
-            ? () => onDrill(drillCell(row, payload))
+          onDrill &&
+          original(column.key) &&
+          column.drilldown &&
+          (total
+            ? Boolean(column.drilldown.overall && payload.overall_row)
+            : position < payload.rows.length)
+            ? () => onDrill({ row: position, measure: column.key })
             : undefined
         }
       />
@@ -386,11 +392,11 @@ export function TableStage({
                             orgDirectory={host.orgDirectory}
                             onDrill={(value) => onDrillGroup(colDrill, value)}
                           />
-                        ) : isNumeric(c) || row[c.key]?.suppressed ? (
+                        ) : c.role === "measure" || row[c.key]?.suppressed ? (
                           measureCell(
                             row,
                             c,
-                            false,
+                            position,
                             canLocate
                               ? () => onLocateCell?.({ row: position, column: c.key })
                               : undefined,
@@ -438,7 +444,7 @@ export function TableStage({
                           )}
                         </>
                       ) : isNumeric(c) ? (
-                        measureCell(overallRow, c, true)
+                        measureCell(overallRow, c, "overall")
                       ) : null}
                     </td>
                   ))}

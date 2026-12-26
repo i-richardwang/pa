@@ -114,10 +114,16 @@ function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
     clock: { kind: "latest" },
     reading: UNTOLD,
     effective_watermarks: {},
-    columns: [],
+    columns: [
+      {
+        key: "headcount",
+        title: "人数",
+        role: "measure",
+        drilldown: { kind: "records", dimensions: [] },
+      },
+    ],
     rows: [],
     meta: { clock_points: ["2026-11"] },
-    can_drilldown: true,
   } as unknown as CrystalBoxPayload;
 }
 
@@ -328,7 +334,7 @@ describe("卡片请求的取消与取代", () => {
       await rtl.act(async () => host.exportCsv?.());
       await asked("exportCsv")[1]!.fail(new Error("导出被拒绝"));
       expect(text("error")).toBe("导出被拒绝");
-      await rtl.act(async () => host.drilldown?.({ coordinates: { org_name: "Org A" } }));
+      await rtl.act(async () => host.drilldown?.({ measure: "headcount", row: 0 }));
       expect(view.getByText("构成记录")).toBeTruthy();
       expect(asked("inspectRecords")).toHaveLength(1);
       await edit(1);

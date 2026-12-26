@@ -489,7 +489,7 @@ test("键盘焦点离开透视表后列高亮随之清除", async () => {
       th.className.includes("text-primary"),
     ).length;
   const [first, second] = Array.from(
-    container.querySelectorAll<HTMLElement>('tbody button[title="查看构成记录"]'),
+    container.querySelectorAll<HTMLElement>('tbody button[data-drilldown-cell="true"]'),
   );
   await act(() => first!.focus());
   expect(lit()).toBe(1);

@@ -410,3 +410,54 @@ test("复制普通表和对比表都保留可见的整体行", async () => {
     unmount();
   }
 });
+
+test("对比表只对可下钻的当前列和当前整体行开放明细下钻，对照/差值列与仅对照行不可下钻", async () => {
+  const columns = pointCard.columns.map(({ drilldown: _, ...column }) =>
+    column.key === "headcount"
+      ? {
+          ...column,
+          drilldown: { kind: "records" as const, dimensions: ["org_name"], overall: true },
+        }
+      : column,
+  );
+  const compared: QueryComparison = {
+    ...comparison,
+    reference_only: [{ org_name: { value: "Org C" }, headcount: { value: 42 } }],
+    reference_overall: { headcount: { value: 1996 } },
+  };
+  const payload = asTable({
+    ...pointCard,
+    columns,
+    comparison: compared,
+    overall_row: { headcount: { value: 1999 }, leave_rate: { value: 0.04 } },
+  });
+  const drilled: unknown[] = [];
+  const { container, rerender } = render(
+    <CrystalBoxCard payload={payload} host={{ drilldown: (cell) => drilled.push(cell) }} />,
+  );
+  const bodyButtons = Array.from(
+    container.querySelectorAll('[data-stage="table"] tbody [data-drilldown-cell="true"]'),
+  );
+  expect(bodyButtons.map((button) => button.textContent)).toEqual(["1,200", "800"]);
+  const overallButtons = Array.from(
+    container.querySelectorAll('[data-stage="table"] tfoot [data-drilldown-cell="true"]'),
+  );
+  expect(overallButtons.map((button) => button.textContent)).toEqual(["1,999"]);
+  await click(bodyButtons[0] as HTMLElement);
+  await click(overallButtons[0] as HTMLElement);
+  expect(drilled).toEqual([
+    { measure: "headcount", row: 0 },
+    { measure: "headcount", row: "overall" },
+  ]);
+
+  rerender(
+    <CrystalBoxCard
+      payload={{ ...payload, overall_row: undefined }}
+      host={{ drilldown: (cell) => drilled.push(cell) }}
+    />,
+  );
+  expect(container.querySelector('[data-stage="table"] tfoot')?.textContent).toContain("1,996");
+  expect(
+    container.querySelectorAll('[data-stage="table"] tfoot [data-drilldown-cell="true"]'),
+  ).toHaveLength(0);
+});

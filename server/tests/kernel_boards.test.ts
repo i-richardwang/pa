@@ -1,3 +1,4 @@
+import { hasDrilldown } from "@pa/kernel/protocol";
 import { strict as assert } from "node:assert";
 import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -606,7 +607,8 @@ test("card actions keep the viewport's scope and the historical vintage of board
     // 2. inspectRecords on a filtered tile run returns ONLY people inside the viewport filter.
     const filteredRecords = await service.drilldown.inspectRecords(admin, {
       run_id: filtered.payload.run_id,
-      cell_coordinates: { org_name: "Org B" },
+      measure: "headcount",
+      row: 0,
     });
     assert.deepEqual(
       filteredRecords.rows.map((r) => r.employee_id),
@@ -620,7 +622,8 @@ test("card actions keep the viewport's scope and the historical vintage of board
     assert.deepEqual(plain(deptFiltered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
     const deptRecords = await service.drilldown.inspectRecords(admin, {
       run_id: deptFiltered.payload.run_id,
-      cell_coordinates: { org_name: "Org A" },
+      measure: "headcount",
+      row: 0,
     });
     assert.deepEqual(
       deptRecords.rows.map((r) => r.employee_id),
@@ -670,7 +673,7 @@ test("card actions keep the viewport's scope and the historical vintage of board
     });
     assert.ok(historicalRerun.ok);
     assert.equal(historicalRerun.payload.publication_version, VINTAGE_1);
-    assert.equal(historicalRerun.payload.can_drilldown, false);
+    assert.equal(hasDrilldown(historicalRerun.payload), false);
     assert.deepEqual(plain(historicalRerun.payload.rows), [{ org_name: "Org A", headcount: 6 }]);
   }));
 

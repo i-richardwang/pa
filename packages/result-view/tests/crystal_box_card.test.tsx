@@ -191,20 +191,20 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   const { container } = render(
     <CrystalBoxCard payload={asTable(base)} host={{ drilldown: (cell) => cells.push(cell) }} />,
   );
-  const drillable = container.querySelectorAll('button[title="查看构成记录"]');
+  const drillable = container.querySelectorAll('button[data-drilldown-cell="true"]');
   expect(drillable.length).toBe(2);
   await click(drillable[0]!);
-  expect(cells).toEqual([{ coordinates: { org_name: "Org A" }, clockLabel: "2026-09" }]);
+  expect(cells).toEqual([{ measure: "headcount", row: 0 }]);
   expect(container.querySelector("[data-drill-hint]")).toBeNull();
   cleanup();
 
   const locked = render(
     <CrystalBoxCard
-      payload={asTable({ ...base, can_drilldown: false })}
+      payload={asTable({ ...base, columns: base.columns.map(({ drilldown: _d, ...col }) => col) })}
       host={{ drilldown: () => undefined }}
     />,
   );
-  expect(locked.container.querySelectorAll('button[title="查看构成记录"]').length).toBe(0);
+  expect(locked.container.querySelectorAll('button[data-drilldown-cell="true"]').length).toBe(0);
   expect(locked.container.querySelector("[data-drill-hint]")).toBeNull();
   cleanup();
 
@@ -212,7 +212,7 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   const widget = render(
     <CrystalBoxCard payload={asTable(base)} host={{ edit: () => undefined }} />,
   );
-  expect(widget.container.querySelectorAll('button[title="查看构成记录"]').length).toBe(0);
+  expect(widget.container.querySelectorAll('button[data-drilldown-cell="true"]').length).toBe(0);
   const hint = widget.container.querySelector("[data-drill-hint]");
   expect(hint?.textContent).toBe("实名明细需在 PA Web 控制台查看");
   // It stands beside the caliber, not among the conditions the reader can change.
@@ -362,7 +362,10 @@ test("只读卡片的控件区只陈述：时点是静态文字，参数不可�
   // With nothing to act on, what the figures are read at is still told.
   const bare = render(
     <CrystalBoxCard
-      payload={{ ...calledWith(pointCard, { bound_args: {} }), can_drilldown: false }}
+      payload={{
+        ...calledWith(pointCard, { bound_args: {} }),
+        columns: pointCard.columns.map(({ drilldown: _d, ...col }) => col),
+      }}
     />,
   );
   expect(labelled(bare.container, "查询控件").textContent).toContain("2026年11月");

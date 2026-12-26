@@ -351,7 +351,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     const drillAttempt = await rpcEnvelope(
       await rpc(base, "tools/call", {
         name: "inspect_records",
-        arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
+        arguments: { run_id: runId, measure: "headcount", row: 0 },
       }),
     );
     assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
@@ -753,7 +753,8 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
             name: "inspect_records",
             arguments: {
               run_id: analyzed.structuredContent.run_id,
-              cell_coordinates: { org_name: "Org A" },
+              measure: "headcount",
+              row: 0,
             },
           },
           credential,

@@ -1177,7 +1177,6 @@ test("事业部 vs 部门分组且对照为空的 rank(delta) 返回 DELTA_UNAVA
         view_filters: [],
         gates: [],
       },
-      can_drilldown: false,
     }) as unknown as CrystalBoxPayload;
 
   const current = makeCard(
@@ -1857,7 +1856,6 @@ test("两侧排行受 limit 截断无交集时，rank(delta) 归入 insufficient
         view_filters: [],
         gates: [],
       },
-      can_drilldown: false,
     }) as unknown as CrystalBoxPayload;
 
   const current = makeCard("研发中心", 500, "r_top", "desc");

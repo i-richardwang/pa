@@ -46,12 +46,11 @@ import {
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
 import { unnamedRecipe } from "./metric_definition.ts";
-import { frozenClock } from "./query.ts";
 import type { QueryExecutionService } from "./query_service.ts";
 import type { AttributionMember, KernelRunRecord } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import { newViewId, prepareView } from "./views.ts";
+import { frozenClock, newViewId, prepareView } from "./views.ts";
 
 type AttributionRequest = Extract<AuditRequest, { kind: "attribution" }>;
 
