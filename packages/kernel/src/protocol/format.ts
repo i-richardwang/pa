@@ -163,6 +163,9 @@ export function signOf(text: string): Sign {
   return text.startsWith("+") ? 1 : text.startsWith("−") ? -1 : 0;
 }
 
+export const formatRelativeChange = (value: number) =>
+  numberText(FORMATS.exceptZero.percent, value);
+
 /** Differences of percentages are in points. */
 export function formatMeasureDelta(
   column: Pick<QueryComparisonDelta, "diff" | "quantity" | "value_unit" | "pct_change">,
@@ -176,7 +179,7 @@ export function formatMeasureDelta(
   return {
     diff: text,
     sign: signOf(text),
-    change: pct_change === null || percent ? null : numberText(signed.percent, pct_change),
+    change: pct_change === null || percent ? null : formatRelativeChange(pct_change),
   };
 }
 

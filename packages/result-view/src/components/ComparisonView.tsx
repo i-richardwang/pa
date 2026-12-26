@@ -225,59 +225,19 @@ function ComparisonTable({
     </>
   );
 }
-const comparisonTitles: Record<QueryComparison["kind"], string> = {
-  yoy: "同比",
-  mom: "环比",
-  baseline: "官方指标",
-  latest: "版本对比",
-  run: "历史运行",
-  peer: "切片对照",
-};
-export function ComparisonPanel({
-  payload,
-  comparison: c,
-  named,
-}: {
-  payload: CrystalBoxPayload;
-  comparison: QueryComparison;
-  /** The stage above names both sides already. */
-  named: boolean;
-}) {
-  const title = comparisonTitles[c.kind];
-  const sides = `${periodText(c.current_label)} 对比 ${periodText(c.reference_label)}`;
-  // The reader's own choice holds for one reference; a note that nothing aligns opens by itself.
-  const reference = JSON.stringify([
-    c.kind,
-    c.reference_label,
-    c.reference_publication_version,
-    c.comparable,
-  ]);
-  const [choice, setChoice] = useState({ reference, open: !c.comparable });
-  const open = choice.reference === reference ? choice.open : !c.comparable;
-  const id = useId();
+export function ComparisonNotice({ comparison: c }: { comparison: QueryComparison }) {
+  const gaps = comparisonGaps(c);
   return (
-    <section aria-label={title} data-comparison={c.kind} className="shrink-0 space-y-2 text-xs">
-      <DisclosureButton
-        open={open}
-        panelId={id}
-        title={[
-          sides,
-          c.reference_publication_version && `对照数据版本 ${c.reference_publication_version}`,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-        onToggle={() => setChoice({ reference, open: !open })}
-      >
-        <span className="truncate">
-          {title}明细{!named && !c.labels_by_measure && `：${sides}`}
-          {c.comparable && comparisonGaps(c) && "（部分未对比）"}
-        </span>
-      </DisclosureButton>
-      {open && (
-        <div id={id} className="space-y-2">
-          <ComparisonTable payload={payload} comparison={c} />
-        </div>
+    <section
+      data-comparison={c.kind}
+      className="empty:hidden shrink-0 space-y-1 text-xs text-secondary"
+    >
+      {c.note && <p>{c.note}</p>}
+      {gaps && <p data-comparison-gaps>{gaps}</p>}
+      {c.suppressed_delta_count > 0 && (
+        <p>{c.suppressed_delta_count} 个单元格受最小样本量保护，未计算差值。</p>
       )}
+      {c.reference_publication_version && <p>对照数据版本 {c.reference_publication_version}</p>}
     </section>
   );
 }

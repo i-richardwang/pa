@@ -8,12 +8,14 @@ export const QueryFrameSchema = ViewSpecSchema.pick({
   filters: true,
   org_scope: true,
   clock: true,
+  compare_to: true,
   sort: true,
   limit: true,
 });
 type QueryFrame = z.infer<typeof QueryFrameSchema>;
 /** `limit` and `org_scope` replace the base's as a whole; `null` clears them. */
-export type QueryFramePatch = Partial<Omit<QueryFrame, "limit" | "org_scope">> & {
+export type QueryFramePatch = Partial<Omit<QueryFrame, "limit" | "org_scope" | "compare_to">> & {
+  compare_to?: QueryFrame["compare_to"] | null;
   limit?: number | null;
   org_scope?: QueryFrame["org_scope"] | null;
   /** Arguments for one metric, by its place among `metrics`; those it leaves out stay. */
@@ -51,6 +53,7 @@ export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePa
     i === args?.metric ? { ...ref, params: { ...ref.params, ...args.values } } : ref,
   );
   if (!metrics?.length) invalid("请指定 from、metrics 或 recipe");
+  const compare_to = patch.compare_to === undefined ? base?.compare_to : patch.compare_to;
   const sort = patch.sort ?? base?.sort;
   const filters = patch.filters ?? base?.filters;
   const group_by = patch.group_by ?? base?.group_by;
@@ -61,6 +64,7 @@ export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePa
     metrics,
     ...(group_by && { group_by }),
     ...(clock && { clock }),
+    ...(compare_to && { compare_to }),
     ...(filters?.length && { filters }),
     ...(org_scope && { org_scope }),
     ...(sort?.length && { sort }),

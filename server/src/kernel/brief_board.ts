@@ -76,10 +76,6 @@ const textTile = (markdown_text: string, authored_publication_version: string): 
 /** Changes a static summary lists; the rest are only counted. */
 const SUMMARY_DELTAS = 8;
 
-/**
- * A comparison card as text: a saved view replays one side only, so on a board its differences can
- * only be told, as of when they were measured.
- */
 export function comparisonSummary(
   payload: CrystalBoxPayload,
   comparison: NonNullable<CrystalBoxPayload["comparison"]>,
@@ -151,7 +147,9 @@ export function attributionSummary(payload: AttributionPayload): string {
 /** The words that stand for a card no saved view can replay; nothing when a view can. */
 function toldInWords(payload: CardPayload): string | undefined {
   if (isAttribution(payload)) return attributionSummary(payload);
-  return payload.comparison && comparisonSummary(payload, payload.comparison);
+  return payload.view_spec.compare_to
+    ? undefined
+    : payload.comparison && comparisonSummary(payload, payload.comparison);
 }
 
 /**

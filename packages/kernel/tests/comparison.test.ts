@@ -5,6 +5,7 @@ import {
   QueryComparisonSchema,
   observationExclusions,
 } from "../src/protocol/card.ts";
+import { compareTableValues } from "../src/protocol/result_table.ts";
 import { alignComparison, comparisonGaps } from "../src/protocol/comparison.ts";
 import type { KernelCell, KernelRow, OutputColumn } from "../src/protocol/types.ts";
 
@@ -49,7 +50,7 @@ function card(
 }
 const align = (current: CrystalBoxPayload, reference: CrystalBoxPayload) =>
   alignComparison(current, reference, {
-    kind: "peer",
+    kind: "yoy",
     current_label: "本期",
     reference_label: "上期",
   });
@@ -276,4 +277,19 @@ test("单位不同或只有一侧声明时拒绝相减，同一单位的显示�
   assert.equal(result.deltas[0]?.diff, 29997);
   assert.deepEqual(result.deltas[0]?.value_unit, amount.value_unit);
   assert.deepEqual(QueryComparisonSchema.parse(result), result);
+});
+
+test("原值与对比排序都将缺失和域外值放在末尾", () => {
+  const domain = ["低", "中", "高"];
+  for (const direction of ["asc", "desc"] as const) {
+    const actual = ["高", null, "低", "未知", "中"].sort((a, b) =>
+      compareTableValues(a, b, direction, domain),
+    );
+    assert.deepEqual(actual, [
+      ...(direction === "asc" ? domain : domain.toReversed()),
+      "未知",
+      null,
+    ]);
+    assert.ok(compareTableValues(null, 0, direction) > 0);
+  }
 });

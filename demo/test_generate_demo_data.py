@@ -64,6 +64,9 @@ class DemoDataTest(unittest.TestCase):
             generation = json.loads((root / "current" / "generation.json").read_text())
             self.assertEqual(first["vintage"], generation["vintage"])
             self.assertEqual(first["watermarks"], generation["watermarks"])
+            self.assertEqual(first["coverage_starts"], generation["coverage_starts"])
+            self.assertEqual(first["coverage_starts"]["employee_snapshot"], "2021-08")
+            self.assertEqual(first["coverage_starts"]["leave_events"], "2021-08")
             self.assertEqual(generation["semantic_package"], "pa_demo")
             self.assertEqual(generation["generator_version"], "demo_v4")
             self.assertRegex(generation["vintage"], r"^demo_v4_2026_07_[0-9a-f]{12}$")
@@ -76,6 +79,7 @@ class DemoDataTest(unittest.TestCase):
                     "as_of_month",
                     "files",
                     "watermarks",
+                    "coverage_starts",
                 )
             }
             self.assertEqual(

@@ -1804,10 +1804,13 @@ export function saveSourceForPayload(
   payload: CrystalBoxPayload,
   session: ReadingSession = emptySession(),
 ): SaveSource {
-  return interpret(createPresentationContext(payload), session).saveSource;
+  return {
+    ...interpret(createPresentationContext(payload), session).saveSource,
+    businessComparison: !!payload.view_spec.compare_to,
+  };
 }
 
-/** Extracts the default single-sided presentation from a `SavePlan` (`undefined` means inherit). */
+/** Extracts the default presentation from a `SavePlan` (`undefined` means inherit). */
 export function defaultPresentationOf(plan: SavePlan): ViewPresentation | undefined {
   if (plan.kind === "inherit") return undefined;
   if (plan.kind === "replace") return plan.presentation;
@@ -1993,6 +1996,15 @@ export function planSavePresentation(
       if (untouched && request.autoDelta && baselineValidOnTarget) {
         return { kind: "inherit" };
       }
+      if (source.businessComparison && targetProfile.supportsRank) {
+        return {
+          kind: "replace",
+          presentation: {
+            default_view: "chart",
+            plot: { kind: "rank", measure: request.measure, value: "delta" },
+          },
+        };
+      }
       const options: SaveOption[] = [];
       const rankPlot: PlotSpec = { kind: "rank", measure: request.measure };
       if (validatePlot(targetProfile, rankPlot).ok) {
@@ -2025,7 +2037,7 @@ export function planSavePresentation(
       options.push(tableOption);
       return {
         kind: "choose",
-        reason: "已存视图仅重放单侧数据，不保存对照关系。",
+        reason: "目标视图不支持当前差值排行，请选择展示方式。",
         options: options as [SaveOption, ...SaveOption[]],
       };
     }
@@ -2084,7 +2096,10 @@ export function resolveStagePresentation(
   const ctx = createPresentationContext(payload);
   const { profile: p, capabilities } = ctx;
   const decision = interpret(ctx, session);
-  const { mode, shown, focusLost, chartUnavailable, notice } = decision;
+  const { focusLost, chartUnavailable, notice } = decision;
+  const onlyReference = p.rowCount === 0 && !!payload.comparison?.reference_only?.length;
+  const mode = onlyReference ? "table" : decision.mode;
+  const shown = onlyReference ? "table" : decision.shown;
 
   const activePlot =
     decision.chartActive && decision.chart?.kind === "valid" ? decision.chart.plot : undefined;
@@ -2110,7 +2125,7 @@ export function resolveStagePresentation(
       openingView(payload.view_spec.presentation) === "kpi" ||
       capabilities.can_kpi);
   const modes: PresentationMode[] = !p.hasReadableFigure
-    ? [p.rowCount === 0 ? "kpi" : "table"]
+    ? [p.rowCount === 0 && !onlyReference ? "kpi" : "table"]
     : p.rowCount === 0
       ? ["kpi"]
       : p.isPureKpi
@@ -2226,7 +2241,7 @@ export function resolveStagePresentation(
     focusLost,
     chartUnavailable,
     ...(notice && { notice }),
-    saveSource: decision.saveSource,
+    saveSource: { ...decision.saveSource, businessComparison: !!payload.view_spec.compare_to },
   };
 }
 

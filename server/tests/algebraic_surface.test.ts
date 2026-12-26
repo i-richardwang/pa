@@ -867,7 +867,7 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     ]);
     const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
     assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
-    assert.ok(schemaLen < 6600, `expected compact query schema < 6600 chars, got ${schemaLen}`);
+    assert.ok(schemaLen < 7200, `expected compact query schema < 7200 chars, got ${schemaLen}`);
 
     await assert.rejects(
       service.catalog.lookupEntities(admin, {}),
@@ -1167,6 +1167,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     assert.match(disjoint.reference_label, /Org B/);
     assert.equal(disjoint.comparable, false);
     assert.match(disjoint.note!, /不分组/);
+    assert.equal(disjoint.reference_row_count, 1);
     const empty = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
@@ -1201,6 +1202,50 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     );
     assert.equal(noMeasures.comparable, false);
     assert.match(noMeasures.note!, /数值指标列/);
+  }));
+
+test("对照选区替换主选区，查看者和看板的约束同时作用于两侧", () =>
+  withKernel(async ({ service }) => {
+    const scope = (name: string) => [{ kind: "scoped" as const, organizations: [name] }];
+    const org_scope = scope("Org A");
+    for (const peer of [scope("Org B"), null]) {
+      const current = success(
+        await service.queries.runAlgebraicQuery(admin, {
+          ...query,
+          org_scope,
+          compare_to: { org_scope: peer },
+        }),
+      ).payload;
+      assert.equal(current.comparison!.reference_row_count, peer ? 1 : 2);
+      const artifact = await service.views.saveViewByIntent(admin, {
+        run_id: current.run_id,
+        title: "选区对照",
+        intent: "snapshot",
+      });
+      const narrowed = success(
+        await service.queries.runArtifactCard(admin, { artifact_id: artifact.id }, { org_scope }),
+      ).payload;
+      assert.deepEqual(narrowed.view_spec.org_scope, org_scope);
+      assert.deepEqual(narrowed.view_spec.compare_to, {
+        org_scope: [...(peer ?? []), ...org_scope],
+      });
+      assert.equal(narrowed.comparison!.reference_row_count, peer ? 0 : 1);
+      const limited = success(
+        await service.queries.runArtifactCard(
+          { ...admin, orgScope: org_scope[0]! },
+          { artifact_id: artifact.id },
+        ),
+      ).payload;
+      assert.equal(limited.comparison!.reference_row_count, peer ? 0 : 1);
+    }
+    const temporary = success(
+      await service.queries.runAlgebraicQuery(admin, {
+        ...query,
+        org_scope,
+        compare_to: { metrics: query.metrics, org_scope: scope("Org B") },
+      }),
+    ).payload;
+    assert.equal(temporary.comparison!.reference_row_count, 1);
   }));
 
 test("stored comparisons revalidate both live grants and leave their runs immutable", () =>
@@ -1266,7 +1311,7 @@ test("comparisons require compatible quantities and nonempty results on both sid
     for (const other of [make("rate"), make("flow"), make("rate", "other")]) {
       const result = alignComparison(stock, other, options);
       assert.equal(result.comparable, false);
-      assert.match(result.note!, /量纲不同（存量 vs (流量|比率)）/);
+      assert.match(result.note!, /量纲不同（存量 vs (流量|比率)）|没有可配对/);
       assert.deepEqual(result.deltas, []);
       assert.equal(result.overall_delta, undefined);
       assert.equal(
@@ -1279,8 +1324,8 @@ test("comparisons require compatible quantities and nonempty results on both sid
       assert.equal(quantitiesCompatible(undefined, q), false);
       assert.equal(quantitiesCompatible(q, undefined), false);
     }
-    assert.equal(alignComparison(stock, make(undefined, "other"), options).deltas[0]?.diff, 0);
-    const empty = { ...stock, rows: [] };
+    assert.equal(alignComparison(stock, make(undefined, "other"), options).deltas.length, 0);
+    const empty = { ...stock, rows: [], overall_row: undefined };
     for (const [a, b, side] of [
       [empty, stock, "当前侧"],
       [stock, empty, "对照侧"],
@@ -1349,17 +1394,29 @@ test("clock structure and period alignment apply to peer, stored run and drift c
     const reference = series(["2026-08", "2026-09"]);
     for (const kind of ["peer", "run"] as const) {
       const options = { kind, current_label: "当前", reference_label: "对照" };
-      const result = alignComparison(current, reference, options);
+      const result = alignComparison(current, reference, {
+        ...options,
+        point_pairs: [
+          { current_label: "2026-10", reference_label: "2026-08" },
+          { current_label: "2026-11", reference_label: "2026-09" },
+        ],
+      });
       assert.equal(result.comparable, true);
       assert.deepEqual(
         new Set(result.deltas.map((d) => [d.clock_label, d.reference_clock_label].join("/"))),
         new Set(["2026-10/2026-08", "2026-11/2026-09"]),
       );
       assert.ok(result.deltas.every((d) => d.diff === 0));
-      const overlap = alignComparison(current, series(["2026-09", "2026-10"]), options);
+      const overlap = alignComparison(current, series(["2026-09", "2026-10"]), {
+        ...options,
+        point_pairs: [
+          { current_label: "2026-10", reference_label: "2026-09" },
+          { current_label: "2026-11", reference_label: "2026-10" },
+        ],
+      });
       assert.deepEqual(
         new Set(overlap.deltas.map((d) => d.reference_clock_label)),
-        new Set(["2026-10"]),
+        new Set(["2026-09", "2026-10"]),
       );
       for (const [a, b, reason] of [
         [single, current, /单期 vs 多期/],
@@ -1377,11 +1434,7 @@ test("clock structure and period alignment apply to peer, stored run and drift c
       current_label: "最新",
       reference_label: "锁定",
     });
-    assert.ok(drift.comparable);
-    assert.deepEqual(
-      new Set(drift.deltas.map((d) => d.clock_label)),
-      new Set(current.meta.clock_points),
-    );
+    assert.equal(drift.comparable, false);
   }));
 
 test("律 8 · 组织收窄与撤销数据权限包只缩小可见集，任一侧失权均拒绝对比重放", () =>
@@ -1471,7 +1524,7 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
       sort: "-active_fte",
       compare_to: { metrics },
     });
-    assert.ok(sorted.comparison?.comparable);
+    assert.equal(sorted.comparison?.comparable, false);
     const swapped = await run({ from: sorted.run_id, metrics });
     assert.equal(swapped.view_spec?.sort, undefined);
     assert.ok(swapped.rows.length && swapped.rows[0]?.active_headcount);

@@ -295,7 +295,7 @@ test("对比差值卡片存为视图时在弹窗内展示单侧保存选项并�
   await press("显示差值");
   await press("存为视图");
   const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
-  expect(dialog.getByText(/已存视图仅重放单侧数据/)).toBeTruthy();
+  expect(dialog.getByText(/目标视图不支持当前差值排行/)).toBeTruthy();
   // 选择「折线图」保留底层单侧折线保存
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "折线图" }));

@@ -55,7 +55,7 @@ import {
   type MeasureSpec,
   type SurveySummarizeNode,
 } from "./ir.ts";
-import { bindingSpansPeriods, findSource, readSource } from "./source_read.ts";
+import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import {
   belowK,
   countsKey,
@@ -128,6 +128,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     : node;
   nonEmpty(fail, groupBy, node.measures);
   const bindingClock = checkBinding(ctx, fail, node.time);
+  checkPublished(ctx, fail, source, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
   const read = readSource(ctx, node.id, governed, node.time, bindingClock, spans, false);
   if (read.piiImplicit.length) {

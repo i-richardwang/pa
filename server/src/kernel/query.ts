@@ -1,5 +1,7 @@
 import {
   type AlignedComparison,
+  type BusinessComparison,
+  ordersComparison,
   clockRangeLabel,
   canonical,
   columnSource,
@@ -224,6 +226,21 @@ function argumentsOf(
   return { ...passed(0, values), group_by: grouping.data };
 }
 
+function businessComparison(input: Query["compare_to"]): BusinessComparison | null | undefined {
+  if (input === undefined || input === null || input === "yoy" || input === "mom") return input;
+  if (typeof input === "string" || ("metrics" in input && input.metrics)) return null;
+  if ("shift" in input) return input;
+  if (input.clock === undefined && !input.filters && input.org_scope === undefined)
+    invalid("对照请指定 clock、filters 或 org_scope，取消对照请传 compare_to: null");
+  const clock = input.clock === undefined ? undefined : resolveFixedClock(input.clock);
+  if (clock?.kind === "latest") invalid("固定对照请指定具体时点；动态对照请用 yoy、mom 或 shift");
+  return {
+    ...(clock && { clock }),
+    ...(input.filters && { filters: input.filters.map(parseFilter) }),
+    ...(input.org_scope !== undefined && { org_scope: input.org_scope }),
+  };
+}
+
 /** The view a query asks for: `base` under the query's edits, before anything composes it. */
 function queryView(
   ctx: RequestContext,
@@ -232,7 +249,10 @@ function queryView(
   options: QueryOptions = {},
 ) {
   const base = source?.view_spec;
-  const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
+  const compare_to = businessComparison(input.compare_to);
+  const clearRank =
+    compare_to === null && input.sort === undefined && base?.sort?.some(ordersComparison);
+  const sort = clearRank ? [] : typeof input.sort === "string" ? [input.sort] : input.sort;
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
   const edited = metricRefs(input, source);
@@ -257,7 +277,8 @@ function queryView(
         ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
         : s,
     ),
-    limit: input.limit,
+    compare_to,
+    limit: clearRank ? null : input.limit,
     org_scope: input.org_scope,
     clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
   });
@@ -342,12 +363,15 @@ export function baselineView(ctx: RequestContext, view: ViewSpec): ViewSpec {
     };
   });
   if (metrics.every((ref, i) => ref === view.metrics[i])) invalid("baseline 需要至少一个派生指标");
-  return frameToViewSpec(transformFrame(frameOfView(view), { metrics, sort: [], limit: null }), {
-    id: newViewId(),
-    title: metricTitle(
-      metrics.map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id),
-    ),
-  });
+  return frameToViewSpec(
+    transformFrame(frameOfView(view), { metrics, sort: [], limit: null, compare_to: null }),
+    {
+      id: newViewId(),
+      title: metricTitle(
+        metrics.map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id),
+      ),
+    },
+  );
 }
 
 export type QueryResult = CardResult & { comparison?: QueryComparison; context?: CardHostContext };
@@ -395,20 +419,50 @@ async function ran(
   return result.payload;
 }
 
-/** The same view one year or one period earlier, aligned against `payload`. */
-export async function comparePeriod(
+export function referenceView(
+  ctx: RequestContext,
+  source: ComposedView,
+  points: string[],
+  kind: BusinessComparison,
+) {
+  const base = source.view_spec;
+  const shifted =
+    typeof kind === "string" || "shift" in kind
+      ? shiftComparisonClock(points, kind, base.clock)
+      : undefined;
+  const slice = typeof kind === "object" && !("shift" in kind) ? kind : undefined;
+  const clock =
+    shifted?.clock ?? slice?.clock ?? frozenClock(base.clock ?? { kind: "latest" }, points);
+  const view: ViewSpec = {
+    ...base,
+    id: newViewId(),
+    clock,
+    compare_to: undefined,
+    sort: undefined,
+    limit: undefined,
+    presentation: undefined,
+    filters: slice?.filters ?? base.filters,
+    org_scope: slice?.org_scope === undefined ? base.org_scope : (slice.org_scope ?? undefined),
+  };
+  return { composed: prepareView(ctx, view, clock), point_pairs: shifted?.point_pairs };
+}
+
+export async function compareBusiness(
   runtime: Pick<QueryRuntime, "execute">,
   ctx: RequestContext,
   source: ComposedView,
   payload: CrystalBoxPayload,
-  kind: "yoy" | "mom",
+  kind: BusinessComparison,
 ) {
-  const clock = shiftComparisonClock(payload.meta.clock_points, kind, payload.clock);
-  const reference = await ran(runtime, ctx, prepareQueryView(ctx, { clock, limit: null }, source));
-  return {
-    reference,
-    comparison: compareView(payload, reference, kind),
-  };
+  const { composed, point_pairs } = referenceView(ctx, source, payload.meta.clock_points, kind);
+  const reference = await ran(runtime, ctx, composed);
+  const comparison =
+    typeof kind === "string"
+      ? compareView(payload, reference, kind, undefined, point_pairs)
+      : compareRuns(payload, reference, "peer", kind, point_pairs);
+  if (comparison.structurally_incompatible && source.view_spec.sort?.some(ordersComparison))
+    invalid(comparison.note ?? "两侧无法逐行对齐，不能按差值排序");
+  return { reference, comparison };
 }
 
 /**
@@ -422,7 +476,7 @@ export function unavailablePeriod(
 ): QueryComparison {
   let reference: ClockSpec | undefined;
   try {
-    reference = shiftComparisonClock(meta.clock_points, kind, clock);
+    reference = shiftComparisonClock(meta.clock_points, kind, clock).clock;
   } catch (shift) {
     if (!(shift instanceof KernelError)) throw shift;
   }
@@ -457,6 +511,7 @@ export async function comparePinnedToLatest(
   input: Query = {},
   options?: QueryOptions,
 ) {
+  input = { ...input, compare_to: "latest" };
   const saved = await runtime.resolve(false);
   const target = prepareAskedView(runtime, saved.ctx, input, saved.view, options);
   const pinned = await ran(
@@ -498,14 +553,14 @@ export async function evaluateQuery(
   const target = prepareAskedView(runtime, ctx, input, view, options);
   const presentation = target.view_spec.presentation;
   const payload = await ran(runtime, ctx, target);
-  if (!kind) return { ok: true, payload, presentation };
-  if (kind === "yoy" || kind === "mom")
+  if (target.view_spec.compare_to)
     return {
       ok: true,
       payload,
       presentation,
-      ...(await comparePeriod(runtime, ctx, target, payload, kind)),
+      ...(await compareBusiness(runtime, ctx, target, payload, target.view_spec.compare_to)),
     };
+  if (!kind) return { ok: true, payload, presentation };
   let reference: CrystalBoxPayload;
   const base = target.view_spec;
   if (kind === "baseline") {
@@ -513,7 +568,16 @@ export async function evaluateQuery(
   } else if (typeof kind === "string") {
     reference = await runtime.reference(kind);
   } else {
-    const peerView = prepareQueryView(ctx, { ...kind, limit: null }, target);
+    if ("shift" in kind) invalid("无效的时间偏移");
+    const peerView = prepareQueryView(
+      ctx,
+      {
+        ...kind,
+        limit: null,
+        compare_to: null,
+      },
+      target,
+    );
     reference = await ran(runtime, ctx, peerView);
   }
   const comparison =

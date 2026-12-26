@@ -596,8 +596,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await trustedCard(stage, "derived").waitFor();
 
-  await derivedCard.locator('section[data-comparison="mom"] > button').click();
-  await derivedCard.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
+  await derivedCard.locator('[data-stage="table"] [data-delta]').first().waitFor();
+  assert.equal(await derivedCard.locator("[data-comparison] table").count(), 0);
   // Compare derived card against its certified baseline and verify real delta rows render.
   await button(derivedCard, "对比官方指标").click();
   const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
@@ -613,7 +613,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(clockMenu, "最新一期").click();
   await controlPill(stage, /^观察时点\s*最新/).waitFor();
   await controlPill(stage, /^对比\s*环比$/).waitFor();
-  await readyCard(stage).locator('section[data-comparison="mom"]').waitFor();
+  await readyCard(stage).locator('section[data-comparison="mom"]').waitFor({ state: "attached" });
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
 
   // The conversation still presents the card it showed: an edit is another card, listed beside it.
@@ -794,16 +794,16 @@ async function verifyProposalAndBriefBoard(page, session) {
   await readyCard(stage).getByRole("heading", { name: proposedViewTitle, exact: true }).waitFor();
   await button(page, "返回对话").click();
 
-  // The whole conversation becomes a board: prose stays text and cards become live views. A
-  // comparison cannot replay as one, so it is told in words.
+  // Business comparisons replay with the board.
   await sessionAction(page, "存为看板");
   const dialog = page.getByRole("dialog", { name: "存为看板" });
   await dialog.getByLabel("名称", { exact: true }).fill(briefBoardTitle);
   const comparison = dialog
     .locator('[data-piece="card"]')
-    .filter({ hasText: "保留为文字摘要" })
+    .filter({ hasText: derivedCardTitle })
     .first();
   await comparison.waitFor();
+  assert.equal(await comparison.getByText("保留为文字摘要").count(), 0);
   assert.ok(await comparison.getByRole("checkbox").isChecked());
   await assertNoNativeControls(dialog, "Save as board dialog");
   const pieces = await dialog.locator("[data-piece]").count();
@@ -832,7 +832,7 @@ async function verifyAttribution(page, mockLlm) {
   await page.goto(`/studio?metrics=active_headcount,${turnoverRate}`);
   await readyCard(stage).getByRole("heading").first().waitFor();
   await button(await addControl(page, stage, "对比", "选择对比方式"), "同比").click();
-  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
   await button(readyCard(stage), "归因拆解").click();
 
   // Headcount sums up; its groups' changes are therefore the change itself.
@@ -893,7 +893,7 @@ async function verifyAttribution(page, mockLlm) {
 
   await button(exhibit, "打开原卡片").click();
   await page.waitForURL((url) => url.searchParams.get("run")?.startsWith("attr_") === false);
-  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
 }
 
 async function verifyGlobalCopilot(page, mockLlm, dashboard) {
@@ -1207,8 +1207,24 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(await pick(/^分组/, "选择分组维度"), "事业部（一级组织）").click();
   await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
 
-  // An organization named on a chart's axis is a way down, just as its name in a table row is.
-  await button(await add("对比", "选择对比方式"), "同比").click();
+  await button(await add("对比", "选择对比方式"), "两年前同期").click();
+  await controlPill(stage, /^对比\s*2 年前同期$/).waitFor();
+  const fixed = await pick(/^对比/, "选择对比方式");
+  await button(fixed, "指定对照时间…").click();
+  assert.equal(await fixed.getByLabel("偏移期数").inputValue(), "2");
+  await button(fixed, "固定时点").click();
+  await fixed.getByLabel("对照时点").fill("2024-11");
+  await button(fixed, "应用对照时间").click();
+  await controlPill(stage, /^对比.*2024年11月/).waitFor();
+  const revisit = await pick(/^对比/, "选择对比方式");
+  await button(revisit, "指定对照时间…").click();
+  assert.equal(await revisit.getByLabel("对照时点").inputValue(), "2024-11");
+  await revisit.getByLabel("对照时点").fill("2023-01");
+  await button(revisit, "返回").click();
+  await button(revisit, "指定对照时间…").click();
+  assert.equal(await revisit.getByLabel("对照时点").inputValue(), "2024-11");
+  await button(revisit, "返回").click();
+  await button(revisit, "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await button(readyCard(stage).getByRole("group", { name: "视图切换" }), "图表").click();
   await readyCard(stage)
@@ -1228,7 +1244,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   assert.equal(await page.getByRole("main").count(), 1);
   await button(await add("对比", "选择对比方式"), "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
-  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor({ state: "attached" });
   // Over several clocks a row limit would cut through the groups, so only an order is offered.
   const sorting = await add("排序", "排序");
   assert.equal(await sorting.getByLabel("前 N 项（留空看全部）").count(), 0);
@@ -1241,7 +1257,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await controlPill(stage, /^排序.*在职人数降序$/).waitFor();
   // Sorting was another edit of the same view: the year-over-year comparison is still on the card.
   await controlPill(stage, /^对比\s*同比$/).waitFor();
-  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
+  await readyCard(stage).locator('[data-comparison="yoy"]').waitFor({ state: "attached" });
   await page.waitForURL((url) => url.searchParams.has("run"));
   await button(page, "后退").click();
   await withoutControl(page, stage, /^排序/);
@@ -1437,6 +1453,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const filters = page.getByRole("group", { name: "筛选" });
   await button(filters, "同比").click();
   await page.waitForURL((url) => url.searchParams.get("compare") === "yoy");
+  await filters.getByText("已有对照的视图保留原对照").waitFor();
   await readyCard(tile).waitFor();
   await boardAction(page, "演示");
   await button(page, "退出演示 · Esc").waitFor();
@@ -2560,11 +2577,13 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.ok(appInfo.name && appInfo.version, JSON.stringify(appInfo));
   assert.deepEqual(appCapabilities.availableDisplayModes, ["inline", "fullscreen"]);
   await widget.locator('article[aria-busy="false"][data-trust="certified"]').waitFor();
-  await widget.locator('section[data-comparison="mom"] > button').click();
-  await widget.locator('section[data-comparison="mom"] [data-delta]').first().waitFor();
   const views = widget.getByRole("group", { name: "视图切换" });
   await button(views, "表格").click();
   await widget.locator("tbody tr").first().waitFor();
+  await widget.locator('[data-stage="table"] [data-delta]').first().waitFor();
+  await button(widget.locator("thead"), "差值").first().click();
+  await widget.locator('thead th[aria-sort="descending"]').first().waitFor();
+  assert.equal(await widget.locator("[data-comparison] table").count(), 0);
   assert.equal(
     await widget.locator('button[title="查看构成记录"]').count(),
     0,
@@ -2756,8 +2775,15 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.equal(reruns.at(-1).args.limit, 3);
   assert.equal(reruns.at(-1).meta.payload.rows.length, 3);
   await button(await add("对比", "选择对比方式"), "同比").click();
-  await widget.locator('section[data-comparison="yoy"]').waitFor();
+  await widget.locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
   assert.equal(reruns.at(-1).args.compare_to, "yoy");
+  await widget.locator('[data-stage="table"] [data-delta]').first().waitFor();
+  const deltaOrder = await pick(/^排序.*前 3 项$/, "排序与前 N 项");
+  await button(deltaOrder, "差值").click();
+  await button(deltaOrder, "应用排序").click();
+  await controlPill(widget, /^排序.*差值.*前 3 项$/).waitFor();
+  assert.equal(reruns.at(-1).args.sort[0].value, "delta");
+  await button(views, "图表").click();
   await button(widget, "显示差值").click();
   await button(widget, "分组对比").waitFor();
   await button(await pick(/^排序.*前 3 项$/, "排序与前 N 项"), "清除排序与限制").click();

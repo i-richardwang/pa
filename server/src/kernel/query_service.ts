@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   alignComparison,
+  ordersComparison,
+  MAX_RESULT_ROWS,
   type AlignedComparison,
   type BaselineComparison,
   type CanonicalHybridUnit,
@@ -35,6 +37,7 @@ import {
   type CardHostContext,
   canonical,
   cardGrouping,
+  projectResultTable,
   type DimensionValues,
   escapeCsvFormula,
   MAX_DIMENSION_CANDIDATES,
@@ -61,7 +64,7 @@ import {
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
 import { crystalCsv, exportFilename } from "./card_actions.ts";
-import { composedRun, projectCard } from "./card_projection.ts";
+import { comparedCard, composedRun, projectCard } from "./card_projection.ts";
 import {
   admitMetric,
   readable,
@@ -89,7 +92,7 @@ import { authoredRecipe } from "./metric_reading.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
   baselineView,
-  comparePeriod,
+  compareBusiness,
   comparePinnedToLatest,
   evaluateQuery,
   type QueryOptions,
@@ -99,7 +102,6 @@ import {
   replayedComparison,
 } from "./query.ts";
 import type { KernelArtifactRecord, RunValues } from "./records.ts";
-import { projectResultTable } from "./result_table.ts";
 import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
 import { type KernelStore, RUN_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
@@ -138,7 +140,7 @@ const auditedResult = (card: CrystalBoxPayload, reference?: CrystalBoxPayload) =
       side?.comparison?.reference_exclusions?.length ||
       side?.run_facts.gates.some((g) => g.kind === "censored"),
   ),
-  row_count: card.rows.length,
+  row_count: card.rows.length + (card.comparison?.reference_only?.length ?? 0),
 });
 
 /** Governance audit facts for an opened card, covering both sides of a comparison. */
@@ -280,7 +282,11 @@ export class QueryExecutionService {
           run_id: payload.run_id,
         };
         this.audit.recording(envelope, baseAudit);
-        const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
+        const max_rows = Math.min(
+          envelope.maxRows ?? Infinity,
+          this.limits.maxResultRows,
+          MAX_RESULT_ROWS,
+        );
         if (payload.rows.length > max_rows) {
           return rejected([resultTooLarge(open.checked.output.node.id, max_rows)], baseAudit);
         }
@@ -317,6 +323,14 @@ export class QueryExecutionService {
         };
       }
     }
+    // Legacy cards stored the comparison on the handle alone.
+    if (
+      prior &&
+      input.compare_to === undefined &&
+      !prior.view_spec.compare_to &&
+      (queryOptions.rerun || prior.comparison?.kind !== "baseline")
+    )
+      input.compare_to = replayedComparison(prior.comparison);
     const resolve = async (latest: boolean) => {
       if (saved) return this.resolveSaved(principal, saved, latest);
       if (submitted) {
@@ -341,7 +355,12 @@ export class QueryExecutionService {
     // Held to the directory once the asked view is on record, so a refusal is audited as asked.
     const authoring = () => {
       this.authored(ctx, input.org_scope);
-      if (typeof input.compare_to === "object") this.authored(ctx, input.compare_to?.org_scope);
+      if (
+        input.compare_to &&
+        typeof input.compare_to === "object" &&
+        "org_scope" in input.compare_to
+      )
+        this.authored(ctx, input.compare_to.org_scope);
     };
     const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
@@ -351,6 +370,7 @@ export class QueryExecutionService {
       const comparisonId = result.comparison ? compared.run_id : undefined;
       const computedAudit = {
         ...served(result.payload, result.reference),
+        ...auditedResult(compared, result.reference),
         run_id: compared.run_id,
       };
       this.audit.recording(envelope, computedAudit);
@@ -363,7 +383,7 @@ export class QueryExecutionService {
         { explicit: requestedPresentation !== undefined, reusableCardId: compared.run_id },
       );
       return {
-        value: { ok: true, payload, comparison: result.comparison, ...described(payload) },
+        value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
         audit: { ...computedAudit, run_id: payload.run_id },
       };
     } catch (error) {
@@ -493,9 +513,11 @@ export class QueryExecutionService {
   private compared(payload: CrystalBoxPayload, comparison?: AlignedComparison): CrystalBoxPayload {
     if (!comparison) return payload;
     return {
-      ...payload,
-      run_id: this.store.recordComparison(payload.run_id, comparison),
-      comparison,
+      ...comparedCard(payload, comparison),
+      run_id: this.store.recordComparison(payload.run_id, {
+        ...comparison,
+        compare_to: payload.view_spec.compare_to,
+      }),
     };
   }
 
@@ -633,6 +655,7 @@ export class QueryExecutionService {
     const sources = accessedSourcesOf(checked);
     const served = (payload: CrystalBoxPayload): Audited<CardResult> => {
       this.audit.recordAccessedSources(envelope, sources);
+      if (compare_to) payload = { ...payload, view_spec: { ...payload.view_spec, compare_to } };
       return {
         value: { ok: true, payload },
         audit: {
@@ -643,8 +666,14 @@ export class QueryExecutionService {
         },
       };
     };
-    const content_key = this.contentKey(ctx, view_spec, checked, logic_digest);
-    const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
+    const { compare_to, ...single } = view_spec;
+    const underlying = view_spec.sort?.some(ordersComparison) ? view_spec : single;
+    const content_key = this.contentKey(ctx, underlying, checked, logic_digest);
+    const max_rows = Math.min(
+      envelope.maxRows ?? Infinity,
+      this.limits.maxResultRows,
+      MAX_RESULT_ROWS,
+    );
     if ((this.store.storedRowCount(principal.userId, content_key) ?? 0) > max_rows) {
       this.audit.recordAccessedSources(envelope, sources);
       return rejected([resultTooLarge(checked.output.node.id, max_rows)], unitAudit);
@@ -688,9 +717,8 @@ export class QueryExecutionService {
       effective_watermarks: result.meta.effective_watermarks,
       ...(drillable && { drillable_dimensions: Object.keys(lineage.output_to_group) }),
     };
-    const pureViewSpec = withoutPresentation(view_spec);
-    const pureComposed =
-      view_spec.presentation === undefined ? composed : { ...composed, view_spec: pureViewSpec };
+    const pureViewSpec = withoutPresentation(underlying);
+    const pureComposed = { ...composed, view_spec: pureViewSpec };
     const executed = {
       id: randomUUID(),
       content_key,
@@ -939,13 +967,14 @@ export class QueryExecutionService {
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
         const { payload, request, ...card } = await this.openCard(principal, run_id, envelope);
+        const table = projectResultTable(payload);
         return {
           value: {
             run_id,
             filename: exportFilename(payload, run_id),
             mime_type: CSV_MIME_TYPE,
-            content: crystalCsv(payload),
-            row_count: payload.rows.length,
+            content: crystalCsv(table),
+            row_count: table.rows.length,
           },
           audit: cardGovernanceAudit(payload, card, request),
         };
@@ -965,12 +994,15 @@ export class QueryExecutionService {
       async () => {
         const { payload, request, ...card } = await this.openCard(principal, cardId, envelope);
         const { run_id, comparison } = card.run;
+        const table = projectResultTable(payload);
         for (const id of [run_id, comparison?.reference_run_id]) if (id) this.lease(principal, id);
         return {
           value: {
             payload,
             filename: exportFilename(payload, cardId),
-            columns: projectResultTable(payload).columns.map((column) => ({
+            row_count: table.rows.length,
+            overall_row: table.overall_row,
+            columns: table.columns.map((column) => ({
               ...column,
               title: escapeCsvFormula(column.title),
             })),
@@ -1026,11 +1058,14 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<CardResult>> {
     const execute = (view: ComposedView) => this.executeCard(principal, ctx, view, envelope);
+    const business = composed.view_spec.compare_to ?? compareTo;
+    if (compareTo && !composed.view_spec.compare_to)
+      composed = { ...composed, view_spec: { ...composed.view_spec, compare_to: compareTo } };
     const executed = await execute(composed);
     if (!executed.value.ok) return executed;
     const baseRunId = executed.value.payload.run_id;
     const presentation = composed.view_spec.presentation;
-    if (!compareTo) {
+    if (!business) {
       const payload = this.applyPresentation(
         principal,
         executed.value.payload,
@@ -1047,7 +1082,7 @@ export class QueryExecutionService {
     const view = requestedView(executed.audit?.request);
     let reference: AuditedView | undefined;
     try {
-      const { comparison } = await comparePeriod(
+      const { comparison } = await compareBusiness(
         {
           execute: async (_ctx, view) => {
             const { value, audit } = await execute(view);
@@ -1058,7 +1093,7 @@ export class QueryExecutionService {
         ctx,
         composed,
         executed.value.payload,
-        compareTo,
+        business,
       );
       const compared = this.compared(executed.value.payload, comparison);
       const payload = this.applyPresentation(
@@ -1080,6 +1115,8 @@ export class QueryExecutionService {
       };
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;
+      if (typeof business !== "string" || composed.view_spec.sort?.some(ordersComparison))
+        return rejected(error.diagnostics, executed.audit);
       // The entry says what the card asked for, not the refused reference.
       if (view) this.audit.probing(envelope, { kind: "view", view });
       const payload = this.applyPresentation(
@@ -1090,7 +1127,7 @@ export class QueryExecutionService {
         presentation,
         { explicit: false, reusableCardId: baseRunId },
       );
-      const comparison = unavailablePeriod(payload, compareTo, error);
+      const comparison = unavailablePeriod(payload, business, error);
       return {
         value: { ok: true, payload: { ...payload, comparison } },
         audit: { ...executed.audit, run_id: payload.run_id },
@@ -1404,15 +1441,11 @@ export class QueryExecutionService {
     return this.audit.audited(principal, envelope, entry, async () => {
       const { run_id, params, measure, group_by, filters, compare_to, ...edits } =
         rerunCardInput.parse(unwrapJsonInput(raw, "input"));
-      const source = this.store.getRun(principal, run_id);
       return this.evaluate(
         principal,
         {
           ...edits,
-          compare_to:
-            compare_to === undefined
-              ? replayedComparison(source.comparison)
-              : (compare_to ?? undefined),
+          compare_to,
           from: run_id,
           group_by: unwrapJsonInput(group_by, "group_by"),
           filters: unwrapJsonInput(filters, "filters"),

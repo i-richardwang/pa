@@ -1,5 +1,7 @@
 import {
   analyzeResult,
+  isPercent,
+  type OrderSpec,
   type CrystalBoxPayload,
   MAX_RESULT_ROWS,
   queryOrderSummary,
@@ -37,6 +39,10 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
   const [sort, ...then] = view.sort ?? [];
   const [column, setColumn] = useState(sort?.column ?? "");
   const [direction, setDirection] = useState<"asc" | "desc">(sort?.direction ?? "desc");
+  const [value, setValue] = useState<NonNullable<OrderSpec["value"]>>(sort?.value ?? "current");
+  const measure = payload.columns.find(
+    (c) => c.key === column && c.role === "measure" && c.scalar === "number",
+  );
   const [limit, setLimit] = useState(view.limit?.toString() ?? "");
   const parsed = parseLimit(limit);
   const hintId = useId();
@@ -53,7 +59,12 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
         event.preventDefault();
         if (parsed === undefined) return;
         const rest = then.filter((key) => key.column !== column);
-        apply({ sort: column ? [{ column, direction }, ...rest] : [], limit: parsed });
+        apply({
+          sort: column
+            ? [{ column, direction, ...(value !== "current" && { value }) }, ...rest]
+            : [],
+          limit: parsed,
+        });
       }}
     >
       <fieldset
@@ -66,13 +77,29 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
             type="button"
             aria-pressed={column === c.key}
             className={menuItem}
-            onClick={() => setColumn(c.key)}
+            onClick={() => {
+              setColumn(c.key);
+              setValue("current");
+            }}
           >
             <span className="truncate">{c.title}</span>
             {column === c.key && <Check className="size-3.5 shrink-0 text-blue-base" />}
           </button>
         ))}
       </fieldset>
+      {view.compare_to && measure && (
+        <Segmented
+          label="排序数值"
+          value={value}
+          onChange={setValue}
+          options={[
+            { value: "current", label: "当前值" },
+            { value: "delta", label: "差值" },
+            { value: "abs_delta", label: "绝对差" },
+            ...(!isPercent(measure) ? [{ value: "pct_change" as const, label: "变化率" }] : []),
+          ]}
+        />
+      )}
       {column && (
         <Segmented
           label="排序方向"

@@ -17,6 +17,7 @@ import {
   parseManifest,
   parseManifestFiles,
   periodStart,
+  pointToStartDate,
   quoteIdent,
   sameStructure,
   type SourceSpec,
@@ -141,24 +142,43 @@ async function verifyWatermarks(
         );
         continue;
       }
-      if (!PERIOD_COMPLETE_ROLES.has(source.role) || !source.table_ref.endsWith(".parquet"))
+      const start = manifest.coverage_starts?.[source.id];
+      const from = start && pointToStartDate(start);
+      const through = watermarkDate(mark);
+      if (from && from > through) {
+        fail(scope, `历史覆盖起点 ${start} 晚于水位线 ${mark}`, "请核对发布区间");
         continue;
-      const latest = await latestPeriod(conn, source);
-      // A month-only watermark certifies a month of dated observations, not a specific day.
-      const dated = source.time_grain === "day" || source.time_grain === "wave";
-      const grain = dated && mark.length === 7 ? "month" : source.time_grain;
-      const target = periodStart(watermarkDate(mark), grain);
-      if (latest === null || periodStart(latest, grain) < target)
-        fail(
-          scope,
-          `发布水位线 ${mark} 晚于实际数据的最新时点 ${latest ?? "（无数据）"}，会在无数据的时点虚构状态`,
-          "修正发布清单的水位线，或补齐该时点的数据",
+      }
+      if (!source.table_ref.endsWith(".parquet")) continue;
+      const { earliest, latest } = await periodBounds(conn, source);
+      // Sparse events can be absent even for the entire publication period. Complete
+      // sources must also witness both endpoint periods. Extrema suffice once bounded.
+      const complete = PERIOD_COMPLETE_ROLES.has(source.role);
+      const samePeriod = (boundary: string, actual: string | null) => {
+        const grain =
+          ISO_MONTH_RE.test(boundary) &&
+          (source.time_grain === "day" || source.time_grain === "wave")
+            ? "month"
+            : source.time_grain;
+        return (
+          actual && periodStart(actual, grain) === periodStart(pointToStartDate(boundary), grain)
         );
-      else if (!(await hasPeriod(conn, source, grain, target)))
+      };
+      if (
+        start &&
+        from &&
+        ((earliest && earliest < from) || (complete && !samePeriod(start, earliest)))
+      )
         fail(
           scope,
-          `发布水位线声明的时点 ${mark} 在实际数据中不存在（实际最新时点 ${latest}），会在该时点虚构空状态`,
-          "补齐水位线对应时点的数据，或修正发布清单中的水位线",
+          `历史覆盖起点 ${start} 与实际最早时点 ${earliest ?? "（无数据）"} 不符`,
+          "请核对时间列与 coverage_starts",
+        );
+      if ((latest && latest > through) || (complete && !samePeriod(mark, latest)))
+        fail(
+          scope,
+          `发布水位线 ${mark} 与实际最新时点 ${latest ?? "（无数据）"} 不符`,
+          "请核对时间列与 watermarks",
         );
     }
   } finally {
@@ -166,31 +186,20 @@ async function verifyWatermarks(
   }
 }
 
-async function latestPeriod(
+async function periodBounds(
   conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
   source: SourceSpec,
-): Promise<string | null> {
+) {
   const column = `"${source.time_column.replaceAll('"', '""')}"`;
   const reader = await conn.runAndReadAll(
-    `SELECT strftime(max(${column}), '%Y-%m-%d') AS latest FROM read_parquet($1)`,
+    `SELECT strftime(min(${column}), '%Y-%m-%d') AS earliest, strftime(max(${column}), '%Y-%m-%d') AS latest FROM read_parquet($1)`,
     [source.table_ref],
   );
-  const latest = reader.getRowObjectsJson()[0]?.latest;
-  return typeof latest === "string" ? latest : null;
-}
-
-async function hasPeriod(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  source: SourceSpec,
-  grain: SourceSpec["time_grain"],
-  target: string,
-): Promise<boolean> {
-  const column = `"${source.time_column.replaceAll('"', '""')}"`;
-  const reader = await conn.runAndReadAll(
-    `SELECT count(*) AS n FROM read_parquet($1) WHERE ${truncatePeriodSql(grain, column)} = CAST($2 AS DATE)`,
-    [source.table_ref, target],
-  );
-  return Number(reader.getRowObjectsJson()[0]?.n ?? 0) > 0;
+  const { earliest, latest } = reader.getRowObjectsJson()[0]!;
+  return {
+    earliest: typeof earliest === "string" ? earliest : null,
+    latest: typeof latest === "string" ? latest : null,
+  };
 }
 
 export async function verifyOrderedDomains(

@@ -432,20 +432,21 @@ const isEvent = (role: SourceSpec["role"]) => role === "entity_event" || role ==
  */
 export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: TimeBinding) {
   const events = isEvent(source.role);
-  if (
-    (time.mode !== "at" && time.mode !== "during") ||
-    (source.role !== "entity_state" && source.role !== "entity_survival" && !events)
-  )
-    return;
+  if (time.mode === "all_history") return;
+  const start = own(ctx.manifest.coverage_starts ?? {}, source.id);
+  const enforceEnd =
+    time.mode !== "latest_on_or_before" &&
+    (source.role === "entity_state" || source.role === "entity_survival" || events);
+  if (!start && !enforceEnd) return;
   const mark = own(ctx.manifest.watermarks, source.id);
-  if (!mark)
+  if (enforceEnd && !mark)
     return fail(
       "CLOCK_INVALID",
       `「${source.title}」缺少数据水位线，无法判定观察时点的状态`,
       "请先发布该数据源的水位线",
     );
   const bounds =
-    time.mode === "at"
+    time.mode !== "during"
       ? [{ expr: time.point, edge: "end" as const }]
       : [
           { expr: time.from, edge: "start" as const },
@@ -457,7 +458,6 @@ export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: T
     timeExprParams(expr).every((param) => own(ctx.timeEnds, param) !== undefined);
   if (!bounds.every(placed)) return;
   const period = (v: string) => periodStart(v, source.time_grain);
-  const through = period(watermarkDate(mark));
   const needed = (clock: string, { expr, edge }: (typeof bounds)[number]) => {
     const at = { clock, params: ctx.timeEnds, paramStarts: ctx.timeStarts };
     const day = evalTimeExpr(expr, at, edge);
@@ -467,6 +467,18 @@ export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: T
   };
   let late: (typeof ctx.points)[number] | undefined;
   try {
+    if (start) {
+      const first = period(pointToStartDate(start));
+      const early = ctx.points.find((p) => period(needed(p.date, bounds[0]!)) < first);
+      if (early)
+        return fail(
+          "CLOCK_INVALID",
+          `「${source.title}」历史覆盖不足，数据始于 ${start}，观察时点 ${early.label} 需要从 ${needed(early.date, bounds[0]!)} 读取`,
+          "请改用更晚的观察时点，或补齐历史数据",
+        );
+    }
+    if (!enforceEnd || !mark) return;
+    const through = period(watermarkDate(mark));
     late = ctx.points.find((p) => bounds.some((b) => period(needed(p.date, b)) > through));
   } catch {
     return fail(

@@ -1911,7 +1911,7 @@ test(
       }
       const rate = await run({ metrics, compare_to: { metrics: ["ytd_voluntary_turnover_rate"] } });
       assert.equal(rate.comparison?.comparable, false);
-      assert.match(rate.comparison.note!, /存量 vs 比率/);
+      assert.match(rate.comparison.note!, /没有可配对/);
       assert.deepEqual(rate.comparison.deltas, []);
       const years = await run({ metrics, clock: "last_2_years" });
       assert.equal(years.payload.meta.clock_points.length, 2);
@@ -2497,4 +2497,177 @@ test(
       assert.deepEqual(scoped?.columns, ["company_retention_rate"]);
       assert.deepEqual(scoped?.selection, ["active_headcount", "company_retention_rate"]);
     }),
+);
+
+test("业务时点配对、历史下界与对照重放使用同一份声明", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const run = async (input: unknown) => ok(await service.queries.runAlgebraicQuery(ADMIN, input));
+    const base = { metrics: ["active_headcount"], group_by: [] };
+    const mixed = await run({ ...base, clock: ["2026-02", "2026-Q1"], compare_to: "mom" });
+    const pair = (card: CrystalBoxPayload) =>
+      card.comparison!.deltas.map((d) => [d.clock_label, d.reference_clock_label]);
+    assert.deepEqual(pair(mixed), [
+      ["2026-02", "2026-01"],
+      ["2026-Q1", "2025-Q4"],
+    ]);
+    assert.deepEqual(pair(await service.cards.getCrystalPayload(ADMIN, mixed.run_id)), pair(mixed));
+    const peer = await run({
+      ...base,
+      clock: ["2026-10", "2026-11"],
+      compare_to: { clock: ["2026-09", "2026-10"] },
+    });
+    assert.deepEqual(pair(peer), [
+      ["2026-10", "2026-09"],
+      ["2026-11", "2026-10"],
+    ]);
+    const years = await run({ ...base, clock: "last_2_years", compare_to: "yoy" });
+    assert.equal(pair(years).length, 2);
+    for (const [alias, shift] of [
+      ["yoy", { years: -1 }],
+      ["mom", { months: -1 }],
+    ] as const) {
+      const byName = await run({ ...base, clock: "2026-11", compare_to: alias });
+      const byOffset = await run({ ...base, clock: "2026-11", compare_to: { shift } });
+      assert.equal(byOffset.run_id, byName.run_id);
+      assert.equal(byOffset.view_spec.compare_to, alias);
+      assert.equal(byOffset.comparison?.kind, alias);
+    }
+    const first = await run({ metrics: ["monthly_leavers"], clock: "2021-12", group_by: [] });
+    assert.ok(Number(first.rows[0]?.leaver_count?.value) > 0);
+    const rate = { metrics: ["ytd_total_turnover_rate"], group_by: [] };
+    const q12 = await run({ metrics: ["q12_q01_favorability"], group_by: [], clock: "2026-11" });
+    const unrelated = await run({ ...rate, clock: "2026-11", compare_to: q12.run_id });
+    assert.equal(unrelated.comparison?.structurally_incompatible, true);
+    assert.deepEqual(unrelated.comparison?.deltas, []);
+    const missing = await service.queries.runAlgebraicQuery(ADMIN, {
+      ...rate,
+      clock: "2022-12",
+      compare_to: "yoy",
+    });
+    assert.ok(
+      !missing.ok &&
+        missing.diagnostics.some(
+          (d) => d.code === "CLOCK_INVALID" && d.message.includes("历史覆盖不足"),
+        ),
+    );
+    for (const compare_to of [{ shift: { years: -2 } }, { clock: "2024-11" }]) {
+      const card = await run({ ...rate, clock: "2026-11", compare_to });
+      assert.deepEqual(card.comparison?.reference_clock, { kind: "point", at: "2024-11" });
+      assert.ok(card.comparison?.deltas.length);
+      for (const edited of [
+        await run({ from: card.run_id, clock: "2026-10" }),
+        ok(await service.queries.rerunCard(ADMIN, { run_id: card.run_id, clock: "2026-10" })),
+      ]) {
+        assert.deepEqual(edited.comparison?.reference_clock, {
+          kind: "point",
+          at: compare_to.shift ? "2024-10" : "2024-11",
+        });
+      }
+      assert.equal((await run({ from: card.run_id, compare_to: null })).comparison, undefined);
+      for (const intent of ["live", "snapshot"]) {
+        const saved = await service.views.saveViewByIntent(ADMIN, {
+          run_id: card.run_id,
+          intent,
+          title: "历史对照",
+        });
+        assert.deepEqual(saved.view_spec.compare_to, card.view_spec.compare_to);
+        const replay = ok(
+          await service.queries.runArtifactCard(
+            ADMIN,
+            { artifact_id: saved.id },
+            { compare_to: "yoy" },
+          ),
+        );
+        assert.deepEqual(replay.comparison?.deltas, card.comparison?.deltas);
+        const trial = ok(
+          await service.queries.runArtifactCard(ADMIN, { artifact_id: saved.id, clock: "2026-09" }),
+        );
+        assert.deepEqual(trial.comparison?.reference_clock, {
+          kind: "point",
+          at: compare_to.shift ? "2024-09" : "2024-11",
+        });
+        const reopened = ok(
+          await service.queries.runArtifactCard(ADMIN, { artifact_id: saved.id }),
+        );
+        assert.deepEqual(reopened.comparison?.deltas, card.comparison?.deltas);
+      }
+    }
+  }),
+);
+
+test("超过百行的对比按完整差值取前五，重开和实名下钻只认最终行", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const group_by = ["department_name", "job_level_band", "gender", "tenure_band"];
+    const input = { metrics: ["active_headcount"], group_by, clock: "2026-11", compare_to: "yoy" };
+    const full = ok(await service.queries.runAlgebraicQuery(ADMIN, input));
+    assert.ok(full.rows.length > 100);
+    const ranked = {
+      ...input,
+      sort: [{ column: "active_headcount", direction: "desc", value: "delta" }],
+      limit: 5,
+    };
+    const rank = ok(await service.queries.runAlgebraicQuery(ADMIN, ranked));
+    const capped = await service.queries.runAlgebraicQuery(ADMIN, ranked, undefined, {
+      maxRows: 100,
+    });
+    assert.ok(!capped.ok && capped.diagnostics.some((d) => d.code === "RESULT_TOO_LARGE"));
+    const saved = await service.views.saveViewByIntent(ADMIN, {
+      run_id: rank.run_id,
+      intent: "live",
+      title: "同比前五",
+    });
+    const replay = ok(await service.queries.runArtifactCard(ADMIN, { artifact_id: saved.id }));
+    assert.deepEqual(replay.rows, rank.rows);
+    assert.deepEqual(replay.comparison?.deltas, rank.comparison?.deltas);
+    const expected = full
+      .comparison!.deltas.map((d) => d.diff)
+      .sort((a, b) => b - a)
+      .slice(0, 5);
+    assert.equal(rank.rows.length, 5);
+    assert.deepEqual(
+      rank.comparison?.deltas.map((d) => d.diff),
+      expected,
+    );
+    assert.deepEqual(
+      await service.cards.getCrystalPayload(ADMIN, rank.run_id),
+      JSON.parse(JSON.stringify(rank)),
+    );
+    assert.equal(formatQueryForAgent(rank).total_rows, 5);
+    const expectedDeltas = full.comparison!.deltas;
+    for (const value of ["abs_delta", "pct_change"] as const) {
+      const sorted = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          ...ranked,
+          sort: [{ ...ranked.sort[0], value }],
+        }),
+      );
+      const score = (d: (typeof expectedDeltas)[number]) =>
+        value === "abs_delta" ? Math.abs(d.diff) : d.pct_change;
+      const scores = expectedDeltas.map(score).filter((v): v is number => v !== null);
+      assert.deepEqual(
+        sorted.comparison!.deltas.map(score),
+        scores.sort((a, b) => b - a).slice(0, 5),
+      );
+    }
+    const plain = ok(
+      await service.queries.rerunCard(ADMIN, { run_id: rank.run_id, compare_to: null }),
+    );
+    assert.equal(plain.comparison, undefined);
+    assert.equal(plain.view_spec.limit, undefined);
+    assert.equal(plain.view_spec.sort, undefined);
+    assert.equal(rank.can_drilldown, true);
+    const coords = (row: KernelRow) =>
+      Object.fromEntries(group_by.map((key) => [key, row[key]!.value]));
+    const hidden = full.rows.find(
+      (row) => !rank.rows.some((r) => JSON.stringify(coords(r)) === JSON.stringify(coords(row))),
+    )!;
+    const drill = (row: KernelRow) =>
+      service.drilldown.inspectRecords(ADMIN, {
+        run_id: rank.run_id,
+        cell_coordinates: coords(row),
+        limit: 1,
+      });
+    assert.ok((await drill(rank.rows[0]!)).rows.length);
+    await assert.rejects(drill(hidden), /不在本次分析结果中/);
+  }),
 );

@@ -10,7 +10,10 @@ export function queryOrderSummary(
   title: (column: string) => string,
 ) {
   const order = sort
-    ?.map(({ column, direction }) => `${title(column)}${direction === "asc" ? "升序" : "降序"}`)
+    ?.map(
+      ({ column, direction, value }) =>
+        `${title(column)}${value && value !== "current" ? { delta: "差值", abs_delta: "差值绝对值", pct_change: "变化率" }[value] : ""}${direction === "asc" ? "升序" : "降序"}`,
+    )
     .join("、");
   return [order, limit !== undefined && `前 ${limit} 项`].filter(Boolean).join(" · ") || undefined;
 }

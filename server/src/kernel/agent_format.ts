@@ -1,5 +1,7 @@
 import {
   agentScope,
+  compactNumber,
+  projectResultTable,
   isPercent,
   type AttributionPayload,
   type AttributionSlice,
@@ -23,7 +25,6 @@ import type {
   OutputColumn,
   Scalar,
 } from "@pa/kernel";
-import { compactNumber, projectResultTable } from "./result_table.ts";
 
 /** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
 const INLINE_ROW_LIMIT = 100;
@@ -86,6 +87,7 @@ const COMPARISON_SUMMARY = [
   "note",
   "reference_run_id",
   "reference_clock",
+  "point_pairs",
   "reference_row_count",
   "measure_pairs",
   "unpaired_measures",
@@ -211,7 +213,7 @@ export function formatQueryForAgent(
     baseUrl?: string;
   } = {},
 ) {
-  const { overall_row, columns, meta, can_drilldown } = payload;
+  const { meta, can_drilldown } = payload;
   const table = projectResultTable(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
   const { capabilities, verdict } = resolvePresentation(payload);
@@ -239,13 +241,13 @@ export function formatQueryForAgent(
     plottable_measures: capabilities.plottable_measures,
     presentation,
     ...inlineRows(payload, read, extras.baseUrl),
-    ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
+    ...(table.overall_row && { overall_row: compactRow(table.overall_row, table.columns) }),
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
     },
     can_drilldown,
     card_presented: extras.card_presented ?? true,
-    ...(!payload.rows.length && {
+    ...(!table.rows.length && {
       empty_result_note: emptyResultNote(payload),
     }),
   };

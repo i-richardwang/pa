@@ -51,7 +51,11 @@ export type RunValues = Pick<
     drillable_dimensions?: string[];
   };
 /** The comparison links two immutable runs. Its alignment is computed after admitting both. */
-export type StoredComparison = Pick<AlignedComparison, "kind" | "reference_run_id" | "slice">;
+export type StoredComparison = Pick<
+  AlignedComparison,
+  "kind" | "reference_run_id" | "slice" | "point_pairs"
+> &
+  Pick<ViewSpec, "compare_to">;
 
 export interface KernelRunRecord {
   /** Card handle: the run itself, a comparison record, or a presentation over either. */

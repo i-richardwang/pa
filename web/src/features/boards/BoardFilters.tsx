@@ -164,6 +164,7 @@ export function BoardFilters({
         <DiffIcon aria-hidden="true" />
         {viewport.compare === "mom" ? "环比" : "同比"}
       </TogglePill>
+      {viewport.compare && <span className="text-xs text-secondary">已有对照的视图保留原对照</span>}
       {offersLatest ? (
         <TogglePill
           onClick={() => onChange({ ...viewport, latest: !viewport.latest })}
