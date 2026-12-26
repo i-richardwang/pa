@@ -729,7 +729,7 @@ test("双向溯源高亮在首次 setOption 之后真实触发，并在主题切
     });
     expect(events).toEqual(["downplay:0"]);
   } finally {
-    setThemePreference("light");
+    await act(() => setThemePreference("light"));
     sizeSpy.mockRestore();
     surface.setOption = originalSetOption;
     surface.dispatchAction = originalDispatch;

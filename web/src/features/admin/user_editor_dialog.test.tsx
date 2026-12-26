@@ -76,11 +76,13 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
-    return rtl.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+    return rtl.act(async () =>
+      rtl.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>),
+    );
   }
 
   test("权限包尚在读取时明示加载状态并保留原有授权", async () => {
-    const { baseElement } = renderQuery(
+    const { baseElement } = await renderQuery(
       <EditAuthorizationSheet
         currentPrincipal={ADMIN_PRINCIPAL}
         directory={{
@@ -123,7 +125,7 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
       packIds: [PACK_CREATED_BY_B.id],
     };
 
-    const { baseElement } = renderQuery(
+    const { baseElement } = await renderQuery(
       <EditAuthorizationSheet
         currentPrincipal={ADMIN_PRINCIPAL}
         directory={{
@@ -176,7 +178,7 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     };
 
     // 1. 显式取消勾选未知 packId 并保存 -> 提交 packIds: []
-    const uncheckRender = renderQuery(
+    const uncheckRender = await renderQuery(
       <EditAuthorizationSheet
         currentPrincipal={ADMIN_PRINCIPAL}
         directory={{
@@ -235,7 +237,7 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
       );
     }
 
-    const refreshRender = renderQuery(<RefreshHarness />);
+    const refreshRender = await renderQuery(<RefreshHarness />);
     const refreshView = rtl.within(refreshRender.baseElement);
     rtl.fireEvent.click(await refreshView.findByRole("radio", { name: "指定组织与部门" }));
     rtl.fireEvent.click(refreshView.getByRole("button", { name: "刷新权限包列表" }));
@@ -252,7 +254,7 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     ).toBe("true");
 
     // 3. user.revision 推进后会话按键 remount，重置为最新服务端状态
-    rtl.act(() => {
+    await rtl.act(async () => {
       bumpRevision?.();
     });
     expect(refreshView.getByRole("radio", { name: "全部组织" }).getAttribute("aria-checked")).toBe(
