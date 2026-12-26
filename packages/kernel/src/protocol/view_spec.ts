@@ -1,5 +1,7 @@
+import { BusinessComparisonSchema } from "./business_comparison.ts";
+export * from "./business_comparison.ts";
 import { z } from "zod";
-import { DomainSchema, IDENT_RE, OrderSpecSchema } from "./schema_primitives.ts";
+import { canonical, DomainSchema, IDENT_RE, OrderSpecSchema } from "./schema_primitives.ts";
 import { ClockSpecSchema } from "./clock.ts";
 import { type OrgScope, ScopedOrgScopeSchema } from "./org.ts";
 import { ViewFilterSchema } from "./view_filter.ts";
@@ -79,6 +81,7 @@ export const ViewSpecSchema = z.strictObject({
    */
   org_scope: z.array(ScopedOrgScopeSchema).min(1).optional(),
   clock: ClockSpecSchema.optional(),
+  compare_to: BusinessComparisonSchema.optional(),
   sort: z.array(OrderSpecSchema).optional(),
   limit: z.number().int().min(1).max(MAX_RESULT_ROWS).optional(),
   presentation: ViewPresentationSchema.optional(),
@@ -92,8 +95,17 @@ export type ViewSpec = z.infer<typeof ViewSpecSchema>;
  */
 export function narrowViewOrg(view: ViewSpec, scope?: OrgScope): ViewSpec {
   if (scope?.kind !== "scoped") return view;
-  const clauses = view.org_scope ?? [];
-  const added = JSON.stringify(scope);
-  if (clauses.some((clause) => JSON.stringify(clause) === added)) return view;
-  return { ...view, org_scope: [...clauses, scope] };
+  const key = canonical(scope);
+  const narrow = (clauses: ViewSpec["org_scope"] | null) =>
+    clauses?.some((clause) => canonical(clause) === key) ? clauses : [...(clauses ?? []), scope];
+  const peer = view.compare_to;
+  const org_scope = narrow(view.org_scope);
+  // An omitted peer scope inherits the narrowed main selection. Explicit null
+  // starts at the viewer's full grant and still receives the viewport clause.
+  if (typeof peer === "object" && "org_scope" in peer && peer.org_scope !== undefined) {
+    const other = narrow(peer.org_scope);
+    if (other !== peer.org_scope)
+      return { ...view, org_scope, compare_to: { ...peer, org_scope: other } };
+  }
+  return org_scope === view.org_scope ? view : { ...view, org_scope };
 }

@@ -1,3 +1,6 @@
+import { canonicalGroupKey } from "./check_rows.ts";
+import { isPercent } from "../protocol/format.ts";
+import { ordersComparison } from "../protocol/schema_primitives.ts";
 import { z } from "zod";
 import {
   presentationMeasures,
@@ -643,12 +646,21 @@ export function composeView(input: ComposeInput): ComposedView {
   );
   if (input.inherit) inheritIdentity(view, parts, input.inherit);
   if (view.sort) {
+    const ranked = view.sort.some(ordersComparison);
+    for (const order of view.sort) {
+      if (ordersComparison(order) && (!view.compare_to || !measures.includes(order.column)))
+        reject(
+          "PARAM_INVALID",
+          "差值排序需要业务对照和数值指标列",
+          "请指定 compare_to 与指标列，或改用当前值排序",
+        );
+    }
     nodes.push({
       id: "sorted",
       op: "sort_limit",
       input: "result",
-      order_by: view.sort,
-      ...(view.limit !== undefined && { limit: view.limit }),
+      order_by: view.sort.map(({ column, direction }) => ({ column, direction })),
+      ...(!ranked && view.limit !== undefined && { limit: view.limit }),
     });
   }
   const unit = parseUnit({
@@ -683,6 +695,24 @@ export function composeView(input: ComposeInput): ComposedView {
         ranking: { ...conflict, options },
       },
     ]);
+  }
+  if (view.sort?.some(ordersComparison)) {
+    for (const order of view.sort.filter(ordersComparison)) {
+      const col = check.checked.output_columns.find((c) => c.key === order.column);
+      if (col?.scalar !== "number" || (order.value === "pct_change" && isPercent(col)))
+        reject(
+          "PARAM_INVALID",
+          "变化率排序仅用于非百分比数值，百分比请按百分点差值排序",
+          "请使用数值指标与 value: delta",
+        );
+    }
+    // A stable post-alignment sort preserves the same canonical tie order as SQL Top N.
+    const out = check.checked.output.type;
+    const keys = out.layer === "cohort" && canonicalGroupKey(out);
+    if (!keys) reject("GRAPH_INVALID", "差值排序缺少唯一分组键", "请按明确维度汇总后再排序");
+    const sorted = unit.nodes.at(-1);
+    if (sorted?.op === "sort_limit" && keys.length)
+      sorted.order_by = keys.map((column) => ({ column, direction: "asc" }));
   }
   const diffs = parts.flatMap(({ id, unit }): MetricChange[] => {
     const diff = derivedDiff(unit, context);

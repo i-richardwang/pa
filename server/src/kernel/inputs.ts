@@ -1,6 +1,7 @@
 import {
   type AnalysisUnit,
   ClockSpecSchema,
+  ComparisonShiftSchema,
   type CrystalBoxPayload,
   DEFAULT_ATTRIBUTION_SLICES,
   DomainSchema,
@@ -62,7 +63,11 @@ export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
   metrics: z.array(metricRefInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
-  org_scope: orgScopeInput.nullable().describe("组织范围取交集，null 清除"),
+  org_scope: orgScopeInput
+    .nullable()
+    .describe(
+      "多条取交集。对照侧指定时替换主侧选区，null 清除选区，两侧均受查看权限和看板范围限制",
+    ),
 });
 /** A view's display hints as a request writes them: unknown keys are refused. */
 const presentationInput = PresentationInputSchema.optional().describe(
@@ -89,12 +94,17 @@ const queryFields = querySliceInput.extend({
   sort: z
     .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
     .optional()
-    .describe("-列名 降序，+列名 或 列名 升序"),
+    .describe(
+      '-列名 降序，+列名 升序；业务对照可用 [{column, direction:"desc", value:"delta"}] 按差值排序，abs_delta 为绝对差，pct_change 为非百分比变化率',
+    ),
   limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
   compare_to: z
-    .union([z.string().min(1), querySliceInput])
+    .union([z.string().min(1), querySliceInput, ComparisonShiftSchema])
+    .nullable()
     .optional()
-    .describe("yoy、mom、baseline、latest（已存视图）、run_id 或对照切片"),
+    .describe(
+      '同比 yoy、环比 mom、{shift:{years:-2}} 或 {shift:{months:-3}}、{clock:"2024-11"}、{filters,org_scope}。省略继承，null 清除。诊断用 baseline、latest（已存视图）、run_id',
+    ),
   presentation: presentationInput,
   present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
 });
@@ -259,7 +269,7 @@ export const rerunCardInput = z.strictObject({
   limit: queryFields.shape.limit,
   compare_to: queryFields.shape.compare_to
     .nullable()
-    .describe("省略时沿用卡片已有的同比、环比、官方指标或切片对照，null 取消对比"),
+    .describe("省略时沿用卡片的业务对照或官方指标对照，null 取消对比"),
   pin_mode: queryFields.shape.pin_mode,
   org_scope: queryFields.shape.org_scope,
   run_id: z.string().min(1),

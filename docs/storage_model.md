@@ -49,7 +49,7 @@ API Key 的请求上限在创建时写入各自的 `apikey` 行，之后修改�
 
 ## 发布清单
 
-在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。文件条目包含 `rows`、`available_through` 和 `sha256`，目录引用的每个事实表与可选权威组织目录（`org_directory`，如 `org_units.parquet`，可选列 `required_source` 声明访问该组织节点所需的数据源）都须有有效摘要，缺失或不符时拒绝加载。一次读取绑定解析得到的不可变目录。`validate-package` 同步校验 `unique_keys` 物理唯一性、`ordered_values` 封闭取值域以及可选 `seed.json`（整包校验预设数据权限包、业务术语成员与看板/汇报引用）。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录；语义包快照中含 `sensitivity` 声明或 `org_units.parquet` 存在非空 `sensitivity` 值的历史发布一律按 fail-closed 拒绝加载。
+在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。新发布还应写入 `coverage_starts`，以数据源 ID 为键记录已发布区间的起始周期。所有记录必须在起点与水位线之间，完整周期源的首末期都须有记录。事件源允许首末期没有事件。旧清单可省略此字段。文件条目包含 `rows`、`available_through` 和 `sha256`，目录引用的每个事实表与可选权威组织目录（`org_directory`，如 `org_units.parquet`，可选列 `required_source` 声明访问该组织节点所需的数据源）都须有有效摘要，缺失或不符时拒绝加载。一次读取绑定解析得到的不可变目录。`validate-package` 同步校验 `unique_keys` 物理唯一性、`ordered_values` 封闭取值域以及可选 `seed.json`（整包校验预设数据权限包、业务术语成员与看板/汇报引用）。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录；语义包快照中含 `sensitivity` 声明或 `org_units.parquet` 存在非空 `sensitivity` 值的历史发布一律按 fail-closed 拒绝加载。
 
 ## 协调备份与恢复
 

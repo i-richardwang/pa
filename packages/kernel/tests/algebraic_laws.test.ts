@@ -147,6 +147,7 @@ test("律 2 · 查询变换只替换给出的坐标，输出引用随查询交�
   const frame = frameOfView(official);
   assert.deepEqual(Object.keys(QueryFrameSchema.shape).sort(), [
     "clock",
+    "compare_to",
     "filters",
     "group_by",
     "limit",
@@ -293,7 +294,15 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
     can_drilldown: false,
   };
   const compare = (a: CrystalBoxPayload, b: CrystalBoxPayload) =>
-    alignComparison(a, b, { kind: "peer", current_label: "本期", reference_label: "对照" });
+    alignComparison(a, b, {
+      kind: "yoy",
+      point_pairs: a.meta.clock_points.map((current_label, i) => ({
+        current_label,
+        reference_label: b.meta.clock_points[i]!,
+      })),
+      current_label: "本期",
+      reference_label: "对照",
+    });
   const empty = { ...base, rows: [] };
   for (const [a, b, side] of [
     [empty, empty, "两侧"],
@@ -357,7 +366,7 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
       rows: points.map((value, i) => ({ __clock_label: { value }, people: { value: i + 1 } })),
     };
   };
-  const matches = ["110000", "110000", "003301", "003303", "000020", "001303"];
+  const matches = ["110000", "110000", "003303", "003303", "000020", "003303"];
   for (const [i, a] of clocks.entries())
     for (const [j, b] of clocks.entries()) {
       const result = compare(series(a), series(b));
@@ -368,7 +377,7 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
       else if (a.length > 1)
         assert.deepEqual(
           result.deltas.map((d) => [d.clock_label, d.reference_clock_label]),
-          n === 1 ? [["2026-03", "2026-03"]] : a.map((point, k) => [point, b[k]]),
+          a.map((point, k) => [point, b[k]]),
         );
     }
 
@@ -378,6 +387,10 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
     const against = (points: string[]) =>
       alignComparison(series(months), series(points), {
         kind,
+        point_pairs: months.map((current_label, i) => ({
+          current_label,
+          reference_label: points[i]!,
+        })),
         current_label: "本期",
         reference_label: "对照",
       });

@@ -77,10 +77,14 @@ export const IdentSchema = z.string().regex(IDENT_RE, "必须为小写 ASCII sna
 /** Output columns also include kernel-internal ones, which start with an underscore. */
 export const COLUMN_REF_RE = /^[a-z_][a-z0-9_]*$/;
 export const DomainSchema = z.string().trim().min(1).max(60);
-export const OrderSpecSchema = z.strictObject({
+export const ColumnOrderSchema = z.strictObject({
   column: z.string().regex(COLUMN_REF_RE),
   direction: z.enum(["asc", "desc"]),
 });
+export const OrderSpecSchema = ColumnOrderSchema.extend({
+  value: z.enum(["current", "delta", "abs_delta", "pct_change"]).optional(),
+});
+export const ordersComparison = (order: OrderSpec) => !!order.value && order.value !== "current";
 export type OrderSpec = z.infer<typeof OrderSpecSchema>;
 
 export const ParamTypeSchema = z.enum([

@@ -1,5 +1,8 @@
 import {
-  cellText,
+  compareTableValues,
+  formatTableCell,
+  projectResultTable,
+  type ResultTable,
   contextualTitle,
   type CrystalBoxPayload,
   type KernelCell,
@@ -12,23 +15,6 @@ import { columnOrigin, sameOrigin } from "../view_edit.ts";
 import { type TableColumn, tableColumns } from "../compiler/table_columns.ts";
 
 export type Sort = { key: string; direction: "asc" | "desc" };
-
-function compareCells(a: Scalar, b: Scalar, orderedValues?: readonly string[]): number {
-  if (a === b) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (orderedValues?.length && typeof a === "string" && typeof b === "string") {
-    const ia = orderedValues.indexOf(a);
-    const ib = orderedValues.indexOf(b);
-    if (ia >= 0 || ib >= 0) {
-      const ra = ia >= 0 ? ia : orderedValues.length;
-      const rb = ib >= 0 ? ib : orderedValues.length;
-      if (ra !== rb) return ra - rb;
-    }
-  }
-  return String(a).localeCompare(String(b), "zh-CN");
-}
 
 export const cellValue = (cell: KernelCell | undefined): Scalar =>
   cell?.suppressed ? null : (cell?.value ?? null);
@@ -66,6 +52,8 @@ const flip = (direction: Sort["direction"]) => (direction === "desc" ? "asc" : "
 const tsvCell = (text: string) => text.replace(/[\t\r\n]+/g, " ");
 
 export interface TableView {
+  projection: ResultTable;
+  overall?: ResultTable["overall_row"];
   columns: TableColumn[];
   rows: { row: CrystalBoxPayload["rows"][number]; position: number }[];
   /** The order on screen, and whether the reader chose it. */
@@ -91,10 +79,18 @@ export function useTableView(payload: CrystalBoxPayload): TableView {
     search: "",
     chosen: null,
   });
+  const table = useMemo(() => projectResultTable(payload), [payload]);
+  const columns = useMemo(() => tableColumns(table, payload.columns), [table, payload.columns]);
+  const overall =
+    payload.meta.clock_points.length <= 1 &&
+    table.rows.length >= (payload.view_spec.limit === undefined ? 2 : 1)
+      ? table.overall_row
+      : undefined;
+  const origin = (key: string) => columnOrigin(payload, table.fields.get(key)?.measure.key ?? key);
   const picked =
     reader.chosen &&
-    payload.columns.some((c) => c.key === reader.chosen?.key) &&
-    sameOrigin(reader.chosen.origin, columnOrigin(payload, reader.chosen.key))
+    columns.some(({ column: c }) => c.key === reader.chosen?.key) &&
+    sameOrigin(reader.chosen.origin, origin(reader.chosen.key))
       ? reader.chosen
       : null;
   // A search looks for rows of one run; a sort goes on with the columns that carry it.
@@ -102,47 +98,55 @@ export function useTableView(payload: CrystalBoxPayload): TableView {
   const setChosen = (chosen: Sort | null) =>
     setReader((now) => ({
       ...now,
-      chosen: chosen && { ...chosen, origin: columnOrigin(payload, chosen.key) },
+      chosen: chosen && { ...chosen, origin: origin(chosen.key) },
     }));
-  const searchable = payload.rows.length > SEARCHABLE_ROWS;
+  const searchable = table.rows.length > SEARCHABLE_ROWS || table.fields.size > 0;
   const search = searchable ? reader.search : "";
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), NOTICE_MS);
     return () => clearTimeout(timer);
   }, [notice]);
-  const columns = useMemo(() => tableColumns(payload), [payload]);
-  const preset = useMemo(() => defaultSort(payload), [payload]);
+  const preset = useMemo(() => {
+    const order = payload.view_spec.sort?.[0];
+    if (order?.value && order.value !== "current") {
+      const key = [...table.fields].find(
+        ([, field]) => field.measure.key === order.column && field.value === order.value,
+      )?.[0];
+      return key ? { sort: { key, direction: order.direction }, applied: true } : undefined;
+    }
+    return defaultSort(payload);
+  }, [payload, table]);
   const sort = picked ?? preset?.sort;
   const tie = payload.columns.find((c) => c.role === "dimension")?.key;
 
   const rows = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    const entries = payload.rows
+    const entries = table.rows
       .map((row, position) => ({ row, position }))
       .filter(
         ({ row }) =>
           !needle ||
-          payload.columns.some((c) => cellText(row[c.key], c).toLowerCase().includes(needle)),
+          columns.some(({ column: c }) =>
+            formatTableCell(row[c.key], c, table.fields.get(c.key))
+              .text.toLowerCase()
+              .includes(needle),
+          ),
       );
     const active = picked ?? (preset?.applied ? undefined : preset?.sort);
     if (!active) return entries;
-    const orderedValues = payload.columns.find((c) => c.key === active.key)?.ordered_values;
-    const factor = active.direction === "asc" ? 1 : -1;
+    const orderedValues = table.columns.find((c) => c.key === active.key)?.ordered_values;
     return entries.toSorted((a, b) => {
       const left = cellValue(a.row[active.key]);
       const right = cellValue(b.row[active.key]);
-      if (left === null || right === null) {
-        if (left !== right) return Number(left === null) - Number(right === null);
-      } else {
-        const order = factor * compareCells(left, right, orderedValues);
-        if (order !== 0) return order;
-      }
-      return tie ? compareCells(cellValue(a.row[tie]), cellValue(b.row[tie])) : 0;
+      const order = compareTableValues(left, right, active.direction, orderedValues);
+      return order || (tie ? compareTableValues(cellValue(a.row[tie]), cellValue(b.row[tie])) : 0);
     });
-  }, [search, payload.columns, payload.rows, picked, preset, tie]);
+  }, [search, columns, table, picked, preset, tie]);
 
   return {
+    projection: table,
+    overall,
     columns,
     rows,
     sort,
@@ -166,12 +170,24 @@ export function useTableView(payload: CrystalBoxPayload): TableView {
     copy: async (write) => {
       const text = [
         columns.map(({ column }) =>
-          measureTitle({
-            ...column,
-            title: contextualTitle(payload, column, { includeClock: true }),
-          }),
+          table.fields.has(column.key)
+            ? measureTitle({
+                ...column,
+                title: table.columns.find((c) => c.key === column.key)!.title,
+              })
+            : measureTitle({
+                ...column,
+                title: contextualTitle(payload, column, { includeClock: true }),
+              }),
         ),
-        ...rows.map(({ row }) => columns.map(({ column: c }) => cellText(row[c.key], c))),
+        ...[...rows.map((r) => r.row), ...(overall ? [overall] : [])].map((row) =>
+          columns.map(({ column: c }) =>
+            row === overall &&
+            c === columns.find((item) => item.column.role === "dimension")?.column
+              ? "整体"
+              : formatTableCell(row[c.key], c, table.fields.get(c.key)).text,
+          ),
+        ),
       ]
         .map((cells) => cells.map(tsvCell).join("\t"))
         .join("\n");

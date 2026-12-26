@@ -449,6 +449,24 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
   return { node, input_types: [input], window_flags: windowFlags, type };
 }
 
+export function canonicalGroupKey(input: Extract<RelationType, { layer: "cohort" }>) {
+  const orgSet = new Set(input.org_columns);
+  return input.unique_keys
+    .filter((key) =>
+      key.every((c) => own(input.columns, c)?.identity?.class !== "join_only_pseudonym"),
+    )
+    .map((key) => [...key].sort())
+    .sort((a, b) => {
+      const aOrg = a.every((c) => orgSet.has(c)) ? 0 : 1;
+      const bOrg = b.every((c) => orgSet.has(c)) ? 0 : 1;
+      if (aOrg !== bOrg) return aOrg - bOrg;
+      if (a.length !== b.length) return a.length - b.length;
+      const sa = a.join("\0");
+      const sb = b.join("\0");
+      return sa < sb ? -1 : sa > sb ? 1 : 0;
+    })[0];
+}
+
 export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const use = newUse();
@@ -464,21 +482,7 @@ export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationTyp
       if (!provesUniqueOrder(input.unique_keys, orderSet)) {
         // Choose one canonical logical key strictly from viewer-independent graph/schema structure,
         // then enforce the viewer's read permissions on it rather than falling back to another key.
-        const orgSet = new Set(input.org_columns);
-        const candidate = input.unique_keys
-          .filter((key) =>
-            key.every((c) => own(input.columns, c)?.identity?.class !== "join_only_pseudonym"),
-          )
-          .map((key) => [...key].sort())
-          .sort((a, b) => {
-            const aOrg = a.every((c) => orgSet.has(c)) ? 0 : 1;
-            const bOrg = b.every((c) => orgSet.has(c)) ? 0 : 1;
-            if (aOrg !== bOrg) return aOrg - bOrg;
-            if (a.length !== b.length) return a.length - b.length;
-            const sa = a.join("\0");
-            const sb = b.join("\0");
-            return sa < sb ? -1 : sa > sb ? 1 : 0;
-          })[0];
+        const candidate = canonicalGroupKey(input);
         if (!candidate) {
           fail(
             "GRAPH_INVALID",

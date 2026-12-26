@@ -10,7 +10,7 @@ import {
   type CrystalBoxPayload,
 } from "@pa/kernel";
 import { formatQueryForAgent, formatAttributionForAgent } from "../src/kernel/agent_format.ts";
-import { projectResultTable } from "../src/kernel/result_table.ts";
+import { projectResultTable } from "@pa/kernel/protocol";
 import { attributionSummary, comparisonSummary } from "../src/kernel/brief_board.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { DEMO_PACK_IDS, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
@@ -93,9 +93,9 @@ test("入职批次对照按两侧实参解释，重开、切片与历史对照�
       assert.equal(comparison.current_label, "入职年份=2025");
       assert.equal(comparison.reference_label, "入职年份=2024");
       const titles = projectResultTable(card).columns.map((c) => c.title);
-      assert.match(titles[0]!, /2025/);
-      assert.match(titles[1]!, /2024/);
-      assert.equal(titles[1]!.match(/2024/g)?.length, 1);
+      assert.match(titles[1]!, /2025/);
+      assert.match(titles[0]!, /2024/);
+      assert.equal(titles[0]!.match(/2024/g)?.length, 1);
       assert.equal(comparison.comparable, true);
       assert.equal(comparison.deltas.length, 1);
       assert.equal(comparison.deltas[0]!.diff, -reverse.comparison!.deltas[0]!.diff);
@@ -182,7 +182,7 @@ test("一侧只有一次留存率调用，和在职人数同表对比时仍能�
     const pair = card.comparison!.measure_pairs[0]!;
     assert.match(pair.current.title, /2025/);
     assert.match(pair.reference.title, /2024/);
-    assert.equal(table.columns[0]!.title, pair.current.title);
+    assert.ok(table.columns[1]!.title.includes(pair.current.title));
     assert.ok(
       table.columns
         .find((c) => c.key === "cohort__reference")!
@@ -497,7 +497,7 @@ test("部门范围只投影当前可见的选项，读表、导出、对比、�
       assert.match(result.comparison!.current_label, /财务/);
       assert.match(result.comparison!.reference_label, /运营/);
       assert.match(comparisonSummary(result, result.comparison!), /组织范围：财务/);
-      assert.match(formatQueryForAgent(result).columns[0]!.title, /组织范围：财务/);
+      assert.match(formatQueryForAgent(result).columns[1]!.title, /组织范围：财务/);
       assert.match(agentHandoffPrompt(agentHandoff(result)), /财务/);
     }
     const split = await service.attributions.explain(admin, {

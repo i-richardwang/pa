@@ -495,6 +495,13 @@ test("对比控件：同比、环比、切片对照与取消对比都落在 comp
   menu = await openPill(container, "对比", "选择对比方式");
   await click(button(menu, "环比"));
   menu = await openPill(container, "对比", "选择对比方式");
+  await click(button(menu, "两年前同期"));
+  menu = await openPill(container, "对比", "选择对比方式");
+  await click(button(menu, "指定对照时间"));
+  await click(button(menu, "固定时点"));
+  await type(labelled(menu, "对照时点"), "2024-11");
+  await click(button(menu, "应用对照时间"));
+  menu = await openPill(container, "对比", "选择对比方式");
   await click(button(menu, "切片对照"));
   expect(menu.textContent).toContain("选择要筛选的列");
   await click(button(menu, "组织"));
@@ -513,6 +520,8 @@ test("对比控件：同比、环比、切片对照与取消对比都落在 comp
   expect(patches).toEqual([
     { compare_to: "yoy" },
     { compare_to: "mom" },
+    { compare_to: { shift: { years: -2 } } },
+    { compare_to: { clock: { kind: "point", at: "2024-11" } } },
     { compare_to: { filters: [{ column: "org_name", op: "eq", value: "Org B" }] } },
   ]);
   cleanup();
@@ -1509,22 +1518,9 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
       />,
     );
     const panel = container.querySelector(`[data-comparison="${kind}"]`)!;
-    const toggle = panel.querySelector("button")!;
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector("caption")?.textContent).toContain("本期");
-    expect(container.querySelector("caption")?.textContent).toContain("上期");
-    expect(toggle.title).toContain("本期 对比 上期");
-    await click(toggle);
-    for (const label of [
-      "整体",
-      "2026年10月",
-      "2025年10月",
-      "主动离职率",
-      "−1.8 pp",
-      "4.2%",
-      "最小样本量",
-    ])
-      expect(panel.textContent).toContain(label);
+    expect(panel.querySelector("table")).toBeNull();
+    expect(panel.textContent).toContain("最小样本量");
+    expect(container.querySelector("thead")?.textContent).toContain("主动离职率");
     expect(container.textContent?.includes("对比官方指标")).toBe(kind !== "baseline");
     cleanup();
   }
@@ -1721,10 +1717,10 @@ test("分组总览筛到一行仍是表格，选指标卡可内联对照，各�
   expect(html).toContain("−20.0%");
   expect(html).toContain("官方 v3「在职人数（按组织）」");
   expect(html.indexOf("−1.8 pp")).toBeLessThan(html.indexOf("data-comparison"));
-  // A tile showing a KPI carries the delta inline and drops the panel below it.
+  // KPI tiles keep the protection notice even when the delta fits inline.
   const tile = renderHtml(<CrystalBoxCard payload={payload} variant="tile" />);
   expect(tile).toContain("−1.8 pp");
-  expect(tile).not.toContain("data-comparison");
+  expect(tile).toContain("受最小样本量保护");
   expect(
     renderHtml(
       <CrystalBoxCard
@@ -1850,7 +1846,7 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
   expect(notice()).toBeNull();
 });
 
-test("对比明细只画前 500 项差值并说明总数，整体差值始终在列", async () => {
+test("对比主表只画前 500 行并说明总数，整体差值始终在列", async () => {
   const entry = {
     measure_key: "headcount",
     measure_title: "在职人数",
@@ -1876,13 +1872,19 @@ test("对比明细只画前 500 项差值并说明总数，整体差值始终在
       key_values: { org_name: `分组 ${i}` },
     })),
   };
-  const { container } = render(<CrystalBoxCard payload={{ ...wide, comparison }} />);
-  const panel = container.querySelector('[data-comparison="mom"]')!;
-  await click(panel.querySelector("button")!);
-  expect(panel.querySelectorAll("[data-delta]")).toHaveLength(501);
-  expect(panel.querySelector("[data-row-cap]")!.textContent).toBe(
-    "仅展示前 500 项差值（共 501 项）。",
+  const rows = comparison.deltas.map(({ key_values }) => ({
+    org_name: { value: key_values.org_name! },
+    headcount: { value: 2 },
+    leave_rate: { value: 0 },
+  }));
+  const { container } = render(
+    <CrystalBoxCard
+      payload={{ ...wide, rows, comparison, overall_row: { headcount: { value: 2 } } }}
+    />,
   );
+  expect(container.querySelectorAll("tbody [data-delta]")).toHaveLength(500);
+  expect(container.querySelector("tfoot [data-delta]")?.textContent).toBe("+1");
+  expect(container.querySelector("[data-row-cap]")?.textContent).toContain("501");
 });
 
 test("全屏只切换同一节点的布局：视图、表内筛选与列头排序都留在原处，Esc 逐层退出", async () => {

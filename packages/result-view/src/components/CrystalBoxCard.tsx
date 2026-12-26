@@ -23,7 +23,7 @@ import { AttributionSection } from "./AttributionPanel.tsx";
 import { ActiveConditions, CardControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader, Description, ResultNotes } from "./CardHeader.tsx";
 import { ChartStage, StageSwitches, useStage } from "./ChartStage.tsx";
-import { BaselinePanel, ComparisonPanel, DiffBanner } from "./ComparisonView.tsx";
+import { BaselinePanel, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
 import { CardFooter } from "./RunBasis.tsx";
 import { useTableView } from "./table_view.ts";
@@ -169,6 +169,14 @@ export function CrystalBoxCard({
     compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
   const attribution = useRunPanel<AttributionPayload>(payload.run_id, "无法完成归因拆解。");
   const readable = stage.presentation.capabilities.has_readable_figure;
+  const { fields, rows } = table.projection;
+  const exportable =
+    readable ||
+    [...fields].some(
+      ([key, field]) =>
+        field.value === "reference" &&
+        rows.some((row) => !row[key]?.suppressed && row[key]?.value != null),
+    );
   const stageKind = stage.presentation.stageKind;
   const targets = explainableMeasures(payload, { dimensions });
   /** The measure being read, or the first explainable one: an attribution breaks down one at a time. */
@@ -193,7 +201,11 @@ export function CrystalBoxCard({
   );
   // A figure carries its difference and names what it is held against.
   const inlineDelta = shown === "kpi" && !!payload.comparison?.comparable;
-  const compared = isTile && inlineDelta && !comparisonGaps(payload.comparison!);
+  const compared =
+    isTile &&
+    inlineDelta &&
+    !payload.comparison?.suppressed_delta_count &&
+    !comparisonGaps(payload.comparison!);
   const controlled = controls ?? !isTile;
   const layout = overlay
     ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
@@ -217,11 +229,11 @@ export function CrystalBoxCard({
       {!isTile && (
         <CardHeader
           payload={payload}
-          host={readable ? host : { ...host, exportCsv: undefined }}
+          host={exportable ? host : { ...host, exportCsv: undefined }}
           fullscreen={fullscreen}
           onToggleFullscreen={toggleFullscreen}
           onCopyTable={
-            readable && host.copyText && shown === "table"
+            exportable && host.copyText && shown === "table"
               ? () => void table.copy(host.copyText!)
               : undefined
           }
@@ -280,19 +292,7 @@ export function CrystalBoxCard({
         }
         starred={shown === "chart" ? compiled?.chart.censored : undefined}
       />
-      {payload.comparison && !compared && (
-        <ComparisonPanel
-          payload={payload}
-          comparison={payload.comparison}
-          named={
-            inlineDelta ||
-            (shown === "table" && payload.comparison.comparable) ||
-            (shown === "chart" &&
-              !!compiled?.chart.comparison &&
-              !(compiled.plot.kind === "rank" && compiled.plot.value === "delta"))
-          }
-        />
-      )}
+      {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
       {baseline.open && (
         <BaselinePanel
           id={baselinePanelId}

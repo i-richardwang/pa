@@ -8,6 +8,7 @@ import {
   type TimeUnit,
 } from "../protocol/schema_primitives.ts";
 import { z } from "zod";
+import { normalizeTimeComparison, type TimeComparison } from "../protocol/business_comparison.ts";
 import {
   ClockPointSchema,
   clockError,
@@ -280,37 +281,57 @@ function labelFor(date: string, grain: PeriodGrain): string {
  */
 export function shiftComparisonClock(
   points: readonly string[],
-  kind: "yoy" | "mom",
+  comparison: TimeComparison,
   spec?: ClockSpec,
-): ClockSpec {
+): { clock: ClockSpec; point_pairs: { current_label: string; reference_label: string }[] } {
   if (!points.length) throw clockError("对比时钟至少需要一个观察时点");
+  const kind = normalizeTimeComparison(comparison);
   const weekly = spec?.kind === "range" && spec.grain === "week";
+  const offset =
+    typeof kind === "object" ? kind.shift : kind === "yoy" ? { years: -1 } : { months: -1 };
   const shift = (point: string): string => {
     if (!ClockPointSchema.safeParse(point).success)
       throw clockError("对比时钟需要有效的年份、季度、月份或日期");
-    if (weekly) return shiftDate(point, kind === "yoy" ? -52 * 7 : -7, "day");
-    if (ISO_YEAR_RE.test(point) && kind === "mom")
+    const quarter = ISO_QUARTER_RE.test(point);
+    const year = ISO_YEAR_RE.test(point);
+    if (year && kind === "mom")
       throw clockError("年份粒度仅支持同比，不支持环比", "请改用 yoy，或换用月份、季度时点");
+    const months =
+      "years" in offset ? offset.years * 12 : kind === "mom" && quarter ? -3 : offset.months;
+    if ((quarter && months % 3) || (year && months % 12))
+      throw clockError("偏移量须与观察粒度一致");
+    // On a weekly axis, years span 52 observations and mom means the previous
+    // observation. Longer calendar offsets must not silently change weekday.
     const start = pointToStartDate(point);
-    if (ISO_QUARTER_RE.test(point))
-      return labelFor(shiftDate(start, kind === "yoy" ? -12 : -3, "month"), "quarter");
-    return shiftDate(start, -1, kind === "yoy" ? "year" : "month").slice(0, point.length);
+    const date = weekly
+      ? shiftDate(start, 7 * (kind === "mom" ? -1 : Math.round((months * 52) / 12)), "day")
+      : shiftDate(start, months, "month");
+    if (!isValidIsoDate(date)) throw clockError("对照时点超出有效范围");
+    return quarter ? labelFor(date, "quarter") : date.slice(0, point.length);
   };
-  const shifted = points.map(shift);
+  const point_pairs = points.map((current_label) => ({
+    current_label,
+    reference_label: shift(current_label),
+  }));
+  const shifted = point_pairs.map((p) => p.reference_label);
   const source = new Map<string, string>();
   for (const [i, target] of shifted.entries()) {
     const date = pointToDate(target);
     const earlier = source.get(date);
     if (earlier)
       throw clockError(
-        `${kind === "yoy" ? "同比" : "环比"}平移后，观察时点「${earlier}」与「${points[i]}」都落到 ${date}，无法逐期一一对应`,
+        `${kind === "yoy" ? "同比" : kind === "mom" ? "环比" : "指定时间"}平移后，观察时点「${earlier}」与「${points[i]}」都落到 ${date}，无法逐期一一对应`,
         "目标月份天数较少；请改用月份时点，或去掉其中一个月末日期",
       );
     source.set(date, points[i]!);
   }
-  return shifted.length === 1
-    ? { kind: "point", at: shifted[0]! }
-    : { kind: "series", points: shifted };
+  return {
+    point_pairs,
+    clock:
+      shifted.length === 1
+        ? { kind: "point", at: shifted[0]! }
+        : { kind: "series", points: shifted },
+  };
 }
 
 /** Observation points of a range: every period of `grain` whose end the range covers. */

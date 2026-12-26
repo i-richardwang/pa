@@ -557,16 +557,12 @@ test(
         run_id: comparedPresented.run_id,
         title: "主动离职率同比差值排行",
       });
-      assert.equal(deltaProposal.ok, false);
-      assert.equal(deltaProposal.error.code, "DELTA_UNAVAILABLE");
-      assert.match(deltaProposal.error.message, /单侧数据|不保存对照关系|差值排行/);
-      await assert.rejects(
-        service.views.saveViewByIntent(admin, {
-          run_id: comparedPresented.run_id,
-          title: "主动离职率同比差值排行",
-        }),
-        (err: unknown) => err instanceof KernelRequestError && err.code === "DELTA_UNAVAILABLE",
-      );
+      assert.ok(deltaProposal.ok);
+      const savedDelta = await service.views.saveViewByIntent(admin, {
+        run_id: comparedPresented.run_id,
+        title: "主动离职率同比差值排行",
+      });
+      assert.ok(savedDelta);
 
       const currentOverrideProposal = await saveTool.propose!(admin, {
         run_id: comparedPresented.run_id,
@@ -604,10 +600,10 @@ test(
       assert.equal(badSave.ok, false);
       assert.equal(badSave.error.code, "MATRIX_UNSUPPORTED");
 
-      const oneClockTrend = okPayload(
+      const twoClockTrend = okPayload(
         await service.queries.runAlgebraicQuery(admin, {
           from: "monthly_workforce_flow",
-          clock: { kind: "series", points: ["2020-01", "2026-11"] },
+          clock: { kind: "series", points: ["2026-10", "2026-11"] },
           group_by: [],
           presentation: {
             plot: {
@@ -620,7 +616,7 @@ test(
           },
         }),
       );
-      assert.deepEqual(oneClockTrend.view_spec.presentation, {
+      assert.deepEqual(twoClockTrend.view_spec.presentation, {
         plot: {
           kind: "series",
           layers: [
@@ -629,10 +625,26 @@ test(
           ],
         },
       });
-      const insufficientFormatted = formatQueryForAgent(oneClockTrend);
-      assert.equal(insufficientFormatted.presentation?.mode, "table");
-      assert.ok(insufficientFormatted.presentation?.requested);
-      assert.match(insufficientFormatted.presentation?.note ?? "", /1 个观察时点|2 个时点/);
+      assert.equal(formatQueryForAgent(twoClockTrend).presentation?.mode, "chart");
+
+      // Both months are published. Finance only has a departure in November.
+      const sparse = okPayload(
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: ["monthly_leavers"],
+          group_by: ["department_name"],
+          clock: ["2026-10", "2026-11"],
+          filters: [{ column: "department_name", value: "财务" }],
+          presentation: {
+            plot: { kind: "series", layers: [{ measure: "leaver_count", mark: "line" }] },
+          },
+        }),
+      );
+      assert.equal(sparse.rows.length, 1);
+      assert.equal(resolvePresentation(sparse).verdict.status, "insufficient_data");
+      const fallback = formatQueryForAgent(sparse).presentation;
+      assert.equal(fallback.mode, "table");
+      assert.ok(fallback.requested);
+      assert.match(fallback.note ?? "", /1 个观察时点|2 个时点/);
 
       const emptyChart = okPayload(
         await service.queries.runAlgebraicQuery(admin, {
@@ -918,47 +930,41 @@ test(
     }),
 );
 
-test(
-  "差值排行卡片通过 board(add_tile) 钉看板时也被明确拒绝，改用当前值排行可正常提案",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, boards }) => {
-      const surface = createKernelToolSurface({ kernel: service, boards });
-      const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+test("差值排行卡片与当前值排行均可钉到看板", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service, boards }) => {
+    const surface = createKernelToolSurface({ kernel: service, boards });
+    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
 
-      const comparedDelta = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["ytd_voluntary_turnover_rate"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-          compare_to: "yoy",
-          presentation: {
-            plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
-          },
-        }),
-      );
+    const comparedDelta = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["ytd_voluntary_turnover_rate"],
+        clock: "2026-11",
+        group_by: ["organization_name"],
+        compare_to: "yoy",
+        presentation: {
+          plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+        },
+      }),
+    );
 
-      const refusedTile = await boardTool.propose!(admin, {
-        action: "create",
-        title: "测试看板",
-        tiles: [{ run_id: comparedDelta.run_id }],
-      });
-      assert.equal(refusedTile.ok, false);
-      assert.equal(refusedTile.error.code, "DELTA_UNAVAILABLE");
-      assert.match(refusedTile.error.message, /单侧数据|不保存对照关系|差值排行/);
-
-      const okTile = await boardTool.propose!(admin, {
-        action: "create",
-        title: "测试看板",
-        tiles: [
-          {
-            run_id: comparedDelta.run_id,
-            presentation: { plot: { kind: "rank", measure: "voluntary_turnover_rate" } },
-          },
-        ],
-      });
-      assert.ok(okTile.ok);
-    }),
+    const deltaTile = await boardTool.propose!(admin, {
+      action: "create",
+      title: "测试看板",
+      tiles: [{ run_id: comparedDelta.run_id }],
+    });
+    assert.ok(deltaTile.ok);
+    const okTile = await boardTool.propose!(admin, {
+      action: "create",
+      title: "测试看板",
+      tiles: [
+        {
+          run_id: comparedDelta.run_id,
+          presentation: { plot: { kind: "rank", measure: "voluntary_turnover_rate" } },
+        },
+      ],
+    });
+    assert.ok(okTile.ok);
+  }),
 );
 
 test("底层运行内嵌 presentation 清除偏好时续租、返回独立句柄且原句柄不变", () =>
@@ -2125,69 +2131,62 @@ test("视图升级在指标列键变更导致原 presentation 失效时自动清
     assert.equal(resolvePresentation(replayed).verdict.status, "ok");
   }));
 
-demoTest(
-  "P1-1：Demo 零行显式差值排行拒绝省略 presentation 继承，携带单侧 rank(current) 动态与定稿保存均通过",
-  async ({ service }) => {
-    const emptyDelta = okPayload(
-      await service.queries.runAlgebraicQuery(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-        filters: [{ column: "organization_name", op: "eq", value: "__NO_SUCH_ORG__" }],
-        compare_to: "yoy",
-        presentation: {
-          default_view: "chart",
-          plot: { kind: "rank", measure: "active_headcount", value: "delta" },
-        },
-      }),
-    );
-    assert.equal(emptyDelta.rows.length, 0);
-
-    // 未覆盖 presentation 时服务端正确拦截 DELTA_UNAVAILABLE
-    await assert.rejects(
-      service.views.prepareSave(admin, {
-        run_id: emptyDelta.run_id,
-        title: "空结果差值",
-        visibility: "private",
-        logic_mode: "follow",
-        vintage_mode: "latest",
-        clock_mode: "relative",
-        relative_clock: { kind: "latest" },
-      }),
-      (err: unknown) => err instanceof KernelRequestError && err.code === "DELTA_UNAVAILABLE",
-    );
-
-    // 传入单侧 rank(current) 覆盖后，动态保存与固定快照均可通过服务端预检
-    const livePrepared = await service.views.prepareSave(admin, {
-      run_id: emptyDelta.run_id,
-      title: "空结果单侧动态",
-      visibility: "private",
-      logic_mode: "follow",
-      vintage_mode: "latest",
-      clock_mode: "relative",
-      relative_clock: { kind: "latest" },
+demoTest("Demo 零行保留差值排行展示声明，支持动态与定稿保存", async ({ service }) => {
+  const emptyDelta = okPayload(
+    await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      filters: [{ column: "organization_name", op: "eq", value: "__NO_SUCH_ORG__" }],
+      compare_to: "yoy",
       presentation: {
         default_view: "chart",
-        plot: { kind: "rank", measure: "active_headcount" },
+        plot: { kind: "rank", measure: "active_headcount", value: "delta" },
       },
-    });
-    assert.equal(livePrepared.draft.view_spec.presentation?.plot?.kind, "rank");
+    }),
+  );
+  assert.equal(emptyDelta.rows.length, 0);
 
-    const snapPrepared = await service.views.prepareSave(admin, {
-      run_id: emptyDelta.run_id,
-      title: "空结果单侧快照",
-      visibility: "private",
-      logic_mode: "pinned",
-      vintage_mode: "pinned",
-      clock_mode: "fixed",
-      presentation: {
-        default_view: "chart",
-        plot: { kind: "rank", measure: "active_headcount" },
-      },
-    });
-    assert.equal(snapPrepared.draft.view_spec.presentation?.plot?.kind, "rank");
-  },
-);
+  await service.views.prepareSave(admin, {
+    run_id: emptyDelta.run_id,
+    title: "空结果差值",
+    visibility: "private",
+    logic_mode: "follow",
+    vintage_mode: "latest",
+    clock_mode: "relative",
+    relative_clock: { kind: "latest" },
+  });
+
+  // 传入单侧 rank(current) 覆盖后，动态保存与固定快照均可通过服务端预检
+  const livePrepared = await service.views.prepareSave(admin, {
+    run_id: emptyDelta.run_id,
+    title: "空结果单侧动态",
+    visibility: "private",
+    logic_mode: "follow",
+    vintage_mode: "latest",
+    clock_mode: "relative",
+    relative_clock: { kind: "latest" },
+    presentation: {
+      default_view: "chart",
+      plot: { kind: "rank", measure: "active_headcount" },
+    },
+  });
+  assert.equal(livePrepared.draft.view_spec.presentation?.plot?.kind, "rank");
+
+  const snapPrepared = await service.views.prepareSave(admin, {
+    run_id: emptyDelta.run_id,
+    title: "空结果单侧快照",
+    visibility: "private",
+    logic_mode: "pinned",
+    vintage_mode: "pinned",
+    clock_mode: "fixed",
+    presentation: {
+      default_view: "chart",
+      plot: { kind: "rank", measure: "active_headcount" },
+    },
+  });
+  assert.equal(snapPrepared.draft.view_spec.presentation?.plot?.kind, "rank");
+});
 
 demoTest(
   "S1 & S2 & S5 真实 Demo 闭环：11→13 组显式双层动态保存通过、非连续双月 pinRun 动静分流、显式 auto 清理冲突",

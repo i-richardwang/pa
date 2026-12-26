@@ -290,15 +290,20 @@ export class DrilldownService {
         searched: !!search,
       };
       this.audit.probing(envelope, request);
-      const { run, ctx, live, checked, stale } = await this.cards.open(principal, run_id);
+      const { run, ctx, live, checked, stale, payload } = await this.cards.open(principal, run_id);
       if (!live.canDrilldownGraph(checked)) {
         if (canDrilldown(checked) || !live.access.drilldownSourceIds().length)
           throw kernelErrors.pii();
       }
       if (stale) throw kernelErrors.stale();
       const { page, accessed_sources } = await this.gate.run(envelope, (signal) =>
-        inspectRunRecords(this.instance, ctx, run, parsed.data, signal, (sources) =>
-          this.audit.recordAccessedSources(envelope, sources),
+        inspectRunRecords(
+          this.instance,
+          ctx,
+          { ...run, values: { ...run.values, rows: payload.rows } },
+          parsed.data,
+          signal,
+          (sources) => this.audit.recordAccessedSources(envelope, sources),
         ),
       );
       return {

@@ -17,3 +17,4 @@ export * from "./protocol/attribution.ts";
 export * from "./protocol/attribution_table.ts";
 export * from "./protocol/format.ts";
 export * from "./protocol/period.ts";
+export * from "./protocol/result_table.ts";

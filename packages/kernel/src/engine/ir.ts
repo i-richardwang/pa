@@ -19,7 +19,7 @@ import {
   DomainSchema,
   IDENT_RE,
   IdentSchema,
-  OrderSpecSchema,
+  ColumnOrderSchema,
   ParamDefSchema,
   type OrderSpec,
   type ParamDef,
@@ -667,7 +667,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       op: z.literal("dedupe"),
       input: nodeId,
       partition_by: z.array(columnRef).min(1),
-      order_by: z.array(OrderSpecSchema),
+      order_by: z.array(ColumnOrderSchema),
       keep: z.enum(["first", "last"]),
     }),
     z.strictObject({
@@ -693,7 +693,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       op: z.literal("window"),
       input: nodeId,
       partition_by: z.array(columnRef),
-      order_by: z.array(OrderSpecSchema),
+      order_by: z.array(ColumnOrderSchema),
       functions: z.record(ident, HybridWindowExprSchema),
     }),
     z.strictObject({
@@ -715,7 +715,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       ...base,
       op: z.literal("sort_limit"),
       input: nodeId,
-      order_by: z.array(OrderSpecSchema).min(1),
+      order_by: z.array(ColumnOrderSchema).min(1),
       limit: z.number().int().min(1).max(1_000_000).optional(),
     }),
   ])

@@ -1638,6 +1638,37 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     assert.equal(resource.contents[0].text, "<title>crystal</title>");
   }));
 
+test("发布推进后活视图同步移动前年对照，快照仍按原两期重放", () =>
+  withKernel(async ({ service, publish }) => {
+    const run = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["headcount_by_org"],
+        clock: "latest",
+        compare_to: { shift: { years: -2 } },
+      }),
+    );
+    const save = (intent: "live" | "snapshot") =>
+      service.views.saveViewByIntent(admin, {
+        run_id: run.run_id,
+        intent,
+        title: intent,
+      });
+    const live = await save("live");
+    const snapshot = await save("snapshot");
+    await publish(VINTAGE_2, { watermarks: { staff: "2026-12", survival: "2026-12" } });
+    for (const [saved, current_label, reference_label] of [
+      [live, "2026-12", "2024-12"],
+      [snapshot, "2026-11", "2024-11"],
+    ] as const) {
+      const replay = ok(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
+      assert.deepEqual(replay.comparison?.point_pairs, [{ current_label, reference_label }]);
+      assert.equal(
+        replay.publication_version,
+        saved === live ? VINTAGE_2 : run.publication_version,
+      );
+    }
+  }));
+
 test("a fixed clock saved from latest is frozen and never drifts across publications", () =>
   withKernel(async ({ service, publish }) => {
     const run = ok(await certified(service, admin, "latest"));

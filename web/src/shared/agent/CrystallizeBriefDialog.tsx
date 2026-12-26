@@ -52,9 +52,10 @@ const excerpt = (markdown: string) => {
   return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line;
 };
 
-/** A saved view replays one side only, and an attribution is no view: a board can only tell them. */
 const keptAsView = (payload: CardPayload) =>
-  isAttribution(payload) || payload.comparison ? undefined : payload;
+  isAttribution(payload) || (payload.comparison && !payload.view_spec.compare_to)
+    ? undefined
+    : payload;
 
 /** What becomes of a card on the board, where that is not simply the card itself. */
 function CardNote({ runId }: { runId: string }): ReactElement | null {

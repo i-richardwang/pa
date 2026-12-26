@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BusinessComparison } from "../business_comparison.ts";
 import { canonical, IdentSchema, type OrderSpec, type ValueUnit } from "../schema_primitives.ts";
 import {
   own,
@@ -110,6 +111,7 @@ export interface PresentationPayload {
     structurally_incompatible?: true;
     reference_run_id?: string;
     reference_row_count?: number;
+    reference_only?: readonly KernelRow[];
     suppressed_delta_count?: number;
     unpaired_value_count?: number;
     unmatched_limited_count?: number;
@@ -129,6 +131,7 @@ export interface PresentationPayload {
     }[];
   };
   view_spec: {
+    compare_to?: BusinessComparison;
     presentation?: ViewPresentation;
     limit?: number;
     sort?: readonly OrderSpec[];

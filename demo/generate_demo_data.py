@@ -953,6 +953,7 @@ def write_fact(
     rows: Sequence[tuple[object, ...]],
     *,
     available_through: date | None,
+    available_from: date | None = None,
 ) -> dict[str, object]:
     csv_path = staging / f".{name}.csv"
     parquet_path = staging / f"{name}.parquet"
@@ -980,6 +981,9 @@ def write_fact(
         "period_from": period_from.isoformat() if period_from else None,
         "period_to": period_to.isoformat() if period_to else None,
     }
+    start = available_from or period_from
+    if start is not None:
+        metadata["available_from"] = f"{start:%Y-%m}"
     if watermark is not None:
         metadata["available_through"] = f"{watermark:%Y-%m}"
     metadata["sha256"] = file_sha256(parquet_path)
@@ -1233,6 +1237,7 @@ def main(output: Path | None = None) -> None:
                     name,
                     spec.columns,
                     facts[name],
+                    available_from=history_start if spec.publish_through_anchor else None,
                     available_through=anchor if spec.publish_through_anchor else None,
                 )
                 for name, spec in FACTS.items()
@@ -1246,6 +1251,9 @@ def main(output: Path | None = None) -> None:
         watermarks = {
             key: files[source["table_ref"]]["available_through"] for key, source in sources.items()
         }
+        coverage_starts = {
+            key: files[source["table_ref"]]["available_from"] for key, source in sources.items()
+        }
         content_fingerprint = hashlib.sha256(
             json.dumps(
                 {
@@ -1255,6 +1263,7 @@ def main(output: Path | None = None) -> None:
                     "as_of_month": anchor.strftime("%Y-%m"),
                     "files": files,
                     "watermarks": watermarks,
+                    "coverage_starts": coverage_starts,
                 },
                 sort_keys=True,
             ).encode()
@@ -1275,6 +1284,7 @@ def main(output: Path | None = None) -> None:
             "files": files,
             "validation": validation,
             "watermarks": watermarks,
+            "coverage_starts": coverage_starts,
         }
         generation_text = json.dumps(provenance, ensure_ascii=False, indent=2) + "\n"
         (staging / "generation.json").write_text(generation_text, encoding="utf-8")
@@ -1283,6 +1293,7 @@ def main(output: Path | None = None) -> None:
             "vintage": version,
             "published_at": f"{anchor:%Y-%m}-01T00:00:00Z",
             "watermarks": watermarks,
+            "coverage_starts": coverage_starts,
             "files": {
                 name: {
                     k: v for k, v in meta.items() if k in {"rows", "available_through", "sha256"}
