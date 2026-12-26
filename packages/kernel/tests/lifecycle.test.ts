@@ -100,28 +100,30 @@ describe("UnitRegistry", () => {
     assert.equal(base.resolve(localB.id), undefined);
   });
 
-  test("register and certify reject the reserved local_ unit id prefix", () => {
-    const registry = new UnitRegistry();
-    const localDraft = { ...promotedRetentionDraft(), id: "local_reserved" };
-    assert.deepEqual(
-      errorCodes(() => registry.register(localDraft)),
-      ["LIFECYCLE_INVALID"],
-    );
-    const certifiedDefault = certify(localDraft, {
-      version: "1",
-      validation: validation(registry),
-    });
-    assert.ok(
-      !certifiedDefault.ok && certifiedDefault.diagnostics[0]?.code === "LIFECYCLE_INVALID",
-    );
-    const certifiedRenamed = certify(promotedRetentionDraft(), {
-      id: "local_bad_cert",
-      version: "1",
-      validation: validation(registry),
-    });
-    assert.ok(
-      !certifiedRenamed.ok && certifiedRenamed.diagnostics[0]?.code === "LIFECYCLE_INVALID",
-    );
+  test("register and certify reject reserved metric ids", () => {
+    for (const id of ["local", "local_", "local_x", "view_1234abcd"]) {
+      const registry = new UnitRegistry();
+      const localDraft = { ...promotedRetentionDraft(), id };
+      assert.deepEqual(
+        errorCodes(() => registry.register(localDraft)),
+        ["LIFECYCLE_INVALID"],
+      );
+      const certifiedDefault = certify(localDraft, {
+        version: "1",
+        validation: validation(registry),
+      });
+      assert.ok(
+        !certifiedDefault.ok && certifiedDefault.diagnostics[0]?.code === "LIFECYCLE_INVALID",
+      );
+      const certifiedRenamed = certify(promotedRetentionDraft(), {
+        id,
+        version: "1",
+        validation: validation(registry),
+      });
+      assert.ok(
+        !certifiedRenamed.ok && certifiedRenamed.diagnostics[0]?.code === "LIFECYCLE_INVALID",
+      );
+    }
   });
 
   test("separates certified discovery from personal space", () => {

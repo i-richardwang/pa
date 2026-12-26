@@ -876,21 +876,17 @@ test("outermost actions own audit rows across certification, card open, board fr
       clock: "2026-10",
     });
     assert.ok(leaversRun.ok);
-    const v1 = await service.views.saveArtifact(admin, {
+    const v1 = await service.views.saveViewByIntent(admin, {
       run_id: staffRun.payload.run_id,
       title: "在职卡",
       visibility: "private",
-      logic_mode: "follow",
-      vintage_mode: "latest",
-      clock_mode: "relative",
+      intent: "live",
     });
-    const v2 = await service.views.saveArtifact(admin, {
+    const v2 = await service.views.saveViewByIntent(admin, {
       run_id: leaversRun.payload.run_id,
       title: "离职卡",
       visibility: "private",
-      logic_mode: "follow",
-      vintage_mode: "latest",
-      clock_mode: "relative",
+      intent: "live",
     });
     const board = await boards.create(admin, {
       title: "双源看板",

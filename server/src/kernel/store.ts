@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   type AnalysisUnit,
   ATTRIBUTION_ID_PREFIX,
+  diagnostic,
+  KernelError,
   isAttributionId,
   parseUnit,
   TrustBadgeSchema,
@@ -404,6 +406,27 @@ export class KernelStore {
     return run;
   }
   findRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
+    const run = this.retainedRun(principal, cardId);
+    if (run?.governance.internal_attribution)
+      throw new KernelError([
+        diagnostic(
+          "LIFECYCLE_INVALID",
+          "",
+          "归因内部辅助运行不能作为用户卡片使用",
+          "请使用原始查询卡片的 run_id",
+        ),
+      ]);
+    return run;
+  }
+
+  /** Only attribution evidence and re-admission can read internal runs. */
+  getAttributionRun(principal: Principal, runId: string): KernelRunRecord {
+    const run = this.retainedRun(principal, runId);
+    if (!run) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    return run;
+  }
+
+  private retainedRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
     if (isAttributionId(cardId))
       throw kernelErrors.validation("该句柄是归因结果而非卡片，请改用它的 base_run_id");
     const now = this.now().toISOString();

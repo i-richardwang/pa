@@ -7,7 +7,7 @@ import {
   type ClockSpec,
   type ComposedView,
   executeUnit,
-  isLocalUnitId,
+  isReservedMetricId,
   KernelError,
   narrowViewOrg,
   normalizePresentation,
@@ -33,6 +33,7 @@ import type { ViewFollows, ViewOpening } from "../protocol/agent.ts";
 import {
   type ArtifactPinModes,
   type ArtifactView,
+  canFollowLogic,
   classifyPinIntent,
   isArtifactFullyLocked,
   type LogicPin,
@@ -57,7 +58,14 @@ import type { KernelArtifactRecord } from "./records.ts";
 import { localUnitsOf, type RequestContext, type RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
-import { executionDigest, metricPins, prepareView, viewDrift, visibleView } from "./views.ts";
+import {
+  artifactSpec,
+  executionDigest,
+  metricPins,
+  prepareView,
+  viewDrift,
+  visibleView,
+} from "./views.ts";
 import {
   commitWrite,
   type Guard,
@@ -95,16 +103,15 @@ function savedClockPin(
 /** Replays and edits both read the saved intention on the publication admitted for this run. */
 function composeArtifact(
   ctx: RequestContext,
-  artifact: Pick<KernelArtifactRecord, "view_spec" | "logic_pin" | "clock_pin">,
+  artifact: ViewDraft,
   latest = artifact.logic_pin.mode === "follow",
 ) {
   const { registry, pkg } = ctx;
   const pin = savedClockPin(artifact);
   const composed = prepareView(
     ctx,
-    artifact.view_spec,
+    artifactSpec(ctx, artifact, latest),
     pin.mode === "fixed" ? pin.spec : { kind: "latest" },
-    { latest },
   );
   if (
     !latest &&
@@ -476,7 +483,7 @@ export class ViewService {
         const prefix = unit.id.slice(0, 40);
         const id = this.units.newPersonalId(
           ctx.units,
-          isLocalUnitId(prefix) || prefix === "local" ? undefined : prefix,
+          isReservedMetricId(prefix) ? undefined : prefix,
         );
         this.units.registerUnit(
           principal.userId,
@@ -654,16 +661,7 @@ export class ViewService {
       });
     };
     const runCtx = buildReplayContext();
-    const { presentation: _, ...pureView } = draft.view_spec;
-    const targetView: ViewSpec = latestLogic
-      ? pureView
-      : {
-          ...pureView,
-          metrics: pureView.metrics.map((ref, i) => ({
-            ...ref,
-            version: draft.logic_pin.metrics[i]?.version ?? ref.version,
-          })),
-        };
+    const { presentation: _, ...targetView } = draft.view_spec;
     let composed: ComposedView;
     try {
       composed = composeArtifact(runCtx, { ...draft, view_spec: targetView }, latestLogic);
@@ -803,6 +801,10 @@ export class ViewService {
     const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
     envelope.signal?.throwIfAborted();
     this.validateAddedOrgScope(principal, card);
+    if (input.logic_mode === "follow" && !canFollowLogic(card.payload.trust_badge))
+      throw kernelErrors.validation(
+        "只有全部使用官方指标的视图才能跟随口径升级，请将 logic_mode 设为 pinned",
+      );
     const relative =
       input.clock_mode === "relative"
         ? (relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const })

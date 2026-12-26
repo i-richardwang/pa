@@ -43,13 +43,25 @@ const draft: CheckDraft = {
 const read = (patch: Partial<CheckDraft>) => readCheck({ ...draft, ...patch }, frame);
 
 test("业务标识只接受可以长期使用的名字；建议沿用指标自己的名字，系统编号则改用原指标或主要数值", () => {
-  for (const id of ["view_1234abcd", "local_1234abcd", "Headcount", "1_headcount", "在职人数", ""])
+  for (const id of [
+    "local",
+    "local_",
+    "local_x",
+    "view_1234abcd",
+    "local_1234abcd",
+    "Headcount",
+    "1_headcount",
+    "在职人数",
+    "",
+  ])
     expect(isUnitId(id)).toBe(false);
   const metric = (primary_measure?: string, parent?: string) =>
     ({
       recipe: { primary_measure },
       ...(parent && { derived_from: { id: parent, version: "1", title: parent } }),
     }) as unknown as MetricInspection;
+  for (const id of ["local", "local_", "local_x", "view_1234abcd"])
+    expect(isUnitId(suggestUnitId(id, metric("local_count")))).toBe(true);
   expect(suggestUnitId("sales_headcount", metric())).toBe("sales_headcount_official");
   expect(suggestUnitId("local_26c8a81e", metric("headcount", "active_headcount"))).toBe(
     "active_headcount_custom",

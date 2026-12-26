@@ -93,15 +93,11 @@ export function targetSearch(target: StudioTarget, session: string | undefined):
   return { ...(session && { session }), [target.kind]: addressed(target) };
 }
 
-/**
- * The card's organization narrowing, when every entry it names is in the caller's own directory.
- * A shared card scoped outside the caller's directory can replay, but must not poison a new query
- * launched from it.
- */
-export function inheritableOrgScope(
-  scope: ViewSpec["org_scope"] | undefined,
+/** Each clause narrows the result. Dropping an entire clause could widen it. */
+function visibleOrgScope(
+  scope: ViewSpec["org_scope"],
   directory: KernelOrgDirectoryView | undefined,
-): ViewSpec["org_scope"] | null {
+) {
   if (!scope?.length || !directory) return null;
   const orgs = new Set(directory.organizations);
   const depts = new Set(
@@ -109,12 +105,33 @@ export function inheritableOrgScope(
       .filter((d) => !(d.represents_org && orgs.has(d.represents_org)))
       .map((d) => d.department_id),
   );
-  const known = scope.every(
-    (clause) =>
-      (clause.organizations ?? []).every((o) => orgs.has(o)) &&
-      (clause.department_ids ?? []).every((id) => depts.has(id)),
-  );
-  return known ? scope : null;
+  let clipped = false;
+  const visible = [];
+  for (const clause of scope) {
+    const organizations = clause.organizations?.filter((o) => orgs.has(o));
+    const department_ids = clause.department_ids?.filter((id) => depts.has(id));
+    if (!organizations?.length && !department_ids?.length) return null;
+    if (
+      organizations?.length !== clause.organizations?.length ||
+      department_ids?.length !== clause.department_ids?.length
+    )
+      clipped = true;
+    visible.push({
+      kind: clause.kind,
+      ...(organizations?.length && { organizations }),
+      ...(department_ids?.length && { department_ids }),
+    });
+  }
+  return { scope: clipped ? visible : scope, clipped };
+}
+
+/** Switching catalog entries inherits only a fully visible selection. */
+export function inheritableOrgScope(
+  scope: ViewSpec["org_scope"],
+  directory: KernelOrgDirectoryView | undefined,
+): ViewSpec["org_scope"] | null {
+  const visible = visibleOrgScope(scope, directory);
+  return visible && !visible.clipped ? visible.scope : null;
 }
 
 /** The request that opens a target's card under the organization scope of the card it is opened from. */
@@ -151,7 +168,11 @@ export function savedMetricLaunch(
   directory: KernelOrgDirectoryView | undefined,
 ): CardLaunch {
   const { params, as, measures } = view.metrics[0]!;
-  const org_scope = inheritableOrgScope(view.org_scope, directory);
+  const org_scope = visibleOrgScope(view.org_scope, directory)?.scope;
+  if (view.org_scope?.length && !org_scope)
+    throw new Error(
+      "原组织范围包含当前不可见的组织或部门，无法自动打开。请返回原卡片重新选择组织范围。",
+    );
   return {
     kind: "query",
     input: {

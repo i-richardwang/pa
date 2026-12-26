@@ -1,11 +1,9 @@
 import { randomBytes } from "node:crypto";
 import {
   type AnalysisUnit,
-  compareUnitVersions,
   isLocalMetricRef,
-  isLocalUnitId,
+  isReservedMetricId,
   KernelError,
-  LOCAL_UNIT_ID_PREFIX,
   UnitRegistry,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
@@ -139,78 +137,34 @@ export class UnitRepository {
     const byExact = this.db.prepare(
       "SELECT unit_json FROM kernel_unit WHERE id = ? AND version = ? AND owner_id = ? AND space = 'personal' LIMIT 1",
     );
-    const byId = this.db.prepare(
-      "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space = 'personal' ORDER BY created_at, rowid",
-    );
-    const pending: { unit_id: string; version?: string }[] = [];
-    for (const [i, m] of artifact.view_spec.metrics.entries()) {
-      if (isLocalMetricRef(m)) continue;
-      const pinned =
-        artifact.logic_pin.metrics[i]?.unit_id === m.unit_id
-          ? artifact.logic_pin.metrics[i]!.version
-          : artifact.logic_pin.metrics.find((p) => p.unit_id === m.unit_id)?.version;
-      if (artifact.logic_pin.mode === "pinned" || m.version !== undefined) {
-        const version = m.version ?? pinned;
-        if (version !== undefined) pending.push({ unit_id: m.unit_id, version });
-      } else {
-        pending.push({ unit_id: m.unit_id });
-      }
+    const pending: { unit_id: string; version: string }[] = [];
+    for (const [i, ref] of artifact.view_spec.metrics.entries()) {
+      const pin = artifact.logic_pin.metrics[i];
+      if (!isLocalMetricRef(ref) && pin?.unit_id === ref.unit_id && pin.status !== "certified")
+        pending.push(pin);
     }
-    for (const unit of localUnits) {
+    const enqueueCalls = (unit: AnalysisUnit) => {
       for (const node of unit.nodes) {
-        if (node.op === "call")
-          pending.push({
-            unit_id: node.unit_id,
-            ...(node.version !== undefined && { version: node.version }),
-          });
+        if (node.op === "call" && node.version)
+          pending.push({ unit_id: node.unit_id, version: node.version });
       }
-    }
+    };
+    for (const unit of localUnits) enqueueCalls(unit);
     const visited = new Set<string>();
-    const loaded = new Set<string>();
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-      const visitKey = `${next.unit_id}@${next.version ?? "*"}`;
-      if (visited.has(visitKey)) continue;
-      visited.add(visitKey);
-      if (base.resolve(next.unit_id, next.version)) continue;
-      let target: AnalysisUnit | undefined;
-      if (next.version !== undefined) {
-        const row = byExact.get(next.unit_id, next.version, artifact.owner_id) as
-          | Row
-          | undefined
-          | null;
-        if (row) {
-          try {
-            target = JSON.parse(String(row.unit_json)) as AnalysisUnit;
-          } catch {
-            target = undefined;
-          }
-        }
-      } else {
-        const candidates: AnalysisUnit[] = [];
-        for (const row of byId.all(next.unit_id, artifact.owner_id) as Row[]) {
-          try {
-            candidates.push(JSON.parse(String(row.unit_json)) as AnalysisUnit);
-          } catch {
-            // Skip malformed rows while locating the latest valid personal version.
-          }
-        }
-        target = candidates.sort(compareUnitVersions).at(-1);
-      }
-      if (!target) continue;
-      const loadedKey = `${target.id}@${target.version}`;
-      if (loaded.has(loadedKey) || registry.resolve(target.id, target.version)) continue;
+      const { unit_id, version } = next;
+      const key = `${unit_id}@${version}`;
+      if (visited.has(key) || registry.resolve(unit_id, version)) continue;
+      visited.add(key);
+      const row = byExact.get(unit_id, version, artifact.owner_id) as Row | undefined | null;
+      if (!row) continue;
       try {
-        const unit = registry.register(target);
-        loaded.add(loadedKey);
-        for (const node of unit.nodes) {
-          if (node.op === "call")
-            pending.push({
-              unit_id: node.unit_id,
-              ...(node.version !== undefined && { version: node.version }),
-            });
-        }
+        const target = JSON.parse(String(row.unit_json)) as AnalysisUnit;
+        if (target?.id !== unit_id || target.version !== version || target.space !== "personal")
+          continue;
+        enqueueCalls(registry.register(target));
       } catch (error) {
-        if (!(error instanceof KernelError)) throw error;
+        if (!(error instanceof KernelError || error instanceof SyntaxError)) throw error;
       }
     }
     return localUnits.length ? registry.overlay(localUnits) : registry;
@@ -238,10 +192,8 @@ export class UnitRepository {
 
   /** An id no unit has, for a new personal metric; it starts with `hint` when there is one. */
   newPersonalId(baseUnits: readonly AnalysisUnit[], hint?: string): string {
-    if (hint !== undefined && (isLocalUnitId(hint) || isLocalUnitId(`${hint}_`))) {
-      throw kernelErrors.validation(
-        `${LOCAL_UNIT_ID_PREFIX} 前缀为系统保留的临时局部指标标识，请使用业务指标标识`,
-      );
+    if (hint !== undefined && isReservedMetricId(hint)) {
+      throw kernelErrors.validation("系统保留标识，请使用业务指标标识");
     }
     const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
     let id: string;
@@ -249,7 +201,7 @@ export class UnitRepository {
       id = hint
         ? `${hint}_${randomBytes(3).toString("hex")}`
         : `m_${randomBytes(4).toString("hex")}`;
-    } while (isLocalUnitId(id) || baseUnits.some((u) => u.id === id) || exists(used.get(id)));
+    } while (isReservedMetricId(id) || baseUnits.some((u) => u.id === id) || exists(used.get(id)));
     return id;
   }
 
@@ -334,12 +286,10 @@ export class UnitRepository {
     );
   }
 
-  /** Refuses reserved prefixes, an id that belongs to another space, and a version already on record. */
+  /** Refuses reserved ids, an id that belongs to another space, and a version already on record. */
   requireFree(unit: AnalysisUnit, baseUnits: readonly AnalysisUnit[]): void {
-    if (isLocalUnitId(unit.id))
-      throw kernelErrors.validation(
-        `单元 ID「${unit.id}」使用了系统保留前缀「${LOCAL_UNIT_ID_PREFIX}」，请使用业务指标标识`,
-      );
+    if (isReservedMetricId(unit.id))
+      throw kernelErrors.validation(`单元 ID「${unit.id}」为系统保留标识，请使用业务指标标识`);
     const spaces = new Set([
       ...baseUnits.filter((u) => u.id === unit.id).map((u) => u.space),
       ...(
@@ -366,10 +316,6 @@ export class UnitRepository {
     unit: AnalysisUnit,
     baseUnits: readonly AnalysisUnit[],
   ): void {
-    if (isLocalUnitId(unit.id))
-      throw kernelErrors.validation(
-        `单元 ID「${unit.id}」使用了系统保留前缀「${LOCAL_UNIT_ID_PREFIX}」，不能持久化`,
-      );
     this.requireFree(unit, baseUnits);
     this.db
       .prepare(

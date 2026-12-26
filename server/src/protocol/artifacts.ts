@@ -155,6 +155,8 @@ export function relativeClockOf({ meta }: Pick<CrystalBoxPayload, "meta">): Rela
   return { kind: "trailing", count: Math.min(span, 60), unit: "month" };
 }
 
+export const canFollowLogic = (trustBadge: TrustBadge) => trustBadge === "certified";
+
 export function pinsForIntent(
   intent: Exclude<SaveIntent, "custom">,
   trustBadge: TrustBadge,
@@ -163,7 +165,7 @@ export function pinsForIntent(
   return intent === "snapshot"
     ? snapshotPins
     : ({
-        logic_mode: trustBadge === "certified" ? "follow" : "pinned",
+        logic_mode: canFollowLogic(trustBadge) ? "follow" : "pinned",
         vintage_mode: "latest",
         clock_mode: "relative",
         relative_clock: relative,

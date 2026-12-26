@@ -20,6 +20,7 @@ import {
 import {
   type ArtifactDrift,
   type ArtifactDriftReport,
+  canFollowLogic,
   type MetricPin,
   pinnedLogic,
 } from "../protocol/artifacts.ts";
@@ -27,6 +28,7 @@ import type { OfficialViewSummary } from "../protocol/workspace.ts";
 import type { MetricReader } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
+import type { RequestContext } from "./request_context.ts";
 import { FIRST_VERSION } from "./unit_repository.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
 
@@ -116,15 +118,42 @@ function resolveMetric(
   return metric;
 }
 
+/** Resolve top-level upgrades outside the registry that also holds private dependencies. */
+export function artifactSpec(
+  { ownRegistry }: RequestContext,
+  {
+    view_spec,
+    visibility,
+    logic_pin,
+  }: Pick<KernelArtifactRecord, "view_spec" | "visibility" | "logic_pin">,
+  latest: boolean,
+): ViewSpec {
+  return {
+    ...view_spec,
+    metrics: view_spec.metrics.map((ref, i) => {
+      const pin = logic_pin.metrics[i];
+      if (!pin || pin.unit_id !== ref.unit_id)
+        throw new KernelError([
+          diagnostic("REFERENCE_UNKNOWN", "", "视图的指标与版本锁定记录不一致", "请重新保存视图"),
+        ]);
+      // Only a private view can compare the owner's personal revisions on explicit request.
+      const mayUpgrade =
+        canFollowLogic(pin.status) || (visibility === "private" && logic_pin.mode === "pinned");
+      const candidate =
+        latest && mayUpgrade && !isLocalMetricRef(ref)
+          ? ownRegistry.resolve(ref.unit_id)
+          : undefined;
+      return { ...ref, version: candidate?.version ?? pin.version };
+    }),
+  };
+}
+
 // Bind versions before execution, including filtered views whose graph contains no remaining calls.
 export function prepareView(
   ctx: ViewContext,
   view: ViewSpec,
   clock: ClockSpec,
-  {
-    latest,
-    inherit,
-  }: { latest?: boolean; inherit?: Parameters<typeof composeView>[0]["inherit"] } = {},
+  { inherit }: { inherit?: Parameters<typeof composeView>[0]["inherit"] } = {},
 ): ComposedView {
   const {
     registry,
@@ -144,13 +173,7 @@ export function prepareView(
         ),
       ]);
     }
-    const unit = resolveMetric(
-      registry,
-      ref.unit_id,
-      latest ? undefined : ref.version,
-      ctx.quarantined,
-      isLocal,
-    );
+    const unit = resolveMetric(registry, ref.unit_id, ref.version, ctx.quarantined, isLocal);
     return {
       ...ref,
       version: unit.version,
@@ -205,7 +228,7 @@ export function metricPins(registry: UnitRegistry, view: ViewSpec): MetricPin[] 
 }
 
 export function viewDrift(
-  ctx: ViewContext,
+  ctx: RequestContext,
   artifact: KernelArtifactRecord,
   clockPin: ClockBinding,
 ): ArtifactDriftReport {
@@ -213,9 +236,9 @@ export function viewDrift(
     registry,
     pkg: { manifest, catalog },
   } = ctx;
-  const view = artifact.view_spec;
+  const view = artifactSpec(ctx, artifact, false);
   const clock = clockPin.mode === "fixed" ? clockPin.spec : { kind: "latest" as const };
-  const latest = prepareView(ctx, view, clock, { latest: true });
+  const latest = prepareView(ctx, artifactSpec(ctx, artifact, true), clock);
   const following = artifact.logic_pin.mode === "follow";
   const sameVersions = view.metrics.every(
     (m, i) => m.version === latest.view_spec.metrics[i]?.version,

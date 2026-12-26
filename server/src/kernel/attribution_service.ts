@@ -411,7 +411,10 @@ class Attributor {
     this.members.push({ dimension, run_id: card.run_id });
     for (const source of audit?.accessed_sources ?? []) this.accessedSources.add(source);
     this.suppressed += card.meta.suppressed_cell_count;
-    return { card, evidence: evidenceOf(this.store.getRun(this.principal, card.run_id)) };
+    return {
+      card,
+      evidence: evidenceOf(this.store.getAttributionRun(this.principal, card.run_id)),
+    };
   }
 
   /** The whole a side's dimensions are parts of. */

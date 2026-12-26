@@ -1,6 +1,6 @@
 import type { ClockBinding, ClockSpec } from "../protocol/clock.ts";
 import { diagnostic, KernelError, type KernelDiagnostic } from "../protocol/types.ts";
-import { isLocalUnitId, LOCAL_UNIT_ID_PREFIX } from "../protocol/view_spec.ts";
+import { isReservedMetricId } from "../protocol/view_spec.ts";
 import type { Publication } from "./catalog.ts";
 import { parseUnit, type AnalysisUnit, type GraphNode, type UnitResolver } from "./ir.ts";
 import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
@@ -44,11 +44,8 @@ export class UnitRegistry implements UnitResolver {
   }
   register(input: AnalysisUnit): AnalysisUnit {
     const unit = parseUnit(input);
-    if (isLocalUnitId(unit.id))
-      throw lifecycleError(
-        `单元 ID「${unit.id}」使用了系统保留前缀「${LOCAL_UNIT_ID_PREFIX}」`,
-        `请更换非 ${LOCAL_UNIT_ID_PREFIX} 开头的指标 ID`,
-      );
+    if (isReservedMetricId(unit.id))
+      throw lifecycleError(`单元 ID「${unit.id}」为系统保留标识`, "请使用业务指标标识");
     if ((unit.status === "certified") !== (unit.space === "certified"))
       throw lifecycleError(
         `单元「${unit.title}」的状态「${unit.status}」与空间「${unit.space}」不匹配`,
@@ -191,15 +188,15 @@ export function certify(draft: AnalysisUnit, options: CertifyOptions): Lifecycle
     };
   const { validation, version, id, title, domain } = options;
   const targetId = id ?? draft.id;
-  if (isLocalUnitId(targetId))
+  if (isReservedMetricId(targetId))
     return {
       ok: false,
       diagnostics: [
         diagnostic(
           "LIFECYCLE_INVALID",
           "",
-          `正式指标 ID「${targetId}」不能使用系统保留前缀「${LOCAL_UNIT_ID_PREFIX}」`,
-          `请指定非 ${LOCAL_UNIT_ID_PREFIX} 开头的正式指标 ID`,
+          `正式指标 ID「${targetId}」为系统保留标识`,
+          "请使用业务指标标识",
         ),
       ],
     };

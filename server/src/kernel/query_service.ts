@@ -1474,8 +1474,8 @@ export class QueryExecutionService {
   }
 
   /**
-   * Applies an edit to a card's view and runs the result. An edit that leaves `compare_to` out
-   * keeps the card compared the way it was; `null` drops the comparison.
+   * Always recomputes. Omitted `compare_to` replays yoy, mom, baseline and replayable peer slices.
+   * One-off run and latest comparisons do not carry over. Explicit null clears any comparison.
    */
   async rerunCard(
     principal: Principal,

@@ -735,6 +735,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     await saveMetricDialog.getByLabel("名称", { exact: true }).inputValue(),
     derivedCardTitle,
   );
+  const personalTitle = "上海地区在职人数";
+  await saveMetricDialog.getByLabel("名称", { exact: true }).fill(personalTitle);
   await button(saveMetricDialog, "存为个人指标").click();
   await saveMetricDialog.waitFor({ state: "hidden" });
   await page.waitForURL(
@@ -748,16 +750,18 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     [...new URL(personalUrl).searchParams.keys()].filter((key) => key !== "session"),
     ["run"],
   );
+  await readyCard(stage).getByRole("heading", { name: personalTitle, exact: true }).waitFor();
   await page.goBack();
   await page.waitForURL(sourceUrl);
-  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await readyCard(stage).getByRole("heading", { name: derivedCardTitle, exact: true }).waitFor();
   assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
   await page.goForward();
   await page.waitForURL(personalUrl);
+  await readyCard(stage).getByRole("heading", { name: personalTitle, exact: true }).waitFor();
   await controlPill(stage, /^分组\s*事业部/).waitFor();
   await page.reload();
   await controlPill(stage, /^排序.*前 5 项$/).waitFor();
-  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await readyCard(stage).getByRole("heading", { name: personalTitle }).waitFor();
   await trustedCard(stage, "derived").waitFor();
   assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), false);
   assert.equal(await offersCardAction(page, readyCard(stage), "发布为官方指标"), true);
@@ -774,8 +778,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("发布为官方指标"),
     "Asking the assistant to draft must close the dialog and prefill the composer",
   );
-  await chat.locator("[data-context-chip]").filter({ hasText: derivedCardTitle }).waitFor();
-  await openUsedCard(page, new RegExp(derivedCardTitle));
+  await chat.locator("[data-context-chip]").filter({ hasText: personalTitle }).waitFor();
+  await openUsedCard(page, new RegExp(personalTitle));
 
   await cardAction(page, readyCard(stage), "发布为官方指标");
   const certifyDialog = page.getByRole("dialog", { name: "发布为官方指标" });
@@ -852,13 +856,13 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     1,
     "Only the explicitly extracted personal metric should appear in My Metrics",
   );
-  await rowAction(page, assetRow(page, derivedCardTitle), "发布为官方指标");
+  await rowAction(page, assetRow(page, personalTitle), "发布为官方指标");
   const fromList = page.getByRole("dialog", { name: "发布为官方指标" });
   await fromList.locator('[data-evidence="snapshot"]').waitFor();
   assert.equal(await fromList.locator('[data-evidence="snapshot"]').innerText(), told);
   await button(fromList, "取消").click();
 
-  await rowAction(page, assetRow(page, derivedCardTitle), "查看数据");
+  await rowAction(page, assetRow(page, personalTitle), "查看数据");
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("unit"));
   const personalUnitId = new URL(page.url()).searchParams.get("unit");
   assert.ok(

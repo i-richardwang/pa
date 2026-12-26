@@ -114,8 +114,23 @@ test("切片对照连同它的切片一起沿用；历史运行与版本对比�
       }),
     );
     assert.equal(compared(against).kind, "run");
-    const next = ok(await service.queries.rerunCard(admin, { run_id: against.run_id, limit: 1 }));
-    assert.equal(next.comparison, undefined);
+    const saved = await service.views.saveArtifact(admin, { run_id: first.run_id });
+    const latest = ok(
+      await service.queries.runAlgebraicQuery(admin, { from: saved.id, compare_to: "latest" }),
+    );
+    assert.equal(compared(latest).kind, "latest");
+    for (const original of [against, latest]) {
+      const from = original.run_id;
+      for (const edits of [{}, { presentation: { default_view: "table" } }]) {
+        const opened = ok(await service.queries.runAlgebraicQuery(admin, { from, ...edits }));
+        assert.deepEqual(opened.rows, original.rows);
+        assert.deepEqual(opened.comparison, original.comparison);
+      }
+      const edited = ok(await service.queries.runAlgebraicQuery(admin, { from, limit: 1 }));
+      const next = ok(await service.queries.rerunCard(admin, { run_id: from, limit: 1 }));
+      assert.equal(edited.comparison, undefined);
+      assert.equal(next.comparison, undefined);
+    }
   }));
 
 test("卡片候选值按卡片自己的组织范围与来源读取，敏感列、实名列与匿名源的非安全切片一律为空", () =>

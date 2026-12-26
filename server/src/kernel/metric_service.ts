@@ -293,10 +293,7 @@ export class MetricService {
         let sourceCtx: RequestContext | undefined;
         const sourceGuards: Guard[] = [
           { planned: publicationTarget, now: () => this.contexts.livePublicationTarget() },
-          {
-            planned: ctx.access.grantSnapshot(),
-            now: () => this.contexts.on(principal, ctx.pkg, ctx.pkg).access.grantSnapshot(),
-          },
+          this.contexts.grantGuard(principal, ctx),
         ];
         if (parsed.from_run) {
           const { run_id, measure } = parsed.from_run;
@@ -305,16 +302,6 @@ export class MetricService {
             fallbackToCurrent: false,
             envelope,
           });
-          if (opened.run.governance.internal_attribution) {
-            throw new KernelError([
-              diagnostic(
-                "LIFECYCLE_INVALID",
-                "",
-                "不能提取服务端归因拆解的内部辅助指标",
-                "请从原始查询卡片或已存视图中提取局部指标",
-              ),
-            ]);
-          }
           sourceCtx = opened.ctx;
           extracted = selectLocalUnitForExtraction(opened.composed, opened.ctx.localUnits, measure);
           sourceGuards.push({

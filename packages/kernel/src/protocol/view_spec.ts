@@ -58,6 +58,9 @@ export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
 export const LOCAL_UNIT_ID_PREFIX = "local_";
 /** Prefix check for id reservation only; local membership is decided by `isLocalMetricRef`. */
 export const isLocalUnitId = (id: string) => id.startsWith(LOCAL_UNIT_ID_PREFIX);
+export function isReservedMetricId(id: string): boolean {
+  return id === "local" || isLocalUnitId(id) || isSyntheticViewId(id);
+}
 /** A metric's version as readers see it; a run-local metric has none to show. */
 export const versionLabel = ({ local, version }: { local?: boolean; version: string }) =>
   local === true ? "临时版" : `v${version}`;

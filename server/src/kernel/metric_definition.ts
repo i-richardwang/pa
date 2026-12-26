@@ -10,6 +10,7 @@ import {
   DomainSchema,
   IdentSchema,
   isLocalUnitId,
+  isReservedMetricId,
   KernelError,
   LOCAL_UNIT_ID_PREFIX,
   logicDigest,
@@ -53,8 +54,8 @@ const { output, params, based_on, primary_measure } = inlineMetricInput.shape;
 export const defineInput = z
   .strictObject({
     metric_id: IdentSchema.refine(
-      (id) => !isLocalUnitId(id) && id !== "local",
-      `${LOCAL_UNIT_ID_PREFIX} 前缀及 local 为系统保留的临时局部指标标识，请使用业务指标标识`,
+      (id) => !isReservedMetricId(id),
+      "系统保留标识，请使用业务指标标识",
     )
       .optional()
       .describe("已有个人指标 ID 表示修订，否则作为新 ID 前缀"),

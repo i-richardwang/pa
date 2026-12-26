@@ -694,7 +694,12 @@ export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
   options: Pick<
     KernelServiceOptions,
-    "maxResultRows" | "runTtlMs" | "queryTimeoutMs" | "maxConcurrentQueries" | "maxQueuedQueries"
+    | "authDb"
+    | "maxResultRows"
+    | "runTtlMs"
+    | "queryTimeoutMs"
+    | "maxConcurrentQueries"
+    | "maxQueuedQueries"
   > = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));

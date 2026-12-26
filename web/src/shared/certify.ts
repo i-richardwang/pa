@@ -4,9 +4,8 @@ import {
   type CrystalDimensionOption,
   dotted,
   formatExactValue,
-  isLocalUnitId,
+  isReservedMetricId,
   isPercent,
-  isSyntheticViewId,
   type MeasureDef,
   type ParamDef,
   type Scalar,
@@ -257,14 +256,14 @@ const UNIT_ID = /^[a-z][a-z0-9_]*$/;
 /** What a personal metric is called when nobody named it. */
 const GENERATED_ID = /^m_[0-9a-f]{8}$/;
 
-export const isUnitId = (id: string): boolean =>
-  UNIT_ID.test(id) && !isSyntheticViewId(id) && !isLocalUnitId(id);
+export const isUnitId = (id: string): boolean => UNIT_ID.test(id) && !isReservedMetricId(id);
 
 /** An official identifier for a metric: its own name, or what it is about when it has none. */
 export function suggestUnitId(
   id: string,
   { derived_from, recipe }: Pick<MetricInspection, "derived_from" | "recipe">,
 ): string {
-  if (!GENERATED_ID.test(id) && !isLocalUnitId(id)) return `${id}_official`;
-  return `${derived_from?.id ?? recipe.primary_measure ?? "metric"}_custom`;
+  if (!GENERATED_ID.test(id) && isUnitId(id)) return `${id}_official`;
+  const suggestion = `${derived_from?.id ?? recipe.primary_measure ?? "metric"}_custom`;
+  return isUnitId(suggestion) ? suggestion : "metric_custom";
 }

@@ -1522,10 +1522,25 @@ test("StrictMode 下提取带必填实参的局部指标，定义失败可重试
   expect(view.getByRole("menuitem", { name: "发布为官方指标" })).toBeTruthy();
 });
 
+test("提取后若组织子句完全不可见，保留原卡片并提示重新选择，不发起全量查询", async () => {
+  const { localCard } = localMetricCards();
+  localCard.view_spec.space = "shared";
+  harness.server.answers.getOrgDirectoryFn = () => ({ organizations: ["Org B"], departments: [] });
+  const page = await openStudio({ run: "run_local" }, false, true);
+  const dialog = await openMetricForm(page);
+  await page.press("存为个人指标");
+  expect(dialog.getByRole("alert").textContent).toContain("重新选择组织范围");
+  expect(dialog.getByText(/已存为个人指标/)).toBeTruthy();
+  expect(harness.called("runQueryFn")).toHaveLength(0);
+  expect(harness.called("defineMetricFn")).toHaveLength(1);
+  expect(address).toEqual({ run: "run_local" });
+});
+
 test("提取保留覆盖默认值的实参，剔除目录外组织，首次打开失败只重试查询", async () => {
   const { localCard, savedCard } = localMetricCards(true);
   localCard.view_spec.space = "shared";
   harness.server.answers.getOrgDirectoryFn = () => ({ organizations: ["Org B"], departments: [] });
+  localCard.view_spec.org_scope = [{ kind: "scoped", organizations: ["Org A", "Org B"] }];
   harness.server.answers.runQueryFn = () => {
     throw new AppClientError({ code: "KERNEL_DIAGNOSTICS", message: "查询失败，请重试" });
   };
@@ -1542,7 +1557,7 @@ test("提取保留覆盖默认值的实参，剔除目录外组织，首次打�
   expect(harness.called("runQueryFn")).toHaveLength(2);
   for (const query of harness.called("runQueryFn")) {
     expect(query).toMatchObject({ metrics: [{ unit_id: "m_1234abcd", params: { level: "P5" } }] });
-    expect(query).not.toHaveProperty("org_scope");
+    expect(query).toHaveProperty("org_scope", [{ kind: "scoped", organizations: ["Org B"] }]);
   }
   expect(address).toEqual({ run: "run_saved_personal" });
 });
@@ -1559,7 +1574,7 @@ test("StrictMode 下关闭并重开同一卡片重置表单，旧定义与切页
   await page.type(first.getByLabelText("说明（可选）"), "旧说明");
   await page.press("存为个人指标");
   expect(harness.called("defineMetricFn")).toHaveLength(1);
-  await page.press("取消");
+  await page.press("关闭");
   const fresh = await openMetricForm(page);
   await harness.rtl.act(async () => write.resolve(saved));
   expect(harness.called("runQueryFn")).toHaveLength(0);

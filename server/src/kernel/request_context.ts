@@ -143,6 +143,10 @@ export class RequestContexts {
     return this.on(principal, pkg, pkg);
   }
 
+  grantGuard(principal: Principal, ctx: RequestContext) {
+    return this.publications.grantGuard(principal, ctx.pkg, ctx.access);
+  }
+
   /** The immutable directory `current` points to right now, for synchronous transaction guards. */
   livePublicationTarget(): string | null {
     return this.publications.liveTarget();

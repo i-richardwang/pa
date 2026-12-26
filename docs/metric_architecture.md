@@ -17,7 +17,7 @@
 | 对象 | 定义 | 生命周期 |
 | --- | --- | --- |
 | 指标 Metric | 一个有类型的计算图，具备参数、输出度量和主度量 | 局部指标随运行、已存视图与看板存在；经 `define_metric`（含 `from_run` / `from_view` 显式提取）或控制台「存为个人指标」登记为个人指标，可派生和归档；管理员可将其发布为不可变的官方版本 |
-| 视图 View | 指标引用及其参数、观察时钟、分组、过滤、组织范围、排序与条数 | 官方视图由语义包声明。已存视图可选择随数据更新或固定不变 |
+| 视图 View | 指标引用及其参数、观察时钟、分组、过滤、组织范围、排序与条数 | 官方视图由语义包声明。已存视图可选择随数据更新或固定不变。仅全部使用官方指标时可保存为 `logic_mode: "follow"`。共享视图指定 `latest` 也只升级直接引用的官方指标。作者可在自己的私有快照中显式对比个人指标的新版本 |
 | 看板 Board | 带位置和尺寸的视图引用及 Markdown | 经营看板可另存为定稿汇报。定稿要求三个版本策略全部锁定 |
 
 计算是读，命名是写。`query.metrics` 以一等数组统一承载已登记指标引用（`unit_id`）、完整 Hybrid DAG（`{ inline, as?, params?, measures? }`，定义与本次调用实参分离）与单源聚合简写（`{ aggregate, as?, measures? }`），支持自由混查。每个 `inline` 或 `aggregate` 编译为局部指标，其标识 `local_XXXXXXXX` 由归一化后的内容哈希导出，并在视图引用中以 `local: true` 标记，不写入 `kernel_unit`。保存视图或加入看板直接随视图保留所用局部指标（`local_units`），不自动登记为个人指标。需要复用、修订或发布为官方指标时，通过 `define_metric`（支持 `steps`、`aggregate`、`from_run` 或 `from_view`）或控制台「存为个人指标」显式登记为个人指标；只有已登记的个人指标可以发布为官方指标。
@@ -81,6 +81,8 @@
 再次打开归因时先校验它解释的卡片，不通过即拒绝，再逐个校验维度，不再有权查看的维度略去并只计数。AI 对话更严格：任一维度不再有权查看，引用它的整段对话随之锁定。
 
 ## 执行边界
+
+只读重开 `query({ from: run_id })`（含仅修改呈现）保留原结果和对照。计算编辑和 `rerun_card` 重算时，省略 `compare_to` 只继承可重放的同比（`yoy`）、环比（`mom`）、基线（`baseline`）和切片对照（`peer`）。一次性 `run` 和 `latest` 对照不自动继承。传 `compare_to: null` 显式清除对照。
 
 [KernelService](../server/src/kernel/service.ts) 只做装配，调用方直接使用它公开的域服务：`publications`、`catalog`、`metrics`、`cards`、`queries`、`attributions`、`views`、`drilldown` 与 `audit`。看板服务处理布局、视口、定稿与漂移升级。
 

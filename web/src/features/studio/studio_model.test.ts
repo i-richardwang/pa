@@ -140,14 +140,28 @@ describe("studio_model", () => {
         clock,
         sort,
         limit: 5,
-        org_scope: [{ kind: "scoped", organizations: ["Org A", "Org B"] }],
+        org_scope: [
+          { kind: "scoped", organizations: ["Org A", "Org B"] },
+          { kind: "scoped", department_ids: ["D1"] },
+        ],
       },
     };
     expect(
       savedMetricLaunch(
         source,
         { metric_id: "m_new", version: "2" },
-        { organizations: ["Org A"], departments: [] },
+        {
+          organizations: ["Org A", "Org C"],
+          departments: [
+            {
+              department_id: "D1",
+              department_name: "研发",
+              department_id_path: "/D1/",
+              organization: "Org A",
+              parent_id: null,
+            },
+          ],
+        },
       ),
     ).toEqual({
       kind: "query",
@@ -157,8 +171,16 @@ describe("studio_model", () => {
         clock,
         sort,
         limit: 5,
+        org_scope: [
+          { kind: "scoped", organizations: ["Org A"] },
+          { kind: "scoped", department_ids: ["D1"] },
+        ],
       },
     });
+    for (const directory of [undefined, { organizations: ["Org A"], departments: [] }])
+      expect(() =>
+        savedMetricLaunch(source, { metric_id: "m_new", version: "2" }, directory),
+      ).toThrow("重新选择组织范围");
   });
 
   test("inheritableOrgScope 只沿用当前目录可见的合法范围，排除历史遗留的 represents_org 部门与归档部门", () => {

@@ -15,7 +15,9 @@ import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnitRepository } from "../src/kernel/unit_repository.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import { type AuditRequest, TILE_ROWS } from "../src/protocol/index.ts";
-import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import { store } from "../src/kernel/write_plan.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import { UnitOfWork } from "../src/storage/unit_of_work.ts";
 import {
   CATALOG,
@@ -1152,10 +1154,15 @@ test("P1-1: historical from_run and pinned from_view refuse silent logic_digest 
       assert.equal(fromViewDrifted.diagnostics[0]?.code, "LIFECYCLE_INVALID");
   }));
 
-test("P1-4: metric_id 'local', 'local_' and 'local_x' are blocked at schema, id generation and persistence boundaries", () =>
+test("reserved metric ids are refused by definition, certification, generation and persistence", () =>
   withKernel(async ({ service, db }) => {
     const before = units(db);
-    for (const bad of ["local", "local_", "local_x"]) {
+    const repo = new UnitRepository(db, () => new Date(), new UnitOfWork(db));
+    const baseUnits = (await service.publications.snapshot()).units;
+    for (const bad of ["local", "local_", "local_x", "view_1234abcd"]) {
+      assert.throws(() => repo.newPersonalId(baseUnits, bad), /保留/);
+      const compiled = compileHybridUnit({ ...standalone, id: bad, version: "1" });
+      assert.throws(() => repo.registerUnit(admin.userId, compiled, baseUnits), /保留/);
       await assert.rejects(
         service.metrics.defineMetric(admin, { ...standalone, metric_id: bad }),
         /业务指标标识|保留/,
@@ -1170,12 +1177,6 @@ test("P1-4: metric_id 'local', 'local_' and 'local_x' are blocked at schema, id 
         /业务指标标识/,
       );
     }
-    const repo = new UnitRepository(db, () => new Date(), new UnitOfWork(db));
-    const baseUnits = (await service.publications.snapshot()).units;
-    assert.throws(() => repo.newPersonalId(baseUnits, "local"), /保留/);
-    assert.throws(() => repo.newPersonalId(baseUnits, "local_abc"), /保留/);
-    const compiled = compileHybridUnit({ ...standalone, id: "local_deadbeef", version: "1" });
-    assert.throws(() => repo.registerUnit(admin.userId, compiled, baseUnits), /保留/);
     assert.deepEqual(units(db), before);
   }));
 
@@ -1327,6 +1328,26 @@ test("P2-2: user local metrics named attribution_numerator/attribution_denominat
           .internal_attribution === true,
     );
     assert.ok(companion, "expected an internal_attribution companion run");
+    const run_id = String(companion.run_id);
+    assert.deepEqual(
+      (await service.cards.openAttribution(admin, explained.run_id)).dimensions,
+      explained.dimensions,
+    );
+    for (const attempt of [
+      () => service.cards.getCrystalPayload(admin, run_id),
+      () => service.queries.runAlgebraicQuery(admin, { from: run_id }),
+      () => service.queries.runAlgebraicQuery(admin, { from: run_id, clock }),
+      () => service.queries.rerunCard(admin, { run_id, clock }),
+      () => service.views.saveArtifact(admin, { run_id }),
+      () => service.views.saveViewByIntent(admin, { run_id }),
+      () =>
+        manageBoard(service, admin, new KernelBoardService({ kernel: service, db }), {
+          action: "create",
+          title: "内部运行",
+          tiles: [{ run_id }],
+        }),
+    ])
+      await assert.rejects(attempt(), /归因内部辅助运行/);
     const blocked = await service.metrics.defineMetric(admin, {
       title: "试图提取归因内部辅助指标",
       from_run: { run_id: String(companion.run_id) },
@@ -1401,3 +1422,171 @@ test("P2-4: saving an edited shared view copies only foreign private metrics and
     assert.ok(savedMetricIds.includes(readerOwn.metric_id));
     assert.ok(!savedMetricIds.includes(ownerMetric.metric_id));
   }));
+
+test("latest and drift never promote a local call's private A@2 over the displayed A@1", () =>
+  withKernel(async ({ service }) => {
+    const first = await service.metrics.defineMetric(admin, standalone);
+    assert.ok(first.ok);
+    const unit_id = first.metric_id;
+    const second = await service.metrics.defineMetric(admin, {
+      metric_id: unit_id,
+      title: "含内部列的新版",
+      steps: [
+        ...standalone.steps,
+        {
+          op: "derive",
+          id: "extra",
+          from: HEADCOUNT_UNIT.steps[1].id,
+          cols: { unique_hidden: { expr: "headcount * 2", title: "内部列" } },
+        },
+      ],
+    });
+    assert.ok(second.ok, JSON.stringify(second));
+    assert.equal(second.version, "2");
+    const wrapper = {
+      inline: {
+        title: "局部调用",
+        steps: [
+          { id: "inner", op: "call", unit_id, version: "2" },
+          {
+            id: "calc",
+            op: "derive",
+            from: "inner",
+            cols: { wrapped: { expr: "headcount + 1", title: "人数加一" } },
+          },
+          { id: "out", op: "select", from: "calc", cols: ["org_name", "wrapped"] },
+        ],
+      },
+    };
+    const direct = { unit_id, version: "1", measures: "all" };
+    const original = card(
+      await service.queries.runAlgebraicQuery(admin, { metrics: [direct, wrapper], clock }),
+    );
+    const { id: artifact_id } = await service.views.saveArtifact(admin, {
+      run_id: original.run_id,
+      visibility: "shared",
+    });
+    const check = (payload: CrystalBoxPayload) => {
+      assert.equal(payload.view_spec.metrics[0]?.version, "1");
+      assert.deepEqual(
+        payload.columns.map((c) => c.key),
+        ["org_name", "headcount", "wrapped"],
+      );
+      assert.doesNotMatch(JSON.stringify(payload), /unique_hidden/);
+    };
+    for (const principal of [admin, analystA]) {
+      for (const mode of [
+        { pin_mode: "pinned" },
+        { pin_mode: "latest" },
+        { logic_override: "latest" },
+      ])
+        check(card(await service.queries.runArtifactCard(principal, { artifact_id, ...mode })));
+      check(
+        card(
+          await service.queries.runAlgebraicQuery(principal, {
+            from: artifact_id,
+            pin_mode: "latest",
+          }),
+        ),
+      );
+      check(
+        card(
+          await service.queries.runAlgebraicQuery(principal, {
+            from: artifact_id,
+            compare_to: "latest",
+          }),
+        ),
+      );
+      const drift = await service.queries.compareArtifactDrift(principal, artifact_id);
+      check(drift.pinned);
+      check(drift.latest);
+      assert.doesNotMatch(JSON.stringify(drift), /unique_hidden/);
+    }
+    await refusedWith(
+      service.queries.runAlgebraicQuery(analystA, {
+        from: artifact_id,
+        metrics: [{ unit_id, version: "2" }],
+      }),
+      "REFERENCE_UNKNOWN",
+    );
+    for (const metrics of [[direct], [wrapper], [direct, wrapper]]) {
+      const { run_id } = card(await service.queries.runAlgebraicQuery(admin, { metrics, clock }));
+      await assert.rejects(
+        service.views.saveArtifact(admin, { run_id, visibility: "shared", logic_mode: "follow" }),
+        /官方指标/,
+      );
+      await assert.rejects(
+        service.views.saveViewByIntent(admin, { run_id, advanced_pins: { logic_mode: "follow" } }),
+        /官方指标/,
+      );
+      const live = await service.views.saveViewByIntent(admin, { run_id, intent: "live" });
+      assert.equal(live.logic_pin.mode, "pinned");
+    }
+  }));
+
+test("extraction checks persisted bindings, scope, role and bans inside the write transaction", async () => {
+  const authDb = await openSqlite(":memory:");
+  try {
+    await migrateDatabase(authDb, "server/src/storage/auth_migrations");
+    await withKernel(
+      async ({ db, service }) => {
+        const { userId, role, orgScope, packIds } = admin;
+        const bind = () =>
+          db
+            .prepare("INSERT INTO user_access_pack(user_id,pack_id) VALUES(?,?)")
+            .run(userId, packIds[0]!);
+        bind();
+        const { run_id } = card(await askInline(service, standalone));
+        const { id: view_id } = await service.views.saveArtifact(admin, { run_id });
+        const before = units(db);
+        const conflict = async (change: () => unknown) => {
+          const plans = await Promise.all(
+            [{ from_run: { run_id } }, { from_view: { view_id } }].map((source) =>
+              service.metrics.definition(admin, source).plan({}),
+            ),
+          );
+          change();
+          for (const plan of plans)
+            await assert.rejects(
+              store(plan, service.work),
+              (e: unknown) =>
+                e instanceof KernelRequestError && e.status === 409 && e.code === "CONFLICT",
+            );
+          assert.deepEqual(units(db), before);
+        };
+        // A binding can be the only persisted state for an injected principal.
+        await conflict(() =>
+          db.prepare("DELETE FROM user_access_pack WHERE user_id=?").run(userId),
+        );
+        bind();
+        authDb
+          .prepare(
+            "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt,role) VALUES(?,?,?,1,0,0,?)",
+          )
+          .run(userId, admin.name, admin.email, role);
+        db.prepare(
+          "INSERT INTO user_authorization(user_id,role,org_scope_json,revision) VALUES(?,?,?,1)",
+        ).run(userId, role, JSON.stringify(orgScope));
+        await conflict(() =>
+          db.prepare("DELETE FROM user_access_pack WHERE user_id=?").run(userId),
+        );
+        bind();
+        const scope = (value: Principal["orgScope"]) =>
+          db
+            .prepare("UPDATE user_authorization SET org_scope_json=? WHERE user_id=?")
+            .run(JSON.stringify(value), userId);
+        await conflict(() => scope(analystA.orgScope));
+        scope(orgScope);
+        await conflict(() => db.exec("UPDATE user_authorization SET role='user'"));
+        db.exec("UPDATE user_authorization SET role='admin'");
+        await conflict(() => authDb.exec("UPDATE user SET banned=1"));
+        authDb.exec("UPDATE user SET banned=0");
+        const plan = await service.metrics.definition(admin, { from_run: { run_id } }).plan({});
+        assert.ok((await store(plan, service.work)).value.ok);
+      },
+      { authDb },
+    );
+  } finally {
+    authDb.close();
+  }
+});

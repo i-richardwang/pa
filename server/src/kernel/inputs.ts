@@ -6,8 +6,7 @@ import {
   DomainSchema,
   FigurePrecisionSchema,
   IdentSchema,
-  isLocalUnitId,
-  isSyntheticViewId,
+  isReservedMetricId,
   type KernelDiagnostic,
   MAX_ATTRIBUTION_DIMENSIONS,
   MAX_ATTRIBUTION_SLICES,
@@ -166,10 +165,7 @@ const certificationCheckInput = z.strictObject({
 export const certifyInput = z.strictObject({
   metric_id: ident.describe("个人指标"),
   version_to_certify: z.string().optional(),
-  id: ident.refine(
-    (id) => !isSyntheticViewId(id) && !isLocalUnitId(id) && id !== "local",
-    "请使用业务指标标识",
-  ),
+  id: ident.refine((id) => !isReservedMetricId(id), "请使用业务指标标识"),
   version: z.string().min(1).max(40),
   title: z.string().trim().min(1).max(200).optional().describe("省略时沿用原名"),
   domain: DomainSchema.optional(),

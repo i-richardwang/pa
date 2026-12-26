@@ -89,11 +89,10 @@ test(
 );
 
 test(
-  "reopening and editing a run fills omitted structural defaults without rewriting the record",
+  "reopening and editing a ranked run preserves its normalized sort and measure selection",
   { skip: !HAS_DEMO_DATA },
   () =>
-    withDemoService(async ({ service, db }) => {
-      // Single-metric Top N retains its unique lead-measure default sort when omitted on legacy rows.
+    withDemoService(async ({ service }) => {
       const single = card(
         await service.queries.runAlgebraicQuery(admin, {
           metrics: ["active_headcount"],
@@ -104,25 +103,13 @@ test(
       );
       assert.deepEqual(single.view_spec.group_by, ["organization_name"]);
       assert.deepEqual(single.view_spec.sort, [{ column: "active_headcount", direction: "desc" }]);
-      const { group_by: singleGroupBy, sort: singleSort, ...oldSingle } = single.view_spec;
-      const legacySingle = JSON.stringify({
-        ...oldSingle,
-        metrics: oldSingle.metrics.map(({ measures, ...ref }) => ref),
-      });
-      db.prepare("UPDATE kernel_run SET view_spec_json = ?, content_key = NULL WHERE id = ?").run(
-        legacySingle,
-        single.run_id,
-      );
+      const { group_by: singleGroupBy, sort: singleSort } = single.view_spec;
       const reopenedSingle = await service.cards.getCrystalPayload(admin, single.run_id);
       assert.deepEqual(reopenedSingle.view_spec, single.view_spec);
       const savedSingle = await service.views.saveArtifact(admin, { run_id: single.run_id });
       assert.deepEqual(savedSingle.view_spec.group_by, singleGroupBy);
       assert.deepEqual(savedSingle.view_spec.sort, singleSort);
       assert.deepEqual(savedSingle.view_spec.metrics, single.view_spec.metrics);
-      const storedSingle = db
-        .prepare("SELECT view_spec_json FROM kernel_run WHERE id = ?")
-        .get(single.run_id) as { view_spec_json: string };
-      assert.equal(storedSingle.view_spec_json, legacySingle);
 
       // Multi-metric Top N requires an explicit sort so column order never chooses the winners.
       const metrics = ["active_headcount", "monthly_leavers"];
@@ -141,15 +128,7 @@ test(
       );
       assert.deepEqual(first.view_spec.group_by, ["organization_name"]);
       assert.deepEqual(first.view_spec.sort, [{ column: "active_headcount", direction: "desc" }]);
-      const { group_by, ...old } = first.view_spec;
-      const legacy = JSON.stringify({
-        ...old,
-        metrics: old.metrics.map(({ measures, ...ref }) => ref),
-      });
-      db.prepare("UPDATE kernel_run SET view_spec_json = ?, content_key = NULL WHERE id = ?").run(
-        legacy,
-        first.run_id,
-      );
+      const { group_by } = first.view_spec;
       const reopened = await service.cards.getCrystalPayload(admin, first.run_id);
       assert.deepEqual(reopened.view_spec, first.view_spec);
       const moved = card(
@@ -165,10 +144,6 @@ test(
       assert.deepEqual(saved.view_spec.group_by, group_by);
       assert.deepEqual(saved.view_spec.sort, first.view_spec.sort);
       assert.deepEqual(saved.view_spec.metrics, first.view_spec.metrics);
-      const stored = db
-        .prepare("SELECT view_spec_json FROM kernel_run WHERE id = ?")
-        .get(first.run_id) as { view_spec_json: string };
-      assert.equal(stored.view_spec_json, legacy);
     }),
 );
 
@@ -632,4 +607,59 @@ test("看板重复叠加同一组部门时保留视图名称，不受部门选�
     const narrower = await replay("D11");
     assert.equal(narrower.title, HEADCOUNT_UNIT.title);
     assert.equal(narrower.description, undefined);
+  }));
+
+test("v7 grouping round-trips through storage, reopen, recomputation and saved views", () =>
+  withKernel(async ({ service, db }) => {
+    const [scan, aggregate] = HEADCOUNT_UNIT.steps;
+    const optional = await service.metrics.defineMetric(admin, {
+      title: "可选分组人数",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      steps: [scan, { ...aggregate, by: ["param(group_by)"] }],
+    });
+    assert.ok(optional.ok);
+    const total = await service.metrics.defineMetric(admin, {
+      title: "固定总人数",
+      steps: [scan, { ...aggregate, by: [] }],
+    });
+    assert.ok(total.ok);
+    for (const [id, group_by, normalized, axes] of [
+      [HEADCOUNT_UNIT.id, undefined, undefined, ["org_name"]],
+      [HEADCOUNT_UNIT.id, ["org_name"], undefined, ["org_name"]],
+      [total.metric_id, [], undefined, []],
+      [optional.metric_id, undefined, [], []],
+      [optional.metric_id, [], [], []],
+      [optional.metric_id, ["job_level"], ["job_level"], ["job_level"]],
+    ] as const) {
+      const first = card(
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: [id],
+          clock,
+          ...(group_by && { group_by }),
+        }),
+      );
+      const { run_id } = first;
+      const row = db
+        .prepare("SELECT format_version,view_spec_json FROM kernel_run WHERE id=?")
+        .get(run_id) as { format_version: number; view_spec_json: string };
+      assert.equal(row.format_version, 7);
+      assert.deepEqual(JSON.parse(row.view_spec_json).group_by, normalized);
+      const saved = await service.views.saveArtifact(admin, { run_id });
+      assert.deepEqual(saved.view_spec.group_by, normalized);
+      for (const payload of [
+        first,
+        await service.cards.getCrystalPayload(admin, run_id),
+        card(await service.queries.rerunCard(admin, { run_id })),
+        card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id })),
+      ]) {
+        assert.deepEqual(payload.view_spec.group_by, normalized);
+        assert.deepEqual(activeGroupBy(payload), axes);
+        assert.deepEqual(payload.rows, first.rows);
+      }
+    }
+    const { run_id } = card(
+      await service.queries.runAlgebraicQuery(admin, { metrics: [optional.metric_id], clock }),
+    );
+    db.prepare("UPDATE kernel_run SET format_version=6 WHERE id=?").run(run_id);
+    await assert.rejects(service.cards.getCrystalPayload(admin, run_id), /不存在或已过期/);
   }));

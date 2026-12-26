@@ -128,7 +128,7 @@ function SaveMetricForm({
         }));
       if (signal.aborted) return;
       const directory = payload.view_spec.org_scope
-        ? await client.fetchQuery(orgDirectoryQueryOptions)
+        ? await client.fetchQuery({ ...orgDirectoryQueryOptions, staleTime: 0 })
         : undefined;
       if (signal.aborted) return;
       const next = await openCard.mutateAsync({
@@ -168,6 +168,7 @@ function SaveMetricForm({
                 <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
                 <Input
                   id={`${fieldId}-title`}
+                  disabled={submitting}
                   maxLength={200}
                   onChange={(event) => {
                     clearError();
@@ -181,6 +182,7 @@ function SaveMetricForm({
                 <FieldLabel htmlFor={`${fieldId}-domain`}>业务域（可选）</FieldLabel>
                 <Input
                   id={`${fieldId}-domain`}
+                  disabled={submitting}
                   maxLength={60}
                   onChange={(event) => {
                     clearError();
@@ -194,6 +196,7 @@ function SaveMetricForm({
                   {domains.map((name) => (
                     <Button
                       aria-pressed={domain === name}
+                      disabled={submitting}
                       key={name}
                       onClick={() => {
                         clearError();
@@ -213,6 +216,7 @@ function SaveMetricForm({
                 <Textarea
                   className="[&_textarea]:min-h-10"
                   id={`${fieldId}-description`}
+                  disabled={submitting}
                   maxLength={2000}
                   onChange={(event) => {
                     clearError();
@@ -226,8 +230,10 @@ function SaveMetricForm({
           )}
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="tertiary" />}>
-            {defineMetric.data ? "关闭" : "取消"}
+          <DialogClose
+            render={<Button disabled={submitting && !defineMetric.data} variant="tertiary" />}
+          >
+            {defineMetric.data ? "返回原卡片" : "取消"}
           </DialogClose>
           <Button
             disabled={!title.trim() || submitting}
@@ -235,7 +241,7 @@ function SaveMetricForm({
             type="submit"
             variant="primary"
           >
-            {defineMetric.data ? "重新打开" : "存为个人指标"}
+            {defineMetric.data ? (submitting ? "正在打开" : "重新打开") : "存为个人指标"}
           </Button>
         </DialogFooter>
       </Form>

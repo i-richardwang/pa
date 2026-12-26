@@ -260,7 +260,7 @@ export class CardAccess {
     const base = await this.open(principal, findings.base_run_id, { live });
     const { payload: card } = base;
     const admit = (runId: string) =>
-      this.admit(principal, this.store.getRun(principal, runId), live.pkg, true);
+      this.admit(principal, this.store.getAttributionRun(principal, runId), live.pkg, true);
     const admittedSources = new Set<string>(cardSources(base));
     const runsOf = new Map<string, string[]>();
     for (const { dimension, run_id } of members)
