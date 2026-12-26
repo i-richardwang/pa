@@ -22,14 +22,9 @@ import {
   type SelectItem,
   type UnitResolver,
 } from "./ir.ts";
-import {
-  canonical,
-  metricParameters,
-  type ParamDef,
-  sameValueUnit,
-} from "../protocol/schema_primitives.ts";
+import { canonical, type ParamDef, sameValueUnit } from "../protocol/schema_primitives.ts";
 import { derivedDiff } from "./diff.ts";
-import { additionalGroups } from "./grouping.ts";
+import { additionalGroups, unitAcceptsGrouping } from "./grouping.ts";
 import { reachableNodes } from "./linker.ts";
 import { censorScopes, censorSubjects } from "./run_facts.ts";
 import { buildViewDefinition, type ViewMetricPart } from "./definition.ts";
@@ -94,34 +89,16 @@ function reject(code: DiagnosticCode, message: string, hint: string): never {
   throw new KernelError([diagnostic(code, "", message, hint)]);
 }
 
-function metricDimParam(unit: AnalysisUnit, ref: ViewMetricRef): string | undefined {
-  const { dimensions: dims } = metricParameters(unit.params);
-  const params = ref.params ?? {};
-  if (
-    dims.length > 1 ||
-    dims.some((d) => Object.hasOwn(params, d.name)) ||
-    Object.hasOwn(params, "group_by")
-  )
-    reject(
-      "PARAM_INVALID",
-      `「${unit.title}」的分组参数不明确`,
-      "指标只声明一个 dimensions 参数，分组统一在视图 group_by 中指定",
-    );
-  return dims[0]?.name;
-}
-
 function checkMetric(
   context: ReturnType<typeof projectionContext>,
   unit: AnalysisUnit,
   ref: ViewMetricRef,
-  dimension: string | undefined,
+  dynamic: boolean,
   groupBy?: string[],
 ) {
-  const params = { ...ref.params };
-  if (dimension) params[dimension] = groupBy ?? [];
   const result = typeCheckAnalysis(
-    { ...context, unit, params },
-    !!dimension && groupBy === undefined,
+    { ...context, unit, params: ref.params, group_by: dynamic ? groupBy : undefined },
+    dynamic && groupBy === undefined,
   );
   if (!result.ok) throw new KernelError(result.diagnostics);
   return result.checked;
@@ -237,10 +214,6 @@ function conditioned(
       const next = inputs.map((v) => v.id);
       // `renameNodeRefs` visits references in `nodeInputs` order.
       const body = { ...renameNodeRefs(node, () => next.shift()!, false), id };
-      // Checked columns are already bound at each call. The flat branch must not bind them again.
-      if ("group_by_param" in body) delete body.group_by_param;
-      if ("on_param" in body) delete body.on_param;
-      if ("columns_param" in body) delete body.columns_param;
       const subject = subjects.get(node.id);
       if (subject) subjects.set(id, subject);
       if (!where.length) return [body];
@@ -531,7 +504,7 @@ export function composeView(input: ComposeInput): ComposedView {
   const refs = view.metrics.map((ref) => {
     const unit = registry.resolve(ref.unit_id, ref.version);
     if (!unit) reject("REFERENCE_UNKNOWN", `找不到指标「${ref.unit_id}」`, "请核对指标标识和版本");
-    return { ref, unit, dimension: metricDimParam(unit, ref) };
+    return { ref, unit, dynamic: unitAcceptsGrouping(unit) };
   });
   // A lone metric under its own name is shown whole, with every dimension and measure it produces;
   // any other contributes the measures its reference asks for, aligned on the view's grouping.
@@ -546,21 +519,19 @@ export function composeView(input: ComposeInput): ComposedView {
   const inlinePolicy = extractPolicy(catalog);
   const effectivePolicy = input.policy ? policyMeet(inlinePolicy, input.policy) : inlinePolicy;
   const shown = new Set<string>();
-  // Only a dimensions argument belongs to the view. With fixed metrics the caller can confirm
-  // the grouping, but the metric version determines the keys and their order on every replay.
-  const selectable = refs.some((r) => r.dimension !== undefined);
+  const selectable = refs.some((r) => r.dynamic);
   const fixed = selectable ? undefined : view.group_by;
 
   const probes =
     view.group_by === undefined
-      ? refs.map(({ unit, ref, dimension }) => {
-          const checked = checkMetric(context, unit, ref, dimension);
-          return { checked, dimensions: outputDimensions(checked), dimension };
+      ? refs.map(({ unit, ref, dynamic }) => {
+          const checked = checkMetric(context, unit, ref, dynamic);
+          return { checked, dimensions: outputDimensions(checked), dynamic };
         })
       : [];
   let requested = selectable ? view.group_by : undefined;
   if (selectable && !requested) {
-    const pinned = probes.filter((probe) => !probe.dimension);
+    const pinned = probes.filter((probe) => !probe.dynamic);
     if (pinned.length) {
       requested = commonCompatibleAxes(pinned);
       if (!requested)
@@ -575,23 +546,23 @@ export function composeView(input: ComposeInput): ComposedView {
   }
 
   const extraKeys = new Set<string>();
-  const checkedCalls = refs.map(({ unit, ref, dimension }, index) => {
+  const checkedCalls = refs.map(({ unit, ref, dynamic }, index) => {
     const probe = probes[index];
     const reuse =
       probe &&
-      (!dimension ||
+      (!dynamic ||
         canonical(additionalGroups(requested!, probe.checked.fixed_dimensions)) ===
-          canonical(probe.checked.params[dimension]));
-    const checked = reuse ? probe.checked : checkMetric(context, unit, ref, dimension, requested);
+          canonical(probe.checked.group_by));
+    const checked = reuse ? probe.checked : checkMetric(context, unit, ref, dynamic, requested);
     const values = checked.params;
     const dimensions = outputDimensions(checked);
-    const group_by = dimension ? (own(values, dimension) as string[]) : (requested ?? dimensions);
-    if (dimension) for (const key of group_by) extraKeys.add(key);
-    return { ref, unit, dimension, checked, values, dimensions, group_by };
+    const group_by = dynamic ? checked.group_by : (requested ?? dimensions);
+    if (dynamic) for (const key of group_by) extraKeys.add(key);
+    return { ref, unit, dynamic, checked, values, dimensions, group_by };
   });
 
   // Determine the shared alignment keys symmetrically across all checked metrics.
-  // Axes not consumed by any metric's dimensions parameter are inherent; excluding them from the
+  // Axes not consumed by any metric are inherent; excluding them from the
   // requested prefix makes repeating an inherent axis in `group_by` strictly idempotent.
   let groups: string[];
   if (checkedCalls.length === 1) {
@@ -619,7 +590,7 @@ export function composeView(input: ComposeInput): ComposedView {
   }
 
   const calls = checkedCalls.map(
-    ({ ref, unit, dimension, checked, values, dimensions, group_by }) => {
+    ({ ref, unit, dynamic, checked, values, dimensions, group_by }) => {
       if (
         !isGroupingCompatible(checked, groups, whole) ||
         (!whole && group_by.some((key) => !groups.includes(key))) ||
@@ -627,10 +598,10 @@ export function composeView(input: ComposeInput): ComposedView {
       )
         reject(
           "PARAM_INVALID",
-          dimension
+          dynamic
             ? `「${unit.title}」的输出分组与视图不一致`
             : `「${unit.title}」固定分组维度为 ${JSON.stringify(dimensions)}`,
-          dimension ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
+          dynamic ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
         );
       ref.measures = viewMeasures(ref, refs.length === 1);
       const projected = projectedMeasures(
@@ -653,7 +624,7 @@ export function composeView(input: ComposeInput): ComposedView {
         shown.add(key);
       }
       const part = { id: measures[0]?.key ?? unit.id, ref, unit, checked, measures };
-      return { part, values, group_by, keys: groups };
+      return { part, values, keys: groups };
     },
   );
   const parts = calls.map((call) => call.part);
@@ -671,7 +642,7 @@ export function composeView(input: ComposeInput): ComposedView {
   const defs: ParamDef[] = [];
   const params: Record<string, unknown> = {};
   let output = "";
-  for (const [i, { part, values, group_by, keys }] of calls.entries()) {
+  for (const [i, { part, values, keys }] of calls.entries()) {
     const { ref, unit, checked } = part;
     const id = `m_${i}`;
     const columns: SelectItem[] = [
@@ -687,8 +658,6 @@ export function composeView(input: ComposeInput): ComposedView {
     ];
     const args = Object.fromEntries(
       unit.params.map((p) => {
-        if (p.type === "dimensions")
-          return [p.name, { kind: "dimensions", columns: group_by } as const];
         const name = `${id}_${p.name}`;
         params[name] = own(values, p.name);
         defs.push({ ...p, name });
@@ -698,14 +667,21 @@ export function composeView(input: ComposeInput): ComposedView {
     if (!filters.length) {
       const callId = `${id}_call`;
       nodes.push(
-        { id: callId, op: "call", unit_id: unit.id, version: unit.version, args },
+        {
+          id: callId,
+          op: "call",
+          unit_id: unit.id,
+          version: unit.version,
+          group_by: checked.group_by,
+          args,
+        },
         { id, op: "select", input: callId, columns },
       );
     } else {
       const subjects = censorSubjects(checked);
       const branch = injectFilters(checked, effectivePolicy, filters, subjects);
       const expanded = instantiateCall(
-        { id, op: "call", unit_id: unit.id, args },
+        { id, op: "call", unit_id: unit.id, group_by: checked.group_by, args },
         branch,
         `${id}__${branch.output}`,
       );

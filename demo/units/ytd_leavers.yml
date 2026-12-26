@@ -6,10 +6,6 @@ description: 按离职时点归属，限期初至观察月出现在月末在职�
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: population
     label: 读取年初至今在职人员基数（含期初月末）
@@ -33,7 +29,7 @@ steps:
     op: aggregate
     from: leavers_in_pop
     by:
-      - param(group_by)
+      - group_by
     measures:
       total_leavers:
         op: count_distinct
@@ -43,8 +39,7 @@ steps:
 output: leaves_by_org
 assertions:
   - id: total_leavers_2026_11
-    params:
-      group_by: [organization_name]
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

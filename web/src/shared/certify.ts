@@ -28,7 +28,7 @@ export interface CheckDraft {
   column: string;
   /** One point in time as typed, such as `2026-11`. */
   clock: string;
-  /** Every parameter but the grouping, as typed. */
+  /** Business parameters, as typed. */
   params: Readonly<Record<string, string>>;
   /** The group the figure is of; everyone when empty. */
   row: readonly { column: string; value: Scalar }[];
@@ -40,7 +40,7 @@ export interface CheckDraft {
 
 /** What a draft is checked against: the metric's parameters and the columns it can be grouped by. */
 export interface CheckFrame {
-  groupParam?: string;
+  supports_group_by?: boolean;
   params: readonly ParamDef[];
   measures: readonly Pick<MeasureDef, "key" | "title" | "quantity" | "value_unit">[];
   dimensions: readonly Pick<CrystalDimensionOption, "key" | "title" | "scalar">[];
@@ -155,7 +155,6 @@ export function readCheck(
   const at = ClockPointSchema.safeParse(clock.trim());
   if (!at.success) return { ok: false, hint: "时点格式示例：2026-11、2026-Q4、2026" };
   const bound: Record<string, unknown> = {};
-  if (frame.groupParam) bound[frame.groupParam] = row.map((group) => group.column);
   for (const def of frame.params) {
     const parsed = parseParamText(def, params[def.name] ?? "");
     if (!parsed.ok) return parsed;
@@ -194,6 +193,7 @@ export function readCheck(
     check: {
       clock: at.data,
       params: bound,
+      ...(frame.supports_group_by && { group_by: row.map((group) => group.column) }),
       ...(row.length > 0 && { row_where }),
       column,
       ...known,

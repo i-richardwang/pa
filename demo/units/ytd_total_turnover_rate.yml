@@ -5,29 +5,23 @@ primary_measure: total_turnover_rate
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: base
     op: call
     unit_id: ytd_avg_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: events
     op: call
     unit_id: ytd_leavers
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: aligned
     op: left_join
     left: base
     right: events
     on:
-      - param(group_by)
+      - group_by
     org_attribution: left
   - id: result
     op: derive
@@ -42,14 +36,13 @@ steps:
     op: select
     from: result
     cols:
-      - param(group_by)
+      - group_by
       - total_turnover_rate
 output: clean
 assertions:
   - id: customer_solutions_total_rate_2026_11
     description: 2026 年 1–11 月客户解决方案事业部综合离职率约 16.06%（143 / 890.17）
-    params:
-      group_by: [organization_name]
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

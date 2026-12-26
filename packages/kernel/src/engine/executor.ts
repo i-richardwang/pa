@@ -46,6 +46,7 @@ export interface ExecuteInput {
   viewer: ViewerContext;
   clock: ClockSpec;
   manifest: Publication;
+  group_by?: string[];
   params?: Record<string, unknown>;
   /** Forwarded to the type checker; services that persist or return results set it. */
   require_aggregated?: boolean;
@@ -383,6 +384,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     clock: input.clock,
     manifest: input.manifest,
     params: input.params,
+    group_by: input.group_by,
     require_aggregated: input.require_aggregated,
   });
   if (!check.ok) return { ok: false, diagnostics: check.diagnostics };
@@ -494,15 +496,20 @@ export interface AssertionOutcome {
   detail?: string;
 }
 
-/** Re-runs a unit's regression assertions; each assertion fixes its own clock and params. */
+/** Re-runs a unit's regression assertions; each assertion fixes its own clock, grouping and params. */
 export async function verifyAssertions(
-  input: Omit<ExecuteInput, "clock" | "params">,
+  input: Omit<ExecuteInput, "clock" | "params" | "group_by">,
 ): Promise<
   { ok: true; outcomes: AssertionOutcome[] } | { ok: false; diagnostics: KernelDiagnostic[] }
 > {
   const outcomes: AssertionOutcome[] = [];
   for (const a of input.unit.assertions ?? []) {
-    const run = await executeUnit({ ...input, clock: a.clock, params: a.params });
+    const run = await executeUnit({
+      ...input,
+      clock: a.clock,
+      group_by: a.group_by,
+      params: a.params,
+    });
     if (!run.ok) return run;
     const near = (actual: number) => Math.abs(actual - a.expect) <= (a.tolerance ?? 1e-9);
     outcomes.push({ id: a.id, ...checkCell(run.result.rows, a, near) });
@@ -679,19 +686,28 @@ function evalRowExpr(e: Expr, row: KernelRow): Scalar {
   }
 }
 
-/** Verifies every declared algebraic row/table invariant of a unit; caches runs per (clock, params). */
+/** Verifies every declared algebraic row/table invariant of a unit; caches runs per (clock, group_by, params). */
 export async function verifyInvariants(
-  input: Omit<ExecuteInput, "clock" | "params">,
+  input: Omit<ExecuteInput, "clock" | "params" | "group_by">,
 ): Promise<
   { ok: true; outcomes: InvariantOutcome[] } | { ok: false; diagnostics: KernelDiagnostic[] }
 > {
   const outcomes: InvariantOutcome[] = [];
   const cache = new Map<string, ExecutionResult>();
   for (const inv of input.unit.invariants ?? []) {
-    const key = JSON.stringify({ clock: inv.clock, params: inv.params ?? {} });
+    const key = JSON.stringify({
+      clock: inv.clock,
+      group_by: inv.group_by,
+      params: inv.params ?? {},
+    });
     let res = cache.get(key);
     if (!res) {
-      const run = await executeUnit({ ...input, clock: inv.clock, params: inv.params });
+      const run = await executeUnit({
+        ...input,
+        clock: inv.clock,
+        group_by: inv.group_by,
+        params: inv.params,
+      });
       if (!run.ok) return run;
       res = run.result;
       cache.set(key, res);

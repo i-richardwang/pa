@@ -57,7 +57,8 @@ import {
   reachableSources,
   resolveParams,
 } from "./linker.ts";
-import { additionalGroups, groupingOf } from "./grouping.ts";
+import { GroupBySchema } from "../protocol/schema_primitives.ts";
+import { additionalGroups, groupingOf, unitAcceptsGrouping } from "./grouping.ts";
 import { uniqueKeys } from "./grain.ts";
 import { outputTitle, unnamedMeasures } from "./naming.ts";
 import { extractPolicy } from "./policy.ts";
@@ -71,7 +72,13 @@ import {
 } from "./source_read.ts";
 import { resolveClock, type ClockPoint } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
-import { KernelError, own, type KernelDiagnostic, type OutputColumn } from "../protocol/types.ts";
+import {
+  diagnostic,
+  KernelError,
+  own,
+  type KernelDiagnostic,
+  type OutputColumn,
+} from "../protocol/types.ts";
 import type { RelationBase, RelationType } from "./types.ts";
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
@@ -299,17 +306,25 @@ function checkBoundGraph(input: CheckInput, groups?: string[], missingPeriods?: 
   const params = resolveParams(param_defs, input.params, diags);
   const fixedOf = groupingOf(input.registry);
   const fixed_dimensions = fixedOf(valid.unit);
-  for (const { name, type } of param_defs) {
-    const value = groups ?? own(params.values, name);
-    if (type === "dimensions" && Array.isArray(value))
-      params.values[name] = additionalGroups(value, fixed_dimensions);
-  }
+  const supports_group_by = unitAcceptsGrouping(valid.unit);
+  const parsed = GroupBySchema.safeParse(groups ?? input.group_by ?? []);
+  const group_by = additionalGroups(parsed.data ?? [], fixed_dimensions);
+  if (!parsed.success || (!supports_group_by && group_by.length))
+    diags.push(
+      diagnostic(
+        "PARAM_INVALID",
+        "",
+        parsed.success ? "指标不支持动态分组" : "group_by 不合法",
+        "请检查分组维度",
+      ),
+    );
   const ctx: Ctx = {
     ...input,
     policy: input.policy ?? extractPolicy(input.catalog),
     diags,
     defs: new Map(param_defs.map((p) => [p.name, p])),
     resolvedParams: params.values,
+    group_by,
     missingPeriods,
     timeEnds: params.ends,
     timeStarts: params.starts,
@@ -354,7 +369,7 @@ function checkBoundGraph(input: CheckInput, groups?: string[], missingPeriods?: 
       ? aliased && { node, type: aliased, input_types: [aliased] }
       : node.op !== "call" && inputs.every((t) => t)
         ? (CHECKERS[node.op] as Checker<GraphNode>)(
-            fixed ? { ...ctx, fixed } : ctx,
+            fixed ? { ...ctx, group_by: additionalGroups(group_by, fixed) } : ctx,
             withLegacyUnit(node),
             inputs as RelationType[],
           )
@@ -419,6 +434,8 @@ function checkBoundGraph(input: CheckInput, groups?: string[], missingPeriods?: 
     output,
     params: params.values,
     param_defs,
+    group_by,
+    supports_group_by,
     fixed_dimensions,
     required_dimensions: new Set(checked.flatMap((c) => c.required_dimensions ?? [])),
     output_columns: outputColumns(output.type, vectorized, unit),

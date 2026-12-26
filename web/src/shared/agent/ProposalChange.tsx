@@ -213,7 +213,7 @@ export function ProposalChange({
           <Part title="核对基准">
             <CheckList
               evidence={change.evidence}
-              params={change.head.params}
+              params={change.head.params ?? []}
               reading={change.reading}
             />
           </Part>

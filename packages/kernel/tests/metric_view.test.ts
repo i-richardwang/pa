@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { boundArguments } from "../src/engine/definition.ts";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { columnSource, composeView } from "../src/engine/view.ts";
@@ -52,7 +51,7 @@ const metric = (id: string, title: string, primary_measure: string, steps: unkno
       primary_measure,
       space: "certified",
       status: "certified",
-      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps,
     }),
   );
@@ -63,7 +62,7 @@ const total = metric("population", "在册人数", "people", [
     id: "counted",
     op: "aggregate",
     from: "raw",
-    by: ["param(dims)"],
+    by: ["group_by"],
     measures: {
       people: { op: "count_distinct", column: "employee_id", title: "人数" },
       extra: { op: "count", title: "记录数" },
@@ -76,14 +75,14 @@ metric("answers", "答卷量", "responses", [
     op: "survey_summarize",
     source: "enps_survey",
     time: "latest_on_or_before(clock)",
-    by: ["param(dims)"],
+    by: ["group_by"],
     measures: { responses: { op: "count", title: "答卷数" } },
   },
 ]);
-const call = { op: "call", unit_id: total.id, version: "1", args: { dims: "param(dims)" } };
+const call = { op: "call", unit_id: total.id, version: "1", group_by: "group_by" };
 const share = metric("share", "人数占比", "share", [
   { ...call, id: "part" },
-  { ...call, id: "all_groups", args: { dims: [] } },
+  { ...call, id: "all_groups", group_by: [] },
   {
     id: "joined",
     op: "left_join",
@@ -103,7 +102,7 @@ const share = metric("share", "人数占比", "share", [
       },
     },
   },
-  { id: "clean", op: "select", from: "calc", cols: ["param(dims)", "share"] },
+  { id: "clean", op: "select", from: "calc", cols: ["group_by", "share"] },
 ]);
 const outer = metric("percent", "百分比", "pct", [
   { ...call, id: "ratio", unit_id: share.id },
@@ -184,7 +183,7 @@ test("a unit travels through calls and aliases without rescaling an operand or c
       id: "counts",
       op: "aggregate",
       from: "raw",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: {
         n: { op: "count_distinct", column: "employee_id", title: "人数", value_unit: people },
         entries: { op: "count", title: "记录量", value_unit: { symbol: "条" } },
@@ -201,7 +200,7 @@ test("a unit travels through calls and aliases without rescaling an operand or c
         each: { expr: "entries / n", title: "人均记录量", value_unit: perPerson },
       },
     },
-    { id: "pass", op: "select", from: "calc", cols: ["param(dims)", "each as average"] },
+    { id: "pass", op: "select", from: "calc", cols: ["group_by", "each as average"] },
   ]);
   const view = compose([{ unit_id: average.id, as: "per_person" }, { unit_id: records.id }], {
     group_by: [],
@@ -299,7 +298,7 @@ test("a lone metric keeps every measure, drill lineage, derived diff and trust p
     () => compose([{ unit_id: fixed.id }], { group_by: ["org_name"] }),
     /PARAM_INVALID/,
   );
-  assert.throws(() => compose([{ ...population, params: { dims: [] } }]), /PARAM_INVALID/);
+  assert.throws(() => compose([{ ...population, params: { group_by: [] } }]), /REFERENCE_UNKNOWN/);
   assert.throws(() => compose([{ unit_id: "constructor" }]), /REFERENCE_UNKNOWN/);
   assert.throws(() => compose([population, population]), /COLUMN_CONFLICT/);
   assert.ok(!ViewSpecSchema.safeParse({ ...single.view_spec, metrics: [] }).success);
@@ -386,10 +385,7 @@ test("calls of one metric are told apart by the arguments that differ, and keep 
       primary_measure: "promoted",
       status: "certified",
       space: "certified",
-      params: [
-        { name: "dims", type: "dimensions", title: "分组", default: ["org_name"] },
-        { name: "promo_year", type: "year", title: "晋升年份", default: 2024 },
-      ],
+      params: [{ name: "promo_year", type: "year", title: "晋升年份", default: 2024 }],
       steps: [
         { id: "events", op: "scan", source: "promotions", time: "all_history" },
         {
@@ -402,7 +398,7 @@ test("calls of one metric are told apart by the arguments that differ, and keep 
           id: "counted",
           op: "aggregate",
           from: "of_year",
-          by: ["param(dims)"],
+          by: ["group_by"],
           measures: {
             promoted: { op: "count_distinct", column: "employee_id", title: "晋升人数" },
           },
@@ -492,14 +488,14 @@ test("fixed output axes align the rows without becoming dimensions of the denomi
       id: "counts",
       op: "aggregate",
       from: "raw",
-      by: ["param(dims)", "org_name"],
+      by: ["group_by", "org_name"],
       measures: { members: { op: "count_distinct", column: "employee_id", title: "组织人数" } },
     },
   ]);
   const byOrgShare = metric("org_share", "组织人数占比", "fraction", [
     { ...call, id: "part", unit_id: byOrg.id },
     { ...call, id: "overall" },
-    { id: "matched", op: "left_join", left: "part", right: "overall", on: ["param(dims)"] },
+    { id: "matched", op: "left_join", left: "part", right: "overall", on: ["group_by"] },
     {
       id: "computed",
       op: "derive",
@@ -508,7 +504,7 @@ test("fixed output axes align the rows without becoming dimensions of the denomi
         fraction: { title: "占比", expr: "safe_div(members, people)", value_unit: "percent" },
       },
     },
-    { id: "out", op: "select", from: "computed", cols: ["param(dims)", "org_name", "fraction"] },
+    { id: "out", op: "select", from: "computed", cols: ["group_by", "org_name", "fraction"] },
   ]);
   const refs = [byOrg, byOrgShare].map(({ id }) => ({ unit_id: id }));
   for (const group_by of [[], ["job_level"]]) {
@@ -565,8 +561,8 @@ test("fixed output axes align the rows without becoming dimensions of the denomi
       required: ["org_name"],
       axes: ["org_name"],
     });
-    assert.deepEqual(together.reading.uses.fraction!.bound_args.dims!.value, []);
-    assert.deepEqual(together.reading.uses.people!.bound_args.dims!.value, ["org_name"]);
+    assert.deepEqual(together.reading.uses.fraction!.grouping!.value, []);
+    assert.deepEqual(together.reading.uses.people!.grouping!.value, ["org_name"]);
     const rows = plain((await run(together.unit, together)).rows);
     const sum = rows.reduce((n, row) => n + Number(row.people), 0);
     for (const row of rows) assert.equal(row.fraction, Number(row.people) / sum);
@@ -583,9 +579,9 @@ test("a called share keeps its denominator through regrouping, editing and filte
   });
   const parts = [
     scan,
-    grouped("num", ["param(dims)", "org_name"], "members"),
-    grouped("den", ["param(dims)"], "people"),
-    { id: "aligned", op: "left_join", left: "num", right: "den", on: ["param(dims)"] },
+    grouped("num", ["group_by", "org_name"], "members"),
+    grouped("den", ["group_by"], "people"),
+    { id: "aligned", op: "left_join", left: "num", right: "den", on: ["group_by"] },
     {
       id: "calc",
       op: "derive",
@@ -598,24 +594,24 @@ test("a called share keeps its denominator through regrouping, editing and filte
   const metricOf = (id: string, axis: string) =>
     metric(id, "组织占比", "fraction", [
       ...parts,
-      { id: "result", op: "select", from: "calc", cols: ["param(dims)", axis, "fraction"] },
+      { id: "result", op: "select", from: "calc", cols: ["group_by", axis, "fraction"] },
     ]);
   const org = metricOf("member_share", "org_name");
   const renamed = metricOf("renamed_share", "org_name as team");
   const peak = (id: string, source: AnalysisUnit, dims: string | string[]) =>
     metric(id, "最大占比", "peak", [
-      { ...call, id: "input", unit_id: source.id, args: { dims } },
+      { ...call, id: "input", unit_id: source.id, group_by: dims },
       {
         id: "summary",
         op: "aggregate",
         from: "input",
-        by: ["param(dims)"],
+        by: ["group_by"],
         measures: { peak: { op: "max", column: "fraction", title: "最大占比" } },
       },
     ]);
   const sorted = (numbers: number[]) => numbers.toSorted((a, b) => a - b);
   const fractions = async (unit: AnalysisUnit, dims: string[]) => {
-    const result = await run(unit, { params: { dims } });
+    const result = await run(unit, { group_by: dims });
     return sorted(plain(result.rows).map((r) => Number(r[unit.primary_measure!])));
   };
   const expected = sorted([5 / 11, 6 / 11]);
@@ -625,7 +621,7 @@ test("a called share keeps its denominator through regrouping, editing and filte
   ] as const) {
     assert.deepEqual(await fractions(unit, [key]), expected);
     assert.deepEqual(await fractions(unit, ["org_name"]), expected);
-    const nested = peak(`peak_${key}`, unit, "param(dims)");
+    const nested = peak(`peak_${key}`, unit, "group_by");
     const literal = peak(`literal_${key}`, unit, [key]);
     for (const base of [nested, literal]) {
       const opened = unfold(base, registry);
@@ -646,12 +642,12 @@ test("a called share keeps its denominator through regrouping, editing and filte
     assert.equal(rows[0]!.peak, 6 / 11);
     assert.deepEqual(await fractions(nested, []), [6 / 11]);
   }
-  const omitted = metric("default_member_share", "默认组织占比", "fraction", [
-    { ...call, id: "ratio", unit_id: org.id, args: {} },
+  const omitted = metric("overall_member_share", "固有组织占比", "fraction", [
+    { op: "call", id: "ratio", unit_id: org.id, version: org.version },
   ]);
   assert.deepEqual(await fractions(omitted, []), expected);
   assert.deepEqual(await fractions(unfold(omitted, registry), []), expected);
-  const nested = peak("scoped_peak", org, "param(dims)");
+  const nested = peak("scoped_peak", org, "group_by");
   const summary = nested.nodes.at(-1)!;
   assert.equal(summary.op, "aggregate");
   // Hand-writing both reductions in one scope lets the grouping reach both branches.
@@ -667,13 +663,12 @@ test("a called share keeps its denominator through regrouping, editing and filte
   const wrapper = metric("wrapped_member_share", "转发占比", "fraction", [
     { ...call, id: "source", unit_id: org.id },
   ]);
-  const twice = peak("nested_peak", wrapper, "param(dims)");
+  const twice = peak("nested_peak", wrapper, "group_by");
   const byJob = await fractions(org, ["job_level"]);
   assert.deepEqual(await fractions(twice, ["org_name", "job_level"]), byJob);
-  const result = await run(twice, { params: { dims: ["org_name", "job_level"] } });
-  const nestedUse = result.checked.nodes.find((step) => step.node.id === "input")!.callee!;
-  assert.deepEqual(boundArguments(result.checked, nestedUse).dims!.value, ["job_level"]);
-  assert.deepEqual(result.checked.params.dims, ["org_name", "job_level"]);
+  const result = await run(twice, { group_by: ["org_name", "job_level"] });
+  assert.deepEqual(result.reading.uses["input.fraction"]?.grouping?.value, ["job_level"]);
+  assert.deepEqual(result.checked.group_by, ["org_name", "job_level"]);
 });
 
 test("a required period can be supplied without grouping a share denominator by its fixed key", async () => {
@@ -686,9 +681,9 @@ test("a required period can be supplied without grouping a share denominator by 
   });
   const unit = metric("fte_by_period", "各月全职当量占比", "fraction", [
     { ...scan, time: "during(clock - 2 month, clock)" },
-    stock("members", ["param(dims)", "org_name"]),
-    stock("total", ["param(dims)"]),
-    { id: "aligned", op: "left_join", left: "members", right: "total", on: ["param(dims)"] },
+    stock("members", ["group_by", "org_name"]),
+    stock("total", ["group_by"]),
+    { id: "aligned", op: "left_join", left: "members", right: "total", on: ["group_by"] },
     {
       id: "result",
       op: "derive",
@@ -707,14 +702,12 @@ test("a required period can be supplied without grouping a share denominator by 
   ]) {
     const minimal = compose(metrics);
     assert.deepEqual(minimal.view_spec.group_by, ["org_name", "snapshot_month"]);
-    assert.deepEqual(minimal.reading.uses.fraction!.bound_args.dims!.value, ["snapshot_month"]);
+    assert.deepEqual(minimal.reading.uses.fraction!.grouping!.value, ["snapshot_month"]);
   }
   assert.deepEqual(explicit.view_spec.group_by, ["snapshot_month"]);
   assert.deepEqual([...explicit.parts[0]!.checked.fixed_dimensions], ["org_name"]);
   assert.deepEqual([...explicit.parts[0]!.checked.required_dimensions], ["snapshot_month"]);
-  assert.deepEqual(explicit.reading.uses.fraction!.bound_args.dims, {
-    title: "分组",
-    type: "dimensions",
+  assert.deepEqual(explicit.reading.uses.fraction!.grouping, {
     value: ["snapshot_month"],
     required: ["snapshot_month"],
   });
@@ -735,18 +728,11 @@ test("a required period can be supplied without grouping a share denominator by 
         uses: {
           fraction: {
             ...explicit.reading.uses.fraction!,
-            bound_args: {
-              dims: {
-                title: "分组",
-                type: "dimensions",
-                value: ["snapshot_month"],
-                required: ["job_level"],
-              },
-            },
+            grouping: { value: ["snapshot_month"], required: ["job_level"] },
           },
         },
       }),
-    /required 只能用于 dimensions/,
+    /required 必须包含/,
   );
 
   // Adding an extra dimension keeps snapshot_month required; clearing or switching extra groups works.
@@ -791,7 +777,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "summed",
       op: "aggregate",
       from: "raw",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
     },
   ]);
@@ -804,8 +790,8 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
     ],
     { group_by: ["org_name", "snapshot_month", "job_level"] },
   );
-  assert.deepEqual(mixed.reading.uses.fte_share!.bound_args.dims!.required, ["snapshot_month"]);
-  assert.equal(mixed.reading.uses.hc!.bound_args.dims!.required, undefined);
+  assert.deepEqual(mixed.reading.uses.fte_share!.grouping!.required, ["snapshot_month"]);
+  assert.equal(mixed.reading.uses.hc!.grouping!.required, undefined);
   assert.deepEqual(cardGrouping(mixed), {
     required: ["org_name", "snapshot_month"],
     fixed: ["org_name", "snapshot_month"],
@@ -827,7 +813,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "summed",
       op: "aggregate",
       from: "copy",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
     },
   ]);
@@ -843,7 +829,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "summed",
       op: "aggregate",
       from: "ren",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
     },
   ]);
@@ -874,8 +860,8 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "wrapped_period_fte",
       title: "转发各月全职当量",
       primary_measure: "total_fte",
-      params: [{ name: "outer_dims", type: "dimensions", title: "分组", default: [] }],
-      steps: [{ id: "inner", op: "call", unit_id: fteSum.id, args: { dims: "param(outer_dims)" } }],
+      params: [],
+      steps: [{ id: "inner", op: "call", unit_id: fteSum.id, group_by: "group_by" }],
     }),
   );
   const fwdView = compose([{ unit_id: forwarded.id }], {
@@ -895,19 +881,19 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       op: "call",
       unit_id: fteSum.id,
       version: "1",
-      args: { dims: ["snapshot_month"] },
+      group_by: ["snapshot_month"],
     },
     {
       id: "collapsed",
       op: "aggregate",
       from: "monthly",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { avg_fte: { op: "avg", column: "total_fte", title: "月均全职当量" } },
     },
   ]);
   const collapsedView = compose([{ unit_id: nestedCollapsedAvg.id }], { group_by: [] });
   assert.deepEqual([...collapsedView.parts[0]!.checked.required_dimensions], []);
-  assert.equal(collapsedView.reading.uses.avg_fte!.bound_args.dims!.required, undefined);
+  assert.equal(collapsedView.reading.uses.avg_fte!.grouping!.required, undefined);
 
   const nestedLiteralKept = metric("literal_period_fte", "固定月度全职当量", "total_fte", [
     {
@@ -915,10 +901,10 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       op: "call",
       unit_id: fteSum.id,
       version: "1",
-      args: { dims: ["snapshot_month"] },
+      group_by: ["snapshot_month"],
     },
   ]);
-  const literalView = compose([{ unit_id: nestedLiteralKept.id }], { group_by: [] });
+  const literalView = compose([{ unit_id: nestedLiteralKept.id }]);
   assert.deepEqual([...literalView.parts[0]!.checked.fixed_dimensions], ["snapshot_month"]);
   assert.deepEqual([...literalView.parts[0]!.checked.required_dimensions], []);
   assert.deepEqual(cardGrouping(literalView), {
@@ -929,20 +915,20 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
   });
 
   // Counterexamples that must NOT lock: single-period stock, same-period during stock,
-  // deduped multi-period stock, aggregate-then-collapse monthly avg, and non-stock with month default.
+  // deduped multi-period stock, aggregate-then-collapse monthly avg, and non-stock.
   const singleStock = registry.register(
     compileHybridUnit({
-      id: "single_stock_month_default",
+      id: "single_stock_month",
       title: "单期全职当量",
       primary_measure: "total_fte",
-      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["snapshot_month"] }],
+      params: [],
       steps: [
         scan,
         {
           id: "summed",
           op: "aggregate",
           from: "raw",
-          by: ["param(dims)"],
+          by: ["group_by"],
           measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
         },
       ],
@@ -954,7 +940,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "summed",
       op: "aggregate",
       from: "raw",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
     },
   ]);
@@ -972,23 +958,23 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "summed",
       op: "aggregate",
       from: "latest",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { total_fte: { op: "sum", column: "fte", title: "全职当量" } },
     },
   ]);
   const nonStockDefault = registry.register(
     compileHybridUnit({
-      id: "non_stock_month_default",
+      id: "non_stock_month",
       title: "跨期去重人数",
       primary_measure: "people",
-      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["snapshot_month"] }],
+      params: [],
       steps: [
         multiScan,
         {
           id: "counted",
           op: "aggregate",
           from: "raw",
-          by: ["param(dims)"],
+          by: ["group_by"],
           measures: { people: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -997,7 +983,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
   for (const unit of [singleStock, samePeriodStock, dedupedStock, nonStockDefault]) {
     const view = compose([{ unit_id: unit.id }], { group_by: ["snapshot_month"] });
     assert.deepEqual([...view.parts[0]!.checked.required_dimensions], [], unit.id);
-    assert.equal(view.reading.uses[unit.primary_measure!]!.bound_args.dims!.required, undefined);
+    assert.equal(view.reading.uses[unit.primary_measure!]!.grouping!.required, undefined);
     assert.deepEqual(cardGrouping(view), {
       required: [],
       fixed: [],
@@ -1012,14 +998,14 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       id: "monthly",
       op: "aggregate",
       from: "raw",
-      by: ["param(dims)", "snapshot_month"],
+      by: ["group_by", "snapshot_month"],
       measures: { month_fte: { op: "sum", column: "fte", title: "月度全职当量" } },
     },
     {
       id: "avg",
       op: "aggregate",
       from: "monthly",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { avg_fte: { op: "avg", column: "month_fte", title: "月均全职当量" } },
     },
   ]);
@@ -1064,18 +1050,18 @@ test("an axis used only inside a metric or fixed by just one union branch stays 
     id: "by_org",
     op: "aggregate",
     from: "raw",
-    by: ["param(dims)", "org_name"],
+    by: ["group_by", "org_name"],
     measures: { n: { op: "count", title: "人数" } },
   };
   const projected = metric("extra_columns", "人数", "n", [
     scan,
     byOrg,
-    { id: "out", op: "select", from: "by_org", cols: ["param(dims)", "n"] },
+    { id: "out", op: "select", from: "by_org", cols: ["group_by", "n"] },
   ]);
   const stacked = metric("multiple_counts", "多组人数", "n", [
     scan,
     byOrg,
-    { ...byOrg, id: "other", by: ["param(dims)"] },
+    { ...byOrg, id: "other", by: ["group_by"] },
     { id: "all", op: "union", mode: "all", inputs: ["by_org", "other"] },
   ]);
   for (const unit of [projected, stacked]) {
@@ -1130,7 +1116,7 @@ test("unsupported, restricted and closed-domain filters fail closed for every re
 });
 
 test("filtered nested shares preserve the global denominator and the readings of what they call", async () => {
-  const baseline = await run(outer);
+  const baseline = await run(outer, { group_by: ["org_name"] });
   const view = compose([{ unit_id: outer.id, as: "percentage" }], {
     group_by: ["org_name"],
     filters: [slice],
@@ -1150,7 +1136,7 @@ test("filtered nested shares preserve the global denominator and the readings of
       "［all_groups.people 非空 时取 part.people（缺失时按 0 计算） ÷ all_groups.people；否则为空］",
     );
     assert.deepEqual(
-      Object.values(shared.uses).map((u) => [u.unit_id, u.overall, u.bound_args.dims!.value]),
+      Object.values(shared.uses).map((u) => [u.unit_id, u.overall, u.grouping!.value]),
       [
         [total.id, true, []],
         [total.id, undefined, ["org_name"]],
@@ -1174,14 +1160,14 @@ test("a metric called without its dimensions reads as one overall figure", async
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             rate: {
               op: "safe_ratio",
@@ -1199,7 +1185,7 @@ test("a metric called without its dimensions reads as one overall figure", async
     op: "call",
     unit_id: rate.id,
     version: "1",
-    args: { group_by },
+    group_by,
   });
   const gap = compileHybridUnit({
     id: "rate_gap",
@@ -1229,7 +1215,7 @@ test("a nested metric excludes immature rows only from the measures that used th
       id: "mixed_cohorts",
       title: "人员与晋升",
       steps: [
-        { ...call, id: "staff", args: { dims: [] } },
+        { ...call, id: "staff", group_by: [] },
         { op: "call", id: "promoted", unit_id: guarded.id, args: {} },
         {
           op: "left_join",
@@ -1315,7 +1301,7 @@ test("four references share one scan and denominator, with exact cell agreement"
     "unfiltered multi-metric view preserves clean op:call nodes",
   );
   const result = await run(view.unit, view);
-  const expected = await run(share);
+  const expected = await run(share, { group_by: ["org_name"] });
   assert.equal(result.sql.match(/read_parquet\(/g)?.length, 1);
   assert.equal(result.sql.match(/count\(DISTINCT/g)?.length, 2);
   assert.equal(result.sql.match(/"[^"]+__all_groups__counted" AS \(/g)?.length, 1);
@@ -1339,7 +1325,7 @@ test("four references share one scan and denominator, with exact cell agreement"
 test("survey share-denominator late filters respect anti-differencing and live policy revocation", async () => {
   const surveyShare = metric("survey_share", "答卷占比", "s_share", [
     { ...call, id: "part", unit_id: "answers" },
-    { ...call, id: "all_a", unit_id: "answers", args: { dims: [] } },
+    { ...call, id: "all_a", unit_id: "answers", group_by: [] },
     {
       id: "joined",
       op: "left_join",
@@ -1354,9 +1340,9 @@ test("survey share-denominator late filters respect anti-differencing and live p
       from: "joined",
       cols: { s_share: { expr: "safe_div(responses, all_responses)", title: "答卷占比" } },
     },
-    { id: "clean", op: "select", from: "calc", cols: ["param(dims)", "s_share"] },
+    { id: "clean", op: "select", from: "calc", cols: ["group_by", "s_share"] },
   ]);
-  const fullShare = await run(surveyShare);
+  const fullShare = await run(surveyShare, { group_by: ["org_name"] });
   const sliced = composeView({
     registry,
     catalog: fx.catalog,
@@ -1439,7 +1425,7 @@ test("survey share-denominator late filters respect anti-differencing and live p
 test("fixed view dimensions cannot be overridden per branch, unmarked metrics retain their measures", async () => {
   const bundle = registry.register({ ...total, id: "bundle", primary_measure: undefined });
   const result = compose([{ unit_id: bundle.id }, answers], { group_by: [] });
-  assert.ok(result.unit.params.every((p) => p.type !== "dimensions"));
+  assert.deepEqual(result.unit.params, []);
   assert.deepEqual(
     (await run(result.unit, result)).columns.map((c) => c.key),
     ["people", "extra", "responses"],
@@ -1451,7 +1437,7 @@ test("fixed view dimensions cannot be overridden per branch, unmarked metrics re
     primary_measure: "constructor",
   });
   const nested = compileHybridUnit({
-    steps: [{ ...call, id: "nested", unit_id: invalid.id, args: { dims: [] } }],
+    steps: [{ ...call, id: "nested", unit_id: invalid.id, group_by: [] }],
   });
   const r = typeCheck({ ...ctx, unit: nested });
   assert.ok(!r.ok && r.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
@@ -1501,7 +1487,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
       id: "agg",
       op: "aggregate",
       from: "d",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: {
         assessed: { op: "count", column: "employee_type", title: "盘点覆盖" },
         raw_cnt: { op: "count_distinct", column: "employee_id", title: "盘点人数" },
@@ -1518,9 +1504,13 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
         },
       },
     },
-    { id: "out", op: "select", from: "guarded", cols: ["param(dims)", "hp_base"] },
+    { id: "out", op: "select", from: "guarded", cols: ["group_by", "hp_base"] },
   ]);
-  const dedupeRes = await run(dedupeGuarded, { catalog, viewer: noPiiViewer });
+  const dedupeRes = await run(dedupeGuarded, {
+    group_by: ["org_name"],
+    catalog,
+    viewer: noPiiViewer,
+  });
   assert.equal(dedupeRes.columns[0]?.title, "组织归属");
   assert.equal(
     formulaOf(dedupeRes.reading, "hp_base"),
@@ -1539,7 +1529,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
       id: "left_agg",
       op: "aggregate",
       from: "left_base",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: { base_n: { op: "count", title: "在册记录" } },
     },
     {
@@ -1547,7 +1537,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
       op: "survey_summarize",
       source: "enps_survey",
       time: "latest_on_or_before(clock)",
-      by: ["param(dims)"],
+      by: ["group_by"],
       measures: {
         raw_resp: { op: "count_distinct", column: "response_id", title: "答卷数" },
       },
@@ -1557,7 +1547,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
       op: "left_join",
       left: "left_agg",
       right: "right_agg",
-      on: ["param(dims)"],
+      on: ["group_by"],
       org_attribution: "left",
     },
     {
@@ -1566,7 +1556,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
       from: "joined",
       cols: { resp_cnt: { expr: "coalesce(raw_resp, 0)", title: "问卷答卷数" } },
     },
-    { id: "out", op: "select", from: "calc", cols: ["param(dims)", "resp_cnt"] },
+    { id: "out", op: "select", from: "calc", cols: ["group_by", "resp_cnt"] },
   ]);
   const rightRes = await run(rightDerived, { catalog, viewer: noPiiViewer });
   const { rows, figures, result: outputSteps } = rightRes.reading;
@@ -1581,7 +1571,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
 });
 
 test("single-metric Top N preserves certification, drill lineage and the metric's own reading", async () => {
-  const direct = await run(total);
+  const direct = await run(total, { group_by: ["org_name"] });
   const sort = [{ column: "people", direction: "asc" }] as const;
   const view = compose([population], { group_by: ["org_name"], sort: [...sort], limit: 1 });
   assert.equal(view.trust_badge, "certified");
@@ -1668,7 +1658,7 @@ test("limit alone takes the largest primary measure independently at each clock 
     limit: 1,
   });
   const result = await run(view.unit, { ...view, clock });
-  const all = plain((await run(total, { clock })).rows);
+  const all = plain((await run(total, { group_by: ["org_name"], clock })).rows);
   assert.deepEqual(
     plain(result.rows).map((r) => [r.__clock_label, r.size]),
     points.map((p) => [
@@ -1890,7 +1880,7 @@ test("inherited plot references are dropped when a referenced metric is removed 
 
 test("composeView grain resolution and cell values are strictly invariant to metric order", async () => {
   const local = registry.clone();
-  const reg = (id: string, title: string, primary: string, params: unknown[], steps: unknown[]) =>
+  const reg = (id: string, title: string, primary: string, steps: unknown[]) =>
     local.register(
       compileHybridUnit({
         id,
@@ -1898,65 +1888,36 @@ test("composeView grain resolution and cell values are strictly invariant to met
         primary_measure: primary,
         status: "certified",
         space: "certified",
-        params,
         steps,
       }),
     );
 
-  const dyn = (
-    id: string,
-    title: string,
-    key: string,
-    defaultDims?: string[],
-    fixedAxis?: string,
-  ) =>
-    reg(
-      id,
-      title,
-      key,
-      [
-        {
-          name: "dims",
-          type: "dimensions",
-          title: "分组",
-          ...(defaultDims !== undefined && { default: defaultDims }),
-        },
-      ],
-      [
-        scan,
-        {
-          id: "agg",
-          op: "aggregate",
-          from: "raw",
-          by: fixedAxis ? ["param(dims)", fixedAxis] : ["param(dims)"],
-          measures: { [key]: { op: "count_distinct", column: "employee_id", title } },
-        },
-      ],
-    );
+  const dyn = (id: string, title: string, key: string, fixedAxis?: string) =>
+    reg(id, title, key, [
+      scan,
+      {
+        id: "agg",
+        op: "aggregate",
+        from: "raw",
+        by: fixedAxis ? ["group_by", fixedAxis] : ["group_by"],
+        measures: { [key]: { op: "count_distinct", column: "employee_id", title } },
+      },
+    ]);
   const fixed = (id: string, title: string, key: string, by: string[]) =>
-    reg(
-      id,
-      title,
-      key,
-      [],
-      [
-        scan,
-        {
-          id: "agg",
-          op: "aggregate",
-          from: "raw",
-          by,
-          measures: { [key]: { op: "count_distinct", column: "employee_id", title } },
-        },
-      ],
-    );
+    reg(id, title, key, [
+      scan,
+      {
+        id: "agg",
+        op: "aggregate",
+        from: "raw",
+        by,
+        measures: { [key]: { op: "count_distinct", column: "employee_id", title } },
+      },
+    ]);
 
-  const byOrg = dyn("ord_by_org", "按组织人数", "org_hc", ["org_name"]);
-  const byLevel = dyn("ord_by_level", "按职级人数", "level_hc", ["job_level"]);
-  const byOverall = dyn("ord_overall", "总体人数", "all_hc", []);
-  const byOrgLevel = dyn("ord_org_level", "组织职级人数", "ol_hc", ["org_name", "job_level"]);
-  const byLevelOrg = dyn("ord_level_org", "职级组织人数", "lo_hc", ["job_level", "org_name"]);
-  const requiredDims = dyn("ord_req_dims", "必填分组人数", "req_hc", undefined);
+  const byOrg = dyn("ord_by_org", "按组织人数", "org_hc");
+  const byLevel = dyn("ord_by_level", "按职级人数", "level_hc");
+  const byOverall = dyn("ord_overall", "总体人数", "all_hc");
   const fixedOrg = fixed("ord_fixed_org", "固定组织人数", "fix_org_hc", ["org_name"]);
   const fixedLevel = fixed("ord_fixed_level", "固定职级人数", "fix_lvl_hc", ["job_level"]);
   const fixedOrgLevel = fixed("ord_fixed_ol", "固定组织职级", "fix_ol_hc", [
@@ -1967,44 +1928,38 @@ test("composeView grain resolution and cell values are strictly invariant to met
     "job_level",
     "org_name",
   ]);
-  const levelShare = reg(
-    "ord_level_share",
-    "职级占比",
-    "level_share",
-    [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }],
-    [
-      scan,
-      {
-        id: "num",
-        op: "aggregate",
-        from: "raw",
-        by: ["param(dims)", "job_level"],
-        measures: { members: { op: "count_distinct", column: "employee_id", title: "职级人数" } },
-      },
-      {
-        id: "den",
-        op: "aggregate",
-        from: "raw",
-        by: ["param(dims)"],
-        measures: { total: { op: "count_distinct", column: "employee_id", title: "总人数" } },
-      },
-      { id: "joined", op: "left_join", left: "num", right: "den", on: ["param(dims)"] },
-      {
-        id: "calc",
-        op: "derive",
-        from: "joined",
-        cols: {
-          level_share: {
-            expr: "safe_div(members, total)",
-            title: "职级占比",
-            value_unit: "percent",
-          },
+  const levelShare = reg("ord_level_share", "职级占比", "level_share", [
+    scan,
+    {
+      id: "num",
+      op: "aggregate",
+      from: "raw",
+      by: ["group_by", "job_level"],
+      measures: { members: { op: "count_distinct", column: "employee_id", title: "职级人数" } },
+    },
+    {
+      id: "den",
+      op: "aggregate",
+      from: "raw",
+      by: ["group_by"],
+      measures: { total: { op: "count_distinct", column: "employee_id", title: "总人数" } },
+    },
+    { id: "joined", op: "left_join", left: "num", right: "den", on: ["group_by"] },
+    {
+      id: "calc",
+      op: "derive",
+      from: "joined",
+      cols: {
+        level_share: {
+          expr: "safe_div(members, total)",
+          title: "职级占比",
+          value_unit: "percent",
         },
       },
-      { id: "out", op: "select", from: "calc", cols: ["param(dims)", "job_level", "level_share"] },
-    ],
-  );
-  const levelCount = dyn("ord_level_count", "各职级人数", "lvl_cnt", ["org_name"], "job_level");
+    },
+    { id: "out", op: "select", from: "calc", cols: ["group_by", "job_level", "level_share"] },
+  ]);
+  const levelCount = dyn("ord_level_count", "各职级人数", "lvl_cnt", "job_level");
 
   const composeLocal = (ids: string[], options: Partial<ViewSpec> = {}) =>
     composeView({
@@ -2042,8 +1997,6 @@ test("composeView grain resolution and cell values are strictly invariant to met
   for (const pair of [
     [byOrg.id, byLevel.id],
     [byOrg.id, byOverall.id],
-    [byOrg.id, requiredDims.id],
-    [byOrgLevel.id, byLevelOrg.id],
   ]) {
     const ab = await executeTable(pair);
     const ba = await executeTable(pair.toReversed());
@@ -2071,7 +2024,6 @@ test("composeView grain resolution and cell values are strictly invariant to met
   for (const pair of [
     [fixedOrg.id, byLevel.id],
     [fixedOrg.id, byOverall.id],
-    [fixedOrg.id, requiredDims.id],
   ]) {
     const ab = await executeTable(pair);
     const ba = await executeTable(pair.toReversed());
@@ -2082,7 +2034,7 @@ test("composeView grain resolution and cell values are strictly invariant to met
     assert.deepEqual(ba.view.view_spec.group_by, ["org_name"]);
   }
 
-  // Multiple dynamic metrics with conflicting defaults + one pure fixed metric: all permutations align.
+  // All permutations must align to the fixed metric.
   const perms = [
     [fixedOrg.id, byLevel.id, byOverall.id],
     [byLevel.id, fixedOrg.id, byOverall.id],
@@ -2199,14 +2151,14 @@ test("P0-2: latest and trailing observation clocks are order-independent for non
         primary_measure: measure,
         space: "certified",
         status: "certified",
-        params: [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }],
+        params: [],
         steps: [
           {
             id: "s",
             op: "survey_summarize",
             source,
             time: "latest_on_or_before(clock)",
-            by: ["param(dims)"],
+            by: ["group_by"],
             measures: { [measure]: { op: "avg", column: "score", title } },
           },
         ],
@@ -2275,14 +2227,14 @@ test("P0-2: latest and trailing observation clocks are order-independent for non
       primary_measure: "hc",
       space: "certified",
       status: "certified",
-      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(dims)"],
+          by: ["group_by"],
           measures: { hc: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -2295,7 +2247,7 @@ test("P0-2: latest and trailing observation clocks are order-independent for non
       primary_measure: "lv",
       space: "certified",
       status: "certified",
-      params: [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         {
           id: "s",
@@ -2307,7 +2259,7 @@ test("P0-2: latest and trailing observation clocks are order-independent for non
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(dims)"],
+          by: ["group_by"],
           measures: { lv: { op: "count_distinct", column: "employee_id", title: "离职" } },
         },
       ],
@@ -2360,7 +2312,7 @@ test("P1-2: multi-metric views with limit and no sort reject symmetrically with 
         primary_measure: measure,
         space: "certified",
         status: "certified",
-        params: [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }],
+        params: [],
         steps: [
           { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
           { id: "f", op: "filter", from: "s", where: expr },
@@ -2368,7 +2320,7 @@ test("P1-2: multi-metric views with limit and no sort reject symmetrically with 
             id: "a",
             op: "aggregate",
             from: "f",
-            by: ["param(dims)"],
+            by: ["group_by"],
             measures: { [measure]: { op: "count_distinct", column: "employee_id", title } },
           },
         ],

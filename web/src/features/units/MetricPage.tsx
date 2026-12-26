@@ -1,4 +1,4 @@
-import { metricParameters, periodText } from "@pa/kernel/protocol";
+import { periodText } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -109,7 +109,6 @@ export function MetricPage({ id, version, open, navigation, ask }: PageProps): R
       </PageBody>
     );
 
-  const { business } = metricParameters(metric.params);
   const openMetric = (ref: { id: string; version: string; title?: string }) =>
     open({
       kind: "metric",
@@ -192,12 +191,12 @@ export function MetricPage({ id, version, open, navigation, ask }: PageProps): R
         />
       </SheetSection>
       <DataSources ids={d.sources} open={open} sources={sources} />
-      {business.length > 0 ? (
+      {metric.params.length > 0 ? (
         <SheetSection title="计算参数">
           <MetaList
-            items={business.map((param) => ({
+            items={metric.params.map((param) => ({
               label: param.title,
-              value: formatParamDefault(param, sources),
+              value: formatParamDefault(param),
             }))}
           />
         </SheetSection>

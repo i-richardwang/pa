@@ -703,6 +703,7 @@ export class MetricService {
             clock: item.figure.clock,
             manifest: readCtx.pkg.manifest,
             params: item.figure.params,
+            group_by: item.figure.group_by,
             require_aggregated: true,
           });
           if (!check.ok)

@@ -192,7 +192,7 @@ const derivedRecipe = {
       id: "by_org",
       op: "aggregate",
       from: "shanghai_only",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: {
         active_headcount: {
           op: "count_distinct",
@@ -748,8 +748,11 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     [...new URL(personalUrl).searchParams.keys()].filter((key) => key !== "session"),
     ["run"],
   );
+  // Both visits have the same heading. Wait for the saved card to leave before checking the source.
+  const personalCard = await readyCard(stage).elementHandle();
   await page.goBack();
   await page.waitForURL(sourceUrl);
+  await personalCard.waitForElementState("hidden");
   await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
   assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
   await page.goForward();

@@ -171,14 +171,14 @@ test("关闭后焦点回到所点的名称；换了运行，打开着的口径�
   expect(popupOpen(HEADCOUNT)).toBe(false);
 });
 
-test("本次实参按名称列出，分组参数不算；改了名的列注明原指标，非官方的标出来历", async () => {
+test("本次业务实参按名称列出；改了名的列注明原指标，非官方的标出来历", async () => {
   const payload = asTable(
     calledWith(pointCard, {
       status: "draft",
       title: "留存总览",
+      grouping: { value: ["org_name"] },
       bound_args: {
         level: { title: "职级", type: "string", value: "P5" },
-        by: { title: "分组维度", type: "dimensions", value: ["org_name"] },
       },
     }),
   );

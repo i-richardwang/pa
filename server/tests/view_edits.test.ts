@@ -89,7 +89,7 @@ test(
 );
 
 test(
-  "reopening and editing a run fills omitted structural defaults without rewriting the record",
+  "reopening, saving and editing a ranked run preserve its explicit grouping",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, db }) => {
@@ -104,7 +104,7 @@ test(
       );
       assert.deepEqual(single.view_spec.group_by, ["organization_name"]);
       assert.deepEqual(single.view_spec.sort, [{ column: "active_headcount", direction: "desc" }]);
-      const { group_by: singleGroupBy, sort: singleSort, ...oldSingle } = single.view_spec;
+      const { sort: singleSort, ...oldSingle } = single.view_spec;
       const legacySingle = JSON.stringify({
         ...oldSingle,
         metrics: oldSingle.metrics.map(({ measures, ...ref }) => ref),
@@ -116,7 +116,7 @@ test(
       const reopenedSingle = await service.cards.getCrystalPayload(admin, single.run_id);
       assert.deepEqual(reopenedSingle.view_spec, single.view_spec);
       const savedSingle = await service.views.saveArtifact(admin, { run_id: single.run_id });
-      assert.deepEqual(savedSingle.view_spec.group_by, singleGroupBy);
+      assert.deepEqual(savedSingle.view_spec.group_by, single.view_spec.group_by);
       assert.deepEqual(savedSingle.view_spec.sort, singleSort);
       assert.deepEqual(savedSingle.view_spec.metrics, single.view_spec.metrics);
       const storedSingle = db
@@ -141,10 +141,10 @@ test(
       );
       assert.deepEqual(first.view_spec.group_by, ["organization_name"]);
       assert.deepEqual(first.view_spec.sort, [{ column: "active_headcount", direction: "desc" }]);
-      const { group_by, ...old } = first.view_spec;
+      const { group_by } = first.view_spec;
       const legacy = JSON.stringify({
-        ...old,
-        metrics: old.metrics.map(({ measures, ...ref }) => ref),
+        ...first.view_spec,
+        metrics: first.view_spec.metrics.map(({ measures, ...ref }) => ref),
       });
       db.prepare("UPDATE kernel_run SET view_spec_json = ?, content_key = NULL WHERE id = ?").run(
         legacy,
@@ -414,8 +414,8 @@ test("adopting a fixed metric's new version cannot change a companion's chosen g
     const [scan, aggregate] = HEADCOUNT_UNIT.steps;
     const companion = await service.metrics.defineMetric(admin, {
       title: "可分组人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["job_level"] }],
-      steps: [scan, { ...aggregate, by: ["param(group_by)"] }],
+      params: [],
+      steps: [scan, { ...aggregate, by: ["group_by"] }],
     });
     assert.ok(companion.ok);
     const current = card(

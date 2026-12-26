@@ -188,14 +188,14 @@ test("seedDemo and seedPresetAccessPacks validate whole seed.json before writing
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "agg",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { headcount: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],

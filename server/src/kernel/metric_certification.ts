@@ -2,7 +2,6 @@ import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type ClockSpec,
   diagnostic,
-  metricParameters,
   executeUnit,
   type ExecutionResult,
   formatExactValue,
@@ -100,11 +99,23 @@ function attest(
   const { row_where, column, expect, decimals } = check;
   try {
     const clock = fixedClock(candidate, resolveFixedClock(check.clock));
-    const bound = typeCheckAnalysis({ ...frameOf(candidate), clock, params: check.params });
+    const bound = typeCheckAnalysis({
+      ...frameOf(candidate),
+      clock,
+      group_by: check.group_by,
+      params: check.params,
+    });
     if (!bound.ok) throw new KernelError(bound.diagnostics);
     const { params, accessed_sources, suppression } = bound.checked;
     const { org_scope } = candidate;
-    const figure = { clock, params, ...(row_where && { row_where }), column, org_scope };
+    const figure = {
+      clock,
+      group_by: bound.checked.group_by,
+      params,
+      ...(row_where && { row_where }),
+      column,
+      org_scope,
+    };
     return {
       evidence: { basis: "attested", figure, expect, decimals },
       governance: { accessed_sources, suppression },
@@ -172,9 +183,7 @@ async function snapshotOf(
 ): Promise<{ evidence: Snapshot; governance: EvidenceGovernance } | undefined> {
   const { unit, graph, org_scope } = candidate;
   const params: Record<string, unknown> = {};
-  const { business, dimensions } = metricParameters(unit.params);
-  for (const p of dimensions) params[p.name] = graph.params[p.name];
-  for (const p of business) {
+  for (const p of unit.params) {
     if (p.default === undefined && given) params[p.name] = given[p.name];
     else if (p.default === undefined)
       throw new KernelError([
@@ -186,7 +195,12 @@ async function snapshotOf(
         ),
       ]);
   }
-  const run = await executeUnit({ ...frameOf(candidate), clock: { kind: "latest" }, params });
+  const run = await executeUnit({
+    ...frameOf(candidate),
+    clock: { kind: "latest" },
+    group_by: graph.group_by,
+    params,
+  });
   if (!run.ok) throw new KernelError(run.diagnostics);
   const { checked, meta } = run.result;
   const found = firstFigure(run.result, unit.primary_measure);
@@ -196,7 +210,7 @@ async function snapshotOf(
   return {
     evidence: {
       basis: "snapshot",
-      figure: { clock, params: checked.params, ...cell, org_scope },
+      figure: { clock, group_by: checked.group_by, params: checked.params, ...cell, org_scope },
       value,
     },
     governance: {

@@ -45,14 +45,14 @@ OPEN.sources.staff.k_anonymity = 0;
 const HEADCOUNT = {
   title: "在职人数",
   primary_measure: "headcount",
-  params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+  params: [],
   steps: [
     { id: "base", op: "scan", source: "staff", time: "at(clock)" },
     {
       id: "by_group",
       op: "aggregate",
       from: "base",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: {
         headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
         levels: { op: "count_distinct", column: "job_level", title: "职级数" },
@@ -391,10 +391,17 @@ test("two calls of one metric keep their arguments, names and definition apart e
         levels.map((level) => [level.toLowerCase(), { level }]),
       );
     }
+    const misplaced = await service.queries.rerunCard(ANALYST, {
+      run_id: both.run_id,
+      measure: "p5",
+      params: { group_by: ["org_name"] },
+    });
+    assert.deepEqual(!misplaced.ok && misplaced.diagnostics.map((d) => d.code), [
+      "REFERENCE_UNKNOWN",
+    ]);
     for (const edit of [
       { params: { level: "P7" } },
       { params: { level: "P7" }, measure: "headcount" },
-      { params: { group_by: ["org_name"] }, measure: "p5" },
     ]) {
       const refused = await service.queries.rerunCard(ANALYST, { run_id: both.run_id, ...edit });
       assert.deepEqual(!refused.ok && refused.diagnostics.map((d) => d.code), ["PARAM_INVALID"]);
@@ -629,14 +636,14 @@ test("intrinsic output axes require a single-value filter and never misreport mu
     const withIntrinsic = {
       title: "按组织在职人数",
       primary_measure: "headcount",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "by_org",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)", "org_name"],
+          by: ["group_by", "org_name"],
           measures: { headcount: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],

@@ -40,7 +40,7 @@ import type {
  * Part of every run's identity and of every stored row: raise it when `RunValues` changes. A row
  * another format wrote is not a run this build can read.
  */
-export const RUN_FORMAT_VERSION = 7;
+export const RUN_FORMAT_VERSION = 8;
 
 /** A run as it executed, before it is stored under `content_key`. */
 type NewRun = Omit<KernelRunRecord, "run_id" | "comparison_id" | "comparison" | "created_at"> & {

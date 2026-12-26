@@ -56,6 +56,7 @@ test("命令面板按快捷操作、官方指标、看板、已存视图分组�
         id: "active_headcount",
         version: "1",
         title: "在职人数",
+        supports_group_by: true,
         params: [],
         output: "by_org",
         sources: ["employee_snapshot"],

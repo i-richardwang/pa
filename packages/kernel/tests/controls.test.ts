@@ -117,7 +117,7 @@ test("数据源授权 fail-closed：缺任一非存续流源则返回空；缺�
   assert.ok(retention.dimensions.some((d) => d.key === "organization_name" && d.groupable));
 });
 
-const group = "param(group_by)";
+const group = "group_by";
 const org = "organization_name";
 const dept = "department_name";
 const scan = { id: "raw", op: "scan", source: "employee_snapshot", time: "at(clock)" };
@@ -140,19 +140,15 @@ const sum = (by: string[]) => ({
 
 function choices(
   steps: unknown[],
-  defaults: string[] | null = [],
+  groups: string[] | null = [],
   viewer: ViewerContext = demo.viewer,
 ) {
   const unit = compileHybridUnit({
     id: "group_choices",
     title: "人数",
-    params:
-      defaults === null
-        ? []
-        : [{ name: "group_by", title: "分组", type: "dimensions", default: defaults }],
     steps,
   });
-  const result = typeCheck({ ...demo, unit, viewer });
+  const result = typeCheck({ ...demo, unit, viewer, group_by: groups ?? [] });
   if (!result.ok) throw new KernelError(result.diagnostics);
   const { checked } = result;
   const { dimensions } = analysisControls([checked], demoSources, checked.output_columns);
@@ -309,7 +305,7 @@ test("跨期存量必需分组不标为可选分组，其余合法维度保持�
   const unit = compileHybridUnit({
     id: "multi_period_fte",
     title: "各月全职当量占比",
-    params: [{ name: "group_by", title: "分组", type: "dimensions", default: ["period_month"] }],
+    params: [],
     steps: [
       {
         id: "raw",
@@ -340,7 +336,7 @@ test("跨期存量必需分组不标为可选分组，其余合法维度保持�
       },
     ],
   });
-  const checked = typeCheck({ ...demo, unit });
+  const checked = typeCheck({ ...demo, unit, group_by: ["period_month"] });
   assert.equal(checked.ok, true);
   if (!checked.ok) return;
   assert.deepEqual([...checked.checked.fixed_dimensions], [org]);

@@ -5,10 +5,6 @@ primary_measure: hire_count
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: hires
     label: 读取观察月份入职事件
@@ -20,7 +16,7 @@ steps:
     op: aggregate
     from: hires
     by:
-      - param(group_by)
+      - group_by
     measures:
       hire_count:
         op: count_distinct
@@ -31,8 +27,7 @@ output: hires_by_org
 assertions:
   - id: product_tech_hires_2026_11
     description: 2026 年 11 月产品与技术事业部入职 12 人
-    params:
-      group_by: [organization_name]
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

@@ -54,6 +54,7 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
     id,
     version,
     title: TITLES[id]!,
+    supports_group_by: false,
     params: [],
     output: "base",
     status: "certified",
@@ -83,6 +84,7 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
       id: metric,
       version: "1",
       title: TITLES[metric]!,
+      supports_group_by: false,
       params: [],
       output: "base",
     })),
@@ -426,7 +428,8 @@ describe("字典详情抽屉", () => {
     extra = {
       metric: {
         ...inspect("headcount").metric,
-        params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }],
+        supports_group_by: true,
+        params: [],
       },
       fixed_dimensions: [{ key: "org_name", title: "组织", scalar: "string" }],
       dimensions: [

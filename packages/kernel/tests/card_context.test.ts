@@ -18,14 +18,14 @@ test("不同指标各自保留固有维度，交叉分析中只有共同追加�
       compileHybridUnit({
         id,
         title: id,
-        params: [{ name: "dims", title: "分组", type: "dimensions", default: [] }],
+        params: [],
         steps: [
           { id: "raw", op: "scan", source: "employee_snapshot", time: "at(clock)" },
           {
             id: "total",
             op: "aggregate",
             from: "raw",
-            by: ["param(dims)", key],
+            by: ["group_by", key],
             measures: { [id]: { op: "count_distinct", column: "employee_id", title: "人数" } },
           },
         ],

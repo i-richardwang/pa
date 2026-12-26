@@ -46,6 +46,7 @@ export interface WorkspaceUnit extends CardMetricOption {
   domain?: string;
   version: string;
   description?: string;
+  supports_group_by: boolean;
   params: ParamDef[];
   output: string;
 }
@@ -83,6 +84,7 @@ export interface FigureSpec {
   /** Fixed points: a figure on record never moves with the data. */
   clock: ClockSpec;
   /** Every parameter of the run, defaults included. */
+  group_by?: string[];
   params: Record<string, unknown>;
   /** The one row to look at, when the result has several. */
   row_where?: Record<string, Scalar>;

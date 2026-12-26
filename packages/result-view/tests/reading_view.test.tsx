@@ -289,8 +289,8 @@ test("算式里同一计算的两个版本各自打开自己的版本，不按�
 test("引用时传入的参数写在指标旁，分组列不重复说", () => {
   const uses = usesOf(
     use("events", "leavers", leavers, {
+      grouping: { value: ["org_name"], forwarded: true },
       bound_args: {
-        group_by: { title: "分组维度", type: "dimensions", value: ["org_name"], param: "group_by" },
         year: { title: "离职年份", type: "year", value: 2024 },
         level: { title: "职级", type: "string", param: "level" },
       },

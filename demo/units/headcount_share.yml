@@ -5,23 +5,17 @@ primary_measure: headcount_share
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: grouped
     op: call
     unit_id: active_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: total
     op: call
     unit_id: active_headcount
     version: "1"
-    args:
-      group_by: []
+    group_by: []
   - id: denominator
     op: select
     from: total
@@ -46,14 +40,13 @@ steps:
     op: select
     from: result
     cols:
-      - param(group_by)
+      - group_by
       - headcount_share
 output: clean
 assertions:
   - id: mid_level_share_2026_11
     description: 2026 年 11 月中级职级占在职总人数（2246）约 37.31%
-    params:
-      group_by: [job_level_band]
+    group_by: [job_level_band]
     clock:
       kind: point
       at: 2026-11

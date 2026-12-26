@@ -131,6 +131,8 @@ export function DefinitionView({
 const defaultsOf = (recipe: RecipeSource | undefined): TermContext["params"] =>
   typeof recipe === "object"
     ? Object.fromEntries(
-        recipe.params.flatMap((p) => (p.default === undefined ? [] : [[p.name, p.default]])),
+        (recipe.params ?? []).flatMap((p) =>
+          p.default === undefined ? [] : [[p.name, p.default]],
+        ),
       )
     : undefined;

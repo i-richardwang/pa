@@ -418,9 +418,9 @@ test("多维分组打开浮层即可见各维度的先后；单一分组只以�
   const crossed = render(
     <CrystalBoxCard
       payload={calledWith(withView(regroupable, { group_by: ["job_family", "org_name"] }), {
+        grouping: { value: ["job_family", "org_name"] },
         bound_args: {
           ...regroupable.reading.uses.headcount!.bound_args,
-          by: { title: "分组维度", type: "dimensions", value: ["job_family", "org_name"] },
         },
       })}
       host={host}
@@ -704,9 +704,8 @@ test("删除前 N 的排序列时，取消不改查询，改按保留列或取�
 test("逐月汇总切换或清除追加分组时始终保留月份", async () => {
   const groups = ["month", "org_name"];
   const payload = calledWith(withView(regroupable, { group_by: groups }), {
-    bound_args: {
-      by: { title: "分组", type: "dimensions", value: groups, required: ["month"] },
-    },
+    grouping: { value: groups, required: ["month"] },
+    bound_args: {},
   });
   payload.columns = [
     { key: "month", title: "月份", scalar: "date", role: "dimension", suppressible: false },
@@ -1027,9 +1026,8 @@ test("结果卡透传 orgDirectory 执行非均衡跳过下钻，并支持非组
         rows: [{ organization_name: { value: "企业职能中心" }, headcount: { value: 200 } }],
       },
       {
-        bound_args: {
-          by: { title: "分组维度", type: "dimensions", value: ["organization_name"] },
-        },
+        grouping: { value: ["organization_name"] },
+        bound_args: {},
       },
     ),
   );
@@ -1277,13 +1275,8 @@ test("双层级交叉表格与矩阵支持独立下钻、按行精确悬停提�
       ],
     },
     {
-      bound_args: {
-        by: {
-          title: "分组维度",
-          type: "dimensions",
-          value: ["organization_name", "job_family_name"],
-        },
-      },
+      grouping: { value: ["organization_name", "job_family_name"] },
+      bound_args: {},
     },
   );
   const { patches, host } = recorder({
@@ -1347,9 +1340,8 @@ test("双层级交叉表格与矩阵支持独立下钻、按行精确悬停提�
         ],
       },
       {
-        bound_args: {
-          by: { title: "分组维度", type: "dimensions", value: ["department_name", "job_title"] },
-        },
+        grouping: { value: ["department_name", "job_title"] },
+        bound_args: {},
       },
     ),
   );
@@ -1432,7 +1424,8 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
           rows,
         },
         {
-          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+          grouping: { value: groupBy },
+          bound_args: {},
         },
       ),
     );
@@ -1608,7 +1601,8 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
           rows,
         },
         {
-          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+          grouping: { value: groupBy },
+          bound_args: {},
         },
       ),
     );
@@ -1684,7 +1678,8 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
         ],
       },
       {
-        bound_args: { by: { title: "分组维度", type: "dimensions", value: ["is_lead"] } },
+        grouping: { value: ["is_lead"] },
+        bound_args: {},
       },
     ),
   );
@@ -1740,7 +1735,8 @@ test("探索页后退前进与对话卡片跨组件交接保留下钻历史，�
           rows,
         },
         {
-          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+          grouping: { value: groupBy },
+          bound_args: {},
         },
       ),
     );

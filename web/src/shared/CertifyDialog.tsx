@@ -1,9 +1,4 @@
-import {
-  metricParameters,
-  cardCalls,
-  type CrystalBoxPayload,
-  type DefinitionDiff,
-} from "@pa/kernel/protocol";
+import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -25,7 +20,6 @@ import {
   certifiedUnitsQueryOptions,
   inspectMetricQueryOptions,
   useCertifyMetricMutation,
-  workspaceQueryOptions,
 } from "#/queries";
 import {
   Alert,
@@ -150,15 +144,11 @@ function CertifyForm({
   const fieldId = useId();
   const publish = useCertifyMetricMutation();
   const units = useQuery(certifiedUnitsQueryOptions);
-  const sources = useQuery(workspaceQueryOptions).data?.sources ?? NO_SOURCES;
   const domains = useMemo(
     () => [...new Set((units.data ?? []).flatMap((unit) => unit.domain?.trim() || []))],
     [units.data],
   );
-  const { business: params, grouping } = useMemo(
-    () => metricParameters(metric.params),
-    [metric.params],
-  );
+  const { params, supports_group_by: grouping } = metric;
   const bound = card && cardCalls(card)[0]?.bound_args;
   const diff = told(parentDiff);
 
@@ -219,7 +209,7 @@ function CertifyForm({
       selectable,
       fixed: fixed.map(({ key }) => key),
       groups,
-      groupParam: grouping?.name,
+      supports_group_by: grouping,
     };
   }, [card, params, grouping, reading, dimensions, fixed_dimensions, observed]);
   const checks = drafts.map((draft) => readCheck(draft, frame));
@@ -327,7 +317,7 @@ function CertifyForm({
             <MetaList
               items={params.map((param) => ({
                 label: param.title,
-                value: formatParamDefault(param, sources),
+                value: formatParamDefault(param),
               }))}
             />
           ) : null}
@@ -526,5 +516,3 @@ function CertifyForm({
     </Form>
   );
 }
-
-const NO_SOURCES: never[] = [];

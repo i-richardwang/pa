@@ -35,14 +35,15 @@ cases:
     unit_id: hire_cohort_retention
     clock: { kind: point, at: "2026-11" }
     viewer: { org_clauses: [{ dept_ids: ["alpha"] }] }
-    params: { hire_year: 2025, group_by: [] }
+    params: { hire_year: 2025 }
+    group_by: []
     column: origin_org_retention_rate
     expect: 1
   - id: q12_small_org_suppressed
     description: 有效答卷 4 份低于 k = 5 阈值时必须隐藏认同度
     unit_id: q12_q01_favorability
     clock: { kind: point, at: "2026-11" }
-    params: { group_by: [organization_name] }
+    group_by: [organization_name]
     row_where: { organization_name: "SmallOrg" }
     column: q01_favorability
     expect_suppressed: true
@@ -50,7 +51,7 @@ cases:
     description: 有效答卷恰达 k = 5（4/5 高分）时精确返回 0.8
     unit_id: q12_q01_favorability
     clock: { kind: point, at: "2026-11" }
-    params: { group_by: [organization_name] }
+    group_by: [organization_name]
     row_where: { organization_name: "NormalOrg" }
     column: q01_favorability
     expect: 0.8
@@ -58,7 +59,7 @@ cases:
     description: 缺失编制计划行时达成率返回 NULL 而非伪造 0
     unit_id: year_end_plan_fulfillment
     clock: { kind: point, at: "2026-11" }
-    params: { group_by: [organization_name] }
+    group_by: [organization_name]
     row_where: { organization_name: "AlphaOrg" }
     column: fulfillment_rate
     expect: null
@@ -85,7 +86,7 @@ cases:
     unit_id: active_headcount
     clock: { kind: point, at: "2026-10" }
     viewer: { org_clauses: [{ dept_ids: ["d_a"] }] }
-    params: { group_by: [] }
+    group_by: []
     column: active_headcount
     expect: 2
   - id: org_clauses_intersect
@@ -97,7 +98,7 @@ cases:
         - { orgs: ["AlphaOrg"], dept_ids: ["d_b"] }
         - { dept_ids: ["d_a1", "d_b", "d_c"] }
         - { dept_ids: ["alpha"] }
-    params: { group_by: [] }
+    group_by: []
     column: active_headcount
     expect: 2
   - id: disjoint_org_clauses_admit_nobody
@@ -105,26 +106,26 @@ cases:
     unit_id: active_headcount
     clock: { kind: point, at: "2026-10" }
     viewer: { org_clauses: [{ orgs: ["BetaOrg"] }, { dept_ids: ["d_a"] }] }
-    params: { group_by: [] }
+    group_by: []
     expect_row_count: 0
   - id: headcount_company_total_row_count
     description: 传入空分组维度 group_by=[] 时返回全司 1 行汇总
     unit_id: active_headcount
     clock: { kind: point, at: "2026-11" }
-    params: { group_by: [] }
+    group_by: []
     expect_row_count: 1
   - id: headcount_company_total_sum
     description: 传入空分组维度 group_by=[] 时精确汇总全司在职 3 人
     unit_id: active_headcount
     clock: { kind: point, at: "2026-11" }
-    params: { group_by: [] }
+    group_by: []
     column: active_headcount
     expect: 3
   - id: headcount_by_job_level
     description: 传入 group_by=["job_level_band"] 时按职级精确聚合高级 2 人
     unit_id: active_headcount
     clock: { kind: point, at: "2026-11" }
-    params: { group_by: ["job_level_band"] }
+    group_by: ["job_level_band"]
     row_where: { job_level_band: "高级" }
     column: active_headcount
     expect: 2

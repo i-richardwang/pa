@@ -190,7 +190,7 @@ function differenceLabels(
     for (const name of new Set([...Object.keys(a.bound_args), ...Object.keys(b.bound_args)])) {
       const x = own(a.bound_args, name),
         y = own(b.bound_args, name);
-      if (x?.type === "dimensions" || y?.type === "dimensions" || x?.value === y?.value) continue;
+      if (x?.value === y?.value) continue;
       if (m.title === other.title) byMeasure = false;
       // The column title can already contain the argument that this label spells out.
       const label = (title: string, arg: typeof x) =>

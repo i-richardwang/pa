@@ -9,13 +9,12 @@ import {
   renameNodeRefs,
   rootSource,
   topoSort,
-  validDimensions,
   type AnalysisUnit,
   type CallNode,
   type GraphNode,
   type UnitResolver,
 } from "./ir.ts";
-import { additionalGroups, groupingOf, MAX_CALL_DEPTH } from "./grouping.ts";
+import { additionalGroups, unitAcceptsGrouping, groupingOf, MAX_CALL_DEPTH } from "./grouping.ts";
 import { classifyTimeExpr, paramValueToDate, watermarkDate, type TimeBinding } from "./temporal.ts";
 import { diagnostic, KernelError, own, type KernelDiagnostic } from "../protocol/types.ts";
 
@@ -28,6 +27,7 @@ export interface CalledUnit {
   /** The declared one, or the only measure it answers with. */
   primary_measure?: string;
   args: CallNode["args"];
+  group_by?: CallNode["group_by"];
   /** Keys already supplied by this call or an enclosing call forwarding its dimensions. */
   fixed?: ReadonlySet<string>;
   params: AnalysisUnit["params"];
@@ -38,6 +38,7 @@ export interface CallOrigin {
   callee: CalledUnit;
   call_path: string[];
   authored_step: string;
+  forwards_group_by?: true;
 }
 
 /** A node of the call-inlined graph; a `call` node remains as an alias of its callee output. */
@@ -46,22 +47,6 @@ export interface LinkedNode {
   origin?: CallOrigin;
   alias_of?: string;
   callee?: CalledUnit;
-}
-
-function bindCall(node: CallNode, callee: AnalysisUnit, fixed: ReadonlySet<string>) {
-  if (!fixed.size) return node;
-  const args = { ...node.args };
-  for (const def of callee.params) {
-    if (def.type !== "dimensions") continue;
-    const arg = own(args, def.name);
-    const columns = arg?.kind === "dimensions" ? arg.columns : !arg && def.default;
-    if (validDimensions(columns))
-      args[def.name] = {
-        kind: "dimensions",
-        columns: additionalGroups(columns, fixed),
-      };
-  }
-  return { ...node, args };
 }
 
 /** Inlines every `call` in dependency order, or with `opened` only those of these linked ids. */
@@ -114,24 +99,39 @@ export function linkCalls(
         );
         return undefined;
       }
-      const fixed = callee.params.some((p) => p.type === "dimensions")
-        ? fixedOf(callee)
-        : new Set<string>();
-      const forwards = callee.params.some(
-        (p) => p.type === "dimensions" && own(node.args, p.name)?.kind === "param",
-      );
+      const fixed = fixedOf(callee);
+      const accepts = unitAcceptsGrouping(callee);
+      const forwards = node.group_by === "group_by";
+      const groups =
+        node.group_by === "group_by" ? node.group_by : additionalGroups(node.group_by ?? [], fixed);
+      if (!accepts && (origin?.forwards_group_by || forwards || groups.length)) {
+        fail(
+          "GRAPH_INVALID",
+          `「${callee.title}」不支持动态分组`,
+          "省略 group_by 或仅指定指标的固定维度",
+        );
+        return undefined;
+      }
       // Editable recipes have no syntax for changing the scope of a forwarded argument.
       if (editable && forwards && fixed.size) {
         out.push(linked);
         continue;
       }
-      const bound = bindCall(node, callee, fixed);
+      const bound = { ...node, group_by: groups };
       const outputId = `${node.id}__${callee.output}`;
       const inst = instantiateCall(bound, callee, outputId);
       diags.push(...inst.diagnostics);
       if (inst.diagnostics.length) return undefined;
       const { id: unit_id, version, title, status, params } = callee;
-      const called: CalledUnit = { unit_id, version, title, status, args: bound.args, params };
+      const called: CalledUnit = {
+        unit_id,
+        version,
+        title,
+        status,
+        args: bound.args,
+        ...(accepts && { group_by: groups }),
+        params,
+      };
       if (forwards && (fixed.size || origin?.callee.fixed))
         called.fixed = new Set([...(origin?.callee.fixed ?? []), ...fixed]);
       const call_path = [...(origin?.call_path ?? []), origin?.authored_step ?? node.id];
@@ -142,7 +142,13 @@ export function linkCalls(
         new Map(
           callee.nodes.map((n, i) => [
             inst.nodes[i]!.id,
-            { callee: called, call_path, authored_step: n.id },
+            {
+              callee: called,
+              call_path,
+              authored_step: n.id,
+              ...(n.op === "call" &&
+                n.group_by === "group_by" && { forwards_group_by: true as const }),
+            },
           ]),
         ),
       );
@@ -385,10 +391,6 @@ export function isTimeParam(def: ParamDef): boolean {
   return TIME_PARAM_TYPES.has(def.type);
 }
 
-/**
- * Definitions leave missing business arguments open. Legacy defaults for dimensions apply only
- * to direct runs and omitted IR call arguments, never to discovery or a view's grouping.
- */
 export function resolveParams(
   defs: ParamDef[],
   provided: Record<string, unknown> | undefined,
@@ -409,15 +411,14 @@ export function resolveParams(
         ),
       );
   for (const def of defs) {
-    const fallback = def.type === "dimensions" && def.default === undefined ? [] : def.default;
-    const value = own(provided ?? {}, def.name) ?? fallback;
+    const value = own(provided ?? {}, def.name) ?? def.default;
     if (value === undefined) {
       if (!provided) continue;
       invalid(`参数「${def.title}」缺少取值且无默认值`, `请传入「${def.name}」`);
     } else if (!paramValueValid(def, value))
       invalid(`参数「${def.title}」的取值与类型 ${def.type} 不符`, "请按参数类型传值");
     else {
-      out.values[def.name] = !provided && def.type === "dimensions" ? [] : value;
+      out.values[def.name] = value;
       if (!isTimeParam(def)) continue;
       const type = def.type as "date" | "month" | "year";
       out.ends[def.name] = paramValueToDate(type, value, "end");
@@ -446,7 +447,5 @@ function paramValueValid(def: ParamDef, value: unknown): boolean {
       return list("string");
     case "number_list":
       return list("number");
-    case "dimensions":
-      return validDimensions(value);
   }
 }

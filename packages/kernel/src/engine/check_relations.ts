@@ -20,7 +20,6 @@ import {
   protection,
   rejectCrossEntity,
   remapDeps,
-  resolveDimensionParam,
   sameOrder,
   scopeOf,
   union,
@@ -35,6 +34,7 @@ import {
   sameFamily,
   type AttachSurvivalNode,
   type JoinKeyPair,
+  bindGrouping,
   type JoinNode,
   type UnionNode,
 } from "./ir.ts";
@@ -375,15 +375,8 @@ export function checkJoin(
     return undefined;
   }
   if (!sameLayer(fail, [L, R], "关联")) return undefined;
-  const dynamic = resolveDimensionParam(ctx, fail, node.on_param);
-  const seenKey = new Set<string>();
-  const resolvedOn = [...dynamic.map((c) => ({ left: c, right: c })), ...node.on].filter((p) => {
-    const k = `${p.left}=${p.right}`;
-    if (seenKey.has(k)) return false;
-    seenKey.add(k);
-    return true;
-  });
-  const resolvedNode: JoinNode = node.on_param || full ? { ...node, on: resolvedOn } : node;
+  const resolvedNode = bindGrouping(node, ctx.group_by);
+  const resolvedOn = resolvedNode.on;
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
   const keys = (side: "left" | "right") => resolvedOn.map((p) => p[side]);
   const use = newUse();

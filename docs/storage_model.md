@@ -8,8 +8,8 @@
 | --- | --- |
 | `user_authorization`、`access_pack`、`user_access_pack`、`business_term` | 账号角色（`user`/`admin`）与组织范围（部门授权只记部门编号）、数据权限包（按表记录非 PII 分析列白名单、受控实名下钻开关与可展示 PII 列）、成员与数据权限包的绑定关系，以及业务术语 |
 | `kernel_unit` | 指标定义与版本，血缘只记父版本。个人指标归档写入 `archived_at`，保留历史引用 |
-| `kernel_certification` | 官方版本的认证依据：逻辑摘要、发布人、数据发布与发布人当时可见的组织范围。`evidence_json` 逐项保存 `attested` 与 `snapshot`，每项写明时点、全部参数、行、列与组织范围，前者另记基本单位的 `expect` 与[核对精度](metric_architecture.md) `decimals`，后者记算出的 `value`。仅管理员可读，且其组织范围须覆盖发布人当时的范围。随语义包发布的指标由包验证，没有记录；没有留下记录的控制台版本如实标明 |
-| `kernel_run` | 不可变的运行值：视图、查看者快照、聚合结果与治理证据，四者必填。`values_json` 只保存算出的列、行、执行信息、`run_facts` 与结构上的可下钻维度（不含权限相关的 `can_drilldown`），标题、信任状态、口径、差异与实名下钻能力在读取时按当前账号重新给出。查看者快照 `viewer_json` 只记这次运行实际读取的数据源与列白名单（`accessed_sources`）及组织子句，不含下钻授权。治理记录中的 `source_view_id` 既用于从仍可访问的原视图恢复名称和说明，也用于在另存为新视图时区分原视图继承范围与本次新增范围，不授予任何访问权。`format_version = 7` 记载载荷格式。同一用户的同一内容键只存一行，重复运行直接复用。内容键涵盖视图的 `org_scope`、局部指标定义与载荷格式。局部指标（0..N 个）存于 `local_units_json`，不进 `kernel_unit` |
+| `kernel_certification` | 官方版本的认证依据：逻辑摘要、发布人、数据发布与发布人当时可见的组织范围。`evidence_json` 逐项保存 `attested` 与 `snapshot`，每项分别保存时点、分组、业务参数、行、列与组织范围，前者另记基本单位的 `expect` 与[核对精度](metric_architecture.md) `decimals`，后者记算出的 `value`。仅管理员可读，且其组织范围须覆盖发布人当时的范围。随语义包发布的指标由包验证，没有记录；没有留下记录的控制台版本如实标明 |
+| `kernel_run` | 不可变的运行值：视图、查看者快照、聚合结果与治理证据，四者必填。`values_json` 只保存算出的列、行、执行信息、`run_facts` 与结构上的可下钻维度（不含权限相关的 `can_drilldown`），标题、信任状态、口径、差异与实名下钻能力在读取时按当前账号重新给出。查看者快照 `viewer_json` 只记这次运行实际读取的数据源与列白名单（`accessed_sources`）及组织子句，不含下钻授权。治理记录中的 `source_view_id` 既用于从仍可访问的原视图恢复名称和说明，也用于在另存为新视图时区分原视图继承范围与本次新增范围，不授予任何访问权。`format_version = 8` 记载载荷格式。同一用户的同一内容键只存一行，重复运行直接复用。内容键涵盖视图的 `org_scope`、局部指标定义与载荷格式。局部指标（0..N 个）存于 `local_units_json`，不进 `kernel_unit` |
 | `kernel_run_comparison` | 两次运行之间的不可变对比记录，其 ID 与运行 ID 同属卡片句柄 |
 | `kernel_attribution`、`kernel_attribution_run` | 一张卡片的不可变归因结果，ID 以 `attr_` 开头，以及它读取的全部运行。`dimension` 指明运行属于哪个维度，为空表示整个归因共用 |
 | `kernel_artifact` | 已存视图、所有者、可见性、必填的视图定义、可选的局部指标列表（`local_units_json`）与三项版本策略。逻辑锁为 `{ mode, metrics, params, logic_digest }` |
@@ -44,6 +44,8 @@
 迁移 `0025` 将账号角色收敛为 `user`/`admin`，以 `access_pack` 与 `user_access_pack` 承载按表/列及实名下钻的数据权限包，为 `user_authorization`、`access_pack` 与 `business_term` 引入 `revision` 乐观并发列，为 `kernel_audit_log` 新增独立的 `accessed_sources_json`（历史行置 `NULL`，保留原 `sensitivity_tags_json`），清空按旧快照保存的瞬态运行、对比记录、归因、会话与提案，并将遗留的 `project` 空间指标归并至 `personal`。账号、API 密钥、指标、已存视图、看板、业务术语与审计保留。升级后存量账号默认无数据权限包，须由管理员分配对应配置包后方可访问业务数据。
 
 迁移 `0026` 为 `kernel_run` 与 `kernel_artifact` 新增 `local_units_json` 列，用于随运行与已存视图直接持久化局部指标定义（0..N 个），运行载荷格式升级为 `format_version = 7`。
+
+迁移 `0027` 将指标和已存视图内的局部指标转换为内建分组轴，认证核对的分组移至 `figure.group_by`。清空运行、呈现、对比、归因、会话与提案。保留看板、视图和原逻辑锁，摘要变化时须重新核对口径。升级前请备份。
 
 API Key 的请求上限在创建时写入各自的 `apikey` 行，之后修改服务配置不影响已签发的 Key。计数在该 Key 连续空闲满一个窗口后才清零。认证迁移 `0002` 把沿用插件默认值（24 小时 10 次）的 Key 改为 60 秒窗口、120 次，并清空计数，单独设定过上限的 Key 保持不变。
 

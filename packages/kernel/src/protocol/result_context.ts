@@ -59,7 +59,7 @@ export function cardArguments(payload: CrystalBoxPayload, measure?: string) {
   const calls = measure === undefined ? cardCalls(payload) : selected ? [selected] : [];
   return calls.flatMap(({ site, title, bound_args, unit_id }) =>
     Object.entries(bound_args).flatMap(([name, { type, title: label, value, has_default }]) => {
-      if (type === "dimensions" || value === undefined) return [];
+      if (value === undefined) return [];
       const def = { name, type, title: calls.length > 1 ? `${title} · ${label}` : label };
       return [{ measure: site.step, unit_id, value, has_default, def }];
     }),

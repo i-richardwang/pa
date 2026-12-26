@@ -11,9 +11,6 @@ params:
     type: year
     title: 入职年份
     default: 2024
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: hires
     label: 读取指定入职年份的入职事件
@@ -64,7 +61,7 @@ steps:
     op: aggregate
     from: classified
     by:
-      - param(group_by)
+      - group_by
     measures:
       company_retention_rate:
         value_unit: percent
@@ -86,8 +83,8 @@ assertions:
     clock:
       kind: point
       at: "2026-11"
+    group_by: [organization_name]
     params:
-      group_by: [organization_name]
       hire_year: 2024
     row_where:
       organization_name: 产品与技术事业部

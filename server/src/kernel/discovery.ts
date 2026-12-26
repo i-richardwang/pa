@@ -4,6 +4,7 @@ import {
   diagnostic,
   KernelError,
   type UnitRegistry,
+  unitAcceptsGrouping,
 } from "@pa/kernel";
 import type { CardMetricOption } from "@pa/kernel/protocol";
 import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
@@ -201,5 +202,6 @@ export const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   ...(u.primary_measure && { primary_measure: u.primary_measure }),
   ...(u.description && { description: u.description }),
   params: u.params,
+  supports_group_by: unitAcceptsGrouping(u),
   output: u.output,
 });

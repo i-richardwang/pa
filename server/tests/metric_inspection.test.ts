@@ -31,14 +31,11 @@ test("what a metric's tests hold never decides who finds it or what they read ab
     ...HEADCOUNT_UNIT,
     id: "headcount_by_level",
     title: "指定职级在职人数",
-    params: [
-      { name: "level", type: "string", title: "职级" },
-      { name: "group_by", type: "dimensions", title: "分组" },
-    ],
+    params: [{ name: "level", type: "string", title: "职级" }],
     steps: [
       HEADCOUNT_UNIT.steps[0],
       { id: "level", op: "filter", from: "base", where: "job_level = param(level)" },
-      { ...HEADCOUNT_UNIT.steps[1], from: "level", by: ["param(group_by)"] },
+      { ...HEADCOUNT_UNIT.steps[1], from: "level", by: ["group_by"] },
     ],
   };
   const check = (id: string, params: object, more: object) => ({
@@ -51,13 +48,10 @@ test("what a metric's tests hold never decides who finds it or what they read ab
   });
   const p5 = check(
     "p5",
-    { level: "P5", group_by: ["org_name"] },
-    {
-      row_where: { org_name: "Org A" },
-      expect: 4,
-    },
+    { level: "P5" },
+    { group_by: ["org_name"], row_where: { org_name: "Org A" }, expect: 4 },
   );
-  const p6 = check("p6", { level: "P6", group_by: [] }, { expect: 2 });
+  const p6 = check("p6", { level: "P6" }, { expect: 2 });
   const seen = async (assertions: object[]) => {
     let read: unknown;
     await withKernel(async ({ service, dir }) => {
@@ -84,7 +78,7 @@ test("what a metric's tests hold never decides who finds it or what they read ab
   const [first, reversed, wrong, none] = await Promise.all([
     seen([p5, p6]),
     seen([p6, p5]),
-    seen([{ ...p5, params: { level: "P99", group_by: ["job_level"] }, expect: 999 }, p6]),
+    seen([{ ...p5, params: { level: "P99" }, group_by: ["job_level"], expect: 999 }, p6]),
     seen([]),
   ]);
   assert.deepEqual(reversed, first);
@@ -243,8 +237,8 @@ test("inspectMetric reports fixed_dimensions for fixed and intrinsic-axis metric
 
     const selectable = await defined(service, admin, {
       title: "可选分组人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
-      steps: [HEADCOUNT_UNIT.steps[0], { ...HEADCOUNT_UNIT.steps[1], by: ["param(group_by)"] }],
+      params: [],
+      steps: [HEADCOUNT_UNIT.steps[0], { ...HEADCOUNT_UNIT.steps[1], by: ["group_by"] }],
     });
     assert.equal(
       (await service.metrics.inspectMetric(admin, selectable)).fixed_dimensions,
@@ -253,10 +247,10 @@ test("inspectMetric reports fixed_dimensions for fixed and intrinsic-axis metric
 
     const intrinsic = await defined(service, admin, {
       title: "固有轴加可选分组",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         HEADCOUNT_UNIT.steps[0],
-        { ...HEADCOUNT_UNIT.steps[1], by: ["param(group_by)", "org_name"] },
+        { ...HEADCOUNT_UNIT.steps[1], by: ["group_by", "org_name"] },
       ],
     });
     assert.deepEqual(

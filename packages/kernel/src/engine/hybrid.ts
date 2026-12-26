@@ -18,13 +18,14 @@ import {
   parseTimeBinding,
   parseTimeExpr,
 } from "./expr_parser.ts";
-import { IDENT_RE, type OrderSpec } from "../protocol/schema_primitives.ts";
+import type { OrderSpec } from "../protocol/schema_primitives.ts";
 import {
   SAFE_RATIO_WHERE,
   validateUnit,
   withLegacyUnit,
   type AnalysisUnit,
   type CallArg,
+  type CallNode,
   type DerivedColumn,
   type Expr,
   type GraphNode,
@@ -70,7 +71,7 @@ const STEP_KEYS: Record<Exclude<(typeof STEP_OPS)[number], JoinStepOp> | "join",
     "prefix",
     "horizon_guard",
   ],
-  call: ["unit_id", "version", "args"],
+  call: ["group_by", "unit_id", "version", "args"],
   filter: ["from", "input", "where", "predicate"],
   select: ["from", "input", "cols", "columns"],
   derive: ["from", "input", "cols", "columns"],
@@ -281,82 +282,33 @@ function compileWindowFunctions(value: unknown, nodeId: string): Record<string, 
   return value as Record<string, WindowExpr>;
 }
 
-const PARAM_TOKEN_RE =
-  /^\s*param\s*\(\s*(?:'([a-z][a-z0-9_]*)'|"([a-z][a-z0-9_]*)"|([a-z][a-z0-9_]*))\s*\)\s*$/i;
-
-function paramToken(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const m = PARAM_TOKEN_RE.exec(value);
-  return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
-}
-
-function compileGroupBy(
-  value: unknown,
-  nodeId: string,
-): { group_by: string[]; group_by_param?: string } {
-  const items = value === undefined ? [] : typeof value === "string" ? [value] : value;
-  if (!Array.isArray(items) || !items.every((x) => typeof x === "string"))
-    throw syntax(
-      nodeId,
-      `步骤「${nodeId}」的 by 必须是列名数组或 param(name)`,
-      '写作 ["dimension_key"]、[] 或 ["param(group_by)"]',
-    );
-  let groupByParam: string | undefined;
-  const cols: string[] = [];
-  for (const item of items) {
-    const p = paramToken(item);
-    if (p) {
-      if (groupByParam)
-        throw syntax(
-          nodeId,
-          `步骤「${nodeId}」的 by 最多引用一个 dimensions 参数`,
-          "合并为一个 dimensions 参数传入",
-        );
-      groupByParam = p;
-    } else cols.push(item);
-  }
-  return groupByParam ? { group_by: cols, group_by_param: groupByParam } : { group_by: cols };
-}
-
-function compileJoinOn(value: unknown, nodeId: string): { on: JoinKeyPair[]; on_param?: string } {
+function splitGrouping(value: unknown, nodeId: string, field: string) {
   const items = typeof value === "string" ? [value] : value;
-  if (!Array.isArray(items))
+  if (!Array.isArray(items) || items.filter((x) => x === "group_by").length > 1)
     throw syntax(
       nodeId,
-      `步骤「${nodeId}」的 on 必须是数组`,
-      '写作 ["employee_key"]、["left_col = right_col"] 或 ["param(group_by)"]；标量对齐写 []',
+      `步骤「${nodeId}」的 ${field} 需要数组，至多包含一个 group_by`,
+      '例如 ["group_by"]',
     );
-  let onParam: string | undefined;
-  const staticItems: unknown[] = [];
-  for (const item of items) {
-    const p = paramToken(item);
-    if (p) {
-      if (onParam)
-        throw syntax(
-          nodeId,
-          `步骤「${nodeId}」的 on 最多引用一个 dimensions 参数`,
-          "合并为一个 dimensions 参数传入",
-        );
-      onParam = p;
-    } else staticItems.push(item);
-  }
-  const on = compileJoinKeys(staticItems, nodeId, "on");
-  return onParam ? { on, on_param: onParam } : { on };
+  return { dynamic: items.includes("group_by"), items: items.filter((x) => x !== "group_by") };
 }
 
-/** Call arguments: JSON scalars are literals, string arrays are `dimensions`, `param(x)` forwards, other strings try time syntax. */
+function compileGroupBy(value: unknown, nodeId: string) {
+  const { dynamic, items } = splitGrouping(value ?? [], nodeId, "by");
+  return { group_by: items, ...(dynamic && { with_group_by: true as const }) };
+}
+
+function compileJoinOn(value: unknown, nodeId: string) {
+  const { dynamic, items } = splitGrouping(value, nodeId, "on");
+  return {
+    on: compileJoinKeys(items, nodeId, "on"),
+    ...(dynamic && { on_group_by: true as const }),
+  };
+}
+
 function compileCallArg(value: unknown, nodeId: string): CallArg {
   if (value === null || typeof value === "number" || typeof value === "boolean")
     return { kind: "lit", value };
-  if (Array.isArray(value)) {
-    if (!value.every((v) => typeof v === "string" && IDENT_RE.test(v)))
-      throw syntax(
-        nodeId,
-        `步骤「${nodeId}」的维度参数数组包含非法列名`,
-        '维度列表参数必须为小写 snake_case 列名数组，例如 ["dimension_key"] 或 []',
-      );
-    return { kind: "dimensions", columns: value };
-  }
   if (typeof value !== "string") return value as CallArg;
   if (/^\s*param\s*\(/i.test(value)) return parseExpr(value, nodeId);
   try {
@@ -477,6 +429,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
         op: "call",
         unit_id: need(raw.unit_id, id, "unit_id", "填写认证单元 id") as string,
         ...(raw.version !== undefined ? { version: raw.version as string } : {}),
+        ...(raw.group_by !== undefined && { group_by: raw.group_by as CallNode["group_by"] }),
         args: Object.fromEntries(Object.entries(args).map(([k, v]) => [k, compileCallArg(v, id)])),
       };
     }
@@ -495,29 +448,18 @@ function compileStep(raw: unknown, index: number): GraphNode {
         alias(raw, id, ["cols", "columns"]),
         id,
         "cols",
-        '写作 ["col", "col as alias"] 或 ["param(group_by)", "metric"]',
+        '写作 ["col", "col as alias"] 或 ["group_by", "metric"]',
       );
       if (!Array.isArray(cols))
         throw syntax(
           id,
           `步骤「${id}」的 cols 必须是数组`,
-          '写作 ["col", "col as alias"] 或 ["param(group_by)", "metric"]',
+          '写作 ["col", "col as alias"] 或 ["group_by", "metric"]',
         );
-      let columnsParam: string | undefined;
+      const { dynamic, items: columns } = splitGrouping(cols, id, "cols");
       const items: SelectItem[] = [];
-      for (const c of cols) {
+      for (const c of columns) {
         if (typeof c === "string") {
-          const p = paramToken(c);
-          if (p) {
-            if (columnsParam)
-              throw syntax(
-                id,
-                `步骤「${id}」的 cols 最多引用一个 dimensions 参数`,
-                "合并为一个 dimensions 参数传入",
-              );
-            columnsParam = p;
-            continue;
-          }
           const m = /^\s*(\S+)(?:\s+as\s+(\S+))?\s*$/i.exec(c);
           if (!m) throw syntax(id, `选择列「${c}」格式不合法`, '写作 "col" 或 "col as alias"');
           items.push(m[2] ? { column: m[1]!, as: m[2] } : { column: m[1]! });
@@ -525,18 +467,18 @@ function compileStep(raw: unknown, index: number): GraphNode {
           items.push(c as SelectItem);
         }
       }
-      if (!columnsParam && items.length === 0)
+      if (!dynamic && items.length === 0)
         throw syntax(
           id,
           `步骤「${id}」的 cols 不能为空`,
-          '至少保留一列，例如 ["param(group_by)", "metric"]',
+          '至少保留一列，例如 ["group_by", "metric"]',
         );
       return {
         ...base,
         op: "select",
         input: from() as string,
         columns: items,
-        ...(columnsParam ? { columns_param: columnsParam } : {}),
+        ...(dynamic && { pass_group_by: true as const }),
       };
     }
     case "derive":
@@ -769,7 +711,6 @@ const TIME_KINDS = new Set<string>([
 ]);
 
 export function formatCallArg(arg: CallArg) {
-  if (arg.kind === "dimensions") return arg.columns;
   if (arg.kind === "lit" && arg.scalar === undefined && typeof arg.value !== "string")
     return arg.value;
   const render = (): string => {
@@ -851,7 +792,7 @@ export function formatHybridStep(authored: GraphNode): CanonicalHybridStep {
         time: formatBinding(node.time),
         ...(node.where ? { where: formatLeaf(node.where) } : {}),
         ...(node.answer_derive ? { answer_derive: formatDerived(node.answer_derive) } : {}),
-        by: [...(node.group_by_param ? [`param(${node.group_by_param})`] : []), ...node.group_by],
+        by: [...(node.with_group_by ? ["group_by"] : []), ...node.group_by],
         measures: mapValues(node.measures, formatMeasure),
         ...(node.alias_org_context !== undefined
           ? { alias_org_context: node.alias_org_context }
@@ -875,7 +816,8 @@ export function formatHybridStep(authored: GraphNode): CanonicalHybridStep {
         op: "call",
         unit_id: node.unit_id,
         ...(node.version !== undefined ? { version: node.version } : {}),
-        args: mapValues(node.args, formatCallArg),
+        ...(node.group_by !== undefined && { group_by: node.group_by }),
+        ...(Object.keys(node.args).length && { args: mapValues(node.args, formatCallArg) }),
       };
     case "filter":
       return { ...base, op: "filter", from: node.input, where: formatLeaf(node.predicate) };
@@ -885,7 +827,7 @@ export function formatHybridStep(authored: GraphNode): CanonicalHybridStep {
         op: "select",
         from: node.input,
         cols: [
-          ...(node.columns_param ? [`param(${node.columns_param})`] : []),
+          ...(node.pass_group_by ? ["group_by"] : []),
           ...node.columns.map((c) =>
             c.title !== undefined
               ? { ...c, title: c.title }
@@ -919,7 +861,7 @@ export function formatHybridStep(authored: GraphNode): CanonicalHybridStep {
         op: `${node.join_type}_join`,
         left: node.left,
         right: node.right,
-        on: [...(node.on_param ? [`param(${node.on_param})`] : []), ...formatKeys(node.on)],
+        on: [...(node.on_group_by ? ["group_by"] : []), ...formatKeys(node.on)],
         ...(node.right_prefix !== undefined ? { right_prefix: node.right_prefix } : {}),
         ...(oa
           ? {
@@ -944,7 +886,7 @@ export function formatHybridStep(authored: GraphNode): CanonicalHybridStep {
         ...base,
         op: "aggregate",
         from: node.input,
-        by: [...(node.group_by_param ? [`param(${node.group_by_param})`] : []), ...node.group_by],
+        by: [...(node.with_group_by ? ["group_by"] : []), ...node.group_by],
         measures: mapValues(node.measures, formatMeasure),
       };
     case "union":
@@ -979,7 +921,7 @@ export function formatHybridUnit(
     version: unit.version,
     status: unit.status,
     space: unit.space,
-    params: unit.params,
+    ...(unit.params.length && { params: unit.params }),
     steps: unit.nodes.map(formatHybridStep),
     output: unit.output,
     ...(unit.lineage !== undefined ? { lineage: unit.lineage } : {}),

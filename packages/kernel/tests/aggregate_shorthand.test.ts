@@ -37,14 +37,14 @@ function baseRegistry() {
       primary_measure: "headcount",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "result",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
           },
@@ -229,12 +229,9 @@ describe("single-source aggregate shorthand", () => {
       { id: "p5_p6_a_rate" },
     );
 
-    // Red line 5 & 6: standard HybridUnitSchema, group_by param, base -> filtered -> result, auto primary_measure.
     HybridUnitSchema.parse(expanded);
     assert.equal(expanded.primary_measure, "a_rate");
-    assert.deepEqual(expanded.params, [
-      { name: "group_by", type: "dimensions", title: "分组维度", default: [] },
-    ]);
+    assert.deepEqual(expanded.params, []);
     assert.deepEqual(
       expanded.steps.map((s) => [s.id, s.op]),
       [
@@ -291,14 +288,14 @@ describe("single-source aggregate shorthand", () => {
         instance: fx.instance,
         ...env,
         unit: rev.unit,
-        params: { group_by: ["org_name"] },
+        group_by: ["org_name"],
         clock: NOV,
       }),
       executeUnit({
         instance: fx.instance,
         ...env,
         unit: manual,
-        params: { group_by: ["org_name"] },
+        group_by: ["org_name"],
         clock: NOV,
       }),
     ]);
@@ -330,14 +327,14 @@ describe("single-source aggregate shorthand", () => {
         primary_measure: "headcount",
         status: "certified",
         space: "certified",
-        params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }],
+        params: [],
         steps: [
           { id: "base", op: "scan", source: "staff_snapshot", time: "at(clock)" },
           {
             id: "result",
             op: "aggregate",
             from: "base",
-            by: ["param(group_by)"],
+            by: ["group_by"],
             measures: {
               headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
             },

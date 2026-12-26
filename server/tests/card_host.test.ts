@@ -428,7 +428,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
     // Main population is `leavers`, qualified via semi_join against `staff` (which lacks `leave_type`).
     const qualifiedLeavers = await service.metrics.defineMetric(admin, {
       title: "在职口径内离职人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "pop", op: "scan", source: "staff", time: "all_history" },
         { id: "gone", op: "scan", source: "leavers", time: "all_history" },
@@ -437,7 +437,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
           id: "agg",
           op: "aggregate",
           from: "in_pop",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -468,7 +468,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
     // Main population is `staff`, left_join `leavers` only observes outcomes: `leave_type` must not leak.
     const observedStaff = await service.metrics.defineMetric(admin, {
       title: "在职员工离职观测",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "pop", op: "scan", source: "staff", time: "at(clock)" },
         { id: "gone", op: "scan", source: "leavers", time: "all_history" },
@@ -485,7 +485,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
           id: "agg",
           op: "aggregate",
           from: "obs",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -563,14 +563,14 @@ test("跨来源筛选只提供各来源都允许的值，开放取值不限制�
     const metric = async (source: string, time: string, title: string) => {
       const result = await service.metrics.defineMetric(admin, {
         title,
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        params: [],
         steps: [
           { id: "s", op: "scan", source, time },
           {
             id: "a",
             op: "aggregate",
             from: "s",
-            by: ["param(group_by)"],
+            by: ["group_by"],
             measures: { [`${source}_n`]: { op: "count_distinct", column: "employee_id", title } },
           },
         ],

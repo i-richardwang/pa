@@ -64,7 +64,7 @@ function expandParsedAggregate(
       id: "result",
       op: "aggregate",
       from: where !== undefined ? "filtered" : "base",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures,
     },
   ];
@@ -77,7 +77,7 @@ function expandParsedAggregate(
     version: options.version ?? "1",
     status: options.status ?? "draft",
     space: options.space ?? "personal",
-    params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }],
+    params: [],
     steps,
     output: "result",
     ...(options.lineage !== undefined && { lineage: options.lineage }),

@@ -888,22 +888,19 @@ test("P0-1: shared view exposes only exact pinned (unit_id, version) closure and
         id: "result",
         op: "aggregate",
         from: "f",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: { [col]: { op: "count_distinct", column: "employee_id", title } },
       },
     ];
-    const params = [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }];
 
     // Owner (admin) creates B@1, A@1 -> B@1, unshared C@1, and unshared A@2 -> C@1.
     const depB = await service.metrics.defineMetric(admin, {
       title: "私人依赖 B",
-      params,
       steps: stepOn("job_level = 'P5'", "b_cnt", "B 人数"),
     });
     assert.ok(depB.ok, JSON.stringify(depB));
     const depC = await service.metrics.defineMetric(admin, {
       title: "未共享依赖 C",
-      params,
       steps: stepOn("job_level = 'P6'", "c_cnt", "C 人数"),
     });
     assert.ok(depC.ok, JSON.stringify(depC));
@@ -914,7 +911,7 @@ test("P0-1: shared view exposes only exact pinned (unit_id, version) closure and
         op: "call",
         unit_id: targetId,
         version,
-        args: { group_by: "param(group_by)" },
+        group_by: "group_by",
       },
       {
         id: "result",
@@ -925,7 +922,6 @@ test("P0-1: shared view exposes only exact pinned (unit_id, version) closure and
     ];
     const metricAv1 = await service.metrics.defineMetric(admin, {
       title: "共享指标 A",
-      params,
       steps: callUnitSteps(depB.metric_id, depB.version, "b_cnt", "a_val"),
     });
     assert.ok(metricAv1.ok, JSON.stringify(metricAv1));
@@ -935,14 +931,13 @@ test("P0-1: shared view exposes only exact pinned (unit_id, version) closure and
     const localRun = card(
       await askInline(service, {
         title: "局部包裹 A@1",
-        params,
         steps: [
           {
             id: "a_call",
             op: "call",
             unit_id: metricAv1.metric_id,
             version: "1",
-            args: { group_by: "param(group_by)" },
+            group_by: "group_by",
           },
           {
             id: "result",
@@ -980,7 +975,6 @@ test("P0-1: shared view exposes only exact pinned (unit_id, version) closure and
     const metricAv2 = await service.metrics.defineMetric(admin, {
       metric_id: metricAv1.metric_id,
       title: "未共享新版 A@2",
-      params,
       steps: callUnitSteps(depC.metric_id, depC.version, "c_cnt", "a_val"),
     });
     assert.ok(metricAv2.ok, JSON.stringify(metricAv2));
@@ -1067,14 +1061,13 @@ test("P0-1: shared view exposes only exact pinned (unit_id, version) closure and
             {
               inline: {
                 title: "试图调用原作者私人指标",
-                params,
                 steps: [
                   {
                     id: "steal",
                     op: "call",
                     unit_id: target.unit_id,
                     version: target.version,
-                    args: { group_by: "param(group_by)" },
+                    group_by: "group_by",
                   },
                 ],
                 output: "steal",
@@ -1288,14 +1281,14 @@ test("P2-2: user local metrics named attribution_numerator/attribution_denominat
     const ratioCard = card(
       await askInline(service, {
         title: "P5 占比",
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        params: [],
         steps: [
           HEADCOUNT_UNIT.steps[0],
           {
             id: "result",
             op: "aggregate",
             from: "base",
-            by: ["param(group_by)"],
+            by: ["group_by"],
             measures: {
               p5_ratio: {
                 op: "safe_ratio",
