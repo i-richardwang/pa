@@ -396,6 +396,15 @@ describe("提案", () => {
     return proposal(patch);
   };
 
+  test("已开始执行的提案不再标记待确认，也不能重复提交", async () => {
+    const { view } = await openThread(withProposal({ status: "executing" }));
+    expect(view.getByRole("status").textContent).toBe("正在执行");
+    expect(view.queryByText("待确认")).toBeNull();
+    expect((view.getByRole("button", { name: "存为视图" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
   test("确认后按服务端结果显示已完成，并可前往新建的视图", async () => {
     harness.server.answers.executeAgentProposalFn = () =>
       settle({ status: "executed", result: { view_id: "view_new" } });

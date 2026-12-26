@@ -1068,6 +1068,153 @@ async function verifyAttribution(page, mockLlm) {
   await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
 }
 
+async function verifyRecalculation(page) {
+  await page.goto("/studio?view=ytd_turnover_overview");
+  const stage = page.getByRole("region", { name: "探索结果" });
+  await controlPill(stage, /^分组\s*事业部/).waitFor();
+  const card = stage.locator("article").first();
+  const trigger = card.getByRole("button", { name: /^分组/ });
+  const popup = page.getByRole("dialog", { name: "选择分组维度" });
+  const focused = trigger.and(page.locator(":focus"));
+  await trigger.press("Enter");
+  await popup.waitFor();
+  await page.keyboard.press("Escape");
+  await popup.waitFor({ state: "hidden" });
+  await focused.waitFor();
+
+  // Capture the same result before and during recomputation. Its heading can change on success.
+  const positions = () =>
+    card.evaluate((el) => {
+      return ["h2", "[data-capsules=live]", "[data-stage=table]"].map((selector) => {
+        const { top, height } = el.querySelector(selector).getBoundingClientRect();
+        return [top - el.getBoundingClientRect().top, height];
+      });
+    });
+  await page.route("**/_serverFn/*", async (route) => {
+    if (route.request().method() === "POST") await delay(1300);
+    await route.continue();
+  });
+  await page.evaluate(() => document.fonts.ready);
+  async function regroup(next, moveFocus = false) {
+    await trigger.press("Enter");
+    await popup.waitFor();
+    const before = await positions();
+    await button(popup, next).press("Enter");
+    await stage.locator('article[aria-busy="true"]').waitFor();
+    await focused.waitFor();
+    const status = stage.getByRole("status", { name: "重算进度" });
+    assert.equal((await status.innerText()).trim(), "正在重算…");
+    assert.equal(await trigger.getAttribute("aria-disabled"), "true");
+    await page.keyboard.press("Enter");
+    assert.equal(await popup.count(), 0);
+    assert.deepEqual(
+      await positions(),
+      before,
+      "Recalculating must leave title, controls and table in place",
+    );
+    if (moveFocus) await page.keyboard.press("Tab");
+    const active = await page.evaluateHandle(() => document.activeElement);
+    assert.ok(await active.evaluate((el) => el !== document.body && el !== null));
+    if (moveFocus) assert.equal(await focused.count(), 0);
+    await controlPill(stage, new RegExp(`^分组\\s*${next}$`)).waitFor();
+    assert.ok(
+      await active.evaluate((el) => el === document.activeElement),
+      "Completing a query must preserve the current focus",
+    );
+    await active.dispose();
+    assert.equal((await status.innerText()).trim(), "");
+    const heading = await card.locator("h2").innerText();
+    const titlebar = page.locator('[data-slot="titlebar"]');
+    // Keep the page heading for assistive technology, without a second visible title.
+    await titlebar
+      .getByRole("heading", { level: 1, name: heading, exact: true })
+      .waitFor({ state: "attached" });
+    assert.equal(
+      await titlebar
+        .getByText(heading, { exact: true })
+        .evaluateAll(
+          (elements) => elements.filter((el) => el.getBoundingClientRect().width > 1).length,
+        ),
+      0,
+      "Card title should not be repeated in the titlebar",
+    );
+  }
+  await regroup("职级");
+  await regroup("事业部（一级组织）", true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await regroup("职级");
+  const table = card.locator('[data-stage="table"]');
+  if (await table.evaluate((el) => el.clientHeight === el.offsetHeight)) {
+    const thumb = table.locator('[data-slot="column-position"] > div');
+    await thumb.waitFor();
+    await table.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    await page.waitForFunction(
+      (el) =>
+        Math.abs(
+          el.getBoundingClientRect().right - el.parentElement.getBoundingClientRect().right,
+        ) < 1,
+      await thumb.elementHandle(),
+    );
+  }
+}
+
+async function verifyMobileTabs(page) {
+  for (const [url, name, count] of [
+    ["/units", "数据源", 6],
+    ["/admin", "使用记录", 5],
+  ]) {
+    await page.goto(url);
+    const tabs = page.locator('[data-slot="titlebar-tabs"]').getByRole("tab");
+    const last = tabs.last();
+    await last.waitFor();
+    const visible = await tabs.evaluateAll(
+      (items) =>
+        items.filter((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect();
+          return (
+            left >= 0 &&
+            right <= innerWidth &&
+            top >= 0 &&
+            bottom <= innerHeight &&
+            el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)) &&
+            el.scrollWidth <= el.clientWidth
+          );
+        }).length,
+    );
+    assert.equal(visible, count, `All ${url} tabs must be visible and readable without swiping`);
+    assert.equal((await last.innerText()).trim(), name);
+    await last.click();
+    await last.and(page.locator('[aria-selected="true"]')).waitFor();
+    if (url === "/units") {
+      await button(page, "员工月末快照").click();
+      const search = page.getByLabel("搜索字段", { exact: true });
+      await search.fill("年龄");
+      await search.press("Escape");
+      assert.equal(await search.inputValue(), "");
+      assert.ok(await search.evaluate((el) => document.activeElement === el));
+      await search.press("Escape");
+      await search.waitFor({ state: "hidden" });
+    }
+  }
+}
+
+async function verifyThemeMenu(page) {
+  await page.setViewportSize({ width: 1100, height: 790 });
+  const account = page.getByRole("button", { name: /验收管理员.*admin@example/ });
+  await account.press("Enter");
+  const dark = page.getByRole("menuitemradio", { name: "深色" });
+  await dark.waitFor();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowUp");
+  await dark.and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Enter");
+  await page.locator('html[data-theme="dark"]').waitFor();
+  await page.keyboard.press("Escape");
+  await account.and(page.locator(":focus")).waitFor();
+}
+
 async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await page.goto("/boards");
   await page.getByRole("link", { name: dashboard.title }).first().waitFor();
@@ -1079,6 +1226,23 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await page.keyboard.press("ControlOrMeta+j");
   await composer.waitFor();
   assert.ok(await focused(composer), "Opening the copilot must put the caret in its composer");
+
+  const original = page.viewportSize();
+  const draft = "尚未发送的分析问题";
+  await composer.fill(draft);
+  for (const width of [1100, 768, 1100, original.width]) {
+    await page.setViewportSize({ width, height: 790 });
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    assert.ok(await focused(composer), "Resizing must not blur the copilot composer");
+    assert.equal(await composer.inputValue(), draft);
+  }
+  await composer.fill("");
+  await page.setViewportSize(original);
 
   // The drawer stays beside the pages behind it and knows which one is open.
   await page.getByRole("link", { name: dashboard.title }).first().click();
@@ -1594,13 +1758,28 @@ async function verifyConsent(page, base) {
 
 async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.goto("/boards");
-  const listed = (title) => page.getByRole("row").getByRole("link", { name: title });
+  const listed = (title) =>
+    page.getByRole("list", { name: "看板列表" }).getByRole("link", { name: title });
   await listed(report.title).waitFor();
   await listed(dashboard.title).click();
   await page.waitForURL(`/boards/${dashboard.id}`);
   const tile = page.getByRole("region", { name: "各组织在职人数" });
   await tile.getByRole("heading", { name: "各组织在职人数" }).waitFor();
   await readyCard(tile).waitFor();
+  const boardHeading = page.getByRole("heading", { level: 1, name: dashboard.title });
+  const crumb = page
+    .getByRole("navigation", { name: "面包屑" })
+    .getByText(dashboard.title, { exact: true });
+  await boardHeading.waitFor();
+  assert.equal(await crumb.count(), 0);
+  await page
+    .getByRole("region", { name: "Q12 敬业度好评率" })
+    .evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await crumb.waitFor();
+  await boardHeading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await crumb.waitFor({ state: "hidden" });
+  await tile.getByText("产品与技术事业部", { exact: true }).first().waitFor();
+  await tile.getByText("合计", { exact: true }).waitFor();
   assert.equal(
     await readyCard(tile).locator("h2").count(),
     0,
@@ -1930,9 +2109,9 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
     await adminTabs.getByRole("tab", { name: tabLabel, exact: true }).waitFor();
   }
   await admin.getByRole("columnheader", { name: "数据权限包", exact: true }).waitFor();
-  await admin.getByText(adminEmail).waitFor();
 
   const adminRow = admin.getByRole("row").filter({ hasText: adminEmail });
+  await adminRow.getByText(adminEmail).waitFor();
   await adminRow.getByText("管理员", { exact: true }).waitFor();
   await adminRow.getByText(/基础人事与敬业度/).waitFor();
   await adminRow.getByRole("button", { name: /成员操作/ }).click();
@@ -3553,6 +3732,15 @@ async function main() {
     const scopedUser = await newPage();
 
     await login(admin, "/units", adminEmail);
+    const responsive = await newPage({
+      storageState: await admin.context().storageState(),
+      viewport: { width: 1100, height: 790 },
+    });
+    await verifyRecalculation(responsive);
+    await verifyMobileTabs(responsive);
+    await verifyThemeMenu(responsive);
+    await responsive.context().close();
+    console.log("✓ 连续重算 · 标题与表格不跳位、键盘焦点保留，手机上可直接访问全部模块");
     await verifyUnitsStudioAndDrilldown(admin);
     await verifyOfficialOverviews(admin);
     console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与固定视图");

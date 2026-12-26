@@ -1,0 +1,71 @@
+/*
+ * What a Checkbox and a Radio share (ui/cromma/checkbox.tsx, ui/cromma/radio.tsx): the control,
+ * as large as each sets it (`--cromma-choice-size`), and the label that holds it with its words.
+ * How the control is drawn is checkbox.css's and radio.css's; here is what both are: what the
+ * pointer and the keyboard find, the keyboard's ring standing clear of the edge, which one that is
+ * chosen draws in a colour of its own. In a line of text it stands on the line's middle (base.css).
+ * The label sets the control, then the words, so a press on either chooses, the control centred on
+ * a slot as tall as the words' first line, where it stays as they wrap.
+ */
+
+.cromma-choice-control {
+  --focus-ring-offset: 1.5px;
+
+  cursor: pointer;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: var(--cromma-choice-size);
+  height: var(--cromma-choice-size);
+  margin: 0;
+  padding: 0;
+  outline: none;
+
+  @apply cromma-focus-ring;
+  @apply cromma-line-mark;
+
+  .cromma-choice-label > & {
+    margin-block: calc((1lh - var(--cromma-choice-size)) / 2);
+  }
+
+  /*
+   * The pointer finds a lone control 6px beyond its edge, as in a list's row, with no label to
+   * widen it.
+   */
+  :not(.cromma-choice-label) > &::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+
+  &[data-disabled] {
+    cursor: not-allowed;
+  }
+}
+
+.cromma-choice-label {
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  color: var(--color-ink);
+
+  &:has([data-disabled]) {
+    cursor: not-allowed;
+    color: var(--color-ink-3);
+  }
+}
+
+/*
+ * The words give the label its baseline, so in a line of text, or a group's line, it stands as
+ * words do.
+ */
+.cromma-choice-text {
+  align-self: first baseline;
+}

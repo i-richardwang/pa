@@ -6,7 +6,8 @@ const twMerge = extendTailwindMerge({
   extend: {
     theme: {
       "font-weight": ["book"],
-      shadow: ["control", "app-section", "focus-glow", "popover-glow", "login", "stage"],
+      text: ["micro", "caption", "body", "heading", "headline", "title", "figure", "hero"],
+      shadow: ["control", "app-section", "focus-glow", "popover-glow"],
       spacing: ["titlebar"],
     },
   },

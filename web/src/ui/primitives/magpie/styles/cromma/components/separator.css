@@ -1,0 +1,55 @@
+/*
+ * Separator (ui/cromma/separator.tsx): the hairline CrommaCode rules its cards and menus with, with
+ * no room of its own round it, which is its owner's to give. Across, it is as wide as what holds
+ * it; upright, as tall as the row it stands in, or the type round it outside a row. Words in it
+ * are a caption's, 12px from the line either side.
+ */
+
+.cromma-separator {
+  flex: none;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0 solid var(--color-hairline);
+}
+
+.cromma-separator-horizontal {
+  width: 100%;
+  border-top-width: 1px;
+}
+
+.cromma-separator-vertical {
+  display: inline-block;
+  align-self: stretch;
+  min-height: 1em;
+  border-inline-start-width: 1px;
+  vertical-align: middle;
+}
+
+/* Dashes leave half the line out, so they are drawn in the stronger one. */
+.cromma-separator-dashed {
+  border-color: var(--color-hairline-strong);
+  border-style: dashed;
+}
+
+.cromma-separator-labelled {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.cromma-separator-line {
+  flex: 1 1 0;
+  border-top: 1px solid var(--color-hairline);
+
+  .cromma-separator-dashed > & {
+    border-top-color: var(--color-hairline-strong);
+    border-top-style: dashed;
+  }
+}
+
+.cromma-separator-text {
+  padding-inline: 12px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+}

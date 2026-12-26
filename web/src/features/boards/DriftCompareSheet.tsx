@@ -1,4 +1,3 @@
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { tileDriftQueryOptions, useUpgradeTileMutation } from "#/queries";
@@ -7,6 +6,7 @@ import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeAc
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Hint,
+  Magpie,
   Sheet,
   SheetDescription,
   SheetHeader,
@@ -85,7 +85,9 @@ function DriftBody({
   if (!data && !error)
     return (
       <SheetPanel>
-        <LoadingMark className="py-16" />
+        <div className="flex justify-center py-16">
+          <Magpie.Spinner aria-label="正在比较两个版本" size="lg" />
+        </div>
       </SheetPanel>
     );
 

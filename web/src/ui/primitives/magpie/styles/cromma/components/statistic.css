@@ -1,0 +1,141 @@
+/*
+ * Statistic (ui/cromma/statistic.tsx), as CrommaCode's usage page sets its figures: the name at
+ * 13px over the figure, in digits of one width, what it counts after it at 13px in grey, and
+ * the notes under them at the same. One of a row (`md`) is its efficiency tile: the name in grey,
+ * the figure 17px, 4px under it. One a page leads with (`lg`) is its pane's: the name a step
+ * under the ink, the figure 1.375 times that, 12px under it.
+ */
+
+.cromma-statistic {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+
+  :where([data-frame] .cromma-statistic-grid) &:where(.cromma-statistic-md) {
+    gap: 2px;
+  }
+}
+
+/*
+ * Figures side by side on columns all as wide. On open ground each is a tile, a hairline round the
+ * trough's ground, 12px round, 8px from the next. Inside a frame, which draws the edge, they are
+ * the totals CrommaCode sets under a chart: no ground, the figures at the size of running text, 2px
+ * under their names, a hairline before each but the first of a line, which the grid's own side cuts
+ * off. Standing directly in a frame of rows, they keep the rows' own distance from its edges.
+ */
+.cromma-statistic-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & > * {
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 11px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-xl);
+    background: var(--color-trough);
+  }
+
+  & > :where(:has(> .cromma-statistic-lg)) {
+    padding: 16px;
+  }
+
+  :where([data-frame]) & {
+    overflow-x: clip;
+    gap: 12px 25px;
+
+    & > * {
+      margin-inline-start: -13px;
+      padding: 0;
+      padding-inline-start: 12px;
+      border-width: 0;
+      border-inline-start-width: 1px;
+      border-radius: 0;
+      background: none;
+    }
+  }
+
+  :where([data-frame='rows']) > & {
+    padding: 10px 12px;
+  }
+}
+
+.cromma-statistic-label {
+  color: var(--color-ink-2);
+
+  .cromma-statistic-lg > & {
+    color: var(--color-ink-soft);
+  }
+}
+
+.cromma-statistic-value {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  max-width: 100%;
+  font-size: var(--text-title);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-title--line-height);
+  color: var(--color-ink);
+  white-space: nowrap;
+
+  :where([data-frame] .cromma-statistic-grid .cromma-statistic-md) > & {
+    font-size: var(--text-body);
+  }
+
+  .cromma-statistic-lg > & {
+    margin-block-start: 8px;
+    font-size: var(--text-figure);
+    line-height: var(--text-figure--line-height);
+  }
+}
+
+/* Set solid, so standing on the figure's baseline it never makes the figure's line taller. */
+.cromma-statistic-unit {
+  font-size: var(--text-caption);
+  font-weight: 400;
+  line-height: 1;
+  color: var(--color-ink-2);
+}
+
+/* The figure's line while it is read, six of its digits wide, never wider than its column. */
+.cromma-statistic-skeleton {
+  width: 6ch;
+  max-width: 100%;
+  height: 1lh;
+}
+
+.cromma-statistic-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  align-items: baseline;
+  color: var(--color-ink-2);
+}
+
+.cromma-statistic-held {
+  visibility: hidden;
+}
+
+/* How far it moved, in its tone's ink: green for the better, red for the worse, grey for neither. */
+.cromma-statistic-change-neutral,
+.cromma-statistic-change-success,
+.cromma-statistic-change-danger {
+  font-variant-numeric: tabular-nums;
+}
+
+.cromma-statistic-change-success {
+  color: var(--color-success);
+}
+
+.cromma-statistic-change-danger {
+  color: var(--color-ink-danger);
+}

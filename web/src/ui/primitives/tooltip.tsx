@@ -44,7 +44,7 @@ export function TooltipPopup({
       >
         <TooltipPrimitive.Popup
           className={cn(
-            "flex max-w-50 origin-(--transform-origin) rounded-lg bg-surface-inverse px-2.5 pt-1 pb-[5px] font-book text-2xs text-inverse shadow-md transition-[transform,scale,opacity] data-ending-style:scale-90 data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:scale-90 data-starting-style:opacity-0 max-md:hidden",
+            "flex max-w-50 origin-(--transform-origin) rounded-lg bg-surface-inverse px-2.5 pt-1 pb-[5px] font-book text-2xs text-inverse shadow-control transition-opacity duration-(--duration-fast) data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:opacity-0 max-md:hidden",
             className,
           )}
           data-slot="tooltip-popup"

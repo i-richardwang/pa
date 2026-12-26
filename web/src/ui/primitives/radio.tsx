@@ -38,7 +38,7 @@ function Radio({ className, ...props }: RadioPrimitive.Root.Props): React.ReactE
       {...props}
     >
       <RadioPrimitive.Indicator
-        className="size-2 rounded-full bg-white data-unchecked:hidden md:size-1.5"
+        className="size-2 rounded-full bg-brand-ink data-unchecked:hidden md:size-1.5"
         data-slot="radio-indicator"
       />
     </RadioPrimitive.Root>

@@ -1,0 +1,47 @@
+/*
+ * Combobox (ui/cromma/combobox.tsx): what is its own beside the key it is shown on (trigger.css)
+ * and the list it opens (listbox.css): the card's width, and the search at its head.
+ */
+
+.cromma-combobox-popup {
+  width: max(var(--anchor-width), 336px);
+}
+
+.cromma-combobox-head {
+  flex: none;
+  padding: 8px;
+  border-block-end: 1px solid var(--color-hairline);
+}
+
+/*
+ * The search, sunk in the card. It has the focus as long as the card is open, so its edge is always
+ * the focus's.
+ */
+.cromma-combobox-search {
+  cursor: text;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 28px;
+  padding-inline: 8px;
+  border: 1px solid var(--color-focus);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  background: light-dark(var(--color-trough), var(--color-canvas));
+}
+
+.cromma-combobox-glass {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-ink-2);
+
+  > svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+.cromma-combobox-area {
+  max-height: 340px;
+}

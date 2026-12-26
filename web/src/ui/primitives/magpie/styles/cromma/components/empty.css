@@ -1,0 +1,62 @@
+/*
+ * Empty (ui/cromma/empty.tsx), as CrommaCode's file panel with no file open: a stack on the middle
+ * of whatever height it is given and never shorter than what it holds. The icon, 32px and as faint
+ * as a fifth of the ink, 12px over the title, a body's line in grey, or a step under the ink over a
+ * line of its own; that line, 6px under it, a caption's in grey, kept to 320px; the way forward
+ * 16px further down.
+ */
+
+.cromma-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: fit-content;
+  padding: 32px 24px;
+  color: var(--color-ink-2);
+  text-align: center;
+}
+
+.cromma-empty-icon {
+  display: flex;
+  flex: none;
+  margin-block-end: 12px;
+  color: var(--color-ink);
+  /* Faded whole, so where two strokes of it cross they are no darker. */
+  opacity: 0.21;
+
+  & > svg {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+.cromma-empty-title {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  text-wrap: balance;
+
+  &:has(+ .cromma-empty-description) {
+    color: var(--color-ink-soft);
+  }
+}
+
+.cromma-empty-description {
+  max-width: 320px;
+  margin: 6px 0 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  text-wrap: pretty;
+}
+
+.cromma-empty-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  margin-block-start: 16px;
+}

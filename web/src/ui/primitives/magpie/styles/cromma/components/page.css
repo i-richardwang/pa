@@ -1,0 +1,50 @@
+/*
+ * Page (ui/cromma/page.tsx): the pane it is (pane.css), the line its sub-pages stand on in the
+ * pane's head, and the column what it holds stands in.
+ */
+
+/*
+ * The pane, filling what the frame gives it, its head and what it holds the settings' 24px in from
+ * its sides, 16px in a phone's frame.
+ */
+.cromma-page {
+  --cromma-pane-inset: 24px;
+
+  flex: 1;
+}
+
+@container cromma-shell (width < 640px) {
+  .cromma-page {
+    --cromma-pane-inset: 16px;
+  }
+}
+
+.cromma-page-subpages {
+  display: flex;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+/*
+ * What the page holds, 12px under the head and 40px clear of the pane's foot, its sections 20px
+ * apart, as tall as the pane's rest at least. It is 1152px wide at most, and in the middle of a
+ * wider pane, whose head stays in its corner, as CrommaCode's chat stands under its own. It says how
+ * far its sides are from the pane's (`--cromma-page-bleed`), so a form's footer can close the page
+ * on the pane's foot, from side to side (form.css); the column then ends at that footer.
+ */
+.cromma-page-content {
+  --cromma-page-bleed: max(var(--cromma-pane-inset), (100cqi - 1152px) / 2);
+
+  isolation: isolate;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 20px;
+  box-sizing: border-box;
+  padding-block: 12px 40px;
+  padding-inline: var(--cromma-page-bleed);
+
+  &:has(> :last-child > .cromma-form-footer) {
+    padding-block-end: 0;
+  }
+}

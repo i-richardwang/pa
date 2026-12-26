@@ -117,7 +117,7 @@ test("精调产生的新运行并入账本，回答中的卡片保持不变", as
   await press("只看卡片：看同比");
   expect(harness.called("rerunCardFn")).toEqual([{ run_id: "run_a", compare_to: "yoy" }]);
   expect(address).toEqual({ session: "s1", run: "run_tuned" });
-  expect(await ledger("卡片 run_tuned")).toEqual([
+  expect(await ledger("切换卡片，当前为卡片 run_tuned")).toEqual([
     ["对话引用", "卡片 run_a"],
     ["手动打开", "卡片 run_tuned2026年11月"],
   ]);
@@ -407,6 +407,38 @@ test("目录在侧边打开：勾选在收起后保留，组合查看后目录�
   expect(focus()).toBe("inspect");
 });
 
+test("首屏只预览六个官方视图，查看全部打开完整目录且保留草稿", async () => {
+  harness.server.answers.listOfficialViewsFn = () =>
+    Array.from({ length: 8 }, (_, index) => ({ id: `v_${index}`, title: `人员视图 ${index}` }));
+  const { view, press, type } = await openStudio({});
+  const composer = view.getByRole("textbox", { name: "向 AI 助手提问" }) as HTMLTextAreaElement;
+  await type(composer, "查看近半年变化");
+  const preview = harness.rtl.within(view.getByRole("region", { name: "官方视图" }));
+  expect(preview.getAllByRole("button", { name: /^人员视图/ })).toHaveLength(6);
+  await press("查看全部");
+  const catalog = harness.rtl.within(view.getByRole("region", { name: "指标目录" }));
+  expect(catalog.getAllByRole("button", { name: /^人员视图/ })).toHaveLength(8);
+  await press("关闭");
+  expect(composer.value).toBe("查看近半年变化");
+});
+
+test("目录只在失败的页签报错，重试后在原处恢复列表", async () => {
+  harness.server.answers.listOfficialViewsFn = () => [{ id: "v1", title: "人员结构" }];
+  harness.server.answers.listCertifiedUnitsFn = () => {
+    throw new Error("指标读取失败");
+  };
+  const { view, click, press } = await openStudio({}, false);
+  expect(view.getByRole("button", { name: "人员结构" })).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
+  await click(view.getByRole("tab", { name: "指标" }));
+  expect(view.getByRole("alert").textContent).toContain("指标读取失败");
+  expect(view.queryByText("还没有指标")).toBeNull();
+  harness.server.answers.listCertifiedUnitsFn = () => [{ id: "headcount", title: "在职人数" }];
+  await press("重试");
+  expect(view.getByRole("button", { name: "在职人数" })).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
 test("未配置内置 AI 时只有目录与卡片，没有对话入口", async () => {
   const { focus, view, press } = await openStudio({ run: "run_b" }, false);
   expect(focus()).toBe("inspect");
@@ -575,7 +607,7 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
     filters: inFilters,
   });
   // Switch via card ledger menu to latest stateless visit of `run_dedup_R` while Visit 1's request is still in flight.
-  await press("卡片 run_dedup_R");
+  await press("切换卡片，当前为卡片 run_dedup_R");
   await choose(/卡片 run_dedup_R/);
   // Late response from Visit 1 resolves now — must be ignored and MUST NOT overwrite Visit 2.
   await harness.rtl.act(async () => {
@@ -597,7 +629,7 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
   await press("后退");
   expect(address.run).toBe("run_all");
   expect((view.getByRole("button", { name: "前进" }) as HTMLButtonElement).disabled).toBe(false);
-  await press("卡片 run_all");
+  await press("切换卡片，当前为卡片 run_all");
   await choose(/卡片 run_dedup_R/);
   expect(address.run).toBe("run_dedup_R");
   expect((view.getByRole("button", { name: "前进" }) as HTMLButtonElement).disabled).toBe(false);

@@ -1,0 +1,326 @@
+/*
+ * Button (ui/cromma/button.tsx): CrommaCode's keys. A key is a face lit from above in a thin edge,
+ * a little off the page (`--cromma-key-*`); under the pointer the light on it deepens, and pressed,
+ * the gradient turns over. Nothing moves. What is repeated or stands in a head of its own is bare:
+ * its words or its icon alone, on a round light under the pointer. The blocks are in the order they
+ * apply: the box, its sizes, what it holds, its looks, then its parts. A key's line is an even
+ * number of pixels, as its heights are, so its words stand on its middle wherever it falls.
+ */
+
+.cromma-button {
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--cromma-button-gap);
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: var(--cromma-button-height);
+  border: var(--cromma-button-rim, 1px) solid transparent;
+  border-radius: var(--cromma-button-corner);
+  corner-shape: var(--cromma-button-shape, round);
+  font-weight: var(--font-weight-medium);
+  line-height: 22px;
+  color: var(--color-ink);
+  text-decoration: none;
+  white-space: nowrap;
+  background: transparent;
+
+  @apply cromma-focus-ring;
+
+  &[data-disabled] {
+    cursor: not-allowed;
+  }
+
+  &[data-loading] {
+    cursor: wait;
+  }
+}
+
+/*
+ * The sizes: the small key, 24px, beside a line of explanation; the plain key, 28px, a row's, a
+ * dialog's foot's and a form's; the pill in a pane's head, 32px; and the large key, 36px, a pill
+ * too, which is the one thing its pane is opened for. The two pills set their words as small as
+ * the small key does. How far in from its outer edge a key's words stand is its
+ * `--cromma-button-pad`; it stands closer to an icon that heads it (`--cromma-button-pad-icon`),
+ * and the small one keeps more room after an icon's words (`--cromma-button-pad-after-icon`) than
+ * after words alone.
+ */
+.cromma-button-sm {
+  --cromma-button-height: 24px;
+  --cromma-button-corner: var(--cromma-small-key-corner);
+  --cromma-button-shape: var(--cromma-small-key-shape);
+  --cromma-button-icon-size: 13px;
+  --cromma-button-pad: 9px;
+  --cromma-button-pad-icon: 11px;
+  --cromma-button-pad-after-icon: 12px;
+  --cromma-button-gap: 5px;
+
+  font-size: var(--text-caption);
+}
+
+.cromma-button-md {
+  --cromma-button-height: 28px;
+  --cromma-button-corner: var(--cromma-key-corner);
+  --cromma-button-shape: var(--cromma-key-shape);
+  --cromma-button-icon-size: 16px;
+  --cromma-button-pad: 13px;
+  --cromma-button-pad-icon: 11.5px;
+  --cromma-button-gap: 5px;
+
+  font-size: var(--text-body);
+}
+
+.cromma-button-pill,
+.cromma-button-lg {
+  --cromma-button-corner: 9999px;
+  --cromma-button-icon-size: 16px;
+  --cromma-button-gap: 6px;
+
+  font-size: var(--text-caption);
+}
+
+.cromma-button-pill {
+  --cromma-button-height: 32px;
+  --cromma-button-pad: 12px;
+  --cromma-button-pad-icon: 11px;
+}
+
+.cromma-button-lg {
+  --cromma-button-height: 36px;
+  --cromma-button-pad: 17px;
+}
+
+/*
+ * What it holds: words alone, an icon before them or after them, or an icon alone, on a key as wide
+ * as it is high.
+ */
+.cromma-button-words,
+.cromma-button-icon-start,
+.cromma-button-icon-end {
+  padding-block: 0;
+  padding-inline: calc(var(--cromma-button-pad-start, var(--cromma-button-pad)) - var(--cromma-button-rim, 1px))
+    calc(var(--cromma-button-pad-end, var(--cromma-button-pad)) - var(--cromma-button-rim, 1px));
+}
+
+.cromma-button-icon-start {
+  --cromma-button-pad-start: var(--cromma-button-pad-icon);
+  --cromma-button-pad-end: var(--cromma-button-pad-after-icon);
+}
+
+.cromma-button-icon-end {
+  flex-direction: row-reverse;
+  gap: calc(var(--cromma-button-gap) + 1px);
+}
+
+.cromma-button-icon-only {
+  width: var(--cromma-button-height);
+  padding: 0;
+}
+
+/*
+ * A key: the plain one, an action among others, its icon a step under its words, and with its words
+ * and icon in danger's ink for one that cannot be undone; and the one filled with the ink itself, for
+ * the one action a screen leads to. What a look differs in it sets as `--cromma-button-*`.
+ */
+.cromma-button-secondary,
+.cromma-button-primary,
+.cromma-button-danger {
+  border-color: var(--cromma-button-edge);
+  background: var(--cromma-button-face) border-box;
+  box-shadow: var(--cromma-button-shadow);
+
+  &:is(:hover, [data-popup-open]) {
+    background-image: var(--cromma-button-face-hover);
+    box-shadow: var(--cromma-button-shadow-hover);
+  }
+
+  &:active {
+    background-image: var(--cromma-button-face-pressed);
+    box-shadow: var(--cromma-button-shadow-pressed);
+  }
+
+  /* Off, a key lies flat and fully round: no edge, no light, its words grey. */
+  &[data-disabled]:not([data-loading]) {
+    --cromma-button-corner: 9999px;
+    --cromma-button-shape: round;
+
+    border-color: transparent;
+    color: var(--color-ink-2);
+    background: var(--color-muted);
+    box-shadow: none;
+  }
+
+  /* At work it takes no press and shows none. */
+  &[data-loading] {
+    background-image: var(--cromma-button-face);
+    box-shadow: var(--cromma-button-shadow);
+  }
+}
+
+.cromma-button-secondary,
+.cromma-button-danger {
+  --cromma-button-edge: var(--cromma-key-edge);
+  --cromma-button-face: var(--cromma-key-face);
+  --cromma-button-face-hover: var(--cromma-key-face-hover);
+  --cromma-button-face-pressed: var(--cromma-key-face-pressed);
+  --cromma-button-shadow: var(--cromma-key-shadow);
+  --cromma-button-shadow-hover: var(--cromma-key-shadow-hover);
+  --cromma-button-shadow-pressed: var(--cromma-key-shadow-pressed);
+}
+
+.cromma-button-secondary {
+  --cromma-button-icon-ink: var(--color-ink-2);
+}
+
+.cromma-button-danger {
+  color: var(--color-ink-danger);
+}
+
+/* Its edge is as dark as the keyboard's ring, which stands clear of it. */
+.cromma-button-primary {
+  --focus-ring-offset: 1.5px;
+
+  --cromma-button-edge: var(--color-brand);
+  --cromma-button-face: var(--cromma-brand-key-face);
+  --cromma-button-face-hover: var(--cromma-brand-key-face-hover);
+  --cromma-button-face-pressed: var(--cromma-brand-key-face-pressed);
+  --cromma-button-shadow: var(--cromma-brand-key-shadow);
+  --cromma-button-shadow-hover: var(--cromma-brand-key-shadow-hover);
+  --cromma-button-shadow-pressed: var(--cromma-brand-key-shadow-pressed);
+
+  color: var(--color-brand-ink);
+}
+
+/*
+ * A bare key, one repeated on every row or standing in a head: nothing but its words, a step under
+ * the ink, until the pointer is on it or what it opened is open, then the round light a row of a
+ * menu takes and its words in the ink, a step deeper under a press, which sinks it (tokens.css)
+ * from its outer edge in, so it is given no border.
+ */
+.cromma-button-ghost {
+  --cromma-button-rim: 0px;
+  --cromma-button-corner: 9999px;
+  --cromma-button-shape: round;
+
+  color: var(--color-ink-soft);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+
+  &:is(:hover, [data-popup-open]) {
+    color: var(--color-ink);
+    background-color: var(--color-accent);
+  }
+
+  &:active {
+    background-color: var(--color-accent-pressed);
+    box-shadow: var(--cromma-pressed-rim);
+  }
+
+  &[data-disabled] {
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  &[data-disabled]:not([data-loading]) {
+    color: var(--color-ink-3);
+  }
+}
+
+/*
+ * An icon alone on a bare key: a circle `--cromma-button-square` across, its icon a step under what
+ * is read. One that is on stands on the fill of the current place, its icon in the ink.
+ */
+.cromma-button-glyph {
+  width: var(--cromma-button-square);
+  height: var(--cromma-button-square);
+  padding: 0;
+  border-width: 0;
+  border-radius: 9999px;
+  corner-shape: round;
+  line-height: 1;
+  color: var(--color-ink-2);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  &:is(:hover, [data-popup-open]) {
+    background-color: var(--color-accent);
+  }
+
+  &:active {
+    background-color: var(--color-accent-pressed);
+    box-shadow: var(--cromma-pressed-rim);
+  }
+
+  /* A toggle that is off lights less than others do, so it is not taken for one that is on. */
+  &[aria-pressed='false']:hover:not([data-disabled], :active) {
+    background-color: var(--color-hover);
+  }
+
+  &[aria-pressed='true'] {
+    color: var(--color-ink);
+    background-color: var(--color-selected);
+  }
+
+  &[data-disabled] {
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  &[data-disabled]:not([data-loading]) {
+    color: var(--color-ink-3);
+  }
+}
+
+/*
+ * The words, on one line. On a key with no icon they give their place to the loader while it is at
+ * work.
+ */
+.cromma-button-label {
+  display: inline-flex;
+  gap: inherit;
+  align-items: center;
+  min-width: 0;
+
+  .cromma-button-words[data-loading] > & {
+    opacity: 0;
+  }
+}
+
+/*
+ * The icon's box, which draws it at the key's icon size and holds the loader in its place while
+ * the key is at work, so the key keeps its size. In a line it stands on the line's middle
+ * (base.css), as the words beside it do.
+ */
+.cromma-button-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--cromma-button-icon-size);
+  height: var(--cromma-button-icon-size);
+  color: var(--cromma-button-icon-ink, currentcolor);
+
+  @apply cromma-line-mark;
+
+  .cromma-button[data-disabled]:not([data-loading]) > & {
+    color: currentcolor;
+  }
+
+  > svg {
+    width: 100%;
+    height: 100%;
+  }
+}
+
+/* The loader on a key with no icon, in the middle of it, over where its words are. */
+.cromma-button-busy {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}

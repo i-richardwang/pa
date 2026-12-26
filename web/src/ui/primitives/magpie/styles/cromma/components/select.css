@@ -1,0 +1,21 @@
+/*
+ * Select (ui/cromma/select.tsx): what is its own beside the key it is shown on (trigger.css) and
+ * the list it opens (listbox.css). The list is at least as wide as the key, and wider where its
+ * longest label needs it, up to the room the window leaves, past which its labels wrap.
+ */
+
+.cromma-select-popup {
+  width: auto;
+  min-width: max(var(--anchor-width), 208px);
+}
+
+/* The list a small or a quiet key opens: its words small, its rows 2px apart. */
+.cromma-select-popup-small {
+  min-width: max(var(--anchor-width), 176px);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+}
+
+.cromma-select-list-small {
+  gap: 2px;
+}

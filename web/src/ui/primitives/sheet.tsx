@@ -5,13 +5,14 @@ import { XIcon } from "lucide-react";
 import type React from "react";
 import { cn } from "#/lib/cn";
 import {
+  Dialog,
   DIALOG_BACKDROP_CLASS,
   OVERLAY_CLOSE_INSET_CLASS,
   OverlayCloseButton,
 } from "#/ui/primitives/dialog";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 
-export const Sheet: typeof SheetPrimitive.Root = SheetPrimitive.Root;
+export const Sheet = Dialog;
 
 const SIDESHEET_WIDTH = "max-w-160";
 
@@ -27,7 +28,7 @@ const SHEET_POPUP: Record<SheetSide, string> = {
   bottom:
     "row-start-2 rounded-t-3xl data-ending-style:translate-y-8 data-starting-style:translate-y-8",
   left: "w-[calc(100%-(--spacing(12)))] max-w-md border-e data-ending-style:-translate-x-1/2 data-starting-style:-translate-x-1/2",
-  right: `col-start-2 sm:w-[calc(100%-(--spacing(12)))] ${SIDESHEET_WIDTH} sm:border-s data-ending-style:translate-x-1/2 data-starting-style:translate-x-1/2`,
+  right: `col-start-2 sm:w-[calc(100%-(--spacing(12)))] ${SIDESHEET_WIDTH} data-ending-style:translate-x-6 data-starting-style:translate-x-6`,
 };
 
 export function SheetPopup({
@@ -48,12 +49,12 @@ export function SheetPopup({
     <SheetPrimitive.Portal {...portalProps}>
       <SheetPrimitive.Backdrop className={DIALOG_BACKDROP_CLASS} data-slot="sheet-backdrop" />
       <SheetPrimitive.Viewport
-        className={cn("fixed inset-0 z-50 grid", SHEET_VIEWPORT[side])}
+        className={cn("fixed inset-0 z-50 grid p-1.5", SHEET_VIEWPORT[side])}
         data-slot="sheet-viewport"
       >
         <SheetPrimitive.Popup
           className={cn(
-            "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-surface-primary text-primary shadow-md outline-none transition-[opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
+            "cromma-overlay-card max-h-full w-full min-w-0 text-caption transition-[opacity,translate] duration-(--duration-base) ease-standard will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
             SHEET_POPUP[side],
             className,
           )}

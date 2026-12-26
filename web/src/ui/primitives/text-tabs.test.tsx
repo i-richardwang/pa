@@ -8,7 +8,7 @@ function TitlebarModules({ active }: { active: "users" | "usage" }): React.React
   const { tabProps, panelProps } = useDetachedTabs(active);
   return (
     <>
-      <TextTabs value={active}>
+      <TextTabs value={active} onValueChange={() => {}}>
         <TextTabsList aria-label="模块" placement="titlebar">
           <TextTab value="users" {...tabProps("users")}>
             成员
@@ -39,9 +39,9 @@ test("标题栏页签与主体内容以 tab / tabpanel 关联", () => {
   expect(panel?.getAttribute("tabindex")).toBe("0");
 });
 
-test("标题栏页签行随标题字号，不带面板页签的高度与内边距", () => {
+test("标题栏页签支持窄面板分行，并保持独立的 tablist 名称", () => {
   const html = renderToStaticMarkup(<TitlebarModules active="users" />);
-  expect(html).toContain("h-titlebar w-max");
-  expect(html).not.toContain("h-[68px]");
-  expect(html).not.toContain("px-6");
+  expect(html).toContain('data-tabs="titlebar"');
+  expect(html).toContain('aria-label="模块"');
+  expect(html).toContain('role="tablist"');
 });

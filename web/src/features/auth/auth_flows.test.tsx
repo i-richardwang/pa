@@ -4,6 +4,7 @@ import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/server/console-pr
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
+import { CHINESE, UiScope } from "#/ui/primitives/magpie/components/ui/index";
 
 const DOM_GLOBALS = [
   "window",
@@ -291,7 +292,11 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     });
     return {
       queryClient,
-      ...rtl.render(<QueryClientProvider client={queryClient}>{node}</QueryClientProvider>),
+      ...rtl.render(
+        <QueryClientProvider client={queryClient}>
+          <UiScope labels={CHINESE}>{node}</UiScope>
+        </QueryClientProvider>,
+      ),
     };
   }
 
@@ -323,7 +328,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(passwordInput.type).toBe("password");
     rtl.fireEvent.click(view.getByRole("button", { name: "显示密码" }));
     expect(passwordInput.type).toBe("text");
-    rtl.fireEvent.click(view.getByRole("button", { name: "隐藏密码" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "显示密码", pressed: true }));
     expect(passwordInput.type).toBe("password");
 
     rtl.fireEvent.change(emailInput, { target: { value: "member@example.com" } });

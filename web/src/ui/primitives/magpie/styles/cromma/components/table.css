@@ -1,0 +1,418 @@
+/*
+ * Table (ui/cromma/table.tsx), as CrommaCode's usage page draws its tables: everything in it at
+ * 13px, the column names in a band 37px tall, grey, and the rows 37px tall, the first cell of
+ * each, which names it, in the ink and the others a step under it, figures at their column's end
+ * in digits of one width, with a hairline between any two.
+ *
+ * On open ground it is the box its usage windows are listed in: a hairline edge, 12px round, on
+ * the trough's ground, the outer cells 12px in. Inside a frame, which draws the edge, it is the
+ * plain rows its models are listed in, the outer cells as far in as the frame's own rows; in a
+ * frame that pads what it holds, it runs out through the padding to the frame's edges, so its
+ * words stand in line with what is over it.
+ *
+ * Its columns are laid out from what they hold, until one is given its width (a TableHead's,
+ * `data-width`): then they keep the widths given, and those given none share the rest. A column
+ * with no width of its own keeps a least width (`--cromma-table-column-least`): eight characters,
+ * or twelve where nothing can hover and a name wraps whole, or the least its own head says
+ * (`data-least`). Where what holds the table is narrower than all that, it scrolls rather than
+ * squeeze them. Laid out from what they hold, each column keeps that least, or all it holds where
+ * that is less, so a field in a cell, which has no width of its own, has the least to be typed
+ * in; where a browser cannot size a box by what it holds (calc-size), the first column alone
+ * keeps it.
+ *
+ * Marked as having no room for all its columns (`data-narrow`, useColumnRoom), it leaves the
+ * secondary ones out (`data-secondary`), and the last one shown stands at its edge.
+ */
+
+/* Registered, so it is a length where the table sets it, and passed on as one. */
+@property --cromma-table-column-least {
+  inherits: true;
+  initial-value: 0px;
+  syntax: '<length>';
+}
+
+.cromma-table {
+  /* How far in the outer cells stand, and half the blank between two columns. */
+  --cromma-table-edge: 12px;
+  --cromma-table-gap: 8px;
+  --cromma-table-row: 37px;
+  --cromma-table-column-least: 8ic;
+
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-xl);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-soft);
+  background: var(--color-trough);
+
+  /* Where nothing can hover, words wrap whole, and a row has room for two lines of them. */
+  @media (hover: none) {
+    --cromma-table-row: 48px;
+    --cromma-table-column-least: 12ic;
+  }
+
+  :where([data-frame]) & {
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  :where([data-frame='inset']) > & {
+    --cromma-table-edge: var(--frame-inset);
+
+    margin-inline: calc(-1 * var(--frame-inset));
+  }
+
+  /* Flush at the head or the foot of a frame of rows, it takes the frame's corners there. */
+  :where([data-frame='rows']) > &:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+
+  :where([data-frame='rows']) > &:last-child {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+/*
+ * The table's corners go down to the outer names and the last row, each element between passing
+ * them on, so a row's light and every ring in them keep inside; over a foot, the last row is square.
+ */
+.cromma-table-scroll,
+.cromma-table-grid,
+.cromma-table-grid > thead,
+.cromma-table-grid > thead > tr {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+
+.cromma-table-scroll:last-child,
+.cromma-table-grid,
+.cromma-table-grid > tbody,
+.cromma-table-row:last-child {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+
+.cromma-table-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+
+  &:not(:has(> thead > tr > [data-width])) {
+    @supports (min-width: calc-size(max-content, size)) {
+      & > thead > tr > .cromma-table-cell > :where(.cromma-table-name) {
+        min-width: calc-size(max-content, min(size, var(--cromma-table-name-least)));
+      }
+
+      & > tbody > tr > .cromma-table-cell > * {
+        min-width: calc-size(max-content, min(size, var(--cromma-table-column-least)));
+      }
+    }
+
+    @supports not (min-width: calc-size(max-content, size)) {
+      & > thead > tr > .cromma-table-cell:first-child > :where(.cromma-table-name) {
+        min-width: var(--cromma-table-name-least);
+      }
+    }
+
+    & > thead > tr > .cromma-table-cell:where([data-least]) > :where(.cromma-table-name) {
+      min-width: var(--cromma-table-name-least);
+    }
+  }
+
+  &:has(> thead > tr > [data-width]) {
+    table-layout: fixed;
+    width: max-content;
+    min-width: 100%;
+
+    /* What a row's cells hold never widens its column, so the least width is the columns' alone. */
+    & > tbody > tr > .cromma-table-cell > * {
+      contain: inline-size;
+    }
+
+    & > thead > tr > .cromma-table-cell:not([data-width]) > :where(.cromma-table-name) {
+      min-width: var(--cromma-table-name-least);
+    }
+  }
+}
+
+/*
+ * A cell: a line of text, or a control, on the row's middle, over the hairline that parts the row
+ * from the next. A row is as tall whatever its line holds, a field and a key a choice is shown on
+ * among them, both as tall as CrommaCode's own fields, and what is taller makes its row taller.
+ */
+.cromma-table-cell {
+  --cromma-table-cell-start: var(--cromma-table-gap);
+  --cromma-table-cell-end: var(--cromma-table-gap);
+  --cromma-trigger-md: 28px;
+
+  box-sizing: border-box;
+  overflow: hidden;
+  height: calc(var(--cromma-table-row) + 1px);
+  padding-block: 0;
+  padding-inline: var(--cromma-table-cell-start) var(--cromma-table-cell-end);
+  border-block-end: 1px solid var(--color-hairline);
+  text-align: start;
+  white-space: nowrap;
+  vertical-align: middle;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+
+  @media (hover: none) {
+    padding-block: 10px;
+  }
+
+  &:first-child {
+    --cromma-table-cell-start: var(--cromma-table-edge);
+
+    border-start-start-radius: inherit;
+  }
+
+  &:last-child {
+    --cromma-table-cell-end: var(--cromma-table-edge);
+
+    border-start-end-radius: inherit;
+  }
+
+  :where(.cromma-table-grid[data-narrow]) > * > tr > & {
+    &[data-secondary] {
+      display: none;
+    }
+
+    &:nth-last-child(1 of :not([data-secondary])) {
+      --cromma-table-cell-end: var(--cromma-table-edge);
+
+      border-start-end-radius: inherit;
+    }
+  }
+}
+
+.cromma-table-cell-numeric {
+  text-align: end;
+}
+
+.cromma-table-grid > thead > tr > .cromma-table-cell {
+  padding-block: 0;
+  font-weight: 400;
+  color: var(--color-ink-2);
+
+  &:is([aria-sort='ascending'], [aria-sort='descending']) {
+    color: var(--color-ink);
+  }
+}
+
+.cromma-table-grid > tbody > tr > .cromma-table-cell {
+  &:first-child {
+    font-weight: var(--font-weight-medium);
+    color: var(--color-ink);
+  }
+
+  &.cromma-table-cell-numeric {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/*
+ * The last row draws no hairline, the edge of what holds the table, or the foot's, standing there;
+ * it is as tall as the others without.
+ */
+.cromma-table-grid > tbody > tr:last-child > .cromma-table-cell {
+  border-block-end: 0;
+}
+
+/*
+ * A row that opens something, by a way in stretched over it (a RowLink's, a RowButton's), is lit
+ * under the pointer, its hairline too, as CrommaCode lights a row that opens and no other. While
+ * the way in has the keyboard, the row is the anchor its ScrollArea rings it by (below); where the
+ * browser cannot place a box by another (anchor positioning), the row rings itself, inside its edge
+ * and over the area's shade. A name in a cell that opens its detail (a TextLink) stays in the
+ * cell's ink, the column being a list of names, and is underlined under the pointer.
+ */
+.cromma-table-row {
+  --cromma-text-link-ink: currentcolor;
+  --cromma-text-link-line: none;
+
+  position: relative;
+
+  @media (hover: hover) {
+    &:has(.cromma-row-target):hover > .cromma-table-cell {
+      border-color: transparent;
+      background: var(--color-accent);
+    }
+  }
+
+  &:has(.cromma-row-target:focus-visible) {
+    anchor-name: --cromma-table-row-in-view;
+  }
+
+  @supports not (anchor-name: --cromma-table-row-in-view) {
+    &:has(.cromma-row-target:focus-visible)::after {
+      content: '';
+      pointer-events: none;
+      position: absolute;
+      z-index: 1;
+      inset: 0;
+      border-radius: var(--radius-xs);
+      outline: var(--focus-ring-width) solid var(--focus-ring-color);
+      outline-offset: calc(-1 * var(--focus-ring-width));
+    }
+
+    &:last-child::after {
+      border-end-start-radius: inherit;
+      border-end-end-radius: inherit;
+    }
+  }
+}
+
+/*
+ * The ScrollArea the rows scroll across in rings the row whose way in has the keyboard where it
+ * shows: across the area's width, at the row's height, so all four sides are in sight however far
+ * the row runs past an edge, over the shade cast at the area's sides, its corners rounded, and at
+ * the foot of the table's box the box's.
+ */
+@supports (anchor-name: --cromma-table-row-in-view) {
+  .cromma-table-scroll:has(.cromma-row-target:focus-visible)::before {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    z-index: 1;
+    top: anchor(--cromma-table-row-in-view top);
+    bottom: anchor(--cromma-table-row-in-view bottom);
+    inset-inline: 0;
+    border-radius: var(--radius-xs);
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: calc(-1 * var(--focus-ring-width));
+  }
+
+  .cromma-table-scroll:has(.cromma-table-row:last-child .cromma-row-target:focus-visible)::before {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+/*
+ * A column's name, and the chevron of its order 4px after it; over figures, at the column's end
+ * as they are, the chevron stands before the name, so the name ends where they do. A name that
+ * sorts is a button laid over the whole head, the head's padding its own, and its corners rounded
+ * for its ring, the box's where it stands in one.
+ */
+.cromma-table-name {
+  /* How far it reaches over the head's padding, and pads its words in again. */
+  --cromma-table-name-start: 0px;
+  --cromma-table-name-end: 0px;
+  /* The column's least, kept by its words inside that padding. */
+  --cromma-table-name-least: calc(
+    var(--cromma-table-column-least) +
+    var(--cromma-table-name-start) +
+    var(--cromma-table-name-end)
+  );
+
+  box-sizing: border-box;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  width: calc(100% + var(--cromma-table-name-start) + var(--cromma-table-name-end));
+  min-width: 0;
+  margin-inline: calc(-1 * var(--cromma-table-name-start)) calc(-1 * var(--cromma-table-name-end));
+  padding-inline: var(--cromma-table-name-start) var(--cromma-table-name-end);
+
+  .cromma-table-cell-numeric > & {
+    flex-direction: row-reverse;
+  }
+}
+
+.cromma-table-sort {
+  --cromma-table-name-start: var(--cromma-table-cell-start);
+  --cromma-table-name-end: var(--cromma-table-cell-end);
+
+  cursor: pointer;
+  user-select: none;
+  min-height: var(--cromma-table-row);
+  margin-block: 0;
+  padding-block: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  background: none;
+  transition: color var(--duration-fast) var(--ease-standard);
+
+  @media (hover: hover) {
+    &:hover {
+      color: var(--color-ink);
+    }
+  }
+
+  .cromma-table-cell:first-child > & {
+    border-start-start-radius: inherit;
+  }
+
+  .cromma-table-cell:last-child > &,
+  .cromma-table-grid[data-narrow] .cromma-table-cell:nth-last-child(1 of :not([data-secondary])) > & {
+    border-start-end-radius: inherit;
+  }
+
+  &:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: calc(-1 * var(--focus-ring-width));
+  }
+}
+
+/*
+ * The order: CrommaCode's small chevron, turned up while the rows rise, in the ink as its column's
+ * name is while they are sorted by it. On another column it shows only while its name is pointed at
+ * or has the keyboard, at half its strength.
+ */
+.cromma-table-order {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-ink);
+
+  &[data-sort='ascending'] {
+    rotate: 180deg;
+  }
+
+  &[data-sort='none'] {
+    color: inherit;
+    opacity: 0;
+    transition: opacity var(--duration-fast) var(--ease-standard);
+
+    .cromma-table-sort:is(:hover, :focus-visible) > & {
+      opacity: 0.5;
+    }
+  }
+
+  & > svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/* Under the rows, over a hairline: a total, or the controls that page the list, at the end. */
+.cromma-table-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px var(--cromma-table-edge);
+  color: var(--color-ink-2);
+  border-block-start: 1px solid var(--color-hairline);
+}
+
+/*
+ * What is said in the rows' stead, in the middle of the box, as CrommaCode's says it lists nothing.
+ */
+.cromma-table-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 34px var(--cromma-table-edge);
+  text-align: center;
+}

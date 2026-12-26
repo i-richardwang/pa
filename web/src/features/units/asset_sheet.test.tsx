@@ -135,7 +135,11 @@ describe("字典详情抽屉", () => {
             id: "staff",
             title: "人员月快照",
             watermark: "2026-11",
-            columns: [],
+            columns: Array.from({ length: 12 }, (_, at) => ({
+              name: `field_${at}`,
+              title: `字段 ${at}`,
+              scalar: "string",
+            })),
             dimensions: [],
           },
         ],
@@ -350,6 +354,33 @@ describe("字典详情抽屉", () => {
     expect(origin.textContent).toBe("基于「在职人数」派生");
     await click(rtl.within(origin).getByRole("button", { name: "在职人数" }));
     expect(heading()).toBe("在职人数");
+  });
+
+  test("数据源字段可按标识查找，Esc 清空时保留输入焦点与详情", async () => {
+    const { page } = await openDetails({ kind: "source", id: "staff", title: "人员月快照" });
+    const search = page.getByRole("searchbox", { name: "搜索字段" });
+    search.focus();
+    await rtl.act(async () => {
+      rtl.fireEvent.change(search, { target: { value: "FIELD_11" } });
+    });
+    expect(page.getByText("字段 11")).toBeTruthy();
+    expect(page.queryByText("字段 3")).toBeNull();
+    expect(page.getByText("1 / 12 个")).toBeTruthy();
+    await rtl.act(async () => {
+      rtl.fireEvent.keyDown(search, { key: "Escape" });
+    });
+    expect(page.getByText("字段 3")).toBeTruthy();
+    expect(document.activeElement).toBe(search);
+    await rtl.act(async () => {
+      rtl.fireEvent.keyDown(search, { key: "Escape" });
+    });
+    expect(page.queryByRole("dialog")).toBeNull();
+  });
+
+  test("部分数据源的截止时间未知时，逐一说明各来源的进度", async () => {
+    extra = { sources: ["staff", "other"] };
+    const { page } = await openDetails(TURNOVER);
+    expect(page.getByRole("dialog").textContent).toContain("截至人员月快照 2026年11月；other 未知");
   });
 
   test("页面不列校验用例，按需展开可核对的正式定义", async () => {

@@ -1,5 +1,12 @@
-import type { BoardTileView } from "@pa/server/console-protocol";
-import type { CSSProperties, ReactElement, ReactNode } from "react";
+import { type BoardTileView, GRID_COLUMNS } from "@pa/server/console-protocol";
+import {
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   boardRowTracks,
   placeTile,
@@ -34,6 +41,22 @@ export function BoardGrid({
   onRemoveUnavailable: (id: string) => void;
   children: (tile: BoardTileView, editing: TileEditing | null) => ReactNode;
 }): ReactElement {
+  const grid = useRef<HTMLDivElement>(null);
+  const [resizable, setResizable] = useState(false);
+  // The size menu is portalled outside the board and cannot see its container query.
+  useLayoutEffect(() => {
+    const element = grid.current;
+    if (!editing || !element) return;
+    const measure = () =>
+      setResizable(
+        getComputedStyle(element).gridTemplateColumns.split(" ").length === GRID_COLUMNS,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [editing]);
+
   const { drop, handle } = useTileDrag({ tiles, disabled: saving, onDrop: onChange });
   const landing = drop?.tiles.find(({ id }) => id === drop.id)?.layout;
 
@@ -41,6 +64,8 @@ export function BoardGrid({
     return {
       handle: handle(tile),
       dragging: drop?.id === tile.id,
+      resizable,
+      saving,
       canMovePrev: index > 0,
       canMoveNext: index < ordered.length - 1,
       onResize: (size) => onChange(placeTile(tiles, tile.id, { ...tile.layout, ...size })),
@@ -54,15 +79,17 @@ export function BoardGrid({
 
   return (
     <div
-      className="grid shrink-0 grid-cols-1 content-start gap-5 data-dragging:[overflow-anchor:none] lg:auto-rows-[52px] lg:grid-cols-12 lg:gap-y-0 lg:[grid-template-rows:var(--board-rows)]"
+      className="grid shrink-0 grid-cols-1 content-start gap-5 data-dragging:[overflow-anchor:none] @3xl/board:auto-rows-[52px] @3xl/board:grid-cols-12 @3xl/board:gap-y-0 @3xl/board:[grid-template-rows:var(--board-rows)]"
+      aria-busy={saving}
       data-board-grid
+      ref={grid}
       // The landing area pushes tiles around; anchored to one of them, the page would scroll itself.
       data-dragging={drop ? "" : undefined}
       style={{ "--board-rows": boardRowTracks(ordered) } as CSSProperties}
     >
       {landing ? (
         <div
-          className="pointer-events-none z-10 mb-5 rounded-xl border-2 border-interactive-base border-dashed bg-blue-weaker opacity-70"
+          className="pointer-events-none z-10 mb-5 rounded-xl border-2 border-ink-2 border-dashed bg-muted"
           style={tileGridStyle(landing)}
         />
       ) : null}

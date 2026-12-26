@@ -43,7 +43,7 @@ function DataSources({
       through: watermark ? periodText(watermark) : undefined,
     };
   });
-  const dates = new Set(read.flatMap(({ through }) => through ?? []));
+  const dates = new Set(read.map(({ through }) => through ?? "未知"));
   return (
     <SheetSection title="数据">
       <MetaList
@@ -66,11 +66,9 @@ function DataSources({
           {
             label: "截至",
             value:
-              dates.size <= 1
+              dates.size === 1
                 ? [...dates][0]
-                : read
-                    .flatMap(({ title, through }) => (through ? `${title} ${through}` : []))
-                    .join("；"),
+                : read.map(({ title, through }) => `${title} ${through ?? "未知"}`).join("；"),
           },
         ]}
       />
@@ -155,7 +153,7 @@ export function MetricPage({ id, version, open, navigation, ask }: PageProps): R
       {metric.description || metric.domain || parent || superseded ? (
         <SheetSection>
           {metric.description ? (
-            <p className="text-pretty text-primary text-sm leading-6">{metric.description}</p>
+            <p className="text-pretty text-primary text-body">{metric.description}</p>
           ) : null}
           {parent ? (
             <p className="text-secondary text-xs">

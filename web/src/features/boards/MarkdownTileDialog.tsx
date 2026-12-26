@@ -46,13 +46,14 @@ export function MarkdownTileDialog({
   return (
     <Dialog
       onOpenChange={(next) => {
+        if (form.pending) return;
         if (next) onOpenChange(next);
         else if (unsaved.current) setLeaving(true);
         else close();
       }}
       open={open}
     >
-      <DialogPopup className="sm:max-w-3xl">
+      <DialogPopup className="sm:max-w-3xl" closeProps={{ disabled: form.pending }}>
         {open ? (
           <MarkdownForm
             {...form}
@@ -126,6 +127,7 @@ function MarkdownForm({
                 id={fieldId}
                 maxLength={30000}
                 onChange={(event) => setText(event.target.value)}
+                readOnly={pending}
                 placeholder={"## 小标题\n\n- 要点"}
                 value={text}
               />
@@ -153,7 +155,9 @@ function MarkdownForm({
           </DialogFooter>
         ) : (
           <DialogFooter>
-            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+            <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
+              取消
+            </DialogClose>
             <Button disabled={!text.trim()} loading={pending} type="submit" variant="primary">
               保存
             </Button>

@@ -38,6 +38,11 @@ export function installHappyDom(): () => Promise<void> {
       if (typeof document !== "undefined") runLayoutEffect(effect, deps);
     },
   }));
+  // FloatingPortal also binds its layout effect at import time, including after SSR tests.
+  const cards = dirname(Bun.resolveSync("@pa/result-view", import.meta.dir));
+  const floating = Bun.resolveSync("@floating-ui/react/utils", cards);
+  const floatingUtils = require(floating);
+  mock.module(floating, () => ({ ...floatingUtils, useModernLayoutEffect: runLayoutEffect }));
   // Answers reach the page in microtasks, which `act` drains; on a timer they would land after it.
   notifyManager.setScheduler(queueMicrotask);
 

@@ -42,53 +42,17 @@ export function FreezeBoardDialog({
   onOpenChange: (open: boolean) => void;
   onOpenBoard: (id: string) => void;
 }): ReactElement {
-  return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>冻结为定稿汇报</DialogTitle>
-        </DialogHeader>
-        {open ? (
-          <FreezeForm
-            asOf={asOf}
-            board={board}
-            filtered={filtered}
-            onDone={() => onOpenChange(false)}
-            onOpenBoard={onOpenBoard}
-          />
-        ) : null}
-      </DialogPopup>
-    </Dialog>
-  );
-}
-
-function FreezeForm({
-  board,
-  asOf,
-  filtered,
-  onDone,
-  onOpenBoard,
-}: {
-  board: BoardView;
-  asOf: string | null;
-  filtered: boolean;
-  onDone: () => void;
-  onOpenBoard: (id: string) => void;
-}): ReactElement {
   const freeze = useFreezeBoardMutation();
   const clone = useCloneFreezeBoardMutation();
-  const [mode, setMode] = useState<"clone" | "in_place">("clone");
-  const [copyTitle, setCopyTitle] = useState<string>();
-  const title =
-    copyTitle ?? `${board.title.slice(0, 180)} · ${asOf ? periodText(asOf) : "最新"}定稿`;
+  const pending = freeze.isPending || clone.isPending;
   const onError = (reason: unknown) => toastMutationFailure("冻结失败", reason);
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    if (mode === "in_place") {
+  function submit(copyTitle: string | null): void {
+    if (pending) return;
+    if (copyTitle === null) {
       freeze.mutate(board.id, {
         onSuccess: () => {
-          onDone();
+          onOpenChange(false);
           toastManager.add({ type: "success", title: "已冻结为定稿汇报" });
         },
         onError,
@@ -96,10 +60,10 @@ function FreezeForm({
       return;
     }
     clone.mutate(
-      { id: board.id, title: title.trim() },
+      { id: board.id, title: copyTitle },
       {
         onSuccess: (copy) => {
-          onDone();
+          onOpenChange(false);
           toastManager.add({
             type: "success",
             title: "已另存为定稿汇报，原看板不变",
@@ -112,12 +76,62 @@ function FreezeForm({
   }
 
   return (
+    <Dialog onOpenChange={pending ? undefined : onOpenChange} open={open}>
+      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: pending }}>
+        <DialogHeader>
+          <DialogTitle>冻结为定稿汇报</DialogTitle>
+        </DialogHeader>
+        {open ? (
+          <FreezeForm
+            asOf={asOf}
+            board={board}
+            filtered={filtered}
+            pending={pending}
+            onSubmit={submit}
+          />
+        ) : null}
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function FreezeForm({
+  board,
+  asOf,
+  filtered,
+  onSubmit,
+  pending,
+}: {
+  board: BoardView;
+  asOf: string | null;
+  filtered: boolean;
+  pending: boolean;
+  /** A title for a new report or null to freeze the dashboard itself. */
+  onSubmit: (copyTitle: string | null) => void;
+}): ReactElement {
+  const [mode, setMode] = useState<"clone" | "in_place">("clone");
+  const [copyTitle, setCopyTitle] = useState<string>();
+  const title =
+    copyTitle ?? `${board.title.slice(0, 180)} · ${asOf ? periodText(asOf) : "最新"}定稿`;
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    onSubmit(mode === "clone" ? title.trim() : null);
+  }
+
+  return (
     <Form className="contents" onSubmit={submit}>
       <DialogPanel className="grid gap-4 text-xs">
         <DialogDescription>
-          口径、数据和时点固定在现在，之后不再变化。{filtered ? "页面上的筛选不会带入。" : null}
+          定稿会锁定每张视图当前保存的口径、数据和时点。
+          {filtered ? "页面上的临时筛选不会带入。" : null}
+          {board.visibility === "shared" ? "汇报仍向团队共享。" : "汇报仍然仅自己可见。"}
         </DialogDescription>
-        <RadioGroup<"clone" | "in_place"> className="gap-3" onValueChange={setMode} value={mode}>
+        <RadioGroup<"clone" | "in_place">
+          disabled={pending}
+          className="gap-3"
+          onValueChange={setMode}
+          value={mode}
+        >
           <RadioField label="另存为一份汇报" value="clone" />
           {mode === "clone" ? (
             <Field
@@ -128,6 +142,7 @@ function FreezeForm({
               <Input
                 maxLength={200}
                 onChange={(event) => setCopyTitle(event.target.value)}
+                readOnly={pending}
                 value={title}
               />
               <FieldError />
@@ -140,8 +155,10 @@ function FreezeForm({
         </RadioGroup>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-        <Button loading={freeze.isPending || clone.isPending} type="submit" variant="primary">
+        <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
+          取消
+        </DialogClose>
+        <Button loading={pending} type="submit" variant="primary">
           {mode === "clone" ? "另存为定稿" : "冻结当前看板"}
         </Button>
       </DialogFooter>

@@ -1,0 +1,32 @@
+/*
+ * ClearButton (ui/cromma/clear-button.tsx): the cross that empties a field, as the board's search
+ * ends in one: a small cross a step under the ink in a 16px circle, on a round light under the
+ * pointer. Where it stands is its wearer's to say.
+ */
+
+.cromma-clear-button {
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 9999px;
+  corner-shape: round;
+  color: var(--color-ink-soft);
+  background: none;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  > svg {
+    width: 10px;
+    height: 10px;
+  }
+
+  &:hover {
+    background-color: var(--color-accent);
+  }
+}

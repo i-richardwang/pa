@@ -1,0 +1,60 @@
+/*
+ * The contract's role tokens (docs/contract.md, Role tokens): the names an app's own pages are
+ * styled with, which every style gives a value. An app imports this sheet once, after Tailwind
+ * and before every style's: a style declares its own names after the switch-off below, which
+ * would clear them were it run again. The names are declared here once, as names alone:
+ * Tailwind writes a utility for each that reads its variable (`text-ink` is
+ * `color: var(--color-ink)`) and sets no value of its own. Each style sets the values on the
+ * root it draws (`:root[data-style='laper']`), so the sheets of two styles in one build never
+ * set the same token twice. A style declares its own tokens the same way, and so does how a
+ * step of the type scale is set beyond its size (its line height, its tracking), which is the
+ * style's.
+ *
+ * Tailwind's own colours, type sizes, faces, radii, shadows, curves and animations are switched
+ * off, so nothing else can be reached for: a stock palette would let `text-neutral-500` pass the
+ * roles by, unnoticed.
+ */
+@theme inline reference {
+  --color-*: initial;
+  --text-*: initial;
+  --font-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --ease-*: initial;
+  --animate-*: initial;
+
+  --color-canvas: var(--color-canvas);
+  --color-page: var(--color-page);
+  --color-line: var(--color-line);
+  --color-line-soft: var(--color-line-soft);
+  --color-ink: var(--color-ink);
+  --color-ink-2: var(--color-ink-2);
+  --color-ink-3: var(--color-ink-3);
+  --color-ink-danger: var(--color-ink-danger);
+  --color-brand: var(--color-brand);
+  --color-brand-ink: var(--color-brand-ink);
+  --color-info: var(--color-info);
+  --color-success: var(--color-success);
+  --color-warning: var(--color-warning);
+  --color-danger: var(--color-danger);
+  --color-chart-1: var(--color-chart-1);
+  --color-chart-2: var(--color-chart-2);
+  --color-chart-3: var(--color-chart-3);
+
+  --text-micro: var(--text-micro);
+  --text-caption: var(--text-caption);
+  --text-body: var(--text-body);
+  --text-title: var(--text-title);
+  --text-heading: var(--text-heading);
+  --text-headline: var(--text-headline);
+  --text-figure: var(--text-figure);
+  --text-hero: var(--text-hero);
+
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}

@@ -25,13 +25,13 @@ export function OptionRow({
     <div
       className={cn(
         "group/option flex min-w-0 items-center rounded-lg",
-        !disabled && "hover:bg-trans-5",
+        !disabled && "hover:bg-hover focus-within:bg-hover",
       )}
     >
       <button
         aria-pressed={chosen || undefined}
         className={cn(
-          "pa-focus flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-1 text-left text-primary text-sm leading-6 disabled:cursor-default",
+          "flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-body text-ink leading-6 disabled:cursor-default pointer-coarse:py-2.5",
           !chosen && "disabled:text-tertiary",
         )}
         disabled={disabled}
@@ -45,7 +45,7 @@ export function OptionRow({
         <span className="min-w-0">{label}</span>
       </button>
       {aside ? (
-        <span className="shrink-0 pr-1.5 pointer-coarse:pr-2.5 opacity-0 focus-within:opacity-100 group-hover/option:opacity-100 has-data-loading:opacity-100 pointer-coarse:opacity-100">
+        <span className="shrink-0 pr-1.5 opacity-0 transition-opacity group-focus-within/option:opacity-100 group-hover/option:opacity-100 has-data-loading:opacity-100 pointer-coarse:pr-2.5 pointer-coarse:opacity-100">
           {aside}
         </span>
       ) : null}

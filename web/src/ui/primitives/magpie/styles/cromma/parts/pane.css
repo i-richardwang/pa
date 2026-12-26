@@ -1,0 +1,196 @@
+/*
+ * The pane (ui/cromma/pane.tsx), what CrommaCode's window is made of: a flat sheet on the canvas,
+ * rounded at 24px, with no edge and no shadow. The sidebar, a Page and a SplitPage's panels are
+ * each one. A panel's fills with one scroller, which holds the panel's head and under it what
+ * the panel holds; the head stays at the top, and what scrolls passes under it, veiled.
+ *
+ * What wears it sets its ground (`--cromma-pane-ground`), how far in from its sides its head and
+ * what it holds stand (`--cromma-pane-inset`), and, where its height is its content's and not its
+ * place's, that its scroller does not scroll (`--cromma-pane-overflow: visible`), is not measured
+ * (`--cromma-pane-measured: normal`) and need not be filled (`--cromma-pane-filled: 0px`): its head
+ * then stays at the top of what scrolls the pane.
+ */
+
+.cromma-pane {
+  --cromma-pane-ground: var(--color-page);
+  --cromma-pane-inset: 24px;
+  --cromma-pane-overflow: scroll;
+  --cromma-pane-measured: size;
+  --cromma-pane-filled: 100cqb;
+
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--radius-3xl);
+  color: var(--color-ink);
+  background-color: var(--cromma-pane-ground);
+}
+
+/*
+ * The scroller, filling the pane and rounded as it is; what the pane holds measures itself by
+ * it.
+ */
+.cromma-pane-scroll {
+  --cromma-scroll-area-corner: 24px;
+  --cromma-scroll-area-overflow: var(--cromma-pane-overflow);
+  --cromma-scroll-area-head: calc(var(--cromma-pane-head-height, 50px) + var(--cromma-pane-veil));
+  /* How far under the head the veil reaches. */
+  --cromma-pane-veil: 36px;
+
+  container-type: var(--cromma-pane-measured);
+  flex: 1;
+  border-radius: inherit;
+}
+
+/*
+ * The head, then what the pane holds, as tall as the pane at least. How far its top has gone out of
+ * sight is the head's to go by.
+ */
+.cromma-pane-column {
+  view-timeline: --cromma-pane-column block;
+  view-timeline-inset: 0px;
+
+  display: flex;
+  flex-direction: column;
+  min-height: var(--cromma-pane-filled);
+}
+
+/*
+ * The head: 50px, the title at its start and the controls at its end, 12px clear of each other and
+ * on lines of their own where they do not fit on one. It lies over what scrolls under it, and a
+ * press between what it holds is a press on that.
+ */
+.cromma-pane-head {
+  pointer-events: none;
+  position: sticky;
+  z-index: 2;
+  inset-block-start: 0;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  min-height: 50px;
+  padding-block: 7px;
+  padding-inline: var(--cromma-pane-inset);
+
+  > * {
+    pointer-events: auto;
+  }
+
+  /*
+   * The veil, the pane's ground laid over what is under the head: all but whole along the top,
+   * a tenth of what is there showing through where the title stands, and gone 36px under the
+   * head. It comes as the column's first 36px go out of sight, so what stands under the head at
+   * rest is clear.
+   */
+  &::before {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 calc(-1 * var(--cromma-pane-veil));
+    border-start-start-radius: var(--radius-3xl);
+    border-start-end-radius: var(--radius-3xl);
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--cromma-pane-ground) 98%, transparent),
+      color-mix(in srgb, var(--cromma-pane-ground) 90%, transparent) calc(100% - 50px),
+      color-mix(in srgb, var(--cromma-pane-ground) 78%, transparent) calc(100% - 41px),
+      color-mix(in srgb, var(--cromma-pane-ground) 13%, transparent) calc(100% - 9px),
+      transparent
+    );
+
+    @supports (animation-timeline: view()) {
+      opacity: 0;
+      animation: cromma-pane-veil-in 1ms linear both;
+      animation-timeline: --cromma-pane-column;
+      animation-range: exit-crossing 0px exit-crossing var(--cromma-pane-veil);
+    }
+  }
+}
+
+@keyframes cromma-pane-veil-in {
+  to {
+    opacity: 1;
+  }
+}
+
+/*
+ * The title and its state, the state 8px after the title; where the two do not fit on one line, the
+ * state goes under the title, starting where it starts. The two take what the controls leave on
+ * their line, the title wrapping in it, while the title keeps 10rem there (all of it, where it is
+ * shorter; `.cromma-pane-title`); only past that do the controls go under it.
+ */
+.cromma-pane-heading {
+  display: flex;
+  flex: 1 1 min-content;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+/*
+ * The title, a page's at 17px and a panel's beside it at 15px, whole, over as many lines as it
+ * takes: one line stands on the middle of the largest key's height, 36px, and more stand as far
+ * under the pane's edge as the one. Under its words, unseen and as tall as nothing, the title again
+ * (`data-title`) on one line, cut at 10rem, holds it at least that wide, or as wide as it is where
+ * it is shorter.
+ */
+.cromma-pane-title {
+  margin: 0;
+  padding-block: calc((36px - 1lh) / 2);
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-title--line-height);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+
+  &::after {
+    content: attr(data-title);
+    display: block;
+    max-width: 10rem;
+    height: 0;
+    overflow: clip;
+    visibility: hidden;
+    white-space: nowrap;
+  }
+}
+
+h2.cromma-pane-title {
+  font-size: var(--text-heading);
+  line-height: var(--text-heading--line-height);
+}
+
+/*
+ * The state: as wide as its words where it has the room, and narrower where it has not, its
+ * words cut there. Its least width is none, so it never holds the heading wider than the title
+ * does. Where nothing can hover, its words are not cut but wrap, so there it keeps them on one
+ * line while the head is wide enough for them, the controls going under the heading first.
+ */
+.cromma-pane-status {
+  display: grid;
+  grid-template-columns: minmax(0, max-content);
+  align-items: center;
+  min-width: 0;
+
+  @media (hover: none) {
+    flex: none;
+    width: max-content;
+    max-width: 100%;
+  }
+}
+
+.cromma-pane-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}

@@ -39,8 +39,8 @@ export function isUserRole(value: unknown): value is UserRole {
   return value === "user" || value === "admin";
 }
 
-export function userInitial(user: Pick<AdminUser, "name" | "email">): string {
-  return (user.name.trim().charAt(0) || user.email.charAt(0) || "?").toUpperCase();
+export function userAvatarName(user: Pick<AdminUser, "name" | "email">): string {
+  return user.name.trim() || user.email || "?";
 }
 
 export function nextUserSort(

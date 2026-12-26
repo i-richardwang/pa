@@ -114,6 +114,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
   let AccessPacksPanel: typeof import("./AccessPacksPanel").AccessPacksPanel;
   let AccessPackEditorSheet: typeof import("./AccessPackEditorSheet").AccessPackEditorSheet;
   let UserPermissionFieldsMod: typeof import("./UserPermissionFields");
+  let shell: typeof import("#/ui/index");
 
   let storedPacks: AccessPack[] = [];
   let createdPayloads: AccessPackInput[] = [];
@@ -192,6 +193,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     ({ AccessPacksPanel } = await import("./AccessPacksPanel"));
     ({ AccessPackEditorSheet } = await import("./AccessPackEditorSheet"));
     UserPermissionFieldsMod = await import("./UserPermissionFields");
+    shell = await import("#/ui/index");
   });
 
   afterEach(() => {
@@ -209,6 +211,10 @@ describe("数据权限包管理与成员权限配置组件", () => {
     await teardown();
   });
 
+  function HeaderActions() {
+    return <header>{shell.useTitlebarActions()}</header>;
+  }
+
   function renderQuery(node: React.ReactElement) {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -221,7 +227,12 @@ describe("数据权限包管理与成员权限配置组件", () => {
 
   test("AccessPacksPanel 与编辑器：过滤 entity_survival、按 supports_drilldown 显隐下钻与实名列、取消下钻清空 PII 并校验带 revision 删除", async () => {
     storedPacks = [...INITIAL_PACKS];
-    const { baseElement } = renderQuery(<AccessPacksPanel />);
+    const { baseElement } = renderQuery(
+      <shell.ShellChromeProvider>
+        <HeaderActions />
+        <AccessPacksPanel />
+      </shell.ShellChromeProvider>,
+    );
     const view = rtl.within(baseElement);
 
     await rtl.waitFor(() => {
@@ -231,6 +242,12 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(view.getByText("仅聚合")).toBeTruthy();
     expect(view.getByText("2 人")).toBeTruthy();
     expect(view.getByText("可下钻 1 张表")).toBeTruthy();
+
+    const search = view.getByRole("searchbox", { name: "搜索数据权限包" });
+    rtl.fireEvent.change(search, { target: { value: "q12" } });
+    expect(view.queryByRole("button", { name: "员工实名明细" })).toBeNull();
+    expect(view.getByRole("button", { name: "基础人事与敬业度" })).toBeTruthy();
+    rtl.fireEvent.change(search, { target: { value: "" } });
 
     rtl.fireEvent.click(view.getByRole("button", { name: "新建配置包" }));
     const nameInput = await view.findByLabelText("名称");
@@ -460,7 +477,12 @@ describe("数据权限包管理与成员权限配置组件", () => {
 
   test("AccessPacksPanel 编辑现有含下钻配置包时回填实名列并携带 revision，409 冲突时显示错误并刷新列表", async () => {
     storedPacks = [...INITIAL_PACKS];
-    const { baseElement } = renderQuery(<AccessPacksPanel />);
+    const { baseElement } = renderQuery(
+      <shell.ShellChromeProvider>
+        <HeaderActions />
+        <AccessPacksPanel />
+      </shell.ShellChromeProvider>,
+    );
     const view = rtl.within(baseElement);
 
     await rtl.waitFor(() => {

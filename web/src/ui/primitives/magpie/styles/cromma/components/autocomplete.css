@@ -1,0 +1,43 @@
+/*
+ * Autocomplete (ui/cromma/autocomplete.tsx): the end of its field, in the input's shell
+ * (input.css), then what is its own in the list it opens under it (listbox.css).
+ */
+
+/* While the suggestions are on their way, a small spinner at the field's end, as a SearchInput's. */
+.cromma-autocomplete-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/*
+ * What heads the list: a caption in capitals over the suggestions, their words and its own in line.
+ */
+.cromma-autocomplete-heading {
+  flex: none;
+  margin: 0;
+  padding: 12px 20px 0;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+/* A suggestion's icon, level with its first line where a line stands under it. */
+.cromma-autocomplete-icon {
+  display: flex;
+  flex: none;
+  color: var(--color-ink-2);
+
+  > svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .cromma-listbox-item:has(.cromma-listbox-item-detail) > & {
+    align-self: flex-start;
+    margin-block-start: calc((1lh - 16px) / 2);
+  }
+}

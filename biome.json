@@ -7,7 +7,14 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**/*.ts", "**/*.tsx", "**/*.mjs", "!**/routeTree.gen.ts"]
+    "includes": [
+      "**/*.ts",
+      "**/*.tsx",
+      "**/*.mjs",
+      "!**/routeTree.gen.ts",
+      "!web/src/ui/primitives/magpie",
+      "web/src/ui/primitives/magpie/components/ui/index.ts"
+    ]
   },
   "formatter": {
     "enabled": true,

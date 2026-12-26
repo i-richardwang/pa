@@ -1,0 +1,180 @@
+/*
+ * PaneList and its parts (ui/cromma/pane-list.tsx): the list, an entry as a page of CrommaCode's
+ * settings, what stands for it, what it says (its name over its quiet line, then what it holds at
+ * its end), the way to what it stands for, and what it says in place of what it cannot show.
+ */
+
+/*
+ * The entries one under another, 2px apart, and 8px inside whatever holds them, so what they start
+ * with stands 18px in, or as far in as what holds them sets (`--cromma-pane-list-inset`).
+ */
+.cromma-pane-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px calc(var(--cromma-pane-list-inset, 18px) - 10px);
+  list-style: none;
+}
+
+/*
+ * An entry: 32px and fully round over one line, its corners the same over more; 10px in, what
+ * stands for it 14px before its words, a caption's in the ink. One that opens what it stands for
+ * lights under the pointer, and stands on the selected fill while it is open in the page. Where
+ * nothing can hover it is 44px, for a finger.
+ */
+.cromma-pane-list-item {
+  --cromma-pane-list-line: 32px;
+
+  position: relative;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--cromma-pane-list-line);
+  padding: 5px 12px 5px 10px;
+  border-radius: calc(var(--cromma-pane-list-line) / 2);
+  corner-shape: round;
+  font-size: var(--text-caption);
+  line-height: 1.4;
+  color: var(--color-ink);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  @media (hover: none) {
+    --cromma-pane-list-line: 44px;
+  }
+
+  &:has(.cromma-pane-list-link):hover {
+    background-color: var(--color-hover);
+  }
+
+  &:has(.cromma-pane-list-link[aria-current='page']) {
+    font-weight: var(--font-weight-medium);
+    background-color: var(--color-selected);
+  }
+}
+
+/*
+ * What stands for it: an icon at 16px in the secondary ink, in the ink on the one open, or an
+ * Avatar at its own size.
+ */
+.cromma-pane-list-avatar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-ink-2);
+  transition: color var(--duration-fast) var(--ease-standard);
+
+  & > svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .cromma-pane-list-item:has(.cromma-pane-list-link[aria-current='page']) & {
+    color: var(--color-ink);
+  }
+}
+
+/*
+ * What it says: its name over its quiet line, then what it holds at the end, 8px on and centred on
+ * them. What it holds goes under them, still at the end, before the name would break a word or keep
+ * less than five characters' room to stand beside it.
+ */
+.cromma-pane-list-main {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+/*
+ * Its name over its quiet line: laid out from its longest word, or five characters where that is
+ * less, and growing into the rest of the line.
+ */
+.cromma-pane-list-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: min-content;
+  min-width: min(5ic, 100%);
+}
+
+/*
+ * The name, whole, over as many lines as it takes, breaking between its words, and inside a word
+ * only one longer than the line. It is a line high at least, so a Skeleton stands where its words do.
+ */
+.cromma-pane-list-title {
+  align-content: center;
+  min-height: 1lh;
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  overflow-wrap: break-word;
+}
+
+/*
+ * The quiet line, a line high as the name is, and cut where it runs past its line (truncate.css):
+ * as wide as the name's lines, and never what widens them.
+ */
+.cromma-pane-list-description {
+  contain: inline-size;
+  align-content: center;
+  min-height: 1lh;
+  margin: 0;
+  font-size: var(--text-micro);
+  font-weight: 400;
+  line-height: var(--text-micro--line-height);
+  color: var(--color-ink-2);
+}
+
+/* What it holds, at the end of the name's line, in the secondary ink. */
+.cromma-pane-list-extra {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--color-ink-2);
+  white-space: nowrap;
+}
+
+/*
+ * The way to what it stands for: its words as they are, its hit area the entry, ringed while it
+ * has the keyboard.
+ */
+.cromma-pane-list-link {
+  color: inherit;
+  text-decoration: none;
+  outline: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: calc(var(--cromma-pane-list-line) / 2);
+    corner-shape: round;
+  }
+
+  @apply cromma-focus-ring-after;
+}
+
+/*
+ * In what it holds' place: what is wrong, in the secondary ink, then the way to put it right, over
+ * the entry's link.
+ */
+.cromma-pane-list-unavailable {
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.cromma-pane-list-reason {
+  margin: 0;
+  color: var(--color-ink-2);
+  white-space: nowrap;
+}

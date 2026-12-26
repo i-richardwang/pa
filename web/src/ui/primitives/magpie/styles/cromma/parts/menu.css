@@ -1,0 +1,263 @@
+/*
+ * The card a menu floats on and the rows in it (ui/cromma/menu.tsx), as CrommaCode's are. The
+ * surface is worn by all that opens beside what opened it (a Menu, a ContextMenu, a Popover, a
+ * field's list or calendar): the raised ground in a hairline edge, rounded 16px, over a faint,
+ * close shadow. Then the positioner Base UI places a menu in, its card, and its rows: a row, a row
+ * that cannot be undone, the separator, a group's heading, and a row's parts.
+ */
+
+/*
+ * A column no larger than the room the window leaves, whose area (popup-area.css) scrolls what
+ * would not fit. It fades in where it stands and out again: nothing in CrommaCode rises or grows
+ * as it opens.
+ */
+.cromma-menu-surface {
+  isolation: isolate;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: var(--available-width);
+  max-height: var(--available-height);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-2xl);
+  color: var(--color-ink);
+  background: var(--color-raised);
+  outline: none;
+  box-shadow: var(--cromma-popup-shadow);
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+}
+
+.cromma-menu-positioner {
+  z-index: var(--z-index-popup);
+
+  /* Never shown while its trigger is scrolled out of sight. */
+  &[data-anchor-hidden] {
+    pointer-events: none;
+    visibility: hidden;
+  }
+}
+
+/* A menu's card, as wide as its rows and at least 176px. */
+.cromma-menu {
+  min-width: min(176px, var(--available-width));
+}
+
+/* Its rows, 2px apart and 8px in from the card's edge. */
+.cromma-menu-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+
+/*
+ * A row: 36px high, its words in caption type 12px in from its ends, 10px after its icon, on a
+ * light rounded as half its height, which keeps its corners where the words take more lines than
+ * one. The pointer lights it in the hover grey and the keys ring it over the same grey, 1px and in
+ * a faint even shade, as CrommaCode does: never the accent, which says what is chosen, or which row's
+ * submenu is open once the pointer is in it. Where nothing can hover it is as tall as a finger needs.
+ */
+.cromma-menu-item {
+  --focus-ring-width: 1px;
+
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  flex: none;
+  gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  scroll-margin-block: 8px;
+  padding: 7px 12px;
+  border-radius: 18px;
+  corner-shape: round;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink);
+  text-align: start;
+  text-decoration: none;
+  outline: none;
+
+  @apply cromma-focus-ring;
+
+  @media (hover: none) {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+
+  &[data-highlighted] {
+    background: var(--color-hover);
+  }
+
+  &:focus-visible {
+    box-shadow: var(--cromma-focus-shade);
+  }
+
+  &[data-popup-open]:not(:hover),
+  &[role='menuitemradio'][data-checked] {
+    background: var(--color-accent);
+  }
+
+  &[data-disabled] {
+    pointer-events: none;
+    opacity: 0.5;
+  }
+}
+
+/* An action that cannot be undone, in danger's ink, its icon too. */
+.cromma-menu-item-danger {
+  color: var(--color-ink-danger);
+}
+
+/* The rule between two groups, 8px clear of the rows on either side and 8px in from their ends. */
+.cromma-menu-separator {
+  flex: none;
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--color-hairline);
+}
+
+/* A group's heading: a row that is not one, in the softer ink. */
+.cromma-menu-group-label {
+  user-select: none;
+  flex: none;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 7px 12px;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+/* The rows of a group, as far apart as the menu's own. */
+.cromma-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A row's icon, 16px, quieter than its words but where the row is the chosen one or a danger. */
+.cromma-menu-icon {
+  display: flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-2);
+
+  .cromma-menu-item-danger > &,
+  .cromma-menu-item[role='menuitemradio'][data-checked] > & {
+    color: inherit;
+  }
+
+  & svg {
+    width: 100%;
+    height: 100%;
+  }
+}
+
+/* A row's label, whole over as many lines as it takes. */
+.cromma-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* What a submenu is set to, before its chevron, clear of the label. */
+.cromma-menu-detail {
+  min-width: 0;
+  max-width: 50%;
+  margin-inline-start: 14px;
+  color: var(--color-ink-2);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+/* The chevron at the end of a row that opens a submenu, 16px. */
+.cromma-menu-chevron {
+  display: flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-2);
+
+  & svg {
+    width: 100%;
+    height: 100%;
+  }
+}
+
+/*
+ * The circle before a choice, a Radio's (radio.css): chosen, it is edged in the info blue round a
+ * dot.
+ */
+.cromma-menu-radio {
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--color-ink-2);
+  border-radius: 9999px;
+  corner-shape: round;
+
+  &[data-checked] {
+    border-width: 1.5px;
+    border-color: var(--color-info);
+
+    &::after {
+      content: '';
+      width: 5px;
+      height: 5px;
+      border-radius: 9999px;
+      corner-shape: round;
+      background: var(--color-info);
+    }
+  }
+}
+
+/*
+ * The slide switch at the end of a row turned on and off, 28 by 16px: a grey track, the info blue
+ * while it is on, its thumb 12px in the page's ground, sliding to its end.
+ */
+.cromma-menu-switch {
+  display: flex;
+  flex: none;
+  box-sizing: border-box;
+  width: 28px;
+  height: 16px;
+  margin-inline-start: 14px;
+  padding: 2px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: light-dark(#adadad, #4d4d4d);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  &::after {
+    content: '';
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    corner-shape: round;
+    background: var(--color-page);
+    transition: margin-inline-start var(--duration-fast) var(--ease-standard);
+  }
+
+  &[data-checked] {
+    background: var(--color-info);
+
+    &::after {
+      margin-inline-start: 12px;
+    }
+  }
+}

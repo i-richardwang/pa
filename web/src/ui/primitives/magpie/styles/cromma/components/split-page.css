@@ -1,0 +1,188 @@
+/*
+ * SplitPage and PanelEmpty (ui/cromma/split-page.tsx): the page and the two panes on the canvas in
+ * it (pane.css), the gap between them the side one is resized by, what each holds, and what a panel
+ * says while it has nothing.
+ */
+
+.cromma-split-page {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+
+  /* While its edge is dragged, the pointer is the edge's everywhere and nothing is selected. */
+  &[data-resizing] {
+    cursor: col-resize;
+    user-select: none;
+  }
+}
+
+/*
+ * The panes side by side, 6px apart, from a frame 1024px wide, and one under the other on a
+ * narrower one. The frame is the window in an app and the box in an example (shell.css), and
+ * folding the sidebar or dragging its edge leaves it as wide, so neither sets the panes again.
+ */
+.cromma-split-page-panes {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The main pane takes what the side one leaves. */
+.cromma-split-page-main {
+  flex: 1;
+}
+
+/*
+ * The side pane, 264px wide until it is made otherwise, and in a narrow page no wider than 40% of
+ * it, so it stays the narrower; once made a width, at that width. Either way it is never narrower
+ * than its least, nor so wide that the main pane is left narrower than 320px.
+ */
+.cromma-split-page-side {
+  position: relative;
+  display: flex;
+  flex: none;
+  width: var(--cromma-split-page-side-width);
+  max-width: max(220px, min(40%, 100% - 320px - 6px));
+
+  &[data-made] {
+    max-width: calc(100% - 320px - 6px);
+  }
+}
+
+/* Its title 18px in, in line with what its entries start with, which a PaneList stands as far in. */
+.cromma-split-page-side-pane {
+  --cromma-pane-inset: 18px;
+  --cromma-pane-list-inset: var(--cromma-pane-inset);
+
+  flex: 1;
+}
+
+/* The gap before the side pane (resize-edge.css). */
+.cromma-split-page-edge {
+  inset-inline-start: -6px;
+  width: 6px;
+}
+
+/*
+ * What the main pane holds, as a page's: in its gutter, 12px under the head and 40px clear of
+ * the foot.
+ */
+.cromma-split-page-content {
+  isolation: isolate;
+  flex: 1 0 auto;
+  box-sizing: border-box;
+  width: 100%;
+  padding-block: 12px 40px;
+  padding-inline: var(--cromma-pane-inset);
+}
+
+/*
+ * What the side pane holds runs to its edges and keeps its own inset (a PaneList's entries),
+ * clear of the pane's foot.
+ */
+.cromma-split-page-side-content {
+  isolation: isolate;
+  flex: 1 0 auto;
+  padding-block-end: 8px;
+}
+
+/*
+ * On a frame narrower than 1024px: the side pane under the main one, as wide, and the page
+ * scrolling them, each pane's head at the page's top while the pane is in view. The main pane is as
+ * tall as what it holds and never shorter than the page, so the side one comes whole after it and
+ * never as an edge at the page's foot; the side one is as tall as what it holds, is not resized,
+ * and stands its words as far in as the main one's. What the keyboard reaches is scrolled clear of
+ * a head of one line with its veil (pane.css), and far enough up that an entry whose name it is
+ * stands clear of the page's corners.
+ */
+@container cromma-shell (width < 1024px) {
+  .cromma-split-page {
+    border-radius: var(--radius-3xl);
+
+    /* The ring of what scrolls, inside its edge and over the panes. */
+    &:has(> .cromma-split-page-panes:focus-visible)::after {
+      --focus-ring-offset: calc(-1 * var(--focus-ring-width));
+
+      content: '';
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      outline: var(--focus-ring-width) solid var(--focus-ring-color);
+      outline-offset: var(--focus-ring-offset);
+    }
+  }
+
+  .cromma-split-page-panes {
+    overflow-y: auto;
+    flex-direction: column;
+    border-radius: inherit;
+    outline: none;
+    scroll-padding-block: 86px 36px;
+    scrollbar-width: none;
+  }
+
+  .cromma-split-page-main,
+  .cromma-split-page-side-pane {
+    --cromma-pane-overflow: visible;
+    --cromma-pane-measured: normal;
+    --cromma-pane-filled: 0px;
+  }
+
+  .cromma-split-page-main {
+    flex: none;
+    min-height: 100%;
+  }
+
+  .cromma-split-page-side-pane {
+    --cromma-pane-inset: 24px;
+  }
+
+  .cromma-split-page-side,
+  .cromma-split-page-side[data-made] {
+    width: auto;
+    max-width: none;
+  }
+
+  .cromma-split-page-edge {
+    display: none;
+  }
+}
+
+@container cromma-shell (width < 640px) {
+  .cromma-split-page-main,
+  .cromma-split-page-side-pane {
+    --cromma-pane-inset: 16px;
+  }
+}
+
+/*
+ * What a panel says while it has nothing: one line of a caption in the secondary ink, in the
+ * middle of what its head leaves, 48px over and under it at least.
+ */
+.cromma-split-page-empty {
+  margin: 0;
+  padding: 48px 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+  text-align: center;
+}
+
+:is(.cromma-split-page-content, .cromma-split-page-side-content):has(> .cromma-split-page-empty:only-child) {
+  display: grid;
+  align-content: center;
+  padding-block: 0;
+}
+
+/*
+ * The main pane is measured where it says so in the page's own height, whether or not the side
+ * one stands beside it.
+ */
+.cromma-split-page-main:has(.cromma-split-page-content > .cromma-split-page-empty:only-child) {
+  --cromma-pane-measured: size;
+  --cromma-pane-filled: 100cqb;
+}

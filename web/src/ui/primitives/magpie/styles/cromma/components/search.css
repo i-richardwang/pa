@@ -1,0 +1,75 @@
+/*
+ * SearchInput (ui/cromma/search.tsx): the input's shell (input.css) as the search over CrommaCode's
+ * board draws it: its glass, then the control, then the end that holds the cross or the loader.
+ */
+
+/*
+ * A plainer, lower box than a form's field: 24px high, rounded 6px, on whatever ground it stands,
+ * its words in caption type until something is typed.
+ *
+ * Its width is what it is given, or else its place's, as a line of text takes, and never what it
+ * holds: what shows at its end comes and goes as it is used, and the field stays put. Where its
+ * place is itself as wide as what it holds (a column sized by its content), the field counts as
+ * 236px there, the board's.
+ */
+.cromma-search {
+  --cromma-input-placeholder-size: var(--text-caption);
+
+  height: 24px;
+  min-width: 0;
+  max-width: 100%;
+  border-color: light-dark(color-mix(in srgb, var(--color-ink) 20%, transparent), var(--color-hairline-strong));
+  border-radius: var(--radius-sm);
+  corner-shape: squircle;
+  line-height: 22px;
+  color: var(--color-ink);
+  background: transparent;
+  contain: inline-size;
+  contain-intrinsic-inline-size: 236px;
+
+  /* The shell's edges while it is typed in and while it is wrong, over the edge set here. */
+  &:has(.cromma-search-control:focus) {
+    border-color: var(--color-focus);
+  }
+
+  &:has(.cromma-search-control[data-invalid]) {
+    border-color: var(--color-danger);
+  }
+}
+
+/* The glass, on the line's middle (base.css) as what is typed is. */
+.cromma-search-glass {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--color-ink-3);
+
+  @apply cromma-line-mark;
+
+  > svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/*
+ * The field empties by its own cross. The browser's is gone, not only unseen, so what is typed
+ * runs to the end's room.
+ */
+.cromma-search-control::-webkit-search-cancel-button {
+  appearance: none;
+  display: none;
+}
+
+/*
+ * The end: a 16px room that the cross, or the loader while the list follows, takes, kept while
+ * neither shows.
+ */
+.cromma-search-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--color-ink-2);
+}

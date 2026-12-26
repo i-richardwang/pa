@@ -1,8 +1,7 @@
 import { type BoardView, nextTileLayout, TILE_ROWS } from "@pa/server/console-protocol";
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutDashboardIcon, PlusIcon } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { usePageTitle } from "#/lib/page_title";
@@ -14,7 +13,7 @@ import { useEscape } from "#/shared/use_escape";
 import {
   Button,
   DocumentColumn,
-  EmptyPanel,
+  Magpie,
   toastManager,
   toastMutationFailure,
   useSetDetailCrumb,
@@ -26,6 +25,7 @@ import { EditingActions, ReadingActions } from "./BoardActions";
 import { BoardFilters } from "./BoardFilters";
 import { BoardSettingsDialog } from "./BoardFormDialogs";
 import { BoardGrid } from "./BoardGrid";
+import { BoardsPending } from "./BoardsPending";
 import { BoardMasthead } from "./BoardMasthead";
 import { BoardNotice, UpgradeBoardDialog } from "./BoardNotices";
 import { BoardTile } from "./BoardTile";
@@ -63,6 +63,7 @@ export function BoardPage({
   const failed = errorText(error) !== null && (!data || !mayPass(error));
   const board = failed ? undefined : data;
   const title = board?.title;
+  const heading = useRef<HTMLHeadingElement>(null);
   /** Where the page is, even when there is no board to name: the way back to the list hangs on it. */
   const crumb = title ?? (failed ? "无法打开" : undefined);
 
@@ -78,9 +79,10 @@ export function BoardPage({
               parentHref: "/boards",
               parentLabel: "看板",
               current: crumb,
+              heading: failed ? undefined : heading,
               onParentNavigate: onNavigateList,
             },
-      [crumb, onNavigateList],
+      [crumb, onNavigateList, failed],
     ),
   );
 
@@ -94,8 +96,8 @@ export function BoardPage({
       />
     );
   }
-  if (!board) return <LoadingMark className="py-24" />;
-  return <BoardCanvas {...navigation} board={board} />;
+  if (!board) return <BoardsPending />;
+  return <BoardCanvas {...navigation} board={board} heading={heading} />;
 }
 
 /** What is laid over the board. One at a time. */
@@ -106,12 +108,13 @@ type Overlay =
 
 function BoardCanvas({
   board,
+  heading,
   viewport,
   onViewportChange,
   onOpenBoard,
   onNavigateList,
   onOpenArtifactInStudio,
-}: BoardNavigation & { board: BoardView }): ReactElement {
+}: BoardNavigation & { board: BoardView; heading: React.Ref<HTMLHeadingElement> }): ReactElement {
   /** May change the board, whether or not it is being edited right now. */
   const canEdit = board.owner === "self" && !board.archived;
   // An empty board has nothing to read yet.
@@ -149,7 +152,18 @@ function BoardCanvas({
   }, [openTileDialog]);
   const rewrite = (tile: TextTile) => openTileDialog({ kind: "text", tile });
 
-  const read = useCallback(() => setMode("read"), []);
+  // The title bar renders in a separate subtree. Hand focus to the replacement key as it mounts.
+  const moveFocus = useRef(false);
+  const modeButton = useCallback((button: HTMLButtonElement | null) => {
+    if (moveFocus.current && button) {
+      moveFocus.current = false;
+      button.focus({ preventScroll: true });
+    }
+  }, []);
+  const read = useCallback(() => {
+    moveFocus.current = editing;
+    setMode("read");
+  }, [editing]);
   useEscape(mode !== "read", read);
   // The offer to undo belongs to the editing it came from.
   useEffect(() => (editing ? withdrawUndo : undefined), [editing, withdrawUndo]);
@@ -189,6 +203,8 @@ function BoardCanvas({
       () =>
         editing ? (
           <EditingActions
+            doneButton={modeButton}
+            saving={edits.pending}
             onAddText={() => openTileDialog({ kind: "text", tile: null })}
             onAddView={addView}
             onDone={read}
@@ -201,7 +217,11 @@ function BoardCanvas({
             owner={
               canEdit
                 ? {
-                    onEdit: () => setMode("edit"),
+                    editButton: modeButton,
+                    onEdit: () => {
+                      moveFocus.current = true;
+                      setMode("edit");
+                    },
                     onSettings: () => setOverlay({ kind: "settings" }),
                     onArchive: () => setOverlay({ kind: "archive" }),
                     onFreeze: freezable ? () => setOverlay({ kind: "freeze" }) : undefined,
@@ -210,7 +230,18 @@ function BoardCanvas({
             }
           />
         ),
-      [editing, canEdit, freezable, blocked, copy, addView, read, openTileDialog],
+      [
+        editing,
+        canEdit,
+        freezable,
+        blocked,
+        copy,
+        addView,
+        read,
+        openTileDialog,
+        edits.pending,
+        modeButton,
+      ],
     ),
   );
 
@@ -233,25 +264,31 @@ function BoardCanvas({
 
   return (
     <div
-      className={cn(presenting && "fixed inset-0 z-40 overflow-y-auto bg-surface-primary")}
+      className={cn("min-w-0", presenting && "fixed inset-0 z-40 overflow-y-auto bg-page")}
       data-mode={mode}
       data-slot="board"
     >
       {presenting ? (
         // A strip of its own: the board scrolls beneath it, never behind the button.
         <div className="sticky top-0 z-10 flex justify-end bg-surface-primary px-4 py-2">
-          <Button onClick={read}>
+          <Button autoFocus onClick={read}>
             退出演示<span className="pointer-coarse:hidden"> · Esc</span>
           </Button>
         </div>
       ) : null}
-      <DocumentColumn className={cn("pb-16", presenting && "max-w-[1440px]")}>
-        <BoardMasthead board={board} latest={viewport.latest} watermark={watermark}>
-          {presenting || !showsViews ? null : (
+      <DocumentColumn className={cn("@container/board pb-16", presenting && "max-w-[1440px]")}>
+        <BoardMasthead
+          heading={heading}
+          board={board}
+          latest={viewport.latest}
+          watermark={watermark}
+        >
+          {!showsViews ? null : (
             <BoardFilters
               asOf={asOf}
               offersLatest={board.preset === "report" || board.has_drift || viewport.latest}
               onChange={onViewportChange}
+              presenting={presenting}
               viewport={viewport}
             />
           )}
@@ -294,18 +331,21 @@ function BoardCanvas({
         ) : null}
 
         {board.tiles.length === 0 ? (
-          <EmptyPanel
-            action={
-              canEdit && !presenting ? (
-                <Button onClick={addView}>
-                  <PlusIcon aria-hidden="true" />
-                  添加视图
-                </Button>
-              ) : undefined
+          <Magpie.Empty
+            className="min-h-[40svh]"
+            description={
+              canEdit && !presenting ? "从官方指标、官方视图或已存视图开始。" : undefined
             }
-            icon={<LayoutDashboardIcon aria-hidden="true" />}
-            text="看板还是空的"
-          />
+            icon={<LayoutDashboardIcon />}
+            title="看板还是空的"
+          >
+            {canEdit && !presenting ? (
+              <Button onClick={addView}>
+                <PlusIcon aria-hidden="true" />
+                添加视图
+              </Button>
+            ) : null}
+          </Magpie.Empty>
         ) : (
           <BoardGrid
             editing={editing}

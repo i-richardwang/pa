@@ -1,4 +1,3 @@
-import { LoadingMark } from "@pa/result-view";
 import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
@@ -8,7 +7,7 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import { buildTermMemberOptions, filterBusinessTerms } from "#/shared/terms";
 import {
   Badge,
-  Button,
+  ControlCell,
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
@@ -17,7 +16,9 @@ import {
   ListSegment,
   ListSegmentGroup,
   MenuItem,
+  OpenRow,
   RowMenu,
+  RowOpener,
   RowTitle,
   Table,
   TableBody,
@@ -29,10 +30,8 @@ import {
   toastMutationFailure,
   toastWithUndo,
   useSetTitlebarActions,
-  ControlCell,
-  OpenRow,
-  RowOpener,
 } from "#/ui/index";
+import { PanelProgress } from "./PanelProgress";
 import { TermEditorDialog } from "./TermEditorDialog";
 import { formatTermAliases, resolveTermMembers } from "./term_helpers";
 
@@ -141,38 +140,37 @@ export function TermsAdminPanel(): ReactElement {
 
         {!termsQuery.data ? (
           termsQuery.isPending ? (
-            <LoadingMark className="py-16" />
+            <PanelProgress />
           ) : null
         ) : visibleTerms.length === 0 ? (
           <EmptyPanel
-            action={
-              keyword.trim() || filter === "archived" ? null : (
-                <Button onClick={() => setEditor({ open: true, term: null })}>新建术语</Button>
-              )
-            }
             text={
               keyword.trim()
                 ? "没有匹配的术语"
                 : filter === "archived"
                   ? "没有已归档的术语"
-                  : "还没有业务术语"
+                  : filter === "active" && termsQuery.data.length > 0
+                    ? "没有使用中的术语"
+                    : "还没有业务术语"
             }
           />
         ) : (
-          <Table>
-            <TableHeader className="max-md:hidden">
+          <Table className="table-fixed">
+            <TableHeader>
               <TableRow>
-                <TableHead className="md:w-[28%] xl:w-[22%]">术语</TableHead>
-                <TableHead className="max-md:hidden">定义</TableHead>
-                <TableHead className="w-[24%] max-lg:hidden xl:w-[31%]">关联</TableHead>
-                <TableHead className="w-28 max-md:hidden">更新</TableHead>
+                <TableHead className="w-[38%] @xl/admin:w-[30%] @5xl/admin:w-[22%]">术语</TableHead>
+                <TableHead>定义</TableHead>
+                <TableHead className="w-[24%] @max-3xl/admin:hidden @5xl/admin:w-[31%]">
+                  关联
+                </TableHead>
+                <TableHead className="w-28 @max-xl/admin:hidden">更新</TableHead>
                 <TableHead className="w-12" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {visibleTerms.map((term) => (
                 <OpenRow key={term.id} onOpen={() => setEditor({ open: true, term })}>
-                  <TableCell className="max-w-0">
+                  <TableCell className="min-w-0">
                     <div className="flex min-w-0 items-center gap-2">
                       <RowTitle
                         description={formatTermAliases(term.aliases)}
@@ -181,18 +179,18 @@ export function TermsAdminPanel(): ReactElement {
                       {term.archived_at !== null && filter === "all" ? <Badge>已归档</Badge> : null}
                     </div>
                   </TableCell>
-                  <TableCell className="max-w-0 max-md:hidden">
+                  <TableCell className="min-w-0">
                     <span
                       className="line-clamp-2 whitespace-normal text-pretty text-secondary text-xs leading-5"
-                      title={term.context ? `${term.definition}\n${term.context}` : undefined}
+                      title={term.context ? `${term.definition}\n${term.context}` : term.definition}
                     >
                       {term.definition}
                     </span>
                   </TableCell>
-                  <TableCell className="max-w-0 max-lg:hidden">
+                  <TableCell className="min-w-0 @max-3xl/admin:hidden">
                     <TermMembers members={resolveTermMembers(term, memberById)} />
                   </TableCell>
-                  <TableCell className="text-secondary text-xs tabular-nums max-md:hidden">
+                  <TableCell className="text-secondary text-xs tabular-nums @max-xl/admin:hidden">
                     <TimeText value={term.updated_at} />
                   </TableCell>
                   <ControlCell className="w-12 px-1.5">
@@ -202,12 +200,18 @@ export function TermsAdminPanel(): ReactElement {
                         编辑
                       </MenuItem>
                       {term.archived_at !== null ? (
-                        <MenuItem onClick={() => setArchived(term, false)}>
+                        <MenuItem
+                          disabled={archiveMutation.isPending}
+                          onClick={() => setArchived(term, false)}
+                        >
                           <RotateCcwIcon aria-hidden="true" />
                           恢复
                         </MenuItem>
                       ) : (
-                        <MenuItem onClick={() => setArchived(term, true)}>
+                        <MenuItem
+                          disabled={archiveMutation.isPending}
+                          onClick={() => setArchived(term, true)}
+                        >
                           <ArchiveIcon aria-hidden="true" />
                           归档
                         </MenuItem>

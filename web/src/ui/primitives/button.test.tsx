@@ -2,42 +2,56 @@ import { expect, test } from "bun:test";
 import type * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Button } from "./button.tsx";
+import { CHINESE, UiScope } from "./magpie/components/ui/index";
 
 const render = (node: React.ReactElement) => renderToStaticMarkup(node);
 
 test("loading 按钮显示标记并隐藏文本", () => {
-  const html = render(<Button loading>保存</Button>);
+  const html = render(
+    <UiScope labels={CHINESE}>
+      <Button loading>保存</Button>
+    </UiScope>,
+  );
+  expect(html).toContain('aria-description="进行中"');
   expect(html, "加载中的按钮应包含加载标记").toContain('data-slot="loading-mark"');
-  expect(html, "加载时透明文字保持按钮宽度").toContain("data-loading:text-transparent");
+  expect(html, "加载时透明文字保持按钮宽度").toContain("opacity-0");
   expect(html).toContain("保存");
   expect(html, "加载中的按钮应设 aria-disabled").toContain('aria-disabled="true"');
   expect(html, "按钮内的加载标记不应设 role=status").not.toContain('role="status"');
-  expect(html, "按钮内的加载标记应使用按钮文字颜色").toContain("color:currentColor");
+  expect(html).toContain('aria-busy="true"');
+  expect(html).not.toContain('disabled=""');
 
+  expect(
+    render(
+      <Button disabled loading>
+        保存
+      </Button>,
+    ),
+  ).toContain(' disabled=""');
   const idle = render(<Button>保存</Button>);
   expect(idle).not.toContain('data-slot="loading-mark"');
   expect(idle).not.toContain("aria-disabled");
 });
 
-test("加载标记按按钮尺寸缩放：默认与 icon 用 scale-75，小尺寸用 scale-[0.6]", () => {
+test("加载标记按按钮尺寸缩放", () => {
   for (const size of ["default", "icon"] as const) {
     expect(
       render(<Button loading size={size} />),
-      `${size} 尺寸的加载标记应使用 scale-75`,
-    ).toContain("scale-75");
+      `${size} 尺寸的加载标记应使用 cromma-spinner-md`,
+    ).toContain("cromma-spinner-md");
   }
   for (const size of ["xs", "icon-sm", "icon-xs"] as const) {
     expect(
       render(<Button loading size={size} />),
-      `${size} 尺寸的加载标记应使用 scale-[0.6]`,
-    ).toContain("scale-[0.6]");
+      `${size} 尺寸的加载标记应使用 cromma-spinner-sm`,
+    ).toContain("cromma-spinner-sm");
   }
 });
 
-test("图标按钮默认为圆角方形，circular 为整圆", () => {
+test("图标键使用固定宽度并支持显式圆形", () => {
   for (const size of ["icon", "icon-sm", "icon-xs"] as const) {
     const content = render(<Button aria-label="关闭" size={size} />);
-    expect(content, `${size} 尺寸不应是正圆`).not.toContain("rounded-full");
+    expect(content).toContain("cromma-button-icon-only");
   }
   expect(render(<Button aria-label="关闭" circular size="icon" />)).toContain("rounded-full!");
 });
@@ -50,8 +64,5 @@ test("unavailable 按钮保持可聚焦，外观同禁用态", () => {
   );
   expect(html).toContain('aria-disabled="true"');
   expect(html, "原因提示按钮保留键盘焦点").not.toContain('disabled=""');
-  expect(html).toContain("cursor-default");
-  expect(html).toContain("text-trans-20");
-  expect(html, "悬停时保持弱化字色").toContain("md:hover:text-trans-20");
-  expect(html).not.toContain("md:hover:text-primary");
+  expect(html).toContain('data-disabled="true"');
 });

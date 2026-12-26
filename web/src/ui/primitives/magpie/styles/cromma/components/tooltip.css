@@ -1,0 +1,49 @@
+/*
+ * Tooltip (ui/cromma/tooltip.tsx): the positioner Base UI places and the card in it, CrommaCode's
+ * inverted label, with neither an edge, an arrow nor a shadow.
+ */
+
+.cromma-tooltip-positioner {
+  z-index: var(--z-index-popup);
+
+  /* Never shown while what it describes is scrolled out of sight, or gone. */
+  &[data-anchor-hidden] {
+    pointer-events: none;
+    visibility: hidden;
+  }
+}
+
+/*
+ * The scheme turned over: words in the ground's colour on the ink. 28px high for one line, its
+ * words wrapping at 280px, a word longer than that (an address) broken to stay on the card. It
+ * fades in and out; within the moment after another closed it is there at once.
+ */
+.cromma-tooltip {
+  user-select: none;
+  box-sizing: border-box;
+  max-width: min(280px, var(--available-width));
+  padding: calc((28px - 1lh) / 2) 8px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: light-dark(var(--color-raised), var(--color-canvas));
+  overflow-wrap: anywhere;
+  background: var(--color-ink);
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+
+  &[data-instant] {
+    transition: none;
+  }
+}
+
+/* The shortcut, 8px after the words. */
+.cromma-tooltip-keys {
+  margin-inline-start: 8px;
+  white-space: nowrap;
+  opacity: 0.7;
+}

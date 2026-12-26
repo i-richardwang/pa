@@ -1,5 +1,5 @@
 import { ArrowLeftIcon } from "lucide-react";
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { Button, Sheet, SheetHeader, SheetPopup, SheetTitle } from "#/ui/index";
 import type { PageProps } from "./asset_page";
@@ -48,7 +48,8 @@ export function AssetSheet({
   const wasOpen = useRef(copilot.open);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只以 AI 助手抽屉的开合为时机
   useEffect(() => {
-    if (wasOpen.current !== copilot.open) ask();
+    if (!wasOpen.current && copilot.open) ask();
+    wasOpen.current = copilot.open;
   }, [copilot.open]);
 
   /** How far down each page of the trail was when the reader turned away from it. */
@@ -67,9 +68,9 @@ export function AssetSheet({
   // The control that turned the page is gone with it, so the new heading takes the focus. A page
   // returned to is where it was left, as the reader is often half-way through its references.
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只以翻页为时机
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!turned.current) return;
-    heading.current?.focus();
+    heading.current?.focus({ preventScroll: true });
     scroller()?.scrollTo({ top: left.current[trail.length - 1] ?? 0 });
   }, [page]);
 
@@ -84,11 +85,11 @@ export function AssetSheet({
         ref={popup}
         side="right"
       >
-        <SheetHeader className="gap-3 pr-14">
+        <SheetHeader className="gap-1.5">
           {from ? (
             <Button
               aria-label={`返回「${from.title}」`}
-              className="-ml-2 max-w-full self-start px-2 md:px-2"
+              className="-ml-2 max-w-[calc(100%-2rem)] self-start px-2"
               onClick={() => turn(trail.slice(0, -1))}
               size="xs"
               variant="tertiary-subtle"
@@ -97,7 +98,11 @@ export function AssetSheet({
               <span className="truncate">{from.title}</span>
             </Button>
           ) : null}
-          <SheetTitle className="text-balance leading-6 outline-none" ref={heading} tabIndex={-1}>
+          <SheetTitle
+            className="wrap-anywhere text-balance leading-6 outline-none"
+            ref={heading}
+            tabIndex={-1}
+          >
             {page.title}
           </SheetTitle>
         </SheetHeader>

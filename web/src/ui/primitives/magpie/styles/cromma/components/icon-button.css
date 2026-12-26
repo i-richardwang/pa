@@ -1,0 +1,20 @@
+/*
+ * IconButton (ui/cromma/icon-button.tsx): the bare icon key (`cromma-button-glyph`, button.css) in
+ * three sizes: a circle of 24px, as beside a list's title; of 28px; and of 36px, as in the window's
+ * strip and a pane's head.
+ */
+
+.cromma-icon-button-sm {
+  --cromma-button-square: 24px;
+  --cromma-button-icon-size: 16px;
+}
+
+.cromma-icon-button-md {
+  --cromma-button-square: 28px;
+  --cromma-button-icon-size: 17px;
+}
+
+.cromma-icon-button-lg {
+  --cromma-button-square: 36px;
+  --cromma-button-icon-size: 18px;
+}

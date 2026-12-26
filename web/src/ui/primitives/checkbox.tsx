@@ -1,27 +1,12 @@
-import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
-import { CheckIcon, MinusIcon } from "lucide-react";
 import type * as React from "react";
 import { useId } from "react";
 import { cn } from "#/lib/cn";
+import * as Magpie from "./magpie/components/ui/index";
 
-const CHECKBOX =
-  "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-trans-10 bg-trans-5 text-white outline-none hover:border-trans-15 hover:bg-primary/7 focus-visible:outline-[1.5px] focus-visible:outline-interactive-base focus-visible:outline-offset-2 md:size-4 md:rounded-[5px] data-checked:border-trans-blue data-checked:bg-interactive-strong data-checked:shadow-checkbox data-indeterminate:border-trans-blue data-indeterminate:bg-interactive-strong data-indeterminate:shadow-checkbox data-disabled:cursor-default data-disabled:opacity-60 [&_svg]:size-4 md:[&_svg]:size-3";
-
-export function Checkbox({
-  className,
-  ...props
-}: CheckboxPrimitive.Root.Props): React.ReactElement {
-  return (
-    <CheckboxPrimitive.Root className={cn(CHECKBOX, className)} data-slot="checkbox" {...props}>
-      <CheckboxPrimitive.Indicator
-        className="flex items-center justify-center data-unchecked:hidden"
-        data-slot="checkbox-indicator"
-        render={(indicatorProps, state) => (
-          <span {...indicatorProps}>{state.indeterminate ? <MinusIcon /> : <CheckIcon />}</span>
-        )}
-      />
-    </CheckboxPrimitive.Root>
-  );
+type CheckboxProps = React.ComponentProps<typeof Magpie.Checkbox> & { className?: string };
+export function Checkbox({ className, ...props }: CheckboxProps) {
+  const box = <Magpie.Checkbox data-slot="checkbox" {...props} />;
+  return className ? <span className={cn("inline-flex", className)}>{box}</span> : box;
 }
 
 /** A checkbox with its label beside it; a disabled one fades the label with it. */
@@ -30,7 +15,7 @@ export function CheckboxField({
   id,
   className,
   ...props
-}: CheckboxPrimitive.Root.Props & { label: React.ReactNode }): React.ReactElement {
+}: CheckboxProps & { label: React.ReactNode }): React.ReactElement {
   const generated = useId();
   const controlId = id ?? generated;
   return (

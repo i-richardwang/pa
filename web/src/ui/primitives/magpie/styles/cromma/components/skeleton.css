@@ -1,0 +1,33 @@
+/*
+ * Skeleton (ui/cromma/skeleton.tsx): a bar in the accent grey, 4px round or fully, fading to half
+ * and back. For a reader who prefers less motion it holds still, whole (base.css). In a line, or
+ * beside a label, it stands on the line's middle (base.css), as what it stands for does.
+ */
+
+.cromma-skeleton {
+  --cromma-skeleton-pulse: 2s;
+
+  user-select: none;
+  display: block;
+  width: 100%;
+  height: 1em;
+  background: var(--color-accent);
+  animation: cromma-skeleton-pulse var(--cromma-skeleton-pulse) ease-in-out infinite;
+
+  @apply cromma-line-mark;
+}
+
+@keyframes cromma-skeleton-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.cromma-skeleton-text {
+  border-radius: var(--radius-xs);
+}
+
+.cromma-skeleton-round {
+  border-radius: 9999px;
+  corner-shape: round;
+}

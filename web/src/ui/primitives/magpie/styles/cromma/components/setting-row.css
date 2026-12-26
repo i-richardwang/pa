@@ -1,0 +1,80 @@
+/*
+ * SettingRow and FieldGroup (ui/cromma/setting-row.tsx): a setting of CrommaCode's, the row a
+ * hairline card is ruled into (ruled-row.css) holding a field's words and error (field.css). The
+ * row's two columns, its name, the control's column with what is wrong with it, then the group.
+ */
+
+/*
+ * The name and the control are centred on each other in a line of their own, and what is wrong with
+ * the control stands in the next, so neither moves as an error comes. On a phone the name stands
+ * 8px over the control (ruled-row.css).
+ */
+.cromma-setting-row {
+  display: grid;
+  grid-template: auto auto / minmax(0, 1fr) minmax(0, 240px);
+  row-gap: 0;
+
+  @media (width < 576px) {
+    display: flex;
+    row-gap: 8px;
+  }
+}
+
+/*
+ * A control at its own size stays beside the name on any screen, and leaves it two fifths of the
+ * row at least.
+ */
+.cromma-setting-row-inline {
+  display: grid;
+  grid-template-columns: minmax(40%, 1fr) auto;
+  row-gap: 0;
+}
+
+.cromma-setting-row-words {
+  min-width: 0;
+}
+
+/*
+ * The name is in the type of what is read, where a field's own label is small; the hint 2px under
+ * it.
+ */
+.cromma-setting-row-name {
+  font-size: var(--text-body);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-body--line-height);
+  color: var(--color-ink);
+}
+
+.cromma-setting-row-hint {
+  margin-block-start: 2px;
+}
+
+.cromma-setting-row-control {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  grid-template-rows: subgrid;
+  align-items: center;
+  width: auto;
+}
+
+/*
+ * What holds the control is the control's height, so one that aligns itself is centred like any
+ * other.
+ */
+.cromma-setting-row-held {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.cromma-setting-row-error {
+  margin-block-start: 4px;
+}
+
+/* A FieldGroup: a fieldset that draws nothing of its own, the rows in it the group. */
+.cromma-setting-row-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

@@ -1,0 +1,108 @@
+/*
+ * Pagination and PaginationLinks (ui/cromma/pagination.tsx, pagination-links.tsx), as CrommaCode's
+ * usage page steps through its days, all of it at 13px: the rows in view out of how many, in
+ * grey, the choice of a page's size after it, and at the row's end the page in view and two bare
+ * chevrons. Where the row has no room for all of it, what does not fit goes down a line.
+ */
+
+.cromma-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  width: 100%;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+}
+
+/*
+ * Figures that change with the page, held as wide as they are at their widest (`data-widest`,
+ * unseen under them and no taller than nothing), so nothing beside them moves from page to page.
+ */
+.cromma-pagination-figures {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+
+  &::after {
+    content: attr(data-widest) / '';
+    display: block;
+    overflow: hidden;
+    visibility: hidden;
+    height: 0;
+  }
+}
+
+.cromma-pagination-steps {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  align-items: center;
+  margin-inline-start: auto;
+
+  /* The page in view ends where the steps begin, however few its digits. */
+  & > .cromma-pagination-figures {
+    margin-inline-end: 5px;
+    text-align: end;
+  }
+}
+
+.cromma-pagination-page {
+  color: var(--color-ink);
+}
+
+/*
+ * A step, a button or a link: a grey chevron in a 24px square, lit in the accent under the pointer,
+ * and faded where there is no page that way. Where nothing can hover it is 36px, for a finger.
+ */
+.cromma-pagination-step {
+  --cromma-pagination-step-size: 24px;
+
+  cursor: pointer;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--cromma-pagination-step-size);
+  height: var(--cromma-pagination-step-size);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-2);
+  background: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  @media (hover: none) {
+    --cromma-pagination-step-size: 36px;
+  }
+
+  & > svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  &[aria-disabled='true'] {
+    cursor: default;
+    color: color-mix(in srgb, currentcolor 35%, transparent);
+  }
+
+  &:not([aria-disabled='true']) {
+    @media (hover: hover) {
+      &:hover {
+        color: var(--color-ink);
+        background: var(--color-accent);
+      }
+    }
+
+    &:active {
+      background: var(--color-accent-pressed);
+    }
+  }
+}

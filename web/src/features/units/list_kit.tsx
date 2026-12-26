@@ -1,7 +1,6 @@
 import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { groupByDomain } from "#/shared/catalog";
 import {
-  Badge,
   Button,
   EmptyPanel,
   ListControlBar,
@@ -9,6 +8,7 @@ import {
   ListControlSearch,
   ListPageBody,
   ListScrollBody,
+  Magpie,
   OpenRow,
   RowOpener,
   RowTitle,
@@ -52,7 +52,6 @@ export function ListTab({
   shown: number;
   /** What the rows are, for the sentences that say there are none. */
   noun: string;
-  /** Counts the rows where a filter would stand, for a tab without one. */
   unit?: string;
   /** What to say, and to offer, before the first row exists. */
   empty?: { text?: string; description?: string; action?: ReactNode };
@@ -62,46 +61,46 @@ export function ListTab({
   floating?: ReactNode;
   children: ReactNode;
 }): ReactElement {
-  const loaded = !query.isPending && !query.error;
   const searched = frame.keyword.trim() !== "";
   const showAll = () => {
     frame.onKeyword("");
     narrowing?.clear();
   };
   return (
-    <ListPageBody className="relative">
-      {query.isPending || total > 0 ? (
+    <ListPageBody className="@container/catalog relative">
+      {!query.error && (query.isPending || total > 0 || searched) ? (
         <ListControlBar
           left={
-            total === 0
-              ? null
-              : unit
-                ? shown > 0 && (
-                    <span className="px-2 text-secondary text-xs tabular-nums">
-                      {shown} {unit}
-                    </span>
-                  )
-                : filter
+            query.isPending ? (
+              <Magpie.Skeleton className="mx-2 h-4 w-24" />
+            ) : (
+              <>
+                {filter}
+                <span
+                  aria-live="polite"
+                  className="px-2 text-secondary text-xs tabular-nums whitespace-nowrap"
+                >
+                  {shown === total ? shown : `${shown} / ${total}`} {unit ?? "项"}
+                </span>
+              </>
+            )
           }
           right={
             <ListControlSearch
               aria-label="搜索指标字典"
               onValueChange={frame.onKeyword}
+              placeholder={`搜索${noun}`}
               value={frame.keyword}
             />
           }
         />
       ) : null}
       <ListScrollBody className={floating ? "pb-20" : undefined}>
-        <div className="outline-none" {...frame.panelProps}>
-          {query.error ? (
+        <div aria-busy={query.isPending} className="outline-none" {...frame.panelProps}>
+          {query.error || query.isPending ? (
             <QueryState query={query} />
           ) : total === 0 ? (
-            loaded ? (
-              <EmptyPanel text={`还没有${noun}`} {...empty} />
-            ) : (
-              <QueryState query={query} />
-            )
+            <EmptyPanel text={`还没有${noun}`} {...empty} />
           ) : shown === 0 ? (
             <EmptyPanel
               action={
@@ -117,7 +116,7 @@ export function ListTab({
         </div>
       </ListScrollBody>
       {floating ? (
-        <div className="pointer-events-none absolute inset-x-4 bottom-8 flex justify-center">
+        <div className="pointer-events-none absolute inset-x-2 bottom-5 flex justify-center">
           {floating}
         </div>
       ) : null}
@@ -125,7 +124,7 @@ export function ListTab({
   );
 }
 
-const EVERY_DOMAIN = "全部业务域";
+const EVERY_DOMAIN = "";
 const domainOf = (item: { domain?: string }) => item.domain?.trim() || "其他";
 
 /** Narrows a list to one business domain; the choice disappears when there is nothing to choose. */
@@ -142,7 +141,7 @@ export function useDomainFilter<T extends { domain?: string }>(
           aria-label="业务域"
           onValueChange={setChosen}
           options={[
-            { value: EVERY_DOMAIN, label: EVERY_DOMAIN },
+            { value: EVERY_DOMAIN, label: "全部业务域" },
             ...domains.map((name) => ({ value: name, label: name })),
           ]}
           value={domain}
@@ -155,7 +154,7 @@ export function useDomainFilter<T extends { domain?: string }>(
 }
 
 /** The domain leaves its room to the name on a phone, where the filter above still tells it. */
-const DOMAIN_COLUMN = "max-sm:hidden";
+const DOMAIN_COLUMN = "@max-lg/catalog:hidden";
 
 export function DomainHead(): ReactElement {
   return <TableHead className={DOMAIN_COLUMN}>业务域</TableHead>;
@@ -163,9 +162,11 @@ export function DomainHead(): ReactElement {
 
 export function DomainCell({ domain }: { domain?: string }): ReactElement {
   return (
-    <TableCell className={DOMAIN_COLUMN}>
-      <Badge>{domainOf({ domain })}</Badge>
-    </TableCell>
+    <TextCell className={DOMAIN_COLUMN}>
+      <span className="block max-w-36 truncate" title={domain}>
+        {domainOf({ domain })}
+      </span>
+    </TextCell>
   );
 }
 
@@ -175,7 +176,7 @@ export function NameHead({ children }: { children: ReactNode }): ReactElement {
 }
 
 /** Attributes too minor for a phone. */
-export const WIDE_ONLY = "max-lg:hidden";
+export const WIDE_ONLY = "@max-3xl/catalog:hidden";
 
 export function TextCell({
   children,
@@ -194,7 +195,7 @@ export function TextCell({
 /** A name of any length: cut to the column, whole on hover. */
 export function LongTextCell({ text }: { text?: string }): ReactElement {
   return (
-    <TextCell className={`max-w-72 truncate xl:max-w-96 2xl:max-w-md ${WIDE_ONLY}`}>
+    <TextCell className={`max-w-60 truncate @5xl/catalog:max-w-80 ${WIDE_ONLY}`}>
       <span title={text}>{text}</span>
     </TextCell>
   );
@@ -204,31 +205,30 @@ export function LongTextCell({ text }: { text?: string }): ReactElement {
 export function AssetRow({
   title,
   description,
-  lead,
+  selected,
   mark,
   onOpen,
   children,
 }: {
   title: string;
   description?: string;
-  /** A control of the row in front of its name; a click on it does not open the row. */
-  lead?: ReactNode;
+  selected?: boolean;
   /** An exception worth seeing beside the name. */
   mark?: ReactNode;
   onOpen: () => void;
   children?: ReactNode;
 }): ReactElement {
   return (
-    <OpenRow onOpen={onOpen}>
+    <OpenRow
+      className={selected ? "bg-selected hover:bg-selected focus-within:bg-selected" : undefined}
+      onOpen={onOpen}
+    >
       <TableCell className="w-full max-w-0">
         <div className="flex min-w-0 items-center gap-2">
-          {lead ? (
-            // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 只拦截冒泡，操作由其中的控件承担
-            <span className="mr-1 inline-flex" onClick={(event) => event.stopPropagation()}>
-              {lead}
-            </span>
-          ) : null}
-          <RowTitle description={description} title={<RowOpener>{title}</RowOpener>} />
+          <RowTitle
+            description={description !== title ? description : undefined}
+            title={<RowOpener>{title}</RowOpener>}
+          />
           {mark}
         </div>
       </TableCell>

@@ -1,0 +1,9 @@
+/*
+ * CloseButton (ui/cromma/close-button.tsx): the bare icon key (`cromma-button-glyph`, button.css) as
+ * CrommaCode sets it in a dialog's corner, 36px across round a cross of 17px.
+ */
+
+.cromma-close-button {
+  --cromma-button-square: 36px;
+  --cromma-button-icon-size: 17px;
+}

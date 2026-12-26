@@ -1,5 +1,4 @@
 import { encodeCsv } from "@pa/kernel/protocol";
-import { LoadingMark } from "@pa/result-view";
 import type { KernelAuditOverview } from "@pa/server/console-protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DownloadIcon, XIcon } from "lucide-react";
@@ -28,6 +27,7 @@ import {
   type AuditEntryFilter,
   auditMemberOptions,
 } from "./audit_format";
+import { PanelProgress } from "./PanelProgress";
 
 const SEGMENTS = [
   { value: "entries", label: "明细" },
@@ -63,7 +63,7 @@ export function AuditUsagePanel(): ReactElement {
     placeholderData: keepPreviousData,
   });
   const shown = segment === "entries" ? filtered : everything;
-  const { data, error } = shown;
+  const { data, error, isPlaceholderData } = shown;
 
   function narrow(next: AuditEntryFilter): void {
     setFilter(next);
@@ -77,12 +77,19 @@ export function AuditUsagePanel(): ReactElement {
   return (
     <>
       {segment === "entries" ? (
-        <ExportAction days={days} disabled={!data?.recent_total} filter={filter} />
+        <ExportAction
+          days={days}
+          disabled={!data?.recent_total || isPlaceholderData || !!error}
+          filter={filter}
+        />
       ) : null}
       <ListControlBar
         left={
           <>
-            <ListSegmentGroup label="使用记录视图">
+            <ListSegmentGroup
+              label="使用记录视图"
+              className="@max-sm/admin:gap-0 @max-sm/admin:[&>button]:px-2"
+            >
               {SEGMENTS.map(({ value, label }) => (
                 <ListSegment
                   key={value}
@@ -93,15 +100,17 @@ export function AuditUsagePanel(): ReactElement {
                 </ListSegment>
               ))}
             </ListSegmentGroup>
-            <div className="no-scrollbar flex items-center gap-1 max-md:-mx-4 max-md:gap-0 max-md:mask-x-from-[calc(100%-1rem)] max-md:basis-[calc(100%+(--spacing(8)))] max-md:overflow-x-auto max-md:px-4 max-md:*:shrink-0 md:ml-auto md:flex-wrap">
-              {segment === "entries" ? (
+            {segment === "entries" ? (
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-1 @max-4xl/admin:order-last @max-4xl/admin:basis-full @max-4xl/admin:justify-start">
                 <EntryFilters
                   everything={everything.data}
                   filter={filter}
                   onFilter={narrow}
                   within={filtered.data}
                 />
-              ) : null}
+              </div>
+            ) : null}
+            <div className="ml-auto">
               <ListControlCategory
                 aria-label="时间范围"
                 onValueChange={(next) => {
@@ -116,13 +125,18 @@ export function AuditUsagePanel(): ReactElement {
         }
       />
       <ListScrollBody key={segment}>
+        {isPlaceholderData ? <PanelProgress updating /> : null}
         {error ? (
           <div className="mb-4">
             <LoadFailure error={error} retry={() => void shown.refetch()} />
           </div>
         ) : null}
         {data ? (
-          <div className={shown.isPlaceholderData ? "opacity-60 transition-opacity" : undefined}>
+          <div
+            aria-busy={isPlaceholderData}
+            inert={isPlaceholderData}
+            className="inert:opacity-50 transition-opacity motion-reduce:transition-none"
+          >
             {segment === "entries" ? (
               <AuditEntries
                 entries={data.recent}
@@ -135,11 +149,11 @@ export function AuditUsagePanel(): ReactElement {
             ) : segment === "overview" ? (
               <AuditOverview data={data} onOpen={openEntries} />
             ) : (
-              <AuditMissing days={days} friction={data.friction} />
+              <AuditMissing days={isPlaceholderData ? undefined : days} friction={data.friction} />
             )}
           </div>
         ) : error ? null : (
-          <LoadingMark className="py-16" />
+          <PanelProgress />
         )}
       </ListScrollBody>
     </>
@@ -168,9 +182,14 @@ function EntryFilters({
   return (
     <>
       {filter.action || filter.user_id || filter.outcome ? (
-        <Button aria-label="清除筛选" onClick={() => onFilter({})} variant="tertiary">
+        <Button
+          aria-label="清除筛选"
+          onClick={() => onFilter({})}
+          size="icon"
+          variant="tertiary"
+          title="清除筛选"
+        >
           <XIcon aria-hidden="true" />
-          <span className="max-md:hidden">清除</span>
         </Button>
       ) : null}
       <ListControlCategory

@@ -130,7 +130,7 @@ export function SavedViewDriftSheet({
         </SheetPanel>
         {compare.data || compare.error ? (
           // Without a comparison the view cannot be replayed as it was, which an upgrade settles.
-          <footer className="shrink-0 border-trans-10 border-t-0.5 px-6 py-3 empty:hidden">
+          <footer className="shrink-0 border-hairline border-t px-6 py-3 empty:hidden">
             {artifact.owner === "self" ? (
               <DriftUpgradeActions
                 drift={(!compare.error && compare.data?.drift) || artifact.drift}

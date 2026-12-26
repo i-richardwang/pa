@@ -1,0 +1,181 @@
+/*
+ * What a Dialog, a ConfirmDialog, a Sheet and a Drawer wear alike (ui/cromma/overlay.tsx), as
+ * CrommaCode's dialogs are drawn: the scrim over the page and the viewport the card is laid in; the
+ * card, a pane of the page's ground; inside it the head with its title, the close key at its end,
+ * the body that scrolls, and the foot under a hairline; and for a card on an edge of the screen,
+ * how it moves. Such a card says on its own class which edge it is on, as a direction
+ * (`--cromma-overlay-edge-x` and `-y`: 1 0 the right edge, -1 0 the left, 0 1 the bottom), and how
+ * far towards it it starts and ends (`--cromma-overlay-away`).
+ */
+
+/*
+ * The scrim fades as the card does, and thins as a card on an edge is dragged back towards it. It
+ * and the viewport share the `--z-index-popup` step, and the viewport, coming after, covers it.
+ */
+.cromma-overlay-backdrop {
+  position: fixed;
+  z-index: var(--z-index-popup);
+  inset: 0;
+  background: var(--color-scrim);
+  opacity: calc(1 - var(--drawer-swipe-progress, 0));
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+
+  &[data-swiping] {
+    transition-duration: 0ms;
+  }
+}
+
+/* A press on it, round the card, is a press outside it. */
+.cromma-overlay-viewport {
+  position: fixed;
+  z-index: var(--z-index-popup);
+  inset: 0;
+}
+
+/*
+ * The card, rounded as a pane is, in a control's edge, over a shadow closer than a menu's; it cuts
+ * off what runs past its corners.
+ */
+.cromma-overlay-card {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 0;
+  border: 1px solid var(--color-hairline-strong);
+  border-radius: var(--radius-3xl);
+  color: var(--color-ink);
+  background: var(--color-page);
+  box-shadow: 0 1px 4px light-dark(#1a1a1a0f, #00000080);
+  outline: none;
+}
+
+/*
+ * The head, 48px for one line of title, 16px in from the sides as all the card holds is; the words
+ * stop 8px short of the close key where there is one.
+ */
+.cromma-overlay-header {
+  flex: none;
+  min-width: 0;
+  padding-inline: 16px;
+
+  .cromma-overlay-close + & {
+    padding-inline-end: 56px;
+  }
+}
+
+.cromma-overlay-title {
+  margin: 0;
+  padding-block: calc((48px - 1lh) / 2);
+  font-size: var(--text-headline);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-headline--line-height);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+/* What it is for: running text a step under the title's ink, 8px under the head. */
+.cromma-overlay-description {
+  margin: 0;
+  padding-block: 8px;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+/* Where the close key stands: on the title's line, its cross 30px from the card's side. */
+.cromma-overlay-close {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 6px;
+  inset-inline-end: 12px;
+  display: flex;
+}
+
+/*
+ * Base UI's Content, round what the caller gave a Sheet or a Drawer, and a dialog's form: the
+ * body and the foot, in a column, the body scrolling between the head and the foot.
+ */
+.cromma-overlay-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/*
+ * A ScrollArea that takes the height the card has left, or what it holds where the card grows
+ * with it, and scrolls beyond that, its bar in sight all the while; the head and the foot keep
+ * theirs. What scrolls in it does not carry on to the page once it reaches an end.
+ */
+.cromma-overlay-body {
+  --cromma-scroll-area-bar: 1;
+  --cromma-scroll-area-overscroll: contain;
+
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* What the body holds, its parts 12px apart, its words in running text a step under the ink. */
+.cromma-overlay-body-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 16px 16px;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  color: var(--color-ink-soft);
+}
+
+/* The foot, under a hairline the card's full width: its buttons at the end, 8px apart. */
+.cromma-overlay-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 12px 16px;
+  border-block-start: 1px solid var(--color-hairline);
+}
+
+/*
+ * A card on an edge of the screen. It slides in from that edge as a panel folds out, follows a
+ * drag along its axis by Base UI's `--drawer-swipe-movement-*` (`max(e, -e)` is 1 on the axis and 0
+ * across it), and goes back the way it came, quicker after a fast swipe
+ * (`--drawer-swipe-strength`).
+ */
+.cromma-overlay-edge {
+  position: fixed;
+  z-index: var(--z-index-popup);
+  transform: translate(
+    calc(var(--drawer-swipe-movement-x, 0px) * max(var(--cromma-overlay-edge-x), -1 * var(--cromma-overlay-edge-x))),
+    calc(var(--drawer-swipe-movement-y, 0px) * max(var(--cromma-overlay-edge-y), -1 * var(--cromma-overlay-edge-y)))
+  );
+  transition: transform var(--duration-base) var(--ease-standard);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    transform: translate(
+      calc(var(--cromma-overlay-away) * var(--cromma-overlay-edge-x)),
+      calc(var(--cromma-overlay-away) * var(--cromma-overlay-edge-y))
+    );
+  }
+
+  &[data-ending-style] {
+    transition-duration: calc(var(--drawer-swipe-strength, 1) * var(--duration-base));
+  }
+
+  /* Under a drag it is where the finger is, at once. */
+  &[data-swiping] {
+    transition-duration: 0ms;
+  }
+}

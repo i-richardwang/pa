@@ -1,99 +1,64 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@import "@fontsource-variable/inter/wght.css";
+@import "../ui/primitives/magpie/styles/contract/roles.css";
+@import "../ui/primitives/magpie/styles/cromma/index.css";
 @import "@pa/result-view/tokens.css";
+
+/* 控制台沿用 Cromma 的角色；独立结果卡保留宿主无关的默认值。 */
+:root[data-style="cromma"] {
+  --primary: var(--color-ink);
+  --secondary: var(--color-ink-2);
+  --tertiary: var(--color-ink-3);
+  --inverse: var(--color-brand-ink);
+  --gray-weaker: var(--color-line-soft);
+  --gray-stronger: var(--color-ink-soft);
+  --input-placeholder: var(--color-ink-3);
+  --app-background: var(--color-canvas);
+  --surface-primary: var(--color-page);
+  --surface-secondary: var(--color-pane);
+  --surface-tertiary: var(--color-hover);
+  --surface-control: var(--color-field);
+  --surface-control-hover: var(--color-hover);
+  --surface-elevated: var(--color-raised);
+  --surface-inverse: var(--color-brand);
+  --bg-popover: var(--color-raised);
+  --bg-modal: var(--color-raised);
+  --dimmer-color: var(--color-scrim);
+  --trans-10: var(--color-hairline);
+  --trans-15: var(--color-hairline-strong);
+  --interactive-base: var(--color-brand);
+  --interactive-strong: var(--color-ink);
+  --interactive-weak: var(--color-ink-2);
+  --trans-interactive: var(--color-muted);
+  --on-interactive: var(--color-brand-ink);
+  --shadow-control: var(--cromma-key-shadow);
+  --shadow-focus-glow: var(--cromma-focus-shade);
+  --shadow-popover-glow: 0 0 0 1px var(--color-line-soft), var(--cromma-popup-shadow);
+}
 
 /* Tailwind 默认不扫描 web 目录外的源码，此处显式纳入结果视图包。 */
 @source "../../../packages/result-view/src";
 
-@theme inline {
-  --shadow-stage: 0 25px 50px -12px var(--shadow-color);
-  /* 同一条 toast 更新时交替切换 odd/even 动画名，绕过浏览器不重放同名动画的行为。 */
-  --animate-toast-success-odd: toast-success-odd 0.32s cubic-bezier(0.5, 1, 0.89, 1);
-  --animate-toast-success-even: toast-success-even 0.32s cubic-bezier(0.5, 1, 0.89, 1);
-  --animate-toast-error-odd: toast-error-odd 0.28s cubic-bezier(0.5, 1, 0.89, 1);
-  --animate-toast-error-even: toast-error-even 0.28s cubic-bezier(0.5, 1, 0.89, 1);
-  @keyframes toast-success-odd {
-    0% {
-      scale: 1;
-    }
-    30% {
-      scale: 1.025;
-    }
-    60% {
-      scale: 0.99;
-    }
-    100% {
-      scale: 1;
-    }
-  }
-  @keyframes toast-success-even {
-    0% {
-      scale: 1;
-    }
-    30% {
-      scale: 1.025;
-    }
-    60% {
-      scale: 0.99;
-    }
-    100% {
-      scale: 1;
-    }
-  }
-  @keyframes toast-error-odd {
-    0% {
-      translate: 0 0;
-    }
-    25% {
-      translate: -3px 0;
-    }
-    50% {
-      translate: 3px 0;
-    }
-    75% {
-      translate: -3px 0;
-    }
-    100% {
-      translate: 0 0;
-    }
-  }
-  @keyframes toast-error-even {
-    0% {
-      translate: 0 0;
-    }
-    25% {
-      translate: -3px 0;
-    }
-    50% {
-      translate: 3px 0;
-    }
-    75% {
-      translate: -3px 0;
-    }
-    100% {
-      translate: 0 0;
-    }
-  }
+@theme inline reference {
+  --font-sans: var(--font-sans);
+  --font-weight-medium: var(--font-weight-medium);
+  --font-weight-semibold: var(--font-weight-semibold);
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-2xl);
+  --radius-3xl: var(--radius-3xl);
+  --spacing-titlebar: 56px;
 }
 
 @layer base {
-  * {
-    @apply border-trans-10;
-  }
-  body {
-    @apply font-sans font-normal text-xs bg-surface-primary text-primary antialiased;
-  }
-  html {
-    @apply font-sans;
-  }
-  code,
-  kbd,
-  samp,
-  pre {
-    font-family: var(--font-mono);
-  }
+  html { font-family: var(--font-sans); }
+  /* PA 的无框按钮与图表依赖 Tailwind 的基础重置。 */
+  button:where(:not([class*="cromma-"])) { padding: 0; font: inherit; }
+  svg:where(:not([class*="cromma-"] *)) { display: block; vertical-align: middle; }
 }
 
 @utility no-scrollbar {
@@ -116,26 +81,41 @@
   }
 }
 
-/* 正在进行的一行文字：微光自左向右掠过。减少动态效果时退回静止的次要文字色。 */
-@utility pa-shimmer {
-  @media (prefers-reduced-motion: no-preference) {
-    background: linear-gradient(
-      90deg,
-      var(--secondary) 40%,
-      color-mix(in srgb, var(--secondary) 35%, transparent) 50%,
-      var(--secondary) 60%
-    );
-    background-size: 250% 100%;
-    background-clip: text;
-    color: transparent;
-    animation: pa-shimmer 2.2s linear infinite;
+@media (pointer: coarse) {
+  .cromma-search { min-height: 36px; }
+}
+
+/* 让拖到最宽的侧栏，在较小的窗口仍给页面留下输入和操作的空间。 */
+.cromma-shell-sidebar {
+  --cromma-shell-width: clamp(220px, var(--sidebar-width, 264px), min(520px, 100vw - 26rem));
+}
+
+/* 手机将通知放在上方，给输入法和底栏操作留出空间。 */
+@media (width < 48rem) {
+  .cromma-toast-viewport {
+    top: calc(12px + env(safe-area-inset-top));
+    bottom: auto;
+    height: 0;
+  }
+  .cromma-toast {
+    top: 0;
+    bottom: auto;
+    transform: translate(var(--toast-swipe-movement-x, 0px), calc(var(--toast-offset-y) + var(--toast-index) * var(--cromma-toast-gap)));
   }
 }
-@keyframes pa-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0 0;
+
+/* 在导航或助手占用宽度后，同一个 tablist 仍展示全部模块。 */
+@container page (width < 36rem) {
+  [data-tabs="titlebar"] {
+    > div { width: 100%; }
+    [role="tablist"] {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      font-size: var(--text-caption);
+    }
+    [role="tab"] { grid-column: span 2; height: 34px; padding-inline: 2px; }
+    [role="tablist"]:has(> :nth-child(5 of [role="tab"]):last-child) > [role="tab"]:nth-last-child(-n+2) {
+      grid-column: span 3;
+    }
   }
 }

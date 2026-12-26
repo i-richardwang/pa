@@ -21,9 +21,9 @@ function ClarificationBlock({
   onAsk: (prompt: string) => void;
 }): ReactElement {
   return (
-    <fieldset className="rounded-xl border border-trans-10 p-1.5">
+    <fieldset className="rounded-2xl border border-hairline p-1.5">
       <legend className="sr-only">需要你确认</legend>
-      <p className="px-2.5 pt-1.5 pb-1 font-medium text-primary text-sm leading-6">{question}</p>
+      <p className="px-2.5 pt-1.5 pb-1 font-medium text-heading text-ink leading-6">{question}</p>
       {options.map(({ label, prompt }) => (
         <OptionRow
           chosen={reply === prompt}
@@ -88,7 +88,7 @@ function Followups({
 /** A question as it was asked, on the reader's side of the conversation. */
 export function QuestionBubble({ children }: { children: ReactNode }): ReactElement {
   return (
-    <p className="max-w-[85%] self-end whitespace-pre-wrap break-words rounded-2xl bg-trans-5 px-3.5 py-2 text-primary text-sm leading-6">
+    <p className="max-w-[85%] self-end whitespace-pre-wrap wrap-anywhere rounded-2xl bg-muted px-4 py-2.5 text-body text-ink">
       {children}
     </p>
   );
@@ -128,7 +128,7 @@ export const BriefTurnView = memo(function BriefTurnView({
       {cards.map((card) => (
         <ExhibitCard card={card} host={host} key={card.run_id} />
       ))}
-      {prose.trim() ? <TextMarkdown byModel className="text-sm leading-6" md={prose} /> : null}
+      {prose.trim() ? <TextMarkdown byModel className="text-body leading-7" md={prose} /> : null}
       {proposals.map((proposal) => (
         <ProposalCard host={host} key={proposal.id} proposal={proposal} />
       ))}

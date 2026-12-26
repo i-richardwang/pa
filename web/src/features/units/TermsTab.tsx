@@ -35,7 +35,7 @@ export function TermsTab({
         unit="个术语"
       >
         <Table>
-          <TableHeader className="max-lg:hidden">
+          <TableHeader className={WIDE_ONLY}>
             <TableRow>
               <NameHead>术语</NameHead>
               <TableHead className={WIDE_ONLY}>又称</TableHead>

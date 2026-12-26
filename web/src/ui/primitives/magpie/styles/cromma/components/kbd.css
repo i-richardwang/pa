@@ -1,0 +1,25 @@
+/*
+ * Kbd (ui/cromma/kbd.tsx): the keys of a shortcut in one cap, as CrommaCode's keyboard settings list
+ * them: a caption's words in the ink on the quiet fill, 8px in, on a line of text's middle. What
+ * holds one on a ground of its own sets its fill and its ink (`--cromma-kbd-fill`,
+ * `--cromma-kbd-ink`).
+ */
+
+.cromma-kbd {
+  --cromma-kbd-height: calc(var(--text-caption) * var(--text-caption--line-height) + 2 * 1.5px);
+
+  user-select: none;
+  box-sizing: border-box;
+  display: inline-block;
+  height: var(--cromma-kbd-height);
+  margin-block: calc((1lh - var(--cromma-kbd-height)) / 2);
+  padding: 1.5px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--cromma-kbd-ink, var(--color-ink));
+  white-space: nowrap;
+  vertical-align: middle;
+  background: var(--cromma-kbd-fill, var(--color-muted));
+}

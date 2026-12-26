@@ -1,0 +1,45 @@
+/*
+ * The field: a labelled control, whose words a Field (ui/cromma/field.tsx) and a SettingRow share.
+ * The field, its label, then the two captions, the hint and what is wrong.
+ */
+
+/* As CrommaCode stacks one: its label, the control, then what is said of it, 4px apart. */
+.cromma-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 4px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+/*
+ * The label, small and a step under the ink. Not a native label (ui/cromma/field.tsx), so it keeps
+ * a label's arrow under the pointer. Where the field is off, it fades with its control.
+ */
+.cromma-field-label {
+  cursor: default;
+  width: fit-content;
+  max-width: 100%;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-soft);
+
+  &[data-disabled] {
+    opacity: 0.55;
+  }
+}
+
+/* The hint, a line of explanation, and what is wrong, in its place under the control. */
+.cromma-field-hint,
+.cromma-field-error {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+  overflow-wrap: break-word;
+}
+
+.cromma-field-error {
+  color: var(--color-ink-danger);
+}

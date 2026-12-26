@@ -14,14 +14,15 @@ function boardFacts(
   latest: boolean,
   granted: string | null,
 ): string {
-  const facts =
-    board.preset === "report"
-      ? [PRESET_LABELS.report, latest ? "正在预览最新数据" : "数据已固定"]
-      : watermark
-        ? [`数据截至 ${periodText(watermark)}`]
-        : [];
+  const facts: string[] = [];
+  if (board.preset === "report") facts.push(PRESET_LABELS.report);
+  if (board.tiles.some((tile) => tile.kind === "artifact")) {
+    if (latest) facts.push("正在预览最新数据");
+    else if (board.preset === "report") facts.push("数据已固定");
+    else if (watermark) facts.push(`数据截至 ${periodText(watermark)}（可见数据源最晚一期）`);
+  }
   if (granted) facts.push(`只含${granted}`);
-  facts.push(board.visibility === "shared" ? "团队共享" : "仅自己可见");
+  if (!board.archived) facts.push(board.visibility === "shared" ? "团队共享" : "仅自己可见");
   return facts.join(" · ");
 }
 
@@ -40,11 +41,13 @@ function useGrantedPart(): string | null {
 
 export function BoardMasthead({
   board,
+  heading,
   watermark,
   latest,
   children,
 }: {
   board: BoardView;
+  heading: React.Ref<HTMLHeadingElement>;
   watermark: string | null;
   /** Whether the views are shown on the latest data instead of what they were pinned to. */
   latest: boolean;
@@ -53,16 +56,18 @@ export function BoardMasthead({
 }): ReactElement {
   const granted = useGrantedPart();
   return (
-    <header className="flex flex-col pt-8 pb-6 md:pt-12">
-      <h1 className="wrap-anywhere font-medium text-2xl text-primary md:text-3xl">{board.title}</h1>
+    <header className="flex flex-col gap-1.5 pt-4 pb-6 @3xl/board:pt-6">
+      <h1 ref={heading} className="wrap-anywhere font-medium text-hero text-ink">
+        {board.title}
+      </h1>
       {board.description ? (
-        <p className="mt-2 max-w-3xl text-secondary text-sm leading-6">{board.description}</p>
+        <p className="max-w-3xl wrap-anywhere text-body text-ink-soft">{board.description}</p>
       ) : null}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-trans-10 border-t-0.5 pt-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-2.5">
         {children}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {board.archived ? <Badge>已归档</Badge> : null}
-          <p className="text-2xs text-secondary tabular-nums">
+          <p className="wrap-anywhere text-caption text-secondary tabular-nums">
             {boardFacts(board, watermark, latest, granted)}
           </p>
         </div>

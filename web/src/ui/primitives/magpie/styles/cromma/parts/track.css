@@ -1,0 +1,292 @@
+/*
+ * The track (ui/cromma/track.tsx), CrommaCode's groove: items in a row on a flat grey ground, the
+ * chosen one on a lighter plate, its thumb, that slides to the next one chosen. A Segmented,
+ * Tabs and a Page's sub-pages wear it. The ground (`cromma-track`) holds the row (`-row`), and
+ * the row holds the thumb and the items; where they are more than it shows, the row scrolls
+ * sideways inside the ground, fading at an end with more past it (base.css), and the ground keeps
+ * its corners. Each wearer chooses:
+ *
+ * - a size, on the ground: `-sm`, 24px, and `-md`, 28px, their words small (a Segmented); or
+ *   `-views`, 28px, its words the body's (Tabs, sub-pages);
+ * - how its items take the row, on the row: `-shares`, giving way to share its width, each
+ *   cutting its words but never below about five characters (`-label`), past which the row
+ *   scrolls (a Segmented); `-equal`, sharing it so in equal parts (a Segmented as wide as its
+ *   block); or `-scrolls`, at their own widths (Tabs, sub-pages).
+ *
+ * In any, no item is wider than the row's own box (its content box: as wide as it shows, less
+ * its inset); its words are cut there (`-words`) and shown whole on demand. Where the items so
+ * laid out are more than the row shows, it scrolls, and is marked so (`data-overflows`,
+ * useScrollingRow): a shared row's items then take their whole words too, and in a row of items
+ * at their own widths, one among others leaves 48px of the row at each side, where the next
+ * one's words show (`--cromma-track-peek`). An item brought into view stands clear of the fades
+ * where it fits between them, and in the row's middle where it does not, the fades falling on
+ * its own insets first. A row whose items fit cuts nothing but what sharing it takes.
+ *
+ * An item is chosen as Base UI or the router marks it: checked, active, or the page in view.
+ * The thumb stands where useThumb writes, as `--cromma-track-thumb-left`, `-top`, `-width` and
+ * `-height`, once the row is marked `data-measured`; until then the chosen item draws the plate
+ * itself, so nothing chosen is ever drawn unchosen.
+ */
+
+/*
+ * The ground: as wide as its row, and never wider than what holds it, a key's corners on it
+ * (tokens.css).
+ */
+.cromma-track {
+  /* How far in from its edge the items stand, all round, and how far apart. */
+  --cromma-track-inset: 2px;
+  /*
+   * How much of a scrolling row of items at their own widths one among others leaves at each side,
+   * for the words of the one next to it.
+   */
+  --cromma-track-peek: 48px;
+
+  display: inline-flex;
+  box-sizing: border-box;
+  max-width: 100%;
+  border-radius: var(--cromma-key-corner);
+  corner-shape: var(--cromma-key-shape);
+  background: var(--color-track);
+}
+
+/*
+ * Not stretched in a column or a grid, unless what holds it places it otherwise: this weighs
+ * nothing.
+ */
+:where(.cromma-track) {
+  align-self: flex-start;
+  justify-self: start;
+}
+
+/*
+ * The ground's height is its items' and its inset. An item's padding is measured to its outer edge.
+ */
+.cromma-track-sm {
+  --cromma-track-item-height: 20px;
+  --cromma-track-item-pad: 8px;
+  --cromma-track-item-gap: 4px;
+  --cromma-track-icon-size: 12px;
+
+  border-radius: var(--cromma-small-key-corner);
+  corner-shape: var(--cromma-small-key-shape);
+  font-size: var(--text-caption);
+}
+
+.cromma-track-md {
+  --cromma-track-item-height: 24px;
+  --cromma-track-item-pad: 10px;
+  --cromma-track-item-gap: 5px;
+  --cromma-track-icon-size: 13px;
+
+  font-size: var(--text-caption);
+}
+
+.cromma-track-views {
+  --cromma-track-item-height: 24px;
+  --cromma-track-item-pad: 10px;
+  --cromma-track-item-gap: 6px;
+  --cromma-track-icon-size: 15px;
+
+  font-size: var(--text-body);
+}
+
+/*
+ * The row, its items the inset in from it all round. Where they are more than it shows, it
+ * scrolls sideways with its scrollbar hidden, as the ground bounds it, and fades at an end with
+ * more past it, over twice the blank between two items' words (each one's padding and the gap);
+ * an item brought into view that fits between the fades stands clear of them by the inset more
+ * (`--cromma-fade-inset`).
+ */
+.cromma-track-row {
+  --cromma-fade-blank: calc(2 * var(--cromma-track-item-pad) + var(--cromma-track-inset));
+  --cromma-fade-inset: var(--cromma-track-inset);
+
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: var(--cromma-track-inset);
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--cromma-track-inset);
+  overflow-x: auto;
+  border-radius: inherit;
+  corner-shape: inherit;
+  scrollbar-width: none;
+
+  @apply cromma-fade-inline;
+}
+
+/*
+ * The thumb, laid under the items at the chosen one's box, once that has been measured: from
+ * the row's left and top, as it is measured, so in either direction of the words, scrolled or
+ * not.
+ */
+.cromma-track-thumb {
+  pointer-events: none;
+  position: absolute;
+  top: var(--cromma-track-thumb-top);
+  left: var(--cromma-track-thumb-left);
+  display: none;
+  box-sizing: border-box;
+  width: var(--cromma-track-thumb-width);
+  height: var(--cromma-track-thumb-height);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--color-thumb);
+  transition-timing-function: var(--ease-standard);
+  transition-duration: var(--duration-base);
+  transition-property: left, top, width, height;
+
+  [data-measured] > & {
+    display: block;
+  }
+}
+
+/*
+ * An item, a button or a link, which sheds what either brings of its own: its words in the soft
+ * ink, and in the ink under the pointer, which changes nothing else, so an item under it never
+ * looks chosen; the chosen one in the ink, a step heavier (base.css), on the plate. Its icon is in
+ * the secondary ink, and in the ink on the view one is at, among tabs and sub-pages. It is never
+ * wider than the row's content box (100% of what a flex item's width is measured against), so the
+ * row's inset is taken off once and nothing else is.
+ */
+.cromma-track-item {
+  --cromma-track-icon-ink: var(--color-ink-2);
+
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+  /* Over the thumb. */
+  z-index: 1;
+  display: inline-flex;
+  gap: var(--cromma-track-item-gap);
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: var(--cromma-track-item-height);
+  margin: 0;
+  padding-block: 0;
+  padding-inline: calc(var(--cromma-track-item-pad) - 1px);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  line-height: calc(var(--cromma-track-item-height) - 2px);
+  color: var(--color-ink-soft);
+  text-decoration: none;
+  white-space: nowrap;
+  background: transparent;
+  outline: none;
+  transition: color var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  &:is(:hover, [data-checked], [data-active], [aria-current='page']) {
+    color: var(--color-ink);
+  }
+
+  &:is([data-checked], [data-active], [aria-current='page']) {
+    @apply cromma-chosen-words;
+  }
+
+  &:is([data-active], [aria-current='page']) {
+    --cromma-track-icon-ink: currentcolor;
+  }
+
+  /* Where no thumb stands under it yet, the chosen item draws the plate. */
+  .cromma-track-row:not([data-measured]) > &:is([data-checked], [data-active], [aria-current='page']) {
+    border-color: var(--color-hairline);
+    background: var(--color-thumb);
+  }
+
+  &[data-disabled] {
+    cursor: not-allowed;
+    color: var(--color-ink-3);
+  }
+
+  /*
+   * Where the row is shared, the items give way to share it, each down to its words' least
+   * (`-label`).
+   */
+  .cromma-track-shares > & {
+    flex: 0 1 auto;
+  }
+
+  /* Where it is shared in equal parts, each takes as much as the others whatever its words. */
+  .cromma-track-equal > & {
+    flex: 1 1 0;
+  }
+
+  /* Where it scrolls, or a shared row scrolls anyway, each keeps its whole words. */
+  .cromma-track-scrolls > &,
+  .cromma-track-row[data-overflows] > & {
+    flex: none;
+  }
+
+  /*
+   * At its own width among more than the row shows, it is narrower than the row by the peek at each
+   * side, so a row scrolled to it still shows one beside it.
+   */
+  .cromma-track-scrolls[data-overflows] > &:not(:only-of-type) {
+    max-width: calc(100% - 2 * var(--cromma-track-peek));
+  }
+}
+
+/*
+ * An item's words, which give way to nothing where the item is narrower than they are: the
+ * words' one column is let narrower than they are, so the Truncate in it cuts them. An icon
+ * among them stands before them on their line's middle, as large and as far from them as the
+ * icon the item holds itself (`-icon`).
+ */
+.cromma-track-words {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+
+  svg {
+    width: var(--cromma-track-icon-size);
+    height: var(--cromma-track-icon-size);
+    margin-block: calc((1lh - var(--cromma-track-icon-size)) / 2);
+    margin-inline-end: var(--cromma-track-item-gap);
+    vertical-align: top;
+    color: var(--cromma-track-icon-ink);
+  }
+}
+
+/*
+ * An option's words where the row is shared: never cut below about five characters (5ic), or
+ * all of them where they are fewer, the least that tells whether the row scrolls. Under them,
+ * unseen and as tall as nothing, the same words (`data-words`) cut at that width hold them at
+ * least as wide.
+ */
+.cromma-track-label {
+  display: block;
+  min-width: 0;
+
+  &::after {
+    content: attr(data-words);
+    display: block;
+    max-width: 5ic;
+    height: 0;
+    overflow: clip;
+    visibility: hidden;
+    white-space: nowrap;
+  }
+}
+
+/* What stands before an item's words, on their line's middle (base.css). */
+.cromma-track-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--cromma-track-icon-ink);
+
+  @apply cromma-line-mark;
+
+  > svg {
+    width: var(--cromma-track-icon-size);
+    height: var(--cromma-track-icon-size);
+  }
+}

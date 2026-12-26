@@ -1,4 +1,3 @@
-import { LoadingMark } from "@pa/result-view";
 import type { AccessPack, AdminCatalogSource } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
@@ -20,6 +19,7 @@ import {
   FormError,
   Hint,
   Input,
+  Magpie,
   Sheet,
   SheetDescription,
   SheetHeader,
@@ -151,7 +151,9 @@ function AccessPackEditorSession({
         <SheetHeader>
           <SheetTitle>{editing ? `编辑「${editing.name}」` : "新建数据权限包"}</SheetTitle>
           <SheetDescription>
-            选择允许访问的数据表、可选业务字段，以及是否开启受控实名明细下钻。
+            {editing?.user_count
+              ? `已分配给 ${editing.user_count} 人，保存后立即生效。`
+              : "按数据表配置可用字段和实名明细下钻权限。"}
           </SheetDescription>
         </SheetHeader>
         <Form
@@ -195,7 +197,7 @@ function AccessPackEditorSession({
             <SheetSection title="数据表与字段">
               {catalogState.status === "loading" ? (
                 <div className="flex flex-col items-center gap-2 py-6">
-                  <LoadingMark />
+                  <Magpie.Spinner aria-label="正在读取数据表" />
                   <Hint>
                     {editing
                       ? "正在加载数据表目录，加载完成前仍可仅保存名称或说明。"
@@ -252,6 +254,9 @@ function AccessPackEditorSession({
                     <Hint>当前发布没有可配置的数据源。</Hint>
                   ) : (
                     <div className="flex flex-col gap-3">
+                      <Hint>
+                        勾选数据表时会包含时间、组织和主键等结构列。新增业务字段需手动授权。
+                      </Hint>
                       {configurable.map((source) => (
                         <SourceRuleCard
                           fieldPrefix={fieldPrefix}
@@ -268,7 +273,7 @@ function AccessPackEditorSession({
             </SheetSection>
           </SheetPanel>
           <FormError>{displayError}</FormError>
-          <DialogFooter className="mt-auto border-trans-10 border-t-0.5 pt-4">
+          <DialogFooter className="mt-auto border-hairline border-t-0.5 pt-4">
             <Button onClick={() => onOpenChange(false)} type="button" variant="tertiary">
               取消
             </Button>
@@ -307,16 +312,15 @@ function SourceRuleCard({
   const allSelected = businessCols.length > 0 && selectedCount >= businessCols.length;
 
   return (
-    <div className="rounded-lg border border-trans-10 p-3.5">
+    <div className="@container/source rounded-2xl border border-hairline p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CheckboxField
           checked={enabled}
           className="text-sm"
           id={`${fieldPrefix}-source-${source.id}`}
           label={
-            <span className="inline-flex flex-wrap items-baseline gap-x-2">
-              <span className="font-medium text-primary">{source.title}</span>
-              <span className="font-mono text-secondary text-xs">{source.id}</span>
+            <span className="font-medium text-primary wrap-anywhere" title={source.id}>
+              {source.title}
             </span>
           }
           onCheckedChange={(next) => onChange((current) => togglePackSource(current, source, next))}
@@ -334,7 +338,7 @@ function SourceRuleCard({
       </div>
 
       {enabled && rule ? (
-        <div className="mt-3 flex flex-col gap-3 border-trans-10 border-t pt-3">
+        <div className="mt-3 flex flex-col gap-3 border-hairline border-t pt-3">
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-secondary text-xs">可选业务字段</span>
@@ -365,13 +369,17 @@ function SourceRuleCard({
             </div>
 
             {businessCols.length > 0 ? (
-              <div className="grid gap-2 text-sm sm:grid-cols-2">
+              <div className="grid gap-x-4 gap-y-2.5 text-sm @sm/source:grid-cols-2 pointer-coarse:gap-y-4">
                 {businessCols.map((col) => (
                   <CheckboxField
                     checked={rule.columns.includes(col.name)}
                     id={`${fieldPrefix}-col-${source.id}-${col.name}`}
                     key={col.name}
-                    label={<span title={col.name}>{col.title}</span>}
+                    label={
+                      <span className="wrap-anywhere" title={col.name}>
+                        {col.title}
+                      </span>
+                    }
                     onCheckedChange={(next) =>
                       onChange((current) => togglePackColumn(current, source.id, col.name, next))
                     }
@@ -381,14 +389,10 @@ function SourceRuleCard({
             ) : (
               <Hint>该表无额外可选业务字段。</Hint>
             )}
-
-            <Hint>
-              时间、组织与主键等引擎结构列随表自动包含；后续发布新增字段默认不开放，需手动勾选。
-            </Hint>
           </div>
 
           {source.supports_drilldown ? (
-            <div className="flex flex-col gap-2 border-trans-10 border-t pt-3">
+            <div className="flex flex-col gap-2 border-hairline border-t pt-3">
               <CheckboxField
                 checked={rule.drilldown === true}
                 className="text-sm"
@@ -402,13 +406,17 @@ function SourceRuleCard({
               {rule.drilldown === true && piiCols.length > 0 ? (
                 <div className="flex flex-col gap-2 pl-6">
                   <span className="font-medium text-secondary text-xs">可展示的实名字段</span>
-                  <div className="grid gap-2 text-sm sm:grid-cols-2">
+                  <div className="grid gap-x-4 gap-y-2.5 text-sm @sm/source:grid-cols-2 pointer-coarse:gap-y-4">
                     {piiCols.map((col) => (
                       <CheckboxField
                         checked={(rule.drilldown_pii_columns ?? []).includes(col.name)}
                         id={`${fieldPrefix}-pii-${source.id}-${col.name}`}
                         key={col.name}
-                        label={<span title={col.name}>{col.title}</span>}
+                        label={
+                          <span className="wrap-anywhere" title={col.name}>
+                            {col.title}
+                          </span>
+                        }
                         onCheckedChange={(next) =>
                           onChange((current) =>
                             togglePackPiiColumn(current, source.id, col.name, next),

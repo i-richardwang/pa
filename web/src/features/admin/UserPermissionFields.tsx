@@ -5,6 +5,7 @@ import type {
   AuthorizationGrant,
 } from "@pa/server/console-protocol";
 import { type ReactElement, useId } from "react";
+import { LoadFailure } from "#/shared/LoadFailure";
 import { ROLE_LABELS } from "#/shared/labels";
 import {
   Alert,
@@ -13,6 +14,7 @@ import {
   Button,
   CheckboxField,
   Hint,
+  Magpie,
   OrgTree,
   RadioField,
   RadioGroup,
@@ -73,6 +75,14 @@ export function RoleSelect({
   );
 }
 
+export type PermissionPacks = {
+  packs: readonly AccessPack[];
+  packsLoaded?: boolean;
+  packsError?: unknown;
+  onRefreshPacks?: () => unknown;
+  catalogSources?: readonly AdminCatalogSource[];
+};
+
 /** Org scope and data access packs assigned to a member, identical for `user` and `admin`. */
 export function AccessFields({
   grant,
@@ -80,18 +90,15 @@ export function AccessFields({
   directory,
   packs,
   packsLoaded = true,
+  packsError,
   onRefreshPacks,
   initialPackIds,
   catalogSources,
-}: {
+}: PermissionPacks & {
   grant: AuthorizationGrant;
   onChange: (patch: Partial<AuthorizationGrant>) => void;
   directory: OrgDirectoryState;
-  packs: readonly AccessPack[];
-  packsLoaded?: boolean;
-  onRefreshPacks?: () => unknown;
   initialPackIds?: readonly string[];
-  catalogSources?: readonly AdminCatalogSource[];
 }): ReactElement {
   const id = useId();
   const { role, orgScope, packIds } = grant;
@@ -144,6 +151,11 @@ export function AccessFields({
       </SheetSection>
 
       <SheetSection title="数据权限包">
+        {packsError ? (
+          <LoadFailure error={packsError} retry={() => void onRefreshPacks?.()} />
+        ) : !packsLoaded ? (
+          <Magpie.Spinner aria-label="正在读取数据权限包" />
+        ) : null}
         {unknownPackIds.length > 0 ? (
           <Alert variant="warning">
             <AlertTitle>成员持有未在本地列表中的权限包 ID</AlertTitle>
@@ -184,22 +196,22 @@ export function AccessFields({
             ) : null}
           </Alert>
         ) : null}
-        {packs.length === 0 && unknownPackIds.length === 0 ? (
+        {packsLoaded && packs.length === 0 && unknownPackIds.length === 0 ? (
           <Hint>暂无数据权限包，请先在「数据权限包」页签中创建。</Hint>
         ) : packs.length > 0 ? (
-          <div className="flex flex-col gap-2.5 text-sm">
+          <div className="flex flex-col divide-y divide-hairline text-sm">
             {packs.map((pack) => {
               const inline = summarizePackInline(pack, catalogSources);
               return (
                 <CheckboxField
                   checked={packIds.includes(pack.id)}
-                  className="items-start"
+                  className="items-start py-3 first:pt-0 last:pb-0"
                   id={`${id}-pack-${pack.id}`}
                   key={pack.id}
                   label={
-                    <span className="flex flex-col gap-0.5">
+                    <span className="flex flex-col gap-0.5 wrap-anywhere">
                       <span className="inline-flex flex-wrap items-baseline gap-x-2">
-                        <span className="text-primary">{pack.name}</span>
+                        <span className="text-primary font-medium">{pack.name}</span>
                         <span className="text-secondary text-xs">{inline}</span>
                       </span>
                       {pack.description ? (
@@ -214,6 +226,9 @@ export function AccessFields({
               );
             })}
           </div>
+        ) : null}
+        {!packsLoaded && packIds.length > 0 ? (
+          <Hint>已选 {packIds.length} 个权限包，保存时将保留这些选择。</Hint>
         ) : null}
         {packIds.length === 0 ? <Hint>未选择数据权限包，该成员将无法查看业务数据。</Hint> : null}
         {role === "admin" ? (

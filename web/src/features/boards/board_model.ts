@@ -57,10 +57,13 @@ export function isBoardScope(value: unknown): value is BoardScope {
 export function filterBoards(
   boards: readonly BoardSummary[],
   preset: BoardPresetFilter,
-  driftOnly: boolean,
+  search: string,
 ): BoardSummary[] {
+  const keyword = search.trim().toLowerCase();
   return boards.filter(
-    (board) => (preset === "all" || board.preset === preset) && (!driftOnly || board.has_drift),
+    (board) =>
+      (preset === "all" || board.preset === preset) &&
+      (!keyword || board.title.toLowerCase().includes(keyword)),
   );
 }
 

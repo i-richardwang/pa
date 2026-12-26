@@ -1,8 +1,7 @@
 import type { ArtifactView, BoardView, WorkspaceUnit } from "@pa/server/console-protocol";
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { PlusIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useMemo, useRef, useState } from "react";
+import { LockIcon, PlusIcon } from "lucide-react";
+import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import {
   artifactsQueryOptions,
@@ -14,7 +13,7 @@ import {
 } from "#/queries";
 import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { boardPin, filterArtifacts } from "#/shared/saved_view";
+import { artifactModeBadge, boardPin, filterArtifacts } from "#/shared/saved_view";
 import {
   Alert,
   AlertTitle,
@@ -25,15 +24,15 @@ import {
   DialogTitle,
   EmptyPanel,
   Hint,
+  Magpie,
   SearchInput,
-  RowTitle,
   ScrollArea,
   TextTab,
   TextTabs,
   TextTabsList,
   useDetachedTabs,
 } from "#/ui/index";
-import { artifactBlockReason, isArtifactFullyLocked } from "./board_model";
+import { artifactBlockReason } from "./board_model";
 
 type PickerTab = "views" | "metrics" | "personal" | "saved";
 type RunQueryInput = Parameters<ReturnType<typeof useRunQueryMutation>["mutateAsync"]>[0];
@@ -57,32 +56,46 @@ function PickRow({
   description,
   trailing,
   busy,
+  blocked,
   disabled,
   onPick,
 }: {
   title: string;
   description?: string;
-  trailing?: ReactNode;
+  trailing?: string;
   busy: boolean;
+  blocked?: string | null;
   disabled: boolean;
   onPick: () => void;
 }): ReactElement {
   return (
     <button
       aria-busy={busy}
-      className="group/pick pa-focus flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-trans-5 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent aria-busy:opacity-100"
-      disabled={disabled}
-      onClick={onPick}
+      aria-disabled={disabled || !!blocked}
+      className="group/pick pa-focus flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2.5 text-left hover:bg-trans-5 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-busy:bg-trough"
+      disabled={!!blocked}
+      onClick={disabled ? undefined : onPick}
       type="button"
     >
-      <RowTitle className="flex-1" description={description} title={title} />
-      {trailing ? <span className="shrink-0 text-2xs text-tertiary">{trailing}</span> : null}
-      <span className="flex size-4 shrink-0 items-center justify-center text-tertiary group-hover/pick:text-primary">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-caption text-secondary">
+        <span className="font-medium text-ink group-disabled/pick:text-secondary">
+          <Magpie.Truncate>{title}</Magpie.Truncate>
+        </span>
+        {blocked || (description ? <Magpie.Truncate>{description}</Magpie.Truncate> : null)}
+      </span>
+      {trailing && !blocked ? (
+        <span className="max-w-[38%] text-right text-micro text-secondary">
+          <Magpie.Truncate>{trailing}</Magpie.Truncate>
+        </span>
+      ) : null}
+      <span className="flex size-4 shrink-0 items-center justify-center text-secondary">
         {busy ? (
-          <LoadingMark className="scale-75" decorative />
-        ) : (
+          <Magpie.Spinner />
+        ) : blocked ? (
+          <LockIcon aria-hidden="true" className="size-3.5" />
+        ) : !disabled ? (
           <PlusIcon aria-hidden="true" className="size-4" />
-        )}
+        ) : null}
       </span>
     </button>
   );
@@ -117,6 +130,7 @@ export function AddArtifactDialog({
   const [tab, setTab] = useState<PickerTab>("views");
   const [keyword, setKeyword] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [addingId, setAddingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const { tabProps, panelProps } = useDetachedTabs(tab);
 
@@ -128,8 +142,17 @@ export function AddArtifactDialog({
 
   const query = useRunQueryMutation();
   const pin = usePinRunMutation();
+  const saving = pending || pin.isPending;
+  // A dismissed query must not add a view when it finishes, even if the picker has reopened.
+  const run = useRef(0);
+  useEffect(
+    () => () => {
+      run.current++;
+    },
+    [],
+  );
   const busy = pending || busyId !== null;
-  const problem = error ?? actionError;
+  const problem = tab === "saved" ? error : actionError;
   const search = useRef<HTMLInputElement>(null);
 
   const visibleViews = useMemo(
@@ -148,20 +171,22 @@ export function AddArtifactDialog({
   /** Runs the pick, then saves its card as a view matching the board and shows it there. */
   async function pick(key: string, title: string, launch: RunQueryInput): Promise<void> {
     if (busy) return;
+    const request = ++run.current;
     setBusyId(key);
     setActionError(null);
     try {
       const payload = await query.mutateAsync(launch);
+      if (request !== run.current) return;
       const intent = reportBoard ? "snapshot" : "live";
       const updated = await pin.mutateAsync({
         ...boardPin(payload, { title, visibility: board.visibility, intent }),
         board: { kind: "existing", id: board.id, revision: board.revision },
       });
-      onPinned(updated);
+      if (request === run.current) onPinned(updated);
     } catch (reason) {
-      setActionError(errorText(reason) ?? `添加「${title}」失败`);
+      if (request === run.current) setActionError(errorText(reason) ?? `添加「${title}」失败`);
     } finally {
-      setBusyId(null);
+      if (request === run.current) setBusyId(null);
     }
   }
 
@@ -175,19 +200,16 @@ export function AddArtifactDialog({
     const blocked = artifactBlockReason(artifact, { sharedBoard, reportBoard });
     return (
       <PickRow
-        busy={false}
-        description={blocked ?? undefined}
-        disabled={blocked !== null || busy}
+        busy={pending && addingId === artifact.id}
+        blocked={blocked}
+        disabled={busy}
         key={artifact.id}
-        onPick={() => onAdd(artifact.id)}
+        onPick={() => {
+          setAddingId(artifact.id);
+          onAdd(artifact.id);
+        }}
         title={artifact.title}
-        trailing={
-          shown.has(artifact.id)
-            ? "已在看板上"
-            : isArtifactFullyLocked(artifact)
-              ? "固定不变"
-              : "随数据更新"
-        }
+        trailing={shown.has(artifact.id) ? "已在看板上" : artifactModeBadge(artifact).label}
       />
     );
   }
@@ -224,9 +246,21 @@ export function AddArtifactDialog({
           ));
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog
+      onOpenChange={(next) => {
+        if (!next) {
+          if (saving) return;
+          run.current++;
+          setBusyId(null);
+          setActionError(null);
+        }
+        onOpenChange(next);
+      }}
+      open={open}
+    >
       <DialogPopup
         className="sm:max-w-xl"
+        closeProps={{ disabled: saving }}
         // 触屏上一打开就聚焦会弹出键盘，盖住要挑选的列表。
         initialFocus={(opened) => (opened === "touch" ? true : search.current)}
       >
@@ -234,13 +268,16 @@ export function AddArtifactDialog({
           <DialogTitle>添加视图</DialogTitle>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-3 pt-2">
-          <TextTabs onValueChange={(next: PickerTab) => setTab(next)} value={tab}>
-            <TextTabsList
-              aria-label="视图来源"
-              className="max-md:h-11 max-md:space-x-5 max-md:px-0 max-md:text-sm md:h-10"
-            >
+          <TextTabs
+            onValueChange={(next: PickerTab) => {
+              setActionError(null);
+              setTab(next);
+            }}
+            value={tab}
+          >
+            <TextTabsList aria-label="视图来源">
               {TAB_IDS.map((id) => (
-                <TextTab key={id} value={id} {...tabProps(id)}>
+                <TextTab disabled={busy} key={id} value={id} {...tabProps(id)}>
                   {TABS[id].label}
                 </TextTab>
               ))}
@@ -249,7 +286,8 @@ export function AddArtifactDialog({
           <SearchInput
             aria-label="搜索视图或指标"
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder="搜索"
+            placeholder="搜索视图或指标"
+            readOnly={busy}
             ref={search}
             value={keyword}
           />
@@ -259,25 +297,27 @@ export function AddArtifactDialog({
             </Alert>
           ) : null}
           <div className="-mx-2.5 h-[min(24rem,50vh)]" {...panelProps}>
-            <ScrollArea scrollFade>
+            <ScrollArea key={tab} scrollFade>
               {source.isPending ? (
-                <LoadingMark className="py-16" />
-              ) : rows.length > 0 ? (
-                rows
+                <div className="flex justify-center py-16">
+                  <Magpie.Spinner aria-label={`正在加载${TABS[tab].label}`} size="lg" />
+                </div>
               ) : source.error ? (
                 <div className="px-2.5">
                   <LoadFailure error={source.error} retry={() => void source.refetch()} />
                 </div>
+              ) : rows.length > 0 ? (
+                rows
               ) : (
                 <EmptyPanel {...(keyword.trim() ? { text: "没有匹配的内容" } : TABS[tab].empty)} />
               )}
             </ScrollArea>
           </div>
-          {reportBoard ? (
-            <Hint>加入汇报的视图会固定在当前数据，不再更新。</Hint>
-          ) : sharedBoard ? (
-            <Hint>新加入的视图会共享给团队。</Hint>
-          ) : null}
+          <Hint>
+            {tab === "saved"
+              ? "引用已存视图，保留原有的更新方式。"
+              : `新视图将${reportBoard ? "固定在当前数据" : "随数据更新"}，${sharedBoard ? "并共享给团队" : "仅自己可见"}。`}
+          </Hint>
         </DialogPanel>
       </DialogPopup>
     </Dialog>

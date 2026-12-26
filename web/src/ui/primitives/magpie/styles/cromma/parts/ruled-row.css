@@ -1,0 +1,90 @@
+/*
+ * The row a hairline card is ruled into, a RowList's row and a SettingRow, as CrommaCode's settings
+ * are: what it holds 12px in from the card's sides, or in line with all else on open ground (a
+ * dialog's body), and 10px over and under, its two ends centred on each other unless its wearer
+ * aligns them otherwise (`--cromma-ruled-row-align`), ruled from the row before it (below); then the
+ * control's column at its end, and a phone's card, where a row that stacks stands its name over its
+ * control.
+ */
+
+.cromma-ruled-row {
+  --cromma-ruled-row-align: center;
+  --cromma-ruled-row-pad: 10px;
+
+  position: relative;
+  display: flex;
+  gap: 16px;
+  align-items: var(--cromma-ruled-row-align);
+  justify-content: space-between;
+  padding-block: var(--cromma-ruled-row-pad);
+
+  :where([data-frame]) & {
+    padding-inline: 12px;
+  }
+}
+
+/*
+ * A row ruled from the row before it by the card's own hairline, from side to side: a ruled row
+ * after another, and whatever stands directly in a frame of rows after another there
+ * (docs/contract.md, Frames), which is a row of it too, whatever it is (a band, a titled group, a
+ * RowList, an app's own row). The frame rules its rows, so any two meet on one rule and none is
+ * drawn at its ends; a table's frame is left out, its head and body the table's to rule. The rule
+ * is the row's `::before`, over whatever the row paints; a row of a frame leaves its `::before` to
+ * it. In a ruled row it has a pixel of its own, so what the row holds keeps its middle. Only what
+ * stands under cromma's root is ruled so, as a page holding another style's sheets beside cromma's
+ * rules its frames in that style's way.
+ */
+:where(:root[data-style='cromma']) {
+  .cromma-ruled-row + .cromma-ruled-row,
+  :where([data-frame='rows']:not(table)) > * + * {
+    position: relative;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline: 0;
+      height: 1px;
+      background: var(--color-hairline);
+    }
+
+    &.cromma-ruled-row {
+      padding-block-start: calc(var(--cromma-ruled-row-pad) + 1px);
+    }
+  }
+}
+
+/*
+ * The control stands in a column 240px wide, which it fills; where the row keeps a control's own
+ * size (`-own`), it is that size at the row's end.
+ */
+.cromma-ruled-row-end {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  width: 240px;
+  min-width: 0;
+  max-width: 100%;
+
+  .cromma-ruled-row-own > & {
+    justify-items: end;
+    width: auto;
+  }
+}
+
+/*
+ * On a phone a row that stacks (`-stacks`) stands its name over its control, 8px apart, the control
+ * across the row, as CrommaCode stands a field too wide for its row.
+ */
+@media (width < 576px) {
+  .cromma-ruled-row-stacks {
+    flex-direction: column;
+    gap: 8px;
+    align-items: stretch;
+
+    > .cromma-ruled-row-end {
+      width: auto;
+    }
+  }
+}

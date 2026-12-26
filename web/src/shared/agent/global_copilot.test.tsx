@@ -151,6 +151,64 @@ describe("后台轮次", () => {
 });
 
 describe("提问的上下文", () => {
+  test("点开场问题不覆盖已写草稿，继续输入仍在同一个编辑框", async () => {
+    harness.server.receipt = receipt(2);
+    const { input, type, press } = await openDrawer(board);
+    const composer = input();
+    await type(composer, "正在写的问题");
+    const question = "这个看板现在说明了什么？";
+    await press(question);
+    expect(harness.server.started).toMatchObject([{ message: question }]);
+    expect(input()).toBe(composer);
+    expect(document.activeElement).toBe(composer);
+    expect(composer.value).toBe("正在写的问题");
+  });
+
+  test("输入法提交中文的 Enter 与 Shift+Enter 不发送", async () => {
+    harness.server.receipt = receipt(2);
+    const { input, type } = await openDrawer();
+    await type(input(), "在职人数");
+    const enter = (options: KeyboardEventInit) =>
+      harness.rtl.act(async () => {
+        harness.rtl.fireEvent.keyDown(input(), { key: "Enter", ...options });
+      });
+    await enter({ isComposing: true });
+    await enter({ shiftKey: true });
+    expect(harness.server.started).toHaveLength(0);
+    expect(input().value).toBe("在职人数");
+    await enter({});
+    expect(harness.server.started).toHaveLength(1);
+  });
+
+  test("在句中 @ 引用后光标回到原处，移除引用后可直接续写", async () => {
+    harness.server.answers.listCertifiedUnitsFn = () => [{ id: "headcount", title: "在职人数" }];
+    const { view, typeAt, input, click, press } = await openDrawer();
+    await typeAt("对比 上海", 3);
+    await typeAt("对比 @上海", 4);
+    await click(await view.findByRole("option", { name: "在职人数" }));
+    expect(input().value).toBe("对比 上海");
+    expect(input().selectionStart).toBe(3);
+    expect(input().selectionEnd).toBe(3);
+    await press("移除引用：在职人数");
+    expect(document.activeElement).toBe(input());
+  });
+
+  test("引用已满时保留输入的 @，移除一项后可继续引用", async () => {
+    const { view, input, typeAt, press } = await openDrawer();
+    await harness.rtl.act(async () => {
+      for (let i = 0; i < modules.MAX_MENTIONS; i++)
+        copilot.addMention({ kind: "metric", id: String(i), title: `指标 ${i}` });
+    });
+    expect(view.getByText("最多引用 10 项")).toBeTruthy();
+    await typeAt("@");
+    expect(input().value).toBe("@");
+    expect(view.queryByRole("combobox")).toBeNull();
+    await press("移除引用：指标 0");
+    expect(view.queryByText("最多引用 10 项")).toBeNull();
+    await press("引用");
+    expect(await view.findByRole("combobox")).toBeTruthy();
+  });
+
   test("开场的问题针对当前页面；移除页面后改为通用问题", async () => {
     const { view, press } = await openDrawer(board);
     expect(view.getByRole("heading").textContent).toBe("想了解这个看板的什么？");

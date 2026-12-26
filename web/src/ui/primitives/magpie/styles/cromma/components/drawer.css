@@ -1,0 +1,18 @@
+/*
+ * Drawer (ui/cromma/drawer.tsx): a dialog's card (overlay.css) on the window's bottom edge, 6px in
+ * from it and from the sides, as CrommaCode's panes stand in their window, over a phone's home bar,
+ * 600px wide at most in the middle, and as tall as what it holds up to 48px from the window's top.
+ */
+
+.cromma-drawer {
+  --cromma-drawer-edge: calc(6px + env(safe-area-inset-bottom));
+  --cromma-overlay-edge-x: 0;
+  --cromma-overlay-edge-y: 1;
+  --cromma-overlay-away: calc(100% + var(--cromma-drawer-edge));
+
+  inset-inline: 6px;
+  bottom: var(--cromma-drawer-edge);
+  max-width: 600px;
+  max-height: calc(100dvh - 48px - var(--cromma-drawer-edge));
+  margin-inline: auto;
+}

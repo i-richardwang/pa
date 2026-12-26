@@ -1,0 +1,190 @@
+/*
+ * The key a choice is shown on and opened from (ui/cromma/trigger.ts): a Select's, a Combobox's
+ * and a DatePicker's. The box, which holds the control and the clear button laid over the control's
+ * end; its looks, which the control reads; then the control, the room for the choice, the
+ * chevron and the clear button.
+ */
+
+.cromma-trigger {
+  /* The chevron's size. */
+  --cromma-trigger-mark: 16px;
+  /*
+   * How far in the choice stands, and the chevron, from the key's outer edge, and how far apart
+   * they are.
+   */
+  --cromma-trigger-pad-start: 13px;
+  --cromma-trigger-pad-end: 10px;
+  --cromma-trigger-gap: 8px;
+
+  position: relative;
+  display: inline-flex;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+/* What holds it may ask for one as tall as a field (`--cromma-trigger-md`): a table's row does. */
+.cromma-trigger-md {
+  --cromma-trigger-height: var(--cromma-trigger-md, 36px);
+}
+
+.cromma-trigger-sm {
+  --cromma-trigger-height: 24px;
+  --cromma-trigger-mark: 12px;
+  --cromma-trigger-pad-start: 8px;
+  --cromma-trigger-pad-end: 8px;
+  --cromma-trigger-gap: 4px;
+}
+
+/* As wide as its words. */
+.cromma-trigger-quiet {
+  --cromma-trigger-height: 36px;
+  --cromma-trigger-pad-start: 12px;
+  --cromma-trigger-pad-end: 6px;
+  --cromma-trigger-gap: 4px;
+
+  width: fit-content;
+  max-width: 100%;
+}
+
+/*
+ * The control, a key lit from above: brighter under the pointer, the face turned over while it
+ * is pressed, and flat in the grey of what is chosen while its list is open. Found wrong, its
+ * edge is danger's, and the keyboard's ring stands clear of it.
+ */
+.cromma-trigger-control {
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  gap: var(--cromma-trigger-gap);
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--cromma-trigger-height);
+  margin: 0;
+  padding-block: 0;
+  padding-inline: calc(var(--cromma-trigger-pad-start) - 1px) calc(var(--cromma-trigger-pad-end) - 1px);
+  border: 1px solid var(--cromma-key-edge);
+  border-radius: 9999px;
+  corner-shape: round;
+  font-family: inherit;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  text-align: start;
+  color: var(--color-ink);
+  background: var(--cromma-key-face);
+  background-origin: border-box;
+  box-shadow: var(--cromma-key-shadow);
+  outline: none;
+
+  @apply cromma-focus-ring;
+
+  &:hover {
+    background-image: var(--cromma-key-face-hover);
+    box-shadow: var(--cromma-key-shadow-hover);
+  }
+
+  &:active {
+    background-image: var(--cromma-key-face-pressed);
+    box-shadow: var(--cromma-key-shadow-pressed);
+  }
+
+  &[data-popup-open] {
+    background: var(--color-accent);
+    box-shadow: var(--cromma-key-shadow);
+  }
+
+  .cromma-trigger-sm > & {
+    border-radius: var(--cromma-small-key-corner);
+    corner-shape: var(--cromma-small-key-shape);
+    font-size: var(--text-caption);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--text-caption--line-height);
+  }
+
+  .cromma-trigger-quiet > & {
+    border-color: transparent;
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+    background: transparent;
+    box-shadow: none;
+    transition: background-color var(--duration-fast) var(--ease-standard);
+
+    &:is(:hover, [data-popup-open]) {
+      background-color: var(--color-accent);
+    }
+
+    &:active {
+      background-color: var(--color-accent-pressed);
+      box-shadow: var(--cromma-pressed-rim);
+    }
+  }
+
+  &[data-invalid] {
+    --focus-ring-offset: 1.5px;
+
+    border-color: var(--color-danger);
+  }
+
+  &[data-disabled] {
+    cursor: not-allowed;
+    border-color: transparent;
+    color: var(--color-ink-2);
+    background: var(--color-muted);
+    box-shadow: none;
+
+    .cromma-trigger-quiet > & {
+      color: var(--color-ink-3);
+      background: transparent;
+    }
+  }
+}
+
+/* The room for the choice, its words cut where they run past it (truncate.css). */
+.cromma-trigger-value {
+  flex: 1;
+  min-width: 0;
+
+  /*
+   * A placeholder stands in for a choice until one is made, in the secondary ink: what holds
+   * the choice marks itself so, or the room is marked. The room takes the ink, so the dots that
+   * cut a long one short are in it too.
+   */
+  :not([data-disabled]) > &:is([data-placeholder], :has([data-placeholder])) {
+    color: var(--color-ink-2);
+  }
+
+  /* Room after it for the clear button that stands before the chevron. */
+  .cromma-trigger-clearable & {
+    margin-inline-end: calc(16px + var(--cromma-trigger-gap));
+  }
+}
+
+.cromma-trigger-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-ink-soft);
+
+  > svg {
+    width: var(--cromma-trigger-mark);
+    height: var(--cromma-trigger-mark);
+  }
+
+  [data-disabled] > & {
+    color: inherit;
+  }
+}
+
+/*
+ * The clear button (clear-button.css), laid over the control's end on the middle of its line,
+ * before the chevron, or in its place where the control has none.
+ */
+.cromma-trigger-clear {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(var(--cromma-trigger-pad-end) + var(--cromma-trigger-mark) + var(--cromma-trigger-gap));
+  margin-block: auto;
+
+  .cromma-trigger:not(:has(.cromma-trigger-chevron)) > & {
+    inset-inline-end: var(--cromma-trigger-pad-end);
+  }
+}

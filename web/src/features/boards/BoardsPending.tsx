@@ -1,5 +1,5 @@
-import { LoadingMark } from "@pa/result-view";
 import { type ReactElement, useEffect } from "react";
+import { Magpie } from "#/ui/index";
 
 /** Names the browser tab until a board is there to name it. */
 export const BOARDS_TAB_TITLE = "看板 · PA 人员分析";
@@ -12,5 +12,9 @@ export function BoardsPending(): ReactElement {
   useEffect(() => {
     document.title = BOARDS_TAB_TITLE;
   }, []);
-  return <LoadingMark className="py-24" />;
+  return (
+    <div className="flex h-full items-center justify-center py-24">
+      <Magpie.Spinner aria-label="正在打开看板" size="lg" />
+    </div>
+  );
 }

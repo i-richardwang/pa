@@ -1,0 +1,91 @@
+/*
+ * The cromma style's stylesheets, from the one an app imports after Tailwind and the contract's
+ * role names (../contract/roles.css): cromma's tokens, the base rules the components are drawn
+ * against, the parts, then the components. Every value and base rule holds under cromma's root
+ * alone, `:root[data-style='cromma']`, which the app marks on <html>.
+ *
+ * A part is a drawing more than one component wears; a component's sheet extends a part with
+ * classes of its own. The parts stand in a layer inside Tailwind's components layer, which
+ * every component's sheet outranks whatever its selectors weigh, and a utility an app passes
+ * outranks both. In each layer a sheet comes after the sheets of what its module renders, so a
+ * component that places another wins where both set one thing, and otherwise by name: the
+ * order is the code's, and scripts/ownership.ts holds this list to it.
+ */
+@import '@fontsource-variable/google-sans-code';
+@import '@fontsource-variable/google-sans-flex';
+@import './tokens.css';
+@import './base.css';
+
+@import './parts/button.css' layer(components.parts);
+@import './parts/choice.css' layer(components.parts);
+@import './parts/clear-button.css' layer(components.parts);
+@import './parts/field.css' layer(components.parts);
+@import './parts/input.css' layer(components.parts);
+@import './parts/listbox.css' layer(components.parts);
+@import './parts/progress.css' layer(components.parts);
+@import './parts/resize-edge.css' layer(components.parts);
+@import './parts/ruled-row.css' layer(components.parts);
+@import './parts/scroll-area.css' layer(components.parts);
+@import './parts/overlay.css' layer(components.parts);
+@import './parts/pane.css' layer(components.parts);
+@import './parts/popup-area.css' layer(components.parts);
+@import './parts/menu.css' layer(components.parts);
+@import './parts/torn.css' layer(components.parts);
+@import './parts/track.css' layer(components.parts);
+@import './parts/trigger.css' layer(components.parts);
+
+@import './components/alert.css' layer(components);
+@import './components/avatar.css' layer(components);
+@import './components/checkbox.css' layer(components);
+@import './components/close-button.css' layer(components);
+@import './components/context-menu.css' layer(components);
+@import './components/dialog.css' layer(components);
+@import './components/drawer.css' layer(components);
+@import './components/empty.css' layer(components);
+@import './components/form.css' layer(components);
+@import './components/kbd.css' layer(components);
+@import './components/meter.css' layer(components);
+@import './components/number-field.css' layer(components);
+@import './components/password-input.css' layer(components);
+@import './components/popover.css' layer(components);
+@import './components/radio.css' layer(components);
+@import './components/readout.css' layer(components);
+@import './components/section.css' layer(components);
+@import './components/separator.css' layer(components);
+@import './components/setting-row.css' layer(components);
+@import './components/row-list.css' layer(components);
+@import './components/sheet.css' layer(components);
+@import './components/skeleton.css' layer(components);
+@import './components/command.css' layer(components);
+@import './components/spinner.css' layer(components);
+@import './components/autocomplete.css' layer(components);
+@import './components/search.css' layer(components);
+@import './components/split-page.css' layer(components);
+@import './components/statistic.css' layer(components);
+@import './components/switch.css' layer(components);
+@import './components/text-link.css' layer(components);
+@import './components/textarea.css' layer(components);
+@import './components/toast.css' layer(components);
+@import './components/tooltip.css' layer(components);
+@import './components/color.css' layer(components);
+@import './components/icon-button.css' layer(components);
+@import './components/copy-button.css' layer(components);
+@import './components/toolbar.css' layer(components);
+@import './components/truncate.css' layer(components);
+@import './components/card.css' layer(components);
+@import './components/combobox.css' layer(components);
+@import './components/copy-field.css' layer(components);
+@import './components/date-picker.css' layer(components);
+@import './components/legend.css' layer(components);
+@import './components/page.css' layer(components);
+@import './components/pane-list.css' layer(components);
+@import './components/segmented.css' layer(components);
+@import './components/select.css' layer(components);
+@import './components/pagination.css' layer(components);
+@import './components/shell.css' layer(components);
+@import './components/status.css' layer(components);
+@import './components/table.css' layer(components);
+@import './components/tabs.css' layer(components);
+@import './components/tag.css' layer(components);
+@import './components/ticket.css' layer(components);
+@import './components/toggle-group.css' layer(components);

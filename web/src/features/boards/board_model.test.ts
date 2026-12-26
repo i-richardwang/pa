@@ -107,13 +107,13 @@ describe("board_model", () => {
     ]);
   });
 
-  test("filterBoards 按类型与漂移筛选", () => {
+  test("filterBoards 按类型和名称筛选，不区分大小写", () => {
     const boards = [
-      { id: "b1", preset: "dashboard", has_drift: true },
-      { id: "b2", preset: "report", has_drift: false },
+      { id: "b1", title: "Q12 追踪", preset: "dashboard" },
+      { id: "b2", title: "月报", preset: "report" },
     ] as BoardSummary[];
-    expect(filterBoards(boards, "report", false).map((b) => b.id)).toEqual(["b2"]);
-    expect(filterBoards(boards, "all", true).map((b) => b.id)).toEqual(["b1"]);
+    expect(filterBoards(boards, "report", "").map((b) => b.id)).toEqual(["b2"]);
+    expect(filterBoards(boards, "all", " q12 ").map((b) => b.id)).toEqual(["b1"]);
   });
 
   test("tileRunInput 仅在设置时携带组织收窄与试算时点", () => {

@@ -48,7 +48,7 @@ export function CommandDialogPopup({
       >
         <CommandDialogPrimitive.Popup
           className={cn(
-            "relative flex max-h-[76vh] min-h-0 w-[600px] max-w-full flex-col rounded-2xl bg-bg-modal shadow-popover-glow outline-none backdrop-blur-lg transition-[scale,opacity] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
+            "relative flex max-h-[76vh] min-h-0 w-[600px] max-w-full flex-col cromma-overlay-card transition-opacity duration-(--duration-fast) ease-standard data-ending-style:opacity-0 data-starting-style:opacity-0",
             className,
           )}
           data-slot="command-dialog-popup"
@@ -202,7 +202,7 @@ export function CommandItem({
   return (
     <AutocompletePrimitive.Item
       className={cn(
-        "flex h-[48px] cursor-pointer select-none items-center gap-2 space-x-1 rounded-md pr-4 pl-3.5 outline-none data-highlighted:bg-trans-5",
+        "flex min-h-11 cursor-pointer select-none items-center gap-2 space-x-1 rounded-xl pr-4 pl-3.5 outline-none data-highlighted:bg-trans-5",
         className,
       )}
       data-slot="command-item"

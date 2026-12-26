@@ -216,125 +216,131 @@ export function CrystalBoxCard({
       ? "flex h-full min-h-0 flex-col gap-2"
       : `flex flex-col gap-4 rounded-xl border border-trans-10 bg-surface-primary p-4 sm:p-5 ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
   return (
-    <article
-      ref={root}
-      aria-busy={!!host.busy}
-      data-trust={payload.trust_badge}
-      data-stage-kind={stageKind}
-      className={`group/card ${layout} text-primary`}
-      {...(overlay && {
-        role: "dialog",
-        "aria-modal": true,
-        "aria-label": `${payload.title} · 全屏预览`,
-        tabIndex: -1,
-      })}
-    >
-      {!isTile && (
-        <CardHeader
-          payload={payload}
-          host={exportable ? host : { ...host, exportCsv: undefined }}
-          fullscreen={fullscreen}
-          onToggleFullscreen={toggleFullscreen}
-          onCopyTable={
-            exportable && host.copyText && shown === "table"
-              ? () => void table.copy(host.copyText!)
-              : undefined
-          }
-          saveSource={stage.presentation.saveSource}
-          attribution={
-            explains
-              ? {
-                  open: attribution.open,
-                  panelId: attributionPanelId,
-                  toggle: () => attribution.toggle((signal) => explain({ measure }, signal)),
-                }
-              : undefined
-          }
-        >
-          {origin}
-        </CardHeader>
-      )}
-      {!controlled && <ActiveConditions payload={payload} tile={isTile} />}
-      {isTile && payload.view_spec.description && (
-        <Description key={payload.view_spec.description} compact>
-          {payload.view_spec.description}
-        </Description>
-      )}
-      {isTile && origin}
-      {decision}
-      <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
-      {controlled && (
-        <CardControls
+    <>
+      <article
+        ref={root}
+        aria-busy={!!host.busy}
+        data-trust={payload.trust_badge}
+        data-stage-kind={stageKind}
+        className={`group/card ${layout} text-primary`}
+        {...(overlay && {
+          role: "dialog",
+          "aria-modal": true,
+          "aria-label": `${payload.title} · 全屏预览`,
+          tabIndex: -1,
+        })}
+      >
+        {!isTile && (
+          <CardHeader
+            payload={payload}
+            host={exportable ? host : { ...host, exportCsv: undefined }}
+            fullscreen={fullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            onCopyTable={
+              exportable && host.copyText && shown === "table"
+                ? () => void table.copy(host.copyText!)
+                : undefined
+            }
+            saveSource={stage.presentation.saveSource}
+            attribution={
+              explains
+                ? {
+                    open: attribution.open,
+                    panelId: attributionPanelId,
+                    toggle: () => attribution.toggle((signal) => explain({ measure }, signal)),
+                  }
+                : undefined
+            }
+          >
+            {origin}
+          </CardHeader>
+        )}
+        {!controlled && <ActiveConditions payload={payload} tile={isTile} />}
+        {isTile && payload.view_spec.description && (
+          <Description key={payload.view_spec.description} compact>
+            {payload.view_spec.description}
+          </Description>
+        )}
+        {isTile && origin}
+        {decision}
+        <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
+        {controlled && (
+          <CardControls
+            payload={payload}
+            host={host}
+            drillHistory={drillHistory}
+            onDrillBack={onDrillBack}
+          >
+            {!isTile && readable && <StageSwitches stage={stage} />}
+          </CardControls>
+        )}
+        {degenerateMeasures(payload).map(({ measure, title, reason, operation, whole_measure }) => (
+          <p key={measure + operation} className="text-xs text-secondary" data-degenerate>
+            「{title}」{reason}。
+            {whole_measure &&
+            operation === "/" &&
+            regroupable(payload) &&
+            (host.dimensions ?? payload.controls?.dimensions)?.some((d) => d.groupable)
+              ? "选择分组可查看各组占比。"
+              : null}
+          </p>
+        ))}
+        <ChartStage
           payload={payload}
           host={host}
-          drillHistory={drillHistory}
-          onDrillBack={onDrillBack}
-        >
-          {!isTile && readable && <StageSwitches stage={stage} />}
-        </CardControls>
-      )}
-      {degenerateMeasures(payload).map(({ measure, title, reason, operation, whole_measure }) => (
-        <p key={measure + operation} className="text-xs text-secondary" data-degenerate>
-          「{title}」{reason}。
-          {whole_measure &&
-          operation === "/" &&
-          regroupable(payload) &&
-          (host.dimensions ?? payload.controls?.dimensions)?.some((d) => d.groupable)
-            ? "选择分组可查看各组占比。"
-            : null}
-        </p>
-      ))}
-      <ChartStage
-        payload={payload}
-        host={host}
-        compact={isTile}
-        fill={fill}
-        switched={controlled}
-        tools={tools}
-        stage={stage}
-        table={table}
-        onDrillGroup={onDrillGroup}
-      />
-      <ResultNotes
-        payload={payload}
-        measure={
-          shown === "chart"
-            ? compiled?.activeMeasureKey
-            : shown === "matrix"
-              ? stage.presentation.matrix?.activeMeasure.key
-              : undefined
-        }
-        starred={shown === "chart" ? compiled?.chart.censored : undefined}
-      />
-      {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
-      {baseline.open && (
-        <BaselinePanel
-          id={baselinePanelId}
+          compact={isTile}
+          fill={fill}
+          switched={controlled}
+          tools={tools}
+          stage={stage}
+          table={table}
+          onDrillGroup={onDrillGroup}
+        />
+        <ResultNotes
           payload={payload}
-          baseline={baseline.data}
-          loading={baseline.loading}
-          error={baseline.error}
-          onRetry={baseline.retry}
+          measure={
+            shown === "chart"
+              ? compiled?.activeMeasureKey
+              : shown === "matrix"
+                ? stage.presentation.matrix?.activeMeasure.key
+                : undefined
+          }
+          starred={shown === "chart" ? compiled?.chart.censored : undefined}
         />
-      )}
-      {!isTile && explains && attribution.open && (
-        <AttributionSection
-          id={attributionPanelId}
-          attribution={attribution.data}
-          loading={attribution.loading}
-          error={attribution.error}
-          onRetry={attribution.retry}
-          onMeasure={(measure) => attribution.load((signal) => explain({ measure }, signal))}
-        />
-      )}
-      {!isTile && (
-        <CardFooter
-          payload={payload}
-          copyText={host.copyText}
-          recordsElsewhere={hasDrilldown(payload) && !host.drilldown && readable}
-          receipt={table.notice || host.feedback?.notice}
-        />
-      )}
-    </article>
+        {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
+        {baseline.open && (
+          <BaselinePanel
+            id={baselinePanelId}
+            payload={payload}
+            baseline={baseline.data}
+            loading={baseline.loading}
+            error={baseline.error}
+            onRetry={baseline.retry}
+          />
+        )}
+        {!isTile && explains && attribution.open && (
+          <AttributionSection
+            id={attributionPanelId}
+            attribution={attribution.data}
+            loading={attribution.loading}
+            error={attribution.error}
+            onRetry={attribution.retry}
+            onMeasure={(measure) => attribution.load((signal) => explain({ measure }, signal))}
+          />
+        )}
+        {!isTile && (
+          <CardFooter
+            payload={payload}
+            copyText={host.copyText}
+            recordsElsewhere={hasDrilldown(payload) && !host.drilldown && readable}
+            receipt={table.notice || host.feedback?.notice}
+          />
+        )}
+      </article>
+      {/* 更新中的 article 会延迟播报其内部的实时区域。 */}
+      <span role="status" aria-label="重算进度" className="sr-only">
+        {host.busy ? "正在重算…" : ""}
+      </span>
+    </>
   );
 }

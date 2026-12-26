@@ -1,0 +1,136 @@
+/*
+ * The list of options a field opens (ui/cromma/listbox.tsx, worn by select.tsx, combobox.tsx and
+ * autocomplete.tsx): the positioner Base UI places, the card in it, what the card says in place of
+ * options, the list, an option and its parts. The card is the menu's (`cromma-menu-surface`,
+ * menu.css), and an option is drawn as a menu's row is. A wearer extends an element with a class
+ * of its own on it.
+ */
+
+.cromma-listbox-positioner {
+  z-index: var(--z-index-popup);
+  outline: none;
+
+  /* Never shown while its field is scrolled out of sight. */
+  &[data-anchor-hidden] {
+    pointer-events: none;
+    visibility: hidden;
+  }
+}
+
+/* The card: as wide as its field, its labels wrapping whole where they are longer. */
+.cromma-listbox {
+  width: var(--anchor-width);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+
+/* What the card says in place of options: that it is searching, or that it found none. */
+.cromma-listbox-empty:not(:empty) {
+  padding: 32px 20px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+  text-align: center;
+}
+
+/*
+ * The rows, 8px in from the card's edges. They fade while the next are on their way, which the
+ * list says (`aria-busy`).
+ */
+.cromma-listbox-list {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  outline: none;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[aria-busy='true'] {
+    opacity: 0.6;
+  }
+
+  &:empty {
+    display: none;
+  }
+}
+
+/*
+ * An option, 36px for a line, or as tall as a finger needs where nothing can hover, its light a
+ * pill: the hover grey under the pointer, and the stronger one at the keys and on the one chosen.
+ * One with a line under its label is 48px or more, and its corners a card's.
+ */
+.cromma-listbox-item {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  scroll-margin-block: 8px;
+  padding-block: 5px;
+  padding-inline: 12px 14px;
+  border-radius: 18px;
+  corner-shape: round;
+  color: var(--color-ink-soft);
+  outline: none;
+
+  @media (hover: none) {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+
+  &[data-highlighted]:hover {
+    color: var(--color-ink);
+    background: var(--color-hover);
+  }
+
+  &[data-highlighted]:not(:hover),
+  &[data-selected] {
+    color: var(--color-ink);
+    background: var(--color-accent);
+  }
+
+  &:has(> .cromma-listbox-item-text) {
+    border-radius: var(--radius-2xl);
+    corner-shape: squircle;
+  }
+
+  &[data-disabled] {
+    pointer-events: none;
+    color: var(--color-ink-3);
+  }
+}
+
+.cromma-listbox-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* An option in two parts: its label over the line on it, each wrapping whole. */
+.cromma-listbox-item-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cromma-listbox-item-detail {
+  font-size: var(--text-micro);
+  line-height: var(--text-micro--line-height);
+  color: var(--color-ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* The tick at the chosen option's end. */
+.cromma-listbox-item-tick {
+  display: inline-flex;
+  flex: none;
+
+  > svg {
+    width: 15px;
+    height: 15px;
+  }
+}

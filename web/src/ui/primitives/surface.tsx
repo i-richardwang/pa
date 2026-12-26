@@ -2,10 +2,10 @@ import type * as React from "react";
 import { cn } from "#/lib/cn";
 
 export const POPUP_SURFACE =
-  "flex flex-col overflow-hidden rounded-[20px] bg-bg-popover text-primary shadow-popover-glow backdrop-blur-lg focus:outline-hidden md:rounded-[14px]";
+  "flex flex-col overflow-hidden rounded-2xl bg-raised text-caption text-ink shadow-popover-glow focus:outline-hidden";
 
 export const POPUP_MOTION =
-  "origin-(--transform-origin) transition-[transform,opacity,scale] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0";
+  "transition-opacity duration-(--duration-fast) ease-standard data-ending-style:opacity-0 data-starting-style:opacity-0";
 
 export const POPUP_WIDTH = {
   "x-small": "w-45",
@@ -20,7 +20,7 @@ export type PopupWidth = keyof typeof POPUP_WIDTH;
 export const POPUP_LIST_PADDING = "p-2 md:p-1.5";
 
 export const POPUP_ROW =
-  "group flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent px-3 py-2 text-left text-primary outline-none max-md:min-h-10 max-md:rounded-xl md:min-h-8 md:gap-2 md:rounded-[10px] md:px-2.5 md:py-1 data-disabled:cursor-default data-disabled:opacity-30 data-disabled:hover:bg-transparent data-highlighted:bg-trans-5";
+  "group flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent px-3 py-2 text-left text-primary outline-none min-h-9 rounded-full pointer-coarse:min-h-11 md:gap-2 md:px-2.5 md:py-1 data-disabled:cursor-default data-disabled:opacity-30 data-disabled:hover:bg-transparent data-highlighted:bg-hover";
 
 const POPUP_GROUP_LABEL =
   "px-3 py-2 font-book text-sm text-tertiary md:px-2.5 md:py-1.5 md:text-2xs";

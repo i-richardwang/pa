@@ -1,0 +1,241 @@
+/*
+ * ScrollArea (ui/cromma/scroll-area.tsx). The root is a column its viewport fills, so whatever
+ * bounds the root (a height, a maximum height, flex) bounds the viewport and its content
+ * scrolls within. The scrollbar is CrommaCode's: a 4px bar laid over the content's edge, the right
+ * or (for an area that scrolls across) the bottom, shown while the pointer is over the area or it
+ * scrolls, or all the while in a panel over the page. The area is a layer of its own, so what
+ * stands over what scrolls in it (the bar, a head stuck at its top, a table's row's ring) stands
+ * over nothing outside it.
+ */
+
+/*
+ * The fade's two depths are registered, so a scroll-driven animation can carry them smoothly
+ * between none and full; keyframes stand at the top level, where nesting cannot hold them.
+ */
+@property --cromma-scroll-area-fade-top {
+  inherits: true;
+  initial-value: 0px;
+  syntax: '<length>';
+}
+
+@property --cromma-scroll-area-fade-bottom {
+  inherits: true;
+  initial-value: 0px;
+  syntax: '<length>';
+}
+
+@keyframes cromma-scroll-area-fade-top-in {
+  from {
+    --cromma-scroll-area-fade-top: 0px;
+  }
+
+  to {
+    --cromma-scroll-area-fade-top: var(--cromma-scroll-area-fade);
+  }
+}
+
+@keyframes cromma-scroll-area-fade-bottom-out {
+  from {
+    --cromma-scroll-area-fade-bottom: var(--cromma-scroll-area-fade);
+  }
+
+  to {
+    --cromma-scroll-area-fade-bottom: 0px;
+  }
+}
+
+/*
+ * What scrolling on past an end does: carries on to what holds the area unless its wearer sets
+ * `--cromma-scroll-area-overscroll` on its own class (`contain`, for a panel over the page). How
+ * much of its top a head stuck there covers (`--cromma-scroll-area-head`), which what the keyboard
+ * reaches is scrolled clear of. How much of each end its corners round off
+ * (`--cromma-scroll-area-corner`), which the bar down its side keeps clear of. How much of the bar
+ * shows while it is left alone (`--cromma-scroll-area-bar`, 0 or 1), and how far in from the side it
+ * runs down it stands (`--cromma-scroll-area-bar-inset`). And whether it scrolls at all
+ * (`--cromma-scroll-area-overflow`), or is laid whole in a page that does (`visible`). Each area sets
+ * all six again, so an area inside another scrolls as it is told, not as the outer one.
+ */
+.cromma-scroll-area {
+  --cromma-scroll-area-bar: 0;
+  --cromma-scroll-area-bar-inset: 4px;
+  --cromma-scroll-area-corner: 0px;
+  --cromma-scroll-area-head: 0px;
+  --cromma-scroll-area-overflow: scroll;
+  --cromma-scroll-area-overscroll: auto;
+
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 0;
+
+  /*
+   * The viewport's ring, while it has the keyboard's focus, drawn here round it: what it holds
+   * may fade at its ends, which would fade a ring of its own with it. It stands inside the
+   * area's edge, as the area often fills a box that cuts off what runs past it (a page's body, a
+   * dialog's), and takes the area's corners, so where what places the area rounds it, its ring
+   * follows them. It lies over a head stuck at the area's top. Scrolling across, the shade is drawn
+   * on the same layer, under the ring.
+   */
+  &:has(> .cromma-scroll-area-viewport:focus-visible)::after {
+    --focus-ring-offset: calc(-1 * var(--focus-ring-width));
+
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    border-radius: inherit;
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+}
+
+/*
+ * Placed in no box of its own, an area that scrolls down has a small corner; what places it sets
+ * another.
+ */
+:where(.cromma-scroll-area:not(.cromma-scroll-area-across)) {
+  border-radius: var(--radius-xs);
+}
+
+/* Scrolling the focus into view, it leaves the ring's reach in view round it (base.css). */
+.cromma-scroll-area-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: inherit;
+  /* biome-ignore lint/complexity/noImportantStyles: Base UI writes its own on the element */
+  overflow: var(--cromma-scroll-area-overflow) !important;
+  overscroll-behavior: var(--cromma-scroll-area-overscroll);
+  outline: none;
+  scroll-padding: var(--focus-ring-reach);
+  scroll-padding-block-start: calc(var(--cromma-scroll-area-head) + var(--focus-ring-reach));
+}
+
+/*
+ * What it holds takes the area's corners from the viewport, so where what places the area
+ * rounds it, what the area holds may take them in turn (a table's last row).
+ */
+.cromma-scroll-area-content {
+  border-radius: inherit;
+}
+
+/*
+ * Content fades out over the last 20px at an edge with more past it, a quarter of it showing
+ * halfway, as far as there is more, so it closes up as the end is reached. A mask fades the
+ * content itself, so it holds over any ground. How far there is to go is Base UI's measure, on
+ * the viewport; where the browser drives animations by scrolling, the depth follows the distance
+ * to each end instead, so reaching one does not snap. The focus is scrolled clear of the fade,
+ * its ring too.
+ */
+.cromma-scroll-area-fade {
+  --cromma-scroll-area-fade: 20px;
+  --cromma-scroll-area-fade-top: min(var(--cromma-scroll-area-fade), var(--scroll-area-overflow-y-start, 0px));
+  --cromma-scroll-area-fade-bottom: min(var(--cromma-scroll-area-fade), var(--scroll-area-overflow-y-end, 0px));
+
+  scroll-padding-block: calc(var(--cromma-scroll-area-fade) + var(--focus-ring-reach));
+
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #0000003d calc(var(--cromma-scroll-area-fade-top) / 2),
+    #000 var(--cromma-scroll-area-fade-top),
+    #000 calc(100% - var(--cromma-scroll-area-fade-bottom)),
+    #0000003d calc(100% - var(--cromma-scroll-area-fade-bottom) / 2),
+    transparent 100%
+  );
+  mask-repeat: no-repeat;
+  mask-size: 100% 100%;
+
+  @supports (animation-timeline: scroll()) {
+    animation-name: cromma-scroll-area-fade-top-in, cromma-scroll-area-fade-bottom-out;
+    animation-duration: 1ms, 1ms;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range:
+      0 var(--cromma-scroll-area-fade),
+      calc(100% - var(--cromma-scroll-area-fade)) 100%;
+  }
+}
+
+/*
+ * Scrolling across, what it holds may set its words anywhere (a table's columns, a code block's
+ * lines), so the area casts a shade over it from a side with more past it (base.css), drawn over
+ * the viewport with the ring; what the keyboard reaches is scrolled clear of the shade, its ring
+ * too. It is as tall as what it holds, so what moves in that on its way into place
+ * (a table's row rising) is cut at the foot rather than counted as more to scroll down to.
+ */
+.cromma-scroll-area-across {
+  @apply cromma-shade-inline;
+
+  & > .cromma-scroll-area-viewport {
+    @apply cromma-shade-inline-scroller;
+
+    & > .cromma-scroll-area-content {
+      overflow-y: clip;
+    }
+  }
+}
+
+/*
+ * The bar: 4px, 4px in from the area's edge and its ends, in the strong line's ink, darker while
+ * the pointer is on it. It has no track. The pointer finds it 4px further out and in than it is
+ * drawn.
+ */
+.cromma-scroll-area-scrollbar {
+  pointer-events: none;
+  z-index: 3;
+  margin: 4px;
+  opacity: var(--cromma-scroll-area-bar);
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &::before {
+    content: '';
+    position: absolute;
+  }
+
+  &[data-hovering],
+  &[data-scrolling] {
+    --cromma-scroll-area-bar: 1;
+
+    pointer-events: auto;
+  }
+
+  &[data-orientation='vertical'] {
+    width: 4px;
+    margin-block: max(4px, var(--cromma-scroll-area-corner));
+    margin-inline-end: var(--cromma-scroll-area-bar-inset);
+
+    &::before {
+      inset-block: 0;
+      inset-inline: -4px;
+    }
+  }
+
+  &[data-orientation='horizontal'] {
+    height: 4px;
+
+    &::before {
+      inset-inline: 0;
+      inset-block: -4px;
+    }
+  }
+}
+
+.cromma-scroll-area-thumb {
+  width: 100%;
+  height: 100%;
+  min-width: 4px;
+  min-height: 4px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: var(--color-hairline-strong);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  .cromma-scroll-area-scrollbar:is(:hover, :active) > & {
+    background: color-mix(in srgb, var(--color-ink) 28%, transparent);
+  }
+}

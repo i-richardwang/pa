@@ -1,0 +1,50 @@
+/*
+ * CopyField (ui/cromma/copy-field.tsx): the place it stands in, then the pill Button in it
+ * (button.css) with its copy mark at its end, then the value on it.
+ */
+
+/* The place: at most 448px wide, or what a page sets, and never wider than where it stands. */
+.cromma-copy-field {
+  display: block;
+  min-width: 0;
+  max-width: min(448px, 100%);
+}
+
+/*
+ * The key: as wide as what it holds and no wider than its place. Where nothing can hover the value
+ * wraps whole, and the key grows with its lines, its corners those of one line.
+ */
+.cromma-copy-field-key {
+  --cromma-button-corner: calc(var(--cromma-button-height) / 2);
+
+  width: fit-content;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--cromma-button-height);
+  padding-block: 4px;
+  text-align: start;
+}
+
+/*
+ * The value on one line, cut where it does not fit. A link's way to it, a step under the ink,
+ * gives way first, cut at its end, and what tells it apart only once that is gone. Where the value
+ * wraps, what tells it apart stands on a line of its own if the way to it leaves it no room.
+ */
+.cromma-copy-field-value {
+  display: flex;
+  min-width: 0;
+
+  @media (hover: none) {
+    flex-wrap: wrap;
+  }
+}
+
+.cromma-copy-field-lead {
+  flex: 0 9999 auto;
+  min-width: 0;
+  color: var(--color-ink-2);
+}
+
+.cromma-copy-field-mark {
+  min-width: 0;
+}

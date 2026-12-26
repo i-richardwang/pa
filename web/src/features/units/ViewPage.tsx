@@ -6,8 +6,9 @@ import {
   officialViewsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
+import { LoadFailure } from "#/shared/LoadFailure";
 import { resolveDimensionTitle } from "#/shared/catalog";
-import { Badge, Button, MetaList, SheetSection } from "#/ui/index";
+import { Badge, Button, Magpie, MetaList, SheetSection } from "#/ui/index";
 import { CopyIdItem, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 import { UNSEEN_METRIC_TITLE } from "./units_model";
@@ -59,39 +60,44 @@ export function ViewPage({ id, open, navigation, ask }: PageProps): ReactElement
         />
       </SheetSection>
       <SheetSection title="包含指标">
-        <ul className="-mx-2 flex flex-col">
-          {view.metrics.map((ref) => {
-            const unit = units.data?.find((item) => item.id === ref.unit_id);
-            const key = ref.as ?? ref.unit_id;
-            if (!unit)
+        {units.error ? (
+          <LoadFailure error={units.error} retry={() => void units.refetch()} />
+        ) : (
+          <Magpie.RowList>
+            {view.metrics.map((ref) => {
+              const unit = units.data?.find((item) => item.id === ref.unit_id);
+              const key = ref.as ?? ref.unit_id;
+              if (!unit)
+                return (
+                  <Magpie.Row key={key}>
+                    {units.isPending ? (
+                      <Magpie.Skeleton className="w-32 h-4" />
+                    ) : (
+                      <span className="text-secondary text-caption">{UNSEEN_METRIC_TITLE}</span>
+                    )}
+                  </Magpie.Row>
+                );
+              const { title } = unit;
               return (
-                <li
-                  className="border-gray-weaker px-2 py-2.5 text-secondary text-xs not-first:border-t"
-                  key={key}
-                >
-                  {units.isPending ? "正在读取…" : UNSEEN_METRIC_TITLE}
-                </li>
+                <Magpie.Row key={key}>
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <Magpie.RowButton
+                      onClick={() =>
+                        open({ kind: "metric", id: ref.unit_id, version: ref.version, title })
+                      }
+                    >
+                      {title}
+                    </Magpie.RowButton>
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-secondary"
+                    />
+                  </div>
+                </Magpie.Row>
               );
-            const { title } = unit;
-            return (
-              <li className="border-gray-weaker not-first:border-t" key={key}>
-                <button
-                  className="pa-focus group flex w-full cursor-pointer items-center gap-3 rounded-md px-2 py-2.5 text-left hover:bg-trans-2"
-                  onClick={() =>
-                    open({ kind: "metric", id: ref.unit_id, version: ref.version, title })
-                  }
-                  type="button"
-                >
-                  <span className="min-w-0 flex-1 truncate text-primary text-xs">{title}</span>
-                  <ChevronRightIcon
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-tertiary group-hover:text-primary"
-                  />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+            })}
+          </Magpie.RowList>
+        )}
       </SheetSection>
     </PageBody>
   );

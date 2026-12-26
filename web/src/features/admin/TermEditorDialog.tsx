@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, type ReactNode, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { governanceQueryOptions, useCreateTermMutation, useUpdateTermMutation } from "#/queries";
+import { LoadFailure } from "#/shared/LoadFailure";
 import { buildTermMemberOptions, TERM_MEMBER_KIND_LABELS } from "#/shared/terms";
 import {
   Alert,
@@ -25,8 +26,8 @@ import {
   FormError,
   Hint,
   Input,
+  Magpie,
   ScrollArea,
-  SearchInput,
   SheetSection,
   Textarea,
   toastManager,
@@ -223,9 +224,9 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                 </Alert>
               ) : null}
               <Hint>可关联已发布的数据源、字段或官方指标，展示时按查看者权限自动过滤。</Hint>
-              <SearchInput
+              <Magpie.SearchInput
                 aria-label="搜索关联内容"
-                onChange={(event) => setMemberSearch(event.target.value)}
+                onValueChange={setMemberSearch}
                 placeholder="搜索指标、数据源或字段"
                 value={memberSearch}
               />
@@ -254,13 +255,18 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                     title={option.title}
                   />
                 ))}
-                {filteredOptions.length === 0 ? (
+                {governanceQuery.error ? (
+                  <LoadFailure
+                    error={governanceQuery.error}
+                    retry={() => void governanceQuery.refetch()}
+                  />
+                ) : governanceQuery.isPending ? (
+                  <div className="grid place-items-center py-6">
+                    <Magpie.Spinner aria-label="正在读取关联内容" />
+                  </div>
+                ) : filteredOptions.length === 0 ? (
                   <p className="px-2 py-6 text-center text-secondary text-xs">
-                    {governanceQuery.isPending
-                      ? "正在加载…"
-                      : governanceQuery.isError
-                        ? "可关联的内容没能加载，关闭后重新打开再试。"
-                        : "没有匹配的内容"}
+                    {memberSearch.trim() ? "没有匹配的内容" : "暂无可关联的内容"}
                   </p>
                 ) : null}
               </ScrollArea>
@@ -299,11 +305,13 @@ function MemberOption({
 }): ReactElement {
   return (
     <label
-      className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-trans-5"
+      className="flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-hover pointer-coarse:min-h-11"
       htmlFor={id}
     >
       <Checkbox checked={checked} id={id} onCheckedChange={onCheckedChange} />
-      <span className="min-w-0 flex-1 truncate text-primary text-sm">{title}</span>
+      <span className="min-w-0 flex-1 truncate text-primary text-sm" title={title}>
+        {title}
+      </span>
       <span className="max-w-[45%] shrink-0 truncate text-secondary text-xs">{note}</span>
     </label>
   );

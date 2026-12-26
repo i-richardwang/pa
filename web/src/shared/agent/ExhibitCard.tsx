@@ -11,7 +11,6 @@ import {
   AttributionPanel,
   cardVisit,
   clockSummary,
-  LoadingMark,
   tableColumns,
   TileCaliber,
   TRUST,
@@ -23,7 +22,7 @@ import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { definitionHost, LiveCard } from "#/shared/LiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { Button } from "#/ui/index";
+import { Button, Magpie } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 
 const COMPARED: Record<QueryComparisonKind, string> = {
@@ -60,7 +59,7 @@ function OpenCardButton({
   onClick: () => void;
 }): ReactElement {
   return (
-    <Button className="text-secondary" onClick={onClick} size="xs" title={hint} variant="tertiary">
+    <Button onClick={onClick} size="xs" title={hint}>
       {label}
     </Button>
   );
@@ -83,31 +82,30 @@ function ExhibitFrame({
   return (
     <section
       aria-label={`卡片 · ${title}`}
-      className="group/exhibit flex min-w-0 flex-col rounded-xl border border-trans-10 bg-surface-primary"
+      className="flex min-w-0 flex-col rounded-2xl border border-hairline bg-page"
       data-exhibit={run_id}
     >
-      <header className="px-4 pt-3 pb-2">
-        <div className="flex items-start gap-2">
-          <h3
-            className="min-w-0 truncate font-medium text-primary text-sm leading-5 pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal"
-            title={title}
-          >
+      <header className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 px-4 pt-3 pb-2">
+        <div className="min-w-0 flex-[1_1_11rem]">
+          <h3 className="text-pretty font-medium text-heading text-ink leading-6" title={title}>
             {title}
           </h3>
-          <div className="relative -mr-2 ml-auto flex h-5 shrink-0 items-center">{actions}</div>
+          {subtitle ? (
+            <p
+              className="mt-0.5 wrap-anywhere text-caption text-ink-2 tabular-nums"
+              data-exhibit-slice
+            >
+              {subtitle}
+            </p>
+          ) : null}
         </div>
-        {subtitle ? (
-          <p
-            className="wrap-anywhere text-2xs text-secondary leading-5 tabular-nums"
-            data-exhibit-slice
-          >
-            {subtitle}
-          </p>
+        {actions ? (
+          <div className="ml-auto flex flex-wrap items-center gap-1">{actions}</div>
         ) : null}
       </header>
       {children}
       {footer ? (
-        <footer className="flex flex-wrap items-center gap-x-1 gap-y-1 px-4 pb-3 text-2xs text-secondary">
+        <footer className="flex flex-wrap items-center gap-x-1 gap-y-1 px-4 pb-3 text-caption text-ink-2">
           {footer}
         </footer>
       ) : null}
@@ -135,11 +133,11 @@ function QueryExhibit({
     <ExhibitFrame
       actions={
         <>
-          <div className="absolute top-0 right-full flex h-5 items-center bg-surface-primary pl-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/exhibit:opacity-100 has-data-popup-open:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:pl-0 pointer-coarse:opacity-100">
+          <div className="flex items-center gap-0.5">
             {hasDrilldown(payload) ? (
               <span
                 aria-label="实名明细只有你能看到，AI 看不到"
-                className="p-1 text-tertiary pointer-coarse:hidden"
+                className="p-1 text-ink-2"
                 role="img"
                 title="实名明细只有你能看到，AI 看不到"
               >
@@ -150,7 +148,7 @@ function QueryExhibit({
             <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
             <Button
               aria-label={`放大查看：${payload.title}`}
-              className="text-secondary pointer-coarse:hidden"
+              className="text-secondary"
               onClick={() => setExpanded(true)}
               size="icon-xs"
               title="放大查看"
@@ -256,7 +254,14 @@ export function ExhibitCard({ card, host }: { card: TurnCard; host: BriefHost })
           {error ? (
             <LoadFailure error={error} retry={() => void refetch()} />
           ) : (
-            <LoadingMark className="py-6" />
+            <div className="flex flex-col gap-4 py-2 text-caption" role="status">
+              <span className="sr-only">正在读取卡片</span>
+              <Magpie.Skeleton className="mb-1 w-2/5" />
+              {Array.from({ length: Math.min(5, card.row_count + 1) }, (_, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: 只为尚未显示的表格占位
+                <Magpie.Skeleton className="w-full" key={index} />
+              ))}
+            </div>
           )}
         </div>
       </ExhibitFrame>

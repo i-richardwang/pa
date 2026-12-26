@@ -1,7 +1,6 @@
 import { clockSummary } from "@pa/result-view";
-import { CheckIcon, ChevronDownIcon, SquareChartGanttIcon } from "lucide-react";
+import { CheckIcon, SquareChartGanttIcon } from "lucide-react";
 import type { ReactElement } from "react";
-import { cn } from "#/lib/cn";
 import { Button, Menu, MenuItem, MenuPopup, MenuTrigger, PopupSection } from "#/ui/index";
 import type { LedgerItem } from "./studio_model";
 
@@ -25,10 +24,12 @@ function LedgerGroup({
           key={run_id}
           onClick={() => onOpen(base_run_id ?? run_id)}
         >
-          <span className="min-w-0 flex-1 truncate text-xs">{title}</span>
+          <span className="min-w-0 flex-1 truncate text-caption" title={title}>
+            {title}
+          </span>
           {run_id === current ? <CheckIcon aria-hidden="true" /> : null}
           {point ? (
-            <span className="shrink-0 text-2xs text-tertiary tabular-nums">
+            <span className="shrink-0 text-micro text-ink-2 tabular-nums">
               {clockSummary({ kind: "point", at: point }, [])}
             </span>
           ) : null}
@@ -51,53 +52,38 @@ function LedgerPopup({
   );
 }
 
-/** Every card of the workspace, for a reader in the conversation. */
-export function LedgerMenu({ items, onOpen }: LedgerProps): ReactElement {
+/** The same collection beside the conversation and the history of the open card. */
+export function LedgerMenu({
+  items,
+  onOpen,
+  current,
+}: LedgerProps & { current?: Pick<LedgerItem, "run_id" | "title"> }): ReactElement {
   return (
     <Menu>
       <MenuTrigger
         render={
           <Button
-            aria-label={`用到的卡片（${items.length}）`}
-            title="用到的卡片"
+            aria-label={
+              current ? `切换卡片，当前为${current.title}` : `用到的卡片（${items.length}）`
+            }
+            title={current ? "切换卡片" : "用到的卡片"}
+            className="@max-lg/page:px-2"
             variant="tertiary"
           />
         }
       >
         <SquareChartGanttIcon aria-hidden="true" />
         <span className="tabular-nums">
-          <span className="max-md:hidden">卡片 </span>
+          <span className="@max-xl/page:hidden">{current ? "切换卡片 " : "卡片 "}</span>
           {items.length}
         </span>
       </MenuTrigger>
-      <LedgerPopup align="end" items={items} onOpen={onOpen} />
-    </Menu>
-  );
-}
-
-/** The card on screen by name, and the other cards of the workspace to go to from it. */
-export function CardSwitcher({
-  title,
-  current,
-  ...ledger
-}: LedgerProps & { title: string; current: string }): ReactElement {
-  const name = "truncate font-medium text-sm";
-  if (ledger.items.length < 2) return <span className={cn(name, "px-2")}>{title}</span>;
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <Button
-            className="min-w-0 max-w-full rounded-lg px-2 md:px-2"
-            title="切换卡片"
-            variant="tertiary"
-          />
-        }
-      >
-        <span className={name}>{title}</span>
-        <ChevronDownIcon aria-hidden="true" className="size-3.5 text-tertiary" />
-      </MenuTrigger>
-      <LedgerPopup align="start" current={current} {...ledger} />
+      <LedgerPopup
+        align={current ? "start" : "end"}
+        current={current?.run_id}
+        items={items}
+        onOpen={onOpen}
+      />
     </Menu>
   );
 }

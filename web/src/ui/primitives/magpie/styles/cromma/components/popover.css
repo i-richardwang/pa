@@ -1,0 +1,47 @@
+/*
+ * Popover (ui/cromma/popover.tsx): the card, on a menu's positioner and its surface (menu.css), and
+ * its parts, laid out as CrommaCode's sound settings are.
+ */
+
+/* As wide as what it holds, from 248px to 360px, its words in caption type. */
+.cromma-popover {
+  width: max-content;
+  min-width: min(248px, var(--available-width));
+  max-width: min(360px, var(--available-width));
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * Its parts, 20px in from its sides and 16px apart, and what they end in, a button or a row of
+ * them, under a hairline 12px in, 8px under it and 12px from the card's foot, a button on its own
+ * at the card's end. The hairline is a part of theirs, set before the last.
+ */
+.cromma-popover-parts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px 20px;
+
+  &:has(> * + button:not([role]):last-child, > * + :last-child > button:not([role])) {
+    padding-block-end: 12px;
+
+    &::after {
+      content: '';
+      height: 1px;
+      margin: -4px -8px;
+      background: var(--color-hairline);
+    }
+
+    /* Closer by what the hairline's own row adds. */
+    & > :last-child {
+      order: 1;
+      margin-block-start: -11px;
+    }
+  }
+
+  & > button:not([role]):last-child {
+    justify-self: end;
+  }
+}

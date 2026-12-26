@@ -1,0 +1,88 @@
+/*
+ * Status (ui/cromma/status.tsx): a dot of 6px in its tone's colour (`--cromma-status-tone`), 5px
+ * before a caption's words, which stay a step under the ink whatever the tone, as CrommaCode says
+ * "Running" beside a page's title; or the dot alone, 8px.
+ */
+
+.cromma-status-neutral {
+  --cromma-status-tone: var(--color-ink-3);
+}
+
+.cromma-status-info {
+  --cromma-status-tone: var(--color-info);
+}
+
+.cromma-status-success {
+  --cromma-status-tone: var(--color-success);
+}
+
+.cromma-status-warning {
+  --cromma-status-tone: var(--color-warning);
+}
+
+.cromma-status-danger {
+  --cromma-status-tone: var(--color-danger);
+}
+
+/*
+ * With words, it is as wide as they are and never wider than what holds it: words longer than the
+ * room are cut short there, as a dense line's are (truncate.css), the dot kept whole before them.
+ * Where nothing can hover they wrap whole, the dot on the first line's middle. In a line of text
+ * it stands on the line's middle.
+ */
+.cromma-status {
+  --cromma-status-line: calc(var(--text-caption) * var(--text-caption--line-height));
+
+  display: inline-flex;
+  gap: 5px;
+  align-items: flex-start;
+  max-width: 100%;
+  margin-block: calc((1lh - var(--cromma-status-line)) / 2);
+  font-weight: 400;
+  color: var(--color-ink-soft);
+  vertical-align: top;
+}
+
+.cromma-status-words {
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--cromma-status-line);
+}
+
+/*
+ * What stands before the words, on their first line's middle: the dot, or the icon given in its
+ * place at 13px, in the tone.
+ */
+.cromma-status-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--cromma-status-line);
+  color: var(--cromma-status-tone);
+
+  > svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+.cromma-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: var(--cromma-status-tone);
+}
+
+/* The dot alone, 8px; in a line, on its middle (base.css). */
+.cromma-status-mark {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: var(--cromma-status-tone);
+
+  @apply cromma-line-mark;
+}

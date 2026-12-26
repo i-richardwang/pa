@@ -1,11 +1,18 @@
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, Trash2Icon } from "lucide-react";
 import { type KeyboardEvent, type ReactElement, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { agentSessionsQueryOptions } from "#/queries";
-import { Button, Popover, PopoverPopup, PopoverTrigger, ScrollArea, TimeText } from "#/ui/index";
+import {
+  Button,
+  Magpie,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+  ScrollArea,
+  TimeText,
+} from "#/ui/index";
 import { useAgentCopilot } from "./copilot_context";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
 
@@ -13,7 +20,8 @@ import { DeleteSessionDialog } from "./DeleteSessionDialog";
 export function useSessionTitle(): string {
   const { sessionId } = useAgentCopilot();
   const sessions = useQuery(agentSessionsQueryOptions);
-  return sessions.data?.find((s) => s.id === sessionId)?.title ?? "新对话";
+  if (!sessionId) return "新对话";
+  return sessions.data?.find((s) => s.id === sessionId)?.title || "当前对话";
 }
 
 /** Moves the focus between the conversations of the list; each row's own actions stay on Tab. */
@@ -51,7 +59,7 @@ export function SessionSwitcher({
             />
           }
         >
-          <span className="truncate font-medium text-sm">{title}</span>
+          <span className="truncate font-medium text-body">{title}</span>
           <ChevronDownIcon aria-hidden="true" className="size-3.5 text-tertiary" />
         </PopoverTrigger>
         <PopoverPopup aria-label="对话列表" className="flex max-h-96 flex-col" width="large">
@@ -61,15 +69,16 @@ export function SessionSwitcher({
                 {sessions.data.map(({ id, title: name, updated_at }) => (
                   <li
                     className={cn(
-                      "group/session relative flex items-center rounded-[10px] hover:bg-trans-5 focus-within:bg-trans-5",
-                      id === sessionId && "bg-trans-5",
+                      "group/session relative flex items-center rounded-xl hover:bg-hover focus-within:bg-hover",
+                      id === sessionId && "bg-selected",
                     )}
                     key={id}
                   >
                     <button
                       aria-current={id === sessionId || undefined}
-                      className="pa-focus flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[10px] px-2.5 text-left text-xs md:h-8"
+                      className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-2.5 text-left text-caption pointer-coarse:min-h-11"
                       data-session={id}
+                      title={name}
                       onClick={() => {
                         setOpen(false);
                         onOpen(id);
@@ -87,13 +96,13 @@ export function SessionSwitcher({
                       {id === runningSessionId ? (
                         <span
                           aria-label="正在分析"
-                          className="mr-1 size-1.5 shrink-0 rounded-full bg-interactive-base motion-safe:animate-pulse"
+                          className="mr-8 size-1.5 shrink-0 rounded-full bg-excite"
                           role="img"
                           title="正在分析"
                         />
                       ) : (
                         <TimeText
-                          className="shrink-0 text-2xs text-tertiary tabular-nums group-focus-within/session:invisible group-hover/session:invisible pointer-coarse:mr-8 pointer-coarse:visible!"
+                          className="shrink-0 text-micro text-ink-2 tabular-nums group-focus-within/session:invisible group-hover/session:invisible pointer-coarse:mr-8 pointer-coarse:visible!"
                           value={updated_at}
                         />
                       )}
@@ -118,7 +127,7 @@ export function SessionSwitcher({
           ) : (
             <div className="px-4 py-3 text-secondary text-xs">
               {sessions.isPending ? (
-                <LoadingMark size="small" />
+                <Magpie.Spinner aria-label="正在读取对话列表" size="sm" />
               ) : sessions.error ? (
                 <p role="alert">{errorText(sessions.error)}</p>
               ) : (

@@ -1,0 +1,150 @@
+/*
+ * RowList and its parts (ui/cromma/row-list.tsx): the list, a row (ruled-row.css) in the type of a
+ * setting's name, then a fact's name and value, the control at the row's end, and the way into
+ * what a row opens.
+ */
+
+/*
+ * The list. Standing first or last in a frame of rows (a Section's card), it takes the frame's
+ * corners at that end, and so does its row there, so a row's light and ring keep inside the
+ * card's corners.
+ */
+.cromma-row-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  :where([data-frame='rows']) > &:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+
+  :where([data-frame='rows']) > &:last-child {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+/* A row, 48px from rule to rule at least: its words the body's, in the ink. */
+.cromma-row {
+  box-sizing: border-box;
+  min-height: 48px;
+  min-width: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  color: var(--color-ink);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  &:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+
+  &:last-child {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+.cromma-row-content {
+  flex: 1;
+  min-width: 0;
+}
+
+/*
+ * A fact: its name, at most 260px wide over as many lines as it takes, then what it is, a step
+ * under the ink and in figures of one width, at the row's end, each on the other's middle. What
+ * it is stands beside the name only where it fits there whole; where it does not, it goes under
+ * the name, from the row's start, keeping its command beside it: the name's box grows to take
+ * the room between them, so what is beside it is pushed to the end, and what wraps starts its
+ * own line.
+ */
+.cromma-row-fact {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.cromma-row-label {
+  flex: 1 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cromma-row-name {
+  display: block;
+  max-width: 260px;
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.cromma-row-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The control at the row's end stands over the way into what the row opens, so a press on it is
+ * its own. A fact's is as tall as its line, so a small key makes its row no taller than the rest.
+ */
+.cromma-row-end {
+  position: relative;
+  z-index: 1;
+
+  .cromma-row-fact > & {
+    flex: none;
+    grid-template-rows: 1lh;
+    align-items: unsafe center;
+  }
+}
+
+/*
+ * The way into what a row opens (a RowButton, a RowLink): what it says, as it is, never wider
+ * than what holds it, and its hit area laid over the whole of the row that holds it (the box it
+ * is positioned in: a Row, a Table's row), so a press anywhere on the row is a press on it.
+ */
+.cromma-row-target {
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  text-decoration: none;
+  background: none;
+  outline: none;
+  cursor: pointer;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+}
+
+/*
+ * A row it opens lights under the pointer; where nothing can hover, it does not. While the way in
+ * has the keyboard, the row is ringed inside its edge, so the ring keeps inside the corners of
+ * the card it stands in.
+ */
+@media (hover: hover) {
+  .cromma-row:has(.cromma-row-target:hover) {
+    background-color: var(--color-accent);
+  }
+}
+
+.cromma-row:has(.cromma-row-target:focus-visible)::after {
+  --focus-ring-offset: calc(-1 * var(--focus-ring-width));
+
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}

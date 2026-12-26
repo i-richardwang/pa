@@ -1400,9 +1400,11 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   );
   expect(container.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
   expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
-  expect(container.querySelector('[role="status"]')?.textContent).toContain("正在重算…");
+  expect(container.querySelector('[role="status"][aria-label="重算进度"]')?.textContent).toContain(
+    "正在重算…",
+  );
   for (const label of ["观察时点", "分组", "职级", "添加"])
-    expect(pill(container, label).disabled).toBe(true);
+    expect(pill(container, label).matches(':disabled, [aria-disabled="true"]')).toBe(true);
   for (const text of ["导出 CSV", "让 AI 调整"])
     expect(button(container, text).hasAttribute("disabled")).toBe(true);
   await click(pill(container, "观察时点"));

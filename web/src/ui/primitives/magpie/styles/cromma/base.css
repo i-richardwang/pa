@@ -1,0 +1,424 @@
+/*
+ * What holds on every element, before any component: the page cromma's components are drawn
+ * against. Each rule holds only under cromma's root, `:root[data-style='cromma']`: one on the
+ * root itself is written on it, and the rest stand inside `:where()` of it, so they weigh what
+ * they would on their own. Where a rule is for every element, `&` keeps the root among them.
+ */
+@layer base {
+  :root[data-style='cromma'] {
+    color-scheme: light dark;
+    /* The page does not bounce past its ends, as an app's window does not. */
+    overscroll-behavior: none;
+  }
+
+  :root[data-style='cromma'][data-theme='light'] {
+    color-scheme: light;
+  }
+
+  :root[data-style='cromma'][data-theme='dark'] {
+    color-scheme: dark;
+  }
+
+  :where(:root[data-style='cromma']) {
+    body {
+      font-size: var(--text-body);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      line-height: var(--leading-page);
+      color: var(--color-ink);
+      overflow-wrap: anywhere;
+      background-color: var(--color-canvas);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    code,
+    kbd,
+    samp,
+    pre {
+      font-family: var(--font-mono);
+    }
+
+    &::selection,
+    ::selection {
+      color: var(--color-ink);
+      background: var(--color-selection);
+    }
+
+    /* The caret is one of the few things lit. */
+    input,
+    textarea,
+    [contenteditable='true'],
+    [contenteditable=''] {
+      caret-color: var(--color-excite);
+    }
+
+    /*
+     * An edge with no colour named is the fainter line, and every corner is a squircle where the
+     * browser draws one (where it does not, the radii step down: tokens.css). What is fully
+     * round says so: `corner-shape: round`, as `rounded-full` does.
+     */
+    &,
+    &::before,
+    &::after,
+    *,
+    ::before,
+    ::after {
+      border-color: var(--color-line-soft);
+      corner-shape: squircle;
+    }
+
+    .rounded-full {
+      corner-shape: round;
+    }
+
+    /*
+     * What scrolls natively has a ScrollArea's bar, 4px of the line's ink, darker under the pointer,
+     * 3px clear of whatever is on either side of it.
+     */
+    &::-webkit-scrollbar,
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    &::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-track,
+    &::-webkit-scrollbar-corner,
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb,
+    ::-webkit-scrollbar-thumb {
+      border: 3px solid transparent;
+      border-radius: 9999px;
+      corner-shape: round;
+      background: var(--color-hairline-strong) padding-box;
+    }
+
+    &::-webkit-scrollbar-thumb:hover,
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: color-mix(in srgb, var(--color-ink) 28%, transparent);
+    }
+
+    /*
+     * cromma's components are drawn on resets that differ from Tailwind's: a form control
+     * inherits only its face, size and line height and keeps the browser's own for the rest, a
+     * button keeps its padding, and an svg stays inline on the baseline.
+     */
+    button,
+    input,
+    select,
+    optgroup,
+    textarea {
+      font: revert;
+      font-family: inherit;
+      font-size: inherit;
+      line-height: inherit;
+      letter-spacing: revert;
+    }
+
+    button {
+      padding: revert;
+    }
+
+    svg {
+      display: revert;
+      vertical-align: revert;
+    }
+
+    /*
+     * A framed surface (docs/contract.md, Frames): what it holds stands no way in from its edges
+     * unless the frame pads it (--frame-inset), and a box inside it is rounded concentric with
+     * its corner, max(4px, the corner less the inset): for every frame cromma draws, padded at
+     * least as far as it is rounded, the least radius.
+     */
+    [data-frame] {
+      --frame-inset: 0px;
+      --box-radius: var(--radius-xs);
+    }
+
+    /*
+     * What takes focus and no component owns has the same ring. A component's own elements
+     * (their classes start `cromma-`) are left out: its sheet says how its focus looks.
+     */
+    :where(a, button, [tabindex], [role='checkbox'], [role='radio']):not([class^='cromma-'], [class*=' cromma-']) {
+      @apply cromma-focus-ring;
+    }
+
+    /*
+     * For a reader who prefers less motion, animations end at once, with no wait before them,
+     * and nothing transitions. A transition is none, not short: every element would take one,
+     * of every property, and a change the page inherits (a theme, the root's type) would step
+     * down the tree a frame a level. The loader keeps turning: it says work is under way,
+     * and still, it would read as stuck.
+     */
+    @media (prefers-reduced-motion: reduce) {
+      &,
+      &::before,
+      &::after,
+      *:not(.cromma-spinner > svg),
+      ::before,
+      ::after {
+        /* biome-ignore-start lint/complexity/noImportantStyles: they must beat every component's own */
+        animation-duration: 0.01ms !important;
+        animation-delay: 0s !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0s !important;
+        transition-delay: 0s !important;
+        /* biome-ignore-end lint/complexity/noImportantStyles: they must beat every component's own */
+      }
+    }
+  }
+}
+
+/*
+ * The keyboard's focus: the edge itself, darkened and a half thicker, so the ring lies on the
+ * 1px edge of what it rings. A component's sheet writes `@apply cromma-focus-ring`, or `@apply
+ * cromma-focus-ring-after` where the ring goes round the element's `::after`, a box it acts for
+ * that reaches past it; one that draws the outline on another element reads the same variables.
+ *
+ * `--focus-ring-reach` is how far the ring stands out of what it rings. What cuts off what it
+ * holds keeps that much free round it, as padding, and what scrolls keeps it in view as it brings
+ * the focus into view, as `scroll-padding` (with whatever is laid over its edge added on that
+ * side); or what it holds draws its ring inward, `--focus-ring-offset` set below nothing.
+ */
+@layer theme {
+  :root[data-style='cromma'] {
+    --focus-ring-width: 1.5px;
+    --focus-ring-offset: -1px;
+    --focus-ring-reach: calc(var(--focus-ring-width) + var(--focus-ring-offset));
+    --focus-ring-color: var(--color-focus);
+
+    @media (forced-colors: active) {
+      --focus-ring-color: CanvasText;
+    }
+  }
+}
+
+@utility cromma-focus-ring {
+  &:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+}
+
+@utility cromma-focus-ring-after {
+  &:focus-visible::after {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+}
+
+/*
+ * The chosen one of a row, in the medium weight. Its letters are drawn together by what the weight
+ * adds to them, so it is as wide as it was and nothing beside it moves.
+ */
+@utility cromma-chosen-words {
+  font-weight: var(--font-weight-medium);
+  letter-spacing: -0.007em;
+}
+
+/*
+ * A mark with no words of its own (an Avatar, a Swatch, a colour to choose, a status dot, a
+ * choice's box, a Switch, an icon's box, a Skeleton) stands in a line of text on the line's
+ * middle, whatever its size, as a word does: it holds a strut, an empty run of the line's own
+ * type centred in it, whose baseline is its own, and the line's baseline meets it there. The
+ * strut takes no room: its line stands out of it evenly, and in a mark laid out as a grid it
+ * shares the first cell. What starts with the mark (an Avatar, then a name; a Button's icon,
+ * then its label) takes that baseline too, so it stands in a line as its words would. Where it
+ * is placed otherwise (in a row, a grid), the strut changes nothing.
+ */
+@utility cromma-line-mark {
+  align-content: unsafe center;
+
+  &::before {
+    content: '\200b' / '';
+    grid-area: 1 / 1;
+    align-self: center;
+    margin-block: -0.5lh;
+  }
+}
+
+/*
+ * A row of items that scrolls sideways, cut at its ends (a track's, a ToggleGroup's): what it
+ * holds fades out over `--cromma-fade` at an end with more past it, as far as there is more,
+ * so what is cut there reads as more to come, and the fade closes up as that end is reached.
+ * The fade spans the widest blank its wearer leaves between the words of two items side by side
+ * (`--cromma-fade-blank`, which the wearer writes from its own padding and gap; 16px where it
+ * writes none) twice over, so wherever the end falls, the words nearest it stand at about half
+ * their strength or fainter, and no end falling on a blank reads as the row's last. The mask
+ * fades what scrolls, and whatever ground it draws with it, so a ground with an edge or rounded
+ * ends is a box round what scrolls, which keeps them whole. The depth at each end follows the
+ * distance to it, by an animation scrolling drives; where the browser cannot drive one by
+ * scrolling, nothing fades. What is brought into view, the keyboard's focus or a chosen item,
+ * stands clear of the fade, and of the inset the wearer's items stand in from its ends
+ * (`--cromma-fade-inset`; none where it writes none), where it fits between the two, and in the
+ * middle where it does not (useScrollingRow), the fades then falling on its own insets first,
+ * and on its words' ends only where the row is narrower than it and both fades.
+ *
+ * The depths are registered, so the animation carries them smoothly between none and full; the
+ * keyframes stand at the top level, where nesting cannot hold them.
+ */
+@property --cromma-fade-start {
+  inherits: false;
+  initial-value: 0px;
+  syntax: '<length>';
+}
+
+@property --cromma-fade-end {
+  inherits: false;
+  initial-value: 0px;
+  syntax: '<length>';
+}
+
+@keyframes cromma-fade-start-in {
+  from {
+    --cromma-fade-start: 0px;
+  }
+
+  to {
+    --cromma-fade-start: var(--cromma-fade);
+  }
+}
+
+@keyframes cromma-fade-end-out {
+  from {
+    --cromma-fade-end: var(--cromma-fade);
+  }
+
+  to {
+    --cromma-fade-end: 0px;
+  }
+}
+
+@utility cromma-fade-inline {
+  --cromma-fade: calc(2 * var(--cromma-fade-blank, 16px));
+  /* Which way the words run, from its start to its end. */
+  --cromma-fade-towards: right;
+
+  scroll-padding-inline: calc(var(--cromma-fade-inset, 0px) + var(--cromma-fade));
+
+  @supports (animation-timeline: scroll()) {
+    mask-image: linear-gradient(
+      to var(--cromma-fade-towards),
+      transparent 0,
+      #000 var(--cromma-fade-start),
+      #000 calc(100% - var(--cromma-fade-end)),
+      transparent 100%
+    );
+    animation-name: cromma-fade-start-in, cromma-fade-end-out;
+    animation-duration: 1ms, 1ms;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
+    animation-timeline: scroll(self inline), scroll(self inline);
+    animation-range:
+      0 var(--cromma-fade),
+      calc(100% - var(--cromma-fade)) 100%;
+  }
+
+  &:dir(rtl) {
+    --cromma-fade-towards: left;
+  }
+}
+
+/*
+ * What scrolls sideways where its words may fall anywhere (a table's, whose columns leave slack
+ * no measure knows; a code block's, whose lines end where they end), so that a fade over its
+ * ends could land on blank: a shade cast over it from a side with more past it, as a table casts
+ * one from a column that stands while the rows pass under it. The shade is `--cromma-shade` wide,
+ * black at 6% at the edge on a light page and at 24% on a dark one, clearing to nothing, and it
+ * appears and deepens to full as the distance to that end grows to its width, by an animation
+ * scrolling drives; where the browser cannot drive one by scrolling, nothing is shaded. It is
+ * drawn over what scrolls by what holds the scroller (`cromma-shade-inline`, positioned), which
+ * stays where it is while what scrolls passes under it, so a ring drawn there is never shaded
+ * with it; the scroller names the scrolling the shade follows (`cromma-shade-inline-scroller`), and
+ * brings what it brings into view clear of the shade and of a ring's reach.
+ *
+ * The depths are numbers from none to full, registered so the animation carries them smoothly.
+ */
+@property --cromma-shade-start {
+  inherits: true;
+  initial-value: 0;
+  syntax: '<number>';
+}
+
+@property --cromma-shade-end {
+  inherits: true;
+  initial-value: 0;
+  syntax: '<number>';
+}
+
+@keyframes cromma-shade-start-in {
+  from {
+    --cromma-shade-start: 0;
+  }
+
+  to {
+    --cromma-shade-start: 1;
+  }
+}
+
+@keyframes cromma-shade-end-out {
+  from {
+    --cromma-shade-end: 1;
+  }
+
+  to {
+    --cromma-shade-end: 0;
+  }
+}
+
+@utility cromma-shade-inline {
+  --cromma-shade: 16px;
+  --cromma-shade-color: light-dark(#0000000f, #0000003d);
+  /* The sides the words start and end at. */
+  --cromma-shade-from: left;
+  --cromma-shade-to: right;
+
+  position: relative;
+  timeline-scope: --cromma-shade;
+
+  @supports (animation-timeline: scroll()) and (timeline-scope: --cromma-shade) {
+    animation-name: cromma-shade-start-in, cromma-shade-end-out;
+    animation-duration: 1ms, 1ms;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
+    animation-timeline: --cromma-shade, --cromma-shade;
+    animation-range:
+      0 var(--cromma-shade),
+      calc(100% - var(--cromma-shade)) 100%;
+
+    &::after {
+      content: '';
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      corner-shape: inherit;
+      background:
+        linear-gradient(
+          to var(--cromma-shade-to),
+          color-mix(in srgb, var(--cromma-shade-color) calc(var(--cromma-shade-start) * 100%), transparent),
+          transparent
+        )
+        var(--cromma-shade-from) / var(--cromma-shade) 100% no-repeat,
+        linear-gradient(
+          to var(--cromma-shade-from),
+          color-mix(in srgb, var(--cromma-shade-color) calc(var(--cromma-shade-end) * 100%), transparent),
+          transparent
+        )
+        var(--cromma-shade-to) / var(--cromma-shade) 100% no-repeat;
+    }
+  }
+
+  &:dir(rtl) {
+    --cromma-shade-from: right;
+    --cromma-shade-to: left;
+  }
+}
+
+@utility cromma-shade-inline-scroller {
+  scroll-timeline: --cromma-shade inline;
+  scroll-padding-inline: calc(var(--cromma-shade) + var(--focus-ring-reach));
+}

@@ -67,7 +67,7 @@ export function CardPopup({
     ],
   });
   const { getReferenceProps, getFloatingProps } = useInteractions([
-    useClick(context),
+    useClick(context, { enabled: !disabled }),
     useDismiss(context, { escapeKey: false }),
     useRole(context),
   ]);
@@ -78,7 +78,8 @@ export function CardPopup({
     <>
       <button
         type="button"
-        disabled={disabled}
+        // A pending edit closes its popup. Native disabled would prevent focus returning here.
+        aria-disabled={disabled || undefined}
         ref={refs.setReference}
         title={title}
         aria-label={title}

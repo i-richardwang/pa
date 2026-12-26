@@ -128,7 +128,6 @@
     "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
 
-  --text-*: initial;
   --text-3xs: 11px;
   --text-3xs--line-height: 14px;
   --text-2xs: 12px;
@@ -150,7 +149,6 @@
   --text-4xl: 40px;
   --text-4xl--line-height: 44px;
 
-  --font-weight-*: initial;
   /* 中文字体只有整百字重，401 至 500 都取 500，501 至 600 都取 600：正文与标题取整百值，中西文粗细才一致 */
   --font-weight-normal: 400;
   --font-weight-book: 450;
@@ -210,7 +208,6 @@
   --shadow-focus-glow: var(--shadow-focus-glow);
   --shadow-popover-glow: var(--shadow-popover-glow);
 
-  --radius-*: initial;
   --radius-xs: 2px;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -389,4 +386,19 @@
     animation: none !important;
     transition: none !important;
   }
+}
+
+.pa-calculating {
+  width: min(16%, 4rem);
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-excite, var(--interactive-base));
+  @media (prefers-reduced-motion: no-preference) {
+    animation: pa-calculating 900ms ease-in-out infinite alternate;
+  }
+}
+
+@keyframes pa-calculating {
+  from { opacity: .28; transform: scaleX(.4); }
+  to { opacity: 1; transform: scaleX(1); }
 }

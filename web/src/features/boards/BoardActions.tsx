@@ -9,7 +9,7 @@ import {
   SettingsIcon,
   TypeIcon,
 } from "lucide-react";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement, ReactNode, Ref } from "react";
 import { copyText } from "#/lib/clipboard";
 import {
   Button,
@@ -35,15 +35,26 @@ function TitlebarAction({
   icon,
   label,
   onClick,
+  ref,
+  disabled,
 }: {
+  ref?: Ref<HTMLButtonElement>;
+  disabled?: boolean;
   icon: ReactNode;
   label: string;
   onClick: () => void;
 }): ReactElement {
   return (
-    <HeaderTextAction aria-label={label} className="max-sm:px-2.5" onClick={onClick}>
+    <HeaderTextAction
+      aria-label={label}
+      className="@max-xl/page:px-2"
+      disabled={disabled}
+      onClick={onClick}
+      ref={ref}
+      title={label}
+    >
       {icon}
-      <span className="max-sm:hidden">{label}</span>
+      <span className="@max-xl/page:hidden">{label}</span>
     </HeaderTextAction>
   );
 }
@@ -72,6 +83,7 @@ function BlockableItem({
 }
 
 type OwnerActions = {
+  editButton: Ref<HTMLButtonElement>;
   onEdit: () => void;
   onSettings: () => void;
   onArchive: () => void;
@@ -99,6 +111,7 @@ export function ReadingActions({
           icon={<PencilIcon aria-hidden="true" />}
           label="编辑"
           onClick={owner.onEdit}
+          ref={owner.editButton}
         />
       ) : null}
       <Button
@@ -159,16 +172,30 @@ export function EditingActions({
   onAddView,
   onAddText,
   onDone,
+  doneButton,
+  saving,
 }: {
+  doneButton: Ref<HTMLButtonElement>;
+  saving: boolean;
   onAddView: () => void;
   onAddText: () => void;
   onDone: () => void;
 }): ReactElement {
   return (
     <div className="flex items-center gap-1" data-titlebar="alone">
-      <TitlebarAction icon={<PlusIcon aria-hidden="true" />} label="添加视图" onClick={onAddView} />
-      <TitlebarAction icon={<TypeIcon aria-hidden="true" />} label="添加文本" onClick={onAddText} />
-      <Button className="mx-1" onClick={onDone} variant="primary">
+      <TitlebarAction
+        disabled={saving}
+        icon={<PlusIcon aria-hidden="true" />}
+        label="添加视图"
+        onClick={onAddView}
+      />
+      <TitlebarAction
+        disabled={saving}
+        icon={<TypeIcon aria-hidden="true" />}
+        label="添加文本"
+        onClick={onAddText}
+      />
+      <Button className="mx-1" ref={doneButton} onClick={onDone} loading={saving} variant="primary">
         完成
       </Button>
     </div>

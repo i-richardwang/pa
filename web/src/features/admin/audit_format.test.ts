@@ -12,9 +12,18 @@ import {
   auditSubject,
   formatAccessedSources,
   formatDuration,
+  formatSuccessRate,
   isAboutCatalog,
   missingSubject,
 } from "./audit_format";
+
+test("成功率保留一位小数时，不能把少量失败或成功写成全部或没有", () => {
+  expect(formatSuccessRate({ count: 0, errors: 0 })).toBe("—");
+  expect(formatSuccessRate({ count: 10_000, errors: 1 })).toBe(">99.9%");
+  expect(formatSuccessRate({ count: 10_000, errors: 9_999 })).toBe("<0.1%");
+  expect(formatSuccessRate({ count: 10_000, errors: 0 })).toBe("100.0%");
+  expect(formatSuccessRate({ count: 10_000, errors: 10_000 })).toBe("0.0%");
+});
 
 const entry = (extra: Partial<AuditLogEntry>): AuditLogEntry => ({
   id: 1,

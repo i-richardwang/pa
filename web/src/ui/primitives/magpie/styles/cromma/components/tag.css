@@ -1,0 +1,75 @@
+/*
+ * Tag (ui/cromma/tag.tsx): a caption's word, 6px in and 1.5px over. One with nothing to report stands
+ * on the quiet fill with small corners, as "Not installed" does in CrommaCode's settings; one with
+ * a tone stands in a round wash of it, its words in the tone, as "Active" does on its usage page.
+ * Where nothing can hover, words longer than its room wrap, and it grows with them.
+ */
+
+.cromma-tag {
+  --cromma-tag-height: calc(var(--text-caption) * var(--text-caption--line-height) + 2 * 1.5px);
+
+  user-select: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--cromma-tag-height);
+  margin-block: calc((1lh - var(--cromma-tag-height)) / 2);
+  padding: 1.5px 6px;
+  font-weight: 400;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.cromma-tag-neutral {
+  border-radius: var(--radius-xs);
+  color: var(--color-ink-soft);
+  background: var(--color-muted);
+}
+
+.cromma-tag-info,
+.cromma-tag-success,
+.cromma-tag-warning,
+.cromma-tag-danger {
+  border-radius: calc(var(--cromma-tag-height) / 2);
+  corner-shape: round;
+  color: var(--cromma-tag-tone);
+  background: color-mix(in srgb, var(--cromma-tag-tone) 14%, transparent);
+}
+
+.cromma-tag-info {
+  --cromma-tag-tone: var(--color-info);
+}
+
+.cromma-tag-success {
+  --cromma-tag-tone: var(--color-success);
+}
+
+.cromma-tag-warning {
+  --cromma-tag-tone: var(--color-warning);
+}
+
+.cromma-tag-danger {
+  --cromma-tag-tone: var(--color-danger);
+}
+
+.cromma-tag-words {
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+}
+
+/* An icon before the words, 13px, on their line's middle (base.css). */
+.cromma-tag-icon {
+  display: inline-flex;
+  flex: none;
+
+  @apply cromma-line-mark;
+
+  > svg {
+    width: 13px;
+    height: 13px;
+  }
+}

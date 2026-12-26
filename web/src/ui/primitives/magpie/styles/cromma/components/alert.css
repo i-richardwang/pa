@@ -1,0 +1,130 @@
+/*
+ * Alert (ui/cromma/alert.tsx): the strip CrommaCode says its work in over the message field, in each
+ * tone's colour (`--cromma-alert-tone`): as wide as what holds it, a flat tenth of the tone with a
+ * small box's corners, 8px over and 10px in, no edge and no lift. The mark, 15px, stands 5px before
+ * a caption's words: the title in the tone, the line under it a step under the ink. The way forward
+ * stands at their end; on a narrow screen it goes under them.
+ */
+
+.cromma-alert {
+  --cromma-alert-mark: 15px;
+  --cromma-alert-gap: 5px;
+
+  display: flex;
+  gap: var(--cromma-alert-gap);
+  align-items: flex-start;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  background: color-mix(in srgb, var(--cromma-alert-tone) 10%, transparent);
+
+  @media (width <= 480px) {
+    flex-wrap: wrap;
+  }
+}
+
+/*
+ * Inside a framed surface (docs/contract.md, Frames) it is rounded concentric with the frame
+ * (--box-radius). Directly among a frame's rows it is one of them: its words where theirs start,
+ * square but where it heads or ends the frame, there rounded as the frame is.
+ */
+.cromma-alert:where([data-frame] *) {
+  border-radius: var(--box-radius);
+}
+
+.cromma-alert:where([data-frame='rows'] > *) {
+  padding-inline: 12px;
+  border-radius: 0;
+
+  &:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+
+  &:last-child {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+/* With nothing to report, it stands on the quiet fill, its title in the ink. */
+.cromma-alert-neutral {
+  --cromma-alert-tone: var(--color-ink);
+
+  background: var(--color-muted);
+}
+
+.cromma-alert-info {
+  --cromma-alert-tone: var(--color-info);
+}
+
+.cromma-alert-success {
+  --cromma-alert-tone: var(--color-success);
+}
+
+.cromma-alert-warning {
+  --cromma-alert-tone: var(--color-warning);
+}
+
+.cromma-alert-danger {
+  --cromma-alert-tone: var(--color-danger);
+}
+
+/* On the title's first line's middle. */
+.cromma-alert-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 1lh;
+  color: var(--cromma-alert-tone);
+
+  > svg {
+    width: var(--cromma-alert-mark);
+    height: var(--cromma-alert-mark);
+  }
+}
+
+.cromma-alert-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cromma-alert-title {
+  color: var(--cromma-alert-tone);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.cromma-alert-description {
+  color: var(--color-ink-soft);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * At the words' end, on their middle, as tall as a form's key, reaching past a line of them either
+ * way rather than deepen the strip; on a narrow screen, under the words, in line with the title.
+ */
+.cromma-alert-action {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  align-self: center;
+  height: 28px;
+  margin-block: calc((1lh - 28px) / 2);
+  margin-inline-start: auto;
+
+  @media (width <= 480px) {
+    order: 4;
+    width: calc(100% - var(--cromma-alert-mark) - var(--cromma-alert-gap));
+    height: auto;
+    margin-block: 4px 0;
+    margin-inline-start: calc(var(--cromma-alert-mark) + var(--cromma-alert-gap));
+  }
+}

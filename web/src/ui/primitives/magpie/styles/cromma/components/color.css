@@ -1,0 +1,72 @@
+/*
+ * Swatch and ColorPicker (ui/cromma/color.tsx): the mark beside a name, then the row of colours one
+ * is chosen from, a colour's circle and the dot in it.
+ */
+
+/*
+ * A dot, as a legend's, 8px beside a name or a figure and 10px beside a title, on the line's middle
+ * (base.css).
+ */
+.cromma-swatch {
+  display: inline-grid;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  corner-shape: round;
+
+  @apply cromma-line-mark;
+}
+
+.cromma-swatch-md {
+  width: 10px;
+  height: 10px;
+}
+
+.cromma-color-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/*
+ * A colour: a dot of it in a bare round key of 28px, lit under the pointer and ringed in the ink once
+ * chosen. The keyboard's ring stands a pixel clear of that one.
+ */
+.cromma-color-option {
+  --focus-ring-offset: 1px;
+
+  cursor: pointer;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  border: 1.5px solid transparent;
+  border-radius: 9999px;
+  corner-shape: round;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-line-mark;
+  @apply cromma-focus-ring;
+
+  &:hover {
+    background-color: var(--color-accent);
+  }
+
+  &[data-checked] {
+    border-color: var(--color-ink);
+  }
+}
+
+/* A hairline round the dot keeps a colour near the page's in sight. */
+.cromma-color-dot {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--color-hairline-strong);
+  border-radius: 9999px;
+  corner-shape: round;
+}

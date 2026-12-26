@@ -185,28 +185,22 @@ describe("MonthPicker", () => {
 
 test("清理 DOM 后 SSR 渲染不依赖浏览器全局对象", async () => {
   expect(typeof window).toBe("undefined");
-  const [
-    { Sidebar, SidebarInset, SidebarProvider },
-    { ToastProvider },
-    { ToggleGroup, ToggleGroupItem },
-  ] = await Promise.all([
-    import("./sidebar.tsx"),
-    import("./toast.tsx"),
-    import("./toggle-group.tsx"),
-  ]);
+  const [{ AppShell, Sidebar }, { ToastProvider }, { ToggleGroup, ToggleGroupItem }] =
+    await Promise.all([
+      import("./magpie/components/ui/index"),
+      import("./toast.tsx"),
+      import("./toggle-group.tsx"),
+    ]);
   const markup = renderToStaticMarkup(
     <ToastProvider>
-      <SidebarProvider onOpenChange={() => {}} open>
-        <Sidebar>导航</Sidebar>
-        <SidebarInset>
-          <ToggleGroup defaultValue={"a"}>
-            <ToggleGroupItem value="a">按月</ToggleGroupItem>
-            <ToggleGroupItem value="b">按季</ToggleGroupItem>
-          </ToggleGroup>
-        </SidebarInset>
-      </SidebarProvider>
+      <AppShell sidebar={<Sidebar logo="PA">导航</Sidebar>}>
+        <ToggleGroup defaultValue={"a"}>
+          <ToggleGroupItem value="a">按月</ToggleGroupItem>
+          <ToggleGroupItem value="b">按季</ToggleGroupItem>
+        </ToggleGroup>
+      </AppShell>
     </ToastProvider>,
   );
-  expect(markup).toContain('data-slot="sidebar-wrapper"');
+  expect(markup).toContain("<nav");
   expect(markup).toContain('data-slot="toggle-group"');
 });

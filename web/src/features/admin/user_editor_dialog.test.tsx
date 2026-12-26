@@ -79,6 +79,38 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     return rtl.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
   }
 
+  test("权限包尚在读取时明示加载状态并保留原有授权", async () => {
+    const { baseElement } = renderQuery(
+      <EditAuthorizationSheet
+        currentPrincipal={ADMIN_PRINCIPAL}
+        directory={{
+          data: { organizations: [], departments: [] },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        onClose={() => {}}
+        onRefreshPacks={() => {}}
+        packs={[]}
+        packsLoaded={false}
+        user={{
+          id: "u_target",
+          revision: 1,
+          name: "李华",
+          email: "lihua@example.test",
+          banned: false,
+          role: "user",
+          orgScope: { kind: "all" },
+          packIds: [CORE_PACK.id],
+        }}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(await view.findByRole("progressbar", { name: "正在读取数据权限包" })).toBeTruthy();
+    expect(view.queryByText(/暂无数据权限包/)).toBeNull();
+    expect(view.getByText("已选 1 个权限包，保存时将保留这些选择。")).toBeTruthy();
+  });
+
   test("过期 packs 缓存下仅修改组织范围提交时，原样保留未知 packId 而非静默撤销", async () => {
     const user: AdminUser = {
       id: "u_target",

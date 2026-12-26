@@ -1,5 +1,4 @@
 import type { Definition, ParamDef } from "@pa/kernel/protocol";
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { certificationRecordQueryOptions, usersQueryOptions } from "#/queries";
@@ -12,6 +11,7 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
+  Magpie,
   MetaList,
   SheetSection,
   TimeText,
@@ -58,7 +58,12 @@ export function CertificationRecordDialog({
                   items={[
                     {
                       label: "发布人",
-                      value: members.data?.users.find(({ id }) => id === record.certified_by)?.name,
+                      value: members.isPending ? (
+                        <Magpie.Skeleton className="h-4 w-20" />
+                      ) : (
+                        members.data?.users.find(({ id }) => id === record.certified_by)?.name ||
+                        "未知"
+                      ),
                     },
                     { label: "发布时间", value: <TimeText value={record.certified_at} /> },
                   ]}
@@ -75,7 +80,9 @@ export function CertificationRecordDialog({
                 : "该版本未保存认证记录"}
             </p>
           ) : (
-            <LoadingMark className="py-10" />
+            <div className="grid place-items-center py-10">
+              <Magpie.Spinner size="lg" aria-label="正在读取认证记录" />
+            </div>
           )}
         </DialogPanel>
       </DialogPopup>

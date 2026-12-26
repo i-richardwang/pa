@@ -10,34 +10,33 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
-import { cn } from "#/lib/cn";
 import { Button, MenuItem, RowMenu } from "#/ui/index";
-import { CardSwitcher, LedgerMenu } from "./CardLedger";
+import { LedgerMenu } from "./CardLedger";
 import { PinsLine } from "./PinsLine";
 import type { LedgerItem } from "./studio_model";
 
 /** An action of the title bar: named where there is room, an icon on a phone. */
 function BarAction({
   label,
+  compact = true,
   icon,
   onClick,
-  className,
 }: {
   label: string;
+  compact?: boolean;
   icon: ReactNode;
   onClick: () => void;
-  className?: string;
 }): ReactElement {
   return (
     <Button
       aria-label={label}
-      className={cn("max-md:w-10 max-md:px-0", className)}
+      className={compact ? "@max-2xl/page:w-8 @max-2xl/page:px-0" : undefined}
       onClick={onClick}
       title={label}
       variant="tertiary"
     >
       {icon}
-      <span className="max-md:hidden">{label}</span>
+      <span className={compact ? "@max-2xl/page:hidden" : undefined}>{label}</span>
     </Button>
   );
 }
@@ -64,32 +63,22 @@ export function CardTitle({
   onForward: (() => void) | undefined;
   onOpenRun: (runId: string) => void;
 }): ReactElement {
+  const compact = ledger.length > 1 || Boolean(onBack || onForward || pins);
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5">
       <Button
         aria-label={backLabel}
-        className="-ml-2 text-secondary"
+        className={compact ? "-ml-2 @max-lg/page:w-8 @max-lg/page:px-0" : "-ml-2"}
         onClick={onLeave}
         title={backLabel}
-        variant="tertiary"
+        variant="tertiary-subtle"
       >
         <ArrowLeftIcon aria-hidden="true" />
-        <span className="max-md:hidden">{backLabel}</span>
+        <span className={compact ? "@max-lg/page:hidden" : undefined}>{backLabel}</span>
       </Button>
-      {card ? (
-        <>
-          <span aria-hidden="true" className="shrink-0 px-1 text-trans-15 max-md:hidden">
-            /
-          </span>
-          <h1 className="flex min-w-0 items-center">
-            <CardSwitcher
-              current={card.run_id}
-              items={ledger}
-              onOpen={onOpenRun}
-              title={card.title}
-            />
-          </h1>
-        </>
+      {card ? <h1 className="sr-only">{card.title}</h1> : null}
+      {card && ledger.length > 1 ? (
+        <LedgerMenu current={card} items={ledger} onOpen={onOpenRun} />
       ) : null}
       {onBack || onForward ? (
         <>
@@ -140,41 +129,24 @@ export function StudioActions({
   onDeleteSession: (() => void) | undefined;
 }): ReactElement {
   const hasMenu = onSaveAsBoard !== undefined || onDeleteSession !== undefined;
-  // On a phone the title needs the room more than these do, so more than one of them folds away.
-  const folds = hasMenu || onNewSession !== undefined;
   return (
     <>
       {ledger.length > 0 ? <LedgerMenu items={ledger} onOpen={onOpenRun} /> : null}
       <BarAction
-        className={folds ? "max-md:hidden" : undefined}
+        compact={hasMenu || ledger.length > 0 || !!onNewSession}
         icon={<LibraryIcon aria-hidden="true" />}
         label="指标目录"
         onClick={onCatalog}
       />
       {onNewSession ? (
         <BarAction
-          className={folds ? "max-md:hidden" : undefined}
           icon={<SquarePenIcon aria-hidden="true" />}
           label="新对话"
           onClick={onNewSession}
         />
       ) : null}
-      {folds ? (
-        <RowMenu
-          className={hasMenu ? undefined : "md:hidden"}
-          label={hasMenu ? "对话操作" : "页面操作"}
-          reveal="always"
-        >
-          {onNewSession ? (
-            <MenuItem className="md:hidden" onClick={onNewSession}>
-              <SquarePenIcon aria-hidden="true" />
-              新对话
-            </MenuItem>
-          ) : null}
-          <MenuItem className="md:hidden" onClick={onCatalog}>
-            <LibraryIcon aria-hidden="true" />
-            指标目录
-          </MenuItem>
+      {hasMenu ? (
+        <RowMenu label="对话操作" reveal="always">
           {onSaveAsBoard ? (
             <MenuItem onClick={onSaveAsBoard}>
               <LayoutDashboardIcon aria-hidden="true" />

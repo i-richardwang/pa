@@ -1,0 +1,45 @@
+/*
+ * PageForm, PageFormSkeleton and DialogFormFooter (ui/cromma/form.tsx): a page form's column and
+ * its footer, and why a save failed.
+ */
+
+/*
+ * Its Sections as far apart as a page's are, then its footer. In a page it takes what the page's
+ * column has left, so its footer stands on the page's foot.
+ */
+.cromma-form-page {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/*
+ * The footer, as CrommaCode's dialogs close: a hairline, then 12px over and under its keys, set at
+ * its end 8px apart. In a page the line runs from one side of the pane to the other
+ * (`--cromma-page-bleed`, page.css), the keys still at the column's end.
+ */
+.cromma-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-block-start: auto;
+  margin-inline: calc(-1 * var(--cromma-page-bleed, 0px));
+  padding-block: 12px;
+  padding-inline: var(--cromma-page-bleed, 0px);
+  border-block-start: 1px solid var(--color-hairline);
+}
+
+/*
+ * Why the last save failed, in danger's words as a field's error is, at the start of the keys' line,
+ * or on a line of its own over them where it is too long to stand beside them.
+ */
+.cromma-form-failure {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-danger);
+}

@@ -109,7 +109,11 @@ export function formatSuccessRate({
   count,
   errors,
 }: Pick<AuditCounts, "count" | "errors">): string {
-  return count > 0 ? `${(((count - errors) / count) * 100).toFixed(1)}%` : "—";
+  if (count <= 0) return "—";
+  const rate = (((count - errors) / count) * 100).toFixed(1);
+  if (rate === "100.0" && errors > 0) return ">99.9%";
+  if (rate === "0.0" && errors < count) return "<0.1%";
+  return `${rate}%`;
 }
 
 export function formatDuration(durationMs: number | null): string {
