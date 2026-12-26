@@ -215,7 +215,8 @@
     "artifacts": [
       {
         "title": "各组织在职人数",
-        "unit_id": "active_headcount"
+        "unit_id": "active_headcount",
+        "group_by": ["organization_name"]
       },
       {
         "title": "近 12 个月人员流动",

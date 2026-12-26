@@ -39,6 +39,8 @@ test("seed_demo seeds shared cards, a live dashboard, a frozen report and public
       const artifacts = await runtime.kernel.views.listArtifacts(localAdmin);
       assert.equal(artifacts.length, 6);
       assert.ok(artifacts.every((a) => a.visibility === "shared"));
+      const headcount = artifacts.find((a) => a.title === "各组织在职人数");
+      assert.deepEqual(headcount?.view_spec?.group_by, ["organization_name"]);
 
       assert.ok(artifacts.every((a) => a.view_spec?.metrics.every((m) => m.version === "1")));
       assert.ok(artifacts.some((a) => a.view_spec?.id === "org_health_snapshot"));
@@ -315,6 +317,20 @@ test("seedDemo and seedPresetAccessPacks validate whole seed.json before writing
             s.dashboard.artifacts[0]!.unit_id = "missing_unit";
           },
           /认证指标「missing_unit」/,
+        ],
+        [
+          "an official view keeps its own grouping",
+          (s) => {
+            Object.assign(s.report.artifacts[0]!, { group_by: [] });
+          },
+          /分组由视图声明/,
+        ],
+        [
+          "a seeded metric rejects duplicate group keys",
+          (s) => {
+            Object.assign(s.dashboard.artifacts[0]!, { group_by: ["dept", "dept"] });
+          },
+          /分组维度不能重复/,
         ],
       ];
 

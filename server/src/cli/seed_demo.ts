@@ -51,7 +51,9 @@ async function seedArtifact(
   const run = await kernel.queries.runAlgebraicQuery(
     owner,
     {
-      ...("unit_id" in seed ? { metrics: [seed.unit_id] } : { from: seed.view_id }),
+      ...("unit_id" in seed
+        ? { metrics: [seed.unit_id], group_by: seed.group_by }
+        : { from: seed.view_id }),
       clock: "latest",
     },
     "unit_id" in seed ? { title: seed.title } : undefined,
