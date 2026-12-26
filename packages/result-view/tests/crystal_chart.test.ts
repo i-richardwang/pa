@@ -22,7 +22,6 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
     clock: { kind: "point", at: "2026-11" },
     publication_version: "v1",
     effective_watermarks: { employee_snapshot: "2026-11" },
-    columns: [],
     rows: [],
     meta: {
       vintage: "v1",
@@ -38,8 +37,10 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
       view_filters: [],
       gates: [],
     },
-    can_drilldown: true,
     ...patch,
+    columns: (patch.columns ?? []).map((c) =>
+      c.role === "measure" ? { ...c, drilldown: { kind: "records", dimensions: [] } } : c,
+    ),
   };
 }
 
@@ -117,10 +118,11 @@ test("categorical rank and grouped bars honor ascending and secondary sorts with
     })),
   })!.chart;
   assert.deepEqual(labelsOf(grouped), ["C", "A", "B"]);
+  assert.deepEqual(grouped.records?.points[1], [null, null, null]);
   assert.deepEqual(grouped.series[0]?.values, [2, 1, 3]);
   assert.deepEqual(grouped.series[1]?.values, [0.5, 0.4, 0.3]);
   assert.deepEqual(
-    grouped.records?.points[1]?.map((p) => p?.row),
+    grouped.records?.locate?.[1]?.map((p) => p?.row),
     [0, 1, 2],
   );
 });

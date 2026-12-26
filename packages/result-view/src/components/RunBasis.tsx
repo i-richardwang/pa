@@ -1,4 +1,5 @@
 import {
+  hasDrilldown,
   clockSummary,
   type CrystalBoxPayload,
   type GovernanceGate,
@@ -89,6 +90,7 @@ export function RunBasis({
           ))}
         </Entry>
       </Facts>
+      {!hasDrilldown(payload) && <p className="text-secondary">当前结果未提供构成记录。</p>}
       {copyText && (
         <div className="-ml-1.5">
           <CopyButton name="排查标识" text={() => traceOf(payload)} copyText={copyText} />

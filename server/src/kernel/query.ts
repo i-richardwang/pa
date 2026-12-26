@@ -39,13 +39,7 @@ import {
 } from "./inputs.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { RequestContext } from "./request_context.ts";
-import { newViewId, prepareView } from "./views.ts";
-
-/** A fixed clock is a concrete point or series; `latest` freezes to the points it resolved to. */
-export function frozenClock(spec: ClockSpec, points: string[]): ClockSpec {
-  if (spec.kind !== "latest") return spec;
-  return points.length === 1 ? { kind: "point", at: points[0]! } : { kind: "series", points };
-}
+import { frozenClock, newViewId, prepareView } from "./views.ts";
 
 type Query = z.infer<typeof queryInput>;
 

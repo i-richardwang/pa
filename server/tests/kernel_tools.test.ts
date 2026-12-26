@@ -716,7 +716,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     // Calling inspect_records on /mcp is rejected because the tool is physically absent.
     const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
       name: "inspect_records",
-      arguments: { run_id: point.run_id, cell_coordinates: { org_name: "Org A" } },
+      arguments: { run_id: point.run_id, measure: "headcount", row: 0 },
     });
     assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
 

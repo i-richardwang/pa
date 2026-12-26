@@ -97,7 +97,8 @@ export function ReadoutCard({
     seenNames.set(baseKey, count + 1);
     const point = row.point;
     const open = pinned && point && onRowClick ? () => onRowClick(point) : undefined;
-    const locate = pinned && point && onLocatePoint ? () => onLocatePoint(point) : undefined;
+    const address = row.locate ?? point;
+    const locate = pinned && address && onLocatePoint ? () => onLocatePoint(address) : undefined;
     return {
       key: count === 0 ? baseKey : `${baseKey}#${count}`,
       row: {
@@ -114,11 +115,11 @@ export function ReadoutCard({
   const hasDrill = !sole && rows.some(({ open }) => open);
   const hasLocate = !sole && rows.some(({ locate }) => locate);
   const showHint = hasDrill || hasLocate;
-  const rowLayout =
-    hasDrill || (!hasDrill && hasLocate)
-      ? "grid grid-cols-[minmax(0,1fr)_0.75rem] items-center gap-x-1"
-      : "block";
-  const hasAnyPoint = model.rows.some((row) => row.point);
+  const rowLayout = showHint
+    ? "grid grid-cols-[minmax(0,1fr)_0.75rem] items-center gap-x-1"
+    : "block";
+  const canOpen = onRowClick && model.rows.some((row) => row.point);
+  const canLocate = onLocatePoint && model.rows.some((row) => row.point || row.locate);
   return (
     <div
       className={`pa-popup-surface pa-popup-surface-card relative flex max-h-full flex-col overflow-y-auto overflow-x-hidden ${COLUMN_TIERS[columns - 1]}`}
@@ -157,7 +158,7 @@ export function ReadoutCard({
               onMouseEnter: () => onRowHover?.(row.series ?? null),
               onMouseLeave: () => onRowHover?.(null),
             };
-            const primary = open ?? (!hasDrill ? locate : undefined);
+            const primary = open ?? locate;
             if (primary && !sole) {
               const rowBtn = (
                 <button
@@ -167,6 +168,7 @@ export function ReadoutCard({
                   onClick={primary}
                   type="button"
                   {...hoverProps}
+                  title={open ? READOUT_RECORDS_ACTION : READOUT_LOCATE_ACTION}
                 >
                   {body}
                   <ChevronRightIcon
@@ -206,9 +208,9 @@ export function ReadoutCard({
             );
           })}
         </div>
-        {!pinned && (onRowClick || onLocatePoint) && hasAnyPoint && (
+        {!pinned && (canOpen || canLocate) && (
           <p className="px-3.5 py-2 text-2xs text-secondary">
-            {onRowClick ? "点击固定读数后可查看明细" : "点击固定读数后可在表中定位"}
+            {canOpen ? "点击固定读数后可查看明细" : "点击固定读数后可在表中定位"}
           </p>
         )}
         {showHint && (
@@ -220,7 +222,9 @@ export function ReadoutCard({
             {hasDrill ? (
               <>
                 <ListIcon aria-hidden="true" className="size-3 shrink-0 text-tertiary" />
-                点击系列查看构成记录
+                {rows.some((r) => !r.open && r.locate)
+                  ? "点击系列查看构成记录或在表中定位"
+                  : "点击系列查看构成记录"}
               </>
             ) : (
               <>

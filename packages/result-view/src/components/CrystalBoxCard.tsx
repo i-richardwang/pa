@@ -1,4 +1,5 @@
 import {
+  hasDrilldown,
   type AttributionPayload,
   type BaselineComparison,
   comparisonGaps,
@@ -317,7 +318,7 @@ export function CrystalBoxCard({
         <CardFooter
           payload={payload}
           copyText={host.copyText}
-          recordsElsewhere={payload.can_drilldown && !host.drilldown && readable}
+          recordsElsewhere={hasDrilldown(payload) && !host.drilldown && readable}
           receipt={table.notice || host.feedback?.notice}
         />
       )}

@@ -188,11 +188,8 @@ export class PublicationManager {
       access,
       analysisFor: (view: Parameters<EffectiveAccess["analysisViewer"]>[0]) =>
         access.analysisViewer(view),
-      drilldownFor: (view: Parameters<EffectiveAccess["drilldownViewer"]>[0]) =>
-        access.drilldownViewer(view),
       projectCatalog: () => access.projectCatalog(),
-      canDrilldownGraph: (checked: Parameters<EffectiveAccess["canDrilldownGraph"]>[0]) =>
-        access.canDrilldownGraph(checked),
+      canDrilldownLineage: access.canDrilldownLineage,
     };
   }
 

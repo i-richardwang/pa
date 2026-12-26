@@ -16,7 +16,7 @@ import { comparisonLookup, comparisonNames } from "../compiler/comparison.ts";
 import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
-import { ValueCell, drillCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
+import { ValueCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 
 /** A figure held back says so in words: at the size of a figure a dash would read as one. */
@@ -144,7 +144,11 @@ export function KpiStage({
               <ValueCell
                 column={column}
                 cell={cell}
-                onDrill={onDrill ? () => onDrill(drillCell(row, payload)) : undefined}
+                onDrill={
+                  onDrill && column.drilldown
+                    ? () => onDrill({ measure: column.key, row: rowIndex })
+                    : undefined
+                }
               />
             )}
             {unit && (

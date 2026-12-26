@@ -291,7 +291,6 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
     ...projectRunFacts(executed.result, censorScopes(executed.result.checked)),
     effective_watermarks: meta.effective_watermarks,
     publication_version: meta.vintage,
-    can_drilldown: false,
   };
   const compare = (a: CrystalBoxPayload, b: CrystalBoxPayload) =>
     alignComparison(a, b, {

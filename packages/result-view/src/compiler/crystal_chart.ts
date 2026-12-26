@@ -1,5 +1,6 @@
 import {
   analyzeResult,
+  columnDrilldown,
   compositeCategoryKey,
   createDeltaIndex,
   type CrystalBoxPayload,
@@ -289,7 +290,15 @@ function plotChart(
     ...(latestIndex >= 0 && {
       latest: { index: latestIndex, label: categories[latestIndex]!.label },
     }),
-    records: { points: [...points, ...references.map(() => categories.map(() => null))] },
+    records: {
+      locate: [...points, ...references.map(() => categories.map(() => null))],
+      points: [
+        ...points.map((track, i) =>
+          columnDrilldown(payload, drafts[i]!.column.key) ? track : track.map(() => null),
+        ),
+        ...references.map(() => categories.map(() => null)),
+      ],
+    },
     ...(censored.length > 0 && { censored }),
   };
 }
@@ -486,13 +495,15 @@ export function compileResolvedChart(
       ...(overall && { total: overall }),
       records: {
         points: [isDelta ? categories.map(() => null) : base.records!.points[0]!],
-        ...(isDelta && {
-          locate: [
-            visible.map((r, idx) =>
-              lead.deltas?.[idx]?.diff == null ? null : { row: r, column: active.key },
-            ),
-          ],
-        }),
+        ...(!isDelta
+          ? { locate: [base.records!.locate![0]!] }
+          : {
+              locate: [
+                visible.map((r, idx) =>
+                  lead.deltas?.[idx]?.diff == null ? null : { row: r, column: active.key },
+                ),
+              ],
+            }),
       },
     },
     categoryColumn,

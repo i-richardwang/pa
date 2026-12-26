@@ -153,8 +153,8 @@ test("a run served again is its own card, down to the names made up for its view
     for (const card of cards) assert.deepEqual(await stored(card), card);
     await publish(VINTAGE_2);
     for (const card of cards) {
-      const { drilldown_dimensions: _, ...expected } = card;
-      assert.deepEqual(await stored(card), { ...expected, can_drilldown: false });
+      const columns = card.columns.map(({ drilldown: _d, ...col }) => col);
+      assert.deepEqual(await stored(card), { ...card, columns });
     }
   }));
 

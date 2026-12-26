@@ -1,3 +1,4 @@
+import { hasDrilldown } from "@pa/kernel/protocol";
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -33,6 +34,7 @@ import type { KernelService } from "../src/kernel/service.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
 
 import {
+  demoTest,
   DEMO_DATA_DIR,
   DEMO_KERNEL_DIR,
   DEMO_PACK_IDS,
@@ -447,7 +449,7 @@ test(
       );
       assert.equal(hc.trust_badge, "certified");
       assert.equal(hc.primary_measure, "active_headcount");
-      assert.equal(hc.can_drilldown, true);
+      assert.equal(hasDrilldown(hc), true);
       const hcRows = plain(hc.rows).toSorted((a, b) =>
         String(a.organization_name).localeCompare(String(b.organization_name)),
       );
@@ -638,7 +640,7 @@ test(
         }),
       );
       assert.equal(q12.trust_badge, "certified");
-      assert.equal(q12.can_drilldown, false);
+      assert.equal(hasDrilldown(q12), false);
       const ptQ12 = plain(q12.rows).find((r) => r.organization_name === "产品与技术事业部");
       assert.equal(ptQ12?.respondents, 808);
       assert.ok(Math.abs(Number(ptQ12?.q01_favorability) - 0.831683) < 0.0001);
@@ -705,10 +707,11 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(piiRun.can_drilldown, true);
+      assert.equal(hasDrilldown(piiRun), true);
       const drillPage = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
         run_id: piiRun.run_id,
-        cell_coordinates: { organization_name: "产品与技术事业部" },
+        measure: "active_headcount",
+        row: piiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
         limit: 5,
       });
       assert.equal(drillPage.total_matched, 1078);
@@ -736,7 +739,8 @@ test(
         for (let offset = 0; offset < drillPage.total_matched; offset += 100) {
           const page = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
             run_id: piiRun.run_id,
-            cell_coordinates: { organization_name: "产品与技术事业部" },
+            measure: "active_headcount",
+            row: piiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
             sort_by: "job_level_band",
             sort_dir,
             offset,
@@ -760,7 +764,8 @@ test(
         );
         return service.drilldown.inspectRecords(ADMIN, {
           run_id: run.run_id,
-          cell_coordinates: { organization_name },
+          measure: run.columns.find((c) => c.drilldown)!.key,
+          row: run.rows.findIndex((r) => r.organization_name?.value === organization_name),
         });
       };
       const leavers = await recordsOf("monthly_leavers", "客户解决方案事业部");
@@ -775,6 +780,10 @@ test(
       // The attrition cohort lists each new hire once, however often they later left.
       const newHires = await recordsOf("new_hire_90d_attrition", "客户解决方案事业部");
       assert.equal(newHires.total_matched, 226);
+      assert.equal(newHires.kind, "denominator");
+      const retained = await recordsOf("hire_cohort_retention", "客户解决方案事业部");
+      assert.equal(retained.kind, "denominator");
+      assert.ok(retained.total_records > 0);
 
       const noPiiRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
@@ -782,11 +791,12 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(noPiiRun.can_drilldown, false);
+      assert.equal(hasDrilldown(noPiiRun), false);
       await assert.rejects(
         service.drilldown.inspectRecords(ANALYST_PRODUCT_TECH, {
           run_id: noPiiRun.run_id,
-          cell_coordinates: { organization_name: "产品与技术事业部" },
+          measure: "active_headcount",
+          row: noPiiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
         }),
         (err: unknown) =>
           err instanceof KernelRequestError &&
@@ -1287,7 +1297,7 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(health.can_drilldown, false);
+      assert.equal(hasDrilldown(health), false);
       const [ptHealth, ...others] = plain(health.rows);
       assert.equal(others.length, 0);
       assert.equal(ptHealth?.organization_name, "产品与技术事业部");
@@ -1333,7 +1343,7 @@ test(
           "2026-11",
         ),
       );
-      assert.equal(participation.can_drilldown, false);
+      assert.equal(hasDrilldown(participation), false);
       const slices = plain(participation.rows);
       assert.equal(slices.length, 20);
       const hrExpert = slices.find(
@@ -2655,19 +2665,88 @@ test("超过百行的对比按完整差值取前五，重开和实名下钻只�
     assert.equal(plain.comparison, undefined);
     assert.equal(plain.view_spec.limit, undefined);
     assert.equal(plain.view_spec.sort, undefined);
-    assert.equal(rank.can_drilldown, true);
-    const coords = (row: KernelRow) =>
-      Object.fromEntries(group_by.map((key) => [key, row[key]!.value]));
-    const hidden = full.rows.find(
-      (row) => !rank.rows.some((r) => JSON.stringify(coords(r)) === JSON.stringify(coords(row))),
-    )!;
-    const drill = (row: KernelRow) =>
+    assert.equal(hasDrilldown(rank), true);
+    const drill = (row: number) =>
       service.drilldown.inspectRecords(ADMIN, {
         run_id: rank.run_id,
-        cell_coordinates: coords(row),
+        measure: "active_headcount",
+        row,
         limit: 1,
       });
-    assert.ok((await drill(rank.rows[0]!)).rows.length);
-    await assert.rejects(drill(hidden), /不在本次分析结果中/);
+    const top = await drill(0);
+    assert.ok(top.rows.length);
+    assert.equal(top.total_records, rank.rows[0]!.active_headcount!.value);
+    assert.deepEqual(
+      Object.fromEntries(top.coordinates.map((c) => [c.key, c.value])),
+      Object.fromEntries(group_by.map((key) => [key, rank.rows[0]![key]!.value])),
+    );
+    await assert.rejects(drill(rank.rows.length), /不在本次分析结果中/);
   }),
+);
+
+demoTest(
+  "official views expose only reconstructable columns and audit only their source",
+  async ({ service, db }) => {
+    for (const id of [
+      "monthly_workforce_flow",
+      "workforce_structure_by_level",
+      "ytd_turnover_overview",
+      "headcount_plan_overview",
+      "org_health_snapshot",
+      "q12_engagement_overview",
+    ]) {
+      const card = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, { from: id, clock: "2026-11" }),
+      );
+      assert.equal(hasDrilldown(card), id !== "q12_engagement_overview", id);
+      if (id === "monthly_workforce_flow") {
+        const row = card.rows.findIndex((r) => r.organization_name?.value === "客户解决方案事业部");
+        for (const [measure, n] of [
+          ["leaver_count", 14],
+          ["voluntary_leaver_count", 9],
+        ] as const) {
+          const page = await service.drilldown.inspectRecords(ADMIN, {
+            run_id: card.run_id,
+            row,
+            measure,
+          });
+          assert.equal(page.total_records, n);
+          assert.equal(page.total_matched, n);
+        }
+        assert.equal(card.columns.find((c) => c.key === "net_change")?.drilldown, undefined);
+      }
+      if (id === "org_health_snapshot") {
+        assert.equal(card.columns.find((c) => c.key === "respondents")?.drilldown, undefined);
+        const page = await service.drilldown.inspectRecords(ADMIN, {
+          run_id: card.run_id,
+          row: 0,
+          measure: "active_headcount",
+        });
+        assert.equal(page.total_records, card.rows[0]!.active_headcount!.value);
+        const audit = db
+          .prepare(
+            "SELECT accessed_sources_json FROM kernel_audit_log WHERE action='inspect_records' ORDER BY id DESC LIMIT 1",
+          )
+          .get() as { accessed_sources_json: string };
+        assert.deepEqual(JSON.parse(audit.accessed_sources_json), ["employee_snapshot"]);
+      }
+    }
+    const hc = ok(
+      await service.queries.runAlgebraicQuery(ADMIN, {
+        metrics: ["active_headcount"],
+        clock: "2026-11",
+      }),
+    );
+    assert.ok(hc.columns.find((c) => c.key === "active_headcount")?.drilldown?.overall);
+    const page = await service.drilldown.inspectRecords(ADMIN, {
+      run_id: hc.run_id,
+      row: "overall",
+      measure: "active_headcount",
+      search: "不存在的员工",
+    });
+    assert.equal(page.total_records, hc.overall_row!.active_headcount!.value);
+    assert.equal(page.total_matched, 0);
+    assert.deepEqual(page.coordinates, []);
+    assert.equal(page.unique_entity, true);
+  },
 );

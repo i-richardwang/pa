@@ -1,15 +1,15 @@
 import {
-  type CrystalBoxPayload,
   formatMeasureValue,
   HIDDEN_LABEL,
   type KernelCell,
   type OutputColumn,
-  type Scalar,
 } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
-import type { CrystalDrillCell } from "../card_host.ts";
 
 export const SUPPRESSED_TITLE = "样本量低于隐私保护阈值，已隐藏";
+export const DRILL_VALUE_CLASS =
+  "cursor-pointer rounded-xs underline decoration-dotted underline-offset-[0.18em] decoration-trans-25 hover:text-interactive-strong hover:decoration-solid hover:decoration-interactive-base focus-visible:text-interactive-strong focus-visible:decoration-solid focus-visible:decoration-interactive-base pa-focus";
+
 export function ValueCell({
   cell,
   column,
@@ -41,29 +41,12 @@ export function ValueCell({
     <button
       type="button"
       onClick={onDrill}
-      title="查看构成记录"
-      className="cursor-pointer rounded-xs hover:text-interactive-strong pa-focus"
+      title={`查看「${column.title}」构成记录`}
+      aria-label={`${text}，查看「${column.title}」构成记录`}
+      data-drilldown-cell="true"
+      className={`-m-1 p-1 ${DRILL_VALUE_CLASS}`}
     >
       {text}
     </button>
   );
-}
-
-/** Cell coordinates keyed by the kernel's drilldown dimensions, not every dimension column. */
-export function drillCell(
-  row: Record<string, KernelCell>,
-  payload: CrystalBoxPayload,
-): CrystalDrillCell {
-  const columns: OutputColumn[] = payload.columns;
-  const dims = new Set(
-    payload.drilldown_dimensions ?? columns.filter((c) => c.role === "dimension").map((c) => c.key),
-  );
-  const coordinates: Record<string, Scalar> = {};
-  let clockLabel: string | undefined;
-  for (const c of columns) {
-    const value = row[c.key]?.value ?? null;
-    if (dims.has(c.key)) coordinates[c.key] = value;
-    else if (c.role === "clock" && typeof value === "string") clockLabel = value;
-  }
-  return clockLabel === undefined ? { coordinates } : { coordinates, clockLabel };
 }

@@ -1,5 +1,5 @@
 import type { Catalog, Publication, SourceSpec } from "./catalog.ts";
-import type { GraphNode, AnalysisUnit, UnitResolver } from "./ir.ts";
+import type { MeasureSpec, Expr, GraphNode, AnalysisUnit, UnitResolver } from "./ir.ts";
 import type { OrderSpec, ParamDef } from "../protocol/schema_primitives.ts";
 import type { CalledUnit, CallOrigin } from "./linker.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
@@ -131,6 +131,18 @@ export interface CheckedGraph extends TypedGraph {
   suppression: SuppressionContract;
 }
 
+export interface CheckedDrillPlan
+  extends Pick<CheckedGraph, "nodes" | "params" | "param_defs" | "clock" | "accessed_sources"> {
+  agg: CheckedNode;
+  pre: CheckedNode;
+  measure_key: string;
+  measure: MeasureSpec;
+  row_filter?: Expr;
+  readable_columns: string[];
+  unique_entity: boolean;
+}
+
+export type DrillPlanResult = Checked<CheckedDrillPlan>;
 type Checked<Graph> = { ok: true; checked: Graph } | { ok: false; diagnostics: KernelDiagnostic[] };
 export type CheckResult = Checked<CheckedGraph>;
 export type DefinitionResult = Checked<DefinedGraph>;

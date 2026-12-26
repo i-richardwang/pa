@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { compileGraph } from "../src/engine/compiler.ts";
+import { compileDrilldown, compileGraph } from "../src/engine/compiler.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { defineCatalog, type SourceSpec } from "../src/engine/catalog.ts";
 import { executeUnit } from "../src/engine/executor.ts";
-import { typeCheck } from "../src/engine/type_checker.ts";
+import { checkDrillPlan, typeCheck } from "../src/engine/type_checker.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import type { AnalysisUnit, GraphNode, JoinNode } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
@@ -137,7 +137,11 @@ test("full join matches NULL groups, preserves both sides independently and broa
     );
     assert.deepEqual(out.row_suppression_flags, []);
     assert.equal(out.suppression_flags.length, 2);
-    assert.equal(out.drill_source, undefined);
+    assert.equal(out.columns.org!.drill_source, undefined);
+    for (const name of ["a", "b"])
+      assert.deepEqual(out.columns[name]?.drill_source?.group_bindings, [
+        { group_key: "org", output_key: "org" },
+      ]);
     const clocks: (string | undefined)[] =
       left === fixed && right === fixed ? [undefined] : ["2026-10", "2026-11"];
     assert.equal(rows.length, clocks.length * 4);
@@ -237,6 +241,7 @@ test("CSE distinguishes equal SQL with different bound literals and reuses a sal
   );
   const r = await executeUnit({ ...ctx, ...fx, unit: u });
   if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+  assert.equal(r.result.checked.output.type.columns.size?.drill_source, undefined);
   const plan = compileGraph(r.result.checked, "Org A");
   assert.equal(plan.main.params.filter((p) => p === "Org A").length, 2);
   assert.ok(plan.main.params.includes("$1") && plan.main.params.includes("\0P0\0"));
@@ -390,5 +395,128 @@ test("compatible survey_summarize metrics fuse into one scan and preserve per-me
     assert.deepEqual(row.total_n, r1.total_n);
     assert.deepEqual(row.top_n, r2.top_n);
     assert.deepEqual(row.perfect_n, r2.perfect_n);
+  }
+});
+
+test("a right-side NULL group drills only its own scan and clock", async () => {
+  const u = graph(at, at, { right_prefix: "r_" });
+  const lineage = check(u).output.type.columns.r_b!.drill_source!;
+  assert.deepEqual(lineage.group_bindings, [{ group_key: "org", output_key: "org" }]);
+  const result = checkDrillPlan(
+    {
+      ...ctx,
+      unit: u,
+      viewer: {
+        mode: "drilldown",
+        viewer_id: "reader",
+        org_clauses: [],
+        sources: { data_b: { columns: ["period", "org", "amount", "person"], pii_columns: [] } },
+      },
+    },
+    lineage.agg_node_id,
+    lineage.measure_key,
+  );
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(Object.keys(result.checked.accessed_sources), ["data_b"]);
+  const stmt = compileDrilldown(
+    result.checked,
+    { coordinates: { org: null }, clock_label: "2026-11" },
+    "test",
+  );
+  const db = await fx.instance.connect();
+  try {
+    const records = await db.runAndReadAll(
+      `${stmt.sql}SELECT org, suppressed FROM cell_rows CROSS JOIN cell_gate`,
+      stmt.params,
+    );
+    assert.deepEqual(records.getRowObjectsJson(), Array(3).fill({ org: null, suppressed: false }));
+  } finally {
+    db.closeSync();
+  }
+});
+
+test("coalesced keys require exact physical equivalence and cross-grain coordinates stay independent", () => {
+  const u = graph(at, at, { on: [{ left: "amount", right: "amount" }] });
+  for (const node of u.nodes) if (node.op === "aggregate") node.group_by = ["amount"];
+  const cols = check(u).output.type.columns;
+  assert.equal(cols.a?.drill_source, undefined);
+  assert.equal(cols.b?.drill_source, undefined);
+  const v = graph(at, at, { on: [], right_prefix: "r_" });
+  for (const node of v.nodes) if (node.op === "aggregate" && node.id === "b") node.group_by = [];
+  const output = check(v).output.type.columns;
+  assert.deepEqual(output.a?.drill_source?.group_bindings, [
+    { group_key: "org", output_key: "org" },
+  ]);
+  assert.deepEqual(output.r_b?.drill_source?.group_bindings, []);
+});
+
+test("nullable value inputs and paired correlation use only participating records", async () => {
+  const db = await fx.instance.connect();
+  try {
+    await db.run(
+      "CREATE TABLE pairs AS SELECT *, CASE WHEN person='0' THEN NULL ELSE amount END AS x, CASE WHEN person='1' THEN NULL ELSE amount END AS y FROM data_a",
+    );
+    const src = source("pairs", 0);
+    const catalog = defineCatalog({
+      sources: {
+        pairs: {
+          ...src,
+          columns: {
+            ...src.columns,
+            x: { title: "甲", scalar: "number" },
+            y: { title: "乙", scalar: "number" },
+          },
+        },
+      },
+    });
+    const u = unit(
+      "paired",
+      [
+        { id: "s", op: "scan", source: "pairs", time: at },
+        {
+          id: "a",
+          op: "aggregate",
+          input: "s",
+          group_by: [],
+          measures: {
+            all_rows: { op: "count" },
+            count_x: { op: "count", column: "x" },
+            mean: { op: "avg", column: "y" },
+            paired: { op: "corr", column: "x", column_b: "y" },
+            filtered: { op: "corr", column: "x", column_b: "y", where: eq(col("org"), lit("B")) },
+          },
+        },
+      ],
+      "a",
+    );
+    for (const [key, count] of [
+      ["all_rows", 5],
+      ["count_x", 4],
+      ["mean", 4],
+      ["paired", 3],
+      ["filtered", 1],
+    ] as const) {
+      const result = checkDrillPlan(
+        {
+          ...ctx,
+          catalog,
+          unit: u,
+          manifest: { ...ctx.manifest, watermarks: { pairs: "2026-11" } },
+          viewer: { ...VIEWERS.all, mode: "drilldown" },
+        },
+        "a",
+        key,
+      );
+      assert.ok(result.ok, JSON.stringify(result));
+      const stmt = compileDrilldown(
+        result.checked,
+        { coordinates: {}, clock_label: "2026-11" },
+        "test",
+      );
+      const rows = await db.runAndReadAll(`${stmt.sql} SELECT person FROM cell_rows`, stmt.params);
+      assert.equal(rows.getRowObjectsJson().length, count, key);
+    }
+  } finally {
+    db.closeSync();
   }
 });

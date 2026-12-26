@@ -233,7 +233,7 @@ test("a lone metric keeps every measure, drill lineage, derived diff and trust p
   assert.equal(single.unit.id, single.view_spec.id);
   const direct = await run(single.unit, single);
   const out = direct.checked.output.type;
-  assert.ok(out.layer === "cohort" && out.drill_source);
+  assert.ok(out.layer === "cohort" && out.columns.people?.drill_source);
   assert.equal(direct.rows.length, 1);
   assert.deepEqual(
     direct.columns.map((c) => c.key),
@@ -1586,8 +1586,10 @@ test("single-metric Top N preserves certification, drill lineage and the metric'
   });
   const result = await run(view.unit, view);
   const output = result.checked.output.type;
-  assert.ok(output.layer === "cohort" && output.drill_source);
-  assert.deepEqual(output.drill_source.output_to_group, { org_name: "org_name" });
+  assert.ok(output.layer === "cohort" && output.columns.people?.drill_source);
+  assert.deepEqual(output.columns.people.drill_source.group_bindings, [
+    { group_key: "org_name", output_key: "org_name" },
+  ]);
   assert.equal(result.rows.length, 1);
   assert.equal(
     result.rows[0]!.people!.value,

@@ -163,12 +163,13 @@ test("record and candidate probes are audited by coordinates and column, never b
     const SEARCH = "Person 0";
     await service.drilldown.inspectRecords(driller, {
       run_id,
-      cell_coordinates,
+      measure: "headcount",
+      row: 0,
       search: SEARCH,
       offset: 1,
       limit: 2,
     });
-    await service.drilldown.inspectRecords(driller, { run_id, cell_coordinates });
+    await service.drilldown.inspectRecords(driller, { run_id, measure: "headcount", row: 0 });
     await service.queries.listDimensionValues(admin, {
       source_ids: ["staff"],
       column: "org_name",
@@ -193,6 +194,8 @@ test("record and candidate probes are audited by coordinates and column, never b
     const { view: drilled, ...page } = searched;
     assert.deepEqual(page, {
       kind: "records",
+      measure: "headcount",
+      scope: "cell",
       cell_coordinates,
       offset: 1,
       limit: 2,
@@ -258,17 +261,38 @@ test("a refused request is audited with what it asked for", () =>
     await assert.rejects(
       service.drilldown.inspectRecords(analystA, {
         run_id: own.payload.run_id,
-        cell_coordinates,
+        measure: "headcount",
+        row: 0,
         search: "Person 0",
       }),
     );
     const refusedDrill = entry(await errors(), "inspect_records");
     assert.equal(refusedDrill.run_id, own.payload.run_id);
+    assert.equal(refusedDrill.error_code, "PII_UNAUTHORIZED");
     assert.ok(refusedDrill.request?.kind === "records");
+    assert.equal(refusedDrill.request.measure, "headcount");
+    assert.equal(refusedDrill.request.scope, "cell");
     assert.deepEqual(refusedDrill.request.cell_coordinates, cell_coordinates);
     assert.equal(refusedDrill.request.searched, true);
     assert.deepEqual(viewOf(refusedDrill.request).clock_points, ["2026-10"]);
     assert.match(viewOf(refusedDrill.request).logic_digest!, DIGEST);
+
+    // Refused overall-row drill without any drilldown grant: returns PII_UNAUTHORIZED and audits scope.
+    await assert.rejects(
+      service.drilldown.inspectRecords(analystA, {
+        run_id: own.payload.run_id,
+        measure: "headcount",
+        row: "overall",
+      }),
+      { code: "PII_UNAUTHORIZED" },
+    );
+    const refusedOverall = entry(await errors(), "inspect_records");
+    assert.equal(refusedOverall.error_code, "PII_UNAUTHORIZED");
+    assert.ok(refusedOverall.request?.kind === "records");
+    assert.equal(refusedOverall.request.measure, "headcount");
+    assert.equal(refusedOverall.request.scope, "overall");
+    assert.deepEqual(refusedOverall.request.cell_coordinates, {});
+    assert.equal(refusedOverall.request.searched, false);
 
     // Refused for naming a scope outside the caller's directory: still audited as asked.
     const outside = await service.queries.rerunCard(analystA, {

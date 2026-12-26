@@ -386,10 +386,29 @@ async function verifyOfficialOverviews(page) {
     await page.goto(`/studio?view=${id}`);
     await card.locator('[data-stage="table"] thead').waitFor();
     assert.equal(await card.locator("thead th").count(), count, id);
+    assert.equal(
+      (await card.locator("tbody [data-drilldown-cell]").count()) > 0,
+      id !== "q12_engagement_overview",
+      id,
+    );
     assert.equal(await button(card, "口径说明").count(), 0);
   }
 
   await card.getByText(/离职总数包含其他离职/).waitFor();
+  const sheet = page.getByRole("dialog", { name: "构成记录" });
+  const customer = card.locator("tbody tr").filter({ hasText: "客户解决方案事业部" });
+  for (const [name, count] of [
+    ["当月离职人数", 14],
+    ["当月主动离职人数", 9],
+  ]) {
+    const cell = customer.locator(`[data-drilldown-cell][title="查看「${name}」构成记录"]`);
+    assert.equal(await cell.evaluate((el) => getComputedStyle(el).textDecorationStyle), "dotted");
+    await cell.click();
+    await sheet.getByText(`共 ${count} 条`, { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
+  }
+  assert.equal(await customer.locator('[data-drilldown-cell][title*="净增"]').count(), 0);
   const net = columnButton(card, "当月净增人数");
   const order = () => card.locator("tbody td:first-child").allTextContents();
   const before = await order();
@@ -489,7 +508,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   assert.match((await download).suggestedFilename(), /\.csv$/);
 
   // Reading the definition leaves the drill targets in place.
-  const drillable = card.locator('button[title="查看构成记录"]');
+  const drillable = card.locator('button[data-drilldown-cell="true"]');
   await drillable.first().waitFor();
   assert.ok(
     (await drillable.count()) > 0,
@@ -516,6 +535,13 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
 
+  const overall = card.locator("tfoot [data-drilldown-cell]").first();
+  const total = await overall.textContent();
+  await overall.click();
+  await sheet.getByText(/整体/).first().waitFor();
+  await sheet.getByText(`共 ${total} 条`, { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
   await cardAction(page, readyCard(stage), "存为视图");
   const dialog = page.getByRole("dialog", { name: "存为视图" });
   await dialog.getByLabel("名称", { exact: true }).fill(savedTitle);
@@ -1899,7 +1925,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
     "Restricted user must only see their authorized organization",
   );
   assert.equal(
-    await scopedCard.locator('button[title="查看构成记录"]').count(),
+    await scopedCard.locator('button[data-drilldown-cell="true"]').count(),
     0,
     "Without source drilldown grant, cells must not expose drilldown entry",
   );
@@ -1910,7 +1936,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const deptCard = readyCard(scopedStage);
   await deptCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await ensureTable(deptCard);
-  assert.equal(await deptCard.locator('button[title="查看构成记录"]').count(), 0);
+  assert.equal(await deptCard.locator('button[data-drilldown-cell="true"]').count(), 0);
   const pureAggregateRunUrl = scopedUser.url();
 
   // 4. Enable controlled drilldown + employee_name on the pack -> user can now drill down with PII column.
@@ -1930,7 +1956,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const drillReadyCard = readyCard(scopedStage);
   await drillReadyCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await ensureTable(drillReadyCard);
-  const drillBtn = drillReadyCard.locator('button[title="查看构成记录"]').first();
+  const drillBtn = drillReadyCard.locator('button[data-drilldown-cell="true"]').first();
   await drillBtn.waitFor();
   await drillBtn.click();
   const drillSheet = scopedUser.getByRole("dialog", { name: "构成记录" });
@@ -1955,7 +1981,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await reopenedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await ensureTable(reopenedCard);
   assert.equal(
-    await reopenedCard.locator('button[title="查看构成记录"]').count(),
+    await reopenedCard.locator('button[data-drilldown-cell="true"]').count(),
     0,
     "After revoking drilldown, existing pure-aggregate card stays readable without drilldown entry",
   );
@@ -2385,7 +2411,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   // Calling removed inspect_records must be rejected.
   const inspectAttempt = await mcpCall("tools/call", {
     name: "inspect_records",
-    arguments: { run_id: runId, cell_coordinates: {} },
+    arguments: { run_id: runId, measure: "headcount", row: 0 },
   });
   assert.ok(
     inspectAttempt.error || inspectAttempt.result?.isError === true,
@@ -2585,12 +2611,15 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await widget.locator('thead th[aria-sort="descending"]').first().waitFor();
   assert.equal(await widget.locator("[data-comparison] table").count(), 0);
   assert.equal(
-    await widget.locator('button[title="查看构成记录"]').count(),
+    await widget.locator('button[data-drilldown-cell="true"]').count(),
     0,
     "MCP widget must never render real-name drilldown buttons",
   );
   // The card says where record detail lives instead of offering it.
-  assert.equal(shown.result._meta.payload.can_drilldown, true);
+  assert.equal(
+    shown.result._meta.payload.columns.some((c) => c.drilldown),
+    true,
+  );
   assert.equal(
     await widget.locator("[data-drill-hint]").innerText(),
     "实名明细需在 PA Web 控制台查看",

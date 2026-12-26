@@ -1,6 +1,7 @@
 import {
   agentScope,
   compactNumber,
+  hasDrilldown,
   projectResultTable,
   isPercent,
   type AttributionPayload,
@@ -213,7 +214,7 @@ export function formatQueryForAgent(
     baseUrl?: string;
   } = {},
 ) {
-  const { meta, can_drilldown } = payload;
+  const { columns, meta } = payload;
   const table = projectResultTable(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
   const { capabilities, verdict } = resolvePresentation(payload);
@@ -245,7 +246,8 @@ export function formatQueryForAgent(
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
     },
-    can_drilldown,
+    can_drilldown: hasDrilldown(payload),
+    drillable_measures: columns.filter((c) => c.drilldown).map((c) => c.key),
     card_presented: extras.card_presented ?? true,
     ...(!table.rows.length && {
       empty_result_note: emptyResultNote(payload),

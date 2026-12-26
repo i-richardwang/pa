@@ -20,6 +20,7 @@ import {
   originsOf,
   protection,
   refine,
+  remapDrill,
   rejectCrossEntity,
   relabelViolation,
   remapDeps,
@@ -71,7 +72,7 @@ export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): No
     clocked: input.clocked || cross,
     accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, use.refs)),
   };
-  return { node, input_types: [input], cross_clock: cross, type: refine(input, patch, use, false) };
+  return { node, input_types: [input], cross_clock: cross, type: refine(input, patch, use) };
 }
 
 /** Pure projection / rename: it cannot branch on, deduplicate by or copy a value, so taint is kept. */
@@ -149,17 +150,12 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): No
     };
     return { node: resolvedNode, input_types: [input], type };
   }
-  const lineage = input.drill_source;
-  const groups = Object.entries(lineage?.output_to_group ?? {}).map(([o, g]) => [to(o), g]);
-  const drill =
-    lineage && groups.every(([o]) => o !== undefined)
-      ? { ...lineage, output_to_group: Object.fromEntries(groups) }
-      : undefined;
+  for (const col of Object.values(columns)) remapDrill(col, to);
   const { withheld_unauthorized: _w, withheld_non_null: _wn, withheld_pii: _wp, ...rest } = input;
   return {
     node: resolvedNode,
     input_types: [input],
-    type: { ...rest, ...patch, drill_source: drill },
+    type: { ...rest, ...patch },
   };
 }
 
@@ -211,6 +207,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
       ...columnUnit(fail, name, scalar, def.value_unit, unit),
       ...additivity(settled ?? inferred),
       ...(copy?.ordered_values && { ordered_values: copy.ordered_values }),
+      ...(copy?.drill_source && { drill_source: copy.drill_source }),
       ...(copy?.identity && { identity: copy.identity }),
       nullable: exprNullable(def.expr, columnOf),
       ...(copy?.grain_role && { grain_role: copy.grain_role }),
@@ -241,7 +238,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
     node,
     input_types: [input],
     cross_clock: cross,
-    type: refine(input, patch, use, true),
+    type: refine(input, patch, use),
   };
 }
 
@@ -274,7 +271,7 @@ export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): No
     accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, refs)),
     unique_keys: uniqueKeys([...input.unique_keys, node.partition_by]),
   };
-  const type = refine(input, patch, use, false);
+  const type = refine(input, patch, use);
   if (type.layer === "entity" && node.partition_by.every((c) => c === type.primary_key))
     delete type.repeats_records;
   return { node, input_types: [input], type };
@@ -441,7 +438,6 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
     input,
     { columns, accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, refs)) },
     use,
-    false,
   );
   const flags = Object.values(windowFlags).map((f) => f.name);
   if (type.layer !== "cohort" || !flags.length) return { node, input_types: [input], type };
@@ -515,7 +511,6 @@ export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationTyp
       ),
     },
     use,
-    true,
   );
   return {
     node,

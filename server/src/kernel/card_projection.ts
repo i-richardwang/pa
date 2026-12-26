@@ -24,6 +24,7 @@ import { admitMetric, visibleSources } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelRunRecord, StoredComparison } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
+import { checkOverall } from "./overall.ts";
 import { prepareView } from "./views.ts";
 
 /** A run its reader may still see, and what admitting it established. */
@@ -49,19 +50,20 @@ export const composedRun = (
   { view_spec, clock }: Pick<KernelRunRecord, "view_spec" | "clock">,
 ): ComposedView => prepareView(ctx, view_spec, clock);
 
+type Projection = Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded };
+
+export function projectCard(input: Projection): CrystalBoxPayload {
+  return projectRun(input).payload;
+}
+
 /**
  * The card of a run: the values it computed, and what they mean as `ctx` tells it now. A run stores
  * values alone, so this is the only place that names a metric, its parent or how they differ, and
  * it names nothing the caller may not read at this moment.
  */
-export function projectCard({
-  run,
-  ctx,
-  checked,
-  composed,
-}: Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded }): CrystalBoxPayload {
+export function projectRun({ run, ctx, checked, composed }: Projection) {
   const { values, clock, publication_version } = run;
-  const { drillable_dimensions, ...restValues } = values;
+
   const { view_spec, parts, primary_measure, reading, diffs, trust_badge } = composed;
   for (const { unit } of parts) admitMetric(ctx, unit);
   // Persisted values may carry execution parameter names and labels from a different projection.
@@ -70,9 +72,13 @@ export function projectCard({
   const { description, org_scope } = view_spec;
   const selected = new Set(org_scope?.flatMap((clause) => clause.department_ids ?? []));
   const department_labels = selected.size ? ctx.departmentLabels(selected) : undefined;
-  const can_drilldown =
-    !ctx.historical && ctx.canDrilldownGraph(checked) && drillable_dimensions !== undefined;
-  return {
+  const live = !ctx.historical && publication_version === ctx.pkg.manifest.vintage;
+  const overall = live ? checkOverall(ctx, composed, checked, values) : undefined;
+  const source = (graph: CheckedGraph | undefined, key: string) => {
+    const lineage = graph?.output.type.columns[key]?.drill_source;
+    return graph && lineage && ctx.canDrilldownLineage(graph, lineage) ? lineage : undefined;
+  };
+  const payload: CrystalBoxPayload = {
     run_id: run.id,
     trust_badge,
     view_spec,
@@ -82,9 +88,7 @@ export function projectCard({
     ...(description && { description }),
     clock,
     publication_version,
-    ...restValues,
-    can_drilldown,
-    ...(can_drilldown && { drilldown_dimensions: drillable_dimensions }),
+    ...values,
     controls: analysisControls(
       parts.map((p) => p.checked),
       visibleSources(ctx),
@@ -94,8 +98,10 @@ export function projectCard({
     columns: values.columns.map((column) => {
       const measure = column.role === "measure" && measures.get(column.key);
       if (!measure) return column;
-      // Unlabelled historical values acquire the admitted definition's base unit. Never
-      // reinterpret an explicit base unit, or apply a new display scale to an unknown one.
+      const lineage = live && source(checked, column.key);
+      const cell = values.overall_row?.[column.key];
+      const canOverall = cell?.value != null && !cell.suppressed && source(overall, column.key);
+      // Never reinterpret an explicit base unit or apply a new scale to an unknown one.
       const unit = measure.value_unit;
       const compatible = column.value_unit
         ? sameValueUnit(unit, column.value_unit)
@@ -103,6 +109,13 @@ export function projectCard({
       return {
         ...column,
         title: measure.title,
+        ...(lineage && {
+          drilldown: {
+            kind: lineage.kind,
+            dimensions: lineage.group_bindings.map((b) => b.output_key),
+            ...(canOverall && { overall: true }),
+          },
+        }),
         ...(unit && compatible && { value_unit: unit }),
       };
     }),
@@ -110,6 +123,7 @@ export function projectCard({
     reading,
     ...(diffs?.length && { diffs }),
   };
+  return { payload, overallChecked: overall };
 }
 
 /** Series are paired in declaration order, before the executor orders rows by date. */

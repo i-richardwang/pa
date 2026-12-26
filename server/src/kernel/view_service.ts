@@ -50,18 +50,19 @@ import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import {
-  compareBusiness,
-  referenceView,
-  frozenClock,
-  prepareQueryView,
-  resolveFixedClock,
-} from "./query.ts";
+import { compareBusiness, prepareQueryView, referenceView, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import { FIRST_VERSION, type UnitRepository } from "./unit_repository.ts";
-import { executionDigest, metricPins, prepareView, viewDrift, visibleView } from "./views.ts";
+import {
+  frozenClock,
+  executionDigest,
+  metricPins,
+  prepareView,
+  viewDrift,
+  visibleView,
+} from "./views.ts";
 import {
   commitWrite,
   type Guard,

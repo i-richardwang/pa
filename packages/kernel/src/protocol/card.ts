@@ -62,9 +62,14 @@ export interface CrystalBoxPayload {
   /** Each derived metric shown against its official parent. */
   diffs?: MetricChange[];
   comparison?: QueryComparison;
-  can_drilldown: boolean;
-  /** Output columns that key a drilldown cell, in the order `drilldown.ts` expects them. */
-  drilldown_dimensions?: string[];
+}
+
+export function hasDrilldown(payload: CrystalBoxPayload) {
+  return payload.columns.some((c) => c.role === "measure" && c.drilldown);
+}
+
+export function columnDrilldown(payload: CrystalBoxPayload, key: string) {
+  return payload.columns.find((c) => c.role === "measure" && c.key === key)?.drilldown;
 }
 
 /** A derived run re-run against its certified parent under the same clock and shared params. */
@@ -266,7 +271,15 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z
     value_unit: ValueUnitSchema.optional(),
     ordered_values: z.array(z.string().min(1)).min(1).optional(),
     suppressible: z.boolean(),
+    drilldown: z
+      .strictObject({
+        kind: z.enum(["records", "denominator"]),
+        dimensions: z.array(z.string()),
+        overall: z.boolean().optional(),
+      })
+      .optional(),
   })
+  .refine((c) => !c.drilldown || c.role === "measure")
   .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 只能用于数值列");
 
 const KernelRowSchema: z.ZodType<KernelRow> = z.record(
@@ -408,8 +421,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   run_facts: RunFactsSchema,
   diffs: z.array(MetricChangeSchema).optional(),
   comparison: QueryComparisonSchema.optional(),
-  can_drilldown: z.boolean(),
-  drilldown_dimensions: z.array(z.string()).optional(),
 });
 
 export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictObject({

@@ -10,6 +10,14 @@ export interface DrilldownColumn {
 export interface DrilldownPage {
   run_id: string;
   title: string;
+  measure: string;
+  measure_title: string;
+  kind: "records" | "denominator";
+  unique_entity: boolean;
+  scope: "cell" | "overall";
+  coordinates: { key: string; title: string; value: Scalar }[];
+  clock_label?: string;
+  total_records: number;
   total_matched: number;
   offset: number;
   limit: number;

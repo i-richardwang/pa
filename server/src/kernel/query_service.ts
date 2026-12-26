@@ -36,14 +36,12 @@ import {
 import {
   type CardHostContext,
   canonical,
-  cardGrouping,
   projectResultTable,
   type DimensionValues,
   escapeCsvFormula,
   MAX_DIMENSION_CANDIDATES,
   normalizePresentation,
   own,
-  pinnedDimensions,
   resolvePresentation,
   samePresentation,
   type Scalar,
@@ -73,7 +71,7 @@ import {
   visiblePersonal,
   visibleSources,
 } from "./discovery.ts";
-import { canDrilldown } from "./drilldown.ts";
+import { overallViewSpec } from "./overall.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import {
@@ -705,9 +703,6 @@ export class QueryExecutionService {
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
     const { result, overall_row } = run;
-    const out = result.checked.output.type;
-    const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-    const drillable = canDrilldown(result.checked) && lineage;
     const values: RunValues = {
       columns: result.columns,
       rows: result.rows,
@@ -715,7 +710,6 @@ export class QueryExecutionService {
       meta: result.meta,
       run_facts: result.run_facts,
       effective_watermarks: result.meta.effective_watermarks,
-      ...(drillable && { drillable_dimensions: Object.keys(lineage.output_to_group) }),
     };
     const pureViewSpec = withoutPresentation(underlying);
     const pureComposed = { ...composed, view_spec: pureViewSpec };
@@ -790,26 +784,10 @@ export class QueryExecutionService {
     signal: AbortSignal,
     onDataRead?: (sources: readonly string[]) => void,
   ): Promise<KernelRow | undefined> {
-    const limited = composed.view_spec.limit !== undefined;
-    if (result.rows.length < (limited ? 1 : 2) || result.meta.suppressed_cell_count > 0)
-      return undefined;
-    const out = result.checked.output.type;
-    if (out.layer !== "cohort" || out.from_anonymous || (limited && out.k_anonymity > 1))
-      return undefined;
-    const singleClock =
-      result.columns.every((c) => c.role !== "clock") || result.meta.clock_points.length <= 1;
-    if (!singleClock) return undefined;
-    const { required, fixed, extra, axes } = cardGrouping(composed);
-    const pinned = pinnedDimensions(composed.view_spec);
-    if (!extra.length || fixed.some((key) => !pinned.has(key))) return undefined;
-    if (out.k_anonymity > 1 && !axes.every((key) => out.columns[key]?.public_group_key))
-      return undefined;
+    const spec = overallViewSpec(composed, result);
+    if (!spec) return;
     try {
-      const overall = prepareView(
-        ctx,
-        { ...composed.view_spec, group_by: required, sort: undefined, limit: undefined },
-        clock,
-      );
+      const overall = prepareView(ctx, spec, clock);
       const rollup = await executeUnit({
         signal,
         instance: this.instance,

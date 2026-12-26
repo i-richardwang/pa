@@ -1,6 +1,6 @@
 import type { TimeUnit, ValueUnit } from "../protocol/schema_primitives.ts";
 import type { ExecutionMeta, QuantityKind, ScalarType, TimeGrain } from "../protocol/types.ts";
-import type { Expr, PhysicalScalarType } from "./ir.ts";
+import type { PhysicalScalarType } from "./ir.ts";
 
 /** One org-authorization layer: a row passes when any of its grants admits it. */
 export interface OrgClause {
@@ -97,6 +97,7 @@ interface GuardTaint {
 
 /** Column type as seen by graph nodes after scan-boundary governance has been applied. */
 export interface ColumnType {
+  drill_source?: DrillLineage;
   scalar: ScalarType;
   /** Exact storage type; `undefined` when unknown (e.g. numeric arithmetic), never trusted as exact. */
   physical_type?: PhysicalScalarType;
@@ -130,18 +131,16 @@ export interface KGuard {
   k: number;
 }
 
-/** The single aggregation a cohort cell can be expanded through into entity records. */
+export interface DrillGroupBinding {
+  group_key: string;
+  output_key: string;
+}
+
 export interface DrillLineage {
-  pre_node_id: string;
   agg_node_id: string;
-  /** Output column key -> pre-aggregation group_by column key. */
-  output_to_group: Record<string, string>;
-  /** True when the aggregate's input relation itself carries `__clock_label`. */
-  pre_clocked: boolean;
-  /** Pre-aggregation rows of its group a cell counts; absent when it counts all of them. */
-  row_filter?: Expr;
-  /** Pre-aggregation columns the checking viewer may read as drilldown records. */
-  readable_columns: string[];
+  measure_key: string;
+  group_bindings: readonly DrillGroupBinding[];
+  kind: "records" | "denominator";
 }
 
 export interface RelationBase {
@@ -194,7 +193,6 @@ export interface CohortRelation extends RelationBase {
   k_anonymity: number;
   /** Some upstream source is strict-anonymous. */
   from_anonymous: boolean;
-  drill_source?: DrillLineage;
 }
 
 export type RelationType = EntityRelation | CohortRelation;

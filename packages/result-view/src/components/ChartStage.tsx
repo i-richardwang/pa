@@ -39,7 +39,7 @@ import { Receipt } from "./Receipt.tsx";
 import { SeriesPicker, type Stage, StageSwitches, TileSwitches } from "./StageControls.tsx";
 import { TableStage } from "./TableStage.tsx";
 import type { TableView } from "./table_view.ts";
-import { drillCell } from "./ValueCell.tsx";
+import { hasDrilldown, columnDrilldown } from "@pa/kernel/protocol";
 import type { ChartRecordPoint } from "./ViewModels.ts";
 
 export { StageSwitches, type Stage };
@@ -178,7 +178,7 @@ export function ChartStage({
     });
 
   const busy = !!host.busy;
-  const onDrill = payload.can_drilldown && !busy ? host.drilldown : undefined;
+  const onDrill = hasDrilldown(payload) && !busy ? host.drilldown : undefined;
   const drills = busy ? [] : allDrills(payload, host);
   const onDrillGroup =
     drills.length > 0 && host.edit
@@ -494,8 +494,8 @@ export function ChartStage({
             onPointClick={
               onDrill
                 ? (point) => {
-                    const row = payload.rows[point.row];
-                    if (row) onDrill(drillCell(row, payload));
+                    if (columnDrilldown(payload, point.column))
+                      onDrill({ measure: point.column, row: point.row });
                   }
                 : undefined
             }

@@ -14,7 +14,6 @@ import type {
   PlotSpec,
   RankingConflict,
   ResultProfile,
-  Scalar,
   ScopedOrgScope,
   ViewFilter,
   ViewMetricRef,
@@ -128,7 +127,7 @@ export interface ViewEditPatch {
   org_scope?: ScopedOrgScope[] | null;
 }
 
-export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
+export type CrystalDrillCell = { measure: string; row: number | "overall" };
 
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {

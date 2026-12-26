@@ -476,3 +476,19 @@ test("单侧为空保留对侧原值与仅对照侧存在的分组", () => {
     [4, 8],
   );
 });
+
+test("展开对照表时扁平列不携带交互下钻元数据，且智能体摘要仅报告可下钻的当前指标", () => {
+  const drillable: OutputColumn = {
+    ...headcount,
+    drilldown: { kind: "records", dimensions: ["org"], overall: true },
+  };
+  const payload = against(
+    card([org, drillable], [{ org: "A", headcount: 6 }]),
+    card([org, headcount], [{ org: "A", headcount: 4 }]),
+  );
+  const table = projectResultTable(payload);
+  assert.ok(table.columns.every((col) => !("drilldown" in col)));
+  const agent = formatQueryForAgent(payload);
+  assert.equal(agent.can_drilldown, true);
+  assert.deepEqual(agent.drillable_measures, ["headcount"]);
+});
