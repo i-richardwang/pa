@@ -20,7 +20,7 @@ import {
   sameValueUnit,
   type ValueUnit,
 } from "../protocol/schema_primitives.ts";
-import { additionalGroups } from "./grouping.ts";
+
 import { isTimeParam } from "./linker.ts";
 import {
   classifyTimeExpr,
@@ -253,41 +253,11 @@ export interface Ctx extends CheckInput {
   diags: KernelDiagnostic[];
   defs: Map<string, ParamDef>;
   resolvedParams: Record<string, unknown>;
-  fixed?: ReadonlySet<string>;
+  group_by: string[];
   missingPeriods?: Set<string>;
   timeEnds: Record<string, string>;
   timeStarts: Record<string, string>;
   points: ClockPoint[];
-}
-
-/** Expands a `dimensions` parameter reference into its validated column list. */
-export function resolveDimensionParam(
-  ctx: Ctx,
-  fail: Fail,
-  paramName: string | undefined,
-): string[] {
-  if (!paramName) return [];
-  const def = ctx.defs.get(paramName);
-  if (!def) {
-    fail(
-      "REFERENCE_UNKNOWN",
-      `维度参数「${paramName}」未声明`,
-      "在 params 中声明 type 为 dimensions 的参数",
-    );
-    return [];
-  }
-  if (def.type !== "dimensions") {
-    fail(
-      "PARAM_INVALID",
-      `参数「${paramName}」的类型是 ${def.type}，不能作为分组维度、关联键或输出列列表`,
-      "将该参数类型声明为 dimensions",
-    );
-    return [];
-  }
-  return additionalGroups(
-    (own(ctx.resolvedParams, paramName) as string[] | undefined) ?? [],
-    ctx.fixed,
-  );
 }
 
 export function at(ctx: Ctx, nodeId: string): Fail {
@@ -497,12 +467,6 @@ export function checkExpr(
     unit = lookup(fail, rel, e.name, allowPseudonym, use)?.value_unit;
   } else if (e.kind === "param" && !ctx.defs.has(e.name))
     fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
-  else if (e.kind === "param" && ctx.defs.get(e.name)?.type === "dimensions")
-    fail(
-      "TYPE_MISMATCH",
-      `维度列表参数「${e.name}」不能用于行级表达式`,
-      "dimensions 参数只能用于 aggregate / survey_summarize 的 by、join 的 on 或 select 的 cols",
-    );
   else if (e.kind === "param" && !listSlot && isListParam(ctx.defs.get(e.name)))
     fail(
       "TYPE_MISMATCH",

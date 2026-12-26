@@ -303,8 +303,7 @@ export const argumentsOf = (
   args: MetricUse["bound_args"],
   params?: TermContext["params"],
 ): string[] =>
-  Object.entries(args).flatMap(([key, { title, type, value, param: name = key }]) => {
-    if (type === "dimensions") return [];
+  Object.entries(args).flatMap(([key, { title, value, param: name = key }]) => {
     const given = value === undefined ? params : { [name]: value };
     const text = termText({ t: "param", name, title, fp: "" }, { labels: {}, params: given });
     return `${title} = ${text}`;

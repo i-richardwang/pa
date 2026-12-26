@@ -78,7 +78,7 @@ export interface NodeCheck {
   union_flags?: UnionFlag[];
   /** Window output column -> the flag computed beside it. */
   window_flags?: Record<string, WindowFlag>;
-  /** Keys from `node`'s dynamic grouping parameter that its additivity proof relied on. */
+  /** Query axes needed for this step’s additivity proof. */
   required_dimensions?: string[];
   /** Deterministic tie-break keys appended by `sort_limit` on cohort relations. */
   tie_breakers?: OrderSpec[];
@@ -86,7 +86,6 @@ export interface NodeCheck {
 }
 
 export interface CheckedNode extends NodeCheck {
-  /** The node as linked: `node` has its `dimensions` parameters spelled out, this one names them. */
   linked: GraphNode;
   /** Who the node's rows stand for and where their columns were read. */
   population: PopulationCohort[];
@@ -105,10 +104,12 @@ interface TypedGraph {
   output: CheckedNode;
   /** Values bound so far; in a definition a parameter without a default has none. */
   params: Record<string, unknown>;
+  group_by: string[];
+  supports_group_by: boolean;
   param_defs: ParamDef[];
   /** Keys already supplied by the metric when a caller asks for additional groups. */
   fixed_dimensions: ReadonlySet<string>;
-  /** Keys the caller had to supply through a dimensions parameter for additivity proofs. */
+  /** Keys the caller had to supply through group_by for additivity proofs. */
   required_dimensions: ReadonlySet<string>;
   output_columns: OutputColumn[];
   /** Exact `(source, column)` dependencies actually read by the reachable graph. */
@@ -157,6 +158,7 @@ export interface CheckInput {
   viewer: ViewerContext;
   clock: ClockSpec;
   manifest: Publication;
+  group_by?: string[];
   params?: Record<string, unknown>;
   /** Reject entity-layer outputs even without k-anonymity. */
   require_aggregated?: boolean;
@@ -169,5 +171,5 @@ export type AnalysisCheckInput = Omit<CheckInput, "viewer"> & { viewer: Analysis
 export type DrilldownCheckInput = Omit<CheckInput, "viewer"> & { viewer: DrilldownViewer };
 
 /** `clock` places reads that follow it, by default at the latest publication. */
-export type DefinitionInput = Omit<AnalysisCheckInput, "clock" | "params"> &
+export type DefinitionInput = Omit<AnalysisCheckInput, "clock" | "params" | "group_by"> &
   Partial<Pick<AnalysisCheckInput, "clock">>;

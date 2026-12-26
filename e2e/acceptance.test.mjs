@@ -192,7 +192,7 @@ const derivedRecipe = {
       id: "by_org",
       op: "aggregate",
       from: "shanghai_only",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: {
         active_headcount: {
           op: "count_distinct",

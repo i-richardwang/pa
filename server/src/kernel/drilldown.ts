@@ -100,6 +100,7 @@ async function inspectRunRecords(
       clock: frozenClock(run.clock, run.values.meta.clock_points),
       manifest,
       params: graph.params,
+      group_by: graph.group_by,
       require_aggregated: true,
     },
     lineage.agg_node_id,

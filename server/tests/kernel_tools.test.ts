@@ -652,7 +652,8 @@ test("a tool's outcome says what it carries, and every channel reads that instea
     CsvExportResultSchema.parse(carried.export_csv.data);
     // The recipe is the card's alone; what may reach a model only says which metric it is of.
     const { recipe } = carried.metric_recipe.data as { recipe: CanonicalHybridUnit };
-    assert.deepEqual(HybridUnitSchema.parse(recipe), recipe);
+    assert.ok(!("params" in recipe));
+    assert.deepEqual(HybridUnitSchema.parse(recipe), { ...recipe, params: [] });
     assert.equal(recipe.id, "headcount_by_org");
     assert.equal("assertions" in recipe, false);
     assert.deepEqual(carried.metric_recipe.structured, {

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { ClockSpecSchema, type ClockSpec } from "../protocol/clock.ts";
-import { canonical, COLUMN_REF_RE, ScalarSchema } from "../protocol/schema_primitives.ts";
+import {
+  canonical,
+  GroupBySchema,
+  COLUMN_REF_RE,
+  ScalarSchema,
+} from "../protocol/schema_primitives.ts";
 import type { KernelDiagnostic, OutputColumn, Scalar } from "../protocol/types.ts";
 import { checkCell, executeUnit, type AssertionOutcome, type ExecuteInput } from "./executor.ts";
 import type { AnalysisViewer } from "./types.ts";
@@ -17,6 +22,7 @@ export const FigurePrecisionSchema = z.union([
  */
 export interface FigureCheckSpec {
   clock: ClockSpec;
+  group_by?: string[];
   params: Record<string, unknown>;
   /** Column values that single out the row; without it the result has only one. */
   row_where?: Record<string, Scalar>;
@@ -26,6 +32,7 @@ export interface FigureCheckSpec {
 }
 export const FigureCheckSpecSchema: z.ZodType<FigureCheckSpec> = z.strictObject({
   clock: ClockSpecSchema,
+  group_by: GroupBySchema.optional(),
   params: z.record(z.string(), z.unknown()),
   row_where: z.record(z.string(), ScalarSchema).optional(),
   column: z.string().regex(COLUMN_REF_RE),
@@ -100,7 +107,9 @@ function bearsOut({ expect, decimals }: FigureCheckSpec, actual: number): boolea
 
 /** Holds `figures` against runs of the unit, one outcome each in their order. */
 export async function verifyFigures(
-  input: Omit<ExecuteInput, "clock" | "params" | "viewer"> & { viewer: AnalysisViewer },
+  input: Omit<ExecuteInput, "clock" | "params" | "group_by" | "viewer"> & {
+    viewer: AnalysisViewer;
+  },
   figures: readonly FigureCheckSpec[],
 ): Promise<
   { ok: true; outcomes: FigureOutcome[] } | { ok: false; diagnostics: KernelDiagnostic[] }
@@ -108,9 +117,9 @@ export async function verifyFigures(
   const runs = new Map<string, ReturnType<typeof executeUnit>>();
   const outcomes: FigureOutcome[] = [];
   for (const figure of figures) {
-    const { clock, params } = figure;
-    const key = canonical([clock, params]);
-    const run = await (runs.get(key) ?? executeUnit({ ...input, clock, params }));
+    const { clock, group_by, params } = figure;
+    const key = canonical([clock, group_by, params]);
+    const run = await (runs.get(key) ?? executeUnit({ ...input, clock, group_by, params }));
     if (!run.ok) return run;
     runs.set(key, Promise.resolve(run));
     const { columns, rows } = run.result;

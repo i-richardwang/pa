@@ -163,16 +163,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           active_headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
         },
@@ -185,16 +183,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: { active_fte: { op: "sum", column: "fte", title: "全职当量" } },
       },
     ],
@@ -205,14 +201,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["job_level_band"] }],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: { avg_age: { op: "avg", column: "age", title: "平均年龄" } },
       },
     ],
@@ -242,9 +238,7 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       {
         id: "base",
@@ -256,7 +250,7 @@ const ACCESS_UNITS = [
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           hire_count: { op: "count_distinct", column: "employee_id", title: "入职人数" },
         },
@@ -269,9 +263,7 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "hires", op: "scan", source: "hire_events", time: "all_history" },
       {
@@ -287,7 +279,7 @@ const ACCESS_UNITS = [
         id: "agg",
         op: "aggregate",
         from: "surv",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           retention_rate: {
             op: "safe_ratio",
@@ -311,16 +303,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "headcount_plan", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           planned_headcount: { op: "sum", column: "planned_headcount", title: "计划编制" },
         },
@@ -1310,7 +1300,7 @@ test("9. migration 0025 preserves legacy audit sensitivity_tags_json separately 
     ).run("legacy_user", "query", '["restricted_plan"]', "2026-10-01T00:00:00.000Z");
 
     const applied = await migrateDatabase(db, migrationsDir);
-    assert.deepEqual(applied, [25, 26]);
+    assert.deepEqual(applied, [25, 26, 27]);
 
     const userRow = db
       .prepare("SELECT role, revision FROM user_authorization WHERE user_id = ?")
@@ -1875,16 +1865,14 @@ test("15. comparison partial failure and compareBaseline both audit every access
     const derived = await service.metrics.defineMetric(viewer, {
       title: "入职口径派生人数",
       based_on: { unit_id: "active_headcount" },
-      params: [
-        { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-      ],
+      params: [],
       steps: [
         { id: "h", op: "scan", source: "hire_events", time: "during(2026-01, clock)" },
         {
           id: "agg",
           op: "aggregate",
           from: "h",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             active_headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
           },

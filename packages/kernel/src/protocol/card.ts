@@ -16,7 +16,6 @@ import {
   degenerateTerms,
   ObservationExclusionSchema,
   RunFactsSchema,
-  type BoundArg,
   type Definition,
   type MetricUse,
   type RunFacts,
@@ -126,7 +125,15 @@ export const cardCalls = ({ reading }: Pick<CrystalBoxPayload, "reading">): Metr
 export interface ColumnDefinition
   extends Pick<
     MetricUse,
-    "reading" | "unit_id" | "version" | "local" | "title" | "status" | "measure_key" | "bound_args"
+    | "reading"
+    | "unit_id"
+    | "version"
+    | "local"
+    | "title"
+    | "status"
+    | "measure_key"
+    | "bound_args"
+    | "grouping"
   > {
   /** How the metric departs from its official parent, all its measures included. */
   diff?: DefinitionDiff;
@@ -149,6 +156,7 @@ export function columnDefinition(
     status,
     measure_key,
     bound_args,
+    ...(use.grouping && { grouping: use.grouping }),
     ...(diff && { diff }),
   };
 }
@@ -226,9 +234,7 @@ export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
       version,
       ...(local && { local }),
       params: Object.fromEntries(
-        Object.entries(bound_args).flatMap(([name, { type, value }]) =>
-          type === "dimensions" ? [] : [[name, value]],
-        ),
+        Object.entries(bound_args).map(([name, { value }]) => [name, value]),
       ),
     })),
   };
@@ -538,9 +544,6 @@ export const CardHostContextSchema: z.ZodType<CardHostContext> = CardContextSche
   available_metrics: z.array(CardMetricOptionSchema),
 });
 
-export const groupingArgument = ({ bound_args }: MetricUse): BoundArg | undefined =>
-  Object.values(bound_args).find(({ type }) => type === "dimensions");
-
 /** A selected grouping takes precedence over extra labels. A fixed one is the output grain. */
 export function activeGroupBy({
   view_spec,
@@ -551,36 +554,21 @@ export function activeGroupBy({
     : columns.filter((c) => c.role === "dimension").map((c) => c.key);
 }
 
-/**
- * Grouping axes the view must keep in `group_by`: axes another metric supplies inherently that the
- * rest must request to align with it, and axes a metric's own additivity proof requires from its
- * dimensions parameter.
- */
+/** A key shared with a fixed grain or required by an additivity proof cannot be dropped. */
 export function requiredGroupBy(
   payload: Pick<CrystalBoxPayload, "reading" | "view_spec">,
 ): string[] {
   const calls = cardCalls(payload);
-  if (!calls.length) return [];
-  const groups = calls.map((call) => {
-    const arg = groupingArgument(call);
-    return {
-      value: Array.isArray(arg?.value) ? arg.value : [],
-      required: arg?.required ?? [],
-    };
-  });
   return (payload.view_spec.group_by ?? []).filter((key) =>
-    groups.some((group) => !group.value.includes(key) || group.required.includes(key)),
+    calls.some(
+      ({ grouping }) => !grouping?.value?.includes(key) || grouping.required?.includes(key),
+    ),
   );
 }
 
-/**
- * Whether the card's grouping can be edited. A metric takes another grouping only through its
- * dimensions parameter; without one its grouping is part of its definition, and of every view that
- * shows it.
- */
 export function regroupable(payload: Pick<CrystalBoxPayload, "reading">): boolean {
   const calls = cardCalls(payload);
-  return calls.length > 0 && calls.every(groupingArgument);
+  return calls.length > 0 && calls.every((call) => !!call.grouping);
 }
 
 /**

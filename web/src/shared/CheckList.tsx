@@ -13,7 +13,7 @@ import type { CertificationEvidence } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { orgDirectoryQueryOptions, workspaceQueryOptions } from "#/queries";
-import { formatParamDefault } from "./catalog";
+import { formatParamDefault, resolveDimensionTitle } from "./catalog";
 import { attestedText, groupText } from "./certify";
 
 type Departments = readonly { department_id: string; department_name: string }[];
@@ -60,15 +60,20 @@ export function CheckList({
   const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: byDepartment });
   const departments = directory.data?.departments ?? [];
   /** Where a figure stands: when, in which row, under which parameters and for whom. */
-  const placeOf = ({ clock, row_where = {}, params: bound, org_scope }: Figure) =>
+  const placeOf = ({ clock, group_by, row_where = {}, params: bound, org_scope }: Figure) =>
     dotted([
       clockSummary(clock, []),
+      ...(group_by?.length
+        ? [`分组维度 ${group_by.map((key) => resolveDimensionTitle(key, sources)).join(" × ")}`]
+        : group_by && !Object.keys(row_where).length
+          ? ["分组维度 整体"]
+          : []),
       ...Object.values(row_where).map((value) =>
         typeof value === "string" ? periodText(value) : groupText(value),
       ),
       ...params.flatMap((param) =>
         param.name in bound
-          ? [`${param.title} ${formatParamDefault(param, sources, bound[param.name])}`]
+          ? [`${param.title} ${formatParamDefault(param, bound[param.name])}`]
           : [],
       ),
       scopeText(org_scope, departments),

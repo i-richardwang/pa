@@ -89,7 +89,7 @@ test(
 );
 
 test(
-  "reopening and editing a ranked run preserves its normalized sort and measure selection",
+  "reopening, saving and editing a ranked run preserve its grouping, sort and measure selection",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service }) => {
@@ -103,11 +103,11 @@ test(
       );
       assert.deepEqual(single.view_spec.group_by, ["organization_name"]);
       assert.deepEqual(single.view_spec.sort, [{ column: "active_headcount", direction: "desc" }]);
-      const { group_by: singleGroupBy, sort: singleSort } = single.view_spec;
+      const { sort: singleSort } = single.view_spec;
       const reopenedSingle = await service.cards.getCrystalPayload(admin, single.run_id);
       assert.deepEqual(reopenedSingle.view_spec, single.view_spec);
       const savedSingle = await service.views.saveArtifact(admin, { run_id: single.run_id });
-      assert.deepEqual(savedSingle.view_spec.group_by, singleGroupBy);
+      assert.deepEqual(savedSingle.view_spec.group_by, single.view_spec.group_by);
       assert.deepEqual(savedSingle.view_spec.sort, singleSort);
       assert.deepEqual(savedSingle.view_spec.metrics, single.view_spec.metrics);
 
@@ -389,8 +389,8 @@ test("adopting a fixed metric's new version cannot change a companion's chosen g
     const [scan, aggregate] = HEADCOUNT_UNIT.steps;
     const companion = await service.metrics.defineMetric(admin, {
       title: "可分组人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["job_level"] }],
-      steps: [scan, { ...aggregate, by: ["param(group_by)"] }],
+      params: [],
+      steps: [scan, { ...aggregate, by: ["group_by"] }],
     });
     assert.ok(companion.ok);
     const current = card(
@@ -609,13 +609,12 @@ test("看板重复叠加同一组部门时保留视图名称，不受部门选�
     assert.equal(narrower.description, undefined);
   }));
 
-test("v7 grouping round-trips through storage, reopen, recomputation and saved views", () =>
+test("grouping round-trips through storage, reopen, recomputation and saved views", () =>
   withKernel(async ({ service, db }) => {
     const [scan, aggregate] = HEADCOUNT_UNIT.steps;
     const optional = await service.metrics.defineMetric(admin, {
       title: "可选分组人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
-      steps: [scan, { ...aggregate, by: ["param(group_by)"] }],
+      steps: [scan, { ...aggregate, by: ["group_by"] }],
     });
     assert.ok(optional.ok);
     const total = await service.metrics.defineMetric(admin, {
@@ -642,7 +641,7 @@ test("v7 grouping round-trips through storage, reopen, recomputation and saved v
       const row = db
         .prepare("SELECT format_version,view_spec_json FROM kernel_run WHERE id=?")
         .get(run_id) as { format_version: number; view_spec_json: string };
-      assert.equal(row.format_version, 7);
+      assert.equal(row.format_version, 8);
       assert.deepEqual(JSON.parse(row.view_spec_json).group_by, normalized);
       const saved = await service.views.saveArtifact(admin, { run_id });
       assert.deepEqual(saved.view_spec.group_by, normalized);
@@ -660,6 +659,6 @@ test("v7 grouping round-trips through storage, reopen, recomputation and saved v
     const { run_id } = card(
       await service.queries.runAlgebraicQuery(admin, { metrics: [optional.metric_id], clock }),
     );
-    db.prepare("UPDATE kernel_run SET format_version=6 WHERE id=?").run(run_id);
+    db.prepare("UPDATE kernel_run SET format_version=7 WHERE id=?").run(run_id);
     await assert.rejects(service.cards.getCrystalPayload(admin, run_id), /不存在或已过期/);
   }));

@@ -5,7 +5,6 @@ import {
   ordersComparison,
   clockRangeLabel,
   canonical,
-  metricParameters,
   columnSource,
   diagnostic,
   frameOfView,
@@ -19,7 +18,6 @@ import {
   NULL_FILTER_HINT,
   ViewFilterSchema,
   ViewMetricRefSchema,
-  ViewSpecSchema,
   type ClockSpec,
   type CardHostContext,
   type ComposedView,
@@ -230,7 +228,7 @@ function keepImplicitArguments(source: ComposedView, metrics: ViewSpec["metrics"
     );
     if (!previous) continue;
     const explicit = previous.ref.params;
-    for (const { name, default: preset } of metricParameters(previous.unit.params).business) {
+    for (const { name, default: preset } of previous.unit.params) {
       if (!Object.hasOwn(ref.params, name)) continue;
       // Null clears an override. Storing the current default would pin it on future runs.
       const reset = ref.params[name] === null && preset != null;
@@ -280,17 +278,14 @@ export function resolveFixedClock(raw: unknown): ClockSpec {
 
 /**
  * What a query's `params` set on `metrics`: arguments of the metric that yields the column
- * `measure` of `base`, or of the only one. A lone metric's dimensions argument is the grouping of
- * the whole view.
+ * `measure` of `base`, or of the only one.
  */
 function argumentsOf(
-  ctx: RequestContext,
   metrics: ViewSpec["metrics"],
   base: ComposedView | undefined,
   { params = {}, measure }: QueryOptions,
-): Pick<QueryFramePatch, "args" | "group_by"> {
-  const passed = (metric: number, values: Record<string, unknown>) =>
-    Object.keys(values).length ? { args: { metric, values } } : {};
+): QueryFramePatch["args"] {
+  let metric = 0;
   if (measure !== undefined) {
     const source = base && columnSource(base, measure);
     const index =
@@ -298,18 +293,10 @@ function argumentsOf(
       metrics.findIndex((ref) => ref.unit_id === source.ref.unit_id && ref.as === source.ref.as);
     if (index === undefined || index < 0)
       invalid(`结果中没有指标列「${measure}」，无法为它设置参数`);
-    if (metrics.length > 1) return passed(index, params);
-  }
-  const [ref, ...others] = metrics;
-  if (others.length && Object.keys(params).length)
+    metric = index;
+  } else if (metrics.length > 1 && Object.keys(params).length)
     invalid("视图含多个指标，请用 measure 指明 params 属于哪个指标列");
-  const unit = ctx.registry.resolve(ref!.unit_id, ref!.version);
-  const dimension = unit && metricParameters(unit.params).grouping?.name;
-  if (dimension === undefined || !Object.hasOwn(params, dimension)) return passed(0, params);
-  const { [dimension]: raw, ...values } = params;
-  const grouping = ViewSpecSchema.shape.group_by.safeParse(unwrapJsonInput(raw, dimension));
-  if (!grouping.success) invalid("分组维度不合法");
-  return { ...passed(0, values), group_by: grouping.data };
+  return Object.keys(params).length ? { metric, values: params } : undefined;
 }
 
 function businessComparison(input: Query["compare_to"]): BusinessComparison | null | undefined {
@@ -352,11 +339,10 @@ function queryView(
     throw new KernelError([
       diagnostic("REFERENCE_UNKNOWN", "", "官方指标不存在", "请从当前工作区选择官方指标"),
     ]);
-  const asked = refs && argumentsOf(queryCtx, refs, source, options);
-  const group_by = input.group_by ?? asked?.group_by ?? edited.group_by;
+  const group_by = input.group_by ?? edited.group_by;
   const frame = transformFrame(previous, {
     metrics,
-    args: asked?.args,
+    args: refs && argumentsOf(refs, source, options),
     group_by,
     filters: input.filters?.map(parseFilter),
     sort: sort?.map((s) =>

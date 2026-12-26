@@ -5,10 +5,6 @@ primary_measure: q12_favorability
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: q12_summary
     label: Q12 学习与成长认同度
@@ -20,7 +16,7 @@ steps:
         expr: CASE WHEN q12_score >= 4 THEN 1 ELSE 0 END
         title: Q12 高分认同（4-5分）
     by:
-      - param(group_by)
+      - group_by
     measures:
       q12_favorability:
         value_unit: percent
@@ -38,8 +34,7 @@ output: q12_summary
 assertions:
   - id: q12_favorability_product_tech_2026_09
     description: 2026 年 9 月期产品与技术事业部 Q12 学习与成长认同度约 78.47%
-    params:
-      group_by: [organization_name]
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

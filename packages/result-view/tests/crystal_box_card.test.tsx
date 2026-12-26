@@ -614,11 +614,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
     },
     ...ungrouped.columns.slice(1),
   ];
-  for (const use of Object.values(appended.reading.uses))
-    use.bound_args = {
-      ...use.bound_args,
-      by: { title: "分组维度", type: "dimensions", value: ["dept_name"] },
-    };
+  for (const use of Object.values(appended.reading.uses)) use.grouping = { value: ["dept_name"] };
   const withAppended = render(<CrystalBoxCard payload={appended} host={host} />);
   expect(pill(withAppended.container, "分组").textContent).toContain("组织 × 部门");
   menu = await openPill(withAppended.container, "分组", "选择分组维度");
@@ -638,7 +634,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   const mixed = structuredClone(regroupable);
   const second = mixed.reading.uses.leave_rate!;
   second.site.step = second.key;
-  second.bound_args = { by: { type: "dimensions", title: "分组", value: [] } };
+  second.grouping = { value: [] };
   const joined = render(<CrystalBoxCard payload={mixed} host={host} />);
   expect(pill(joined.container, "分组").textContent).toContain("组织");
   menu = await openPill(joined.container, "分组", "选择分组维度");
@@ -650,8 +646,8 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
 
   const mixedAppended = structuredClone(mixed);
   mixedAppended.view_spec.group_by = ["org_name", "dept_name"];
-  mixedAppended.reading.uses.headcount!.bound_args.by!.value = ["org_name", "dept_name"];
-  mixedAppended.reading.uses.leave_rate!.bound_args.by!.value = ["dept_name"];
+  mixedAppended.reading.uses.headcount!.grouping!.value = ["org_name", "dept_name"];
+  mixedAppended.reading.uses.leave_rate!.grouping!.value = ["dept_name"];
   const joinedAppended = render(<CrystalBoxCard payload={mixedAppended} host={host} />);
   expect(pill(joinedAppended.container, "分组").textContent).toContain("组织 × 部门");
   menu = await openPill(joinedAppended.container, "分组", "选择分组维度");
@@ -1047,11 +1043,7 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
       { column: "job_family", op: "eq", value: "技术" },
     ],
   };
-  for (const use of Object.values(drilled.reading.uses))
-    use.bound_args = {
-      ...use.bound_args,
-      by: { title: "分组维度", type: "dimensions", value: ["dept_name"] },
-    };
+  for (const use of Object.values(drilled.reading.uses)) use.grouping = { value: ["dept_name"] };
   const deep = render(<CrystalBoxCard payload={drilled} host={host} />);
   const back = button(deep.container, "返回组织");
   expect(back.title).toBe("Org A · 按部门");
@@ -1112,7 +1104,8 @@ test("混合分支空值行在表格中可点击下钻并在卡片控件中一�
         ],
       },
       {
-        bound_args: { by: { title: "分组维度", type: "dimensions", value: ["dept_set"] } },
+        grouping: { value: ["dept_set"] },
+        bound_args: {},
       },
     ),
   );

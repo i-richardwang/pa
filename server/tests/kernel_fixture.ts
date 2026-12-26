@@ -381,14 +381,14 @@ export const HEADCOUNT_UNIT = {
 /** A cross-period stock. The organization is optional, the month is required. */
 export const MONTHLY_PLAN = {
   title: "各组织逐月编制",
-  params: [{ name: "by", type: "dimensions", title: "分组", default: ["org_name", "plan_month"] }],
+  params: [],
   steps: [
     { id: "base", op: "scan", source: "hc_plan", time: "during(clock - 2 month, clock)" },
     {
       id: "grouped",
       op: "aggregate",
       from: "base",
-      by: ["param(by)"],
+      by: ["group_by"],
       measures: { planned: { op: "sum", column: "planned_headcount", title: "计划编制" } },
     },
   ],

@@ -66,14 +66,14 @@ test("next steps are read off the card: unused groupings and comparisons it does
     const { analystA } = PRINCIPALS;
     const metric = await service.metrics.defineMetric(analystA, {
       title: "在职人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "grouped",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { headcount: { op: "count_distinct", column: "employee_id" } },
         },
       ],
@@ -127,7 +127,7 @@ test("inspection, live and reopened cards only offer operations that reach the p
     for (const deduplicate of [false, true]) {
       const metric = await service.metrics.defineMetric(analystA, {
         title: deduplicate ? "取每人最新一条" : "按人员统计",
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+        params: [],
         steps: [
           { id: "base", op: "scan", source: "staff", time: "at(clock)" },
           {
@@ -152,7 +152,7 @@ test("inspection, live and reopened cards only offer operations that reach the p
             id: "counts",
             op: "aggregate",
             from: deduplicate ? "latest" : "kept",
-            by: ["param(group_by)"],
+            by: ["group_by"],
             measures: { people: { op: "count_distinct", column: "employee_id" } },
           },
         ],
@@ -246,28 +246,28 @@ test("attribution followups preserve required alignment keys and respect base ca
     const { analystA } = PRINCIPALS;
     const intrinsic = await service.metrics.defineMetric(analystA, {
       title: "按组织人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "grouped",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)", "org_name"],
+          by: ["group_by", "org_name"],
           measures: { org_hc: { op: "count_distinct", column: "employee_id" } },
         },
       ],
     });
     const plain = await service.metrics.defineMetric(analystA, {
       title: "总人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "grouped",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { total_hc: { op: "count_distinct", column: "employee_id" } },
         },
       ],

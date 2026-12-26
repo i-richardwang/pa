@@ -26,7 +26,6 @@ import {
   protection,
   rejectCrossEntity,
   relabelViolation,
-  resolveDimensionParam,
   scopeOf,
   type Ctx,
   type ExprUse,
@@ -50,6 +49,7 @@ import {
   leafColumns,
   measureLeaves,
   measureValueColumn,
+  bindGrouping,
   type AggregateNode,
   type Expr,
   type MeasureSpec,
@@ -122,11 +122,9 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     fail("GRAPH_INVALID", `「${source.title}」不是强匿名问卷`, "请改用 scan 读取");
     return undefined;
   }
-  const dynamic = resolveDimensionParam(ctx, fail, node.group_by_param);
-  const groupBy = [...new Set([...dynamic, ...node.group_by])];
-  const resolvedNode: SurveySummarizeNode = node.group_by_param
-    ? { ...node, group_by: groupBy }
-    : node;
+  const dynamic = node.with_group_by ? ctx.group_by : [];
+  const resolvedNode = bindGrouping(node, ctx.group_by);
+  const groupBy = resolvedNode.group_by;
   nonEmpty(fail, groupBy, node.measures);
   const bindingClock = checkBinding(ctx, fail, node.time);
   checkPublished(ctx, fail, source, node.time);
@@ -235,7 +233,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   const planner = suppressionPlanner(node.id, guard && belowK(guard, []));
   const grouping: GroupingProof = {
     fixed: node.group_by,
-    param: node.group_by_param,
+    open: node.with_group_by,
     dynamic,
     required: new Set(),
   };
@@ -282,7 +280,7 @@ interface MeasureValue extends Pick<ColumnType, "scalar" | "value_unit"> {
 }
 
 interface GroupingProof {
-  param?: string;
+  open?: true;
   fixed: string[];
   dynamic: string[];
   required: Set<string>;
@@ -349,7 +347,7 @@ function checkMeasure(
       const period = nonNullPeriod(grouping.dynamic, stock.period, input.columns);
       if (period) grouping.required.add(period);
       else {
-        if (grouping.param && ctx.missingPeriods) {
+        if (grouping.open && ctx.missingPeriods) {
           const key = nonNullPeriod(Object.keys(input.columns), stock.period, input.columns);
           if (key) ctx.missingPeriods.add(key);
         }
@@ -449,9 +447,9 @@ export function measureRowFilter(m: MeasureSpec, input: EntityRelation): Expr | 
 
 export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
-  const dynamic = resolveDimensionParam(ctx, fail, node.group_by_param);
-  const groupBy = [...new Set([...dynamic, ...node.group_by])];
-  const resolvedNode: AggregateNode = node.group_by_param ? { ...node, group_by: groupBy } : node;
+  const dynamic = node.with_group_by ? ctx.group_by : [];
+  const resolvedNode = bindGrouping(node, ctx.group_by);
+  const groupBy = resolvedNode.group_by;
   nonEmpty(fail, groupBy, node.measures);
   const entity = input.layer === "entity" ? input : undefined;
   const cohort = input.layer === "cohort" ? input : undefined;
@@ -488,7 +486,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   );
   const grouping: GroupingProof = {
     fixed: node.group_by,
-    param: node.group_by_param,
+    open: node.with_group_by,
     dynamic,
     required: new Set(),
   };

@@ -15,13 +15,17 @@ afterEach(() => harness.reset());
 afterAll(() => harness.close());
 
 const personal = { id: "headcount_custom", version: "3", title: "上海在职人数" };
-const params = [
-  { name: "group_by", type: "dimensions", title: "分组维度", default: ["org"] },
-  { name: "level", type: "string", title: "职级", default: "P5" },
-] as const;
+const params = [{ name: "level", type: "string", title: "职级", default: "P5" }] as const;
 const reading = countOf("在职人数", "员工月末快照", "headcount");
 const inspection = {
-  metric: { ...personal, params, output: "base", status: "derived", space: "personal" },
+  metric: {
+    ...personal,
+    supports_group_by: true,
+    params,
+    output: "base",
+    status: "derived",
+    space: "personal",
+  },
   reading,
   recipe: { ...headcountRecipe, primary_measure: "headcount" },
   sources: ["staff"],
@@ -38,7 +42,8 @@ const snapshot: CertificationEvidence = {
   basis: "snapshot",
   figure: {
     clock: { kind: "point", at: "2026-11" },
-    params: { group_by: [], level: "P5" },
+    group_by: [],
+    params: { level: "P5" },
     column: "headcount",
     org_scope: { kind: "scoped", organizations: ["Org A", "Org B"] },
   },
@@ -233,14 +238,16 @@ test("外部核对只收自己填写的值，可以核对当前卡片的分组�
       checks: [
         {
           clock: "2026-11",
-          params: { group_by: ["org"], level: "P5" },
+          group_by: ["org"],
+          params: { level: "P5" },
           row_where: { org: "Org A" },
           column: "headcount",
           expect: 1200,
           decimals: 0,
         },
         {
-          params: { group_by: ["org"], level: "P6" },
+          group_by: ["org"],
+          params: { level: "P6" },
           row_where: { org: "Org B" },
           expect: 0.032,
           decimals: 3,
@@ -398,14 +405,14 @@ test("逐月核对保留月份，提交时也按月份计算", async () => {
   await type(field("已核实的值"), "2000");
   await settle();
   expect(plans().at(-1)).toMatchObject({
-    checks: [{ params: { group_by: ["month"] }, row_where: { month: "2026-11-01" } }],
+    checks: [{ group_by: ["month"], row_where: { month: "2026-11-01" } }],
   });
 });
 
-test("固定分组或含固有轴的指标不提供整体选项，也不能删除固定轴或向无分组参数的指标追加无效维度", async () => {
+test("固定分组或含固有轴的指标不提供整体选项，也不能删除固定轴或向固定分组的指标追加无效维度", async () => {
   const fixedMetric = {
     ...inspection,
-    metric: { ...inspection.metric, params: [params[1]] },
+    metric: { ...inspection.metric, supports_group_by: false, params },
     fixed_dimensions: [{ key: "org", title: "组织", scalar: "string" }],
   } as unknown as MetricInspection;
   const { view, press, choose } = await openDialog(

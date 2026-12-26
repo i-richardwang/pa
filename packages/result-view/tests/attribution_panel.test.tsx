@@ -545,8 +545,8 @@ describe("卡片上的归因拆解", () => {
     // A metric with an unpinned intrinsic axis offers no attribution until pinned to one value.
     const intrinsic = structuredClone(regroupable);
     intrinsic.view_spec.group_by = [];
-    intrinsic.reading.uses.headcount!.bound_args.by!.value = [];
-    intrinsic.reading.uses.leave_rate!.bound_args.by!.value = [];
+    intrinsic.reading.uses.headcount!.grouping!.value = [];
+    intrinsic.reading.uses.leave_rate!.grouping!.value = [];
     expect(offered(<CrystalBoxCard payload={intrinsic} host={explains} />)).toBe(false);
     const pinned = {
       ...intrinsic,
@@ -560,9 +560,7 @@ describe("卡片上的归因拆解", () => {
     // Mixed card: focusing an unexplainable measure hides the button; focusing the explainable one shows it.
     const mixed = structuredClone(regroupable);
     mixed.reading.uses.leave_rate!.site.step = "leave_rate";
-    mixed.reading.uses.leave_rate!.bound_args = {
-      by: { type: "dimensions", title: "分组维度", value: [] },
-    };
+    mixed.reading.uses.leave_rate!.grouping = { value: [] };
     expect(offered(<CrystalBoxCard payload={asChart(mixed, "leave_rate")} host={explains} />)).toBe(
       false,
     );

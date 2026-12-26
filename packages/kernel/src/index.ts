@@ -3,6 +3,7 @@ export * from "./engine/types.ts";
 export * from "./engine/catalog.ts";
 export * from "./engine/temporal.ts";
 export * from "./engine/ir.ts";
+export { unitAcceptsGrouping } from "./engine/grouping.ts";
 export * from "./engine/policy.ts";
 export * from "./engine/access.ts";
 export * from "./engine/frame.ts";

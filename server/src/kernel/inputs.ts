@@ -157,6 +157,7 @@ const viewSliceArgs = {
 /** A figure whoever certifies knows from elsewhere, as it reads there: 3.2% is 0.032 to 3 decimals. */
 const certificationCheckInput = z.strictObject({
   clock: clockShorthandSchema,
+  group_by: viewFields.group_by,
   params: z.record(z.string(), z.unknown()).optional(),
   row_where: z.record(z.string(), ScalarSchema).optional(),
   column: z.string().min(1),

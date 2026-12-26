@@ -689,16 +689,16 @@ test("Studio 参数与卡片切维共用 F2，切换分组清理失效排序", (
     const metric = success(
       await service.metrics.defineMetric(admin, {
         title: "人数",
-        params: [{ name: "dimensions", type: "dimensions", title: "维度", default: ["org_name"] }],
-        steps: [draft.steps[0], { ...draft.steps[1], by: ["param(dimensions)"] }],
+        params: [],
+        steps: [draft.steps[0], { ...draft.steps[1], by: ["group_by"] }],
       }),
     );
     const metrics = [metric.metric_id];
     const studio = success(
       await service.queries.runAlgebraicQuery(
         admin,
-        { ...query, metrics },
-        { title: "全体人数", params: { dimensions: [] } },
+        { ...query, metrics, group_by: [] },
+        { title: "全体人数" },
       ),
     ).payload;
     assert.equal(studio.title, "全体人数");
@@ -725,9 +725,9 @@ test("Studio 参数与卡片切维共用 F2，切换分组清理失效排序", (
         }),
       ).payload;
       assert.equal(grouped.view_spec?.sort?.[0]?.column, "org_name");
-      for (const edit of [{ group_by: [] }, { params: { dimensions: [] } }]) {
+      {
         const result = success(
-          await service.queries.rerunCard(admin, { run_id: grouped.run_id, ...edit }),
+          await service.queries.rerunCard(admin, { run_id: grouped.run_id, group_by: [] }),
         ).payload;
         assert.equal(result.view_spec?.sort, undefined);
         assert.deepEqual(result.view_spec?.group_by, []);
@@ -845,7 +845,7 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
   withKernel(async ({ service }) => {
     const surface = createKernelToolSurface({ kernel: service });
     const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
-    for (const extra of [{ title: "标题" }, { params: { group_by: [] } }, { certifiedOnly: true }])
+    for (const extra of [{ title: "标题" }, { params: {} }, { certifiedOnly: true }])
       assert.equal(queryTool.inputSchema.safeParse({ ...query, ...extra }).success, false);
     const schemaLen = JSON.stringify(
       z.toJSONSchema(queryTool.inputSchema, {
@@ -925,11 +925,11 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
 
 test("static metric previews, inherited parameters, certification and wrapped provenance agree", () =>
   withKernel(async ({ service }) => {
-    const params = [{ name: "group_by", title: "分组", type: "dimensions", default: ["org_name"] }];
+    const params = [{ name: "year", type: "year", title: "年份", default: 2025 }];
     const count = { op: "count_distinct", column: "employee_id" };
     const aggregate = {
       ...draft.steps[1],
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: { headcount: count },
     };
     const definition = {
@@ -962,10 +962,10 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     // A parameter with no default is held to its type, and nobody has to make a value up for it.
     const sample = {
       ...definition,
-      params: [{ name: "group_by", title: "分组", type: "dimensions" }],
+      params: [{ name: "year", type: "year", title: "年份" }],
     };
     await assert.rejects(
-      service.metrics.defineMetric(admin, { ...sample, sample_params: { group_by: ["org_name"] } }),
+      service.metrics.defineMetric(admin, { ...sample, sample_params: { year: 2025 } }),
     );
     const required = success(await service.metrics.defineMetric(admin, sample));
     const inspect = async (id: string, unfold = false) => {
@@ -985,7 +985,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       id: "certified_people",
       version: "1",
       domain: "规模",
-      checks: [ORG_A_OCTOBER],
+      checks: [{ ...ORG_A_OCTOBER, group_by: ["org_name"] }],
     };
     const bad = await service.metrics.certifyMetric(admin, {
       ...certification,
@@ -1073,7 +1073,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       (m) => m.id === next.metric_id,
     );
     assert.equal(item?.supports_group_by, true);
-    assert.deepEqual(item?.params, ["hire_year"]);
+    assert.deepEqual(item?.params, ["year", "hire_year"]);
     const fallback = success(
       await service.metrics.defineMetric(admin, {
         ...revision,

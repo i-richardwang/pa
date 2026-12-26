@@ -14,7 +14,7 @@ import {
   type ColumnSpec,
   type Expr,
 } from "./ir.ts";
-import { IDENT_RE } from "../protocol/schema_primitives.ts";
+import { IDENT_RE, ColumnNameSchema } from "../protocol/schema_primitives.ts";
 import {
   diagnostic,
   KernelError,
@@ -148,7 +148,7 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
     )
     .min(1, "unique_keys 至少需要声明 1 组唯一键")
     .optional(),
-  columns: z.record(ident, ColumnSpecSchema),
+  columns: z.record(ColumnNameSchema, ColumnSpecSchema),
 });
 
 const CatalogSchema = z.strictObject({
@@ -408,7 +408,7 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
         }
         const cleanCols: Record<string, unknown> = Object.create(null);
         for (const [colName, colDef] of Object.entries(rawCols)) {
-          if (!IDENT_RE.test(colName)) {
+          if (!ColumnNameSchema.safeParse(colName).success) {
             fail(
               `${label}的 column_sets「${setName}」包含非法列名「${colName}」`,
               "使用小写 ASCII snake_case",
@@ -468,7 +468,7 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
           );
         } else {
           for (const [colName, colDef] of Object.entries(columns)) {
-            if (!IDENT_RE.test(colName)) {
+            if (!ColumnNameSchema.safeParse(colName).success) {
               fail(
                 `${label}的数据源「${srcKey}」包含非法列名「${colName}」`,
                 "使用小写 ASCII snake_case",

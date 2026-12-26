@@ -265,7 +265,7 @@ describe("ordered_values controlled vocabularies", () => {
   });
 });
 
-describe("dimensions parameter polymorphism & call composition", () => {
+describe("dynamic grouping & call composition", () => {
   function buildComposableUnits() {
     const registry = new UnitRegistry();
     const headcount = compileHybridUnit({
@@ -274,14 +274,14 @@ describe("dimensions parameter polymorphism & call composition", () => {
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             hc: {
               op: "count_distinct",
@@ -299,7 +299,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         {
           id: "s",
@@ -311,7 +311,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             leavers: {
               op: "count_distinct",
@@ -329,28 +329,28 @@ describe("dimensions parameter polymorphism & call composition", () => {
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         {
           id: "h",
           op: "call",
           unit_id: "hc_poly",
           version: "1",
-          args: { group_by: "param(group_by)" },
+          group_by: "group_by",
         },
         {
           id: "l",
           op: "call",
           unit_id: "leaves_poly",
           version: "1",
-          args: { group_by: "param(group_by)" },
+          group_by: "group_by",
         },
         {
           id: "j",
           op: "left_join",
           left: "h",
           right: "l",
-          on: ["param(group_by)"],
+          on: ["group_by"],
           org_attribution: "left",
         },
         {
@@ -376,7 +376,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
           op: "call",
           unit_id: "turnover_poly",
           version: "1",
-          args: { group_by: [] },
+          group_by: [],
         },
       ],
     });
@@ -394,8 +394,8 @@ describe("dimensions parameter polymorphism & call composition", () => {
     assert.deepEqual(compileHybridUnit(formatHybridUnit(ratio)), ratio);
     assert.deepEqual(compileHybridUnit(formatHybridUnit(companySummary)), companySummary);
 
-    // Default (by org_name)
     const byOrg = await executeUnit({
+      group_by: ["org_name"],
       instance: fx.instance,
       unit: ratio,
       catalog: fx.catalog,
@@ -410,7 +410,6 @@ describe("dimensions parameter polymorphism & call composition", () => {
     assert.equal(orgRows.length, 2);
     const totalFromOrgs = orgRows.reduce((s, r) => s + Number(r.hc), 0);
 
-    // Empty dimensions ([]) -> 1 scalar company-wide row, reconciling with org sum!
     const overall = await executeUnit({
       instance: fx.instance,
       unit: ratio,
@@ -419,7 +418,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: [] },
+      group_by: [],
       require_aggregated: true,
     });
     assert.ok(overall.ok, JSON.stringify(!overall.ok && overall.diagnostics));
@@ -441,7 +440,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
     assert.deepEqual(plain(staticOverall.result.rows), plain(overall.result.rows));
   });
 
-  test("enforces every governance axiom on columns injected via dimensions parameter", async () => {
+  test("enforces every governance axiom on columns injected via group_by", async () => {
     const { registry, headcount } = buildComposableUnits();
 
     // 1. Withheld PII column injected via group_by -> PII_UNAUTHORIZED
@@ -452,7 +451,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: ["employee_name"] },
+      group_by: ["employee_name"],
       require_aggregated: true,
     });
     assert.equal(pii.ok, false);
@@ -466,7 +465,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: ["employee_id"] },
+      group_by: ["employee_id"],
       require_aggregated: true,
     });
     assert.equal(entityKey.ok, false);
@@ -485,7 +484,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       viewer: VIEWERS.noPerf,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: ["perf_rating"] },
+      group_by: ["perf_rating"],
       require_aggregated: true,
     });
     assert.equal(sens.ok, false);
@@ -509,27 +508,26 @@ describe("dimensions parameter polymorphism & call composition", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: ["job_level"] },
+      group_by: ["job_level"],
       require_aggregated: true,
     });
     assert.ok(kChecked.ok);
     assert.equal(kChecked.checked.suppression.gates[0]?.having_min_support, true);
 
-    // 5. Strict anonymous survey rejects non-slice dimension injected via dimensions param!
     const surveyPoly = compileHybridUnit({
       id: "survey_poly",
       title: "问卷可变切片",
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "切片", default: ["org_name"] }],
+      params: [],
       steps: [
         {
           id: "s",
           op: "survey_summarize",
           source: "enps_survey",
           time: "latest_on_or_before(clock)",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { n: { op: "count" } },
         },
       ],
@@ -541,7 +539,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: ["tenure_band"] },
+      group_by: ["tenure_band"],
       require_aggregated: true,
     });
     assert.equal(badSlice.ok, false);
@@ -556,24 +554,23 @@ describe("dimensions parameter polymorphism & call composition", () => {
         viewer: VIEWERS.all,
         clock: NOV,
         manifest: fx.manifest,
-        params: { group_by: bad },
+        group_by: bad as string[],
         require_aggregated: true,
       });
       assert.equal(res.ok, false, JSON.stringify(bad));
       assert.ok(res.diagnostics.some((d) => d.code === "PARAM_INVALID"));
     }
 
-    // 7. dimensions param used in a row expression is rejected with TYPE_MISMATCH
     const badExprUnit = compileHybridUnit({
       id: "bad_dim_in_filter",
-      title: "非法使用维度参数",
+      title: "分组轴不能用作参数",
       version: "1",
       status: "draft",
       space: "personal",
-      params: [{ name: "dims", type: "dimensions", title: "维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "f", op: "filter", from: "s", where: "org_name = param(dims)" },
+        { id: "f", op: "filter", from: "s", where: "org_name = param(group_by)" },
         { id: "a", op: "aggregate", from: "f", by: [], measures: { n: { op: "count" } } },
       ],
     });
@@ -586,7 +583,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
       manifest: fx.manifest,
     });
     assert.equal(badExpr.ok, false);
-    assert.ok(badExpr.diagnostics.some((d) => d.code === "TYPE_MISMATCH"));
+    assert.ok(badExpr.diagnostics.some((d) => d.code === "REFERENCE_UNKNOWN"));
   });
 });
 
@@ -849,21 +846,21 @@ describe("algebraic unit invariants", () => {
     assert.equal(assertions.outcomes[2]!.detail, undefined);
   });
 
-  test("row-polymorphic select projects param(group_by) cleanly across direct runs and op: call", async () => {
+  test("row-polymorphic select projects group_by cleanly across direct runs and op: call", async () => {
     const base = compileHybridUnit({
       id: "poly_select_base",
       title: "带中间列裁剪的在职与辅助指标",
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "agg",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             hc_raw: { op: "count_distinct", column: "employee_id", title: "原始在职" },
             helper_rows: { op: "count", title: "内部行数" },
@@ -879,16 +876,16 @@ describe("algebraic unit invariants", () => {
           id: "clean",
           op: "select",
           from: "calc",
-          cols: ["param(group_by)", "headcount"],
+          cols: ["group_by", "headcount"],
         },
       ],
       output: "clean",
     });
-    // Hybrid round-trip preserves columns_param
+
     assert.deepEqual(compileHybridUnit(formatHybridUnit(base)), base);
     assert.equal(
-      (base.nodes.find((n) => n.id === "clean") as { columns_param?: string }).columns_param,
-      "group_by",
+      (base.nodes.find((n) => n.id === "clean") as { pass_group_by?: true }).pass_group_by,
+      true,
     );
 
     const caller = compileHybridUnit({
@@ -897,14 +894,14 @@ describe("algebraic unit invariants", () => {
       version: "1",
       status: "certified",
       space: "certified",
-      params: [{ name: "dims", type: "dimensions", title: "维度", default: ["org_name"] }],
+      params: [],
       steps: [
         {
           id: "called",
           op: "call",
           unit_id: "poly_select_base",
           version: "1",
-          args: { group_by: "param(dims)" },
+          group_by: "group_by",
         },
         {
           id: "doubled",
@@ -916,7 +913,7 @@ describe("algebraic unit invariants", () => {
           id: "out",
           op: "select",
           from: "doubled",
-          cols: ["param(dims)", "double_hc"],
+          cols: ["group_by", "double_hc"],
         },
       ],
       output: "out",
@@ -935,7 +932,7 @@ describe("algebraic unit invariants", () => {
           op: "call",
           unit_id: "poly_select_base",
           version: "1",
-          args: { group_by: [] },
+          group_by: [],
         },
       ],
       output: "called",
@@ -944,8 +941,9 @@ describe("algebraic unit invariants", () => {
     const reg = new UnitRegistry();
     reg.register(base);
 
-    // 1. Default group_by: only org_name + headcount exposed (helper_rows & hc_raw dropped).
+    // 1. Explicit group_by: only org_name + headcount exposed (helper_rows & hc_raw dropped).
     const rDefault = await executeUnit({
+      group_by: ["org_name"],
       instance: fx.instance,
       unit: base,
       catalog: fx.catalog,
@@ -970,7 +968,7 @@ describe("algebraic unit invariants", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: [] },
+      group_by: [],
       require_aggregated: true,
     });
     assert.ok(rTotal.ok, JSON.stringify(!rTotal.ok && rTotal.diagnostics));
@@ -991,7 +989,7 @@ describe("algebraic unit invariants", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { dims: ["job_level"] },
+      group_by: ["job_level"],
       require_aggregated: true,
     });
     assert.ok(rCaller.ok, JSON.stringify(!rCaller.ok && rCaller.diagnostics));
@@ -1025,17 +1023,17 @@ describe("algebraic unit invariants", () => {
       version: "1",
       status: "draft",
       space: "personal",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "agg",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { hc: { op: "count" } },
         },
-        { id: "out", op: "select", from: "agg", cols: ["param(group_by)"] },
+        { id: "out", op: "select", from: "agg", cols: ["group_by"] },
       ],
       output: "out",
     });
@@ -1046,22 +1044,21 @@ describe("algebraic unit invariants", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { group_by: [] },
+      group_by: [],
     });
     assert.equal(emptyRes.ok, false);
     assert.ok(!emptyRes.ok && emptyRes.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
 
-    // 6. Governance still blocks PII passed into select's dimensions param.
     const piiSelect = compileHybridUnit({
       id: "pii_select_check",
       title: "实名列裁剪拦截",
       version: "1",
       status: "draft",
       space: "personal",
-      params: [{ name: "cols", type: "dimensions", title: "列", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "out", op: "select", from: "s", cols: ["param(cols)", "job_level"] },
+        { id: "out", op: "select", from: "s", cols: ["group_by", "job_level"] },
       ],
       output: "out",
     });
@@ -1072,7 +1069,7 @@ describe("algebraic unit invariants", () => {
       viewer: VIEWERS.all,
       clock: NOV,
       manifest: fx.manifest,
-      params: { cols: ["employee_name"] },
+      group_by: ["employee_name"],
     });
     assert.equal(piiBlocked.ok, false);
     assert.ok(!piiBlocked.ok && piiBlocked.diagnostics.some((d) => d.code === "PII_UNAUTHORIZED"));
@@ -1210,17 +1207,16 @@ describe("algebraic unit invariants", () => {
       !undefOverride.ok && undefOverride.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"),
     );
 
-    // Misusing a `dimensions` param in a row expression emits TYPE_MISMATCH only (no spurious DOMAIN_VIOLATION).
     const dimInExpr = compileHybridUnit({
       id: "dim_in_expr",
-      title: "误用维度参数",
+      title: "未声明的业务参数",
       version: "1",
       status: "draft",
       space: "personal",
-      params: [{ name: "dims", type: "dimensions", title: "维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "f", op: "filter", from: "s", where: "job_level = param(dims)" },
+        { id: "f", op: "filter", from: "s", where: "job_level = param(missing)" },
         {
           id: "a",
           op: "aggregate",
@@ -1241,7 +1237,7 @@ describe("algebraic unit invariants", () => {
     });
     assert.equal(dimRes.ok, false);
     if (!dimRes.ok) {
-      assert.ok(dimRes.diagnostics.some((d) => d.code === "TYPE_MISMATCH"));
+      assert.ok(dimRes.diagnostics.some((d) => d.code === "REFERENCE_UNKNOWN"));
       assert.ok(!dimRes.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"));
     }
 
@@ -1297,33 +1293,34 @@ describe("algebraic unit invariants", () => {
       assert.ok(!JSON.stringify(probeRes.diagnostics).includes("机密绩效评级"));
     }
 
-    // No-op rename `{ column: "org_name", as: "org_name" }` alongside param(group_by) deduplicates cleanly.
+    // No-op rename `{ column: "org_name", as: "org_name" }` alongside group_by deduplicates cleanly.
     const noopAlias = compileHybridUnit({
       id: "noop_alias_select",
       title: "同名重命名去重",
       version: "1",
       status: "draft",
       space: "personal",
-      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
         {
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { hc: { op: "count" } },
         },
         {
           id: "out",
           op: "select",
           from: "a",
-          cols: ["param(group_by)", { column: "org_name", as: "org_name", title: "组织" }, "hc"],
+          cols: ["group_by", { column: "org_name", as: "org_name", title: "组织" }, "hc"],
         },
       ],
       output: "out",
     });
     const noopRes = typeCheck({
+      group_by: ["org_name"],
       unit: noopAlias,
       catalog: orderedCatalog,
       registry: new UnitRegistry(),
@@ -1333,4 +1330,100 @@ describe("algebraic unit invariants", () => {
     });
     assert.equal(noopRes.ok, true);
   });
+});
+
+test("group_by is reserved for the query axis in catalog and recipe names", () => {
+  const staff = fx.catalog.sources.staff_snapshot!;
+  assert.throws(
+    () =>
+      defineCatalog({
+        sources: {
+          staff_snapshot: {
+            ...staff,
+            columns: { ...staff.columns, group_by: staff.columns.org_name },
+          },
+        },
+      }),
+    /group_by/,
+  );
+  const scan = { id: "raw", op: "scan", source: "staff_snapshot", time: "at(clock)" };
+  const recipe = {
+    id: "size",
+    title: "人数",
+    steps: [
+      scan,
+      {
+        id: "result",
+        op: "aggregate",
+        from: "raw",
+        by: ["group_by"],
+        measures: { n: { op: "count" } },
+      },
+    ],
+  };
+  for (const invalid of [
+    { params: [{ name: "group_by", type: "string", title: "列名" }] },
+    { params: [{ name: "dims", type: "dimensions", title: "分组" }] },
+    { steps: [scan, { ...recipe.steps[1], by: ["param(group_by)"] }] },
+    { steps: [scan, { ...recipe.steps[1], measures: { group_by: { op: "count" } } }] },
+    { steps: [scan, { id: "out", op: "derive", from: "raw", cols: { group_by: "1" } }] },
+    { steps: [{ id: "out", op: "call", unit_id: "size", args: { dims: ["org_name"] } }] },
+  ])
+    assert.throws(() => compileHybridUnit({ ...recipe, ...invalid }), KernelError);
+  const unit = compileHybridUnit(recipe);
+  assert.deepEqual(unit.params, []);
+  assert.ok(!("params" in formatHybridUnit(unit)));
+});
+
+test("a fixed metric rejects forwarded and extra axes even through a nested call", () => {
+  const registry = new UnitRegistry();
+  const fixed = registry.register(
+    compileHybridUnit({
+      id: "fixed_size",
+      title: "组织人数",
+      output: "result",
+      steps: [
+        { id: "raw", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "result",
+          op: "aggregate",
+          from: "raw",
+          by: ["org_name"],
+          measures: { n: { op: "count" } },
+        },
+        {
+          id: "unused",
+          op: "aggregate",
+          from: "raw",
+          by: ["group_by"],
+          measures: { n: { op: "count" } },
+        },
+      ],
+    }),
+  );
+  const call = (unit_id: string, group_by?: string | string[]) =>
+    compileHybridUnit({
+      id: `wrapper_${unit_id}`,
+      title: "人数",
+      steps: [{ id: "read", op: "call", unit_id, group_by }],
+    });
+  const check = (unit: typeof fixed) =>
+    typeCheck({
+      unit,
+      registry,
+      catalog: fx.catalog,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+    });
+  const invalid = registry.register(call(fixed.id, "group_by"));
+  for (const unit of [invalid, call(fixed.id, ["job_level"]), call(invalid.id)]) {
+    const result = check(unit);
+    assert.ok(!result.ok && result.diagnostics.some((d) => d.message.includes("不支持动态分组")));
+  }
+  for (const keys of [undefined, [], ["org_name"]]) {
+    const unit = call(fixed.id, keys);
+    assert.ok(check(unit).ok);
+    assert.ok(!("args" in formatHybridUnit(unit).steps[0]!));
+  }
 });

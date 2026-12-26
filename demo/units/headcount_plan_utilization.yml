@@ -5,29 +5,23 @@ primary_measure: utilization_rate
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: plan
     op: call
     unit_id: planned_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: actual
     op: call
     unit_id: active_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: aligned
     op: left_join
     left: plan
     right: actual
     on:
-      - param(group_by)
+      - group_by
     org_attribution: left
   - id: result
     op: derive
@@ -42,14 +36,13 @@ steps:
     op: select
     from: result
     cols:
-      - param(group_by)
+      - group_by
       - utilization_rate
 output: clean
 assertions:
   - id: sales_utilization_2026_11
     description: 2026 年 11 月销售部门编制使用率约 92.21%（296 / 321）
-    params:
-      group_by: [organization_name, department_id, department_name]
+    group_by: [organization_name, department_id, department_name]
     clock:
       kind: point
       at: 2026-11

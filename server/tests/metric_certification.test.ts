@@ -26,10 +26,11 @@ import {
 const { admin, analystA } = PRINCIPALS;
 const refusal = (code: string) => (error: unknown) =>
   error instanceof KernelRequestError && error.code === code;
-const P5_IN_ORG_A = { ...ORG_A_OCTOBER, expect: 4 };
+const P5_IN_ORG_A = { ...ORG_A_OCTOBER, group_by: ["org_name"], expect: 4 };
 const P6_OVERALL = {
   clock: "2026-10",
-  params: { level: "P6", group_by: [] },
+  params: { level: "P6" },
+  group_by: [],
   column: "headcount",
   expect: 3,
   decimals: 0,
@@ -39,14 +40,11 @@ const NOVEMBER = { kind: "point", at: "2026-11" };
 /** Personnel of one level, whose level and grouping are its reader's to choose. */
 const BY_LEVEL = {
   title: "指定职级在职人数",
-  params: [
-    { name: "level", type: "string", title: "职级", default: "P5" },
-    { name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] },
-  ],
+  params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
   steps: [
     HEADCOUNT_UNIT.steps[0],
     { id: "level", op: "filter", from: "base", where: "job_level = param(level)", label: "职级" },
-    { ...HEADCOUNT_UNIT.steps[1], from: "level", by: ["param(group_by)"] },
+    { ...HEADCOUNT_UNIT.steps[1], from: "level", by: ["group_by"] },
   ],
 };
 
@@ -119,7 +117,8 @@ test("certifying stamps a metric as it is: its recipe is unchanged and its evide
         basis: "attested",
         figure: {
           clock: OCTOBER,
-          params: { level: "P5", group_by: ["org_name"] },
+          params: { level: "P5" },
+          group_by: ["org_name"],
           row_where: { org_name: "Org A" },
           column: "headcount",
           org_scope: admin.orgScope,
@@ -131,7 +130,8 @@ test("certifying stamps a metric as it is: its recipe is unchanged and its evide
         basis: "snapshot",
         figure: {
           clock: NOVEMBER,
-          params: { level: "P5", group_by: [] },
+          params: { level: "P5" },
+          group_by: [],
           column: "headcount",
           org_scope: admin.orgScope,
         },
@@ -151,7 +151,7 @@ test("certification drops optional groups but preserves the period of a stock", 
     const change = await planned(service, { metric_id, id: "monthly_plan", version: "1" });
     const snapshot = change.evidence.find((e) => e.basis === "snapshot");
     assert.ok(snapshot);
-    assert.deepEqual(snapshot.figure.params, { by: ["plan_month"] });
+    assert.deepEqual(snapshot.figure.group_by, ["plan_month"]);
     assert.deepEqual(Object.keys(snapshot.figure.row_where!), ["plan_month"]);
     assert.equal(snapshot.value, 13);
   }));
@@ -162,19 +162,19 @@ test("a check names the entire row while recorded arguments omit intrinsic axes"
       ...BY_LEVEL,
       steps: [
         ...BY_LEVEL.steps.slice(0, -1),
-        { ...BY_LEVEL.steps.at(-1), by: ["org_name", "param(group_by)"] },
+        { ...BY_LEVEL.steps.at(-1), by: ["org_name", "group_by"] },
       ],
     });
     const change = await planned(service, {
       metric_id,
       id: "staff_by_organization",
       version: "1",
-      checks: [{ ...P5_IN_ORG_A, params: { group_by: ["org_name"] } }],
+      checks: [{ ...P5_IN_ORG_A, group_by: ["org_name"] }],
     });
     const attested = change.evidence.find((e) => e.basis === "attested");
     assert.ok(attested);
     assert.deepEqual(attested.figure.row_where, { org_name: "Org A" });
-    assert.deepEqual(attested.figure.params, { level: "P5", group_by: [] });
+    assert.deepEqual(attested.figure.params, { level: "P5" });
   }));
 
 test("what a certification will put on record is seen before it is given", () =>
@@ -445,7 +445,7 @@ test("a parameter with no default is read at the value a submitted figure gave i
     const { default: _, ...level } = BY_LEVEL.params[0]!;
     const metric_id = await defined(service, admin, {
       ...BY_LEVEL,
-      params: [level, BY_LEVEL.params[1]],
+      params: [level],
     });
     const official = { metric_id, id: "headcount_by_level", version: "1" };
     const none = await service.metrics.certifyMetric(admin, official);
@@ -458,7 +458,7 @@ test("a parameter with no default is read at the value a submitted figure gave i
       checks: [P6_OVERALL],
     });
     assert.ok(certified.ok, JSON.stringify(certified));
-    assert.deepEqual(certified.evidence.at(-1)?.figure.params, { level: "P6", group_by: [] });
+    assert.deepEqual(certified.evidence.at(-1)?.figure.params, { level: "P6" });
   }));
 
 test("a figure too small to show is no evidence, whoever submits it", () =>
@@ -542,14 +542,15 @@ test("preview avoids call-chain collisions, and commit refuses queued vintage or
     assert.ok(baseOfficial.ok);
     const callerId = await defined(service, admin, {
       title: "引用预览占位指标",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         {
           id: "called",
           op: "call",
           unit_id: "certification_preview",
           version: "1",
-          args: { level: "P5", group_by: "param(group_by)" },
+          args: { level: "P5" },
+          group_by: "group_by",
         },
         {
           id: "doubled",
@@ -578,14 +579,15 @@ test("preview avoids call-chain collisions, and commit refuses queued vintage or
     const revised = await service.metrics.defineMetric(admin, {
       metric_id: callerId,
       title: "引用预览占位指标（改版）",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         {
           id: "called",
           op: "call",
           unit_id: "certification_preview",
           version: "1",
-          args: { level: "P5", group_by: "param(group_by)" },
+          args: { level: "P5" },
+          group_by: "group_by",
         },
         {
           id: "doubled",

@@ -5,10 +5,6 @@ primary_measure: planned_headcount
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
 steps:
   - id: year_end_plan
     label: 读取当年年末（或最新）编制计划
@@ -20,7 +16,7 @@ steps:
     op: aggregate
     from: year_end_plan
     by:
-      - param(group_by)
+      - group_by
     measures:
       planned_headcount:
         op: sum
@@ -30,8 +26,7 @@ steps:
 output: plan_by_org
 assertions:
   - id: planned_headcount_2026_11
-    params:
-      group_by: [organization_name]
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

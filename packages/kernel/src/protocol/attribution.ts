@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   comparisonPair,
-  groupingArgument,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CrystalDimensionOption,
@@ -176,17 +175,16 @@ export const pinnedDimensions = ({ filters = [] }: ViewSpec): Set<string> =>
 /** Output axes left when this measure is taken alone, after dropping the caller's optional groups. */
 export function intrinsicDimensions(payload: CrystalBoxPayload, key: string) {
   const use = own(payload.reading.uses, key);
-  const grouping = use && groupingArgument(use);
-  if (!grouping || !Array.isArray(grouping.value)) return undefined;
+  const grouping = use?.grouping;
+  if (!grouping?.value) return undefined;
   const required = new Set(grouping.required ?? []);
-  const extra = new Set(grouping.value.map(String).filter((dim) => !required.has(dim)));
+  const extra = new Set(grouping.value.filter((dim) => !required.has(dim)));
   return payload.columns.filter((c) => c.role === "dimension" && !extra.has(c.key));
 }
 
 /**
  * Numeric measure columns of `payload` that can yield a single total to break down: one point in
- * time, comparable (and paired under the same key when compared), a selectable dimensions
- * parameter with no caller-required grouping axes and whose intrinsic output axes are each pinned
+ * time, comparable (and paired under the same key when compared), dynamic grouping with no caller-required grouping axes and whose intrinsic output axes are each pinned
  * to one value, and another groupable dimension left to split by. Execution may still refuse for
  * privacy, permissions or empty rows.
  */
@@ -219,7 +217,7 @@ export function explainableMeasures(
       if (!pair || pair.reference.key !== column.key) return false;
     }
     const use = own(payload.reading.uses, column.key);
-    if (use && groupingArgument(use)?.required?.length) return false;
+    if (use?.grouping?.required?.length) return false;
     return intrinsicDimensions(payload, column.key)?.every(
       ({ key }) => pinned.has(key) && (!refPinned || refPinned.has(key)),
     );

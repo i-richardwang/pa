@@ -99,7 +99,6 @@ export const ParamTypeSchema = z.enum([
   "year",
   "string_list",
   "number_list",
-  "dimensions",
 ]);
 export type ParamType = z.infer<typeof ParamTypeSchema>;
 export interface ParamDef {
@@ -108,15 +107,17 @@ export interface ParamDef {
   title: string;
   default?: unknown;
 }
-/** The recipe keeps the forwarding parameter. Only business arguments belong in a metric reference. */
-export function metricParameters(params: readonly ParamDef[]) {
-  const business = params.filter((p) => p.type !== "dimensions");
-  const dimensions = params.filter((p) => p.type === "dimensions");
-  return { business, dimensions, grouping: dimensions.length === 1 ? dimensions[0] : undefined };
-}
+export const ColumnNameSchema = IdentSchema.refine(
+  (key) => key !== "group_by",
+  "group_by 是内建分组轴，不能用作列名",
+);
+export const GroupBySchema = z
+  .array(ColumnNameSchema)
+  .refine((keys) => new Set(keys).size === keys.length, "分组维度不能重复");
+export const CallGroupingSchema = z.union([z.literal("group_by"), GroupBySchema]);
 
 export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
-  name: IdentSchema,
+  name: IdentSchema.refine((key) => key !== "group_by", "group_by 是内建分组轴"),
   type: ParamTypeSchema,
   title: z.string().min(1),
   default: z.unknown().optional(),

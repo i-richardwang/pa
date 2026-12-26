@@ -7,6 +7,7 @@ import { relative } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   ScalarSchema,
+  GroupBySchema,
   ClockSpecSchema,
   composeView,
   type ViewDefinition,
@@ -146,6 +147,7 @@ const FixtureCaseSchema = z
     unit_id: fixtureIdent,
     version: z.string().min(1).optional(),
     clock: ClockSpecSchema,
+    group_by: GroupBySchema.optional(),
     params: z.record(z.string(), z.unknown()).optional(),
     viewer: FixtureViewerSchema.optional(),
     row_where: z.record(z.string(), ScalarSchema).optional(),
@@ -378,6 +380,7 @@ async function verifyFixtures(
             clock: c.clock as ClockSpec,
             manifest,
             params: c.params,
+            group_by: c.group_by,
             require_aggregated: true,
           });
           if (c.expect_error) {

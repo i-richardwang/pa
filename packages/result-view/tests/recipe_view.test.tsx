@@ -10,17 +10,14 @@ afterEach(cleanup);
 
 const recipe: CanonicalHybridUnit = {
   ...stored,
-  params: [
-    { name: "hire_year", type: "year", title: "入职年份", default: 2025 },
-    { name: "group_by", type: "dimensions", title: "分组维度", default: [] },
-  ],
+  params: [{ name: "hire_year", type: "year", title: "入职年份", default: 2025 }],
   steps: [
     {
       id: "events",
       op: "call",
       unit_id: "leavers",
       version: "2",
-      args: { group_by: "param(group_by)" },
+      group_by: "group_by",
     },
     {
       id: "summary",
@@ -60,17 +57,12 @@ params:
     type: year
     title: 入职年份
     default: 2025
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default: []
 steps:
   - id: events
     op: call
     unit_id: leavers
     version: "2"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: summary
     label: 汇总流失率
     op: aggregate

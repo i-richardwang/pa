@@ -480,9 +480,8 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
                 column,
                 title: dims.find((d) => d.key === column)!.title,
               })),
-              bound_args: {
-                by: { title: "分组维度", type: "dimensions" as const, value: groupBy },
-              },
+              grouping: { value: groupBy },
+              bound_args: {},
               reading: def,
             },
           },
@@ -664,9 +663,8 @@ test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保�
               column,
               title: dims.find((d) => d.key === column)!.title,
             })),
-            bound_args: {
-              by: { title: "分组维度", type: "dimensions", value: groupBy },
-            },
+            grouping: { value: groupBy },
+            bound_args: {},
             reading: def,
           },
         },

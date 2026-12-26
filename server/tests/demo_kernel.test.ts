@@ -404,10 +404,10 @@ test(
       assert.partialDeepStrictEqual(inspected.metrics, [
         {
           supports_group_by: true,
-          business_params: [{ name: "hire_year" }],
+          params: [{ name: "hire_year" }],
           required_group_by: [],
         },
-        { supports_group_by: true, business_params: [], required_group_by: [] },
+        { supports_group_by: true, required_group_by: [] },
       ]);
       const bytes = Buffer.byteLength(JSON.stringify(map));
       assert.ok(bytes < 10_000, String(bytes));
@@ -484,21 +484,21 @@ test(
 
       // Dimensions polymorphism: empty group_by returns a single company-wide total reconciling with orgs.
       const hcTotal = ok(
-        await service.queries.runAlgebraicQuery(
-          ADMIN,
-          { metrics: ["active_headcount"], clock: "2026-11" },
-          { params: { group_by: [] } },
-        ),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+          group_by: [],
+        }),
       );
       assert.equal(hcTotal.rows.length, 1);
       assert.equal(plain(hcTotal.rows)[0]?.active_headcount, 2246);
 
       const planTotal = ok(
-        await service.queries.runAlgebraicQuery(
-          ADMIN,
-          { metrics: ["year_end_plan_fulfillment"], clock: "2026-11" },
-          { params: { group_by: [] } },
-        ),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["year_end_plan_fulfillment"],
+          clock: "2026-11",
+          group_by: [],
+        }),
       );
       assert.equal(planTotal.rows.length, 1);
       assert.deepEqual(
@@ -525,11 +525,11 @@ test(
       assert.equal(trend.rows.length, 18);
 
       const turnover = ok(
-        await service.queries.runAlgebraicQuery(
-          ADMIN,
-          { metrics: ["ytd_voluntary_turnover_rate"], clock: "2026-11" },
-          { params: { group_by: [] } },
-        ),
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["ytd_voluntary_turnover_rate"],
+          clock: "2026-11",
+          group_by: [],
+        }),
       );
       assert.equal(turnover.trust_badge, "certified");
       assert.deepEqual(
@@ -1150,7 +1150,7 @@ test(
           const run = ok(
             await service.queries.runAlgebraicQuery(
               ADMIN,
-              { metrics: [unit.id], clock: a.clock },
+              { metrics: [unit.id], clock: a.clock, group_by: a.group_by },
               { params: a.params },
             ),
           );
@@ -2435,14 +2435,15 @@ test(
         op: "call",
         unit_id: "active_headcount",
         version: "1",
-        args: { group_by: ["organization_name"] },
+        group_by: ["organization_name"],
       };
       const rates = {
         id: "rates",
         op: "call",
         unit_id: "hire_cohort_company_retention",
         version: "1",
-        args: { hire_year: 2025, group_by: ["organization_name"] },
+        args: { hire_year: 2025 },
+        group_by: ["organization_name"],
       };
       const join = (op: string, right = "rates") => ({
         id: "combined",
@@ -2551,7 +2552,7 @@ test(
 
       const sideBySide = await run(
         rank(2),
-        { ...staff, id: "age", unit_id: "avg_age", args: { group_by: ["organization_name"] } },
+        { ...staff, id: "age", unit_id: "avg_age", group_by: ["organization_name"] },
         { ...join("full_join", "age"), id: "aligned", left: "ranked" },
       );
       assert.equal(sideBySide.rows.length, 3);

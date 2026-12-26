@@ -1,7 +1,6 @@
 import {
   type AnalysisViewer,
   analysisControls,
-  metricParameters,
   buildDefinition,
   buildExploreGuide,
   diagnostic,
@@ -169,12 +168,9 @@ function metricIndexItem({
   description,
   primary_measure,
   params,
-}: Pick<
-  WorkspaceUnit,
-  "id" | "version" | "title" | "domain" | "description" | "primary_measure" | "params"
->) {
-  const { business, grouping } = metricParameters(params);
-  const names = business.map((p) => p.name);
+  supports_group_by,
+}: WorkspaceUnit) {
+  const names = params.map((p) => p.name);
   return {
     id,
     version,
@@ -182,7 +178,7 @@ function metricIndexItem({
     domain,
     ...(description && { description: brief(description) }),
     primary_measure: primary_measure === id ? undefined : primary_measure,
-    supports_group_by: !!grouping,
+    supports_group_by,
     ...(names.length && { params: names }),
   };
 }
@@ -305,7 +301,7 @@ export class CatalogService {
       metricKeys,
       true,
     ).map((u) => ({
-      ...metricIndexItem(u),
+      ...metricIndexItem(workspaceUnit(u)),
       status: u.status,
     }));
     // Published content leads and the caller's own follows, so equal grants share a prompt prefix.
@@ -392,11 +388,10 @@ export class CatalogService {
         const { unit, graph } = admitMetric(ctx, requireMetric(ctx, id));
         const opened = Array.isArray(i.unfold) ? i.unfold : undefined;
         const recipe = i.unfold ? admitMetric(ctx, unfold(unit, ctx.registry, opened)).unit : unit;
-        const { business, grouping } = metricParameters(unit.params);
+
         return {
           ...authoredRecipe(ctx, recipe),
-          business_params: business,
-          supports_group_by: !!grouping,
+          supports_group_by: graph.supports_group_by,
           required_group_by: [...graph.required_dimensions],
           reading: buildDefinition(graph),
           controls: analysisControls(

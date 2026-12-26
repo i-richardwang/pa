@@ -553,14 +553,14 @@ test("every live DuckDB read and admitted card/attribution open records accessed
         {
           inline: {
             title: "可归因在职人数",
-            params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+            params: [],
             steps: [
               { id: "s", op: "scan", source: "staff", time: "at(clock)" },
               {
                 id: "a",
                 op: "aggregate",
                 from: "s",
-                by: ["param(group_by)"],
+                by: ["group_by"],
                 measures: {
                   headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
                 },
@@ -803,14 +803,14 @@ test("outermost actions own audit rows across certification, card open, board fr
         {
           inline: {
             title: "可归因人数",
-            params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+            params: [],
             steps: [
               { id: "s", op: "scan", source: "staff", time: "at(clock)" },
               {
                 id: "a",
                 op: "aggregate",
                 from: "s",
-                by: ["param(group_by)"],
+                by: ["group_by"],
                 measures: {
                   headcount: { op: "count_distinct", column: "employee_id", title: "人数" },
                 },
@@ -881,14 +881,14 @@ test("outermost actions own audit rows across certification, card open, board fr
         {
           inline: {
             title: "离职人数",
-            params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+            params: [],
             steps: [
               { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
               {
                 id: "a",
                 op: "aggregate",
                 from: "l",
-                by: ["param(group_by)"],
+                by: ["group_by"],
                 measures: {
                   leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
                 },
@@ -1075,28 +1075,28 @@ test("outermost actions own audit rows across certification, card open, board fr
     // P2-5: fresh explain and reopen explain on a multi-source (staff + leavers) card record identical sources.
     const staffMetric = await service.metrics.defineMetric(admin, {
       title: "可归因在职",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         { id: "s", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "a",
           op: "aggregate",
           from: "s",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { headcount: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
     });
     const leaversMetric = await service.metrics.defineMetric(admin, {
       title: "可归因离职",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
         {
           id: "a",
           op: "aggregate",
           from: "l",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" } },
         },
       ],

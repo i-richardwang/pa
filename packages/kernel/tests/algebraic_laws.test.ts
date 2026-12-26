@@ -49,15 +49,12 @@ const failure = (code: string) => (e: unknown) =>
 test("律 1 · 固定与可变分组的单指标在直接执行与排序包装下观察等价", async () => {
   for (const variable of [true, false]) {
     const id = variable ? "flexible" : "fixed";
-    const by = variable ? ["param(dims)"] : ["org_name"];
+    const by = variable ? ["group_by"] : ["org_name"];
     const parent = env.registry.register(
       compileHybridUnit({
         ...certified,
         id,
         steps: [scan, { ...aggregate, by }],
-        params: variable
-          ? [{ name: "dims", type: "dimensions", title: "分组", default: ["org_name"] }]
-          : [],
       }),
     );
     const derived = env.registry.register(

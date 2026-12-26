@@ -23,7 +23,7 @@ const frame: CheckFrame = {
     { key: "legacy", title: "流失率", quantity: "rate" },
     { key: "multiple", title: "倍数", quantity: "rate", value_unit: "number" },
   ],
-  groupParam: "group_by",
+  supports_group_by: true,
   params: [{ name: "hire_year", type: "year", title: "入职年份", default: 2024 }],
   dimensions: [
     { key: "org_name", title: "组织", scalar: "string" },
@@ -152,7 +152,8 @@ describe("核对项", () => {
       ok: true,
       check: {
         clock: "2026-11",
-        params: { group_by: [], hire_year: 2024 },
+        group_by: [],
+        params: { hire_year: 2024 },
         column: "headcount",
         expect: 2246,
         decimals: 0,
@@ -164,7 +165,7 @@ describe("核对项", () => {
     ];
     expect(read({ row })).toMatchObject({
       check: {
-        params: { group_by: ["org_name", "is_intern"] },
+        group_by: ["org_name", "is_intern"],
         row_where: { org_name: "Org A", is_intern: false },
       },
     });
@@ -192,7 +193,8 @@ describe("核对项", () => {
     ).toMatchObject({
       ok: true,
       check: {
-        params: { group_by: ["org_name", "level"], hire_year: 2024 },
+        group_by: ["org_name", "level"],
+        params: { hire_year: 2024 },
         row_where: { org_name: "Org A", level: "P5" },
       },
     });

@@ -1,7 +1,14 @@
 import { BusinessComparisonSchema } from "./business_comparison.ts";
 export * from "./business_comparison.ts";
 import { z } from "zod";
-import { canonical, DomainSchema, IDENT_RE, OrderSpecSchema } from "./schema_primitives.ts";
+import {
+  canonical,
+  GroupBySchema,
+  ColumnNameSchema,
+  DomainSchema,
+  IDENT_RE,
+  OrderSpecSchema,
+} from "./schema_primitives.ts";
 import { ClockSpecSchema } from "./clock.ts";
 import { type OrgScope, ScopedOrgScopeSchema } from "./org.ts";
 import { ViewFilterSchema } from "./view_filter.ts";
@@ -28,7 +35,7 @@ export const ViewMetricRefSchema = z.strictObject({
   unit_id: ident,
   version: z.string().min(1).optional(),
   local: z.literal(true).optional(),
-  as: ident.optional(),
+  as: ColumnNameSchema.optional(),
   params: z.record(ident, z.unknown()).optional(),
   /**
    * Which of the metric's measures the view shows. Left out, a lone metric under its own name shows
@@ -78,11 +85,7 @@ export const ViewSpecSchema = z.strictObject({
   domain: DomainSchema.optional(),
   space: z.enum(["personal", "shared", "official"]),
   metrics: z.array(ViewMetricRefSchema).min(1),
-  /** The dimensions argument shared by configurable calls. Fixed metrics determine their own grain. */
-  group_by: z
-    .array(ident)
-    .refine((v) => new Set(v).size === v.length, "分组维度不能重复")
-    .optional(),
+  group_by: GroupBySchema.optional(),
   filters: z.array(ViewFilterSchema).optional(),
   /**
    * Organization narrowing in conjunctive normal form: a row is read only when every clause admits
