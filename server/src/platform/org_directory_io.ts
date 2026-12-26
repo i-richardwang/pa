@@ -11,7 +11,7 @@ export interface AuthoritativeUnit {
   tier_key: string | null;
   tier_label: string | null;
   represents_org: string | null;
-  sensitivity: string | null;
+  required_source: string | null;
   sort_order: number | null;
   status: "active" | "archived";
 }
@@ -37,7 +37,7 @@ const ORG_DIR_OPTIONAL_STRINGS = [
   "tier_key",
   "tier_label",
   "represents_org",
-  "sensitivity",
+  "required_source",
 ] as const;
 
 const optText = (value: unknown): string | null =>
@@ -53,7 +53,7 @@ const previewId = (value: string) => (value.length > 32 ? `${value.slice(0, 32)}
 export async function readAndValidateOrgDirectory(
   conn: DuckDBConnection,
   tableRef: string,
-  options: { knownSensitivities?: ReadonlySet<string> } = {},
+  options: { knownSources?: ReadonlySet<string> } = {},
 ): Promise<{ units: AuthoritativeUnit[]; issues: OrgDirectoryIssue[] }> {
   const issues: OrgDirectoryIssue[] = [];
   const fail = (message: string, suggestion: string) => issues.push({ message, suggestion });
@@ -98,11 +98,29 @@ export async function readAndValidateOrgDirectory(
   for (const col of ORG_DIR_REQUIRED_STRINGS) checkCol(col, "string", true);
   for (const col of ORG_DIR_OPTIONAL_STRINGS) checkCol(col, "string", false);
   checkCol("sort_order", "number", false);
-  if (!schemaOk) return { units: [], issues };
 
   const isParquet = tableRef.endsWith(".parquet");
   const from = isParquet ? "read_parquet($1)" : tableRef.split(".").map(quoteIdent).join(".");
   const params = isParquet ? [tableRef] : [];
+
+  const legacySensitivity = actual.get("sensitivity");
+  if (legacySensitivity?.length === 1) {
+    const legacyCol = legacySensitivity[0]!.name;
+    const legacyReader = await conn.runAndReadAll(
+      `SELECT count(*) AS n FROM ${from} WHERE ${quoteIdent(legacyCol)} IS NOT NULL AND trim(CAST(${quoteIdent(legacyCol)} AS VARCHAR)) <> ''`,
+      params,
+    );
+    const legacyCount = Number(legacyReader.getRowObjectsJson()[0]?.n ?? 0);
+    if (legacyCount > 0) {
+      schemaOk = false;
+      fail(
+        `组织目录包含不兼容的敏感度列「${legacyCol}」（${legacyCount} 行非空），与当前数据权限包治理模型不兼容，拒绝加载以防受控节点泄露`,
+        "将组织目录中的 sensitivity 迁移为 required_source 并移除该列后重新发布",
+      );
+    }
+  }
+
+  if (!schemaOk) return { units: [], issues };
   const selectCol = (col: string, cast: string) => {
     const name = colNames.get(col);
     return name ? `CAST(${quoteIdent(name)} AS ${cast}) AS ${quoteIdent(col)}` : `NULL AS ${col}`;
@@ -214,7 +232,7 @@ export async function readAndValidateOrgDirectory(
     const tier_key = optText(row.tier_key);
     const tier_label = optText(row.tier_label);
     const represents_org = optText(row.represents_org);
-    const sensitivity = optText(row.sensitivity);
+    const required_source = optText(row.required_source);
 
     const parentValid = validateOptionalIdent("parent_id", parent_id, label);
     validateOptionalIdent("organization", organization, label);
@@ -226,13 +244,16 @@ export async function readAndValidateOrgDirectory(
     if (tier_label !== null && tier_label !== tier_label.trim()) {
       fail(`组织单元${label}的 tier_label 不能包含首尾空白`, "移除 tier_label 首尾空白");
     }
-    if (sensitivity !== null) {
-      if (sensitivity !== sensitivity.trim()) {
-        fail(`组织单元${label}的 sensitivity 不能包含首尾空白`, "移除 sensitivity 首尾空白");
-      } else if (options.knownSensitivities && !options.knownSensitivities.has(sensitivity)) {
+    if (required_source !== null) {
+      if (required_source !== required_source.trim()) {
         fail(
-          `组织单元${label}的 sensitivity「${sensitivity}」未在治理策略中声明`,
-          "在治理策略的 sensitivity_domains 或数据源/列中声明该敏感域，或修正组织目录中的 sensitivity",
+          `组织单元${label}的 required_source 不能包含首尾空白`,
+          "移除 required_source 首尾空白",
+        );
+      } else if (options.knownSources && !options.knownSources.has(required_source)) {
+        fail(
+          `组织单元${label}的 required_source「${required_source}」不在目录数据源中`,
+          "将 required_source 修正为 catalog 中已声明的数据源 id",
         );
       }
     }
@@ -268,7 +289,7 @@ export async function readAndValidateOrgDirectory(
         tier_key,
         tier_label,
         represents_org,
-        sensitivity,
+        required_source,
         sort_order,
         status,
       };

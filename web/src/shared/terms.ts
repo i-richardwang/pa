@@ -1,8 +1,13 @@
-import type { BusinessTerm, CertifiedUnitView, WorkspaceSource } from "@pa/server/console-protocol";
+import type {
+  AdminCatalogMetric,
+  AdminCatalogSource,
+  BusinessTerm,
+  WorkspaceSource,
+} from "@pa/server/console-protocol";
 
 export type TermMemberKind = "source" | "column" | "unit";
 
-/** A public workspace member a business term may explain; the server re-checks visibility. */
+/** A published non-PII catalog member a business term may explain; visibility is filtered per viewer. */
 export type TermMemberOption = {
   id: string;
   title: string;
@@ -16,13 +21,16 @@ export const TERM_MEMBER_KIND_LABELS: Record<TermMemberKind, string> = {
   unit: "官方指标",
 };
 
+type TermMemberSource = WorkspaceSource | AdminCatalogSource;
+type TermMemberUnit = Pick<AdminCatalogMetric, "id" | "title" | "version">;
+
 /**
- * Sources, their non-withheld columns and certified units, deduplicated by id: a term links a
- * column by its bare name, so a column shared by several sources is offered once.
+ * Sources, their non-PII columns and certified units, deduplicated by id: a term links a column
+ * by its bare name, so a column shared by several sources is offered once.
  */
 export function buildTermMemberOptions(
-  sources: readonly WorkspaceSource[],
-  units: readonly CertifiedUnitView[],
+  sources: readonly TermMemberSource[],
+  units: readonly TermMemberUnit[],
 ): TermMemberOption[] {
   const options = new Map<string, TermMemberOption>();
   for (const source of sources) {
@@ -34,9 +42,8 @@ export function buildTermMemberOptions(
     });
   }
   for (const source of sources) {
-    const withheld = new Set(source.withheld_columns);
     for (const column of source.columns) {
-      if (withheld.has(column.name) || options.has(column.name)) continue;
+      if (("pii" in column && column.pii) || options.has(column.name)) continue;
       options.set(column.name, {
         id: column.name,
         title: column.title,

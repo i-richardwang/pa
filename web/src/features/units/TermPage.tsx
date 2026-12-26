@@ -26,7 +26,7 @@ export function TermPage({ id, open, ask }: PageProps): ReactElement {
     () => new Map(buildTermMemberOptions(sources ?? [], units ?? []).map((o) => [o.id, o])),
     [sources, units],
   );
-  const term = terms.data?.find((item) => item.id === id);
+  const term = terms.error ? undefined : terms.data?.find((item) => item.id === id);
   if (!term)
     return (
       <PageBody>

@@ -176,13 +176,13 @@ describe("1 · type-compiler soundness", () => {
     [
       "every window fn",
       draft([
-        staffAt,
+        quarter,
         {
           id: "w",
           op: "window",
           from: "s",
-          by: ["department_id"],
-          order: ["management_level asc", "job_level asc"],
+          by: ["employee_id"],
+          order: ["snapshot_month asc"],
           functions: {
             rn: { fn: "row_number" },
             rk: { fn: "rank" },
@@ -191,8 +191,8 @@ describe("1 · type-compiler soundness", () => {
             next: { fn: "lead", column: "job_level" },
             first: { fn: "first_value", column: "job_level" },
             last: { fn: "last_value", column: "job_level", frame: "running" },
-            running: { fn: "sum", column: "fte", frame: "running" },
-            mean: { fn: "avg", column: "fte", frame: "partition" },
+            running: { fn: "sum", column: "management_level", frame: "running" },
+            mean: { fn: "avg", column: "management_level", frame: "partition" },
             low: { fn: "min", column: "fte" },
             high: { fn: "max", column: "fte" },
             rows: { fn: "count" },
@@ -321,7 +321,14 @@ describe("1 · type-compiler soundness", () => {
         },
         { id: "promo_n", op: "select", from: "m", cols: ["org_name", "n"] },
         { id: "both", op: "union", inputs: ["promo_n", "plan_n"], mode: "all" },
-        { id: "top", op: "sort_limit", from: "both", order: ["n desc"], limit: 3 },
+        {
+          id: "combined",
+          op: "aggregate",
+          from: "both",
+          by: ["org_name"],
+          measures: { n: { op: "max", column: "n" } },
+        },
+        { id: "top", op: "sort_limit", from: "combined", order: ["n desc"], limit: 3 },
         { id: "out", op: "derive", from: "top", cols: { doubled: "n * 2" } },
       ]),
     ],
@@ -596,8 +603,20 @@ describe("2 · equivalence transforms never weaken protection", () => {
     rejects(
       draft([
         quarter,
-        { id: "b1", op: "derive", from: "s", cols: { tag: "'a'" } },
-        { id: "b2", op: "derive", from: "s", cols: { tag: "'b'" } },
+        { id: "b1_d", op: "derive", from: "s", cols: { tag: "'a'" } },
+        {
+          id: "b1",
+          op: "select",
+          from: "b1_d",
+          cols: ["employee_id", "snapshot_month", "fte", "tag"],
+        },
+        { id: "b2_d", op: "derive", from: "s", cols: { tag: "'b'" } },
+        {
+          id: "b2",
+          op: "select",
+          from: "b2_d",
+          cols: ["employee_id", "snapshot_month", "fte", "tag"],
+        },
         { id: "u", op: "union", inputs: ["b1", "b2"], mode: "distinct" },
         sumBy("u", "fte", ["snapshot_month"]),
       ]),
@@ -650,7 +669,7 @@ describe("2 · equivalence transforms never weaken protection", () => {
     );
   });
 
-  test("k-guard, sensitivity and identity survive copies and renames", () => {
+  test("k-guard, access and identity survive copies and renames", () => {
     const env = { catalog: guarded };
     rejects(
       draft([staffAt, { id: "c", op: "derive", from: "s", cols: { y: "fte" } }]),
@@ -668,7 +687,8 @@ describe("2 · equivalence transforms never weaken protection", () => {
         { id: "c", op: "derive", from: "s", cols: { p: "perf_rating" } },
         { id: "m", op: "aggregate", from: "c", by: ["p"], measures: { n: { op: "count" } } },
       ]),
-      "SENSITIVITY_UNAUTHORIZED",
+      "ACCESS_UNAUTHORIZED",
+      { viewer: VIEWERS.noPerf },
     );
     rejects(
       draft([
@@ -843,19 +863,22 @@ describe("6 · permission monotonicity", () => {
     return u;
   };
   const d11Viewer: ViewerContext = {
+    mode: "analysis",
     viewer_id: "d11_manager",
     org_clauses: [{ orgs: [], dept_ids: ["11"] }],
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: "all",
   };
   const orgAViewer: ViewerContext = {
+    mode: "analysis",
     viewer_id: "org_a_hrbp",
     org_clauses: [{ orgs: ["Org A"], dept_ids: [] }],
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: "all",
   };
   const mixedViewer: ViewerContext = {
+    mode: "analysis",
     viewer_id: "mixed_hrbp",
     org_clauses: [{ orgs: ["Org B"], dept_ids: ["11"] }],
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: "all",
   };
 
   test("widening the viewer across sub-dept, dept, org and full-org never reclassifies records", async () => {
@@ -2015,23 +2038,8 @@ describe("8 · full-surface publication safety", () => {
     rejects(invalidDateParam, "PARAM_INVALID", { params: { cutoff: "2026-02-31" } });
   });
 
-  test("implicit sensitivities (attach_survival.extra_on, default_predicate) and raw-catalog strict_anonymous checks fail closed", () => {
-    const sensMonth = defineCatalog({
-      sources: {
-        ...fx.catalog.sources,
-        staff_snapshot: {
-          ...fx.catalog.sources.staff_snapshot!,
-          columns: {
-            ...fx.catalog.sources.staff_snapshot!.columns,
-            snapshot_month: {
-              ...fx.catalog.sources.staff_snapshot!.columns.snapshot_month!,
-              sensitivity: ["restricted_perf"],
-            },
-          },
-        },
-      },
-    });
-    const extraOnSens = draft([
+  test("column access checks on attach_survival.extra_on, union(distinct) provenance and raw-catalog strict_anonymous fail closed", () => {
+    const extraOnPerf = draft([
       { id: "s", op: "scan", source: "staff_snapshot", time: "all_history" },
       {
         id: "v",
@@ -2040,52 +2048,50 @@ describe("8 · full-surface publication safety", () => {
         source: "employment_survival",
         time: "all_history",
         entity_col: "employee_id",
-        extra_on: ["snapshot_month = status_month"],
+        extra_on: ["perf_rating = employment_status"],
         right_prefix: "sv_",
       },
       { id: "m", op: "aggregate", from: "v", by: [], measures: { n: { op: "count" } } },
     ]);
-    rejects(extraOnSens, "SENSITIVITY_UNAUTHORIZED", { catalog: sensMonth, viewer: VIEWERS.all });
-    assert.ok(check(extraOnSens, { catalog: sensMonth, viewer: VIEWERS.admin }).ok);
+    rejects(extraOnPerf, "ACCESS_UNAUTHORIZED", { viewer: VIEWERS.noPerf });
+    assert.ok(check(extraOnPerf, { viewer: VIEWERS.all }).ok);
 
-    const sensDefaultPred = defineCatalog({
-      sources: {
-        ...fx.catalog.sources,
-        staff_snapshot: {
-          ...fx.catalog.sources.staff_snapshot!,
-          default_predicate: parseExpr("perf_rating = 'A'"),
-        },
-      },
-    });
-    const countWithSensDefault = draft([
-      staffAt,
-      { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
-    ]);
-    rejects(countWithSensDefault, "SENSITIVITY_UNAUTHORIZED", {
-      catalog: sensDefaultPred,
-      viewer: VIEWERS.all,
-    });
-    assert.ok(check(countWithSensDefault, { catalog: sensDefaultPred, viewer: VIEWERS.admin }).ok);
-
-    // UNION DISTINCT compares every output column (including restricted perf_rating), while UNION ALL does not.
+    // UNION DISTINCT records every compared column in `accessed_sources`, while UNION ALL followed
+    // by `count()` does not record unused columns; bare scans without select are rejected.
+    rejects(
+      draft([
+        { id: "a", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+        { id: "b", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+        { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
+        { id: "m", op: "aggregate", from: "u", by: [], measures: { n: { op: "count" } } },
+      ]),
+      "GRAPH_INVALID",
+    );
     const unionDistinct = draft([
-      { id: "a", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
-      { id: "b", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+      { id: "a0", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+      { id: "a", op: "select", from: "a0", cols: ["org_name", "perf_rating"] },
+      { id: "b0", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+      { id: "b", op: "select", from: "b0", cols: ["org_name", "perf_rating"] },
       { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
       { id: "m", op: "aggregate", from: "u", by: [], measures: { n: { op: "count" } } },
     ]);
-    rejects(unionDistinct, "SENSITIVITY_UNAUTHORIZED", { viewer: VIEWERS.all });
-    assert.ok(check(unionDistinct, { viewer: VIEWERS.admin }).ok);
+    const distinctChecked = check(unionDistinct, { viewer: VIEWERS.all });
+    assert.ok(distinctChecked.ok);
+    assert.ok(distinctChecked.checked.accessed_sources.staff_snapshot?.includes("perf_rating"));
     const unionAll = draft([
-      { id: "a", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
-      { id: "b", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+      { id: "a0", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+      { id: "a", op: "select", from: "a0", cols: ["org_name", "perf_rating"] },
+      { id: "b0", op: "scan", source: "staff_snapshot", time: "at('2026-11')" },
+      { id: "b", op: "select", from: "b0", cols: ["org_name", "perf_rating"] },
       { id: "u", op: "union", inputs: ["a", "b"], mode: "all" },
       { id: "m", op: "aggregate", from: "u", by: [], measures: { n: { op: "count" } } },
     ]);
-    assert.ok(check(unionAll, { viewer: VIEWERS.all }).ok);
+    const allChecked = check(unionAll, { viewer: VIEWERS.all });
+    assert.ok(allChecked.ok);
+    assert.ok(!allChecked.checked.accessed_sources.staff_snapshot?.includes("perf_rating"));
 
     // Even if a caller passes an unvalidated raw Catalog bypassing defineCatalog, typeCheck still blocks
-    // anonymous-key filtering and PII grouping (including for pii_drilldown viewers).
+    // anonymous-key filtering and PII grouping (including for drilldown viewers).
     const rawUnsafeSurvey: Catalog = {
       sources: {
         ...fx.catalog.sources,
@@ -2127,23 +2133,20 @@ describe("8 · full-surface publication safety", () => {
     assert.equal(check(groupByPii, { catalog: rawUnsafeSurvey, viewer: VIEWERS.admin }).ok, false);
   });
 
-  test("horizon_guard anchor_col propagates sensitivity and strict-anonymous catalogs forbid identity keys in safe_slice_dimensions", () => {
-    const sensPromo = defineCatalog({
+  test("horizon_guard anchor_col enforces column access and strict-anonymous catalogs forbid identity keys in safe_slice_dimensions", () => {
+    const promoWithEffective = defineCatalog({
       sources: {
         ...fx.catalog.sources,
         promotions: {
           ...fx.catalog.sources.promotions!,
           columns: {
             ...fx.catalog.sources.promotions!.columns,
-            promotion_date: {
-              ...fx.catalog.sources.promotions!.columns.promotion_date!,
-              sensitivity: ["restricted_perf"],
-            },
+            effective_date: { scalar: "date", title: "生效日期" },
           },
         },
       },
     });
-    const horizonOnSensitive = draft([
+    const horizonOnUnauthorized = draft([
       { id: "p", op: "scan", source: "promotions", time: "all_history" },
       {
         id: "v",
@@ -2154,18 +2157,23 @@ describe("8 · full-surface publication safety", () => {
         entity_col: "employee_id",
         right_prefix: "s_",
         horizon_guard: {
-          anchor_col: "promotion_date",
+          anchor_col: "effective_date",
           window: "18 month",
           policy: "exclude_immature",
         },
       },
       { id: "m", op: "aggregate", from: "v", by: [], measures: { n: { op: "count" } } },
     ]);
-    rejects(horizonOnSensitive, "SENSITIVITY_UNAUTHORIZED", {
-      catalog: sensPromo,
+    rejects(horizonOnUnauthorized, "ACCESS_UNAUTHORIZED", {
+      catalog: promoWithEffective,
+      viewer: VIEWERS.noPerf,
+    });
+    const okHorizon = check(horizonOnUnauthorized, {
+      catalog: promoWithEffective,
       viewer: VIEWERS.all,
     });
-    assert.ok(check(horizonOnSensitive, { catalog: sensPromo, viewer: VIEWERS.admin }).ok);
+    assert.ok(okHorizon.ok);
+    assert.ok(okHorizon.checked.accessed_sources.promotions?.includes("effective_date"));
 
     assert.throws(
       () =>
@@ -2209,7 +2217,7 @@ describe("8 · full-surface publication safety", () => {
     );
   });
 
-  test("unreachable branches never emit censor probes or bypass sensitivity authorization", async () => {
+  test("unreachable branches never emit censor probes or bypass access authorization", async () => {
     const deadAuthorized = draft(
       [
         staffAt,
@@ -2270,7 +2278,7 @@ describe("8 · full-surface publication safety", () => {
       ],
       { output: "out" },
     );
-    rejects(deadUnauthorized, "SENSITIVITY_UNAUTHORIZED", { viewer: VIEWERS.all });
+    rejects(deadUnauthorized, "ACCESS_UNAUTHORIZED", { viewer: VIEWERS.noPerf });
   });
 
   test("published cards drop regression assertions", () => {
@@ -2299,13 +2307,11 @@ describe("9 · closed-world axioms", () => {
     fixture: fx.catalog,
     tightened: variant((s) => {
       s.enps_survey!.k_anonymity = 10;
-      s.staff_snapshot!.columns.fte!.sensitivity = ["restricted_comp"];
-      s.terminations!.sensitivity = ["restricted_exit"];
       s.terminations!.columns.leave_type!.pii = true;
     }),
     relaxed: variant((s) => {
       s.enps_survey!.k_anonymity = 3;
-      delete s.staff_snapshot!.columns.perf_rating!.sensitivity;
+      delete s.staff_snapshot!.columns.employee_name!.pii;
     }),
     revoked: variant((s) => {
       s.enps_survey!.safe_slice_dimensions = ["org_name"];
@@ -2374,12 +2380,9 @@ describe("9 · closed-world axioms", () => {
 
     const named = (name: string) => met(catalogs[name]!).sources;
     assert.equal(named("tightened").enps_survey!.k_anonymity, 10);
-    assert.deepEqual(named("tightened").terminations!.sensitivity, ["restricted_exit"]);
     assert.equal(named("tightened").terminations!.columns.leave_type!.pii, true);
     assert.equal(named("relaxed").enps_survey!.k_anonymity, 5);
-    assert.deepEqual(named("relaxed").staff_snapshot!.columns.perf_rating!.sensitivity, [
-      "restricted_perf",
-    ]);
+    assert.equal(named("relaxed").staff_snapshot!.columns.employee_name!.pii, true);
     assert.ok(!named("revoked").staff_snapshot!.public_group_keys.includes("department_id"));
     assert.deepEqual(named("revoked").enps_survey!.strict_slice_keys, ["org_name"]);
     assert.equal(named("pruned").offers, undefined);
@@ -2617,7 +2620,7 @@ describe("9 · closed-world axioms", () => {
               op: "dedupe",
               from: "j",
               by: ["employee_id"],
-              order: ["r_fte desc"],
+              order: ["r_fte desc", "r_employee_id asc", "snapshot_month desc"],
               keep: "first",
             },
             total("a", [], "r_fte"),
@@ -2626,12 +2629,12 @@ describe("9 · closed-world axioms", () => {
           { viewer: VIEWERS.admin },
         );
     // Window outputs, coalesced periods and unions are unsummable.
-    const lag = (by: string[]) => ({
+    const lag = (by: string[], order = ["snapshot_month asc", "department_id asc"]) => ({
       id: "w",
       op: "window",
       from: "s",
       by,
-      order: ["snapshot_month asc", "department_id asc"],
+      order,
       functions: { prev: { fn: "lag", column: "fte" } },
     });
     const copy = {
@@ -2654,15 +2657,24 @@ describe("9 · closed-world axioms", () => {
       by: [],
       measures: { t: { op: "sum", column: "x" } },
     };
+    rejectsOnly(
+      draft([
+        quarter,
+        lag([], ["snapshot_month asc", "employee_id asc"]),
+        total("w", ["snapshot_month"], "prev"),
+      ]),
+      "ADDITIVITY_VIOLATION",
+      { viewer: VIEWERS.admin },
+    );
     const unsummable: unknown[][] = [
-      [quarter, lag([]), total("w", ["snapshot_month"], "prev")],
       [quarter, lag(["employee_id"]), total("w", ["snapshot_month"], "prev")],
       [quarter, max("s", ["snapshot_month"]), sumX],
       [quarter, copy, max("c", ["month_copy"]), sumX],
       [quarter, copy, max("c", ["employee_id", "month_copy"]), sumX],
       [
         quarter,
-        { id: "u", op: "union", inputs: ["s", "s"], mode: "all" },
+        { id: "sel", op: "select", from: "s", cols: ["employee_id", "snapshot_month", "fte"] },
+        { id: "u", op: "union", inputs: ["sel", "sel"], mode: "all" },
         max("u", ["employee_id", "snapshot_month"]),
         sumX,
       ],
@@ -2816,9 +2828,9 @@ describe("9 · closed-world axioms", () => {
           from: "s",
           by: ["org_name"],
           order: ["fte desc"],
-          functions: { rn: { fn: "row_number" } },
+          functions: { rk: { fn: "rank" } },
         },
-        { id: "f", op: "filter", from: "w", where: "rn <= 60" },
+        { id: "f", op: "filter", from: "w", where: "rk <= 60" },
       ],
       "sort_limit by org_name": [
         staffAt,
@@ -2827,7 +2839,6 @@ describe("9 · closed-world axioms", () => {
           op: "sort_limit",
           from: "s",
           order: ["org_name asc", "fte desc"],
-          limit: 60,
         },
       ],
       "dedupe by org_name": [
@@ -2836,7 +2847,7 @@ describe("9 · closed-world axioms", () => {
           id: "f",
           op: "dedupe",
           from: "s",
-          by: ["org_name"],
+          by: ["employee_id", "org_name"],
           order: ["fte desc"],
           keep: "first",
         },
@@ -2921,7 +2932,7 @@ describe("9 · closed-world axioms", () => {
       const r = check(fullGrain, { catalog: planWithDept, policy });
       assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
       const { type } = r.checked.nodes.find((n) => n.node.id === "s")!;
-      assert.deepEqual(type.unique_keys, [["org_name", "department_id"]]);
+      assert.deepEqual(type.unique_keys, [["department_id", "org_name"]]);
       return type.columns.department_id?.public_group_key;
     };
     assert.equal(deptKey(metPlan), undefined);
@@ -2936,7 +2947,7 @@ describe("9 · closed-world axioms", () => {
         op: "dedupe",
         from: "s",
         by: ["management_level"],
-        order: ["fte desc"],
+        order: ["fte desc", "employee_id asc"],
         keep: "first",
       },
       {
@@ -2956,7 +2967,7 @@ describe("9 · closed-world axioms", () => {
         measures: { t: { op: "sum", column: "fte" } },
       },
     ]);
-    rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION");
+    rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION", { viewer: VIEWERS.admin });
 
     const empVariant = (flag: boolean | undefined) =>
       variant((s) => {
@@ -3368,7 +3379,6 @@ describe("10 · physical storage types", () => {
             ...basePolicy.sources.staff_snapshot!.columns,
             job_level: {
               pii: false,
-              sensitivity: [],
               personal_identity: {
                 entity: "employee",
                 class: "entity_key" as const,
@@ -3414,7 +3424,6 @@ describe("10 · physical storage types", () => {
             ...basePolicy.sources.staff_snapshot!.columns,
             job_level: {
               pii: false,
-              sensitivity: [],
               personal_identity: {
                 entity: "employee",
                 class: "reference_key" as const,
@@ -3461,7 +3470,6 @@ describe("10 · physical storage types", () => {
             ...posPolicy.sources.positions!.columns,
             pos_id: {
               pii: false,
-              sensitivity: [],
               personal_identity: { entity: "employee", class: "entity_key", person_entity: true },
             },
           },
@@ -3476,7 +3484,7 @@ describe("10 · physical storage types", () => {
           ...basePolicy.sources.staff_snapshot!,
           columns: {
             ...basePolicy.sources.staff_snapshot!.columns,
-            employee_id: { pii: false, sensitivity: [] },
+            employee_id: { pii: false },
           },
         },
       },
@@ -3577,7 +3585,7 @@ describe("10 · physical storage types", () => {
           ...basePolicy.sources.staff_snapshot!,
           columns: {
             ...basePolicy.sources.staff_snapshot!.columns,
-            constructor: { pii: false, sensitivity: [] },
+            constructor: { pii: false },
           },
         },
       },
@@ -3689,7 +3697,7 @@ describe("10 · physical storage types", () => {
         (r) => Object.hasOwn(r, ctorKey) && typeof r[ctorKey]?.value === "number",
       ),
     );
-    // Referencing a non-existent `constructor` column rejects with REFERENCE_UNKNOWN, never sensitivity/conflict.
+    // Referencing a non-existent `constructor` column rejects with REFERENCE_UNKNOWN, never access/conflict.
     const ctorMissingCol = draft([
       { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
       { id: "p", op: "select", from: "s", columns: ["constructor"] },
@@ -4047,9 +4055,9 @@ describe("10 · physical storage types", () => {
     assert.equal(piiBlocked.diagnostics[0]?.code, "PII_UNAUTHORIZED");
     assert.equal(piiBlocked.diagnostics[0]?.disposition, "stop_and_explain");
 
-    const sensBlocked = typeCheck({
+    const accessBlocked = typeCheck({
       unit: compileHybridUnit({
-        title: "sens leak",
+        title: "access leak",
         steps: [
           { id: "e", op: "scan", source: "staff_snapshot", time: "at(clock)" },
           {
@@ -4064,12 +4072,12 @@ describe("10 · physical storage types", () => {
       catalog: fx.catalog,
       manifest: fx.manifest,
       registry: new UnitRegistry(),
-      viewer: VIEWERS.all,
+      viewer: VIEWERS.noPerf,
       clock: { kind: "point", at: "2026-11" },
     });
-    assert.ok(!sensBlocked.ok);
-    const sensDiag = sensBlocked.diagnostics.find((d) => d.code === "SENSITIVITY_UNAUTHORIZED");
-    assert.equal(sensDiag?.disposition, "stop_and_explain");
+    assert.ok(!accessBlocked.ok);
+    const accessDiag = accessBlocked.diagnostics.find((d) => d.code === "ACCESS_UNAUTHORIZED");
+    assert.equal(accessDiag?.disposition, "stop_and_explain");
   });
 
   test("survey_summarize enforces safe slicing and produces exact filter diff", async () => {

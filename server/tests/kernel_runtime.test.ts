@@ -5,26 +5,33 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  analysisAccessSubsumes,
   CrystalBoxPayloadSchema,
   defineCatalog,
   extractPolicy,
   INSTRUCTION_LAYER_HEADINGS,
   KernelError,
+  type AnalysisViewer,
   type CrystalBoxPayload,
   type KernelRow,
   type OrgClause,
-  type ViewerContext,
 } from "@pa/kernel";
 import type { ScopedOrgScope } from "@pa/kernel/protocol";
+import {
+  compileEffectiveAccess,
+  recordedRunViewer,
+  type RecordedRunViewer,
+} from "../src/platform/access.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import { localAdmin } from "../src/core/auth.ts";
 import { loadKernelPackage, publicationCacheKey } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { CardResult, ArtifactRunResult } from "../src/kernel/inputs.ts";
-import { principalToViewer, recordedViewer, viewerSubsumes } from "../src/kernel/viewer_adapter.ts";
 import type { ArtifactDrift } from "../src/protocol/index.ts";
+import { listAccessPacks, upsertAccessPack } from "../src/storage/access_packs.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
@@ -34,6 +41,7 @@ import {
   ORG_A_OCTOBER,
   PRINCIPALS,
   seal,
+  seedFixtureAccessPacks,
   VINTAGE_1,
   VINTAGE_2,
   singleCall,
@@ -43,7 +51,8 @@ import {
 } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
-const policy = extractPolicy(defineCatalog(CATALOG));
+const catalogDef = defineCatalog(CATALOG);
+const policy = extractPolicy(catalogDef);
 
 function ok(
   result: ArtifactRunResult,
@@ -83,7 +92,7 @@ function auditRows(db: SqliteDatabase, action: string) {
   return (
     db
       .prepare(
-        "SELECT user_id, outcome, error_code, run_id, row_count, sensitivity_tags_json FROM kernel_audit_log WHERE action = ? ORDER BY id",
+        "SELECT user_id, outcome, error_code, run_id, row_count, accessed_sources_json FROM kernel_audit_log WHERE action = ? ORDER BY id",
       )
       .all(action) as Record<string, unknown>[]
   ).map((r) => ({ ...r }));
@@ -116,7 +125,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 24 }, (_, i) => i + 1),
+      Array.from({ length: 25 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -217,43 +226,63 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   }
 });
 
-test("principalToViewer maps the grant and every view clause to one CNF clause and fails closed", () => {
-  const viewer = (p: Principal, org_scope?: ScopedOrgScope[]) =>
-    principalToViewer(p, policy, { org_scope });
-  assert.deepEqual(viewer(admin), {
-    viewer_id: "admin",
-    org_clauses: [],
-    capabilities: { pii_drilldown: true, sensitivities: ["restricted_perf"] },
-  });
-  assert.deepEqual(viewer(analystA).org_clauses, [{ orgs: ["Org A"], dept_ids: [] }]);
-  assert.equal(viewer(analystA).capabilities.pii_drilldown, false);
-  assert.deepEqual(viewer(detailD11).org_clauses, [{ orgs: [], dept_ids: ["D11"] }]);
-  assert.equal(viewer(detailD11).capabilities.pii_drilldown, true);
-  assert.deepEqual(viewer(detailD11).capabilities.sensitivities, []);
-  // A view's scope never replaces the grant: every clause must admit a row.
-  const widened = viewer(analystA, [{ kind: "scoped", organizations: ["Org B"] }]);
-  assert.deepEqual(widened.org_clauses, [
-    { orgs: ["Org A"], dept_ids: [] },
-    { orgs: ["Org B"], dept_ids: [] },
-  ]);
-  const nested = viewer({ ...admin, orgScope: { kind: "scoped", department_ids: ["D10"] } }, [
-    { kind: "scoped", department_ids: ["D11"] },
-    { kind: "scoped", organizations: ["Org A"], department_ids: ["D20"] },
-  ]);
-  assert.deepEqual(nested.org_clauses, [
-    { orgs: [], dept_ids: ["D10"] },
-    { orgs: [], dept_ids: ["D11"] },
-    { orgs: ["Org A"], dept_ids: ["D20"] },
-  ]);
-  // A scoped layer naming nothing, or only department paths, admits no row.
-  const empty = viewer({ ...analystA, orgScope: { kind: "scoped" } });
-  assert.deepEqual(empty.org_clauses, [{ orgs: [], dept_ids: [] }]);
-  const malformed = viewer({
-    ...analystA,
-    orgScope: { kind: "scoped", department_ids: ["1/10", "/1/10/"] },
-  });
-  assert.deepEqual(malformed.org_clauses, [{ orgs: [], dept_ids: [] }]);
-  assert.equal(JSON.stringify([nested, malformed]).includes("dept_paths"), false);
+test("compileEffectiveAccess maps grants, packs and view clauses to CNF clauses and fails closed", async () => {
+  const db = await openSqlite(":memory:");
+  try {
+    await migrateDatabase(db);
+    seedFixtureAccessPacks(db);
+    const byId = new Map(listAccessPacks(db).map((pack) => [pack.id, pack]));
+    const compile = (p: Principal) =>
+      compileEffectiveAccess(
+        p,
+        p.packIds.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : [])),
+        catalogDef,
+        policy,
+      );
+    const viewer = (p: Principal, org_scope?: ScopedOrgScope[]) =>
+      compile(p).analysisViewer({ org_scope });
+
+    const adminAccess = compile(admin);
+    assert.deepEqual(adminAccess.analysisViewer().org_clauses, []);
+    assert.deepEqual(adminAccess.drilldownSourceIds(), ["leavers", "staff"]);
+    assert.equal(adminAccess.canDrilldownSource("staff"), true);
+    assert.equal(adminAccess.canDrilldownSource("pulse"), false);
+    const adminSources = adminAccess.analysisViewer().sources;
+    assert.ok(adminSources !== "all" && adminSources.staff?.includes("perf_rating"));
+
+    assert.deepEqual(viewer(analystA).org_clauses, [{ orgs: ["Org A"], dept_ids: [] }]);
+    assert.deepEqual(compile(analystA).drilldownSourceIds(), []);
+    const analystASources = viewer(analystA).sources;
+    assert.ok(analystASources !== "all" && !analystASources.staff?.includes("perf_rating"));
+    assert.deepEqual(viewer(detailD11).org_clauses, [{ orgs: [], dept_ids: ["D11"] }]);
+    assert.deepEqual(compile(detailD11).drilldownSourceIds(), ["leavers", "staff"]);
+    // A view's scope never replaces the grant: every clause must admit a row.
+    const widened = viewer(analystA, [{ kind: "scoped", organizations: ["Org B"] }]);
+    assert.deepEqual(widened.org_clauses, [
+      { orgs: ["Org A"], dept_ids: [] },
+      { orgs: ["Org B"], dept_ids: [] },
+    ]);
+    const nested = viewer({ ...admin, orgScope: { kind: "scoped", department_ids: ["D10"] } }, [
+      { kind: "scoped", department_ids: ["D11"] },
+      { kind: "scoped", organizations: ["Org A"], department_ids: ["D20"] },
+    ]);
+    assert.deepEqual(nested.org_clauses, [
+      { orgs: [], dept_ids: ["D10"] },
+      { orgs: [], dept_ids: ["D11"] },
+      { orgs: ["Org A"], dept_ids: ["D20"] },
+    ]);
+    // A scoped layer naming nothing, or only department paths, admits no row.
+    const empty = viewer({ ...analystA, orgScope: { kind: "scoped" } });
+    assert.deepEqual(empty.org_clauses, [{ orgs: [], dept_ids: [] }]);
+    const malformed = viewer({
+      ...analystA,
+      orgScope: { kind: "scoped", department_ids: ["1/10", "/1/10/"] },
+    });
+    assert.deepEqual(malformed.org_clauses, [{ orgs: [], dept_ids: [] }]);
+    assert.equal(JSON.stringify([nested, malformed]).includes("dept_paths"), false);
+  } finally {
+    db.close();
+  }
 });
 
 test("the card takes column titles and arguments from the admitted uses on every read", () =>
@@ -349,42 +378,57 @@ test("a card's view carries its organization scope: edits replace it, null clear
     ]);
   }));
 
-test("viewerSubsumes proves CNF org coverage and fails closed on anything unprovable", () => {
-  const viewer = (...org_clauses: OrgClause[]): ViewerContext => ({
+test("analysisAccessSubsumes proves CNF org and column coverage and fails closed on anything unprovable", () => {
+  const viewer = (...org_clauses: OrgClause[]): AnalysisViewer => ({
+    mode: "analysis",
     viewer_id: "u",
     org_clauses,
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: { staff: ["org_name", "employee_id"] },
+  });
+  const record = (...org_clauses: OrgClause[]): RecordedRunViewer => ({
+    viewer_id: "u",
+    org_clauses,
+    accessed_sources: { staff: ["employee_id", "org_name"] },
   });
   const orgA = { orgs: ["Org A"], dept_ids: [] };
   const d11 = { orgs: [], dept_ids: ["D11"] };
   const all = viewer();
-  assert.equal(viewerSubsumes(all, viewer(orgA)), true);
-  assert.equal(viewerSubsumes(viewer(orgA), all), false);
-  assert.equal(viewerSubsumes(viewer(orgA), viewer(orgA, d11)), true);
-  assert.equal(viewerSubsumes(viewer(orgA, d11), viewer(orgA)), false);
+  assert.equal(analysisAccessSubsumes(all, record(orgA)), true);
+  assert.equal(analysisAccessSubsumes(viewer(orgA), record()), false);
+  assert.equal(analysisAccessSubsumes(viewer(orgA), record(orgA, d11)), true);
+  assert.equal(analysisAccessSubsumes(viewer(orgA, d11), record(orgA)), false);
   assert.equal(
-    viewerSubsumes(viewer({ orgs: ["Org A", "Org B"], dept_ids: [] }), viewer(orgA)),
+    analysisAccessSubsumes(viewer({ orgs: ["Org A", "Org B"], dept_ids: [] }), record(orgA)),
     true,
   );
   assert.equal(
-    viewerSubsumes(viewer(orgA), viewer({ orgs: ["Org A", "Org B"], dept_ids: [] })),
+    analysisAccessSubsumes(viewer(orgA), record({ orgs: ["Org A", "Org B"], dept_ids: [] })),
     false,
   );
   // A department id cannot be proven inside an organization or another department.
-  assert.equal(viewerSubsumes(viewer(orgA), viewer(d11)), false);
-  assert.equal(viewerSubsumes(viewer({ orgs: [], dept_ids: ["D10"] }), viewer(d11)), false);
-  // Snapshots recorded under the path-list grant models are not viewers at all.
+  assert.equal(analysisAccessSubsumes(viewer(orgA), record(d11)), false);
+  assert.equal(analysisAccessSubsumes(viewer({ orgs: [], dept_ids: ["D10"] }), record(d11)), false);
+  // Missing an accessed column fails closed.
   assert.equal(
-    recordedViewer(
+    analysisAccessSubsumes(viewer(), {
+      org_clauses: [],
+      accessed_sources: { staff: ["employee_id", "perf_rating"] },
+    }),
+    false,
+  );
+  // Snapshots recorded under legacy grant models are not valid recorded run viewers.
+  assert.equal(
+    recordedRunViewer(
       JSON.stringify({
-        ...viewer(),
+        viewer_id: "u",
         org_clauses: [{ orgs: [], dept_ids: [], dept_paths: ["/1/"] }],
+        accessed_sources: {},
       }),
     ),
     undefined,
   );
   assert.equal(
-    recordedViewer(
+    recordedRunViewer(
       JSON.stringify({
         viewer_id: "u",
         authorized_orgs: ["*"],
@@ -393,20 +437,20 @@ test("viewerSubsumes proves CNF org coverage and fails closed on anything unprov
     ),
     undefined,
   );
-  assert.deepEqual(recordedViewer(JSON.stringify(viewer(orgA))), viewer(orgA));
+  assert.deepEqual(recordedRunViewer(JSON.stringify(record(orgA))), record(orgA));
 });
 
-test("discoverWorkspace scopes catalog, PII and sensitivities to the viewer", () =>
+test("discoverWorkspace scopes catalog, PII and data packs to the viewer", () =>
   withKernel(async ({ service }) => {
     const scoped = await service.catalog.discoverWorkspace(analystA, {});
     assert.equal(scoped.publication_version, VINTAGE_1);
     assert.deepEqual(scoped.viewer.org_scope, [{ orgs: ["Org A"], dept_ids: [] }]);
-    assert.deepEqual(scoped.viewer.sensitivities, []);
-    assert.equal(scoped.viewer.pii_drilldown, false);
+    assert.deepEqual(scoped.viewer.drilldown_sources, []);
+    assert.ok(scoped.viewer.readable_sources.includes("staff"));
     assert.ok(scoped.viewer.visibility_note.includes("权限"));
     const staff = scoped.sources.find((s) => s.id === "staff");
     assert.ok(staff);
-    assert.deepEqual(staff.withheld_columns.toSorted(), ["employee_name", "perf_rating"]);
+    assert.equal("withheld_columns" in staff, false);
     assert.ok(!staff.columns.some((c) => c.name === "employee_name" || c.name === "perf_rating"));
     assert.equal(staff.watermark, "2026-11");
     assert.deepEqual(
@@ -419,10 +463,10 @@ test("discoverWorkspace scopes catalog, PII and sensitivities to the viewer", ()
     const full = await service.catalog.discoverWorkspace(admin, { include_instructions: false });
     assert.equal(full.instructions, undefined);
     assert.equal(full.viewer.org_scope, "all");
-    assert.equal(full.viewer.pii_drilldown, true);
+    assert.deepEqual(full.viewer.drilldown_sources, ["leavers", "staff"]);
     const adminStaff = full.sources.find((s) => s.id === "staff");
     assert.ok(adminStaff?.columns.some((c) => c.name === "perf_rating"));
-    assert.deepEqual(adminStaff?.withheld_columns, ["employee_name"]);
+    assert.ok(!adminStaff?.columns.some((c) => c.name === "employee_name"));
     const searched = await service.catalog.discoverWorkspace(analystA, { search: "编制" });
     assert.deepEqual(
       searched.sources.map((s) => s.id),
@@ -522,7 +566,7 @@ test("metric definitions and queries return actionable governance diagnostics in
     ]);
     assert.ok(
       codes(await compose(analystA, [scan, countBy(["perf_rating"])])).includes(
-        "SENSITIVITY_UNAUTHORIZED",
+        "ACCESS_UNAUTHORIZED",
       ),
     );
     assert.deepEqual(
@@ -836,7 +880,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
       error_code: null,
       run_id: run.run_id,
       row_count: 4,
-      sensitivity_tags_json: '["restricted_perf"]',
+      accessed_sources_json: '["staff"]',
     });
     assert.ok(audits.some((a) => a.error_code === "PII_UNAUTHORIZED"));
     assert.ok(audits.some((a) => a.error_code === "STALE_PUBLICATION"));
@@ -1623,7 +1667,7 @@ test("a cached Crystal payload is withheld once the caller's scope no longer cov
     assert.equal(payload.run_id, run.run_id);
     const demoted: Principal = {
       ...admin,
-      role: "analyst",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
     await rejectsWith(service.cards.getCrystalPayload(demoted, run.run_id), 403, "FORBIDDEN");
@@ -1780,7 +1824,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
   }));
 
 test("current governance tightenings block historical cards and replays, and workspace hides unauthorized sources", () =>
-  withKernel(async ({ service, publish }) => {
+  withKernel(async ({ service, db, publish }) => {
     const query = {
       title: "P5人数",
       steps: [
@@ -1800,11 +1844,9 @@ test("current governance tightenings block historical cards and replays, and wor
       run_id: v1Run.run_id,
     });
 
-    // V2 tightens job_level to a restricted sensitivity domain.
+    // V2 tightens job_level to PII so analysis packs no longer grant it.
     const tightened = structuredClone(CATALOG);
-    (tightened.sources.staff.columns.job_level as { sensitivity?: string[] }).sensitivity = [
-      "restricted_level",
-    ];
+    (tightened.sources.staff.columns.job_level as { pii?: boolean }).pii = true;
     await publish(VINTAGE_2, { catalog: tightened });
 
     const current = await defineAndQuery(service, analystA, query, "2026-10");
@@ -1815,13 +1857,22 @@ test("current governance tightenings block historical cards and replays, and wor
     });
     assert.equal(replay.ok, false);
     if (!replay.ok)
-      assert.ok(replay.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(
+        replay.diagnostics.some(
+          (d) => d.code === "PII_UNAUTHORIZED" || d.code === "ACCESS_UNAUTHORIZED",
+        ),
+      );
 
-    // Marking an entire source sensitive hides its watermark and certified units from unauthorized viewers.
-    const hiddenSource = structuredClone(CATALOG);
-    (hiddenSource.sources.staff as { sensitivity?: string[] }).sensitivity = ["restricted_staff"];
-    await publish(VINTAGE_3, { catalog: hiddenSource });
-    const ws = (await service.catalog.discoverWorkspace(analystA)) as {
+    // An account without staff in its packs sees neither staff's watermark nor its certified units.
+    await publish(VINTAGE_3, { catalog: CATALOG });
+    upsertAccessPack(db, "plan_only_pack", {
+      name: "plan_only_pack",
+      sources: {
+        hc_plan: { columns: ["plan_month", "org_name", "dept_path", "planned_headcount"] },
+      },
+    });
+    const planOnly: Principal = { ...analystA, packIds: ["plan_only_pack"] };
+    const ws = (await service.catalog.discoverWorkspace(planOnly)) as {
       watermarks: Record<string, string>;
       sources: { id: string }[];
       certified_units: { id: string }[];
@@ -1855,7 +1906,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
       const upgraded = await migrateDatabase(legacyDb);
       assert.deepEqual(
         upgraded,
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
       );
       // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
       assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
@@ -1955,8 +2006,9 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
       assert.deepEqual(
         await migrateDatabase(upgradedDb),
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
       );
+      seedFixtureAccessPacks(upgradedDb);
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),
@@ -1992,7 +2044,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
   }));
 
 test("revoking anonymous slice dimensions, same-mtime catalog edits, table remapping and deleted restricted predicates are all enforced", () =>
-  withKernel(async ({ dir, service, publish }) => {
+  withKernel(async ({ dir, db, service, publish }) => {
     // 1. Revoking a survey safe_slice_dimension blocks new queries, cached cards, pinned replays and latest replays.
     const pulseByDept = {
       title: "部门问卷人数",
@@ -2086,9 +2138,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     const withDefaultPred = ok(await certified(service, analystA));
     assert.deepEqual(plain(withDefaultPred.rows), [{ org_name: "Org A", headcount: 6 }]);
     const restrictedDeletedPred = structuredClone(CATALOG);
-    (
-      restrictedDeletedPred.sources.staff.columns.employee_type as { sensitivity?: string[] }
-    ).sensitivity = ["restricted_perf"];
+    (restrictedDeletedPred.sources.staff.columns.employee_type as { pii?: boolean }).pii = true;
     delete (restrictedDeletedPred.sources.staff as { default_predicate?: unknown })
       .default_predicate;
     await writeFile(catPath, JSON.stringify(restrictedDeletedPred));
@@ -2099,7 +2149,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     );
     const afterPredRemoved = ok(await certified(service, analystA));
     assert.deepEqual(plain(afterPredRemoved.rows), [{ org_name: "Org A", headcount: 7 }]);
-    // Adding a default_predicate referencing a restricted column in-place also blocks cached cards.
+    // Adding a default_predicate referencing an unauthorized column in-place also blocks cached cards.
     const addedRestrictedPred = structuredClone(CATALOG);
     (addedRestrictedPred.sources.staff as { default_predicate?: unknown }).default_predicate = {
       kind: "unary",
@@ -2158,7 +2208,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     assert.equal(availableDrift(resaved.drift).closure?.status, "drifted");
 
     // 7. Implicit scan dependencies (dept_path RLS, k-guard count(*) key, survival entity key) stay consistent
-    //    between query, card & discovery, and removing structural columns fails closed without losing k_guard.
+    //    between query, card & discovery, and revoking source access fails closed without losing k_guard.
     const countOnlyStaff = {
       title: "隐式主键计数",
       steps: [
@@ -2166,36 +2216,46 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
       ],
     };
-    const countRun = ok(await defineAndQuery(service, detailD11, countOnlyStaff, "2026-10"));
-    const restrictedKey = structuredClone(CATALOG);
-    (restrictedKey.sources.staff.columns.employee_id as { sensitivity?: string[] }).sensitivity = [
-      "restricted_perf",
+    const staffBaseCols = [
+      "snapshot_month",
+      "employee_id",
+      "employee_type",
+      "org_name",
+      "department_id",
+      "dept_path",
+      "job_level",
     ];
-    await publish("2026-10-v9", { catalog: restrictedKey });
+    upsertAccessPack(db, "d11_mutable", {
+      name: "d11_mutable",
+      sources: { staff: { columns: staffBaseCols } },
+    });
+    const d11Mutable: Principal = { ...detailD11, packIds: ["d11_mutable"] };
+    const countRun = ok(await defineAndQuery(service, d11Mutable, countOnlyStaff, "2026-10"));
+
+    // Revoking staff from the user's pack blocks both fresh queries and cached cards.
+    upsertAccessPack(db, "d11_mutable", {
+      name: "d11_mutable",
+      sources: {},
+    });
     assert.ok(
-      codes(await defineAndQuery(service, detailD11, countOnlyStaff, "2026-10")).includes(
-        "SENSITIVITY_UNAUTHORIZED",
+      codes(await defineAndQuery(service, d11Mutable, countOnlyStaff, "2026-10")).includes(
+        "ACCESS_UNAUTHORIZED",
       ),
     );
     await rejectsWith(
-      service.cards.getCrystalPayload(detailD11, countRun.run_id),
+      service.cards.getCrystalPayload(d11Mutable, countRun.run_id),
       403,
       "FORBIDDEN",
     );
 
-    const restrictedDeptPath = structuredClone(CATALOG);
-    (restrictedDeptPath.sources.staff.columns.dept_path as { sensitivity?: string[] }).sensitivity =
-      ["restricted_perf"];
-    await publish("2026-10-v9b", { catalog: restrictedDeptPath });
-    assert.ok(
-      codes(await defineAndQuery(service, detailD11, countOnlyStaff, "2026-10")).includes(
-        "SENSITIVITY_UNAUTHORIZED",
-      ),
-    );
-    await rejectsWith(
-      service.cards.getCrystalPayload(detailD11, countRun.run_id),
-      403,
-      "FORBIDDEN",
+    // Restoring staff access reopens the cached card cleanly.
+    upsertAccessPack(db, "d11_mutable", {
+      name: "d11_mutable",
+      sources: { staff: { columns: staffBaseCols } },
+    });
+    assert.equal(
+      (await service.cards.getCrystalPayload(d11Mutable, countRun.run_id)).run_id,
+      countRun.run_id,
     );
 
     // Renaming a k-guarded source's entity_key in V2 fails closed on V1 historical replay (never leaks sub-k count).
@@ -2259,18 +2319,20 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     const distinctUnit = {
       id: "distinct_staff_count",
       version: "1",
-      title: "去重在职人数",
+      title: "绩效去重在职人数",
       space: "certified",
       status: "certified",
       steps: [
-        { id: "a", op: "scan", source: "staff", time: "at(clock)" },
-        { id: "b", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "a0", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "a", op: "select", from: "a0", cols: ["employee_id", "perf_rating"] },
+        { id: "b0", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "b", op: "select", from: "b0", cols: ["employee_id", "perf_rating"] },
         { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
         {
           id: "m",
           op: "aggregate",
           from: "u",
-          by: [],
+          by: ["perf_rating"],
           measures: { n: { op: "count", title: "人数" } },
         },
       ],
@@ -2317,30 +2379,37 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       logic_mode: "pinned",
       vintage_mode: "pinned",
     });
-    const restrictedSurvKey = structuredClone(CATALOG);
-    (
-      restrictedSurvKey.sources.survival.columns.employee_id as { sensitivity?: string[] }
-    ).sensitivity = ["restricted_perf"];
-    await publish("2026-10-v11", { catalog: restrictedSurvKey });
+    // Without any employee-entity source in their pack, survival does not auto-attach and both
+    // cached cards and pinned replays fail closed.
+    upsertAccessPack(db, "plan_only_surv", {
+      name: "plan_only_surv",
+      sources: {
+        hc_plan: { columns: ["plan_month", "org_name", "dept_path", "planned_headcount"] },
+      },
+    });
+    const noEmployee = { ...analystA, packIds: ["plan_only_surv"] };
     await rejectsWith(
-      service.cards.getCrystalPayload(analystA, survRunBefore.run_id),
+      service.cards.getCrystalPayload(noEmployee, survRunBefore.run_id),
       403,
       "FORBIDDEN",
     );
     assert.ok(
-      codes(await defineAndQuery(service, analystA, survQuery, "2026-10")).includes(
-        "SENSITIVITY_UNAUTHORIZED",
+      codes(await defineAndQuery(service, noEmployee, survQuery, "2026-10")).includes(
+        "ACCESS_UNAUTHORIZED",
       ),
     );
     for (const extra of [{}, { logic_override: "latest" }]) {
-      const replay = await service.queries.runArtifactCard(analystA, {
+      const replay = await service.queries.runArtifactCard(noEmployee, {
         artifact_id: survArt.id,
         ...extra,
       });
-      assert.ok(codes(replay).includes("SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(codes(replay).includes("ACCESS_UNAUTHORIZED"));
     }
     await publish("2026-10-v11b");
-    await writeFile(catPath, JSON.stringify(restrictedSurvKey));
+    const noEmployeeWs = (await service.catalog.discoverWorkspace(noEmployee)) as {
+      sources: { id: string }[];
+      certified_units: { id: string }[];
+    };
     const analystWs = (await service.catalog.discoverWorkspace(analystA)) as {
       sources: { id: string }[];
       certified_units: { id: string }[];
@@ -2348,9 +2417,10 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     const adminWs = (await service.catalog.discoverWorkspace(admin)) as {
       certified_units: { id: string }[];
     };
-    assert.ok(!analystWs.sources.some((s) => s.id === "survival"));
+    assert.ok(!noEmployeeWs.sources.some((s) => s.id === "survival"));
+    assert.ok(!noEmployeeWs.certified_units.some((u) => u.id === "active_survival_count"));
     assert.ok(!analystWs.certified_units.some((u) => u.id === "distinct_staff_count"));
-    assert.ok(!analystWs.certified_units.some((u) => u.id === "active_survival_count"));
+    assert.ok(analystWs.certified_units.some((u) => u.id === "active_survival_count"));
     assert.ok(adminWs.certified_units.some((u) => u.id === "distinct_staff_count"));
     assert.ok(adminWs.certified_units.some((u) => u.id === "active_survival_count"));
 
@@ -2650,7 +2720,7 @@ for (const mode of ["in-place", "cross-version"] as const)
       }
     }));
 
-test("A default_predicate reading PII rejects on first execution, is never persisted and is hidden from discovery", () =>
+test("A default_predicate reading PII fails closed at package load and never executes or persists", () =>
   withKernel(async ({ service, publish, db, dir }) => {
     const leaky = structuredClone(CATALOG);
     leaky.sources.staff.default_predicate = {
@@ -2659,23 +2729,20 @@ test("A default_predicate reading PII rejects on first execution, is never persi
       left: { kind: "col", name: "employee_name" },
       right: { kind: "lit", value: "Person 01" },
     };
-    // In place: the cached card and the latest-logic replay re-check the mutated predicate.
+    const piiRefused = (error: unknown) =>
+      error instanceof KernelError && error.diagnostics.some((d) => d.code === "PII_UNAUTHORIZED");
+    // In place: loading the mutated package fails closed before cards or replays can execute.
     const before = ok(await certified(service, analystA));
     const artifact = await savePinned(service, analystA, before.run_id);
     await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(leaky));
-    await rejectsWith(service.cards.getCrystalPayload(analystA, before.run_id), 403, "FORBIDDEN");
+    await assert.rejects(service.cards.getCrystalPayload(analystA, before.run_id), piiRefused);
     for (const extra of [{}, { logic_override: "latest" }])
-      assert.ok(
-        codes(await replayArtifact(service, analystA, artifact, extra)).includes(
-          "PII_UNAUTHORIZED",
-        ),
-      );
+      await assert.rejects(replayArtifact(service, analystA, artifact, extra), piiRefused);
     // A published vintage: no viewer (admin included) executes or discovers it.
     await publish("2026-12-p06", { catalog: leaky });
     for (const p of [analystA, admin]) {
-      assert.deepEqual([...new Set(codes(await certified(service, p)))], ["PII_UNAUTHORIZED"]);
-      const workspace = await service.catalog.discoverWorkspace(p, {});
-      assert.ok(!workspace.certified_units.some((u) => u.id === "headcount_by_org"));
+      await assert.rejects(certified(service, p), piiRefused);
+      await assert.rejects(service.catalog.discoverWorkspace(p, {}), piiRefused);
     }
     assert.ok(!persistedText(db).includes("Person 01"));
   }));
@@ -2697,16 +2764,11 @@ test("Pinned replays keep their vintage's frozen default_predicate under today's
       intern: (staff) => {
         staff.default_predicate = predicate("employee_type", "intern");
       },
-      perf: (staff) => {
-        staff.default_predicate = predicate("perf_rating", "A");
-      },
       pii: (staff) => {
+        // V2 marks employee_type PII and drops it from V2's own default_predicate so V2 itself
+        // remains a valid package; V1's frozen predicate still reads employee_type and fails closed.
+        delete (staff as { default_predicate?: unknown }).default_predicate;
         (staff.columns.employee_type as { pii?: boolean }).pii = true;
-      },
-      restricted: (staff) => {
-        (staff.columns.employee_type as { sensitivity?: string[] }).sensitivity = [
-          "restricted_perf",
-        ];
       },
       k8: (staff) => {
         staff.k_anonymity = 8;
@@ -2719,37 +2781,31 @@ test("Pinned replays keep their vintage's frozen default_predicate under today's
       const fresh = await certified(service, analystA);
       const card = () => service.cards.getCrystalPayload(analystA, v1.run_id);
       const replay = await replayArtifact(service, analystA, artifact);
-      if (name === "intern" || name === "perf") {
+      if (name === "intern") {
         // V2 rewrote its own business predicate: V1 stays reproducible, V2 obeys its own rule.
-        if (name === "perf") assert.ok(codes(fresh).includes("SENSITIVITY_UNAUTHORIZED"));
-        else assert.notDeepEqual(plain(ok(fresh).rows), frozen);
+        assert.notDeepEqual(plain(ok(fresh).rows), frozen);
         assert.deepEqual(plain((await card()).rows), frozen);
         assert.deepEqual(plain(ok(replay).rows), frozen);
       } else if (name === "k8") {
         await rejectsWith(card(), 403, "FORBIDDEN");
         assert.equal(ok(replay).rows[0]?.headcount?.suppressed, true);
       } else {
-        // The frozen predicate still reads employee_type, which now carries current security.
-        const code = name === "pii" ? "PII_UNAUTHORIZED" : "SENSITIVITY_UNAUTHORIZED";
-        assert.ok(codes(fresh).includes(code), name);
+        // V1's frozen predicate still reads employee_type, which V2 now marks as PII.
+        assert.equal(fresh.ok, true);
         await rejectsWith(card(), 403, "FORBIDDEN");
-        assert.ok(codes(replay).includes(code), name);
+        assert.ok(codes(replay).includes("PII_UNAUTHORIZED"), name);
       }
     }
-    // In place, the active vintage itself changed: the card and the pinned replay both re-check it.
+    // In place, the active vintage itself changed its predicate: the cached card is refused and
+    // pinned replay detects logic drift.
     await publish("2026-12-p1-live");
     const live = ok(await certified(service, analystA));
     const liveArtifact = await savePinned(service, analystA, live.run_id);
-    const perf = structuredClone(CATALOG);
-    perf.sources.staff.default_predicate = predicate("perf_rating", "A");
-    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(perf));
-    assert.ok(codes(await certified(service, analystA)).includes("SENSITIVITY_UNAUTHORIZED"));
+    const mutated = structuredClone(CATALOG);
+    mutated.sources.staff.default_predicate = predicate("employee_type", "intern");
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(mutated));
     await rejectsWith(service.cards.getCrystalPayload(analystA, live.run_id), 403, "FORBIDDEN");
-    assert.ok(
-      codes(await replayArtifact(service, analystA, liveArtifact)).includes(
-        "SENSITIVITY_UNAUTHORIZED",
-      ),
-    );
+    await rejectsWith(replayArtifact(service, analystA, liveArtifact), 409, "CONFLICT");
   }));
 
 test("Discovery lists only certified units that pass the aggregated admissibility boundary", () =>
@@ -2789,7 +2845,6 @@ type DiscoveredSource = {
   id: string;
   k_anonymity?: number;
   columns: { name: string }[];
-  withheld_columns: string[];
 };
 
 test("A standalone policy.json governs discovery, execution, cards, replays and the cache key", () =>
@@ -2818,7 +2873,7 @@ test("A standalone policy.json governs discovery, execution, cards, replays and 
     const ws = await discover();
     const staff = ws.sources.find((s) => s.id === "staff")!;
     assert.equal(staff.k_anonymity, 4);
-    const listed = [...staff.columns.map((c) => c.name), ...staff.withheld_columns];
+    const listed = staff.columns.map((c) => c.name);
     assert.ok(listed.includes("department_id") && !listed.includes("job_level"));
     assert.ok(!ws.instructions.includes("`job_level`"));
 
@@ -2900,30 +2955,36 @@ test("Revoking an org_aggregate dept_id_column keeps its physical grain across r
     ];
 
     await publish("2026-12-plan-v1", { catalog: plan(true) });
-    const deptRun = ok(await defineAndQuery(service, admin, byDept, "2026-12"));
+    const deptRun = ok(await defineAndQuery(service, localAdmin, byDept, "2026-12"));
     assert.deepEqual(plain(deptRun.rows), deptRows);
-    const joinRun = ok(await defineAndQuery(service, admin, fullGrain, "2026-12"));
+    const joinRun = ok(await defineAndQuery(service, localAdmin, fullGrain, "2026-12"));
     assert.deepEqual(plain(joinRun.rows), [{ t: 13 }]);
-    const deptArt = await savePinned(service, admin, deptRun.run_id);
-    const joinArt = await savePinned(service, admin, joinRun.run_id);
+    const deptArt = await savePinned(service, localAdmin, deptRun.run_id);
+    const joinArt = await savePinned(service, localAdmin, joinRun.run_id);
 
     // V2 drops `dept_id_column`, revoking `department_id` as a public org key. Pinned V1 replays
     // keep V1's physical grain (org, dept, dept path, month) and the source survives the meet.
     await publish("2026-12-plan-v2", { catalog: plan(false) });
-    assert.deepEqual(plain(ok(await replayArtifact(service, admin, deptArt)).rows), deptRows);
-    assert.deepEqual(plain(ok(await replayArtifact(service, admin, joinArt)).rows), [{ t: 13 }]);
-    assert.equal((await service.cards.getCrystalPayload(admin, joinRun.run_id)).rows.length, 1);
+    assert.deepEqual(plain(ok(await replayArtifact(service, localAdmin, deptArt)).rows), deptRows);
+    assert.deepEqual(plain(ok(await replayArtifact(service, localAdmin, joinArt)).rows), [
+      { t: 13 },
+    ]);
+    assert.equal(
+      (await service.cards.getCrystalPayload(localAdmin, joinRun.run_id)).rows.length,
+      1,
+    );
     // The org key alone never proves uniqueness of the plan's org grain.
     const coarse = await defineAndQuery(
       service,
-      admin,
+      localAdmin,
       selfJoin(["org_name = org_name"]),
       "2026-12",
     );
     assert.deepEqual([...new Set(codes(coarse))], ["ADDITIVITY_VIOLATION"]);
-    assert.deepEqual(plain(ok(await defineAndQuery(service, admin, fullGrain, "2026-12")).rows), [
-      { t: 13 },
-    ]);
+    assert.deepEqual(
+      plain(ok(await defineAndQuery(service, localAdmin, fullGrain, "2026-12")).rows),
+      [{ t: 13 }],
+    );
   }));
 
 test("Package load verifies and stamps Parquet storage types and rejects mismatches", () =>
@@ -2989,7 +3050,7 @@ test("Package load verifies and stamps Parquet storage types and rejects mismatc
       const total = ok(
         await defineAndQuery(
           service,
-          admin,
+          localAdmin,
           {
             title: "总量",
             steps: [
@@ -3043,7 +3104,6 @@ test("Package load verifies and stamps Parquet storage types and rejects mismatc
       const promotedKeyPolicy = structuredClone(policy);
       promotedKeyPolicy.sources.staff!.columns.job_level = {
         pii: false,
-        sensitivity: [],
         personal_identity: { entity: "employee", class: "entity_key", person_entity: true },
       };
       await publish("2026-12-promoted-key-policy", { catalog: CATALOG, policy: promotedKeyPolicy });

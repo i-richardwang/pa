@@ -17,7 +17,7 @@ export function ViewPage({ id, open, navigation, ask }: PageProps): ReactElement
   const views = useQuery(officialViewsQueryOptions);
   const units = useQuery(certifiedUnitsQueryOptions);
   const sources = useQuery(workspaceQueryOptions).data?.sources ?? [];
-  const view = views.data?.find((item) => item.id === id);
+  const view = views.error ? undefined : views.data?.find((item) => item.id === id);
   if (!view)
     return (
       <PageBody>

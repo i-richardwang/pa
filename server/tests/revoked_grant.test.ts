@@ -8,6 +8,7 @@ import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import type { AgentProposal, WriteChange } from "../src/protocol/index.ts";
+import { upsertAccessPack } from "../src/storage/access_packs.ts";
 import {
   agentFor,
   call,
@@ -19,7 +20,13 @@ import {
   sessionOf,
 } from "./agent_fixture.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { filteredHeadcount, ORG_A_OCTOBER, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import {
+  filteredHeadcount,
+  ORG_A_OCTOBER,
+  PACK_IDS,
+  PRINCIPALS,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
 
@@ -38,16 +45,30 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, db }) => {
+      const colsOf = (id: string) =>
+        service.catalog
+          .governance()
+          .adminCatalogSources()
+          .find((s) => s.id === id)!
+          .columns.filter((c) => !c.pii)
+          .map((c) => c.name);
+      upsertAccessPack(db, "demo_base", {
+        name: "demo_base",
+        sources: { employee_snapshot: { columns: colsOf("employee_snapshot") } },
+      });
+      upsertAccessPack(db, "demo_plan", {
+        name: "demo_plan",
+        sources: { headcount_plan: { columns: colsOf("headcount_plan") } },
+      });
       const cleared: Principal = {
         userId: "demo_planner",
         email: "demo_planner@demo.example.test",
         name: "demo_planner",
-        role: "analyst",
+        role: "user",
         orgScope: { kind: "all" },
-        allowDrilldown: false,
-        sensitiveScopes: ["restricted_plan"],
+        packIds: ["demo_base", "demo_plan"],
       };
-      const revoked: Principal = { ...cleared, sensitiveScopes: [] };
+      const revoked: Principal = { ...cleared, packIds: ["demo_base"] };
       // Nothing it reads is sensitive; only where it came from is.
       const byOrg = (key: string, measure: object) => [
         { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
@@ -186,7 +207,7 @@ test(
 
 test("a revision of a metric its author may no longer read tells and takes over nothing of it", () =>
   withKernel(async ({ service, db, webDir }) => {
-    const cleared: Principal = { ...analystA, sensitiveScopes: ["restricted_perf"] };
+    const cleared: Principal = { ...analystA, packIds: [...analystA.packIds, PACK_IDS.perf] };
     const secret = /高绩效|perf_rating|只看绩效|绩效域|top/;
     const { metric_id } = await defined(service, cleared, {
       ...filteredHeadcount("top", "perf_rating = 'A'", "高绩效在职人数"),
@@ -294,16 +315,9 @@ test("a demoted administrator keeps nothing they were shown as one, however wide
     sent.push(...reopened!.turns.flatMap((t) => t.proposals ?? []));
     sent.push(await agent.dismissProposal(admin, definition!.id));
 
-    const domains = service.catalog
-      .governance()
-      .sensitiveDomains()
-      .map((d) => d.id);
-    assert.ok(domains.length);
     const demoted: Principal = {
       ...admin,
-      role: "analyst",
-      allowDrilldown: true,
-      sensitiveScopes: domains,
+      role: "user",
     };
     // They read every row they did before, so a card of theirs still opens.
     const run = card(

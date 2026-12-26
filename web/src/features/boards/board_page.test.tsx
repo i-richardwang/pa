@@ -5,6 +5,7 @@ import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cardOf } from "../../../tests/agent_harness";
 import { installHappyDom } from "../../../tests/happy_dom";
+import { AppClientError } from "#/lib/errors";
 import type { TileInput } from "./board_model";
 
 const text = (id: string, y: number): BoardTileView => ({
@@ -479,6 +480,14 @@ describe("看板编辑", () => {
     await rtl.act(() => client.invalidateQueries().catch(() => {}));
     expect(view.getByText("文本 a")).toBeTruthy();
     expect(view.queryByRole("button", { name: "返回看板列表" })).toBeNull();
+  });
+
+  test("已打开的看板在权限被撤销（403）后立即隐藏旧内容并展示失败页", async () => {
+    const { client, view } = await openBoard(boardOf(1, [text("a", 0)]));
+    refusal = new AppClientError({ code: "FORBIDDEN", message: "无权查看该看板" }, 403);
+    await rtl.act(() => client.invalidateQueries().catch(() => {}));
+    expect(view.queryByText("文本 a")).toBeNull();
+    expect(view.getByRole("button", { name: "返回看板列表" })).toBeTruthy();
   });
 
   test("只能看到部分组织的人，标题下写明数字只含哪部分", async () => {

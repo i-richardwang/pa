@@ -282,7 +282,7 @@ ORG_UNITS_COLUMNS = (
     ("tier_key", "VARCHAR"),
     ("tier_label", "VARCHAR"),
     ("represents_org", "VARCHAR"),
-    ("sensitivity", "VARCHAR"),
+    ("required_source", "VARCHAR"),
     ("sort_order", "INTEGER"),
     ("status", "VARCHAR"),
 )
@@ -1214,9 +1214,9 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
     }
 
 
-def main() -> None:
+def main(output: Path | None = None) -> None:
     anchor = configured_anchor()
-    root = output_root()
+    root = output.resolve() if output is not None else output_root()
     versions = root / "versions"
     staging = root / f".demo-staging-{uuid.uuid4().hex}"
     root.mkdir(parents=True, exist_ok=True)
@@ -1321,4 +1321,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="生成 PA 公开演示数据")
+    parser.add_argument(
+        "--output", type=Path, default=None, help="输出目录（默认读 PA_SEMANTIC_DATA_DIR）"
+    )
+    args = parser.parse_args()
+    main(output=args.output)

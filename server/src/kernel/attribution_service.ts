@@ -36,7 +36,13 @@ import type { Principal } from "../platform/principal.ts";
 import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
-import { type CardAccess, explained, measuresOf, type OpenCard } from "./card_access.ts";
+import {
+  type CardAccess,
+  cardSources,
+  explained,
+  measuresOf,
+  type OpenCard,
+} from "./card_access.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
 import { unnamedRecipe } from "./metric_definition.ts";
@@ -170,7 +176,7 @@ export class AttributionService {
       };
       this.audit.probing(envelope, asked);
       if (prior && !input.measure && !dimensions) {
-        const value = await this.cards.openAttribution(principal, run_id);
+        const value = await this.cards.openAttribution(principal, run_id, undefined, envelope);
         return { value, audit: { publication_version: value.publication_version, request: asked } };
       }
       try {
@@ -191,6 +197,10 @@ export class AttributionService {
   ): Promise<Audited<AttributionPayload>> {
     const [base, reference] = await this.sides(principal, cardId);
     const { measure, measures } = this.measured(base.payload, reference?.payload, input.measure);
+    this.audit.recordAccessedSources(envelope, [
+      ...cardSources(base),
+      ...(reference ? cardSources(reference) : []),
+    ]);
     const work = new Attributor(principal, this.queries, this.store, this.gate.budgeted(envelope));
     const current = await work.total(sideOf(base, measure.key));
     const before = reference && (await work.total(sideOf(reference, measure.key)));
@@ -225,7 +235,7 @@ export class AttributionService {
       audit: {
         ...viewLogic(payload.view_spec),
         publication_version,
-        sensitivity_tags: [...work.sensitivity].sort(),
+        accessed_sources: [...work.accessedSources].sort(),
         suppressed_cell_count: work.suppressed,
         request: { ...asked, measure: measure.key, dimensions: chosen.map((d) => d.key) },
       },
@@ -351,7 +361,7 @@ interface Total extends Side {
 /** The governed runs of one attribution, and what they add to its record. */
 class Attributor {
   readonly members: AttributionMember[] = [];
-  readonly sensitivity = new Set<string>();
+  readonly accessedSources = new Set<string>();
   suppressed = 0;
   private readonly principal: Principal;
   private readonly queries: QueryExecutionService;
@@ -380,7 +390,7 @@ class Attributor {
     if (!value.ok) throw new KernelError(value.diagnostics);
     const { payload: card } = value;
     this.members.push({ dimension, run_id: card.run_id });
-    for (const tag of audit?.sensitivity_tags ?? []) this.sensitivity.add(tag);
+    for (const source of audit?.accessed_sources ?? []) this.accessedSources.add(source);
     this.suppressed += card.meta.suppressed_cell_count;
     return { card, evidence: evidenceOf(this.store.getRun(this.principal, card.run_id)) };
   }

@@ -1015,7 +1015,7 @@ test("底层运行内嵌 presentation 清除偏好时续租、返回独立句柄
   }));
 
 test(
-  "planned_headcount 同比卡重开与换图快路径均记录完整治理审计事实（unit_id、publication_version、sensitivity_tags、主/参照查询）",
+  "planned_headcount 同比卡重开与换图快路径均记录完整治理审计事实（unit_id、publication_version、accessed_sources、主/参照查询）",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, db }) => {
@@ -1049,14 +1049,14 @@ test(
 
       const audits = db
         .prepare(
-          "SELECT outcome, error_code, unit_id, publication_version, sensitivity_tags_json, run_id, request_json FROM kernel_audit_log ORDER BY rowid ASC",
+          "SELECT outcome, error_code, unit_id, publication_version, accessed_sources_json, run_id, request_json FROM kernel_audit_log ORDER BY rowid ASC",
         )
         .all() as {
         outcome: string;
         error_code: string | null;
         unit_id: string | null;
         publication_version: string | null;
-        sensitivity_tags_json: string | null;
+        accessed_sources_json: string | null;
         run_id: string | null;
         request_json: string | null;
       }[];
@@ -1066,9 +1066,9 @@ test(
         assert.equal(entry.unit_id, "planned_headcount", `audit #${idx} must record unit_id`);
         assert.ok(entry.publication_version, `audit #${idx} must record publication_version`);
         assert.deepEqual(
-          JSON.parse(entry.sensitivity_tags_json ?? "[]"),
-          ["restricted_plan"],
-          `audit #${idx} must record restricted_plan sensitivity tag`,
+          JSON.parse(entry.accessed_sources_json ?? "[]"),
+          ["headcount_plan"],
+          `audit #${idx} must record headcount_plan accessed source`,
         );
         assert.ok(entry.request_json);
         const req = JSON.parse(entry.request_json) as {
@@ -1280,7 +1280,7 @@ test(
 );
 
 test(
-  "跨指标对照首次查询（成功/呈现失败/按 run_id 对照）审计均完整合并参照侧敏感域",
+  "跨指标对照首次查询（成功/呈现失败/按 run_id 对照）审计均完整合并参照侧访问数据源",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, db }) => {
@@ -1295,9 +1295,12 @@ test(
       });
       assert.ok(okRes.ok);
       const firstRow = db
-        .prepare("SELECT sensitivity_tags_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
-        .get() as { sensitivity_tags_json: string };
-      assert.deepEqual(JSON.parse(firstRow.sensitivity_tags_json), ["restricted_plan"]);
+        .prepare("SELECT accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
+        .get() as { accessed_sources_json: string };
+      assert.deepEqual(JSON.parse(firstRow.accessed_sources_json), [
+        "employee_snapshot",
+        "headcount_plan",
+      ]);
 
       const badRes = await queryTool.execute(admin, {
         metrics: ["active_headcount"],
@@ -1310,11 +1313,14 @@ test(
       assert.equal(badRes.error.code, "MEASURE_UNKNOWN");
       const failedRow = db
         .prepare(
-          "SELECT error_code, sensitivity_tags_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
+          "SELECT error_code, accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
         )
-        .get() as { error_code: string | null; sensitivity_tags_json: string };
+        .get() as { error_code: string | null; accessed_sources_json: string };
       assert.equal(failedRow.error_code, "MEASURE_UNKNOWN");
-      assert.deepEqual(JSON.parse(failedRow.sensitivity_tags_json), ["restricted_plan"]);
+      assert.deepEqual(JSON.parse(failedRow.accessed_sources_json), [
+        "employee_snapshot",
+        "headcount_plan",
+      ]);
 
       const planRun = okPayload(
         await service.queries.runAlgebraicQuery(admin, {
@@ -1331,9 +1337,12 @@ test(
       });
       assert.ok(byRun.ok);
       const refRunRow = db
-        .prepare("SELECT sensitivity_tags_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
-        .get() as { sensitivity_tags_json: string };
-      assert.deepEqual(JSON.parse(refRunRow.sensitivity_tags_json), ["restricted_plan"]);
+        .prepare("SELECT accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
+        .get() as { accessed_sources_json: string };
+      assert.deepEqual(JSON.parse(refRunRow.accessed_sources_json), [
+        "employee_snapshot",
+        "headcount_plan",
+      ]);
     }),
 );
 

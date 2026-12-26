@@ -63,7 +63,7 @@ function DriftBody({
   const upgrade = useUpgradeTileMutation();
   const { data, error } = comparison;
   // What can no longer be replayed has nothing to compare, and an upgrade is the way out of that.
-  const drift = data?.drift ?? tile.artifact.drift;
+  const drift = (!error && data?.drift) || tile.artifact.drift;
 
   function runUpgrade(target: UpgradeTarget): void {
     upgrade.mutate(
@@ -92,15 +92,15 @@ function DriftBody({
   return (
     <>
       <SheetPanel>
-        {data ? (
+        {error ? (
+          <LoadFailure error={error} retry={() => void comparison.refetch()} />
+        ) : data ? (
           <DriftInspector
             comparison={data.comparison}
             drift={drift}
             reading={data.latest.reading}
           />
-        ) : (
-          <LoadFailure error={error} retry={() => void comparison.refetch()} />
-        )}
+        ) : null}
       </SheetPanel>
       <footer className="shrink-0 border-trans-10 border-t-0.5 px-6 py-3 empty:hidden">
         {canUpgrade ? (

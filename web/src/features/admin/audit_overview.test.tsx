@@ -18,6 +18,7 @@ const overviewOf = (members: number): KernelAuditOverview => ({
   friction: { unknown_references: [], empty_queries: [], zero_hit_searches: [] },
   recent: [],
   recent_total: 0,
+  source_titles: {},
 });
 
 const membersShown = (html: string): number => new Set(html.match(/成员\d+/g)).size;

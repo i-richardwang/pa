@@ -91,6 +91,7 @@ export function agentFor(
     db,
     agentContext: (p) => service.cards.agentContext(p),
     writeBoard: (p, board, envelope) => writeBriefBoard(service, boards, p, board, envelope),
+    audit: service.audit,
     ...options,
   });
 }
@@ -114,9 +115,9 @@ export function sseResponse(text: string, chunkBytes = 7): Response {
   );
 }
 
-/** Makes a stored run unopenable for everyone: it now needs a sensitivity nobody is granted. */
+/** Makes a stored run unopenable for everyone: it now needs a source nobody is granted. */
 export const REVOKE_RUN =
-  "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.capabilities.sensitivities',json('[\"revoked\"]')) WHERE id=?";
+  "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.accessed_sources',json('{\"revoked_source\":[\"col\"]}')) WHERE id=?";
 
 export const untilAborted = (signal: AbortSignal | undefined) =>
   new Promise<never>((_, reject) => {

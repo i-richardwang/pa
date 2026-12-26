@@ -5,7 +5,7 @@ import type { CertificationRecordView } from "../protocol/workspace.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { kernelErrors } from "./errors.ts";
-import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
+import type { EvidenceGovernance, KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 
 /** The version a personal metric is named at. */
 export const FIRST_VERSION = "1";
@@ -13,9 +13,7 @@ export const FIRST_VERSION = "1";
 type Row = Record<string, unknown>;
 const exists = (row: unknown) => row != null;
 function canReadSpace(principal: Principal, space: AnalysisUnit["space"], owner: string): boolean {
-  if (space === "certified") return true;
-  if (space === "project") return principal.role !== "viewer" || owner === principal.userId;
-  return owner === principal.userId;
+  return space === "certified" || owner === principal.userId;
 }
 
 interface ResolverSnapshot {
@@ -61,7 +59,7 @@ export class UnitRepository {
       this.invalidate();
       this.stamp = stamp;
     }
-    const key = JSON.stringify([principal.userId, principal.role]);
+    const key = principal.userId;
     let entries = this.cache.get(baseUnits);
     if (!entries) {
       entries = new Map();
@@ -74,7 +72,7 @@ export class UnitRepository {
     for (const unit of baseUnits) registry.register(unit);
     const rows = this.db
       .prepare(
-        "SELECT id, version, title, space, owner_id, unit_json, archived_at FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
+        "SELECT id, version, title, space, owner_id, unit_json, archived_at FROM kernel_unit WHERE space = 'certified' OR owner_id = ? ORDER BY created_at, rowid",
       )
       .all(principal.userId) as Row[];
     const live = new Set<string>();
@@ -103,8 +101,8 @@ export class UnitRepository {
   }
 
   /**
-   * Resolver over the units the principal may read: certified units (package then database),
-   * project units for analysts and admins, and only the principal's own personal units.
+   * Resolver over the units the principal may read: certified units (package then database)
+   * and only the principal's own personal units.
    */
   resolverFor(principal: Principal, baseUnits: readonly AnalysisUnit[]): UnitRegistry {
     return this.loadResolver(principal, baseUnits).registry;
@@ -112,7 +110,7 @@ export class UnitRepository {
 
   /**
    * Resolver scoped to a single authorized artifact: includes the shared artifact's own
-   * personal/project units and every unit they transitively `call`, without leaking other users'
+   * personal units and every unit they transitively `call`, without leaking other users'
    * personal units into general discovery.
    */
   resolverForArtifact(
@@ -124,7 +122,7 @@ export class UnitRepository {
     if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) return base;
     const registry = base.clone();
     const versions = this.db.prepare(
-      "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
+      "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space = 'personal' ORDER BY created_at, rowid",
     );
     const pending = artifact.view_spec.metrics.map((m) => m.unit_id);
     const loaded = new Set<string>();
@@ -181,7 +179,7 @@ export class UnitRepository {
     this.invalidate();
   }
 
-  /** Registers an official version together with the evidence it was certified on. */
+  /** Registers an official version together with the evidence and governance it was certified under. */
   registerCertified(
     certifiedBy: string,
     unit: AnalysisUnit,
@@ -189,13 +187,13 @@ export class UnitRepository {
     record: Pick<
       CertificationRecordView,
       "logic_digest" | "publication_version" | "org_scope" | "evidence"
-    >,
+    > & { evidence_governance: readonly EvidenceGovernance[] },
   ): void {
     this.work.atomic(() => {
       this.insertUnit(certifiedBy, unit, baseUnits);
       this.db
         .prepare(
-          "INSERT INTO kernel_certification(unit_id, unit_version, logic_digest, certified_by, certified_at, publication_version, org_scope_json, evidence_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO kernel_certification(unit_id, unit_version, logic_digest, certified_by, certified_at, publication_version, org_scope_json, evidence_json, evidence_governance_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           unit.id,
@@ -206,17 +204,21 @@ export class UnitRepository {
           record.publication_version,
           JSON.stringify(record.org_scope),
           JSON.stringify(record.evidence),
+          JSON.stringify(record.evidence_governance),
         );
     });
     this.invalidate();
   }
 
-  certificationOf(id: string, version: string): CertificationRecordView | undefined {
+  certificationOf(
+    id: string,
+    version: string,
+  ): { record: CertificationRecordView; governance?: EvidenceGovernance[] } | undefined {
     const row = this.db
       .prepare("SELECT * FROM kernel_certification WHERE unit_id = ? AND unit_version = ?")
       .get(id, version) as Row | undefined | null;
     if (!row) return undefined;
-    return {
+    const record: CertificationRecordView = {
       unit_id: String(row.unit_id),
       unit_version: String(row.unit_version),
       logic_digest: String(row.logic_digest),
@@ -226,6 +228,11 @@ export class UnitRepository {
       org_scope: JSON.parse(String(row.org_scope_json)),
       evidence: JSON.parse(String(row.evidence_json)),
     };
+    const governance =
+      typeof row.evidence_governance_json === "string"
+        ? (JSON.parse(row.evidence_governance_json) as EvidenceGovernance[])
+        : undefined;
+    return { record, ...(governance && { governance }) };
   }
 
   /** How many figures the certifications on record rest on. */

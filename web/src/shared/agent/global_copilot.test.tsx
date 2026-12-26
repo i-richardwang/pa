@@ -318,4 +318,67 @@ describe("抽屉", () => {
     expect(copilot.sessionId).toBeUndefined();
     expect(view.queryByText("人数")).toBeNull();
   });
+
+  test("已锁定或无权（403）会话重取失败时，绝不重新展示本地流式旧回答", async () => {
+    harness.server.receipt = receipt(2);
+    const { client, view, send } = await openDrawer();
+    await send("上海有多少人");
+    const [turn] = harness.server.followed;
+    const completed = {
+      ...answered(2, []),
+      content: "旧结论 42",
+    };
+    await turn!.send(
+      { type: "turn_state", turn_id: 2, status: "completed", seq: 1 },
+      { type: "snapshot", turn: completed, seq: 2 },
+    );
+    expect(view.getByText("旧结论 42")).toBeTruthy();
+
+    // Step 2: Refetch returns locked: true (without prior unlocked session payload) -> hides & clears live.
+    harness.server.sessions = [
+      {
+        ...sessionOf("s1", []),
+        locked: true,
+        locked_reason: "权限范围已收窄，该对话已锁定",
+      },
+    ];
+    await turn!.end();
+    await harness.rtl.act(async () => {
+      await client.invalidateQueries({ queryKey: ["subject-data", "agent-sessions"] });
+    });
+    expect(view.queryByText("旧结论 42")).toBeNull();
+
+    // Step 3: Subsequent refetch fails with 403 -> old live answer must never reappear.
+    harness.server.answers.getAgentSessionFn = () => {
+      throw Object.assign(new Error("无权查看该对话"), { status: 403, code: "FORBIDDEN" });
+    };
+    await harness.rtl.act(async () => {
+      await client.invalidateQueries({ queryKey: ["subject-data", "agent-sessions"] });
+    });
+    expect(view.queryByText("旧结论 42")).toBeNull();
+    expect(copilot.turns).toEqual([]);
+    expect(copilot.unopened).toBeTruthy();
+  });
+
+  test("运行中的对话遇到 403 时中止订阅且不循环重连", async () => {
+    harness.server.sessions = [
+      sessionOf("s1", [asked(1, "一"), { ...answered(2, []), status: "running" }]),
+    ];
+    const { client } = await openDrawer();
+    await harness.rtl.act(async () => copilot.selectSession("s1"));
+    expect(harness.server.followed).toHaveLength(1);
+    expect(harness.server.followed[0]!.signal?.aborted).toBe(false);
+
+    // Refetch fails with 403 while React Query retains the previous running `session.data`.
+    harness.server.answers.getAgentSessionFn = () => {
+      throw Object.assign(new Error("无权查看该对话"), { status: 403, code: "FORBIDDEN" });
+    };
+    await harness.rtl.act(async () => {
+      await client.invalidateQueries({ queryKey: ["subject-data", "agent-sessions"] });
+    });
+    expect(harness.server.followed[0]!.signal?.aborted).toBe(true);
+    expect(harness.server.followed).toHaveLength(1);
+    expect(copilot.turns).toEqual([]);
+    expect(copilot.unopened).toBeTruthy();
+  });
 });

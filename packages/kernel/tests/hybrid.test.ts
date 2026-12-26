@@ -339,13 +339,10 @@ const allOpsHybrid = {
   title: "晋升节奏",
   steps: [
     { id: "promo", op: "scan", source: "promotions", time: "all_history", label: "晋升记录" },
-    { id: "recent", op: "filter", from: "promo", where: "promotion_date >= DATE '2025-01-01'" },
-    { id: "older", op: "filter", input: "promo", predicate: "promotion_date < DATE '2025-01-01'" },
-    { id: "rejoined", op: "union", inputs: ["recent", "older"] },
     {
       id: "latest",
       op: "dedupe",
-      from: "rejoined",
+      from: "promo",
       by: ["employee_id", "promotion_date"],
       order: ["to_level desc"],
     },
@@ -360,10 +357,25 @@ const allOpsHybrid = {
         promo_seq: { fn: "row_number" },
       },
     },
+    { id: "recent", op: "filter", from: "seq", where: "promotion_date >= DATE '2025-01-01'" },
+    {
+      id: "recent_cols",
+      op: "select",
+      from: "recent",
+      cols: ["employee_id", "promotion_date", "org_name", "prev_date", "promo_seq"],
+    },
+    { id: "older", op: "filter", input: "seq", predicate: "promotion_date < DATE '2025-01-01'" },
+    {
+      id: "older_cols",
+      op: "select",
+      from: "older",
+      cols: ["employee_id", "promotion_date", "org_name", "prev_date", "promo_seq"],
+    },
+    { id: "rejoined", op: "union", inputs: ["recent_cols", "older_cols"] },
     {
       id: "gaps",
       op: "derive",
-      from: "seq",
+      from: "rejoined",
       cols: {
         gap_months: "date_diff('month', prev_date, promotion_date)",
         is_repeat: { expr: "CASE WHEN promo_seq >= 2 THEN 1 ELSE 0 END", title: "重复晋升" },
@@ -509,7 +521,7 @@ describe("Strict-Op Hybrid compilation", () => {
     assert.deepEqual(byId.get("older"), {
       id: "older",
       op: "filter",
-      input: "promo",
+      input: "seq",
       predicate: bin("lt", col("promotion_date"), {
         kind: "lit",
         value: "2025-01-01",
@@ -519,13 +531,13 @@ describe("Strict-Op Hybrid compilation", () => {
     assert.deepEqual(byId.get("rejoined"), {
       id: "rejoined",
       op: "union",
-      inputs: ["recent", "older"],
+      inputs: ["recent_cols", "older_cols"],
       mode: "all",
     });
     assert.deepEqual(byId.get("latest"), {
       id: "latest",
       op: "dedupe",
-      input: "rejoined",
+      input: "promo",
       partition_by: ["employee_id", "promotion_date"],
       order_by: [{ column: "to_level", direction: "desc" }],
       keep: "first",

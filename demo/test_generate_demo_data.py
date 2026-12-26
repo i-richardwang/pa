@@ -133,7 +133,7 @@ class DemoDataTest(unittest.TestCase):
                 org_file = str(root / "current" / "org_units.parquet")
                 org_rows = connection.execute(
                     """SELECT unit_id, name, parent_id, path, organization, tier_key, tier_label,
-                              represents_org, sensitivity, sort_order, status
+                              represents_org, required_source, sort_order, status
                        FROM read_parquet(?) ORDER BY sort_order, unit_id""",
                     [org_file],
                 ).fetchall()

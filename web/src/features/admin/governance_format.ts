@@ -1,5 +1,5 @@
 import { periodText, spanText } from "@pa/kernel/protocol";
-import type { WorkspaceSource } from "@pa/server/console-protocol";
+import type { AdminCatalogSource } from "@pa/server/console-protocol";
 import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 
 // 发布名称由语义包自定，只约定带期次时写成独立的一段；紧跟字母或数字的是摘要，不是日期。
@@ -38,7 +38,7 @@ export function groupReleases(vintages: readonly string[], current: string): Rel
 
 /** How a source is protected beyond the standard rules; `null` when it is not. */
 export function protectionRule(
-  source: Pick<WorkspaceSource, "privacy_tier" | "k_anonymity">,
+  source: Pick<AdminCatalogSource, "privacy_tier" | "k_anonymity">,
 ): string | null {
   const rules = [
     ...(source.privacy_tier === "governed_business"

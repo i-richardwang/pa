@@ -5,7 +5,7 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 - 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，用「归因拆解」查看一个数字或变化由哪些分组构成，也可以把当前分析交给 AI 助手。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
 - 在 `/units` 查看指标口径、配方、从数据源到看板的血缘、已存视图、业务术语和数据源。
-- 管理员在 `/admin` 管理成员与权限、数据与发布、业务术语，并查阅使用记录。
+- 管理员在 `/admin` 管理成员与权限、数据权限包、数据与发布、业务术语，并查阅使用记录。
 
 ## 本地启动
 
@@ -21,9 +21,10 @@ cp .env.example .env
 在本地 `.env` 设置 `PA_AUTH_SECRET` 为 `openssl rand -hex 32` 生成的值，并保留该密钥供后续启动使用。以下命令适用于 Bash。
 
 ```bash
+bun run seed:demo --packs-only
 read -rs -p 'Admin password: ' PA_USER_PASSWORD && echo
 export PA_USER_PASSWORD
-bun run user:create admin@example.test Administrator admin
+bun run user:create admin@example.test Administrator admin --all-packs
 unset PA_USER_PASSWORD
 bun run seed:demo admin@example.test
 ```
@@ -53,7 +54,7 @@ node --env-file=.env web/serve.js
 | `server/src/kernel` | 发布、目录、指标、查询、视图、看板、审计与受控明细下钻等域服务，以及模型工具注册表、卡片动作与 MCP 会话 |
 | `server/src/protocol` | 经 `@pa/server/console-protocol` 导出的控制台线上合同：账号、术语、审计、看板、已存视图、工作区与对话 |
 | `server/src/agent` | 内置 AI 助手：使用内核模型工具与指令，另有一个向用户追问的交互工具。指令、工具与展示卡片的方式和 MCP 相同。轮次在后台运行，写操作形成待确认的提案 |
-| `server/src/platform` | 各服务共用的底层约定：主体与组织授权、组织目录、敏感域授予规则、审计接口、包内路径约束与平台错误 |
+| `server/src/platform` | 各服务共用的底层约定：主体与组织授权、组织目录、数据权限包编译与覆盖校验、审计接口、包内路径约束与平台错误 |
 | `server/src/core` | 账户与 OAuth、成员授权、API Key 与业务术语 |
 | `server/src/interfaces` | `/mcp`、`/api/agent/`、`/api/exports/`、OAuth 与探针协议处理器。`POST /api/agent/turns` 发起轮次，`GET …/turns/:id/stream` 以 SSE 跟随并按事件编号续读，`POST …/turns/:id/cancel` 停止 |
 | `server/src/storage` | SQLite 连接、事务单元与顺序迁移 |
@@ -67,9 +68,10 @@ SQLite 持久化账户、授权、已存视图、看板与治理资产。`web` �
 
 ```bash
 docker compose build
+docker compose run --rm server node server/dist/cli/seed_demo.js --packs-only
 read -rs -p 'Admin password: ' PA_USER_PASSWORD && echo
 export PA_USER_PASSWORD
-docker compose run --rm -e PA_USER_PASSWORD server node server/dist/cli/create_user.js admin@example.test Administrator admin
+docker compose run --rm -e PA_USER_PASSWORD server node server/dist/cli/create_user.js admin@example.test Administrator admin --all-packs
 unset PA_USER_PASSWORD
 docker compose run --rm server node server/dist/cli/seed_demo.js admin@example.test
 docker compose up -d
@@ -88,7 +90,7 @@ docker compose ps
 
 ## 语义包
 
-`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列与组织口径，`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图，`fixtures/` 用内存微样本校验边界与权限，其中查看者的组织授权写作 `org_clauses`，各层求交。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
+`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列与组织口径，`policy.yml` 声明 PII、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图，`fixtures/` 用内存微样本校验边界与权限（其中查看者的组织授权写作 `org_clauses`，各层求交），可选的 `seed.json` 声明预设数据权限包、业务术语与示例看板并随 `validate-package` 整包校验。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
 
 ```sh
 bun run validate-package <package-dir> --data-dir <publication-dir>

@@ -146,10 +146,22 @@ export function survivingStock(stock: StockProof | undefined, columns: Columns) 
   return hasNonNullPeriod(Object.keys(columns), stock.period, columns) ? stock : UNSUMMABLE_STOCK;
 }
 
-/** Deduplicated unique keys, capped so fan-out products stay bounded. */
+/** Deduplicated minimal unique keys, capped so fan-out products stay bounded. */
 export function uniqueKeys(keys: string[][]): string[][] {
   const seen = new Map(keys.map((k) => [...new Set(k)].sort()).map((k) => [k.join("\0"), k]));
-  return [...seen.values()].slice(0, MAX_UNIQUE_KEYS);
+  const minimal: string[][] = [];
+  for (const key of [...seen.values()].sort((a, b) => {
+    if (a.length !== b.length) return a.length - b.length;
+    const sa = a.join("\0");
+    const sb = b.join("\0");
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  })) {
+    const set = new Set(key);
+    if (minimal.some((m) => m.every((c) => set.has(c)))) continue;
+    minimal.push(key);
+    if (minimal.length >= MAX_UNIQUE_KEYS) break;
+  }
+  return minimal;
 }
 
 /** Keys whose every column survives a projection, renamed. */
@@ -161,6 +173,7 @@ export function remapKeys(keys: string[][], to: (name: string) => string | undef
 interface Grained {
   columns: Columns;
   unique_keys: string[][];
+  withheld_non_null?: string[];
 }
 
 const EXACT_PHYSICAL = new Set<PhysicalScalarType>([
@@ -204,7 +217,7 @@ export function joinGrain(
   inner: boolean,
   columns: Columns,
   right: { from: string; to: string }[],
-  renamed: (name: string) => string | undefined,
+  withheldRight: { from: string; to: string }[],
   joinId: string,
 ): string[][] {
   const { left: leftUnique, right: rightUnique } = uniqueSides(L, R, on);
@@ -260,10 +273,54 @@ export function joinGrain(
         ? { kind: "per_period", period, ...(unit && { unit }) }
         : UNSUMMABLE_STOCK;
   }
-  const rightKeys = remapKeys(R.unique_keys, renamed);
-  const keys = [...(rightUnique ? L.unique_keys : []), ...(leftUnique && inner ? rightKeys : [])];
-  if (!keys.length)
-    for (const l of L.unique_keys) for (const r of rightKeys) keys.push([...l, ...r]);
+  const exact = on.filter((p) => exactPair(own(L.columns, p.left), own(R.columns, p.right)));
+  // Only right columns actually projected to the output (plus non-colliding withheld columns for
+  // viewer-independent key tracking) may carry right uniqueness; collapsed non-exact keys never do.
+  const keptRight = new Map(right.map((r) => [r.from, r.to]));
+  for (const { from, to } of withheldRight) if (!keptRight.has(from)) keptRight.set(from, to);
+  const rightOutNames = new Set(keptRight.values());
+  const rightNonNull = (col: string) =>
+    own(R.columns, col)
+      ? own(R.columns, col)!.nullable === false
+      : !!R.withheld_non_null?.includes(col);
+  // Under a left join, non-equated right key columns must be non-null in R so unmatched NULL rows
+  // (at most one per left key) cannot collide with matched rows.
+  const mapRightKey = (r: string[], leftSet?: ReadonlySet<string>): string[] | undefined => {
+    const out: string[] = [];
+    for (const col of r) {
+      const pair =
+        (leftSet && exact.find((p) => p.right === col && leftSet.has(p.left))) ??
+        exact.find((p) => p.right === col);
+      if (pair) {
+        out.push(pair.left);
+        continue;
+      }
+      if (!inner && !rightNonNull(col)) return undefined;
+      const to = keptRight.get(col);
+      if (!to) return undefined;
+      out.push(to);
+    }
+    return out;
+  };
+  const leftKeys = L.unique_keys.filter((l) => l.every((c) => !rightOutNames.has(c)));
+  const keys = [...(rightUnique ? leftKeys : [])];
+  if (leftUnique && inner) {
+    for (const r of R.unique_keys) {
+      const kept = r.map((c) => keptRight.get(c));
+      if (kept.every((c): c is string => c !== undefined)) keys.push(kept);
+      const mapped = mapRightKey(r);
+      if (mapped) keys.push(mapped);
+    }
+  }
+  if (!keys.length) {
+    for (const l of leftKeys) {
+      const leftSet = new Set(l);
+      for (const r of R.unique_keys) {
+        const mapped = mapRightKey(r, leftSet);
+        if (mapped) keys.push([...l, ...mapped]);
+      }
+    }
+  }
   return uniqueKeys(keys);
 }
 

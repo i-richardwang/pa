@@ -56,4 +56,3 @@ export {
   type KernelToolSurface,
   type KernelToolVisibility,
 } from "./tools.ts";
-export { policySensitivities, principalToViewer } from "./viewer_adapter.ts";

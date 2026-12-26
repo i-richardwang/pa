@@ -5,13 +5,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DownloadIcon, XIcon } from "lucide-react";
 import { type ReactElement, useCallback, useMemo, useState } from "react";
 import { downloadText } from "#/lib/download";
-import {
-  AUDIT_PAGE_SIZE,
-  auditEntries,
-  auditQueryOptions,
-  DEFAULT_AUDIT_DAYS,
-  governanceQueryOptions,
-} from "#/queries";
+import { AUDIT_PAGE_SIZE, auditEntries, auditQueryOptions, DEFAULT_AUDIT_DAYS } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
@@ -135,6 +129,7 @@ export function AuditUsagePanel(): ReactElement {
                 filtered={Object.values(filter).some(Boolean)}
                 offset={offset}
                 onOffset={setOffset}
+                sourceTitles={data.source_titles}
                 total={data.recent_total}
               />
             ) : segment === "overview" ? (
@@ -215,15 +210,20 @@ function ExportAction({
   filter: AuditEntryFilter;
   disabled: boolean;
 }): null {
-  const domains = useQuery(governanceQueryOptions).data?.sensitivity_domain_meta;
   const [exporting, setExporting] = useState(false);
   const run = useCallback(async () => {
     setExporting(true);
     try {
       const exported = await auditEntries({ days, ...filter });
+      const { source_titles } = exported;
       downloadText(
         "使用记录.csv",
-        encodeCsv(auditCsvRows(exported.entries, (tag) => domains?.[tag]?.title ?? tag)),
+        encodeCsv(
+          auditCsvRows(
+            exported.entries,
+            (id) => (Object.hasOwn(source_titles, id) ? source_titles[id] : undefined) ?? id,
+          ),
+        ),
         "text/csv;charset=utf-8",
       );
       if (exported.truncated)
@@ -237,7 +237,7 @@ function ExportAction({
     } finally {
       setExporting(false);
     }
-  }, [days, domains, filter]);
+  }, [days, filter]);
   useSetTitlebarActions(
     useMemo(
       () => (

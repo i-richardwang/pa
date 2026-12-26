@@ -15,7 +15,13 @@ import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { HEADCOUNT_UNIT, ORG_A_OCTOBER, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import {
+  HEADCOUNT_UNIT,
+  ORG_A_OCTOBER,
+  PACK_IDS,
+  PRINCIPALS,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const unit_id = HEADCOUNT_UNIT.id;
@@ -42,6 +48,7 @@ test("catalog search expands term references, inspect is selective and lookup re
       listActive: () => [
         {
           id: "t",
+          revision: 1,
           name: "规模",
           aliases: ["规模口径", "人员统计"],
           definition: "正式员工数",
@@ -53,6 +60,7 @@ test("catalog search expands term references, inspect is selective and lookup re
         },
         {
           id: "bare",
+          revision: 1,
           name: "编制",
           aliases: [],
           definition: "计划人数",
@@ -132,10 +140,10 @@ test("catalog search expands term references, inspect is selective and lookup re
     assert.match(JSON.stringify(details.sources), /employee_type.*regular/);
     const [source] = details.sources as {
       columns: { name: string }[];
-      withheld_columns: string[];
     }[];
-    assert.ok(source?.withheld_columns.includes("perf_rating"));
+    assert.ok(!source?.columns.some((c) => c.name === "perf_rating"));
     assert.ok(!source?.columns.some((c) => c.name === "employee_name"));
+    assert.equal("withheld_columns" in (source ?? {}), false);
     for (const inspect of [
       { metrics: ["missing"] },
       { sources: ["staff", "missing"] },
@@ -780,6 +788,7 @@ test("catalog lists published content before the caller's own and shortens long 
       listActive: () => [
         {
           id: "t",
+          revision: 1,
           name: "规模",
           aliases: [],
           definition: "正式员工数",
@@ -1375,15 +1384,15 @@ test("clock structure and period alignment apply to peer, stored run and drift c
     );
   }));
 
-test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失权均拒绝对比重放", () =>
+test("律 8 · 组织收窄与撤销数据权限包只缩小可见集，任一侧失权均拒绝对比重放", () =>
   withKernel(async ({ service }) => {
     const wide = {
       ...analystA,
       orgScope: { kind: "all" as const },
-      sensitiveScopes: ["restricted_perf"],
+      packIds: [...analystA.packIds, PACK_IDS.perf],
     };
     const scoped = { ...wide, orgScope: analystA.orgScope };
-    const revoked = { ...wide, sensitiveScopes: [] };
+    const revoked = { ...wide, packIds: analystA.packIds };
     const perf = success(
       await service.metrics.defineMetric(wide, {
         ...draft,
@@ -1421,7 +1430,7 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
         assert.deepEqual(subset.rows, ["Org A"]);
         assert.deepEqual(subset.deltas, ["Org A"]);
       }
-      if (!p.sensitiveScopes.length) {
+      if (!p.packIds.includes(PACK_IDS.perf)) {
         assert.deepEqual(subset.perf, []);
         assert.ok(!subset.ids.includes(perf.metric_id));
         assert.equal((await service.queries.runAlgebraicQuery(p, sensitive)).ok, false);

@@ -6,7 +6,7 @@ import {
   KernelError,
   logicDigest,
   resolveArtifactClock,
-  typeCheck,
+  typeCheckAnalysis,
   type AnalysisUnit,
   type Catalog,
   type ClockBinding,
@@ -69,7 +69,7 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): ComposedView | un
     }
     const clock = view.clock ?? { kind: "latest" };
     const composed = prepareView(ctx, view, clock);
-    const verified = typeCheck({
+    const verified = typeCheckAnalysis({
       unit: composed.unit,
       params: composed.params,
       registry,

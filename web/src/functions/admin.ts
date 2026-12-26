@@ -1,9 +1,12 @@
-import { EntityIdSchema } from "@pa/kernel/protocol";
+import { EntityIdSchema, type KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import {
+  type AccessPack,
+  AccessPackDeleteInputSchema,
+  AccessPackInputSchema,
+  AccessPackUpdateInputSchema,
   type AdminUser,
   AdminUsersListQuerySchema,
   type ApiKey,
-  AuthorizationGrantSchema,
   type BusinessTerm,
   CreateApiKeyInputSchema,
   type CreatedApiKey,
@@ -12,7 +15,9 @@ import {
   type KernelAuditOverview,
   type LiveGovernanceInfo,
   TermInputSchema,
+  TermRevisionInputSchema,
   TermUpdateInputSchema,
+  UpdateUserAuthorizationInputSchema,
 } from "@pa/server/console-protocol";
 import { auditExportInput, auditOverviewInput } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
@@ -40,7 +45,7 @@ export const createUserFn = createServerFn({ method: "POST" })
   });
 
 export const updateUserAuthFn = createServerFn({ method: "POST" })
-  .validator(validate(AuthorizationGrantSchema.extend({ id: EntityIdSchema })))
+  .validator(validate(UpdateUserAuthorizationInputSchema.extend({ id: EntityIdSchema })))
   .handler(async ({ data: { id, ...grant } }) => {
     const { runtime, principal, envelope } = await access("admin");
     return runtime.users.updateAuthorization(principal, id, grant, envelope);
@@ -60,9 +65,47 @@ export const setUserBannedFn = createServerFn({ method: "POST" })
     return runtime.users.setBanned(principal, data.id, data.banned, data.reason, envelope);
   });
 
+// Access packs & admin org directory -------------------------------------------------------------
+
+export const listAccessPacksFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<AccessPack[]> => {
+    const { runtime, principal } = await access("admin");
+    return runtime.accessPacks.list(principal);
+  });
+
+export const createAccessPackFn = createServerFn({ method: "POST" })
+  .validator(validate(AccessPackInputSchema))
+  .handler(async ({ data }): Promise<AccessPack> => {
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.accessPacks.create(principal, data, envelope);
+  });
+
+export const updateAccessPackFn = createServerFn({ method: "POST" })
+  .validator(validate(byId.extend({ patch: AccessPackUpdateInputSchema })))
+  .handler(async ({ data }): Promise<AccessPack> => {
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.accessPacks.update(principal, data.id, data.patch, envelope);
+  });
+
+export const deleteAccessPackFn = createServerFn({ method: "POST" })
+  .validator(validate(byId.extend({ revision: AccessPackDeleteInputSchema.shape.revision })))
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.accessPacks.delete(principal, data.id, { revision: data.revision }, envelope);
+  });
+
+/** Full live organization directory for admin member scope assignment regardless of admin packs. */
+export const getAdminOrgDirectoryFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<KernelOrgDirectoryView> => {
+    const { runtime } = await access("admin");
+    return runtime.kernel.publications.adminOrgDirectory();
+  });
+
 // Governance and audit ---------------------------------------------------------------------------
 
-/** Live governance as the admin reads it, plus every domain the grant editor may assign. */
+/** Live governance and published catalog schema metadata as the admin reads them. */
 export const getGovernanceInfoFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<LiveGovernanceInfo> => {
@@ -109,12 +152,20 @@ export const updateTermFn = createServerFn({ method: "POST" })
   });
 
 export const setTermArchivedFn = createServerFn({ method: "POST" })
-  .validator(validate(byId.extend({ archived: z.boolean() })))
+  .validator(
+    validate(
+      byId.extend({
+        archived: z.boolean(),
+        revision: TermRevisionInputSchema.shape.revision,
+      }),
+    ),
+  )
   .handler(async ({ data }): Promise<BusinessTerm> => {
     const { runtime, principal } = await access("admin");
+    const input = { revision: data.revision };
     return data.archived
-      ? runtime.terms.archive(principal, data.id)
-      : runtime.terms.restore(principal, data.id);
+      ? runtime.terms.archive(principal, data.id, input)
+      : runtime.terms.restore(principal, data.id, input);
   });
 
 // API keys (every account manages its own) -------------------------------------------------------

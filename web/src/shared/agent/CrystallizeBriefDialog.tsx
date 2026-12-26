@@ -58,8 +58,8 @@ const keptAsView = (payload: CardPayload) =>
 
 /** What becomes of a card on the board, where that is not simply the card itself. */
 function CardNote({ runId }: { runId: string }): ReactElement | null {
-  const { data } = useQuery(shownCardQueryOptions(runId));
-  if (!data) return null;
+  const { data, error } = useQuery(shownCardQueryOptions(runId));
+  if (error || !data) return null;
   const view = keptAsView(data.payload);
   if (!view) return <PieceNote>保留为文字摘要</PieceNote>;
   return view.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id)) ? (
@@ -162,7 +162,8 @@ function CrystallizeBriefForm({
     queries: chosen.flatMap((piece) =>
       piece.kind === "card" ? [shownCardQueryOptions(piece.card.run_id)] : [],
     ),
-    combine: (cards) => cards.some(({ data }) => !data || !keptAsView(data.payload)),
+    combine: (cards) =>
+      cards.some(({ data, error }) => !!error || !data || !keptAsView(data.payload)),
   });
   const sharesText =
     visibility === "shared" && (cardAsText || chosen.some((piece) => piece.kind === "prose"));
@@ -237,7 +238,7 @@ function CrystallizeBriefForm({
           {sharesText ? (
             <Alert variant="warning">
               <AlertDescription>
-                团队共享看板中的文字内容（含对话结论与对比/归因文字摘要）会按原文向所有查看者展示，不会按查看者的组织或敏感域权限重新裁剪，请确认不含越权数据。
+                团队共享看板中的文字内容（含对话结论与对比/归因文字摘要）会按原文向所有查看者展示，不会按查看者的组织或数据权限重新裁剪，请确认不含越权数据。
               </AlertDescription>
             </Alert>
           ) : null}

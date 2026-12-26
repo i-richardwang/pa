@@ -52,7 +52,7 @@ import {
 } from "./write_plan.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势与展示卡片。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势与展示卡片。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、数据源/字段授权、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -77,10 +77,14 @@ export type KernelToolProposal =
       change: WriteChange;
       /** The request to plan it from again. It may name what a later reader must not see. */
       input: Record<string, unknown>;
+      /** Data sources actually read while planning this write. */
+      readonly accessedSources: readonly string[];
       /** This very write in other words, where `change` lists them as editable; plans nothing. */
       reword(overrides: Readonly<Record<string, unknown>>): KernelToolProposal;
       /** Carries this very write out, as a call of its own with its own `envelope`. */
       commit(envelope?: ExecutionEnvelope): Promise<KernelToolOutcome>;
+      /** Records an error when confirmation fails after planning (e.g. digest conflict) before commit. */
+      auditFailure(envelope: ExecutionEnvelope, errorCode: string): Promise<void>;
     }
   | { ok: false; error: DescribedKernelError };
 
@@ -107,6 +111,8 @@ export type KernelToolOutcome =
       referencedRuns?: string[];
       /** How many entries a search matched, kept with the call's audit entry only. */
       matched?: number;
+      /** Data sources read directly by the tool call, kept with the call's audit entry only. */
+      accessed_sources?: string[];
     }
   | { ok: false; error: DescribedKernelError };
 
@@ -330,7 +336,9 @@ function toolDefiner(kernel: KernelService) {
       expected: string | undefined,
       envelope: ExecutionEnvelope,
     ) => {
+      envelope.signal?.throwIfAborted();
       const planned = await plan(envelope);
+      envelope.signal?.throwIfAborted();
       requireDigest(planned, expected);
       return planned;
     };
@@ -339,10 +347,12 @@ function toolDefiner(kernel: KernelService) {
       entry: WriteRequest<T>["entry"],
       plan: Plan<T>,
       input: Record<string, unknown>,
+      plannedSources: readonly string[],
     ): KernelToolProposal => ({
       ok: true,
       change: plan.change,
       input,
+      accessedSources: plannedSources,
       reword: (overrides) => {
         try {
           const reworded = reword(plan, overrides);
@@ -351,13 +361,14 @@ function toolDefiner(kernel: KernelService) {
             reworded.wording[field as keyof typeof reworded.wording] ?? "",
           ]);
           const request = { ...input, ...Object.fromEntries(words) };
-          return proposal(principal, entry, reworded, request);
+          return proposal(principal, entry, reworded, request, plannedSources);
         } catch (error) {
           return { ok: false, error: describeKernelError(error) };
         }
       },
-      commit: (envelope = {}) =>
-        auditTool(kernel, principal, envelope, tool.name, () =>
+      commit: (envelope = {}) => {
+        if (plannedSources.length) kernel.audit.recordAccessedSources(envelope, plannedSources);
+        return auditTool(kernel, principal, envelope, tool.name, () =>
           attempt(envelope, async () =>
             replied(
               reply(
@@ -367,7 +378,17 @@ function toolDefiner(kernel: KernelService) {
               ),
             ),
           ),
-        ),
+        );
+      },
+      auditFailure: async (envelope, errorCode) => {
+        if (plannedSources.length) kernel.audit.recordAccessedSources(envelope, plannedSources);
+        await kernel.audit.auditedUnlessClaimed(
+          principal,
+          envelope,
+          { action: `tool.${tool.name}` },
+          async () => ({ value: undefined, audit: { outcome: "error", error_code: errorCode } }),
+        );
+      },
     });
     return {
       ...tool,
@@ -397,14 +418,41 @@ function toolDefiner(kernel: KernelService) {
           }),
         ),
       propose: async (principal, input, envelope = {}) => {
-        const planned = await attempt(envelope, async () => {
-          const { expect_digest, request } = asked(principal, input);
-          const { dry_run: _, expect_digest: __, ...kept } = input as Record<string, unknown>;
-          const plan = await review(request, expect_digest, envelope);
-          return proposal(principal, request.entry, plan, kept);
-        });
-        if (!planned.ok)
+        let planned: KernelToolProposal;
+        try {
+          planned = await attempt(envelope, async () => {
+            const { expect_digest, request } = asked(principal, input);
+            const { dry_run: _, expect_digest: __, ...kept } = input as Record<string, unknown>;
+            const plan = await review(request, expect_digest, envelope);
+            return proposal(
+              principal,
+              request.entry,
+              plan,
+              kept,
+              kernel.audit.accessedSourcesOf(envelope),
+            );
+          });
+        } catch (error) {
+          await kernel.audit
+            .auditedUnlessClaimed(principal, envelope, { action: `tool.${tool.name}` }, () =>
+              Promise.reject(error),
+            )
+            .catch(() => {});
+          throw error;
+        }
+        if (!planned.ok) {
           await auditTool(kernel, principal, envelope, tool.name, async () => planned);
+        } else if (planned.accessedSources.length && !envelope.proposalId) {
+          await kernel.audit.auditedUnlessClaimed(
+            principal,
+            envelope,
+            { action: `tool.${tool.name}` },
+            async () => ({
+              value: undefined,
+              audit: { accessed_sources: [...planned.accessedSources] },
+            }),
+          );
+        }
         return planned;
       },
     };
@@ -439,6 +487,7 @@ export function auditTool(
         audit: {
           run_id: typeof run_id === "string" ? run_id : undefined,
           row_count: value.matched,
+          ...(value.accessed_sources && { accessed_sources: value.accessed_sources }),
         },
       };
     },
@@ -504,8 +553,12 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
       run: async (p, input, envelope) => {
-        const { found, matched } = await service.catalog.lookupEntities(p, input, envelope);
-        return { ...replied(found), matched };
+        const { found, matched, accessed_sources } = await service.catalog.lookupEntities(
+          p,
+          input,
+          envelope,
+        );
+        return { ...replied(found), matched, accessed_sources };
       },
     }),
     defineWriteTool({
@@ -705,7 +758,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "list_dimension_values",
       title: "列出筛选候选值",
       description:
-        "按卡片 run_id 及其组织范围列出一个筛选维度的候选取值，受敏感域、强匿名安全切片与最小样本量保护。",
+        "按卡片 run_id 及其组织范围列出一个筛选维度的候选取值，受数据源与字段授权、强匿名安全切片与最小样本量保护。",
       visibility: "app",
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,

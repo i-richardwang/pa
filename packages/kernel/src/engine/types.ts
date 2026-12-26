@@ -9,18 +9,45 @@ export interface OrgClause {
   dept_ids: string[];
 }
 
-export interface ViewerContext {
-  viewer_id: string;
+export interface DrilldownSourceAccess {
+  /** 允许读取的非 PII 分析列（白名单） */
+  readonly columns: readonly string[];
+  /** 允许在受控明细下钻中读取的 PII 列（白名单） */
+  readonly pii_columns: readonly string[];
+}
+
+/** 普通分析查看者：类型上不存在任何 PII / 下钻字段，结构上无法触发实名路径 */
+export interface AnalysisViewer {
+  readonly mode: "analysis";
+  readonly viewer_id: string;
   /**
    * Org authorization in conjunctive normal form: the base grant and each clause of the view's
    * `org_scope` are separate clauses, and a row is readable only when every clause admits it. `[]`
    * is unrestricted.
    */
-  org_clauses: OrgClause[];
-  capabilities: {
-    pii_drilldown: boolean;
-    sensitivities: string[];
-  };
+  readonly org_clauses: readonly OrgClause[];
+  /**
+   * 按数据源的列白名单。
+   * `"all"` 表示放行治理策略允许的全部源与非 PII 列（供语义包校验器与本地开放模式使用）；
+   * 否则缺席的源不可访问，缺席的列不可访问。
+   */
+  readonly sources: "all" | Readonly<Record<string, readonly string[]>>;
+}
+
+/** 受控明细下钻查看者：仅由受控下钻入口构造 */
+export interface DrilldownViewer {
+  readonly mode: "drilldown";
+  readonly viewer_id: string;
+  readonly org_clauses: readonly OrgClause[];
+  readonly sources: "all" | Readonly<Record<string, DrilldownSourceAccess>>;
+}
+
+export type ViewerContext = AnalysisViewer | DrilldownViewer;
+
+/** Exact physical column origin tracked across graph operators. */
+export interface SourceColumnRef {
+  readonly source: string;
+  readonly column: string;
 }
 
 /** Visibility of an identity column after scan-boundary governance. */
@@ -90,7 +117,7 @@ export interface ColumnType {
   row_identifying?: boolean;
   /** Organization, time, safe-slice or clock column whose values are publishable as group keys. */
   public_group_key?: boolean;
-  sensitivity: string[];
+  origins?: readonly SourceColumnRef[];
   role: "dimension" | "measure";
   /** Cohort columns only: internal `__k_sup_*` boolean columns; the value is masked unless all are FALSE. */
   suppression_flags?: string[];
@@ -120,9 +147,18 @@ export interface DrillLineage {
 export interface RelationBase {
   columns: Record<string, ColumnType>;
   clocked: boolean;
+  /** Output columns are fixed by the query rather than inherited from a whole-table scan. */
+  explicit_columns: boolean;
   org_context: string | null;
   org_columns: string[];
-  sensitivity: string[];
+  /** Deduplicated sorted `(source, column)` dependencies read up to this node. */
+  accessed_sources: Record<string, string[]>;
+  /** Non-PII columns present in the source and policy, but absent from the viewer's grant. */
+  withheld_unauthorized?: string[];
+  /** PII columns present in the source and policy, withheld from the viewer's logical scope. */
+  withheld_pii?: string[];
+  /** Withheld columns (unauthorized or PII) guaranteed non-null in this relation. */
+  withheld_non_null?: string[];
   /** Column sets proven unique per clock point; `[]` inside means at most one row. */
   unique_keys: string[][];
   sources: string[];

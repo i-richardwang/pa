@@ -7,7 +7,7 @@ import {
   isAttributionId,
   KernelError,
   suppressionSubsumes,
-  typeCheck,
+  typeCheckAnalysis,
 } from "@pa/kernel";
 import {
   attributionTitle,
@@ -15,17 +15,19 @@ import {
   recordedUnit,
   resultContext,
 } from "@pa/kernel/protocol";
+import { recordedGrantSnapshot } from "../platform/access.ts";
 import type { Principal } from "../platform/principal.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
+import type { Audited, AuditService } from "./audit_service.ts";
 import { type Admission, composedRun, projectCard, projectComparison } from "./card_projection.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { usableMetric, visibleSources } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
+import type { ExecutionEnvelope } from "./execution.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { KernelRunRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import { grantOf, grantSubsumes, recordedGrant, viewerSubsumes } from "./viewer_adapter.ts";
 import { executionDigest } from "./views.ts";
 
 const REVOKED = "当前账号权限或治理政策已变更，请重新运行分析";
@@ -81,6 +83,21 @@ interface OpenOptions {
   live?: RequestContext;
   /** Re-admit a run whose publication is cleaned up on the live one instead of refusing it. */
   fallbackToCurrent?: boolean;
+  /** Action envelope receiving the opened card's admitted sources once authorized. */
+  envelope?: ExecutionEnvelope;
+}
+
+export function cardSources({
+  checked,
+  referenceChecked,
+}: Pick<OpenCard, "checked" | "referenceChecked">): string[] {
+  return [
+    ...new Set(
+      [checked, referenceChecked].flatMap((side) =>
+        side ? Object.keys(side.accessed_sources) : [],
+      ),
+    ),
+  ].sort();
 }
 
 /**
@@ -91,10 +108,17 @@ export class CardAccess {
   private readonly store: KernelStore;
   private readonly publications: PublicationManager;
   private readonly contexts: RequestContexts;
-  constructor(store: KernelStore, publications: PublicationManager, contexts: RequestContexts) {
+  private readonly audit?: Pick<AuditService, "audited" | "recordAccessedSources">;
+  constructor(
+    store: KernelStore,
+    publications: PublicationManager,
+    contexts: RequestContexts,
+    audit?: Pick<AuditService, "audited" | "recordAccessedSources">,
+  ) {
     this.store = store;
     this.publications = publications;
     this.contexts = contexts;
+    this.audit = audit;
   }
 
   /**
@@ -151,7 +175,7 @@ export class CardAccess {
   async open(
     principal: Principal,
     cardId: string,
-    { live: given, fallbackToCurrent = true }: OpenOptions = {},
+    { live: given, fallbackToCurrent = true, envelope }: OpenOptions = {},
   ): Promise<OpenCard> {
     const card = this.store.getRun(principal, cardId);
     const live = given ?? (await this.contexts.live(principal));
@@ -168,13 +192,15 @@ export class CardAccess {
       payload = { ...payload, comparison: told };
       reference = against;
     }
-    return {
+    const opened: OpenCard = {
       ...admission,
       payload,
       ...(reference && { referenceChecked: reference.checked }),
       live,
       stale: card.publication_version !== live.pkg.manifest.vintage,
     };
+    if (envelope) this.audit?.recordAccessedSources(envelope, cardSources(opened));
+    return opened;
   }
 
   /**
@@ -194,10 +220,10 @@ export class CardAccess {
   ): Promise<Admission> {
     const ctx = await this.contextOf(caller, run, current, { fallbackToCurrent });
     const { governance, view_spec } = run;
-    if (!viewerSubsumes(ctx.viewerFor(view_spec), run.viewer))
-      throw kernelErrors.forbidden(REVOKED);
     const { catalog, manifest } = ctx.pkg;
-    const check = typeCheck({
+    if (!ctx.access.subsumesRun(run.viewer, catalog, view_spec))
+      throw kernelErrors.forbidden(REVOKED);
+    const check = typeCheckAnalysis({
       unit: run.unit,
       catalog,
       policy: ctx.policy,
@@ -226,32 +252,49 @@ export class CardAccess {
     principal: Principal,
     id: string,
     given?: RequestContext,
+    envelope?: ExecutionEnvelope,
+    { allowRedacted = true }: { allowRedacted?: boolean } = {},
   ): Promise<AttributionPayload> {
     const { findings, members } = this.store.getAttribution(principal, id);
     const live = given ?? (await this.contexts.live(principal));
-    const { payload: card } = await this.open(principal, findings.base_run_id, { live });
+    const base = await this.open(principal, findings.base_run_id, { live });
+    const { payload: card } = base;
     const admit = (runId: string) =>
       this.admit(principal, this.store.getRun(principal, runId), live.pkg, true);
+    const admittedSources = new Set<string>(cardSources(base));
     const runsOf = new Map<string, string[]>();
     for (const { dimension, run_id } of members)
-      if (dimension === null) await admit(run_id);
-      else runsOf.set(dimension, [...(runsOf.get(dimension) ?? []), run_id]);
+      if (dimension === null) {
+        const adm = await admit(run_id);
+        for (const source of Object.keys(adm.checked.accessed_sources)) admittedSources.add(source);
+      } else runsOf.set(dimension, [...(runsOf.get(dimension) ?? []), run_id]);
     const columns = new Set(visibleSources(live).flatMap((s) => s.columns.map((c) => c.name)));
     const readable = async ({ key, status }: { key: string; status?: string }) => {
-      if (!columns.has(key)) return false;
+      if (!columns.has(key)) return undefined;
       const runs = runsOf.get(key) ?? [];
-      if (!runs.length && (status === "explained" || status === "protected")) return false;
+      if (!runs.length && (status === "explained" || status === "protected")) return undefined;
       try {
-        for (const run of runs) await admit(run);
-        return true;
+        const sources: string[] = [];
+        for (const run of runs) {
+          const adm = await admit(run);
+          sources.push(...Object.keys(adm.checked.accessed_sources));
+        }
+        return sources;
       } catch (error) {
-        if (error instanceof KernelError || error instanceof KernelRequestError) return false;
+        if (error instanceof KernelError || error instanceof KernelRequestError) return undefined;
         throw error;
       }
     };
-    const kept = async <T extends { key: string }>(entries: T[]) => {
+    const kept = async <T extends { key: string; status?: string }>(entries: T[]) => {
       const verdicts = await Promise.all(entries.map(readable));
-      return entries.filter((_, i) => verdicts[i]);
+      const out: T[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        const sources = verdicts[i];
+        if (!sources) continue;
+        out.push(entries[i]!);
+        for (const source of sources) admittedSources.add(source);
+      }
+      return out;
     };
     const [dimensions, unexplored] = [
       await kept(findings.dimensions),
@@ -268,7 +311,8 @@ export class CardAccess {
     const measures = measuresOf(card).filter(({ key }) => selected.has(key));
     const measure = measures.find(({ key }) => key === findings.measure.key);
     if (!measure) throw kernelErrors.forbidden(REVOKED);
-    return AttributionPayloadSchema.parse({
+    if (!allowRedacted && redacted) throw kernelErrors.forbidden(REVOKED);
+    const payload = AttributionPayloadSchema.parse({
       ...findings,
       measure,
       measures,
@@ -278,6 +322,71 @@ export class CardAccess {
       unexplored,
       ...(redacted && { redacted_dimensions: redacted }),
     });
+    if (envelope) this.audit?.recordAccessedSources(envelope, admittedSources);
+    return payload;
+  }
+
+  private auditedOpen<T>(
+    principal: Principal,
+    cardId: string,
+    envelope: ExecutionEnvelope,
+    run: () => Promise<Audited<T>>,
+  ): Promise<T> {
+    if (!this.audit) return run().then((res) => res.value);
+    return this.audit.audited(principal, envelope, { action: "card_open", run_id: cardId }, run);
+  }
+
+  /** Outermost audited open of one of the caller's Crystal cards (e.g. direct Web card fetch). */
+  openCrystalCard(
+    principal: Principal,
+    cardId: string,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<CrystalBoxPayload> {
+    return this.auditedOpen<CrystalBoxPayload>(principal, cardId, envelope, async () => {
+      const { payload } = await this.open(principal, cardId, { envelope });
+      return {
+        value: payload,
+        audit: {
+          publication_version: payload.publication_version,
+          row_count: payload.rows.length,
+          suppressed_cell_count: payload.meta.suppressed_cell_count,
+        },
+      };
+    });
+  }
+
+  /** Outermost audited open of a card or attribution shown in a conversation. */
+  openShownCard(
+    principal: Principal,
+    cardId: string,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<{ payload: CardPayload; stale: boolean }> {
+    return this.auditedOpen<{ payload: CardPayload; stale: boolean }>(
+      principal,
+      cardId,
+      envelope,
+      async () => {
+        if (isAttributionId(cardId)) {
+          const live = await this.contexts.live(principal);
+          const payload = await this.openAttribution(principal, cardId, live, envelope, {
+            allowRedacted: false,
+          });
+          return {
+            value: { payload, stale: payload.publication_version !== live.pkg.manifest.vintage },
+            audit: { publication_version: payload.publication_version },
+          };
+        }
+        const { payload, stale } = await this.resolveCard(principal, cardId, undefined, envelope);
+        return {
+          value: { payload, stale },
+          audit: {
+            publication_version: payload.publication_version,
+            row_count: payload.rows.length,
+            suppressed_cell_count: payload.meta.suppressed_cell_count,
+          },
+        };
+      },
+    );
   }
 
   /** The verified payload of one of the caller's cards, and whether newer data is published. */
@@ -285,13 +394,18 @@ export class CardAccess {
     principal: Principal,
     cardId: string,
     live?: RequestContext,
+    envelope?: ExecutionEnvelope,
   ): Promise<{ payload: CrystalBoxPayload; stale: boolean }> {
-    const { payload, stale } = await this.open(principal, cardId, { live });
+    const { payload, stale } = await this.open(principal, cardId, { live, envelope });
     return { payload, stale };
   }
 
-  async getCrystalPayload(principal: Principal, cardId: string): Promise<CrystalBoxPayload> {
-    return (await this.resolveCard(principal, cardId)).payload;
+  async getCrystalPayload(
+    principal: Principal,
+    cardId: string,
+    envelope?: ExecutionEnvelope,
+  ): Promise<CrystalBoxPayload> {
+    return (await this.resolveCard(principal, cardId, undefined, envelope)).payload;
   }
 
   /**
@@ -301,11 +415,12 @@ export class CardAccess {
    */
   async agentContext(principal: Principal) {
     const live = await this.contexts.live(principal);
-    const grant = grantOf(principal, live.policy);
+    const grant = live.access.grantSnapshot();
     const cards = new Map<string, Promise<{ payload: CardPayload; stale: boolean }>>();
     const attribution = async (id: string) => {
-      const payload = await this.openAttribution(principal, id, live);
-      if (payload.redacted_dimensions) throw kernelErrors.forbidden(REVOKED);
+      const payload = await this.openAttribution(principal, id, live, undefined, {
+        allowRedacted: false,
+      });
       return { payload, stale: payload.publication_version !== live.pkg.manifest.vintage };
     };
     return {
@@ -313,8 +428,8 @@ export class CardAccess {
       publication_version: live.pkg.manifest.vintage,
       /** Whether the caller may read what was written for them under `recorded`, a stored grant. */
       covers: (recorded: string) => {
-        const held = recordedGrant(recorded);
-        return held !== undefined && grantSubsumes(grant, held);
+        const held = recordedGrantSnapshot(recorded);
+        return held !== undefined && live.access.subsumesSession(held, live.pkg.catalog);
       },
       resolveCard: (cardId: string) => {
         const card =

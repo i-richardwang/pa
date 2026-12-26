@@ -697,11 +697,17 @@ export class KernelBoardService {
     const budgeted = this.kernel.gate.budgeted(envelope);
     const locked: LockedView[] = [];
     for (const { id: artifact_id, title, description } of artifacts) {
+      const { value: replayed } = await this.kernel.queries.replayArtifact(
+        principal,
+        { artifact_id },
+        {},
+        budgeted,
+      );
       const { run_id } = ranCard(
-        await this.kernel.queries.runArtifactCard(principal, { artifact_id }, {}, budgeted),
+        replayed,
         `卡片「${title}」无法在当前权限与治理策略下运行，无法定稿`,
       );
-      const card = await this.kernel.cards.open(principal, run_id);
+      const card = await this.kernel.cards.open(principal, run_id, { envelope: budgeted });
       const wording = { title, ...(description && { description }) };
       locked.push({ artifact_id, wording, view: lockedDraft(card, board.visibility), card });
     }

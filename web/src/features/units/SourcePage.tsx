@@ -51,7 +51,9 @@ function noteOf(column: Column, source: WorkspaceSource): string | undefined {
 /** One source: how recent it is, the privacy rules every query against it obeys, and its fields. */
 export function SourcePage({ id, ask }: PageProps): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
-  const source = workspace.data?.sources.find((item) => item.id === id);
+  const source = workspace.error
+    ? undefined
+    : workspace.data?.sources.find((item) => item.id === id);
   if (!source)
     return (
       <PageBody>
@@ -81,20 +83,9 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
               value: source.k_anonymity ? `少于 ${source.k_anonymity} 人的分组自动隐藏` : null,
             },
             { label: "只能按", value: slices.length ? `${slices.join("、")}拆分` : null },
-            { label: "敏感权限", value: source.sensitivity_titles?.join("、") },
           ]}
         />
       </SheetSection>
-      {source.withheld_columns.length > 0 ? (
-        <SheetSection title="受限字段">
-          <MetaList
-            items={source.withheld_columns.map((name) => ({
-              label: source.withheld_titles?.[name] ?? "未公开的字段",
-              value: source.withheld_reasons?.[name] ?? "未获授权",
-            }))}
-          />
-        </SheetSection>
-      ) : null}
       <SheetSection
         action={
           <span className="text-secondary text-xs tabular-nums">{source.columns.length} 个</span>

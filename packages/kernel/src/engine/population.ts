@@ -82,9 +82,7 @@ export function populationOf(c: NodeCheck, inputs: PopulationCohort[][]): Popula
     case "scan":
     case "survey_summarize": {
       const read = (column: string) => [{ node: node.id, column }];
-      const source = Object.fromEntries(
-        Object.keys(c.scan!.source.columns).map((name) => [name, read(name)]),
-      );
+      const source = Object.fromEntries(c.scan!.projected.map(({ name }) => [name, read(name)]));
       if (node.op === "scan")
         return [{ reads: [node.id], lineage: named(c, source, read), folded: {} }];
       const lineage = named(c, {}, (name) =>

@@ -32,21 +32,12 @@ export {
 
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 
-/** Every sensitivity domain the policy declares on a source, column, or sensitivity_domains map. */
-export function policySensitivities(policy: GovernancePolicy): string[] {
-  const tags = Object.values(policy.sources).flatMap((s) => [
-    ...s.sensitivity,
-    ...Object.values(s.columns).flatMap((c) => c.sensitivity),
-  ]);
-  return sorted([...tags, ...Object.keys(policy.sensitivity_domains ?? {})]);
-}
-
 export const sameStructure = (a: SourcePolicy, b: SourcePolicy): boolean =>
   StructureSchema.keyof().options.every((f) => a[f] === b[f]);
 
 /** Policy a column declares inline; every person-identity encoding normalizes to one form. */
-function columnPolicy({ identity: id, pii, sensitivity }: ColumnSpec): ColumnPolicy {
-  const base = { pii: !!pii, sensitivity: sorted(sensitivity ?? []) };
+function columnPolicy({ identity: id, pii }: ColumnSpec): ColumnPolicy {
+  const base = { pii: !!pii };
   if (!id || id.class === "anonymous_key" || !isPersonIdentity(id)) return base;
   const personal = { entity: id.entity, class: id.class, person_entity: true as const };
   return { ...base, personal_identity: personal };
@@ -71,7 +62,6 @@ export function sourcePolicy(s: SourceSpec): SourcePolicy {
     ...(s.org_scope && { org_column: s.org_scope.org_column }),
     ...(s.org_scope?.dept_path_column && { dept_path_column: s.org_scope.dept_path_column }),
     k_anonymity: s.k_anonymity ?? 0,
-    sensitivity: sorted(s.sensitivity ?? []),
     public_group_keys: sorted([...orgCols, s.time_column, ...slices]),
     strict_slice_keys: strict ? sorted(slices) : [],
     strict_answer_keys: sorted(answers.map(([n]) => n)),
@@ -89,7 +79,7 @@ function sourceMeet(a: SourcePolicy, b: SourcePolicy): SourcePolicy {
     const d = own(b.columns, name);
     const [x, y] = [c.personal_identity, d?.personal_identity];
     if (!d) return [];
-    const meet = { pii: c.pii || d.pii, sensitivity: sorted([...c.sensitivity, ...d.sensitivity]) };
+    const meet = { pii: c.pii || d.pii };
     const personal = x ?? y;
     // Two classifications no single column can hold fail closed by dropping the column.
     if (x && y && (x.entity !== y.entity || x.class !== y.class)) return [];
@@ -102,7 +92,6 @@ function sourceMeet(a: SourcePolicy, b: SourcePolicy): SourcePolicy {
     ...a,
     privacy_tier: a.privacy_tier === "strict_anonymous" ? a.privacy_tier : b.privacy_tier,
     k_anonymity: Math.max(a.k_anonymity, b.k_anonymity),
-    sensitivity: sorted([...a.sensitivity, ...b.sensitivity]),
     public_group_keys: both(a.public_group_keys, b.public_group_keys),
     strict_slice_keys: both(a.strict_slice_keys, b.strict_slice_keys),
     strict_answer_keys: both(a.strict_answer_keys, b.strict_answer_keys),
@@ -118,9 +107,5 @@ export function policyMeet(a: GovernancePolicy, b: GovernancePolicy): Governance
     const met = sourceMeet(x, y);
     return sourcePolicyIssues(id, met).length === 0 ? [[id, met] as const] : [];
   });
-  const domains = { ...a.sensitivity_domains, ...b.sensitivity_domains };
-  return {
-    ...(Object.keys(domains).length && { sensitivity_domains: domains }),
-    sources: Object.fromEntries(sources),
-  };
+  return { sources: Object.fromEntries(sources) };
 }

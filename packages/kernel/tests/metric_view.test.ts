@@ -1106,6 +1106,7 @@ test("unsupported, restricted and closed-domain filters fail closed for every re
     () =>
       composeView({
         ...ctx,
+        viewer: VIEWERS.noPerf,
         view: {
           id: "private_view",
           title: "筛选",
@@ -1114,7 +1115,7 @@ test("unsupported, restricted and closed-domain filters fail closed for every re
           filters: [{ ...slice, column: "perf_rating" }],
         },
       }),
-    /SENSITIVITY_UNAUTHORIZED/,
+    /ACCESS_UNAUTHORIZED/,
   );
 });
 
@@ -1482,10 +1483,7 @@ test("a reading keeps guards, zero fills and the source of the branch a figure c
     /默认按组织口径归属/,
   );
 
-  const noPiiViewer = {
-    ...VIEWERS.all,
-    capabilities: { ...VIEWERS.all.capabilities, pii_drilldown: false },
-  };
+  const noPiiViewer = VIEWERS.all;
   const dedupeGuarded = metric("dedupe_guarded", "高潜基数", "hp_base", [
     { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
     { id: "d", op: "dedupe", from: "s", by: ["employee_id"], order: ["snapshot_month desc"] },

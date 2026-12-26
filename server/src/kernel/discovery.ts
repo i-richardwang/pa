@@ -2,17 +2,13 @@ import {
   type AnalysisUnit,
   type DefinedGraph,
   diagnostic,
-  formatExpr,
   KernelError,
-  projectHierarchies,
-  projectHierarchyLevels,
-  safeSliceDimensions,
   type UnitRegistry,
 } from "@pa/kernel";
 import type { CardMetricOption } from "@pa/kernel/protocol";
 import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
 import type { RequestContext } from "./request_context.ts";
-import { checkStanding, policyForViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
+import { checkStanding, WHOLE_GRANT } from "./viewer_adapter.ts";
 
 export function filterBySearch<T>(
   items: T[],
@@ -37,85 +33,40 @@ export function filterBySearch<T>(
   });
 }
 
-export function visibleSources(ctx: Pick<RequestContext, "pkg" | "analysisFor" | "policy">) {
-  const { catalog, manifest } = ctx.pkg;
-  const viewer = ctx.analysisFor(WHOLE_GRANT);
-  const visible = policyForViewer(catalog, ctx.policy, viewer);
-  const granted = new Set(viewer.capabilities.sensitivities);
-  return Object.values(catalog.sources).flatMap<WorkspaceSource & { default_predicate?: string }>(
-    (s) => {
-      const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
-      if (!p || !Object.hasOwn(visible.sources, s.id)) return [];
-      const columns = Object.entries(s.columns).filter(([name]) => Object.hasOwn(p.columns, name));
-      const withheld = columns.filter(([name]) => {
-        const g = p.columns[name]!;
-        return g.pii || g.sensitivity.some((t) => !granted.has(t));
-      });
-      const slices = safeSliceDimensions(s, p);
-      const sliceSet = new Set(slices);
-      const hierarchyColumns = new Set(
-        columns
-          .filter(
-            ([name, c]) =>
-              !withheld.some(([w]) => w === name) &&
-              !c.hidden &&
-              !c.identity &&
-              name !== s.time_column &&
-              (c.scalar === "string" || c.scalar === "boolean") &&
-              c.groupable !== false &&
-              (p.privacy_tier !== "strict_anonymous" || sliceSet.has(name)),
-          )
-          .map(([name]) => name),
-      );
-      const sourceHierarchies = projectHierarchies(catalog.hierarchies, hierarchyColumns);
-      const orgHierarchy = s.org_scope?.hierarchy
-        ? projectHierarchyLevels(s.org_scope.hierarchy, hierarchyColumns)
-        : undefined;
-      return {
-        id: s.id,
-        title: s.title,
-        role: s.role,
-        privacy_tier: p.privacy_tier,
-        ...(s.default_predicate && { default_predicate: formatExpr(s.default_predicate) }),
-        time_column: s.time_column,
-        time_grain: s.time_grain,
-        watermark: manifest.watermarks[s.id] ?? null,
-        ...(orgHierarchy !== undefined && { org_hierarchy: orgHierarchy }),
-        ...(sourceHierarchies.length > 0 && { hierarchies: sourceHierarchies }),
-        ...(s.org_scope && { org_context: s.org_scope.context_label }),
-        ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
-        ...(slices.length > 0 && { safe_slice_dimensions: slices }),
-        columns: columns
-          .filter(([name]) => !withheld.some(([w]) => w === name))
-          .map(([name, c]) => ({
-            name,
-            title: c.title,
-            scalar: c.scalar,
-            ...(c.hidden !== undefined && { hidden: c.hidden }),
-            ...(c.groupable !== undefined && { groupable: c.groupable }),
-            ...(c.display_order !== undefined && { display_order: c.display_order }),
-            ...(c.description && { description: c.description }),
-            ...(c.quantity && { quantity: c.quantity }),
-            ...(c.value_unit && { value_unit: c.value_unit }),
-            ...(c.ordered_values && { ordered_values: c.ordered_values }),
-            ...(c.identity && { identity: c.identity.class }),
-          })),
-        sensitivity_titles: [
-          ...new Set([...p.sensitivity, ...Object.values(p.columns).flatMap((c) => c.sensitivity)]),
-        ]
-          .filter((id) => granted.has(id))
-          .map((id) => ctx.policy.sensitivity_domains?.[id]?.title ?? id),
-        withheld_titles: Object.fromEntries(withheld.map(([name, c]) => [name, c.title])),
-        withheld_reasons: Object.fromEntries(
-          withheld.map(([name]) => [
-            name,
-            p.columns[name]?.pii ? "实名字段，仅限受控明细" : "未获敏感域授权",
-          ]),
-        ),
-        withheld_columns: withheld.map(([name]) => name),
-      };
-    },
-  );
+export function visibleSources(
+  ctx: Pick<RequestContext, "pkg" | "projectCatalog">,
+): (WorkspaceSource & { default_predicate?: string })[] {
+  const { manifest } = ctx.pkg;
+  return ctx.projectCatalog().sources.map((s) => ({
+    id: s.id,
+    title: s.title,
+    role: s.role,
+    privacy_tier: s.privacy_tier,
+    ...(s.default_predicate !== undefined && { default_predicate: s.default_predicate }),
+    time_column: s.time_column,
+    time_grain: s.time_grain,
+    watermark: manifest.watermarks[s.id] ?? null,
+    ...(s.org_hierarchy !== undefined && { org_hierarchy: s.org_hierarchy }),
+    ...(s.hierarchies !== undefined && { hierarchies: s.hierarchies }),
+    ...(s.org_context !== undefined && { org_context: s.org_context }),
+    ...(s.k_anonymity !== undefined && { k_anonymity: s.k_anonymity }),
+    ...(s.safe_slice_dimensions !== undefined && {
+      safe_slice_dimensions: s.safe_slice_dimensions,
+    }),
+    columns: s.columns.map((c) => ({
+      name: c.name,
+      title: c.title,
+      scalar: c.scalar,
+      ...(c.hidden !== undefined && { hidden: c.hidden }),
+      groupable: c.groupable,
+      ...(c.display_order !== undefined && { display_order: c.display_order }),
+      ...(c.description !== undefined && { description: c.description }),
+      ...(c.quantity !== undefined && { quantity: c.quantity }),
+      ...(c.value_unit !== undefined && { value_unit: c.value_unit }),
+      ...(c.ordered_values !== undefined && { ordered_values: c.ordered_values }),
+      ...(c.identity !== undefined && { identity: c.identity }),
+    })),
+  }));
 }
 export function unknownReference(): never {
   throw new KernelError([

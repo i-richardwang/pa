@@ -3,22 +3,26 @@
 // An outer, semi or anti join observes the right side's match status, so it rejects a tainted
 // right side or a cropped right key, and a left join's cropped right columns become `unreadable`.
 
-import { entityKey } from "./catalog.ts";
+import { entityKey, implicitSourceGrain } from "./catalog.ts";
 import {
+  absorbAccessed,
   at,
   checkBinding,
   cohortLayer,
+  colsOf,
   guardTaint,
+  hasLogicalColumn,
   lookup,
+  mergeAccessed,
   newUse,
   orgTaint,
+  originsOf,
   protection,
   rejectCrossEntity,
   remapDeps,
   resolveDimensionParam,
   sameOrder,
   scopeOf,
-  taint,
   union,
   type Ctx,
   type ExprUse,
@@ -84,6 +88,7 @@ function checkKeys(
 interface RightMerge {
   columns: Record<string, ColumnType>;
   right_columns: JoinPlan["right_columns"];
+  withheld_right: JoinPlan["right_columns"];
   renamed: (name: string) => string | undefined;
 }
 
@@ -98,16 +103,32 @@ function mergeRight(
 ): RightMerge {
   const columns: Record<string, ColumnType> = { ...L.columns };
   const right_columns: JoinPlan["right_columns"] = [];
+  const lWithheld = new Set(union(L.withheld_unauthorized ?? [], L.withheld_pii ?? []));
+  const rWithheld = union(R.withheld_unauthorized ?? [], R.withheld_pii ?? []);
   const shared = new Set<string>();
+  const isCollapsedKey = (name: string) =>
+    !prefix && on.some((p) => p.left === name && p.right === name);
   for (const [name, col] of Object.entries(R.columns)) {
     const to = `${prefix ?? ""}${name}`;
-    if (own(columns, to) && !prefix && on.some((p) => p.left === name && p.right === name))
-      shared.add(name);
-    else if (own(columns, to)) fail("COLUMN_CONFLICT", `右侧字段「${name}」与左侧字段重名`);
+    const collidesLeft = own(columns, to) !== undefined || lWithheld.has(to);
+    if (collidesLeft && isCollapsedKey(name)) shared.add(name);
+    else if (collidesLeft) fail("COLUMN_CONFLICT", `右侧字段「${name}」与左侧字段重名`);
     else {
       columns[to] = { ...col, ...protection((col.suppression_flags ?? []).map(flagTo)) };
       right_columns.push({ from: name, to });
     }
+  }
+  const withheld_right: JoinPlan["right_columns"] = [];
+  for (const name of rWithheld) {
+    if (own(R.columns, name)) continue;
+    const to = `${prefix ?? ""}${name}`;
+    const collidesLeft = own(columns, to) !== undefined || lWithheld.has(to);
+    if (collidesLeft && isCollapsedKey(name)) continue;
+    if (collidesLeft) {
+      fail("COLUMN_CONFLICT", `右侧字段「${name}」与左侧字段重名`);
+      continue;
+    }
+    withheld_right.push({ from: name, to });
   }
   const renamed = (name: string) =>
     right_columns.find((r) => r.from === name)?.to ?? (shared.has(name) ? name : undefined);
@@ -115,7 +136,7 @@ function mergeRight(
     right_columns.map(({ to }) => columns[to]!),
     renamed,
   );
-  return { columns, right_columns, renamed };
+  return { columns, right_columns, withheld_right, renamed };
 }
 
 function checkHorizon(
@@ -125,8 +146,9 @@ function checkHorizon(
   g: HorizonGuard | undefined,
   sources: string[],
   columns: Record<string, ColumnType>,
+  reserved: ReadonlySet<string>,
   use: ExprUse,
-): (NonNullable<JoinPlan["horizon"]> & { sensitivity: string[] }) | undefined {
+): (NonNullable<JoinPlan["horizon"]> & { anchor?: ColumnType }) | undefined {
   if (!g) return undefined;
   const anchor = lookup(fail, L, g.anchor_col, false, use);
   if (anchor && !isDate(anchor.scalar))
@@ -140,9 +162,9 @@ function checkHorizon(
       "请先发布这些数据源的水位线",
     );
   const marks = sources.flatMap((s) => own(ctx.manifest.watermarks, s) ?? []).map(watermarkDate);
-  const sensitivity = anchor?.sensitivity ?? [];
   const flag = g.policy === "flag_immature" ? (g.flag_column ?? "__is_mature") : undefined;
-  if (flag && own(columns, flag)) fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`);
+  if (flag && (own(columns, flag) || hasLogicalColumn(L, flag) || reserved.has(flag)))
+    fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`);
   else if (flag)
     columns[flag] = {
       scalar: "boolean",
@@ -150,11 +172,11 @@ function checkHorizon(
       title: "观测期已成熟",
       nullable: anchor?.nullable ?? true,
       ...scopeOf([anchor]),
-      sensitivity,
+      ...originsOf([anchor]),
       role: "dimension",
       ...guardTaint(false, !!anchor?.guard_taint?.cross_entity, []),
     };
-  return { watermark: marks.toSorted()[0], flag, sensitivity };
+  return { watermark: marks.toSorted()[0], flag, anchor };
 }
 
 export function checkAttachSurvival(
@@ -202,10 +224,14 @@ export function checkAttachSurvival(
     );
     return undefined;
   }
+  const grain = implicitSourceGrain(source);
   const R = {
     columns: read.columns,
     clocked,
-    unique_keys: [spans ? [key, source.time_column] : [key]],
+    withheld_pii: read.withheld,
+    withheld_unauthorized: read.withheldUnauthorized,
+    ...(read.withheldNonNull.length && { withheld_non_null: read.withheldNonNull }),
+    unique_keys: grain ? [spans ? [...grain, source.time_column] : grain] : [],
   };
   const rKey = own(R.columns, key);
   if (anchor && rKey && !exactPair(anchor, rKey))
@@ -226,33 +252,52 @@ export function checkAttachSurvival(
   checkKeys(fail, L, R, extra, use, node.right_prefix);
   const leftKeys = [node.entity_col, ...extra.map((p) => p.left)];
   rejectCrossEntity(fail, L, leftKeys, "存续关联键");
-  const extraSens = extra.flatMap((p) => [
-    ...(own(L.columns, p.left)?.sensitivity ?? []),
-    ...(own(R.columns, p.right)?.sensitivity ?? []),
-  ]);
   const on = [{ left: node.entity_col, right: key }, ...extra];
-  const { columns, right_columns, renamed } = mergeRight(fail, L, R, on, node.right_prefix);
-  const keys = joinGrain(L, R, on, false, columns, right_columns, renamed, node.id);
-  const horizon = checkHorizon(ctx, fail, L, node.horizon_guard, [source.id], columns, use);
+  const { columns, right_columns, withheld_right } = mergeRight(fail, L, R, on, node.right_prefix);
+  const keys = joinGrain(L, R, on, false, columns, right_columns, withheld_right, node.id);
+  const horizon = checkHorizon(
+    ctx,
+    fail,
+    L,
+    node.horizon_guard,
+    [source.id],
+    columns,
+    new Set(withheld_right.map((r) => r.to)),
+    use,
+  );
   const crossLeft = !L.clocked && (clocked || !!horizon);
   const join: JoinPlan = {
     cross_left: crossLeft,
     align_clock: clocked,
     right_columns,
     right_flags: [],
-    horizon,
+    horizon: horizon && { watermark: horizon.watermark, flag: horizon.flag },
   };
+  const withheldUnauthorized = union(
+    L.withheld_unauthorized ?? [],
+    read.withheldUnauthorized.map((c) => `${node.right_prefix ?? ""}${c}`),
+  );
+  const withheldPii = union(
+    L.withheld_pii,
+    read.withheld.map((c) => `${node.right_prefix ?? ""}${c}`),
+  );
+  const rightOut = new Set(right_columns.map((r) => r.to));
+  const withheldNonNull = (L.withheld_non_null ?? []).filter((c) => !rightOut.has(c));
+  const { withheld_unauthorized: _w, withheld_non_null: _wn, ...leftRest } = L;
   const type: EntityRelation = {
-    ...L,
+    ...leftRest,
     columns,
     clocked: L.clocked || crossLeft,
-    sensitivity: union(
-      L.sensitivity,
-      read.sensitivity,
-      anchor?.sensitivity ?? [],
-      extraSens,
-      horizon?.sensitivity ?? [],
-    ),
+    explicit_columns: false,
+    accessed_sources: absorbAccessed(mergeAccessed(L.accessed_sources, read.accessed_sources), [
+      anchor,
+      rKey,
+      ...extra.flatMap((p) => [own(L.columns, p.left), own(R.columns, p.right)]),
+      ...(horizon?.anchor ? [horizon.anchor] : []),
+    ]),
+    ...(withheldUnauthorized.length && { withheld_unauthorized: withheldUnauthorized }),
+    withheld_pii: withheldPii,
+    ...(withheldNonNull.length && { withheld_non_null: withheldNonNull }),
     unique_keys: keys,
     sources: union(L.sources, [source.id]),
     ...repeats(L, R, on),
@@ -374,7 +419,7 @@ export function checkJoin(
   });
   const flagTo = (f: string) => rightFlags.find((r) => r.from === f)?.to ?? f;
   const merged: RightMerge = semiLike
-    ? { columns: { ...L.columns }, right_columns: [], renamed: () => undefined }
+    ? { columns: { ...L.columns }, right_columns: [], withheld_right: [], renamed: () => undefined }
     : mergeRight(fail, L, R, resolvedOn, node.right_prefix, flagTo);
   const { columns, renamed } = merged;
   if (full) {
@@ -410,23 +455,75 @@ export function checkJoin(
     orgContext = context_label ?? null;
     orgCols = org_column ? [org_column] : [];
   }
-  const horizon = checkHorizon(ctx, fail, L, node.horizon_guard, R.sources, columns, use);
+  const horizon = checkHorizon(
+    ctx,
+    fail,
+    L,
+    node.horizon_guard,
+    R.sources,
+    columns,
+    new Set(merged.withheld_right.map((r) => r.to)),
+    use,
+  );
   // Sibling departments cropped from the right side would surface as NULL-padded non-matches.
   if (entityJoin && node.join_type === "left")
     for (const { to } of merged.right_columns)
       if (own(columns, to)?.scope_tag) columns[to]!.scope_tag = "unreadable";
   const inner = node.join_type === "inner";
+  const withheldUnauthorized = semiLike
+    ? (L.withheld_unauthorized ?? [])
+    : union(
+        L.withheld_unauthorized ?? [],
+        (R.withheld_unauthorized ?? []).map((c) => `${node.right_prefix ?? ""}${c}`),
+      );
+  const withheldPii = semiLike
+    ? (L.withheld_pii ?? [])
+    : union(
+        L.withheld_pii ?? [],
+        (R.withheld_pii ?? []).map((c) => `${node.right_prefix ?? ""}${c}`),
+      );
+  const rightOut = new Set(merged.right_columns.map((r) => r.to));
+  const leftNonNull = (L.withheld_non_null ?? []).filter((c) => !rightOut.has(c));
+  const rightWithheldMap = new Map(merged.withheld_right.map((r) => [r.from, r.to]));
+  const withheldNonNull = full
+    ? []
+    : inner
+      ? union(
+          leftNonNull,
+          (R.withheld_non_null ?? []).flatMap((c) => {
+            const to = rightWithheldMap.get(c);
+            return to ? [to] : [];
+          }),
+        )
+      : leftNonNull;
   const common: RelationBase = {
     columns,
     clocked: L.clocked || R.clocked || !!horizon,
+    explicit_columns: semiLike ? L.explicit_columns : L.explicit_columns && R.explicit_columns,
     org_context: orgContext,
     org_columns: orgCols,
-    sensitivity: union(taint(L, keys("left")), taint(R, keys("right")), horizon?.sensitivity ?? []),
+    accessed_sources: absorbAccessed(mergeAccessed(L.accessed_sources, R.accessed_sources), [
+      ...colsOf(L, keys("left")),
+      ...colsOf(R, keys("right")),
+      ...(horizon?.anchor ? [horizon.anchor] : []),
+    ]),
+    ...(withheldUnauthorized.length && { withheld_unauthorized: withheldUnauthorized }),
+    ...(withheldPii.length && { withheld_pii: withheldPii }),
+    ...(withheldNonNull.length && { withheld_non_null: withheldNonNull }),
     unique_keys: semiLike
       ? L.unique_keys
       : full
         ? fullJoinGrain(L, R, resolvedOn, columns)
-        : joinGrain(L, R, resolvedOn, inner, columns, merged.right_columns, renamed, node.id),
+        : joinGrain(
+            L,
+            R,
+            resolvedOn,
+            inner,
+            columns,
+            merged.right_columns,
+            merged.withheld_right,
+            node.id,
+          ),
     sources: union(L.sources, R.sources),
   };
   let type: RelationType;
@@ -438,7 +535,7 @@ export function checkJoin(
       row_entities: union(L.row_entities, semiLike ? [] : R.row_entities),
       primary_key: L.primary_key,
       ...(guard && { k_guard: guard }),
-      withheld_pii: union(L.withheld_pii, semiLike ? [] : R.withheld_pii),
+      withheld_pii: withheldPii,
       drillable_base: L.drillable_base,
       ...(semiLike ? L.repeats_records && { repeats_records: true } : repeats(L, R, resolvedOn)),
       ...orgTaint(use, L, R),
@@ -463,7 +560,7 @@ export function checkJoin(
     align_clock: R.clocked || (full && L.clocked),
     right_columns: merged.right_columns,
     right_flags: rightFlags,
-    horizon,
+    horizon: horizon && { watermark: horizon.watermark, flag: horizon.flag },
   };
   return { node: resolvedNode, input_types: [L, R], join, type };
 }
@@ -524,7 +621,7 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
     ...scopeOf(cols),
     ...(cols.some((c) => c.row_identifying) && { row_identifying: true }),
     ...(cols.every((c) => c.public_group_key) && { public_group_key: true }),
-    sensitivity: union(...cols.map((c) => c.sensitivity)),
+    ...originsOf(cols),
     role: cols.some((c) => c.role === "measure") ? "measure" : "dimension",
     ...guardTaint(conditional, crossEntity, deps),
   } satisfies ColumnType;
@@ -541,14 +638,46 @@ export function checkUnion(
 ): NodeCheck | undefined {
   const fail = at(ctx, node.id);
   if (!sameLayer(fail, inputs, "合并")) return undefined;
+  if (inputs.some((r) => !r.explicit_columns)) {
+    fail(
+      "GRAPH_INVALID",
+      "合并分支包含整表隐式输出列，请先用 select 显式指定要合并的列",
+      "为每个合并分支补充 select 步骤，显式列出要合并的列",
+    );
+    return undefined;
+  }
   const first = inputs[0]!;
   const names = Object.keys(first.columns);
+  let reportedAuth = false;
+  for (const rel of inputs) {
+    for (const n of names) {
+      if (own(rel.columns, n)) continue;
+      if (rel.withheld_pii?.includes(n)) {
+        fail("PII_UNAUTHORIZED", `字段「${n}」为实名信息，当前查看者无实名下钻权限`);
+        reportedAuth = true;
+      } else if (rel.withheld_unauthorized?.includes(n)) {
+        fail("ACCESS_UNAUTHORIZED", `字段「${n}」未获当前查看者授权`);
+        reportedAuth = true;
+      }
+    }
+    for (const n of Object.keys(rel.columns)) {
+      if (own(first.columns, n)) continue;
+      if (first.withheld_pii?.includes(n)) {
+        fail("PII_UNAUTHORIZED", `字段「${n}」为实名信息，当前查看者无实名下钻权限`);
+        reportedAuth = true;
+      } else if (first.withheld_unauthorized?.includes(n)) {
+        fail("ACCESS_UNAUTHORIZED", `字段「${n}」未获当前查看者授权`);
+        reportedAuth = true;
+      }
+    }
+  }
   const aligned = (rel: RelationType) =>
     Object.keys(rel.columns).length === names.length &&
     names.every((n) => sameFamily(own(rel.columns, n)?.scalar ?? "null", first.columns[n]!.scalar));
-  for (const [i, rel] of inputs.entries())
-    if (!aligned(rel) || names.some((n) => !own(rel.columns, n)))
-      fail("TYPE_MISMATCH", `合并分支 ${i + 1} 的字段名或类型与第一个分支不一致`);
+  if (!reportedAuth)
+    for (const [i, rel] of inputs.entries())
+      if (!aligned(rel) || names.some((n) => !own(rel.columns, n)))
+        fail("TYPE_MISMATCH", `合并分支 ${i + 1} 的字段名或类型与第一个分支不一致`);
   const entities = inputs.flatMap((r) => (r.layer === "entity" ? [r] : []));
   const cohorts = inputs.flatMap((r) => (r.layer === "cohort" ? [r] : []));
   const guardKey = entities.find((r) => r.k_guard)?.k_guard?.key;
@@ -585,15 +714,20 @@ export function checkUnion(
       `当前账号的组织授权有限，去重合并不能比较左关联右侧快照的「${unreadable.join("、")}」`,
       "请先用 select 移除这些列再去重合并，或使用全组织权限查看",
     );
+  const baseAccessed = mergeAccessed(...inputs.map((r) => r.accessed_sources));
+  const accessed_sources =
+    node.mode === "distinct" ? absorbAccessed(baseAccessed, Object.values(columns)) : baseAccessed;
+  const withheldUnauthorized = union(...inputs.map((r) => r.withheld_unauthorized ?? []));
+  const withheldPii = union(...inputs.map((r) => r.withheld_pii ?? []));
   const common: RelationBase = {
     columns,
     clocked,
+    explicit_columns: true,
     org_context: new Set(inputs.map((r) => r.org_context)).size === 1 ? first.org_context : null,
     org_columns: first.org_columns.filter((c) => inputs.every((r) => r.org_columns.includes(c))),
-    sensitivity: union(
-      ...inputs.map((r) => r.sensitivity),
-      ...distinct.map((n) => columns[n]!.sensitivity),
-    ),
+    accessed_sources,
+    ...(withheldUnauthorized.length && { withheld_unauthorized: withheldUnauthorized }),
+    ...(withheldPii.length && { withheld_pii: withheldPii }),
     unique_keys: [],
     sources: union(...inputs.map((r) => r.sources)),
   };

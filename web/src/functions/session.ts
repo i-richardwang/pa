@@ -10,24 +10,13 @@ import { validate } from "./inputs";
 export const getSessionFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<SessionInfo> => {
-    const { auth, identity, kernel } = await getSharedRuntime();
+    const { auth, identity } = await getSharedRuntime();
     const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
       if (error instanceof UnauthorizedError) return null;
       throw error;
     });
-    const domains = principal
-      ? kernel.catalog
-          .governance()
-          .sensitiveDomains()
-          .filter((d) => principal.sensitiveScopes.includes(d.id))
-      : [];
-    const sensitivity_domain_meta = Object.fromEntries(
-      domains.flatMap(({ id, title, description }) =>
-        title ? [[id, { title, description }]] : [],
-      ),
-    );
     return {
-      principal: principal ? { ...principal, sensitivity_domain_meta } : null,
+      principal,
       authenticated: !!auth && !!principal,
       authEnabled: !!auth,
     };

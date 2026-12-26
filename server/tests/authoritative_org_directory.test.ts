@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { defineCatalog, stampPhysicalTypes } from "@pa/kernel";
+import { defineCatalog, parsePolicy, stampPhysicalTypes } from "@pa/kernel";
 import {
   CardHostContextSchema,
   CrystalBoxPayloadSchema,
@@ -24,8 +24,9 @@ import { PlatformError, ValidationError } from "../src/platform/errors.ts";
 import { validateOrgSelection } from "../src/platform/governance.ts";
 import { KernelOrgDirectory } from "../src/platform/org_directory.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import { upsertAccessPack } from "../src/storage/access_packs.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite } from "../src/storage/sqlite.ts";
+import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 
 interface OrgUnitRow {
   unit_id: string | null;
@@ -36,7 +37,7 @@ interface OrgUnitRow {
   tier_key: string | null;
   tier_label: string | null;
   represents_org: string | null;
-  sensitivity: string | null;
+  required_source: string | null;
   sort_order: number | null;
   status: string | null;
 }
@@ -50,11 +51,55 @@ const unit = (
   tier_key: null,
   tier_label: null,
   represents_org: null,
-  sensitivity: null,
+  required_source: null,
   sort_order: null,
   status: "active",
   ...overrides,
 });
+
+function seedOrgPacks(db: SqliteDatabase): void {
+  upsertAccessPack(db, "pack_staff", {
+    name: "pack_staff",
+    sources: {
+      staff: {
+        columns: [
+          "snapshot_month",
+          "employee_id",
+          "org_name",
+          "department_id",
+          "dept_path",
+          "department_name",
+          "job_family",
+          "job_title",
+        ],
+      },
+    },
+  });
+  upsertAccessPack(db, "pack_secret", {
+    name: "pack_secret",
+    sources: {
+      secret_plan: {
+        columns: ["plan_month", "org_name", "dept_path", "budget"],
+      },
+    },
+  });
+  upsertAccessPack(db, "pack_survey", {
+    name: "pack_survey",
+    sources: {
+      survey: {
+        columns: [
+          "wave_month",
+          "response_id",
+          "org_name",
+          "department_id",
+          "dept_path",
+          "department_name",
+          "score",
+        ],
+      },
+    },
+  });
+}
 
 const principal = (
   userId: string,
@@ -69,36 +114,31 @@ const principal = (
 const ADMIN = principal("admin", {
   role: "admin",
   orgScope: { kind: "all" },
-  allowDrilldown: true,
-  sensitiveScopes: [],
+  packIds: ["pack_staff", "pack_secret"],
 });
 
 const ANALYST_ALL = principal("analyst_all", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "all" },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: ["pack_staff"],
 });
 
 const ANALYST_SECRET = principal("analyst_secret", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "all" },
-  allowDrilldown: false,
-  sensitiveScopes: ["restricted_org"],
+  packIds: ["pack_staff", "pack_secret"],
 });
 
 const ANALYST_D11 = principal("analyst_d11", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "scoped", department_ids: ["D11"] },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: ["pack_staff"],
 });
 
 const ANALYST_ORG_A = principal("analyst_org_a", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "scoped", organizations: ["Org A"] },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: ["pack_staff"],
 });
 
 const BASE_CATALOG = {
@@ -147,16 +187,30 @@ const BASE_CATALOG = {
         job_title: { scalar: "string", title: "职位" },
       },
     },
+    secret_plan: {
+      id: "secret_plan",
+      title: "涉密编制计划",
+      role: "org_aggregate",
+      table_ref: "secret_plan.parquet",
+      privacy_tier: "governed_business",
+      time_column: "plan_month",
+      time_grain: "month",
+      org_scope: {
+        org_column: "org_name",
+        dept_path_column: "dept_path",
+        context_label: "计划组织",
+      },
+      columns: {
+        plan_month: { scalar: "date", title: "月份" },
+        org_name: { scalar: "string", title: "事业部" },
+        dept_path: { scalar: "string", title: "部门路径", hidden: true, groupable: false },
+        budget: { scalar: "number", title: "预算编制", quantity: "stock" },
+      },
+    },
   },
 };
 
 const BASE_POLICY = {
-  sensitivity_domains: {
-    restricted_org: {
-      title: "受限组织敏感域",
-      description: "控制受限或涉密组织的可见性",
-    },
-  },
   sources: {
     staff: {
       role: "entity_state",
@@ -166,23 +220,38 @@ const BASE_POLICY = {
       dept_path_column: "dept_path",
       privacy_tier: "governed_business",
       k_anonymity: 0,
-      sensitivity: [],
       public_group_keys: ["department_id", "dept_path", "org_name", "snapshot_month"],
       strict_slice_keys: [],
       strict_answer_keys: [],
       columns: {
-        snapshot_month: { pii: false, sensitivity: [] },
+        snapshot_month: { pii: false },
         employee_id: {
           pii: false,
-          sensitivity: [],
           personal_identity: { entity: "employee", class: "entity_key", person_entity: true },
         },
-        org_name: { pii: false, sensitivity: [] },
-        department_id: { pii: false, sensitivity: [] },
-        dept_path: { pii: false, sensitivity: [] },
-        department_name: { pii: false, sensitivity: [] },
-        job_family: { pii: false, sensitivity: [] },
-        job_title: { pii: false, sensitivity: [] },
+        org_name: { pii: false },
+        department_id: { pii: false },
+        dept_path: { pii: false },
+        department_name: { pii: false },
+        job_family: { pii: false },
+        job_title: { pii: false },
+      },
+    },
+    secret_plan: {
+      role: "org_aggregate",
+      time_column: "plan_month",
+      org_column: "org_name",
+      dept_path_column: "dept_path",
+      privacy_tier: "governed_business",
+      k_anonymity: 0,
+      public_group_keys: ["dept_path", "org_name", "plan_month"],
+      strict_slice_keys: [],
+      strict_answer_keys: [],
+      columns: {
+        plan_month: { pii: false },
+        org_name: { pii: false },
+        dept_path: { pii: false },
+        budget: { pii: false },
       },
     },
   },
@@ -298,7 +367,7 @@ const VALID_ORG_UNITS: OrgUnitRow[] = [
     organization: "Org B",
     tier_key: "dept_set",
     tier_label: "部门集",
-    sensitivity: "restricted_org",
+    required_source: "secret_plan",
     sort_order: 10,
   }),
   unit({
@@ -319,7 +388,7 @@ const VALID_ORG_UNITS: OrgUnitRow[] = [
     organization: "Org B",
     tier_key: "department",
     tier_label: "部门",
-    sensitivity: "restricted_org",
+    required_source: "secret_plan",
     sort_order: 99,
     status: "archived",
   }),
@@ -339,7 +408,7 @@ const VALID_ORG_UNITS: OrgUnitRow[] = [
     represents_org: "涉密专项",
     tier_key: "organization",
     tier_label: "专项组织",
-    sensitivity: "restricted_org",
+    required_source: "secret_plan",
     sort_order: 40,
   }),
   // Archived node sharing represents_org with an active node is permitted.
@@ -369,6 +438,19 @@ async function writeStaffParquet(
   );
 }
 
+async function writeSecretPlanParquet(
+  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
+  planPath: string,
+) {
+  await conn.run(
+    `COPY (
+      SELECT * FROM (VALUES
+        (DATE '2026-11-01', 'Org B', '/org_b/D_SECRET_PARENT/', 10)
+      ) AS t(plan_month, org_name, dept_path, budget)
+    ) TO '${planPath.replaceAll("'", "''")}' (FORMAT parquet)`,
+  );
+}
+
 async function writeOrgUnitsParquet(
   conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
   parquetPath: string,
@@ -383,7 +465,7 @@ async function writeOrgUnitsParquet(
     tier_key VARCHAR,
     tier_label VARCHAR,
     represents_org VARCHAR,
-    sensitivity VARCHAR,
+    required_source VARCHAR,
     sort_order INTEGER,
     status VARCHAR
   )`);
@@ -397,7 +479,7 @@ async function writeOrgUnitsParquet(
       r.tier_key,
       r.tier_label,
       r.represents_org,
-      r.sensitivity,
+      r.required_source,
       r.sort_order,
       r.status,
     ]);
@@ -430,21 +512,14 @@ async function setupPublication(
   await writeFile(join(pkgDir, "units", "headcount.json"), JSON.stringify(HEADCOUNT_UNIT));
 
   const staffPath = join(versionDir, "staff.parquet");
+  const planPath = join(versionDir, "secret_plan.parquet");
   const orgPath = join(versionDir, "org_units.parquet");
   const duck = await DuckDBInstance.create(":memory:");
   try {
     const conn = await duck.connect();
     try {
-      await conn.run(
-        `COPY (
-          SELECT * FROM (VALUES
-            (DATE '2026-11-01', 'E1', 'Org A', 'D11', '/org_a/set_1/D11/', '基础架构部', '工程', '高级工程师'),
-            (DATE '2026-11-01', 'E2', 'Org A', 'D12', '/org_a/set_1/D11/D12/', '存储子组', '工程', '存储工程师'),
-            (DATE '2026-11-01', 'E3', 'Org A', 'D_LEGACY', '/org_a/D_LEGACY/', '旧版支撑部', '运维', '运维工程师'),
-            (DATE '2026-11-01', 'E4', 'Org B', 'D_PUBLIC_CHILD', '/org_b/D_SECRET_PARENT/D_PUBLIC_CHILD/', '公开外协组', '外协', '外协专员')
-          ) AS t(snapshot_month, employee_id, org_name, department_id, dept_path, department_name, job_family, job_title)
-        ) TO '${staffPath.replaceAll("'", "''")}' (FORMAT parquet)`,
-      );
+      await writeStaffParquet(conn, staffPath);
+      await writeSecretPlanParquet(conn, planPath);
       if (options.customOrgSql) {
         await conn.run(
           `COPY (${options.customOrgSql}) TO '${orgPath.replaceAll("'", "''")}' (FORMAT parquet)`,
@@ -465,6 +540,7 @@ async function setupPublication(
       .digest("hex");
   const files: Record<string, { sha256: string }> = {
     "staff.parquet": { sha256: await sha(staffPath) },
+    "secret_plan.parquet": { sha256: await sha(planPath) },
   };
   if (options.registerOrgFile !== false) {
     files["org_units.parquet"] = {
@@ -477,7 +553,7 @@ async function setupPublication(
       schema_version: 3,
       vintage: "v1",
       published_at: "2026-11-01T00:00:00Z",
-      watermarks: { staff: "2026-11" },
+      watermarks: { staff: "2026-11", secret_plan: "2026-11" },
       files,
     }),
   );
@@ -650,7 +726,46 @@ test("authoritative org_units.parquet publication verification fails closed on e
       {},
       /同时声明 represents_org「Org A」/,
     ],
+    [
+      "legacy non-empty sensitivity column fails closed",
+      [],
+      {
+        customOrgSql:
+          "SELECT 'org_a' AS unit_id, 'Org A' AS name, '/org_a/' AS path, 'Org A' AS organization, 'Org A' AS represents_org, 'active' AS status, 'restricted_org' AS sensitivity",
+      },
+      /不兼容的敏感度列「sensitivity」/,
+    ],
+    [
+      "legacy uppercase non-empty SENSITIVITY column fails closed",
+      [],
+      {
+        customOrgSql:
+          "SELECT 'org_a' AS unit_id, 'Org A' AS name, '/org_a/' AS path, 'Org A' AS organization, 'Org A' AS represents_org, 'active' AS status, 'restricted_org' AS \"SENSITIVITY\"",
+      },
+      /不兼容的敏感度列「SENSITIVITY」/,
+    ],
   ];
+
+  // Empty/null legacy sensitivity column does not block valid directories.
+  const emptySensFx = await setupPublication([], {
+    customOrgSql:
+      "SELECT 'org_a' AS unit_id, 'Org A' AS name, '/org_a/' AS path, 'Org A' AS organization, 'Org A' AS represents_org, 'active' AS status, CAST(NULL AS VARCHAR) AS sensitivity",
+  });
+  const emptySensDuck = await DuckDBInstance.create(":memory:");
+  try {
+    const okReport = await validateKernelPackage(emptySensFx.pkgDir, emptySensFx.dataDir);
+    assert.ok(
+      !okReport.issues.some((i) => i.code === "PUBLICATION_INVALID"),
+      JSON.stringify(okReport.issues),
+    );
+    const loaded = await loadKernelPackage(emptySensDuck, emptySensFx.pkgDir, emptySensFx.dataDir);
+    assert.ok(
+      loaded.orgDirectory.visibleDirectory({ kind: "all" }).organizations.includes("Org A"),
+    );
+  } finally {
+    emptySensDuck.closeSync();
+    await rm(emptySensFx.dir, { recursive: true, force: true });
+  }
 
   for (const [label, rows, opts, pattern] of cases) {
     const fx = await setupPublication(rows, opts);
@@ -675,9 +790,10 @@ test("authoritative org directory preserves containers, filters archived & sensi
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedOrgPacks(db);
     service = await KernelService.open({ db, packageDir: fx.pkgDir, dataDir: fx.dataDir });
 
-    // 1. Admin (has restricted_org via policy.sensitivity_domains) sees all active nodes in sort_order,
+    // 1. Admin (granted pack_staff + pack_secret) sees all active nodes in sort_order,
     //    pure container nodes preserved, off-tree nodes in organizations only, archived excluded.
     const adminDir = KernelOrgDirectoryViewSchema.parse(
       await service.publications.getOrgDirectory(ADMIN),
@@ -764,7 +880,7 @@ test("authoritative org directory preserves containers, filters archived & sensi
     });
     assert.doesNotMatch(JSON.stringify(d11Dir), /org_a|set_1|Org A/);
 
-    // 5. resolveDepartmentLabels resolves archived nodes under org + sensitivity authorization.
+    // 5. resolveDepartmentLabels resolves archived nodes under org + source authorization.
     const pkg = await service.publications.snapshot();
     assert.deepEqual(
       service.publications.departmentLabelsFor(ADMIN, pkg, [
@@ -782,19 +898,17 @@ test("authoritative org directory preserves containers, filters archived & sensi
       service.publications.departmentLabelsFor(ANALYST_D11, pkg, ["D_LEGACY", "D11"]),
       { D11: "基础架构部" },
     );
-    // Direct KernelOrgDirectory sensitivity fallback when sensitivities arg is omitted.
-    assert.deepEqual(pkg.orgDirectory.visibleDirectory(ANALYST_ALL).organizations, [
-      "Org A",
-      "Org B",
-      "财务专项",
-    ]);
-    assert.deepEqual(pkg.orgDirectory.visibleDirectory(ANALYST_SECRET).organizations, [
-      "Org A",
-      "Org B",
-      "财务专项",
-      "涉密专项",
-    ]);
-    assert.deepEqual(pkg.orgDirectory.visibleDirectory(ADMIN).organizations, [
+    // Direct KernelOrgDirectory filtering by readableSources (undefined = full directory for admin).
+    assert.deepEqual(
+      pkg.orgDirectory.visibleDirectory(ANALYST_ALL.orgScope, new Set(["staff"])).organizations,
+      ["Org A", "Org B", "财务专项"],
+    );
+    assert.deepEqual(
+      pkg.orgDirectory.visibleDirectory(ANALYST_SECRET.orgScope, new Set(["staff", "secret_plan"]))
+        .organizations,
+      ["Org A", "Org B", "财务专项", "涉密专项"],
+    );
+    assert.deepEqual(pkg.orgDirectory.visibleDirectory(ADMIN.orgScope).organizations, [
       "Org A",
       "Org B",
       "财务专项",
@@ -883,11 +997,11 @@ test("authoritative org directory preserves containers, filters archived & sensi
 });
 
 test("KernelOrgDirectory.empty stays empty in both visibleDirectory and resolveDepartmentLabels", () => {
-  assert.deepEqual(KernelOrgDirectory.empty.visibleDirectory(ADMIN), {
+  assert.deepEqual(KernelOrgDirectory.empty.visibleDirectory(ADMIN.orgScope), {
     organizations: [],
     departments: [],
   });
-  assert.deepEqual(KernelOrgDirectory.empty.resolveDepartmentLabels(ADMIN, ["D10"]), {});
+  assert.deepEqual(KernelOrgDirectory.empty.resolveDepartmentLabels(ADMIN.orgScope, ["D10"]), {});
 });
 
 test("P0-1: sensitive or archived representative orgs are never re-exposed through public child nodes", async () => {
@@ -901,7 +1015,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
       represents_org: "涉密事业部",
       tier_key: "organization",
       tier_label: "事业部",
-      sensitivity: "restricted_org",
+      required_source: "secret_plan",
       sort_order: 50,
     }),
     unit({
@@ -943,7 +1057,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
       path: null,
       organization: "A",
       represents_org: null,
-      sensitivity: "restricted_org",
+      required_source: "secret_plan",
       status: "active",
     }),
     unit({
@@ -952,7 +1066,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
       path: "/b_under_secret_a/",
       organization: "A",
       represents_org: null,
-      sensitivity: null,
+      required_source: null,
       status: "active",
     }),
     unit({
@@ -961,7 +1075,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
       path: null,
       organization: "C_ARCH",
       represents_org: null,
-      sensitivity: null,
+      required_source: null,
       status: "archived",
     }),
     unit({
@@ -970,7 +1084,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
       path: "/b_under_archived_c/",
       organization: "C_ARCH",
       represents_org: null,
-      sensitivity: null,
+      required_source: null,
       status: "active",
     }),
   ];
@@ -979,6 +1093,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedOrgPacks(db);
     service = await KernelService.open({ db, packageDir: fx.pkgDir, dataDir: fx.dataDir });
 
     // Unauthorized analyst sees neither 涉密事业部, 已归档事业部, pathless sensitive A, nor pathless archived C_ARCH.
@@ -1053,7 +1168,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
   }
 });
 
-test("P0-2 & P1-8: non-canonical identifiers and unknown sensitivity domains fail closed", async () => {
+test("P0-2 & P1-8: non-canonical identifiers and unknown required_source fail closed", async () => {
   const over300 = "x".repeat(301);
   const cases: [string, readonly OrgUnitRow[], RegExp][] = [
     [
@@ -1114,17 +1229,17 @@ test("P0-2 & P1-8: non-canonical identifiers and unknown sensitivity domains fai
       /represents_org 不能为「\*」/,
     ],
     [
-      "unknown sensitivity domain",
+      "unknown required_source",
       [
         unit({
           unit_id: "u1",
-          name: "未知敏感",
+          name: "未知数据源",
           path: "/u1/",
           organization: "Org A",
-          sensitivity: "undeclared_secret",
+          required_source: "undeclared_source",
         }),
       ],
-      /sensitivity「undeclared_secret」未在治理策略中声明/,
+      /required_source「undeclared_source」不在目录数据源中/,
     ],
   ];
 
@@ -1148,10 +1263,10 @@ test("P0-2 & P1-8: non-canonical identifiers and unknown sensitivity domains fai
 test("P0-3 & P2-3: raw Parquet case-colliding columns fail closed in verification and direct load, and stampPhysicalTypes drops stale verified_vintage", async () => {
   for (const [label, sql, placeholder, replacement] of [
     [
-      "sensitivity vs SENSITIVITY",
-      "SELECT 'u1' AS unit_id, '研发' AS name, 'active' AS status, '/u1/' AS path, 'Org A' AS organization, NULL::VARCHAR AS sensitivity, 'restricted_org' AS xensitivity",
-      "xensitivity",
-      "SENSITIVITY",
+      "required_source vs REQUIRED_SOURCE",
+      "SELECT 'u1' AS unit_id, '研发' AS name, 'active' AS status, '/u1/' AS path, 'Org A' AS organization, NULL::VARCHAR AS required_source, 'secret_plan' AS xequired_source",
+      "xequired_source",
+      "REQUIRED_SOURCE",
     ],
     [
       "status vs STATUS",
@@ -1201,10 +1316,14 @@ test("P0-3 & P2-3: raw Parquet case-colliding columns fail closed in verificatio
         org_directory: { table_ref: orgPath },
         sources: {
           staff: { ...BASE_CATALOG.sources.staff, table_ref: join(fx.versionDir, "staff.parquet") },
+          secret_plan: {
+            ...BASE_CATALOG.sources.secret_plan,
+            table_ref: join(fx.versionDir, "secret_plan.parquet"),
+          },
         },
       });
       await assert.rejects(
-        KernelOrgDirectory.load(duck, boundCat, BASE_POLICY as never),
+        KernelOrgDirectory.load(duck, boundCat, parsePolicy(BASE_POLICY)),
         /大小写不敏感的重名列/,
         `${label}: direct load`,
       );
@@ -1224,6 +1343,10 @@ test("P0-3 & P2-3: raw Parquet case-colliding columns fail closed in verificatio
         org_directory: { table_ref: join(fx.versionDir, "org_units.parquet") },
         sources: {
           staff: { ...BASE_CATALOG.sources.staff, table_ref: join(fx.versionDir, "staff.parquet") },
+          secret_plan: {
+            ...BASE_CATALOG.sources.secret_plan,
+            table_ref: join(fx.versionDir, "secret_plan.parquet"),
+          },
         },
       }),
       verified_vintage: "stale_v0",
@@ -1268,7 +1391,9 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
           ) TO '${dest.replaceAll("'", "''")}' (FORMAT parquet)`,
         );
       await writeStaff(join(v1Dir, "staff.parquet"));
+      await writeSecretPlanParquet(conn, join(v1Dir, "secret_plan.parquet"));
       await writeStaff(join(v2Dir, "staff.parquet"));
+      await writeSecretPlanParquet(conn, join(v2Dir, "secret_plan.parquet"));
       await writeOrgUnitsParquet(conn, join(v2Dir, "org_units.parquet"), VALID_ORG_UNITS);
     } finally {
       conn.closeSync();
@@ -1288,8 +1413,11 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
       schema_version: 3,
       vintage: "v1",
       published_at: "2026-11-01T00:00:00Z",
-      watermarks: { staff: "2026-11" },
-      files: { "staff.parquet": { sha256: await sha(join(v1Dir, "staff.parquet")) } },
+      watermarks: { staff: "2026-11", secret_plan: "2026-11" },
+      files: {
+        "staff.parquet": { sha256: await sha(join(v1Dir, "staff.parquet")) },
+        "secret_plan.parquet": { sha256: await sha(join(v1Dir, "secret_plan.parquet")) },
+      },
     }),
   );
   await writeFile(
@@ -1298,9 +1426,10 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
       schema_version: 3,
       vintage: "v2",
       published_at: "2026-12-01T00:00:00Z",
-      watermarks: { staff: "2026-11" },
+      watermarks: { staff: "2026-11", secret_plan: "2026-11" },
       files: {
         "staff.parquet": { sha256: await sha(join(v2Dir, "staff.parquet")) },
+        "secret_plan.parquet": { sha256: await sha(join(v2Dir, "secret_plan.parquet")) },
         "org_units.parquet": { sha256: await sha(join(v2Dir, "org_units.parquet")) },
       },
     }),
@@ -1311,6 +1440,7 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedOrgPacks(db);
     service = await KernelService.open({ db, packageDir: pkgDir, dataDir });
     const runV1 = await service.queries.runAlgebraicQuery(ADMIN, {
       metrics: ["headcount"],
@@ -1351,13 +1481,20 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
     await writeFile(join(v1SnapDir, "package", "policy.json"), JSON.stringify(BASE_POLICY));
     await writeFile(join(v1SnapDir, "staff.parquet"), await readFile(join(v1Dir, "staff.parquet")));
     await writeFile(
+      join(v1SnapDir, "secret_plan.parquet"),
+      await readFile(join(v1Dir, "secret_plan.parquet")),
+    );
+    await writeFile(
       join(v1SnapDir, "manifest.json"),
       JSON.stringify({
         schema_version: 3,
         vintage: "v1_snap",
         published_at: "2026-11-01T00:00:00Z",
-        watermarks: { staff: "2026-11" },
-        files: { "staff.parquet": { sha256: await sha(join(v1SnapDir, "staff.parquet")) } },
+        watermarks: { staff: "2026-11", secret_plan: "2026-11" },
+        files: {
+          "staff.parquet": { sha256: await sha(join(v1SnapDir, "staff.parquet")) },
+          "secret_plan.parquet": { sha256: await sha(join(v1SnapDir, "secret_plan.parquet")) },
+        },
       }),
     );
     await assert.rejects(
@@ -1419,12 +1556,13 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
   }
 });
 
-test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids, user_service enforces target sensitivities, and CLI rejects invalid publications", async () => {
+test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids, user_service validates against full admin directory & packIds, and CLI rejects invalid publications", async () => {
   const fx = await setupPublication(VALID_ORG_UNITS);
   const db = await openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedOrgPacks(db);
     service = await KernelService.open({ db, packageDir: fx.pkgDir, dataDir: fx.dataDir });
 
     // 1. Direct validateOrgSelection & query write reject represents_org node in department_ids.
@@ -1470,7 +1608,9 @@ test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids
       assert.deepEqual(replayed.payload.view_spec.org_scope, legacyRepSpec.org_scope);
     }
 
-    // 2. user_service checks orgScope against target account's effective sensitivities & rejects represents_org in department_ids.
+    // 2. user_service checks orgScope against full admin org directory (even for a zero-pack admin),
+    //    rejects represents_org in department_ids and unknown packIds, while runtime directory view
+    //    still hides required_source nodes until that source is granted.
     const config = readConfig({
       PA_AUTH_SECRET: randomBytes(32).toString("hex"),
       PA_SERVER_DATA_DIR: fx.dir,
@@ -1480,71 +1620,66 @@ test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids
       const { users } = createPlatformServices(db, service.catalog.governance(), accounts);
       const password = randomBytes(18).toString("base64url");
 
-      // Member without restricted_org cannot be granted sensitive org or sensitive department.
-      await assert.rejects(
-        users.create(localAdmin, {
-          name: "NoSecret",
-          email: "nosecret@org.test",
-          password,
-          role: "analyst",
-          orgScope: { kind: "scoped", organizations: ["涉密专项"] },
-          sensitiveScopes: [],
-        }),
-        (err) =>
-          err instanceof PlatformError &&
-          err.status === 400 &&
-          /未知组织「涉密专项」/.test(err.message),
-      );
-      await assert.rejects(
-        users.create(localAdmin, {
-          name: "NoSecretDept",
-          email: "nosecret-dept@org.test",
-          password,
-          role: "analyst",
-          orgScope: { kind: "scoped", department_ids: ["D_SECRET_PARENT"] },
-          sensitiveScopes: [],
-        }),
-        (err) =>
-          err instanceof PlatformError &&
-          err.status === 400 &&
-          /未知部门 ID「D_SECRET_PARENT」/.test(err.message),
-      );
       await assert.rejects(
         users.create(localAdmin, {
           name: "BadRepDept",
           email: "badrep@org.test",
           password,
-          role: "analyst",
+          role: "user",
           orgScope: { kind: "scoped", department_ids: ["org_a"] },
-          sensitiveScopes: [],
+          packIds: [],
         }),
         (err) =>
           err instanceof PlatformError &&
           err.status === 400 &&
           /请通过 organizations 指定「Org A」/.test(err.message),
       );
+      await assert.rejects(
+        users.create(localAdmin, {
+          name: "UnknownPack",
+          email: "unknown-pack@org.test",
+          password,
+          role: "user",
+          orgScope: { kind: "scoped", organizations: ["Org A"] },
+          packIds: ["no_such_pack"],
+        }),
+        (err) =>
+          err instanceof PlatformError && err.status === 400 && /未知数据权限包/.test(err.message),
+      );
 
-      // Member WITH restricted_org succeeds, and dropping restricted_org while keeping 涉密专项 fails.
-      const secretMember = await users.create(localAdmin, {
+      // A zero-pack admin can still assign any valid orgScope (including 涉密专项) to another user.
+      const zeroPackAdmin = principal("zero_admin", {
+        role: "admin",
+        orgScope: { kind: "all" },
+        packIds: [],
+      });
+      const secretMember = await users.create(zeroPackAdmin, {
         name: "WithSecret",
         email: "withsecret@org.test",
         password,
-        role: "analyst",
+        role: "user",
         orgScope: { kind: "scoped", organizations: ["涉密专项"] },
-        sensitiveScopes: ["restricted_org"],
+        packIds: ["pack_secret"],
       });
       assert.deepEqual(secretMember.orgScope, { kind: "scoped", organizations: ["涉密专项"] });
-      await assert.rejects(
-        users.updateAuthorization(localAdmin, secretMember.id, {
-          role: "analyst",
-          orgScope: { kind: "scoped", organizations: ["涉密专项"] },
-          sensitiveScopes: [],
-        }),
-        (err) =>
-          err instanceof PlatformError &&
-          err.status === 400 &&
-          /未知组织「涉密专项」/.test(err.message),
-      );
+      assert.deepEqual(secretMember.packIds, ["pack_secret"]);
+
+      // Dropping pack_secret removes 涉密专项 from the user's live visible org directory immediately.
+      await users.updateAuthorization(zeroPackAdmin, secretMember.id, {
+        role: "user",
+        orgScope: { kind: "scoped", organizations: ["涉密专项"] },
+        packIds: ["pack_staff"],
+        revision: secretMember.revision,
+      });
+      const revokedPrincipal = principal(secretMember.id, {
+        role: "user",
+        orgScope: { kind: "scoped", organizations: ["涉密专项"] },
+        packIds: ["pack_staff"],
+      });
+      assert.deepEqual(await service.publications.getOrgDirectory(revokedPrincipal), {
+        organizations: [],
+        departments: [],
+      });
     } finally {
       accounts.db.close();
     }
@@ -1568,7 +1703,7 @@ test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids
     process.env.PA_SEMANTIC_DATA_DIR = badFx.dataDir;
     process.env.PA_SERVER_DATA_DIR = badFx.dir;
     await assert.rejects(
-      withAccounts(({ governance }) => governance.orgDirectory()),
+      withAccounts(({ governance }) => governance.adminOrgDirectory()),
       /SHA-256/,
     );
   } finally {
@@ -1643,18 +1778,17 @@ test("P1-6: standalone policy tightening strict_slice_keys trims both org_hierar
         dept_path_column: "dept_path",
         privacy_tier: "strict_anonymous",
         k_anonymity: 5,
-        sensitivity: [],
         public_group_keys: ["department_id", "dept_path", "org_name", "wave_month"],
         strict_slice_keys: ["org_name"],
         strict_answer_keys: ["score"],
         columns: {
-          wave_month: { pii: false, sensitivity: [] },
-          response_id: { pii: false, sensitivity: [] },
-          org_name: { pii: false, sensitivity: [] },
-          department_id: { pii: false, sensitivity: [] },
-          dept_path: { pii: false, sensitivity: [] },
-          department_name: { pii: false, sensitivity: [] },
-          score: { pii: false, sensitivity: [] },
+          wave_month: { pii: false },
+          response_id: { pii: false },
+          org_name: { pii: false },
+          department_id: { pii: false },
+          dept_path: { pii: false },
+          department_name: { pii: false },
+          score: { pii: false },
         },
       },
     },
@@ -1725,16 +1859,18 @@ test("P1-6: standalone policy tightening strict_slice_keys trims both org_hierar
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedOrgPacks(db);
     service = await KernelService.open({ db, packageDir: pkgDir, dataDir });
+    const surveyReader: Principal = { ...ADMIN, packIds: ["pack_survey"] };
 
-    const { sources } = await service.catalog.listSources(ADMIN);
+    const { sources } = await service.catalog.listSources(surveyReader);
     const surveySource = sources.find((s) => s.id === "survey");
     assert.ok(surveySource);
     assert.deepEqual(surveySource.safe_slice_dimensions, ["org_name"]);
     assert.deepEqual(surveySource.org_hierarchy, ["org_name"]);
     assert.equal(surveySource.hierarchies, undefined);
 
-    const run = await service.queries.runAlgebraicQuery(ADMIN, {
+    const run = await service.queries.runAlgebraicQuery(surveyReader, {
       metrics: ["survey_responses"],
       clock: "2026-11",
     });
@@ -1756,6 +1892,7 @@ test("P1-2 board viewport saveArtifact: rejects newly added represents_org or ar
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedOrgPacks(db);
     service = await KernelService.open({ db, packageDir: fx.pkgDir, dataDir: fx.dataDir });
     const boards = new KernelBoardService({ db, kernel: service });
 
@@ -1871,7 +2008,7 @@ test("P1-2 board viewport saveArtifact: rejects newly added represents_org or ar
   }
 });
 
-test("P1-8 atomic governance snapshot: publication switch tightening sensitivity domains never mixes v1 policy with v2 org directory", async () => {
+test("P1-8 atomic governance snapshot: publication switch changing sources and org directory never mixes v1 and v2", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pa-gov-atomic-"));
   const pkgDir = join(dir, "pkg");
   const dataDir = join(dir, "data");
@@ -1881,22 +2018,30 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
   await mkdir(join(v1Dir, "package", "units"), { recursive: true });
   await mkdir(join(v2Dir, "package", "units"), { recursive: true });
 
-  const v1Policy = BASE_POLICY;
-  const v2Policy = {
-    ...BASE_POLICY,
-    sensitivity_domains: {
-      restricted_org_v2: {
-        title: "受限组织敏感域V2",
+  const v2Catalog = {
+    ...BASE_CATALOG,
+    sources: {
+      staff: BASE_CATALOG.sources.staff,
+      secret_plan_v2: {
+        ...BASE_CATALOG.sources.secret_plan,
+        id: "secret_plan_v2",
+        table_ref: "secret_plan_v2.parquet",
       },
+    },
+  };
+  const v2Policy = {
+    sources: {
+      staff: BASE_POLICY.sources.staff,
+      secret_plan_v2: BASE_POLICY.sources.secret_plan,
     },
   };
 
   for (const target of [pkgDir, join(v1Dir, "package")]) {
     await writeFile(join(target, "catalog.json"), JSON.stringify(BASE_CATALOG));
-    await writeFile(join(target, "policy.json"), JSON.stringify(v1Policy));
+    await writeFile(join(target, "policy.json"), JSON.stringify(BASE_POLICY));
     await writeFile(join(target, "units", "headcount.json"), JSON.stringify(HEADCOUNT_UNIT));
   }
-  await writeFile(join(v2Dir, "package", "catalog.json"), JSON.stringify(BASE_CATALOG));
+  await writeFile(join(v2Dir, "package", "catalog.json"), JSON.stringify(v2Catalog));
   await writeFile(join(v2Dir, "package", "policy.json"), JSON.stringify(v2Policy));
   await writeFile(
     join(v2Dir, "package", "units", "headcount.json"),
@@ -1905,7 +2050,7 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
 
   const v2Units: OrgUnitRow[] = [
     ...VALID_ORG_UNITS.map((u) =>
-      u.sensitivity === "restricted_org" ? { ...u, sensitivity: "restricted_org_v2" } : u,
+      u.required_source === "secret_plan" ? { ...u, required_source: "secret_plan_v2" } : u,
     ),
     unit({
       unit_id: "public_v2",
@@ -1921,7 +2066,7 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
       represents_org: "涉密专项V2",
       tier_key: "organization",
       tier_label: "专项组织",
-      sensitivity: "restricted_org_v2",
+      required_source: "secret_plan_v2",
       sort_order: 45,
     }),
   ];
@@ -1931,8 +2076,10 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
     const conn = await duck.connect();
     try {
       await writeStaffParquet(conn, join(v1Dir, "staff.parquet"));
+      await writeSecretPlanParquet(conn, join(v1Dir, "secret_plan.parquet"));
       await writeOrgUnitsParquet(conn, join(v1Dir, "org_units.parquet"), VALID_ORG_UNITS);
       await writeStaffParquet(conn, join(v2Dir, "staff.parquet"));
+      await writeSecretPlanParquet(conn, join(v2Dir, "secret_plan_v2.parquet"));
       await writeOrgUnitsParquet(conn, join(v2Dir, "org_units.parquet"), v2Units);
     } finally {
       conn.closeSync();
@@ -1952,9 +2099,10 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
       schema_version: 3,
       vintage: "v1",
       published_at: "2026-11-01T00:00:00Z",
-      watermarks: { staff: "2026-11" },
+      watermarks: { staff: "2026-11", secret_plan: "2026-11" },
       files: {
         "staff.parquet": { sha256: await sha(join(v1Dir, "staff.parquet")) },
+        "secret_plan.parquet": { sha256: await sha(join(v1Dir, "secret_plan.parquet")) },
         "org_units.parquet": { sha256: await sha(join(v1Dir, "org_units.parquet")) },
       },
     }),
@@ -1965,9 +2113,10 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
       schema_version: 3,
       vintage: "v2",
       published_at: "2026-12-01T00:00:00Z",
-      watermarks: { staff: "2026-11" },
+      watermarks: { staff: "2026-11", secret_plan_v2: "2026-11" },
       files: {
         "staff.parquet": { sha256: await sha(join(v2Dir, "staff.parquet")) },
+        "secret_plan_v2.parquet": { sha256: await sha(join(v2Dir, "secret_plan_v2.parquet")) },
         "org_units.parquet": { sha256: await sha(join(v2Dir, "org_units.parquet")) },
       },
     }),
@@ -1985,82 +2134,60 @@ test("P1-8 atomic governance snapshot: publication switch tightening sensitivity
       PA_SERVER_DATA_DIR: dir,
     });
     accounts = await openAuth(config);
-    const { users } = createPlatformServices(db, service.catalog.governance(), accounts);
+    const { users, accessPacks } = createPlatformServices(
+      db,
+      service.catalog.governance(),
+      accounts,
+    );
     const password = randomBytes(18).toString("base64url");
 
-    // 1. On v1, analyst CAN be granted restricted_org + 涉密专项.
+    // 1. On v1, an access pack for secret_plan can be created and assigned.
+    const v1Pack = await accessPacks.create(localAdmin, {
+      name: "v1_secret",
+      sources: { secret_plan: { columns: ["plan_month", "org_name", "dept_path", "budget"] } },
+    });
     const v1Analyst = await users.create(localAdmin, {
       name: "V1Analyst",
       email: "v1-analyst@org.test",
       password,
-      role: "analyst",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["涉密专项"] },
-      sensitiveScopes: ["restricted_org"],
+      packIds: [v1Pack.id],
     });
-    assert.deepEqual(v1Analyst.sensitiveScopes, ["restricted_org"]);
+    assert.deepEqual(v1Analyst.packIds, [v1Pack.id]);
 
     // 2. Atomically switch current -> v2 WITHOUT warming service.publications.snapshot().
-    //    `restricted_org` is retired in v2 while `新增公开组织V2` only exists in v2.
+    //    `secret_plan` is retired in v2 while `secret_plan_v2` and `新增公开组织V2` only exist in v2.
     await unlink(join(dataDir, "current"));
     await symlink(join("versions", "v2"), join(dataDir, "current"));
 
-    // checkedGrant MUST load a single v2 snapshot and reject retired `restricted_org`,
-    // never mixing cached v1 sensitiveDomains with newly loaded v2 orgDirectory.
-    await assert.rejects(
-      users.create(localAdmin, {
-        name: "MixedGrantAnalyst",
-        email: "mixed-grant@org.test",
-        password,
-        role: "analyst",
-        orgScope: { kind: "scoped", organizations: ["新增公开组织V2"] },
-        sensitiveScopes: ["restricted_org"],
-      }),
-      (err) =>
-        err instanceof PlatformError &&
-        err.status === 400 &&
-        /敏感数据范围无效或当前角色不可授予/.test(err.message),
-    );
+    const snapshot = await service.catalog.governance().governanceSnapshot();
+    assert.deepEqual(snapshot.catalogSources.map((s) => s.id).sort(), ["secret_plan_v2", "staff"]);
+    assert.ok(snapshot.adminOrgDirectory().organizations.includes("新增公开组织V2"));
+    assert.ok(snapshot.adminOrgDirectory().organizations.includes("涉密专项V2"));
 
-    // Granting with v2's `restricted_org_v2` + v2's `涉密专项V2` succeeds atomically on v2.
+    // After switching to v2, creating a pack for retired `secret_plan` fails while `secret_plan_v2` succeeds.
+    await assert.rejects(
+      accessPacks.create(localAdmin, {
+        name: "retired_pack",
+        sources: { secret_plan: { columns: ["budget"] } },
+      }),
+      /未知数据源「secret_plan」/,
+    );
+    const v2Pack = await accessPacks.create(localAdmin, {
+      name: "v2_secret",
+      sources: { secret_plan_v2: { columns: ["plan_month", "org_name", "dept_path", "budget"] } },
+    });
     const v2Analyst = await users.create(localAdmin, {
       name: "V2Analyst",
       email: "v2-analyst@org.test",
       password,
-      role: "analyst",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["涉密专项V2"] },
-      sensitiveScopes: ["restricted_org_v2"],
+      packIds: [v2Pack.id],
     });
     assert.deepEqual(v2Analyst.orgScope, { kind: "scoped", organizations: ["涉密专项V2"] });
-    assert.deepEqual(v2Analyst.sensitiveScopes, ["restricted_org_v2"]);
-
-    // 3. Also verify allowed_roles tightening (v1 analyst+admin -> v2 admin-only) when a
-    //    stale sync sensitiveDomains() disagrees with the live governanceSnapshot().
-    const switchingGov = {
-      sensitiveDomains: () => [
-        { id: "restricted", title: "受限", allowed_roles: ["analyst", "admin"] as const },
-      ],
-      orgDirectory: async () => ({ organizations: ["涉密V2"], departments: [] }),
-      governanceSnapshot: async () => ({
-        sensitiveDomains: [{ id: "restricted", title: "受限", allowed_roles: ["admin"] as const }],
-        orgDirectory: () => ({ organizations: ["涉密V2"], departments: [] }),
-      }),
-      hasPublicMember: () => false,
-    };
-    const { users: switchingUsers } = createPlatformServices(db, switchingGov, accounts);
-    await assert.rejects(
-      switchingUsers.create(localAdmin, {
-        name: "TightenedRoleAnalyst",
-        email: "tightened-role@org.test",
-        password,
-        role: "analyst",
-        orgScope: { kind: "scoped", organizations: ["涉密V2"] },
-        sensitiveScopes: ["restricted"],
-      }),
-      (err) =>
-        err instanceof PlatformError &&
-        err.status === 400 &&
-        /敏感数据范围无效或当前角色不可授予/.test(err.message),
-    );
+    assert.deepEqual(v2Analyst.packIds, [v2Pack.id]);
   } finally {
     accounts?.db.close();
     service?.close();

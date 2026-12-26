@@ -267,7 +267,7 @@ export const HybridUnitSchema = z.strictObject({
   primary_measure: IdentSchema.optional(),
   version: z.string().min(1),
   status: TrustBadgeSchema,
-  space: z.enum(["personal", "project", "certified"]),
+  space: z.enum(["personal", "certified"]),
   params: z.array(ParamDefSchema),
   steps: z.array(CanonicalHybridStepSchema).min(1),
   output: stepRef,

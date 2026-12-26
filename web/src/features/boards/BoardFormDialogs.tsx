@@ -144,7 +144,7 @@ function BoardForm({
               <Alert variant="warning">
                 <AlertDescription>
                   共享后，{privateTexts}{" "}
-                  个文本瓦片会按原文向所有查看者展示，不会按查看者的组织或敏感域权限重新裁剪，请确认不含越权数据。
+                  个文本瓦片会按原文向所有查看者展示，不会按查看者的组织或数据权限重新裁剪，请确认不含越权数据。
                 </AlertDescription>
               </Alert>
             ) : null}

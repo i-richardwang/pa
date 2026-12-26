@@ -64,6 +64,7 @@ export async function openRuntime(config: Config = readConfig()) {
         db,
         agentContext: (p) => live.cards.agentContext(p),
         writeBoard: (p, board, envelope) => writeBriefBoard(live, boards, p, board, envelope),
+        audit: live.audit,
         resolvePrincipal: identity.resolvePrincipal,
         maxSteps: config.agent.maxSteps,
         limits: contextLimits(config.agent.contextWindow),

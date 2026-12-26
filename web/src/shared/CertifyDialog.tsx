@@ -117,13 +117,14 @@ export function CertifyDialog({
 function CertifyBody(props: CertifyProps & { onDone: () => void }): ReactElement {
   const { id, version } = props.personal;
   const { data, error, refetch } = useQuery(inspectMetricQueryOptions(id, version));
+  if (error)
+    return (
+      <DialogPanel>
+        <LoadFailure error={error} retry={() => void refetch()} />
+      </DialogPanel>
+    );
   if (data) return <CertifyForm {...props} metric={data} />;
-  if (!error) return <LoadingMark className="pt-6 pb-16" />;
-  return (
-    <DialogPanel>
-      <LoadFailure error={error} retry={() => void refetch()} />
-    </DialogPanel>
-  );
+  return <LoadingMark className="pt-6 pb-16" />;
 }
 
 /** Stands in for the name being typed: what a metric is published as does not change its figures. */

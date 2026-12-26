@@ -1,4 +1,6 @@
 import { strict as assert } from "node:assert";
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { KernelError } from "@pa/kernel";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -8,10 +10,13 @@ import type { Principal } from "../src/platform/principal.ts";
 import type { WriteChange } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
+  CATALOG,
   filteredHeadcount,
   HEADCOUNT_UNIT,
+  HEADCOUNT_V2,
   MONTHLY_PLAN,
   ORG_A_OCTOBER,
+  PACK_IDS,
   PRINCIPALS,
   VINTAGE_1,
   VINTAGE_2,
@@ -493,6 +498,8 @@ test("certification evidence is read by administrators within the scope it was t
     assert.equal((await recordOf(service, official.id)).unit_id, official.id);
     await assert.rejects(read(analystA), refusal("FORBIDDEN"));
     await assert.rejects(read({ ...admin, orgScope: analystA.orgScope }), refusal("FORBIDDEN"));
+    // Zero-pack admin has no implicit business-data privilege over persisted certification evidence.
+    await assert.rejects(read({ ...admin, packIds: [] }), refusal("FORBIDDEN"));
 
     // The package answers for its own metrics. A console version whose record is gone says so
     // instead of passing for one of those, and one nobody certified is neither.
@@ -504,13 +511,21 @@ test("certification evidence is read by administrators within the scope it was t
 
     const actions = db
       .prepare(
-        "SELECT action, outcome, unit_id FROM kernel_audit_log WHERE action LIKE 'certif%' ORDER BY id",
+        "SELECT action, outcome, unit_id, accessed_sources_json FROM kernel_audit_log WHERE action IN ('certify', 'certification_record') ORDER BY id",
       )
       .all()
       .map((row) => Object.values(row as object));
     assert.deepEqual(actions, [
-      ["certify", "error", official.id],
-      ["certify", "ok", official.id],
+      ["certify", "error", official.id, "[]"],
+      ["certify", "ok", official.id, '["staff"]'],
+      ["certification_record", "ok", official.id, '["staff"]'],
+      ["certification_record", "error", official.id, "[]"],
+      ["certification_record", "error", official.id, "[]"],
+      ["certification_record", "error", official.id, "[]"],
+      ["certification_record", "ok", HEADCOUNT_UNIT.id, "[]"],
+      ["certification_record", "error", official.id, "[]"],
+      ["certification_record", "error", metric_id, "[]"],
+      ["certification_record", "ok", official.id, "[]"],
     ]);
   }));
 
@@ -595,4 +610,102 @@ test("preview avoids call-chain collisions, and commit refuses queued vintage or
     await publish(VINTAGE_2, { watermarks: { staff: "2026-12", survival: "2026-12" } });
     await assert.rejects(store(vintagePlan, service.work), refusal("CONFLICT"));
     assert.deepEqual(stored(db), [before[0] + 1, before[1]]);
+  }));
+
+test("getCertificationRecord fails closed when suppression tightens, logic_digest drifts after purge, or legacy governance proof is absent", () =>
+  withKernel(async ({ service, db, dir, publish }) => {
+    // P1-1: raising staff.k_anonymity invalidates historical certification figures just like cards.
+    const v2Id = await defined(service, admin, HEADCOUNT_V2);
+    const certV2 = await service.metrics.certifyMetric(admin, {
+      metric_id: v2Id,
+      id: "headcount_by_org",
+      version: "2",
+      checks: [ORG_A_OCTOBER],
+    });
+    assert.ok(certV2.ok, JSON.stringify(certV2));
+    assert.equal(
+      (await service.metrics.getCertificationRecord(admin, "headcount_by_org", "2")).source,
+      "certified",
+    );
+
+    const tighter = structuredClone(CATALOG);
+    tighter.sources.staff.k_anonymity = 7;
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(tighter));
+    await assert.rejects(
+      service.metrics.getCertificationRecord(admin, "headcount_by_org", "2"),
+      refusal("FORBIDDEN"),
+    );
+    const tightenedAudit = db
+      .prepare(
+        "SELECT outcome, error_code, accessed_sources_json FROM kernel_audit_log WHERE action = 'certification_record' ORDER BY id DESC LIMIT 1",
+      )
+      .get() as { outcome: string; error_code: string | null; accessed_sources_json: string };
+    assert.deepEqual(
+      {
+        outcome: tightenedAudit.outcome,
+        error_code: tightenedAudit.error_code,
+        accessed_sources_json: tightenedAudit.accessed_sources_json,
+      },
+      { outcome: "error", error_code: "FORBIDDEN", accessed_sources_json: "[]" },
+    );
+
+    // Restore original catalog to test P1-2 (logic_digest drift after historical vintage purge) and NULL governance.
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(CATALOG));
+    const perfCallee = {
+      ...HEADCOUNT_UNIT,
+      id: "perf_filtered_hc",
+      version: "1",
+      title: "绩效筛选人数",
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "pf", op: "filter", from: "base", where: "perf_rating IS NOT NULL", label: "有绩效" },
+        { ...HEADCOUNT_UNIT.steps[1], from: "pf" },
+      ],
+    };
+    const origUnitsPath = join(dir, "package", "units", "perf_filtered_hc.json");
+    await writeFile(origUnitsPath, JSON.stringify(perfCallee));
+    const callerDraft = await defined(service, admin, {
+      title: "调用绩效筛选人数",
+      steps: [
+        { id: "c", op: "call", unit_id: "perf_filtered_hc", version: "1" },
+        { id: "d", op: "derive", from: "c", cols: { out: { expr: "headcount", title: "人数" } } },
+      ],
+      primary_measure: "out",
+    });
+    const certifiedCaller = await service.metrics.certifyMetric(admin, {
+      metric_id: callerDraft,
+      id: "caller_of_perf",
+      version: "1",
+    });
+    assert.ok(certifiedCaller.ok, JSON.stringify(certifiedCaller));
+
+    // Publish VINTAGE_2 where `perf_filtered_hc@1` drops the perf_rating filter, then purge VINTAGE_1.
+    const relaxedCallee = {
+      ...HEADCOUNT_UNIT,
+      id: "perf_filtered_hc",
+      version: "1",
+      title: "绩效筛选人数",
+    };
+    await writeFile(origUnitsPath, JSON.stringify(relaxedCallee));
+    await publish(VINTAGE_2);
+    await rm(join(dir, "data", "versions", VINTAGE_1), { recursive: true, force: true });
+
+    const noPerfAdmin: Principal = { ...admin, packIds: [PACK_IDS.standard] };
+    await assert.rejects(
+      service.metrics.getCertificationRecord(noPerfAdmin, "caller_of_perf", "1"),
+      refusal("FORBIDDEN"),
+    );
+    await assert.rejects(
+      service.metrics.getCertificationRecord(admin, "caller_of_perf", "1"),
+      refusal("FORBIDDEN"),
+    );
+
+    // Pre-0025 legacy certification rows lacking `evidence_governance_json` fail closed too.
+    db.prepare(
+      "UPDATE kernel_certification SET evidence_governance_json = NULL WHERE unit_id = 'headcount_by_org' AND unit_version = '2'",
+    ).run();
+    await assert.rejects(
+      service.metrics.getCertificationRecord(admin, "headcount_by_org", "2"),
+      refusal("FORBIDDEN"),
+    );
   }));

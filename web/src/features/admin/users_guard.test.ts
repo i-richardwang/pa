@@ -3,23 +3,33 @@ import {
   clampPage,
   guardSelfBan,
   guardSelfRoleChange,
+  ROLE_FILTER_OPTIONS,
   SELF_BAN_HINT,
   SELF_ROLE_DEMOTION_HINT,
   summarizeUserOrgScope,
+  USER_ROLE_OPTIONS,
 } from "./users_guard";
 
 describe("users_guard", () => {
+  test("角色选项仅包含普通用户与管理员", () => {
+    expect(USER_ROLE_OPTIONS).toEqual([
+      { value: "user", label: "普通用户" },
+      { value: "admin", label: "管理员" },
+    ]);
+    expect(ROLE_FILTER_OPTIONS).toEqual([
+      { value: "all", label: "全部角色" },
+      { value: "user", label: "普通用户" },
+      { value: "admin", label: "管理员" },
+    ]);
+  });
+
   test("禁止管理员降低自身角色或停用当前登录账号", () => {
-    expect(guardSelfRoleChange("u_admin", "u_admin", "analyst")).toEqual({
-      allowed: false,
-      reason: SELF_ROLE_DEMOTION_HINT,
-    });
-    expect(guardSelfRoleChange("u_admin", "u_admin", "viewer")).toEqual({
+    expect(guardSelfRoleChange("u_admin", "u_admin", "user")).toEqual({
       allowed: false,
       reason: SELF_ROLE_DEMOTION_HINT,
     });
     expect(guardSelfRoleChange("u_admin", "u_admin", "admin")).toEqual({ allowed: true });
-    expect(guardSelfRoleChange("u_other", "u_admin", "viewer")).toEqual({ allowed: true });
+    expect(guardSelfRoleChange("u_other", "u_admin", "user")).toEqual({ allowed: true });
 
     expect(guardSelfBan("u_admin", "u_admin")).toEqual({
       allowed: false,

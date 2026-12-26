@@ -2,12 +2,7 @@ import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, type ReactNode, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
-import {
-  certifiedUnitsQueryOptions,
-  useCreateTermMutation,
-  useUpdateTermMutation,
-  workspaceQueryOptions,
-} from "#/queries";
+import { governanceQueryOptions, useCreateTermMutation, useUpdateTermMutation } from "#/queries";
 import { buildTermMemberOptions, TERM_MEMBER_KIND_LABELS } from "#/shared/terms";
 import {
   Alert,
@@ -28,6 +23,7 @@ import {
   FieldLabel,
   Form,
   FormError,
+  Hint,
   Input,
   ScrollArea,
   SearchInput,
@@ -49,7 +45,12 @@ type TermEditorDialogProps = {
 };
 
 export function TermEditorDialog(props: TermEditorDialogProps): ReactElement | null {
-  return props.open ? <TermEditorSession key={props.term?.id ?? "new"} {...props} /> : null;
+  return props.open ? (
+    <TermEditorSession
+      key={props.term ? `${props.term.id}@${props.term.revision}` : "new"}
+      {...props}
+    />
+  ) : null;
 }
 
 function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps): ReactElement {
@@ -57,8 +58,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
   const editing = term ?? null;
   const createMutation = useCreateTermMutation();
   const updateMutation = useUpdateTermMutation();
-  const workspaceQuery = useQuery(workspaceQueryOptions);
-  const unitsQuery = useQuery(certifiedUnitsQueryOptions);
+  const governanceQuery = useQuery(governanceQueryOptions);
 
   const [name, setName] = useState(editing?.name ?? "");
   const [definition, setDefinition] = useState(editing?.definition ?? "");
@@ -68,8 +68,12 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
   const [selectedMembers, setSelectedMembers] = useState<string[]>(editing?.members ?? []);
 
   const options = useMemo(
-    () => buildTermMemberOptions(workspaceQuery.data?.sources ?? [], unitsQuery.data ?? []),
-    [workspaceQuery.data, unitsQuery.data],
+    () =>
+      buildTermMemberOptions(
+        governanceQuery.data?.catalog_sources ?? [],
+        governanceQuery.data?.catalog_metrics ?? [],
+      ),
+    [governanceQuery.data?.catalog_sources, governanceQuery.data?.catalog_metrics],
   );
   const offlineMembers = useMemo(
     () => selectedMembers.filter((id) => editing?.member_status[id] === "offline"),
@@ -105,7 +109,10 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
     };
     try {
       const saved = editing
-        ? await updateMutation.mutateAsync({ id: editing.id, patch: fields })
+        ? await updateMutation.mutateAsync({
+            id: editing.id,
+            patch: { ...fields, revision: editing.revision },
+          })
         : await createMutation.mutateAsync(fields);
       toastManager.add({
         type: "success",
@@ -207,6 +214,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                         )
                       }
                       size="xs"
+                      type="button"
                       variant="tertiary"
                     >
                       全部移除
@@ -214,6 +222,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                   </div>
                 </Alert>
               ) : null}
+              <Hint>可关联已发布的数据源、字段或官方指标，展示时按查看者权限自动过滤。</Hint>
               <SearchInput
                 aria-label="搜索关联内容"
                 onChange={(event) => setMemberSearch(event.target.value)}
@@ -247,9 +256,9 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                 ))}
                 {filteredOptions.length === 0 ? (
                   <p className="px-2 py-6 text-center text-secondary text-xs">
-                    {workspaceQuery.isPending || unitsQuery.isPending
+                    {governanceQuery.isPending
                       ? "正在加载…"
-                      : workspaceQuery.isError || unitsQuery.isError
+                      : governanceQuery.isError
                         ? "可关联的内容没能加载，关闭后重新打开再试。"
                         : "没有匹配的内容"}
                   </p>

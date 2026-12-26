@@ -1,3 +1,4 @@
+import type { Role } from "@pa/server/console-protocol";
 import {
   ChevronDownIcon,
   KeyboardIcon,
@@ -30,7 +31,7 @@ import { ThemeSwitcher } from "./view_chrome.tsx";
 export type ShellUser = {
   name?: string;
   email: string;
-  role?: "viewer" | "analyst" | "admin";
+  role?: Role;
   isAdmin?: boolean;
 };
 

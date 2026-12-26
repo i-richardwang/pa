@@ -1,0 +1,233 @@
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { resolve } from "node:path";
+import type { AccessPack, AdminUser, PrincipalView } from "@pa/server/console-protocol";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
+import { installHappyDom } from "../../../tests/happy_dom";
+
+const ADMIN_PRINCIPAL: PrincipalView = {
+  userId: "u_admin",
+  name: "管理员 A",
+  email: "admin-a@example.test",
+  role: "admin",
+  orgScope: { kind: "all" },
+  packIds: [],
+};
+
+const CORE_PACK: AccessPack = {
+  id: "core_hr",
+  revision: 1,
+  name: "基础人事",
+  sources: { employee_snapshot: { columns: ["gender"] } },
+  user_count: 1,
+  created_at: "2026-12-01T00:00:00Z",
+  updated_at: "2026-12-01T00:00:00Z",
+};
+
+const PACK_CREATED_BY_B: AccessPack = {
+  id: "pack_from_admin_b",
+  revision: 1,
+  name: "管理员 B 新建权限包",
+  sources: { headcount_plan: { columns: ["planned_headcount"] } },
+  user_count: 1,
+  created_at: "2026-12-02T00:00:00Z",
+  updated_at: "2026-12-02T00:00:00Z",
+};
+
+describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
+  const adminFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
+  let originalAdminExports: Record<string, unknown>;
+  let teardown: () => Promise<void>;
+  let rtl: typeof import("@testing-library/react/pure");
+  let EditAuthorizationSheet: typeof import("./UserEditorDialog").EditAuthorizationSheet;
+  let submittedPayloads: Array<Record<string, unknown>> = [];
+
+  beforeAll(async () => {
+    originalAdminExports = { ...(await import(adminFnPath)) };
+    mock.module(adminFnPath, () => ({
+      ...originalAdminExports,
+      updateUserAuthFn: async ({ data }: { data: Record<string, unknown> }) => {
+        submittedPayloads.push(data);
+        return {
+          role: data.role,
+          orgScope: data.orgScope,
+          packIds: data.packIds,
+          revision: Number(data.revision) + 1,
+        };
+      },
+    }));
+
+    teardown = installHappyDom();
+    rtl = await import("@testing-library/react/pure");
+    ({ EditAuthorizationSheet } = await import("./UserEditorDialog"));
+  });
+
+  afterEach(() => {
+    rtl.cleanup();
+    submittedPayloads = [];
+  });
+
+  afterAll(async () => {
+    mock.module(adminFnPath, () => originalAdminExports);
+    await teardown();
+  });
+
+  function renderQuery(node: React.ReactElement) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    return rtl.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+  }
+
+  test("过期 packs 缓存下仅修改组织范围提交时，原样保留未知 packId 而非静默撤销", async () => {
+    const user: AdminUser = {
+      id: "u_target",
+      revision: 1,
+      name: "李华",
+      email: "lihua@example.test",
+      banned: false,
+      role: "user",
+      orgScope: { kind: "all" },
+      packIds: [PACK_CREATED_BY_B.id],
+    };
+
+    const { baseElement } = renderQuery(
+      <EditAuthorizationSheet
+        currentPrincipal={ADMIN_PRINCIPAL}
+        directory={{
+          data: { organizations: ["研发中心"], departments: [] },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        onClose={() => {}}
+        onRefreshPacks={() => {}}
+        packs={[CORE_PACK]}
+        packsLoaded
+        user={user}
+      />,
+    );
+    const view = rtl.within(baseElement);
+
+    // 显式告警未在本地列表中的权限包 ID，并提供勾选与刷新按钮
+    expect(await view.findByText("成员持有未在本地列表中的权限包 ID")).toBeTruthy();
+    const unknownCheckbox = view.getByRole("checkbox", { name: /pack_from_admin_b/ });
+    expect(unknownCheckbox.getAttribute("aria-checked")).toBe("true");
+    expect(view.getByRole("button", { name: "刷新权限包列表" })).toBeTruthy();
+
+    // 仅切换组织范围并提交，未知 packId 必须原样保留
+    rtl.fireEvent.click(view.getByRole("radio", { name: "指定组织与部门" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "保存权限" }));
+
+    await rtl.waitFor(() => {
+      expect(submittedPayloads).toHaveLength(1);
+    });
+    expect(submittedPayloads[0]).toEqual({
+      id: "u_target",
+      revision: 1,
+      role: "user",
+      orgScope: { kind: "scoped" },
+      packIds: [PACK_CREATED_BY_B.id],
+    });
+  });
+
+  test("显式取消勾选未知 packId 时允许移除；点击刷新权限包列表后保留当前草稿并转为常规权限包项", async () => {
+    const user: AdminUser = {
+      id: "u_target",
+      revision: 1,
+      name: "李华",
+      email: "lihua@example.test",
+      banned: false,
+      role: "user",
+      orgScope: { kind: "all" },
+      packIds: [PACK_CREATED_BY_B.id],
+    };
+
+    // 1. 显式取消勾选未知 packId 并保存 -> 提交 packIds: []
+    const uncheckRender = renderQuery(
+      <EditAuthorizationSheet
+        currentPrincipal={ADMIN_PRINCIPAL}
+        directory={{
+          data: { organizations: ["研发中心"], departments: [] },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        onClose={() => {}}
+        packs={[CORE_PACK]}
+        packsLoaded
+        user={user}
+      />,
+    );
+    const uncheckView = rtl.within(uncheckRender.baseElement);
+    rtl.fireEvent.click(await uncheckView.findByRole("checkbox", { name: /pack_from_admin_b/ }));
+    rtl.fireEvent.click(uncheckView.getByRole("button", { name: "保存权限" }));
+    await rtl.waitFor(() => {
+      expect(submittedPayloads).toHaveLength(1);
+    });
+    expect(submittedPayloads[0]).toMatchObject({ packIds: [] });
+    uncheckRender.unmount();
+
+    // 2. 点击「刷新权限包列表」后加载到新包：警告消失、已修改的 orgScope 不丢失、新包保持勾选
+    submittedPayloads = [];
+    let refreshes = 0;
+    let bumpRevision: (() => void) | undefined;
+    function RefreshHarness() {
+      const [packs, setPacks] = useState<readonly AccessPack[]>([CORE_PACK]);
+      const [target, setTarget] = useState<AdminUser>(user);
+      bumpRevision = () =>
+        setTarget({
+          ...user,
+          revision: 2,
+          orgScope: { kind: "all" },
+          packIds: [CORE_PACK.id],
+        });
+      return (
+        <EditAuthorizationSheet
+          currentPrincipal={ADMIN_PRINCIPAL}
+          directory={{
+            data: { organizations: ["研发中心"], departments: [] },
+            isLoading: false,
+            error: null,
+            retry: () => {},
+          }}
+          onClose={() => {}}
+          onRefreshPacks={() => {
+            refreshes += 1;
+            setPacks([CORE_PACK, PACK_CREATED_BY_B]);
+          }}
+          packs={packs}
+          packsLoaded
+          user={target}
+        />
+      );
+    }
+
+    const refreshRender = renderQuery(<RefreshHarness />);
+    const refreshView = rtl.within(refreshRender.baseElement);
+    rtl.fireEvent.click(await refreshView.findByRole("radio", { name: "指定组织与部门" }));
+    rtl.fireEvent.click(refreshView.getByRole("button", { name: "刷新权限包列表" }));
+
+    expect(refreshes).toBe(1);
+    expect(refreshView.queryByText("成员持有未在本地列表中的权限包 ID")).toBeNull();
+    expect(
+      refreshView
+        .getByRole("checkbox", { name: /管理员 B 新建权限包/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      refreshView.getByRole("radio", { name: "指定组织与部门" }).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    // 3. user.revision 推进后会话按键 remount，重置为最新服务端状态
+    rtl.act(() => {
+      bumpRevision?.();
+    });
+    expect(refreshView.getByRole("radio", { name: "全部组织" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(
+      refreshView.getByRole("checkbox", { name: /基础人事/ }).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+});

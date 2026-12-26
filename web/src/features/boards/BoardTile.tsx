@@ -170,7 +170,10 @@ function ViewTileContent({
   });
   // `ViewTileContent` remounts per viewport key; keying `edited` on `baseVisit` also resets local
   // edits if the same viewport refetches a newer payload (e.g. after a single-tile upgrade).
-  const baseVisit = useMemo(() => (run.data ? cardVisit(run.data.payload) : undefined), [run.data]);
+  const baseVisit = useMemo(
+    () => (run.data && !run.error ? cardVisit(run.data.payload) : undefined),
+    [run.data, run.error],
+  );
   const [edited, setEdited] = useState<{ base: CardVisit; visit: CardVisit } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);

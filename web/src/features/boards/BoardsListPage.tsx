@@ -211,8 +211,7 @@ export function BoardsListPage({
           <div className="mb-4">
             <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
           </div>
-        ) : null}
-        {!boards ? (
+        ) : !boards ? (
           boardsQuery.isPending ? (
             <LoadingMark className="py-16" />
           ) : null

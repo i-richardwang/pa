@@ -49,9 +49,11 @@ export const composedRun = (
 export function projectCard({
   run,
   ctx,
+  checked,
   composed,
-}: Pick<Admission, "ctx" | "composed"> & { run: Recorded }): CrystalBoxPayload {
+}: Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded }): CrystalBoxPayload {
   const { values, clock, publication_version } = run;
+  const { drillable_dimensions, ...restValues } = values;
   const { view_spec, parts, primary_measure, reading, diffs, trust_badge } = composed;
   for (const { unit } of parts) admitMetric(ctx, unit);
   // Persisted values may carry execution parameter names and labels from a different projection.
@@ -60,6 +62,8 @@ export function projectCard({
   const { description, org_scope } = view_spec;
   const selected = new Set(org_scope?.flatMap((clause) => clause.department_ids ?? []));
   const department_labels = selected.size ? ctx.departmentLabels(selected) : undefined;
+  const can_drilldown =
+    !ctx.historical && ctx.canDrilldownGraph(checked) && drillable_dimensions !== undefined;
   return {
     run_id: run.id,
     trust_badge,
@@ -70,7 +74,9 @@ export function projectCard({
     ...(description && { description }),
     clock,
     publication_version,
-    ...values,
+    ...restValues,
+    can_drilldown,
+    ...(can_drilldown && { drilldown_dimensions: drillable_dimensions }),
     controls: analysisControls(
       parts.map((p) => p.checked),
       visibleSources(ctx),

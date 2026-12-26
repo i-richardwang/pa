@@ -19,7 +19,9 @@ export function getRouter() {
     defaultOptions: queryDefaults,
     queryCache: new QueryCache({
       onError: (error, query) => {
-        if (query.queryKey[0] !== queryKeys.session[0]) checkSession(error);
+        const isCurrentSession =
+          query.queryKey[0] === queryKeys.session[0] && query.queryKey[1] === queryKeys.session[1];
+        if (!isCurrentSession) checkSession(error);
       },
     }),
     mutationCache: new MutationCache({ onError: checkSession }),

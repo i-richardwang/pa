@@ -18,7 +18,7 @@ import {
   summarizePlotSpec,
   summarizeResolvedPlot,
   type TrustBadge,
-  typeCheck,
+  typeCheckAnalysis,
   type UnitRegistry,
   unwrapJsonInput,
   type ViewMetricRef,
@@ -44,7 +44,7 @@ import {
 import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
-import type { CardAccess, OpenCard } from "./card_access.ts";
+import { type CardAccess, cardSources, type OpenCard } from "./card_access.ts";
 import { projectCard } from "./card_projection.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
@@ -584,6 +584,7 @@ export class ViewService {
     const pkg = latestVintage
       ? liveCtx.pkg
       : await this.publications.snapshotForVintage(draft.vintage_pin.publication_version);
+    envelope.signal?.throwIfAborted();
     const buildReplayContext = () => {
       const origin = card.run.governance.artifact_id
         ? this.store.findArtifact(principal, card.run.governance.artifact_id)
@@ -671,7 +672,7 @@ export class ViewService {
       params: composed.params,
       require_aggregated: true,
     };
-    const check = typeCheck(frame);
+    const check = typeCheckAnalysis(frame);
     if (!check.ok) {
       throw kernelErrors.diagnostics("目标视图在保存后的口径或时点下无法执行", check.diagnostics);
     }
@@ -700,6 +701,8 @@ export class ViewService {
         reading: composed.reading,
         view_filters: composed.view_filters,
         max_rows: maxRows,
+        onDataRead: (sources) =>
+          this.audit.recordAccessedSources(envelope, [...cardSources(card), ...sources]),
       }),
     );
     if (!executed.ok) {
@@ -723,10 +726,10 @@ export class ViewService {
             meta: result.meta,
             run_facts: result.run_facts,
             effective_watermarks: result.meta.effective_watermarks,
-            can_drilldown: false,
           },
         },
         ctx: runCtx,
+        checked: result.checked,
         composed,
       }),
     };
@@ -740,6 +743,7 @@ export class ViewService {
   ): Promise<PreparedSave> {
     envelope.signal?.throwIfAborted();
     const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
+    envelope.signal?.throwIfAborted();
     this.validateAddedOrgScope(principal, card);
     const relative =
       input.clock_mode === "relative"
@@ -760,6 +764,7 @@ export class ViewService {
       envelope,
       { needPayload: effectivePresentation !== undefined },
     );
+    this.audit.recordAccessedSources(envelope, cardSources(card));
     if (effectivePresentation !== undefined && targetPayload) {
       const { capabilities, verdict } = resolvePresentation(targetPayload, effectivePresentation);
       if (verdict.status === "invalid") {

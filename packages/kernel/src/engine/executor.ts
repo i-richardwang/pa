@@ -53,6 +53,8 @@ export interface ExecuteInput {
   reading?: Definition;
   /** The view's own filters, already part of `unit`. */
   view_filters?: RunFacts["view_filters"];
+  /** Invoked once right before DuckDB reads rows from the verified sources. */
+  onDataRead?: (sources: readonly string[]) => void;
 }
 
 export interface ExecutionResult {
@@ -402,6 +404,8 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
         ? []
         : await verifyScannedSources(conn, checked);
     if (mismatches.length) return { ok: false, diagnostics: mismatches };
+    signal?.throwIfAborted();
+    input.onDataRead?.(Object.keys(checked.accessed_sources).sort());
     for (const probe of plan.censor_probes) {
       const counts = await readRows(conn, probe, { n: "number", distinct_n: "number" }, signal);
       for (const point of checked.clock.points) {

@@ -53,9 +53,10 @@ export const demo = {
   policy,
   registry: registered(),
   viewer: {
+    mode: "analysis" as const,
     viewer_id: "demo",
     org_clauses: [],
-    capabilities: { pii_drilldown: true, sensitivities: Object.keys(policy.sensitivity_domains!) },
+    sources: "all" as const,
   },
   clock: { kind: "point", at: "2026-11" },
   manifest: {

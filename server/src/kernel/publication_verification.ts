@@ -6,9 +6,9 @@ import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type Catalog,
   defineCatalog,
-  extractPolicy,
   type GovernancePolicy,
   governs,
+  implicitSourceGrain,
   ISO_MONTH_RE,
   isRecord,
   KernelError,
@@ -17,12 +17,11 @@ import {
   parseManifest,
   parseManifestFiles,
   periodStart,
-  policyMeet,
-  policySensitivities,
   quoteIdent,
   sameStructure,
   type SourceSpec,
   sourcePolicy,
+  sourceRowsSql,
   stampPhysicalTypes,
   truncatePeriodSql,
   watermarkDate,
@@ -237,12 +236,117 @@ export async function verifyOrderedDomains(
   }
 }
 
+export async function verifyUniqueKeys(
+  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
+  catalog: Catalog,
+  issues: PackageIssue[],
+  scopePrefix = "",
+): Promise<void> {
+  const checked = new Set<string>();
+  for (const source of Object.values(catalog.sources)) {
+    const grain = implicitSourceGrain(source);
+    if (!source.unique_keys?.length && !grain) continue;
+    const rows = sourceRowsSql(source);
+    const from = `(SELECT * FROM ${rows.sql}) AS s`;
+    const sourceKey = JSON.stringify([rows.sql, rows.params]);
+
+    for (const key of source.unique_keys ?? []) {
+      const sorted = [...new Set(key)].sort();
+      const dedupeKey = `explicit\0${sourceKey}\0${sorted.join("\0")}`;
+      if (checked.has(dedupeKey)) continue;
+      checked.add(dedupeKey);
+      const scope = `${scopePrefix}数据源 ${source.id} · 唯一键 (${key.join(", ")})`;
+      const quoted = key.map((c) => `s.${quoteIdent(c)}`);
+      const anyNull = quoted.map((c) => `${c} IS NULL`).join(" OR ");
+      const allPresent = quoted.map((c) => `${c} IS NOT NULL`).join(" AND ");
+      const cols = quoted.join(", ");
+      const nullCount = await attempt(issues, scope, async () => {
+        const reader = await conn.runAndReadAll(
+          `SELECT count(*) AS n FROM ${from} WHERE ${anyNull}`,
+          rows.params,
+        );
+        return Number(reader.getRowObjectsJson()[0]?.n ?? 0);
+      });
+      if (nullCount && nullCount > 0) {
+        issues.push({
+          scope,
+          code: "PUBLICATION_INVALID",
+          message: `声明的唯一键（${key.join("、")}）在物理数据中存在 ${nullCount} 行空值（NULL）`,
+          suggestion: "清洗物理数据中的空值，或从 catalog.yml 的 unique_keys 中移除可空列",
+        });
+      }
+      const dupStats = await attempt(issues, scope, async () => {
+        const reader = await conn.runAndReadAll(
+          `SELECT count(*) AS dup_groups, max(n) AS max_dup FROM (SELECT count(*) AS n FROM ${from} WHERE ${allPresent} GROUP BY ${cols} HAVING count(*) > 1)`,
+          rows.params,
+        );
+        const row = reader.getRowObjectsJson()[0];
+        return { dupGroups: Number(row?.dup_groups ?? 0), maxDup: Number(row?.max_dup ?? 0) };
+      });
+      if (dupStats && dupStats.dupGroups > 0) {
+        issues.push({
+          scope,
+          code: "PUBLICATION_INVALID",
+          message: `声明的唯一键（${key.join("、")}）在物理数据中存在 ${dupStats.dupGroups} 组重复行（单组最多 ${dupStats.maxDup} 行）`,
+          suggestion: "去重物理数据或补齐 catalog.yml 的 unique_keys 使其真正唯一",
+        });
+      }
+    }
+
+    if (grain) {
+      const sortedGrain = [...new Set(grain)].sort();
+      const dedupeKey = `implicit\0${sourceKey}\0${source.time_column}\0${source.time_grain}\0${sortedGrain.join("\0")}`;
+      if (checked.has(dedupeKey)) continue;
+      checked.add(dedupeKey);
+      const timeIdent = `s.${quoteIdent(source.time_column)}`;
+      const bucketExpr = truncatePeriodSql(source.time_grain, timeIdent);
+      const keyCols = [...grain, source.time_column];
+      const quotedKeyCols = keyCols.map((c) => `s.${quoteIdent(c)}`);
+      const anyNull = quotedKeyCols.map((c) => `${c} IS NULL`).join(" OR ");
+      const allPresent = quotedKeyCols.map((c) => `${c} IS NOT NULL`).join(" AND ");
+      const groupExprs = [...grain.map((c) => `s.${quoteIdent(c)}`), bucketExpr].join(", ");
+      const scope = `${scopePrefix}数据源 ${source.id} · 隐式粒度 (${grain.join(", ")}, ${source.time_column}@${source.time_grain})`;
+      const nullCount = await attempt(issues, scope, async () => {
+        const reader = await conn.runAndReadAll(
+          `SELECT count(*) AS n FROM ${from} WHERE ${anyNull}`,
+          rows.params,
+        );
+        return Number(reader.getRowObjectsJson()[0]?.n ?? 0);
+      });
+      if (nullCount && nullCount > 0) {
+        issues.push({
+          scope,
+          code: "PUBLICATION_INVALID",
+          message: `数据源隐式按期唯一键（${keyCols.join("、")}）在物理数据中存在 ${nullCount} 行空值（NULL）`,
+          suggestion: "清洗物理数据中时间列或粒度键列的空值，确保每行在所属时间桶内完整可归属",
+        });
+      }
+      const dupStats = await attempt(issues, scope, async () => {
+        const reader = await conn.runAndReadAll(
+          `SELECT count(*) AS dup_groups, max(n) AS max_dup FROM (SELECT count(*) AS n FROM ${from} WHERE ${allPresent} GROUP BY ${groupExprs} HAVING count(*) > 1)`,
+          rows.params,
+        );
+        const row = reader.getRowObjectsJson()[0];
+        return { dupGroups: Number(row?.dup_groups ?? 0), maxDup: Number(row?.max_dup ?? 0) };
+      });
+      if (dupStats && dupStats.dupGroups > 0) {
+        issues.push({
+          scope,
+          code: "PUBLICATION_INVALID",
+          message: `数据源按时间粒度（${source.time_grain}）截断后，隐式唯一键（${grain.join("、")}、${source.time_column}）存在 ${dupStats.dupGroups} 组重复行（单组最多 ${dupStats.maxDup} 行）`,
+          suggestion: `请确保同一 ${source.time_grain} 时间桶内每个（${grain.join("、")}）至多有一行，或修正 catalog.yml 的 role / time_grain`,
+        });
+      }
+    }
+  }
+}
+
 async function verifyOrgDirectory(
   conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
   orgDir: OrgDirectorySpec,
   manifest: PublicationManifest,
   issues: PackageIssue[],
-  knownSensitivities?: ReadonlySet<string>,
+  knownSources: ReadonlySet<string>,
 ): Promise<void> {
   const scope = orgDir.logical_table_ref
     ? `组织目录 ${orgDir.logical_table_ref}`
@@ -257,7 +361,7 @@ async function verifyOrgDirectory(
   }
 
   const read = await attempt(issues, scope, () =>
-    readAndValidateOrgDirectory(conn, orgDir.table_ref, { knownSensitivities }),
+    readAndValidateOrgDirectory(conn, orgDir.table_ref, { knownSources }),
   );
   if (!read) return;
   for (const issue of read.issues) {
@@ -272,10 +376,6 @@ async function verifyOrgDirectory(
 
 export interface VerifyPublicationOptions {
   strict?: boolean;
-  /** Optional standalone policy met with the catalog's inline policy to validate org_directory sensitivities. */
-  standalonePolicy?: GovernancePolicy;
-  /** Skips org_directory sensitivity domain validation only when a standalone policy failed to parse separately. */
-  skipOrgDirectorySensitivities?: boolean;
   /**
    * Permits omitting `org_directory` only when replaying a historical publication that lacks its
    * own catalog snapshot, did not register the file in `manifest.files`, and has no such file on
@@ -338,7 +438,7 @@ export async function verifyPublication(
   issues: PackageIssue[],
   options: VerifyPublicationOptions = {},
 ) {
-  const { strict = false, standalonePolicy, skipOrgDirectorySensitivities = false } = options;
+  const { strict = false } = options;
   const check = <T>(scope: string, fn: () => T | Promise<T>) =>
     strict ? fn() : attempt(issues, scope, fn);
   const scope = "发布清单 manifest.json";
@@ -377,17 +477,13 @@ export async function verifyPublication(
   const manifest = await check(scope, () => normalizeManifest(raw, catalog));
   if (!manifest) return undefined;
   await verifyWatermarks(instance, catalog, manifest, issues);
-  const effectivePolicy = standalonePolicy
-    ? policyMeet(extractPolicy(catalog), standalonePolicy)
-    : extractPolicy(catalog);
-  const knownSensitivities = skipOrgDirectorySensitivities
-    ? undefined
-    : new Set(policySensitivities(effectivePolicy));
+  const knownSources = new Set(Object.keys(catalog.sources));
   const conn = await instance.connect();
   try {
     await verifyOrderedDomains(conn, catalog, issues);
+    await verifyUniqueKeys(conn, catalog, issues);
     if (catalog.org_directory) {
-      await verifyOrgDirectory(conn, catalog.org_directory, manifest, issues, knownSensitivities);
+      await verifyOrgDirectory(conn, catalog.org_directory, manifest, issues, knownSources);
     }
   } finally {
     conn.closeSync();

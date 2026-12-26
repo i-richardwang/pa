@@ -3,12 +3,7 @@ import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";
-import {
-  certifiedUnitsQueryOptions,
-  termsQueryOptions,
-  useSetTermArchivedMutation,
-  workspaceQueryOptions,
-} from "#/queries";
+import { governanceQueryOptions, termsQueryOptions, useSetTermArchivedMutation } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { buildTermMemberOptions, filterBusinessTerms } from "#/shared/terms";
 import {
@@ -58,17 +53,17 @@ export function TermsAdminPanel(): ReactElement {
   });
 
   const termsQuery = useQuery(termsQueryOptions);
-  const workspaceQuery = useQuery(workspaceQueryOptions);
-  const unitsQuery = useQuery(certifiedUnitsQueryOptions);
+  const governanceQuery = useQuery(governanceQueryOptions);
   const archiveMutation = useSetTermArchivedMutation();
   const memberById = useMemo(
     () =>
       new Map(
-        buildTermMemberOptions(workspaceQuery.data?.sources ?? [], unitsQuery.data ?? []).map(
-          (option) => [option.id, option],
-        ),
+        buildTermMemberOptions(
+          governanceQuery.data?.catalog_sources ?? [],
+          governanceQuery.data?.catalog_metrics ?? [],
+        ).map((option) => [option.id, option]),
       ),
-    [workspaceQuery.data, unitsQuery.data],
+    [governanceQuery.data?.catalog_sources, governanceQuery.data?.catalog_metrics],
   );
 
   useSetTitlebarActions(
@@ -93,12 +88,17 @@ export function TermsAdminPanel(): ReactElement {
   function setArchived(term: BusinessTerm, archived: boolean): void {
     const verb = archived ? "归档" : "恢复";
     archiveMutation.mutate(
-      { id: term.id, archived },
+      { id: term.id, archived, revision: term.revision },
       {
-        onSuccess: () => {
+        onSuccess: (updated) => {
           toastWithUndo({
             title: `已${verb}术语「${term.name}」`,
-            undo: () => archiveMutation.mutateAsync({ id: term.id, archived: !archived }),
+            undo: () =>
+              archiveMutation.mutateAsync({
+                id: updated.id,
+                archived: !archived,
+                revision: updated.revision,
+              }),
           });
         },
         onError: (reason) => toastMutationFailure(`${verb}术语失败`, reason),

@@ -178,6 +178,13 @@ export function writeBriefBoard(
       const { kind: _, payload, ...named } = piece;
       const words = toldInWords({ ...payload, title: named.title ?? payload.title });
       if (words) {
+        if (isAttribution(payload)) {
+          await kernel.cards.openAttribution(principal, payload.run_id, undefined, budgeted, {
+            allowRedacted: false,
+          });
+        } else {
+          await kernel.cards.open(principal, payload.run_id, { envelope: budgeted });
+        }
         writes.push(() => textTile(words, payload.publication_version));
         continue;
       }

@@ -1,13 +1,12 @@
 import { periodText } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
-import type { GrantableSensitivity, WorkspaceSource } from "@pa/server/console-protocol";
+import type { AdminCatalogSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { CopyIcon } from "lucide-react";
-import type { ReactElement } from "react";
+import { type ReactElement, useMemo } from "react";
 import { useCopyToClipboard } from "#/lib/clipboard";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
-import { governanceQueryOptions, workspaceQueryOptions } from "#/queries";
-import { ROLE_LABELS } from "#/shared/labels";
+import { governanceQueryOptions } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Alert,
@@ -15,9 +14,9 @@ import {
   AlertTitle,
   Badge,
   EmptyPanel,
+  Explained,
   ListScrollBody,
   MenuItem,
-  Explained,
   RowMenu,
   Section,
   Table,
@@ -36,24 +35,29 @@ import {
   watermarkSpan,
 } from "./governance_format";
 
+type GovernanceSourceRow = {
+  source: AdminCatalogSource;
+  watermark: string | null;
+};
+
 /** What data the console currently answers from, how each source is protected, and past releases. */
 export function GovernancePanel(): ReactElement {
   const governance = useQuery(governanceQueryOptions);
-  const workspace = useQuery(workspaceQueryOptions);
-  const failed = [governance, workspace].filter((query) => query.error);
   const info = governance.data;
-  const sources = workspace.data?.sources;
 
-  if (failed[0] || !info || !sources) {
+  const rows = useMemo<GovernanceSourceRow[]>(() => {
+    if (!info) return [];
+    return (info.catalog_sources ?? []).map((source) => ({
+      source,
+      watermark: info.watermarks[source.id] ?? null,
+    }));
+  }, [info]);
+
+  if (governance.error || !info) {
     return (
       <ListScrollBody>
-        {failed[0] ? (
-          <LoadFailure
-            error={failed[0].error}
-            retry={() => {
-              for (const query of failed) void query.refetch();
-            }}
-          />
+        {governance.error ? (
+          <LoadFailure error={governance.error} retry={() => void governance.refetch()} />
         ) : (
           <LoadingMark className="py-16" />
         )}
@@ -64,14 +68,17 @@ export function GovernancePanel(): ReactElement {
   const reach = watermarkSpan(info.watermarks);
   const releases = groupReleases(info.history_vintages, info.publication_version);
   const disabled = info.health?.quarantined ?? 0;
+  const headline = reach
+    ? `${reach.uneven ? "各数据源截至" : "数据截至"} ${reach.text}`
+    : rows.length > 0
+      ? `当前发布包含 ${rows.length} 个数据源`
+      : "尚无可用数据";
 
   return (
     <ListScrollBody className="pt-3">
       <div className="flex flex-col gap-8 pb-8">
         <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-2">
-          <h2 className="font-medium text-primary text-xl">
-            {reach ? `${reach.uneven ? "各数据源截至" : "数据截至"} ${reach.text}` : "尚无可用数据"}
-          </h2>
+          <h2 className="font-medium text-primary text-xl">{headline}</h2>
           <p className="text-secondary text-xs tabular-nums">
             <TimeText value={info.published_at} /> 发布
             {info.health ? (
@@ -92,10 +99,10 @@ export function GovernancePanel(): ReactElement {
         ) : null}
 
         <Section title="数据源">
-          {sources.length === 0 ? (
+          {rows.length === 0 ? (
             <EmptyPanel text="当前发布没有数据源" />
           ) : (
-            <SourceTable domains={info.grantable_sensitivities} sources={sources} />
+            <SourceTable sources={rows} />
           )}
         </Section>
 
@@ -109,19 +116,7 @@ export function GovernancePanel(): ReactElement {
   );
 }
 
-function SourceTable({
-  sources,
-  domains,
-}: {
-  sources: readonly WorkspaceSource[];
-  domains: readonly GrantableSensitivity[];
-}): ReactElement {
-  const rolesByTitle = new Map(
-    domains.map((domain) => [
-      domain.title ?? domain.id,
-      domain.allowed_roles?.map((role) => ROLE_LABELS[role]).join("、"),
-    ]),
-  );
+function SourceTable({ sources }: { sources: readonly GovernanceSourceRow[] }): ReactElement {
   return (
     <Table>
       <TableHeader>
@@ -133,40 +128,34 @@ function SourceTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {sources.map((source) => (
-          <TableRow key={source.id}>
-            <TableCell className="whitespace-normal font-book text-primary">
-              {source.title}
-              <span className="block font-normal text-secondary text-xs md:hidden">
-                {[protectionRule(source), ...(source.sensitivity_titles ?? [])]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            </TableCell>
-            <TableCell className="text-secondary max-md:hidden">
-              {TIME_GRAIN_LABELS[source.time_grain]}
-            </TableCell>
-            <TableCell className="text-secondary tabular-nums">
-              {source.watermark ? periodText(source.watermark) : "尚无数据"}
-            </TableCell>
-            <TableCell className="whitespace-normal text-secondary max-md:hidden">
-              <ProtectionRule source={source} />
-              {protectionRule(source) && source.sensitivity_titles?.length ? " · " : null}
-              {source.sensitivity_titles
-                ?.map((title) => {
-                  const roles = rolesByTitle.get(title);
-                  return roles ? `${title}（仅限${roles}）` : title;
-                })
-                .join("、")}
-            </TableCell>
-          </TableRow>
-        ))}
+        {sources.map(({ source, watermark }) => {
+          const rule = protectionRule(source);
+          return (
+            <TableRow key={source.id}>
+              <TableCell className="whitespace-normal font-book text-primary">
+                {source.title}
+                {rule ? (
+                  <span className="block font-normal text-secondary text-xs md:hidden">{rule}</span>
+                ) : null}
+              </TableCell>
+              <TableCell className="text-secondary max-md:hidden">
+                {TIME_GRAIN_LABELS[source.time_grain]}
+              </TableCell>
+              <TableCell className="text-secondary tabular-nums">
+                {watermark ? periodText(watermark) : "—"}
+              </TableCell>
+              <TableCell className="whitespace-normal text-secondary max-md:hidden">
+                <ProtectionRule source={source} />
+              </TableCell>
+            </TableRow>
+          );
+        })}
       </TableBody>
     </Table>
   );
 }
 
-function ProtectionRule({ source }: { source: WorkspaceSource }): ReactElement | null {
+function ProtectionRule({ source }: { source: AdminCatalogSource }): ReactElement | null {
   const rule = protectionRule(source);
   if (!rule) return null;
   const slices = (source.safe_slice_dimensions ?? []).map(

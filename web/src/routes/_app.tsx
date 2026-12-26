@@ -16,10 +16,12 @@ import {
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
   orgDirectoryQueryOptions,
+  personalMetricsQueryOptions,
+  queryKeys,
+  queryRoots,
   sessionQueryOptions,
   studioContextQueryOptions,
   visibleTermsQueryOptions,
-  personalMetricsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
 import { AgentCopilotProvider, useAgentCopilot } from "#/shared/agent/copilot_context";
@@ -89,10 +91,15 @@ function AppLayout(): ReactElement | null {
   const session = sessionQuery.data ?? routeContext.session;
   const principal = session.principal;
 
-  // The route guard runs on navigation only, so a session that ended meanwhile runs it again.
+  // The route guard runs on navigation only, so a session that ended meanwhile purges caches and runs it again.
   useEffect(() => {
-    if (!principal) void router.invalidate();
-  }, [principal, router]);
+    if (!principal) {
+      queryClient.removeQueries({ queryKey: queryRoots.subjectData });
+      queryClient.removeQueries({ queryKey: queryRoots.admin });
+      queryClient.removeQueries({ queryKey: queryKeys.apiKeys });
+      void router.invalidate();
+    }
+  }, [principal, queryClient, router]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);

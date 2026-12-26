@@ -10,6 +10,7 @@ import {
   filteredHeadcount,
   HEADCOUNT_UNIT,
   heldTo,
+  PACK_IDS,
   PRINCIPALS,
   withKernel,
 } from "./kernel_fixture.ts";
@@ -135,7 +136,7 @@ test("where a metric came from and what it calls are two things", () =>
 
 test("a parent its reader may no longer read goes unnamed, and so does every difference from it", () =>
   withKernel(async ({ service }) => {
-    const cleared: Principal = { ...analystA, sensitiveScopes: ["restricted_perf"] };
+    const cleared: Principal = { ...analystA, packIds: [...analystA.packIds, PACK_IDS.perf] };
     const title = "高绩效在职人数";
     await certifyDefinition(
       service,

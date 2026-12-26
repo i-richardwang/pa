@@ -24,6 +24,7 @@ const { parse: parseYaml } = createRequire(
 const root = new URL("../", import.meta.url);
 const password = randomBytes(24).toString("hex");
 const adminEmail = "admin@example.test";
+const zeroPackAdminEmail = "zero-pack@example.test";
 const viewerEmail = "viewer@example.test";
 const savedTitle = "验收卡片 · 在职人数";
 const derivedCardTitle = "上海在职人数";
@@ -1719,15 +1720,22 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   assert.equal(await page.getByRole("link", { name: "验收冻结画布", exact: true }).count(), 0);
 }
 
-async function verifyAdminAndViewer(admin, viewer, boardPath) {
+async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await admin.goto("/units?tab=views");
   for (const name of ["官方视图", "官方指标", "我的指标", "已存视图", "业务术语", "数据源"]) {
     await admin.getByRole("tab", { name: new RegExp(name) }).click();
   }
   await admin.goto("/admin?tab=users");
+  const adminTabs = admin.getByRole("tablist", { name: "系统管理模块" });
+  for (const tabLabel of ["成员与权限", "数据权限包", "数据与发布", "业务术语", "使用记录"]) {
+    await adminTabs.getByRole("tab", { name: tabLabel, exact: true }).waitFor();
+  }
+  await admin.getByRole("columnheader", { name: "数据权限包", exact: true }).waitFor();
   await admin.getByText(adminEmail).waitFor();
 
   const adminRow = admin.getByRole("row").filter({ hasText: adminEmail });
+  await adminRow.getByText("管理员", { exact: true }).waitFor();
+  await adminRow.getByText(/基础人事与敬业度/).waitFor();
   await adminRow.getByRole("button", { name: /成员操作/ }).click();
   const selfBanItem = admin.getByRole("menuitem", { name: "不能停用自己的账号" });
   await selfBanItem.waitFor();
@@ -1738,23 +1746,48 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   );
   await admin.keyboard.press("Escape");
 
-  // Verify unified OrgTree renders in admin user form with tier labels, foolproof disabling and hint,
-  // and actually persists `represents_org` selection exclusively into `organizations` (not `department_ids`).
+  // 1. Access packs tab: verify preset packs, then create a column-restricted non-drilldown pack.
+  const restrictedPackName = "验收受限人事包";
+  await admin.goto("/admin?tab=packs");
+  for (const preset of ["基础人事与敬业度", "编制计划", "员工实名明细"]) {
+    await assetRow(admin, preset).waitFor();
+  }
+  await button(admin, "新建配置包").click();
+  const createPackSheet = admin.getByRole("dialog", { name: "新建数据权限包", exact: true });
+  await createPackSheet.waitFor();
+  await createPackSheet.getByLabel("名称", { exact: true }).fill(restrictedPackName);
+  await createPackSheet
+    .getByLabel("说明（可选）", { exact: true })
+    .fill("仅允许查看部门与全职当量，不含年龄、职级与实名下钻");
+  await createPackSheet.getByRole("checkbox", { name: /员工月末快照/ }).click();
+  await createPackSheet.getByRole("checkbox", { name: "部门", exact: true }).click();
+  await createPackSheet.getByRole("checkbox", { name: "全职当量", exact: true }).click();
+  await button(createPackSheet, "创建配置包").click();
+  await createPackSheet.waitFor({ state: "hidden" });
+
+  const restrictedPackRow = assetRow(admin, restrictedPackName);
+  await restrictedPackRow.waitFor();
+  await restrictedPackRow.getByText("1 张表 · 2 个字段").waitFor();
+  await restrictedPackRow.getByText("仅聚合").waitFor();
+  await restrictedPackRow.getByText("0 人").waitFor();
+
+  // 2. Verify two-role model (普通用户/管理员), org scope options, unified OrgTree persistence,
+  //    and access-pack assignment in the member editor.
+  await admin.goto("/admin?tab=users");
   const scopedViewerEmail = "scoped-org@example.test";
   await button(admin, "新建成员").click();
   const scopedDialog = admin.getByRole("dialog", { name: "新建成员" });
-  await scopedDialog.getByLabel("姓名").fill("受限验收成员");
-  await scopedDialog.getByLabel("邮箱").fill(scopedViewerEmail);
+  await scopedDialog.getByLabel("姓名", { exact: true }).fill("受限验收成员");
+  await scopedDialog.getByLabel("邮箱", { exact: true }).fill(scopedViewerEmail);
   await scopedDialog.getByLabel(/初始密码/).fill(password);
 
-  // Verify `allowDrilldown` is disabled for default `viewer` role.
-  const detailCheckbox = scopedDialog.getByRole("checkbox", { name: /实名明细/ });
-  await detailCheckbox.waitFor();
-  assert.equal(
-    await detailCheckbox.isDisabled(),
-    true,
-    "allowDrilldown must be disabled for viewer role",
-  );
+  await scopedDialog.getByRole("combobox", { name: "角色" }).click();
+  await admin.getByRole("option", { name: "普通用户", exact: true }).waitFor();
+  const roleOptions = await admin.getByRole("option").allInnerTexts();
+  assert.deepEqual(roleOptions, ["普通用户", "管理员"]);
+  await admin.getByRole("option", { name: "普通用户", exact: true }).click();
+  await scopedDialog.getByRole("radio", { name: "全部组织", exact: true }).waitFor();
+  await scopedDialog.getByRole("radio", { name: "指定组织与部门", exact: true }).waitFor();
 
   const orgTreeSection = scopedDialog.getByRole("region", { name: "组织架构" });
   await orgTreeSection.waitFor();
@@ -1766,12 +1799,15 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   assert.equal(await childCheck.isChecked(), true);
   assert.equal(await childCheck.isDisabled(), true);
 
+  await scopedDialog.getByRole("checkbox", { name: new RegExp(restrictedPackName) }).click();
   await button(scopedDialog, "创建成员").click();
   await scopedDialog.waitFor({ state: "hidden" });
   await admin.reload();
   const scopedRow = admin.getByRole("row").filter({ hasText: scopedViewerEmail });
   await scopedRow.waitFor();
+  await scopedRow.getByText("普通用户", { exact: true }).waitFor();
   await scopedRow.getByText("产品与技术事业部").waitFor();
+  await scopedRow.getByText(restrictedPackName).waitFor();
   await scopedRow.click();
   const editSheet = admin.getByRole("dialog", { name: "受限验收成员" });
   await editSheet.waitFor();
@@ -1787,13 +1823,151 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.keyboard.press("Escape");
   await editSheet.waitFor({ state: "hidden" });
 
-  // Create the full-org viewer account used by subsequent board & role checks.
+  // 3. Log in as the restricted user and verify org, table, column, and drilldown isolation end-to-end.
+  await login(scopedUser, "/units?tab=sources", scopedViewerEmail);
+  await scopedUser.getByText("员工月末快照").first().waitFor();
+  assert.equal(
+    await scopedUser.getByText("部门编制计划").count(),
+    0,
+    "Unauthorized headcount_plan table must vanish from /units?tab=sources",
+  );
+
+  await scopedUser.goto("/units?tab=certified");
+  await button(scopedUser, "在职人数").waitFor();
+  await button(scopedUser, "在职 FTE").waitFor();
+  assert.equal(
+    await scopedUser.getByRole("button", { name: "平均年龄", exact: true }).count(),
+    0,
+    "Metric avg_age depending on unauthorized column age must vanish",
+  );
+  assert.equal(
+    await scopedUser.getByRole("button", { name: "当月计划编制", exact: true }).count(),
+    0,
+    "Metric planned_headcount depending on unauthorized source must vanish",
+  );
+
+  // Verify account dialog shows role, org scope, assigned pack and disabled drilldown.
+  const checkScopedAccount = async (expectedDrilldown) => {
+    await scopedUser.getByRole("button", { name: /受限验收成员/ }).click();
+    await scopedUser.getByRole("menuitem", { name: "账户", exact: true }).click();
+    const accountDialog = scopedUser.getByRole("dialog", { name: "账户", exact: true });
+    await accountDialog.waitFor();
+    await accountDialog.getByText("普通用户", { exact: true }).waitFor();
+    await accountDialog.getByText("产品与技术事业部", { exact: true }).waitFor();
+    await accountDialog.getByText(restrictedPackName, { exact: true }).waitFor();
+    await accountDialog.getByText(expectedDrilldown, { exact: true }).waitFor();
+    await scopedUser.keyboard.press("Escape");
+    await accountDialog.waitFor({ state: "hidden" });
+  };
+  await checkScopedAccount("未开通");
+
+  const ensureTable = async (card) => {
+    const toggle = button(card, "表格");
+    if ((await toggle.count()) > 0) await toggle.click();
+    await card.locator('[data-stage="table"] tbody tr').first().waitFor();
+  };
+
+  // Run active_headcount: must show ONLY the authorized org and ZERO drilldown buttons.
+  await scopedUser.goto("/studio?unit=active_headcount");
+  const scopedStage = scopedUser.getByRole("region", { name: "探索结果" });
+  const scopedCard = readyCard(scopedStage);
+  await scopedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await ensureTable(scopedCard);
+  const visibleOrgs = await scopedCard
+    .locator('[data-stage="table"] tbody tr td:first-child')
+    .allTextContents();
+  assert.deepEqual(
+    visibleOrgs,
+    ["产品与技术事业部"],
+    "Restricted user must only see their authorized organization",
+  );
+  assert.equal(
+    await scopedCard.locator('button[title="查看构成记录"]').count(),
+    0,
+    "Without source drilldown grant, cells must not expose drilldown entry",
+  );
+
+  // Switch grouping to 部门 (an explicitly granted column) to obtain a persisted pure-aggregate run URL.
+  await button(await openControl(scopedUser, scopedStage, /^分组/, "选择分组维度"), "部门").click();
+  await scopedUser.waitForURL((url) => url.searchParams.has("run"));
+  const deptCard = readyCard(scopedStage);
+  await deptCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await ensureTable(deptCard);
+  assert.equal(await deptCard.locator('button[title="查看构成记录"]').count(), 0);
+  const pureAggregateRunUrl = scopedUser.url();
+
+  // 4. Enable controlled drilldown + employee_name on the pack -> user can now drill down with PII column.
+  await admin.goto("/admin?tab=packs");
+  await restrictedPackRow.getByText("1 人").waitFor();
+  await restrictedPackRow.click();
+  const editPackSheet = admin.getByRole("dialog", { name: `编辑「${restrictedPackName}」` });
+  await editPackSheet.waitFor();
+  await editPackSheet.getByRole("checkbox", { name: "允许受控实名明细下钻", exact: true }).click();
+  await editPackSheet.getByRole("checkbox", { name: "员工姓名", exact: true }).click();
+  await button(editPackSheet, "保存配置包").click();
+  await editPackSheet.waitFor({ state: "hidden" });
+  await restrictedPackRow.getByText("可下钻 1 张表").waitFor();
+
+  await scopedUser.reload();
+  assert.equal(scopedUser.url(), pureAggregateRunUrl);
+  const drillReadyCard = readyCard(scopedStage);
+  await drillReadyCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await ensureTable(drillReadyCard);
+  const drillBtn = drillReadyCard.locator('button[title="查看构成记录"]').first();
+  await drillBtn.waitFor();
+  await drillBtn.click();
+  const drillSheet = scopedUser.getByRole("dialog", { name: "构成记录" });
+  await drillSheet.locator("tbody tr").first().waitFor();
+  await drillSheet.locator("thead").getByText("员工姓名").waitFor();
+  await scopedUser.keyboard.press("Escape");
+  await drillSheet.waitFor({ state: "hidden" });
+  await checkScopedAccount("可下钻 1 张表");
+
+  // 5. Revoke drilldown on the pack -> pure-aggregate run MUST STILL OPEN, just without drilldown buttons!
+  await admin.goto("/admin?tab=packs");
+  await restrictedPackRow.click();
+  await editPackSheet.waitFor();
+  await editPackSheet.getByRole("checkbox", { name: "允许受控实名明细下钻", exact: true }).click();
+  await button(editPackSheet, "保存配置包").click();
+  await editPackSheet.waitFor({ state: "hidden" });
+  await restrictedPackRow.getByText("仅聚合").waitFor();
+
+  await scopedUser.reload();
+  assert.equal(scopedUser.url(), pureAggregateRunUrl);
+  const reopenedCard = readyCard(scopedStage);
+  await reopenedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await ensureTable(reopenedCard);
+  assert.equal(
+    await reopenedCard.locator('button[title="查看构成记录"]').count(),
+    0,
+    "After revoking drilldown, existing pure-aggregate card stays readable without drilldown entry",
+  );
+  await checkScopedAccount("未开通");
+
+  // 6. Delete the temporary test pack cleanly (confirming member-binding warning).
+  await admin.goto("/admin?tab=packs");
+  await restrictedPackRow.hover();
+  await restrictedPackRow
+    .getByRole("button", { name: `配置包操作：${restrictedPackName}` })
+    .click();
+  await admin.getByRole("menuitem", { name: "删除", exact: true }).click();
+  const deletePackAlert = admin.getByRole("alertdialog", {
+    name: `删除「${restrictedPackName}」？`,
+  });
+  await deletePackAlert.getByText(/当前有 1 名成员绑定了该数据权限包/).waitFor();
+  await button(deletePackAlert, "删除配置包").click();
+  await deletePackAlert.waitFor({ state: "hidden" });
+  await restrictedPackRow.waitFor({ state: "detached" });
+
+  // 7. Create the full-org member with the preset core_hr pack for board & role-boundary checks.
+  await admin.goto("/admin?tab=users");
   await button(admin, "新建成员").click();
   const dialog = admin.getByRole("dialog", { name: "新建成员" });
-  await dialog.getByLabel("姓名").fill("验收成员");
-  await dialog.getByLabel("邮箱").fill(viewerEmail);
+  await dialog.getByLabel("姓名", { exact: true }).fill("验收成员");
+  await dialog.getByLabel("邮箱", { exact: true }).fill(viewerEmail);
   await dialog.getByLabel(/初始密码/).fill(password);
   await dialog.getByRole("radio", { name: "全部组织" }).click();
+  await dialog.getByRole("checkbox", { name: /基础人事与敬业度/ }).click();
   await button(dialog, "创建成员").click();
   await dialog.waitFor({ state: "hidden" });
   await admin.getByText(viewerEmail).waitFor();
@@ -1814,7 +1988,26 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.goto("/admin?tab=terms");
   await admin.getByText("月末在职人数").first().waitFor();
 
+  // 8. Audit tab: verify access-pack lifecycle actions and accessed-sources detail on drilldown audit.
   await admin.goto("/admin?tab=audit");
+  for (const packAction of ["删除数据权限包", "更新数据权限包", "新建数据权限包"]) {
+    await admin.getByRole("row").filter({ hasText: packAction }).first().waitFor();
+  }
+  await admin.getByRole("combobox", { name: "成员" }).click();
+  await admin.getByRole("option", { name: "受限验收成员", exact: true }).click();
+  await admin.getByRole("combobox", { name: "动作" }).click();
+  await admin.getByRole("option", { name: "查看实名明细", exact: true }).click();
+  const drillAuditRow = admin.getByRole("row").filter({ hasText: "查看实名明细" }).first();
+  await drillAuditRow.waitFor();
+  await drillAuditRow.click();
+  const auditDetailSheet = admin.getByRole("dialog", { name: "查看实名明细", exact: true });
+  await auditDetailSheet.waitFor();
+  await auditDetailSheet.getByText("访问数据源", { exact: true }).waitFor();
+  await auditDetailSheet.getByText("员工月末快照", { exact: true }).waitFor();
+  await admin.keyboard.press("Escape");
+  await auditDetailSheet.waitFor({ state: "hidden" });
+  await admin.getByRole("button", { name: "清除筛选" }).click();
+
   await button(admin, "概览").click();
   const actions = admin.getByRole("region", { name: "动作分布" });
   await actions.getByRole("row").nth(1).waitFor();
@@ -1845,6 +2038,259 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
 
   await viewer.goto(boardPath);
   await viewer.waitForURL(/\/login\?redirect=/);
+}
+
+async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors) {
+  // 1. SPA in-app cache invalidation without full page reload:
+  //    render cached board tile -> navigate via sidebar to packs -> revoke headcount_plan ->
+  //    navigate back via sidebar -> verify immediate authorization failure -> restore -> recover.
+  await admin.goto(`/boards/${report.id}`);
+  const gapTile = admin.getByRole("region", { name: "编制缺口（定稿）" });
+  const healthTile = admin.getByRole("region", { name: "组织健康快照（定稿）" });
+  await readyCard(gapTile).waitFor();
+  await readyCard(healthTile).waitFor();
+  await gapTile.getByText("637").first().waitFor();
+
+  const spaSentinel = "spa-cache-invalidation-sentinel";
+  await admin.evaluate((value) => {
+    window.__spaSentinel = value;
+  }, spaSentinel);
+  const assertNoReload = async (step) => {
+    assert.equal(
+      await admin.evaluate(() => window.__spaSentinel),
+      spaSentinel,
+      `${step}: must remain in-app SPA navigation without full page reload`,
+    );
+  };
+
+  await admin.locator('a[href="/admin"]').first().click();
+  const adminTabs = admin.getByRole("tablist", { name: "系统管理模块" });
+  await adminTabs.waitFor();
+  await adminTabs.getByRole("tab", { name: "数据权限包", exact: true }).click();
+  await assertNoReload("navigating to /admin?tab=packs");
+
+  const planPackRow = assetRow(admin, "编制计划");
+  await planPackRow.waitFor();
+  await planPackRow.click();
+  const editPlanSheet = admin.getByRole("dialog", { name: "编辑「编制计划」" });
+  await editPlanSheet.waitFor();
+  await editPlanSheet.getByRole("checkbox", { name: /部门编制计划/ }).click();
+  await button(editPlanSheet, "保存配置包").click();
+  await editPlanSheet.waitFor({ state: "hidden" });
+  await planPackRow.getByText("未配置数据表").waitFor();
+
+  await admin.locator('a[href="/boards"]').first().click();
+  const reportLink = admin.locator("main").getByRole("link", { name: report.title }).first();
+  await reportLink.waitFor();
+  await reportLink.click();
+  const unavailableTile = admin.getByRole("region", { name: "不可用的视图" });
+  await unavailableTile.getByText("这个视图已归档，或你没有查看权限").waitFor();
+  await readyCard(healthTile).waitFor();
+  await assertNoReload("returning to board after revoking pack source");
+  assert.equal(
+    await gapTile.count(),
+    0,
+    "Revoked board tile must not render stale cached card after SPA navigation",
+  );
+  assert.equal(
+    await admin.getByText("637").count(),
+    0,
+    "Revoked board tile must not render stale cached values after SPA navigation",
+  );
+
+  await admin.locator('a[href="/admin"]').first().click();
+  await adminTabs.waitFor();
+  await adminTabs.getByRole("tab", { name: "数据权限包", exact: true }).click();
+  await planPackRow.waitFor();
+  await planPackRow.click();
+  await editPlanSheet.waitFor();
+  await editPlanSheet.getByRole("checkbox", { name: /部门编制计划/ }).click();
+  await button(editPlanSheet, "全选当前列").click();
+  await button(editPlanSheet, "保存配置包").click();
+  await editPlanSheet.waitFor({ state: "hidden" });
+  await planPackRow.getByText("1 张表 · 3 个字段").waitFor();
+
+  await admin.locator('a[href="/boards"]').first().click();
+  await reportLink.waitFor();
+  await reportLink.click();
+  await readyCard(gapTile).waitFor();
+  await gapTile.getByText("637").first().waitFor();
+  await assertNoReload("returning to board after restoring pack source");
+
+  // 2. Zero-pack admin control plane: terms (with official metric linking), governance (— watermarks),
+  //    and audit (server-resolved object & source titles) must work with zero access packs.
+  await login(zeroPackAdmin, "/admin?tab=terms", zeroPackAdminEmail);
+  await zeroPackAdmin.getByText("月末在职人数").first().waitFor();
+
+  const zeroTermName = "零包验收术语";
+  await button(zeroPackAdmin, "新建术语").click();
+  const createTermDialog = zeroPackAdmin.getByRole("dialog", { name: "新建术语", exact: true });
+  await createTermDialog.waitFor();
+  const headcountOption = createTermDialog.getByRole("checkbox", {
+    name: "在职人数 官方指标",
+    exact: true,
+  });
+  await headcountOption.waitFor();
+  assert.equal(
+    await createTermDialog.getByRole("checkbox", { name: /员工姓名/ }).count(),
+    0,
+    "PII columns must never appear in term member selector",
+  );
+  await createTermDialog.getByLabel("术语", { exact: true }).fill(zeroTermName);
+  await createTermDialog
+    .getByLabel("定义", { exact: true })
+    .fill("验证零权限包管理员可维护业务术语并关联官方指标");
+  await headcountOption.click();
+  await button(createTermDialog, "创建术语").click();
+  await createTermDialog.waitFor({ state: "hidden" });
+
+  const zeroTermRow = assetRow(zeroPackAdmin, zeroTermName);
+  await zeroTermRow.waitFor();
+  await zeroTermRow.getByText("在职人数", { exact: true }).waitFor();
+
+  await zeroTermRow.click();
+  const editTermDialog = zeroPackAdmin.getByRole("dialog", {
+    name: `编辑「${zeroTermName}」`,
+    exact: true,
+  });
+  await editTermDialog.waitFor();
+  await editTermDialog.getByLabel("定义", { exact: true }).fill("零包管理员已更新该术语定义");
+  await button(editTermDialog, "保存").click();
+  await editTermDialog.waitFor({ state: "hidden" });
+  await zeroTermRow.getByText("零包管理员已更新该术语定义").waitFor();
+
+  await rowAction(zeroPackAdmin, zeroTermRow, "归档");
+  await zeroTermRow.waitFor({ state: "detached" });
+
+  const zeroAdminTabs = zeroPackAdmin.getByRole("tablist", { name: "系统管理模块" });
+  await zeroAdminTabs.getByRole("tab", { name: "数据与发布", exact: true }).click();
+  await zeroPackAdmin.getByRole("heading", { name: /^当前发布包含 7 个数据源$/ }).waitFor();
+  const govSources = zeroPackAdmin.getByRole("region", { name: "数据源" });
+  const snapshotGovRow = govSources.getByRole("row", { name: /员工月末快照/ });
+  await snapshotGovRow.waitFor();
+  await snapshotGovRow.getByText("按月", { exact: true }).waitFor();
+  const q12GovRow = govSources.getByRole("row", { name: /Q12 员工敬业度调研/ });
+  await q12GovRow.waitFor();
+  await q12GovRow.getByText("按波次", { exact: true }).waitFor();
+  await q12GovRow.getByRole("button", { name: "强匿名，少于 5 人隐藏", exact: true }).waitFor();
+  const govRows = govSources.locator("tbody tr");
+  assert.equal(await govRows.count(), 7);
+  const zeroWatermarks = await govRows.locator("td:nth-child(3)").allInnerTexts();
+  assert.deepEqual(
+    zeroWatermarks.map((text) => text.trim()),
+    Array(7).fill("—"),
+    "Zero-pack admin must see '—' for every source watermark on /admin?tab=governance",
+  );
+
+  await zeroAdminTabs.getByRole("tab", { name: "使用记录", exact: true }).click();
+  await zeroPackAdmin.getByRole("combobox", { name: "成员" }).click();
+  await zeroPackAdmin.getByRole("option", { name: "受限验收成员", exact: true }).click();
+  await zeroPackAdmin.getByRole("combobox", { name: "动作" }).click();
+  await zeroPackAdmin.getByRole("option", { name: "查看实名明细", exact: true }).click();
+  const zeroAuditRow = zeroPackAdmin.getByRole("row").filter({ hasText: "查看实名明细" }).first();
+  await zeroAuditRow.waitFor();
+  await zeroAuditRow.locator("td:nth-child(4)").getByText("在职人数", { exact: true }).waitFor();
+  await zeroAuditRow.click();
+  const zeroAuditSheet = zeroPackAdmin.getByRole("dialog", { name: "查看实名明细", exact: true });
+  await zeroAuditSheet.waitFor();
+  await zeroAuditSheet.getByText("在职人数", { exact: true }).waitFor();
+  await zeroAuditSheet.getByText("访问数据源", { exact: true }).waitFor();
+  await zeroAuditSheet.getByText("员工月末快照", { exact: true }).waitFor();
+  await zeroPackAdmin.keyboard.press("Escape");
+  await zeroAuditSheet.waitFor({ state: "hidden" });
+
+  // 3. Pack editor unchanged-sources preservation & concurrent optimistic-lock 409 rejection.
+  const lockPackName = "验收并发锁包";
+  await admin.goto("/admin?tab=packs");
+  await button(admin, "新建配置包").click();
+  const createLockSheet = admin.getByRole("dialog", { name: "新建数据权限包", exact: true });
+  await createLockSheet.waitFor();
+  await createLockSheet.getByLabel("名称", { exact: true }).fill(lockPackName);
+  await createLockSheet.getByLabel("说明（可选）", { exact: true }).fill("初始说明");
+  await createLockSheet.getByRole("checkbox", { name: /员工月末快照/ }).click();
+  await createLockSheet.getByRole("checkbox", { name: "部门", exact: true }).click();
+  await createLockSheet.getByRole("checkbox", { name: "全职当量", exact: true }).click();
+  await button(createLockSheet, "创建配置包").click();
+  await createLockSheet.waitFor({ state: "hidden" });
+
+  const adminLockRow = assetRow(admin, lockPackName);
+  await adminLockRow.waitFor();
+  await adminLockRow.getByText("1 张表 · 2 个字段").waitFor();
+
+  // Edit ONLY description; configured source/column rules must remain completely intact.
+  await adminLockRow.click();
+  const adminLockSheet = admin.getByRole("dialog", { name: `编辑「${lockPackName}」` });
+  await adminLockSheet.waitFor();
+  await adminLockSheet.getByLabel("说明（可选）", { exact: true }).fill("仅修改说明保留源规则");
+  await button(adminLockSheet, "保存配置包").click();
+  await adminLockSheet.waitFor({ state: "hidden" });
+  await adminLockRow.getByText("仅修改说明保留源规则").waitFor();
+  await adminLockRow.getByText("1 张表 · 2 个字段").waitFor();
+
+  await adminLockRow.click();
+  await adminLockSheet.waitFor();
+  assert.equal(
+    await adminLockSheet.getByRole("checkbox", { name: /员工月末快照/ }).isChecked(),
+    true,
+  );
+  assert.equal(
+    await adminLockSheet.getByRole("checkbox", { name: "部门", exact: true }).isChecked(),
+    true,
+  );
+  assert.equal(
+    await adminLockSheet.getByRole("checkbox", { name: "全职当量", exact: true }).isChecked(),
+    true,
+  );
+  await button(adminLockSheet, "取消").click();
+  await adminLockSheet.waitFor({ state: "hidden" });
+
+  // Concurrent stale-revision update across two admin contexts -> 409 preserves first edit.
+  await zeroPackAdmin.goto("/admin?tab=packs");
+  const zeroLockRow = assetRow(zeroPackAdmin, lockPackName);
+  await zeroLockRow.waitFor();
+  await zeroLockRow.getByText("仅修改说明保留源规则").waitFor();
+
+  await adminLockRow.click();
+  await adminLockSheet.waitFor();
+  await zeroLockRow.click();
+  const zeroLockSheet = zeroPackAdmin.getByRole("dialog", { name: `编辑「${lockPackName}」` });
+  await zeroLockSheet.waitFor();
+
+  await adminLockSheet.getByLabel("说明（可选）", { exact: true }).fill("管理员一提交的说明");
+  await button(adminLockSheet, "保存配置包").click();
+  await adminLockSheet.waitFor({ state: "hidden" });
+  await adminLockRow.getByText("管理员一提交的说明").waitFor();
+
+  await zeroLockSheet.getByLabel("说明（可选）", { exact: true }).fill("管理员二并发过期的说明");
+  const conflictBefore = errors.length;
+  await Promise.all([
+    zeroPackAdmin.waitForEvent("console", (message) => message.type() === "error"),
+    button(zeroLockSheet, "保存配置包").click(),
+  ]);
+  await zeroLockSheet.getByText("数据权限包已被其他人修改，请刷新后重试").waitFor();
+  const conflictErrors = errors.splice(conflictBefore);
+  assert.ok(
+    conflictErrors.length > 0 && conflictErrors.every((entry) => /\b409\b/.test(entry)),
+    `Expected only 409 conflict errors on stale-revision save, got: ${conflictErrors}`,
+  );
+  await button(zeroLockSheet, "取消").click();
+  await zeroLockSheet.waitFor({ state: "hidden" });
+  await zeroLockRow.getByText("管理员一提交的说明").waitFor();
+  await zeroLockRow.getByText("1 张表 · 2 个字段").waitFor();
+  assert.equal(
+    await zeroPackAdmin.getByText("管理员二并发过期的说明").count(),
+    0,
+    "Stale 409 update must not overwrite the first committed edit",
+  );
+
+  // Clean up temporary concurrency test pack.
+  await adminLockRow.hover();
+  await adminLockRow.getByRole("button", { name: `配置包操作：${lockPackName}` }).click();
+  await admin.getByRole("menuitem", { name: "删除", exact: true }).click();
+  const deleteLockAlert = admin.getByRole("alertdialog", { name: `删除「${lockPackName}」？` });
+  await button(deleteLockAlert, "删除配置包").click();
+  await deleteLockAlert.waitFor({ state: "hidden" });
+  await adminLockRow.waitFor({ state: "detached" });
 }
 
 async function mcpClient(baseURL, apiKey) {
@@ -2665,7 +3111,9 @@ async function main() {
         env,
         encoding: "utf8",
       });
-    cli("create_user", adminEmail, "验收管理员", "admin");
+    cli("seed_demo", "--packs-only");
+    cli("create_user", adminEmail, "验收管理员", "admin", "--all-packs");
+    cli("create_user", zeroPackAdminEmail, "零包管理员", "admin");
     const [dashboardId, reportId] = cli("seed_demo", adminEmail).trim().split("\n").slice(-2);
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
@@ -2723,7 +3171,9 @@ async function main() {
     }
 
     const admin = await newPage();
+    const zeroPackAdmin = await newPage();
     const viewer = await newPage();
+    const scopedUser = await newPage();
 
     await login(admin, "/units", adminEmail);
     await verifyUnitsStudioAndDrilldown(admin);
@@ -2766,8 +3216,15 @@ async function main() {
     console.log("✓ 看板 · 12 列拖放与撤销、趋势平移、同比、演示、Markdown、定稿副本与版本隔离");
 
     const boardPath = `/boards/${dashboard.id}`;
-    await verifyAdminAndViewer(admin, viewer, boardPath);
-    console.log("✓ 系统管理 · 角色权限、数据与发布、业务术语、使用记录导出和访问控制");
+    await verifyAdminAndViewer(admin, viewer, scopedUser, boardPath);
+    console.log(
+      "✓ 系统管理 · 数据权限包、列/表/组织隔离、实名下钻开关、数据与发布、业务术语、使用记录与访问控制",
+    );
+
+    await verifyPermissionConvergence(admin, zeroPackAdmin, report, errors);
+    console.log(
+      "✓ 权限收敛 · SPA 无刷新缓存失效与恢复、零权限包管理员控制面、保留源规则与 409 并发锁",
+    );
 
     // One key carries the whole flow, as a real client's does, so a limit too tight for it fails here.
     const mcpCall = await mcpClient(baseURL, apiKey);

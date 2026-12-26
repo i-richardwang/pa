@@ -1003,19 +1003,21 @@ test("batch upgrade copies others' shared views, isolates a failing tile and cou
     });
 
     await publish(VINTAGE_2);
-    const run = service.queries.runArtifactCard.bind(service.queries);
-    service.queries.runArtifactCard = async (principal, input, ...rest) => {
-      const result = await run(principal, input, ...rest);
+    const replay = service.queries.replayArtifact.bind(service.queries);
+    service.queries.replayArtifact = async (principal, input, options, envelope) => {
+      const replayed = await replay(principal, input, options, envelope);
       const { artifact_id, vintage_override } = input as Record<string, unknown>;
       return artifact_id === broken && vintage_override
         ? {
-            ok: false,
-            resolved_pins: result.resolved_pins,
-            diagnostics: [
-              { code: "REFERENCE_UNKNOWN", node_id: "", message: "来源已下线", suggestion: "" },
-            ],
+            value: {
+              ok: false,
+              resolved_pins: replayed.value.resolved_pins,
+              diagnostics: [
+                { code: "REFERENCE_UNKNOWN", node_id: "", message: "来源已下线", suggestion: "" },
+              ],
+            },
           }
-        : result;
+        : replayed;
     };
     const result = await boards.batchUpgradeDrift(analystA, board.id);
     assert.deepEqual(result.summary, { drifted: 3, upgraded: 2, copied: 1, skipped: 1 });
@@ -1041,7 +1043,7 @@ test("batch upgrade copies others' shared views, isolates a failing tile and cou
     assert.equal(copy.has_drift, false);
     assert.equal(after.get(tileOf(broken))!.has_drift, true);
 
-    service.queries.runArtifactCard = run;
+    service.queries.replayArtifact = replay;
     assert.deepEqual((await boards.batchUpgradeDrift(analystA, board.id)).summary, {
       drifted: 1,
       upgraded: 1,

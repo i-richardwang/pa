@@ -24,7 +24,7 @@ import {
   sessionOf,
 } from "./agent_fixture.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { defineAndQuery, filteredHeadcount, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { defineAndQuery, PACK_IDS, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
@@ -299,20 +299,35 @@ test("a file announces its headers as it writes them, and any title can name it"
     assert.equal(new Set(announced).size, 3);
   }));
 
-test("the audit of an export names what the reference side is sensitive to", () =>
+test("the audit of an export names every source accessed by the card and its reference side", () =>
   withKernel(async ({ db, service, dir }) => {
     const { create, download } = harness(openConfig(dir), db, service);
-    const rated = await defineAndQuery(
+    const leavers = await defineAndQuery(
       service,
       localAdmin,
-      filteredHeadcount("rated", "perf_rating = 'B'", "绩效 B 人数"),
+      {
+        based_on: { unit_id: "headcount_by_org" },
+        title: "各组织离职人数",
+        steps: [
+          { id: "base", op: "scan", source: "leavers", time: "all_history" },
+          {
+            id: "by_org",
+            op: "aggregate",
+            from: "base",
+            by: ["org_name"],
+            measures: {
+              headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+            },
+          },
+        ],
+      },
       "2026-10",
     );
-    assert.ok(rated.ok, JSON.stringify(rated));
+    assert.ok(leavers.ok, JSON.stringify(leavers));
     const compared = await shownTo(service, localAdmin, {
       metrics: ["headcount_by_org"],
       clock: "2026-10",
-      compare_to: rated.payload.run_id,
+      compare_to: leavers.payload.run_id,
     });
     assert.equal(compared.comparison?.comparable, true);
     const plain = await shownTo(service, localAdmin, {
@@ -323,17 +338,17 @@ test("the audit of an export names what the reference side is sensitive to", () 
       const { download_url } = await create(localAdmin, run_id);
       assert.equal((await download(download_url)).status, 200);
     }
-    const tags = db
+    const sources = db
       .prepare(
-        "SELECT action, sensitivity_tags_json AS tags FROM kernel_audit_log WHERE action IN ('tool.create_export', 'export_csv') ORDER BY id",
+        "SELECT action, accessed_sources_json AS sources FROM kernel_audit_log WHERE action IN ('tool.create_export', 'export_csv') ORDER BY id",
       )
       .all()
       .map((row) => Object.values(row as Record<string, string>));
-    assert.deepEqual(tags, [
-      ["tool.create_export", '["restricted_perf"]'],
-      ["export_csv", '["restricted_perf"]'],
-      ["tool.create_export", "[]"],
-      ["export_csv", "[]"],
+    assert.deepEqual(sources, [
+      ["tool.create_export", '["leavers","staff"]'],
+      ["export_csv", '["leavers","staff"]'],
+      ["tool.create_export", '["staff"]'],
+      ["export_csv", '["staff"]'],
     ]);
   }));
 
@@ -448,12 +463,12 @@ test("a ticket answers to its account as it is at the download", () =>
     try {
       const { services, exports, create, download, gone } = harness(config, db, service, accounts);
       const everything = {
-        role: "analyst",
+        role: "user" as const,
         orgScope: { kind: "all" as const },
-        sensitiveScopes: [],
+        packIds: [PACK_IDS.standard],
       };
       const password = randomBytes(18).toString("base64url");
-      const { id } = await services.users.create(localAdmin, {
+      const { id, revision } = await services.users.create(localAdmin, {
         name: "Member",
         email: "member@example.com",
         password,
@@ -462,8 +477,6 @@ test("a ticket answers to its account as it is at the download", () =>
       const member: Principal = {
         ...admin,
         ...everything,
-        role: "analyst",
-        allowDrilldown: false,
         userId: id,
       };
       const { run_id } = await shownTo(service, member, {
@@ -474,14 +487,18 @@ test("a ticket answers to its account as it is at the download", () =>
       assert.equal((await download(await link())).status, 200);
 
       const narrowed = await link();
-      await services.users.updateAuthorization(localAdmin, id, {
+      const updated = await services.users.updateAuthorization(localAdmin, id, {
         ...everything,
         orgScope: { kind: "scoped", organizations: ["Org A"] },
+        revision,
       });
       await gone(narrowed);
       const { action, outcome, user_id } = audits(db).at(-1)!;
       assert.deepEqual([action, outcome, user_id], ["export_csv", "error", id]);
-      await services.users.updateAuthorization(localAdmin, id, everything);
+      await services.users.updateAuthorization(localAdmin, id, {
+        ...everything,
+        revision: updated.revision,
+      });
 
       // Suspended outside the console, so the ticket itself is still there to be refused.
       const { internalAdapter } = await accounts.auth.$context;

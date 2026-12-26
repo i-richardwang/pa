@@ -26,7 +26,7 @@ import type { AgentEvent } from "../src/protocol/index.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { agentFor, call as callTool, say, scripted, untilAborted } from "./agent_fixture.ts";
-import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
+import { PACK_IDS, VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
 const MODEL_TOOLS = [
@@ -592,6 +592,7 @@ test("suspending an account ends the turn it left running", () => {
       password,
       role: "admin",
       orgScope: { kind: "all" },
+      packIds: [PACK_IDS.full],
     });
     assert.equal((await post(base, "/api/agent/turns", { message: "你好" })).status, 401);
     const login = await post(base, "/api/auth/sign-in/email", { email, password });
@@ -626,6 +627,7 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       password,
       role: "admin",
       orgScope: { kind: "all" },
+      packIds: [PACK_IDS.full],
     });
     const login = await post(base, "/api/auth/sign-in/email", { email, password });
     assert.equal(login.status, 200, await login.text());
@@ -689,9 +691,9 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       name: "Second caller",
       email: "second@example.com",
       password,
-      role: "viewer",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["Org B"] },
-      sensitiveScopes: [],
+      packIds: [PACK_IDS.standard],
     });
     const secondLogin = await post(base, "/api/auth/sign-in/email", {
       email: second.email,
@@ -729,11 +731,12 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
 
     // Authorization changes apply to live sessions and bearer credentials on their next request.
     await services.users.updateAuthorization(localAdmin, user.id, {
-      role: "viewer",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
-      sensitiveScopes: [],
+      packIds: [PACK_IDS.standard],
+      revision: user.revision,
     });
-    assert.equal((await current()).role, "viewer");
+    assert.equal((await current()).role, "user");
     assert.equal((await fetch(outstanding)).status, 404);
     await assert.rejects(services.users.list(await current()), /当前账号无权执行此操作/);
     for (const credential of [key.key, token]) {
@@ -924,28 +927,25 @@ test("a key past its limit is refused until it has been idle for its window", ()
     assert.deepEqual(await calls(key, 4), [200, 200, 200, 429]);
   }));
 
-test("unprovisioned accounts default to an empty scope; bootstrap admins hold live sensitivities", () =>
+test("unprovisioned accounts default to an empty scope; bootstrap admins hold no implicit data packs", () =>
   withKernel(async ({ db, service }) => {
     const governance = service.catalog.governance();
     const u = { id: "example", email: "u@example.com", name: "U" };
     assert.deepEqual(resolvePrincipalFromUser(db, u, governance), {
       userId: "example",
-      allowDrilldown: false,
-      implicit_all_sensitivities: false,
       email: "u@example.com",
       name: "U",
-      role: "viewer",
+      role: "user",
       orgScope: { kind: "scoped" },
-      sensitiveScopes: [],
+      packIds: [],
+      packs: [],
+      drilldownSources: [],
     });
     const admin = resolvePrincipalFromUser(db, { ...u, role: "admin" }, governance);
     assert.equal(admin.role, "admin");
     assert.deepEqual(admin.orgScope, { kind: "all" });
-    assert.deepEqual(
-      admin.sensitiveScopes,
-      governance.sensitiveDomains().map((d) => d.id),
-    );
-    assert.ok(admin.sensitiveScopes.length);
+    assert.deepEqual(admin.packIds, []);
+    assert.deepEqual(admin.drilldownSources, []);
     assert.throws(
       () => resolvePrincipalFromUser(db, { ...u, banned: true }, governance),
       UnauthorizedError,
@@ -956,7 +956,7 @@ test("unprovisioned accounts default to an empty scope; bootstrap admins hold li
         { ...u, banned: true, banExpires: new Date(Date.now() - 1000) },
         governance,
       ).role,
-      "viewer",
+      "user",
     );
     assert.throws(() => resolvePrincipalFromUser(db, { id: 1 }, governance), UnauthorizedError);
   }));
@@ -1034,7 +1034,7 @@ test("a full client table frees abandoned registrations instead of locking regis
         name: "Owner",
         email: "owner@example.com",
         password: randomBytes(18).toString("base64url"),
-        role: "viewer",
+        role: "user",
         orgScope: { kind: "scoped" },
       })
     ).id;

@@ -31,8 +31,8 @@ import { frameOfView } from "./frame.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { observesOutcome, filterPlacement } from "./population.ts";
-import { typeCheck } from "./type_checker.ts";
-import type { CheckedGraph, CheckedNode, CheckInput } from "./check_context.ts";
+import { typeCheckAnalysis } from "./type_checker.ts";
+import type { AnalysisCheckInput, CheckedGraph, CheckedNode } from "./check_context.ts";
 import { diagnostic, KernelError, own, type DiagnosticCode } from "../protocol/types.ts";
 import type { MetricChange } from "../protocol/diff.ts";
 import { sameMeasureSource, type Definition, type RunFacts } from "../protocol/reading.ts";
@@ -47,7 +47,7 @@ export const ViewDefinitionSchema = ViewSpecSchema.extend({
 });
 export type ViewDefinition = z.infer<typeof ViewDefinitionSchema>;
 
-interface ComposeInput extends Partial<Pick<CheckInput, "viewer" | "policy" | "manifest">> {
+interface ComposeInput extends Partial<Pick<AnalysisCheckInput, "viewer" | "policy" | "manifest">> {
   view: ViewDefinition;
   registry: UnitResolver;
   catalog: Catalog;
@@ -107,7 +107,7 @@ function checkMetric(
       "指标只声明一个 dimensions 参数，分组统一在视图 group_by 中指定",
     );
   if (groupBy && dims[0]) params[dims[0].name] = groupBy;
-  const result = typeCheck({ ...context, unit, params });
+  const result = typeCheckAnalysis({ ...context, unit, params });
   if (!result.ok) throw new KernelError(result.diagnostics);
   const requested = groupBy ?? (dims[0]?.default as string[] | undefined);
   return { checked: result.checked, dimension: dims[0]?.name, requested };
@@ -230,9 +230,25 @@ function injectFilters(
     const f = binding.filter;
     const { targets, unreached, slices } = filterPlacement(checked, f.column);
     for (const read of cohorts.flatMap((c) => c.reads)) {
+      const readNode = byId.get(read)!;
       const source = sourceOf(read);
+      const policyCol = own(own(policy.sources, source.id)?.columns ?? {}, f.column);
+      const projected = readNode.scan!.projected.some((p) => p.name === f.column);
+      if (policyCol && !projected) {
+        if (policyCol.pii)
+          reject(
+            "PII_UNAUTHORIZED",
+            `字段「${f.column}」为实名信息，当前查看者无实名下钻权限`,
+            "请停止实名明细查询并向用户说明权限限制",
+          );
+        reject(
+          "ACCESS_UNAUTHORIZED",
+          `字段「${f.column}」未获当前查看者授权`,
+          "请停止该受限部分查询并提示用户核对权限",
+        );
+      }
       if (
-        byId.get(read)!.node.op === "survey_summarize" &&
+        readNode.node.op === "survey_summarize" &&
         (slices || own(source.columns, f.column)) &&
         ((f.op !== "eq" && f.op !== "in") ||
           !own(policy.sources, source.id)?.strict_slice_keys.includes(f.column))
@@ -295,15 +311,10 @@ function projectionContext(input: ComposeInput, view: ViewSpec) {
     policy,
     require_aggregated: true,
     viewer: viewer ?? {
+      mode: "analysis" as const,
       viewer_id: "view_schema",
       org_clauses: [{ orgs: [], dept_ids: [] }],
-      capabilities: {
-        pii_drilldown: false,
-        sensitivities: sources.flatMap((s) => [
-          ...(s.sensitivity ?? []),
-          ...Object.values(s.columns).flatMap((c) => c.sensitivity ?? []),
-        ]),
-      },
+      sources: "all" as const,
     },
     manifest: manifest ?? {
       vintage: "schema",
@@ -647,14 +658,14 @@ export function composeView(input: ComposeInput): ComposedView {
     ...(view.description !== undefined && { description: view.description }),
     version: "1",
     status,
-    space: status === "certified" ? "certified" : view.space === "shared" ? "project" : "personal",
+    space: status === "certified" ? "certified" : "personal",
     nodes,
     params: defs,
     output: view.sort ? "sorted" : "result",
     ...(assertions && { assertions }),
     ...(invariants && { invariants }),
   });
-  const check = typeCheck({ ...context, unit, params });
+  const check = typeCheckAnalysis({ ...context, unit, params });
   if (!check.ok) throw new KernelError(check.diagnostics);
   if (conflict) {
     const options = check.checked.output_columns

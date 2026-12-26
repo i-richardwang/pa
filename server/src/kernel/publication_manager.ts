@@ -2,10 +2,18 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import type { DuckDBInstance } from "@duckdb/node-api";
+import type { GovernancePolicy } from "@pa/kernel";
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import {
+  buildAdminCatalogSources,
+  compileEffectiveAccess,
+  type EffectiveAccess,
+} from "../platform/access.ts";
+import type { DirectoryReadableAccess } from "../platform/org_directory.ts";
 import type { Principal } from "../platform/principal.ts";
 import { resolveInside, resolveInsideSync } from "../platform/resolve_inside.ts";
-import type { LiveGovernanceInfo } from "../protocol/workspace.ts";
+import type { AdminCatalogSource, LiveGovernanceInfo } from "../protocol/workspace.ts";
+import { findPacksByIds } from "../storage/access_packs.ts";
 import {
   type KernelPackage,
   loadPublication,
@@ -14,17 +22,20 @@ import {
 } from "./catalog_loader.ts";
 import { kernelErrors } from "./errors.ts";
 import type { KernelServiceOptions } from "./inputs.ts";
-import {
-  grantableSensitivities,
-  policyForViewer,
-  policySensitivities,
-  viewersOf,
-  WHOLE_GRANT,
-} from "./viewer_adapter.ts";
 
 type CachedPublication = { fingerprint: PublicationFingerprint; pkg: Promise<KernelPackage> };
 const VINTAGE_CACHE_SIZE = 8;
 const VINTAGE_RE = /^[A-Za-z0-9._-]+$/;
+function directoryAccessFor(access: EffectiveAccess): DirectoryReadableAccess {
+  const columnsBySource = new Map(
+    access.projectCatalog().sources.map((s) => [s.id, new Set(s.columns.map((c) => c.name))]),
+  );
+  return {
+    canReadSource: (sourceId) => columnsBySource.has(sourceId),
+    canReadColumn: (sourceId, column) => columnsBySource.get(sourceId)?.has(column) ?? false,
+  };
+}
+
 export class PublicationManager {
   private readonly options: KernelServiceOptions;
   private readonly instance: DuckDBInstance;
@@ -158,9 +169,31 @@ export class PublicationManager {
     return pkg;
   }
 
+  /** Compiles `EffectiveAccess` for `principal` on `pkg` under `policy` from live access packs. */
+  accessFor(
+    principal: Principal,
+    pkg: KernelPackage,
+    policy: GovernancePolicy = pkg.policy,
+  ): EffectiveAccess {
+    const packs = principal.openMode ? [] : findPacksByIds(this.options.db, principal.packIds);
+    return compileEffectiveAccess(principal, packs, pkg.catalog, policy);
+  }
+
   async viewerContext(principal: Principal) {
     const pkg = await this.snapshot();
-    return { pkg, policy: pkg.policy, ...viewersOf(principal, pkg.policy) };
+    const access = this.accessFor(principal, pkg);
+    return {
+      pkg,
+      policy: pkg.policy,
+      access,
+      analysisFor: (view: Parameters<EffectiveAccess["analysisViewer"]>[0]) =>
+        access.analysisViewer(view),
+      drilldownFor: (view: Parameters<EffectiveAccess["drilldownViewer"]>[0]) =>
+        access.drilldownViewer(view),
+      projectCatalog: () => access.projectCatalog(),
+      canDrilldownGraph: (checked: Parameters<EffectiveAccess["canDrilldownGraph"]>[0]) =>
+        access.canDrilldownGraph(checked),
+    };
   }
 
   /** Organizations and departments inside the caller's org grant, from sources it may read. */
@@ -169,14 +202,8 @@ export class PublicationManager {
   }
 
   directoryFor(principal: Principal, pkg: KernelPackage): KernelOrgDirectoryView {
-    const { analysisFor } = viewersOf(principal, pkg.policy);
-    const viewer = analysisFor(WHOLE_GRANT);
-    const visible = policyForViewer(pkg.catalog, pkg.policy, viewer);
-    return pkg.orgDirectory.visibleDirectory(
-      principal,
-      new Set(Object.keys(visible.sources)),
-      new Set(viewer.capabilities.sensitivities),
-    );
+    const access = this.accessFor(principal, pkg);
+    return pkg.orgDirectory.visibleDirectory(principal.orgScope, directoryAccessFor(access));
   }
 
   departmentLabelsFor(
@@ -184,39 +211,46 @@ export class PublicationManager {
     pkg: KernelPackage,
     ids: Iterable<string>,
   ): Record<string, string> {
-    const { analysisFor } = viewersOf(principal, pkg.policy);
-    const viewer = analysisFor(WHOLE_GRANT);
-    const visible = policyForViewer(pkg.catalog, pkg.policy, viewer);
+    const access = this.accessFor(principal, pkg);
     return pkg.orgDirectory.resolveDepartmentLabels(
-      principal,
+      principal.orgScope,
       ids,
-      new Set(Object.keys(visible.sources)),
-      new Set(viewer.capabilities.sensitivities),
+      directoryAccessFor(access),
     );
   }
+
+  /** Full organization directory of the live publication for admin user-grant assignment. */
+  async adminOrgDirectory(): Promise<KernelOrgDirectoryView> {
+    return this.adminOrgDirectoryFor(await this.snapshot());
+  }
+
+  adminOrgDirectoryFor(pkg: KernelPackage): KernelOrgDirectoryView {
+    return pkg.orgDirectory.visibleDirectory({ kind: "all" });
+  }
+
+  /** Full live catalog source/column metadata (no row data) for admin access-pack editing. */
+  adminCatalogSources(pkg: KernelPackage = this.livePackage()): AdminCatalogSource[] {
+    return buildAdminCatalogSources(pkg.catalog, pkg.policy);
+  }
+
   /** The `current` publication, its retained history and the governance the caller reads under. */
-  async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {
-    const { pkg, analysisFor } = await this.viewerContext(principal);
-    const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
-    const sensitivities = policySensitivities(visible);
+  async getLiveGovernanceInfo(
+    principal: Principal,
+    resolvedPkg?: KernelPackage,
+  ): Promise<LiveGovernanceInfo> {
+    const pkg = resolvedPkg ?? (await this.snapshot());
+    const access = this.accessFor(principal, pkg);
+    const readable = access.readableSourceIds();
     return {
       publication_version: pkg.manifest.vintage,
       published_at: pkg.manifest.published_at,
       watermarks: Object.fromEntries(
-        Object.entries(pkg.manifest.watermarks).filter(([id]) =>
-          Object.hasOwn(visible.sources, id),
-        ),
+        Object.entries(pkg.manifest.watermarks).filter(([id]) => readable.has(id)),
       ),
-      sensitivities,
-      grantable_sensitivities: principal.role === "admin" ? grantableSensitivities(pkg.policy) : [],
-      ...(pkg.policy.sensitivity_domains && {
-        sensitivity_domain_meta: Object.fromEntries(
-          Object.entries(pkg.policy.sensitivity_domains).filter(([id]) =>
-            sensitivities.includes(id),
-          ),
-        ),
-      }),
       history_vintages: await this.historyVintages(),
+      ...(principal.role === "admin" && {
+        catalog_sources: this.adminCatalogSources(pkg),
+      }),
     };
   }
 
@@ -272,9 +306,5 @@ export class PublicationManager {
   livePackage(): KernelPackage {
     if (!this.current) throw new Error("Kernel publication is not loaded");
     return this.current;
-  }
-
-  sensitiveDomains() {
-    return grantableSensitivities(this.livePackage().policy);
   }
 }

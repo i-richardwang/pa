@@ -9,6 +9,7 @@ import {
   type CrystalBoxPayload,
   PROTECTED_REASON,
 } from "@pa/kernel/protocol";
+import { localAdmin } from "../src/core/auth.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { KernelStore } from "../src/kernel/store.ts";
@@ -27,15 +28,14 @@ import {
   sessionOf,
 } from "./agent_fixture.ts";
 import { DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { CATALOG, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+import { CATALOG, PACK_IDS, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin } = PRINCIPALS;
 const ANALYST: Principal = {
   ...admin,
   userId: "analyst_all",
-  role: "analyst",
-  allowDrilldown: false,
-  sensitiveScopes: ["restricted_perf"],
+  role: "user",
+  packIds: [PACK_IDS.standard, PACK_IDS.perf],
 };
 
 /** The fixture package without an anonymity threshold, so every group of its few people shows. */
@@ -474,7 +474,7 @@ test("a dimension whose domain is revoked leaves alone; the card's own revocatio
       run_id: card.run_id,
       dimensions: ["perf_rating", "org_name"],
     });
-    const demoted: Principal = { ...ANALYST, sensitiveScopes: [] };
+    const demoted: Principal = { ...ANALYST, packIds: [PACK_IDS.standard] };
     const left = await service.cards.openAttribution(demoted, attribution.run_id);
     assert.deepEqual(
       left.dimensions,
@@ -559,21 +559,21 @@ test(
   () =>
     withDemoService(async ({ service }) => {
       const overall = { metrics: ["ytd_voluntary_turnover_rate"], group_by: [] };
-      const card = await query(service, admin, overall);
-      const whole = await explain(service, admin, { run_id: card.run_id });
+      const card = await query(service, localAdmin, overall);
+      const whole = await explain(service, localAdmin, { run_id: card.run_id });
       assert.equal(whole.current_total, card.rows[0]!.voluntary_turnover_rate!.value);
       assert.equal(whole.trust_badge, "certified");
       assert.equal(whole.dimensions.length, 8);
       assert.ok(whole.unexplored.length > 0);
-      const compared = await query(service, admin, { ...overall, compare_to: "yoy" });
-      const change = await explain(service, admin, { run_id: compared.run_id });
+      const compared = await query(service, localAdmin, { ...overall, compare_to: "yoy" });
+      const change = await explain(service, localAdmin, { run_id: compared.run_id });
       close(change.delta!, compared.comparison!.deltas[0]!.diff);
       for (const [attribution, total] of [
         [whole, whole.current_total],
         [change, change.delta!],
       ] as const)
         for (const { key } of attribution.dimensions) {
-          const all = await explain(service, admin, {
+          const all = await explain(service, localAdmin, {
             run_id: attribution.base_run_id,
             dimensions: [key],
           });

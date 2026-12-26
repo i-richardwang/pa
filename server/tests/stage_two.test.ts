@@ -11,9 +11,11 @@ import { manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { ForbiddenError, UnauthorizedError } from "../src/platform/errors.ts";
+import { upsertAccessPack } from "../src/storage/access_packs.ts";
 import {
   CATALOG,
   filteredHeadcount,
+  PACK_IDS,
   PRINCIPALS,
   seal,
   VINTAGE_1,
@@ -305,7 +307,7 @@ test("shared personal metrics resolve in governed drilldown with safe search, or
     await service.metrics.archivePersonalMetric(admin, metric.metric_id);
     assert.deepEqual(await service.metrics.listPersonalMetrics(admin), []);
     await assert.rejects(service.metrics.archivePersonalMetric(admin, metric.metric_id));
-    const user = { ...analystA, allowDrilldown: true };
+    const user = { ...analystA, packIds: [...analystA.packIds, PACK_IDS.drilldown] };
     const shared = await service.queries.runArtifactCard(user, { artifact_id: view.id });
     assert.ok(shared.ok);
     const input = {
@@ -376,7 +378,7 @@ test("board clones have independent snapshots, revisions prevent lost edits and 
   }));
 
 test("a department sits at the latest path its reader can see, under the configured label", () =>
-  withKernel(async ({ service, dir, publish }) => {
+  withKernel(async ({ db, service, dir, publish }) => {
     const plan = CATALOG.sources.hc_plan;
     const catalog = {
       sources: {
@@ -409,9 +411,16 @@ test("a department sits at the latest path its reader can see, under the configu
       conn.closeSync();
       instance.closeSync();
     }
-    const current = (await service.publications.getOrgDirectory(admin)).departments.find(
-      (d) => d.department_id === "D10",
-    );
+    upsertAccessPack(db, "pack_team_label", {
+      name: "pack_team_label",
+      sources: { hc_plan: { columns: ["team_label"] } },
+    });
+    const current = (
+      await service.publications.getOrgDirectory({
+        ...admin,
+        packIds: [...admin.packIds, "pack_team_label"],
+      })
+    ).departments.find((d) => d.department_id === "D10");
     assert.equal(current?.department_id_path, "/2/D10/");
     assert.equal(current.department_name, "New Team");
     // The move and the new label sit in rows analyst A cannot read, so neither may show.
@@ -427,7 +436,7 @@ test("a department sits at the latest path its reader can see, under the configu
     });
     const pkg = await service.publications.snapshot();
     const planless = pkg.orgDirectory
-      .visibleDirectory(admin, new Set(["staff", "leavers"]))
+      .visibleDirectory(admin.orgScope, new Set(["staff", "leavers"]))
       .departments.find((d) => d.department_id === "D10");
     assert.equal(planless?.department_id_path, "/1/D10/", "an unreadable source moves nothing");
   }, {}));

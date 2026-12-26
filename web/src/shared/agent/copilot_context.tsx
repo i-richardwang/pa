@@ -20,7 +20,7 @@ import {
   type MentionKind,
   startAgentTurn,
 } from "#/lib/agent_stream";
-import { errorText } from "#/lib/errors";
+import { errorText, normalizeAppError } from "#/lib/errors";
 import { randomUuid } from "#/lib/uuid";
 import { agentSessionQueryOptions, queryKeys } from "#/queries";
 import { isGone } from "#/shared/PageFailure";
@@ -228,7 +228,8 @@ export function AgentCopilotProvider({
   );
 
   // A conversation opened while its turn still runs picks the turn up from the start.
-  const last = session.data?.turns.at(-1);
+  const activeSession = session.error || session.data?.locked ? undefined : session.data;
+  const last = activeSession?.turns.at(-1);
   const resumable =
     last?.status === "running" && last.id !== live?.turn.id && last.id !== lostTurn?.turnId
       ? last.id
@@ -238,7 +239,11 @@ export function AgentCopilotProvider({
       follow(beginLiveTurn({ session_id: sessionId, turn_id: resumable }, ""));
   }, [resumable, sessionId, follow]);
 
-  const locked = session.data?.locked ? (session.data.locked_reason ?? "对话已锁定") : undefined;
+  const locked = session.error
+    ? undefined
+    : session.data?.locked
+      ? (session.data.locked_reason ?? "对话已锁定")
+      : undefined;
   const isRunning = asking !== undefined || live?.turn.status === "running";
   const excluded = page !== undefined && samePage(page, excludedPage);
 
@@ -302,10 +307,29 @@ export function AgentCopilotProvider({
   }, [focusComposer]);
 
   const here = live !== undefined && live.sessionId === sessionId;
-  const stored = session.data?.turns;
+  const authRefused =
+    session.error !== null &&
+    (normalizeAppError(session.error).status === 401 ||
+      normalizeAppError(session.error).status === 403);
+  const blocked = Boolean(locked || authRefused);
+  const superseded =
+    here &&
+    live.turn.status !== "running" &&
+    !session.error &&
+    session.data?.id === sessionId &&
+    session.data.turns.some((t) => t.id === live.turn.id && t.status !== "running");
+  useEffect(() => {
+    if (!here || (!blocked && !superseded)) return;
+    if (blocked) {
+      subscription.current?.abort();
+      subscription.current = undefined;
+    }
+    setLive(undefined);
+  }, [blocked, superseded, here]);
+  const stored = activeSession?.turns;
   const turns = useMemo(
-    () => (locked ? [] : threadTurns(stored ?? [], here ? live : undefined)),
-    [locked, stored, here, live],
+    () => (blocked ? [] : threadTurns(stored ?? [], here && !superseded ? live : undefined)),
+    [blocked, stored, here, superseded, live],
   );
 
   const copilot: AgentCopilot = {
@@ -326,7 +350,7 @@ export function AgentCopilotProvider({
     turns,
     loading: session.isLoading && turns.length === 0,
     asking: asking?.sessionId === sessionId ? asking?.question : undefined,
-    tentative: here ? live.tentative : "",
+    tentative: blocked || !here ? "" : live.tentative,
     isRunning,
     runningSessionId: live?.turn.status === "running" ? live.sessionId : undefined,
     isRunningHere: asking ? asking.sessionId === sessionId : here && isRunning,

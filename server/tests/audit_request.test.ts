@@ -1,14 +1,27 @@
 import { strict as assert } from "node:assert";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import type { AuditedView, AuditLogEntry, AuditRequest } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { defineAndQuery, filteredHeadcount, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { agentFor, call, say, scripted } from "./agent_fixture.ts";
+import {
+  CATALOG,
+  certifyHeadcountV2,
+  defineAndQuery,
+  filteredHeadcount,
+  HEADCOUNT_V2,
+  ORG_A_OCTOBER,
+  PACK_IDS,
+  PRINCIPALS,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
-const driller: Principal = { ...analystA, allowDrilldown: true };
+const driller: Principal = { ...analystA, packIds: [...analystA.packIds, PACK_IDS.drilldown] };
 const orgA = [{ kind: "scoped" as const, organizations: ["Org A"] }];
 const d11 = { kind: "scoped" as const, department_ids: ["D11"] };
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -26,7 +39,7 @@ const VIEW_KEYS = [
 ];
 
 function viewOf(request: AuditRequest | undefined): AuditedView {
-  assert.ok(request && request.kind !== "dimension_values", JSON.stringify(request));
+  assert.ok(request && "view" in request, JSON.stringify(request));
   for (const key of Object.keys(request.view)) assert.ok(VIEW_KEYS.includes(key), key);
   return request.view;
 }
@@ -196,6 +209,12 @@ test("record and candidate probes are audited by coordinates and column, never b
       { kind: "dimension_values", column: "job_level", sources: ["staff"] },
       { kind: "dimension_values", column: "perf_rating", sources: ["staff"] },
     ]);
+    assert.deepEqual(
+      entries
+        .filter((entry) => entry.action === "list_dimension_values")
+        .map((entry) => entry.accessed_sources),
+      [["staff"], ["staff"], []],
+    );
     const stored = storedRequests(db).join("\n");
     assert.equal(stored.includes(SEARCH), false);
     assert.equal(stored.includes("search"), true, "only the fact of a search is kept");
@@ -373,7 +392,13 @@ test("friction groups what callers could not find on any channel, and never what
     );
     assert.equal(friction.unknown_references[0]!.count, 2, "most frequent first");
     assert.deepEqual(bare(friction.empty_queries), [
-      { action: "query", channel: "mcp", unit_id: "headcount_by_org", count: 1 },
+      {
+        action: "query",
+        channel: "mcp",
+        unit_id: "headcount_by_org",
+        unit_title: "在职人数（按组织）",
+        count: 1,
+      },
     ]);
     assert.deepEqual(
       bare(friction.zero_hit_searches).toSorted(byText),
@@ -396,4 +421,1120 @@ test("friction groups what callers could not find on any channel, and never what
       .prepare("SELECT * FROM kernel_audit_log WHERE action IN ('tool.lookup', 'tool.catalog')")
       .all();
     assert.equal(JSON.stringify(kept).includes(SECRET), false);
+  }));
+
+test("every live DuckDB read and admitted card/attribution open records accessed_sources consistently", () =>
+  withKernel(async ({ db, service }) => {
+    const tools = createKernelToolSurface({ kernel: service });
+    const latestAudit = (action: string) => {
+      const row = db
+        .prepare(
+          "SELECT outcome, error_code, accessed_sources_json FROM kernel_audit_log WHERE action = ? ORDER BY id DESC LIMIT 1",
+        )
+        .get(action) as
+        | { outcome: string; error_code: string | null; accessed_sources_json: string | null }
+        | undefined;
+      assert.ok(row, action);
+      return {
+        outcome: row.outcome,
+        error_code: row.error_code,
+        accessed_sources: row.accessed_sources_json
+          ? (JSON.parse(row.accessed_sources_json) as string[])
+          : null,
+      };
+    };
+
+    // Static refusal before DuckDB execution records no accessed sources.
+    const staticDenied = await service.queries.runAlgebraicQuery(analystA, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+      group_by: ["perf_rating"],
+    });
+    assert.equal(staticDenied.ok, false);
+    assert.deepEqual(latestAudit("query").accessed_sources, []);
+
+    // P2-1: cold-cache RESULT_TOO_LARGE after DuckDB reads rows still records accessed_sources.
+    const tooLargeCold = await service.queries.runAlgebraicQuery(
+      admin,
+      { metrics: ["headcount_by_org"], clock: "2026-10" },
+      undefined,
+      { maxRows: 1 },
+    );
+    assert.equal(tooLargeCold.ok, false);
+    if (!tooLargeCold.ok) assert.equal(tooLargeCold.diagnostics[0]?.code, "RESULT_TOO_LARGE");
+    assert.deepEqual(latestAudit("query"), {
+      outcome: "error",
+      error_code: "RESULT_TOO_LARGE",
+      accessed_sources: ["staff"],
+    });
+
+    // Uncapped query succeeds and caches the 2-row run.
+    const oct = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
+    assert.equal(oct.ok, true);
+    if (!oct.ok) return;
+    assert.equal(oct.payload.rows.length, 2);
+    assert.deepEqual(latestAudit("query"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+
+    // Warm-cache RESULT_TOO_LARGE stays consistent with cold-cache execution.
+    const tooLargeWarm = await service.queries.runAlgebraicQuery(
+      admin,
+      { metrics: ["headcount_by_org"], clock: "2026-10" },
+      undefined,
+      { maxRows: 1 },
+    );
+    assert.equal(tooLargeWarm.ok, false);
+    if (!tooLargeWarm.ok) assert.equal(tooLargeWarm.diagnostics[0]?.code, "RESULT_TOO_LARGE");
+    assert.deepEqual(latestAudit("query"), {
+      outcome: "error",
+      error_code: "RESULT_TOO_LARGE",
+      accessed_sources: ["staff"],
+    });
+
+    // P2-2: catalog.inspect({ run_id }) without `measure` records the same sources as with `measure`.
+    const catalogTool = tools.modelToolsFor(admin).find((t) => t.name === "catalog");
+    assert.ok(catalogTool);
+    const inspected = await catalogTool.execute(
+      admin,
+      { inspect: { run_id: oct.payload.run_id } },
+      { channel: "agent" },
+    );
+    assert.equal(inspected.ok, true);
+    assert.deepEqual(latestAudit("tool.catalog"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+    const inspectedWithMeasure = await catalogTool.execute(
+      admin,
+      { inspect: { run_id: oct.payload.run_id, measure: "headcount" } },
+      { channel: "agent" },
+    );
+    assert.equal(inspectedWithMeasure.ok, true);
+    assert.deepEqual(latestAudit("metric_recipe"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+
+    // P2-2: reopening an attribution records admitted sources; refused reopen records none.
+    const totalCard = await service.queries.runAlgebraicQuery(admin, {
+      recipe: {
+        title: "可归因在职人数",
+        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "s",
+            by: ["param(group_by)"],
+            measures: {
+              headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+            },
+          },
+        ],
+      },
+      clock: "2026-10",
+    });
+    assert.ok(totalCard.ok, JSON.stringify(totalCard));
+    if (!totalCard.ok) return;
+    const explained = await service.attributions.explain(admin, {
+      run_id: totalCard.payload.run_id,
+    });
+    assert.deepEqual(latestAudit("explain"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+    const reopened = await service.attributions.explain(admin, {
+      run_id: explained.run_id,
+      top_n: 1,
+    });
+    assert.equal(reopened.run_id, explained.run_id);
+    assert.deepEqual(latestAudit("explain"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+    // A refused attribution reopen records no accessed sources.
+    const revokedAdmin: Principal = { ...admin, packIds: [] };
+    await assert.rejects(() =>
+      service.attributions.explain(revokedAdmin, { run_id: explained.run_id }),
+    );
+    assert.deepEqual(latestAudit("explain").accessed_sources, []);
+
+    // A partially redacted attribution reopen excludes sources belonging exclusively to dropped dimensions.
+    const leaversRun = await service.queries.runAlgebraicQuery(admin, {
+      recipe: {
+        title: "离职人数",
+        steps: [
+          { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "l",
+            by: ["org_name"],
+            measures: {
+              leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
+            },
+          },
+        ],
+      },
+      clock: "2026-10",
+    });
+    assert.equal(leaversRun.ok, true);
+    if (!leaversRun.ok) return;
+    const perfDimension = explained.dimensions.find((d) => d.key === "perf_rating");
+    assert.ok(perfDimension, "expected perf_rating dimension in attribution");
+    db.prepare(
+      "INSERT OR IGNORE INTO kernel_attribution_run (attribution_id, dimension, run_id) VALUES (?, ?, ?)",
+    ).run(explained.run_id, "perf_rating", leaversRun.payload.run_id);
+    const standardOnlyAdmin: Principal = { ...admin, packIds: [PACK_IDS.standard] };
+    const partialReopen = await service.attributions.explain(standardOnlyAdmin, {
+      run_id: explained.run_id,
+    });
+    assert.ok((partialReopen.redacted_dimensions ?? 0) >= 1);
+    assert.deepEqual(latestAudit("explain"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+
+    // P2-3: metric certification (attested + snapshot) records every source read.
+    await certifyHeadcountV2(service, admin);
+    assert.deepEqual(latestAudit("certify"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+
+    // P2-3: saving a relative-latest view that replays live DuckDB records accessed_sources.
+    await service.views.saveArtifact(admin, {
+      run_id: oct.payload.run_id,
+      title: "最新各组织人数排行",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative_clock: { kind: "latest" },
+      presentation: { plot: { kind: "rank", measure: "headcount", value: "current" } },
+    });
+    assert.deepEqual(latestAudit("artifact_save"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+
+    // Proposal-then-commit path carries plan-time accessed_sources onto the commit audit row.
+    const saveViewTool = tools.modelToolsFor(admin).find((t) => t.name === "save_view");
+    assert.ok(saveViewTool?.propose);
+    const proposed = await saveViewTool.propose(
+      admin,
+      {
+        run_id: oct.payload.run_id,
+        title: "提案保存人数排行",
+        intent: "live",
+        presentation: { plot: { kind: "rank", measure: "headcount", value: "current" } },
+      },
+      { channel: "agent" },
+    );
+    assert.equal(proposed.ok, true);
+    if (!proposed.ok) return;
+    const committed = await proposed.commit({ channel: "web", proposalId: "prop_audit_1" });
+    assert.equal(committed.ok, true);
+    assert.deepEqual(latestAudit("artifact_save"), {
+      outcome: "ok",
+      error_code: null,
+      accessed_sources: ["staff"],
+    });
+  }));
+
+test("outermost actions own audit rows across certification, card open, board freeze, proposals, multi-source attribution and brief boards", () =>
+  withKernel(async ({ db, dir, service }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const surface = createKernelToolSurface({ kernel: service, boards });
+    const auditRowsSince = (afterId: number) =>
+      (
+        db
+          .prepare(
+            "SELECT id, action, outcome, error_code, proposal_id, accessed_sources_json FROM kernel_audit_log WHERE id > ? ORDER BY id ASC",
+          )
+          .all(afterId) as {
+          id: number;
+          action: string;
+          outcome: string;
+          error_code: string | null;
+          proposal_id: string | null;
+          accessed_sources_json: string | null;
+        }[]
+      ).map((row) => ({
+        action: row.action,
+        outcome: row.outcome,
+        error_code: row.error_code,
+        proposal_id: row.proposal_id,
+        accessed_sources: row.accessed_sources_json
+          ? (JSON.parse(row.accessed_sources_json) as string[])
+          : null,
+      }));
+    const mark = () =>
+      Number(
+        (
+          db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM kernel_audit_log").get() as {
+            n: number;
+          }
+        ).n,
+      );
+
+    // P2-1 & P1: planCertification (preview, preflight, mismatch) and getCertificationRecord (authorized vs revoked pack).
+    const draft = await service.metrics.defineMetric(admin, HEADCOUNT_V2);
+    assert.ok(draft.ok);
+    const certReq = {
+      metric_id: draft.metric_id,
+      id: "headcount_by_org",
+      version: "2",
+      checks: [ORG_A_OCTOBER],
+    };
+    let since = mark();
+    await service.metrics.planCertification(admin, certReq, { channel: "web" }, { preview: true });
+    await service.metrics.planCertification(admin, certReq, { channel: "web" });
+    await assert.rejects(() =>
+      service.metrics.planCertification(
+        admin,
+        { ...certReq, checks: [{ ...ORG_A_OCTOBER, expect: 999 }] },
+        { channel: "web" },
+      ),
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "certification_plan",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+      {
+        action: "certification_plan",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+      {
+        action: "certification_plan",
+        outcome: "error",
+        error_code: "LIFECYCLE_INVALID",
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+    ]);
+
+    const certified = await service.metrics.certifyMetric(admin, certReq, { channel: "web" });
+    assert.ok(certified.ok);
+    since = mark();
+    const record = await service.metrics.getCertificationRecord(admin, "headcount_by_org", "2", {
+      channel: "web",
+    });
+    assert.equal(record.source, "certified");
+    assert.ok(record.record);
+    await assert.rejects(() =>
+      service.metrics.getCertificationRecord({ ...admin, packIds: [] }, "headcount_by_org", "2", {
+        channel: "web",
+      }),
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "certification_record",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+      {
+        action: "certification_record",
+        outcome: "error",
+        error_code: "FORBIDDEN",
+        proposal_id: null,
+        accessed_sources: [],
+      },
+    ]);
+
+    // P2-2: direct Web card & attribution re-open (openCrystalCard / openShownCard) audits both ok & refused opens.
+    const staffRun = await service.queries.runAlgebraicQuery(admin, {
+      recipe: {
+        title: "可归因人数",
+        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "s",
+            by: ["param(group_by)"],
+            measures: {
+              headcount: { op: "count_distinct", column: "employee_id", title: "人数" },
+            },
+          },
+        ],
+      },
+      clock: "2026-10",
+    });
+    assert.ok(staffRun.ok);
+    const attr = await service.attributions.explain(admin, { run_id: staffRun.payload.run_id });
+    since = mark();
+    await service.cards.openCrystalCard(admin, staffRun.payload.run_id, { channel: "web" });
+    await service.cards.openShownCard(admin, staffRun.payload.run_id, { channel: "web" });
+    await service.cards.openShownCard(admin, attr.run_id, { channel: "web" });
+    await assert.rejects(() =>
+      service.cards.openCrystalCard({ ...admin, packIds: [] }, staffRun.payload.run_id, {
+        channel: "web",
+      }),
+    );
+    await assert.rejects(() =>
+      service.cards.openShownCard({ ...admin, packIds: [PACK_IDS.standard] }, attr.run_id, {
+        channel: "web",
+      }),
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "card_open",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+      {
+        action: "card_open",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+      {
+        action: "card_open",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+      {
+        action: "card_open",
+        outcome: "error",
+        error_code: "FORBIDDEN",
+        proposal_id: null,
+        accessed_sources: [],
+      },
+      {
+        action: "card_open",
+        outcome: "error",
+        error_code: "FORBIDDEN",
+        proposal_id: null,
+        accessed_sources: [],
+      },
+    ]);
+
+    // P2-3: multi-tile freeze_report dry_run, stale digest conflict & real proposal commit audit BOTH sources once.
+    const leaversRun = await service.queries.runAlgebraicQuery(admin, {
+      recipe: {
+        title: "离职人数",
+        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        steps: [
+          { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "l",
+            by: ["param(group_by)"],
+            measures: {
+              leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" },
+            },
+          },
+        ],
+      },
+      clock: "2026-10",
+    });
+    assert.ok(leaversRun.ok);
+    const v1 = await service.views.saveArtifact(admin, {
+      run_id: staffRun.payload.run_id,
+      title: "在职卡",
+      visibility: "private",
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+    });
+    const v2 = await service.views.saveArtifact(admin, {
+      run_id: leaversRun.payload.run_id,
+      title: "离职卡",
+      visibility: "private",
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+    });
+    const board = await boards.create(admin, {
+      title: "双源看板",
+      tiles: [
+        { kind: "artifact", artifact_id: v1.id, layout: { x: 0, y: 0, w: 6, h: 4 } },
+        { kind: "artifact", artifact_id: v2.id, layout: { x: 6, y: 0, w: 6, h: 4 } },
+      ],
+    });
+    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+    since = mark();
+    const dryOk = await boardTool.execute(
+      admin,
+      { action: "freeze_report", board_id: board.id, dry_run: true },
+      { channel: "mcp" },
+    );
+    assert.equal(dryOk.ok, true);
+    const dryConflict = await boardTool.execute(
+      admin,
+      { action: "freeze_report", board_id: board.id, dry_run: true, expect_digest: "stale_digest" },
+      { channel: "mcp" },
+    );
+    assert.equal(dryConflict.ok, false);
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.board",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.board",
+        outcome: "error",
+        error_code: "CONFLICT",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+    ]);
+
+    // Real agent proposal confirmation for freeze_report writes exactly ONE row for `proposal_id`.
+    const { provider: freezeProvider } = scripted([
+      () => [call("board", { action: "freeze_report", board_id: board.id }, "b1")],
+      () => [say("已生成定稿提案。")],
+    ]);
+    const freezeAgent = agentFor(service, db, freezeProvider, { surface });
+    const freezeStart = await freezeAgent.start(admin, { message: "定稿双源看板" });
+    for await (const _ of freezeAgent.follow(admin, freezeStart.turn_id)) {
+      // drain
+    }
+    const freezeSession = await freezeAgent.getSession(admin, freezeStart.session_id);
+    const freezeProp = freezeSession?.turns.flatMap((t) => t.proposals ?? [])[0];
+    assert.ok(freezeProp);
+    since = mark();
+    const frozen = await freezeAgent.executeProposal(admin, freezeProp.id);
+    assert.equal(frozen.status, "executed");
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "board_freeze",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: freezeProp.id,
+        accessed_sources: ["leavers", "staff"],
+      },
+    ]);
+
+    // P2-4: propose mid-flight AbortError and executeProposal stale expect_digest conflict both audit accessed_sources.
+    const draft2 = await service.metrics.defineMetric(admin, {
+      ...HEADCOUNT_V2,
+      title: "认证取消测试指标",
+    });
+    assert.ok(draft2.ok);
+    const certTool = surface.modelToolsFor(admin).find((t) => t.name === "certify_metric")!;
+    const ac = new AbortController();
+    const origRun = service.gate.run.bind(service.gate);
+    let gateCalls = 0;
+    service.gate.run = async (env, work) => {
+      gateCalls++;
+      return origRun(env, async (sig) => {
+        if (gateCalls === 1) {
+          // Abort during snapshotOf after verifyFigures has already read `staff`.
+          const res = await work(sig);
+          return res;
+        }
+        return work(sig);
+      });
+    };
+    const origExec = service.audit.recordAccessedSources.bind(service.audit);
+    let abortOnFirstRead = true;
+    service.audit.recordAccessedSources = (env, sources) => {
+      origExec(env, sources);
+      if (abortOnFirstRead) {
+        abortOnFirstRead = false;
+        ac.abort(new DOMException("aborted", "AbortError"));
+      }
+    };
+    since = mark();
+    try {
+      await assert.rejects(() =>
+        certTool.propose!(
+          admin,
+          {
+            metric_id: draft2.metric_id,
+            id: "abort_cert_metric",
+            version: "1",
+            checks: [ORG_A_OCTOBER],
+          },
+          { signal: ac.signal, channel: "agent" },
+        ),
+      );
+    } finally {
+      service.gate.run = origRun;
+      service.audit.recordAccessedSources = origExec;
+    }
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.certify_metric",
+        outcome: "error",
+        error_code: "ABORTED",
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+    ]);
+
+    const { provider: certProvider } = scripted([
+      () => [
+        call(
+          "certify_metric",
+          {
+            metric_id: draft2.metric_id,
+            id: "conflict_cert_metric",
+            version: "1",
+            checks: [ORG_A_OCTOBER],
+          },
+          "c1",
+        ),
+      ],
+      () => [say("已生成认证提案。")],
+    ]);
+    const certAgent = agentFor(service, db, certProvider, { surface });
+    const certStart = await certAgent.start(admin, { message: "认证指标" });
+    for await (const _ of certAgent.follow(admin, certStart.turn_id)) {
+      // drain
+    }
+    const certSession = await certAgent.getSession(admin, certStart.session_id);
+    const certProp = certSession?.turns.flatMap((t) => t.proposals ?? [])[0];
+    assert.ok(certProp);
+    since = mark();
+    await assert.rejects(
+      () => certAgent.executeProposal(admin, certProp.id, { expect_digest: "outdated_digest" }),
+      /状态已变化/,
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.certify_metric",
+        outcome: "error",
+        error_code: "CONFLICT",
+        proposal_id: certProp.id,
+        accessed_sources: ["staff"],
+      },
+    ]);
+
+    // P2-5: fresh explain and reopen explain on a multi-source (staff + leavers) card record identical sources.
+    const staffMetric = await service.metrics.defineMetric(admin, {
+      title: "可归因在职",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["param(group_by)"],
+          measures: { headcount: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    });
+    const leaversMetric = await service.metrics.defineMetric(admin, {
+      title: "可归因离职",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      steps: [
+        { id: "l", op: "scan", source: "leavers", time: "during(2026-01, clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "l",
+          by: ["param(group_by)"],
+          measures: { leavers: { op: "count_distinct", column: "employee_id", title: "离职人数" } },
+        },
+      ],
+    });
+    assert.ok(staffMetric.ok && leaversMetric.ok);
+    const multiCard = await service.queries.runAlgebraicQuery(admin, {
+      metrics: [
+        { unit_id: staffMetric.metric_id, version: staffMetric.version },
+        { unit_id: leaversMetric.metric_id, version: leaversMetric.version },
+      ],
+      clock: "2026-10",
+      group_by: [],
+    });
+    assert.ok(multiCard.ok);
+    since = mark();
+    const freshMultiAttr = await service.attributions.explain(admin, {
+      run_id: multiCard.payload.run_id,
+      measure: "headcount",
+    });
+    await service.attributions.explain(admin, { run_id: freshMultiAttr.run_id });
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "explain",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "explain",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+    ]);
+
+    // P2-6: crystallizeBrief rendering a MoM comparison card & attribution card as Markdown audits their sources.
+    const { provider: briefProvider } = scripted([
+      () => [
+        call(
+          "query",
+          {
+            metrics: [{ unit_id: staffMetric.metric_id, version: staffMetric.version }],
+            clock: "2026-11",
+            group_by: ["org_name"],
+            compare_to: "mom",
+          },
+          "q1",
+        ),
+      ],
+      (request) => {
+        const last = request.messages.at(-1)!;
+        const parsed = JSON.parse(last.content) as { run_id: string };
+        return [call("explain", { run_id: parsed.run_id }, "e1")];
+      },
+      () => [say("汇总完毕。")],
+    ]);
+    const briefAgent = agentFor(service, db, briefProvider, { surface });
+    const briefStart = await briefAgent.start(admin, { message: "对比并归因人数" });
+    for await (const _ of briefAgent.follow(admin, briefStart.turn_id)) {
+      // drain
+    }
+    const briefSession = await briefAgent.getSession(admin, briefStart.session_id);
+    const briefTurn = briefSession?.turns.find((t) => t.role === "assistant");
+    assert.ok(briefTurn?.cards && briefTurn.cards.length >= 2);
+    const momCard = briefTurn.cards.find((c) => !c.run_id.startsWith("attr_"))!;
+    const attrCard = briefTurn.cards.find((c) => c.run_id.startsWith("attr_"))!;
+    since = mark();
+    await briefAgent.crystallizeBrief(
+      admin,
+      {
+        session_id: briefStart.session_id,
+        title: "对话转看板审计测试",
+        preset: "report",
+        visibility: "private",
+        items: [
+          { kind: "card", turn_id: briefTurn.id, run_id: momCard.run_id },
+          { kind: "card", turn_id: briefTurn.id, run_id: attrCard.run_id },
+        ],
+      },
+      { channel: "web" },
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "board_create",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
+    ]);
+
+    // P2-3 (round 7): saving or dry-running a cross-source comparison card records BOTH sides' sources.
+    const crossCompare = await service.queries.runAlgebraicQuery(admin, {
+      metrics: [{ unit_id: staffMetric.metric_id, version: staffMetric.version }],
+      clock: "2026-10",
+      group_by: ["org_name"],
+      compare_to: {
+        metrics: [{ unit_id: leaversMetric.metric_id, version: leaversMetric.version }],
+      },
+    });
+    assert.ok(crossCompare.ok);
+    const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
+    since = mark();
+    await service.views.saveArtifact(admin, {
+      run_id: crossCompare.payload.run_id,
+      title: "跨源对比保存",
+      visibility: "private",
+    });
+    const saveDry = await saveTool.execute(
+      admin,
+      { run_id: crossCompare.payload.run_id, title: "跨源预演", dry_run: true },
+      { channel: "mcp" },
+    );
+    assert.equal(saveDry.ok, true);
+    const boardDry = await boardTool.execute(
+      admin,
+      {
+        action: "create",
+        title: "跨源看板预演",
+        tiles: [{ run_id: crossCompare.payload.run_id }],
+        dry_run: true,
+      },
+      { channel: "mcp" },
+    );
+    assert.equal(boardDry.ok, true);
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "artifact_save",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.save_view",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.board",
+        outcome: "ok",
+        error_code: null,
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+    ]);
+
+    // P2-4 (round 7): aborting during non-DuckDB async propose produces ABORTED and creates no pending proposal.
+    const cancelAc = new AbortController();
+    const origSnapshot = service.publications.snapshot.bind(service.publications);
+    let snapshotCalls = 0;
+    service.publications.snapshot = async () => {
+      snapshotCalls++;
+      const pkg = await origSnapshot();
+      if (snapshotCalls === 2) cancelAc.abort(new DOMException("cancelled", "AbortError"));
+      return pkg;
+    };
+    since = mark();
+    try {
+      await assert.rejects(() =>
+        saveTool.propose!(
+          admin,
+          { run_id: staffRun.payload.run_id, title: "取消预检视图" },
+          { signal: cancelAc.signal, channel: "agent" },
+        ),
+      );
+    } finally {
+      service.publications.snapshot = origSnapshot;
+    }
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.save_view",
+        outcome: "error",
+        error_code: "ABORTED",
+        proposal_id: null,
+        accessed_sources: [],
+      },
+    ]);
+
+    // P2-5 (round 7): failed preflight during executeProposal does NOT re-run reviewed() or write duplicate host_grounding audit.
+    const tightCatalog = structuredClone(CATALOG);
+    tightCatalog.sources.staff.k_anonymity = 99;
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(tightCatalog));
+    since = mark();
+    try {
+      const failedConfirm = await certAgent.executeProposal(admin, certProp.id);
+      assert.equal(failedConfirm.status, "pending");
+      assert.ok(failedConfirm.unavailable_reason);
+    } finally {
+      await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(CATALOG));
+    }
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.certify_metric",
+        outcome: "error",
+        error_code: "LIFECYCLE_INVALID",
+        proposal_id: certProp.id,
+        accessed_sources: ["staff"],
+      },
+    ]);
+
+    // P2-6 (round 7): revoked session refusal in executeProposal and crystallizeBrief BOTH record FORBIDDEN audit rows.
+    const zeroAdmin: Principal = { ...admin, packIds: [] };
+    since = mark();
+    await assert.rejects(() => certAgent.executeProposal(zeroAdmin, certProp.id), /权限/);
+    await assert.rejects(
+      () =>
+        briefAgent.crystallizeBrief(
+          zeroAdmin,
+          {
+            session_id: briefStart.session_id,
+            title: "无权转看板",
+            preset: "report",
+            visibility: "private",
+            items: [{ kind: "card", turn_id: briefTurn.id, run_id: momCard.run_id }],
+          },
+          { channel: "web" },
+        ),
+      /权限/,
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.certify_metric",
+        outcome: "error",
+        error_code: "FORBIDDEN",
+        proposal_id: certProp.id,
+        accessed_sources: [],
+      },
+      {
+        action: "board_create",
+        outcome: "error",
+        error_code: "FORBIDDEN",
+        proposal_id: null,
+        accessed_sources: [],
+      },
+    ]);
+
+    // P2-1 (round 8): cross-source comparison card failing DELTA_UNAVAILABLE records BOTH sides
+    // across live/snapshot save_view and dashboard/report board dry runs.
+    const deltaRank = { plot: { kind: "rank", measure: "headcount", value: "delta" } };
+    since = mark();
+    const deltaSaveLive = await saveTool.execute(
+      admin,
+      {
+        run_id: crossCompare.payload.run_id,
+        title: "跨源差值排行动态",
+        intent: "live",
+        presentation: deltaRank,
+        dry_run: true,
+      },
+      { channel: "mcp" },
+    );
+    const deltaSaveSnap = await saveTool.execute(
+      admin,
+      {
+        run_id: crossCompare.payload.run_id,
+        title: "跨源差值排行快照",
+        intent: "snapshot",
+        presentation: deltaRank,
+        dry_run: true,
+      },
+      { channel: "mcp" },
+    );
+    const deltaBoardDash = await boardTool.execute(
+      admin,
+      {
+        action: "create",
+        title: "跨源看板动态",
+        preset: "dashboard",
+        tiles: [{ run_id: crossCompare.payload.run_id, presentation: deltaRank }],
+        dry_run: true,
+      },
+      { channel: "mcp" },
+    );
+    const deltaBoardReport = await boardTool.execute(
+      admin,
+      {
+        action: "create",
+        title: "跨源看板汇报",
+        preset: "report",
+        tiles: [{ run_id: crossCompare.payload.run_id, presentation: deltaRank }],
+        dry_run: true,
+      },
+      { channel: "mcp" },
+    );
+    assert.deepEqual(
+      [deltaSaveLive.ok, deltaSaveSnap.ok, deltaBoardDash.ok, deltaBoardReport.ok],
+      [false, false, false, false],
+    );
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.save_view",
+        outcome: "error",
+        error_code: "DELTA_UNAVAILABLE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.save_view",
+        outcome: "error",
+        error_code: "DELTA_UNAVAILABLE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.board",
+        outcome: "error",
+        error_code: "DELTA_UNAVAILABLE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.board",
+        outcome: "error",
+        error_code: "DELTA_UNAVAILABLE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+    ]);
+
+    // P2-2 (round 8): commit-stage guard conflict returns unavailable_reason without re-running
+    // reviewed() or emitting a second host_grounding audit row.
+    const origTake = service.publications.liveTarget.bind(service.publications);
+    let publishOnce = true;
+    const origAtomic = service.work.atomic.bind(service.work);
+    service.work.atomic = (fn) => {
+      if (publishOnce) {
+        publishOnce = false;
+        service.publications.liveTarget = () => "shifted_publication_dir";
+      }
+      return origAtomic(fn);
+    };
+    since = mark();
+    try {
+      const conflictCommit = await certAgent.executeProposal(admin, certProp.id);
+      assert.equal(conflictCommit.status, "pending");
+      assert.ok(conflictCommit.unavailable_reason);
+    } finally {
+      service.work.atomic = origAtomic;
+      service.publications.liveTarget = origTake;
+    }
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "certify",
+        outcome: "error",
+        error_code: "CONFLICT",
+        proposal_id: certProp.id,
+        accessed_sources: ["staff"],
+      },
+    ]);
+
+    // P2-1 (round 9): cross-source comparison card failing or aborting DURING replay DuckDB read
+    // still records BOTH sides across dry_run, commit, propose, and mid-read ABORTED without saving.
+    const artifactsBefore = Number(
+      (db.prepare("SELECT COUNT(*) AS n FROM kernel_artifact").get() as { n: number }).n,
+    );
+    const replayRank = { plot: { kind: "rank", measure: "headcount", value: "current" } };
+    const replayInput = {
+      run_id: crossCompare.payload.run_id,
+      title: "跨源重算超限",
+      intent: "live" as const,
+      trailing_window: "last_6_months" as const,
+      presentation: replayRank,
+    };
+    since = mark();
+    const replayDry = await saveTool.execute(
+      admin,
+      { ...replayInput, dry_run: true },
+      { channel: "mcp", maxRows: 2 },
+    );
+    const replayCommit = await saveTool.execute(admin, replayInput, { channel: "mcp", maxRows: 2 });
+    const replayPropose = await saveTool.propose!(admin, replayInput, {
+      channel: "agent",
+      maxRows: 2,
+    });
+    assert.deepEqual([replayDry.ok, replayCommit.ok, replayPropose.ok], [false, false, false]);
+
+    const abortDuringReplay = new AbortController();
+    const origRecord = service.audit.recordAccessedSources.bind(service.audit);
+    let abortReplayOnce = true;
+    service.audit.recordAccessedSources = (env, sources) => {
+      origRecord(env, sources);
+      if (abortReplayOnce) {
+        abortReplayOnce = false;
+        abortDuringReplay.abort(new DOMException("aborted", "AbortError"));
+      }
+    };
+    try {
+      await assert.rejects(() =>
+        saveTool.propose!(admin, replayInput, {
+          channel: "agent",
+          signal: abortDuringReplay.signal,
+        }),
+      );
+    } finally {
+      service.audit.recordAccessedSources = origRecord;
+    }
+    const artifactsAfter = Number(
+      (db.prepare("SELECT COUNT(*) AS n FROM kernel_artifact").get() as { n: number }).n,
+    );
+    assert.equal(artifactsAfter, artifactsBefore);
+    assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "tool.save_view",
+        outcome: "error",
+        error_code: "RESULT_TOO_LARGE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "artifact_save",
+        outcome: "error",
+        error_code: "RESULT_TOO_LARGE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.save_view",
+        outcome: "error",
+        error_code: "RESULT_TOO_LARGE",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+      {
+        action: "tool.save_view",
+        outcome: "error",
+        error_code: "ABORTED",
+        proposal_id: null,
+        accessed_sources: ["leavers", "staff"],
+      },
+    ]);
+
+    // Presentation failure after comparison keeps combined `facts.request` (primary + reference)
+    // instead of being clobbered by the reference sub-query's earlier `probing()`.
+    since = mark();
+    const badPres = await surface
+      .modelToolsFor(admin)
+      .find((t) => t.name === "query")!
+      .execute(
+        admin,
+        {
+          metrics: [{ unit_id: staffMetric.metric_id, version: staffMetric.version }],
+          clock: "2026-11",
+          group_by: ["org_name"],
+          compare_to: "mom",
+          presentation: { plot: { kind: "rank", measure: "missing__delta" } },
+        },
+        { channel: "mcp" },
+      );
+    assert.equal(badPres.ok, false);
+    const badPresRow = db
+      .prepare(
+        "SELECT outcome, error_code, request_json, accessed_sources_json FROM kernel_audit_log WHERE rowid > ?",
+      )
+      .all(since) as {
+      outcome: string;
+      error_code: string | null;
+      request_json: string | null;
+      accessed_sources_json: string | null;
+    }[];
+    assert.equal(badPresRow.length, 1);
+    assert.equal(badPresRow[0]!.outcome, "error");
+    assert.equal(badPresRow[0]!.error_code, "MEASURE_UNKNOWN");
+    assert.deepEqual(JSON.parse(badPresRow[0]!.accessed_sources_json ?? "[]"), ["staff"]);
+    const badReq = JSON.parse(badPresRow[0]!.request_json ?? "{}") as {
+      kind?: string;
+      view?: { clock_points?: string[] };
+      reference?: { clock_points?: string[] };
+    };
+    assert.equal(badReq.kind, "view");
+    assert.deepEqual(badReq.view?.clock_points, ["2026-11"]);
+    assert.deepEqual(badReq.reference?.clock_points, ["2026-10"]);
   }));

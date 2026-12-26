@@ -1,20 +1,26 @@
 import {
+  type AnalysisViewer,
   analysisControls,
   buildDefinition,
   buildExploreGuide,
   diagnostic,
   KernelError,
   unfold,
-  type ViewerContext,
 } from "@pa/kernel";
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import { z } from "zod";
+import { collectKnownCatalogMembers } from "../platform/access.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import { classifyPinIntent, pinnedStatus } from "../protocol/artifacts.ts";
 import type { BoardSummary, BoardView } from "../protocol/boards.ts";
 import type { BusinessTerm } from "../protocol/terms.ts";
-import type { OfficialViewSummary, WorkspaceUnit } from "../protocol/workspace.ts";
+import type {
+  AdminCatalogMetric,
+  LiveGovernanceInfo,
+  OfficialViewSummary,
+  WorkspaceUnit,
+} from "../protocol/workspace.ts";
 import { describeRunForAgent } from "./agent_format.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
@@ -36,12 +42,7 @@ import type { QueryExecutionService } from "./query_service.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import type { ViewService } from "./view_service.ts";
-import {
-  grantableSensitivities,
-  policyForViewer,
-  unitVisibleToViewer,
-  WHOLE_GRANT,
-} from "./viewer_adapter.ts";
+import { unitVisibleToViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
 import { hasDrift, viewSummary, visibleView } from "./views.ts";
 
 /** What a catalog also lists when the runtime around the kernel provides it. */
@@ -108,25 +109,38 @@ export const lookupInput = z.strictObject({
     .optional(),
 });
 
-/** A viewer holding no org restriction, sensitivity grant or real-name access. */
-const PUBLIC_VIEWER: ViewerContext = {
-  viewer_id: "public",
+/** Full analysis viewer used strictly to enumerate published non-PII glossary targets. */
+const ALL_CATALOG_VIEWER: AnalysisViewer = {
+  mode: "analysis",
+  viewer_id: "glossary_catalog",
   org_clauses: [],
-  capabilities: { pii_drilldown: false, sensitivities: [] },
+  sources: "all",
 };
-/** Reads certified units only: a viewer role owns no personal units and reads no project ones. */
-const PUBLIC_PRINCIPAL: Principal = {
+/** Certified-only principal with empty userId so personal units are never loaded. */
+const CERTIFIED_ONLY_PRINCIPAL: Principal = {
   userId: "",
   email: "",
   name: "",
-  role: "viewer",
+  role: "user",
   orgScope: { kind: "all" },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: [],
 };
 
-function termsFor(deps: CatalogDeps, query?: string) {
-  return filterBySearch(deps.terms?.listActive() ?? [], query, (t) => [
+function visibleMemberIds(ctx: RequestContext): ReadonlySet<string> {
+  const projection = ctx.projectCatalog();
+  return new Set([
+    ...projection.sources.flatMap((s) => [s.id, ...s.columns.map((c) => c.name)]),
+    ...visibleCertified(ctx).map(({ unit }) => unit.id),
+  ]);
+}
+
+function termsFor(ctx: RequestContext, deps: CatalogDeps, query?: string) {
+  const visible = visibleMemberIds(ctx);
+  const cropped = (deps.terms?.listActive() ?? []).map((t) => ({
+    ...t,
+    members: t.members.filter((m) => visible.has(m)),
+  }));
+  return filterBySearch(cropped, query, (t) => [
     t.name,
     ...t.aliases,
     t.definition,
@@ -249,10 +263,15 @@ export class CatalogService {
     this.gate = gate;
   }
 
+  /** Effective visible source, non-PII column, and certified metric ids for `principal`. */
+  async visibleMemberIdsFor(principal: Principal): Promise<ReadonlySet<string>> {
+    return visibleMemberIds(await this.contexts.live(principal));
+  }
+
   async browseCatalog(principal: Principal, raw: unknown = {}, deps: CatalogDeps = {}) {
     const ctx = await this.contexts.live(principal);
     const { search, domain, include_guide } = catalogInput.parse(raw);
-    const terms = termsFor(deps, search);
+    const terms = termsFor(ctx, deps, search);
     const members = new Set(terms.flatMap((t) => t.members));
     function select<T extends { id: string; title: string; domain?: string; description?: string }>(
       items: T[],
@@ -262,7 +281,7 @@ export class CatalogService {
       const scoped = items.filter(
         (i) => !byDomain || !domain || i.domain?.toLowerCase() === domain.toLowerCase(),
       );
-      const matches = new Set(
+      const hits = new Set(
         filterBySearch(scoped, search, (i) => [
           i.id,
           i.title,
@@ -272,7 +291,7 @@ export class CatalogService {
         ]),
       );
       return scoped.filter(
-        (i) => matches.has(i) || members.has(i.id) || extra(i).some((k) => members.has(k)),
+        (i) => hits.has(i) || members.has(i.id) || extra(i).some((k) => members.has(k)),
       );
     }
     const workspace = this.workspace(principal, ctx, { include_instructions: false });
@@ -396,12 +415,15 @@ export class CatalogService {
       result.boards = await Promise.all(
         i.boards.map((id) => deps.boards?.get(principal, id) ?? unknownReference()),
       );
-    if (i.terms !== undefined) result.terms = termsFor(deps, i.terms);
+    if (i.terms !== undefined) result.terms = termsFor(ctx, deps, i.terms);
     if (i.run_id) {
       const { run_id, measure } = i;
       const { payload, recipe } = measure
         ? await this.queries.inspectColumn(principal, { run_id, measure }, envelope)
-        : { payload: await this.cards.getCrystalPayload(principal, run_id), recipe: undefined };
+        : {
+            payload: await this.cards.getCrystalPayload(principal, run_id, envelope),
+            recipe: undefined,
+          };
       result.run = {
         ...describeRunForAgent(payload),
         controls: payload.controls,
@@ -429,11 +451,12 @@ export class CatalogService {
       ]);
     const ctx = await this.contexts.live(principal);
     const budgeted = this.gate.budgeted(envelope);
-    const sources = dimensions ? visibleSources(ctx) : [];
+    const projected = dimensions ? ctx.projectCatalog().sources : [];
+    const accessed = new Set<string>();
     const results = [];
     for (const item of dimensions ?? []) {
       const { column, org_scope, search } = item;
-      const containing = sources.filter(
+      const containing = projected.filter(
         (s) =>
           (!item.sources || item.sources.includes(s.id)) &&
           s.columns.some((c) => c.name === column),
@@ -444,16 +467,7 @@ export class CatalogService {
         ? []
         : (item.sources ??
           containing
-            .filter(
-              (s) =>
-                s.role !== "entity_survival" &&
-                s.columns.some(
-                  (c) =>
-                    c.name === column && !c.identity && ["string", "boolean"].includes(c.scalar),
-                ) &&
-                (s.privacy_tier !== "strict_anonymous" ||
-                  s.safe_slice_dimensions?.includes(column)),
-            )
+            .filter((s) => s.columns.some((c) => c.name === column && c.enumerable))
             .map((s) => s.id));
       const all = await this.queries.dimensionValues(
         ctx,
@@ -461,6 +475,7 @@ export class CatalogService {
         source_ids,
         column,
         budgeted,
+        accessed,
       );
       const matched = all.filter((v) => matches(v, search));
       const values = matched.slice(0, Math.min(100, item.limit ?? 50));
@@ -480,6 +495,7 @@ export class CatalogService {
     return {
       found: { ...(units && { orgs: units.found }), ...(dimensions && { dimensions: results }) },
       matched: results.reduce((n, r) => n + r.total_matched, units?.matched ?? 0),
+      accessed_sources: [...accessed].sort(),
     };
   }
 
@@ -493,11 +509,11 @@ export class CatalogService {
     ctx: RequestContext,
     options: z.infer<typeof discoverInput>,
   ) {
-    const { catalog, manifest } = ctx.pkg;
-    const viewer = ctx.viewerFor(WHOLE_GRANT);
-    const visible = policyForViewer(catalog, ctx.policy, viewer);
+    const { manifest } = ctx.pkg;
+    const viewer = ctx.analysisFor(WHOLE_GRANT);
+    const readable = ctx.access.readableSourceIds();
     const visibleWatermarks = Object.fromEntries(
-      Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
+      Object.entries(manifest.watermarks).filter(([id]) => readable.has(id)),
     );
     const allSources = visibleSources(ctx);
     const sources = filterBySearch(allSources, options.search, (s) => [
@@ -521,10 +537,10 @@ export class CatalogService {
       watermarks: visibleWatermarks,
       viewer: {
         org_scope: viewer.org_clauses.length ? viewer.org_clauses : ("all" as const),
-        sensitivities: viewer.capabilities.sensitivities,
-        pii_drilldown: viewer.capabilities.pii_drilldown,
+        readable_sources: [...readable].sort(),
+        drilldown_sources: ctx.access.drilldownSourceIds(),
         visibility_note:
-          "以下仅列出当前账号可见的组织范围、数据源与认证口径。若用户询问的业务域未在列表中出现，可能是尚未接入，也可能受当前账号敏感域授权限制；请中性提示用户核对权限或数据接入情况，不要断定公司未上传该数据，也不要建议用户手工上传。",
+          "以下仅列出当前账号可见的组织范围、数据源与认证口径。若用户询问的业务域未在列表中出现，可能是尚未接入，也可能受当前账号数据权限包授权限制；请中性提示用户核对权限或数据接入情况，不要断定公司未上传该数据，也不要建议用户手工上传。",
       },
       sources,
       certified_units: certified.map(workspaceUnit),
@@ -564,14 +580,16 @@ export class CatalogService {
     return { sources: visibleSources(ctx), publication_version: ctx.pkg.manifest.vintage };
   }
 
-  async getLiveGovernanceInfo(principal: Principal) {
-    const info = await this.publications.getLiveGovernanceInfo(principal);
-    if (principal.role !== "admin") return info;
+  async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {
+    if (principal.role !== "admin") return this.publications.getLiveGovernanceInfo(principal);
     const ctx = await this.contexts.live(principal);
+    const info = await this.publications.getLiveGovernanceInfo(principal, ctx.pkg);
     const metrics = ctx.registry.listCertified();
     const { views } = ctx.pkg;
+    const controlPlane = this.resolveControlPlaneCatalog(ctx.pkg);
     return {
       ...info,
+      catalog_metrics: [...controlPlane.metrics],
       health: {
         metrics: metrics.length,
         views: views.length,
@@ -585,52 +603,69 @@ export class CatalogService {
   }
 
   /**
-   * Governance vocabulary of the last loaded `current` publication, for account, grant and
-   * glossary services: its sensitivity domains, and the sources, columns and certified units a
-   * viewer holding no grants can see.
+   * Governance vocabulary of the last loaded `current` publication, for account, access-pack and
+   * glossary services: live catalog schema metadata, full admin org directory and all published
+   * non-PII member ids.
    */
   governance(): GovernanceDirectory {
-    const principalFor = (sensitivities?: ReadonlySet<string>): Principal =>
-      sensitivities === undefined
-        ? { ...PUBLIC_PRINCIPAL, role: "admin" }
-        : { ...PUBLIC_PRINCIPAL, sensitiveScopes: [...sensitivities] };
     return {
-      sensitiveDomains: () => this.publications.sensitiveDomains(),
-      orgDirectory: (sensitivities) =>
-        this.publications.getOrgDirectory(principalFor(sensitivities)),
+      adminCatalogSources: () => this.publications.adminCatalogSources(),
+      adminOrgDirectory: () => this.publications.adminOrgDirectory(),
       governanceSnapshot: async () => {
         const pkg = await this.publications.snapshot();
         return {
-          sensitiveDomains: grantableSensitivities(pkg.policy),
-          orgDirectory: (sensitivities) =>
-            this.publications.directoryFor(principalFor(sensitivities), pkg),
+          catalogSources: this.publications.adminCatalogSources(pkg),
+          adminOrgDirectory: () => this.publications.adminOrgDirectoryFor(pkg),
         };
       },
-      hasPublicMember: (id) => this.publicMemberIds().has(id),
+      hasKnownMember: (id) => this.resolveControlPlaneCatalog().memberIds.has(id),
     };
   }
 
-  private publicMembers?: { pkg: KernelPackage; certified: number; ids: ReadonlySet<string> };
-  private publicMemberIds(): ReadonlySet<string> {
+  /** Live control-plane catalog context used by whole-batch seed validation (no business rows). */
+  controlPlaneContext() {
     const pkg = this.publications.livePackage();
+    const { memberIds, metrics } = this.resolveControlPlaneCatalog(pkg);
+    return {
+      catalogSources: this.publications.adminCatalogSources(pkg),
+      knownMembers: memberIds,
+      unitIds: new Set(metrics.map((m) => m.id)),
+      viewIds: new Set(pkg.views.map((v) => v.id)),
+    };
+  }
+
+  private controlPlaneCatalog?: {
+    pkg: KernelPackage;
+    certified: number;
+    memberIds: ReadonlySet<string>;
+    metrics: readonly AdminCatalogMetric[];
+  };
+
+  private resolveControlPlaneCatalog(pkg: KernelPackage = this.publications.livePackage()) {
     const certified = this.units.certifiedUnitCount();
-    if (this.publicMembers?.pkg === pkg && this.publicMembers.certified === certified)
-      return this.publicMembers.ids;
-    const visible = policyForViewer(pkg.catalog, pkg.policy, PUBLIC_VIEWER);
-    const { registry } = this.units.loadResolver(PUBLIC_PRINCIPAL, pkg.units);
-    const ids = new Set([
-      ...Object.entries(visible.sources).flatMap(([id, source]) => [
-        id,
-        ...Object.entries(source.columns).flatMap(([name, c]) => (c.pii ? [] : [name])),
-      ]),
-      ...registry
-        .listCertified()
-        .filter((u) =>
-          unitVisibleToViewer(u, registry, pkg.catalog, pkg.policy, pkg.manifest, PUBLIC_VIEWER),
-        )
-        .map((u) => u.id),
-    ]);
-    this.publicMembers = { pkg, certified, ids };
-    return ids;
+    if (this.controlPlaneCatalog?.pkg === pkg && this.controlPlaneCatalog.certified === certified)
+      return this.controlPlaneCatalog;
+    const { registry } = this.units.loadResolver(CERTIFIED_ONLY_PRINCIPAL, pkg.units);
+    const metrics: AdminCatalogMetric[] = [];
+    for (const u of registry.listCertified()) {
+      if (
+        !unitVisibleToViewer(u, registry, pkg.catalog, pkg.policy, pkg.manifest, ALL_CATALOG_VIEWER)
+      )
+        continue;
+      metrics.push({
+        id: u.id,
+        title: u.title,
+        ...(u.domain !== undefined && { domain: u.domain }),
+        version: u.version,
+      });
+    }
+    const memberIds = collectKnownCatalogMembers(
+      pkg.catalog,
+      pkg.policy,
+      metrics.map((m) => m.id),
+    );
+    const entry = { pkg, certified, memberIds, metrics };
+    if (pkg === this.publications.livePackage()) this.controlPlaneCatalog = entry;
+    return entry;
   }
 }

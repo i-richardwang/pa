@@ -418,7 +418,7 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
           },
           management_level: { scalar: "number", title: "汇报层级", quantity: "attribute" },
           job_level: str("职级"),
-          perf_rating: { ...str("绩效等级"), sensitivity: ["restricted_perf"] },
+          perf_rating: str("绩效等级"),
           fte: { scalar: "number", title: "FTE", quantity: "stock" },
         },
       },
@@ -431,6 +431,7 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
         entity: "employee",
         time_column: "leave_date",
         time_grain: "day",
+        unique_keys: [["employee_id", "leave_date"]],
         org_scope: org("离职时组织"),
         columns: {
           leave_date: date("离职日期"),
@@ -448,6 +449,7 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
         entity: "employee",
         time_column: "promotion_date",
         time_grain: "day",
+        unique_keys: [["employee_id", "promotion_date"]],
         org_scope: org("晋升时组织"),
         columns: {
           promotion_date: date("晋升日期"),
@@ -520,6 +522,7 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
         entity: "offer",
         time_column: "approval_date",
         time_grain: "day",
+        unique_keys: [["offer_id"]],
         org_scope: org("招聘组织"),
         columns: {
           offer_id: {
@@ -562,26 +565,89 @@ const MANIFEST = manifestOf("20261215T080000Z", {
   offers: "2026-12-31",
 });
 
+const ALL_FIXTURE_SOURCES_NO_PERF: Readonly<Record<string, readonly string[]>> = {
+  staff_snapshot: [
+    "snapshot_month",
+    "employee_id",
+    "employee_type",
+    "org_name",
+    "department_id",
+    "dept_path",
+    "manager_id",
+    "management_level",
+    "job_level",
+    "fte",
+  ],
+  terminations: [
+    "leave_date",
+    "employee_id",
+    "leave_type",
+    "org_name",
+    "department_id",
+    "dept_path",
+  ],
+  promotions: [
+    "promotion_date",
+    "employee_id",
+    "from_level",
+    "to_level",
+    "org_name",
+    "department_id",
+    "dept_path",
+  ],
+  employment_survival: ["status_month", "employee_id", "employment_status"],
+  headcount_plan: ["plan_month", "org_name", "dept_path", "planned_headcount"],
+  enps_survey: [
+    "wave_date",
+    "response_id",
+    "org_name",
+    "department_id",
+    "dept_path",
+    "score",
+    "tenure_band",
+  ],
+  offers: [
+    "offer_id",
+    "approval_date",
+    "sent_date",
+    "accepted_date",
+    "hired_date",
+    "org_name",
+    "department_id",
+    "dept_path",
+  ],
+};
+
 export const VIEWERS = {
   all: {
+    mode: "analysis" as const,
     viewer_id: "hrbp_all",
     org_clauses: [],
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: "all" as const,
+  },
+  noPerf: {
+    mode: "analysis" as const,
+    viewer_id: "hrbp_no_perf",
+    org_clauses: [],
+    sources: ALL_FIXTURE_SOURCES_NO_PERF,
   },
   deptA: {
+    mode: "analysis" as const,
     viewer_id: "dept_a_manager",
     org_clauses: [{ orgs: [], dept_ids: ["10"] }],
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: "all" as const,
   },
   orgB: {
+    mode: "analysis" as const,
     viewer_id: "org_b_partner",
     org_clauses: [{ orgs: ["Org B"], dept_ids: [] }],
-    capabilities: { pii_drilldown: false, sensitivities: [] },
+    sources: "all" as const,
   },
   admin: {
+    mode: "drilldown" as const,
     viewer_id: "admin",
     org_clauses: [],
-    capabilities: { pii_drilldown: true, sensitivities: ["restricted_perf"] },
+    sources: "all" as const,
   },
 } satisfies Record<string, ViewerContext>;
 

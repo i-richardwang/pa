@@ -1,31 +1,91 @@
 import { EntityIdSchema, EntityIdsSchema, OrgScopeSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 
-/** Accounts, their grants and their API keys. */
+/** Accounts, access packs, grants and API keys. */
 
 const listLimit = z.coerce.number<number>().int().min(1).max(200);
 const listOrder = z.enum(["asc", "desc"]).default("desc");
 
-const RoleSchema = z.enum(["viewer", "analyst", "admin"]);
+export const RoleSchema = z.enum(["user", "admin"]);
 export type Role = z.infer<typeof RoleSchema>;
+
+export const AccessPackSourceRuleSchema = z.strictObject({
+  columns: EntityIdsSchema,
+  drilldown: z.boolean().optional(),
+  drilldown_pii_columns: EntityIdsSchema.optional(),
+});
+export type AccessPackSourceRule = z.infer<typeof AccessPackSourceRuleSchema>;
+
+export const AccessPackSourcesSchema = z.record(EntityIdSchema, AccessPackSourceRuleSchema);
+export type AccessPackSources = z.infer<typeof AccessPackSourcesSchema>;
+
+export const AccessPackInputSchema = z.strictObject({
+  name: EntityIdSchema,
+  description: z.string().max(1000).optional(),
+  sources: AccessPackSourcesSchema,
+});
+export type AccessPackInput = z.infer<typeof AccessPackInputSchema>;
+
+export const AccessPackUpdateInputSchema = z
+  .strictObject({
+    ...AccessPackInputSchema.partial().shape,
+    revision: z.int().min(1),
+  })
+  .refine(
+    (v) => v.name !== undefined || v.description !== undefined || v.sources !== undefined,
+    "至少修改一项内容",
+  );
+export type AccessPackUpdateInput = z.infer<typeof AccessPackUpdateInputSchema>;
+
+export const AccessPackDeleteInputSchema = z.strictObject({
+  revision: z.int().min(1),
+});
+export type AccessPackDeleteInput = z.infer<typeof AccessPackDeleteInputSchema>;
+
+export interface AccessPack {
+  id: string;
+  revision: number;
+  name: string;
+  description?: string;
+  sources: AccessPackSources;
+  user_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccessPackSummary {
+  id: string;
+  name: string;
+  description?: string;
+  source_count: number;
+  drilldown_sources: string[];
+}
 
 export const AuthorizationGrantSchema = z.strictObject({
   role: RoleSchema,
   orgScope: OrgScopeSchema,
-  sensitiveScopes: EntityIdsSchema,
-  allowDrilldown: z.boolean().default(false),
+  packIds: EntityIdsSchema.default([]),
 });
 export type AuthorizationGrant = z.infer<typeof AuthorizationGrantSchema>;
 
-/** Display names of the sensitivity domains a governance policy declares. */
-export type SensitivityDomainMeta = Record<string, { title: string; description?: string }>;
+export const UpdateUserAuthorizationInputSchema = z.strictObject({
+  ...AuthorizationGrantSchema.shape,
+  revision: z.int().min(0),
+});
+export type UpdateUserAuthorizationInput = z.infer<typeof UpdateUserAuthorizationInputSchema>;
+
+export interface UserAuthorizationResult extends AuthorizationGrant {
+  revision: number;
+}
 
 /** The signed-in account as the console sees it. */
 export interface PrincipalView extends AuthorizationGrant {
-  sensitivity_domain_meta?: SensitivityDomainMeta;
   userId: string;
   email: string;
   name: string;
+  packs?: AccessPackSummary[];
+  openMode?: boolean;
+  drilldownSources?: string[];
 }
 
 export interface SessionInfo {
@@ -52,10 +112,10 @@ export type AdminUsersListQuery = z.input<typeof AdminUsersListQuerySchema>;
 
 export interface AdminUser extends AuthorizationGrant {
   id: string;
+  revision: number;
   name: string;
   email: string;
   banned: boolean;
-  implicit_all_sensitivities: boolean;
 }
 
 export interface AdminUsersPage {

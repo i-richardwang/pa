@@ -15,7 +15,6 @@ import {
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 const ident = z.string().regex(IDENT_RE);
 const names = z.array(ident).transform(sorted);
-const tags = z.array(z.string().min(1)).transform(sorted);
 
 const PersonalIdentitySchema = z.strictObject({
   entity: ident,
@@ -24,7 +23,6 @@ const PersonalIdentitySchema = z.strictObject({
 });
 const ColumnPolicySchema = z.strictObject({
   pii: z.boolean(),
-  sensitivity: tags,
   personal_identity: PersonalIdentitySchema.optional(),
 });
 /** Physical fields a policy must share with the catalog source it governs. */
@@ -39,22 +37,12 @@ export const StructureSchema = z.strictObject({
 const SourcePolicySchema = StructureSchema.extend({
   privacy_tier: z.enum(PRIVACY_TIERS),
   k_anonymity: z.number().int().min(0),
-  sensitivity: tags,
   public_group_keys: names,
   strict_slice_keys: names,
   strict_answer_keys: names,
   columns: z.record(ident, ColumnPolicySchema),
 });
 const GovernancePolicySchema = z.strictObject({
-  sensitivity_domains: z
-    .record(
-      z.string().min(1),
-      z.strictObject({
-        title: z.string().trim().min(1),
-        description: z.string().trim().min(1).optional(),
-      }),
-    )
-    .optional(),
   sources: z.record(ident, SourcePolicySchema),
 });
 
@@ -99,11 +87,9 @@ export function sourcePolicyIssues(id: string, p: SourcePolicy): KernelDiagnosti
   }
   if (p.role === "entity_survival") {
     if (p.k_anonymity > 0) fail("是全局存续流，不得声明 k_anonymity");
-    if (p.sensitivity.length) fail("是全局存续流，不得声明敏感域");
     for (const [name, col] of Object.entries(p.columns)) {
       if (name === p.entity_key || name === p.time_column) continue;
-      if (col.pii || col.sensitivity.length)
-        fail(`是全局存续流，列「${name}」不得声明实名或敏感域`);
+      if (col.pii) fail(`是全局存续流，列「${name}」不得声明实名`);
     }
   }
   if (p.role === "org_aggregate") {

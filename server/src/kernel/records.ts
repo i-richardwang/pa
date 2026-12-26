@@ -7,9 +7,9 @@ import type {
   ExecutionResult,
   KernelDiagnostic,
   SuppressionContract,
-  ViewerContext,
   ViewSpec,
 } from "@pa/kernel";
+import type { RecordedRunViewer } from "../platform/access.ts";
 import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 
 /** The logic digest and suppression contract a run executed under. */
@@ -23,6 +23,12 @@ export interface RunGovernanceSnapshot {
   suppression: SuppressionContract;
 }
 
+/** Exact columns read and suppression thresholds enforced for one certified evidence figure. */
+export interface EvidenceGovernance {
+  accessed_sources: Record<string, string[]>;
+  suppression: SuppressionContract;
+}
+
 /** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */
 export interface QuarantinedUnit {
   id: string;
@@ -32,20 +38,18 @@ export interface QuarantinedUnit {
 }
 
 /**
- * What a run computed, which never changes. What it means is no part of it: a definition, a recipe
- * or a difference tells of other metrics too, and who may read those changes. `projectCard` tells
- * that each time the run is read.
+ * What a run computed, which never changes. Permission-dependent fields (`can_drilldown`,
+ * `drilldown_dimensions`, reading, diffs) are projected live by `projectCard`; only the pure
+ * structural `drillable_dimensions` of a drillable graph are retained here.
  */
 export type RunValues = Pick<
   CrystalBoxPayload,
-  | "columns"
-  | "rows"
-  | "overall_row"
-  | "effective_watermarks"
-  | "can_drilldown"
-  | "drilldown_dimensions"
+  "columns" | "rows" | "overall_row" | "effective_watermarks"
 > &
-  Pick<ExecutionResult, "meta" | "run_facts">;
+  Pick<ExecutionResult, "meta" | "run_facts"> & {
+    /** Output dimension keys of a structurally drillable graph; independent of user permissions. */
+    drillable_dimensions?: string[];
+  };
 /** The comparison links two immutable runs. Its alignment is computed after admitting both. */
 export type StoredComparison = Pick<AlignedComparison, "kind" | "reference_run_id" | "slice">;
 
@@ -68,8 +72,8 @@ export interface KernelRunRecord {
   params: Record<string, unknown>;
   publication_version: string;
   values: RunValues;
-  /** The caller's grant the values took: narrowed by the view, and to the capabilities it used. */
-  viewer: ViewerContext;
+  /** The caller's analysis grant footprint actually accessed by the run (never includes drilldown). */
+  viewer: RecordedRunViewer;
   governance: RunGovernanceSnapshot;
   created_at: string;
   expires_at: string;

@@ -18,6 +18,7 @@ import { cardCalls, type CrystalBoxPayload, type Definition } from "@pa/kernel";
 import type { Principal } from "../src/platform/principal.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { KernelServiceOptions } from "../src/kernel/inputs.ts";
+import { upsertAccessPack } from "../src/storage/access_packs.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 
@@ -267,7 +268,7 @@ export const CATALOG = {
         employee_type: str("员工类型"),
         ...orgColumns,
         job_level: str("职级"),
-        perf_rating: { ...str("绩效等级"), sensitivity: ["restricted_perf"] },
+        perf_rating: str("绩效等级"),
       },
     },
     leavers: {
@@ -501,6 +502,94 @@ const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => (
 export const VINTAGE_1 = "20261201T000000Z";
 export const VINTAGE_2 = "20261215T000000Z";
 
+export const PACK_IDS = {
+  full: "pack_full",
+  standard: "pack_standard",
+  drilldown: "pack_drilldown",
+  perf: "pack_perf",
+} as const;
+
+const STAFF_STANDARD_COLUMNS = [
+  "snapshot_month",
+  "employee_id",
+  "employee_type",
+  "org_name",
+  "department_id",
+  "dept_path",
+  "job_level",
+];
+const LEAVERS_COLUMNS = [
+  "leave_date",
+  "employee_id",
+  "org_name",
+  "department_id",
+  "dept_path",
+  "leave_type",
+];
+const HC_PLAN_COLUMNS = ["plan_month", "org_name", "dept_path", "planned_headcount"];
+const PULSE_COLUMNS = [
+  "wave_date",
+  "response_id",
+  "org_name",
+  "department_id",
+  "dept_path",
+  "score",
+];
+
+export function seedFixtureAccessPacks(db: SqliteDatabase): void {
+  upsertAccessPack(db, PACK_IDS.full, {
+    name: PACK_IDS.full,
+    description: "测试全量数据与下钻权限",
+    sources: {
+      staff: {
+        columns: [...STAFF_STANDARD_COLUMNS, "perf_rating"],
+        drilldown: true,
+        drilldown_pii_columns: ["employee_name"],
+      },
+      leavers: {
+        columns: LEAVERS_COLUMNS,
+        drilldown: true,
+        drilldown_pii_columns: ["employee_name"],
+      },
+      hc_plan: { columns: HC_PLAN_COLUMNS },
+      pulse: { columns: PULSE_COLUMNS },
+    },
+  });
+  upsertAccessPack(db, PACK_IDS.standard, {
+    name: PACK_IDS.standard,
+    description: "测试标准分析权限（不含绩效列与实名下钻）",
+    sources: {
+      staff: { columns: STAFF_STANDARD_COLUMNS },
+      leavers: { columns: LEAVERS_COLUMNS },
+      hc_plan: { columns: HC_PLAN_COLUMNS },
+      pulse: { columns: PULSE_COLUMNS },
+    },
+  });
+  upsertAccessPack(db, PACK_IDS.drilldown, {
+    name: PACK_IDS.drilldown,
+    description: "测试实名下钻附加包",
+    sources: {
+      staff: {
+        columns: STAFF_STANDARD_COLUMNS,
+        drilldown: true,
+        drilldown_pii_columns: ["employee_name"],
+      },
+      leavers: {
+        columns: LEAVERS_COLUMNS,
+        drilldown: true,
+        drilldown_pii_columns: ["employee_name"],
+      },
+    },
+  });
+  upsertAccessPack(db, PACK_IDS.perf, {
+    name: PACK_IDS.perf,
+    description: "测试绩效列附加包",
+    sources: {
+      staff: { columns: ["perf_rating"] },
+    },
+  });
+}
+
 const all = { kind: "all" } as const;
 const principal = (
   userId: string,
@@ -514,27 +603,23 @@ const principal = (
 export const PRINCIPALS = {
   admin: principal("admin", {
     role: "admin",
-    allowDrilldown: true,
     orgScope: all,
-    sensitiveScopes: [],
+    packIds: [PACK_IDS.full],
   }),
   analystA: principal("analyst_a", {
-    role: "analyst",
+    role: "user",
     orgScope: { kind: "scoped", organizations: ["Org A"] },
-    allowDrilldown: false,
-    sensitiveScopes: [],
+    packIds: [PACK_IDS.standard],
   }),
   detailD11: principal("detail_d11", {
-    role: "analyst",
+    role: "user",
     orgScope: { kind: "scoped", department_ids: ["D11"] },
-    allowDrilldown: true,
-    sensitiveScopes: [],
+    packIds: [PACK_IDS.standard, PACK_IDS.drilldown],
   }),
   viewerB: principal("viewer_b", {
-    role: "viewer",
+    role: "user",
     orgScope: { kind: "scoped", organizations: ["Org B"] },
-    allowDrilldown: false,
-    sensitiveScopes: [],
+    packIds: [PACK_IDS.standard],
   }),
 };
 async function writeParquet(dir: string, marks?: Record<string, string>): Promise<void> {
@@ -649,6 +734,7 @@ export async function withKernel(
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
+    seedFixtureAccessPacks(db);
     service = await KernelService.open({
       db,
       packageDir,

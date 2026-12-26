@@ -254,6 +254,20 @@ export function describeKernelError(error: unknown): DescribedKernelError {
           : "请检查入参并调整后重试。",
       message: error.message,
     };
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "status" in error &&
+    typeof error.status === "number"
+  ) {
+    return {
+      code: error.code,
+      disposition: [401, 403].includes(error.status) ? "stop_and_explain" : "retry_with_fix",
+      next_action: [401, 403].includes(error.status) ? STOP_ACTION : "请检查入参并调整后重试。",
+      message: error.message,
+    };
+  }
   return {
     code: "INTERNAL_ERROR",
     disposition: "stop_and_explain",
