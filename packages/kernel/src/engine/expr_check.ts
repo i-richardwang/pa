@@ -51,6 +51,7 @@ import type {
   RelationBase,
   RelationType,
   ScopeTag,
+  SourceColumnRef,
 } from "./types.ts";
 
 export const CLOCK_POINT = "__clock_point";
@@ -68,8 +69,8 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   STRICT_ANONYMOUS_GROUP_FORBIDDEN: "仅允许按 safe_slice_dimensions 中的维度和问卷时间分组",
   SURVIVAL_REQUIRES_SCOPED_ANCHOR: "请用 attach_survival 按实体键补充到已授权的明细队列上",
   ORG_ATTRIBUTION_AMBIGUOUS: "请在 join 上声明 org_attribution（left / right / explicit）",
-  SENSITIVITY_UNAUTHORIZED:
-    "当前查看者缺少所需敏感域授权；请停止该受限部分查询并提示用户核对权限（若用户同句明确询问了其他已授权子项，可仅返回已授权子项）",
+  ACCESS_UNAUTHORIZED:
+    "当前查看者缺少所需数据访问授权；请停止该受限部分查询并提示用户核对权限（若用户同句明确询问了其他已授权子项，可仅返回已授权子项）",
   ADDITIVITY_VIOLATION: "请在同一统计口径内修正计算。存量按期处理，比率用分子分母重算。",
   K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
 };
@@ -225,16 +226,25 @@ export function remapDeps(columns: ColumnType[], to: (n: string) => string | und
   }
 }
 
-/** Columns an expression or measure resolves against; entity relations also explain withheld PII. */
+/** Columns an expression or measure resolves against; relations also explain withheld fields. */
 export interface Scope {
   columns: Record<string, ColumnType>;
   clocked: boolean;
   withheld_pii?: string[];
+  withheld_unauthorized?: string[];
+}
+
+/** True when `name` occupies `scope`'s logical column namespace (visible or withheld). */
+export function hasLogicalColumn(scope: Scope, name: string): boolean {
+  return (
+    own(scope.columns, name) !== undefined ||
+    (scope.withheld_unauthorized?.includes(name) ?? false) ||
+    (scope.withheld_pii?.includes(name) ?? false)
+  );
 }
 
 /** A relation-shaped scope that measures can be checked against. */
 export interface RowScope extends Scope {
-  sensitivity: string[];
   unique_keys: string[][];
   k_guard?: KGuard;
 }
@@ -296,7 +306,6 @@ export function internalColumn(rel: Scope, name: string): ColumnType | undefined
     physical_type: name === CLOCK_LABEL ? "utf8" : "date",
     title,
     nullable: false,
-    sensitivity: [],
     role: "dimension",
     public_group_key: true,
   };
@@ -316,6 +325,8 @@ export function lookup(
   const col = own(rel.columns, name) ?? internalColumn(rel, name);
   if (!col && rel.withheld_pii?.includes(name))
     fail("PII_UNAUTHORIZED", `字段「${name}」为实名信息，当前查看者无实名下钻权限`);
+  else if (!col && rel.withheld_unauthorized?.includes(name))
+    fail("ACCESS_UNAUTHORIZED", `字段「${name}」未获当前查看者授权`);
   else if (!col)
     fail(
       "REFERENCE_UNKNOWN",
@@ -411,20 +422,9 @@ function extractDomainValues(e: Expr, ctx: Ctx, allowList = false): string[] | u
 }
 
 /** Rejects compared values outside a column's closed `ordered_values` domain at check time. */
-function checkClosedDomain(
-  ctx: Ctx,
-  fail: Fail,
-  rel: Scope,
-  col: ColumnType | undefined,
-  values: string[] | undefined,
-) {
+function checkClosedDomain(fail: Fail, col: ColumnType | undefined, values: string[] | undefined) {
   if (!col?.ordered_values?.length || !values?.length) return;
   if (col.scope_tag === "unreadable") return;
-  // Never leak restricted column titles or enum vocabularies to unauthorized viewers.
-  const granted = ctx.viewer.capabilities.sensitivities;
-  const relSens = "sensitivity" in rel && Array.isArray(rel.sensitivity) ? rel.sensitivity : [];
-  const required = [...col.sensitivity, ...relSens];
-  if (required.some((tag) => !granted.includes(tag))) return;
   const allowed = new Set(col.ordered_values);
   const invalid = [...new Set(values.filter((v) => !allowed.has(v)))];
   if (invalid.length)
@@ -468,7 +468,7 @@ function checkDeclaredOrder(
     const col = own(rel.columns, side.name);
     if (!col?.ordered_values) continue;
     const values = extractDomainValues(other, ctx);
-    if (values) checkClosedDomain(ctx, fail, rel, col, values);
+    if (values) checkClosedDomain(fail, col, values);
     else if (other.kind !== "col" || !sameOrder(ordered(other.name), col.ordered_values))
       return fail(
         "TYPE_MISMATCH",
@@ -537,21 +537,9 @@ export function checkExpr(
       fail("TYPE_MISMATCH", `比较运算两侧类型不一致（${first} 与 ${second}）`);
     else if (e.op === "eq" || e.op === "neq") {
       if (e.left.kind === "col")
-        checkClosedDomain(
-          ctx,
-          fail,
-          rel,
-          own(rel.columns, e.left.name),
-          extractDomainValues(e.right, ctx),
-        );
+        checkClosedDomain(fail, own(rel.columns, e.left.name), extractDomainValues(e.right, ctx));
       if (e.right.kind === "col")
-        checkClosedDomain(
-          ctx,
-          fail,
-          rel,
-          own(rel.columns, e.right.name),
-          extractDomainValues(e.left, ctx),
-        );
+        checkClosedDomain(fail, own(rel.columns, e.right.name), extractDomainValues(e.left, ctx));
     } else checkDeclaredOrder(ctx, fail, rel, e);
   } else if (e.kind === "unary" && e.op === "not")
     want(kids, (t) => t === "boolean", "「非」运算的参数必须是布尔条件");
@@ -560,9 +548,7 @@ export function checkExpr(
       fail("TYPE_MISMATCH", "集合成员类型与字段类型不一致");
     else if (e.arg.kind === "col")
       checkClosedDomain(
-        ctx,
         fail,
-        rel,
         own(rel.columns, e.arg.name),
         e.values.flatMap((v) => extractDomainValues(v, ctx, true) ?? []),
       );
@@ -607,9 +593,84 @@ export function checkPredicate(ctx: Ctx, fail: Fail, rel: Scope, e: Expr, use: E
   if (t !== "boolean" && t !== "null") fail("TYPE_MISMATCH", "筛选条件必须是布尔表达式");
 }
 
-export function taint(rel: RowScope, refs: Iterable<string>): string[] {
-  const read = [...refs].flatMap((r) => own(rel.columns, r)?.sensitivity ?? []);
-  return union(rel.sensitivity, read);
+export function originsOf(cols: Iterable<ColumnType | undefined>): Pick<ColumnType, "origins"> {
+  const seen = new Map<string, SourceColumnRef>();
+  for (const c of cols) {
+    if (!c?.origins) continue;
+    for (const ref of c.origins) seen.set(`${ref.source}\0${ref.column}`, ref);
+  }
+  if (!seen.size) return {};
+  const origins = [...seen.values()].sort((a, b) =>
+    a.source === b.source
+      ? a.column < b.column
+        ? -1
+        : a.column > b.column
+          ? 1
+          : 0
+      : a.source < b.source
+        ? -1
+        : 1,
+  );
+  return { origins };
+}
+
+export function originsToMap(
+  origins: readonly SourceColumnRef[] | undefined,
+): Record<string, string[]> {
+  if (!origins?.length) return {};
+  const map = new Map<string, Set<string>>();
+  for (const { source, column } of origins) {
+    let set = map.get(source);
+    if (!set) {
+      set = new Set();
+      map.set(source, set);
+    }
+    set.add(column);
+  }
+  return Object.fromEntries(
+    [...map.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([source, cols]) => [source, [...cols].sort()]),
+  );
+}
+
+export function mergeAccessed(
+  ...maps: (Readonly<Record<string, readonly string[]>> | undefined)[]
+): Record<string, string[]> {
+  const merged = new Map<string, Set<string>>();
+  for (const map of maps) {
+    if (!map) continue;
+    for (const [source, cols] of Object.entries(map)) {
+      let set = merged.get(source);
+      if (!set) {
+        set = new Set();
+        merged.set(source, set);
+      }
+      for (const col of cols) set.add(col);
+    }
+  }
+  return Object.fromEntries(
+    [...merged.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([source, cols]) => [source, [...cols].sort()]),
+  );
+}
+
+export function absorbAccessed(
+  base: Readonly<Record<string, readonly string[]>>,
+  cols: Iterable<ColumnType | undefined>,
+): Record<string, string[]> {
+  const maps: Record<string, string[]>[] = [];
+  for (const col of cols) {
+    if (col?.origins?.length) maps.push(originsToMap(col.origins));
+  }
+  return mergeAccessed(base, ...maps);
+}
+
+export function colsOf(rel: Scope, refs: Iterable<string>): (ColumnType | undefined)[] {
+  const out: (ColumnType | undefined)[] = [];
+  for (const ref of refs) out.push(own(rel.columns, ref));
+  return out;
 }
 
 /**

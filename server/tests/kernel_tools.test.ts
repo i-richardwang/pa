@@ -20,7 +20,13 @@ import type { KernelService } from "../src/kernel/service.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
 import { createKernelToolSurface, KERNEL_AGENT_INSTRUCTIONS } from "../src/kernel/tools.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { PRINCIPALS, withKernel, defineAndQuery, filteredHeadcount } from "./kernel_fixture.ts";
+import {
+  defineAndQuery,
+  filteredHeadcount,
+  PACK_IDS,
+  PRINCIPALS,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
 const APP_ONLY = [
@@ -288,7 +294,7 @@ test("rerunCard edits params and expands a point into a range under live governa
     );
   }));
 
-test("rerunCard re-applies the caller's live scope and sensitivities instead of the recorded ones", () =>
+test("rerunCard re-applies the caller's live scope and access packs instead of the recorded ones", () =>
   withKernel(async ({ service }) => {
     const scoped = card(await certified(service, analystA));
     assert.deepEqual(plain(scoped.rows), [{ org_name: "Org A", headcount: 6 }]);
@@ -321,13 +327,18 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
         "2026-10",
       ),
     );
-    const demoted: Principal = { ...admin, role: "analyst", orgScope: { kind: "all" } };
+    const demoted: Principal = {
+      ...admin,
+      role: "user",
+      orgScope: { kind: "all" },
+      packIds: [PACK_IDS.standard],
+    };
     const denied = await service.queries.rerunCard(demoted, {
       run_id: perf.run_id,
       clock: "2026-11",
     });
     assert.ok(!denied.ok);
-    assert.ok(denied.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+    assert.ok(denied.diagnostics.some((d) => d.code === "ACCESS_UNAUTHORIZED"));
   }));
 
 test("compareBaseline re-runs the certified parent and never derives a delta from a suppressed cell", () =>
@@ -392,7 +403,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     );
     const demoted: Principal = {
       ...admin,
-      role: "analyst",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
     await rejectsWith(
@@ -486,7 +497,7 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
     );
     const demoted: Principal = {
       ...admin,
-      role: "analyst",
+      role: "user",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
     await rejectsWith(

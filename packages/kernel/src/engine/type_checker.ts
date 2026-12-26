@@ -1,9 +1,11 @@
 import type {
+  AnalysisCheckInput,
   CheckedNode,
   CheckInput,
   CheckResult,
   DefinitionInput,
   DefinitionResult,
+  DrilldownCheckInput,
   NodeCheck,
   PopulationCohort,
 } from "./check_context.ts";
@@ -12,7 +14,7 @@ export type * from "./check_context.ts";
 // `checkDefinition` judges a unit as written, `typeCheck` one run of it, and only the graph of a run
 // can execute. Operator checkers live in `check_rows`, `check_relations` and `check_aggregate`.
 
-import { entityKey, orgColumns, type Publication } from "./catalog.ts";
+import { entityKey, implicitSourceGrain, orgColumns, type Publication } from "./catalog.ts";
 import { checkAggregate, checkSurveySummarize, suppressionContract } from "./check_aggregate.ts";
 import { checkAttachSurvival, checkJoin, checkUnion } from "./check_relations.ts";
 import {
@@ -23,7 +25,16 @@ import {
   checkSortLimit,
   checkWindow,
 } from "./check_rows.ts";
-import { at, checkBinding, CLOCK_LABEL, cohortLayer, union, type Ctx } from "./expr_check.ts";
+import {
+  at,
+  checkBinding,
+  CLOCK_LABEL,
+  cohortLayer,
+  mergeAccessed,
+  originsToMap,
+  union,
+  type Ctx,
+} from "./expr_check.ts";
 import {
   dedupeDiagnostics,
   nodeInputs,
@@ -44,6 +55,7 @@ import {
   resolveParams,
 } from "./linker.ts";
 import { additionalGroups, groupingOf } from "./grouping.ts";
+import { uniqueKeys } from "./grain.ts";
 import { outputTitle, unnamedMeasures } from "./naming.ts";
 import { extractPolicy } from "./policy.ts";
 import { populationOf } from "./population.ts";
@@ -99,17 +111,25 @@ function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
     fail("CATALOG_INVALID", `数据源「${source.title}」缺少主体实体键，拒绝在降级状态下执行`);
     return undefined;
   }
-  // Physical grain comes from the immutable source, never from revocable public group keys.
+  // Physical grain comes from the immutable source, never from revocable public group keys or
+  // viewer grants so `unique_keys` stays strictly viewer-independent.
   const orgCols = orgColumns(source.org_scope);
-  const grain =
-    source.role === "entity_state" ? [key!] : source.role === "org_aggregate" ? orgCols : undefined;
+  const grain = implicitSourceGrain(source);
+  const implicitKeys = grain ? [spans ? [...grain, source.time_column] : grain] : [];
+  const declaredKeys = (source.unique_keys ?? []).filter((uk) =>
+    uk.every((col) => Object.hasOwn(policy.columns, col) && !policy.columns[col]!.pii),
+  );
   const base: RelationBase = {
     columns: read.columns,
     clocked,
+    explicit_columns: false,
     org_context: node.alias_org_context ?? source.org_scope!.context_label,
     org_columns: orgCols,
-    sensitivity: read.sensitivity,
-    unique_keys: grain ? [spans ? [...grain, source.time_column] : grain] : [],
+    accessed_sources: read.accessed_sources,
+    ...(read.withheldUnauthorized.length && { withheld_unauthorized: read.withheldUnauthorized }),
+    ...(read.withheld.length && { withheld_pii: read.withheld }),
+    ...(read.withheldNonNull.length && { withheld_non_null: read.withheldNonNull }),
+    unique_keys: uniqueKeys([...implicitKeys, ...declaredKeys]),
     sources: [source.id],
   };
   const type: RelationType =
@@ -164,10 +184,6 @@ function checkOutput(ctx: Ctx, out: CheckedNode) {
       );
     else if (c.identity?.class === "join_only_pseudonym")
       fail("IDENTITY_LEAK_FORBIDDEN", `输出结果包含个人假名键「${name}」，会泄露个体身份`);
-  const tags = union(rel.sensitivity, ...Object.values(rel.columns).map((c) => c.sensitivity));
-  const missing = tags.filter((t) => !ctx.viewer.capabilities.sensitivities.includes(t));
-  if (missing.length)
-    fail("SENSITIVITY_UNAUTHORIZED", `结果携带敏感域「${missing.join("、")}」，当前查看者未获授权`);
   if (rel.layer === "entity" && rel.k_guard)
     fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `需至少 ${rel.k_guard.k} 人方可展示，不能输出明细`);
   else if (rel.layer === "entity" && ctx.require_aggregated)
@@ -316,17 +332,6 @@ function checkGraph(input: CheckInput) {
     }
   }
   const reachable = reachableNodes(linked, unit.output);
-  for (const c of checked) {
-    if (reachable.has(c.node.id)) continue;
-    const missing = c.type.sensitivity.filter(
-      (t) => !ctx.viewer.capabilities.sensitivities.includes(t),
-    );
-    if (missing.length)
-      at(ctx, c.node.id)(
-        "SENSITIVITY_UNAUTHORIZED",
-        `步骤「${c.node.id}」携带敏感域「${missing.join("、")}」，当前查看者未获授权`,
-      );
-  }
   const nodes = checked.filter((c) => reachable.has(c.node.id));
   const output = nodes.find((c) => c.node.id === unit.output);
   if (output) {
@@ -348,6 +353,10 @@ function checkGraph(input: CheckInput) {
       );
   if (diags.length) return failed();
   const vectorized = ctx.points.length > 1;
+  const accessed_sources = mergeAccessed(
+    output.type.accessed_sources,
+    ...Object.values(output.type.columns).map((c) => originsToMap(c.origins)),
+  );
   const graph = {
     unit,
     catalog: input.catalog,
@@ -359,6 +368,7 @@ function checkGraph(input: CheckInput) {
     fixed_dimensions,
     required_dimensions: new Set(checked.flatMap((c) => c.required_dimensions ?? [])),
     output_columns: outputColumns(output.type, vectorized, unit),
+    accessed_sources,
   };
   return { ok: true as const, graph, linked, points: ctx.points, vectorized };
 }
@@ -371,7 +381,9 @@ function checkGraph(input: CheckInput) {
 export function checkDefinition(input: DefinitionInput): DefinitionResult {
   const { clock = { kind: "latest" }, ...rest } = input;
   const result = checkGraph({ ...rest, clock, params: undefined });
-  return result.ok ? { ok: true, checked: { phase: "definition", ...result.graph } } : result;
+  return result.ok
+    ? { ok: true, checked: { phase: "definition", ...result.graph, viewer: input.viewer } }
+    : result;
 }
 
 /** Static type and governance verification of one run. Every diagnostic is reported before execution. */
@@ -396,4 +408,14 @@ export function typeCheck(input: CheckInput): CheckResult {
       suppression: suppressionContract(graph.nodes),
     },
   };
+}
+
+/** Type-checks an ordinary analysis run: accepts only `AnalysisViewer` and defaults `require_aggregated` to true. */
+export function typeCheckAnalysis(input: AnalysisCheckInput): CheckResult {
+  return typeCheck({ ...input, require_aggregated: input.require_aggregated ?? true });
+}
+
+/** Type-checks a controlled drilldown run: accepts only `DrilldownViewer`. */
+export function typeCheckDrilldown(input: DrilldownCheckInput): CheckResult {
+  return typeCheck(input);
 }

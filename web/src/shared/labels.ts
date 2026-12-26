@@ -2,8 +2,7 @@ import type { BoardPreset, Role, WorkspaceSource } from "@pa/server/console-prot
 
 export const ROLE_LABELS: Record<Role, string> = {
   admin: "管理员",
-  analyst: "分析师",
-  viewer: "查看者",
+  user: "普通用户",
 };
 
 export const PRESET_LABELS: Record<BoardPreset, string> = {

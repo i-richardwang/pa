@@ -1,5 +1,5 @@
 id: governance_and_edge_cases
-description: 校验强匿名 k = 5 隐藏边界、无编制计划时的 NULL 诚实性、敏感域拒绝、多层部门授权求交与可变分组维度
+description: 校验强匿名 k = 5 隐藏边界、无编制计划时的 NULL 诚实性、数据源与列级权限拒绝、多层部门授权求交与可变分组维度
 manifest:
   watermarks:
     employee_snapshot: "2026-11"
@@ -20,13 +20,13 @@ tables:
     - { record_date: "2025-11-01", employee_id: "E2", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级" }
     - { record_date: "2025-11-01", employee_id: "E4", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级" }
   employee_snapshot:
-    - { period_month: "2026-10-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", fte: 1 }
-    - { period_month: "2026-10-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a1", department_id_path: "/alpha/d_a/d_a1/", job_level_band: "高级", fte: 1 }
-    - { period_month: "2026-10-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", fte: 0.5 }
-    - { period_month: "2026-10-01", employee_id: "E5", employee_name: "丁", organization_name: "AlphaOrg", department_id: "d_c", department_id_path: "/alpha/d_c/", job_level_band: "中级", fte: 1 }
-    - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", fte: 1 }
-    - { period_month: "2026-11-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "高级", fte: 1 }
-    - { period_month: "2026-11-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", fte: 0.5 }
+    - { period_month: "2026-10-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", age: 26, fte: 1 }
+    - { period_month: "2026-10-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a1", department_id_path: "/alpha/d_a/d_a1/", job_level_band: "高级", age: 32, fte: 1 }
+    - { period_month: "2026-10-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", age: 36, fte: 0.5 }
+    - { period_month: "2026-10-01", employee_id: "E5", employee_name: "丁", organization_name: "AlphaOrg", department_id: "d_c", department_id_path: "/alpha/d_c/", job_level_band: "中级", age: 29, fte: 1 }
+    - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", age: 26, fte: 1 }
+    - { period_month: "2026-11-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "高级", age: 32, fte: 1 }
+    - { period_month: "2026-11-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", age: 36, fte: 0.5 }
   headcount_plan:
     - { period_month: "2026-11-01", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", planned_headcount: 2 }
 cases:
@@ -60,11 +60,23 @@ cases:
     column: fulfillment_rate
     expect: null
   - id: plan_unauthorized_denied
-    description: 无 restricted_plan 敏感域权限时静态拒绝
+    description: 未授权 headcount_plan 数据源时静态拒绝
     unit_id: year_end_plan_fulfillment
     clock: { kind: point, at: "2026-11" }
-    viewer: { org_clauses: [], sensitivities: [] }
-    expect_error: SENSITIVITY_UNAUTHORIZED
+    viewer:
+      org_clauses: []
+      sources:
+        employee_snapshot: ["organization_name", "fte"]
+    expect_error: ACCESS_UNAUTHORIZED
+  - id: column_allowlist_denied_without_age
+    description: 仅授予 employee_snapshot 的组织与 FTE 列、未授予 age 列时，avg_age 静态拒绝
+    unit_id: avg_age
+    clock: { kind: point, at: "2026-11" }
+    viewer:
+      org_clauses: []
+      sources:
+        employee_snapshot: ["organization_name", "fte"]
+    expect_error: ACCESS_UNAUTHORIZED
   - id: department_grant_covers_nested_departments
     description: 按部门编码授权时包含其下级部门，不含同组织的其他部门
     unit_id: active_headcount

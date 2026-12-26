@@ -27,11 +27,12 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 24 }, (_, i) => i + 1),
+        Array.from({ length: 25 }, (_, i) => i + 1),
       );
       db.exec(
-        "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
+        "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','user','[]')",
       );
+      assert.throws(() => db.exec("UPDATE user_authorization SET role='analyst'"));
       assert.throws(() => db.exec("UPDATE user_authorization SET role='unknown'"));
     } finally {
       db.close();
@@ -41,25 +42,25 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       assert.deepEqual(await migrateDatabase(db), []);
       assert.equal(
         (db.prepare("SELECT role FROM user_authorization").get() as { role: string }).role,
-        "analyst",
+        "user",
       );
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0025_fixture.sql"),
+        join(migrations, "0026_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [25]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [26]);
       assert.equal(
         (
-          db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
+          db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='user'").get() as {
             n: number;
           }
         ).n,
         1,
       );
       await writeFile(
-        join(migrations, "0026_fixture.sql"),
+        join(migrations, "0027_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -67,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 25);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 26);
     } finally {
       db.close();
     }
@@ -873,6 +874,121 @@ test("0023 clears every run, conversation, view and board, and keeps metrics, ac
       assert.throws(() => certify("m_plain"), /UNIQUE/);
       assert.throws(() => certify("m_derived", "not json"), /CHECK/);
       assert.throws(() => certify("unknown"), /FOREIGN KEY/);
+    } finally {
+      db.close();
+    }
+  }));
+
+test("0025 migrates roles to user/admin, creates access packs, clears transient runs and normalizes project units", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 24));
+      db.exec(`
+        INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json,allow_drilldown) VALUES
+          ('u_admin','admin','{"kind":"all"}','["restricted_perf"]',1),
+          ('u_analyst','analyst','{"kind":"scoped","organizations":["Org A"]}','["restricted_perf"]',1),
+          ('u_viewer','viewer','{"kind":"scoped"}','[]',0);
+        INSERT INTO kernel_unit(id,version,space,status,owner_id,title,unit_json) VALUES
+          ('u_personal','1','personal','draft','u_analyst','个人','{"id":"u_personal","space":"personal"}'),
+          ('u_project','1','project','draft','u_analyst','项目','{"id":"u_project","space":"project"}'),
+          ('u_cert','1','certified','certified','u_admin','官方','{"id":"u_cert","space":"certified"}');
+        INSERT INTO kernel_certification(unit_id,unit_version,logic_digest,certified_by,certified_at,publication_version,org_scope_json,evidence_json)
+          VALUES('u_cert','1','d','u_admin','2026','v1','{"kind":"all"}','[]');
+        INSERT INTO kernel_artifact(id,owner_id,title,view_spec_json,logic_pin_json,vintage_pin_json,clock_pin_json)
+          VALUES('v1','u_admin','视图','{}','{}','{}','{}');
+        INSERT INTO kernel_board(id,owner_id,title) VALUES('b1','u_admin','看板');
+        INSERT INTO kernel_board_tile(id,board_id,kind,artifact_id,layout_json)
+          VALUES('t1','b1','artifact','v1','{}');
+        INSERT INTO business_term(id,name,definition) VALUES('term1','在职','定义');
+        INSERT INTO kernel_audit_log(user_id,action,outcome) VALUES('u_admin','query','ok');
+        INSERT INTO kernel_run(id,user_id,unit_id,unit_version,publication_version,unit_json,clock_json,values_json,viewer_json,governance_json,view_spec_json,expires_at)
+          VALUES('r1','u_admin','u_cert','1','v1','{}','{}','{}','{}','{}','{}','2099');
+        INSERT INTO kernel_run_comparison(id,base_run_id,reference_run_id,comparison_json,created_at)
+          VALUES('c1','r1','r1','{}','2026');
+        INSERT INTO kernel_run_presentation(id,base_run_id,comparison_id,presentation_json,content_key,created_at)
+          VALUES('pr1','r1','c1','{}','k','2026');
+        INSERT INTO kernel_attribution(id,user_id,base_run_id,comparison_id,measure_key,attribution_json,content_key,created_at)
+          VALUES('attr_1','u_admin','r1','c1','n','{}','k','2026');
+        INSERT INTO kernel_attribution_run(attribution_id,run_id) VALUES('attr_1','r1');
+        INSERT INTO kernel_agent_session(id,user_id,title,grant_json) VALUES('s1','u_admin','会话','{}');
+        INSERT INTO kernel_agent_turn(id,session_id,role,content) VALUES(1,'s1','assistant','回答');
+        INSERT INTO kernel_agent_turn_run(turn_id,run_id,comparison_id,presented) VALUES(1,'r1','c1',1);
+        INSERT INTO kernel_agent_proposal(id,session_id,turn_id,user_id,tool_name,effect,title,digest,input_json,created_at)
+          VALUES('p1','s1',1,'u_admin','board','mutate','标题','d','{}','2026');
+      `);
+
+      assert.deepEqual(await migrateDatabase(db), [25]);
+
+      assert.deepEqual(
+        db
+          .prepare("SELECT user_id, role, org_scope_json FROM user_authorization ORDER BY user_id")
+          .all()
+          .map((row) => Object.values(row as Record<string, unknown>)),
+        [
+          ["u_admin", "admin", '{"kind":"all"}'],
+          ["u_analyst", "user", '{"kind":"scoped","organizations":["Org A"]}'],
+          ["u_viewer", "user", '{"kind":"scoped"}'],
+        ],
+      );
+      const authCols = (
+        db.prepare("SELECT name FROM pragma_table_info('user_authorization')").all() as {
+          name: string;
+        }[]
+      ).map((r) => r.name);
+      assert.equal(authCols.includes("sensitive_scopes_json"), false);
+      assert.equal(authCols.includes("allow_drilldown"), false);
+      assert.throws(() => db.exec("UPDATE user_authorization SET role='analyst'"));
+
+      // Access pack tables and FK cascade.
+      db.exec(`
+        INSERT INTO access_pack(id,name,sources_json) VALUES('pk1','core','{}');
+        INSERT INTO user_access_pack(user_id,pack_id) VALUES('u_analyst','pk1');
+      `);
+      assert.throws(() =>
+        db.exec("INSERT INTO access_pack(id,name,sources_json) VALUES('pk2','core','{}')"),
+      );
+      db.exec("DELETE FROM access_pack WHERE id='pk1'");
+      assert.equal(db.prepare("SELECT * FROM user_access_pack").all().length, 0);
+
+      // Transient tables cleared; durable metadata preserved.
+      for (const table of [
+        "kernel_run",
+        "kernel_run_comparison",
+        "kernel_run_presentation",
+        "kernel_attribution",
+        "kernel_attribution_run",
+        "kernel_agent_session",
+        "kernel_agent_turn",
+        "kernel_agent_turn_run",
+        "kernel_agent_proposal",
+      ])
+        assert.equal(db.prepare(`SELECT * FROM ${table}`).all().length, 0, table);
+      for (const [table, expected] of [
+        ["kernel_unit", 3],
+        ["kernel_certification", 1],
+        ["kernel_artifact", 1],
+        ["kernel_board", 1],
+        ["kernel_board_tile", 1],
+        ["business_term", 1],
+        ["kernel_audit_log", 1],
+      ] as const)
+        assert.equal(db.prepare(`SELECT * FROM ${table}`).all().length, expected, table);
+
+      assert.deepEqual(
+        db
+          .prepare(
+            "SELECT id, space, json_extract(unit_json, '$.space') AS json_space FROM kernel_unit ORDER BY id",
+          )
+          .all()
+          .map((row) => Object.values(row as Record<string, unknown>)),
+        [
+          ["u_cert", "certified", "certified"],
+          ["u_personal", "personal", "personal"],
+          ["u_project", "personal", "personal"],
+        ],
+      );
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     } finally {
       db.close();
     }

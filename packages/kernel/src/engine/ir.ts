@@ -182,7 +182,6 @@ export interface ColumnSpec {
   quantity?: QuantityKind;
   value_unit?: ValueUnit;
   ordered_values?: string[];
-  sensitivity?: string[];
 }
 
 interface NodeBase {
@@ -443,7 +442,7 @@ export interface AnalysisUnit {
   primary_measure?: string;
   version: string;
   status: TrustBadge;
-  space: "personal" | "project" | "certified";
+  space: "personal" | "certified";
   params: ParamDef[];
   nodes: GraphNode[];
   output: string;
@@ -578,7 +577,6 @@ export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z
       .min(1)
       .refine((xs) => new Set(xs).size === xs.length, "ordered_values 不能包含重复值")
       .optional(),
-    sensitivity: z.array(z.string().min(1)).optional(),
   })
   .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 仅用于数值列")
   .refine(
@@ -808,7 +806,7 @@ const AnalysisUnitSchema = z.strictObject({
   primary_measure: ident.optional(),
   version: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z.\-+]*$/),
   status: TrustBadgeSchema,
-  space: z.enum(["personal", "project", "certified"]),
+  space: z.enum(["personal", "certified"]),
   params: z.array(ParamDefSchema),
   nodes: z.array(GraphNodeSchema).min(1),
   output: nodeId,

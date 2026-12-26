@@ -2,26 +2,24 @@ import { describe, expect, test } from "bun:test";
 import {
   buildDepartmentNameMap,
   buildUsersQueryParams,
-  emailProblem,
-  passwordProblem,
   DEFAULT_USER_SORT,
-  isDomainGrantableForRole,
+  emailProblem,
+  findUnknownPackIds,
   isUserRole,
   NEW_USER_FORM,
   nextUserSort,
+  passwordProblem,
   permittedGrant,
-  pruneSensitiveScopesForRole,
   resolveOrgScopeForMode,
-  summarizeSensitiveScopes,
-  toggleSensitiveScope,
+  summarizeUserPacks,
+  togglePackId,
   USERS_PAGE_SIZE,
   userInitial,
 } from "./users_helpers";
 
 describe("users_helpers", () => {
-  test("isUserRole 仅接受合法角色值", () => {
-    expect(isUserRole("viewer")).toBe(true);
-    expect(isUserRole("analyst")).toBe(true);
+  test("isUserRole 仅接受 user 与 admin", () => {
+    expect(isUserRole("user")).toBe(true);
     expect(isUserRole("admin")).toBe(true);
     expect(isUserRole("all")).toBe(false);
     expect(isUserRole(null)).toBe(false);
@@ -68,13 +66,13 @@ describe("users_helpers", () => {
     expect(
       buildUsersQueryParams({
         search: "alice",
-        roleFilter: "analyst",
+        roleFilter: "user",
         sort: { key: "name", dir: "asc" },
         page: 3,
       }),
     ).toEqual({
       search: "alice",
-      role: "analyst",
+      role: "user",
       sort: "name",
       order: "asc",
       page: 3,
@@ -82,25 +80,24 @@ describe("users_helpers", () => {
     });
   });
 
-  test("toggleSensitiveScope 与 resolveOrgScopeForMode 保持无重复状态转换", () => {
-    expect(toggleSensitiveScope(["a"], "b", true)).toEqual(["a", "b"]);
-    expect(toggleSensitiveScope(["a", "b"], "b", true)).toEqual(["a", "b"]);
-    expect(toggleSensitiveScope(["a", "b"], "a", false)).toEqual(["b"]);
+  test("togglePackId 与 resolveOrgScopeForMode 保持无重复状态转换", () => {
+    expect(togglePackId(["a"], "b", true)).toEqual(["a", "b"]);
+    expect(togglePackId(["a", "b"], "b", true)).toEqual(["a", "b"]);
+    expect(togglePackId(["a", "b"], "a", false)).toEqual(["b"]);
 
     expect(resolveOrgScopeForMode("all")).toEqual({ kind: "all" });
     expect(resolveOrgScopeForMode("scoped")).toEqual({ kind: "scoped" });
     expect(resolveOrgScopeForMode("other")).toBeNull();
   });
 
-  test("新建用户表单的初始值是最小权限，重开对话框不残留实名下钻或敏感域授权", () => {
+  test("新建用户表单的初始值是最小权限：普通用户、空组织与空权限包", () => {
     expect(NEW_USER_FORM).toEqual({
       name: "",
       email: "",
       password: "",
-      role: "viewer",
+      role: "user",
       orgScope: { kind: "scoped" },
-      allowDrilldown: false,
-      sensitiveScopes: [],
+      packIds: [],
     });
   });
 
@@ -131,73 +128,50 @@ describe("users_helpers", () => {
     expect(buildDepartmentNameMap(undefined).size).toBe(0);
   });
 
-  test("restricted_compensation 等角色限定敏感域仅允许 analyst/admin，降级 viewer 时自动剔除", () => {
-    const domains = [
-      { id: "restricted_plan" },
-      { id: "restricted_compensation", allowed_roles: ["analyst" as const, "admin" as const] },
-    ];
-    expect(isDomainGrantableForRole(domains[0]!, "viewer")).toBe(true);
-    expect(isDomainGrantableForRole(domains[1]!, "viewer")).toBe(false);
-    expect(isDomainGrantableForRole(domains[1]!, "analyst")).toBe(true);
-    expect(isDomainGrantableForRole(domains[1]!, "admin")).toBe(true);
-
+  test("permittedGrant 规范化 packIds 并按原样保留未知 ID，绝不静默丢弃", () => {
     expect(
-      pruneSensitiveScopesForRole(
-        ["restricted_plan", "restricted_compensation"],
-        domains,
-        "viewer",
-      ),
-    ).toEqual(["restricted_plan"]);
-    expect(
-      pruneSensitiveScopesForRole(
-        ["restricted_plan", "restricted_compensation"],
-        domains,
-        "analyst",
-      ),
-    ).toEqual(["restricted_plan", "restricted_compensation"]);
-  });
-
-  test("提交的授权不含角色已隐含或不可持有的权限", () => {
-    const domains = [
-      { id: "restricted_plan" },
-      { id: "restricted_compensation", allowed_roles: ["analyst" as const, "admin" as const] },
-    ];
-    const grant = {
-      orgScope: { kind: "all" as const },
-      allowDrilldown: true,
-      sensitiveScopes: ["restricted_plan", "restricted_compensation"],
-    };
-    expect(permittedGrant({ ...grant, role: "analyst" }, domains)).toEqual({
-      ...grant,
-      role: "analyst",
-    });
-    expect(permittedGrant({ ...grant, role: "viewer" }, domains)).toEqual({
-      ...grant,
-      role: "viewer",
-      allowDrilldown: false,
-      sensitiveScopes: ["restricted_plan"],
-    });
-    expect(permittedGrant({ ...grant, role: "admin" }, domains)).toEqual({
-      ...grant,
+      permittedGrant({
+        role: "admin",
+        orgScope: { kind: "all" },
+        packIds: ["headcount_plan", "core_hr", "core_hr", "newly_created_by_other_admin"],
+      }),
+    ).toEqual({
       role: "admin",
-      allowDrilldown: false,
-      sensitiveScopes: [],
+      orgScope: { kind: "all" },
+      packIds: ["core_hr", "headcount_plan", "newly_created_by_other_admin"],
+    });
+
+    expect(
+      permittedGrant({
+        role: "user",
+        orgScope: { kind: "scoped", organizations: ["研发中心"] },
+        packIds: ["b", "a", "b"],
+      }),
+    ).toEqual({
+      role: "user",
+      orgScope: { kind: "scoped", organizations: ["研发中心"] },
+      packIds: ["a", "b"],
     });
   });
 
-  test("成员的敏感权限汇总成一行，没有时留空", () => {
-    const domains = [{ id: "restricted_plan", title: "编制计划" }];
-    const user = {
-      implicit_all_sensitivities: false,
-      sensitiveScopes: ["restricted_plan"],
-      allowDrilldown: true,
-    };
-    expect(summarizeSensitiveScopes(user, domains)).toBe("编制计划、实名明细");
+  test("findUnknownPackIds 识别本地权限包列表中尚未出现的去重排序 ID", () => {
     expect(
-      summarizeSensitiveScopes({ ...user, sensitiveScopes: [], allowDrilldown: false }, domains),
-    ).toBe("");
-    expect(summarizeSensitiveScopes({ ...user, implicit_all_sensitivities: true }, domains)).toBe(
-      "全部",
+      findUnknownPackIds(
+        ["pack_z", "core_hr", "pack_a", "pack_z"],
+        [{ id: "core_hr" }, { id: "headcount_plan" }],
+      ),
+    ).toEqual(["pack_a", "pack_z"]);
+    expect(findUnknownPackIds(["core_hr"], [{ id: "core_hr" }])).toEqual([]);
+  });
+
+  test("summarizeUserPacks 汇总成员绑定的配置包名称，未分配时返回空串", () => {
+    const packsById = new Map([
+      ["core_hr", { id: "core_hr", name: "基础人事" }],
+      ["plan", { id: "plan", name: "编制计划" }],
+    ]);
+    expect(summarizeUserPacks(["core_hr", "plan", "unknown_pack"], packsById)).toBe(
+      "基础人事、编制计划、unknown_pack",
     );
+    expect(summarizeUserPacks([], packsById)).toBe("");
   });
 });

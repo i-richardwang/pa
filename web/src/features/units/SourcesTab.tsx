@@ -55,12 +55,7 @@ export function SourcesTab({
                 onOpen={() => setPage({ kind: "source", id: source.id, title: source.title })}
                 title={source.title}
               >
-                <TextCell className={WIDE_ONLY}>
-                  {source.columns.length} 个
-                  {source.withheld_columns.length > 0
-                    ? `，另有 ${source.withheld_columns.length} 个受限`
-                    : null}
-                </TextCell>
+                <TextCell className={WIDE_ONLY}>{source.columns.length} 个</TextCell>
                 <TextCell className={WIDE_ONLY}>
                   {TIME_GRAIN_LABELS[source.time_grain] ?? "—"}
                 </TextCell>

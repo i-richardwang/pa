@@ -247,7 +247,7 @@ test("同名度量、派生列和窗口列不能冒充原始分组", () => {
         op: "window",
         from: "d",
         by: [],
-        order: ["work_location desc"],
+        order: ["work_location desc", `${org} asc`],
         functions: { age_band: { fn: "row_number", title: "排名" } },
       },
     ],
@@ -303,7 +303,6 @@ test("部门权限下不能用观测侧的组织列筛选或分组", () => {
     {
       ...demo.viewer,
       org_clauses: [{ orgs: [], dept_ids: ["d_eng"] }],
-      capabilities: { pii_drilldown: false, sensitivities: [] },
     },
   );
   assert.equal(scoped.has("now_organization_name"), false);

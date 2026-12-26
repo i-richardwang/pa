@@ -1,33 +1,28 @@
 import type { KernelOrgDirectoryView, ScopedOrgScope } from "@pa/kernel/protocol";
-import type { Role } from "../protocol/accounts.ts";
-import type { GrantableSensitivity } from "../protocol/workspace.ts";
+import type { AdminCatalogSource } from "../protocol/workspace.ts";
 import { ValidationError } from "./errors.ts";
 
-type SensitiveDomain = GrantableSensitivity;
-
 /**
- * Sensitivity domains and organization directory bound to a single publication snapshot so
- * grant validation never mixes policy from one release with directory from another.
+ * Live catalog metadata and full organization directory bound to a single publication snapshot so
+ * grant and access-pack validation never mixes releases.
  */
 export interface GovernanceSnapshot {
-  readonly sensitiveDomains: readonly SensitiveDomain[];
-  orgDirectory(sensitivities?: ReadonlySet<string>): KernelOrgDirectoryView;
+  readonly catalogSources: readonly AdminCatalogSource[];
+  adminOrgDirectory(): KernelOrgDirectoryView;
 }
 
 /**
- * Live governance vocabulary that account, grant and glossary services validate against,
+ * Live governance vocabulary that account, access-pack and glossary services validate against,
  * independent of the analysis engine that declares it.
  */
 export interface GovernanceDirectory {
-  /**
-   * Organizations and departments visible under `sensitivities` (defaults to all policy
-   * sensitivities when omitted, for admin checks).
-   */
-  orgDirectory(sensitivities?: ReadonlySet<string>): Promise<KernelOrgDirectoryView>;
-  sensitiveDomains(): readonly SensitiveDomain[];
+  /** Full organization directory of the live publication (for admin grant assignment). */
+  adminOrgDirectory(): Promise<KernelOrgDirectoryView>;
+  /** Full live catalog source/column metadata (no business row data), for admin pack config. */
+  adminCatalogSources(): readonly AdminCatalogSource[];
   governanceSnapshot(): Promise<GovernanceSnapshot>;
-  /** Whether a business term may link `id`: a member visible to a viewer holding no grants. */
-  hasPublicMember(id: string): boolean;
+  /** Whether a business term may link `id`: any published non-PII source, column or certified unit. */
+  hasKnownMember(id: string): boolean;
 }
 
 export function validateOrgSelection(scope: ScopedOrgScope, directory: KernelOrgDirectoryView) {
@@ -44,8 +39,4 @@ export function validateOrgSelection(scope: ScopedOrgScope, directory: KernelOrg
       );
     }
   }
-}
-
-export function grantableBy(domain: SensitiveDomain, role: Role): boolean {
-  return !domain.allowed_roles || domain.allowed_roles.includes(role);
 }

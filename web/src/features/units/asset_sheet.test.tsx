@@ -96,7 +96,7 @@ describe("字典详情抽屉", () => {
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   let original: Record<string, unknown>;
   let originalSession: Record<string, unknown>;
-  let role: "admin" | "viewer" = "viewer";
+  let role: "admin" | "user" = "user";
   let record: CertificationSource;
   /** Every version of a metric that was opened, in order. */
   let inspected: [string, string | undefined][] = [];
@@ -156,7 +156,7 @@ describe("字典详情抽屉", () => {
     extra = {};
     inspected = [];
     left = [];
-    role = "viewer";
+    role = "user";
   });
 
   afterAll(async () => {

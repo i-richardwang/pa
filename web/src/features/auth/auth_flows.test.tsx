@@ -40,15 +40,22 @@ const DOM_GLOBALS = [
   "Range",
 ] as const;
 
-const ANALYST: PrincipalView = {
-  userId: "u_analyst",
+const MEMBER: PrincipalView = {
+  userId: "u_member",
   name: "林清",
   email: "linqing@example.com",
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "scoped", organizations: ["研发中心"], department_ids: ["dept_ai"] },
-  allowDrilldown: false,
-  sensitiveScopes: ["restricted_plan"],
-  sensitivity_domain_meta: { restricted_plan: { title: "受限指标" } },
+  packIds: ["core_hr"],
+  packs: [
+    {
+      id: "core_hr",
+      name: "基础人事与敬业度",
+      source_count: 5,
+      drilldown_sources: [],
+    },
+  ],
+  drilldownSources: [],
 };
 
 function installHappyDom(): {
@@ -319,7 +326,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "隐藏密码" }));
     expect(passwordInput.type).toBe("password");
 
-    rtl.fireEvent.change(emailInput, { target: { value: "analyst@example.com" } });
+    rtl.fireEvent.change(emailInput, { target: { value: "member@example.com" } });
     rtl.fireEvent.change(passwordInput, { target: { value: "secret123" } });
     rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
 
@@ -452,7 +459,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
   test("ConsentPage 展示服务端已校验的 client_id、redirect_uri、claims 与中文权限说明，并提交授权决定", async () => {
     const { ConsentPage } = authMod;
     const verifiedCalls: Array<{ client_id: string; oauth_query: string }> = [];
-    principalImpl = ANALYST;
+    principalImpl = MEMBER;
     publicClientImpl = async ({ data }) => {
       verifiedCalls.push(data);
       return {
@@ -702,21 +709,58 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     });
   });
 
-  test("AccountDialog 展示当前用户的角色、组织范围与敏感域，只列本角色能做的事", async () => {
+  test("AccountDialog 按实际授权展示角色、组织范围、数据权限包与实名明细下钻", async () => {
     const { AccountDialog } = authMod;
-    const { baseElement } = renderWithQuery(
-      <AccountDialog onOpenChange={() => {}} open principal={ANALYST} />,
-    );
-    const view = rtl.within(baseElement);
+    const fact = (view: ReturnType<typeof rtl.within>, label: string) =>
+      view.getByText(label).parentElement?.textContent;
 
+    // 普通用户：仅聚合包、无实名下钻
+    const userRender = renderWithQuery(
+      <AccountDialog onOpenChange={() => {}} open principal={MEMBER} />,
+    );
+    const userView = rtl.within(userRender.baseElement);
     await rtl.act(() => Promise.resolve());
-    expect(view.getByText("林清")).toBeTruthy();
-    expect(view.getByText("linqing@example.com")).toBeTruthy();
-    const fact = (label: string) => view.getByText(label).parentElement?.textContent;
-    expect(fact("角色")).toBe("角色分析师");
-    expect(fact("组织范围")).toBe("组织范围研发中心、dept_ai");
-    expect(fact("敏感域")).toBe("敏感域受限指标");
-    expect(fact("实名明细")).toBe("实名明细未开通");
-    expect(baseElement.textContent).not.toContain("管理账号与权限");
+    expect(userView.getByText("林清")).toBeTruthy();
+    expect(userView.getByText("linqing@example.com")).toBeTruthy();
+    expect(fact(userView, "角色")).toBe("角色普通用户");
+    expect(fact(userView, "组织范围")).toBe("组织范围研发中心、dept_ai");
+    expect(fact(userView, "数据权限包")).toBe("数据权限包基础人事与敬业度");
+    expect(fact(userView, "实名明细下钻")).toBe("实名明细下钻未开通");
+    userRender.unmount();
+
+    // 零数据权限包管理员：不猜测或放大数据权限
+    const zeroPackAdmin: PrincipalView = {
+      userId: "u_admin",
+      name: "系统管理员",
+      email: "admin@example.com",
+      role: "admin",
+      orgScope: { kind: "all" },
+      packIds: [],
+      packs: [],
+      drilldownSources: [],
+    };
+    const adminRender = renderWithQuery(
+      <AccountDialog onOpenChange={() => {}} open principal={zeroPackAdmin} />,
+    );
+    const adminView = rtl.within(adminRender.baseElement);
+    await rtl.act(() => Promise.resolve());
+    expect(fact(adminView, "角色")).toBe("角色管理员");
+    expect(fact(adminView, "组织范围")).toBe("组织范围全部组织");
+    expect(fact(adminView, "数据权限包")).toBe("数据权限包未分配");
+    expect(fact(adminView, "实名明细下钻")).toBe("实名明细下钻未开通");
+    adminRender.unmount();
+
+    // 开放模式
+    const openRender = renderWithQuery(
+      <AccountDialog
+        onOpenChange={() => {}}
+        open
+        principal={{ ...zeroPackAdmin, openMode: true }}
+      />,
+    );
+    const openView = rtl.within(openRender.baseElement);
+    await rtl.act(() => Promise.resolve());
+    expect(fact(openView, "数据权限包")).toBe("数据权限包全部数据（开放模式）");
+    expect(fact(openView, "实名明细下钻")).toBe("实名明细下钻全部实体表");
   });
 });

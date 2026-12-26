@@ -21,38 +21,42 @@ import {
   PlatformError,
 } from "../src/platform/errors.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import { CATALOG, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+import { CATALOG, PACK_IDS, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 
-test("stored sensitivity grants are clipped to the roles the live policy allows", () => {
-  const governance = (allowed_roles?: ("viewer" | "analyst" | "admin")[]) => ({
-    orgDirectory: () => Promise.reject(new Error("unused")),
-    governanceSnapshot: () => Promise.reject(new Error("unused")),
-    hasPublicMember: () => false,
-    sensitiveDomains: () => [
-      { id: "restricted_perf", title: "绩效", ...(allowed_roles && { allowed_roles }) },
-      { id: "restricted_pay", title: "薪酬" },
-    ],
-  });
+test("effectiveGrant maps roles strictly to user/admin and preserves explicit packIds without implicit grants", () => {
   const stored = (role: string) => ({
     user_id: "u1",
     role,
     org_scope_json: JSON.stringify({ kind: "all" }),
-    sensitive_scopes_json: JSON.stringify(["restricted_perf", "restricted_pay", "retired_domain"]),
-    allow_drilldown: 0,
   });
-  const scopes = (role: string, allowed_roles?: ("viewer" | "analyst" | "admin")[]) =>
-    effectiveGrant({ id: "u1" }, governance(allowed_roles), stored(role)).sensitiveScopes;
-  assert.deepEqual(scopes("viewer"), ["restricted_perf", "restricted_pay"]);
-  assert.deepEqual(scopes("viewer", ["analyst", "admin"]), ["restricted_pay"]);
-  assert.deepEqual(scopes("analyst", ["analyst", "admin"]), ["restricted_perf", "restricted_pay"]);
-  assert.deepEqual(scopes("analyst", ["admin"]), ["restricted_pay"]);
-  assert.deepEqual(scopes("admin", ["analyst"]), ["restricted_perf", "restricted_pay"]);
+  assert.deepEqual(effectiveGrant({ id: "u1" }, stored("user"), ["pack_b", "pack_a", "pack_a"]), {
+    role: "user",
+    orgScope: { kind: "all" },
+    packIds: ["pack_a", "pack_b"],
+  });
+  assert.deepEqual(effectiveGrant({ id: "u1" }, stored("admin"), []), {
+    role: "admin",
+    orgScope: { kind: "all" },
+    packIds: [],
+  });
+  // Legacy non-admin role labels collapse cleanly to "user".
+  assert.equal(effectiveGrant({ id: "u1" }, stored("analyst"), []).role, "user");
+  assert.deepEqual(effectiveGrant({ id: "u1", role: "admin" }, undefined, []), {
+    role: "admin",
+    orgScope: { kind: "all" },
+    packIds: [],
+  });
+  assert.deepEqual(effectiveGrant({ id: "u1" }, undefined, []), {
+    role: "user",
+    orgScope: { kind: "scoped" },
+    packIds: [],
+  });
 });
 
-test("user administration validates grants against live kernel governance", () =>
+test("user administration validates grants and packIds against live kernel governance", () =>
   withKernel(async ({ db, service, dir }) => {
     const config = readConfig({
       PA_AUTH_SECRET: randomBytes(32).toString("hex"),
@@ -66,40 +70,44 @@ test("user administration validates grants against live kernel governance", () =
         name: "Analyst",
         email: "analyst@example.com",
         password,
-        role: "analyst",
+        role: "user",
         orgScope: { kind: "scoped", organizations: ["Org A"] },
-        sensitiveScopes: ["restricted_perf"],
+        packIds: [PACK_IDS.standard, PACK_IDS.perf],
       });
       assert.deepEqual(created, {
         id: created.id,
+        revision: 1,
         name: "Analyst",
         email: "analyst@example.com",
         banned: false,
-        allowDrilldown: false,
-        implicit_all_sensitivities: false,
-        role: "analyst",
+        role: "user",
         orgScope: { kind: "scoped", organizations: ["Org A"] },
-        sensitiveScopes: ["restricted_perf"],
+        packIds: [PACK_IDS.perf, PACK_IDS.standard],
       });
       for (const scope of [{ organizations: ["Unknown"] }, { department_ids: ["D999"] }]) {
         await assert.rejects(
           users.updateAuthorization(localAdmin, created.id, {
-            role: "analyst",
+            role: "user",
             orgScope: { kind: "scoped", ...scope },
-            sensitiveScopes: [],
+            packIds: [],
+            revision: created.revision,
           }),
           (e) => e instanceof PlatformError && e.status === 400 && /未知/.test(e.message),
         );
       }
-      const canonical = await users.updateAuthorization(localAdmin, created.id, {
+      // Promoting to admin grants NO implicit packs or drilldown.
+      const promoted = await users.updateAuthorization(localAdmin, created.id, {
         role: "admin",
         orgScope: { kind: "all" },
-        sensitiveScopes: [],
-        allowDrilldown: false,
+        packIds: [],
+        revision: created.revision,
       });
-      assert.equal(canonical.implicit_all_sensitivities, true);
-      assert.ok(canonical.allowDrilldown);
-      assert.deepEqual(canonical.sensitiveScopes, ["restricted_perf"]);
+      assert.deepEqual(promoted, {
+        role: "admin",
+        orgScope: { kind: "all" },
+        packIds: [],
+        revision: 2,
+      });
       const store = new KernelStore(db);
       const audit = new AuditService(store, () => new Date(), accounts.db);
       for (const action of ["inspect_records", "query"])
@@ -117,32 +125,35 @@ test("user administration validates grants against live kernel governance", () =
         entries.by_action.map((row) => row.action),
         ["inspect_records", "query"],
       );
-      await users.updateAuthorization(localAdmin, created.id, {
-        role: "analyst",
+      const restored = await users.updateAuthorization(localAdmin, created.id, {
+        role: "user",
         orgScope: created.orgScope,
-        sensitiveScopes: created.sensitiveScopes,
+        packIds: created.packIds,
+        revision: promoted.revision,
       });
-      // Sensitivity grants must name a domain the live policy declares.
+      assert.equal(restored.revision, 3);
+      // Pack grants must reference existing access packs.
       await assert.rejects(
         users.create(localAdmin, {
           name: "Ghost",
           email: "ghost@example.com",
           password,
-          sensitiveScopes: ["restricted_metrics"],
+          packIds: ["missing_pack"],
         }),
-        /敏感数据范围无效/,
+        /未知数据权限包/,
       );
       await assert.rejects(
         users.create(localAdmin, { name: "Again", email: "analyst@example.com", password }),
         ConflictError,
       );
-      const viewer = await users.create(localAdmin, {
-        name: "Viewer",
+      const member = await users.create(localAdmin, {
+        name: "Member",
         email: "viewer@example.com",
         password,
       });
-      assert.equal(viewer.role, "viewer");
-      assert.deepEqual(viewer.orgScope, { kind: "scoped" });
+      assert.equal(member.role, "user");
+      assert.deepEqual(member.orgScope, { kind: "scoped" });
+      assert.deepEqual(member.packIds, []);
 
       const page = await users.list(localAdmin, {
         search: "EXAMPLE.com",
@@ -155,7 +166,8 @@ test("user administration validates grants against live kernel governance", () =
         [page.total, page.page, page.page_size, page.users[0]?.email],
         [2, 1, 1, "viewer@example.com"],
       );
-      assert.equal((await users.list(localAdmin, { role: "analyst" })).users[0]?.id, created.id);
+      assert.equal((await users.list(localAdmin, { role: "user" })).total, 2);
+      assert.equal((await users.list(localAdmin, { role: "admin" })).total, 0);
       assert.deepEqual((await users.list(localAdmin, { page: 3, page_size: 1 })).users, []);
       await assert.rejects(users.list(localAdmin, { page_size: 0 }));
       await assert.rejects(users.list(analystA), ForbiddenError);
@@ -163,70 +175,60 @@ test("user administration validates grants against live kernel governance", () =
       const self: Principal = { ...localAdmin, userId: created.id };
       await assert.rejects(
         users.updateAuthorization(self, created.id, {
-          role: "viewer",
+          role: "user",
           orgScope: { kind: "all" },
-          sensitiveScopes: [],
+          packIds: [],
+          revision: restored.revision,
         }),
         /不能降低自己的管理员权限/,
       );
-      // `restricted_perf` stays grantable after a role change only while the policy declares it.
       assert.deepEqual(
-        await users.updateAuthorization(localAdmin, viewer.id, {
-          role: "analyst",
+        await users.updateAuthorization(localAdmin, member.id, {
+          role: "user",
           orgScope: { kind: "scoped", department_ids: ["D11"] },
-          sensitiveScopes: ["restricted_perf"],
+          packIds: [PACK_IDS.standard, PACK_IDS.perf],
+          revision: member.revision,
         }),
         {
-          allowDrilldown: false,
-          implicit_all_sensitivities: false,
-          role: "analyst",
+          role: "user",
           orgScope: { kind: "scoped", department_ids: ["D11"] },
-          sensitiveScopes: ["restricted_perf"],
+          packIds: [PACK_IDS.perf, PACK_IDS.standard],
+          revision: 2,
         },
       );
       await assert.rejects(
         users.updateAuthorization(localAdmin, "missing", {
-          role: "viewer",
+          role: "user",
           orgScope: { kind: "all" },
-          sensitiveScopes: [],
+          packIds: [],
+          revision: 0,
         }),
         NotFoundError,
       );
-      assert.deepEqual(await users.setBanned(localAdmin, viewer.id, true, "Left"), {
+      assert.deepEqual(await users.setBanned(localAdmin, member.id, true, "Left"), {
         banned: true,
       });
       assert.equal(
         (await users.list(localAdmin, { sort: "banned", order: "desc" })).users[0]?.id,
-        viewer.id,
+        member.id,
       );
-      await assert.rejects(users.resetPassword(localAdmin, viewer.id, "short"));
+      await assert.rejects(users.resetPassword(localAdmin, member.id, "short"));
 
-      await assert.rejects(
-        users.create(localAdmin, {
-          name: "ViewerDetail",
-          email: "viewer-detail@example.com",
-          password,
-          role: "viewer",
-          orgScope: { kind: "scoped", organizations: ["Org A"] },
-          allowDrilldown: true,
-        }),
-        /实名明细权限/,
-      );
       const detailAnalyst = await users.create(localAdmin, {
         name: "DetailAnalyst",
         email: "detail-analyst@example.com",
         password,
-        role: "analyst",
+        role: "user",
         orgScope: { kind: "scoped", organizations: ["Org A"] },
-        allowDrilldown: true,
+        packIds: [PACK_IDS.standard, PACK_IDS.drilldown],
       });
-      assert.deepEqual(detailAnalyst.sensitiveScopes, []);
-      assert.equal(detailAnalyst.allowDrilldown, true);
+      assert.deepEqual(detailAnalyst.packIds, [PACK_IDS.drilldown, PACK_IDS.standard]);
       const analystPrincipal = resolvePrincipalFromUser(
         db,
         { id: detailAnalyst.id, name: detailAnalyst.name, email: detailAnalyst.email },
         service.catalog.governance(),
       );
+      assert.deepEqual(analystPrincipal.drilldownSources, ["leavers", "staff"]);
       const analystRun = await service.queries.runAlgebraicQuery(analystPrincipal, HEADCOUNT);
       assert.equal(analystRun.ok, true);
       if (analystRun.ok) {
@@ -263,8 +265,13 @@ test("account and key changes leave audit rows, refused ones included, and never
       ];
       const web = () => ({ channel: "web" }) as const;
       const input = { name: "Member", email: "member@example.com", password };
-      const { id } = await users.create(localAdmin, input, web());
-      const grant = { role: "analyst", orgScope: { kind: "all" }, sensitiveScopes: [] };
+      const { id, revision } = await users.create(localAdmin, input, web());
+      const grant = {
+        role: "user",
+        orgScope: { kind: "all" },
+        packIds: [PACK_IDS.standard],
+        revision,
+      };
       await users.updateAuthorization(localAdmin, id, grant, web());
       await users.resetPassword(localAdmin, id, replacement, web());
       await users.setBanned(localAdmin, id, true, "Left", web());
@@ -312,47 +319,54 @@ test("account and key changes leave audit rows, refused ones included, and never
     }
   }));
 
-test("glossary terms link only public kernel members and follow live governance", () =>
+test("glossary terms link published non-PII kernel members and crop dynamically per viewer", () =>
   withKernel(async ({ db, service, publish }) => {
     const { terms } = createPlatformServices(db, service.catalog.governance());
     const term = terms.create(admin, {
       name: "在职人数",
       definition: "月末在职正式员工人数",
       aliases: ["Headcount"],
-      members: ["headcount_by_org", "staff", "job_level"],
+      members: ["headcount_by_org", "staff", "job_level", "perf_rating"],
     });
     assert.deepEqual(term.member_status, {
       headcount_by_org: "active",
       staff: "active",
       job_level: "active",
+      perf_rating: "active",
     });
-    // Real-name, restricted and unknown members are never linkable.
-    for (const member of ["employee_name", "perf_rating", "unknown_unit"])
+    // Real-name PII and unknown members are never linkable.
+    for (const member of ["employee_name", "unknown_unit"])
       assert.throws(
         () => terms.create(admin, { name: member, definition: "x", members: [member] }),
-        /只能关联当前公开的数据源、字段或官方指标/,
+        /只能关联当前已发布的非实名数据源、字段或官方指标/,
       );
+    // listVisible crops members per viewer visibility.
+    const cropped = terms.listVisible(new Set(["headcount_by_org", "staff", "job_level"]));
+    assert.deepEqual(cropped[0]?.members, ["headcount_by_org", "staff", "job_level"]);
     assert.throws(
       () => terms.create(admin, { name: "在职人数", definition: "重复" }),
       ConflictError,
     );
     assert.throws(() => terms.create(analystA, { name: "x", definition: "x" }), ForbiddenError);
 
-    const updated = terms.update(admin, term.id, { context: "按月统计" });
+    const updated = terms.update(admin, term.id, { context: "按月统计", revision: term.revision });
     assert.deepEqual(
-      [updated.definition, updated.context, updated.aliases],
-      ["月末在职正式员工人数", "按月统计", ["Headcount"]],
+      [updated.definition, updated.context, updated.aliases, updated.revision],
+      ["月末在职正式员工人数", "按月统计", ["Headcount"], 2],
     );
     const other = terms.create(admin, { name: "编制", definition: "计划编制" });
-    terms.archive(admin, other.id);
+    const archivedOther = terms.archive(admin, other.id, { revision: other.revision });
     assert.deepEqual(
       terms.listActive().map((t) => t.name),
       ["在职人数"],
     );
     assert.equal(terms.listAdmin(admin).length, 2);
     assert.throws(() => terms.listAdmin(viewerB), ForbiddenError);
-    assert.equal(terms.restore(admin, other.id).archived_at, null);
-    assert.throws(() => terms.archive(admin, "missing"), NotFoundError);
+    assert.equal(
+      terms.restore(admin, other.id, { revision: archivedOther.revision }).archived_at,
+      null,
+    );
+    assert.throws(() => terms.archive(admin, "missing", { revision: 1 }), NotFoundError);
 
     // Withdrawing a column from the next publication marks the link offline without deleting it.
     const { job_level: _, ...staffColumns } = CATALOG.sources.staff.columns;
@@ -367,10 +381,15 @@ test("glossary terms link only public kernel members and follow live governance"
       headcount_by_org: "active",
       staff: "active",
       job_level: "offline",
+      perf_rating: "active",
     });
     assert.throws(
-      () => terms.update(admin, term.id, { definition: "仍关联已下线字段" }),
-      /只能关联当前公开的数据源、字段或官方指标/,
+      () =>
+        terms.update(admin, term.id, {
+          definition: "仍关联已下线字段",
+          revision: updated.revision,
+        }),
+      /只能关联当前已发布的非实名数据源、字段或官方指标/,
     );
   }));
 

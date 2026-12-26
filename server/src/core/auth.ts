@@ -8,10 +8,12 @@ import { type BetterAuthOptions, betterAuth } from "better-auth";
 import { admin, jwt } from "better-auth/plugins";
 import { z } from "zod";
 import type { Config } from "../config.ts";
+import { summarizeAccessPack } from "../platform/access.ts";
 import { PlatformError, UnauthorizedError } from "../platform/errors.ts";
-import { type GovernanceDirectory, grantableBy } from "../platform/governance.ts";
+import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import { AuthorizationGrantSchema } from "../protocol/accounts.ts";
+import { packsForUsers } from "../storage/access_packs.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
 
@@ -28,8 +30,8 @@ export const localAdmin: Principal = {
   name: "Local admin",
   role: "admin",
   orgScope: { kind: "all" },
-  sensitiveScopes: [],
-  allowDrilldown: true,
+  packIds: [],
+  openMode: true,
 };
 type Options = Omit<BetterAuthOptions, "plugins"> & {
   plugins: (
@@ -168,10 +170,10 @@ interface GrantRow {
   user_id: string;
   role: string;
   org_scope_json: string;
-  sensitive_scopes_json: string;
-  allow_drilldown: number;
+  revision: number;
 }
 export function grantsFor(db: SqliteDatabase, ids: string[]) {
+  if (!ids.length) return new Map<string, GrantRow>();
   const rows = db
     .prepare("SELECT * FROM user_authorization WHERE user_id IN (SELECT value FROM json_each(?))")
     .all(JSON.stringify(ids)) as GrantRow[];
@@ -179,47 +181,46 @@ export function grantsFor(db: SqliteDatabase, ids: string[]) {
 }
 export function effectiveGrant(
   user: { id: string; role?: string | null },
-  governance: GovernanceDirectory,
-  row?: GrantRow,
+  row?: Pick<GrantRow, "role" | "org_scope_json">,
+  packIds: readonly string[] = [],
 ) {
-  const role = row?.role ?? (user.role === "admin" ? "admin" : "viewer");
-  const domains = governance.sensitiveDomains();
-  const grant = AuthorizationGrantSchema.parse({
+  const rawRole = row?.role ?? (user.role === "admin" ? "admin" : "user");
+  const role = rawRole === "admin" ? "admin" : "user";
+  return AuthorizationGrantSchema.parse({
     role,
     orgScope: row ? JSON.parse(row.org_scope_json) : { kind: role === "admin" ? "all" : "scoped" },
-    allowDrilldown: role === "admin" || (role === "analyst" && row?.allow_drilldown === 1),
-    sensitiveScopes: row && role !== "admin" ? JSON.parse(row.sensitive_scopes_json) : [],
+    packIds: [...new Set(packIds)].sort(),
   });
-  const admin = grant.role === "admin";
-  return {
-    ...grant,
-    // Stored scopes are re-checked against the live policy, so a tightened `allowed_roles` revokes them.
-    sensitiveScopes: admin
-      ? domains.map((d) => d.id)
-      : grant.sensitiveScopes.filter((id) =>
-          domains.some((d) => d.id === id && grantableBy(d, grant.role)),
-        ),
-    implicit_all_sensitivities: admin,
-  };
-}
-function userAuthorization(
-  db: SqliteDatabase,
-  user: { id: string; role?: string | null },
-  governance: GovernanceDirectory,
-) {
-  return effectiveGrant(user, governance, grantsFor(db, [user.id]).get(user.id));
 }
 export function resolvePrincipalFromUser(
   db: SqliteDatabase,
   input: unknown,
-  governance: GovernanceDirectory,
+  governance?: GovernanceDirectory,
 ): Principal {
   const parsed = storedUser.safeParse(input);
   if (!parsed.success) throw new UnauthorizedError();
   const u = parsed.data;
   if (u.banned && (!u.banExpires || u.banExpires.getTime() >= Date.now()))
     throw new UnauthorizedError();
-  return { userId: u.id, name: u.name, email: u.email, ...userAuthorization(db, u, governance) };
+  const row = grantsFor(db, [u.id]).get(u.id);
+  const assigned = packsForUsers(db, [u.id]).get(u.id) ?? [];
+  const grant = effectiveGrant(
+    u,
+    row,
+    assigned.map((p) => p.id),
+  );
+  if (!governance) return { userId: u.id, name: u.name, email: u.email, ...grant };
+  const catalogSources = governance.adminCatalogSources();
+  const packs = assigned.map((pack) => summarizeAccessPack(pack, catalogSources));
+  const drilldownSources = [...new Set(packs.flatMap((p) => p.drilldown_sources))].sort();
+  return {
+    userId: u.id,
+    name: u.name,
+    email: u.email,
+    ...grant,
+    packs,
+    drilldownSources,
+  };
 }
 export function createAuthentication(
   config: Config,
@@ -229,9 +230,15 @@ export function createAuthentication(
 ) {
   if (!auth && (!config.allowOpen || config.authSecret))
     throw new Error("Authentication unavailable");
-  async function resolveId(id?: string) {
-    if (!auth)
-      return { ...localAdmin, ...effectiveGrant({ id: "local", role: "admin" }, governance) };
+  async function resolveId(id?: string): Promise<Principal> {
+    if (!auth) {
+      const drilldownSources = governance
+        .adminCatalogSources()
+        .filter((s) => s.supports_drilldown)
+        .map((s) => s.id)
+        .sort();
+      return { ...localAdmin, packs: [], drilldownSources };
+    }
     if (!id) throw new UnauthorizedError();
     const user = await (await auth.$context).internalAdapter.findUserById(id);
     return resolvePrincipalFromUser(db, user, governance);

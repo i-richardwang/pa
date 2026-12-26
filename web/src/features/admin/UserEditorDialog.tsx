@@ -1,7 +1,8 @@
 import type {
+  AccessPack,
+  AdminCatalogSource,
   AdminUser,
   AuthorizationGrant,
-  GrantableSensitivity,
   PrincipalView,
 } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
@@ -34,7 +35,7 @@ import {
   SheetTitle,
   toastManager,
 } from "#/ui/index";
-import { AccessFields, RoleSelect } from "./UserPermissionFields";
+import { AccessFields, type OrgDirectoryState, RoleSelect } from "./UserPermissionFields";
 import {
   guardSelfRoleChange,
   isSelfAccount,
@@ -47,20 +48,20 @@ import {
   NEW_USER_FORM,
   passwordProblem,
   permittedGrant,
-  pruneSensitiveScopesForRole,
 } from "./users_helpers";
-import type { OrgDirectoryState } from "./UserPermissionFields";
 
 export function CreateUserDialog({
   open,
   onOpenChange,
   directory,
-  sensitivities,
+  packs,
+  catalogSources,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   directory: OrgDirectoryState;
-  sensitivities: readonly GrantableSensitivity[];
+  packs: readonly AccessPack[];
+  catalogSources?: readonly AdminCatalogSource[];
 }): ReactElement {
   const id = useId();
   const createMutation = useCreateUserMutation();
@@ -87,7 +88,7 @@ export function CreateUserDialog({
         name: name.trim(),
         email: email.trim(),
         password,
-        ...permittedGrant(grant, sensitivities),
+        ...permittedGrant(grant),
       });
       toastManager.add({ type: "success", title: `已创建成员「${created.name}」` });
       onOpenChange(false);
@@ -142,26 +143,15 @@ export function CreateUserDialog({
                   />
                   <FieldError />
                 </Field>
-                <RoleSelect
-                  onChange={(next) =>
-                    change({
-                      role: next,
-                      sensitiveScopes: pruneSensitiveScopesForRole(
-                        grant.sensitiveScopes,
-                        sensitivities,
-                        next,
-                      ),
-                    })
-                  }
-                  role={grant.role}
-                />
+                <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
               </div>
             </SheetSection>
             <AccessFields
+              catalogSources={catalogSources}
               directory={directory}
-              domains={sensitivities}
               grant={grant}
               onChange={change}
+              packs={packs}
             />
           </DialogPanel>
           <FormError>{error}</FormError>
@@ -177,65 +167,27 @@ export function CreateUserDialog({
   );
 }
 
+type EditAuthorizationSheetProps = {
+  user: AdminUser | null;
+  directory: OrgDirectoryState;
+  packs: readonly AccessPack[];
+  packsLoaded?: boolean;
+  onRefreshPacks?: () => unknown;
+  catalogSources?: readonly AdminCatalogSource[];
+  currentPrincipal: PrincipalView;
+  onClose: () => void;
+};
+
 export function EditAuthorizationSheet({
   user,
   directory,
-  sensitivities,
+  packs,
+  packsLoaded = true,
+  onRefreshPacks,
+  catalogSources,
   currentPrincipal,
   onClose,
-}: {
-  user: AdminUser | null;
-  directory: OrgDirectoryState;
-  sensitivities: readonly GrantableSensitivity[];
-  currentPrincipal: PrincipalView;
-  onClose: () => void;
-}): ReactElement {
-  const updateMutation = useUpdateUserAuthMutation();
-  const { reset } = updateMutation;
-  const [grant, setGrant] = useState<AuthorizationGrant>(NEW_USER_FORM);
-  const change = (patch: Partial<AuthorizationGrant>) => {
-    reset();
-    setGrant((current) => ({ ...current, ...patch }));
-  };
-
-  useEffect(() => {
-    if (!user) return;
-    reset();
-    const { role, orgScope } = user;
-    setGrant({
-      role,
-      orgScope,
-      allowDrilldown: role === "analyst" && user.allowDrilldown,
-      sensitiveScopes: role === "admin" ? [] : user.sensitiveScopes,
-    });
-  }, [user, reset]);
-
-  const selfId = currentPrincipal.userId;
-  const isSelf = user ? isSelfAccount(user.id, selfId) : false;
-
-  function changeRole(next: UserRole): void {
-    if (!user || !guardSelfRoleChange(user.id, selfId, next).allowed) return;
-    change({
-      role: next,
-      sensitiveScopes: pruneSensitiveScopesForRole(grant.sensitiveScopes, sensitivities, next),
-    });
-  }
-
-  async function handleSubmit(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!user || updateMutation.isPending) return;
-    if (!guardSelfRoleChange(user.id, selfId, grant.role).allowed) return;
-    try {
-      await updateMutation.mutateAsync({ id: user.id, ...permittedGrant(grant, sensitivities) });
-      toastManager.add({ type: "success", title: `已更新「${user.name}」的权限` });
-      onClose();
-    } catch {
-      // The form shows why it was turned down.
-    }
-  }
-
-  const error = errorText(updateMutation.error);
-
+}: EditAuthorizationSheetProps): ReactElement {
   return (
     <Sheet onOpenChange={(open) => !open && onClose()} open={user != null}>
       <SheetPopup className="max-w-xl" side="right">
@@ -247,34 +199,102 @@ export function EditAuthorizationSheet({
           </SheetDescription>
         </SheetHeader>
         {user ? (
-          <Form
-            className="flex min-h-0 flex-1 flex-col"
-            onSubmit={(event) => void handleSubmit(event)}
-          >
-            <SheetPanel>
-              <SheetSection>
-                <RoleSelect disabled={isSelf} onChange={changeRole} role={grant.role} />
-                {isSelf ? <Hint>{SELF_ROLE_DEMOTION_HINT}</Hint> : null}
-              </SheetSection>
-              <AccessFields
-                directory={directory}
-                domains={sensitivities}
-                grant={grant}
-                onChange={change}
-              />
-            </SheetPanel>
-            <FormError>{error}</FormError>
-            <DialogFooter className="mt-auto border-trans-10 border-t-0.5 pt-4">
-              <Button onClick={onClose} variant="tertiary">
-                取消
-              </Button>
-              <Button loading={updateMutation.isPending} type="submit" variant="primary">
-                保存权限
-              </Button>
-            </DialogFooter>
-          </Form>
+          <EditAuthorizationSession
+            catalogSources={catalogSources}
+            currentPrincipal={currentPrincipal}
+            directory={directory}
+            key={`${user.id}@${user.revision}`}
+            onClose={onClose}
+            onRefreshPacks={onRefreshPacks}
+            packs={packs}
+            packsLoaded={packsLoaded}
+            user={user}
+          />
         ) : null}
       </SheetPopup>
     </Sheet>
+  );
+}
+
+function EditAuthorizationSession({
+  user,
+  directory,
+  packs,
+  packsLoaded,
+  onRefreshPacks,
+  catalogSources,
+  currentPrincipal,
+  onClose,
+}: Omit<EditAuthorizationSheetProps, "user" | "packsLoaded"> & {
+  user: AdminUser;
+  packsLoaded: boolean;
+}): ReactElement {
+  const updateMutation = useUpdateUserAuthMutation();
+  const { reset } = updateMutation;
+  const [grant, setGrant] = useState<AuthorizationGrant>(() => ({
+    role: user.role,
+    orgScope: user.orgScope,
+    packIds: user.packIds,
+  }));
+  const change = (patch: Partial<AuthorizationGrant>) => {
+    reset();
+    setGrant((current) => ({ ...current, ...patch }));
+  };
+
+  const selfId = currentPrincipal.userId;
+  const isSelf = isSelfAccount(user.id, selfId);
+
+  function changeRole(next: UserRole): void {
+    if (!guardSelfRoleChange(user.id, selfId, next).allowed) return;
+    change({ role: next });
+  }
+
+  async function handleSubmit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (updateMutation.isPending) return;
+    if (!guardSelfRoleChange(user.id, selfId, grant.role).allowed) return;
+    try {
+      await updateMutation.mutateAsync({
+        id: user.id,
+        revision: user.revision,
+        ...permittedGrant(grant),
+      });
+      toastManager.add({ type: "success", title: `已更新「${user.name}」的权限` });
+      onClose();
+    } catch {
+      // The form shows why it was turned down.
+    }
+  }
+
+  const error = errorText(updateMutation.error);
+
+  return (
+    <Form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => void handleSubmit(event)}>
+      <SheetPanel>
+        <SheetSection>
+          <RoleSelect disabled={isSelf} onChange={changeRole} role={grant.role} />
+          {isSelf ? <Hint>{SELF_ROLE_DEMOTION_HINT}</Hint> : null}
+        </SheetSection>
+        <AccessFields
+          catalogSources={catalogSources}
+          directory={directory}
+          grant={grant}
+          initialPackIds={user.packIds}
+          onChange={change}
+          onRefreshPacks={onRefreshPacks}
+          packs={packs}
+          packsLoaded={packsLoaded}
+        />
+      </SheetPanel>
+      <FormError>{error}</FormError>
+      <DialogFooter className="mt-auto border-trans-10 border-t-0.5 pt-4">
+        <Button onClick={onClose} type="button" variant="tertiary">
+          取消
+        </Button>
+        <Button loading={updateMutation.isPending} type="submit" variant="primary">
+          保存权限
+        </Button>
+      </DialogFooter>
+    </Form>
   );
 }

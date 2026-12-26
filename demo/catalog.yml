@@ -195,6 +195,8 @@ sources:
     entity: employee
     time_column: record_date
     time_grain: day
+    unique_keys:
+      - [employee_id, record_date]
     org_scope:
       org_column: organization_name
       dept_id_column: department_id
@@ -226,6 +228,8 @@ sources:
     entity: employee
     time_column: record_date
     time_grain: day
+    unique_keys:
+      - [employee_id, record_date]
     org_scope:
       org_column: organization_name
       dept_id_column: department_id
@@ -268,8 +272,6 @@ sources:
       hierarchy: [organization_name, department_name]
       coarser_columns: [legal_entity_name]
       context_label: 编制归属组织
-    sensitivity:
-      - restricted_plan
     use:
       - legal_entity
       - org_dimensions

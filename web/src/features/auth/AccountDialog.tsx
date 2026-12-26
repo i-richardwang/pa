@@ -20,6 +20,7 @@ type AccountDialogProps = {
   orgDirectory?: KernelOrgDirectoryView;
 };
 
+const NOT_ASSIGNED = <span className="text-secondary">未分配</span>;
 const NOT_GRANTED = <span className="text-secondary">未开通</span>;
 
 export function AccountDialog({
@@ -33,11 +34,9 @@ export function AccountDialog({
     principal.email.charAt(0) ||
     "?"
   ).toUpperCase();
-  const isAdmin = principal.role === "admin";
   const scope = summarizeOrgScope(principal.orgScope, orgDirectory);
-  const domains = principal.sensitiveScopes.map(
-    (id) => principal.sensitivity_domain_meta?.[id]?.title ?? id,
-  );
+  const packNames = (principal.packs ?? []).map((pack) => pack.name);
+  const drilldownCount = principal.drilldownSources?.length ?? 0;
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -68,12 +67,20 @@ export function AccountDialog({
                     ? [...scope.organizations, ...scope.departments].join("、")
                     : scope.label,
               },
-              { label: "敏感域", value: isAdmin ? "全部" : domains.join("、") || NOT_GRANTED },
               {
-                label: "实名明细",
-                value:
-                  isAdmin || (principal.role === "analyst" && principal.allowDrilldown)
-                    ? "可查看"
+                label: "数据权限包",
+                value: principal.openMode
+                  ? "全部数据（开放模式）"
+                  : packNames.length > 0
+                    ? packNames.join("、")
+                    : NOT_ASSIGNED,
+              },
+              {
+                label: "实名明细下钻",
+                value: principal.openMode
+                  ? "全部实体表"
+                  : drilldownCount > 0
+                    ? `可下钻 ${drilldownCount} 张表`
                     : NOT_GRANTED,
               },
             ]}

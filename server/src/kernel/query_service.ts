@@ -26,8 +26,7 @@ import {
   parseUnit,
   pinUnitCalls,
   resultTooLarge,
-  safeSliceDimensions,
-  typeCheck,
+  typeCheckAnalysis,
   unwrapJsonInput,
   type ViewPresentation,
   type ViewSpec,
@@ -46,6 +45,7 @@ import {
   samePresentation,
   type Scalar,
 } from "@pa/kernel/protocol";
+import type { ViewScope } from "../platform/access.ts";
 import { ValidationError } from "../platform/errors.ts";
 import { validateOrgSelection } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
@@ -103,7 +103,6 @@ import { projectResultTable } from "./result_table.ts";
 import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
 import { type KernelStore, RUN_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
-import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
 import { executionDigest, prepareView, visibleView } from "./views.ts";
 
 function withoutPresentation(view: ViewSpec): ViewSpec {
@@ -127,11 +126,8 @@ function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-function outputSensitivity(checked: CheckedGraph): string[] {
-  const rel = checked.output.type;
-  return [
-    ...new Set([...rel.sensitivity, ...Object.values(rel.columns).flatMap((c) => c.sensitivity)]),
-  ].sort();
+function accessedSourcesOf(checked: CheckedGraph): string[] {
+  return Object.keys(checked.accessed_sources).sort();
 }
 
 /** The flag concerns either side. Displayed rows and cells still belong to the returned table. */
@@ -153,9 +149,9 @@ const cardGovernanceAudit = (
 ) => ({
   ...viewLogic(payload.view_spec),
   publication_version: payload.publication_version,
-  sensitivity_tags: [
+  accessed_sources: [
     ...new Set(
-      [checked, referenceChecked].flatMap((side) => (side ? outputSensitivity(side) : [])),
+      [checked, referenceChecked].flatMap((side) => (side ? accessedSourcesOf(side) : [])),
     ),
   ].sort(),
   ...auditedResult(payload),
@@ -269,10 +265,16 @@ export class QueryExecutionService {
     if (prior && !queryOptions.rerun) {
       const request = this.cards.requestOf(principal, prior.id);
       this.audit.probing(envelope, request);
-      const open = await this.cards.open(principal, prior.id, { live: ctx });
+      const reusing = Object.values({ ...computeOverrides, ...queryOptions }).every(
+        (v) => v === undefined,
+      );
+      const open = await this.cards.open(principal, prior.id, {
+        live: ctx,
+        ...(reusing && { envelope }),
+      });
       const { run, payload, composed } = open;
       admitted = composed;
-      if (Object.values({ ...computeOverrides, ...queryOptions }).every((v) => v === undefined)) {
+      if (reusing) {
         const baseAudit = {
           ...cardGovernanceAudit(payload, open, request),
           run_id: payload.run_id,
@@ -414,7 +416,7 @@ export class QueryExecutionService {
     authoring?: () => void,
   ) {
     const audits = new Map<string, CardAudit>();
-    const refSensitivities = new Map<string, string[]>();
+    const refSources = new Map<string, string[]>();
     const requests = new Map<string, AuditedView>();
     let refused: CardAudit;
     const runtime: QueryRuntime = {
@@ -432,17 +434,15 @@ export class QueryExecutionService {
       reference: async (cardId) => {
         const run = this.store.getRun(principal, cardId);
         requests.set(run.run_id, runRequest(run));
-        const open = await this.cards.open(principal, run.run_id);
-        refSensitivities.set(
-          open.payload.run_id,
-          [
-            ...new Set(
-              [open.checked, open.referenceChecked].flatMap((side) =>
-                side ? outputSensitivity(side) : [],
-              ),
+        const open = await this.cards.open(principal, run.run_id, { envelope });
+        const sources = [
+          ...new Set(
+            [open.checked, open.referenceChecked].flatMap((side) =>
+              side ? accessedSourcesOf(side) : [],
             ),
-          ].sort(),
-        );
+          ),
+        ].sort();
+        refSources.set(open.payload.run_id, sources);
         this.lease(principal, run.run_id);
         return open.payload;
       },
@@ -455,21 +455,23 @@ export class QueryExecutionService {
       served: (payload: CrystalBoxPayload, reference?: CrystalBoxPayload): CardAudit => {
         const view = viewOf(payload);
         const primary = audits.get(payload.run_id);
-        const refAuditTags = reference ? audits.get(reference.run_id)?.sensitivity_tags : undefined;
-        const refOpenTags = reference ? refSensitivities.get(reference.run_id) : undefined;
-        const sensitivity_tags =
-          primary?.sensitivity_tags || refAuditTags || refOpenTags
+        const refAuditSources = reference
+          ? audits.get(reference.run_id)?.accessed_sources
+          : undefined;
+        const refOpenSources = reference ? refSources.get(reference.run_id) : undefined;
+        const accessed_sources =
+          primary?.accessed_sources || refAuditSources || refOpenSources
             ? [
                 ...new Set([
-                  ...(primary?.sensitivity_tags ?? []),
-                  ...(refAuditTags ?? []),
-                  ...(refOpenTags ?? []),
+                  ...(primary?.accessed_sources ?? []),
+                  ...(refAuditSources ?? []),
+                  ...(refOpenSources ?? []),
                 ]),
               ].sort()
             : undefined;
         return {
           ...primary,
-          ...(sensitivity_tags && { sensitivity_tags }),
+          ...(accessed_sources && { accessed_sources }),
           ...(reference && auditedResult(payload, reference)),
           ...(view && { request: comparedRequest(view, reference && viewOf(reference)) }),
         };
@@ -571,7 +573,7 @@ export class QueryExecutionService {
           this.publications.identityOf(ctx.pkg),
           ctx.policy,
           ctx.historical,
-          ctx.viewerFor(pure),
+          ctx.analysisFor(pure),
           ctx.artifactId ?? null,
           // A saved copy can have the same view id and wording as its source. Edits must
           // still restore from the one the caller opened.
@@ -613,37 +615,47 @@ export class QueryExecutionService {
       publication_version: manifest.vintage,
       request,
     };
+    const analysisViewer = ctx.analysisFor(view_spec);
     const frame = {
       unit,
       catalog,
       policy: ctx.policy,
       registry: ctx.registry,
-      viewer: ctx.analysisFor(view_spec),
+      viewer: analysisViewer,
       clock,
       manifest,
       params: composed.params,
       require_aggregated: true,
     };
-    const check = typeCheck(frame);
+    const check = typeCheckAnalysis(frame);
     if (!check.ok) return rejected(check.diagnostics, unitAudit);
     const { checked } = check;
-    const served = (payload: CrystalBoxPayload): Audited<CardResult> => ({
-      value: { ok: true, payload },
-      audit: {
-        ...unitAudit,
-        run_id: payload.run_id,
-        sensitivity_tags: outputSensitivity(checked),
-        ...auditedResult(payload),
-      },
-    });
+    const sources = accessedSourcesOf(checked);
+    const served = (payload: CrystalBoxPayload): Audited<CardResult> => {
+      this.audit.recordAccessedSources(envelope, sources);
+      return {
+        value: { ok: true, payload },
+        audit: {
+          ...unitAudit,
+          run_id: payload.run_id,
+          accessed_sources: sources,
+          ...auditedResult(payload),
+        },
+      };
+    };
     const content_key = this.contentKey(ctx, view_spec, checked, logic_digest);
     const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
-    if ((this.store.storedRowCount(principal.userId, content_key) ?? 0) > max_rows)
+    if ((this.store.storedRowCount(principal.userId, content_key) ?? 0) > max_rows) {
+      this.audit.recordAccessedSources(envelope, sources);
       return rejected([resultTooLarge(checked.output.node.id, max_rows)], unitAudit);
+    }
     const expires_at = this.leaseEnd();
     const held = this.store.leaseRun(principal.userId, content_key, expires_at);
     // An equal run may have been asked for otherwise: its card is its own view's, not this one's.
-    if (held) return served(projectCard({ run: held, ctx, composed: composedRun(ctx, held) }));
+    if (held)
+      return served(projectCard({ run: held, ctx, checked, composed: composedRun(ctx, held) }));
+    const onDataRead = (readSources: readonly string[]) =>
+      this.audit.recordAccessedSources(envelope, readSources);
     const run = await this.gate.run(envelope, async (signal) => {
       const executed = await executeUnit({
         ...frame,
@@ -652,22 +664,21 @@ export class QueryExecutionService {
         reading: composed.reading,
         view_filters: composed.view_filters,
         max_rows,
+        onDataRead,
       });
       if (!executed.ok) return executed;
       const { result } = executed;
       return {
         ok: true as const,
         result,
-        overall_row: await this.computeOverallRow(ctx, composed, clock, result, signal),
+        overall_row: await this.computeOverallRow(ctx, composed, clock, result, signal, onDataRead),
       };
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
     const { result, overall_row } = run;
-    const viewer = ctx.viewerFor(view_spec);
-    const canDrill =
-      !ctx.historical && viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
+    const drillable = canDrilldown(result.checked) && lineage;
     const values: RunValues = {
       columns: result.columns,
       rows: result.rows,
@@ -675,8 +686,7 @@ export class QueryExecutionService {
       meta: result.meta,
       run_facts: result.run_facts,
       effective_watermarks: result.meta.effective_watermarks,
-      can_drilldown: canDrill,
-      ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
+      ...(drillable && { drillable_dimensions: Object.keys(lineage.output_to_group) }),
     };
     const pureViewSpec = withoutPresentation(view_spec);
     const pureComposed =
@@ -692,13 +702,14 @@ export class QueryExecutionService {
       params: result.checked.params,
       publication_version: manifest.vintage,
       values,
-      // Only what the run read has to stay granted for it to stay readable.
+      // Only what the run actually read has to stay granted for it to stay readable.
       viewer: {
-        ...viewer,
-        capabilities: {
-          pii_drilldown: canDrill,
-          sensitivities: outputSensitivity(result.checked),
-        },
+        viewer_id: analysisViewer.viewer_id,
+        org_clauses: analysisViewer.org_clauses.map((c) => ({
+          orgs: [...c.orgs],
+          dept_ids: [...c.dept_ids],
+        })),
+        accessed_sources: result.checked.accessed_sources,
       },
       governance: {
         logic_digest,
@@ -708,14 +719,26 @@ export class QueryExecutionService {
       },
       expires_at,
     };
-    const payload = projectCard({ run: executed, ctx, composed: pureComposed });
+    const payload = projectCard({
+      run: executed,
+      ctx,
+      checked: result.checked,
+      composed: pureComposed,
+    });
     // Held to the contract before it is stored; what is served is the projection every read gives.
     CrystalBoxPayloadSchema.parse(payload);
     if (this.store.insertRun(executed)) return served(payload);
     // An equal run finished first while this one executed: both callers get that one value.
     const first = this.store.leaseRun(principal.userId, content_key, expires_at);
     return served(
-      first ? projectCard({ run: first, ctx, composed: composedRun(ctx, first) }) : payload,
+      first
+        ? projectCard({
+            run: first,
+            ctx,
+            checked: result.checked,
+            composed: composedRun(ctx, first),
+          })
+        : payload,
     );
   }
 
@@ -737,6 +760,7 @@ export class QueryExecutionService {
       checked: CheckedGraph;
     },
     signal: AbortSignal,
+    onDataRead?: (sources: readonly string[]) => void,
   ): Promise<KernelRow | undefined> {
     const limited = composed.view_spec.limit !== undefined;
     if (result.rows.length < (limited ? 1 : 2) || result.meta.suppressed_cell_count > 0)
@@ -770,6 +794,7 @@ export class QueryExecutionService {
         manifest: ctx.pkg.manifest,
         params: overall.params,
         require_aggregated: true,
+        onDataRead,
       });
       if (
         !rollup.ok ||
@@ -844,7 +869,8 @@ export class QueryExecutionService {
   private async openCard(principal: Principal, cardId: string, envelope: ExecutionEnvelope) {
     const request = this.cards.requestOf(principal, cardId);
     this.audit.probing(envelope, request);
-    return { ...(await this.cards.open(principal, cardId)), request };
+    const opened = await this.cards.open(principal, cardId, { envelope });
+    return { ...opened, request };
   }
 
   /**
@@ -1081,7 +1107,7 @@ export class QueryExecutionService {
   ) {
     const logic = target !== "vintage";
     const vintage = target !== "logic";
-    const result = await this.runArtifactCard(
+    const { value: result } = await this.replayArtifact(
       principal,
       {
         artifact_id: artifact.id,
@@ -1097,7 +1123,7 @@ export class QueryExecutionService {
         result.diagnostics,
       );
     const { payload, resolved_pins } = result;
-    const card = await this.cards.open(principal, payload.run_id);
+    const card = await this.cards.open(principal, payload.run_id, { envelope });
     return { artifact, logic, vintage, card, payload, resolved_pins };
   }
 
@@ -1219,11 +1245,12 @@ export class QueryExecutionService {
       ...(org_scope && { org_scope }),
     };
     this.audit.probing(envelope, request);
-    const all = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope);
+    const accessed = new Set<string>();
+    const all = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope, accessed);
     const values = all.slice(0, MAX_DIMENSION_CANDIDATES);
     return {
       value: { column, values, truncated: all.length > values.length },
-      audit: { row_count: values.length, request },
+      audit: { row_count: values.length, accessed_sources: [...accessed].sort(), request },
     };
   }
 
@@ -1237,29 +1264,17 @@ export class QueryExecutionService {
     sourceIds: readonly string[],
     column: string,
     envelope: ExecutionEnvelope,
+    accessed?: Set<string>,
   ): Promise<Scalar[]> {
     const viewer = ctx.analysisFor(scope);
     const { catalog, manifest } = ctx.pkg;
-    const visible = policyForViewer(catalog, ctx.policy, viewer);
-    const granted = new Set(viewer.capabilities.sensitivities);
+    const projected = new Map(ctx.projectCatalog().sources.map((s) => [s.id, s]));
     const eligible = [...new Set(sourceIds)].flatMap((id) => {
       const spec = own(catalog.sources, id);
-      const vis = own(visible.sources, id);
-      if (!spec || !vis || spec.role === "entity_survival") return [];
-      const col = own(spec.columns, column);
-      const colPolicy = own(vis.columns, column);
-      if (
-        !col ||
-        !colPolicy ||
-        col.pii ||
-        colPolicy.pii ||
-        col.identity ||
-        (col.scalar !== "string" && col.scalar !== "boolean") ||
-        colPolicy.sensitivity.some((tag) => !granted.has(tag)) ||
-        (vis.privacy_tier === "strict_anonymous" &&
-          !safeSliceDimensions(spec, vis).includes(column))
-      )
-        return [];
+      const vis = projected.get(id);
+      if (!spec || !vis) return [];
+      const col = vis.columns.find((c) => c.name === column && c.enumerable);
+      if (!col) return [];
       return [{ spec, vis, col }];
     });
     if (!eligible.length) return [];
@@ -1337,6 +1352,10 @@ export class QueryExecutionService {
           clock: { kind: "latest" },
           manifest,
           require_aggregated: true,
+          onDataRead: (readSources) => {
+            this.audit.recordAccessedSources(envelope, readSources);
+            for (const sourceId of readSources) accessed?.add(sourceId);
+          },
         }),
       );
       if (!run.ok) {

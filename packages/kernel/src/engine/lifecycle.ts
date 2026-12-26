@@ -23,7 +23,7 @@ export function compareUnitVersions(a: AnalysisUnit, b: AnalysisUnit): number {
   );
 }
 
-/** Versioned unit store. Certified discovery never surfaces personal or project units. */
+/** Versioned unit store. Certified discovery never surfaces personal units. */
 export class UnitRegistry implements UnitResolver {
   private readonly units = new Map<string, AnalysisUnit[]>();
   private unlisted?: AnalysisUnit;
@@ -45,7 +45,7 @@ export class UnitRegistry implements UnitResolver {
     if ((unit.status === "certified") !== (unit.space === "certified"))
       throw lifecycleError(
         `单元「${unit.title}」的状态「${unit.status}」与空间「${unit.space}」不匹配`,
-        "认证单元只能位于 certified 空间，草稿与派生单元只能位于 personal / project 空间",
+        "认证单元只能位于 certified 空间，草稿与派生单元只能位于 personal 空间",
       );
     const floating = unit.nodes.find((n) => n.op === "call" && !n.version);
     if (unit.status === "certified" && floating)
@@ -176,7 +176,7 @@ export function certify(draft: AnalysisUnit, options: CertifyOptions): Lifecycle
           "LIFECYCLE_INVALID",
           "",
           `「${draft.title}」已经是官方指标，不能再次发布`,
-          "请改选个人或项目空间里的草稿、派生指标",
+          "请改选个人空间里的草稿、派生指标",
         ),
       ],
     };

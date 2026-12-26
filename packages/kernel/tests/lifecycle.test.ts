@@ -60,11 +60,10 @@ describe("UnitRegistry", () => {
     assert.equal(base.resolve(unit.id), undefined);
   });
 
-  test("separates certified discovery from personal and project spaces", () => {
+  test("separates certified discovery from personal space", () => {
     const registry = new UnitRegistry();
     registry.register(ytdTurnoverUnit());
     registry.register(promotedRetentionDraft());
-    registry.register({ ...promotedRetentionDraft(), id: "team_retention", space: "project" });
     assert.deepEqual(
       registry.listCertified().map((u) => u.id),
       ["ytd_voluntary_turnover_rate"],

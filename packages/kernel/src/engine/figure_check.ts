@@ -3,6 +3,7 @@ import { ClockSpecSchema, type ClockSpec } from "../protocol/clock.ts";
 import { canonical, COLUMN_REF_RE, ScalarSchema } from "../protocol/schema_primitives.ts";
 import type { KernelDiagnostic, OutputColumn, Scalar } from "../protocol/types.ts";
 import { checkCell, executeUnit, type AssertionOutcome, type ExecuteInput } from "./executor.ts";
+import type { AnalysisViewer } from "./types.ts";
 
 /** 0 commits to an exact integer. "units" rounds to ones; -3 rounds to thousands. */
 export const FigurePrecisionSchema = z.union([
@@ -99,7 +100,7 @@ function bearsOut({ expect, decimals }: FigureCheckSpec, actual: number): boolea
 
 /** Holds `figures` against runs of the unit, one outcome each in their order. */
 export async function verifyFigures(
-  input: Omit<ExecuteInput, "clock" | "params">,
+  input: Omit<ExecuteInput, "clock" | "params" | "viewer"> & { viewer: AnalysisViewer },
   figures: readonly FigureCheckSpec[],
 ): Promise<
   { ok: true; outcomes: FigureOutcome[] } | { ok: false; diagnostics: KernelDiagnostic[] }

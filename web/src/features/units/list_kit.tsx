@@ -94,7 +94,9 @@ export function ListTab({
       ) : null}
       <ListScrollBody className={floating ? "pb-20" : undefined}>
         <div className="outline-none" {...frame.panelProps}>
-          {total === 0 ? (
+          {query.error ? (
+            <QueryState query={query} />
+          ) : total === 0 ? (
             loaded ? (
               <EmptyPanel text={`还没有${noun}`} {...empty} />
             ) : (

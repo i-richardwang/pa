@@ -11,6 +11,7 @@ import {
 } from "@pa/kernel";
 import { canonical, normalizePresentation } from "@pa/kernel/protocol";
 import { z } from "zod";
+import { recordedRunViewer } from "../platform/access.ts";
 import type { AuditChannel, AuditSource } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { ClockPin, VintagePin } from "../protocol/artifacts.ts";
@@ -33,13 +34,12 @@ import type {
   RunValues,
   StoredComparison,
 } from "./records.ts";
-import { recordedViewer } from "./viewer_adapter.ts";
 
 /**
  * Part of every run's identity and of every stored row: raise it when `RunValues` changes. A row
  * another format wrote is not a run this build can read.
  */
-export const RUN_FORMAT_VERSION = 5;
+export const RUN_FORMAT_VERSION = 6;
 
 /** A run as it executed, before it is stored under `content_key`. */
 type NewRun = Omit<KernelRunRecord, "run_id" | "comparison_id" | "comparison" | "created_at"> & {
@@ -58,7 +58,7 @@ export interface KernelAuditEntry {
   unit_id?: string;
   unit_version?: string;
   publication_version?: string;
-  sensitivity_tags?: string[];
+  accessed_sources?: string[];
   suppressed_cell_count?: number;
   has_censored_samples?: boolean;
   row_count?: number;
@@ -116,7 +116,10 @@ const auditEntry = (r: Row): AuditLogEntry => ({
   ...(text(r.run_id) && { run_id: text(r.run_id) }),
   ...(text(r.unit_id) && { unit_id: text(r.unit_id), unit_version: text(r.unit_version) }),
   ...(text(r.publication_version) && { publication_version: text(r.publication_version) }),
-  sensitivity_tags: JSON.parse(String(r.sensitivity_tags_json)) as string[],
+  accessed_sources:
+    r.accessed_sources_json === null || r.accessed_sources_json === undefined
+      ? null
+      : (JSON.parse(String(r.accessed_sources_json)) as string[]),
   suppressed_cell_count: Number(r.suppressed_cell_count),
   ...(Number(r.censored_count) > 0 && { has_censored_samples: true }),
   row_count: r.row_count === null || r.row_count === undefined ? null : Number(r.row_count),
@@ -175,8 +178,7 @@ const ValuesShape = z.strictObject({
   meta: z.looseObject({}),
   run_facts: z.looseObject({}),
   effective_watermarks: z.record(z.string(), z.string()),
-  can_drilldown: z.boolean(),
-  drilldown_dimensions: z.array(z.string()).optional(),
+  drillable_dimensions: z.array(z.string()).optional(),
 } satisfies Record<keyof RunValues, z.ZodType>);
 /** As much of stored findings as opening them takes; the rest is checked with the whole payload. */
 const FindingsShape = z.looseObject({
@@ -213,7 +215,7 @@ function toArtifact(row: Row): KernelArtifactRecord {
 function decodeRun(row: Row): KernelRunRecord | undefined {
   if (Number(row.format_version) !== RUN_FORMAT_VERSION) return undefined;
   const id = String(row.id);
-  const viewer = recordedViewer(String(row.viewer_json));
+  const viewer = recordedRunViewer(String(row.viewer_json));
   if (!viewer) throw new Error(`Stored run ${id} is malformed`);
   return {
     id,
@@ -723,6 +725,7 @@ export class KernelStore {
       friction: this.auditFriction(filter),
       recent,
       recent_total: Number(overview.count),
+      source_titles: {},
     };
   }
 
@@ -783,7 +786,7 @@ export class KernelStore {
   audit(entry: KernelAuditEntry): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_audit_log(user_id, action, channel, source, proposal_id, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_audit_log(user_id, action, channel, source, proposal_id, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, accessed_sources_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         entry.user_id,
@@ -796,7 +799,8 @@ export class KernelStore {
         entry.unit_id ?? null,
         entry.unit_version ?? null,
         entry.publication_version ?? null,
-        JSON.stringify(entry.sensitivity_tags ?? []),
+        "[]",
+        JSON.stringify(entry.accessed_sources ?? []),
         entry.suppressed_cell_count ?? 0,
         entry.has_censored_samples ? 1 : 0,
         entry.row_count ?? null,

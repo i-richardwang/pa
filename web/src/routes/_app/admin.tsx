@@ -3,12 +3,12 @@ import { type ReactElement, useCallback } from "react";
 import { AdminPage, type AdminTab, DEFAULT_USERS_QUERY, isAdminTab } from "#/features/admin";
 import { readySoon } from "#/lib/route_data";
 import {
+  accessPacksQueryOptions,
+  adminOrgDirectoryQueryOptions,
   auditQueryOptions,
   governanceQueryOptions,
-  orgDirectoryQueryOptions,
   termsQueryOptions,
   usersQueryOptions,
-  workspaceQueryOptions,
 } from "#/queries";
 
 type AdminSearch = { tab?: AdminTab };
@@ -27,13 +27,18 @@ export const Route = createFileRoute("/_app/admin")({
     const tasks: Promise<unknown>[] = [queryClient.prefetchQuery(governanceQueryOptions)];
     switch (deps.tab) {
       case "users":
-        tasks.push(queryClient.prefetchQuery(orgDirectoryQueryOptions));
+        tasks.push(
+          queryClient.prefetchQuery(adminOrgDirectoryQueryOptions),
+          queryClient.prefetchQuery(accessPacksQueryOptions),
+        );
         if (context.session.authEnabled) {
           tasks.push(queryClient.prefetchQuery(usersQueryOptions(DEFAULT_USERS_QUERY)));
         }
         break;
+      case "packs":
+        tasks.push(queryClient.prefetchQuery(accessPacksQueryOptions));
+        break;
       case "governance":
-        tasks.push(queryClient.prefetchQuery(workspaceQueryOptions));
         break;
       case "terms":
         tasks.push(queryClient.prefetchQuery(termsQueryOptions));

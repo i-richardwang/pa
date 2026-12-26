@@ -24,6 +24,7 @@ import {
   verifyAssertions,
   verifyInvariants,
   type AnalysisUnit,
+  type AnalysisViewer,
   type Catalog,
   type ClockSpec,
   type ColumnSpec,
@@ -32,10 +33,10 @@ import {
   type Publication,
   type Scalar,
   type SourceSpec,
-  type ViewerContext,
   WatermarkSchema,
 } from "@pa/kernel";
 import { z } from "zod";
+import { buildAdminCatalogSources, collectKnownCatalogMembers } from "../platform/access.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import {
   checkUnitsInOrder,
@@ -47,11 +48,13 @@ import {
   packageFiles,
   readDocument,
 } from "../kernel/catalog_loader.ts";
+import { validateSeedDocument } from "../kernel/seed_validation.ts";
 
 import {
   verifyGovernance,
   verifyPublication,
   verifyOrderedDomains,
+  verifyUniqueKeys,
   attempt,
   issuesOf,
   type PackageIssue,
@@ -85,19 +88,11 @@ async function bindPublication(
   catalogName: string,
   dataDir: string,
   report: KernelPackageReport,
-  options: { standalonePolicy?: GovernancePolicy; skipOrgDirectorySensitivities?: boolean } = {},
 ): Promise<Bound | undefined> {
   const { issues } = report;
   const publicationDir = await attempt(issues, "发布目录", () => resolveInside(dataDir, "current"));
   if (!publicationDir) return undefined;
-  const result = await verifyPublication(
-    instance,
-    rawCatalog,
-    catalogName,
-    publicationDir,
-    issues,
-    options,
-  );
+  const result = await verifyPublication(instance, rawCatalog, catalogName, publicationDir, issues);
   if (!result) return;
   report.publication = { vintage: result.manifest.vintage, verified_files: result.verified };
   return result;
@@ -122,21 +117,23 @@ async function bindStatic(
 const fixtureIdent = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标识符");
 
 const names = z.array(z.string()).default([]);
-const fixtureCapabilities = { pii_drilldown: z.boolean().default(false), sensitivities: names };
+const fixtureSources = z
+  .union([z.literal("all"), z.record(fixtureIdent, z.array(fixtureIdent))])
+  .default("all");
 /** Org scope as the kernel's own clauses, or as one flat grant where `*` means every organization. */
 const FixtureViewerSchema = z.union([
   z.strictObject({
     org_clauses: z.array(z.strictObject({ orgs: names, dept_ids: names })),
-    ...fixtureCapabilities,
+    sources: fixtureSources,
   }),
   z
     .strictObject({
       authorized_orgs: z.array(z.string()).default(["*"]),
       authorized_dept_ids: names,
-      ...fixtureCapabilities,
+      sources: fixtureSources,
     })
-    .transform(({ authorized_orgs, authorized_dept_ids, ...rest }) => ({
-      ...rest,
+    .transform(({ authorized_orgs, authorized_dept_ids, sources }) => ({
+      sources,
       org_clauses: authorized_orgs.includes("*")
         ? []
         : ([{ orgs: authorized_orgs, dept_ids: authorized_dept_ids }] satisfies OrgClause[]),
@@ -242,12 +239,7 @@ async function verifyFixtures(
   checked: ReturnType<typeof checkUnitsInOrder>,
   report: KernelPackageReport,
 ) {
-  const baseChecker = packageChecker(policy);
-  // Match production analysis (`withoutDrilldown`): default fixture execution never exposes PII.
-  const defaultViewer: ViewerContext = {
-    ...baseChecker,
-    capabilities: { ...baseChecker.capabilities, pii_drilldown: false },
-  };
+  const defaultViewer: AnalysisViewer = packageChecker();
   for (const { name, doc } of fixtures) {
     const scope = `${name}（${doc.id}）`;
     const unknownSources = Object.keys(doc.tables).filter((s) => !own(catalog.sources, s));
@@ -345,6 +337,7 @@ async function verifyFixtures(
             sources: fixtureSources,
           });
           await verifyOrderedDomains(conn, fixtureCatalog, report.issues, `${scope} · `);
+          await verifyUniqueKeys(conn, fixtureCatalog, report.issues, `${scope} · `);
         } catch (error) {
           report.issues.push({
             scope,
@@ -367,14 +360,12 @@ async function verifyFixtures(
             });
             continue;
           }
-          const viewer: ViewerContext = c.viewer
+          const viewer: AnalysisViewer = c.viewer
             ? {
+                mode: "analysis",
                 viewer_id: `fixture_${c.id}`,
                 org_clauses: c.viewer.org_clauses,
-                capabilities: {
-                  pii_drilldown: c.viewer.pii_drilldown,
-                  sensitivities: c.viewer.sensitivities,
-                },
+                sources: c.viewer.sources,
               }
             : defaultViewer;
           const run = await executeUnit({
@@ -497,7 +488,7 @@ async function verifyRegressions(
   views: Map<ViewDefinition, string>,
   report: KernelPackageReport,
 ) {
-  const viewer = packageChecker(policy);
+  const viewer = packageChecker();
   const { registry } = checked;
   const context = {
     instance,
@@ -631,10 +622,7 @@ export async function validateKernelPackage(
   try {
     const bound =
       instance && dataDir
-        ? await bindPublication(instance, rawCatalog, catalogName, dataDir, report, {
-            standalonePolicy: standalone,
-            skipOrgDirectorySensitivities: Boolean(policyPath && !standalone),
-          })
+        ? await bindPublication(instance, rawCatalog, catalogName, dataDir, report)
         : await bindStatic(rawCatalog, catalogName, issues);
     if (!bound) return report;
     const { catalog, manifest } = bound;
@@ -759,6 +747,22 @@ export async function validateKernelPackage(
     )) {
       issues.push(...issuesOf(views.get(view)!, new KernelError(diagnostics)));
       views.delete(view);
+    }
+    if (files.seed) {
+      const seedName = name(files.seed);
+      const rawSeed = await attempt(issues, seedName, () => readDocument(files.seed!));
+      if (rawSeed !== undefined) {
+        const unitIds = new Set(checked.registry.listCertified().map((u) => u.id));
+        const viewIds = new Set([...views.keys()].map((v) => v.id));
+        const seedResult = validateSeedDocument(rawSeed, {
+          catalogSources: buildAdminCatalogSources(catalog, policy),
+          knownMembers: collectKnownCatalogMembers(catalog, policy, unitIds),
+          unitIds,
+          viewIds,
+          scope: seedName,
+        });
+        issues.push(...seedResult.issues);
+      }
     }
     if (parsedFixtures.length)
       await verifyFixtures(parsedFixtures, catalog, policy, checked, report);

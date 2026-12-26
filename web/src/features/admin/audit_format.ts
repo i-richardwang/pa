@@ -30,6 +30,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   define_metric: "定义个人指标",
   metric_archive: "归档个人指标",
   analyze: "分析",
+  card_open: "查看分析卡片",
   card_rerun: "重算卡片",
   metric_recipe: "查看指标定义",
   compare_baseline: "对比官方指标",
@@ -38,6 +39,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   inspect_records: "查看实名明细",
   list_dimension_values: "加载筛选项",
   certify: "发布为官方指标",
+  certification_plan: "预检指标认证",
+  certification_record: "查看认证依据",
   crystallize: "发布为官方指标",
   artifact_save: "存为视图",
   artifact_run: "打开视图",
@@ -62,6 +65,9 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   user_password_reset: "重置成员密码",
   user_ban: "停用成员",
   user_unban: "恢复成员",
+  access_pack_create: "新建数据权限包",
+  access_pack_update: "更新数据权限包",
+  access_pack_delete: "删除数据权限包",
   api_key_create: "创建 API 密钥",
   api_key_revoke: "吊销 API 密钥",
   audit_export: "导出使用记录",
@@ -117,7 +123,7 @@ const ERROR_LABELS: Record<DiagnosticCode | AppErrorCode, string> = {
   UNAUTHORIZED: "未登录",
   FORBIDDEN: "权限不足",
   PII_UNAUTHORIZED: "无权查看实名明细",
-  SENSITIVITY_UNAUTHORIZED: "无权查看敏感数据",
+  ACCESS_UNAUTHORIZED: "无权访问该数据",
   IDENTITY_LEAK_FORBIDDEN: "结果可能暴露个人",
   ANONYMOUS_ENTITY_JOIN_FORBIDDEN: "匿名数据不能关联到人",
   STRICT_ANONYMOUS_FILTER_FORBIDDEN: "匿名数据不支持该筛选",
@@ -158,18 +164,30 @@ export function auditError(code: string | null): string {
 }
 
 /**
- * What an entry is about, by the name its reader knows. An object the reader may not see is said to
- * be one without its identifier; `null` when the action has no object.
+ * What an entry is about, using server-resolved display titles. An object the reader may not see
+ * is described by kind without exposing its identifier; `null` when the action has no object.
  */
-export function auditSubject(
-  { action, target_id, unit_id, request }: AuditLogEntry,
-  titles: ReadonlyMap<string, string>,
-): { title: string; known: boolean } | null {
+export function auditSubject({
+  action,
+  target_id,
+  target_title,
+  unit_id,
+  unit_title,
+  metric_titles,
+  request,
+}: AuditLogEntry): { title: string; known: boolean } | null {
   const requested =
     request && "view" in request ? request.view.metrics.map((metric) => metric.unit_id) : [];
-  const known = [target_id, unit_id].map((id) => id && titles.get(id)).find(Boolean);
+  const known = target_title ?? unit_title;
   if (known) return { title: known, known: true };
-  const metrics = requested.map((id) => titles.get(id)).filter((title) => title !== undefined);
+  if (request?.kind === "access_pack" && request.pack_name) {
+    return { title: request.pack_name, known: true };
+  }
+  const metrics = requested
+    .map((id) =>
+      metric_titles && Object.hasOwn(metric_titles, id) ? metric_titles[id] : undefined,
+    )
+    .filter((title): title is string => title !== undefined);
   if (metrics.length > 0) {
     const more = requested.length > 2 ? ` 等 ${requested.length} 项` : "";
     return { title: metrics.slice(0, 2).join("、") + more, known: true };
@@ -178,6 +196,9 @@ export function auditSubject(
     return { title: "未公开或已归档的看板", known: false };
   if (target_id && action.startsWith("artifact_"))
     return { title: "未公开或已归档的视图", known: false };
+  if (target_id && action.startsWith("access_pack_"))
+    return { title: "已删除的数据权限包", known: false };
+  if (target_id && action.startsWith("user_")) return { title: "已注销成员", known: false };
   const asked = unit_id ? [unit_id, ...requested] : requested;
   if (asked.some(isSyntheticMetricId)) return { title: "临时指标", known: false };
   if (asked.length > 0) return { title: "目录中没有的指标", known: false };
@@ -186,32 +207,28 @@ export function auditSubject(
 
 /** Whether something not found was looked for in the catalog, rather than among accounts and keys. */
 export function isAboutCatalog(action: string): boolean {
-  return !/^(?:user|api_key|audit)_/.test(action);
+  return !/^(?:user|api_key|audit|access_pack)_/.test(action);
 }
 
 /**
- * What a group of misses was about: the name its reader knows, or the one the caller made up.
+ * What a group of misses was about: the server-resolved title, or the name the caller made up.
  * Identifiers the console gave out itself say nothing to a reader, so they become what they stand for.
  */
-export function missingSubject(
-  action: string,
-  id: string | null,
-  titles: ReadonlyMap<string, string>,
-): string {
+export function missingSubject(action: string, id: string | null, resolvedTitle?: string): string {
   if (!id) return "未指明的内容";
-  const title = titles.get(id);
-  if (title) return title;
+  if (resolvedTitle) return resolvedTitle;
   if (action.startsWith("board_")) return "未公开或已归档的看板";
   if (action.startsWith("artifact_")) return "未公开或已归档的视图";
   return id.startsWith("metric_") ? "未公开或已归档的指标" : id;
 }
 
 /** Which view or metric a call ran, when what it is about is the board that holds it. */
-export function auditDetail(
-  { target_id: _, ...call }: AuditLogEntry,
-  titles: ReadonlyMap<string, string>,
-): string | null {
-  const ran = auditSubject(call, titles);
+export function auditDetail({
+  target_id: _targetId,
+  target_title: _targetTitle,
+  ...call
+}: AuditLogEntry): string | null {
+  const ran = auditSubject(call);
   return ran?.known ? ran.title : null;
 }
 
@@ -221,10 +238,7 @@ const RUN_GAP_MS = 5 * 60_000;
  * Entries, newest first, with those that read the same and follow within minutes held together:
  * opening one board records a call for each of its cards.
  */
-export function auditRuns(
-  entries: readonly AuditLogEntry[],
-  titles: ReadonlyMap<string, string>,
-): AuditLogEntry[][] {
+export function auditRuns(entries: readonly AuditLogEntry[]): AuditLogEntry[][] {
   const reads = (entry: AuditLogEntry) =>
     JSON.stringify([
       entry.user_id,
@@ -232,7 +246,7 @@ export function auditRuns(
       entry.outcome,
       entry.error_code,
       auditContext(entry),
-      auditSubject(entry, titles)?.title,
+      auditSubject(entry)?.title,
     ]);
   const runs: AuditLogEntry[][] = [];
   for (const entry of entries) {
@@ -248,6 +262,19 @@ export function auditRuns(
     else runs.push([entry]);
   }
   return runs;
+}
+
+/**
+ * Formats `accessed_sources` honestly across historical and current entries:
+ * `null` means tracking did not exist yet; `[]` renders empty; non-empty maps via `sourceTitle`.
+ */
+export function formatAccessedSources(
+  accessedSources: readonly string[] | null,
+  sourceTitle: (sourceId: string) => string,
+): string {
+  if (accessedSources === null) return "历史记录未采集";
+  if (accessedSources.length === 0) return "";
+  return accessedSources.map(sourceTitle).join("、");
 }
 
 /** What narrows the entries of the audit log. */
@@ -300,7 +327,7 @@ const AUDIT_CSV_HEADER = [
   "指标",
   "版本",
   "数据发布",
-  "敏感域",
+  "访问数据源",
   "隐藏单元格数",
   "未满观察期样本排除记录",
   "行数",
@@ -316,7 +343,7 @@ const AUDIT_CSV_HEADER = [
  */
 export function auditCsvRows(
   entries: readonly AuditLogEntry[],
-  sensitivityTitle: (tag: string) => string,
+  sourceTitle: (sourceId: string) => string,
 ): (string | number | null)[][] {
   return [
     AUDIT_CSV_HEADER,
@@ -332,7 +359,7 @@ export function auditCsvRows(
       r.unit_id ?? "",
       r.unit_version ?? "",
       r.publication_version ?? "",
-      r.sensitivity_tags.map(sensitivityTitle).join("、"),
+      formatAccessedSources(r.accessed_sources, sourceTitle),
       r.suppressed_cell_count,
       r.has_censored_samples ? "有" : "",
       r.row_count,

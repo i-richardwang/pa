@@ -93,7 +93,7 @@ export function MetricPage({ id, version, from, open, navigation, ask }: PagePro
   });
   const [recordOpen, setRecordOpen] = useState(false);
   const workspace = useQuery(workspaceQueryOptions);
-  const d = query.data;
+  const d = query.error ? undefined : query.data;
   const sources = workspace.data?.sources ?? NO_SOURCES;
   const lineage = useMemo(() => d && metricLineage(d, sources), [d, sources]);
   const metric = d?.metric;

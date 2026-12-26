@@ -190,7 +190,7 @@ describe("ShellChromeProvider 交互", () => {
               artifacts: [{ id: "a1", title: "离职趋势" }],
             }}
             pathname="/boards"
-            user={{ email: "alice@example.com", name: "Alice", role: "analyst" }}
+            user={{ email: "alice@example.com", name: "Alice", role: "user" }}
           >
             <div>主内容区</div>
           </AppShell>

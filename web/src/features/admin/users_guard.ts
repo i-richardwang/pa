@@ -9,10 +9,10 @@ const roleOption = (value: UserRole) => ({ value, label: ROLE_LABELS[value] });
 
 export const ROLE_FILTER_OPTIONS: ReadonlyArray<{ value: RoleFilterValue; label: string }> = [
   { value: "all", label: "全部角色" },
-  ...(["admin", "analyst", "viewer"] as const).map(roleOption),
+  ...(["user", "admin"] as const).map(roleOption),
 ];
 
-export const USER_ROLE_OPTIONS = (["viewer", "analyst", "admin"] as const).map(roleOption);
+export const USER_ROLE_OPTIONS = (["user", "admin"] as const).map(roleOption);
 
 export const SELF_ROLE_DEMOTION_HINT = "不能修改自己的角色";
 export const SELF_BAN_HINT = "不能停用自己的账号";

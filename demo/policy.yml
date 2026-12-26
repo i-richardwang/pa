@@ -1,43 +1,38 @@
-sensitivity_domains:
-  restricted_plan:
-    title: 编制计划敏感域
-    description: 允许查看部门编制计划及依赖计划人数的指标。
-# 目录声明表与列结构，本文件声明 PII、敏感域、k 匿名与强匿名安全切片；
+# 目录声明表与列结构，本文件声明 PII、k 匿名与强匿名安全切片；
 # 运行时与目录内联策略取下确界（policyMeet）。
 column_sets:
   org_dimensions:
-    organization_name: { pii: false, sensitivity: [] }
-    department_id: { pii: false, sensitivity: [] }
-    department_id_path: { pii: false, sensitivity: [] }
-    department_name: { pii: false, sensitivity: [] }
+    organization_name: { pii: false }
+    department_id: { pii: false }
+    department_id_path: { pii: false }
+    department_name: { pii: false }
   legal_entity:
-    legal_entity_name: { pii: false, sensitivity: [] }
+    legal_entity_name: { pii: false }
   employee_identity:
     employee_id:
       pii: false
-      sensitivity: []
       personal_identity:
         entity: employee
         class: entity_key
         person_entity: true
-    employee_name: { pii: true, sensitivity: [] }
+    employee_name: { pii: true }
   employee_demographics:
-    work_location: { pii: false, sensitivity: [] }
-    employment_type: { pii: false, sensitivity: [] }
-    gender: { pii: false, sensitivity: [] }
-    age_band: { pii: false, sensitivity: [] }
-    age: { pii: false, sensitivity: [] }
+    work_location: { pii: false }
+    employment_type: { pii: false }
+    gender: { pii: false }
+    age_band: { pii: false }
+    age: { pii: false }
   employee_tenure:
-    tenure_band: { pii: false, sensitivity: [] }
-    tenure_years: { pii: false, sensitivity: [] }
+    tenure_band: { pii: false }
+    tenure_years: { pii: false }
   employee_job:
-    job_family_name: { pii: false, sensitivity: [] }
-    job_title: { pii: false, sensitivity: [] }
-    job_level_band: { pii: false, sensitivity: [] }
+    job_family_name: { pii: false }
+    job_title: { pii: false }
+    job_level_band: { pii: false }
   survey_slices:
-    job_family_name: { pii: false, sensitivity: [] }
-    job_level_band: { pii: false, sensitivity: [] }
-    tenure_band: { pii: false, sensitivity: [] }
+    job_family_name: { pii: false }
+    job_level_band: { pii: false }
+    tenure_band: { pii: false }
 
 sources:
   employee_snapshot:
@@ -48,7 +43,6 @@ sources:
     dept_path_column: department_id_path
     privacy_tier: governed_business
     k_anonymity: 0
-    sensitivity: []
     public_group_keys:
       - department_id
       - department_id_path
@@ -64,8 +58,8 @@ sources:
       - employee_tenure
       - employee_job
     columns:
-      period_month: { pii: false, sensitivity: [] }
-      fte: { pii: false, sensitivity: [] }
+      period_month: { pii: false }
+      fte: { pii: false }
 
   employment_survival:
     role: entity_survival
@@ -73,21 +67,19 @@ sources:
     entity_key: employee_id
     privacy_tier: governed_business
     k_anonymity: 0
-    sensitivity: []
     public_group_keys:
       - period_month
     strict_slice_keys: []
     strict_answer_keys: []
     columns:
-      period_month: { pii: false, sensitivity: [] }
+      period_month: { pii: false }
       employee_id:
         pii: false
-        sensitivity: []
         personal_identity:
           entity: employee
           class: entity_key
           person_entity: true
-      employment_type: { pii: false, sensitivity: [] }
+      employment_type: { pii: false }
 
   hire_events:
     role: entity_event
@@ -97,7 +89,6 @@ sources:
     dept_path_column: department_id_path
     privacy_tier: governed_business
     k_anonymity: 0
-    sensitivity: []
     public_group_keys:
       - department_id
       - department_id_path
@@ -112,8 +103,8 @@ sources:
       - employee_demographics
       - employee_job
     columns:
-      record_date: { pii: false, sensitivity: [] }
-      period_month: { pii: false, sensitivity: [] }
+      record_date: { pii: false }
+      period_month: { pii: false }
 
   leave_events:
     role: entity_event
@@ -123,7 +114,6 @@ sources:
     dept_path_column: department_id_path
     privacy_tier: governed_business
     k_anonymity: 0
-    sensitivity: []
     public_group_keys:
       - department_id
       - department_id_path
@@ -139,9 +129,9 @@ sources:
       - employee_tenure
       - employee_job
     columns:
-      record_date: { pii: false, sensitivity: [] }
-      period_month: { pii: false, sensitivity: [] }
-      leave_type: { pii: false, sensitivity: [] }
+      record_date: { pii: false }
+      period_month: { pii: false }
+      leave_type: { pii: false }
 
   headcount_plan:
     role: org_aggregate
@@ -150,8 +140,6 @@ sources:
     dept_path_column: department_id_path
     privacy_tier: governed_business
     k_anonymity: 0
-    sensitivity:
-      - restricted_plan
     public_group_keys:
       - department_id
       - department_id_path
@@ -163,8 +151,8 @@ sources:
       - legal_entity
       - org_dimensions
     columns:
-      period_month: { pii: false, sensitivity: [] }
-      planned_headcount: { pii: false, sensitivity: [] }
+      period_month: { pii: false }
+      planned_headcount: { pii: false }
 
   q12_survey:
     role: anonymous_survey
@@ -174,7 +162,6 @@ sources:
     dept_path_column: department_id_path
     privacy_tier: strict_anonymous
     k_anonymity: 5
-    sensitivity: []
     public_group_keys:
       - department_id
       - department_id_path
@@ -207,20 +194,20 @@ sources:
       - org_dimensions
       - survey_slices
     columns:
-      wave_month: { pii: false, sensitivity: [] }
-      record_key: { pii: false, sensitivity: [] }
-      q01_score: { pii: false, sensitivity: [] }
-      q02_score: { pii: false, sensitivity: [] }
-      q03_score: { pii: false, sensitivity: [] }
-      q04_score: { pii: false, sensitivity: [] }
-      q05_score: { pii: false, sensitivity: [] }
-      q06_score: { pii: false, sensitivity: [] }
-      q07_score: { pii: false, sensitivity: [] }
-      q08_score: { pii: false, sensitivity: [] }
-      q09_score: { pii: false, sensitivity: [] }
-      q10_score: { pii: false, sensitivity: [] }
-      q11_score: { pii: false, sensitivity: [] }
-      q12_score: { pii: false, sensitivity: [] }
+      wave_month: { pii: false }
+      record_key: { pii: false }
+      q01_score: { pii: false }
+      q02_score: { pii: false }
+      q03_score: { pii: false }
+      q04_score: { pii: false }
+      q05_score: { pii: false }
+      q06_score: { pii: false }
+      q07_score: { pii: false }
+      q08_score: { pii: false }
+      q09_score: { pii: false }
+      q10_score: { pii: false }
+      q11_score: { pii: false }
+      q12_score: { pii: false }
 
   q12_participation:
     role: anonymous_survey
@@ -230,7 +217,6 @@ sources:
     dept_path_column: department_id_path
     privacy_tier: strict_anonymous
     k_anonymity: 5
-    sensitivity: []
     public_group_keys:
       - department_id
       - department_id_path
@@ -252,6 +238,6 @@ sources:
       - org_dimensions
       - survey_slices
     columns:
-      wave_month: { pii: false, sensitivity: [] }
-      record_key: { pii: false, sensitivity: [] }
-      responded_flag: { pii: false, sensitivity: [] }
+      wave_month: { pii: false }
+      record_key: { pii: false }
+      responded_flag: { pii: false }

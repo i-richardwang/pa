@@ -1,26 +1,35 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type AnalysisUnit,
+  type AnalysisViewer,
+  type CheckedGraph,
   type ComposedView,
+  type DrilldownViewer,
   type GovernancePolicy,
   type KernelOrgDirectoryView,
   policyMeet,
   type UnitRegistry,
   type ViewSpec,
 } from "@pa/kernel";
+import type { CatalogProjection, EffectiveAccess, ViewScope } from "../platform/access.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
+import { KernelRequestError } from "./errors.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 import type { UnitRepository } from "./unit_repository.ts";
-import { type Viewers, viewersOf } from "./viewer_adapter.ts";
 
 /**
- * What one caller reads on one publication: its data, governance and resolvable units. It holds no
- * viewer of its own: `viewerFor` and `analysisFor` are the only way to one, and each takes the view
- * being read.
+ * What one caller reads on one publication: its data, governance, compiled `EffectiveAccess` and
+ * resolvable units. Every analysis read passes its view to `analysisFor`, and only controlled
+ * drilldown calls `drilldownFor`.
  */
-export interface RequestContext extends Viewers {
+export interface RequestContext {
+  readonly access: EffectiveAccess;
+  analysisFor(view: ViewScope): AnalysisViewer;
+  drilldownFor(view: ViewScope): DrilldownViewer;
+  projectCatalog(): CatalogProjection;
+  canDrilldownGraph(checked: CheckedGraph): boolean;
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
   sourceView?: { id: string; view: ComposedView };
@@ -110,6 +119,30 @@ export class RequestContexts {
   }
 
   /**
+   * The caller on `vintage` under the meet of its governance and `current`. When `fallbackToCurrent`
+   * is set, a purged historical publication falls back to `current` instead of throwing CONFLICT.
+   */
+  async forVintage(
+    principal: Principal,
+    vintage: string,
+    current: KernelPackage,
+    { fallbackToCurrent = false } = {},
+  ): Promise<RequestContext> {
+    let pkg = current;
+    if (vintage !== current.manifest.vintage) {
+      try {
+        pkg = await this.publications.snapshotForVintage(vintage);
+      } catch (error) {
+        if (
+          !(fallbackToCurrent && error instanceof KernelRequestError && error.code === "CONFLICT")
+        )
+          throw error;
+      }
+    }
+    return this.on(principal, pkg, current);
+  }
+
+  /**
    * The caller on `pkg` while `current` is live. A historical publication is read under the meet of
    * its own governance and the live one, so a replay obeys both and never resurrects revoked
    * access, and never offers drilldown. `artifact` adds the units a shared view brings along and
@@ -128,6 +161,7 @@ export class RequestContexts {
   ): RequestContext {
     const historical = pkg !== current;
     const policy = historical ? policyMeet(pkg.policy, current.policy) : pkg.policy;
+    const access = this.publications.accessFor(principal, pkg, policy);
     const units =
       historical && !latestLogic ? mergedUnits(pkg.units, current.units) : current.units;
     const { registry, quarantined, archivedPersonal } = this.units.loadResolver(principal, units);
@@ -137,12 +171,16 @@ export class RequestContexts {
     const shown = new Set(artifact?.view_spec.metrics.map((m) => m.unit_id));
     let directory: KernelOrgDirectoryView | undefined;
     return {
+      access,
+      analysisFor: (view) => access.analysisViewer(view),
+      drilldownFor: (view) => access.drilldownViewer(view),
+      projectCatalog: () => access.projectCatalog(),
+      canDrilldownGraph: (checked) => access.canDrilldownGraph(checked),
       pkg,
       orgDirectory: () => (directory ??= this.publications.directoryFor(principal, current)),
       departmentLabels: (ids) => this.publications.departmentLabelsFor(principal, current, ids),
       historical,
       policy,
-      ...viewersOf(principal, policy),
       units,
       registry: recipe ? resolvable.overlay(recipe) : resolvable,
       ...(recipe && { recipe }),

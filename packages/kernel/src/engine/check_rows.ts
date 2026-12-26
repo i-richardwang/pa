@@ -3,17 +3,21 @@
 
 import {
   absorb,
+  absorbAccessed,
   at,
   checkExpr,
   checkSumOrAverage,
   checkPredicate,
   coalesceRefs,
+  colsOf,
   columnUnit,
   conditionalExpr,
   guardTaint,
+  hasLogicalColumn,
   internalColumn,
   lookup,
   newUse,
+  originsOf,
   protection,
   refine,
   rejectCrossEntity,
@@ -21,7 +25,6 @@ import {
   remapDeps,
   resolveDimensionParam,
   scopeOf,
-  taint,
   union,
   type Ctx,
   type Fail,
@@ -51,7 +54,12 @@ import {
 import { flagsOf, SUPPRESSION_PREFIX, type WindowFlag } from "./suppression.ts";
 import type { NodeCheck } from "./check_context.ts";
 import { UNSUMMABLE_STOCK, type ColumnType, type RelationType } from "./types.ts";
+import type { OrderSpec } from "../protocol/schema_primitives.ts";
 import { own } from "../protocol/types.ts";
+
+function provesUniqueOrder(keys: readonly string[][], columns: ReadonlySet<string>): boolean {
+  return keys.some((key) => key.every((c) => columns.has(c)));
+}
 
 export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
@@ -59,7 +67,10 @@ export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): No
   checkPredicate(ctx, fail, input, node.predicate, use);
   rejectCrossEntity(fail, input, use.refs, "筛选条件");
   const cross = use.clock && !input.clocked;
-  const patch = { clocked: input.clocked || cross, sensitivity: taint(input, use.refs) };
+  const patch = {
+    clocked: input.clocked || cross,
+    accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, use.refs)),
+  };
   return { node, input_types: [input], cross_clock: cross, type: refine(input, patch, use, false) };
 }
 
@@ -113,7 +124,7 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): No
   const keptOrg = input.org_columns.flatMap((c) => projectedAs.get(c) ?? []);
   const patch = {
     columns,
-    sensitivity: taint(input, projectedAs.keys()),
+    explicit_columns: true,
     org_columns: keptOrg,
     org_context: keptOrg.length ? input.org_context : null,
     unique_keys: remapKeys(input.unique_keys, to),
@@ -128,7 +139,14 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): No
         `请保留「${guard.key}」直到 aggregate 之后再裁剪列`,
       );
     const k_guard = guard && key ? { key, k: guard.k } : undefined;
-    const type = { ...input, ...patch, primary_key: to(input.primary_key), k_guard };
+    const { withheld_unauthorized: _w, withheld_non_null: _wn, withheld_pii: _wp, ...rest } = input;
+    const type = {
+      ...rest,
+      ...patch,
+      primary_key: to(input.primary_key),
+      k_guard,
+      withheld_pii: [],
+    };
     return { node: resolvedNode, input_types: [input], type };
   }
   const lineage = input.drill_source;
@@ -137,10 +155,11 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): No
     lineage && groups.every(([o]) => o !== undefined)
       ? { ...lineage, output_to_group: Object.fromEntries(groups) }
       : undefined;
+  const { withheld_unauthorized: _w, withheld_non_null: _wn, withheld_pii: _wp, ...rest } = input;
   return {
     node: resolvedNode,
     input_types: [input],
-    type: { ...input, ...patch, drill_source: drill },
+    type: { ...rest, ...patch, drill_source: drill },
   };
 }
 
@@ -151,7 +170,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
   const guarded = input.layer === "entity" && !!input.k_guard;
   const columnOf = (n: string) => own(input.columns, n) ?? internalColumn(input, n);
   for (const [name, def] of Object.entries(node.columns)) {
-    if (own(input.columns, name)) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
+    if (hasLogicalColumn(input, name)) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
     const local = newUse();
     const deriveFail: Fail = (code, message, suggestion) => {
       if (code === "REFERENCE_UNKNOWN") {
@@ -198,14 +217,26 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
       ...scopeOf(src),
       ...(identifying && { row_identifying: true }),
       ...(copy?.public_group_key && { public_group_key: true }),
-      sensitivity: src.flatMap((c) => c.sensitivity),
+      ...originsOf(src),
       role: src.some((c) => c.role === "measure") ? "measure" : "dimension",
       ...protection(flagsOf(input.columns, local.refs)),
       ...guardTaint(conditional, crossEntity, deps),
     };
   }
+  const aliasKeys = [...input.unique_keys];
+  for (const [name, def] of Object.entries(node.columns)) {
+    if (def.expr.kind !== "col" || !own(input.columns, def.expr.name)) continue;
+    const srcName = def.expr.name;
+    for (const key of input.unique_keys)
+      if (key.includes(srcName)) aliasKeys.push(key.map((c) => (c === srcName ? name : c)));
+  }
   const cross = use.clock && !input.clocked;
-  const patch = { columns, clocked: input.clocked || cross, sensitivity: taint(input, use.refs) };
+  const patch = {
+    columns,
+    clocked: input.clocked || cross,
+    accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, use.refs)),
+    ...(aliasKeys.length > input.unique_keys.length && { unique_keys: uniqueKeys(aliasKeys) }),
+  };
   return {
     node,
     input_types: [input],
@@ -219,9 +250,19 @@ export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): No
   if (!node.order_by.length)
     fail("GRAPH_INVALID", "去重（dedupe）需要 order_by", "补充排序字段以确定保留哪一行");
   const use = newUse();
+  const before = ctx.diags.length;
   for (const c of node.partition_by) lookup(fail, input, c, true, use);
   for (const o of node.order_by) lookup(fail, input, o.column, false, use);
   const refs = [...node.partition_by, ...node.order_by.map((o) => o.column)];
+  if (node.order_by.length && ctx.diags.length === before) {
+    const covered = new Set(refs);
+    if (!provesUniqueOrder(input.unique_keys, covered))
+      fail(
+        "GRAPH_INVALID",
+        `去重步骤的分区与排序字段（${[...covered].join("、")}）无法唯一确定每组内保留哪一行`,
+        "请在 order_by 中补充能唯一确定行序的字段，或在数据源 catalog 中声明并验证 unique_keys",
+      );
+  }
   rejectCrossEntity(fail, input, refs, "去重分区或排序");
   const columns: Record<string, ColumnType> = {};
   for (const [name, { stock, ...rest }] of Object.entries(input.columns)) {
@@ -230,7 +271,7 @@ export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): No
   }
   const patch = {
     columns,
-    sensitivity: taint(input, refs),
+    accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, refs)),
     unique_keys: uniqueKeys([...input.unique_keys, node.partition_by]),
   };
   const type = refine(input, patch, use, false);
@@ -240,12 +281,20 @@ export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): No
 }
 
 const RANKING_WINDOW = new Set(["row_number", "rank", "dense_rank"]);
-const ORDERED_WINDOW = new Set([...RANKING_WINDOW, "lag", "lead", "first_value", "last_value"]);
+const TIE_RANK_WINDOW = new Set(["rank", "dense_rank"]);
+const ROW_COPY_WINDOW = new Set(["lag", "lead", "first_value", "last_value"]);
+const ORDERED_WINDOW = new Set([...RANKING_WINDOW, ...ROW_COPY_WINDOW]);
 const NUMERIC_WINDOW = new Set([...RANKING_WINDOW, "count", "sum", "avg"]);
 /** Values of another row (or of the whole partition) copied onto each row. */
-const COPYING_WINDOW = new Set(["lag", "lead", "first_value", "last_value", "min", "max"]);
+const COPYING_WINDOW = new Set([...ROW_COPY_WINDOW, "min", "max"]);
 /** Window values that are never NULL. */
 const COUNTING_WINDOW = new Set([...RANKING_WINDOW, "count"]);
+
+/** Row-exact window functions whose output changes if tied rows are reordered. */
+const isRowSensitiveWindow = (w: WindowNode["functions"][string]) =>
+  w.fn === "row_number" ||
+  ROW_COPY_WINDOW.has(w.fn) ||
+  (w.frame === "running" && !TIE_RANK_WINDOW.has(w.fn));
 
 /**
  * Additivity of a window value over `src` (`undefined` marks a forbidden stock sum). A window
@@ -271,8 +320,10 @@ function windowAdditivity(
 export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const use = newUse();
+  const axisBefore = ctx.diags.length;
   for (const c of node.partition_by) lookup(fail, input, c, true, use);
   for (const o of node.order_by) lookup(fail, input, o.column, false, use);
+  const axisValid = ctx.diags.length === axisBefore;
   // Outside a per-entity partition a window copies other individuals' values onto each row.
   const guard = input.layer === "entity" ? input.k_guard : undefined;
   const subjectPartition =
@@ -298,7 +349,8 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
   );
   const windowFlags: Record<string, WindowFlag> = {};
   for (const [name, w] of Object.entries(node.functions)) {
-    if (own(columns, name)) fail("COLUMN_CONFLICT", `窗口字段「${name}」与已有字段重名`);
+    if (hasLogicalColumn(input, name) || own(columns, name))
+      fail("COLUMN_CONFLICT", `窗口字段「${name}」与已有字段重名`);
     if (ORDERED_WINDOW.has(w.fn) && !node.order_by.length)
       fail("GRAPH_INVALID", `窗口函数「${w.fn}」需要 order_by`, "补充排序字段");
     if (RANKING_WINDOW.has(w.fn) && w.column)
@@ -357,7 +409,7 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
       nullable: !COUNTING_WINDOW.has(w.fn),
       ...scopeOf([...axisCols, src]),
       ...((ranked || (copies && src?.row_identifying)) && { row_identifying: true }),
-      sensitivity: src?.sensitivity ?? [],
+      ...originsOf([...axisCols, src]),
       role: src?.role === "measure" ? "measure" : "dimension",
       ...protection(union(axisFlags, src?.suppression_flags ?? [], flagged ? [read.name] : [])),
       ...guardTaint(
@@ -367,7 +419,30 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
       ),
     };
   }
-  const type = refine(input, { columns, sensitivity: taint(input, refs) }, use, false);
+  const sensitiveFns = Object.values(node.functions).filter(isRowSensitiveWindow);
+  const missingOrder = sensitiveFns.some((w) => ORDERED_WINDOW.has(w.fn) && !node.order_by.length);
+  if (
+    sensitiveFns.length &&
+    axisValid &&
+    !missingOrder &&
+    !provesUniqueOrder(input.unique_keys, new Set(axis))
+  ) {
+    const names = [...new Set(sensitiveFns.map((w) => w.fn))].join("、");
+    const hasTieRank = Object.values(node.functions).some((w) => TIE_RANK_WINDOW.has(w.fn));
+    fail(
+      "GRAPH_INVALID",
+      `窗口函数（${names}）依赖逐行顺序，但分区与排序字段（${axis.join("、") || "无"}）无法唯一确定每组内行序`,
+      hasTieRank
+        ? "请在 order_by 中补充能唯一确定行序的字段或在数据源 catalog 中声明并验证 unique_keys；若需同时计算保留并列的 rank/dense_rank，请拆分为两个 window 步骤"
+        : "请在 order_by 中补充能唯一确定行序的字段，或在数据源 catalog 中声明并验证 unique_keys",
+    );
+  }
+  const type = refine(
+    input,
+    { columns, accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, refs)) },
+    use,
+    false,
+  );
   const flags = Object.values(windowFlags).map((f) => f.name);
   if (type.layer !== "cohort" || !flags.length) return { node, input_types: [input], type };
   type.suppression_flags = union(type.suppression_flags, flags);
@@ -378,8 +453,70 @@ export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationTyp
   const fail = at(ctx, node.id);
   const use = newUse();
   const refs = node.order_by.map((o) => o.column);
+  const before = ctx.diags.length;
   for (const c of refs) lookup(fail, input, c, false, use);
   rejectCrossEntity(fail, input, refs, "排序限制");
-  const type = refine(input, { sensitivity: taint(input, refs) }, use, true);
-  return { node, input_types: [input], type };
+  let tieBreakers: OrderSpec[] | undefined;
+  const extraRefs: string[] = [];
+  if (node.limit !== undefined && ctx.diags.length === before) {
+    const orderSet = new Set(refs);
+    if (input.layer === "cohort") {
+      if (!provesUniqueOrder(input.unique_keys, orderSet)) {
+        // Choose one canonical logical key strictly from viewer-independent graph/schema structure,
+        // then enforce the viewer's read permissions on it rather than falling back to another key.
+        const orgSet = new Set(input.org_columns);
+        const candidate = input.unique_keys
+          .filter((key) =>
+            key.every((c) => own(input.columns, c)?.identity?.class !== "join_only_pseudonym"),
+          )
+          .map((key) => [...key].sort())
+          .sort((a, b) => {
+            const aOrg = a.every((c) => orgSet.has(c)) ? 0 : 1;
+            const bOrg = b.every((c) => orgSet.has(c)) ? 0 : 1;
+            if (aOrg !== bOrg) return aOrg - bOrg;
+            if (a.length !== b.length) return a.length - b.length;
+            const sa = a.join("\0");
+            const sb = b.join("\0");
+            return sa < sb ? -1 : sa > sb ? 1 : 0;
+          })[0];
+        if (!candidate) {
+          fail(
+            "GRAPH_INVALID",
+            `排序截断（limit: ${node.limit}）的上游结果缺少唯一键，无法确定并列时的截断边界`,
+            "请先按确定维度汇总（aggregate）或在 order_by 中补足能唯一确定行序的字段",
+          );
+        } else {
+          const added = candidate.filter((c) => !orderSet.has(c));
+          for (const c of added) lookup(fail, input, c, false, use);
+          if (added.length) {
+            tieBreakers = added.map((column) => ({ column, direction: "asc" as const }));
+            extraRefs.push(...added);
+          }
+        }
+      }
+    } else if (!provesUniqueOrder(input.unique_keys, orderSet)) {
+      fail(
+        "GRAPH_INVALID",
+        `明细层排序截断（limit: ${node.limit}）的排序字段（${refs.join("、") || "无"}）无法唯一确定截断边界`,
+        "请在 order_by 中补充能唯一确定行序的字段，或先汇总到群体层后再截断",
+      );
+    }
+  }
+  const type = refine(
+    input,
+    {
+      accessed_sources: absorbAccessed(
+        input.accessed_sources,
+        colsOf(input, [...refs, ...extraRefs]),
+      ),
+    },
+    use,
+    true,
+  );
+  return {
+    node,
+    input_types: [input],
+    ...(tieBreakers && { tie_breakers: tieBreakers }),
+    type,
+  };
 }

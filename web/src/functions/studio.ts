@@ -63,7 +63,10 @@ export const getStudioContextFn = createServerFn({ method: "GET" })
 
 export const listVisibleTermsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
-  .handler(async () => (await access()).runtime.terms.listVisible());
+  .handler(async () => {
+    const { runtime, principal } = await access();
+    return runtime.terms.listVisible(await runtime.kernel.catalog.visibleMemberIdsFor(principal));
+  });
 export const listCertifiedUnitsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<CertifiedUnitView[]>> => {
@@ -110,9 +113,14 @@ export const inspectMetricFn = createServerFn({ method: "GET" })
 export const getCertificationRecordFn = createServerFn({ method: "GET" })
   .validator(validate(z.strictObject({ unit_id: EntityIdSchema, version: EntityIdSchema })))
   .handler(async ({ data }): Promise<Wire<CertificationSource>> => {
-    const { runtime, principal } = await access("admin");
+    const { runtime, principal, envelope } = await access("admin");
     return wire(
-      await runtime.kernel.metrics.getCertificationRecord(principal, data.unit_id, data.version),
+      await runtime.kernel.metrics.getCertificationRecord(
+        principal,
+        data.unit_id,
+        data.version,
+        envelope,
+      ),
     );
   });
 
@@ -166,16 +174,15 @@ export const runQueryFn = createServerFn({ method: "POST" })
 export const getCardFn = createServerFn({ method: "GET" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.kernel.cards.getCrystalPayload(principal, data.run_id));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.kernel.cards.openCrystalCard(principal, data.run_id, envelope));
   });
 /** A card a conversation shows, attributions included, and whether newer data has come out since. */
 export const getShownCardFn = createServerFn({ method: "GET" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<{ payload: CardPayload; stale: boolean }>> => {
-    const { runtime, principal } = await access();
-    const { resolveCard } = await runtime.kernel.cards.agentContext(principal);
-    return wire(await resolveCard(data.run_id));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.kernel.cards.openShownCard(principal, data.run_id, envelope));
   });
 
 export const rerunCardFn = createServerFn({ method: "POST" })

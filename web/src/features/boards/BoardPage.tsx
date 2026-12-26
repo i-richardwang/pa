@@ -8,6 +8,7 @@ import { errorText } from "#/lib/errors";
 import { usePageTitle } from "#/lib/page_title";
 import { boardQueryOptions, useCreateBoardMutation, workspaceQueryOptions } from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
+import { mayPass } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
 import { useEscape } from "#/shared/use_escape";
 import {
@@ -58,8 +59,9 @@ export function BoardPage({
   ...navigation
 }: BoardNavigation & { boardId: string }): ReactElement {
   const { onNavigateList } = navigation;
-  const { data: board, error, refetch } = useQuery(boardQueryOptions(boardId));
-  const failed = !board && errorText(error) !== null;
+  const { data, error, refetch } = useQuery(boardQueryOptions(boardId));
+  const failed = errorText(error) !== null && (!data || !mayPass(error));
+  const board = failed ? undefined : data;
   const title = board?.title;
   /** Where the page is, even when there is no board to name: the way back to the list hangs on it. */
   const crumb = title ?? (failed ? "无法打开" : undefined);

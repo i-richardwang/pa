@@ -1,11 +1,7 @@
 import { z } from "zod";
 import { type ActionAudit, type ActionEnvelope, unaudited } from "../platform/audit.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
-import {
-  type GovernanceDirectory,
-  grantableBy,
-  validateOrgSelection,
-} from "../platform/governance.ts";
+import { type GovernanceDirectory, validateOrgSelection } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import {
   type AdminUser,
@@ -14,7 +10,10 @@ import {
   type AuthorizationGrant,
   AuthorizationGrantSchema,
   CreateUserInputSchema,
+  UpdateUserAuthorizationInputSchema,
+  type UserAuthorizationResult,
 } from "../protocol/accounts.ts";
+import { findPacksByIds, packsForUsers } from "../storage/access_packs.ts";
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { type Accounts, effectiveGrant, grantsFor } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
@@ -23,6 +22,8 @@ import { adminOnly } from "./contracts.ts";
 export interface UserTickets {
   revokeUser(userId: string): void;
 }
+
+const USER_AUTH_CONFLICT = "成员权限已被其他人修改，请刷新后重试";
 
 export function createUserService(
   db: SqliteDatabase,
@@ -40,43 +41,64 @@ export function createUserService(
     if (!u) throw new NotFoundError("用户不存在，请刷新列表后重试");
     return u;
   }
-  async function checkedGrant(input: unknown) {
-    const a = AuthorizationGrantSchema.parse(input);
-    const snapshot = await governance.governanceSnapshot();
-    const domains = snapshot.sensitiveDomains;
-    if (a.role !== "admin") {
-      if (a.allowDrilldown && a.role === "viewer")
-        throw new ValidationError("只有分析师和管理员可获实名明细权限");
-      if (
-        a.sensitiveScopes.some((id) => !domains.some((s) => s.id === id && grantableBy(s, a.role)))
-      )
-        throw new ValidationError(
-          "敏感数据范围无效或当前角色不可授予，请检查 sensitiveScopes 与角色设置",
-        );
-    }
-    const normalized: AuthorizationGrant =
-      a.role === "admin" ? { ...a, sensitiveScopes: [], allowDrilldown: true } : a;
-    if (
-      normalized.orgScope.kind === "scoped" &&
-      (normalized.orgScope.organizations?.length || normalized.orgScope.department_ids?.length)
-    ) {
-      const targetSensitivities =
-        normalized.role === "admin" ? undefined : new Set(normalized.sensitiveScopes);
-      validateOrgSelection(normalized.orgScope, snapshot.orgDirectory(targetSensitivities));
-    }
-    return normalized;
+  function assertPacksExist(packIds: readonly string[]): void {
+    if (!packIds.length) return;
+    const existing = new Set(findPacksByIds(db, packIds).map((p) => p.id));
+    const missing = packIds.filter((id) => !existing.has(id));
+    if (missing.length) throw new ValidationError(`未知数据权限包：${missing.join("、")}`);
   }
-  function grant(id: string, a: AuthorizationGrant) {
-    db.prepare(
-      "INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json,allow_drilldown) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,org_scope_json=excluded.org_scope_json,sensitive_scopes_json=excluded.sensitive_scopes_json,allow_drilldown=excluded.allow_drilldown,updated_at=CURRENT_TIMESTAMP",
-    ).run(
-      id,
-      a.role,
-      JSON.stringify(a.orgScope),
-      JSON.stringify(a.sensitiveScopes),
-      Number(a.allowDrilldown),
-    );
-    return effectiveGrant({ id }, governance, grantsFor(db, [id]).get(id));
+  async function validateGrantOrgScope(orgScope: AuthorizationGrant["orgScope"]): Promise<void> {
+    if (
+      orgScope.kind === "scoped" &&
+      (orgScope.organizations?.length || orgScope.department_ids?.length)
+    ) {
+      const snapshot = await governance.governanceSnapshot();
+      validateOrgSelection(orgScope, snapshot.adminOrgDirectory());
+    }
+  }
+  function replaceUserPacks(id: string, packIds: readonly string[]): void {
+    db.prepare("DELETE FROM user_access_pack WHERE user_id = ?").run(id);
+    const insert = db.prepare("INSERT INTO user_access_pack(user_id, pack_id) VALUES(?, ?)");
+    for (const packId of packIds) insert.run(id, packId);
+  }
+  function createInitialGrant(id: string, a: AuthorizationGrant): UserAuthorizationResult {
+    return transaction(db, () => {
+      assertPacksExist(a.packIds);
+      db.prepare(
+        "INSERT INTO user_authorization(user_id, role, org_scope_json, revision) VALUES(?, ?, ?, 1)",
+      ).run(id, a.role, JSON.stringify(a.orgScope));
+      replaceUserPacks(id, a.packIds);
+      const row = grantsFor(db, [id]).get(id)!;
+      return { ...effectiveGrant({ id }, row, a.packIds), revision: Number(row.revision) };
+    });
+  }
+  function updateExistingGrant(
+    id: string,
+    a: AuthorizationGrant,
+    expectedRevision: number,
+  ): UserAuthorizationResult {
+    return transaction(db, () => {
+      if (expectedRevision === 0) {
+        const existing = db
+          .prepare("SELECT revision FROM user_authorization WHERE user_id = ?")
+          .get(id);
+        if (existing) throw new ConflictError(USER_AUTH_CONFLICT);
+        db.prepare(
+          "INSERT INTO user_authorization(user_id, role, org_scope_json, revision) VALUES(?, ?, ?, 1)",
+        ).run(id, a.role, JSON.stringify(a.orgScope));
+      } else {
+        const updated = db
+          .prepare(
+            "UPDATE user_authorization SET role = ?, org_scope_json = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revision = ? RETURNING revision",
+          )
+          .get(a.role, JSON.stringify(a.orgScope), id, expectedRevision);
+        if (!updated) throw new ConflictError(USER_AUTH_CONFLICT);
+      }
+      assertPacksExist(a.packIds);
+      replaceUserPacks(id, a.packIds);
+      const row = grantsFor(db, [id]).get(id)!;
+      return { ...effectiveGrant({ id }, row, a.packIds), revision: Number(row.revision) };
+    });
   }
   async function revoke(id: string) {
     const ctx = await accounts().$context;
@@ -102,10 +124,9 @@ export function createUserService(
           field: "id",
           direction: "asc",
         });
-        const grants = grantsFor(
-          db,
-          batch.map((u) => u.id),
-        );
+        const ids = batch.map((u) => u.id);
+        const grants = grantsFor(db, ids);
+        const userPacks = packsForUsers(db, ids);
         for (const u of batch) {
           if (
             ![u.name, u.email, u.id].some((v) =>
@@ -113,10 +134,16 @@ export function createUserService(
             )
           )
             continue;
-          const a = effectiveGrant(u, governance, grants.get(u.id));
+          const row = grants.get(u.id);
+          const a = effectiveGrant(
+            u,
+            row,
+            (userPacks.get(u.id) ?? []).map((pack) => pack.id),
+          );
           if (!filter.role || a.role === filter.role)
             users.push({
               id: u.id,
+              revision: row ? Number(row.revision) : 0,
               name: u.name,
               email: u.email,
               banned: !!Reflect.get(u, "banned"),
@@ -148,12 +175,14 @@ export function createUserService(
       return audit.audited(p, envelope, { action: "user_create" }, async () => {
         adminOnly(p);
         const u = CreateUserInputSchema.parse(input);
-        const a = await checkedGrant({
-          role: u.role ?? "viewer",
+        const parsedGrant = AuthorizationGrantSchema.parse({
+          role: u.role ?? "user",
           orgScope: u.orgScope ?? { kind: "scoped" },
-          allowDrilldown: u.allowDrilldown,
-          sensitiveScopes: u.sensitiveScopes ?? [],
+          packIds: u.packIds ?? [],
         });
+        const packIds = [...new Set(parsedGrant.packIds)].sort();
+        assertPacksExist(packIds);
+        await validateGrantOrgScope(parsedGrant.orgScope);
         const api = accounts(),
           ctx = await api.$context;
         if (await ctx.internalAdapter.findUserByEmail(u.email))
@@ -163,8 +192,13 @@ export function createUserService(
         });
         try {
           const { id, email, name } = user;
+          const granted = createInitialGrant(id, {
+            role: parsedGrant.role,
+            orgScope: parsedGrant.orgScope,
+            packIds,
+          });
           return {
-            value: { id, email, name, banned: false, ...grant(id, a) },
+            value: { id, email, name, banned: false, ...granted },
             audit: { target_id: id },
           };
         } catch (e) {
@@ -178,15 +212,23 @@ export function createUserService(
       id: string,
       input: unknown,
       envelope: ActionEnvelope = {},
-    ) {
+    ): Promise<UserAuthorizationResult> {
       const entry = { action: "user_auth_update", target_id: id };
       return audit.audited(p, envelope, entry, async () => {
         adminOnly(p);
         await findUser(id);
-        const grantData = await checkedGrant(input);
-        if (id === p.userId && grantData.role !== "admin")
+        const parsed = UpdateUserAuthorizationInputSchema.parse(input);
+        if (id === p.userId && parsed.role !== "admin")
           throw new ValidationError("不能降低自己的管理员权限");
-        return { value: grant(id, grantData) };
+        await validateGrantOrgScope(parsed.orgScope);
+        const packIds = [...new Set(parsed.packIds)].sort();
+        return {
+          value: updateExistingGrant(
+            id,
+            { role: parsed.role, orgScope: parsed.orgScope, packIds },
+            parsed.revision,
+          ),
+        };
       });
     },
     async resetPassword(

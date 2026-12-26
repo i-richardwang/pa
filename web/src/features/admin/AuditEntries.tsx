@@ -1,23 +1,15 @@
 import type { AuditLogEntry } from "@pa/server/console-protocol";
-import { useQuery } from "@tanstack/react-query";
 import { ChevronRightIcon } from "lucide-react";
 import { Fragment, type ReactElement, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { formatClockSeconds, formatExactTime } from "#/lib/format_time";
-import {
-  AUDIT_PAGE_SIZE,
-  artifactsQueryOptions,
-  boardsQueryOptions,
-  certifiedUnitsQueryOptions,
-  governanceQueryOptions,
-  officialViewsQueryOptions,
-  personalMetricsQueryOptions,
-  usersQueryOptions,
-} from "#/queries";
+import { AUDIT_PAGE_SIZE } from "#/queries";
 import {
   CopyButton,
   EmptyPanel,
   MetaList,
+  OpenRow,
+  RowOpener,
   Sheet,
   SheetDescription,
   SheetHeader,
@@ -32,8 +24,6 @@ import {
   TablePager,
   TableRow,
   TimeText,
-  OpenRow,
-  RowOpener,
 } from "#/ui/index";
 import {
   auditActionLabel,
@@ -42,32 +32,9 @@ import {
   auditError,
   auditRuns,
   auditSubject,
+  formatAccessedSources,
   formatDuration,
 } from "./audit_format";
-
-// 成员接口单页上限。
-const MEMBER_NAMES = { page_size: 200 };
-
-/** Names of the metrics, views, boards and members entries refer to, as far as the reader sees them. */
-function useSubjectTitles(entries: readonly AuditLogEntry[]): ReadonlyMap<string, string> {
-  const units = useQuery(certifiedUnitsQueryOptions).data;
-  const views = useQuery(officialViewsQueryOptions).data;
-  const personal = useQuery(personalMetricsQueryOptions).data;
-  const artifacts = useQuery(artifactsQueryOptions).data;
-  const boards = useQuery(boardsQueryOptions()).data;
-  const aboutMembers = entries.some((entry) => entry.target_id && entry.action.startsWith("user_"));
-  const members = useQuery({ ...usersQueryOptions(MEMBER_NAMES), enabled: aboutMembers }).data;
-  return useMemo(
-    () =>
-      new Map([
-        ...[units, views, personal, artifacts, boards].flatMap((items) =>
-          (items ?? []).map(({ id, title }): [string, string] => [id, title]),
-        ),
-        ...(members?.users ?? []).map(({ id, name }): [string, string] => [id, name]),
-      ]),
-    [units, views, personal, artifacts, boards, members],
-  );
-}
 
 /** Stopping a query is the member's choice, not a fault. */
 const failureTone = (code: string | null): string =>
@@ -75,19 +42,20 @@ const failureTone = (code: string | null): string =>
 
 export function AuditEntries({
   entries,
+  sourceTitles,
   total,
   offset,
   onOffset,
   filtered,
 }: {
   entries: readonly AuditLogEntry[];
+  sourceTitles: Readonly<Record<string, string>>;
   total: number;
   offset: number;
   onOffset: (offset: number) => void;
   filtered: boolean;
 }): ReactElement {
-  const titles = useSubjectTitles(entries);
-  const runs = useMemo(() => auditRuns(entries, titles), [entries, titles]);
+  const runs = useMemo(() => auditRuns(entries), [entries]);
   const [opened, setOpened] = useState<AuditLogEntry | null>(null);
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(new Set());
   const toggle = (id: number) =>
@@ -116,14 +84,7 @@ export function AuditEntries({
             const [first] = run;
             if (!first) return null;
             if (run.length === 1)
-              return (
-                <EntryRow
-                  entry={first}
-                  key={first.id}
-                  onOpen={() => setOpened(first)}
-                  titles={titles}
-                />
-              );
+              return <EntryRow entry={first} key={first.id} onOpen={() => setOpened(first)} />;
             const expanded = unfolded.has(first.id);
             return (
               <Fragment key={first.id}>
@@ -132,7 +93,6 @@ export function AuditEntries({
                   expanded={expanded}
                   onOpen={() => toggle(first.id)}
                   times={run.length}
-                  titles={titles}
                 />
                 {expanded
                   ? run.map((entry) => (
@@ -141,7 +101,6 @@ export function AuditEntries({
                         key={entry.id}
                         nested
                         onOpen={() => setOpened(entry)}
-                        titles={titles}
                       />
                     ))
                   : null}
@@ -152,7 +111,7 @@ export function AuditEntries({
       </Table>
       <TablePager offset={offset} onOffset={onOffset} pageSize={AUDIT_PAGE_SIZE} total={total} />
       <Sheet onOpenChange={(open) => !open && setOpened(null)} open={opened !== null}>
-        {opened ? <EntrySheet entry={opened} titles={titles} /> : null}
+        {opened ? <EntrySheet entry={opened} sourceTitles={sourceTitles} /> : null}
       </Sheet>
     </>
   );
@@ -161,21 +120,19 @@ export function AuditEntries({
 /** One entry, or, with `times`, a run of them that reads as one and unfolds into its entries. */
 function EntryRow({
   entry,
-  titles,
   onOpen,
   times,
   expanded,
   nested = false,
 }: {
   entry: AuditLogEntry;
-  titles: ReadonlyMap<string, string>;
   onOpen: () => void;
   times?: number;
   expanded?: boolean;
   nested?: boolean;
 }): ReactElement {
-  const detail = nested ? auditDetail(entry, titles) : null;
-  const subject = nested ? detail && { title: detail, known: true } : auditSubject(entry, titles);
+  const detail = nested ? auditDetail(entry) : null;
+  const subject = nested ? detail && { title: detail, known: true } : auditSubject(entry);
   const context = auditContext(entry);
   const failure =
     entry.outcome === "error" ? (
@@ -240,12 +197,11 @@ function EntryRow({
 
 function EntrySheet({
   entry,
-  titles,
+  sourceTitles,
 }: {
   entry: AuditLogEntry;
-  titles: ReadonlyMap<string, string>;
+  sourceTitles: Readonly<Record<string, string>>;
 }): ReactElement {
-  const domains = useQuery(governanceQueryOptions).data?.sensitivity_domain_meta;
   return (
     <SheetPopup className="max-w-md">
       <SheetHeader>
@@ -259,7 +215,7 @@ function EntrySheet({
           items={[
             { label: "时间", value: formatExactTime(entry.created_at) },
             { label: "来源", value: auditContext(entry) ?? "控制台" },
-            { label: "对象", value: auditSubject(entry, titles)?.title },
+            { label: "对象", value: auditSubject(entry)?.title },
             {
               label: "结果",
               value:
@@ -278,8 +234,13 @@ function EntrySheet({
               value: entry.duration_ms === null ? null : formatDuration(entry.duration_ms),
             },
             {
-              label: "敏感域",
-              value: entry.sensitivity_tags.map((tag) => domains?.[tag]?.title ?? tag).join("、"),
+              label: "访问数据源",
+              value: formatAccessedSources(
+                entry.accessed_sources,
+                (sourceId) =>
+                  (Object.hasOwn(sourceTitles, sourceId) ? sourceTitles[sourceId] : undefined) ??
+                  sourceId,
+              ),
             },
             {
               label: "隐私保护",

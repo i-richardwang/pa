@@ -49,7 +49,9 @@ export function CertificationRecordDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          {record ? (
+          {query.error ? (
+            <LoadFailure error={query.error} retry={() => void query.refetch()} />
+          ) : record ? (
             <>
               <SheetSection>
                 <MetaList
@@ -72,8 +74,6 @@ export function CertificationRecordDialog({
                 ? "该指标随语义包发布并由包回归套件校验"
                 : "该版本未保存认证记录"}
             </p>
-          ) : query.error ? (
-            <LoadFailure error={query.error} retry={() => void query.refetch()} />
           ) : (
             <LoadingMark className="py-10" />
           )}

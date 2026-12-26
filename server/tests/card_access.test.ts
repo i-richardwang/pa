@@ -13,6 +13,7 @@ import {
   defineAndQuery,
   filteredHeadcount,
   HEADCOUNT_UNIT,
+  PACK_IDS,
   PRINCIPALS,
   seal,
   VINTAGE_1,
@@ -22,7 +23,7 @@ import {
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
-const driller: Principal = { ...analystA, allowDrilldown: true };
+const driller: Principal = { ...analystA, packIds: [...analystA.packIds, PACK_IDS.drilldown] };
 
 type Row = Record<string, string | number | null>;
 const all = (db: SqliteDatabase, sql: string, ...args: string[]) =>
@@ -233,7 +234,7 @@ test("an archived personal metric is closed to queries from its old cards but no
     }
   }));
 
-test("candidate values say so when governance refuses every source, and list what the others allow", () =>
+test("candidate values hide policy-marked identity columns and list what other sources allow", () =>
   withKernel(async ({ service, publish }) => {
     const personal = { entity: "employee", class: "reference_key", person_entity: true } as const;
     const policy = extractPolicy(defineCatalog(CATALOG));
@@ -242,13 +243,8 @@ test("candidate values say so when governance refuses every source, and list wha
     await publish(VINTAGE_2, { catalog: CATALOG, policy });
     const list = (source_ids: string[], column: string) =>
       service.queries.listDimensionValues(admin, { source_ids, column });
-    await assert.rejects(list(["staff"], "job_level"), (error: KernelRequestError) => {
-      refused(422, "KERNEL_DIAGNOSTICS")(error);
-      assert.match(error.message, /无法列出候选取值/);
-      assert.ok(error.diagnostics?.length);
-      return true;
-    });
-    await assert.rejects(list(["leavers"], "department_id"), refused(422, "KERNEL_DIAGNOSTICS"));
+    assert.deepEqual((await list(["staff"], "job_level")).values, []);
+    assert.deepEqual((await list(["leavers"], "department_id")).values, []);
     assert.deepEqual((await list(["leavers", "staff"], "department_id")).values, [
       "D10",
       "D11",

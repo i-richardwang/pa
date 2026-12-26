@@ -13,8 +13,8 @@ import {
   parsePolicy,
   UnitRegistry,
   verifyAssertions,
+  type AnalysisViewer,
   type KernelRow,
-  type ViewerContext,
 } from "@pa/kernel";
 import {
   type CanonicalHybridUnit,
@@ -31,9 +31,14 @@ import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
-import { policySensitivities } from "../src/kernel/viewer_adapter.ts";
 
-import { DEMO_KERNEL_DIR, DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import {
+  DEMO_DATA_DIR,
+  DEMO_KERNEL_DIR,
+  DEMO_PACK_IDS,
+  HAS_DEMO_DATA,
+  withDemoService,
+} from "./demo_fixture.ts";
 
 import { defineAndQuery } from "./kernel_fixture.ts";
 
@@ -84,29 +89,25 @@ const principal = (
 const ADMIN = principal("demo_admin", {
   role: "admin",
   orgScope: { kind: "all" },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: [DEMO_PACK_IDS.coreHr, DEMO_PACK_IDS.headcountPlan, DEMO_PACK_IDS.employeeDrilldown],
 });
 
 const ANALYST_ALL = principal("demo_analyst_all", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "all" },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: [DEMO_PACK_IDS.coreHr],
 });
 
 const ANALYST_PRODUCT_TECH = principal("demo_analyst_pt", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "scoped", organizations: ["产品与技术事业部"] },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: [DEMO_PACK_IDS.coreHr],
 });
 
 const DETAIL_ANALYST = principal("demo_detail_analyst", {
-  role: "analyst",
+  role: "user",
   orgScope: { kind: "scoped", organizations: ["产品与技术事业部"] },
-  allowDrilldown: true,
-  sensitiveScopes: [],
+  packIds: [DEMO_PACK_IDS.coreHr, DEMO_PACK_IDS.employeeDrilldown],
 });
 
 function ok(result: CardResult) {
@@ -327,7 +328,7 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
     assert.equal(pkg.policy.sources.q12_survey?.k_anonymity, 5);
     assert.equal(pkg.policy.sources.q12_participation?.k_anonymity, 5);
     assert.deepEqual(pkg.policy.sources.q12_participation?.strict_answer_keys, ["responded_flag"]);
-    assert.deepEqual(pkg.policy.sources.headcount_plan?.sensitivity, ["restricted_plan"]);
+    assert.equal(pkg.policy.sources.headcount_plan?.role, "org_aggregate");
     assert.equal(pkg.policy.sources.employee_snapshot?.columns.employee_name?.pii, true);
     assert.deepEqual(
       pkg.catalog.sources.employee_snapshot?.columns.job_level_band?.ordered_values,
@@ -351,10 +352,11 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
 
     const registry = new UnitRegistry();
     for (const u of pkg.units) registry.register(u);
-    const checker: ViewerContext = {
+    const checker: AnalysisViewer = {
+      mode: "analysis",
       viewer_id: "assertion_runner",
       org_clauses: [],
-      capabilities: { pii_drilldown: true, sensitivities: policySensitivities(pkg.policy) },
+      sources: "all",
     };
     for (const unit of pkg.units) {
       assert.ok((unit.assertions?.length ?? 0) > 0, `${unit.id} must declare assertions`);
@@ -397,7 +399,7 @@ test(
       const bytes = Buffer.byteLength(JSON.stringify(map));
       assert.ok(bytes < 10_000, String(bytes));
 
-      // 1. Workspace discovery scopes sensitivity and PII
+      // 1. Workspace discovery scopes source grants and PII
       const adminWs = await service.catalog.discoverWorkspace(ADMIN, {
         include_instructions: false,
       });
@@ -413,25 +415,27 @@ test(
       assert.ok(analystWs.official_views.some((u) => u.id === "org_health_snapshot"));
       const snapSource = analystWs.sources.find((s) => s.id === "employee_snapshot");
       assert.ok(snapSource);
-      assert.ok(snapSource.withheld_columns.includes("employee_name"));
+      assert.ok(!snapSource.columns.some((c) => c.name === "employee_name"));
       assert.deepEqual(snapSource.org_hierarchy, ["organization_name", "department_name"]);
       assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.hidden, true);
       assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.groupable, false);
       assert.equal(snapSource.columns.find((c) => c.name === "department_name")?.display_order, 20);
       const info = await service.catalog.getLiveGovernanceInfo(ADMIN);
-      assert.equal(info.sensitivity_domain_meta?.restricted_plan?.title, "编制计划敏感域");
-      const grants = info.grantable_sensitivities.find((d) => d.id === "restricted_plan");
-      assert.equal(grants?.title, "编制计划敏感域");
-      assert.ok(grants.description);
-      const analystInfo = await service.catalog.getLiveGovernanceInfo(ANALYST_ALL);
-      assert.equal(analystInfo.sensitivity_domain_meta?.restricted_plan, undefined);
-      assert.deepEqual(analystInfo.grantable_sensitivities, []);
       assert.equal(
+        info.catalog_sources?.find((s) => s.id === "headcount_plan")?.supports_drilldown,
+        false,
+      );
+      assert.equal(
+        info.catalog_sources?.find((s) => s.id === "employee_snapshot")?.supports_drilldown,
+        true,
+      );
+      const analystInfo = await service.catalog.getLiveGovernanceInfo(ANALYST_ALL);
+      assert.equal(analystInfo.catalog_sources, undefined);
+      assert.ok(
         service.catalog
           .governance()
-          .sensitiveDomains()
-          .find((d) => d.id === "restricted_plan")?.title,
-        "编制计划敏感域",
+          .adminCatalogSources()
+          .some((s) => s.id === "headcount_plan"),
       );
 
       // 2. Certified unit 1: active_headcount (point + 6-month vectorized trend)
@@ -661,13 +665,13 @@ test(
       );
       assert.ok(codes(badOrdinal).includes("ADDITIVITY_VIOLATION"), JSON.stringify(badOrdinal));
 
-      // 8. Static rejection: headcount_plan requires restricted_plan sensitivity
+      // 8. Static rejection: headcount_plan requires headcount_plan pack authorization
       const blockedCertified = await service.queries.runAlgebraicQuery(ANALYST_ALL, {
         metrics: ["year_end_plan_fulfillment"],
         clock: "2026-11",
       });
       assert.ok(
-        codes(blockedCertified).includes("SENSITIVITY_UNAUTHORIZED"),
+        codes(blockedCertified).includes("ACCESS_UNAUTHORIZED"),
         JSON.stringify(blockedCertified),
       );
 
@@ -690,7 +694,7 @@ test(
         "2026-11",
       );
       assert.ok(
-        codes(blockedPlanScan).includes("SENSITIVITY_UNAUTHORIZED"),
+        codes(blockedPlanScan).includes("ACCESS_UNAUTHORIZED"),
         JSON.stringify(blockedPlanScan),
       );
 
@@ -906,7 +910,7 @@ test(
       assert.ok(ordinalBody.includes("ask_user"));
       assert.doesNotMatch(ordinalBody, /直接改用|高分认同度|retry_with_fix/);
 
-      // Terminal sensitivity error steers stop_and_explain
+      // Terminal access error steers stop_and_explain
       const sensResp = await mcpCall(ANALYST_ALL, "tools/call", {
         name: "define_metric",
         arguments: {
@@ -915,7 +919,7 @@ test(
         },
       });
       const sensBody = await sensResp.text();
-      assert.ok(sensBody.includes("SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(sensBody.includes("ACCESS_UNAUTHORIZED"));
       assert.ok(sensBody.includes("stop_and_explain"));
 
       // 13. Tokenized catalog search, empty_result_note, and JSON-string relative_clock
@@ -1045,13 +1049,13 @@ test(
           clock: "2026-11",
         }),
       );
-      const demoted: Principal = { ...ADMIN, role: "analyst" };
+      const demoted: Principal = { ...ADMIN, role: "user", packIds: [DEMO_PACK_IDS.coreHr] };
       const blocked = await service.queries.rerunCard(demoted, {
         run_id: plan.run_id,
         clock: "2026-10",
       });
       assert.ok(!blocked.ok);
-      assert.ok(blocked.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(blocked.diagnostics.some((d) => d.code === "ACCESS_UNAUTHORIZED"));
 
       const sweFork = ok(
         await defineAndQuery(
@@ -1262,12 +1266,12 @@ test(
         ) < 1e-9,
       );
 
-      // 6. headcount_plan_gap is gated by restricted_plan and vectorizes over months for admins
+      // 6. headcount_plan_gap is gated by headcount_plan pack and vectorizes over months for authorized users
       const blockedGap = await service.queries.runAlgebraicQuery(ANALYST_ALL, {
         metrics: ["headcount_plan_gap"],
         clock: "2026-11",
       });
-      assert.ok(codes(blockedGap).includes("SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(codes(blockedGap).includes("ACCESS_UNAUTHORIZED"));
       const gapTrend = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["headcount_plan_gap"],
@@ -1399,7 +1403,7 @@ test(
         ),
         ["org_health_snapshot"],
       );
-      for (const principal of [ANALYST_ALL, { ...ANALYST_ALL, role: "viewer" as const }]) {
+      for (const principal of [ANALYST_ALL, { ...ANALYST_ALL, role: "admin" as const }]) {
         const views = await service.catalog.listOfficialViews(principal);
         assert.equal(views.length, 5);
         assert.ok(!views.some((v) => v.id === "headcount_plan_overview"));
@@ -1979,10 +1983,9 @@ test(
     withDemoService(async ({ service }) => {
       const scoped = (organizations: string[], department_ids: string[]) =>
         principal("demo_scoped", {
-          role: "analyst",
+          role: "user",
           orgScope: { kind: "scoped", organizations, department_ids },
-          allowDrilldown: false,
-          sensitiveScopes: [],
+          packIds: [DEMO_PACK_IDS.coreHr],
         });
       const wholeDir = await service.publications.getOrgDirectory(ADMIN);
       const whole = Object.fromEntries(
@@ -2121,12 +2124,13 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, boards, db }) => {
-      const scoped = (userId: string, department_ids: string[], allowDrilldown = false) =>
+      const scoped = (userId: string, department_ids: string[], withDrilldown = false) =>
         principal(userId, {
-          role: "analyst",
+          role: "user",
           orgScope: { kind: "scoped", organizations: [], department_ids },
-          allowDrilldown,
-          sensitiveScopes: [],
+          packIds: withDrilldown
+            ? [DEMO_PACK_IDS.coreHr, DEMO_PACK_IDS.employeeDrilldown]
+            : [DEMO_PACK_IDS.coreHr],
         });
       const depts = (...department_ids: string[]): ScopedOrgScope => ({
         kind: "scoped",

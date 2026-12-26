@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
-import type { BusinessTerm, CertifiedUnitView, WorkspaceSource } from "@pa/server/console-protocol";
+import type {
+  AdminCatalogMetric,
+  AdminCatalogSource,
+  BusinessTerm,
+  CertifiedUnitView,
+  WorkspaceSource,
+} from "@pa/server/console-protocol";
 import { buildTermMemberOptions, filterBusinessTerms } from "./terms";
 
-const source = (id: string, columns: string[], withheld: string[] = []): WorkspaceSource => ({
+const workspaceSource = (id: string, columns: string[]): WorkspaceSource => ({
   id,
   title: `${id} 表`,
   role: "entity_state",
@@ -11,20 +17,65 @@ const source = (id: string, columns: string[], withheld: string[] = []): Workspa
   time_grain: "month",
   watermark: null,
   columns: columns.map((name) => ({ name, title: `${name} 标题`, scalar: "string" })),
-  withheld_columns: withheld,
+});
+
+const adminSource = (
+  id: string,
+  columns: { name: string; pii?: boolean }[],
+): AdminCatalogSource => ({
+  id,
+  title: `${id} 表`,
+  role: "entity_state",
+  privacy_tier: "governed_business",
+  time_grain: "month",
+  supports_drilldown: true,
+  columns: columns.map(({ name, pii = false }) => ({
+    name,
+    title: `${name} 标题`,
+    scalar: "string",
+    pii,
+    structural: false,
+  })),
 });
 
 const unit = { id: "active_headcount", title: "在职人数", version: "1.0.0" } as CertifiedUnitView;
+const adminMetric: AdminCatalogMetric = {
+  id: "turnover_rate",
+  title: "离职率",
+  domain: "流失",
+  version: "2.0.0",
+};
 
-test("buildTermMemberOptions 跳过受限字段并按 id 去重", () => {
-  const options = buildTermMemberOptions(
+test("buildTermMemberOptions 按 id 去重并跳过管理员目录中的实名字段", () => {
+  const fromAdmin = buildTermMemberOptions(
     [
-      source("employee_snapshot", ["period_month", "employee_name", "gender"], ["employee_name"]),
-      source("employee_leave", ["period_month", "leave_type"]),
+      adminSource("employee_snapshot", [
+        { name: "period_month" },
+        { name: "employee_name", pii: true },
+        { name: "gender" },
+      ]),
+      adminSource("employee_leave", [{ name: "period_month" }, { name: "leave_type" }]),
+    ],
+    [unit, adminMetric],
+  );
+  expect(fromAdmin.map((o) => [o.kind, o.id])).toEqual([
+    ["source", "employee_snapshot"],
+    ["source", "employee_leave"],
+    ["column", "period_month"],
+    ["column", "gender"],
+    ["column", "leave_type"],
+    ["unit", "active_headcount"],
+    ["unit", "turnover_rate"],
+  ]);
+
+  const fromWorkspace = buildTermMemberOptions(
+    [
+      workspaceSource("employee_snapshot", ["period_month", "gender"]),
+      workspaceSource("employee_leave", ["period_month", "leave_type"]),
     ],
     [unit],
   );
-  expect(options.map((o) => [o.kind, o.id])).toEqual([
+  expect(fromWorkspace.map((o) => [o.kind, o.id])).toEqual([
     ["source", "employee_snapshot"],
     ["source", "employee_leave"],
     ["column", "period_month"],

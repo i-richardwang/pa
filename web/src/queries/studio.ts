@@ -223,6 +223,7 @@ export function useCertifyMetricMutation() {
           queryKeys.personalMetrics,
           queryKeys.artifacts.all,
           queryKeys.workspace,
+          queryKeys.governance,
         ].map((queryKey) => client.invalidateQueries({ queryKey })),
       );
     },

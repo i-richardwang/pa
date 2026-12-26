@@ -66,13 +66,21 @@ const entity = {
 };
 const catalog = defineCatalog({
   sources: {
-    hires: { ...entity, id: "hires", title: "入职记录", role: "entity_event", table_ref: "hires" },
+    hires: {
+      ...entity,
+      id: "hires",
+      title: "入职记录",
+      role: "entity_event",
+      table_ref: "hires",
+      unique_keys: [["person", "dt"]],
+    },
     rehires: {
       ...entity,
       id: "rehires",
       title: "再入职记录",
       role: "entity_event",
       table_ref: "rehires",
+      unique_keys: [["person", "dt"]],
     },
     ladder: {
       ...entity,
@@ -80,6 +88,7 @@ const catalog = defineCatalog({
       title: "职级花名册",
       role: "entity_event",
       table_ref: "ladder",
+      unique_keys: [["person", "dt"]],
       columns: {
         ...entity.columns,
         band: { ...entity.columns.band, ordered_values: ["初级", "中级", "高级", "专家", "管理"] },
@@ -618,7 +627,7 @@ test("survival lookup and window descriptions retain lineage, partition and orde
       from: "base",
       by: ["org"],
       order: ["score desc"],
-      functions: { rn: { fn: "row_number" } },
+      functions: { rk: { fn: "rank" } },
     },
     {
       id: "seen",
@@ -641,7 +650,7 @@ test("survival lookup and window descriptions retain lineage, partition and orde
     reading.rows[rows]!.steps.map((step) => formatRowStep(step, words)),
     [
       "读取「入职记录」全历史",
-      "逐行计算「按组织分组、按得分降序排列的序号」",
+      "逐行计算「按组织分组、按得分降序排列的排名」",
       "对照「存续登记」核对是否仍在职（按成员编号匹配）",
     ],
   );
@@ -729,7 +738,8 @@ test("declared values order every sort, ranking and dedupe; NULL is last", async
   assert.deepEqual(await bands([roster, byBand, sorted("band desc", 2)]), ["管理", "专家"]);
   const top = (keep: string, order: string) => [
     roster,
-    { id: "top", op: "dedupe", from: "base", by: ["org"], order: [order], keep },
+    { ...count, id: "org_bands", by: ["org", "band"] },
+    { id: "top", op: "dedupe", from: "org_bands", by: ["org"], order: [order], keep },
     { ...byBand, from: "top" },
   ];
   for (const steps of [top("first", "band desc"), top("last", "band asc")])

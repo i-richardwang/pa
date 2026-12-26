@@ -4,6 +4,7 @@ export * from "./engine/catalog.ts";
 export * from "./engine/temporal.ts";
 export * from "./engine/ir.ts";
 export * from "./engine/policy.ts";
+export * from "./engine/access.ts";
 export * from "./engine/frame.ts";
 export { unwrapJsonInput } from "./engine/json_input.ts";
 export * from "./engine/compiler.ts";

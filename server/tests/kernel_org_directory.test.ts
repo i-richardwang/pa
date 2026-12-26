@@ -7,6 +7,7 @@ import type { ScopedOrgScope } from "@pa/kernel/protocol";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import { upsertAccessPack } from "../src/storage/access_packs.ts";
 import { CATALOG, PRINCIPALS, seal, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
@@ -143,9 +144,21 @@ test("a view's organization scope conjoins with the grant and is checked only wh
   }));
 
 test("department labels come only from the public column org_scope declares", () =>
-  withKernel(async ({ service, publish }) => {
+  withKernel(async ({ db, service, publish }) => {
     await publish(VINTAGE_2, { catalog: labelledCatalog({}) });
-    const labelled = await service.publications.getOrgDirectory(admin);
+    // Newly published label columns stay default-denied until granted in an access pack.
+    const ungranted = await service.publications.getOrgDirectory(admin);
+    assert.ok(ungranted.departments.every((d) => d.department_name === d.department_id));
+
+    upsertAccessPack(db, "pack_hc_label", {
+      name: "pack_hc_label",
+      sources: { hc_plan: { columns: ["department_name"] } },
+    });
+    const labelledAdmin: Principal = {
+      ...admin,
+      packIds: [...admin.packIds, "pack_hc_label"],
+    };
+    const labelled = await service.publications.getOrgDirectory(labelledAdmin);
     assert.deepEqual(
       labelled.departments.map((d) => [d.department_id, d.department_name]),
       [
@@ -168,36 +181,53 @@ test("department labels come only from the public column org_scope declares", ()
       [VINTAGE_4, { ...undeclared, sources: { ...undeclared.sources, hc_plan } }],
     ] as const) {
       await publish(vintage, { catalog });
-      const withheld = await service.publications.getOrgDirectory(admin);
+      const withheld = await service.publications.getOrgDirectory(labelledAdmin);
       assert.ok(withheld.departments.every((d) => d.department_name === d.department_id));
     }
   }));
 
-test("live governance info reports the current publication, history and caller sensitivities", () =>
+test("live governance info reports the current publication, history and admin catalog metadata", () =>
   withKernel(async ({ service, publish }) => {
     const before = await service.catalog.getLiveGovernanceInfo(analystA);
     assert.equal(before.publication_version, VINTAGE_1);
     assert.deepEqual(before.history_vintages, [VINTAGE_1]);
-    assert.deepEqual(before.sensitivities, []);
+    assert.equal(before.catalog_sources, undefined);
     assert.equal(before.watermarks.staff, "2026-11");
 
     await publish(VINTAGE_2, { watermarks: { staff: "2026-12" } });
     const after = await service.catalog.getLiveGovernanceInfo(admin);
     assert.equal(after.publication_version, VINTAGE_2);
     assert.deepEqual(after.history_vintages, [VINTAGE_2, VINTAGE_1]);
-    assert.deepEqual(after.sensitivities, ["restricted_perf"]);
     assert.equal(after.watermarks.staff, "2026-12");
+    assert.deepEqual(after.catalog_sources?.map((s) => s.id).sort(), [
+      "hc_plan",
+      "leavers",
+      "pulse",
+      "staff",
+      "survival",
+    ]);
+    const staff = after.catalog_sources?.find((s) => s.id === "staff");
+    assert.equal(staff?.supports_drilldown, true);
+    assert.equal(staff?.columns.find((c) => c.name === "employee_name")?.pii, true);
+    assert.equal(after.catalog_sources?.find((s) => s.id === "pulse")?.supports_drilldown, false);
+    assert.equal(after.catalog_sources?.find((s) => s.id === "survival")?.role, "entity_survival");
   }));
 
 test("the kernel governance directory serves account services without the semantic catalog", () =>
   withKernel(async ({ service }) => {
     await service.publications.getOrgDirectory(admin);
     const governance = service.catalog.governance();
-    assert.deepEqual(governance.sensitiveDomains(), [{ id: "restricted_perf" }]);
-    for (const id of ["staff", "pulse", "score", "headcount_by_org"])
-      assert.equal(governance.hasPublicMember(id), true, id);
-    for (const id of ["employee_name", "perf_rating", "missing_member"])
-      assert.equal(governance.hasPublicMember(id), false, id);
+    assert.deepEqual(
+      governance
+        .adminCatalogSources()
+        .map((s) => s.id)
+        .sort(),
+      ["hc_plan", "leavers", "pulse", "staff", "survival"],
+    );
+    for (const id of ["staff", "pulse", "score", "perf_rating", "headcount_by_org"])
+      assert.equal(governance.hasKnownMember(id), true, id);
+    for (const id of ["employee_name", "missing_member"])
+      assert.equal(governance.hasKnownMember(id), false, id);
   }));
 
 test("the audit overview is admin-only and aggregates the kernel audit log", () =>
@@ -396,4 +426,68 @@ test("a department grant follows the department id across an organization transf
     assert.deepEqual((await service.publications.getOrgDirectory(detailD11)).departments, [
       { ...D11B, parent_id: null },
     ]);
+  }));
+
+test("fallback org directory never exposes org, dept id or dept path columns marked as PII", () =>
+  withKernel(async ({ db, service, publish }) => {
+    const planOnlyPack = "pack_plan_only_pii_org";
+    upsertAccessPack(db, planOnlyPack, {
+      name: planOnlyPack,
+      sources: { hc_plan: { columns: ["planned_headcount"] } },
+    });
+    const planViewer: Principal = {
+      userId: "plan_pii_viewer",
+      email: "plan_pii@example.test",
+      name: "Plan Viewer",
+      role: "user",
+      orgScope: { kind: "all" },
+      packIds: [planOnlyPack],
+    };
+
+    // Case 1: department_id and dept_path marked PII on hc_plan.
+    const plan = CATALOG.sources.hc_plan;
+    await publish(VINTAGE_2, {
+      catalog: {
+        ...CATALOG,
+        sources: {
+          ...CATALOG.sources,
+          hc_plan: {
+            ...plan,
+            org_scope: {
+              ...plan.org_scope,
+              dept_id_column: "department_id",
+              dept_path_column: "dept_path",
+            },
+            columns: {
+              ...plan.columns,
+              department_id: { scalar: "string", title: "部门", pii: true },
+              dept_path: { scalar: "string", title: "部门路径", pii: true },
+            },
+          },
+        },
+      },
+    });
+    const dirDeptPii = await service.publications.getOrgDirectory(planViewer);
+    assert.deepEqual(dirDeptPii.organizations, ["Org A", "Org B"]);
+    assert.deepEqual(dirDeptPii.departments, []);
+
+    // Case 2: org_name itself marked PII on hc_plan.
+    await publish(VINTAGE_3, {
+      catalog: {
+        ...CATALOG,
+        sources: {
+          ...CATALOG.sources,
+          hc_plan: {
+            ...plan,
+            columns: {
+              ...plan.columns,
+              org_name: { scalar: "string", title: "组织", pii: true },
+            },
+          },
+        },
+      },
+    });
+    const dirOrgPii = await service.publications.getOrgDirectory(planViewer);
+    assert.deepEqual(dirOrgPii.organizations, []);
+    assert.deepEqual(dirOrgPii.departments, []);
   }));

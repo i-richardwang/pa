@@ -59,7 +59,8 @@ export interface SourceSpec {
   default_predicate?: Expr;
   safe_slice_dimensions?: string[];
   k_anonymity?: number;
-  sensitivity?: string[];
+  /** Candidate unique keys verified non-null and duplicate-free in published data. */
+  unique_keys?: string[][];
   columns: Record<string, ColumnSpec>;
 }
 
@@ -135,7 +136,15 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
   default_predicate: ExprSchema.optional(),
   safe_slice_dimensions: z.array(ident).optional(),
   k_anonymity: z.number().int().min(0).optional(),
-  sensitivity: z.array(z.string().min(1)).optional(),
+  unique_keys: z
+    .array(
+      z
+        .array(ident)
+        .min(1, "唯一键至少需要 1 列")
+        .refine((xs) => new Set(xs).size === xs.length, "唯一键内不能重复列名"),
+    )
+    .min(1, "unique_keys 至少需要声明 1 组唯一键")
+    .optional(),
   columns: z.record(ident, ColumnSpecSchema),
 });
 
@@ -197,9 +206,38 @@ export function entityKey(source: SourceSpec): string | undefined {
   return Object.entries(source.columns).find(([, c]) => c.identity?.class === "entity_key")?.[0];
 }
 
+/**
+ * Structural per-period grain implied by a source's role (calendar-bucketed grains only; `wave`
+ * binds date ranges rather than a single truncated point).
+ */
+export function implicitSourceGrain(source: SourceSpec): string[] | undefined {
+  if (source.time_grain === "wave") return undefined;
+  if (source.role === "entity_state" || source.role === "entity_survival") {
+    const key = entityKey(source);
+    return key ? [key] : undefined;
+  }
+  if (source.role === "org_aggregate") {
+    const cols = orgColumns(source.org_scope);
+    return cols.length ? cols : undefined;
+  }
+  return undefined;
+}
+
 /** Response key of a strict-anonymous survey; its distinct count is the k-anonymity support. */
 export function anonymousKey(source: SourceSpec): string | undefined {
   return Object.entries(source.columns).find(([, c]) => c.identity?.class === "anonymous_key")?.[0];
+}
+
+/** Implicit structural columns required to execute reads of `source`, deduplicated and sorted. */
+export function structuralColumns(source: SourceSpec): string[] {
+  const cols = [
+    source.time_column,
+    entityKey(source),
+    anonymousKey(source),
+    ...orgColumns(source.org_scope),
+    ...(source.default_predicate ? exprColumns(source.default_predicate) : []),
+  ].filter((c): c is string => c !== undefined);
+  return [...new Set(cols)].sort();
 }
 
 export const ROLES_WITH_ENTITY = new Set<SourceRole>([
@@ -253,11 +291,10 @@ function validateSource(
     fail(`（${s.role}）缺少 org_scope`, "声明组织范围列以接受查看者行级权限");
   if (s.role === "entity_survival") {
     if (s.org_scope) fail("是全局存续流，不得声明 org_scope", "移除 org_scope");
-    if (s.sensitivity?.length) fail("是全局存续流，不得声明敏感域", "移除 sensitivity");
     for (const [name, c] of Object.entries(s.columns)) {
       if (c.identity?.class === "entity_key" || name === s.time_column) continue;
       const plain = c.scalar === "string" || c.scalar === "boolean";
-      if (!plain || c.identity || c.pii || c.quantity || c.sensitivity?.length)
+      if (!plain || c.identity || c.pii || c.quantity)
         fail(
           `是全局存续流，列「${name}」只能是普通文本或布尔状态列`,
           "仅保留实体键、时间与在职状态列",
@@ -283,6 +320,19 @@ function validateSource(
     fail("不是强匿名源，不得声明 anonymous_key 列", "匿名键只属于匿名问卷");
   if (s.k_anonymity && (s.role === "entity_survival" || s.role === "org_aggregate"))
     fail(`（${s.role}）不得声明 k_anonymity`, "k 匿名只约束逐个体数据源与匿名问卷");
+  if (s.unique_keys) {
+    if (s.role === "entity_survival" || s.role === "anonymous_survey")
+      fail(
+        `（${s.role}）不得声明 unique_keys`,
+        "unique_keys 仅用于实体快照、事件、流程事件或组织汇总数据源",
+      );
+    for (const uk of s.unique_keys)
+      for (const c of uk) {
+        if (!has(c)) fail(`的 unique_keys 引用了未声明列「${c}」`, "在 columns 中补充该列定义");
+        else if (s.columns[c]!.pii)
+          fail(`的 unique_keys 不得包含实名列「${c}」`, "从 unique_keys 中移除实名列");
+      }
+  }
   if (s.privacy_tier === "strict_anonymous") {
     if ((s.k_anonymity ?? 0) < 2)
       fail("为强匿名源，必须声明不小于 2 的整数 k_anonymity", "设置 k_anonymity，例如 5");

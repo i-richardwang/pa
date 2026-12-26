@@ -1,12 +1,19 @@
 import type { Catalog, Publication, SourceSpec } from "./catalog.ts";
 import type { GraphNode, AnalysisUnit, UnitResolver } from "./ir.ts";
-import type { ParamDef } from "../protocol/schema_primitives.ts";
+import type { OrderSpec, ParamDef } from "../protocol/schema_primitives.ts";
 import type { CalledUnit, CallOrigin } from "./linker.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import type { AggregateSuppression, UnionFlag, WindowFlag } from "./suppression.ts";
 import type { ClockPoint } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
-import type { OrgClause, RelationType, ViewerContext, SuppressionContract } from "./types.ts";
+import type {
+  AnalysisViewer,
+  DrilldownViewer,
+  OrgClause,
+  RelationType,
+  SuppressionContract,
+  ViewerContext,
+} from "./types.ts";
 import type { OutputColumn, KernelDiagnostic } from "../protocol/types.ts";
 /** The node right after which a condition on a column must hold, and the column's name there. */
 export interface ColumnOrigin {
@@ -73,6 +80,8 @@ export interface NodeCheck {
   window_flags?: Record<string, WindowFlag>;
   /** Keys from `node`'s dynamic grouping parameter that its additivity proof relied on. */
   required_dimensions?: string[];
+  /** Deterministic tie-break keys appended by `sort_limit` on cohort relations. */
+  tie_breakers?: OrderSpec[];
   input_types: RelationType[];
 }
 
@@ -102,11 +111,14 @@ interface TypedGraph {
   /** Keys the caller had to supply through a dimensions parameter for additivity proofs. */
   required_dimensions: ReadonlySet<string>;
   output_columns: OutputColumn[];
+  /** Exact `(source, column)` dependencies actually read by the reachable graph. */
+  accessed_sources: Record<string, string[]>;
 }
 
 /** A unit found sound as it is written, before any run binds its parameters. It cannot execute. */
 export interface DefinedGraph extends TypedGraph {
   phase: "definition";
+  viewer: AnalysisViewer;
 }
 
 /** A unit with every parameter bound and its clock resolved: what the compiler and a run accept. */
@@ -138,6 +150,12 @@ export interface CheckInput {
   require_aggregated?: boolean;
 }
 
+/** Analysis run check input: structurally restricted to `AnalysisViewer`. */
+export type AnalysisCheckInput = Omit<CheckInput, "viewer"> & { viewer: AnalysisViewer };
+
+/** Controlled drilldown check input: structurally restricted to `DrilldownViewer`. */
+export type DrilldownCheckInput = Omit<CheckInput, "viewer"> & { viewer: DrilldownViewer };
+
 /** `clock` places reads that follow it, by default at the latest publication. */
-export type DefinitionInput = Omit<CheckInput, "clock" | "params"> &
-  Partial<Pick<CheckInput, "clock">>;
+export type DefinitionInput = Omit<AnalysisCheckInput, "clock" | "params"> &
+  Partial<Pick<AnalysisCheckInput, "clock">>;

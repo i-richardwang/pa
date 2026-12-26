@@ -3,6 +3,7 @@ import { basename, extname, join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
+  type AnalysisViewer,
   bindLegacyUnit,
   type Catalog,
   checkDefinition,
@@ -16,18 +17,17 @@ import {
   type GovernancePolicy,
   isRecord,
   type KernelDiagnostic,
-  type LegacyUnits,
-  parseLegacyUnits,
   KernelError,
+  type LegacyUnits,
   type Publication,
   type PublicationManifest,
+  parseLegacyUnits,
   parseManifestFiles,
   parsePolicy,
-  publicationUnitIssues,
   policyMeet,
-  typeCheck,
+  publicationUnitIssues,
+  typeCheckAnalysis,
   UnitRegistry,
-  type ViewerContext,
   type ViewDefinition,
   ViewDefinitionSchema,
 } from "@pa/kernel";
@@ -39,7 +39,6 @@ import {
   verifyGovernance,
   verifyPublication,
 } from "./publication_verification.ts";
-import { policySensitivities } from "./viewer_adapter.ts";
 
 export interface KernelPackage {
   /** Physical schema, every column stamped with the storage type verified against the data. */
@@ -101,11 +100,12 @@ async function findDocument(dir: string, stem: string): Promise<string | undefin
   return found[0];
 }
 
-/** Files of a semantic package directory: its catalog, optional standalone policy, units, views and fixtures. */
+/** Files of a semantic package directory: its catalog, optional standalone policy, units, views, fixtures and seed. */
 interface PackageFiles {
   catalog: string | undefined;
   policy: string | undefined;
   legacyUnits: string | undefined;
+  seed: string | undefined;
   /** Unit documents under `units/`, sorted by file name. */
   units: string[];
   views: string[];
@@ -118,6 +118,7 @@ export async function packageFiles(dir: string): Promise<PackageFiles> {
     catalog: await findDocument(dir, "catalog"),
     policy: await findDocument(dir, "policy"),
     legacyUnits: await findDocument(dir, "legacy_units"),
+    seed: await findDocument(dir, "seed"),
     views: await listDocumentFiles(dir, "views"),
     units: await listDocumentFiles(dir, "units"),
     fixtures: await listDocumentFiles(dir, "fixtures"),
@@ -198,12 +199,13 @@ async function listDocumentFiles(packageDir: string, subdir: string): Promise<st
   return Promise.all(names.map((n) => resolveInside(packageDir, `${subdir}/${n}`)));
 }
 
-/** Full-scope viewer that certified package units are checked and regression-verified under. */
-export function packageChecker(policy: GovernancePolicy): ViewerContext {
+/** Full-scope analysis viewer that certified package units are checked and verified under. */
+export function packageChecker(): AnalysisViewer {
   return {
+    mode: "analysis",
     viewer_id: "kernel_package_loader",
     org_clauses: [],
-    capabilities: { pii_drilldown: true, sensitivities: policySensitivities(policy) },
+    sources: "all",
   };
 }
 
@@ -260,7 +262,7 @@ export function checkViews(
   manifest: Publication,
   everyAssertion = false,
 ) {
-  const viewer = packageChecker(policy);
+  const viewer = packageChecker();
   const ids = new Set<string>();
   const rejected = [];
   for (const view of views) {
@@ -288,7 +290,7 @@ export function checkViews(
       for (const scenario of [{ clock: view.clock ?? LATEST, params: {} }, ...scenarios]) {
         const { clock } = scenario;
         const { unit, params } = composeView({ ...context, view: { ...view, clock } });
-        const check = typeCheck({
+        const check = typeCheckAnalysis({
           ...context,
           unit,
           clock,
@@ -326,7 +328,7 @@ export function checkUnitsInOrder(
   }: { validateRelease?: boolean; legacyUnits?: LegacyUnits } = {},
 ) {
   const registry = new UnitRegistry();
-  const viewer = packageChecker(policy);
+  const viewer = packageChecker();
   const pending = [...units];
   const latest = new Map(units.toSorted(compareUnitVersions).map((u) => [u.id, u]));
   const keys = new Set(units.map((unit) => `${unit.id}@${unit.version}`));
@@ -352,7 +354,7 @@ export function checkUnitsInOrder(
     }
     const tests = validateRelease ? [...(unit.assertions ?? []), ...(unit.invariants ?? [])] : [];
     for (const { clock, params } of tests) {
-      const result = typeCheck({ ...context, clock, params });
+      const result = typeCheckAnalysis({ ...context, clock, params });
       if (!result.ok) return result.diagnostics;
     }
     try {
@@ -467,7 +469,6 @@ export async function loadPublication(
     issues,
     {
       strict: true,
-      standalonePolicy: standalone,
       allowLegacyMissingOrgDirectory:
         Boolean(options.allowLegacyMissingOrgDirectory) && dir === packageDir,
     },

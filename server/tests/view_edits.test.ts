@@ -223,7 +223,7 @@ test(
         metrics: ["year_end_plan_fulfillment"],
       });
       assert.ok(!denied.ok);
-      assert.equal(denied.diagnostics[0]!.code, "SENSITIVITY_UNAUTHORIZED");
+      assert.equal(denied.diagnostics[0]!.code, "ACCESS_UNAUTHORIZED");
       assert.ok(denied.diagnostics.every((d) => !d.ranking));
     }),
 );

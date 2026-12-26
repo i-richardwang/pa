@@ -65,6 +65,22 @@ const agentTurnInput = z.strictObject({
     .optional(),
 });
 
+/** Minimal audit membrane passed from the runtime so `agent/` stays decoupled from kernel internals. */
+export interface AgentAuditBoundary {
+  audited<T>(
+    principal: Principal,
+    envelope: ExecutionEnvelope,
+    entry: { action: string },
+    run: () => Promise<{ value: T; audit?: { target_id?: string } }>,
+  ): Promise<T>;
+  auditedUnlessClaimed<T>(
+    principal: Principal,
+    envelope: ExecutionEnvelope,
+    entry: { action: string },
+    run: () => Promise<{ value: T }>,
+  ): Promise<T>;
+}
+
 export interface KernelAgentServiceOptions {
   surface: KernelToolSurface;
   provider: AgentModelProvider;
@@ -72,6 +88,8 @@ export interface KernelAgentServiceOptions {
   agentContext: (p: Principal) => Promise<AgentContext>;
   /** Creates a board of verified pieces with the views it needs: all of it, or nothing. */
   writeBoard: BriefBoardWriter;
+  /** Records proposal-confirmation and brief-board boundaries before session admission. */
+  audit?: AgentAuditBoundary;
   /** The user as currently authorized. Without it a turn keeps the principal that started it. */
   resolvePrincipal?: (userId: string) => Promise<Principal>;
   maxSteps?: number;
@@ -105,6 +123,7 @@ export class KernelAgentService {
   private readonly runtime: TurnRuntime;
   private readonly store: AgentSessionStore;
   private readonly writeBoard: BriefBoardWriter;
+  private readonly audit: KernelAgentServiceOptions["audit"];
   private readonly resolvePrincipal: KernelAgentServiceOptions["resolvePrincipal"];
   private readonly concurrency: { user: number; total: number };
   private readonly running = new Map<number, TurnRun>();
@@ -122,6 +141,7 @@ export class KernelAgentService {
       heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
     };
     this.writeBoard = options.writeBoard;
+    this.audit = options.audit;
     this.resolvePrincipal = options.resolvePrincipal;
     this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   }
@@ -354,16 +374,50 @@ export class KernelAgentService {
     envelope: { signal?: AbortSignal } = {},
   ): Promise<AgentProposal> {
     const { userId } = principal;
-    const { proposal, input } = await this.proposal(principal, proposalId);
+    const runEnvelope: ExecutionEnvelope = { ...envelope, channel: "web", proposalId };
+    const stored = this.store.findProposal(userId, proposalId);
+    const recordRefusal = async (error: unknown) => {
+      if (!this.audit || !stored) return;
+      await this.audit
+        .auditedUnlessClaimed(
+          principal,
+          runEnvelope,
+          { action: `tool.${stored.proposal.tool}` },
+          () => Promise.reject(error),
+        )
+        .catch(() => {});
+    };
+    let found: StoredProposal;
+    try {
+      found = await this.proposal(principal, proposalId);
+    } catch (error) {
+      await recordRefusal(error);
+      throw error;
+    }
+    const { proposal, input } = found;
     const plan = this.planner(principal, proposal.tool);
-    if (!plan) throw new AgentRequestError(403, "FORBIDDEN", NOT_PERMITTED);
+    if (!plan) {
+      const error = new AgentRequestError(403, "FORBIDDEN", NOT_PERMITTED);
+      await recordRefusal(error);
+      throw error;
+    }
     if (proposal.status !== "pending") throw proposalTaken();
-    const web = () => ({ ...envelope, channel: "web" as const, proposalId });
-    let planned = await plan(input, web());
+    let planned = await plan(input, runEnvelope);
     if (planned.ok) {
-      if (planned.change.digest !== (expect_digest ?? proposal.digest)) throw proposalChanged();
-      if (Object.keys(overrides).length) planned = planned.reword(overrides);
-      if (!planned.ok) throw invalidOverrides(reasonOf(planned.error));
+      if (planned.change.digest !== (expect_digest ?? proposal.digest)) {
+        const error = proposalChanged();
+        await planned.auditFailure(runEnvelope, error.code);
+        throw error;
+      }
+      if (Object.keys(overrides).length) {
+        const reworded = planned.reword(overrides);
+        if (!reworded.ok) {
+          const error = invalidOverrides(reasonOf(reworded.error));
+          await planned.auditFailure(runEnvelope, error.code);
+          throw error;
+        }
+        planned = reworded;
+      }
     }
     const confirmed = planned.ok
       ? {
@@ -372,20 +426,26 @@ export class KernelAgentService {
           digest: planned.change.digest,
         }
       : undefined;
-    if (!this.store.takeProposal(userId, proposalId, "executing", confirmed)) throw proposalTaken();
+    if (!this.store.takeProposal(userId, proposalId, "executing", confirmed)) {
+      const error = proposalTaken();
+      if (planned.ok && planned.accessedSources.length) {
+        await planned.auditFailure(runEnvelope, error.code);
+      }
+      throw error;
+    }
     const finish = (outcome: Parameters<AgentSessionStore["finishProposal"]>[1]) =>
       this.store.finishProposal(proposalId, outcome);
-    if (!planned.ok) return this.reviewed(principal, finish({ error: reasonOf(planned.error) }));
+    if (!planned.ok) {
+      const error = reasonOf(planned.error);
+      return { ...finish({ error }).proposal, unavailable_reason: error };
+    }
     try {
-      const outcome = await planned.commit(web());
-      return this.reviewed(
-        principal,
-        finish(
-          outcome.ok
-            ? { result: identifiers(outcome.structured) }
-            : { error: reasonOf(outcome.error) },
-        ),
-      );
+      const outcome = await planned.commit(runEnvelope);
+      if (outcome.ok) {
+        return finish({ result: identifiers(outcome.structured) }).proposal;
+      }
+      const error = reasonOf(outcome.error);
+      return { ...finish({ error }).proposal, unavailable_reason: error };
     } catch (error) {
       finish({ error: "执行已取消" });
       throw error;
@@ -396,17 +456,23 @@ export class KernelAgentService {
   async crystallizeBrief(
     principal: Principal,
     rawInput: unknown,
-    envelope?: ExecutionEnvelope,
+    envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
-    const parsed = crystallizeBriefInput.safeParse(rawInput);
-    if (!parsed.success) throw new AgentRequestError(400, "VALIDATION_ERROR", "看板请求格式不正确");
-    const { session_id, items, ...board } = parsed.data;
-    const session = this.store.find(principal.userId, session_id);
-    if (!session) throw notFound("会话不存在或已删除");
-    const live = await this.runtime.agentContext(principal);
-    const admitted = await this.admit(principal.userId, session, live);
-    const pieces = chosenPieces(admitted, items, live.publication_version);
-    return this.writeBoard(principal, { ...board, pieces }, envelope);
+    const run = async () => {
+      const parsed = crystallizeBriefInput.safeParse(rawInput);
+      if (!parsed.success)
+        throw new AgentRequestError(400, "VALIDATION_ERROR", "看板请求格式不正确");
+      const { session_id, items, ...board } = parsed.data;
+      const session = this.store.find(principal.userId, session_id);
+      if (!session) throw notFound("会话不存在或已删除");
+      const live = await this.runtime.agentContext(principal);
+      const admitted = await this.admit(principal.userId, session, live);
+      const pieces = chosenPieces(admitted, items, live.publication_version);
+      const created = await this.writeBoard(principal, { ...board, pieces }, envelope);
+      return { value: created, audit: { target_id: created.id } };
+    };
+    if (!this.audit) return (await run()).value;
+    return this.audit.audited(principal, envelope, { action: "board_create" }, run);
   }
 
   async dismissProposal(principal: Principal, proposalId: string): Promise<AgentProposal> {

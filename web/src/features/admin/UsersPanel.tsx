@@ -1,5 +1,10 @@
 import { LoadingMark } from "@pa/result-view";
-import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/console-protocol";
+import type {
+  AccessPack,
+  AdminCatalogSource,
+  AdminUser,
+  PrincipalView,
+} from "@pa/server/console-protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   KeyRoundIcon,
@@ -16,6 +21,7 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Avatar,
   Badge,
+  ControlCell,
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
@@ -23,8 +29,10 @@ import {
   ListControlSearch,
   ListScrollBody,
   MenuItem,
+  OpenRow,
   PopupSection,
   RowMenu,
+  RowOpener,
   RowTitle,
   SortableHead,
   type SortState,
@@ -36,9 +44,6 @@ import {
   TablePager,
   TableRow,
   useSetTitlebarActions,
-  ControlCell,
-  OpenRow,
-  RowOpener,
 } from "#/ui/index";
 import { BanUserAlertDialog, ResetPasswordDialog } from "./UserActionDialogs";
 import { CreateUserDialog, EditAuthorizationSheet } from "./UserEditorDialog";
@@ -56,7 +61,7 @@ import {
   buildUsersQueryParams,
   DEFAULT_USER_SORT,
   nextUserSort,
-  summarizeSensitiveScopes,
+  summarizeUserPacks,
   USER_SORT_OPTIONS,
   USERS_SEARCH_DEBOUNCE_MS,
   type UserSortKey,
@@ -66,16 +71,19 @@ import {
 export function UsersPanel({
   authEnabled,
   directory,
-  sensitivities,
+  packs,
+  packsLoaded = true,
+  catalogSources,
   currentPrincipal,
-  grantsQuery,
+  packsQuery,
 }: {
   authEnabled: boolean;
   directory: OrgDirectoryState;
-  sensitivities: readonly GrantableSensitivity[];
+  packs: readonly AccessPack[];
+  packsLoaded?: boolean;
+  catalogSources?: readonly AdminCatalogSource[];
   currentPrincipal: PrincipalView;
-  /** What the sensitive domains to grant came from. */
-  grantsQuery: { error: unknown; refetch: () => unknown };
+  packsQuery: { error: unknown; refetch: () => unknown };
 }): ReactElement {
   const [roleFilter, setRoleFilter] = useState<RoleFilterValue>("all");
   const [searchInput, setSearchInput] = useState("");
@@ -107,7 +115,7 @@ export function UsersPanel({
     placeholderData: keepPreviousData,
   });
   const data = usersQuery.data;
-  const failed = [usersQuery, grantsQuery].find((query) => query.error);
+  const failed = [usersQuery, packsQuery].find((query) => query.error);
 
   useEffect(() => {
     if (!data) return;
@@ -132,6 +140,7 @@ export function UsersPanel({
     () => buildDepartmentNameMap(directory.data),
     [directory.data],
   );
+  const packsById = useMemo(() => new Map(packs.map((pack) => [pack.id, pack])), [packs]);
 
   function toggleSort(key: UserSortKey): void {
     setPage(1);
@@ -220,20 +229,20 @@ export function UsersPanel({
                     sort={sort}
                   />
                   <TableHead className="max-md:hidden">组织范围</TableHead>
-                  <TableHead className="max-lg:hidden">敏感域</TableHead>
+                  <TableHead className="max-lg:hidden">数据权限包</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {data.users.map((user) => (
                   <UserRow
-                    departmentNameById={departmentNameById}
                     currentUserId={currentPrincipal.userId}
+                    departmentNameById={departmentNameById}
                     key={user.id}
                     onBan={() => setBanTarget(user)}
                     onEdit={() => setEditTarget(user)}
                     onReset={() => setResetTarget(user)}
-                    sensitivities={sensitivities}
+                    packsById={packsById}
                     user={user}
                   />
                 ))}
@@ -251,16 +260,20 @@ export function UsersPanel({
       </ListScrollBody>
 
       <CreateUserDialog
+        catalogSources={catalogSources}
         directory={directory}
         onOpenChange={setCreateOpen}
         open={createOpen}
-        sensitivities={sensitivities}
+        packs={packs}
       />
       <EditAuthorizationSheet
+        catalogSources={catalogSources}
         currentPrincipal={currentPrincipal}
         directory={directory}
         onClose={() => setEditTarget(null)}
-        sensitivities={sensitivities}
+        onRefreshPacks={() => void packsQuery.refetch()}
+        packs={packs}
+        packsLoaded={packsLoaded}
         user={editTarget}
       />
       <ResetPasswordDialog onClose={() => setResetTarget(null)} user={resetTarget} />
@@ -277,7 +290,7 @@ function UserRow({
   user,
   currentUserId,
   departmentNameById,
-  sensitivities,
+  packsById,
   onEdit,
   onReset,
   onBan,
@@ -285,7 +298,7 @@ function UserRow({
   user: AdminUser;
   currentUserId: string;
   departmentNameById: ReadonlyMap<string, string>;
-  sensitivities: readonly GrantableSensitivity[];
+  packsById: ReadonlyMap<string, AccessPack>;
   onEdit: () => void;
   onReset: () => void;
   onBan: () => void;
@@ -293,7 +306,7 @@ function UserRow({
   const isSelf = isSelfAccount(user.id, currentUserId);
   const banGuard = guardSelfBan(user.id, currentUserId);
   const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
-  const sensitive = summarizeSensitiveScopes(user, sensitivities);
+  const packSummary = summarizeUserPacks(user.packIds, packsById);
   return (
     <OpenRow onOpen={onEdit}>
       <TableCell className="max-w-0">
@@ -318,8 +331,12 @@ function UserRow({
           <span title={orgSummary.text}>{orgSummary.text}</span>
         )}
       </TableCell>
-      <TableCell className="max-w-48 truncate text-secondary max-lg:hidden" title={sensitive}>
-        {sensitive}
+      <TableCell className="max-w-56 truncate text-secondary max-lg:hidden">
+        {packSummary ? (
+          <span title={packSummary}>{packSummary}</span>
+        ) : (
+          <Badge variant="warning">未分配</Badge>
+        )}
       </TableCell>
       <ControlCell className="w-12 px-1.5">
         <RowMenu label={`成员操作：${user.name}`}>

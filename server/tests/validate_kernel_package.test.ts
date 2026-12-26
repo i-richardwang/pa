@@ -57,10 +57,10 @@ test("static validation checks the demo catalog, policy and all 31 metrics and s
   assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
   assert.deepEqual(report.invariants, { declared: 6, passed: 0 });
-  assert.deepEqual(report.fixtures, { declared: 11, passed: 11 });
+  assert.deepEqual(report.fixtures, { declared: 12, passed: 12 });
   assert.match(
     formatKernelReport(report),
-    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 11\/11 条/,
+    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 12\/12 条/,
   );
 });
 
@@ -124,7 +124,7 @@ test("data validation verifies the publication, physical types and every demo as
     passed: DECLARED_ASSERTIONS,
   });
   assert.deepEqual(report.invariants, { declared: 6, passed: 6 });
-  assert.deepEqual(report.fixtures, { declared: 11, passed: 11 });
+  assert.deepEqual(report.fixtures, { declared: 12, passed: 12 });
   const manifest = JSON.parse(
     await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
   ) as { vintage: string; files: Record<string, unknown> };
@@ -134,7 +134,7 @@ test("data validation verifies the publication, physical types and every demo as
   });
   assert.match(
     formatKernelReport(report),
-    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 11\/11 条/s,
+    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 12\/12 条/s,
   );
 });
 
@@ -319,11 +319,11 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
         "    column: fulfillment_rate",
         "    expect: null",
         "  - id: unauthorized_plan_denied",
-        "    description: 无受限编制敏感域权限时返回 SENSITIVITY_UNAUTHORIZED",
+        "    description: 无编制计划表授权时返回 ACCESS_UNAUTHORIZED",
         "    unit_id: year_end_plan_fulfillment",
         '    clock: { kind: point, at: "2026-11" }',
-        '    viewer: { authorized_orgs: ["*"], sensitivities: [] }',
-        "    expect_error: SENSITIVITY_UNAUTHORIZED",
+        '    viewer: { authorized_orgs: ["*"], sources: { employee_snapshot: ["period_month", "employee_id", "organization_name", "department_id", "department_id_path", "fte"] } }',
+        "    expect_error: ACCESS_UNAUTHORIZED",
         "  - id: single_org_row_count",
         "    description: 微样本仅 1 个组织",
         "    unit_id: active_headcount",
@@ -527,3 +527,43 @@ test(
       assert.deepEqual(report.invariants, { declared: 7, passed: 7 });
     }),
 );
+
+test("static validation validates seed.json packs, terms, units and views as one whole batch", () =>
+  withCopy(false, async ({ pkg }) => {
+    const seedPath = join(pkg, "seed.json");
+    const seed = JSON.parse(await readFile(seedPath, "utf8")) as {
+      access_packs: {
+        id: string;
+        name: string;
+        description?: string;
+        sources: Record<string, { columns: string[] }>;
+      }[];
+      terms: { name: string; definition: string; members?: string[] }[];
+      dashboard: { artifacts: { title: string; unit_id?: string; view_id?: string }[] };
+      report: { artifacts: { title: string; unit_id?: string; view_id?: string }[] };
+    };
+    seed.access_packs.push({
+      id: seed.access_packs[0]!.id,
+      name: seed.access_packs[0]!.name,
+      sources: { employee_snapshot: { columns: ["ghost_column"] } },
+    });
+    seed.terms.push({
+      name: seed.terms[0]!.name,
+      definition: "重复术语",
+      members: ["employee_name", "nonexistent_member"],
+    });
+    seed.dashboard.artifacts.push({ title: "坏指标", unit_id: "missing_unit" });
+    seed.report.artifacts.push({ title: "坏视图", view_id: "missing_view" });
+    await writeFile(seedPath, JSON.stringify(seed, null, 2));
+
+    const report = await validateKernelPackage(pkg);
+    const seedIssues = report.issues.filter((i) => i.code === "SEED_INVALID");
+    assert.ok(seedIssues.some((i) => /id「core_hr」重复/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /名称「基础人事与敬业度」重复/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /不存在列「ghost_column」/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /业务术语名称.*重复/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /成员「employee_name」/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /成员「nonexistent_member」/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /认证指标「missing_unit」/.test(i.message)));
+    assert.ok(seedIssues.some((i) => /官方视图「missing_view」/.test(i.message)));
+  }));

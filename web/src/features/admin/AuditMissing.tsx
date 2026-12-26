@@ -1,11 +1,5 @@
 import type { AuditFriction } from "@pa/server/console-protocol";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useMemo } from "react";
-import {
-  certifiedUnitsQueryOptions,
-  officialViewsQueryOptions,
-  personalMetricsQueryOptions,
-} from "#/queries";
+import type { ReactElement } from "react";
 import {
   EmptyPanel,
   Hint,
@@ -33,19 +27,6 @@ export function AuditMissing({
   friction: AuditFriction;
   days: number;
 }): ReactElement {
-  const units = useQuery(certifiedUnitsQueryOptions).data;
-  const views = useQuery(officialViewsQueryOptions).data;
-  const personal = useQuery(personalMetricsQueryOptions).data;
-  const titles = useMemo(
-    () =>
-      new Map(
-        [units, views, personal].flatMap((items) =>
-          (items ?? []).map(({ id, title }): [string, string] => [id, title]),
-        ),
-      ),
-    [units, views, personal],
-  );
-
   const { empty_queries, zero_hit_searches } = friction;
   const unknown_references = friction.unknown_references.filter((r) => isAboutCatalog(r.action));
   if (!unknown_references.length && !empty_queries.length && !zero_hit_searches.length)
@@ -57,7 +38,7 @@ export function AuditMissing({
           <MissingTable
             rows={unknown_references.map((row) => ({
               ...row,
-              subject: missingSubject(row.action, row.target, titles),
+              subject: missingSubject(row.action, row.target, row.target_title),
             }))}
           />
         </Section>
@@ -67,7 +48,7 @@ export function AuditMissing({
           <MissingTable
             rows={empty_queries.map((row) => ({
               ...row,
-              subject: missingSubject(row.action, row.unit_id, titles),
+              subject: missingSubject(row.action, row.unit_id, row.unit_title),
             }))}
           />
         </Section>

@@ -1,3 +1,4 @@
+import type { AuditRequest } from "../protocol/audit.ts";
 import type { Principal } from "./principal.ts";
 
 export type AuditChannel = "mcp" | "agent" | "web";
@@ -20,7 +21,7 @@ export interface ActionAudit {
     principal: Principal,
     envelope: ActionEnvelope,
     entry: { action: string; target_id?: string },
-    run: () => Promise<{ value: T; audit?: { target_id?: string } }>,
+    run: () => Promise<{ value: T; audit?: { target_id?: string; request?: AuditRequest } }>,
   ): Promise<T>;
 }
 

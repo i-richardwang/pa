@@ -1,9 +1,9 @@
 import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type {
+  AccessPack,
   AdminUser,
   AdminUsersListQuery,
   AuthorizationGrant,
-  GrantableSensitivity,
 } from "@pa/server/console-protocol";
 import type { SortState } from "#/ui/index";
 import type { RoleFilterValue, UserRole } from "./users_guard";
@@ -32,11 +32,11 @@ export const USER_SORT_OPTIONS: ReadonlyArray<
 
 export const ORG_SCOPE_MODE_OPTIONS = [
   { value: "all", label: "全部组织" },
-  { value: "scoped", label: "指定组织或部门" },
+  { value: "scoped", label: "指定组织与部门" },
 ] as const;
 
 export function isUserRole(value: unknown): value is UserRole {
-  return value === "viewer" || value === "analyst" || value === "admin";
+  return value === "user" || value === "admin";
 }
 
 export function userInitial(user: Pick<AdminUser, "name" | "email">): string {
@@ -84,44 +84,23 @@ export function buildDepartmentNameMap(
   );
 }
 
-/** What a member may see beyond the ordinary data, in one line; empty when nothing. */
-export function summarizeSensitiveScopes(
-  user: Pick<AdminUser, "implicit_all_sensitivities" | "sensitiveScopes" | "allowDrilldown">,
-  domains: readonly GrantableSensitivity[],
+/** Assigned access-pack names joined in one line; empty string when no packs are assigned. */
+export function summarizeUserPacks(
+  packIds: readonly string[],
+  packsById: ReadonlyMap<string, Pick<AccessPack, "id" | "name">>,
 ): string {
-  if (user.implicit_all_sensitivities) return "全部";
-  const titles = user.sensitiveScopes.map(
-    (id) => domains.find((domain) => domain.id === id)?.title ?? id,
-  );
-  return [...titles, ...(user.allowDrilldown ? ["实名明细"] : [])].join("、");
+  return packIds.map((id) => packsById.get(id)?.name ?? id).join("、");
 }
 
-export function toggleSensitiveScope(
-  selectedScopes: readonly string[],
-  domainId: string,
+export function togglePackId(
+  selectedPackIds: readonly string[],
+  packId: string,
   checked: boolean,
 ): string[] {
   if (!checked) {
-    return selectedScopes.filter((item) => item !== domainId);
+    return selectedPackIds.filter((item) => item !== packId);
   }
-  return selectedScopes.includes(domainId) ? [...selectedScopes] : [...selectedScopes, domainId];
-}
-
-export function isDomainGrantableForRole(domain: GrantableSensitivity, role: UserRole): boolean {
-  return !domain.allowed_roles || domain.allowed_roles.includes(role);
-}
-
-/** Drops sensitive scopes not permitted for `role`, matching server-side `grantableBy` rules. */
-export function pruneSensitiveScopesForRole(
-  selectedScopes: readonly string[],
-  domains: readonly GrantableSensitivity[],
-  role: UserRole,
-): string[] {
-  const disallowed = new Set(
-    domains.filter((domain) => !isDomainGrantableForRole(domain, role)).map((domain) => domain.id),
-  );
-  if (disallowed.size === 0) return [...selectedScopes];
-  return selectedScopes.filter((scope) => !disallowed.has(scope));
+  return selectedPackIds.includes(packId) ? [...selectedPackIds] : [...selectedPackIds, packId];
 }
 
 export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {
@@ -130,17 +109,25 @@ export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {
   return null;
 }
 
-/** The grant as the server accepts it: nothing the role implies or may not hold. */
-export function permittedGrant(
-  { role, orgScope, allowDrilldown, sensitiveScopes }: AuthorizationGrant,
-  domains: readonly GrantableSensitivity[],
-): AuthorizationGrant {
+/** Pack ids referenced on a grant that are absent from the currently loaded pack catalog. */
+export function findUnknownPackIds(
+  packIds: readonly string[],
+  packs: readonly Pick<AccessPack, "id">[],
+): string[] {
+  const known = new Set(packs.map((pack) => pack.id));
+  return [...new Set(packIds)].filter((id) => !known.has(id)).sort();
+}
+
+/** Normalized grant payload: deduplicated sorted pack ids preserved verbatim for all roles. */
+export function permittedGrant({
+  role,
+  orgScope,
+  packIds,
+}: AuthorizationGrant): AuthorizationGrant {
   return {
     role,
     orgScope,
-    allowDrilldown: role === "analyst" && allowDrilldown,
-    sensitiveScopes:
-      role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, domains, role),
+    packIds: [...new Set(packIds)].sort(),
   };
 }
 
@@ -155,10 +142,9 @@ export const NEW_USER_FORM: CreateUserForm = {
   name: "",
   email: "",
   password: "",
-  role: "viewer",
+  role: "user",
   orgScope: { kind: "scoped" },
-  allowDrilldown: false,
-  sensitiveScopes: [],
+  packIds: [],
 };
 
 /** What is wrong with an address before the server is asked; it has the last word. */

@@ -122,14 +122,18 @@ export function SavedViewDriftSheet({
           <SheetDescription>{artifact.title}</SheetDescription>
         </SheetHeader>
         <SheetPanel>
-          {compare.data ? <DriftInspector {...compare.data} /> : <QueryState query={compare} />}
+          {compare.error || !compare.data ? (
+            <QueryState query={compare} />
+          ) : (
+            <DriftInspector {...compare.data} />
+          )}
         </SheetPanel>
         {compare.data || compare.error ? (
           // Without a comparison the view cannot be replayed as it was, which an upgrade settles.
           <footer className="shrink-0 border-trans-10 border-t-0.5 px-6 py-3 empty:hidden">
             {artifact.owner === "self" ? (
               <DriftUpgradeActions
-                drift={compare.data?.drift ?? artifact.drift}
+                drift={(!compare.error && compare.data?.drift) || artifact.drift}
                 note="引用此视图的经营看板会一起更新，定稿汇报不受影响。"
                 onUpgrade={upgrade}
                 pending={change.isPending ? change.variables.target : null}

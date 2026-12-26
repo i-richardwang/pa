@@ -325,7 +325,7 @@ test("a certification proposal is an administrator's to confirm, and only its wo
     const events = await converse(agent, admin, { message: "认证这个指标" });
     const { id } = ofType(events, "proposal")[0]!.proposal;
     await assert.rejects(
-      agent.executeProposal({ ...admin, role: "analyst" }, id),
+      agent.executeProposal({ ...admin, role: "user" }, id),
       (e) => (e as { status: number }).status === 403,
     );
     for (const overrides of [{ version: "2" }, { id: "other" }, { checks: [] }])

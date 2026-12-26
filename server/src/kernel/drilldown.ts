@@ -11,7 +11,7 @@ import {
   quoteIdent,
   type Scalar,
   ScalarSchema,
-  typeCheck,
+  typeCheckDrilldown,
   UnsafeIntegerError,
   verifyScannedSources,
 } from "@pa/kernel";
@@ -26,7 +26,6 @@ import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import type { KernelRunRecord } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
-import { WHOLE_GRANT } from "./viewer_adapter.ts";
 
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
@@ -97,14 +96,15 @@ async function inspectRunRecords(
   run: KernelRunRecord,
   input: z.output<typeof inspectRecordsInput>,
   signal: AbortSignal,
-): Promise<{ page: DrilldownPage; sensitivity: string[] }> {
+  onDataRead?: (sources: readonly string[]) => void,
+): Promise<{ page: DrilldownPage; accessed_sources: string[] }> {
   const { catalog, manifest } = ctx.pkg;
-  const check = typeCheck({
+  const check = typeCheckDrilldown({
     unit: run.unit,
     catalog,
     policy: ctx.policy,
     registry: ctx.registry,
-    viewer: ctx.viewerFor(run.view_spec),
+    viewer: ctx.drilldownFor(run.view_spec),
     clock: run.clock,
     manifest,
     params: run.params,
@@ -208,6 +208,8 @@ async function inspectRunRecords(
         : await verifyScannedSources(conn, checked);
     if (mismatches.length)
       throw kernelErrors.forbidden("数据表物理存储类型与目录声明不一致，拒绝下钻", mismatches);
+    signal.throwIfAborted();
+    onDataRead?.(Object.keys(checked.accessed_sources).sort());
     const page = await conn.runAndReadAll(
       `${cellSql.sql}, matched AS (SELECT d.* FROM cell_rows d${searchClause}),
  stats AS (SELECT (SELECT suppressed FROM cell_gate) AS suppressed, count(*) AS total FROM matched),
@@ -232,13 +234,7 @@ async function inspectRunRecords(
     conn.closeSync();
   }
   return {
-    sensitivity: [
-      ...new Set(
-        columns.flatMap((c) =>
-          Object.hasOwn(pre.type.columns, c.key) ? pre.type.columns[c.key]!.sensitivity : [],
-        ),
-      ),
-    ],
+    accessed_sources: Object.keys(checked.accessed_sources).sort(),
     page: {
       run_id: run.id,
       title: run.view_spec.title,
@@ -294,18 +290,23 @@ export class DrilldownService {
         searched: !!search,
       };
       this.audit.probing(envelope, request);
-      const { run, ctx, live, stale } = await this.cards.open(principal, run_id);
-      if (!live.viewerFor(WHOLE_GRANT).capabilities.pii_drilldown) throw kernelErrors.pii();
+      const { run, ctx, live, checked, stale } = await this.cards.open(principal, run_id);
+      if (!live.canDrilldownGraph(checked)) {
+        if (canDrilldown(checked) || !live.access.drilldownSourceIds().length)
+          throw kernelErrors.pii();
+      }
       if (stale) throw kernelErrors.stale();
-      const { page, sensitivity } = await this.gate.run(envelope, (signal) =>
-        inspectRunRecords(this.instance, ctx, run, parsed.data, signal),
+      const { page, accessed_sources } = await this.gate.run(envelope, (signal) =>
+        inspectRunRecords(this.instance, ctx, run, parsed.data, signal, (sources) =>
+          this.audit.recordAccessedSources(envelope, sources),
+        ),
       );
       return {
         value: page,
         audit: {
           ...viewLogic(run.view_spec),
           publication_version: run.publication_version,
-          sensitivity_tags: sensitivity,
+          accessed_sources,
           row_count: page.rows.length,
           request,
         },

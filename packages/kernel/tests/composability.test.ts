@@ -477,19 +477,19 @@ describe("dimensions parameter polymorphism & call composition", () => {
       ),
     );
 
-    // 3. Unauthorized sensitivity column injected via group_by -> SENSITIVITY_UNAUTHORIZED
+    // 3. Unauthorized column injected via group_by -> ACCESS_UNAUTHORIZED
     const sens = typeCheck({
       unit: headcount,
       catalog: fx.catalog,
       registry,
-      viewer: VIEWERS.all,
+      viewer: VIEWERS.noPerf,
       clock: NOV,
       manifest: fx.manifest,
       params: { group_by: ["perf_rating"] },
       require_aggregated: true,
     });
     assert.equal(sens.ok, false);
-    assert.ok(sens.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+    assert.ok(sens.diagnostics.some((d) => d.code === "ACCESS_UNAUTHORIZED"));
 
     // 4. Non-public dimension under k_anonymity > 0 triggers HAVING min_support drop!
     const kPolicy: GovernancePolicy = {
@@ -1245,8 +1245,8 @@ describe("algebraic unit invariants", () => {
       assert.ok(!dimRes.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"));
     }
 
-    // Unauthorized viewers probing a sensitive ordered_values column must NEVER receive its title or enum list.
-    const sensitiveCatalog = defineCatalog({
+    // Unauthorized viewers probing an ordered_values column outside their grant must NEVER receive its title or enum list.
+    const orderedPerfCatalog = defineCatalog({
       sources: {
         ...orderedCatalog.sources,
         staff_snapshot: {
@@ -1256,7 +1256,6 @@ describe("algebraic unit invariants", () => {
             perf_rating: {
               ...orderedCatalog.sources.staff_snapshot!.columns.perf_rating!,
               title: "机密绩效评级",
-              sensitivity: ["restricted_perf"],
               ordered_values: ["S", "A", "B", "C"],
             },
           },
@@ -1264,7 +1263,7 @@ describe("algebraic unit invariants", () => {
       },
     });
     const probe = compileHybridUnit({
-      id: "probe_sensitive_domain",
+      id: "probe_unauthorized_domain",
       title: "探测受限列词表",
       version: "1",
       status: "draft",
@@ -1285,15 +1284,15 @@ describe("algebraic unit invariants", () => {
     });
     const probeRes = typeCheck({
       unit: probe,
-      catalog: sensitiveCatalog,
+      catalog: orderedPerfCatalog,
       registry: new UnitRegistry(),
-      viewer: VIEWERS.all,
+      viewer: VIEWERS.noPerf,
       clock: NOV,
       manifest: fx.manifest,
     });
     assert.equal(probeRes.ok, false);
     if (!probeRes.ok) {
-      assert.ok(probeRes.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(probeRes.diagnostics.some((d) => d.code === "ACCESS_UNAUTHORIZED"));
       assert.ok(!probeRes.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"));
       assert.ok(!JSON.stringify(probeRes.diagnostics).includes("机密绩效评级"));
     }

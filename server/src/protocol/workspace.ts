@@ -2,23 +2,24 @@ import type {
   CanonicalHybridUnit,
   CardHierarchy,
   CardMetricOption,
-  CrystalDimensionOption,
   CardSourceColumn,
   CardSourceMeta,
   ClockSpec,
+  CrystalDimensionOption,
   Definition,
   DefinitionDiff,
   MetricRef,
   OrgScope,
   ParamDef,
+  PrivacyTier,
   QuantityKind,
   Scalar,
   ScalarType,
+  SourceRole,
   TimeGrain,
   TrustBadge,
   ViewSpec,
 } from "@pa/kernel/protocol";
-import type { Role, SensitivityDomainMeta } from "./accounts.ts";
 
 /** The published sources, metrics and views a caller may work with, and their governance. */
 
@@ -35,11 +36,6 @@ export interface WorkspaceSource extends CardSourceMeta {
   org_context?: string;
   k_anonymity?: number;
   columns: WorkspaceColumn[];
-  /** Columns the caller may not read: real-name or sensitive without a grant. */
-  withheld_columns: string[];
-  withheld_titles?: Record<string, string>;
-  withheld_reasons?: Record<string, string>;
-  sensitivity_titles?: string[];
 }
 
 export type OfficialViewSummary = Omit<ViewSpec, "space">;
@@ -63,7 +59,7 @@ export interface MetricInspection {
   dimensions: CrystalDimensionOption[];
   /** Output dimensions a user cannot remove, including periods required for valid aggregation. */
   fixed_dimensions?: { key: string; title: string; scalar: ScalarType }[];
-  metric: WorkspaceUnit & { status: TrustBadge; space: "personal" | "project" | "certified" };
+  metric: WorkspaceUnit & { status: TrustBadge; space: "personal" | "certified" };
   reading: Definition;
   recipe: CanonicalHybridUnit;
   /** The official metric it was derived from. Like `diff`, absent where the caller may not read it. */
@@ -121,25 +117,48 @@ export type CertificationSource =
   | { source: "package" }
   | { source: "certified"; record?: CertificationRecordView };
 
-/** Without an allowed_roles restriction, every role may hold the domain. */
-export interface GrantableSensitivity {
-  id: string;
-  title?: string;
+/** Column metadata exposed to administrators when configuring access packs (no row data). */
+export interface AdminCatalogColumn {
+  name: string;
+  title: string;
+  scalar: ScalarType;
+  pii: boolean;
+  structural: boolean;
+  hidden?: boolean;
   description?: string;
-  allowed_roles?: readonly Role[];
+}
+
+/** Source metadata exposed to administrators when configuring access packs (no row data). */
+export interface AdminCatalogSource {
+  id: string;
+  title: string;
+  role: SourceRole;
+  privacy_tier: PrivacyTier;
+  time_grain: TimeGrain;
+  supports_drilldown: boolean;
+  k_anonymity?: number;
+  safe_slice_dimensions?: string[];
+  columns: AdminCatalogColumn[];
+}
+
+/** Certified metric metadata exposed to administrators for glossary and governance management. */
+export interface AdminCatalogMetric {
+  id: string;
+  title: string;
+  domain?: string;
+  version: string;
 }
 
 export interface LiveGovernanceInfo {
   health?: { metrics: number; views: number; assertions: number; quarantined: number };
-  /** Only administrators receive the grant vocabulary. */
-  grantable_sensitivities: GrantableSensitivity[];
-  sensitivity_domain_meta?: SensitivityDomainMeta;
   publication_version: string;
   published_at: string;
   /** Watermarks of the sources the caller may read. */
   watermarks: Record<string, string>;
-  /** Sensitivity domains of the governance the caller reads under. */
-  sensitivities: string[];
   /** Immutable publications retained for pinned replays, newest first. */
   history_vintages: string[];
+  /** Live catalog schema metadata for administrators configuring access packs and governance. */
+  catalog_sources?: AdminCatalogSource[];
+  /** Live certified metric metadata for administrators managing business terms. */
+  catalog_metrics?: AdminCatalogMetric[];
 }

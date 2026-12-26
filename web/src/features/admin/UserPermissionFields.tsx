@@ -1,8 +1,16 @@
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
-import type { AuthorizationGrant, GrantableSensitivity } from "@pa/server/console-protocol";
+import type {
+  AccessPack,
+  AdminCatalogSource,
+  AuthorizationGrant,
+} from "@pa/server/console-protocol";
 import { type ReactElement, useId } from "react";
 import { ROLE_LABELS } from "#/shared/labels";
 import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Button,
   CheckboxField,
   Hint,
   OrgTree,
@@ -15,13 +23,14 @@ import {
   SelectValue,
   SheetSection,
 } from "#/ui/index";
+import { summarizePackInline } from "./access_packs_helpers";
 import { USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
 import {
-  isDomainGrantableForRole,
+  findUnknownPackIds,
   isUserRole,
   ORG_SCOPE_MODE_OPTIONS,
   resolveOrgScopeForMode,
-  toggleSensitiveScope,
+  togglePackId,
 } from "./users_helpers";
 
 /** The organizations to choose from, which load apart from the member being edited. */
@@ -64,24 +73,35 @@ export function RoleSelect({
   );
 }
 
-/** Which people an account sees and how much about them, for creating a member and for editing one. */
+/** Org scope and data access packs assigned to a member, identical for `user` and `admin`. */
 export function AccessFields({
   grant,
   onChange,
   directory,
-  domains,
+  packs,
+  packsLoaded = true,
+  onRefreshPacks,
+  initialPackIds,
+  catalogSources,
 }: {
   grant: AuthorizationGrant;
   onChange: (patch: Partial<AuthorizationGrant>) => void;
   directory: OrgDirectoryState;
-  domains: readonly GrantableSensitivity[];
+  packs: readonly AccessPack[];
+  packsLoaded?: boolean;
+  onRefreshPacks?: () => unknown;
+  initialPackIds?: readonly string[];
+  catalogSources?: readonly AdminCatalogSource[];
 }): ReactElement {
   const id = useId();
-  const { role, orgScope, sensitiveScopes, allowDrilldown } = grant;
+  const { role, orgScope, packIds } = grant;
   const nothingChosen =
     orgScope.kind === "scoped" &&
     !orgScope.organizations?.length &&
     !orgScope.department_ids?.length;
+  const unknownPackIds = packsLoaded
+    ? findUnknownPackIds([...(initialPackIds ?? []), ...packIds], packs)
+    : [];
   return (
     <>
       <SheetSection title="组织范围">
@@ -123,61 +143,85 @@ export function AccessFields({
         ) : null}
       </SheetSection>
 
-      <SheetSection title="敏感域">
-        {role === "admin" ? (
-          <Hint>管理员可查看全部敏感域和实名明细。</Hint>
-        ) : (
+      <SheetSection title="数据权限包">
+        {unknownPackIds.length > 0 ? (
+          <Alert variant="warning">
+            <AlertTitle>成员持有未在本地列表中的权限包 ID</AlertTitle>
+            <AlertDescription>
+              <p>
+                这些权限包可能由其他管理员刚新建，或已被删除。未取消勾选时，保存会按原样保留，不会静默移除。
+              </p>
+              <div className="mt-2 flex flex-col gap-1.5">
+                {unknownPackIds.map((packId) => (
+                  <CheckboxField
+                    checked={packIds.includes(packId)}
+                    id={`${id}-unknown-pack-${packId}`}
+                    key={packId}
+                    label={
+                      <span className="inline-flex flex-wrap items-baseline gap-x-2">
+                        <span className="font-mono text-primary text-xs">{packId}</span>
+                        <span className="text-secondary text-xs">未在当前列表中</span>
+                      </span>
+                    }
+                    onCheckedChange={(next) =>
+                      onChange({ packIds: togglePackId(packIds, packId, next) })
+                    }
+                  />
+                ))}
+              </div>
+            </AlertDescription>
+            {onRefreshPacks ? (
+              <div className="-my-1 max-sm:col-start-2 max-sm:-ml-3" data-slot="alert-action">
+                <Button
+                  onClick={() => void onRefreshPacks()}
+                  size="xs"
+                  type="button"
+                  variant="tertiary"
+                >
+                  刷新权限包列表
+                </Button>
+              </div>
+            ) : null}
+          </Alert>
+        ) : null}
+        {packs.length === 0 && unknownPackIds.length === 0 ? (
+          <Hint>暂无数据权限包，请先在「数据权限包」页签中创建。</Hint>
+        ) : packs.length > 0 ? (
           <div className="flex flex-col gap-2.5 text-sm">
-            {domains.map((domain) => {
-              const allowed = isDomainGrantableForRole(domain, role);
+            {packs.map((pack) => {
+              const inline = summarizePackInline(pack, catalogSources);
               return (
                 <CheckboxField
-                  checked={allowed && sensitiveScopes.includes(domain.id)}
-                  disabled={!allowed}
-                  id={`${id}-scope-${domain.id}`}
-                  key={domain.id}
+                  checked={packIds.includes(pack.id)}
+                  className="items-start"
+                  id={`${id}-pack-${pack.id}`}
+                  key={pack.id}
                   label={
-                    <RestrictedLabel roles={domain.allowed_roles}>
-                      {domain.title ?? domain.id}
-                    </RestrictedLabel>
+                    <span className="flex flex-col gap-0.5">
+                      <span className="inline-flex flex-wrap items-baseline gap-x-2">
+                        <span className="text-primary">{pack.name}</span>
+                        <span className="text-secondary text-xs">{inline}</span>
+                      </span>
+                      {pack.description ? (
+                        <span className="text-secondary text-xs leading-5">{pack.description}</span>
+                      ) : null}
+                    </span>
                   }
                   onCheckedChange={(next) =>
-                    onChange({
-                      sensitiveScopes: toggleSensitiveScope(sensitiveScopes, domain.id, next),
-                    })
+                    onChange({ packIds: togglePackId(packIds, pack.id, next) })
                   }
                 />
               );
             })}
-            <CheckboxField
-              checked={role === "analyst" && allowDrilldown}
-              disabled={role !== "analyst"}
-              id={`${id}-drilldown`}
-              label={<RestrictedLabel roles={["analyst"]}>实名明细</RestrictedLabel>}
-              onCheckedChange={(next) => onChange({ allowDrilldown: next })}
-            />
           </div>
-        )}
+        ) : null}
+        {packIds.length === 0 ? <Hint>未选择数据权限包，该成员将无法查看业务数据。</Hint> : null}
+        {role === "admin" ? (
+          <Hint>
+            管理员仅拥有系统管理与官方指标认证权限，业务数据范围完全由上方组织范围与数据权限包决定。
+          </Hint>
+        ) : null}
       </SheetSection>
-    </>
-  );
-}
-
-function RestrictedLabel({
-  roles,
-  children,
-}: {
-  roles: readonly UserRole[] | undefined;
-  children: string;
-}): ReactElement {
-  return (
-    <>
-      {children}
-      {roles ? (
-        <span className="ml-1.5 text-secondary text-xs">
-          仅限{roles.map((role) => ROLE_LABELS[role]).join("、")}
-        </span>
-      ) : null}
     </>
   );
 }

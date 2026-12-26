@@ -13,7 +13,7 @@ import { formatQueryForAgent, formatAttributionForAgent } from "../src/kernel/ag
 import { projectResultTable } from "../src/kernel/result_table.ts";
 import { attributionSummary, comparisonSummary } from "../src/kernel/brief_board.ts";
 import type { KernelService } from "../src/kernel/service.ts";
-import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { DEMO_PACK_IDS, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
 import { PRINCIPALS } from "./kernel_fixture.ts";
 
 const { admin } = PRINCIPALS;
@@ -258,7 +258,7 @@ test("失去对照侧的编制权限后，当前侧可读，重开、导出和�
     const card = await query(service, { ...current, compare_to: reference.run_id });
     assert.deepEqual(card.comparison?.unpaired_measures?.reference, ["计划编制"]);
     const { run_id } = card;
-    const revoked = { ...admin, role: "analyst" as const, sensitiveScopes: [] };
+    const revoked = { ...admin, role: "user" as const, packIds: [DEMO_PACK_IDS.coreHr] };
     await service.cards.getCrystalPayload(revoked, plain.run_id);
     for (const read of [
       () => service.cards.getCrystalPayload(revoked, run_id),

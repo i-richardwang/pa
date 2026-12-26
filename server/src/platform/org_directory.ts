@@ -1,19 +1,18 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  periodEndSql,
-  policySensitivities,
-  quoteIdent,
-  sourceRowsSql,
   type Catalog,
   type GovernancePolicy,
+  periodEndSql,
+  quoteIdent,
+  sourceRowsSql,
 } from "@pa/kernel";
-import type { KernelOrgDepartment, KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import type { KernelOrgDepartment, KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import {
   type AuthoritativeUnit,
   readAndValidateOrgDirectory,
   representedOrgKey,
 } from "./org_directory_io.ts";
-import { orgAdmits, orgClauses, type Principal } from "./principal.ts";
+import { orgAdmits, orgClauses } from "./principal.ts";
 
 interface Observation {
   source: string;
@@ -21,29 +20,45 @@ interface Observation {
   department_id: string | null;
   department_id_path: string | null;
   department_name: string | null;
+  label_column: string | null;
   last_seen: string;
+}
+
+/** Source- and column-level read predicate used to project an org directory for a viewer. */
+export interface DirectoryReadableAccess {
+  canReadSource(sourceId: string): boolean;
+  canReadColumn(sourceId: string, column: string): boolean;
+}
+
+function normalizeDirectoryAccess(
+  access?: DirectoryReadableAccess | ReadonlySet<string>,
+): DirectoryReadableAccess | undefined {
+  if (!access) return undefined;
+  if ("canReadSource" in access) return access;
+  return {
+    canReadSource: (sourceId) => access.has(sourceId),
+    canReadColumn: (sourceId) => access.has(sourceId),
+  };
 }
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
-function publicLabel(
+function nonPiiOrgColumn(
   source: Catalog["sources"][string],
   policy: GovernancePolicy,
+  name: string | undefined,
 ): string | undefined {
-  const label = source.org_scope?.dept_label_column;
-  if (!label) return undefined;
-  const column = source.columns[label];
-  const governed = policy.sources[source.id]?.columns[label];
-  return column?.scalar === "string" && governed && !governed.pii && !governed.sensitivity.length
-    ? label
-    : undefined;
+  if (!name) return undefined;
+  const column = source.columns[name];
+  const governed = policy.sources[source.id]?.columns[name];
+  return column?.scalar === "string" && governed && !governed.pii ? name : undefined;
 }
 
 /**
  * Organizations and departments of a publication — either from its authoritative `org_directory`
- * table or observed in its org-scoped sources — served as per-principal directories that never
- * reveal an organization, ancestor, archived node or sensitive unit outside the caller's grant.
+ * table or observed in its org-scoped sources — served as per-scope directories cropped strictly
+ * by `orgScope` and `access` with zero role special-casing.
  */
 export class KernelOrgDirectory {
   /** Latest first (fallback observation mode). */
@@ -52,13 +67,13 @@ export class KernelOrgDirectory {
   private readonly units: readonly AuthoritativeUnit[] | null;
   /** Representative unit (preferring active over archived) for each `represents_org`. */
   private readonly representedByOrg: ReadonlyMap<string, AuthoritativeUnit>;
-  /** Sensitivity domains known to the effective governing policy. */
-  private readonly knownSensitivities: ReadonlySet<string>;
+  /** Catalog source ids known to the publication. */
+  private readonly knownSources: ReadonlySet<string>;
 
   private constructor(
     observations: readonly Observation[],
     units: readonly AuthoritativeUnit[] | null = null,
-    knownSensitivities: ReadonlySet<string> = new Set(),
+    knownSources: ReadonlySet<string> = new Set(),
   ) {
     this.observations = [...observations].sort(
       (a, b) =>
@@ -76,7 +91,7 @@ export class KernelOrgDirectory {
       }
     }
     this.representedByOrg = representedByOrg;
-    this.knownSensitivities = knownSensitivities;
+    this.knownSources = knownSources;
   }
 
   static readonly empty = new KernelOrgDirectory([]);
@@ -87,12 +102,12 @@ export class KernelOrgDirectory {
     catalog: Catalog,
     policy: GovernancePolicy,
   ): Promise<KernelOrgDirectory> {
-    const knownSensitivities = new Set(policySensitivities(policy));
+    const knownSources = new Set(Object.keys(catalog.sources));
     if (catalog.org_directory) {
       return KernelOrgDirectory.loadAuthoritative(
         instance,
         catalog.org_directory.table_ref,
-        knownSensitivities,
+        knownSources,
       );
     }
     const scoped = Object.values(catalog.sources).filter((s) => s.org_scope);
@@ -105,13 +120,16 @@ export class KernelOrgDirectory {
         const rows = sourceRowsSql(source);
         const col = (name: string | undefined) =>
           name ? `CAST(s.${quoteIdent(name)} AS VARCHAR)` : "NULL";
-        const label = publicLabel(source, policy);
+        const orgCol = nonPiiOrgColumn(source, policy, scope.org_column);
+        const deptIdCol = nonPiiOrgColumn(source, policy, scope.dept_id_column);
+        const deptPathCol = nonPiiOrgColumn(source, policy, scope.dept_path_column);
+        const label = nonPiiOrgColumn(source, policy, scope.dept_label_column);
         const named = label && `s.${quoteIdent(label)}`;
         const time = `s.${quoteIdent(source.time_column)}`;
         const reader = await conn.runAndReadAll(
-          `SELECT ${col(scope.org_column)} AS organization,
-                  ${col(scope.dept_id_column)} AS department_id,
-                  ${col(scope.dept_path_column)} AS department_id_path,
+          `SELECT ${col(orgCol)} AS organization,
+                  ${col(deptIdCol)} AS department_id,
+                  ${col(deptPathCol)} AS department_id_path,
                   ${named ? `CAST(arg_max(${named}, ${time}) FILTER (WHERE ${named} IS NOT NULL) AS VARCHAR)` : "NULL"} AS department_name,
                   CAST(max(${periodEndSql(source.time_grain, time)}) AS VARCHAR) AS last_seen
            FROM ${rows.sql} GROUP BY ALL`,
@@ -124,6 +142,7 @@ export class KernelOrgDirectory {
             department_id: text(row.department_id),
             department_id_path: text(row.department_id_path),
             department_name: text(row.department_name),
+            label_column: label ?? null,
             last_seen: text(row.last_seen) ?? "",
           };
           if (!observation.department_id_path) observation.department_id = null;
@@ -135,7 +154,7 @@ export class KernelOrgDirectory {
             observations.push(observation);
         }
       }
-      return new KernelOrgDirectory(observations, null);
+      return new KernelOrgDirectory(observations, null, knownSources);
     } finally {
       conn.closeSync();
     }
@@ -144,50 +163,45 @@ export class KernelOrgDirectory {
   private static async loadAuthoritative(
     instance: DuckDBInstance,
     tableRef: string,
-    knownSensitivities: ReadonlySet<string>,
+    knownSources: ReadonlySet<string>,
   ): Promise<KernelOrgDirectory> {
     const conn = await instance.connect();
     try {
       const { units, issues } = await readAndValidateOrgDirectory(conn, tableRef, {
-        knownSensitivities,
+        knownSources,
       });
       if (issues.length) {
         throw new Error(issues.map((i) => i.message).join("；"));
       }
-      return new KernelOrgDirectory([], units, knownSensitivities);
+      return new KernelOrgDirectory([], units, knownSources);
     } finally {
       conn.closeSync();
     }
   }
 
-  private admitsSensitivity(
-    principal: Principal,
-    sensitivity: string | null,
-    sensitivities?: ReadonlySet<string>,
-  ): boolean {
-    if (!sensitivity) return true;
-    if (!this.knownSensitivities.has(sensitivity)) return false;
-    if (sensitivities !== undefined) return sensitivities.has(sensitivity);
-    if (principal.role === "admin") return true;
-    return principal.sensitiveScopes.includes(sensitivity);
+  private admitsSource(requiredSource: string | null, access?: DirectoryReadableAccess): boolean {
+    if (!requiredSource) return true;
+    if (!this.knownSources.has(requiredSource)) return false;
+    if (access === undefined) return true;
+    return access.canReadSource(requiredSource);
   }
 
   /**
-   * The directory inside the principal's org grant, optionally limited to `sources` the caller may
-   * read (fallback mode) and `sensitivities` the caller holds (authoritative mode).
+   * The directory inside `orgScope`, optionally limited to `access`. When `access` is omitted,
+   * every known source and non-PII label is admitted (for admin grant management).
    */
   visibleDirectory(
-    principal: Principal,
-    sources?: ReadonlySet<string>,
-    sensitivities?: ReadonlySet<string>,
+    orgScope: OrgScope,
+    access?: DirectoryReadableAccess | ReadonlySet<string>,
   ): KernelOrgDirectoryView {
+    const resolved = normalizeDirectoryAccess(access);
     if (this.units !== null) {
-      return this.visibleAuthoritativeDirectory(principal, sensitivities);
+      return this.visibleAuthoritativeDirectory(orgScope, resolved);
     }
-    const clauses = orgClauses(principal.orgScope);
+    const clauses = orgClauses(orgScope);
     const seen = this.observations.filter(
       (o) =>
-        (!sources || sources.has(o.source)) &&
+        (!resolved || resolved.canReadSource(o.source)) &&
         orgAdmits(clauses, o.organization, o.department_id_path),
     );
     const organizations = new Set(
@@ -200,16 +214,21 @@ export class KernelOrgDirectory {
     const departments = new Map<string, KernelOrgDepartment>();
     for (const o of seen) {
       if (!o.department_id || !o.department_id_path) continue;
+      const readableName =
+        o.department_name &&
+        (!resolved || (o.label_column !== null && resolved.canReadColumn(o.source, o.label_column)))
+          ? o.department_name
+          : null;
       const known = departments.get(o.department_id);
       if (known) {
-        if (known.department_name === known.department_id && o.department_name)
-          known.department_name = o.department_name;
+        if (known.department_name === known.department_id && readableName)
+          known.department_name = readableName;
         continue;
       }
       if (!o.department_id_path.endsWith(`/${o.department_id}/`)) continue;
       departments.set(o.department_id, {
         department_id: o.department_id,
-        department_name: o.department_name ?? o.department_id,
+        department_name: readableName ?? o.department_id,
         department_id_path: o.department_id_path,
         organization: o.organization,
         parent_id: null,
@@ -234,14 +253,14 @@ export class KernelOrgDirectory {
   }
 
   private visibleAuthoritativeDirectory(
-    principal: Principal,
-    sensitivities?: ReadonlySet<string>,
+    orgScope: OrgScope,
+    access?: DirectoryReadableAccess,
   ): KernelOrgDirectoryView {
-    const clauses = orgClauses(principal.orgScope);
+    const clauses = orgClauses(orgScope);
     const visibleActive = this.units!.filter(
       (u) =>
         u.status === "active" &&
-        this.admitsSensitivity(principal, u.sensitivity, sensitivities) &&
+        this.admitsSource(u.required_source, access) &&
         orgAdmits(clauses, u.represents_org ?? u.organization, u.path),
     );
 
@@ -347,31 +366,31 @@ export class KernelOrgDirectory {
   }
 
   /**
-   * Resolves display labels for requested department ids authorized for `principal`, including
-   * archived units in authoritative mode so historical views and cards retain readable names
-   * without leaking unauthorized or sensitive units.
+   * Resolves display labels for requested department ids authorized under `orgScope` and `access`,
+   * including archived units in authoritative mode so historical views and cards retain readable
+   * names without leaking unauthorized units or unauthorized label columns.
    */
   resolveDepartmentLabels(
-    principal: Principal,
+    orgScope: OrgScope,
     ids: Iterable<string>,
-    sources?: ReadonlySet<string>,
-    sensitivities?: ReadonlySet<string>,
+    access?: DirectoryReadableAccess | ReadonlySet<string>,
   ): Record<string, string> {
     const requested = new Set(ids);
     if (!requested.size) return {};
+    const resolved = normalizeDirectoryAccess(access);
     if (this.units === null) {
-      const visible = this.visibleDirectory(principal, sources, sensitivities);
+      const visible = this.visibleDirectory(orgScope, resolved);
       return Object.fromEntries(
         visible.departments
           .filter((d) => requested.has(d.department_id) && d.department_name !== d.department_id)
           .map((d) => [d.department_id, d.department_name]),
       );
     }
-    const clauses = orgClauses(principal.orgScope);
+    const clauses = orgClauses(orgScope);
     const out: Record<string, string> = {};
     for (const u of this.units) {
       if (!requested.has(u.unit_id)) continue;
-      if (!this.admitsSensitivity(principal, u.sensitivity, sensitivities)) continue;
+      if (!this.admitsSource(u.required_source, resolved)) continue;
       if (!orgAdmits(clauses, u.represents_org ?? u.organization, u.path)) continue;
       if (u.name !== u.unit_id) out[u.unit_id] = u.name;
     }

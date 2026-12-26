@@ -5,26 +5,29 @@
 import { anonymousKey, orgColumns } from "./catalog.ts";
 import {
   absorb,
+  absorbAccessed,
   at,
   checkBinding,
   checkExpr,
   checkSumOrAverage,
   checkPredicate,
   cohortLayer,
+  colsOf,
   columnUnit,
   CONDITIONAL_HINT,
   dimension,
+  hasLogicalColumn,
   isClock,
   lookup,
   newUse,
   orgTaint,
+  originsOf,
   productUnit,
   protection,
   rejectCrossEntity,
   relabelViolation,
   resolveDimensionParam,
   scopeOf,
-  taint,
   type Ctx,
   type ExprUse,
   type Fail,
@@ -164,8 +167,10 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
         n !== source.time_column,
     ),
   );
+  const isWithheld = (r: string) =>
+    read.withheld.includes(r) || read.withheldUnauthorized.includes(r);
   const answersOnly = (what: string, refs: Iterable<string>) => {
-    const other = [...refs].filter((r) => !answers.has(r));
+    const other = [...refs].filter((r) => !answers.has(r) && !isWithheld(r));
     if (other.length)
       fail(
         "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
@@ -177,16 +182,16 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     columns: baseColumns,
     clocked: bindingClock,
     withheld_pii: read.withheld,
-    sensitivity: read.sensitivity,
+    withheld_unauthorized: read.withheldUnauthorized,
     unique_keys: [],
   };
   const rows: RowScope = { ...baseRows, columns: read.columns };
   const use = newUse(groupBy);
   for (const [name, def] of Object.entries(node.answer_derive ?? {})) {
-    if (own(rows.columns, name)) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
+    if (hasLogicalColumn(rows, name)) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
     const local = newUse();
     const { scalar: t, unit } = checkExpr(ctx, fail, baseRows, def.expr, local);
-    use.clock ||= local.clock;
+    absorb(use, local);
     answersOnly(`作答换算「${name}」`, local.refs);
     const inferred = inferQuantity(def.expr, (n) => own(baseColumns, n));
     const settled = settleQuantity(inferred, def.quantity);
@@ -200,14 +205,17 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
       ...columnUnit(fail, name, scalar, def.value_unit, unit),
       ...additivity(settled ?? inferred),
       nullable: exprNullable(def.expr, (n) => own(baseColumns, n)),
-      sensitivity: [...local.refs].flatMap((r) => own(baseColumns, r)?.sensitivity ?? []),
+      ...originsOf(colsOf(baseRows, local.refs)),
       role: "dimension",
     };
   }
   for (const name of Object.keys(node.answer_derive ?? {})) answers.add(name);
   if (node.where) {
     checkPredicate(ctx, fail, baseRows, node.where, use);
-    if (!strictSafe(node.where, (c) => slices.has(c), isTime))
+    if (
+      !exprColumns(node.where).some(isWithheld) &&
+      !strictSafe(node.where, (c) => slices.has(c), isTime)
+    )
       fail(
         "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
         "强匿名问卷只允许安全切片维度的等值/枚举筛选（可用「且」组合）与时间范围筛选；禁止「非」「不等于」、非安全字段或跨字段「或」",
@@ -251,9 +259,10 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     type: {
       columns: out,
       clocked,
+      explicit_columns: true,
       org_context: keptOrg.length ? orgContext : null,
       org_columns: keptOrg,
-      sensitivity: taint(rows, use.refs),
+      accessed_sources: absorbAccessed(read.accessed_sources, colsOf(rows, use.refs)),
       unique_keys: uniqueKeys([groups]),
       sources: [source.id],
       ...cohortLayer(flags, planner.rowFlags, k, true),
@@ -374,22 +383,20 @@ function measureColumn(
     ...(ordered && { ordered_values: ordered }),
     nullable: !counted,
     ...scopeOf(refCols),
-    sensitivity: refCols.flatMap((c) => c.sensitivity),
+    ...originsOf(refCols),
     role: "measure",
     ...protection(flag ? [flag] : []),
   };
 }
 
 /** The single drilldown projection: columns of `rel` this viewer may read as entity records. */
-function readableColumns(ctx: Ctx, rel: RelationType): string[] {
-  const granted = new Set(ctx.viewer.capabilities.sensitivities);
+function readableColumns(rel: RelationType): string[] {
   return Object.entries(rel.columns)
     .filter(
       ([name, col]) =>
         !name.startsWith("__") &&
         col.scope_tag !== "unreadable" &&
-        col.identity?.class !== "join_only_pseudonym" &&
-        col.sensitivity.every((t) => granted.has(t)),
+        col.identity?.class !== "join_only_pseudonym",
     )
     .map(([name]) => name);
 }
@@ -487,9 +494,10 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   const common: RelationBase = {
     columns,
     clocked: input.clocked || use.clock,
+    explicit_columns: true,
     org_context: keptOrg.length ? input.org_context : null,
     org_columns: keptOrg,
-    sensitivity: taint(input, use.refs),
+    accessed_sources: absorbAccessed(input.accessed_sources, colsOf(input, use.refs)),
     unique_keys: uniqueKeys([groups]),
     sources: input.sources,
   };
@@ -503,7 +511,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     output_to_group: Object.fromEntries(groups.map((g) => [g, g])),
     pre_clocked: input.clocked,
     ...counted,
-    readable_columns: readableColumns(ctx, input),
+    readable_columns: readableColumns(input),
   };
   const k = cohort ? cohort.k_anonymity : (guard?.k ?? 0);
   const type: RelationType =

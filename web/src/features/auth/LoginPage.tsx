@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
-import { queryKeys } from "#/queries";
+import { queryKeys, queryRoots } from "#/queries";
 import { Button, Field, FieldError, FieldLabel, Input, PasswordInput } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
 import { resolveAuthErrorMessage } from "./auth_format";
@@ -96,8 +96,10 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
         return;
       }
 
-      // 清除已缓存的未登录会话，避免 _app beforeLoad 的 ensureQueryData 读到过期缓存而回跳登录页。
-      queryClient.removeQueries({ queryKey: queryKeys.session });
+      // 清除此前账号或未登录态的缓存，避免 _app beforeLoad 读到过期会话或残留数据。
+      queryClient.removeQueries({ queryKey: queryRoots.subjectData });
+      queryClient.removeQueries({ queryKey: queryRoots.admin });
+      queryClient.removeQueries({ queryKey: queryRoots.session });
       await queryClient.invalidateQueries({ queryKey: queryKeys.session });
 
       const target = sanitizeRedirect(redirect ?? params.get("redirect"));

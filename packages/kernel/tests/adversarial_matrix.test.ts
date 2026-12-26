@@ -530,7 +530,12 @@ describe("3 · materialized masking blinds every downstream operator", () => {
             op: "window",
             input: "e",
             partition_by,
-            order_by: [{ column: order, direction: "asc" }],
+            order_by: [
+              { column: order, direction: "asc" },
+              ...["department_id", "org_name"]
+                .filter((col) => col !== order && !partition_by.includes(col))
+                .map((column) => ({ column, direction: "asc" as const })),
+            ],
             functions,
           } as GraphNode,
         ],

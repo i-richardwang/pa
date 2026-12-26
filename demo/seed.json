@@ -1,4 +1,213 @@
 {
+  "access_packs": [
+    {
+      "id": "core_hr",
+      "name": "基础人事与敬业度",
+      "description": "在职人数、人员流动、组织健康与 Q12 匿名敬业度分析（不含实名明细与编制计划）",
+      "sources": {
+        "employee_snapshot": {
+          "columns": [
+            "age",
+            "age_band",
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "fte",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "tenure_band",
+            "tenure_years",
+            "work_location"
+          ]
+        },
+        "hire_events": {
+          "columns": [
+            "age",
+            "age_band",
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "record_date",
+            "work_location"
+          ]
+        },
+        "leave_events": {
+          "columns": [
+            "age",
+            "age_band",
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "leave_type",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "record_date",
+            "tenure_band",
+            "tenure_years",
+            "work_location"
+          ]
+        },
+        "q12_survey": {
+          "columns": [
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "job_family_name",
+            "job_level_band",
+            "organization_name",
+            "q01_score",
+            "q02_score",
+            "q03_score",
+            "q04_score",
+            "q05_score",
+            "q06_score",
+            "q07_score",
+            "q08_score",
+            "q09_score",
+            "q10_score",
+            "q11_score",
+            "q12_score",
+            "record_key",
+            "tenure_band",
+            "wave_month"
+          ]
+        },
+        "q12_participation": {
+          "columns": [
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "job_family_name",
+            "job_level_band",
+            "organization_name",
+            "record_key",
+            "responded_flag",
+            "tenure_band",
+            "wave_month"
+          ]
+        }
+      }
+    },
+    {
+      "id": "headcount_plan",
+      "name": "编制计划",
+      "description": "部门年度与月度编制计划及达成分析",
+      "sources": {
+        "headcount_plan": {
+          "columns": [
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "planned_headcount"
+          ]
+        }
+      }
+    },
+    {
+      "id": "employee_drilldown",
+      "name": "员工实名明细",
+      "description": "员工快照、入职与离职事件的受控实名明细下钻（含员工姓名）",
+      "sources": {
+        "employee_snapshot": {
+          "columns": [
+            "age",
+            "age_band",
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "fte",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "tenure_band",
+            "tenure_years",
+            "work_location"
+          ],
+          "drilldown": true,
+          "drilldown_pii_columns": ["employee_name"]
+        },
+        "hire_events": {
+          "columns": [
+            "age",
+            "age_band",
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "record_date",
+            "work_location"
+          ],
+          "drilldown": true,
+          "drilldown_pii_columns": ["employee_name"]
+        },
+        "leave_events": {
+          "columns": [
+            "age",
+            "age_band",
+            "department_id",
+            "department_id_path",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "leave_type",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "record_date",
+            "tenure_band",
+            "tenure_years",
+            "work_location"
+          ],
+          "drilldown": true,
+          "drilldown_pii_columns": ["employee_name"]
+        }
+      }
+    }
+  ],
   "dashboard": {
     "title": "演示经营看板 · 人员分析",
     "description": "每月人员规模、流动与敬业度，随最新数据更新。",
@@ -92,7 +301,13 @@
         "员额",
         "Plan attainment"
       ],
-      "context": "编制计划属于敏感域，需单独授权后才能在指标字典中看到相关指标。"
+      "context": "关联编制计划数据源与相关指标，需获授对应数据权限包后可见。",
+      "members": [
+        "planned_headcount",
+        "headcount_plan_gap",
+        "year_end_plan_fulfillment",
+        "headcount_plan"
+      ]
     }
   ]
 }

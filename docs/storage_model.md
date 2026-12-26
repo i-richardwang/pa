@@ -6,20 +6,20 @@
 
 | 存储 | 职责 |
 | --- | --- |
-| `user_authorization`、`business_term` | 账号角色、组织、敏感域、实名下钻授权与业务术语。部门授权只记部门编号 |
+| `user_authorization`、`access_pack`、`user_access_pack`、`business_term` | 账号角色（`user`/`admin`）与组织范围（部门授权只记部门编号）、数据权限包（按表记录非 PII 分析列白名单、受控实名下钻开关与可展示 PII 列）、成员与数据权限包的绑定关系，以及业务术语 |
 | `kernel_unit` | 指标定义与版本，血缘只记父版本。个人指标归档写入 `archived_at`，保留历史引用 |
 | `kernel_certification` | 官方版本的认证依据：逻辑摘要、发布人、数据发布与发布人当时可见的组织范围。`evidence_json` 逐项保存 `attested` 与 `snapshot`，每项写明时点、全部参数、行、列与组织范围，前者另记基本单位的 `expect` 与[核对精度](metric_architecture.md) `decimals`，后者记算出的 `value`。仅管理员可读，且其组织范围须覆盖发布人当时的范围。随语义包发布的指标由包验证，没有记录；没有留下记录的控制台版本如实标明 |
-| `kernel_run` | 不可变的运行值：视图、查看者快照、聚合结果与治理证据，四者必填。`values_json` 只保存算出的列、行、执行信息与 `run_facts`，标题、信任状态、口径与差异在读取时按当前账号重新给出。查看者快照中的敏感域只记这次运行实际读取的部分。治理记录中的 `source_view_id` 既用于从仍可访问的原视图恢复名称和说明，也用于在另存为新视图时区分原视图继承范围与本次新增范围，不授予任何访问权。`format_version` 记载载荷格式。同一用户的同一内容键只存一行，重复运行直接复用。内容键涵盖视图的 `org_scope`、未登记的配方全文与载荷格式。未登记的配方存于 `recipe_json`，不进 `kernel_unit`，保存视图时才登记为个人指标 |
+| `kernel_run` | 不可变的运行值：视图、查看者快照、聚合结果与治理证据，四者必填。`values_json` 只保存算出的列、行、执行信息、`run_facts` 与结构上的可下钻维度（不含权限相关的 `can_drilldown`），标题、信任状态、口径、差异与实名下钻能力在读取时按当前账号重新给出。查看者快照 `viewer_json` 只记这次运行实际读取的数据源与列白名单（`accessed_sources`）及组织子句，不含下钻授权。治理记录中的 `source_view_id` 既用于从仍可访问的原视图恢复名称和说明，也用于在另存为新视图时区分原视图继承范围与本次新增范围，不授予任何访问权。`format_version = 6` 记载载荷格式。同一用户的同一内容键只存一行，重复运行直接复用。内容键涵盖视图的 `org_scope`、未登记的配方全文与载荷格式。未登记的配方存于 `recipe_json`，不进 `kernel_unit`，保存视图时才登记为个人指标 |
 | `kernel_run_comparison` | 两次运行之间的不可变对比记录，其 ID 与运行 ID 同属卡片句柄 |
 | `kernel_attribution`、`kernel_attribution_run` | 一张卡片的不可变归因结果，ID 以 `attr_` 开头，以及它读取的全部运行。`dimension` 指明运行属于哪个维度，为空表示整个归因共用 |
 | `kernel_artifact` | 已存视图、所有者、可见性、必填的视图定义与三项版本策略。逻辑锁为 `{ mode, metrics, params, logic_digest }` |
 | `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局。`authored_publication_version` 记对话存为看板时写入的文本所依据的数据版本。它只由服务端写入，请求不得携带，文字改动后清空 |
-| `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的运行状态、租约与失败原因。`grant_json` 记产生会话的完整授权，角色也在其中，轮次不另记。`messages_json` 按实际收发的次序保存提问、工具调用、工具结果与结论，其中的一次性下载链接只留占位说明，为空时以 `content` 作为一条普通消息。`context_tokens` 是该轮结束时的上下文大小。`publication_version` 是回答开始时的数据版本，据此判断是否要告知模型数据已更新，没有卡片的正文存为看板时也以它为准。`trace_json` 记旁白与工具步骤，不记模型的思考 |
+| `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的运行状态、租约与失败原因。`grant_json` 记产生会话的完整分析授权（角色、组织子句与数据表/列白名单），不含实名下钻授权，轮次不另记。`messages_json` 按实际收发的次序保存提问、工具调用、工具结果与结论，其中的一次性下载链接只留占位说明，为空时以 `content` 作为一条普通消息。`context_tokens` 是该轮结束时的上下文大小。`publication_version` 是回答开始时的数据版本，据此判断是否要告知模型数据已更新，没有卡片的正文存为看板时也以它为准。`trace_json` 记旁白与工具步骤，不记模型的思考 |
 | `kernel_agent_turn_run` | 轮次依赖的运行、对比记录与归因，是核对会话权限的依据。`presented` 表示回答向用户展示了这张卡片 |
 | `kernel_agent_proposal` | 智能体提出的写操作：参数、所提内容的摘要 `digest`、状态与执行结果的标识。将写入的内容不保存，打开与确认时按当前账号重新解析，`title` 只供已办结或无法解析的提案显示 |
-| `kernel_audit_log` | 语义操作、合规查阅、账号与密钥变更及审计导出的审计，被拒绝的请求同样入账。一次用户或模型操作只记一行，并标注来源通道与所改动的对象。`request_json` 记下这次问了什么，`source` 标出宿主代为发起的查阅，`proposal_id` 关联所执行的提案 |
+| `kernel_audit_log` | 语义操作、合规查阅、账号、数据权限包与密钥变更及审计导出的审计，被拒绝的请求同样入账。一次用户或模型操作只记一行，并标注来源通道、访问数据源列表与所改动的对象。访问数据源存于独立的 `accessed_sources_json`（`NULL` 表示 `0025` 迁移前未采集的历史记录，原 `sensitivity_tags_json` 列原样保留）。`request_json` 记下这次问了什么，`source` 标出宿主代为发起的查阅，`proposal_id` 关联所执行的提案 |
 
-视图引用和布局按所有者校验。看板按修订号检查并发写入。不可用瓦片只向客户端提供占位及布局，服务端根据同一看板的瓦片 ID 保留引用。另存定稿副本和涉及共享引用的升级采用写时复制。
+视图引用和布局按所有者校验。看板、`user_authorization`、`access_pack` 与 `business_term` 均按 `revision` 检查乐观并发写入（删除数据权限包时在同一事务中级联递增受影响成员的 `user_authorization.revision`，并在 `access_pack_revision_floor` 登记该标识的下一次最低起始修订号，避免同 ID 重建复用旧版本）。不可用瓦片只向客户端提供占位及布局，服务端根据同一看板的瓦片 ID 保留引用。另存定稿副本和涉及共享引用的升级采用写时复制。
 
 运行按有效期回收，被对话轮次引用的运行及其对比记录保留到会话删除为止。归因在所解释的运行过期后回收，被对话轮次引用的保留到会话删除为止。归因存在期间，它读取的每次运行都不回收。
 
@@ -41,13 +41,15 @@
 
 迁移 `0023` 改以结构化口径保存运行，并更换逻辑摘要的算法。旧运行的口径无法改写，已存视图锁定的摘要也无法重算，因此运行、对比记录、归因、会话、提案、已存视图与看板一并清空，部署前须备份。账号、API 密钥、指标、业务术语与审计保留。个人指标血缘中的文字差异同时删除，迁移之前在控制台发布的官方版本没有认证记录。
 
+迁移 `0025` 将账号角色收敛为 `user`/`admin`，以 `access_pack` 与 `user_access_pack` 承载按表/列及实名下钻的数据权限包，为 `user_authorization`、`access_pack` 与 `business_term` 引入 `revision` 乐观并发列，为 `kernel_audit_log` 新增独立的 `accessed_sources_json`（历史行置 `NULL`，保留原 `sensitivity_tags_json`），清空按旧快照保存的瞬态运行、对比记录、归因、会话与提案，并将遗留的 `project` 空间指标归并至 `personal`。账号、API 密钥、指标、已存视图、看板、业务术语与审计保留。升级后存量账号默认无数据权限包，须由管理员分配对应配置包后方可访问业务数据。
+
 API Key 的请求上限在创建时写入各自的 `apikey` 行，之后修改服务配置不影响已签发的 Key。计数在该 Key 连续空闲满一个窗口后才清零。认证迁移 `0002` 把沿用插件默认值（24 小时 10 次）的 Key 改为 60 秒窗口、120 次，并清空计数，单独设定过上限的 Key 保持不变。
 
 实名投影按页即时生成，禁止写入运行快照、对话卡片、审计明细或缓存。CSV 交付使用 UTF-8、CRLF、字段引号转义和公式前缀防护。一次性下载票据只以摘要存于内存。`create_export` 的返回写入 `messages_json` 时，下载链接换成一句未保存的说明，轮次进行中的保存与折叠也不例外，本轮模型读到的仍是原链接。该轮次同时在 `kernel_agent_turn_run` 登记所导出的运行，权限收窄后会话随之锁定。模型若在回答正文里自行写出链接，正文照原样保存，链接到期或使用后即失效。导出审计记录不包含实名投影内容。
 
 ## 发布清单
 
-在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。文件条目包含 `rows`、`available_through` 和 `sha256`，目录引用的每个事实表与可选权威组织目录（`org_directory`，如 `org_units.parquet`）都须有有效摘要，缺失或不符时拒绝加载。一次读取绑定解析得到的不可变目录。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录。
+在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。文件条目包含 `rows`、`available_through` 和 `sha256`，目录引用的每个事实表与可选权威组织目录（`org_directory`，如 `org_units.parquet`，可选列 `required_source` 声明访问该组织节点所需的数据源）都须有有效摘要，缺失或不符时拒绝加载。一次读取绑定解析得到的不可变目录。`validate-package` 同步校验 `unique_keys` 物理唯一性、`ordered_values` 封闭取值域以及可选 `seed.json`（整包校验预设数据权限包、业务术语成员与看板/汇报引用）。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录；语义包快照中含 `sensitivity` 声明或 `org_units.parquet` 存在非空 `sensitivity` 值的历史发布一律按 fail-closed 拒绝加载。
 
 ## 协调备份与恢复
 

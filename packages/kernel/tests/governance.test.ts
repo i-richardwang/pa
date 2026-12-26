@@ -330,7 +330,7 @@ describe("axiom 1: identity and pseudonym soundness", () => {
           input: "a",
           partition_by: ["manager_id"],
           order_by: [{ column: "management_level", direction: "asc" }],
-          functions: { rank_in_team: { fn: "row_number" } },
+          functions: { rank_in_team: { fn: "rank" } },
         },
         {
           id: "j",
@@ -878,14 +878,15 @@ describe("axiom 5: multi-temporal org attribution", () => {
   });
 });
 
-describe("axiom 6: sensitivity, k-anonymity and additivity", () => {
-  test("restricted performance taints every downstream node monotonically", () => {
+describe("axiom 6: column access, k-anonymity and additivity", () => {
+  test("unauthorized columns are rejected at lookup across aggregations and filters", () => {
     const grouped = unit(
       "perf",
       [scan("a", "staff_snapshot"), agg("b", "a", ["perf_rating"], count)],
       "b",
     );
-    expectCode(check(grouped), "SENSITIVITY_UNAUTHORIZED", "b");
+    expectCode(check(grouped, VIEWERS.noPerf), "ACCESS_UNAUTHORIZED", "b");
+    expectOk(check(grouped, VIEWERS.all));
     expectOk(check(grouped, VIEWERS.admin));
     const filteredOnly = unit(
       "perf_filter",
@@ -897,7 +898,7 @@ describe("axiom 6: sensitivity, k-anonymity and additivity", () => {
       ],
       "s",
     );
-    expectCode(check(filteredOnly), "SENSITIVITY_UNAUTHORIZED", "s");
+    expectCode(check(filteredOnly, VIEWERS.noPerf), "ACCESS_UNAUTHORIZED", "f");
   });
 
   test("k-anonymity is enforced at the survey membrane and propagates as suppression flags", () => {
@@ -1064,7 +1065,7 @@ describe("select operator governance and execution", () => {
     assert.ok(res.result.meta.suppressed_cell_count >= 2);
   });
 
-  test("renaming a pseudonym or dropping a sensitive column never bypasses governance", () => {
+  test("renaming a pseudonym or filtering by an unauthorized column never bypasses governance", () => {
     const renameId = unit(
       "select_leak",
       [
@@ -1084,7 +1085,7 @@ describe("select operator governance and execution", () => {
       ],
       "s",
     );
-    expectCode(check(dropPerf), "SENSITIVITY_UNAUTHORIZED", "s");
+    expectCode(check(dropPerf, VIEWERS.noPerf), "ACCESS_UNAUTHORIZED", "f");
 
     const pii = unit(
       "select_pii",

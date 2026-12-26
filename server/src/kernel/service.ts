@@ -44,8 +44,11 @@ export class KernelService {
     const store = new KernelStore(options.db, now);
     const units = new UnitRepository(options.db, now, this.work);
     const contexts = new RequestContexts(this.publications, units);
-    this.audit = new AuditService(store, now, options.authDb);
-    this.cards = new CardAccess(store, this.publications, contexts);
+    this.audit = new AuditService(store, now, options.authDb, {
+      db: options.db,
+      publications: this.publications,
+    });
+    this.cards = new CardAccess(store, this.publications, contexts, this.audit);
     this.metrics = new MetricService(
       store,
       units,

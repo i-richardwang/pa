@@ -50,6 +50,12 @@ export type AuditRequest =
       column: string;
       sources: string[];
       org_scope?: NonNullable<ViewSpec["org_scope"]>;
+    }
+  | {
+      kind: "access_pack";
+      pack_name: string;
+      revision: number;
+      source_count?: number;
     };
 
 export interface AuditCounts {
@@ -70,13 +76,18 @@ export interface AuditLogEntry {
   source?: "host_grounding";
   /** The agent proposal the action carried out once the user confirmed it. */
   proposal_id?: string;
-  /** The board or view the action changed. */
+  /** The board, view, user or access pack the action targeted. */
   target_id?: string;
+  target_title?: string;
   run_id?: string;
   unit_id?: string;
+  unit_title?: string;
   unit_version?: string;
+  /** Resolved metric titles keyed by `unit_id` for metrics referenced in `request`. */
+  metric_titles?: Record<string, string>;
   publication_version?: string;
-  sensitivity_tags: string[];
+  /** Sources read by the action; `null` for historical entries recorded before source tracking. */
+  accessed_sources: string[] | null;
   suppressed_cell_count: number;
   /** An exclusion was recorded. An absent record cannot prove the opposite. */
   has_censored_samples?: true;
@@ -103,8 +114,12 @@ type FrictionGroup = {
  */
 export interface AuditFriction {
   /** `target` is the metric, view or board that was named, when the entry kept one. */
-  unknown_references: (FrictionGroup & { error_code: string | null; target: string | null })[];
-  empty_queries: (FrictionGroup & { unit_id: string | null })[];
+  unknown_references: (FrictionGroup & {
+    error_code: string | null;
+    target: string | null;
+    target_title?: string;
+  })[];
+  empty_queries: (FrictionGroup & { unit_id: string | null; unit_title?: string })[];
   zero_hit_searches: FrictionGroup[];
 }
 
@@ -116,6 +131,8 @@ export interface KernelAuditOverview {
   friction: AuditFriction;
   recent: AuditLogEntry[];
   recent_total: number;
+  /** Live catalog source titles keyed by source id. */
+  source_titles: Record<string, string>;
 }
 
 /** The newest audit entries of a scope for export; `truncated` when the scope holds more. */
@@ -123,4 +140,6 @@ export interface KernelAuditExport {
   entries: AuditLogEntry[];
   total: number;
   truncated: boolean;
+  /** Live catalog source titles keyed by source id. */
+  source_titles: Record<string, string>;
 }

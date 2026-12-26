@@ -152,7 +152,10 @@ test("a run served again is its own card, down to the names made up for its view
       asStored(await service.cards.getCrystalPayload(admin, card.run_id));
     for (const card of cards) assert.deepEqual(await stored(card), card);
     await publish(VINTAGE_2);
-    for (const card of cards) assert.deepEqual(await stored(card), card);
+    for (const card of cards) {
+      const { drilldown_dimensions: _, ...expected } = card;
+      assert.deepEqual(await stored(card), { ...expected, can_drilldown: false });
+    }
   }));
 
 test("equal runs racing each other are all served the card of the one that was stored", () =>

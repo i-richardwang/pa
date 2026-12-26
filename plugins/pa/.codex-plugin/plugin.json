@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "PA",
     "shortDescription": "可信的人才数据查询与可视化",
-    "longDescription": "按当前账号的组织与敏感域权限查找指标、定义个人指标、组合查询并保存视图。启用看板服务后可编排看板。支持 MCP Apps 的客户端可在结果卡中调整条件、比较基线和导出汇总数据。实名明细仅在 PA 控制台受控查阅。",
+    "longDescription": "按当前账号的组织范围与数据权限包查找指标、定义个人指标、组合查询并保存视图。启用看板服务后可编排看板。支持 MCP Apps 的客户端可在结果卡中调整条件、比较基线和导出汇总数据。实名明细仅在 PA 控制台受控查阅。",
     "developerName": "PA Team",
     "category": "Productivity",
     "capabilities": [

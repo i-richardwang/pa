@@ -1,9 +1,14 @@
 import { LoadingMark } from "@pa/result-view";
-import type { GrantableSensitivity } from "@pa/server/console-protocol";
+import type { AccessPack } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
-import { useMemo, type ReactElement, useCallback } from "react";
-import { governanceQueryOptions, orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
+import { type ReactElement, useCallback, useMemo } from "react";
+import {
+  accessPacksQueryOptions,
+  adminOrgDirectoryQueryOptions,
+  governanceQueryOptions,
+  sessionQueryOptions,
+} from "#/queries";
 import {
   Button,
   EmptyPanel,
@@ -14,6 +19,7 @@ import {
   useDetachedTabs,
   useSetTitlebarTabs,
 } from "#/ui/index";
+import { AccessPacksPanel } from "./AccessPacksPanel";
 import { AuditUsagePanel } from "./AuditUsagePanel";
 import { GovernancePanel } from "./GovernancePanel";
 import { TermsAdminPanel } from "./TermsAdminPanel";
@@ -21,6 +27,7 @@ import { UsersPanel } from "./UsersPanel";
 
 export const ADMIN_TABS = [
   { value: "users", label: "成员与权限" },
+  { value: "packs", label: "数据权限包" },
   { value: "governance", label: "数据与发布" },
   { value: "terms", label: "业务术语" },
   { value: "audit", label: "使用记录" },
@@ -39,14 +46,15 @@ type AdminPageProps = {
   onLeave: () => void;
 };
 
-const NO_SENSITIVITIES: readonly GrantableSensitivity[] = [];
+const NO_PACKS: readonly AccessPack[] = [];
 
 export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactElement {
   const sessionQuery = useQuery(sessionQueryOptions);
   const principal = sessionQuery.data?.principal ?? null;
   const isAdmin = principal?.role === "admin";
 
-  const directoryQuery = useQuery({ ...orgDirectoryQueryOptions, enabled: isAdmin });
+  const directoryQuery = useQuery({ ...adminOrgDirectoryQueryOptions, enabled: isAdmin });
+  const packsQuery = useQuery({ ...accessPacksQueryOptions, enabled: isAdmin });
   const governanceQuery = useQuery({ ...governanceQueryOptions, enabled: isAdmin });
 
   const { tabProps, panelProps } = useDetachedTabs(tab);
@@ -115,6 +123,7 @@ export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactE
         {tab === "users" ? (
           <UsersPanel
             authEnabled={sessionQuery.data?.authEnabled ?? false}
+            catalogSources={governanceQuery.data?.catalog_sources}
             currentPrincipal={principal}
             directory={{
               data: directoryQuery.data,
@@ -122,9 +131,12 @@ export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactE
               error: directoryQuery.error,
               retry: () => void directoryQuery.refetch(),
             }}
-            grantsQuery={governanceQuery}
-            sensitivities={governanceQuery.data?.grantable_sensitivities ?? NO_SENSITIVITIES}
+            packs={packsQuery.data ?? NO_PACKS}
+            packsLoaded={packsQuery.isSuccess}
+            packsQuery={packsQuery}
           />
+        ) : tab === "packs" ? (
+          <AccessPacksPanel />
         ) : tab === "governance" ? (
           <GovernancePanel />
         ) : tab === "terms" ? (

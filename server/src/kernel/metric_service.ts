@@ -1,5 +1,6 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
+  analysisAccessSubsumes,
   type AnalysisUnit,
   analysisControls,
   buildDefinition,
@@ -10,6 +11,8 @@ import {
   KernelError,
   logicDigest,
   type OutputColumn,
+  suppressionSubsumes,
+  typeCheckAnalysis,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
 import type { WriteChange } from "../protocol/agent.ts";
@@ -326,8 +329,20 @@ export class MetricService {
         const official = admitMetric(ctx, sealed.unit);
         if (!preview) this.units.requireFree(official.unit, ctx.units);
         const { orgScope: org_scope } = principal;
-        const evidence = await this.gate.run(envelope, (signal) =>
-          gatherEvidence({ ctx, ...official, org_scope, instance: this.instance, signal }, checks),
+        const { evidence, governance: evidence_governance } = await this.gate.run(
+          envelope,
+          (signal) =>
+            gatherEvidence(
+              {
+                ctx,
+                ...official,
+                org_scope,
+                instance: this.instance,
+                signal,
+                onDataRead: (sources) => this.audit.recordAccessedSources(envelope, sources),
+              },
+              checks,
+            ),
         );
         const origin = parentOf(ctx, official.unit);
         const parent = origin && admitMetric(ctx, origin);
@@ -341,6 +356,7 @@ export class MetricService {
             publication_version: manifest.vintage,
             org_scope,
             evidence,
+            evidence_governance,
           },
           guards: [
             { planned: publicationTarget, now: () => this.contexts.livePublicationTarget() },
@@ -411,24 +427,114 @@ export class MetricService {
     envelope: ExecutionEnvelope = {},
     options: { preview?: boolean } = {},
   ): Promise<WriteChange> {
-    return (await this.certification(principal, raw, options).plan(envelope)).change;
+    const request = this.certification(principal, raw, options);
+    return this.audit.audited(
+      principal,
+      envelope,
+      { ...request.entry, action: "certification_plan" },
+      async () => ({ value: (await request.plan(envelope)).change }),
+    );
   }
 
-  /** What stands behind an official version, for administrators only. */
+  /** What stands behind an official version, for administrators with live data access covering it. */
   async getCertificationRecord(
     principal: Principal,
     unitId: string,
     version: string,
+    envelope: ExecutionEnvelope = {},
   ): Promise<CertificationSource> {
-    if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以查看认证记录");
-    const { units } = await this.contexts.live(principal);
-    if (units.some((u) => u.id === unitId && u.version === version)) return { source: "package" };
-    if (!this.units.isCertified(unitId, version))
-      throw kernelErrors.notFound("这个官方指标版本不存在");
-    const record = this.units.certificationOf(unitId, version);
-    if (record && !orgScopeWithin(record.org_scope, principal.orgScope))
-      throw kernelErrors.forbidden("认证记录包含授权范围以外的组织，无法查看");
-    return { source: "certified", ...(record && { record }) };
+    return this.audit.audited<CertificationSource>(
+      principal,
+      envelope,
+      { action: "certification_record", unit_id: unitId, unit_version: version },
+      async () => {
+        if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以查看认证记录");
+        const ctx = await this.contexts.live(principal);
+        if (ctx.units.some((u) => u.id === unitId && u.version === version))
+          return { value: { source: "package" } };
+        if (!this.units.isCertified(unitId, version))
+          throw kernelErrors.notFound("这个官方指标版本不存在");
+        const stored = this.units.certificationOf(unitId, version);
+        if (!stored) return { value: { source: "certified" } };
+        const { record, governance } = stored;
+        if (!orgScopeWithin(record.org_scope, principal.orgScope))
+          throw kernelErrors.forbidden("认证记录包含授权范围以外的组织，无法查看");
+        if (!governance || governance.length !== record.evidence.length)
+          throw kernelErrors.forbidden("当前账号的数据权限或治理政策无法查看该认证记录");
+        const readCtx = await this.contexts.forVintage(
+          principal,
+          record.publication_version,
+          ctx.pkg,
+          { fallbackToCurrent: true },
+        );
+        const unit = readCtx.registry.resolve(unitId, version);
+        if (!unit) throw kernelErrors.forbidden("当前账号的数据权限或治理政策无法查看该认证记录");
+        try {
+          if (this.digestIn(readCtx, unit) !== record.logic_digest)
+            throw kernelErrors.forbidden("当前账号的数据权限或治理政策无法查看该认证记录");
+          admitMetric(readCtx, unit);
+        } catch (error) {
+          if (error instanceof KernelError)
+            throw kernelErrors.forbidden(
+              "当前账号的数据权限或治理政策无法查看该认证记录",
+              error.diagnostics,
+            );
+          throw error;
+        }
+        const viewer = readCtx.analysisFor(WHOLE_GRANT);
+        const accessed = new Set<string>(sourcesOf(readCtx, unit));
+        for (let i = 0; i < record.evidence.length; i++) {
+          const item = record.evidence[i]!;
+          const recordedGov = governance[i]!;
+          if (!orgScopeWithin(item.figure.org_scope, principal.orgScope))
+            throw kernelErrors.forbidden("认证记录包含授权范围以外的组织，无法查看");
+          if (
+            !analysisAccessSubsumes(
+              viewer,
+              { org_clauses: viewer.org_clauses, accessed_sources: recordedGov.accessed_sources },
+              readCtx.pkg.catalog,
+            )
+          ) {
+            throw kernelErrors.forbidden("当前账号的数据权限或治理政策无法查看该认证记录");
+          }
+          const check = typeCheckAnalysis({
+            unit,
+            catalog: readCtx.pkg.catalog,
+            policy: readCtx.policy,
+            registry: readCtx.registry,
+            viewer,
+            clock: item.figure.clock,
+            manifest: readCtx.pkg.manifest,
+            params: item.figure.params,
+            require_aggregated: true,
+          });
+          if (!check.ok)
+            throw kernelErrors.forbidden(
+              "当前账号的数据权限或治理政策无法查看该认证记录",
+              check.diagnostics,
+            );
+          if (!suppressionSubsumes(check.checked.suppression, recordedGov.suppression))
+            throw kernelErrors.forbidden("当前账号的数据权限或治理政策无法查看该认证记录");
+          const visibleCols = new Set(check.checked.output_columns.map((c) => c.key));
+          if (
+            !visibleCols.has(item.figure.column) ||
+            Object.keys(item.figure.row_where ?? {}).some((key) => !visibleCols.has(key))
+          ) {
+            throw kernelErrors.forbidden("当前账号的数据权限或治理政策无法查看该认证记录");
+          }
+          for (const sourceId of Object.keys(recordedGov.accessed_sources)) accessed.add(sourceId);
+          for (const sourceId of Object.keys(check.checked.accessed_sources))
+            accessed.add(sourceId);
+        }
+        return {
+          value: { source: "certified", record },
+          audit: {
+            publication_version: record.publication_version,
+            accessed_sources: [...accessed].sort(),
+          },
+        };
+      },
+    );
   }
 
   async archivePersonalMetric(p: Principal, id: string, envelope: ExecutionEnvelope = {}) {

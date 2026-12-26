@@ -9,7 +9,7 @@ import {
   type OrgScope,
   resolveUnitClock,
   type Scalar,
-  typeCheck,
+  typeCheckAnalysis,
   verifyFigures,
 } from "@pa/kernel";
 import type { z } from "zod";
@@ -17,6 +17,7 @@ import type { CertificationEvidence, FigureSpec } from "../protocol/workspace.ts
 import type { AdmittedMetric } from "./discovery.ts";
 import type { certifyInput } from "./inputs.ts";
 import { frozenClock, resolveFixedClock } from "./query.ts";
+import type { EvidenceGovernance } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
 import { WHOLE_GRANT } from "./viewer_adapter.ts";
 
@@ -31,9 +32,10 @@ interface Candidate extends AdmittedMetric {
   org_scope: OrgScope;
   instance: DuckDBInstance;
   signal: AbortSignal;
+  onDataRead?: (sources: readonly string[]) => void;
 }
 
-const frameOf = ({ ctx, unit, instance, signal }: Candidate) => ({
+const frameOf = ({ ctx, unit, instance, signal, onDataRead }: Candidate) => ({
   signal,
   instance,
   unit,
@@ -43,6 +45,7 @@ const frameOf = ({ ctx, unit, instance, signal }: Candidate) => ({
   viewer: ctx.analysisFor(WHOLE_GRANT),
   manifest: ctx.pkg.manifest,
   require_aggregated: true,
+  ...(onDataRead && { onDataRead }),
 });
 
 /**
@@ -54,11 +57,17 @@ const frameOf = ({ ctx, unit, instance, signal }: Candidate) => ({
 export async function gatherEvidence(
   candidate: Candidate,
   submitted: readonly SubmittedCheck[],
-): Promise<CertificationEvidence[]> {
-  const attested = submitted.map((check, i) => attest(candidate, check, `checks.${i}`));
+): Promise<{ evidence: CertificationEvidence[]; governance: EvidenceGovernance[] }> {
+  const checked = submitted.map((check, i) => attest(candidate, check, `checks.${i}`));
+  const attested = checked.map((item) => item.evidence);
+  const governance = checked.map((item) => item.governance);
   await verify(candidate, attested);
   const snapshot = await snapshotOf(candidate, attested[0]?.figure.params);
-  if (snapshot) return [...attested, snapshot];
+  if (snapshot)
+    return {
+      evidence: [...attested, snapshot.evidence],
+      governance: [...governance, snapshot.governance],
+    };
   if (!attested.length)
     throw new KernelError([
       diagnostic(
@@ -68,7 +77,7 @@ export async function gatherEvidence(
         "请在 checks 中提供至少一项已核对的数值",
       ),
     ]);
-  return attested;
+  return { evidence: attested, governance };
 }
 
 /**
@@ -82,16 +91,23 @@ export const settledEvidence = (evidence: CertificationEvidence): CertificationE
     : evidence;
 
 /** A submitted check as it goes on record: at fixed points, with every parameter it ran under. */
-function attest(candidate: Candidate, check: SubmittedCheck, at: string): Attested {
+function attest(
+  candidate: Candidate,
+  check: SubmittedCheck,
+  at: string,
+): { evidence: Attested; governance: EvidenceGovernance } {
   const { row_where, column, expect, decimals } = check;
   try {
     const clock = fixedClock(candidate, resolveFixedClock(check.clock));
-    const bound = typeCheck({ ...frameOf(candidate), clock, params: check.params });
+    const bound = typeCheckAnalysis({ ...frameOf(candidate), clock, params: check.params });
     if (!bound.ok) throw new KernelError(bound.diagnostics);
-    const { params } = bound.checked;
+    const { params, accessed_sources, suppression } = bound.checked;
     const { org_scope } = candidate;
     const figure = { clock, params, ...(row_where && { row_where }), column, org_scope };
-    return { basis: "attested", figure, expect, decimals };
+    return {
+      evidence: { basis: "attested", figure, expect, decimals },
+      governance: { accessed_sources, suppression },
+    };
   } catch (error) {
     if (!(error instanceof KernelError)) throw error;
     throw new KernelError(error.diagnostics.map((d) => ({ ...d, node_id: at })));
@@ -152,7 +168,7 @@ function foundInstead(actual: Scalar | undefined): string {
 async function snapshotOf(
   candidate: Candidate,
   given: Record<string, unknown> | undefined,
-): Promise<Snapshot | undefined> {
+): Promise<{ evidence: Snapshot; governance: EvidenceGovernance } | undefined> {
   const { unit, graph, org_scope } = candidate;
   const params: Record<string, unknown> = {};
   for (const p of unit.params) {
@@ -176,9 +192,15 @@ async function snapshotOf(
   const clock = frozenClock({ kind: "latest" }, meta.clock_points);
   const { value, ...cell } = found;
   return {
-    basis: "snapshot",
-    figure: { clock, params: checked.params, ...cell, org_scope },
-    value,
+    evidence: {
+      basis: "snapshot",
+      figure: { clock, params: checked.params, ...cell, org_scope },
+      value,
+    },
+    governance: {
+      accessed_sources: checked.accessed_sources,
+      suppression: checked.suppression,
+    },
   };
 }
 

@@ -248,7 +248,7 @@ function AttributionExhibit({
  */
 export function ExhibitCard({ card, host }: { card: TurnCard; host: BriefHost }): ReactElement {
   const { data, error, refetch } = useQuery(shownCardQueryOptions(card.run_id));
-  if (!data)
+  if (error || !data)
     return (
       <ExhibitFrame card={card}>
         <div className="px-4 pb-4">

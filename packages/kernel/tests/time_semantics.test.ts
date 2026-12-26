@@ -89,9 +89,10 @@ const manifest = manifestOf("20261215T080000Z", {
   pulse_survey: "2026-03-20",
 });
 const viewer: ViewerContext = {
+  mode: "analysis",
   viewer_id: "analyst",
   org_clauses: [],
-  capabilities: { pii_drilldown: false, sensitivities: [] },
+  sources: "all",
 };
 const env = { instance, catalog, manifest, viewer, registry: new UnitRegistry() };
 const point = (at: string): ClockSpec => ({ kind: "point", at });
