@@ -191,7 +191,18 @@ export function createKernelMcpServer(
 ): McpServer {
   const { kernel } = deps;
   const surface = sharedToolSurface(deps);
-  const server = new McpServer({ name: "pa", version }, { instructions: surface.instructions });
+  const origin = deps.exports?.baseUrl;
+  const server = new McpServer(
+    {
+      name: "pa",
+      version,
+      title: "PA 人员分析",
+      icons: origin
+        ? [{ src: `${origin}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] }]
+        : undefined,
+    },
+    { instructions: surface.instructions },
+  );
   const securitySchemes = authenticated
     ? [{ type: "oauth2", scopes: ["mcp"] }]
     : [{ type: "noauth" }];

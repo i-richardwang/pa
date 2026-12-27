@@ -14,17 +14,20 @@ import { ErrorBoundary, Magpie, PageNotFound, ToastProvider, TooltipProvider } f
 const THEME_SCRIPT =
   'try{var r=document.documentElement;if(localStorage.getItem("pa.nav-open")==="0"&&!localStorage.getItem("ui.sidebar"))localStorage.setItem("ui.sidebar","collapsed");localStorage.removeItem("pa.nav-open");var t=localStorage.getItem("pa-theme");if(t==="light"||t==="dark"){r.dataset.theme=t;r.style.colorScheme=t}else{delete r.dataset.theme;r.style.colorScheme="light dark"}}catch{}';
 
-const FAVICON_URI =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23202020'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='Inter,sans-serif' font-size='14' font-weight='600' fill='%23ffffff'%3EPA%3C/text%3E%3C/svg%3E";
-
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "application-name", content: "PA 人员分析" },
       { title: "PA 人员分析" },
     ],
-    links: [{ rel: "icon", type: "image/svg+xml", href: FAVICON_URI }],
+    links: [
+      { rel: "icon", sizes: "16x16 32x32 48x48", href: "/favicon.ico" },
+      { rel: "icon", type: "image/svg+xml", sizes: "any", href: "/favicon.svg" },
+      { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
+      { rel: "manifest", href: "/manifest.json" },
+    ],
   }),
   notFoundComponent: RootNotFound,
   shellComponent: RootDocument,

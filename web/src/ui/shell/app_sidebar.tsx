@@ -5,6 +5,7 @@ import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { itemIcon, type PaletteSources } from "./palette_item";
 import { NavIcon } from "./nav_icon.tsx";
 import { activeNavPath, navigationSection, visibleNavItems } from "./navigation.ts";
+import { ProductIcon } from "./product_icon.tsx";
 import { ThemeSwitcher } from "./view_chrome.tsx";
 
 export type ShellUser = {
@@ -17,12 +18,7 @@ export type ShellUser = {
 export function ProductMark(): React.ReactElement {
   return (
     <span className="inline-flex items-center gap-2.5 text-heading font-medium">
-      <span
-        aria-hidden="true"
-        className="grid size-7 place-items-center rounded-lg bg-brand font-semibold text-sm text-brand-ink tracking-tight"
-      >
-        PA
-      </span>
+      <ProductIcon className="size-7 shrink-0" />
       人员分析
     </span>
   );

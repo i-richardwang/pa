@@ -399,6 +399,32 @@ async function startMockOpenAiServer() {
   };
 }
 
+async function verifyAppIcons(page) {
+  const manifestUrl = await page.locator('link[rel="manifest"]').getAttribute("href");
+  const response = await page.request.get(manifestUrl);
+  assert.equal(response.status(), 200);
+  const manifest = await response.json();
+  assert.equal(
+    manifest.name,
+    await page.locator('meta[name="application-name"]').getAttribute("content"),
+  );
+  const icons = await page
+    .locator('link[rel="icon"], link[rel="apple-touch-icon"]')
+    .evaluateAll((links) => links.map((link) => ({ src: link.href, sizes: link.sizes.value })));
+  assert.ok(icons.some(({ sizes }) => sizes === "180x180"));
+  assert.ok(icons.some(({ sizes }) => sizes === "any"));
+  assert.ok(manifest.icons.some(({ purpose }) => purpose?.includes("maskable")));
+  for (const { src, sizes } of [...icons, ...manifest.icons]) {
+    const size = await page.evaluate(async (url) => {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return `${img.naturalWidth}x${img.naturalHeight}`;
+    }, new URL(src, response.url()).href);
+    assert.ok(sizes === "any" || sizes.split(" ").includes(size), src);
+  }
+}
+
 async function login(page, path, email) {
   await page.goto(path);
   await page.waitForURL(
@@ -3494,11 +3520,14 @@ async function mcpClient(baseURL, apiKey) {
     return JSON.parse(line ? line.slice(6) : text);
   };
 
-  await mcpCall("initialize", {
+  const { result } = await mcpCall("initialize", {
     protocolVersion: "2025-06-18",
     capabilities: {},
     clientInfo: { name: "acceptance", version: "1.0.0" },
   });
+  assert.deepEqual(result.serverInfo.icons, [
+    { src: `${baseURL}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] },
+  ]);
 
   return mcpCall;
 }
@@ -4528,6 +4557,8 @@ async function main() {
     const viewer = await newPage();
     const scopedUser = await newPage();
 
+    await admin.goto("/login");
+    await verifyAppIcons(admin);
     await login(admin, "/units", adminEmail);
     const responsive = await newPage({
       storageState: await admin.context().storageState(),
