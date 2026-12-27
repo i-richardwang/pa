@@ -446,7 +446,7 @@ export class ViewService {
       clock_pin: artifact.clock_pin,
     };
     if (board.preset === "report" && !isArtifactFullyLocked(pins))
-      throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
+      throw kernelErrors.conflict("定稿后的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
     if (copyOnWrite) {
       const view_spec = sanitizeDraftPresentation(card.payload, latest.view_spec);
       return this.insertDraft(principal, card, { ...latest, view_spec, ...pins }, artifact).id;

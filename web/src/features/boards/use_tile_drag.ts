@@ -2,7 +2,7 @@ import { type BoardTileView, GRID_COLUMNS, type TileLayout } from "@pa/server/co
 import { type PointerEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { edgeSpeed, placeTile, rowAt, type TileInput } from "./board_model";
 
-type Drop = { id: string; layout: TileLayout; tiles: TileInput[] };
+type Drop = { id: string; tiles: TileInput[]; layout: TileLayout };
 type Cell = { x: number; y: number };
 type Pointer = { clientX: number; clientY: number };
 type HandleEvent = PointerEvent<HTMLButtonElement>;
@@ -124,8 +124,8 @@ export function useTileDrag({
     onPointerUp: () => {
       const landed = drop?.tiles.find(({ id }) => id === tile.id)?.layout;
       cancel();
-      if (drop && landed && (landed.x !== tile.layout.x || landed.y !== tile.layout.y))
-        onDrop(drop.tiles);
+      if (disabled || drop?.id !== tile.id) return;
+      if (landed && (landed.x !== tile.layout.x || landed.y !== tile.layout.y)) onDrop(drop.tiles);
     },
     onPointerCancel: cancel,
   });

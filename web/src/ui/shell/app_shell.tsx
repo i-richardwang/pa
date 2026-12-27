@@ -1,3 +1,4 @@
+import { isComposingKey } from "#/ui/primitives/index";
 import { ChevronLeftIcon, SparklesIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -95,7 +96,7 @@ export function AppShell({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (event.defaultPrevented || event.repeat || isComposingKey(event)) return;
       const primaryModifier = hasPrimaryModifier(event);
       const shortcut = availableShortcuts(hasCopilot).find(
         (item) =>

@@ -733,7 +733,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             name: "board",
             title: "编排看板",
             description:
-              "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 保存为视图瓦片（保留局部指标与业务对照，不自动登记个人指标），也可填 view_id 或 markdown，按 width 自动排版。",
+              "创建看板或分析报告、追加内容、定稿或归档。创建时 layout_mode 选 grid（网格，按 width 排版）或 document（报告，按数组顺序）。preset 控制数据策略，dashboard 可动态追踪，report 只容纳固定视图。freeze_report 定稿并保留排版。add_tile 必传非空 tiles 数组，每项填 run_id 保存为视图瓦片（保留局部指标与业务对照，不自动登记个人指标），也可填 view_id 或 markdown。",
             visibility: "model",
             writes: ["mutate", "destructive"],
             effectOf: archiving,

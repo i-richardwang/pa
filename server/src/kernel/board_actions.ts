@@ -2,8 +2,15 @@ import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import type { BoardTileChange } from "../protocol/agent.ts";
 import { pinnedStatus } from "../protocol/artifacts.ts";
-import { type BoardSummary, type BoardView, TILE_ROWS } from "../protocol/boards.ts";
-import { type KernelBoardService, type NewTile, requireRoom } from "./boards.ts";
+import {
+  boardLayout,
+  MAX_BOARD_TILES,
+  BoardLayoutSchema,
+  type BoardSummary,
+  type BoardView,
+  TILE_ROWS,
+} from "../protocol/boards.ts";
+import { type KernelBoardService, type NewTile, markdownText, requireRoom } from "./boards.ts";
 import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
@@ -24,7 +31,7 @@ const tile = z
   .strictObject({
     run_id: id.optional(),
     view_id: id.optional(),
-    markdown: z.string().trim().min(1).max(30000).optional(),
+    markdown: markdownText.optional(),
     presentation: saveViewInput.shape.presentation,
     width: z.enum(["full", "2/3", "1/2", "1/3", "1/4"]).optional(),
   })
@@ -43,8 +50,9 @@ export const boardInput = z
     title: id.trim().min(1).optional(),
     description: z.string().max(2000).optional(),
     preset: z.enum(["dashboard", "report"]).optional(),
+    layout_mode: BoardLayoutSchema.optional(),
     visibility: z.enum(["private", "shared"]).optional(),
-    tiles: z.array(tile).max(100).optional(),
+    tiles: z.array(tile).max(MAX_BOARD_TILES).optional(),
   })
   .refine((input) => input.action !== "add_tile" || !!input.tiles?.length, {
     path: ["tiles"],
@@ -132,19 +140,21 @@ export function boardWrite(
         title: title!,
         ...(description && { description }),
         preset: options.preset ?? "dashboard",
+        layout_mode: options.layout_mode,
         visibility: options.visibility ?? "private",
       };
       requireRoom((board?.tile_count ?? 0) + tiles.length);
       const planned: PlannedTile[] = [];
       for (const t of tiles) planned.push(await planTile(kernel, p, boards, t, target, budgeted));
       const { preset, visibility } = target;
+      const layout_mode = boardLayout(target);
       // A view runs again for each viewer; text does not, so whoever approves it answers for it.
       const unscoped = visibility === "shared" && (creates || tiles.some((t) => t.markdown));
       return planWrite({
         kind: "board.write",
         effect: "mutate",
         base: {
-          ...(board ? { board_id: board.id } : { preset, visibility }),
+          ...(board ? { board_id: board.id } : { preset, layout_mode, visibility }),
           tiles: planned.map((t) => t.tile),
         },
         guards: [
@@ -158,6 +168,7 @@ export function boardWrite(
           ...(board && { board_id: board.id }),
           board_title,
           preset,
+          layout_mode,
           visibility,
           ...(description && { description }),
           tiles: planned.map((t) => t.shown),
@@ -166,7 +177,7 @@ export function boardWrite(
         store: (base, words) => {
           const id = boards.addTiles(
             p,
-            board ?? { ...words, preset, visibility },
+            board ?? { ...words, preset, layout_mode, visibility },
             base.tiles.map((t, i): NewTile => {
               if (t.kind !== "saved") return t;
               const saved = kernel.views.insertDraft(p, planned[i]!.card!, t.view, t.wording);

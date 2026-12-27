@@ -709,6 +709,7 @@ describe("存为看板", () => {
         session_id: "s1",
         title: "人数简报",
         preset: "dashboard",
+        layout_mode: "grid",
         visibility: "private",
         items: [
           { kind: "card", turn_id: 2, run_id: "run_plain" },

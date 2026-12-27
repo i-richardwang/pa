@@ -1,9 +1,10 @@
-import { analyzeResult } from "@pa/kernel/protocol";
+import { agentHandoff, type CrystalBoxPayload, analyzeResult } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
 import { type CardVisit, cardVisit, clockSummary, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   DownloadIcon,
+  SparklesIcon,
   ExternalLinkIcon,
   EyeOffIcon,
   Maximize2Icon,
@@ -13,16 +14,17 @@ import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
+import { useCardQuestion } from "#/shared/agent/copilot_context";
 import { definitionHost, LiveCard } from "#/shared/LiveCard";
 import { mayPass } from "#/shared/LoadFailure";
 import { useCardExportCsv } from "#/shared/use_card_export_csv";
 import { Badge, Button, Magpie, MenuItem, RowMenu, toastManager } from "#/ui/index";
 import { BoardText } from "./BoardText";
 import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
-import { TILE_TOOLS_CLEARANCE, type TileEditing, TileFrame, TileTools } from "./TileFrame";
+import { type TileEditing, TileFrame } from "./TileFrame";
 
 /** A box of fixed size around one view: on the grid it never asks for more rows than it was given. */
-const VIEW_FRAME = "border border-hairline-strong bg-page @3xl/board:contain-size";
+const VIEW_FRAME = "border border-line bg-page";
 
 /**
  * On a narrow screen a view stands as tall as what it shows, up to a limit past which it scrolls.
@@ -31,14 +33,14 @@ const VIEW_FRAME = "border border-hairline-strong bg-page @3xl/board:contain-siz
 const NARROW_VIEW =
   "@max-3xl/board:max-h-(--narrow-height) @max-3xl/board:not-has-[[data-stage]]:h-[var(--ready-height,var(--narrow-height))]";
 
-/** The frame of a text being edited. It reaches further out on the left, around the handle there. */
-const TEXT_FRAME =
-  "before:pointer-events-none before:absolute before:-inset-y-2 before:-right-2 before:-left-2 before:rounded-xl before:border before:border-line before:border-dashed @3xl/board:before:-left-4.5";
+const REPORT_VIEW = "max-h-[min(48rem,80svh)] not-has-[[data-stage]]:h-[var(--ready-height,16rem)]";
 
 type BoardTileProps = {
+  preview?: boolean;
   boardId: string;
+  flow: boolean;
   tile: BoardTileView;
-  /** The publication the charts of a live board read now; none on a report, whose charts are fixed. */
+  /** Current publication for dynamic pages. Finalized pages keep their pinned versions. */
   publication: string | undefined;
   viewport: BoardViewport;
   /** Present while the board is being edited. */
@@ -50,32 +52,35 @@ type BoardTileProps = {
 };
 
 export function BoardTile(props: BoardTileProps): ReactElement {
-  const { tile, editing, onRewrite } = props;
+  const { tile, editing, onRewrite, flow } = props;
   if (tile.kind === "markdown") {
     const rewrite = onRewrite && (() => onRewrite(tile));
     return (
       <TileFrame
-        className={editing ? TEXT_FRAME : undefined}
-        editing={editing}
         tile={tile}
+        flow={flow}
+        embedded={props.preview}
+        editing={editing}
         title="文本"
+        className={
+          editing ? cn("pointer-coarse:pt-10", flow && "@4xl/page:pointer-coarse:pt-0") : undefined
+        }
       >
-        <div className="flow-root">
-          {editing ? (
-            <TileTools
-              className="float-end relative z-10 -mt-1 ml-2 rounded-md bg-page"
-              editing={editing}
-              onRewrite={rewrite}
-              tile={tile}
-              title="文本"
-            />
-          ) : null}
-          <BoardText
-            onRewrite={editing ? undefined : rewrite}
-            publication={props.publication}
-            tile={tile}
+        <BoardText
+          onRewrite={editing ? undefined : rewrite}
+          publication={props.publication}
+          tile={tile}
+        />
+        {editing && rewrite ? (
+          <button
+            type="button"
+            aria-label="编辑文本"
+            title="编辑文本"
+            disabled={editing.saving}
+            className="pa-focus absolute inset-0 cursor-text rounded-lg"
+            onClick={rewrite}
           />
-        </div>
+        ) : null}
       </TileFrame>
     );
   }
@@ -83,19 +88,13 @@ export function BoardTile(props: BoardTileProps): ReactElement {
     const title = "不可用的视图";
     return (
       <TileFrame
-        className={cn(VIEW_FRAME, "border-dashed @max-3xl/board:h-28")}
+        flow={flow}
+        embedded={props.preview}
+        className={cn(VIEW_FRAME, "border-dashed min-h-28")}
         editing={editing}
         tile={tile}
         title={title}
       >
-        {editing ? (
-          <TileTools
-            className="absolute top-2 right-2"
-            editing={editing}
-            tile={tile}
-            title={title}
-          />
-        ) : null}
         <div className="flex h-full flex-col items-center justify-center gap-2 text-balance p-6 text-center text-secondary text-xs">
           <EyeOffIcon aria-hidden="true" className="size-4 text-tertiary" />
           {tile.message}
@@ -106,7 +105,9 @@ export function BoardTile(props: BoardTileProps): ReactElement {
   const tileInput = tileRunInput(props.boardId, tile.id, props.viewport);
   return (
     <TileFrame
-      className={cn(VIEW_FRAME, NARROW_VIEW)}
+      flow={flow}
+      embedded={props.preview}
+      className={cn(VIEW_FRAME, flow ? REPORT_VIEW : ["@3xl/board:contain-size", NARROW_VIEW])}
       editing={editing}
       tile={tile}
       title={tile.artifact.title}
@@ -123,37 +124,56 @@ export function BoardTile(props: BoardTileProps): ReactElement {
 
 function TileHeader({
   title,
+  flow,
   editing,
   mark,
   caption,
   pickerRef,
+  preview,
   children,
 }: {
   title: string;
+  flow: boolean;
   /** The editing tools stand beside the title alone, so that a narrow view keeps its caption. */
   editing: boolean;
   /** What the view waits for. It stays clear of the actions that float over the title. */
   mark: ReactNode;
   caption: string | null;
   pickerRef: (node: HTMLElement | null) => void;
+  preview?: boolean;
   children: ReactNode;
 }): ReactElement {
   return (
-    <header className="flex shrink-0 items-start gap-2 px-4 pt-3 pb-2">
-      <div className="min-w-0 flex-1">
+    <header
+      className={cn("flex shrink-0 items-start gap-2 px-4 pt-3 pb-2", flow && "@container/figure")}
+    >
+      <div
+        className={cn(
+          "min-w-0 flex-1",
+          flow &&
+            "@xl/figure:flex @xl/figure:flex-wrap @xl/figure:items-center @xl/figure:gap-x-3 @xl/figure:pr-32",
+        )}
+      >
         <h3
-          className={cn("font-medium text-heading text-primary", editing && TILE_TOOLS_CLEARANCE)}
+          className={cn(
+            "min-w-0 font-medium text-heading text-primary",
+            editing && "pointer-coarse:pr-24",
+          )}
         >
           <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
         </h3>
-        <div className="flex min-h-5 flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden">
+        <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden">
           {caption ? (
             <p className="wrap-anywhere text-micro text-secondary leading-5 tabular-nums">
               {caption}
             </p>
           ) : null}
           {mark}
-          <div ref={pickerRef} className="group/picker -my-1 min-w-0 max-w-full empty:hidden" />
+          <div
+            inert={preview}
+            ref={pickerRef}
+            className="group/picker -my-1 min-w-0 max-w-full empty:hidden inert:[&_svg]:invisible"
+          />
         </div>
       </div>
       {children}
@@ -161,10 +181,21 @@ function TileHeader({
   );
 }
 
+function AskAboutView({ payload }: { payload: CrystalBoxPayload }) {
+  const ask = useCardQuestion();
+  return ask ? (
+    <MenuItem icon={<SparklesIcon />} onClick={() => ask(agentHandoff(payload))}>
+      向 AI 询问这张视图
+    </MenuItem>
+  ) : null;
+}
+
 function ViewTileContent({
   tile,
   tileInput,
   editing,
+  preview,
+  flow,
   onCompare,
   onOpenInStudio,
 }: BoardTileProps & { tile: ViewTile; tileInput: ReturnType<typeof tileRunInput> }): ReactElement {
@@ -207,19 +238,23 @@ function ViewTileContent({
     <>
       <TileHeader
         caption={caption}
+        flow={flow}
         pickerRef={setPickerSlot}
+        preview={preview}
         editing={editing !== null}
         mark={
           tile.has_drift ? (
             <Badge
               className="h-4 px-1.5 text-2xs md:h-4 md:px-1.5 md:text-2xs"
               render={
-                <button
-                  aria-label={`有更新，查看变化：${title}`}
-                  className="pa-focus relative shrink-0 after:absolute after:-inset-2"
-                  onClick={() => onCompare(tile)}
-                  type="button"
-                />
+                preview ? undefined : (
+                  <button
+                    aria-label={`有更新，查看变化：${title}`}
+                    className="pa-focus relative shrink-0 after:absolute after:-inset-2"
+                    onClick={() => onCompare(tile)}
+                    type="button"
+                  />
+                )
               }
               variant="warning"
             >
@@ -229,14 +264,7 @@ function ViewTileContent({
         }
         title={title}
       >
-        {editing ? (
-          <TileTools
-            className="absolute top-2 right-2"
-            editing={editing}
-            tile={tile}
-            title={title}
-          />
-        ) : (
+        {editing || preview ? null : (
           <div
             className="absolute top-2.5 right-2 flex h-6 shrink-0 items-center rounded-full bg-page pl-1 opacity-0 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:-mt-1.5 pointer-coarse:-mr-2 group-hover/tile:opacity-100 has-data-popup-open:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
             data-slot="tile-actions"
@@ -266,6 +294,7 @@ function ViewTileContent({
               >
                 {controlsOpen ? "收起筛选" : "调整时点与维度"}
               </MenuItem>
+              {payload && readable ? <AskAboutView payload={payload} /> : null}
               {payload && readable ? (
                 <MenuItem
                   disabled={exporting}
@@ -285,11 +314,14 @@ function ViewTileContent({
           </div>
         )}
       </TileHeader>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto px-4 pb-3">
+      <div
+        inert={preview}
+        className="flex min-h-0 min-w-0 flex-auto flex-col overflow-auto px-4 pb-3"
+      >
         {error ? (
           <div className="m-auto flex max-w-72 flex-col items-center gap-2 text-balance text-center text-secondary text-xs">
             <p role="alert">{error}</p>
-            {mayPass(run.error) ? (
+            {!preview && mayPass(run.error) ? (
               <Button
                 loading={run.isFetching}
                 onClick={() => void run.refetch()}

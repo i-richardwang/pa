@@ -15,6 +15,7 @@ import {
 
 function FilterButton({
   label,
+  disabled,
   value,
   onClear,
   children,
@@ -23,6 +24,7 @@ function FilterButton({
   popupLabel,
 }: {
   label: string;
+  disabled: boolean;
   value: string | null;
   onClear: () => void;
   children: ReactElement;
@@ -39,7 +41,7 @@ function FilterButton({
         open={open}
         onOpenChange={onOpenChange}
         trigger={
-          <Magpie.Button ref={trigger} variant="ghost" size="sm">
+          <Magpie.Button disabled={disabled} ref={trigger} variant="ghost" size="sm">
             <span className="flex items-center gap-1.5">
               {label}
               {value ? (
@@ -59,6 +61,7 @@ function FilterButton({
       </Magpie.Popover>
       {value ? (
         <Magpie.IconButton
+          disabled={disabled}
           label={`清除${label}筛选`}
           icon={<XIcon />}
           onClick={() => {
@@ -78,6 +81,7 @@ export function BoardFilters({
   asOf,
   offersLatest,
   summaryOnly,
+  editing,
   onChange,
 }: {
   viewport: BoardViewport;
@@ -86,6 +90,7 @@ export function BoardFilters({
   /** Whether some view may lag the latest data. */
   offersLatest: boolean;
   summaryOnly: boolean;
+  editing: boolean;
   onChange: (next: BoardViewport) => void;
 }): ReactElement | null {
   const directory = useQuery(orgDirectoryQueryOptions);
@@ -97,20 +102,29 @@ export function BoardFilters({
     orgs > 0 ? (onlyOrgName(viewport.org, directory.data?.departments) ?? `${orgs} 个组织`) : null;
   const month = viewport.month && periodText(viewport.month);
   const comparison = viewport.compare === "mom" ? "环比" : "同比";
-  if (summaryOnly) {
+  if (summaryOnly && !editing) {
     const conditions = [
       organization,
       month && `观察月 ${month}`,
       viewport.compare && `${comparison}（已有对照的视图保留原对照）`,
     ].filter(Boolean);
     return conditions.length > 0 ? (
-      <p className="wrap-anywhere text-caption text-ink-soft">{conditions.join(" · ")}</p>
+      <p className="flex min-h-9 items-center wrap-anywhere text-caption text-secondary">
+        {conditions.join(" · ")}
+      </p>
     ) : null;
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: 本组是筛选按钮而非表单控件，用 fieldset 会让读屏器误报为表单
-    <div aria-label="筛选" className="-mx-2 flex flex-wrap items-center gap-1 pt-1.5" role="group">
+    <div
+      aria-label="筛选"
+      aria-disabled={editing}
+      title={editing ? "完成编辑后可调整筛选" : undefined}
+      className="-mx-2 flex flex-wrap items-center gap-1 pt-1.5"
+      role="group"
+    >
       <FilterButton
+        disabled={editing}
         label="组织"
         popupLabel="筛选组织"
         onClear={() => onChange({ ...viewport, org: null })}
@@ -134,6 +148,7 @@ export function BoardFilters({
         </div>
       </FilterButton>
       <FilterButton
+        disabled={editing}
         label="时点"
         popupLabel="观察月份"
         open={monthOpen}
@@ -153,6 +168,7 @@ export function BoardFilters({
         </div>
       </FilterButton>
       <Magpie.Button
+        disabled={editing}
         ref={comparisonTrigger}
         aria-pressed={Boolean(viewport.compare)}
         icon={viewport.compare ? <CheckIcon /> : <DiffIcon />}
@@ -164,6 +180,7 @@ export function BoardFilters({
       </Magpie.Button>
       {offersLatest ? (
         <Magpie.Button
+          disabled={editing}
           aria-pressed={viewport.latest}
           icon={viewport.latest ? <CheckIcon /> : <HistoryIcon />}
           onClick={() => onChange({ ...viewport, latest: !viewport.latest })}
@@ -175,6 +192,7 @@ export function BoardFilters({
       ) : null}
       {viewportSize(viewport) > 1 ? (
         <Button
+          disabled={editing}
           onClick={() => {
             comparisonTrigger.current?.focus({ preventScroll: true });
             onChange(EMPTY_VIEWPORT);

@@ -8,7 +8,6 @@ import {
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
   personalMetricsQueryOptions,
-  usePinRunMutation,
   useRunQueryMutation,
 } from "#/queries";
 import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
@@ -33,6 +32,8 @@ import {
   useDetachedTabs,
 } from "#/ui/index";
 import { artifactBlockReason } from "./board_model";
+
+export type ViewChoice = { artifact_id: string } | ReturnType<typeof boardPin>;
 
 type PickerTab = "views" | "metrics" | "personal" | "saved";
 type RunQueryInput = Parameters<ReturnType<typeof useRunQueryMutation>["mutateAsync"]>[0];
@@ -111,19 +112,17 @@ export function AddArtifactDialog({
   open,
   onOpenChange,
   pending,
+  disabled,
   error,
-  onAdd,
-  onPinned,
+  onPick,
 }: {
   board: BoardView;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pending: boolean;
+  disabled?: boolean;
   error: string | null;
-  /** Adds a view that is already saved. */
-  onAdd: (artifactId: string) => void;
-  /** The board after a new view was saved and shown on it. */
-  onPinned: (board: BoardView) => void;
+  onPick: (choice: ViewChoice) => void;
 }): ReactElement {
   const sharedBoard = board.visibility === "shared";
   const reportBoard = board.preset === "report";
@@ -141,8 +140,6 @@ export function AddArtifactDialog({
   const source = { views, metrics: units, personal, saved: artifacts }[tab];
 
   const query = useRunQueryMutation();
-  const pin = usePinRunMutation();
-  const saving = pending || pin.isPending;
   // A dismissed query must not add a view when it finishes, even if the picker has reopened.
   const run = useRef(0);
   useEffect(
@@ -151,8 +148,8 @@ export function AddArtifactDialog({
     },
     [],
   );
-  const busy = pending || busyId !== null;
-  const problem = tab === "saved" ? error : actionError;
+  const busy = !!disabled || pending || busyId !== null;
+  const problem = tab === "saved" ? error : (actionError ?? error);
   const search = useRef<HTMLInputElement>(null);
 
   const visibleViews = useMemo(
@@ -178,11 +175,8 @@ export function AddArtifactDialog({
       const payload = await query.mutateAsync(launch);
       if (request !== run.current) return;
       const intent = reportBoard ? "snapshot" : "live";
-      const updated = await pin.mutateAsync({
-        ...boardPin(payload, { title, visibility: board.visibility, intent }),
-        board: { kind: "existing", id: board.id, revision: board.revision },
-      });
-      if (request === run.current) onPinned(updated);
+      setAddingId(key);
+      onPick(boardPin(payload, { title, visibility: board.visibility, intent }));
     } catch (reason) {
       if (request === run.current) setActionError(errorText(reason) ?? `添加「${title}」失败`);
     } finally {
@@ -206,7 +200,7 @@ export function AddArtifactDialog({
         key={artifact.id}
         onPick={() => {
           setAddingId(artifact.id);
-          onAdd(artifact.id);
+          onPick({ artifact_id: artifact.id });
         }}
         title={artifact.title}
         trailing={shown.has(artifact.id) ? "已在看板上" : artifactModeBadge(artifact).label}
@@ -218,7 +212,7 @@ export function AddArtifactDialog({
     tab === "views"
       ? visibleViews.map((view) => (
           <PickRow
-            busy={busyId === view.id}
+            busy={busyId === view.id || (pending && addingId === view.id)}
             description={view.description}
             disabled={busy}
             key={view.id}
@@ -234,7 +228,7 @@ export function AddArtifactDialog({
               <h3 className="px-2.5 pt-3 pb-1 text-2xs text-tertiary">{group.domain}</h3>
               {group.items.map((unit) => (
                 <PickRow
-                  busy={busyId === unit.id}
+                  busy={busyId === unit.id || (pending && addingId === unit.id)}
                   description={unit.description}
                   disabled={busy}
                   key={unit.id}
@@ -249,9 +243,10 @@ export function AddArtifactDialog({
     <Dialog
       onOpenChange={(next) => {
         if (!next) {
-          if (saving) return;
+          if (pending) return;
           run.current++;
           setBusyId(null);
+          setAddingId(null);
           setActionError(null);
         }
         onOpenChange(next);
@@ -260,9 +255,20 @@ export function AddArtifactDialog({
     >
       <DialogPopup
         className="sm:max-w-xl"
-        closeProps={{ disabled: saving }}
-        // 触屏上一打开就聚焦会弹出键盘，盖住要挑选的列表。
-        initialFocus={(opened) => (opened === "touch" ? true : search.current)}
+        closeProps={{ disabled: pending }}
+        initialFocus={(opened) => {
+          // A controlled dialog has no trigger to take focus from the document.
+          // Hand off before the next frame so the editor cannot consume the first key.
+          const input = search.current;
+          if (
+            !input ||
+            opened === "touch" ||
+            (!opened && window.matchMedia("(pointer: coarse)").matches)
+          )
+            return true;
+          input.focus({ preventScroll: true });
+          return false;
+        }}
       >
         <DialogHeader>
           <DialogTitle>添加视图</DialogTitle>

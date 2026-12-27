@@ -1,11 +1,37 @@
-import { type BoardView, nextTileLayout, TILE_ROWS } from "@pa/server/console-protocol";
+import {
+  boardLayout,
+  type BoardView,
+  type BoardTileView,
+  nextTileLayout,
+  GRID_COLUMNS,
+  insertRow,
+  TILE_ROWS,
+} from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutDashboardIcon, PlusIcon } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  startTransition,
+  Suspense,
+  type ReactNode,
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useLayoutEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { usePageTitle } from "#/lib/page_title";
-import { boardQueryOptions, useCreateBoardMutation, workspaceQueryOptions } from "#/queries";
+import {
+  boardQueryOptions,
+  useCreateBoardMutation,
+  usePinRunMutation,
+  workspaceQueryOptions,
+} from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { mayPass } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
@@ -24,6 +50,7 @@ import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { EditingActions, ReadingActions } from "./BoardActions";
 import { BoardFilters } from "./BoardFilters";
 import { BoardSettingsDialog } from "./BoardFormDialogs";
+import { BoardOutline } from "./BoardOutline";
 import { BoardGrid } from "./BoardGrid";
 import { BoardsPending } from "./BoardsPending";
 import { BoardMasthead } from "./BoardMasthead";
@@ -37,16 +64,26 @@ import {
   rewriteText,
   settleTiles,
   type TextTile,
+  type TileInput,
   toTileInputs,
   type ViewTile,
   viewportSize,
 } from "./board_model";
 import { DriftCompareSheet } from "./DriftCompareSheet";
 import { FreezeBoardDialog } from "./FreezeBoardDialog";
-import { MarkdownTileDialog } from "./MarkdownTileDialog";
+
+import { TileFrame, type InsertKind } from "./TileFrame";
 import { useBoardEdits } from "./use_board_edits";
 
+const DocumentEditor = lazy(() => import("./DocumentEditor"));
+const BlockEditor = lazy(async () => ({ default: (await import("./BlockEditor")).BlockEditor }));
+function CanvasActions({ actions }: { actions: ReactNode }) {
+  useSetTitlebarActions(actions);
+  return null;
+}
+
 type BoardNavigation = {
+  onDirty?: (dirty: boolean, save?: () => Promise<boolean>) => void;
   viewport: BoardViewport;
   onViewportChange: (viewport: BoardViewport) => void;
   onOpenBoard: (id: string) => void;
@@ -63,7 +100,7 @@ export function BoardPage({
   const failed = errorText(error) !== null && (!data || !mayPass(error));
   const board = failed ? undefined : data;
   const title = board?.title;
-  const heading = useRef<HTMLHeadingElement>(null);
+  const [heading, setHeading] = useState<HTMLHeadingElement | null>(null);
   /** Where the page is, even when there is no board to name: the way back to the list hangs on it. */
   const crumb = title ?? (failed ? "无法打开" : undefined);
 
@@ -79,10 +116,10 @@ export function BoardPage({
               parentHref: "/boards",
               parentLabel: "看板",
               current: crumb,
-              heading: failed ? undefined : heading,
+              heading: failed ? undefined : { current: heading },
               onParentNavigate: onNavigateList,
             },
-      [crumb, onNavigateList, failed],
+      [crumb, onNavigateList, failed, heading],
     ),
   );
 
@@ -97,18 +134,20 @@ export function BoardPage({
     );
   }
   if (!board) return <BoardsPending />;
-  return <BoardCanvas {...navigation} board={board} heading={heading} />;
+  return <BoardCanvas {...navigation} board={board} heading={setHeading} />;
 }
 
 /** What is laid over the board. One at a time. */
 type Overlay =
-  | { kind: "add" | "settings" | "freeze" | "archive" | "upgrade" }
-  | { kind: "text"; tile: TextTile | null }
+  | { kind: "add"; after?: string }
+  | { kind: "settings" | "freeze" | "archive" | "upgrade" }
+  | { kind: "text"; tile?: TextTile; after?: string; heading?: boolean; revision: number }
   | { kind: "compare"; tile: ViewTile };
 
 function BoardCanvas({
   board,
   heading,
+  onDirty,
   viewport,
   onViewportChange,
   onOpenBoard,
@@ -136,21 +175,84 @@ function BoardCanvas({
   );
   const asOf = watermark?.slice(0, 7) ?? null;
 
+  const root = useRef<HTMLDivElement>(null);
+  // Mutation success can precede the render that mounts the saved block.
+  const returnTo = useRef<{ id: string; revision: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (overlay || !returnTo.current || board.revision < returnTo.current.revision) return;
+    const target = document.getElementById(`block-${returnTo.current.id}`);
+    returnTo.current = undefined;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+  }, [overlay, board.revision]);
+  const flow = boardLayout(board) === "document";
+  // Permission to start an edit is independent of owning an already-open draft.
+  const writingDocument = flow && mode === "edit";
+  const [focusTile, setFocusTile] = useState<string>();
   const edits = useBoardEdits(board);
+  const pin = usePinRunMutation();
+  const draftId = useId();
+  const draft = overlay?.kind === "text" ? overlay : null;
+  const after = overlay?.kind === "add" ? overlay.after : draft?.after;
+  const layout = { x: 0, y: 0, w: GRID_COLUMNS, h: TILE_ROWS.compact };
+  const placeholder: TextTile = {
+    kind: "markdown",
+    id: draftId,
+    position: -1,
+    layout,
+    markdown_text: "",
+  };
+  const { ordered, tiles: inputs } = edits;
+  const current = draft?.tile && ordered.find((t) => t.id === draft.tile?.id);
+  const displayed =
+    draft && !current ? insertRow<BoardTileView>(ordered, placeholder, after) : ordered;
+
+  const conflict = draft && (!canEdit || draft.revision !== board.revision) && !edits.pending;
   const { resetError, withdrawUndo } = edits;
-  /** Opens a dialog that saves tiles, without the error an earlier save left behind. */
-  const openTileDialog = useCallback(
+  const resetPin = pin.reset;
+  const startEdit = useCallback(
     (next: Overlay) => {
       resetError();
+      resetPin();
       setOverlay(next);
     },
-    [resetError],
+    [resetError, resetPin],
   );
-  const addView = useCallback(() => {
-    setMode("edit");
-    openTileDialog({ kind: "add" });
-  }, [openTileDialog]);
-  const rewrite = (tile: TextTile) => openTileDialog({ kind: "text", tile });
+  const [insertFirst, setInsertFirst] = useState(false);
+  const addView = useCallback(
+    (after?: string) => {
+      if (flow) {
+        setInsertFirst(true);
+        startTransition(() => setMode("edit"));
+        return;
+      }
+      setMode("edit");
+      startEdit({ kind: "add", after });
+    },
+    [startEdit, flow],
+  );
+  const write = useCallback(
+    (tile?: TextTile, after?: string, heading = false) => {
+      if (flow) {
+        setFocusTile(tile?.id);
+        startTransition(() => setMode("edit"));
+        return;
+      }
+      withdrawUndo();
+      startEdit({ kind: "text", tile, after, heading, revision: board.revision });
+    },
+    [board.revision, startEdit, withdrawUndo, flow],
+  );
+  function insert(tile: BoardTileView, kind: InsertKind) {
+    if (kind === "view") return addView(tile.id);
+    if (kind !== "duplicate") return write(undefined, tile.id, kind === "heading");
+    if (tile.kind === "artifact" && !tile.available) return;
+    const copy: TileInput =
+      tile.kind === "markdown"
+        ? { kind: "markdown", markdown_text: tile.markdown_text, layout }
+        : { kind: "artifact", artifact_id: tile.artifact_id, layout: tile.layout };
+    edits.save(insertRow(inputs, copy, tile.id));
+  }
 
   // The title bar renders in a separate subtree. Hand focus to the replacement key as it mounts.
   const moveFocus = useRef(false);
@@ -162,9 +264,11 @@ function BoardCanvas({
   }, []);
   const read = useCallback(() => {
     moveFocus.current = editing;
+    setInsertFirst(false);
+    setFocusTile(undefined);
     setMode("read");
   }, [editing]);
-  useEscape(mode !== "read", read);
+  useEscape(mode !== "read" && !writingDocument && !draft && !edits.pending, read);
   // The offer to undo belongs to the editing it came from.
   useEffect(() => (editing ? withdrawUndo : undefined), [editing, withdrawUndo]);
 
@@ -176,6 +280,7 @@ function BoardCanvas({
         title: `${board.title.slice(0, 190)} · 副本`,
         description: board.description,
         preset: board.preset,
+        layout_mode: boardLayout(board),
         visibility: "private",
         tiles: toTileInputs(board.tiles).flatMap((tile) => {
           if (tile.kind === "retain") return [];
@@ -198,18 +303,22 @@ function BoardCanvas({
   const blocked = missing === 0 ? null : canEdit ? "先移出不可用的视图" : "含有你看不到的视图";
   const freezable = board.preset === "dashboard";
   const showsViews = board.tiles.some((tile) => tile.kind === "artifact");
-  useSetTitlebarActions(
-    useMemo(
-      () =>
-        editing ? (
-          <EditingActions
-            doneButton={modeButton}
-            saving={edits.pending}
-            onAddText={() => openTileDialog({ kind: "text", tile: null })}
-            onAddView={addView}
-            onDone={read}
-          />
-        ) : (
+  const actions = useMemo(
+    () =>
+      draft && !editing ? null : editing ? (
+        <EditingActions
+          doneButton={modeButton}
+          saving={edits.pending}
+          writing={!!draft}
+          onAddText={() => write()}
+          onAddView={() => addView()}
+          onDone={read}
+        />
+      ) : (
+        <>
+          {flow && board.tiles.length > 0 ? (
+            <BoardOutline key={board.revision} root={root} />
+          ) : null}
           <ReadingActions
             blocked={blocked}
             onCopy={copy}
@@ -219,8 +328,8 @@ function BoardCanvas({
                 ? {
                     editButton: modeButton,
                     onEdit: () => {
-                      moveFocus.current = true;
-                      setMode("edit");
+                      moveFocus.current = !flow;
+                      startTransition(() => setMode("edit"));
                     },
                     onSettings: () => setOverlay({ kind: "settings" }),
                     onArchive: () => setOverlay({ kind: "archive" }),
@@ -229,45 +338,93 @@ function BoardCanvas({
                 : null
             }
           />
-        ),
-      [
-        editing,
-        canEdit,
-        freezable,
-        blocked,
-        copy,
-        addView,
-        read,
-        openTileDialog,
-        edits.pending,
-        modeButton,
-      ],
-    ),
+        </>
+      ),
+    [
+      editing,
+      flow,
+      board.tiles.length,
+      draft,
+      write,
+      canEdit,
+      freezable,
+      blocked,
+      copy,
+      addView,
+      read,
+      edits.pending,
+      modeButton,
+      board.revision,
+    ],
   );
 
-  function submitText(text: string): void {
-    const rewritten = overlay?.kind === "text" ? overlay.tile : null;
-    edits.save(
-      rewritten
-        ? rewriteText(edits.tiles, rewritten.id, text)
-        : settleTiles([
-            ...edits.tiles,
-            {
-              kind: "markdown",
-              markdown_text: text,
-              layout: nextTileLayout(board.tiles, { w: 12, h: TILE_ROWS.compact }),
-            },
-          ]),
-      close,
-    );
+  function finishInsertion(updated: BoardView) {
+    const id =
+      draft?.tile?.id ?? updated.tiles.find((t) => !board.tiles.some((old) => old.id === t.id))?.id;
+    if (id) returnTo.current = { id, revision: updated.revision };
+    close();
   }
 
+  async function submitText(text: string) {
+    if (!draft || conflict) return false;
+    return edits.save(
+      draft.tile
+        ? rewriteText(edits.tiles, draft.tile.id, text)
+        : insertRow(inputs, { kind: "markdown", markdown_text: text, layout }, after),
+      finishInsertion,
+    );
+  }
+  const filters = !showsViews ? null : (
+    <BoardFilters
+      asOf={asOf}
+      offersLatest={board.preset === "report" || board.has_drift || viewport.latest}
+      onChange={onViewportChange}
+      editing={editing}
+      summaryOnly={presenting || editing || !!draft}
+      viewport={viewport}
+    />
+  );
+  if (writingDocument) {
+    return (
+      <div className="min-w-0" ref={root} data-mode="edit" data-slot="board">
+        <DocumentColumn className="@container/board max-w-[66rem] pb-16 @4xl/page:px-24">
+          <Suspense
+            fallback={
+              <BoardMasthead
+                heading={heading}
+                board={board}
+                latest={viewport.latest}
+                watermark={watermark}
+              >
+                {filters}
+              </BoardMasthead>
+            }
+          >
+            <DocumentEditor
+              board={board}
+              heading={heading}
+              viewport={viewport}
+              watermark={watermark}
+              focusTile={focusTile}
+              insertFirst={insertFirst}
+              onDirty={onDirty}
+              onDone={read}
+            >
+              {filters}
+            </DocumentEditor>
+          </Suspense>
+        </DocumentColumn>
+      </div>
+    );
+  }
   return (
     <div
       className={cn("min-w-0", presenting && "fixed inset-0 z-40 overflow-y-auto bg-page")}
+      ref={root}
       data-mode={mode}
       data-slot="board"
     >
+      <CanvasActions actions={actions} />
       {presenting ? (
         // A strip of its own: the board scrolls beneath it, never behind the button.
         <div className="sticky top-0 z-10 flex justify-end bg-surface-primary px-4 py-2">
@@ -276,25 +433,19 @@ function BoardCanvas({
           </Button>
         </div>
       ) : null}
-      <DocumentColumn className="@container/board pb-16">
+      <DocumentColumn
+        className={cn("@container/board pb-16", flow && "max-w-[66rem] @4xl/page:px-24")}
+      >
         <BoardMasthead
           heading={heading}
           board={board}
           latest={viewport.latest}
           watermark={watermark}
         >
-          {!showsViews ? null : (
-            <BoardFilters
-              asOf={asOf}
-              offersLatest={board.preset === "report" || board.has_drift || viewport.latest}
-              onChange={onViewportChange}
-              summaryOnly={presenting || editing}
-              viewport={viewport}
-            />
-          )}
+          {filters}
         </BoardMasthead>
 
-        {canEdit && !presenting ? (
+        {canEdit && !presenting && !draft ? (
           <div className="mb-5 flex flex-col gap-2 empty:hidden">
             {missing > 0 ? (
               <BoardNotice
@@ -330,81 +481,120 @@ function BoardCanvas({
           </div>
         ) : null}
 
-        {board.tiles.length === 0 ? (
+        {displayed.length === 0 ? (
           <Magpie.Empty
             className="min-h-[40svh]"
             description={
-              canEdit && !presenting ? "从官方指标、官方视图或已存视图开始。" : undefined
+              canEdit && !presenting ? "写下要讨论的问题，或插入一张数据视图。" : undefined
             }
             icon={<LayoutDashboardIcon />}
-            title="看板还是空的"
+            title={flow ? "报告还是空的" : "看板还是空的"}
           >
             {canEdit && !presenting ? (
-              <Button onClick={addView}>
-                <PlusIcon aria-hidden="true" />
-                添加视图
-              </Button>
+              <div className="flex gap-2">
+                <Button variant="tertiary" onClick={() => write()}>
+                  添加文本
+                </Button>
+                <Button onClick={() => addView()}>
+                  <PlusIcon aria-hidden="true" />
+                  添加视图
+                </Button>
+              </div>
             ) : null}
           </Magpie.Empty>
         ) : (
           <BoardGrid
-            editing={editing}
+            editing={editing && !draft}
+            flow={flow}
+            onInsert={insert}
             onChange={edits.save}
             onRemoveUnavailable={(id) => edits.clearUnavailable([id])}
-            ordered={edits.ordered}
+            ordered={displayed}
             saving={edits.pending}
-            tiles={edits.tiles}
+            tiles={inputs}
           >
-            {(tile, tools) => (
-              <BoardTile
-                boardId={board.id}
-                editing={tools}
-                key={tile.id}
-                onCompare={(view) => setOverlay({ kind: "compare", tile: view })}
-                onOpenInStudio={onOpenArtifactInStudio}
-                onRewrite={canEdit && !presenting ? rewrite : undefined}
-                publication={
-                  board.preset === "dashboard" ? workspace.data?.publication_version : undefined
-                }
-                tile={tile}
-                viewport={viewport}
-              />
-            )}
+            {(tile, tools) =>
+              draft && tile.id === (current?.id ?? draftId) ? (
+                <TileFrame key={draftId} tile={tile} flow={flow} editing={null} title="文本">
+                  <Suspense fallback={<Magpie.Spinner />}>
+                    <BlockEditor
+                      initial={draft.tile?.markdown_text ?? ""}
+                      heading={!!draft.heading}
+                      shared={board.visibility === "shared"}
+                      onCancel={() => {
+                        const id = draft.tile?.id ?? draft.after ?? ordered.at(-1)?.id;
+                        if (id) returnTo.current = { id, revision: board.revision };
+                        close();
+                      }}
+                      onSubmit={submitText}
+                      pending={edits.pending}
+                      conflict={!!conflict}
+                      error={
+                        conflict ? "看板已更新，请复制草稿后取消，重新打开最新内容。" : edits.error
+                      }
+                      onDirty={onDirty}
+                      onView={draft.tile ? undefined : () => addView(after)}
+                    />
+                  </Suspense>
+                </TileFrame>
+              ) : (
+                <BoardTile
+                  flow={flow}
+                  boardId={board.id}
+                  editing={tools}
+                  key={tile.id}
+                  onCompare={(view) => !draft && setOverlay({ kind: "compare", tile: view })}
+                  onOpenInStudio={onOpenArtifactInStudio}
+                  onRewrite={canEdit && !presenting && !draft ? write : undefined}
+                  publication={
+                    board.preset === "dashboard" ? workspace.data?.publication_version : undefined
+                  }
+                  tile={tile}
+                  viewport={viewport}
+                />
+              )
+            }
           </BoardGrid>
         )}
       </DocumentColumn>
 
       <AddArtifactDialog
         board={board}
-        error={edits.error}
-        onAdd={(artifactId) =>
-          edits.save(
-            settleTiles([
-              ...edits.tiles,
+        error={edits.error ?? errorText(pin.error)}
+        onPick={(choice) => {
+          if (!("artifact_id" in choice)) {
+            pin.mutate(
               {
-                kind: "artifact",
-                artifact_id: artifactId,
-                layout: nextTileLayout(board.tiles, { w: 6, h: TILE_ROWS.standard }),
+                ...choice,
+                board: {
+                  kind: "existing",
+                  id: board.id,
+                  revision: board.revision,
+                  after_tile_id: after,
+                },
               },
-            ]),
-            close,
-          )
-        }
-        onOpenChange={closeUnless}
-        onPinned={(updated) => {
-          close();
-          edits.offerUndo(updated);
+              {
+                onSuccess: (updated) => {
+                  finishInsertion(updated);
+                  edits.offerUndo(updated);
+                },
+              },
+            );
+            return;
+          }
+          const addition: TileInput = {
+            kind: "artifact",
+            artifact_id: choice.artifact_id,
+            layout: nextTileLayout(inputs, { w: 6, h: TILE_ROWS.standard }),
+          };
+          edits.save(
+            after ? insertRow(inputs, addition, after) : settleTiles([...inputs, addition]),
+            finishInsertion,
+          );
         }}
-        open={overlay?.kind === "add"}
-        pending={edits.pending}
-      />
-      <MarkdownTileDialog
-        error={edits.error}
-        initialText={(overlay?.kind === "text" && overlay.tile?.markdown_text) || ""}
         onOpenChange={closeUnless}
-        onSubmit={submitText}
-        open={overlay?.kind === "text"}
-        pending={edits.pending}
+        open={overlay?.kind === "add"}
+        pending={edits.pending || pin.isPending}
       />
       <BoardSettingsDialog
         board={board}

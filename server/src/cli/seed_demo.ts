@@ -1,3 +1,4 @@
+import type { BoardCreateTile } from "../kernel/boards.ts";
 import { parseArgs } from "node:util";
 import { localAdmin, resolvePrincipalFromUser } from "../core/auth.ts";
 import { readDocument } from "../kernel/package_documents.ts";
@@ -11,7 +12,7 @@ import { ValidationError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { type ArtifactView, pinsForIntent } from "../protocol/artifacts.ts";
-import type { BoardView } from "../protocol/boards.ts";
+import { type BoardView, GRID_COLUMNS, TILE_ROWS, nextTileLayout } from "../protocol/boards.ts";
 import { openRuntime, type Runtime } from "../runtime.ts";
 import { insertAccessPack, listAccessPacks } from "../storage/access_packs.ts";
 import { transaction } from "../storage/sqlite.ts";
@@ -85,31 +86,28 @@ async function seedBoard(
   const { boards } = runtime;
   const known = (await boards.list(owner, { scope: "mine" })).find((b) => b.title === spec.title);
   if (known) return boards.get(owner, known.id);
-  const artifacts: ArtifactView[] = [];
-  for (const seed of spec.artifacts)
-    artifacts.push(await seedArtifact(runtime, owner, existing, seed, preset));
-  const hasNarrative = spec.narrative.trim().length > 0;
+  const tiles: BoardCreateTile[] = [];
+  function paragraph(markdown_text: string) {
+    if (markdown_text.trim())
+      tiles.push({
+        kind: "markdown",
+        markdown_text,
+        layout: nextTileLayout(tiles, { w: GRID_COLUMNS, h: TILE_ROWS.compact }),
+      });
+  }
+  paragraph(spec.narrative);
+  for (const item of spec.artifacts) {
+    const artifact = await seedArtifact(runtime, owner, existing, item, preset);
+    if (item.introduction) paragraph(item.introduction);
+    const size = item.size ?? { w: preset === "report" ? GRID_COLUMNS : 6, h: TILE_ROWS.standard };
+    tiles.push({ kind: "artifact", artifact_id: artifact.id, layout: nextTileLayout(tiles, size) });
+  }
   const board = await boards.create(owner, {
     title: spec.title,
     description: spec.description,
     preset,
     visibility: "shared",
-    tiles: [
-      ...(hasNarrative
-        ? [
-            {
-              kind: "markdown" as const,
-              markdown_text: spec.narrative,
-              layout: { x: 0, y: 0, w: 12, h: 3 },
-            },
-          ]
-        : []),
-      ...artifacts.map((a, i) => ({
-        kind: "artifact" as const,
-        artifact_id: a.id,
-        layout: { x: (i % 2) * 6, y: (hasNarrative ? 3 : 0) + Math.floor(i / 2) * 8, w: 6, h: 8 },
-      })),
-    ],
+    tiles,
   });
   return preset === "report" ? boards.freezeAsReport(owner, board.id) : board;
 }

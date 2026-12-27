@@ -26,3 +26,7 @@ export * from "./toast.tsx";
 export * from "./toggle-group.tsx";
 export * from "./tooltip.tsx";
 export * as Magpie from "./magpie/components/ui/index";
+export {
+  composing as isComposingKey,
+  useCommittedText,
+} from "./magpie/components/ui/contract/typing";

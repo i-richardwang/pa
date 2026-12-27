@@ -19,7 +19,7 @@ import {
   useState,
 } from "react";
 import { cn } from "#/lib/cn";
-import { Button, Magpie, Textarea } from "#/ui/index";
+import { isComposingKey, Button, Magpie, Textarea } from "#/ui/index";
 import {
   MAX_MENTIONS,
   type Mention,
@@ -128,13 +128,7 @@ export function AgentComposer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
-    if (
-      event.key !== "Enter" ||
-      event.shiftKey ||
-      event.nativeEvent.isComposing ||
-      event.nativeEvent.keyCode === 229
-    )
-      return;
+    if (event.key !== "Enter" || event.shiftKey || isComposingKey(event)) return;
     event.preventDefault();
     send();
   }

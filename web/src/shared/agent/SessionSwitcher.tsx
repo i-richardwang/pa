@@ -6,6 +6,7 @@ import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { agentSessionsQueryOptions } from "#/queries";
 import {
+  isComposingKey,
   Button,
   Magpie,
   Popover,
@@ -30,7 +31,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>): void {
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (!step) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-session]")];
-  if (!rows.length || event.nativeEvent.isComposing) return;
+  if (!rows.length || isComposingKey(event)) return;
   const at = rows.findIndex((row) => row.parentElement?.contains(document.activeElement));
   event.preventDefault();
   rows[
