@@ -31,6 +31,7 @@ import { iconTrigger } from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { observeElementSize } from "../theme/element_size.ts";
 import {
+  DefinitionHost,
   MeasureDefinition,
   MeasureInfo,
   measureLabel,
@@ -279,7 +280,7 @@ export function TileCaliber({
   host = {},
 }: {
   payload: CrystalBoxPayload;
-  host?: Pick<CardHost, "copyText">;
+  host?: Pick<CardHost, "copyText" | "metricRecipe">;
 }) {
   const measure = titledMeasure(payload);
   const label = measure ? measureLabel(measure) : "运行依据";
@@ -294,7 +295,9 @@ export function TileCaliber({
     >
       {measure ? (
         <>
-          <MeasureDefinition payload={payload} column={measure} />
+          <DefinitionHost value={host}>
+            <MeasureDefinition payload={payload} column={measure} />
+          </DefinitionHost>
           <hr className="mx-1.5 my-1.5 border-trans-10" />
         </>
       ) : (

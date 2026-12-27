@@ -9,6 +9,7 @@ import type {
   Definition,
   DefinitionDiff,
   MetricRef,
+  MetricSql,
   OrgScope,
   ParamDef,
   PrivacyTier,
@@ -65,6 +66,7 @@ export interface MetricInspection {
   metric: WorkspaceUnit & { status: TrustBadge; space: "personal" | "certified" };
   reading: Definition;
   recipe: CanonicalHybridUnit;
+  sql: MetricSql;
   /** The official metric it was derived from. Like `diff`, absent where the caller may not read it. */
   derived_from?: MetricRef;
   diff?: DefinitionDiff;

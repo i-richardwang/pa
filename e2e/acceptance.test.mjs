@@ -489,7 +489,29 @@ async function verifyOfficialOverviews(page) {
   await panel.waitFor();
   assert.equal(await panel.locator("[data-step]").count(), 0);
   await panel.locator("[data-reading]").waitFor();
-  assert.equal(await panel.getByRole("button", { name: /完整定义|查看步骤/ }).count(), 0);
+  await button(panel, "完整定义").click();
+  const netSql = panel.locator("pre[data-sql]");
+  await netSql.waitFor();
+  assert.match(await netSql.textContent(), /FULL OUTER JOIN/);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button(panel, "复制 SQL").click();
+  await panel.locator("[data-copied]").waitFor();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    await netSql.textContent(),
+  );
+  await button(panel, "YAML").click();
+  await panel.locator("pre[data-recipe]").waitFor();
+  await button(panel, "复制 YAML").click();
+  await panel.locator("[data-copied]").waitFor();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    await panel.locator("pre[data-recipe]").textContent(),
+  );
+  await button(panel, "完整定义").click();
+  await button(panel, "完整定义").click();
+  await panel.locator("pre[data-recipe]").waitFor();
+  await button(panel, "SQL").click();
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
   assert.ok(await net.evaluate((node) => document.activeElement === node));
@@ -911,6 +933,19 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   // What is published is read first, then what the server computed for the record: the figure the
   // published file holds, with its point in time, every parameter and whom it covers.
   await certifyDialog.locator("[data-reading]").waitFor();
+  await button(certifyDialog, "完整定义").click();
+  await certifyDialog.locator("pre[data-sql]").waitFor();
+  await button(certifyDialog, "YAML").click();
+  const official = certifyDialog.locator("pre[data-recipe]");
+  await certifyDialog.getByRole("button", { name: "发布", exact: true, disabled: false }).waitFor();
+  const definition = await official.textContent();
+  assert.ok(definition.startsWith(`id: ${certifiedUnitId}\n`));
+  assert.match(definition, /^status: certified$/m);
+  await button(certifyDialog, "复制 YAML").click();
+  await certifyDialog.locator("[data-copied]").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), definition);
+  await button(certifyDialog, "SQL").click();
+  await button(certifyDialog, "完整定义").click();
   const { whole, largest } = await shanghaiHeadcount(publication);
   const snapshot = certifyDialog.locator('[data-evidence="snapshot"]');
   await snapshot.waitFor();
@@ -994,6 +1029,11 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await recipeToggle.click();
   assert.equal(await recipeToggle.getAttribute("aria-expanded"), "true");
   await headcount.locator("[data-step]").first().waitFor();
+  await headcount.locator("pre[data-sql]").waitFor();
+  assert.match(await headcount.locator("pre[data-sql]").textContent(), /FROM employee_snapshot/);
+  await button(headcount, "YAML").click();
+  assert.match(await headcount.locator("pre[data-recipe]").textContent(), /id: active_headcount/);
+  await button(headcount, "SQL").click();
   assert.equal(await headcount.getByText("校验用例", { exact: true }).count(), 0);
 
   await headcount.getByText("下游指标", { exact: true }).waitFor();
@@ -3999,7 +4039,15 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await columnButton(widget, "在职人数").click();
   const caliber = widget.getByRole("dialog", { name: "「在职人数」的口径", exact: true });
   await caliber.locator("[data-reading]").waitFor();
-  assert.equal(await caliber.getByRole("button", { name: /完整定义|查看步骤/ }).count(), 0);
+  await button(caliber, "完整定义").click();
+  await caliber.locator("pre[data-sql]").waitFor();
+  assert.match(
+    await caliber.locator("pre[data-sql]").textContent(),
+    /GROUP BY .*organization_name/,
+  );
+  await button(caliber, "YAML").click();
+  assert.match(await caliber.locator("pre[data-recipe]").textContent(), /id: active_headcount/);
+  await button(caliber, "SQL").click();
   const secondary = await queryCard({
     group_by: ["organization_name"],
     metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],

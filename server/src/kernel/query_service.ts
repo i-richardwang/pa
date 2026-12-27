@@ -6,7 +6,7 @@ import {
   MAX_RESULT_ROWS,
   type AlignedComparison,
   type BaselineComparison,
-  type CanonicalHybridUnit,
+  type MetricDefinitionDoc,
   type CheckedGraph,
   type ClockSpec,
   columnSource,
@@ -86,7 +86,7 @@ import {
   runIdInput,
   type UpgradeTarget,
 } from "./inputs.ts";
-import { authoredRecipe } from "./metric_reading.ts";
+import { authoredRecipe, referenceSql } from "./metric_reading.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
   baselineView,
@@ -960,8 +960,9 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
-  ): Promise<CanonicalHybridUnit> {
-    return (await this.inspectColumn(principal, rawInput, envelope)).recipe;
+  ): Promise<MetricDefinitionDoc> {
+    const { recipe, sql } = await this.inspectColumn(principal, rawInput, envelope);
+    return { recipe, sql };
   }
 
   /** A run and its recipe share a single admission, even if the publication changes mid-request. */
@@ -969,14 +970,14 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope,
-  ): Promise<{ payload: CrystalBoxPayload; recipe: CanonicalHybridUnit }> {
+  ): Promise<{ payload: CrystalBoxPayload } & MetricDefinitionDoc> {
     return this.audit.audited(
       principal,
       envelope,
       { action: "metric_recipe", run_id: requestedId(rawInput, "run_id") },
       async () => {
         const { run_id, measure } = metricRecipeInput.parse(unwrapJsonInput(rawInput, "input"));
-        const { ctx, composed, payload, request } = await this.openCard(
+        const { ctx, composed, payload, request, run } = await this.openCard(
           principal,
           run_id,
           envelope,
@@ -993,7 +994,14 @@ export class QueryExecutionService {
           ]);
         const { unit } = admitMetric(ctx, pinUnitCalls(source.unit, ctx.registry));
         return {
-          value: { payload, recipe: authoredRecipe(ctx, unit) },
+          value: {
+            payload,
+            recipe: authoredRecipe(ctx, unit),
+            sql: referenceSql(ctx, source.checked, {
+              payload,
+              scoped: run.viewer.org_clauses.length > 0,
+            }),
+          },
           audit: {
             unit_id: unit.id,
             unit_version: unit.version,

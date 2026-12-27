@@ -15,6 +15,8 @@ export type SuppressionCondition =
    * `where` narrows the rows read; a predicate over suppressed columns narrows nothing.
    */
   | { kind: "inherited"; flags: string[]; where?: Expr }
+  /** A regrouped key needs proven support on every contributing row, including unmatched joins. */
+  | { kind: "group_key"; flags: string[] }
   /** Cohort rows: the group holds only rows that are suppressed as a whole. */
   | { kind: "all_hidden"; flags: string[] }
   | { kind: "any"; parts: SuppressionCondition[] };

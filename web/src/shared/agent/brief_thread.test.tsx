@@ -612,6 +612,7 @@ describe("提案", () => {
       revised: true,
       domain: "人员规模",
       head: recipe,
+      sql: { blocks: [{ text: "SELECT 1;" }] },
       reading,
       revision_diff: diff,
     };
@@ -623,6 +624,11 @@ describe("提案", () => {
     expect(card().textContent).not.toContain("与原指标的差异");
     expect(card().textContent).not.toContain("上一版本当前无权查看");
     expect(defined.view.getByRole("button", { name: "保存修订" })).toBeTruthy();
+    await defined.press("完整定义");
+    expect(card().querySelector("[data-sql]")?.textContent).toBe("SELECT 1;");
+    await defined.press("YAML");
+    expect(card().querySelector("[data-recipe]")?.textContent).toContain(recipe.id);
+    await defined.press("SQL");
     harness.reset();
     const unseen = await openThread(
       withProposal({ change: { ...define, revision_diff: undefined } }),
@@ -645,6 +651,7 @@ describe("提案", () => {
       subject: { id: "headcount_custom", version: "1", title: "在职人数" },
       as: { id: "official_headcount", version: "2", title: "官方在职人数", domain: "人员规模" },
       head: recipe,
+      sql: { blocks: [{ text: "SELECT 1;" }] },
       reading,
       diff,
       evidence: [
@@ -659,6 +666,10 @@ describe("提案", () => {
     };
     const { view, press } = await openThread(withProposal({ change: certify }));
     expect(view.getByText("official_headcount")).toBeTruthy();
+    await press("完整定义");
+    expect(
+      view.getByRole("region", { name: /^提案/ }).querySelector("[data-sql]")?.textContent,
+    ).toBe("SELECT 1;");
     const checks = rowsOf(view.getByRole("region", { name: "核对基准" }));
     expect(checks).toEqual([
       "在职人数1,200外部核对，精确值2026年11月 · Org A · 全部组织",

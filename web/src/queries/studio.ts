@@ -3,6 +3,7 @@ import type {
   BaselineComparison,
   CrystalBoxPayload,
   DimensionValues,
+  MetricDefinitionDoc,
 } from "@pa/kernel/protocol";
 import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
 import { queryOptions, skipToken, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -36,6 +37,7 @@ import {
   runArtifactFn,
   runQueryFn,
   inspectMetricFn,
+  metricRecipeFn,
   certifyMetricFn,
   getCertificationRecordFn,
   planCertificationFn,
@@ -271,6 +273,14 @@ export function useRerunCardMutation() {
     mutationFn: ({ input, signal }: { input: RerunCardInput; signal?: AbortSignal }) =>
       rerunCardFn({ data: input, signal }),
   });
+}
+
+export function fetchMetricRecipe(
+  run_id: string,
+  measure: string,
+  signal: AbortSignal,
+): Promise<MetricDefinitionDoc> {
+  return metricRecipeFn({ data: { run_id, measure }, signal });
 }
 
 /** The certified baseline of a derived card, run under the caller's live grant. */

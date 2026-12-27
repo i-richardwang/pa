@@ -61,6 +61,7 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
     space: "certified",
   },
   reading: readingOf(id),
+  sql: { blocks: [{ text: "SELECT COUNT(*) FROM staff;", sites: [{ step: "base" }] }] },
   recipe: {
     id,
     title: TITLES[id]!,
@@ -388,6 +389,10 @@ describe("字典详情抽屉", () => {
     expect(text).toContain("截至2026年11月");
     expect(document.querySelector("[data-step]")).toBeNull();
     await click(page.getByRole("button", { name: /完整定义/ }));
+    expect(document.querySelector("[data-sql]")?.textContent).toContain(
+      "SELECT COUNT(*) FROM staff;",
+    );
+    await click(page.getByRole("button", { name: "YAML" }));
     expect(document.querySelector("[data-step=base]")?.textContent).toContain("op: scan");
     expect(document.querySelector("pre[data-recipe]")?.textContent).toContain("id: turnover");
   });

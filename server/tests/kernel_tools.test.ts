@@ -4,7 +4,8 @@ import {
   alignComparison,
   projectResultTable,
   BaselineComparisonSchema,
-  type CanonicalHybridUnit,
+  MetricDefinitionDocSchema,
+  metricSqlText,
   columnDefinition,
   CrystalBoxPayloadSchema,
   CsvExportResultSchema,
@@ -651,7 +652,9 @@ test("a tool's outcome says what it carries, and every channel reads that instea
     BaselineComparisonSchema.parse(carried.compare_baseline.data);
     CsvExportResultSchema.parse(carried.export_csv.data);
     // The recipe is the card's alone; what may reach a model only says which metric it is of.
-    const { recipe } = carried.metric_recipe.data as { recipe: CanonicalHybridUnit };
+    const { recipe, sql } = MetricDefinitionDocSchema.parse(carried.metric_recipe.data);
+    assert.match(metricSqlText(sql), /SELECT/);
+    assert.doesNotMatch(metricSqlText(sql), /employee_name|dept_path|parquet|sha256/);
     assert.ok(!("params" in recipe));
     assert.deepEqual(HybridUnitSchema.parse(recipe), { ...recipe, params: [] });
     assert.equal(recipe.id, "headcount_by_org");
@@ -682,7 +685,7 @@ test("a tool's outcome says what it carries, and every channel reads that instea
     });
     assert.deepEqual(values._meta, { payload: carried.list_dimension_values.data });
     const asked = { run_id: payload.run_id, measure: "headcount", widget_token };
-    assert.deepEqual((await call("metric_recipe", asked))._meta, { payload: { recipe } });
+    assert.deepEqual((await call("metric_recipe", asked))._meta, { payload: { recipe, sql } });
     const unknown = await call("metric_recipe", { ...asked, measure: "levels" });
     assert.equal(unknown.isError, true);
     assert.match(unknown.content[0].text, /measure 可填：headcount/);

@@ -6,7 +6,7 @@ import {
   type ReadingCardProps,
 } from "@pa/result-view";
 import { type ReactElement, useState } from "react";
-import { copyText } from "#/lib/clipboard";
+import { definitionHost } from "#/shared/definition_host";
 import { Magpie, toastManager } from "#/ui/index";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 import { useCardExportCsv } from "./use_card_export_csv";
@@ -43,7 +43,7 @@ export function ReadingLiveCard({
           pickerSlot={tools === null ? null : pickerSlot}
           payload={payload}
           host={{
-            copyText,
+            ...definitionHost(payload.run_id),
             exportCsv,
             onExplore,
             drilldown: enabled ? (cell) => setDrill({ payload, cell }) : undefined,

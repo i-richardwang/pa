@@ -258,6 +258,13 @@ export function watermarkDate(watermark: string): string {
   return pointToDate(watermark);
 }
 
+export function horizonWatermark(sources: string[], watermarks: Record<string, string>) {
+  return sources
+    .flatMap((id) => own(watermarks, id) ?? [])
+    .map(watermarkDate)
+    .toSorted()[0];
+}
+
 const MAX_CLOCK_POINTS = 240;
 
 const RANGE_STEP = {

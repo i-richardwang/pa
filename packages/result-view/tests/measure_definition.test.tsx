@@ -16,6 +16,7 @@ import {
   openMenu,
   pickMeasure,
   pointCard,
+  recipe,
   popup,
   popupOpen,
   pressEscape,
@@ -225,7 +226,7 @@ test("派生指标的口径里可以展开它与官方指标的差异", async ()
   expect(panel.textContent).not.toContain("定义改动");
 });
 
-test("结果卡的更多操作只提供业务操作，列口径只展示业务说明", async () => {
+test("宿主未提供完整定义时，列口径保留业务说明", async () => {
   const { container } = render(
     <CrystalBoxCard payload={asTable(pointCard)} host={{ copyText: async () => true }} />,
   );
@@ -253,4 +254,40 @@ test("瓦片外框：标题写出唯一指标时先给它的口径，多个指�
   const basis = popup("运行依据");
   expect(basis.querySelector("[data-reading]")).toBeNull();
   for (const { title } of pointCard.columns) expect(basis.textContent).not.toContain(title);
+});
+
+test("列口径展开后才请求定义，失败可重试，复制与展示一致并在收起后复用", async () => {
+  const calls: string[] = [];
+  const copied: string[] = [];
+  const { container } = render(
+    <CrystalBoxCard
+      payload={asTable(pointCard)}
+      host={{
+        metricRecipe: async (measure) => {
+          calls.push(measure);
+          if (calls.length === 1) throw new Error("internal details");
+          return {
+            recipe,
+            sql: { context: "仅最近一期 2026-11", blocks: [{ text: "SELECT 1;" }] },
+          };
+        },
+        copyText: async (text) => {
+          copied.push(text);
+          return true;
+        },
+      }}
+    />,
+  );
+  await click(exact(thead(container), "在职人数"));
+  const panel = popup(HEADCOUNT);
+  expect(calls).toHaveLength(0);
+  await click(button(panel, "完整定义"));
+  expect(panel.textContent).not.toContain("internal details");
+  await click(button(panel, "重试"));
+  expect(panel.textContent).toContain("仅最近一期 2026-11");
+  await click(button(panel, "复制 SQL"));
+  expect(copied).toEqual([panel.querySelector("[data-sql]")!.textContent]);
+  await click(button(panel, "完整定义"));
+  await click(button(panel, "完整定义"));
+  expect(calls).toEqual(["headcount", "headcount"]);
 });

@@ -31,3 +31,4 @@ export {
   projectHierarchies,
   projectHierarchyLevels,
 } from "./engine/controls.ts";
+export { renderMetricSql } from "./engine/reference_sql.ts";

@@ -434,7 +434,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     const column = { run_id: peer.payload.run_id, measure: reading.measures[0]!.key };
     assert.deepEqual((await service.catalog.inspectCatalog(admin, { inspect: column })).run, {
       ...basis,
-      recipe: await service.queries.metricRecipe(admin, column),
+      recipe: (await service.queries.metricRecipe(admin, column)).recipe,
     });
     for (const req of [
       {},
@@ -761,7 +761,7 @@ test("definition pins calls, certification rejects incorrect checks, and baselin
         run_id: wrapped.run_id,
         measure: wrapped.reading.measures[0]!.key,
       })
-    ).steps;
+    ).recipe.steps;
     assert.ok(ref?.op === "call" && ref.version === "1");
     const failed = await service.metrics.certifyMetric(admin, {
       metric_id: wrapper.metric_id,

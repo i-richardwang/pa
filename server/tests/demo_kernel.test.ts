@@ -1548,7 +1548,8 @@ test(
       const tile = { board_id: board.id, tile_id: board.tiles[0]!.id };
       const { key: people } = first.reading.measures[0]!;
       const original = compileHybridUnit(
-        await service.queries.metricRecipe(ADMIN, { run_id: first.run_id, measure: people }),
+        (await service.queries.metricRecipe(ADMIN, { run_id: first.run_id, measure: people }))
+          .recipe,
       );
       const next: typeof original = {
         ...original,
@@ -2841,4 +2842,43 @@ demoTest(
     assert.deepEqual(page.coordinates, []);
     assert.equal(page.unique_entity, true);
   },
+);
+
+test("结果定义跟随组合卡的实际时点，标明未纳入的范围、筛选与对比", { skip: !HAS_DEMO_DATA }, () =>
+  withDemoService(async ({ service }) => {
+    const survey = "q12_q01_favorability";
+    const inspected = await service.metrics.inspectMetric(ADMIN, survey);
+    assert.match(inspected.sql.context!, /2026-09/);
+    const mixed = ok(
+      await service.queries.runAlgebraicQuery(ADMIN, {
+        metrics: ["active_headcount", survey],
+        group_by: [],
+        clock: "latest",
+      }),
+    );
+    const { sql } = await service.queries.metricRecipe(ADMIN, {
+      run_id: mixed.run_id,
+      measure: "q01_favorability",
+    });
+    assert.deepEqual(mixed.meta.clock_points, ["2026-11"]);
+    assert.match(sql.context!, /观察时点 2026-11/);
+    assert.match(JSON.stringify(sql.blocks), /DATE '2026-11-30'/);
+    const trend = ok(
+      await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
+        metrics: ["active_headcount"],
+        group_by: ["department_name"],
+        clock: ["2026-10", "2026-11"],
+        compare_to: "mom",
+        filters: [{ column: "job_level_band", value: "中级" }],
+      }),
+    );
+    const doc = await service.queries.metricRecipe(ANALYST_PRODUCT_TECH, {
+      run_id: trend.run_id,
+      measure: "active_headcount",
+    });
+    assert.match(doc.sql.context!, /仅最近一期 2026-11.*分组.*未包含视图筛选、组织范围、对比/);
+    const text = JSON.stringify(doc.sql.blocks);
+    assert.match(text, /department_name/);
+    assert.doesNotMatch(text, /2026-10|中级|产品与技术事业部|job_level_band/);
+  }),
 );

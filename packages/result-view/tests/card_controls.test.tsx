@@ -2124,3 +2124,17 @@ test("用 CardVisit 重新挂载分析卡保留下钻历史，无损恢复原 in
     filters: inFilters,
   });
 });
+
+test("候选值同步异常和 HTML 错误页只显示中文兜底", async () => {
+  for (const listDimensionValues of [
+    () => {
+      throw new Error("private host failure");
+    },
+    () => Promise.reject(new Error("<!doctype html>内部错误")),
+  ]) {
+    const { host } = recorder({ dimensions, listDimensionValues });
+    const editor = await filterEditor(host, "部门");
+    expect(editor.querySelector('[role="alert"]')?.textContent).toBe("无法读取可选取值");
+    cleanup();
+  }
+});

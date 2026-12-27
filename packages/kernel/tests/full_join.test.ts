@@ -1,3 +1,4 @@
+import { compareSql } from "./reference_check.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { compileDrilldown, compileGraph } from "../src/engine/compiler.ts";
@@ -120,6 +121,7 @@ test("full join matches NULL groups, preserves both sides independently and broa
     [fixed, fixed],
   ] as const) {
     const u = graph(left, right);
+    await compareSql({ ...ctx, unit: u, clock: { kind: "point", at: "2026-11" } });
     assert.deepEqual(compileHybridUnit(formatHybridUnit(u)), u);
     const r = await executeUnit({ ...ctx, unit: u });
     if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
@@ -198,6 +200,7 @@ test("self-alignment renames flag collisions and never fills an unsupported valu
     columns: { filled: { expr: { kind: "coalesce", args: [col("other_a"), lit(99)] } } },
   });
   u.output = "fill";
+  await compareSql({ ...ctx, unit: u, clock: { kind: "point", at: "2026-11" } });
   const r = await executeUnit({ ...ctx, unit: u });
   assert.ok(r.ok);
   const out = r.result.checked.output.type;
@@ -299,6 +302,7 @@ test("an unmatched row cannot fabricate a value through coalesce", async () => {
     columns: { filled: { expr: { kind: "coalesce", args: [col("a"), lit(99)] } } },
   });
   u.output = "fill";
+  await compareSql({ ...ctx, unit: u, clock: { kind: "point", at: "2026-11" } });
   const plainResult = await executeUnit({ ...ctx, unit: u });
   assert.ok(plainResult.ok);
   assert.deepEqual(plainResult.result.rows.find((r) => r.org!.value === "C")!.filled, {
@@ -309,6 +313,7 @@ test("an unmatched row cannot fabricate a value through coalesce", async () => {
 test("a non-exact numeric key loses uniqueness and a private key retains its whole-row gate", async () => {
   const u = graph(at, at, { on: [{ left: "amount", right: "amount" }] });
   for (const node of u.nodes) if (node.op === "aggregate") node.group_by = ["amount"];
+  await compareSql({ ...ctx, unit: u, clock: { kind: "point", at: "2026-11" } });
   const r = await executeUnit({ ...ctx, unit: u });
   if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
   const out = r.result.checked.output.type;
@@ -519,4 +524,172 @@ test("nullable value inputs and paired correlation use only participating record
   } finally {
     db.closeSync();
   }
+});
+
+test("reference SQL propagates protected cohorts through unions, windows, rollups and existence joins", async () => {
+  const run = (u: AnalysisUnit) =>
+    compareSql({ ...ctx, unit: u, clock: { kind: "point", at: "2026-11" } });
+  for (const join_type of ["anti", "semi", "inner", "left"] as const) {
+    const { sql } = await run(graph(at, at, { join_type }));
+    if (join_type === "anti" || join_type === "semi") assert.match(sql, /EXISTS .*NOT \(COALESCE/);
+    else assert.match(sql, /IS NOT DISTINCT FROM/);
+  }
+  for (const mode of ["distinct", "all"] as const) {
+    const nodes: GraphNode[] = [
+      ...graph().nodes.slice(0, -1),
+      {
+        id: "same",
+        op: "select",
+        input: "b",
+        columns: [{ column: "b", as: "a" }, { column: "org" }],
+      },
+      { id: "combined", op: "union", inputs: ["a", "same"], mode },
+      {
+        id: "filled",
+        op: "derive",
+        input: "combined",
+        columns: { value: { expr: { kind: "coalesce", args: [col("a"), lit(99)] } } },
+      },
+    ];
+    await run(unit("guarded", nodes, "filled"));
+    await run(
+      unit(
+        "rollup",
+        [
+          ...nodes,
+          {
+            id: "total",
+            op: "aggregate",
+            input: "filled",
+            group_by: [],
+            measures: { n: { op: "sum", column: "value" }, groups: { op: "count" } },
+          },
+        ],
+        "total",
+      ),
+    );
+  }
+  const u = graph();
+  u.nodes.push(
+    {
+      id: "moving",
+      op: "window",
+      input: "both",
+      partition_by: [],
+      order_by: [{ column: "org", direction: "asc" }],
+      functions: {
+        last: { fn: "last_value", column: "b" },
+        first: { fn: "first_value", column: "a" },
+        running: { fn: "sum", column: "a", frame: "running" },
+        prev: { fn: "lag", column: "a" },
+      },
+    },
+    {
+      id: "read",
+      op: "derive",
+      input: "moving",
+      columns: { value: { expr: { kind: "coalesce", args: [col("prev"), lit(9)] } } },
+    },
+  );
+  u.output = "read";
+  const { sql } = await run(u);
+  assert.match(sql, /UNBOUNDED FOLLOWING/);
+  assert.match(sql, /CURRENT ROW/);
+});
+
+test("an empty global rollup cannot re-expose a masked count through a later projection", async () => {
+  const nodes: GraphNode[] = [
+    ...graph(fixed, fixed).nodes.slice(0, 2),
+    { op: "filter", id: "empty", input: "a", predicate: eq(col("org"), lit("C")) },
+    {
+      op: "aggregate",
+      id: "total",
+      input: "empty",
+      group_by: [],
+      measures: { n: { op: "count" } },
+    },
+    { op: "select", id: "shown", input: "total", columns: [{ column: "n", as: "display" }] },
+  ];
+  await compareSql({
+    ...ctx,
+    unit: unit("empty_aggregate", nodes, "shown"),
+    clock: { kind: "point", at: "2026-11" },
+  });
+});
+
+test("full join on protected counts cannot publish the left key when the right relation is empty", async () => {
+  const u = graph(at, at, { on: [{ left: "a", right: "b" }], right_prefix: "r_" });
+  const right = u.nodes.find((n) => n.id === "raw_b")!;
+  if (right.op !== "scan") assert.fail();
+  right.time = { mode: "at", point: { kind: "literal_month", value: "2026-09" } };
+  const { sql, rows } = await compareSql({
+    ...ctx,
+    unit: u,
+    clock: { kind: "point", at: "2026-11" },
+  });
+  assert.match(sql, /AS result\nORDER BY/);
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((row) => row.a?.suppressed && row.a.value === null));
+});
+
+test("regrouping a protected count produces a local flag for the key and keeps supported counts", async () => {
+  const u = unit(
+    "regroup",
+    [
+      ...graph(at, at).nodes.slice(0, 2),
+      {
+        op: "aggregate",
+        id: "again",
+        input: "a",
+        group_by: ["a"],
+        measures: { groups_n: { op: "count" } },
+      },
+    ],
+    "again",
+  );
+  const step = check(u).output;
+  const keyFlag = step.type.columns.a!.suppression_flags?.[0];
+  assert.ok(keyFlag && step.suppression?.flags.some((f) => f.name === keyFlag));
+  const { rows } = await compareSql({ ...ctx, unit: u, clock: { kind: "point", at: "2026-11" } });
+  assert.deepEqual(
+    rows.map((r) => r.a),
+    [{ value: 2 }, { value: null, suppressed: true }],
+  );
+  assert.equal(rows[0]!.groups_n?.value, 2);
+});
+
+test("support requires a non-null value on both sides of an OR predicate", async () => {
+  const src = source("data_a", 4);
+  const { sql, rows } = await compareSql({
+    ...ctx,
+    catalog: defineCatalog({ sources: { data_a: src } }),
+    clock: { kind: "point", at: "2026-11" },
+    unit: unit(
+      "support",
+      [
+        { op: "scan", id: "s", source: "data_a", time: at },
+        {
+          op: "aggregate",
+          id: "summary",
+          input: "s",
+          group_by: [],
+          measures: {
+            n: {
+              op: "count",
+              column: "org",
+              where: {
+                kind: "binary",
+                op: "or",
+                left: { kind: "unary", op: "is_null", arg: col("org") },
+                right: eq(col("org"), lit("A")),
+              },
+            },
+          },
+        },
+      ],
+      "summary",
+    ),
+  });
+  assert.match(sql, /\(i.org IS NULL OR i.org = 'A'\) AND i.org IS NOT NULL/);
+  assert.deepEqual(rows[0]!.n, { value: null, suppressed: true });
 });

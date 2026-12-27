@@ -21,6 +21,7 @@ import {
   deliverCard,
   deliverCsv,
   deliverDimensionValues,
+  deliverMetricRecipe,
   extractErrorMessage,
   handOffToAgent,
   rankingConflict,
@@ -305,6 +306,8 @@ export function createCrystalCard(
     return {
       ...(state.widgetToken !== null && {
         edit: rerunCard,
+        metricRecipe: (measure, signal) =>
+          callCardTool("metric_recipe", deliverMetricRecipe, signal, { measure }),
         listDimensionValues: (column: string, signal: AbortSignal) =>
           callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }),
 

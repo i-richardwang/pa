@@ -467,7 +467,6 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     if (col) groupCols.push([g, col]);
   }
   const staysEntity = !!(entity && entityGroup);
-  for (const [g, col] of groupCols) columns[g] = dimension(col, staysEntity);
   if (entityGroup && entity?.k_guard)
     fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `受保护明细不能按个体键「${entityGroup}」汇总`);
   const guard = entityGroup ? undefined : entity?.k_guard;
@@ -490,6 +489,11 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     dynamic,
     required: new Set(),
   };
+  for (const [g, col] of groupCols) {
+    const flags = col.suppression_flags;
+    const flag = flags?.length ? planner.allocate([{ kind: "group_key", flags }]) : undefined;
+    columns[g] = dimension(col, staysEntity, flag);
+  }
   const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
@@ -586,7 +590,9 @@ export function suppressionContract(nodes: CheckedNode[]): SuppressionContract {
       node_id: node.id,
       k: type.layer === "cohort" ? type.k_anonymity : (type.k_guard?.k ?? 0),
       having_min_support: !!suppression?.min_support,
-      masked_columns: Object.keys(suppression?.measures ?? {}).sort(),
+      masked_columns: Object.keys(type.columns)
+        .filter((key) => type.columns[key]!.suppression_flags?.length)
+        .sort(),
     });
   }
   const sorted = Object.entries(source_k).sort(([a], [b]) => a.localeCompare(b));

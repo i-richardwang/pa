@@ -41,7 +41,7 @@ import {
 } from "./ir.ts";
 import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import { SUPPRESSION_PREFIX, type UnionFlag } from "./suppression.ts";
-import { watermarkDate, type HorizonGuard } from "./temporal.ts";
+import { horizonWatermark, type HorizonGuard } from "./temporal.ts";
 import type { JoinPlan, NodeCheck } from "./check_context.ts";
 import { sameValueUnit } from "../protocol/schema_primitives.ts";
 import { own } from "../protocol/types.ts";
@@ -162,7 +162,6 @@ function checkHorizon(
       `观测期保护的目标数据源「${unmarked.join("、")}」缺少水位线，无法判定样本是否成熟`,
       "请先发布这些数据源的水位线",
     );
-  const marks = sources.flatMap((s) => own(ctx.manifest.watermarks, s) ?? []).map(watermarkDate);
   const flag = g.policy === "flag_immature" ? (g.flag_column ?? "__is_mature") : undefined;
   if (flag && (own(columns, flag) || hasLogicalColumn(L, flag) || reserved.has(flag)))
     fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`);
@@ -177,7 +176,7 @@ function checkHorizon(
       role: "dimension",
       ...guardTaint(false, !!anchor?.guard_taint?.cross_entity, []),
     };
-  return { watermark: marks.toSorted()[0], flag, anchor };
+  return { watermark: horizonWatermark(sources, ctx.manifest.watermarks), flag, anchor };
 }
 
 export function checkAttachSurvival(

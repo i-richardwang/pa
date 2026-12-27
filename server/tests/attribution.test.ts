@@ -361,8 +361,11 @@ test("two calls of one metric keep their arguments, names and definition apart e
       const [a, b] = await Promise.all(
         ["p5", "p6"].map((measure) => service.queries.metricRecipe(ANALYST, { run_id, measure })),
       );
-      assert.deepEqual(a, b);
-      assert.equal(a?.id, metric_id);
+      assert.deepEqual(a?.recipe, b?.recipe);
+      assert.equal(a?.recipe.id, metric_id);
+      assert.notDeepEqual(a?.sql, b?.sql);
+      assert.match(JSON.stringify(a?.sql), /P5/);
+      assert.match(JSON.stringify(b?.sql), /P6/);
 
       // An edit reaches the call behind the column it names and no other.
       const edited = await service.queries.rerunCard(ANALYST, {
