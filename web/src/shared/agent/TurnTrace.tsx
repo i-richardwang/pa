@@ -2,7 +2,7 @@ import { type AgentTurnView, type TraceStep, writeHeadline } from "@pa/server/co
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
-import { Magpie, TextMarkdown } from "#/ui/index";
+import { Button, Magpie, TextMarkdown } from "#/ui/index";
 
 type ToolStep = Extract<TraceStep, { kind: "tool" }>;
 
@@ -61,11 +61,13 @@ export function TurnTrace({
     steps.reduce((sum, s) => sum + ((s.kind === "tool" && s.duration_ms) || 0), 0),
   );
   return (
-    <div className="text-caption text-ink-2" data-trace>
-      <button
+    <div className="min-w-0 flex-1 text-caption text-ink-2" data-trace>
+      <Button
+        size="xs"
+        variant="tertiary-subtle"
         aria-controls={open ? id : undefined}
         aria-expanded={open}
-        className="-ml-1 flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1 py-0 text-left hover:text-ink"
+        className="-ml-2 min-h-7 max-w-full gap-1.5 text-left"
         onClick={() => setOpen(!open)}
         title={total && `工具累计用时 ${total}`}
         type="button"
@@ -81,7 +83,7 @@ export function TurnTrace({
             open && "rotate-90",
           )}
         />
-      </button>
+      </Button>
       {open ? (
         <ol className="mt-2 flex flex-col gap-2 border-trans-10 border-l pl-3.5" id={id}>
           {[...steps.entries()].map(([position, step]) => (

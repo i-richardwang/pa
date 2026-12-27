@@ -84,10 +84,16 @@ output: summary
   expect(parse(pre(container).textContent)).toEqual(recipe);
   await click(button(container, "复制定义"));
   expect(written).toEqual([pre(container).textContent]);
-  expect(button(container, "已复制定义")).toBeDefined();
+  const control = button(container, "复制定义");
+  expect(control.hasAttribute("data-copied")).toBe(true);
+  expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("已复制定义");
   allowed = false;
-  await click(button(container, "已复制定义"));
-  expect(button(container, "复制失败，请检查剪贴板权限")).toBeDefined();
+  await click(control);
+  expect(control.hasAttribute("data-copied")).toBe(false);
+  expect(control.getAttribute("aria-label")).toBe("复制定义");
+  expect(container.querySelector('[aria-live="assertive"]')?.textContent).toBe(
+    "复制失败，请检查剪贴板权限",
+  );
 });
 
 const GUARD = {
@@ -238,4 +244,33 @@ test("被带到的步骤滚入视野、取得焦点并亮一会儿；再次带�
   expect(lit()).toBeUndefined();
   rerender(<RecipeView recipe={recipe} at={{ step: "events" }} />);
   expect(lit()).toBe("events");
+});
+
+test("切换定义后忽略旧回执，宿主拒绝时不展示异常原文", async () => {
+  const first = Promise.withResolvers<boolean>();
+  let writes = 0;
+  const copyText = async () => {
+    if (++writes === 1) return first.promise;
+    if (writes === 2) throw new Error("private-host-error");
+    return true;
+  };
+  const view = (title: string) => <RecipeView recipe={{ ...recipe, title }} copyText={copyText} />;
+  const { container, rerender } = render(view("甲"));
+  await click(button(container, "复制定义"));
+  rerender(view("乙"));
+  await click(button(container, "复制定义"));
+  await act(async () => {
+    first.resolve(true);
+  });
+  expect(container.innerHTML).not.toContain("private-host-error");
+  expect(container.querySelector('[aria-live="assertive"]')?.textContent).toContain("复制失败");
+  await click(button(container, "复制定义"));
+  expect(container.querySelector("[data-copied]")).not.toBeNull();
+  rerender(view("丙"));
+  expect(container.querySelector("[data-copied]")).toBeNull();
+  await click(button(container, "复制定义"));
+  await act(async () => {
+    await Bun.sleep(2050);
+  });
+  expect(container.querySelector("[data-copied]")).toBeNull();
 });

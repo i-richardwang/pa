@@ -108,20 +108,49 @@ describe("回答", () => {
     expect(brief.querySelector("table")?.parentElement?.className).toContain("overflow-x-auto");
   });
 
-  test("依次是过程、卡片、结论、提案与反问", async () => {
+  test("按问题查看当时发送的引用，旧消息没有推断的引用", async () => {
+    const { view, press } = await openThread([
+      asked(1, "最早的问题"),
+      answered(2, []),
+      { ...asked(3, "最新的问题"), attachments: ["指标「在职人数」 v1", "看板「演示」"] },
+      answered(4, []),
+    ]);
+    expect(view.queryByText("指标「在职人数」 v1")).toBeNull();
+    await press("随问题发送 · 2");
+    expect(view.getByText("指标「在职人数」 v1")).toBeTruthy();
+    expect(view.getByText("看板「演示」")).toBeTruthy();
+  });
+  test("只预览两个追问，展开后保留所有分析入口", async () => {
+    const followups = ["按组织", "按地区", "按职级"].map((label) => ({
+      kind: "explain" as const,
+      label,
+      prompt: label,
+      run_id: "r",
+    }));
+    const { view, press } = await openThread([asked(1, "人数"), answered(2, [], { followups })]);
+    expect(view.queryByRole("button", { name: "按职级" })).toBeNull();
+    await press("更多追问");
+    expect(view.getByRole("button", { name: "按职级" })).toBeTruthy();
+    await press("收起");
+    expect(view.queryByRole("button", { name: "按职级" })).toBeNull();
+  });
+
+  test("结论先于证据，提案和反问优先于追问建议", async () => {
     const { view } = await openThread([
       asked(1, "人数"),
       answered(2, [cardOf("run_a")], {
         content: "结论在此。",
+        followups: [{ kind: "explain", run_id: "run_a", label: "归因拆解", prompt: "为什么" }],
         trace: [{ kind: "narration", text: "先看目录" }],
         proposals: [proposal()],
         clarification: { question: "看哪个范围？", options: [{ label: "上海", prompt: "上海" }] },
       }),
     ]);
     const text = view.getByRole("article", { name: "AI 回答" }).textContent!;
-    const places = ["分析过程", "卡片 run_a", "结论在此。", "存为视图", "看哪个范围"].map((part) =>
+    const places = ["分析过程", "结论在此。", "卡片 run_a", "存为视图", "看哪个范围"].map((part) =>
       text.indexOf(part),
     );
+    expect(view.queryByRole("button", { name: "归因拆解" })).toBeNull();
     expect(places).not.toContain(-1);
     expect(places).toEqual(places.toSorted((a, b) => a - b));
   });
@@ -167,6 +196,7 @@ describe("回答中的卡片", () => {
     const { exhibit } = await openThread([asked(1, "对比校招和社招入职人数"), answered(2, cards)]);
     for (const [index, value] of channels.entries()) {
       const card = exhibit(`run_${index}`);
+      expect(card.textContent).not.toContain("默认包含所有招聘渠道");
       expect(card.querySelector('[aria-label="生效条件"]')?.textContent).toBe(`招聘渠道：${value}`);
       expect(card.textContent?.split("2026年11月")).toHaveLength(2);
       expect(card.querySelector('[aria-label="查询控件"]')).toBeNull();
@@ -749,7 +779,9 @@ describe("存为看板", () => {
     const boxes = view.getAllByRole("checkbox");
     for (const box of boxes) await click(box);
     const submit = view.getByRole("button", { name: "存为看板" }) as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
+    await click(submit);
+    expect(harness.called("crystallizeBriefFn")).toHaveLength(0);
     for (const box of boxes) await click(box);
     await press("存为看板");
     expect(harness.called("crystallizeBriefFn")).toHaveLength(1);

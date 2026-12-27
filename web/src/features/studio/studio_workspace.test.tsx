@@ -64,7 +64,14 @@ async function openStudio(initial: StudioSearch, enabled = true, strict = false)
     ]);
   };
   const choose = (name: string | RegExp) => page.click(page.view.getByRole("menuitem", { name }));
-  return { ...page, visited, focus, ledger, choose };
+  const press = async (name: string | RegExp) => {
+    if (name === "存为视图" || name === "添加到看板" || name === "显示差值") {
+      await page.press(name === "显示差值" ? "显示方式" : "更多操作");
+      return choose(name);
+    }
+    return page.press(name);
+  };
+  return { ...page, press, visited, focus, ledger, choose };
 }
 
 const conversation = () => sessionOf("s1", [asked(1, "人数如何"), answered(2, [cardOf("run_a")])]);
@@ -203,7 +210,10 @@ test("存为视图带上当时选定的展示方式；没选过则由结果决�
   };
   expect(await save()).toBeUndefined();
   expect(harness.called("listPersonalMetricsFn")).toHaveLength(reads + 1);
-  await press("图表");
+  await press("显示方式");
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(view.getByRole("menuitemradio", { name: "组合图" }));
+  });
   expect(await save()).toEqual({
     default_view: "chart",
     plot: {
@@ -211,7 +221,10 @@ test("存为视图带上当时选定的展示方式；没选过则由结果决�
       layers: [{ measure: "headcount" }, { measure: "leave_rate" }],
     },
   });
-  await press("表格");
+  await press("显示方式");
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(view.getByRole("menuitemradio", { name: "表格" }));
+  });
   expect(await save()).toEqual({ default_view: "table" });
 });
 
@@ -381,9 +394,14 @@ test("有不止一张卡片时可在它们之间后退、前进", async () => {
   await harness.rtl.act(async () => copilot.focusComposer());
   await press("调整");
   expect(address.run).toBe("run_a");
+  const stage = () => view.getByRole("region", { name: "探索结果" });
+  stage().scrollTop = 400;
   await press("后退");
   expect(address.run).toBe("run_b");
-  expect((view.getByRole("button", { name: "后退" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(stage().scrollTop).toBe(0);
+  expect(view.getByRole("button", { name: "后退" }).getAttribute("aria-disabled")).toBe("true");
+  await press("后退");
+  expect(address.run).toBe("run_b");
   await press("前进");
   expect(address.run).toBe("run_a");
 });
@@ -407,15 +425,54 @@ test("目录在侧边打开：勾选在收起后保留，组合查看后目录�
   expect(focus()).toBe("inspect");
 });
 
-test("首屏只预览六个官方视图，查看全部打开完整目录且保留草稿", async () => {
+test("首页可继续最近的对话，保留正在写的问题", async () => {
+  harness.server.sessions = [conversation(), sessionOf("s2", [asked(5, "另一段")])];
+  const { view, press, type } = await openStudio({});
+  await type(view.getByRole("textbox", { name: "向 AI 助手提问" }), "查看近半年变化");
+  await press("继续分析：对话 s1");
+  expect(address).toEqual({ session: "s1" });
+  expect(copilot.draft).toBe("查看近半年变化");
+  expect(view.queryByRole("button", { name: /^继续分析：/ })).toBeNull();
+});
+
+test("无 AI 时从结果返回目录仍保留搜索条件", async () => {
+  harness.server.answers.listOfficialViewsFn = () => [
+    { id: "v1", title: "人员结构" },
+    { id: "v2", title: "人员流动" },
+  ];
+  harness.server.answers.queryCardFn = () => ({ payload: cardOf("run_view"), pins: null });
+  const { view, press, type } = await openStudio({}, false);
+  const search = () => view.getByRole("searchbox", { name: "搜索视图或指标" }) as HTMLInputElement;
+  await type(search(), "流动");
+  await press("人员流动");
+  await press("返回目录");
+  expect(search().value).toBe("流动");
+  expect(view.queryByRole("button", { name: "人员结构" })).toBeNull();
+});
+
+test("从官方视图返回探索时，草稿和焦点回到提问框", async () => {
+  harness.server.answers.listOfficialViewsFn = () => [{ id: "v1", title: "人员结构" }];
+  harness.server.answers.queryCardFn = () => ({ payload: cardOf("run_view"), pins: null });
+  const { view, press, type } = await openStudio({});
+  const composer = () =>
+    view.getByRole("textbox", { name: "向 AI 助手提问" }) as HTMLTextAreaElement;
+  await type(composer(), "查看近半年变化");
+  await press("浏览官方视图");
+  await press("人员结构");
+  await press("返回探索");
+  expect(composer().value).toBe("查看近半年变化");
+  expect(document.activeElement).toBe(composer());
+});
+
+test("首屏不重复平铺视图，浏览时打开完整目录且保留草稿", async () => {
   harness.server.answers.listOfficialViewsFn = () =>
     Array.from({ length: 8 }, (_, index) => ({ id: `v_${index}`, title: `人员视图 ${index}` }));
   const { view, press, type } = await openStudio({});
   const composer = view.getByRole("textbox", { name: "向 AI 助手提问" }) as HTMLTextAreaElement;
   await type(composer, "查看近半年变化");
   const preview = harness.rtl.within(view.getByRole("region", { name: "官方视图" }));
-  expect(preview.getAllByRole("button", { name: /^人员视图/ })).toHaveLength(6);
-  await press("查看全部");
+  expect(preview.queryByRole("button", { name: /^人员视图/ })).toBeNull();
+  await press("浏览官方视图");
   const catalog = harness.rtl.within(view.getByRole("region", { name: "指标目录" }));
   expect(catalog.getAllByRole("button", { name: /^人员视图/ })).toHaveLength(8);
   await press("关闭");
@@ -628,11 +685,11 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
   await drillCell("甲");
   await press("后退");
   expect(address.run).toBe("run_all");
-  expect((view.getByRole("button", { name: "前进" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).not.toBe("true");
   await press("切换卡片，当前为卡片 run_all");
   await choose(/卡片 run_dedup_R/);
   expect(address.run).toBe("run_dedup_R");
-  expect((view.getByRole("button", { name: "前进" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).not.toBe("true");
 });
 
 test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保留原 in 筛选，后续裸链接仍无状态", async () => {
@@ -1089,8 +1146,8 @@ test("S5 · 真实服务端序列化错误（VALIDATION_ERROR + node_id: present
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dlg3.getByRole("radio", { name: "随数据更新" }));
   });
-  const submitBtn = dlg3.getByRole("button", { name: "存为视图" }) as HTMLButtonElement;
-  expect(submitBtn.disabled).toBe(true);
+  const submitBtn = dlg3.getByRole("button", { name: /^存为视图/, busy: true });
+  expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(submitBtn);
   });
@@ -1211,7 +1268,7 @@ test("L1 & L2 · 切换会话关闭对话删除弹窗；添加到看板所选目
     await page.client.invalidateQueries();
   });
   expect(dlg.getByText(/所选看板已不可用/)).toBeTruthy();
-  expect((dlg.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(dlg.getByRole("button", { name: "添加" }).getAttribute("aria-disabled")).toBe("true");
 });
 
 test("终局收敛 · 弹窗冲突归属 strategyKey：改名称不抹除已选表格恢复，切策略隔离旧目标迟到冲突", async () => {
@@ -1511,7 +1568,10 @@ test("StrictMode 下提取带必填实参的局部指标，定义失败可重试
     harness.rtl.fireEvent.change(reopened.getByLabelText("名称"), {
       target: { value: "核心在职人数" },
     });
-    harness.rtl.fireEvent.click(reopened.getByRole("button", { name: "人员规模" }));
+  });
+  await press("选择已有业务域");
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(view.getByRole("menuitem", { name: "人员规模" }));
     harness.rtl.fireEvent.change(reopened.getByLabelText("说明（可选）"), {
       target: { value: "研发口径留存" },
     });

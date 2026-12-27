@@ -44,7 +44,7 @@ export function ChoiceCards<T extends string>({
             key={option.value}
           >
             <RadioField
-              className="font-book text-sm [&>[data-slot=radio]]:relative [&>[data-slot=radio]]:z-1 [&>label]:after:absolute [&>label]:after:inset-0"
+              className="font-book text-sm [&_[role=radio]]:z-1 [&>label]:after:absolute [&>label]:after:inset-0"
               label={option.label}
               value={option.value}
             />

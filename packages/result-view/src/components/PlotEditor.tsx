@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import type { StageAction } from "../compiler/stage_presentation.ts";
 import { CardPopup } from "./CardPopup.tsx";
-import { CheckRow, quietButton, Segmented } from "./control_kit.tsx";
+import { CheckRow, quietButton } from "./control_kit.tsx";
 
 export const CHART_FORM_LABEL: Record<ChartForm, string> = {
   rank: "排行条",
@@ -51,12 +51,12 @@ export function MarkSwitch({
   const barLabel = measureName ? `将「${measureName}」设为柱状` : "柱状";
   const lineLabel = measureName ? `将「${measureName}」设为折线` : "折线";
   const base = compact
-    ? "cursor-pointer rounded-sm px-1.5 py-0.5 text-2xs text-tertiary hover:text-primary aria-pressed:bg-trans-5 aria-pressed:font-book aria-pressed:text-primary pa-focus"
-    : "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs text-secondary hover:bg-trans-5 hover:text-primary aria-pressed:bg-trans-5 aria-pressed:font-book aria-pressed:text-primary pa-focus";
+    ? "h-5 px-1.5 text-2xs pa-focus"
+    : "inline-flex h-6 items-center gap-1 px-2 text-xs pa-focus";
   return (
     <fieldset
       aria-label={measureName ? `「${measureName}」图元` : "切换图元"}
-      className="m-0 inline-flex shrink-0 items-center gap-0.5 border-0 p-0"
+      className="pa-segmented inline-flex shrink-0 items-center"
     >
       <button
         type="button"
@@ -84,36 +84,10 @@ export function MarkSwitch({
   );
 }
 
-/** Unified chart form switcher shared across full cards, popups and compact frames. */
-export function ChartFormSwitch({
-  forms,
-  value,
-  onChange,
-}: {
-  forms: readonly ChartForm[];
-  value: ChartForm;
-  onChange: (form: ChartForm) => void;
-}) {
-  if (forms.length < 2) return null;
-  return (
-    <Segmented
-      label="图型"
-      value={value}
-      options={forms.map((form) => ({ value: form, label: CHART_FORM_LABEL[form] }))}
-      onChange={onChange}
-    />
-  );
-}
-
-/**
- * Multi-measure & chart-form editor: selects 1–4 compatible measures across at most 2 axes, lets
- * every series layer flip between bar and line, and offers the unified `ChartFormSwitch` at bottom.
- */
+/** Choose measures and set marks for individual layers. The view menu owns the chart form. */
 export function PlotEditor({
   options,
   activePlot,
-  activeForm,
-  availableForms,
   rememberedSelection,
   together,
   canEditMarks,
@@ -121,8 +95,6 @@ export function PlotEditor({
 }: {
   options: readonly OutputColumn[];
   activePlot: ResolvedPlot;
-  activeForm: ChartForm;
-  availableForms: readonly ChartForm[];
   /** Multi-layer selection remembered while temporarily viewing single-focus `rank` or `matrix`. */
   rememberedSelection: readonly PlotLayer[] | null;
   /** True only when every measure in the result can be plotted together in one chart. */
@@ -161,10 +133,10 @@ export function PlotEditor({
     <CardPopup
       label={triggerLabel}
       title={triggerLabel}
-      className="-ml-1.5 inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 text-primary text-xs hover:bg-trans-5 aria-expanded:bg-trans-5 pa-focus"
+      className="inline-flex min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 @max-sm:px-1 text-secondary text-xs hover:bg-trans-5 aria-expanded:bg-trans-5 pa-focus"
       trigger={
         <>
-          <span className="truncate font-book">{triggerText}</span>
+          <span className="truncate">{triggerText}</span>
           {sole && options.length > 2 && (
             <span className="shrink-0 text-2xs text-tertiary tabular-nums">1/{options.length}</span>
           )}
@@ -234,16 +206,6 @@ export function PlotEditor({
         <p data-plot-limit className="mt-1.5 px-1 text-2xs text-secondary">
           {firstIssue}
         </p>
-      )}
-      {availableForms.length > 1 && (
-        <div className="mt-2 flex items-center justify-between gap-2 border-trans-10 border-t px-1 pt-2">
-          <span className="shrink-0 text-2xs text-secondary">图型</span>
-          <ChartFormSwitch
-            forms={availableForms}
-            value={activeForm}
-            onChange={(form) => dispatch({ type: "set_form", form })}
-          />
-        </div>
       )}
     </CardPopup>
   );

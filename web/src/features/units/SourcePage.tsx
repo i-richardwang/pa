@@ -5,6 +5,7 @@ import { SparklesIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
+import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 import { matches } from "#/shared/catalog";
 import {
   Button,
@@ -86,7 +87,13 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
             { label: "数据粒度", value: TIME_GRAIN_LABELS[source.time_grain] },
             {
               label: "隐私保护",
-              value: source.k_anonymity ? `少于 ${source.k_anonymity} 人的分组自动隐藏` : null,
+              value: [
+                source.privacy_tier === "strict_anonymous" &&
+                  PRIVACY_TIER_LABELS[source.privacy_tier],
+                source.k_anonymity && `少于 ${source.k_anonymity} 人的分组自动隐藏`,
+              ]
+                .filter(Boolean)
+                .join(" · "),
             },
             { label: "只能按", value: slices.length ? `${slices.join("、")}拆分` : null },
           ]}

@@ -1,7 +1,7 @@
 import { clockSummary } from "@pa/result-view";
 import { CheckIcon, SquareChartGanttIcon } from "lucide-react";
 import type { ReactElement } from "react";
-import { Button, Menu, MenuItem, MenuPopup, MenuTrigger, PopupSection } from "#/ui/index";
+import { HeaderTextAction, Menu, MenuItem, MenuPopup, MenuTrigger, PopupSection } from "#/ui/index";
 import type { LedgerItem } from "./studio_model";
 
 interface LedgerProps {
@@ -24,15 +24,17 @@ function LedgerGroup({
           key={run_id}
           onClick={() => onOpen(base_run_id ?? run_id)}
         >
-          <span className="min-w-0 flex-1 truncate text-caption" title={title}>
-            {title}
-          </span>
-          {run_id === current ? <CheckIcon aria-hidden="true" /> : null}
-          {point ? (
-            <span className="shrink-0 text-micro text-ink-2 tabular-nums">
-              {clockSummary({ kind: "point", at: point }, [])}
+          <span className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-caption" title={title}>
+              {title}
             </span>
-          ) : null}
+            {run_id === current ? <CheckIcon aria-hidden="true" /> : null}
+            {point ? (
+              <span className="shrink-0 text-micro text-ink-2 tabular-nums">
+                {clockSummary({ kind: "point", at: point }, [])}
+              </span>
+            ) : null}
+          </span>
         </MenuItem>
       ))}
     </PopupSection>
@@ -62,17 +64,17 @@ export function LedgerMenu({
     <Menu>
       <MenuTrigger
         render={
-          <Button
+          <HeaderTextAction
+            icon={<SquareChartGanttIcon />}
             aria-label={
               current ? `切换卡片，当前为${current.title}` : `用到的卡片（${items.length}）`
             }
             title={current ? "切换卡片" : "用到的卡片"}
             className="@max-lg/page:px-2"
-            variant="tertiary"
+            variant="ghost"
           />
         }
       >
-        <SquareChartGanttIcon aria-hidden="true" />
         <span className="tabular-nums">
           <span className="@max-xl/page:hidden">{current ? "切换卡片 " : "卡片 "}</span>
           {items.length}

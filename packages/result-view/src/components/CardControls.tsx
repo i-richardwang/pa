@@ -1,5 +1,4 @@
 import {
-  agentHandoff,
   cardArguments,
   cardGrouping,
   own,
@@ -19,14 +18,12 @@ import {
   GitCompareArrows,
   Layers,
   ListPlus,
-  Plus,
   SlidersHorizontal,
-  Sparkles,
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { allDrillBacks, type DrillBack, type DrillHistoryEntry, sortable } from "../view_edit.ts";
-import { Description } from "./CardHeader.tsx";
+import { ConditionSummary } from "./CardHeader.tsx";
 import { chip, chipButton, ControlPopup, menuItem } from "./control_kit.tsx";
 import { ClockPanel } from "./controls/ClockPanel.tsx";
 import { ComparePanel, compareSummary } from "./controls/ComparePanel.tsx";
@@ -136,6 +133,7 @@ function conditionsOf(props: ControlProps): Condition[] {
           {
             key: "metrics",
             label: "指标",
+            offer: metrics.length > 1 ? `增减指标（${metrics.length} 项）` : "指标",
             icon: <ListPlus />,
             popupLabel: "增减指标",
             wide: true,
@@ -211,8 +209,12 @@ export function ActiveConditions({ payload, tile }: { payload: CrystalBoxPayload
   );
   if (!text) return null;
   return (
-    <section aria-label="生效条件" className="wrap-anywhere shrink-0 tabular-nums">
-      <Description key={text}>{text}</Description>
+    <section
+      aria-label="生效条件"
+      data-conditions={text}
+      className="wrap-anywhere shrink-0 tabular-nums"
+    >
+      <ConditionSummary key={text}>{text}</ConditionSummary>
     </section>
   );
 }
@@ -221,13 +223,13 @@ type Editable = ControlProps & { edit: NonNullable<CardHost["edit"]> };
 
 function ConditionChip({ condition, ...editable }: Editable & { condition: Condition }) {
   const [open, setOpen] = useState(false);
-  const { icon, label, hideLabel, value, popupLabel, wide, Panel } = condition;
+  const { label, hideLabel, value, popupLabel, wide, Panel } = condition;
   return (
     <ControlPopup
-      icon={icon}
       label={label}
       hideLabel={hideLabel}
       value={value}
+      compactValue={condition.key === "group" && !groupSummary(editable)}
       popupLabel={popupLabel}
       wide={wide}
       open={open}
@@ -239,15 +241,16 @@ function ConditionChip({ condition, ...editable }: Editable & { condition: Condi
   );
 }
 
-/** What the view is not set to yet: picked from a list, then set in the same popup. */
+/** Less frequent edits, including adding or removing measures from a plotted query. */
 function AddCondition({ conditions, ...editable }: Editable & { conditions: Condition[] }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const condition = conditions.find((c) => c.key === picked);
   return (
     <ControlPopup
-      icon={<Plus />}
-      label="添加"
+      icon={<SlidersHorizontal />}
+      label="调整查询"
+      hideLabel
       plain
       popupLabel={condition?.popupLabel ?? "添加条件"}
       wide={condition?.wide}
@@ -277,13 +280,7 @@ function AddCondition({ conditions, ...editable }: Editable & { conditions: Cond
   );
 }
 
-/** A button without a frame, lined up by its icon where a narrow card starts a row with it. */
-const unframed = "max-w-full @max-lg:-ml-1.5";
-
-/**
- * The card's query controls: every one edits the view through `host.edit`. What only changes how
- * the result is read stands at the end of the same row, where it stays while the result changes.
- */
+/** Active query values are editable in place. The drawing picker changes only the presentation. */
 export function CardControls({
   payload,
   host,
@@ -298,38 +295,37 @@ export function CardControls({
   const { edit } = host;
   const backs = allDrillBacks(payload, host, drillHistory);
   const conditions = conditionsOf({ payload, host });
-  const unset = conditions.filter((c) => !c.value && !c.readOnly);
+  const summarized = (c: Condition) => c.value && !(children && c.key === "metrics");
+  const unset = conditions.filter((c) => !summarized(c) && !c.readOnly);
   return (
     <section
       aria-label="查询控件"
       data-capsules="live"
-      className={`@container flex flex-wrap items-center gap-1.5 ${edit ? "" : "-ml-1.5"}`}
+      className="@container -mx-1.5 flex flex-wrap items-center gap-y-1"
     >
-      {conditions
-        .filter((c) => c.value)
-        .map((condition) =>
-          edit && !condition.readOnly ? (
-            <ConditionChip
-              key={condition.key}
-              condition={condition}
-              payload={payload}
-              host={host}
-              edit={edit}
-            />
-          ) : (
-            <span key={condition.key} className={chip}>
-              {condition.icon}
-              <span className="wrap-anywhere text-primary tabular-nums">{condition.value}</span>
-            </span>
-          ),
-        )}
+      {conditions.filter(summarized).map((condition) =>
+        edit && !condition.readOnly ? (
+          <ConditionChip
+            key={condition.key}
+            condition={condition}
+            payload={payload}
+            host={host}
+            edit={edit}
+          />
+        ) : (
+          <span key={condition.key} className={chip}>
+            <span className="wrap-anywhere text-primary tabular-nums">{condition.value}</span>
+          </span>
+        ),
+      )}
       <FilterChips payload={payload} host={host} />
       <ArgumentControls payload={payload} host={host} />
-      {edit && unset.length > 0 && (
-        <div className={unframed}>
+      <div className="flex min-w-0 max-w-full items-center empty:hidden">
+        {children}
+        {edit && unset.length > 0 && (
           <AddCondition conditions={unset} payload={payload} host={host} edit={edit} />
-        </div>
-      )}
+        )}
+      </div>
       {edit &&
         backs.map((back) => (
           <button
@@ -337,27 +333,13 @@ export function CardControls({
             type="button"
             disabled={host.busy}
             title={`${back.value} · 按${back.level}`}
-            className={`${chipButton} ${unframed}`}
+            className={chipButton}
             onClick={() => (onDrillBack ? onDrillBack(back) : edit(back.patch))}
           >
             <ArrowLeft />
             返回{back.parent}
           </button>
         ))}
-      {/* Borderless buttons line up with the card by their icons; framed chips by their frames. */}
-      <div className="-mr-1.5 ml-auto flex max-w-[calc(100%+var(--spacing)*1.5)] flex-wrap items-center justify-end empty:hidden">
-        {host.handoff && (
-          <button
-            type="button"
-            disabled={host.busy}
-            onClick={() => host.handoff?.(agentHandoff(payload))}
-            className={chipButton}
-          >
-            <Sparkles />让 AI 调整
-          </button>
-        )}
-        {children}
-      </div>
     </section>
   );
 }

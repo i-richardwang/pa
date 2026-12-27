@@ -11,20 +11,14 @@ import {
 import { matches } from "#/shared/catalog";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-  Badge,
-  Button,
+  Magpie,
   ControlCell,
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
+  ListControlCategory,
   ListControlSearch,
+  ListReset,
   ListScrollBody,
   MenuItem,
   OpenRow,
@@ -46,6 +40,13 @@ import { AccessPackEditorSheet } from "./AccessPackEditorSheet";
 import { type AccessPackCatalogState, summarizeAccessPack } from "./access_packs_helpers";
 import { PanelProgress } from "./PanelProgress";
 
+const FILTERS = [
+  { value: "all", label: "全部权限包" },
+  { value: "assigned", label: "已分配" },
+  { value: "unused", label: "未分配" },
+  { value: "drilldown", label: "含实名下钻" },
+] as const;
+
 export function AccessPacksPanel(): ReactElement {
   const packsQuery = useQuery(accessPacksQueryOptions);
   const governanceQuery = useQuery(governanceQueryOptions);
@@ -55,10 +56,11 @@ export function AccessPacksPanel(): ReactElement {
     open: false,
     pack: null,
   });
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]["value"]>("all");
   const [keyword, setKeyword] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<AccessPack | null>(null);
 
-  const catalogSources = governanceQuery.data?.catalog_sources;
+  const catalogSources = governanceQuery.error ? undefined : governanceQuery.data?.catalog_sources;
   const catalogState = useMemo<AccessPackCatalogState>(() => {
     if (catalogSources !== undefined) {
       return { status: "ready", sources: catalogSources };
@@ -74,7 +76,7 @@ export function AccessPacksPanel(): ReactElement {
     }
     return { status: "loading" };
   }, [catalogSources, governanceQuery.error, governanceQuery.refetch]);
-  const packs = packsQuery.data;
+  const packs = packsQuery.error ? undefined : packsQuery.data;
   const failed = [packsQuery, governanceQuery].find((query) => query.error);
   const summaries = useMemo(
     () =>
@@ -87,17 +89,29 @@ export function AccessPacksPanel(): ReactElement {
       : catalogState.status === "failed"
         ? "无法核对"
         : undefined;
-  const rows = summaries.filter(({ pack, summary }) =>
-    matches(keyword, pack.name, pack.description, ...(catalogSources ? summary.sourceTitles : [])),
-  );
-  const checkingMatches = Boolean(keyword.trim()) && catalogState.status === "loading";
+  const rows = summaries.filter(({ pack, summary }) => {
+    if (filter === "assigned" && !pack.user_count) return false;
+    if (filter === "unused" && pack.user_count) return false;
+    if (filter === "drilldown" && (!catalogSources || !summary.drilldownCount)) return false;
+    return matches(
+      keyword,
+      pack.name,
+      pack.description,
+      ...(catalogSources ? summary.sourceTitles : []),
+    );
+  });
+  const checkingMatches =
+    (Boolean(keyword.trim()) || filter === "drilldown") && catalogState.status === "loading";
 
   useSetTitlebarActions(
     useMemo(
       () => (
-        <HeaderTextAction onClick={() => setEditor({ open: true, pack: null })}>
-          <PlusIcon aria-hidden="true" />
-          新建配置包
+        <HeaderTextAction
+          icon={<PlusIcon />}
+          variant="primary"
+          onClick={() => setEditor({ open: true, pack: null })}
+        >
+          新建权限包
         </HeaderTextAction>
       ),
       [],
@@ -127,16 +141,26 @@ export function AccessPacksPanel(): ReactElement {
     <>
       <ListControlBar
         left={
-          packs?.length && !checkingMatches ? (
-            <span aria-live="polite" className="px-2 text-secondary text-caption tabular-nums">
-              {rows.length === packs.length ? rows.length : `${rows.length} / ${packs.length}`}{" "}
-              个权限包
-            </span>
+          packs?.length ? (
+            <>
+              <ListControlCategory
+                aria-label="权限包筛选"
+                options={FILTERS}
+                value={filter}
+                onValueChange={setFilter}
+              />
+              {!checkingMatches && !(scopeUnavailable && filter === "drilldown") ? (
+                <span aria-live="polite" className="text-secondary text-caption tabular-nums">
+                  {rows.length} 个
+                </span>
+              ) : null}
+            </>
           ) : null
         }
         right={
           packsQuery.isPending || packs?.length || keyword ? (
             <ListControlSearch
+              searching={packsQuery.isPending || checkingMatches}
               aria-label="搜索数据权限包"
               onValueChange={setKeyword}
               placeholder="搜索权限包或数据表"
@@ -158,17 +182,31 @@ export function AccessPacksPanel(): ReactElement {
             />
           ) : rows.length === 0 ? (
             <EmptyPanel
+              action={
+                <ListReset
+                  searched={Boolean(keyword.trim())}
+                  filtered={filter !== "all"}
+                  onReset={() => {
+                    setKeyword("");
+                    setFilter("all");
+                  }}
+                />
+              }
               text={
-                catalogState.status === "failed" ? "包名和说明中没有匹配项" : "没有匹配的数据权限包"
+                catalogState.status === "failed"
+                  ? filter === "drilldown"
+                    ? "无法核对实名下钻范围"
+                    : "包名和说明中没有匹配项"
+                  : "没有匹配的数据权限包"
               }
             />
           ) : (
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="@xl/admin:w-[40%]">名称与说明</TableHead>
+                  <TableHead className="@xl/admin:w-[40%]">权限包</TableHead>
                   <TableHead className="@max-xl/admin:hidden">数据表与字段</TableHead>
-                  <TableHead className="w-36 @max-3xl/admin:hidden">实名明细下钻</TableHead>
+                  <TableHead className="w-36 @max-3xl/admin:hidden">实名下钻</TableHead>
                   <TableHead className="w-20 text-right @xl/admin:w-28">成员数</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
@@ -198,7 +236,18 @@ export function AccessPacksPanel(): ReactElement {
                       className="max-w-64 truncate text-secondary @max-xl/admin:hidden"
                       title={summary.sourceTitles.join("、") || undefined}
                     >
-                      {scopeUnavailable ?? summary.scopeText}
+                      <span className="block truncate">
+                        {scopeUnavailable ?? summary.scopeText}
+                      </span>
+                      {!scopeUnavailable &&
+                      keyword.trim() &&
+                      matches(keyword, ...summary.sourceTitles) ? (
+                        <span className="block truncate text-xs">
+                          {summary.sourceTitles
+                            .filter((title) => matches(keyword, title))
+                            .join("、")}
+                        </span>
+                      ) : null}
                       {!scopeUnavailable && summary.drilldownCount > 0 ? (
                         <span className="block text-xs @3xl/admin:hidden">允许实名下钻</span>
                       ) : null}
@@ -210,7 +259,7 @@ export function AccessPacksPanel(): ReactElement {
                       {scopeUnavailable ? (
                         "—"
                       ) : summary.drilldownCount > 0 ? (
-                        <Badge>{summary.drilldownText}</Badge>
+                        <span className="font-medium text-primary">{summary.drilldownText}</span>
                       ) : summary.sourceCount ? (
                         summary.drilldownText
                       ) : (
@@ -221,14 +270,19 @@ export function AccessPacksPanel(): ReactElement {
                       {pack.user_count} 人
                     </TableCell>
                     <ControlCell className="w-12 px-1.5">
-                      <RowMenu label={`配置包操作：${pack.name}`}>
-                        <MenuItem onClick={() => setEditor({ open: true, pack })}>
-                          <PencilIcon aria-hidden="true" />
+                      <RowMenu label={`权限包操作：${pack.name}`}>
+                        <MenuItem
+                          onClick={() => setEditor({ open: true, pack })}
+                          icon={<PencilIcon />}
+                        >
                           编辑
                         </MenuItem>
                         <PopupSection>
-                          <MenuItem onClick={() => setDeleteTarget(pack)}>
-                            <Trash2Icon aria-hidden="true" />
+                          <MenuItem
+                            variant="danger"
+                            onClick={() => setDeleteTarget(pack)}
+                            icon={<Trash2Icon />}
+                          >
                             删除
                           </MenuItem>
                         </PopupSection>
@@ -249,35 +303,22 @@ export function AccessPacksPanel(): ReactElement {
         pack={editor.pack}
       />
 
-      <AlertDialog
+      <Magpie.ConfirmDialog
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
         }}
         open={deleteTarget !== null}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {deleteTarget ? `删除「${deleteTarget.name}」？` : "删除配置包"}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteTarget && deleteTarget.user_count > 0
-                ? `当前有 ${deleteTarget.user_count} 名成员绑定了该数据权限包，删除后会立即移除这些成员的对应访问权限，且不可撤销。`
-                : "删除后该数据权限包无法恢复，请确认不再需要。"}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
-            <Button
-              loading={deleteMutation.isPending}
-              onClick={() => void handleConfirmDelete()}
-              variant="primary-destructive"
-            >
-              删除配置包
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
+        busy={deleteMutation.isPending}
+        title={deleteTarget ? `删除「${deleteTarget.name}」？` : "删除权限包"}
+        description={
+          deleteTarget && deleteTarget.user_count > 0
+            ? `当前有 ${deleteTarget.user_count} 名成员绑定了该数据权限包，删除后会立即移除这些成员的对应访问权限，且不可撤销。`
+            : "删除后该数据权限包无法恢复，请确认不再需要。"
+        }
+        confirmLabel="删除权限包"
+        onConfirm={() => void handleConfirmDelete()}
+        variant="danger"
+      />
     </>
   );
 }

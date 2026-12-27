@@ -393,7 +393,7 @@ export const pressEscape = () =>
 export async function openPill(scope: ParentNode, label: string, popupLabel: string) {
   if (hasPill(scope, label)) await click(pill(scope, label));
   else {
-    await click(pill(scope, "添加"));
+    await click(pill(scope, "调整查询"));
     await click(button(popup("添加条件"), label));
   }
   return popup(popupLabel);
@@ -433,9 +433,22 @@ export async function openPlotEditor(scope: ParentNode) {
 }
 
 /** One of the presentations a result can be switched to. */
-export const presentation = (scope: ParentNode, name: string) =>
-  labelled(labelled(scope, "视图切换"), name) as HTMLButtonElement;
-
+export async function presentation(scope: ParentNode, name: string) {
+  const trigger = labelled(scope, "显示方式");
+  const form = trigger.querySelector("[data-form]")?.getAttribute("data-form");
+  const menu = await openMenu(scope, "显示方式");
+  if (name === "图表" && form) {
+    const entry = menu.querySelector(`[data-action="form:${form}"]`);
+    if (entry) return click(entry);
+  }
+  await click(exact(menu, name));
+}
+export async function displayOffers(scope: ParentNode) {
+  const menu = await openMenu(scope, "显示方式");
+  const labels = Array.from(menu.querySelectorAll("button"), (b) => b.textContent);
+  await pressEscape();
+  return labels;
+}
 export function recorder(host: CardHost = {}) {
   const patches: ViewEditPatch[] = [];
   let lastNextDrillPath: ((next: CrystalBoxPayload) => readonly DrillHistoryEntry[]) | undefined;

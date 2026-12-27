@@ -276,9 +276,9 @@ describe("看板编辑", () => {
 
     await press("button", "编辑");
     expect(document.activeElement).toBe(view.getByRole("button", { name: "完成" }));
-    expect(tools()).toHaveLength(6);
+    expect(tools()).toHaveLength(4);
     // Dragging takes a pointer; the keyboard moves tiles from the layout menu, so it skips the handle.
-    expect(tools().filter((tool) => tool.tabIndex >= 0)).toHaveLength(4);
+    expect(tools().filter((tool) => tool.tabIndex >= 0)).toHaveLength(2);
     await moveNext(0);
     await moveNext(0);
     // Only the latest change can still be undone, so only it offers to be.
@@ -353,7 +353,8 @@ describe("看板编辑", () => {
       boardOf(1, [text("a", 0), missing("x", 4), missing("y", 8)]),
     );
     await press("button", "编辑");
-    await pressNth(1, /^移出看板：/);
+    await pressNth(1, /^调整布局：/);
+    await press("menuitem", /^移出看板：/);
     expect(saves).toHaveLength(1);
     expect(saves[0]!.patch.clear_unavailable).toEqual(["x"]);
     expect(saves[0]!.patch.tiles.map((tile) => [tile.kind, tile.id])).toEqual([
@@ -552,6 +553,22 @@ describe("看板编辑", () => {
     rtl.cleanup();
     const mixed = await openBoard(boardOf(1, [text("a", 0), missing("x", 4)]));
     expect(mixed.view.getByRole("group", { name: "筛选" })).toBeTruthy();
+  });
+
+  test("全部清除后焦点留在筛选栏", async () => {
+    const { view, press } = await openBoard(boardOf(1, [missing("x", 0)]), undefined, {
+      org: null,
+      month: "2026-10",
+      compare: "yoy",
+      latest: false,
+    });
+    await press("button", "编辑");
+    expect(view.queryByRole("group", { name: "筛选" })).toBeNull();
+    expect(view.getByText(/观察月 2026年10月 · 同比/)).toBeTruthy();
+    await press("button", "完成");
+    view.getByRole("button", { name: "全部清除" }).focus();
+    await press("button", "全部清除");
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "同比" }));
   });
 
   test("演示时保留当前观察范围、对照和版本说明，退出后继续调整原条件", async () => {

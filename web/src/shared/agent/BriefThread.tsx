@@ -1,5 +1,5 @@
-import { useIsFetching, useQuery } from "@tanstack/react-query";
-import { ArrowDownIcon, ArrowUpRightIcon, LockIcon } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowUpRightIcon, LockIcon } from "lucide-react";
 import {
   type ReactElement,
   type ReactNode,
@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { cn } from "#/lib/cn";
-import { officialViewsQueryOptions, queryKeys } from "#/queries";
+import { officialViewsQueryOptions } from "#/queries";
 import { PageFailure } from "#/shared/PageFailure";
 import { Button, EmptyPanel, Magpie, ScrollArea } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
@@ -25,55 +25,39 @@ const FOLLOW_SLACK_PX = 48;
 /** Failures the same question would only run into again. */
 const REVISED = new Set(["STEP_LIMIT", "REPLY_TRUNCATED"]);
 
-function ConversationStart({ children }: { children: ReactNode }): ReactElement {
+function StarterQuestions({
+  questions,
+  pending,
+}: {
+  questions: string[];
+  pending: boolean;
+}): ReactElement {
   const copilot = useAgentCopilot();
-  const contextual = Boolean(
-    copilot.handoff || (!copilot.pageExcluded && (copilot.page?.board_id || copilot.page?.unit_id)),
-  );
-  const views = useQuery({ ...officialViewsQueryOptions, enabled: !contextual });
-  const opening = openingOf(
-    copilot,
-    (views.data ?? []).map((view) => view.title),
-  );
-  const pending = !contextual && views.isPending;
   return (
-    <div className="@container/start mx-auto my-auto flex w-full max-w-xl flex-col gap-8">
-      <div className="flex flex-col gap-5">
-        <h2 className="text-balance px-1 font-medium text-title text-ink @xs/start:text-figure @sm/start:text-hero">
-          {opening.heading}
-        </h2>
-        <div aria-busy={pending} className="rounded-2xl border border-hairline" data-frame="rows">
-          <Magpie.RowList>
-            {opening.questions.map((question) => (
-              <Magpie.Row key={question}>
-                {pending ? (
-                  <Magpie.Skeleton className="w-2/3" />
-                ) : (
-                  <div
-                    className={cn(
-                      "flex items-center justify-between gap-3",
-                      copilot.isRunning && "text-ink-3",
-                    )}
-                  >
-                    <Magpie.RowButton
-                      disabled={copilot.isRunning}
-                      onClick={() => {
-                        copilot.sendDraft(question);
-                        copilot.focusComposer();
-                      }}
-                      title="直接发送这个问题"
-                    >
-                      <span className="block text-balance">{question}</span>
-                    </Magpie.RowButton>
-                    <ArrowUpRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2" />
-                  </div>
-                )}
-              </Magpie.Row>
-            ))}
-          </Magpie.RowList>
-        </div>
-      </div>
-      {!copilot.handoff && children}
+    <div aria-busy={pending} className="w-full text-ink-2">
+      <Magpie.RowList>
+        {questions.map((question) => (
+          <Magpie.Row key={question}>
+            {pending ? (
+              <Magpie.Skeleton className="w-2/3" />
+            ) : (
+              <div className="flex items-center gap-3">
+                <ArrowUpRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+                <Magpie.RowButton
+                  disabled={copilot.isRunning}
+                  onClick={() => {
+                    copilot.sendDraft(question);
+                    copilot.focusComposer();
+                  }}
+                  title="直接发送这个问题"
+                >
+                  <span className="block text-pretty">{question}</span>
+                </Magpie.RowButton>
+              </div>
+            )}
+          </Magpie.Row>
+        ))}
+      </Magpie.RowList>
     </div>
   );
 }
@@ -85,11 +69,13 @@ function ConversationStart({ children }: { children: ReactNode }): ReactElement 
 export function BriefThread({
   host,
   empty: start,
+  composer,
   className,
 }: {
   host: BriefHost;
   /** What a conversation offers beside its first questions, before anything is asked. */
   empty?: ReactNode;
+  composer?: (jumpToEnd?: () => void) => ReactNode;
   /** Column of the turns within the scrolling area. */
   className?: string;
 }): ReactElement {
@@ -98,7 +84,11 @@ export function BriefThread({
   const root = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
-  const cardsOnTheWay = useIsFetching({ queryKey: queryKeys.shownCards.all });
+  const follow = useRef<"answer" | "end" | "paused">("answer");
+  const setMode = useCallback((mode: typeof follow.current) => {
+    follow.current = mode;
+    setFollowing(mode !== "paused");
+  }, []);
 
   const latest = useRef(copilot);
   useLayoutEffect(() => {
@@ -108,17 +98,53 @@ export function BriefThread({
 
   const { unopened, locked } = copilot;
   const empty = turns.length === 0 && asking === undefined && !loading;
-  // A new question or another conversation is read from its end, whatever was scrolled to before.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 只以提问和切换会话为时机
-  useLayoutEffect(() => {
-    setFollowing(true);
-  }, [asking, sessionId]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 内容变化即跟随的时机
-  useLayoutEffect(() => {
-    if (following && (!empty || failure)) end.current?.scrollIntoView({ block: "end" });
-  }, [turns, tentative, asking, cardsOnTheWay, following, empty, failure]);
-
+  const welcome = empty && !locked && !unopened && !failure;
+  const contextual = Boolean(
+    copilot.handoff || (!copilot.pageExcluded && (copilot.page?.board_id || copilot.page?.unit_id)),
+  );
+  const views = useQuery({ ...officialViewsQueryOptions, enabled: welcome && !contextual });
+  const opening = openingOf(
+    copilot,
+    (views.data ?? []).map((view) => view.title),
+  );
+  // Only motion inside this thread can move its viewport. A reader who has scrolled away
+  // keeps their place across chunks, card loads and completion of the pending question.
   const last = turns.at(-1);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话时重新定位
+  useLayoutEffect(() => setMode("answer"), [sessionId, setMode]);
+  useLayoutEffect(() => {
+    if (asking !== undefined) setMode("answer");
+  }, [asking, setMode]);
+  const position = useCallback(() => {
+    const viewport = root.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    if (!viewport || !end.current || follow.current === "paused" || !viewport.clientHeight) return;
+    if (root.current?.contains(document.activeElement)) return;
+    const answer = end.current.previousElementSibling;
+    if (
+      follow.current === "answer" &&
+      answer?.hasAttribute("data-turn") &&
+      answer.clientHeight > viewport.clientHeight
+    ) {
+      setMode("paused");
+      viewport.scrollTop +=
+        answer.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      return;
+    }
+    viewport.scrollTop = viewport.scrollHeight;
+  }, [setMode]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 新消息即使与上一条等高也要定位
+  useLayoutEffect(() => {
+    const content = root.current;
+    if (!content) return;
+    position();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(position);
+    observer.observe(content);
+    const viewport = content.closest('[data-slot="scroll-area-viewport"]');
+    if (viewport) observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [position, sessionId, asking, last?.id, welcome, loading, failure]);
+
   function beginConversation(): void {
     copilot.selectSession(undefined);
     copilot.focusComposer();
@@ -147,86 +173,111 @@ export function BriefThread({
       : { label: "重试", onClick: () => copilot.retryTurn(question) };
   }
   return (
-    <div className="relative min-h-0 flex-1">
-      <ScrollArea
-        fill={empty}
-        onScrollCapture={({ target }) => {
-          if (target instanceof HTMLElement && target.contains(root.current))
-            setFollowing(
-              target.scrollHeight - target.scrollTop - target.clientHeight < FOLLOW_SLACK_PX,
-            );
-        }}
-      >
-        <div
-          className={cn("flex flex-col gap-7 px-4 py-6", empty && "min-h-full", className)}
-          ref={root}
-        >
-          {loading ? (
-            <div className="flex justify-center py-10">
-              <Magpie.Spinner aria-label="正在读取对话" size="lg" />
-            </div>
-          ) : null}
-          {empty && locked ? (
-            <div className="flex min-h-0 flex-1 flex-col" role="status">
-              <EmptyPanel
-                action={<Button onClick={beginConversation}>开始新对话</Button>}
-                icon={<LockIcon />}
-                text={locked}
-              />
-            </div>
-          ) : empty && unopened ? (
-            <PageFailure
-              error={unopened.error}
-              leave={{ label: "开始新对话", onClick: beginConversation }}
-              noun="这段对话"
-              retry={unopened.retry}
-            />
-          ) : empty ? (
-            <ConversationStart>{start}</ConversationStart>
-          ) : null}
-          {turns.map((turn, i) => (
-            <BriefTurnView
-              answerable={turn === last && !isRunning}
-              host={host}
-              key={turn.id}
-              onAsk={onAsk}
-              again={turn === last ? askAgain() : undefined}
-              reply={turns[i + 1]?.content}
-              tentative={turn === last && turn.status === "running" ? tentative : undefined}
-              turn={turn}
-            />
-          ))}
-          {asking === undefined ? null : (
-            <>
-              <QuestionBubble>{asking}</QuestionBubble>
-              <Thinking sending />
-            </>
-          )}
-          {failure ? (
-            <TurnNotice action={reconnect && { label: "重新连接", onClick: reconnect }}>
-              {failure}
-            </TurnNotice>
-          ) : null}
-          {!empty || failure ? <div ref={end} /> : null}
-        </div>
-      </ScrollArea>
-      {!following && !empty ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
-          <Button
-            aria-label="回到最新消息"
-            circular
-            className="pointer-events-auto"
-            onClick={() => {
-              setFollowing(true);
-              copilot.focusComposer();
-            }}
-            size="icon"
-            title="回到最新消息"
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col",
+        welcome && "overflow-y-auto overscroll-contain",
+      )}
+    >
+      {welcome && (
+        <div className={cn("mx-auto mt-auto w-full shrink-0 px-4 pt-8 pb-4", className)}>
+          <h2
+            className={cn(
+              "text-balance font-medium text-title text-ink",
+              className && "text-center @xl/page:text-hero",
+            )}
           >
-            <ArrowDownIcon aria-hidden="true" />
-          </Button>
+            {opening.heading}
+          </h2>
         </div>
-      ) : null}
+      )}
+      {!welcome && (
+        <div className="relative min-h-0 flex-1">
+          <ScrollArea
+            fill={empty}
+            onScrollCapture={({ target }) => {
+              if (!(target instanceof HTMLElement) || !target.contains(root.current)) return;
+              const remaining = target.scrollHeight - target.scrollTop - target.clientHeight;
+              if (remaining >= FOLLOW_SLACK_PX) setMode("paused");
+              else if (remaining < 2 && follow.current === "paused") setMode("end");
+            }}
+          >
+            <div
+              className={cn("flex flex-col gap-7 px-4 py-6", empty && "min-h-full", className)}
+              ref={root}
+            >
+              {loading ? (
+                <div className="flex justify-center py-10">
+                  <Magpie.Spinner aria-label="正在读取对话" size="lg" />
+                </div>
+              ) : null}
+              {empty && locked ? (
+                <div className="flex min-h-0 flex-1 flex-col" role="status">
+                  <EmptyPanel
+                    action={<Button onClick={beginConversation}>开始新对话</Button>}
+                    icon={<LockIcon />}
+                    text={locked}
+                  />
+                </div>
+              ) : empty && unopened ? (
+                <PageFailure
+                  error={unopened.error}
+                  leave={{ label: "开始新对话", onClick: beginConversation }}
+                  noun="这段对话"
+                  retry={unopened.retry}
+                />
+              ) : null}
+              {turns.map((turn, i) => (
+                <BriefTurnView
+                  answerable={turn === last && !isRunning}
+                  host={host}
+                  key={turn.id}
+                  onAsk={onAsk}
+                  again={turn === last ? askAgain() : undefined}
+                  reply={turns[i + 1]?.content}
+                  tentative={turn === last ? tentative : undefined}
+                  turn={turn}
+                />
+              ))}
+              {asking === undefined ? null : (
+                <>
+                  <QuestionBubble>{asking}</QuestionBubble>
+                  <Thinking sending />
+                </>
+              )}
+              {failure ? (
+                <TurnNotice action={reconnect && { label: "重新连接", onClick: reconnect }}>
+                  {failure}
+                </TurnNotice>
+              ) : null}
+              {!empty || failure ? <div className="-mt-7" ref={end} /> : null}
+            </div>
+          </ScrollArea>
+        </div>
+      )}
+      {composer?.(
+        !following && !empty
+          ? () => {
+              copilot.focusComposer();
+              setMode("end");
+              position();
+            }
+          : undefined,
+      )}
+      {welcome && (
+        <div
+          className={cn(
+            "mx-auto mb-auto flex w-full shrink-0 flex-col gap-4 px-4 pb-12",
+            className,
+          )}
+        >
+          <StarterQuestions
+            questions={opening.questions}
+            pending={!contextual && views.isPending}
+          />
+          {!copilot.handoff && start}
+        </div>
+      )}
     </div>
   );
 }

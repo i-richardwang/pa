@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { cn } from "#/lib/cn";
+import { MenuGroup, MenuSeparator } from "./magpie/components/ui/index";
 
 export const POPUP_SURFACE =
   "flex flex-col overflow-hidden rounded-2xl bg-raised text-caption text-ink shadow-popover-glow focus:outline-hidden";
@@ -17,23 +17,7 @@ export const POPUP_WIDTH = {
 
 export type PopupWidth = keyof typeof POPUP_WIDTH;
 
-export const POPUP_LIST_PADDING = "p-2 md:p-1.5";
-
-export const POPUP_ROW =
-  "group flex w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent px-3 py-2 text-left text-primary outline-none min-h-9 rounded-full pointer-coarse:min-h-11 md:gap-2 md:px-2.5 md:py-1 data-disabled:cursor-default data-disabled:opacity-30 data-disabled:hover:bg-transparent data-highlighted:bg-hover";
-
-const POPUP_GROUP_LABEL =
-  "px-3 py-2 font-book text-sm text-tertiary md:px-2.5 md:py-1.5 md:text-2xs";
-
-function PopupSeparator(): React.ReactElement {
-  return (
-    <div aria-hidden="true" className="p-2 last:hidden md:p-1.5" data-slot="popup-separator">
-      <div className="h-[0.5px] shrink-0 bg-trans-15" />
-    </div>
-  );
-}
-
-// 分隔线贴在分组之前，首个分组自动隐藏分隔线。
+/** 无标题的操作组沿用菜单行间距，首组不需要分隔线。 */
 export function PopupSection({
   label,
   children,
@@ -42,14 +26,16 @@ export function PopupSection({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <div className="[&:first-child>[data-slot=popup-separator]]:hidden" data-slot="popup-section">
-      <PopupSeparator />
+    <div
+      className="contents [&:first-child>.cromma-menu-separator]:hidden"
+      data-slot="popup-section"
+    >
+      <MenuSeparator />
       {label ? (
-        <p className={cn(POPUP_GROUP_LABEL, "min-w-0 truncate")} data-slot="popup-group-label">
-          {label}
-        </p>
-      ) : null}
-      {children}
+        <MenuGroup label={<span data-slot="popup-group-label">{label}</span>}>{children}</MenuGroup>
+      ) : (
+        children
+      )}
     </div>
   );
 }

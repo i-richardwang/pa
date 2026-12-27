@@ -29,7 +29,7 @@ export function DivergingBar({
   const length = Math.abs(scale(value));
   return (
     <div
-      className={`relative w-full min-w-16 ${diverging ? "" : "rounded-[3px] bg-trans-5"}`}
+      className={`relative w-full min-w-16 ${diverging ? "" : "rounded-full bg-trans-5"}`}
       style={{ height: thickness }}
     >
       {diverging && (
@@ -42,11 +42,10 @@ export function DivergingBar({
         <span
           aria-hidden="true"
           data-bar={value < 0 ? "negative" : "positive"}
-          className="absolute inset-y-0"
+          className={`absolute inset-y-0 ${!diverging ? "rounded-full" : value < 0 ? "rounded-l-full" : "rounded-r-full"}`}
           style={{
             background: color,
             ...(outline && { border: `1px solid ${outline}` }),
-            borderRadius: !diverging ? 3 : value < 0 ? "3px 0 0 3px" : "0 3px 3px 0",
             left: `${value < 0 ? origin - length : origin}%`,
             width: `${length}%`,
           }}

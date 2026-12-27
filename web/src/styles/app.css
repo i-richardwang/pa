@@ -83,6 +83,9 @@
 
 @media (pointer: coarse) {
   .cromma-search { min-height: 36px; }
+  .cromma-track-sm { --cromma-track-item-height: 32px; }
+  .cromma-icon-button-md { --cromma-button-square: 36px; }
+  :is(.cromma-button-sm, .cromma-button-md):not(.cromma-button-icon-only) { min-height: 36px; }
 }
 
 /* 让拖到最宽的侧栏，在较小的窗口仍给页面留下输入和操作的空间。 */
@@ -101,21 +104,5 @@
     top: 0;
     bottom: auto;
     transform: translate(var(--toast-swipe-movement-x, 0px), calc(var(--toast-offset-y) + var(--toast-index) * var(--cromma-toast-gap)));
-  }
-}
-
-/* 在导航或助手占用宽度后，同一个 tablist 仍展示全部模块。 */
-@container page (width < 36rem) {
-  [data-tabs="titlebar"] {
-    > div { width: 100%; }
-    [role="tablist"] {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      font-size: var(--text-caption);
-    }
-    [role="tab"] { grid-column: span 2; height: 34px; padding-inline: 2px; }
-    [role="tablist"]:has(> :nth-child(5 of [role="tab"]):last-child) > [role="tab"]:nth-last-child(-n+2) {
-      grid-column: span 3;
-    }
   }
 }

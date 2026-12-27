@@ -1300,7 +1300,7 @@ test("9. migration 0025 preserves legacy audit sensitivity_tags_json separately 
     ).run("legacy_user", "query", '["restricted_plan"]', "2026-10-01T00:00:00.000Z");
 
     const applied = await migrateDatabase(db, migrationsDir);
-    assert.deepEqual(applied, [25, 26, 27]);
+    assert.deepEqual(applied, [25, 26, 27, 28]);
 
     const userRow = db
       .prepare("SELECT role, revision FROM user_authorization WHERE user_id = ?")

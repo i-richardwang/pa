@@ -64,6 +64,9 @@ const LIST_CHROME_PATHS = new Set<string>([
   SHELL_PATHS.studio,
   SHELL_PATHS.units,
   SHELL_PATHS.admin,
+  SHELL_PATHS.terms,
+  SHELL_PATHS.views,
+  SHELL_PATHS.sources,
 ]);
 
 /** Holds the conversation above every page, so that it outlives going from one to another. */
@@ -220,11 +223,8 @@ function AppLayout(): ReactElement | null {
               }
             : undefined
         }
-        listChrome={LIST_CHROME_PATHS.has(shownPathname)}
-        tabbed={
-          shownPathname === SHELL_PATHS.units ||
-          (shownPathname === SHELL_PATHS.admin && user.isAdmin)
-        }
+        listChrome={LIST_CHROME_PATHS.has(shownPathname) || shownPathname.startsWith("/admin/")}
+        tabbed={shownPathname === SHELL_PATHS.units || shownPathname === SHELL_PATHS.views}
         onNavigate={navigate}
         onOpenAccount={() => setAccountOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}

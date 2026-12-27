@@ -5,20 +5,19 @@ import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
 import { usePageTitle } from "#/lib/page_title";
 import { ErrorBoundary } from "#/ui/kit/error_boundary";
-import { Button } from "#/ui/primitives/button";
-import { useOpenerFocus } from "#/ui/primitives/command";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { Titlebar } from "#/ui/primitives/titlebar";
 import { AppSidebar, type ShellUser } from "./app_sidebar.tsx";
 import { CommandPalette } from "./command_palette.tsx";
 import {
+  pageColumn,
   ShellChromeProvider,
   useDetailCrumb,
   useTitlebarActions,
   useTitlebarTabs,
   useTitlebarTitle,
 } from "./layout_chrome.tsx";
-import { availableShortcuts, routeTitle, visibleNavItems } from "./navigation.ts";
+import { availableShortcuts, pageMeasure, routeTitle, searchablePages } from "./navigation.ts";
 import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
 import { ShortcutsDialog } from "./view_chrome.tsx";
 
@@ -78,19 +77,17 @@ export function AppShell({
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
-  const flatNavItems = useMemo(() => visibleNavItems(isAdmin), [isAdmin]);
+  const flatNavItems = useMemo(() => searchablePages(isAdmin), [isAdmin]);
 
   const [paletteOpen, setPaletteOpenState] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const paletteFocus = useOpenerFocus();
 
   const setPaletteOpen = useCallback(
     (next: boolean) => {
-      if (next) paletteFocus.capture();
       setPaletteOpenState(next);
       onPaletteOpenChange?.(next);
     },
-    [onPaletteOpenChange, paletteFocus.capture],
+    [onPaletteOpenChange],
   );
 
   const hasCopilot = copilot !== undefined;
@@ -162,7 +159,6 @@ export function AppShell({
         </MainColumn>
       </Magpie.AppShell>
       <CommandPalette
-        finalFocus={paletteFocus.finalFocus}
         navItems={flatNavItems}
         onNavigate={onNavigate}
         onOpenAccount={onOpenAccount}
@@ -177,6 +173,13 @@ export function AppShell({
     </ShellChromeProvider>
   );
 }
+
+const PAGE_WIDTH = {
+  reading: "[--page-width:832px]",
+  list: "[--page-width:960px]",
+  workspace: "[--page-width:1120px]",
+  canvas: "[--page-width:1440px] [--conversation-width:832px]",
+} as const;
 
 function MainColumn({
   listChrome,
@@ -197,9 +200,16 @@ function MainColumn({
   aside: React.ReactNode;
   children: React.ReactNode;
 }): React.ReactElement {
+  const measure = pageMeasure(pathname);
   return (
     <div className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5">
-      <div className="@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page">
+      <div
+        data-page-measure={measure}
+        className={cn(
+          "@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
+          PAGE_WIDTH[measure],
+        )}
+      >
         <ShellTitlebar
           copilot={copilot}
           listChrome={listChrome}
@@ -275,8 +285,13 @@ function ShellTitlebar({
   }
 
   return (
-    <Titlebar className="mx-auto h-auto min-h-titlebar w-full max-w-[1200px] flex-wrap gap-x-3 gap-y-0 px-4 @2xl/page:px-6">
-      <div className="flex h-titlebar min-w-0 flex-1 items-center truncate text-left font-medium text-title">
+    <Titlebar className={cn(pageColumn, "h-auto min-h-titlebar flex-wrap gap-x-3 gap-y-0")}>
+      <div
+        className={cn(
+          "flex h-titlebar min-w-0 flex-1 items-center truncate text-left font-medium text-title",
+          hasTabs && "@md/page:flex-none",
+        )}
+      >
         {titlebarTitle ? (
           titlebarTitle
         ) : detailCrumb ? (
@@ -304,7 +319,7 @@ function ShellTitlebar({
       </div>
       {hasTabs && (
         <div
-          className="order-last flex h-11 w-full min-w-0 items-start @max-xl/page:h-[88px]"
+          className="order-last flex h-11 w-full min-w-0 items-start @md/page:order-none @md/page:h-titlebar @md/page:w-auto @md/page:items-center @md/page:mr-auto"
           data-slot="titlebar-tabs"
         >
           {titlebarTabs}
@@ -313,24 +328,25 @@ function ShellTitlebar({
       <div className="group/actions flex min-w-0 max-w-[80%] items-center gap-1 text-caption">
         {titlebarActions}
         {copilot && !copilot.onPage ? (
-          <Button
+          <Magpie.IconButton
             aria-expanded={copilot.open}
-            aria-label={copilot.running ? "AI 助手（正在分析）" : "AI 助手"}
-            circular
-            className={cn("relative", ALONE_HIDDEN, copilot.open && "bg-trans-5")}
+            label={copilot.running ? "AI 助手（正在分析）" : "AI 助手"}
+            pressed={copilot.open}
+            side="bottom"
+            className={ALONE_HIDDEN}
             onClick={copilot.onToggle}
-            size="icon"
-            title="AI 助手"
-            variant="tertiary"
-          >
-            <SparklesIcon aria-hidden="true" />
-            {copilot.running ? (
-              <span
-                className="absolute top-1.5 right-1.5 size-1.5 animate-pulse rounded-full bg-excite"
-                data-slot="copilot-running"
-              />
-            ) : null}
-          </Button>
+            icon={
+              <>
+                <SparklesIcon aria-hidden="true" />
+                {copilot.running ? (
+                  <span
+                    className="absolute top-0 right-0 size-1.5 animate-pulse rounded-full bg-excite"
+                    data-slot="copilot-running"
+                  />
+                ) : null}
+              </>
+            }
+          />
         ) : null}
       </div>
     </Titlebar>

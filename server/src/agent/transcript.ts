@@ -84,7 +84,14 @@ export function turnView(
   proposals: readonly AgentProposal[],
 ): AgentTurnView {
   const { id, role, content, created_at, status, error, trace } = turn;
-  if (role === "user") return { id, role, content, created_at };
+  if (role === "user")
+    return {
+      id,
+      role,
+      content,
+      created_at,
+      ...(turn.attachments?.length && { attachments: turn.attachments }),
+    };
   const shown = presentedCards(turn, session);
   const main = shown.at(-1);
   const clarification = clarificationOf(turn);

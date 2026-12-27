@@ -1,32 +1,16 @@
 :root {
-  --chart-positive: light-dark(#2563d9, #5c9eff);
-  --chart-negative: light-dark(#bd5510, #ea7a40);
-  --chart-reference: light-dark(#687789, #a3b3ca);
-  --chart-benchmark: light-dark(#4c4c4c, #d1d1d1);
+  --chart-positive: light-dark(#316cae, #75aef5);
+  --chart-negative: light-dark(#a05417, #f6b15b);
+  --chart-reference: light-dark(#696969, #a7a7a7);
+  --chart-benchmark: light-dark(#424242, #c4c4c4);
 
   color-scheme: light dark;
 
-  --gray-0: #ffffff;
-  --gray-5: #fafafb;
-  --gray-10: #f7f7f8;
-  --gray-15: #ebebeb;
-  --gray-25: #d1d1d1;
-  --gray-35: #b8b8b8;
-  --gray-40: #aaaaaa;
-  --gray-45: #9e9e9e;
-  --gray-60: #767676;
-  --gray-70: #5a5a5a;
-  --gray-75: #4c4c4c;
-  --gray-85: #313131;
-  --gray-90: #232323;
-  --gray-95: #191919;
+  --pa-track: light-dark(#e4e4e4, #171717);
+  --pa-thumb: light-dark(#ffffff, #363636);
   --blue-10: #e9f1fe;
   --blue-20: #bdd5fa;
-  --blue-35: #7eaff7;
-  --blue-45: #5695f1;
   --blue-50: #438ae8;
-  --blue-55: #307edf;
-  --blue-65: #1b66ba;
   --blue-75: #174d80;
   --blue-90: #1b2936;
   --ruby-10: #fdf1f2;
@@ -45,41 +29,41 @@
   --yellow-50: #d29c0d;
   --yellow-75: #6f4e17;
 
-  --primary: light-dark(var(--gray-95), var(--gray-5));
-  --secondary: light-dark(var(--gray-60), var(--gray-45));
-  --tertiary: light-dark(var(--gray-40), var(--gray-60));
-  --inverse: light-dark(var(--gray-5), var(--gray-95));
-  --gray-strong: light-dark(var(--gray-60), var(--gray-45));
-  --gray-stronger: light-dark(var(--gray-75), var(--gray-25));
-  --gray-weak: light-dark(var(--gray-35), var(--gray-70));
-  --gray-weaker: light-dark(var(--gray-15), var(--gray-85));
+  --primary: light-dark(#1a1a1a, #ececec);
+  --secondary: light-dark(#5c5c5c, #919191);
+  --tertiary: light-dark(#8a8a8a, #707070);
+  --inverse: light-dark(#fafafa, #141414);
+  --gray-strong: light-dark(#5c5c5c, #919191);
+  --gray-stronger: light-dark(#424242, #c4c4c4);
+  --gray-weak: light-dark(#a3a3a3, #737373);
+  --gray-weaker: light-dark(#e8e8e8, #303030);
   --input-placeholder: light-dark(#19191973, #fafafb8c);
 
-  --app-background: light-dark(var(--gray-10), #121213);
-  --surface-primary: light-dark(var(--gray-0), #161616);
-  --surface-secondary: light-dark(var(--gray-5), var(--gray-90));
-  --surface-tertiary: light-dark(var(--gray-10), var(--gray-90));
-  --surface-inverse: light-dark(var(--gray-95), var(--gray-5));
-  --surface-control: light-dark(#ffffffcc, #ffffff0a);
+  --app-background: light-dark(#e1e1e1, #141414);
+  --surface-primary: light-dark(#fafafa, #222222);
+  --surface-secondary: light-dark(#f2f2f2, #1b1b1b);
+  --surface-tertiary: light-dark(#ebebeb, #323232);
+  --surface-inverse: light-dark(#1a1a1a, #ececec);
+  --surface-control: light-dark(#fafafa, #2b2b2b);
   --surface-control-hover: light-dark(#00000005, #ffffff12);
-  --surface-elevated: light-dark(var(--gray-0), var(--gray-90));
-  --bg-popover: light-dark(#fffffffa, #272727fa);
+  --surface-elevated: light-dark(#fafafa, #262626);
+  --bg-popover: light-dark(#fafafa, #262626);
   --bg-modal: light-dark(#ffffffcc, #1e1e1ebf);
   --dimmer-color: light-dark(#0a0a0a1a, #0e0e0e80);
 
   --trans-2: light-dark(#00000005, #ffffff08);
   --trans-5: light-dark(#0000000a, #ffffff0f);
-  --trans-10: light-dark(#00000017, #ffffff1a);
-  --trans-15: light-dark(#00000026, #ffffff29);
+  --trans-10: light-dark(#1a1a1a14, #ececec12);
+  --trans-15: light-dark(#1a1a1a24, #ececec1f);
   --trans-20: light-dark(#00000033, #ffffff36);
   --trans-25: light-dark(#00000040, #ffffff40);
-  --trans-interactive: #438ae826;
+  --trans-interactive: light-dark(#1a1a1a0d, #ececec0a);
   --trans-blue: light-dark(#174d801a, #bdd5fa21);
 
-  --interactive-weak: light-dark(var(--blue-35), var(--blue-65));
-  --interactive-base: light-dark(var(--blue-45), var(--blue-55));
-  --interactive-strong: light-dark(var(--blue-55), var(--blue-45));
-  --on-interactive: var(--gray-0);
+  --interactive-weak: light-dark(#5c5c5c, #919191);
+  --interactive-base: light-dark(#1a1a1a, #ececec);
+  --interactive-strong: light-dark(#1a1a1a, #ececec);
+  --on-interactive: light-dark(#fafafa, #141414);
   --blue-base: var(--blue-50);
   --blue-weaker: light-dark(var(--blue-10), var(--blue-90));
   --blue-strong: light-dark(var(--blue-75), var(--blue-20));
@@ -98,11 +82,8 @@
   --shadow-app-section: 0 1.5px 3px 0 light-dark(#0000000f, #00000029);
   --shadow-checkbox: 0 1px 2px #438ae850;
   --shadow-focus-glow: 0 0 0 0.5px var(--interactive-base), 0 0 0 3px var(--trans-interactive);
-  /* 仅配合半透明背景使用；深色模式下内高光须保持低透明度，否则边缘会发白 */
   --shadow-popover-glow:
-    0 3px 16px 0 light-dark(#00000026, #0000004d), 0 0 1px 0 light-dark(#0000004d, #00000080),
-    inset 0 0 3px 0 light-dark(#ffffff80, #ffffff0d),
-    inset 0 0 0 1px light-dark(#ffffff80, #ffffff1a);
+    0 0 0 1px var(--trans-10), 0 1px 8px light-dark(#1a1a1a0d, #00000061);
 }
 
 /* 与 theme_store.ts 同步：显式偏好写入根元素 data-theme，跟随系统时不写入。 */
@@ -123,9 +104,9 @@
   --color-chart-reference: var(--chart-reference);
   --color-chart-benchmark: var(--chart-benchmark);
 
-  /* Inter Variable 须排在静态 Inter 之前，否则 450 / 580 字重会退化为 400 / 600；须与 design_tokens.ts 的 FONT_FAMILY 一致 */
+  /* 独立宿主未加载 Google Sans Flex 时使用 Inter Variable，须与 design_tokens.ts 的 FONT_FAMILY 一致 */
   --font-sans:
-    "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Google Sans Flex Variable", "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
 
   --text-3xs: 11px;
@@ -138,7 +119,7 @@
   --text-sm--line-height: 17px;
   --text-base: 16px;
   --text-base--line-height: 19px;
-  --text-lg: 18px;
+  --text-lg: 17px;
   --text-lg--line-height: 21px;
   --text-xl: 20px;
   --text-xl--line-height: 24px;
@@ -149,11 +130,10 @@
   --text-4xl: 40px;
   --text-4xl--line-height: 44px;
 
-  /* 中文字体只有整百字重，401 至 500 都取 500，501 至 600 都取 600：正文与标题取整百值，中西文粗细才一致 */
   --font-weight-normal: 400;
   --font-weight-book: 450;
-  --font-weight-medium: 500;
-  --font-weight-semibold: 580;
+  --font-weight-medium: 450;
+  --font-weight-semibold: 450;
   --font-weight-bold: 700;
 
   --color-primary: var(--primary);
@@ -223,6 +203,32 @@
 
 /* 放在 components 层，使调用处可用 Tailwind 工具类覆盖圆角和宽度 */
 @layer components {
+  .pa-segmented {
+    margin: 0;
+    padding: 2px;
+    border: 0;
+    border-radius: var(--radius-lg);
+    background: var(--pa-track);
+  }
+
+  .pa-segmented > button {
+    cursor: pointer;
+    color: var(--gray-stronger);
+    border-radius: var(--radius-md);
+    transition: color 140ms;
+
+    &:hover,
+    &[aria-pressed="true"] {
+      color: var(--primary);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--pa-thumb);
+      box-shadow: inset 0 0 0 1px var(--trans-10);
+      font-weight: var(--font-weight-book);
+    }
+  }
+
   .pa-popup-surface {
     border: 0;
     border-radius: var(--radius-xl);
@@ -237,6 +243,46 @@
     background-color: var(--surface-elevated);
     backdrop-filter: none;
   }
+}
+
+/* The console lends its key surfaces to the card. Embedded results use the local palette. */
+@utility pa-action-key {
+  @apply min-h-6 cursor-pointer border px-2 font-medium text-xs;
+  border-radius: var(--cromma-small-key-corner, 10px);
+  corner-shape: var(--cromma-small-key-shape, round);
+  color: var(--color-brand-ink, var(--inverse));
+  border-color: var(--color-brand, var(--surface-inverse));
+  background: var(--cromma-brand-key-face, var(--surface-inverse)) border-box;
+  box-shadow: var(--cromma-brand-key-shadow, 0 1px 3px var(--trans-15));
+  &:enabled:hover {
+    background: var(--cromma-brand-key-face-hover, var(--gray-stronger)) border-box;
+    box-shadow: var(--cromma-brand-key-shadow-hover, none);
+  }
+  &:enabled:active {
+    background: var(--cromma-brand-key-face-pressed, var(--surface-inverse)) border-box;
+    box-shadow: var(--cromma-brand-key-shadow-pressed, none);
+  }
+  &:disabled {
+    cursor: default;
+    color: var(--gray-strong);
+    background: var(--trans-5);
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+
+/* The same icon target across result headers, tile menus and the independent MCP App. */
+@utility pa-icon-key {
+  @apply inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-secondary;
+  corner-shape: round;
+  transition: background-color var(--duration-fast, 120ms) var(--ease-standard, ease);
+  & svg { width: 17px; height: 17px; }
+  &:enabled:not([aria-disabled="true"]):is(:hover, [aria-expanded="true"]) { background: var(--color-accent, var(--trans-10)); }
+  &:enabled:not([aria-disabled="true"]):active {
+    background: var(--color-accent-pressed, var(--trans-15));
+    box-shadow: var(--cromma-pressed-rim, inset 0 1px 2px var(--trans-10));
+  }
+  &:disabled, &[aria-disabled="true"] { cursor: default; color: var(--gray-strong); opacity: 0.55; }
 }
 
 /* 按钮类控件的键盘焦点环 */
@@ -401,4 +447,55 @@
 @keyframes pa-calculating {
   from { opacity: .28; transform: scaleX(.4); }
   to { opacity: 1; transform: scaleX(1); }
+}
+
+/* Separate pinned labels from moving figures; the scrollbar alone vanishes on touch devices. */
+:is([data-stage="table"], [data-stage="matrix"])[data-columns-before] :is(th, td):first-child {
+  box-shadow: 5px 0 6px -5px var(--trans-25);
+}
+
+:is([data-stage="table"], [data-stage="matrix"])[data-columns-after] {
+  mask-image: linear-gradient(to left, transparent, black 1rem);
+}
+
+/* Match the paper and 14px side notches of Cromma's TornPieces in every card host. */
+.pa-result-sheet {
+  --paper-inset: 1rem;
+  --paper-edge: light-dark(#f2f2f2, #303030);
+  --paper-shadow: light-dark(#1a1a1a1f, #00000073);
+  --paper-face: light-dark(#fff, #262626);
+  @media (width >= 40rem) {
+    --paper-inset: 1.25rem;
+  }
+  border: 1px solid var(--paper-edge);
+  border-radius: 14px;
+  corner-shape: round;
+  background: var(--paper-face);
+  box-shadow: 0 1px 5px var(--paper-shadow);
+
+  & [data-slot="chart-canvas"]:has(+ [data-slot="chart-readings"]) {
+    margin-bottom: 16px;
+    &::before,
+    &::after {
+      content: "";
+      position: absolute;
+      bottom: -11px;
+      height: 5px;
+      width: 15px;
+      pointer-events: none;
+      background: var(--surface-primary);
+      box-shadow: inset 0 1px 2px var(--paper-shadow);
+    }
+    &::before {
+      left: calc(-1 * var(--paper-inset) - 1px);
+      border-radius: 0 3px 3px 0;
+    }
+    &::after {
+      right: calc(-1 * var(--paper-inset) - 1px);
+      border-radius: 3px 0 0 3px;
+    }
+  }
+  & > header + [aria-label="查询控件"] {
+    margin-top: -8px;
+  }
 }

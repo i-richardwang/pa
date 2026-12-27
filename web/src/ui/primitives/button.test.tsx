@@ -66,3 +66,17 @@ test("unavailable 按钮保持可聚焦，外观同禁用态", () => {
   expect(html, "原因提示按钮保留键盘焦点").not.toContain('disabled=""');
   expect(html).toContain('data-disabled="true"');
 });
+
+test("常规操作沿用 Cromma 中号键面，纯图标的轻操作使用圆形图标键", () => {
+  const save = render(<Button>保存</Button>);
+  expect(save).toContain("cromma-button-md");
+  expect(save).not.toContain("cromma-button-pill");
+  const close = render(
+    <Button size="icon" variant="tertiary" aria-label="关闭">
+      <svg aria-hidden="true" />
+    </Button>,
+  );
+  expect(close).toContain("cromma-button-glyph");
+  expect(close).toContain("cromma-button-icon");
+  expect(close).not.toContain("cromma-button-words");
+});

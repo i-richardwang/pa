@@ -26,7 +26,7 @@ import {
  */
 const ROW = { min: 34, free: 40, narrow: 44, stacked: 50, max: 60 } as const;
 /** A row of several bars: its name, a line for each bar with its figure, and the room around them. */
-const LINES = { name: 26, line: 14, bar: 8 } as const;
+const LINES = { name: 26, line: 16, bar: 6 } as const;
 const FOOTER = 40;
 /** Below this width a name beside its bar would leave the bar no room. */
 const NARROW = 380;
@@ -64,7 +64,7 @@ export function rankFit(
   return {
     row,
     stacked,
-    bar: stacked ? Math.min(16, Math.round((row - 28) / 2)) : 14,
+    bar: 6,
     basis: rows * own + closing,
   };
 }
@@ -105,6 +105,7 @@ export function RankRows({
   const highlightedIndex = highlightedCategoryIndex(chart, highlighted);
   const listed = chart.layout === "rank" ? [0] : drawingOrder(chart);
   const several = listed.length > 1;
+  const summary = !several && total?.kind === "sum";
   const fit = rankFit(
     categories.length,
     fill ? size : { ...size, height: 0 },
@@ -165,6 +166,16 @@ export function RankRows({
       style={fill ? { flexBasis: fit.basis } : undefined}
     >
       <table className="w-full table-auto border-collapse text-primary text-xs tabular-nums">
+        {summary && (
+          <caption className="text-left" style={{ height: FOOTER }}>
+            <span className="inline-flex items-baseline gap-2">
+              <span className="text-2xl font-medium leading-9 tracking-tight">
+                {formatMeasureValue(total.value, lead.own, lead.decimals)}
+              </span>
+              <span className="text-secondary">{total.label}</span>
+            </span>
+          </caption>
+        )}
         <thead className="sr-only">
           <tr>
             <th>{categoryTitle}</th>
@@ -206,7 +217,7 @@ export function RankRows({
               </button>
             ) : (
               <span
-                className="block truncate"
+                className="block truncate text-gray-stronger"
                 title={category.suppressed ? SUPPRESSED_TITLE : label}
               >
                 {label}
@@ -255,7 +266,7 @@ export function RankRows({
                   extent={track.extent}
                   diverging={track.diverging}
                   color={reference ? referenceFill(shown) : shown}
-                  outline={reference ? `color-mix(in srgb, ${shown} 60%, transparent)` : undefined}
+                  outline={reference ? shown : undefined}
                   thickness={fit.bar}
                   benchmark={benchmark}
                   benchmarkTitle={total?.label}
@@ -275,7 +286,7 @@ export function RankRows({
                       e.stopPropagation();
                       onLocatePoint(locatePoint);
                     }}
-                    className="ml-1 inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/rank:opacity-100 group-focus-within/rank:opacity-100 pointer-coarse:opacity-100 pa-focus"
+                    className={`${several ? "ml-1" : "mr-1"} inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/rank:opacity-100 group-focus-within/rank:opacity-100 pointer-coarse:opacity-100 pa-focus`}
                   >
                     <Table2 aria-hidden="true" className="size-3" />
                   </button>
@@ -291,8 +302,8 @@ export function RankRows({
                 value={
                   several ? null : (
                     <span className="inline-flex items-center justify-end">
-                      {figureOf(lead)}
                       {locateButton(lead)}
+                      {figureOf(lead)}
                     </span>
                   )
                 }
@@ -301,7 +312,7 @@ export function RankRows({
               >
                 {several && (
                   <div
-                    className="relative grid items-center gap-x-3 text-2xs leading-none"
+                    className="relative grid items-center gap-x-3 text-xs leading-none"
                     style={{
                       gridTemplateColumns: `minmax(0, 1fr) ${Math.ceil(figures * 1.25) + (onLocatePoint ? 24 : 0)}px`,
                       gridAutoRows: LINES.line,
@@ -324,7 +335,7 @@ export function RankRows({
               </RankRow>
             );
           })}
-          {total && (
+          {total && !summary && (
             <tr style={{ height: FOOTER }} className="border-trans-10 border-t text-secondary">
               <td colSpan={fit.stacked ? 2 : 3}>
                 <span className="flex items-center justify-between gap-3">

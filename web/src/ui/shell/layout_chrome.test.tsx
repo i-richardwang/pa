@@ -171,6 +171,55 @@ describe("ShellChromeProvider 交互", () => {
     expect(view.container.textContent).toBe("");
   });
 
+  test("页面宽度跟随正在显示的内容，标题与正文共用列宽，跳转期间不提前换版", async () => {
+    const { AppShell } = shellMod;
+    const { ToastProvider } = toastMod;
+    const { TooltipProvider } = tooltipMod;
+    const { ListPageBody, DocumentColumn } = chrome;
+    const page = (path: string, canvas = false) => (
+      <TooltipProvider>
+        <ToastProvider>
+          <AppShell
+            onNavigate={() => {}}
+            onSignOut={() => {}}
+            pathname="/studio"
+            shownPathname={path}
+            user={{ email: "alice@example.com", name: "Alice", role: "admin" }}
+          >
+            {canvas ? <DocumentColumn>画布</DocumentColumn> : <ListPageBody>列表</ListPageBody>}
+          </AppShell>
+        </ToastProvider>
+      </TooltipProvider>
+    );
+    const view = rtl.render(page("/admin/governance"));
+    for (const [path, measure] of [
+      ["/admin/governance", "reading"],
+      ["/sources", "reading"],
+      ["/terms", "reading"],
+      ["/admin/packs", "list"],
+      ["/admin/users", "list"],
+      ["/admin/terms", "list"],
+      ["/views/", "list"],
+      ["/units", "workspace"],
+      ["/admin/audit", "workspace"],
+      ["/boards", "workspace"],
+      ["/boards/demo", "canvas"],
+      ["/studio", "canvas"],
+    ] as const) {
+      await rtl.act(async () => view.rerender(page(path, measure === "canvas")));
+      const pane = view.container.querySelector("[data-page-measure]")!;
+      expect(pane.getAttribute("data-page-measure")).toBe(measure);
+      for (const slot of [
+        "titlebar",
+        measure === "canvas" ? "document-column" : "list-page-body",
+      ]) {
+        expect(
+          pane.querySelector(`[data-slot="${slot}"]`)?.classList.contains("max-w-(--page-width)"),
+        ).toBe(true);
+      }
+    }
+  });
+
   test("AppShell 支持 Cmd/Ctrl+K 命令面板、Cmd/Ctrl+B 切换侧栏与 ? 快捷键说明", async () => {
     const { AppShell } = shellMod;
     const { ToastProvider } = toastMod;
@@ -213,9 +262,9 @@ describe("ShellChromeProvider 交互", () => {
     expect(document.documentElement.dataset.sidebar !== "collapsed").toBe(true);
     rtl.fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(paletteEvents).toEqual([true]);
-    const search = view.getByLabelText("全局搜索");
+    const search = view.getByRole("combobox", { name: "全局搜索" });
     expect(view.getByRole("option", { name: /人力总览/ })).toBeTruthy();
-    expect(view.getByText("搜索视图、指标、看板与业务术语")).toBeTruthy();
+    expect(view.getByRole("option", { name: /人力总览/ }).getAttribute("href")).toBe("/boards/b1");
 
     rtl.fireEvent.change(search, { target: { value: "人力" } });
     expect(view.getByRole("option", { name: /人力总览/ })).toBeTruthy();
@@ -290,11 +339,11 @@ test("SSR 安全：无 window 环境下导入统一 ui barrel 并渲染 AppShell
         <ui.AppShell
           onNavigate={() => {}}
           onSignOut={() => {}}
-          pathname="/admin"
+          pathname="/units"
           tabbed
           user={{ email: "alice@example.com", name: "Alice", role: "admin" }}
         >
-          <p>成员</p>
+          <p>指标</p>
         </ui.AppShell>
       </ui.ToastProvider>
     </ui.TooltipProvider>,

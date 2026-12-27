@@ -25,6 +25,7 @@ import {
   ListControlBar,
   ListControlCategory,
   ListControlSearch,
+  ListReset,
   ListScrollBody,
   Magpie,
   MenuItem,
@@ -44,6 +45,7 @@ import {
   TableRow,
   useSetTitlebarActions,
 } from "#/ui/index";
+import { summarizeAccessPack } from "./access_packs_helpers";
 import { PanelProgress } from "./PanelProgress";
 import { BanUserAlertDialog, ResetPasswordDialog } from "./UserActionDialogs";
 import { CreateUserDialog, EditAuthorizationSheet } from "./UserEditorDialog";
@@ -115,7 +117,7 @@ export function UsersPanel({
     enabled: authEnabled,
     placeholderData: keepPreviousData,
   });
-  const data = usersQuery.data;
+  const data = usersQuery.error ? undefined : usersQuery.data;
   const failed = [usersQuery, packsQuery].find((query) => query.error);
   const updating = usersQuery.isPlaceholderData || searchInput.trim() !== debouncedSearch;
 
@@ -129,8 +131,11 @@ export function UsersPanel({
     useMemo(
       () =>
         authEnabled ? (
-          <HeaderTextAction onClick={() => setCreateOpen(true)}>
-            <PlusIcon aria-hidden="true" />
+          <HeaderTextAction
+            icon={<PlusIcon />}
+            variant="primary"
+            onClick={() => setCreateOpen(true)}
+          >
             新建成员
           </HeaderTextAction>
         ) : null,
@@ -143,6 +148,16 @@ export function UsersPanel({
     [directory.data],
   );
   const packsById = useMemo(() => new Map(packs.map((pack) => [pack.id, pack])), [packs]);
+
+  const drilldownPacks = useMemo(
+    () =>
+      new Set(
+        packs
+          .filter((pack) => summarizeAccessPack(pack, catalogSources).drilldownCount > 0)
+          .map((pack) => pack.id),
+      ),
+    [packs, catalogSources],
+  );
 
   function toggleSort(key: UserSortKey): void {
     setPage(1);
@@ -196,6 +211,7 @@ export function UsersPanel({
         }
         right={
           <ListControlSearch
+            searching={updating || usersQuery.isPending}
             aria-label="搜索成员姓名或邮箱"
             onValueChange={setSearchInput}
             placeholder="搜索姓名或邮箱"
@@ -220,36 +236,51 @@ export function UsersPanel({
           updating ? (
             <PanelProgress />
           ) : (
-            <EmptyPanel text="没有符合条件的成员" />
+            <EmptyPanel
+              text="没有符合条件的成员"
+              action={
+                <ListReset
+                  searched={Boolean(debouncedSearch)}
+                  filtered={roleFilter !== "all"}
+                  onReset={() => {
+                    setSearchInput("");
+                    setDebouncedSearch("");
+                    setRoleFilter("all");
+                    setPage(1);
+                  }}
+                />
+              }
+            />
           )
         ) : (
-          <div aria-busy={updating}>
+          <div
+            aria-busy={updating}
+            inert={updating}
+            className="inert:opacity-50 transition-opacity motion-reduce:transition-none"
+          >
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <SortableHead
-                    className="@xl/admin:w-1/2 @3xl/admin:w-[34%]"
+                    className="w-[46%] @lg/admin:w-[34%]"
                     k="name"
                     label="成员"
                     onToggle={toggleSort}
                     sort={sort}
                   />
                   <SortableHead
-                    className="w-23 @xl/admin:w-28"
+                    className="w-18 @max-lg/admin:hidden @xl/admin:w-24"
                     k="role"
                     label="角色"
                     onToggle={toggleSort}
                     sort={sort}
                   />
-                  <TableHead className="@max-xl/admin:hidden">组织范围</TableHead>
-                  <TableHead className="@max-3xl/admin:hidden">数据权限包</TableHead>
+                  <TableHead className="@max-lg/admin:hidden">组织范围</TableHead>
+                  <TableHead>数据权限包</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
-              <TableBody
-                inert={updating}
-                className="inert:opacity-50 transition-opacity motion-reduce:transition-none"
-              >
+              <TableBody>
                 {data.users.map((user) => (
                   <UserRow
                     currentUserId={currentPrincipal.userId}
@@ -259,6 +290,7 @@ export function UsersPanel({
                     onEdit={() => setEditTarget(user)}
                     onReset={() => setResetTarget(user)}
                     packsById={packsById}
+                    hasDrilldown={user.packIds.some((id) => drilldownPacks.has(id))}
                     user={user}
                   />
                 ))}
@@ -303,6 +335,7 @@ function UserRow({
   currentUserId,
   departmentNameById,
   packsById,
+  hasDrilldown,
   onEdit,
   onReset,
   onBan,
@@ -310,6 +343,7 @@ function UserRow({
   user: AdminUser;
   currentUserId: string;
   departmentNameById: ReadonlyMap<string, string>;
+  hasDrilldown: boolean;
   packsById: ReadonlyMap<string, AccessPack>;
   onEdit: () => void;
   onReset: () => void;
@@ -318,19 +352,39 @@ function UserRow({
   const isSelf = isSelfAccount(user.id, currentUserId);
   const banGuard = guardSelfBan(user.id, currentUserId);
   const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
-  const packSummary = summarizeUserPacks(user.packIds, packsById);
+  const known = user.packIds.filter((id) => packsById.has(id));
+  const packSummary = [
+    summarizeUserPacks(known, packsById),
+    known.length < user.packIds.length ? `${user.packIds.length - known.length} 个待核对` : "",
+  ]
+    .filter(Boolean)
+    .join("、");
   return (
     <OpenRow onOpen={onEdit}>
       <TableCell>
         <div className="flex min-w-0 items-center gap-2.5">
           <Magpie.Avatar
             name={userAvatarName(user)}
-            className="[--cromma-avatar-size:28px] @max-xs/admin:hidden"
+            className="[--cromma-avatar-size:28px] @max-lg/admin:hidden"
           />
           <RowTitle
-            description={user.email}
+            description={
+              <>
+                <span className="block truncate" title={user.email}>
+                  {user.email}
+                </span>
+                <span className="block truncate @lg/admin:hidden" title={orgSummary.text}>
+                  {ROLE_LABELS[user.role]} ·{" "}
+                  {user.orgScope.kind === "all"
+                    ? "全部组织"
+                    : orgSummary.kind === "empty"
+                      ? "未授权组织"
+                      : `指定范围（${(user.orgScope.organizations?.length ?? 0) + (user.orgScope.department_ids?.length ?? 0)} 项）`}
+                </span>
+              </>
+            }
             title={
-              <span className="flex min-w-0 items-center gap-2">
+              <span className="flex min-w-0 items-center gap-x-2 gap-y-0.5 @max-sm/admin:flex-wrap">
                 <RowOpener>{user.name}</RowOpener>
                 {isSelf ? (
                   <span className="shrink-0 text-secondary text-xs font-normal">当前账号</span>
@@ -341,38 +395,47 @@ function UserRow({
           />
         </div>
       </TableCell>
-      <TableCell className="text-secondary text-caption">{ROLE_LABELS[user.role]}</TableCell>
-      <TableCell className="truncate text-secondary @max-xl/admin:hidden">
+      <TableCell className="text-secondary text-caption @max-lg/admin:hidden">
+        {ROLE_LABELS[user.role]}
+      </TableCell>
+      <TableCell className="truncate text-secondary @max-lg/admin:hidden">
         {orgSummary.kind === "empty" ? (
-          <Badge variant="warning">未授权</Badge>
+          <span>未授权</span>
         ) : (
           <span title={orgSummary.text}>{orgSummary.text}</span>
         )}
       </TableCell>
-      <TableCell className="truncate text-secondary @max-3xl/admin:hidden">
+      <TableCell className="truncate text-secondary">
         {packSummary ? (
-          <span title={packSummary}>{packSummary}</span>
+          <span className="block truncate" title={packSummary}>
+            {packSummary}
+          </span>
         ) : (
-          <Badge variant="warning">未分配</Badge>
+          <span>未分配</span>
         )}
+        {orgSummary.kind === "empty" || !user.packIds.length ? (
+          <span className="block whitespace-normal text-xs">无业务数据权限</span>
+        ) : hasDrilldown ? (
+          <span className="block whitespace-normal text-xs font-medium text-primary">
+            含实名下钻
+          </span>
+        ) : null}
       </TableCell>
       <ControlCell className="w-12 px-1.5">
         <RowMenu label={`成员操作：${user.name}`}>
-          <MenuItem onClick={onEdit}>
-            <PencilIcon aria-hidden="true" />
+          <MenuItem onClick={onEdit} icon={<PencilIcon />}>
             编辑权限
           </MenuItem>
-          <MenuItem onClick={onReset}>
-            <KeyRoundIcon aria-hidden="true" />
+          <MenuItem onClick={onReset} icon={<KeyRoundIcon />}>
             重置密码
           </MenuItem>
           <PopupSection>
-            <MenuItem disabled={!banGuard.allowed} onClick={banGuard.allowed ? onBan : undefined}>
-              {user.banned ? (
-                <UserCheckIcon aria-hidden="true" />
-              ) : (
-                <UserXIcon aria-hidden="true" />
-              )}
+            <MenuItem
+              disabled={!banGuard.allowed}
+              onClick={banGuard.allowed ? onBan : undefined}
+              icon={user.banned ? <UserCheckIcon /> : <UserXIcon />}
+              variant={user.banned ? "action" : "danger"}
+            >
               {user.banned ? "恢复账号" : (banGuard.reason ?? "停用账号")}
             </MenuItem>
           </PopupSection>

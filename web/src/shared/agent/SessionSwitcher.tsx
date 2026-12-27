@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, Trash2Icon } from "lucide-react";
 import { type KeyboardEvent, type ReactElement, useState } from "react";
+import { matches } from "#/shared/catalog";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { agentSessionsQueryOptions } from "#/queries";
@@ -29,9 +30,12 @@ function moveFocus(event: KeyboardEvent<HTMLElement>): void {
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (!step) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-session]")];
+  if (!rows.length || event.nativeEvent.isComposing) return;
   const at = rows.findIndex((row) => row.parentElement?.contains(document.activeElement));
   event.preventDefault();
-  rows[(at + step + rows.length) % rows.length]?.focus();
+  rows[
+    at < 0 ? (step === 1 ? 0 : rows.length - 1) : (at + step + rows.length) % rows.length
+  ]?.focus();
 }
 
 /** The conversation on screen by name, and the list to open or delete another one from. */
@@ -46,10 +50,16 @@ export function SessionSwitcher({
   const sessions = useQuery(agentSessionsQueryOptions);
   const title = useSessionTitle();
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const visible = sessions.data?.filter((session) => matches(search, session.title)) ?? [];
+  function show(next: boolean) {
+    if (next) setSearch("");
+    setOpen(next);
+  }
   const [deleting, setDeleting] = useState<string>();
   return (
     <>
-      <Popover onOpenChange={setOpen} open={open}>
+      <Popover onOpenChange={show} open={open}>
         <PopoverTrigger
           render={
             <Button
@@ -62,68 +72,91 @@ export function SessionSwitcher({
           <span className="truncate font-medium text-body">{title}</span>
           <ChevronDownIcon aria-hidden="true" className="size-3.5 text-tertiary" />
         </PopoverTrigger>
-        <PopoverPopup aria-label="对话列表" className="flex max-h-96 flex-col" width="large">
+        <PopoverPopup
+          aria-label="对话列表"
+          className="flex max-h-96 flex-col"
+          width="large"
+          onKeyDown={moveFocus}
+        >
           {sessions.data?.length ? (
-            <ScrollArea scrollFade>
-              <ul className="p-1.5" onKeyDown={moveFocus}>
-                {sessions.data.map(({ id, title: name, updated_at }) => (
-                  <li
-                    className={cn(
-                      "group/session relative flex items-center rounded-xl hover:bg-hover focus-within:bg-hover",
-                      id === sessionId && "bg-selected",
-                    )}
-                    key={id}
-                  >
-                    <button
-                      aria-current={id === sessionId || undefined}
-                      className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-2.5 text-left text-caption pointer-coarse:min-h-11"
-                      data-session={id}
-                      title={name}
-                      onClick={() => {
-                        setOpen(false);
-                        onOpen(id);
-                      }}
-                      type="button"
-                    >
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate text-primary",
-                          id === sessionId && "font-medium",
-                        )}
-                      >
-                        {name}
-                      </span>
-                      {id === runningSessionId ? (
-                        <span
-                          aria-label="正在分析"
-                          className="mr-8 size-1.5 shrink-0 rounded-full bg-excite"
-                          role="img"
-                          title="正在分析"
-                        />
-                      ) : (
-                        <TimeText
-                          className="shrink-0 text-micro text-ink-2 tabular-nums group-focus-within/session:invisible group-hover/session:invisible pointer-coarse:mr-8 pointer-coarse:visible!"
-                          value={updated_at}
-                        />
+            <>
+              {(sessions.data.length > 8 || search) && (
+                <div className="shrink-0 p-2 pb-1">
+                  <Magpie.SearchInput
+                    aria-label="搜索对话"
+                    placeholder="搜索对话"
+                    value={search}
+                    onValueChange={setSearch}
+                  />
+                </div>
+              )}
+              {visible.length === 0 && (
+                <p role="status" className="px-4 py-3 text-caption text-ink-2">
+                  没有匹配的对话
+                </p>
+              )}
+              <ScrollArea scrollFade>
+                <ul className="p-1.5">
+                  {visible.map(({ id, title: name, updated_at }) => (
+                    <li
+                      className={cn(
+                        "group/session relative flex items-center rounded-xl hover:bg-hover focus-within:bg-hover",
+                        id === sessionId && "bg-selected",
                       )}
-                    </button>
-                    <Button
-                      aria-label={`删除对话：${name}`}
-                      className="absolute right-1 text-secondary opacity-0 focus-visible:opacity-100 group-focus-within/session:opacity-100 group-hover/session:opacity-100 pointer-coarse:opacity-100"
-                      onClick={() => {
-                        setOpen(false);
-                        setDeleting(id);
-                      }}
-                      size="icon-xs"
-                      title="删除对话"
-                      variant="tertiary"
+                      key={id}
                     >
-                      <Trash2Icon aria-hidden="true" className="size-3.5" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </ScrollArea>
+                      <Button
+                        variant="tertiary"
+                        aria-current={id === sessionId || undefined}
+                        className="min-h-9 min-w-0 flex-1 gap-3 rounded-xl! px-2.5 text-left text-caption font-normal! pointer-coarse:min-h-11"
+                        data-session={id}
+                        title={name}
+                        onClick={() => {
+                          setOpen(false);
+                          onOpen(id);
+                        }}
+                        type="button"
+                      >
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate text-primary",
+                            id === sessionId && "font-medium",
+                          )}
+                        >
+                          {name}
+                        </span>
+                        {id === runningSessionId ? (
+                          <span
+                            aria-label="正在分析"
+                            className="mr-8 size-1.5 shrink-0 rounded-full bg-excite"
+                            role="img"
+                            title="正在分析"
+                          />
+                        ) : (
+                          <TimeText
+                            className="shrink-0 text-micro text-ink-2 tabular-nums group-focus-within/session:invisible group-hover/session:invisible pointer-coarse:mr-8 pointer-coarse:visible!"
+                            value={updated_at}
+                          />
+                        )}
+                      </Button>
+                      <Button
+                        aria-label={`删除对话：${name}`}
+                        className="absolute right-1 text-secondary opacity-0 focus-visible:opacity-100 group-focus-within/session:opacity-100 group-hover/session:opacity-100 pointer-coarse:opacity-100"
+                        onClick={() => {
+                          setOpen(false);
+                          setDeleting(id);
+                        }}
+                        size="icon-xs"
+                        title="删除对话"
+                        variant="tertiary"
+                      >
+                        <Trash2Icon aria-hidden="true" className="size-3.5" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </ScrollArea>
+            </>
           ) : (
             <div className="px-4 py-3 text-secondary text-xs">
               {sessions.isPending ? (

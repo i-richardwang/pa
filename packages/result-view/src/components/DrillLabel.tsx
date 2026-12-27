@@ -42,7 +42,7 @@ export function DrillLabel({
       type="button"
       title={title}
       onClick={() => onDrill(value)}
-      className={`group inline-flex cursor-pointer items-center gap-0.5 rounded-xs hover:text-interactive-base pa-focus ${
+      className={`group inline-flex cursor-pointer items-center text-left text-pretty gap-0.5 rounded-xs hover:text-interactive-base pa-focus ${
         value === null ? "text-tertiary" : "text-primary"
       }`}
     >

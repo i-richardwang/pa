@@ -15,7 +15,7 @@ import {
   HOST_CATALOG,
   HOST_NOTE,
   type PageContext,
-  questionText,
+  prepareQuestion,
   type TurnMessages,
   weigh,
 } from "./context.ts";
@@ -259,7 +259,7 @@ export class TurnRun {
     const directory: Directory = outcome?.ok ? outcome.structured : {};
     // The directory a session opened with stays as it was; a later publication is told once.
     const known = this.task.publication;
-    const content = questionText(
+    const { content, attachments } = prepareQuestion(
       prompt,
       { directory, metricAt },
       page,
@@ -267,7 +267,7 @@ export class TurnRun {
       known !== undefined && known !== publication_version ? publication_version : undefined,
     );
     this.append(this.question, { role: "user", content });
-    this.runtime.store.saveMessages(this.question.turnId, this.question.messages);
+    this.runtime.store.saveQuestion(this.question.turnId, this.question.messages, attachments);
     this.publication = publication_version;
     // Placed after the opening question so every provider sees `user` first, just like an external agent.
     if (first && outcome?.ok) {

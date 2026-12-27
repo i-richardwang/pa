@@ -1,7 +1,7 @@
 import type { AccessPack } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
-import { type ReactElement, useMemo } from "react";
+import type { ReactElement } from "react";
 import {
   accessPacksQueryOptions,
   adminOrgDirectoryQueryOptions,
@@ -9,16 +9,7 @@ import {
   sessionQueryOptions,
 } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
-import {
-  Button,
-  EmptyPanel,
-  ListPageBody,
-  TextTab,
-  TextTabs,
-  TextTabsList,
-  useDetachedTabs,
-  useSetTitlebarTabs,
-} from "#/ui/index";
+import { type AdminSection, Button, EmptyPanel, ListPageBody } from "#/ui/index";
 import { AccessPacksPanel } from "./AccessPacksPanel";
 import { AuditUsagePanel } from "./AuditUsagePanel";
 import { GovernancePanel } from "./GovernancePanel";
@@ -26,63 +17,29 @@ import { PanelProgress } from "./PanelProgress";
 import { TermsAdminPanel } from "./TermsAdminPanel";
 import { UsersPanel } from "./UsersPanel";
 
-export const ADMIN_TABS = [
-  { value: "users", label: "成员与权限" },
-  { value: "packs", label: "数据权限包" },
-  { value: "governance", label: "数据与发布" },
-  { value: "terms", label: "业务术语" },
-  { value: "audit", label: "使用记录" },
-] as const;
-
-export type AdminTab = (typeof ADMIN_TABS)[number]["value"];
-
-export function isAdminTab(value: unknown): value is AdminTab {
-  return ADMIN_TABS.some((entry) => entry.value === value);
-}
-
 type AdminPageProps = {
-  tab: AdminTab;
-  onTabChange: (tab: AdminTab) => void;
+  tab: AdminSection;
+
   /** Where someone without the rights to this page goes instead. */
   onLeave: () => void;
 };
 
 const NO_PACKS: readonly AccessPack[] = [];
 
-export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactElement {
+export function AdminPage({ tab, onLeave }: AdminPageProps): ReactElement {
   const sessionQuery = useQuery(sessionQueryOptions);
-  const principal = sessionQuery.data?.principal ?? null;
+  const principal = sessionQuery.error ? null : (sessionQuery.data?.principal ?? null);
   const isAdmin = principal?.role === "admin";
 
-  const directoryQuery = useQuery({ ...adminOrgDirectoryQueryOptions, enabled: isAdmin });
-  const packsQuery = useQuery({ ...accessPacksQueryOptions, enabled: isAdmin });
-  const governanceQuery = useQuery({ ...governanceQueryOptions, enabled: isAdmin });
-
-  const { tabProps, panelProps } = useDetachedTabs(tab);
-
-  useSetTitlebarTabs(
-    useMemo(
-      () =>
-        isAdmin ? (
-          <TextTabs
-            onValueChange={(next) => {
-              const entry = ADMIN_TABS.find((item) => item.value === next);
-              if (entry) onTabChange(entry.value);
-            }}
-            value={tab}
-          >
-            <TextTabsList aria-label="系统管理模块" placement="titlebar">
-              {ADMIN_TABS.map((entry) => (
-                <TextTab key={entry.value} value={entry.value} {...tabProps(entry.value)}>
-                  {entry.label}
-                </TextTab>
-              ))}
-            </TextTabsList>
-          </TextTabs>
-        ) : null,
-      [isAdmin, onTabChange, tab, tabProps],
-    ),
-  );
+  const directoryQuery = useQuery({
+    ...adminOrgDirectoryQueryOptions,
+    enabled: isAdmin && tab === "users",
+  });
+  const packsQuery = useQuery({ ...accessPacksQueryOptions, enabled: isAdmin && tab === "users" });
+  const governanceQuery = useQuery({
+    ...governanceQueryOptions,
+    enabled: isAdmin && tab === "users",
+  });
 
   if (!principal && (sessionQuery.isPending || sessionQuery.error)) {
     return (
@@ -115,32 +72,30 @@ export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactE
 
   return (
     <ListPageBody className="@container/admin">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" {...panelProps}>
-        {tab === "users" ? (
-          <UsersPanel
-            authEnabled={sessionQuery.data?.authEnabled ?? false}
-            catalogSources={governanceQuery.data?.catalog_sources}
-            currentPrincipal={principal}
-            directory={{
-              data: directoryQuery.data,
-              isLoading: directoryQuery.isFetching,
-              error: directoryQuery.error,
-              retry: () => void directoryQuery.refetch(),
-            }}
-            packs={packsQuery.data ?? NO_PACKS}
-            packsLoaded={packsQuery.isSuccess}
-            packsQuery={packsQuery}
-          />
-        ) : tab === "packs" ? (
-          <AccessPacksPanel />
-        ) : tab === "governance" ? (
-          <GovernancePanel />
-        ) : tab === "terms" ? (
-          <TermsAdminPanel />
-        ) : (
-          <AuditUsagePanel />
-        )}
-      </div>
+      {tab === "users" ? (
+        <UsersPanel
+          authEnabled={sessionQuery.data?.authEnabled ?? false}
+          catalogSources={governanceQuery.error ? undefined : governanceQuery.data?.catalog_sources}
+          currentPrincipal={principal}
+          directory={{
+            data: directoryQuery.error ? undefined : directoryQuery.data,
+            isLoading: directoryQuery.isFetching,
+            error: directoryQuery.error,
+            retry: () => void directoryQuery.refetch(),
+          }}
+          packs={packsQuery.error ? NO_PACKS : (packsQuery.data ?? NO_PACKS)}
+          packsLoaded={packsQuery.isSuccess}
+          packsQuery={packsQuery}
+        />
+      ) : tab === "packs" ? (
+        <AccessPacksPanel />
+      ) : tab === "governance" ? (
+        <GovernancePanel />
+      ) : tab === "terms" ? (
+        <TermsAdminPanel />
+      ) : (
+        <AuditUsagePanel />
+      )}
     </ListPageBody>
   );
 }

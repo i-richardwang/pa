@@ -1,5 +1,6 @@
 import { orgScopeLabel } from "@pa/result-view";
 import {
+  ArrowDownToLineIcon,
   ArrowUpIcon,
   AtSignIcon,
   PanelTopIcon,
@@ -18,8 +19,14 @@ import {
   useState,
 } from "react";
 import { cn } from "#/lib/cn";
-import { Button, Textarea } from "#/ui/index";
-import { MAX_MENTIONS, type Mention, mentionKey, useAgentCopilot } from "./copilot_context";
+import { Button, Magpie, Textarea } from "#/ui/index";
+import {
+  MAX_MENTIONS,
+  type Mention,
+  mentionKey,
+  mentionsPage,
+  useAgentCopilot,
+} from "./copilot_context";
 import { MentionPicker } from "./MentionPicker";
 import { typedMention } from "./mentions";
 
@@ -74,7 +81,13 @@ function ContextChip({
 const typesOnScreen = () => window.matchMedia("(pointer: coarse)").matches;
 
 /** Writes the next message, with what it points at shown in it and each part removable. */
-export function AgentComposer({ className }: { className?: string }): ReactElement {
+export function AgentComposer({
+  className,
+  jumpToEnd,
+}: {
+  className?: string;
+  jumpToEnd?: () => void;
+}): ReactElement {
   const copilot = useAgentCopilot();
   const { draft, setDraft, mentions, handoff, page, pageExcluded, isRunning, isRunningHere } =
     copilot;
@@ -130,7 +143,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
     <div
       className={cn(
         // The conversation fades out above; a mask on its scroller would clip a card gone full screen.
-        "relative flex shrink-0 flex-col gap-2 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-5 before:bg-linear-to-t before:from-page before:to-transparent",
+        "relative flex shrink-0 flex-col gap-2",
         className,
       )}
     >
@@ -147,7 +160,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
         </p>
       ) : null}
       <div
-        className="flex flex-col rounded-3xl border border-hairline-strong bg-field transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
+        className="flex flex-col rounded-3xl border border-hairline bg-field shadow-xs transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
         ref={box}
       >
         {handoff || page || mentions.length > 0 ? (
@@ -165,7 +178,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
                 title={`${handoff.title} · ${orgScopeLabel(handoff.org_scope, handoff.department_labels)}`}
               />
             ) : null}
-            {page && !pageIsCard ? (
+            {page && !pageIsCard && !mentions.some((mention) => mentionsPage(mention, page)) ? (
               pageExcluded ? (
                 <Button
                   aria-label={`附上当前页面：${page.label}`}
@@ -199,6 +212,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
                 key={mentionKey(mention)}
                 kind={`@${MENTION_LABELS[mention.kind]}`}
                 onRemove={() => {
+                  if (mentionsPage(mention, page)) copilot.excludePage(true);
                   copilot.removeMention(mention);
                   returnToDraft();
                 }}
@@ -253,6 +267,14 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
             open={picking}
             returnFocus={input}
           />
+          {jumpToEnd && (
+            <Magpie.IconButton
+              icon={<ArrowDownToLineIcon />}
+              label="回到最新消息"
+              onClick={jumpToEnd}
+              size="sm"
+            />
+          )}
           {mentionsFull ? (
             <span className="text-micro text-ink-2" role="status">
               最多引用 {MAX_MENTIONS} 项

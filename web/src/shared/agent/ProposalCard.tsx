@@ -9,7 +9,7 @@ import { type ReactElement, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useDismissProposalMutation, useExecuteProposalMutation } from "#/queries";
-import { Badge, Button, Field, FieldLabel, Hint, Input, Textarea } from "#/ui/index";
+import { Badge, Button, Field, FieldLabel, Hint, Input, Magpie, Textarea } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 import { ProposalChange, wordingOf } from "./ProposalChange";
 
@@ -92,115 +92,131 @@ export function ProposalCard({
     <section
       aria-label={`提案 · ${title}`}
       className={cn(
-        "flex min-w-0 flex-col gap-4 rounded-2xl border p-4",
-        destructive && !settled ? "border-negative-strong/20" : "border-hairline",
+        settled ? "rounded-2xl border border-hairline" : Magpie.TORN,
         (status === "dismissed" || status === "expired") && "text-secondary",
       )}
       data-proposal={status}
     >
-      <header className="flex items-start gap-2">
-        <h3 className="min-w-0 flex-1 wrap-anywhere font-medium text-heading leading-6">{title}</h3>
-        {settled ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 leading-6">
-            {status === "executed" ? (
-              <CheckIcon aria-hidden="true" className="size-3.5 text-positive" />
-            ) : null}
-            {settled}
-          </span>
-        ) : busy ? (
-          <span className="shrink-0 text-caption text-ink-2 leading-6" role="status">
-            {executing ? "正在执行" : "正在忽略"}
-          </span>
-        ) : (
-          <Badge className="mt-0.5" variant={destructive ? "error" : "warning"}>
-            待确认
-          </Badge>
-        )}
-      </header>
-      {pending && changed ? (
-        <Hint role="status">对象状态已更新，以下为最新将写入的内容。</Hint>
-      ) : null}
-      {editing
-        ? editable.map((field) => {
-            const { label, maxLength } = FIELDS[field];
-            const text = {
-              disabled: busy,
-              maxLength,
-              onChange: ({ target }: { target: { value: string } }) =>
-                setEdited({ ...edited, [field]: target.value }),
-              value: edited[field] ?? original?.[field] ?? "",
-            };
-            return (
-              <Field key={field}>
-                <FieldLabel>{label}</FieldLabel>
-                {field === "title" ? <Input {...text} /> : <Textarea {...text} rows={2} />}
-              </Field>
-            );
-          })
-        : null}
-      {change && !settled ? <ProposalChange change={change} editing={editing} /> : null}
-      {pending && unavailable_reason ? (
-        <p className="text-secondary text-xs leading-5">暂时无法执行：{unavailable_reason}</p>
-      ) : null}
-      {failure && failure !== unavailable_reason ? (
-        <p className="text-2xs text-negative" role="alert">
-          {failure}
-        </p>
-      ) : null}
-      {settled ? (
-        target ? (
-          <Button
-            className="self-start"
-            onClick={() => host.navigate(target.href)}
-            size="xs"
-            variant="secondary"
-          >
-            {target.label}
-          </Button>
-        ) : null
-      ) : (
-        <footer className="flex flex-wrap items-center justify-end gap-2">
-          {editable.length > 0 ? (
+      <Magpie.TornPieces>
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-3 p-4",
+            !settled && Magpie.TORN_PIECE,
+            destructive && !settled && "border-negative-strong/20",
+          )}
+        >
+          <header className="flex items-start gap-2">
+            <h3 className="min-w-0 flex-1 wrap-anywhere font-medium text-heading leading-6">
+              {title}
+            </h3>
+            {settled ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 leading-6">
+                {status === "executed" ? (
+                  <CheckIcon aria-hidden="true" className="size-3.5 text-positive" />
+                ) : null}
+                {settled}
+              </span>
+            ) : busy ? (
+              <span className="shrink-0 text-caption text-ink-2 leading-6" role="status">
+                {executing ? "正在执行" : "正在忽略"}
+              </span>
+            ) : (
+              <Badge className="mt-0.5" variant={destructive ? "error" : "warning"}>
+                待确认
+              </Badge>
+            )}
+          </header>
+          {pending && changed ? (
+            <Hint role="status">对象状态已更新，以下为最新将写入的内容。</Hint>
+          ) : null}
+          {editing
+            ? editable.map((field) => {
+                const { label, maxLength } = FIELDS[field];
+                const text = {
+                  disabled: busy,
+                  maxLength,
+                  onChange: ({ target }: { target: { value: string } }) =>
+                    setEdited({ ...edited, [field]: target.value }),
+                  value: edited[field] ?? original?.[field] ?? "",
+                };
+                return (
+                  <Field key={field}>
+                    <FieldLabel>{label}</FieldLabel>
+                    {field === "title" ? <Input {...text} /> : <Textarea {...text} rows={2} />}
+                  </Field>
+                );
+              })
+            : null}
+          {change && !settled ? <ProposalChange change={change} editing={editing} /> : null}
+          {pending && unavailable_reason ? (
+            <p className="text-secondary text-xs leading-5">暂时无法执行：{unavailable_reason}</p>
+          ) : null}
+          {failure && failure !== unavailable_reason ? (
+            <p className="text-2xs text-negative" role="alert">
+              {failure}
+            </p>
+          ) : null}
+          {settled && target ? (
             <Button
-              className="-ml-3 mr-auto md:-ml-2.5"
-              disabled={busy}
-              onClick={() => {
-                setEditing(!editing);
-                setEdited({});
-              }}
+              className="self-start"
+              onClick={() => host.navigate(target.href)}
               size="xs"
-              variant="tertiary"
+              variant="secondary"
             >
-              {editing ? "取消修改" : "修改文字"}
+              {target.label}
             </Button>
           ) : null}
-          <Button
-            disabled={busy}
-            loading={dismiss.isPending}
-            onClick={() => dismiss.mutate(id)}
-            size="xs"
-            variant="tertiary"
+        </div>
+        {!settled && (
+          <footer
+            className={cn(
+              Magpie.TORN_PIECE,
+              "flex flex-wrap items-center justify-end gap-2 px-4 py-3",
+              destructive && "border-negative-strong/20",
+            )}
           >
-            忽略
-          </Button>
-          <Button
-            disabled={busy || blank || !change || Boolean(unavailable_reason)}
-            loading={executing}
-            onClick={() =>
-              change &&
-              execute.mutate({
-                id,
-                expect_digest: change.digest,
-                ...(Object.keys(overrides).length > 0 && { overrides }),
-              })
-            }
-            size="xs"
-            variant={destructive ? "primary-destructive" : "primary"}
-          >
-            {change ? verbOf(change) : "确认"}
-          </Button>
-        </footer>
-      )}
+            {editable.length > 0 ? (
+              <Button
+                className="-ml-3 mr-auto md:-ml-2.5"
+                disabled={busy}
+                onClick={() => {
+                  setEditing(!editing);
+                  setEdited({});
+                }}
+                size="default"
+                variant="tertiary"
+              >
+                {editing ? "取消修改" : "修改文字"}
+              </Button>
+            ) : null}
+            <Button
+              disabled={busy}
+              loading={dismiss.isPending}
+              onClick={() => dismiss.mutate(id)}
+              size="default"
+              variant="tertiary"
+            >
+              忽略
+            </Button>
+            <Button
+              disabled={busy || blank || !change || Boolean(unavailable_reason)}
+              loading={executing}
+              onClick={() =>
+                change &&
+                execute.mutate({
+                  id,
+                  expect_digest: change.digest,
+                  ...(Object.keys(overrides).length > 0 && { overrides }),
+                })
+              }
+              size="default"
+              variant={destructive ? "primary-destructive" : "primary"}
+            >
+              {change ? verbOf(change) : "确认"}
+            </Button>
+          </footer>
+        )}
+      </Magpie.TornPieces>
     </section>
   );
 }

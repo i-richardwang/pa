@@ -210,8 +210,8 @@
   ],
   "dashboard": {
     "title": "演示经营看板 · 人员分析",
-    "description": "每月人员规模、流动与敬业度，随最新数据更新。",
-    "narrative": "## 本月人员概览\n\n- 在职人数取最新月末\n- 人员流动看近 12 个月\n- 敬业度取最近一期调研",
+    "description": "",
+    "narrative": "",
     "artifacts": [
       {
         "title": "各组织在职人数",
@@ -221,7 +221,11 @@
       {
         "title": "近 12 个月人员流动",
         "view_id": "monthly_workforce_flow",
-        "trailing_months": 12
+        "trailing_months": 12,
+        "presentation": {
+          "default_view": "chart",
+          "plot": { "kind": "series", "layers": [{ "measure": "net_change", "mark": "line" }] }
+        }
       },
       {
         "title": "年初至今累计离职率",

@@ -1,17 +1,6 @@
 import type { ReactElement } from "react";
 import { useArchiveBoardMutation } from "#/queries";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-  Button,
-  toastManager,
-  toastMutationFailure,
-} from "#/ui/index";
+import { Magpie, toastManager, toastMutationFailure } from "#/ui/index";
 
 /** Confirms before a board leaves the gallery: the console offers no way to restore it. */
 export function ArchiveBoardDialog({
@@ -36,26 +25,15 @@ export function ArchiveBoardDialog({
     });
   }
   return (
-    <AlertDialog
-      onOpenChange={(open) => !open && !archive.isPending && onClose()}
+    <Magpie.ConfirmDialog
+      onOpenChange={(open) => !open && onClose()}
       open={board != null}
-    >
-      <AlertDialogPopup>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{board ? `归档看板「${board.title}」？` : "归档看板"}</AlertDialogTitle>
-          <AlertDialogDescription>
-            归档后它会从列表中消失，共享成员也打不开，且无法在控制台恢复。其中的视图不受影响。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogClose disabled={archive.isPending} render={<Button variant="tertiary" />}>
-            取消
-          </AlertDialogClose>
-          <Button loading={archive.isPending} onClick={confirm} variant="primary-destructive">
-            归档
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogPopup>
-    </AlertDialog>
+      busy={archive.isPending}
+      title={board ? `归档看板「${board.title}」？` : "归档看板"}
+      description="归档后它会从列表中消失，共享成员也打不开，且无法在控制台恢复。其中的视图不受影响。"
+      confirmLabel="归档"
+      onConfirm={confirm}
+      variant="danger"
+    />
   );
 }

@@ -3,7 +3,12 @@ import { cardVisit, type SaveSource } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTitle } from "#/lib/page_title";
-import { sessionQueryOptions, studioContextQueryOptions, useRerunCardMutation } from "#/queries";
+import {
+  agentSessionsQueryOptions,
+  sessionQueryOptions,
+  studioContextQueryOptions,
+  useRerunCardMutation,
+} from "#/queries";
 import { AgentComposer } from "#/shared/agent/AgentComposer";
 import { briefSections } from "#/shared/agent/brief_board";
 import type { BriefHost } from "#/shared/agent/brief_host";
@@ -18,15 +23,18 @@ import { LiveCard } from "#/shared/LiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
 import {
+  Button,
   DocumentColumn,
   Magpie,
+  TimeText,
   toastManager,
   toastMutationFailure,
   useSetTitlebarActions,
   useSetTitlebarTitle,
 } from "#/ui/index";
 import { Catalog, CATALOG_START, CatalogSheet, type CatalogState } from "./Catalog";
-import { OfficialViews } from "./OfficialViews";
+import { PanelsTopLeftIcon } from "lucide-react";
+import { PinsLine } from "./PinsLine";
 import { PinToBoardDialog } from "./PinToBoardDialog";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
 import { SaveMetricDialog } from "./SaveMetricDialog";
@@ -48,7 +56,29 @@ import { useStudioCards } from "./use_studio_cards";
 const FORK_PROMPT = "请基于这项官方指标派生一个新指标：";
 
 /** The column a conversation is read in; its composer shares it. */
-const COLUMN = "mx-auto w-full max-w-3xl px-4 @2xl/workspace:px-6";
+const COLUMN = "mx-auto w-full max-w-(--conversation-width) px-3 @sm/page:px-4 @2xl/page:px-6";
+
+function ResumeConversation({ onOpen }: { onOpen: (id: string) => void }): ReactElement | null {
+  const { data } = useQuery(agentSessionsQueryOptions);
+  const recent = data?.[0];
+  if (!recent?.title) return null;
+  return (
+    <Button
+      variant="tertiary-subtle"
+      className="w-full justify-start gap-3 px-1 pointer-coarse:min-h-11"
+      aria-label={`继续分析：${recent.title}`}
+      onClick={() => onOpen(recent.id)}
+    >
+      <span className="shrink-0 text-caption text-ink-2">继续分析</span>
+      <span className="min-w-0 flex-1 truncate text-left text-caption" title={recent.title}>
+        {recent.title}
+      </span>
+      <span className="shrink-0 text-micro text-ink-2 tabular-nums">
+        <TimeText value={recent.updated_at} />
+      </span>
+    </Button>
+  );
+}
 
 type SessionDialog = {
   token: number;
@@ -103,7 +133,8 @@ export function StudioPage({
   /** Puts a card at the center of the next message. */
   function askAbout(payload: CrystalBoxPayload, draft?: string): void {
     copilot.attachHandoff(agentHandoff(payload));
-    if (draft !== undefined) copilot.setDraft(draft);
+    if (draft !== undefined)
+      copilot.setDraft(copilot.draft.trim() ? `${copilot.draft}\n${draft}` : draft);
     copilot.focusComposer();
   }
   const cards = useStudioCards({
@@ -214,14 +245,13 @@ export function StudioPage({
             onForward={hasForward ? on.forward : undefined}
             onLeave={agentEnabled && !begun ? on.newSession : on.leave}
             onOpenRun={on.openRun}
-            pins={pins}
           />
         ) : agentEnabled ? (
           <h1 className="-ml-2 flex min-w-0">
             <SessionSwitcher onOpen={on.readSession} />
           </h1>
         ) : null,
-      [inspecting, agentEnabled, begun, card, pins, ledger, hasBack, hasForward, on],
+      [inspecting, agentEnabled, begun, card, ledger, hasBack, hasForward, on],
     ),
   );
   const reading = agentEnabled && !inspecting;
@@ -304,7 +334,11 @@ export function StudioPage({
           <LoadFailure error={context.error} retry={() => void context.refetch()} />
         </div>
       ) : inspecting ? (
-        <section aria-label="探索结果" className="min-h-0 flex-1 overflow-y-auto">
+        <section
+          aria-label="探索结果"
+          key={current?.lineage}
+          className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+        >
           <DocumentColumn className="min-h-full gap-4 pt-2 pb-8">
             {!cards.failure ? null : current ? (
               <div className="flex flex-col gap-2">
@@ -319,10 +353,14 @@ export function StudioPage({
                 retry={cards.retry}
               />
             )}
+            {card && pins ? (
+              <div className="-mb-2 flex min-w-0 items-center">
+                <PinsLine card={card} pins={pins} />
+              </div>
+            ) : null}
             {current ? (
               <LiveCard
                 busy={cards.opening}
-                key={current.lineage}
                 onAskAgent={agentEnabled ? () => askAbout(current.visit.payload) : undefined}
                 onCertify={
                   publishable && cards.settled && cards.addressKey
@@ -364,18 +402,40 @@ export function StudioPage({
         <section aria-label="AI 对话" className="flex min-h-0 flex-1 flex-col">
           <BriefThread
             className={COLUMN}
-            empty={
-              <OfficialViews
-                onBrowse={() => {
-                  setCatalog((state) => ({ ...state, tab: "views" }));
-                  setCatalogOpen(true);
-                }}
-                onRun={(id) => cards.start({ kind: "view", id })}
+            composer={(jumpToEnd) => (
+              <AgentComposer
+                jumpToEnd={jumpToEnd}
+                className={`${COLUMN} pt-2 pb-4 @2xl/page:pb-6`}
               />
+            )}
+            empty={
+              !begun && !copilot.mentions.length ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <section aria-label="官方视图" className="shrink-0">
+                    <Magpie.Button
+                      variant="ghost"
+                      icon={<PanelsTopLeftIcon />}
+                      onClick={() => {
+                        setCatalog((state) => ({
+                          ...state,
+                          tab: "views",
+                          keyword: "",
+                          domain: CATALOG_START.domain,
+                        }));
+                        setCatalogOpen(true);
+                      }}
+                    >
+                      浏览官方视图
+                    </Magpie.Button>
+                  </section>
+                  <div className="min-w-0 flex-[1_1_16rem]">
+                    <ResumeConversation onOpen={on.readSession} />
+                  </div>
+                </div>
+              ) : null
             }
             host={host}
           />
-          <AgentComposer className={`${COLUMN} pt-2 pb-4 @2xl/workspace:pb-6`} />
         </section>
       ) : (
         <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pt-2">

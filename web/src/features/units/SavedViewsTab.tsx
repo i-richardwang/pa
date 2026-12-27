@@ -153,21 +153,25 @@ export function SavedViewsTab({
                 </TextCell>
                 <ControlCell>
                   <RowMenu label={`视图操作：${artifact.title}`}>
-                    <MenuItem onClick={() => navigation.openArtifact(artifact.id)}>
-                      <PlayIcon aria-hidden="true" />
+                    <MenuItem
+                      onClick={() => navigation.openArtifact(artifact.id)}
+                      icon={<PlayIcon />}
+                    >
                       打开视图
                     </MenuItem>
                     {artifact.owner === "self" ? (
                       <>
-                        <MenuItem onClick={() => setOpened({ id: artifact.id, as: "editor" })}>
-                          <PencilIcon aria-hidden="true" />
+                        <MenuItem
+                          onClick={() => setOpened({ id: artifact.id, as: "editor" })}
+                          icon={<PencilIcon />}
+                        >
                           编辑
                         </MenuItem>
                         <MenuItem
                           disabled={archive.isPending}
                           onClick={() => archiveView(artifact)}
+                          icon={<ArchiveIcon />}
                         >
-                          <ArchiveIcon aria-hidden="true" />
                           归档
                         </MenuItem>
                       </>

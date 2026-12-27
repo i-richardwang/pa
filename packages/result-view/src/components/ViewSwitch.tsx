@@ -28,39 +28,3 @@ export function viewOption(mode: PresentationMode, visual?: ViewVisual) {
   if (mode !== "chart") return MODE[mode];
   return MODE[visual?.form ?? "bar"];
 }
-
-/** The presentations one result can be read in, as icons that say their names on request. */
-export function ViewSwitch({
-  modes,
-  mode,
-  visual,
-  onChange,
-}: {
-  modes: readonly PresentationMode[];
-  mode: PresentationMode;
-  /** The chart form this result draws or opens into. */
-  visual?: ViewVisual;
-  onChange: (mode: PresentationMode) => void;
-}) {
-  if (modes.length < 2) return null;
-  return (
-    <fieldset aria-label="视图切换" className="m-0 inline-flex shrink-0 border-0 p-0">
-      {modes.map((option) => {
-        const { label, icon: Icon } = viewOption(option, visual);
-        return (
-          <button
-            key={option}
-            type="button"
-            aria-label={label}
-            aria-pressed={mode === option}
-            title={label}
-            onClick={() => onChange(option)}
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-tertiary hover:bg-trans-5 hover:text-primary aria-pressed:text-primary pa-focus"
-          >
-            <Icon className="size-4" />
-          </button>
-        );
-      })}
-    </fieldset>
-  );
-}

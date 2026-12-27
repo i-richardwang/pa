@@ -322,11 +322,13 @@ export async function agentHarness() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const tree = (content: ReactNode) => (
       <QueryClientProvider client={client}>
-        <ui.TooltipProvider>
-          <ui.ToastProvider>
-            <AgentCopilotProvider enabled={enabled}>{content}</AgentCopilotProvider>
-          </ui.ToastProvider>
-        </ui.TooltipProvider>
+        <ui.Magpie.UiScope labels={ui.Magpie.CHINESE}>
+          <ui.TooltipProvider>
+            <ui.ToastProvider>
+              <AgentCopilotProvider enabled={enabled}>{content}</AgentCopilotProvider>
+            </ui.ToastProvider>
+          </ui.TooltipProvider>
+        </ui.Magpie.UiScope>
       </QueryClientProvider>
     );
     const { rerender } = await rtl.act(async () => rtl.render(tree(children)));

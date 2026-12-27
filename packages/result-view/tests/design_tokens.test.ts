@@ -55,7 +55,7 @@ async function parseCssTokens(): Promise<Map<string, TokenPair>> {
 
 test("tokens.css and design_tokens.ts define the same values", async () => {
   const cssTokens = await parseCssTokens();
-  assert.deepEqual(cssTokens.get("surface-primary"), { light: "#ffffff", dark: "#161616" });
+  assert.deepEqual(cssTokens.get("surface-primary"), { light: "#fafafa", dark: "#222222" });
   assert.deepEqual(cssTokens.get("secondary"), { ...CHART_CHROME.axisText });
 
   for (const [name, pair] of Object.entries(UI_TOKENS)) {
@@ -96,16 +96,26 @@ test("dark color map covers exactly the pairs that differ", () => {
   }
 });
 
-test("the variable cut of inter leads the shared font stack", () => {
-  assert.equal(FONT_FAMILY.startsWith("'Inter Variable', Inter,"), true);
+test("the console and standalone chart use the same font order", async () => {
+  const css = await readFile(TOKENS_CSS, "utf8");
+  const stack = css.match(/--font-sans:\s*([^;]+);/)?.[1];
+  assert.equal(stack?.replaceAll(/\s+/g, " ").replaceAll('"', "'"), FONT_FAMILY);
+  assert.equal(
+    FONT_FAMILY.startsWith("'Google Sans Flex Variable', 'Inter Variable', Inter,"),
+    true,
+  );
 });
 
-function luminance(hex: string) {
-  const rgb = hex
+function linearRgb(hex: string) {
+  return hex
     .slice(1)
     .match(/../g)!
     .map((v) => parseInt(v, 16) / 255)
     .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+}
+
+function luminance(hex: string) {
+  const rgb = linearRgb(hex);
   return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
 }
 test("all series and semantic marks have WCAG contrast of at least 3:1", () => {
@@ -143,5 +153,42 @@ test("方向色是一对不同色相，两个主题下都不借用绿与红", ()
     const down = hue(UI_TOKENS["chart-negative"][theme]);
     assert.ok(up > 200 && up < 240, `${up}`);
     assert.ok(down > 15 && down < 45, `${down}`);
+  }
+});
+
+test("红绿色觉模拟下，前四个系列两两有别，扩展序列相邻色有别", () => {
+  // Machado 2009 的红色盲、绿色盲矩阵作用于线性 RGB。距离下限仅用于防止色板回归。
+  for (const matrix of [
+    [
+      [0.152, 1.053, -0.205],
+      [0.115, 0.786, 0.099],
+      [-0.004, -0.048, 1.052],
+    ],
+    [
+      [0.367, 0.861, -0.228],
+      [0.28, 0.673, 0.047],
+      [-0.012, 0.043, 0.969],
+    ],
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      const colors = CHART_SERIES.map((pair) => {
+        const rgb = linearRgb(pair[theme]);
+        return matrix.map((row) =>
+          Math.max(
+            0,
+            Math.min(
+              1,
+              row.reduce((v, k, i) => v + k * rgb[i], 0),
+            ),
+          ),
+        );
+      });
+      for (const [i, a] of colors.entries()) {
+        for (const [j, b] of colors.entries()) {
+          if (j <= i || (j >= 4 && j !== i + 1 && !(i === 0 && j === colors.length - 1))) continue;
+          assert.ok(Math.hypot(...a.map((v, k) => v - b[k])) >= 0.08, `${theme}: ${i}, ${j}`);
+        }
+      }
+    }
   }
 });

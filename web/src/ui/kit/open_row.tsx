@@ -23,15 +23,21 @@ export function OpenRow({
 export function RowOpener({
   children,
   expanded,
+  current,
 }: {
   children: ReactNode;
   /** Set on a row that unfolds further rows in place, to whether it has. */
   expanded?: boolean;
+  current?: boolean;
 }): ReactElement {
   return (
     <button
+      aria-current={current || undefined}
       aria-expanded={expanded}
-      className="pa-focus block max-w-full cursor-pointer truncate rounded-sm text-left"
+      className={cn(
+        "pa-focus block max-w-full cursor-pointer truncate rounded-sm text-left @max-sm/page:line-clamp-2 @max-sm/page:whitespace-normal @max-sm/page:wrap-anywhere @max-sm/page:text-balance",
+        current !== undefined && "font-normal aria-[current=true]:font-medium",
+      )}
       title={typeof children === "string" ? children : undefined}
       type="button"
     >

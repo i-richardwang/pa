@@ -1,20 +1,25 @@
-import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { Input } from "#/ui/primitives/input";
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 
-/** Searches the options listed right below it, inside a form or a dialog. */
+/** A picker can lock its query while saving, without moving focus out of the field. */
 export function SearchInput({
-  className,
+  readOnly,
+  onValueChange,
   ...props
-}: Omit<React.ComponentProps<typeof Input>, "size" | "type">): React.ReactElement {
+}: React.ComponentProps<typeof Magpie.SearchInput> &
+  Pick<React.ComponentProps<"input">, "readOnly" | "ref">): React.ReactElement {
+  const input = {
+    ...props,
+    readOnly,
+    onValueChange: (next: string) => {
+      if (!readOnly) onValueChange(next);
+    },
+  };
   return (
-    <div className="relative flex items-center">
-      <SearchIcon
-        aria-hidden="true"
-        className="pointer-events-none absolute start-2.5 z-10 size-3.5 text-tertiary"
-      />
-      <Input className={cn("ps-6", className)} size="sm" type="search" {...props} />
-    </div>
+    <Magpie.SearchInput
+      {...input}
+      className={cn(props.className, readOnly && "[&_.cromma-clear-button]:invisible")}
+    />
   );
 }

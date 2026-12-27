@@ -1,5 +1,6 @@
 import {
   type CrystalBoxPayload,
+  agentHandoff,
   observationExclusions,
   periodText,
   TRUST_BADGE_LABEL,
@@ -19,12 +20,13 @@ import {
   Save,
   ShieldCheck,
   Split,
+  Sparkles,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { CardHost, SaveSource } from "../card_host.ts";
 import { ActionButton, type Disclosure } from "./ActionButton.tsx";
-import { CardMenu, type MenuAction, type MenuEntry } from "./CardMenu.tsx";
+import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import { iconTrigger } from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -53,7 +55,7 @@ export function CardTitle({
   return (
     <div className="flex min-w-0 items-start gap-2">
       <h2
-        className="line-clamp-4 min-w-0 break-words text-balance font-medium text-lg text-primary leading-7"
+        className="line-clamp-4 min-w-0 break-words text-balance font-medium text-lg text-primary leading-7 @max-sm:text-base @max-sm:leading-6"
         title={title}
       >
         {title}
@@ -71,14 +73,8 @@ export function CardTitle({
   );
 }
 
-/** Tiles share their height with the plot. A longer note expands in place. */
-export function Description({
-  children,
-  compact = false,
-}: {
-  children: string;
-  compact?: boolean;
-}) {
+/** Keep long lists of active query conditions readable without pushing the result down. */
+export function ConditionSummary({ children }: { children: string }) {
   const text = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false);
@@ -89,10 +85,7 @@ export function Description({
   }, [open]);
   return (
     <div className="relative max-w-[88ch] shrink-0 text-secondary text-xs leading-5">
-      <p
-        ref={text}
-        className={open ? "inline" : compact ? "line-clamp-1" : "line-clamp-2 text-balance"}
-      >
+      <p ref={text} className={open ? "inline" : "line-clamp-2 text-balance"}>
         {children}
       </p>
       {cut && (
@@ -109,16 +102,6 @@ export function Description({
   );
 }
 
-/** Actions a header names in full; the others wait in its menu. */
-const NAMED_ACTIONS = 2;
-
-type Action = MenuAction & {
-  icon: ReactNode;
-  disclosure?: Disclosure;
-  /** Comes and goes with what is on stage, so it never takes a place among the named ones. */
-  passing?: boolean;
-};
-
 export function CardHeader({
   payload,
   host,
@@ -127,6 +110,7 @@ export function CardHeader({
   onCopyTable,
   saveSource,
   attribution,
+  display,
   children,
 }: {
   payload: CrystalBoxPayload;
@@ -139,32 +123,20 @@ export function CardHeader({
   saveSource: SaveSource;
   /** The attribution panel of a card that can be explained. */
   attribution?: Disclosure & { toggle: () => void };
-  /** What else is said about the result, along with its description. */
+  display?: ReactNode;
+  /** Provenance of derived measures. */
   children?: ReactNode;
 }) {
   const action = (key: string, label: string, icon: ReactNode, onSelect?: () => void) =>
     onSelect ? [{ key, label, icon, onSelect, disabled: host.busy }] : [];
   const saving = (save: CardHost["saveView"]) => save && (() => save(saveSource));
-  const actions: Action[] = [
-    ...action(
-      "explain",
-      attribution?.open ? "收起归因" : "归因拆解",
-      <Split />,
-      attribution?.toggle,
-    ).map((entry) => ({ ...entry, disclosure: attribution })),
+  const others: MenuEntry[] = [
     ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
     ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
     ...action("saveMetric", "存为个人指标", <Save />, host.saveMetric),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
-    ...action("copy", "复制表格", <Copy />, onCopyTable).map((entry) => ({
-      ...entry,
-      passing: true,
-    })),
+    ...action("copy", "复制表格", <Copy />, onCopyTable),
     ...action("export", "导出 CSV", <Download />, host.exportCsv),
-  ];
-  const named = actions.filter(({ passing }) => !passing).slice(0, NAMED_ACTIONS);
-  const others: MenuEntry[] = [
-    ...actions.filter((entry) => !named.includes(entry)),
     {
       key: "view",
       label: "视图定义",
@@ -190,27 +162,33 @@ export function CardHeader({
           <span className="pa-calculating" />
         </div>
       )}
-      <div className="flex flex-wrap items-start gap-x-3">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-start gap-x-1.5">
+        <div className="min-w-[min(8rem,100%)] flex-1">
           <CardTitle title={payload.title} badge={payload.trust_badge}>
             {measure && <MeasureInfo payload={payload} column={measure} host={host} />}
           </CardTitle>
         </div>
-        {named.length > 0 && (
-          <div className="-ml-1.5 order-2 mt-1 flex w-full items-center gap-0.5 @lg:order-none @lg:mt-0 @lg:ml-0 @lg:w-auto">
-            {named.map(({ key, label, icon, onSelect, disabled, disclosure }) => (
-              <ActionButton
-                key={key}
-                label={label}
-                icon={icon}
-                onClick={onSelect}
-                disabled={disabled}
-                disclosure={disclosure}
-              />
-            ))}
-          </div>
-        )}
-        <div className="flex shrink-0 items-center gap-0.5 @lg:-ml-2.5">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {display}
+          {attribution && (
+            <ActionButton
+              label={attribution.open ? "收起归因" : "归因拆解"}
+              icon={<Split />}
+              onClick={attribution.toggle}
+              disabled={host.busy}
+              disclosure={attribution}
+              iconOnly
+            />
+          )}
+          {host.handoff && (
+            <IconButton
+              label="让 AI 调整"
+              disabled={host.busy}
+              onClick={() => host.handoff?.(agentHandoff(payload))}
+            >
+              <Sparkles />
+            </IconButton>
+          )}
           <CardMenu
             label="更多操作"
             title="更多操作"
@@ -225,14 +203,7 @@ export function CardHeader({
             </IconButton>
           )}
         </div>
-        {(payload.description || children) && (
-          <div className="order-1 w-full space-y-1">
-            {payload.description && (
-              <Description key={payload.description}>{payload.description}</Description>
-            )}
-            {children}
-          </div>
-        )}
+        {children && <div className="order-1 w-full space-y-1">{children}</div>}
       </div>
     </header>
   );

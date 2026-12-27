@@ -285,7 +285,7 @@ export function AddArtifactDialog({
           </TextTabs>
           <SearchInput
             aria-label="搜索视图或指标"
-            onChange={(event) => setKeyword(event.target.value)}
+            onValueChange={setKeyword}
             placeholder="搜索视图或指标"
             readOnly={busy}
             ref={search}

@@ -18,7 +18,7 @@ export function MeasurePicker({
   return (
     <CardMenu
       label={`切换指标，当前为${title}`}
-      className="-ml-1.5 inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 text-primary text-xs hover:bg-trans-5 aria-expanded:bg-trans-5 pa-focus"
+      className="inline-flex min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 text-primary text-xs hover:bg-trans-5 aria-expanded:bg-trans-5 pa-focus"
       trigger={
         <>
           <span className="truncate font-book">{title}</span>

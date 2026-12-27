@@ -205,13 +205,15 @@ export interface AgentSessionRecord {
   updated_at: string;
 }
 
-/** A turn as its session shows it. The fields after `created_at` belong to assistant turns. */
+/** A turn as its session shows it. */
 export interface AgentTurnView {
   id: number;
   role: "user" | "assistant";
   /** What the user wrote, or the answer in Markdown. */
   content: string;
   created_at: string;
+  /** Names sent alongside this question, without internal handles or model messages. */
+  attachments?: string[];
   status?: TurnStatus;
   error?: TurnError;
   trace?: TraceStep[];

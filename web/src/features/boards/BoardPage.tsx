@@ -276,7 +276,7 @@ function BoardCanvas({
           </Button>
         </div>
       ) : null}
-      <DocumentColumn className={cn("@container/board pb-16", presenting && "max-w-[1440px]")}>
+      <DocumentColumn className="@container/board pb-16">
         <BoardMasthead
           heading={heading}
           board={board}
@@ -288,7 +288,7 @@ function BoardCanvas({
               asOf={asOf}
               offersLatest={board.preset === "report" || board.has_drift || viewport.latest}
               onChange={onViewportChange}
-              presenting={presenting}
+              summaryOnly={presenting || editing}
               viewport={viewport}
             />
           )}

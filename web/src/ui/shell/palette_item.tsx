@@ -153,7 +153,7 @@ export function paletteItemPath(item: PaletteItem): string | null {
     case "view":
       return `${SHELL_PATHS.studio}?view=${encodeURIComponent(item.id)}`;
     case "term":
-      return `/units?tab=terms&term=${encodeURIComponent(item.id)}`;
+      return `/terms?term=${encodeURIComponent(item.id)}`;
     case "personal":
     case "unit":
       return `${SHELL_PATHS.studio}?unit=${encodeURIComponent(item.id)}`;

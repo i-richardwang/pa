@@ -135,6 +135,9 @@ describe("字典详情抽屉", () => {
             id: "staff",
             title: "人员月快照",
             watermark: "2026-11",
+            time_grain: "month",
+            k_anonymity: 5,
+            safe_slice_dimensions: ["field_3"],
             columns: Array.from({ length: 12 }, (_, at) => ({
               name: `field_${at}`,
               title: `字段 ${at}`,
@@ -379,8 +382,15 @@ describe("字典详情抽屉", () => {
 
   test("部分数据源的截止时间未知时，逐一说明各来源的进度", async () => {
     extra = { sources: ["staff", "other"] };
-    const { page } = await openDetails(TURNOVER);
-    expect(page.getByRole("dialog").textContent).toContain("截至人员月快照 2026年11月；other 未知");
+    const { page, click } = await openDetails(TURNOVER);
+    const data = page.getByText("数据与时间").closest("section")!;
+    expect(data.textContent).toContain("人员月快照按月 · 截至2026年11月");
+    expect(data.textContent).toContain("来源信息不可用，截止时间未知");
+    expect(data.textContent).not.toContain("other");
+    expect(data.textContent).not.toContain("少于 5 人");
+    await click(rtl.within(data).getByText("人员月快照"));
+    expect(page.getByText(/少于 5 人的分组自动隐藏/)).toBeTruthy();
+    expect(page.getByText("字段 3拆分")).toBeTruthy();
   });
 
   test("页面不列校验用例，按需展开可核对的正式定义", async () => {
@@ -453,6 +463,20 @@ describe("字典详情抽屉", () => {
     const section = page.getByText("计算参数").closest("section")!;
     expect(section.textContent).toContain("入职年份2025");
     expect(section.textContent).not.toContain("2023");
+  });
+
+  test("可选分组只列当前可分组的字段，展开后显示业务名称", async () => {
+    extra = {
+      dimensions: [
+        { key: "city", title: "城市", scalar: "string", groupable: true },
+        { key: "note", title: "备注", scalar: "string", groupable: false },
+      ],
+    };
+    const { page, click } = await openDetails(TURNOVER);
+    expect(page.queryByText("城市")).toBeNull();
+    await click(page.getByRole("button", { name: "查看可选分组（1）" }));
+    expect(page.getByText("城市")).toBeTruthy();
+    expect(page.queryByText("备注")).toBeNull();
   });
 
   test("固有粒度在计算方式中说明，分组不占用计算参数区", async () => {

@@ -2,15 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useRef } from "react";
 import { errorText } from "#/lib/errors";
 import { agentSessionsQueryOptions, useDeleteAgentSessionMutation } from "#/queries";
-import {
-  AlertDialog,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-  Button,
-} from "#/ui/index";
+import { Magpie } from "#/ui/index";
 import { useAgentCopilot } from "./copilot_context";
 
 /** Deletes a conversation for good, stopping whatever still runs in it. */
@@ -33,42 +25,33 @@ export function DeleteSessionDialog({
     onClose();
   };
   return (
-    <AlertDialog onOpenChange={(open) => !open && close()} open={sessionId !== undefined}>
-      <AlertDialogPopup>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除这段对话？</AlertDialogTitle>
-          <AlertDialogDescription>
-            {title.current ? `「${title.current}」的` : ""}
-            问答记录将永久删除，无法恢复。已存下的视图和看板不受影响。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {error ? (
-          <p className="px-6 text-negative text-xs" role="alert">
-            {errorText(error)}
-          </p>
-        ) : null}
-        <AlertDialogFooter>
-          <Button onClick={close} variant="tertiary">
-            取消
-          </Button>
-          <Button
-            disabled={isPending}
-            loading={isPending}
-            onClick={() => {
-              if (sessionId === undefined) return;
-              mutate(sessionId, {
-                onSuccess: () => {
-                  forgetSession(sessionId);
-                  close();
-                },
-              });
-            }}
-            variant="primary-destructive"
-          >
-            删除
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogPopup>
-    </AlertDialog>
+    <Magpie.ConfirmDialog
+      onOpenChange={(open) => !open && close()}
+      open={sessionId !== undefined}
+      busy={isPending}
+      title="删除这段对话？"
+      description={
+        <>
+          {title.current ? `「${title.current}」的` : ""}
+          问答记录将永久删除，无法恢复。已存下的视图和看板不受影响。
+          {error ? (
+            <span className="block text-negative text-xs" role="alert">
+              {errorText(error)}
+            </span>
+          ) : null}
+        </>
+      }
+      confirmLabel="删除"
+      onConfirm={() => {
+        if (sessionId === undefined) return;
+        mutate(sessionId, {
+          onSuccess: () => {
+            forgetSession(sessionId);
+            close();
+          },
+        });
+      }}
+      variant="danger"
+    />
   );
 }

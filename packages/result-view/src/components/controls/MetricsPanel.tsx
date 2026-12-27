@@ -3,7 +3,6 @@ import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { metricTitle } from "../../view_edit.ts";
 import {
-  field,
   ListNote,
   menuItem,
   PopupFooter,
@@ -74,12 +73,7 @@ export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
           </li>
         ))}
       </ul>
-      <SearchField
-        label="搜索可添加指标"
-        value={needle}
-        onChange={setNeedle}
-        className={`${field} mt-2`}
-      />
+      <SearchField label="搜索可添加指标" value={needle} onChange={setNeedle} className="mt-2" />
       <div className="mt-1 pa-fade-y max-h-48 space-y-0.5 overflow-y-auto">
         {addable.map((metric) => (
           <button

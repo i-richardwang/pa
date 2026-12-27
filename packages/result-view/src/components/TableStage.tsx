@@ -8,11 +8,11 @@ import {
   sharedDecimals,
 } from "@pa/kernel/protocol";
 import { ArrowDown, ArrowDownUp, ArrowUp, BarChart3, Check } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardHost, CrystalDrillCell } from "../card_host.ts";
 
 import { scrollPane } from "../scene.ts";
-import { observeElementSize } from "../theme/element_size.ts";
+import { ColumnPosition } from "./ColumnPosition.tsx";
 import { canDrillNullCell, drillUnit, type DrillValue, type OrgDrill } from "../view_edit.ts";
 import { quietButton } from "./control_kit.tsx";
 import { DrillLabel } from "./DrillLabel.tsx";
@@ -23,48 +23,49 @@ import { ValueCell } from "./ValueCell.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
 
 /** The first column stays in sight while the others scroll under it. */
-const FIRST = "first:sticky first:left-0 first:pl-0";
-const CELL = `whitespace-nowrap px-3 last:pr-1 ${FIRST}`;
+const FIRST = "first:sticky first:left-0 first:pl-0 first:z-1";
+
+const PREVIEW_ROWS = 5;
+
 const isNumeric = (c: OutputColumn) => c.role === "measure";
 
-/** Overlay scrollbars disappear on phones, even when a whole number of columns fits exactly. */
-function ColumnPosition() {
-  const marker = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const track = marker.current;
-    const thumb = track?.firstElementChild;
-    const pane = track?.parentElement;
-    const content = track?.previousElementSibling;
-    if (!track || !(thumb instanceof HTMLElement) || !pane || !content) return;
-    let scale = 1;
-    const place = () => {
-      thumb.style.transform = `translateX(${pane.scrollLeft * scale}px)`;
-    };
-    const measure = () => {
-      scale = pane.clientWidth / (pane.scrollWidth || 1);
-      track.hidden = scale >= 1 || pane.clientWidth === 0 || pane.offsetHeight > pane.clientHeight;
-      thumb.style.width = `${scale * 100}%`;
-      place();
-    };
-    const stopPane = observeElementSize(pane, measure);
-    const stopContent = observeElementSize(content, measure);
-    pane.addEventListener("scroll", place);
-    return () => {
-      stopPane();
-      stopContent();
-      pane.removeEventListener("scroll", place);
-    };
-  }, []);
+/** Keep a short qualifier together when the dimension name wraps. */
+function DimensionTitle({ title }: { title: string }) {
+  const start = title.indexOf("（");
+  if (start < 1) return title;
   return (
-    <div
-      ref={marker}
-      hidden
-      aria-hidden="true"
-      className="pointer-events-none sticky bottom-0 left-0 z-20 -mt-0.5 h-0.5 overflow-hidden rounded-full bg-trans-5"
-      data-slot="column-position"
-    >
-      <div className="h-full rounded-full bg-primary/20" />
-    </div>
+    <>
+      <span className="inline-block max-w-full">{title.slice(0, start)}</span>
+      {/^（[^（）]{1,4}）$/.test(title.slice(start)) ? (
+        <span className="inline-block max-w-full">
+          <span className="@max-xs:sr-only">（</span>
+          {title.slice(start + 1, -1)}
+          <span className="@max-xs:sr-only">）</span>
+        </span>
+      ) : (
+        <span className="inline-block max-w-full">{title.slice(start)}</span>
+      )}
+    </>
+  );
+}
+
+/** On a narrow card a calendar month can break after its year, never inside a number. */
+function PeriodHeading({ label, year }: { label: string; year?: string }) {
+  const parts = /^(\d{4}年)(\d{1,2}月)$/.exec(label);
+  if (parts && parts[1] === year)
+    return (
+      <>
+        <span className="@max-md:sr-only">{year}</span>
+        {parts[2]}
+      </>
+    );
+  return parts ? (
+    <span className="whitespace-nowrap">
+      {parts[1]}
+      <span className="@max-md:block">{parts[2]}</span>
+    </span>
+  ) : (
+    label
   );
 }
 
@@ -72,6 +73,7 @@ export function TableStage({
   payload,
   fill,
   tile = false,
+  preview = false,
   view,
   host,
   onDrill,
@@ -90,6 +92,7 @@ export function TableStage({
   fill: boolean;
   /** A tile leaves out columns that are only the code of another, so that the figures fit. */
   tile?: boolean;
+  preview?: boolean;
   view: TableView;
   onDrill?: (cell: CrystalDrillCell) => void;
   drills?: readonly OrgDrill[];
@@ -109,7 +112,16 @@ export function TableStage({
   const activeDrills = drills ?? (orgDrill ? [orgDrill] : []);
   const drillOf = (column: string) => activeDrills.find((d) => d.column === column);
   const { rows, sort, chosen, toggle } = view;
+  const [expandedRun, setExpandedRun] = useState<string>();
+  const canPreview = preview && rows.length > PREVIEW_ROWS && !view.search?.value && !highlighted;
+  const truncated = canPreview && expandedRun !== payload.run_id;
+  const limit = truncated ? PREVIEW_ROWS : MAX_RENDERED_ROWS;
   const columns = tile ? view.columns.filter(({ code }) => !code) : view.columns;
+  const cellClass = `whitespace-nowrap ${tile ? "px-2.5 @max-md:px-1" : "px-3"} last:pr-1 ${FIRST}`;
+  const labelWidth = tile
+    ? "max-w-[min(36cqi,18rem)] @max-md:max-w-[40cqi] @max-[19rem]:max-w-[31cqi]"
+    : "max-w-[min(36cqi,18rem)]";
+  const heading = tile ? "max-w-[clamp(7em,18cqi,13em)] @max-[18rem]:max-w-[5em]" : "max-w-[14em]";
   const highlightedCellRef = useRef<HTMLTableCellElement | null>(null);
   const highlightedRow = highlighted?.row;
   const highlightedCol = highlighted?.column;
@@ -144,23 +156,37 @@ export function TableStage({
       }),
     [payload.columns, selectedColumns],
   );
-  const decimals = new Map(
-    columns
-      .filter(({ column }) => isNumeric(column))
-      .map(({ column }) => [
-        column.key,
-        sharedDecimals(
-          [...view.projection.rows, view.projection.overall_row].map(
-            (row) => row?.[column.key]?.value,
-          ),
-          column,
-        ),
-      ]),
+  const decimals = useMemo(
+    () =>
+      new Map(
+        view.columns
+          .filter(({ column }) => isNumeric(column))
+          .map(({ column }) => [
+            column.key,
+            sharedDecimals(
+              [...view.projection.rows, view.projection.overall_row].map(
+                (row) => row?.[column.key]?.value,
+              ),
+              column,
+            ),
+          ]),
+      ),
+    [view.columns, view.projection],
   );
   const lead = columns.find(({ column }) => column.role === "dimension")?.column;
   const overallRow = view.overall;
   const fields = view.projection.fields;
   const compared = fields.size > 0;
+  // Two months in the same year share that year in the narrow group heading.
+  const months = [...fields.values()].filter(
+    (f) => f.value === "reference" || f.value === "current",
+  );
+  const year =
+    tile && months.length === 2 ? /^(\d{4}年)\d{1,2}月$/.exec(months[0]!.label)?.[1] : undefined;
+  const sharedYear =
+    year && months[1]?.label.startsWith(year) && /^\d{4}年\d{1,2}月$/.test(months[1].label)
+      ? year
+      : undefined;
   const original = (key: string) => !fields.has(key) || fields.get(key)?.value === "current";
   function measureCell(
     row: CrystalBoxPayload["rows"][number],
@@ -238,9 +264,13 @@ export function TableStage({
           )}
         </div>
       )}
-      <div data-stage="table" className={`pa-fade-x ${scrollPane(fill)}`}>
+      <section
+        data-stage="table"
+        aria-label="结果表格"
+        className={`@container pa-focus ${scrollPane(fill)}`}
+      >
         <div className="w-max min-w-full">
-          <table className="w-full border-separate border-spacing-0 text-xs tabular-nums">
+          <table className="w-full border-separate border-spacing-0 text-xs leading-5 tabular-nums">
             <thead className="sticky top-0 z-20 bg-surface-primary">
               {compared && (
                 <tr>
@@ -259,7 +289,12 @@ export function TableStage({
                         className="border-b border-trans-10 bg-surface-primary px-2 py-1.5 text-center font-book first:sticky first:left-0 first:z-10"
                       >
                         {field && (
-                          <MeasureName payload={payload} column={field.measure} host={host} />
+                          <>
+                            {sharedYear && (
+                              <span className="hidden @max-md:inline">{sharedYear} · </span>
+                            )}
+                            <MeasureName payload={payload} column={field.measure} host={host} />
+                          </>
                         )}
                       </th>
                     );
@@ -288,6 +323,7 @@ export function TableStage({
                   return (
                     <th
                       key={c.key}
+                      scope="col"
                       title={
                         field
                           ? view.projection.columns.find((column) => column.key === c.key)?.title
@@ -300,7 +336,7 @@ export function TableStage({
                             ? "descending"
                             : undefined
                       }
-                      className={`group/head border-trans-10 border-b bg-surface-primary py-2 font-normal text-secondary first:z-10 ${CELL} ${isNumeric(c) ? "text-right" : "text-left"}`}
+                      className={`group/head border-trans-10 border-b bg-surface-primary py-2 pointer-coarse:h-12 font-normal ${direction && chosen ? "text-primary" : "text-secondary"} align-bottom ${cellClass} ${isNumeric(c) ? "text-right" : "text-left"}`}
                     >
                       {isNumeric(c) ? (
                         <>
@@ -310,7 +346,7 @@ export function TableStage({
                               type="button"
                               aria-label={`按「${field ? `${measureTitle(field.measure)} ${field.label}` : measureTitle(c)}」排序`}
                               onClick={() => toggle(c.key)}
-                              className="relative -ml-4 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0"
+                              className="relative -ml-4 shrink-0 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0"
                             >
                               {arrow}
                             </button>
@@ -341,13 +377,22 @@ export function TableStage({
                             {field ? (
                               <button
                                 type="button"
-                                className="cursor-pointer rounded-xs hover:text-primary pa-focus"
+                                className="max-w-[10em] cursor-pointer whitespace-normal text-right rounded-xs hover:text-primary pa-focus"
                                 onClick={() => toggle(c.key)}
                               >
-                                {field.label}
+                                {tile ? (
+                                  <PeriodHeading label={field.label} year={sharedYear} />
+                                ) : (
+                                  field.label
+                                )}
                               </button>
                             ) : (
-                              <MeasureName payload={payload} column={c} host={host} />
+                              <MeasureName
+                                payload={payload}
+                                column={c}
+                                host={host}
+                                className={`${heading} whitespace-normal text-balance text-right! leading-4 [overflow-wrap:anywhere]`}
+                              />
                             )}
                           </span>
                           {compared && !field && <span className="block text-2xs">未配对</span>}
@@ -356,9 +401,13 @@ export function TableStage({
                         <button
                           type="button"
                           onClick={() => toggle(c.key)}
-                          className="flex cursor-pointer items-center gap-1 rounded-xs hover:text-primary pa-focus"
+                          className="flex cursor-pointer items-center gap-1 rounded-xs text-left hover:text-primary pa-focus"
                         >
-                          {c.title}
+                          <span
+                            className={`${heading} whitespace-normal text-left leading-4 [overflow-wrap:anywhere]`}
+                          >
+                            <DimensionTitle title={c.title} />
+                          </span>
                           {arrow}
                         </button>
                       )}
@@ -368,7 +417,7 @@ export function TableStage({
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, MAX_RENDERED_ROWS).map(({ row, position }) => (
+              {rows.slice(0, limit).map(({ row, position }) => (
                 <tr key={position} className="group/row">
                   {columns.map(({ column: c, code }) => {
                     const raw = cellValue(row[c.key]);
@@ -419,21 +468,25 @@ export function TableStage({
                               }
                             : undefined
                         }
-                        className={`group/cell border-trans-5 border-b py-2 ${CELL} ${
+                        className={`group/cell border-trans-10 border-b py-2 pointer-coarse:h-12 ${cellClass} ${
                           isHighlighted
-                            ? "bg-trans-blue ring-1 ring-interactive-base/40 ring-inset"
-                            : "bg-surface-primary group-hover/row:bg-surface-secondary"
-                        } ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-primary"}`}
+                            ? "bg-surface-primary bg-linear-to-r from-trans-blue to-trans-blue ring-1 ring-interactive-base/40 ring-inset"
+                            : "bg-surface-primary group-hover/row:bg-surface-secondary group-focus-within/row:bg-surface-secondary"
+                        } ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-gray-stronger first:text-primary"}`}
                       >
                         {canDrill ? (
-                          <DrillLabel
-                            cell={cellObj}
-                            label={text}
-                            drill={colDrill}
-                            payload={payload}
-                            orgDirectory={host.orgDirectory}
-                            onDrill={(value) => onDrillGroup(colDrill, value)}
-                          />
+                          <div
+                            className={`w-max ${labelWidth} whitespace-normal text-pretty [overflow-wrap:anywhere] [&>button]:max-w-full`}
+                          >
+                            <DrillLabel
+                              cell={cellObj}
+                              label={text}
+                              drill={colDrill}
+                              payload={payload}
+                              orgDirectory={host.orgDirectory}
+                              onDrill={(value) => onDrillGroup(colDrill, value)}
+                            />
+                          </div>
                         ) : c.role === "measure" || row[c.key]?.suppressed ? (
                           measureCell(
                             row,
@@ -445,7 +498,7 @@ export function TableStage({
                           )
                         ) : (
                           <span
-                            className={`block max-w-72 truncate ${raw === null ? "text-tertiary" : ""}`}
+                            className={`block ${labelWidth} whitespace-normal text-pretty [overflow-wrap:anywhere] ${raw === null ? "text-tertiary" : ""}`}
                             title={text}
                           >
                             {text}
@@ -456,7 +509,7 @@ export function TableStage({
                   })}
                 </tr>
               ))}
-              {rows.length > MAX_RENDERED_ROWS && (
+              {!truncated && rows.length > MAX_RENDERED_ROWS && (
                 <tr data-row-cap>
                   <td colSpan={columns.length} className="py-2 text-secondary">
                     <span className="sticky left-0">
@@ -468,12 +521,12 @@ export function TableStage({
               )}
             </tbody>
             {overallRow && (
-              <tfoot className="sticky bottom-0 z-10">
+              <tfoot className="sticky bottom-0 z-10 shadow-[0_-3px_6px_var(--trans-5)]">
                 <tr>
                   {columns.map(({ column: c }) => (
                     <td
                       key={c.key}
-                      className={`border-trans-15 border-t py-2 font-book text-primary ${CELL} bg-surface-primary ${isNumeric(c) ? "text-right" : "text-left"}`}
+                      className={`border-trans-15 border-t py-2 font-medium text-primary ${cellClass} bg-surface-secondary ${isNumeric(c) ? "text-right" : "text-left"}`}
                     >
                       {c === lead ? (
                         <>
@@ -494,14 +547,27 @@ export function TableStage({
               </tfoot>
             )}
           </table>
-          {/* The overall row covers the lower part, so the fade reaches above it. */}
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none sticky bottom-0 bg-linear-to-t from-surface-primary to-transparent pa-more-below ${overallRow ? "-mt-20 h-20 from-45%" : "-mt-10 h-10"}`}
-          />
+          {!overallRow && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none sticky bottom-0 -mt-2 h-2 bg-linear-to-t from-surface-primary to-transparent pa-more-below"
+            />
+          )}
         </div>
-        <ColumnPosition />
-      </div>
+        <ColumnPosition key={`${columns[0]?.column.key}:${compared}:${Boolean(overallRow)}`} />
+      </section>
+      {canPreview && (
+        <button
+          type="button"
+          className={`${quietButton} mt-1 shrink-0 self-start text-xs tabular-nums`}
+          aria-expanded={!truncated}
+          onClick={() => setExpandedRun(truncated ? payload.run_id : undefined)}
+        >
+          {truncated
+            ? `已显示前 ${PREVIEW_ROWS} 行，共 ${rows.length} 行 · 展开${rows.length > MAX_RENDERED_ROWS ? `前 ${MAX_RENDERED_ROWS} 行` : "全部"}`
+            : `收起至前 ${PREVIEW_ROWS} 行`}
+        </button>
+      )}
     </>
   );
 }

@@ -150,8 +150,10 @@ export function GlobalCopilotDrawer({
           <XIcon aria-hidden="true" />
         </HeaderAction>
       </header>
-      <BriefThread host={host} />
-      <AgentComposer className="px-3 pt-2 pb-3" />
+      <BriefThread
+        host={host}
+        composer={(jumpToEnd) => <AgentComposer jumpToEnd={jumpToEnd} className="px-3 pt-2 pb-3" />}
+      />
     </aside>
   );
 }

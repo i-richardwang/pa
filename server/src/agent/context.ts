@@ -151,23 +151,37 @@ const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly s
   term: { title: "业务术语", id: "term_id", lists: ["terms"] },
 };
 
+interface QuestionReference {
+  label: string;
+  handle: string;
+  version?: string;
+}
+
 /** Names an object the caller sees, at `version` if one is given; nothing when they do not. */
 function listed(
   { directory, metricAt }: Visible,
   kind: MentionKind,
   id: string,
   version?: string,
-): string[] {
+): QuestionReference[] {
   const { title, id: key, lists } = LISTED[kind];
   if (kind === "metric" && version !== undefined) {
     const metric = metricAt(id, version);
-    return metric ? [`${title}「${metric.title}」（${key}=${id}，version=${version}）`] : [];
+    return metric
+      ? [
+          {
+            label: `${title}「${metric.title}」`,
+            handle: `${key}=${id}，version=${version}`,
+            version,
+          },
+        ]
+      : [];
   }
   // A business term goes by its name, everything else by its title.
   const item = lists
     .flatMap((list) => (directory[list] as { id: string; title?: string; name?: string }[]) ?? [])
     .find((entry) => entry.id === id);
-  return item ? [`${title}「${item.title ?? item.name}」（${key}=${id}）`] : [];
+  return item ? [{ label: `${title}「${item.title ?? item.name}」`, handle: `${key}=${id}` }] : [];
 }
 
 const PROPOSAL_STATUS: Record<ProposalStatus, string> = {
@@ -185,22 +199,23 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
   ].join(" ");
 
 /** A question as the model reads it: what the user wrote, then what the host knows beside it. */
-export function questionText(
+export function prepareQuestion(
   prompt: string,
   visible: Visible,
   { card, board_id, unit_id, unit_version, mentions = [] }: PageContext,
   proposals: readonly AgentProposal[],
   newPublication: string | undefined,
-): string {
-  const viewing = [
-    ...(card ? [`卡片「${card.title}」（run_id=${card.run_id}）`] : []),
+): { content: string; attachments: string[] } {
+  const describe = ({ label, handle }: QuestionReference) => `${label}（${handle}）`;
+  const viewing: QuestionReference[] = [
+    ...(card ? [{ label: `卡片「${card.title}」`, handle: `run_id=${card.run_id}` }] : []),
     ...(board_id ? listed(visible, "board", board_id) : []),
     ...(unit_id ? listed(visible, "metric", unit_id, unit_version) : []),
   ];
   const mentioned = mentions.flatMap((m) => listed(visible, m.kind, m.id, m.version));
   const notes = [
-    ...(viewing.length ? [`用户当前页面：${viewing.join("、")}`] : []),
-    ...(mentioned.length ? [`用户在提问中提及：${mentioned.join("、")}`] : []),
+    ...(viewing.length ? [`用户当前页面：${viewing.map(describe).join("、")}`] : []),
+    ...(mentioned.length ? [`用户在提问中提及：${mentioned.map(describe).join("、")}`] : []),
     ...(proposals.length
       ? [
           "本会话的写操作提案（待确认或已驳回的不要重复提交，除非用户再次要求）：",
@@ -209,5 +224,11 @@ export function questionText(
       : []),
     ...(newPublication ? [`数据已更新到 ${newPublication}，需要目录时重新调用 catalog。`] : []),
   ];
-  return [prompt, ...(notes.length ? [notes.join("\n")] : [])].join("\n\n");
+  const references = new Map([...viewing, ...mentioned].map((ref) => [ref.handle, ref]));
+  return {
+    content: [prompt, ...(notes.length ? [notes.join("\n")] : [])].join("\n\n"),
+    attachments: [...references.values()].map(({ label, version }) =>
+      version === undefined ? label : `${label} v${version}`,
+    ),
+  };
 }

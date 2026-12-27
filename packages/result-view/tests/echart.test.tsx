@@ -37,7 +37,7 @@ const MULTI_BAR = cartesian(
     series("在职人数", [120, 45], { mark: "bar", color: seriesColorAt(0) }),
     series("入职人数", [12, 6], { mark: "bar", color: seriesColorAt(1) }),
   ],
-  { categories: labelled("研发", "市场") },
+  { temporal: false, categories: labelled("研发", "市场") },
 );
 
 const TREND_LINE = cartesian(
@@ -63,7 +63,7 @@ test("图例标记与系列在图里的画法一致：折线是短线，柱是�
       /<button[^>]*><span[^>]*class="([^"]*)/,
     )?.[1];
   expect(swatch(MULTI_BAR)).toContain("size-2");
-  expect(swatch(TREND_LINE)).toContain("w-3");
+  expect(swatch({ ...TREND_LINE, temporal: false })).toContain("w-3");
 });
 
 test("图上没写出末值时，图例同时说明最近一期的名称和数值；没有时点的图不说明", () => {
@@ -235,6 +235,21 @@ test("排行样式逐行显示，条形长度按最大值归一化，不使用 e
   expect(html).not.toContain('data-slot="chart-canvas"');
 });
 
+test("排行合计只出现一次，整体基准仍在行后", () => {
+  const sum = renderHtml(
+    <ViewChartCanvas chart={{ ...RANK_BAR, total: { kind: "sum", label: "合计", value: 150 } }} />,
+  );
+  expect(sum).toMatch(/<caption.*150.*合计.*<tbody/);
+  expect(sum.split("合计")).toHaveLength(2);
+  const benchmark = renderHtml(
+    <ViewChartCanvas
+      chart={{ ...RANK_BAR, total: { kind: "benchmark", label: "整体", value: 75 } }}
+    />,
+  );
+  expect(benchmark).not.toContain("<caption");
+  expect(benchmark.indexOf("整体</span>")).toBeGreaterThan(benchmark.indexOf("市场"));
+});
+
 test("读数订阅的清理只使用订阅时拿到的引用，实例 dispose 后也能正常退订", () => {
   const disposableSource = () => {
     const events: string[] = [];
@@ -300,7 +315,7 @@ test("对比图例成对：当期以对比标签命名，对照只用一枚说�
   for (const mark of ["line", "bar"] as const) {
     const { container, getAllByRole } = render(<ViewChartCanvas chart={COMPARED(mark)} />);
     const legend = container.querySelector('[data-slot="chart-legend"]');
-    expect(getAllByRole("button").map((button) => button.textContent)).toEqual(["2026年11月"]);
+    expect(getAllByRole("button").map((button) => button.textContent)).toContain("2026年11月");
     const reference = legend?.querySelector('[data-legend="reference"]');
     expect(reference?.textContent).toBe("对照 2025年11月");
     // A dashed line is keyed by its two dashes, an outlined bar by one square.
@@ -309,7 +324,9 @@ test("对比图例成对：当期以对比标签命名，对照只用一枚说�
     cleanup();
   }
   const solo = render(<ViewChartCanvas chart={cartesian([series("在职人数", [1, 2])])} />);
-  expect(solo.container.querySelector('[data-slot="chart-legend"]')).toBeNull();
+  expect(solo.container.querySelector('[data-slot="chart-readings"]')?.textContent).toContain(
+    "在职人数",
+  );
   cleanup();
 });
 
@@ -373,7 +390,9 @@ test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂�
   expect(queryByRole("button", { name: /^部门9/ })).toBeNull();
   const colors = () =>
     legends().map(
-      (button) => button.querySelector<HTMLElement>("span > span")?.style.backgroundColor,
+      (button) =>
+        button.parentElement?.querySelector<HTMLElement>("span[aria-hidden]")?.style
+          .backgroundColor,
     );
   const palette = crowded.series.map(({ color }) => {
     const marker = document.createElement("span");
@@ -799,5 +818,79 @@ test("真实 ECharts SVG 渲染器下，柱图高亮在目标 SVG 柱形上产�
   } finally {
     sizeSpy.mockRestore();
     await cleanup();
+  }
+});
+
+test("时间读数支持键盘、按钮与缺值，钻取使用选定月份", async () => {
+  const opened: unknown[] = [];
+  const chart = cartesian([series("在职人数", [100, null, 140])], {
+    records: { points: [[{ row: 0, column: "hc" }, null, { row: 2, column: "hc" }]] },
+  });
+  const { container, getByRole } = render(
+    <ViewChartCanvas chart={chart} onPointClick={(point) => opened.push(point)} />,
+  );
+  const slider = getByRole("slider", { name: "读数时点" });
+  const strip = container.querySelector('[data-slot="chart-readings"]')!;
+  expect(strip.textContent).toContain("140");
+  await act(() => {
+    fireEvent.keyDown(slider, { key: "ArrowLeft" });
+  });
+  expect(strip.textContent).toContain("—");
+  expect(strip.querySelector('[aria-label*="查看构成记录"]')).toBeNull();
+  await act(() => {
+    const previous = getByRole("button", { name: "上一期" });
+    previous.focus();
+    fireEvent.click(previous);
+  });
+  const boundary = getByRole("button", { name: "上一期" });
+  expect(document.activeElement).toBe(boundary);
+  expect(boundary.getAttribute("aria-disabled")).toBe("true");
+  await act(() => {
+    fireEvent.click(boundary);
+  });
+  expect(slider.getAttribute("aria-valuenow")).toBe("1");
+  await act(() => {
+    fireEvent.click(getByRole("button", { name: /查看构成记录/ }));
+  });
+  expect(opened).toEqual([{ row: 0, column: "hc" }]);
+  await act(() => {
+    fireEvent.keyDown(slider, { key: "End" });
+  });
+  expect(slider.getAttribute("aria-valuetext")).toBe("2026年3月");
+  cleanup();
+});
+
+test("上下轨指针按同一列选择，移出画布可继续操作读数", async () => {
+  render(<i />);
+  const measured = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    width: 600,
+    height: 320,
+    left: 0,
+  } as DOMRect);
+  try {
+    const chart = cartesian([
+      series("在职", [2200, 2210, 2215], { quantity: "stock" }),
+      series("入职", [10, 12, 8], { axis: 1, mark: "bar", quantity: "flow" }),
+    ]);
+    const { container, getByRole } = render(<ViewChartCanvas chart={chart} />);
+    const surface = container.querySelector('[data-tracks="2"] > div')!;
+    const date = getByRole("slider");
+    for (const [x, y, month] of [
+      [120, 35, 1],
+      [310, 220, 2],
+      [510, 220, 3],
+    ] as const) {
+      await act(() => {
+        fireEvent(
+          surface,
+          new MouseEvent("pointermove", { bubbles: true, clientX: x, clientY: y }),
+        );
+        fireEvent.mouseLeave(surface);
+      });
+      expect(date.getAttribute("aria-valuenow")).toBe(String(month));
+    }
+  } finally {
+    measured.mockRestore();
+    cleanup();
   }
 });

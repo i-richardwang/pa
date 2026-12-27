@@ -514,12 +514,18 @@ test("the page a question comes from is described only as far as its user may se
     assert.ok(own.sent.includes(`run_id=${run.payload.run_id}`));
     assert.ok(own.sent.includes("metric_id=headcount_by_org"));
     assert.ok(own.sent.includes("source_id=staff"));
+    const attached = async (id: string) =>
+      (await agent.getSession(analystA, id))?.turns[0]?.attachments;
+    const labels = await attached(own.session_id);
+    assert.equal(labels?.length, 3);
+    assert.doesNotMatch(JSON.stringify(labels), /run_id|metric_id|source_id/);
     const hidden = await ask({
       run_id: foreign.payload.run_id,
       board_id: "secret_board",
       unit_id: "secret_metric",
       mentions: [{ kind: "view", id: "secret_view" }],
     });
+    assert.equal(await attached(hidden.session_id), undefined);
     assert.doesNotMatch(hidden.sent, /secret|当前页面|提及/);
     assert.equal(hidden.sent.includes(foreign.payload.run_id), false);
 
@@ -535,6 +541,9 @@ test("the page a question comes from is described only as far as its user may se
     const line = `（metric_id=${HEADCOUNT_UNIT.id}，version=${version}）`;
     assert.equal(versioned.sent.split(line).length, 3);
     assert.doesNotMatch(versioned.sent, /99/);
+    const named = await attached(versioned.session_id);
+    assert.equal(named?.length, 1);
+    assert.ok(named?.[0]?.endsWith(` v${version}`));
     const missing = await ask({ unit_id: HEADCOUNT_UNIT.id, unit_version: "99" });
     assert.doesNotMatch(missing.sent, /当前页面/);
 

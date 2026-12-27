@@ -59,11 +59,7 @@ export function MentionPicker({
         side="top"
       >
         <Command items={groups} itemToStringValue={(item) => (item as Mention).title}>
-          <CommandInput
-            aria-label="搜索要引用的对象"
-            compact
-            placeholder="搜索指标、视图、看板等"
-          />
+          <CommandInput aria-label="搜索要引用的对象" placeholder="搜索指标、视图、看板等" />
           {incomplete ? (
             <div
               className="flex items-center justify-between px-4 pt-2 text-caption text-ink-2"

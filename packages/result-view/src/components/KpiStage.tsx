@@ -43,11 +43,13 @@ const figureWidth = (text: string) =>
 export function KpiStage({
   payload,
   compact,
+  summary = false,
   fill,
   host,
   onDrill,
 }: Omit<MeasureEntry, "column"> & {
   compact: boolean;
+  summary?: boolean;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
 }) {
@@ -65,11 +67,13 @@ export function KpiStage({
   );
   const count = payload.rows.length * measures.length;
   const sole = count === 1;
-  const size = sole
-    ? "text-[length:min(var(--text-4xl),var(--pa-figure-fit))]"
-    : count <= 4 && !compact
-      ? "text-[length:min(var(--text-3xl),var(--pa-figure-fit))]"
-      : "text-[length:min(var(--text-2xl),var(--pa-figure-fit))]";
+  const size = summary
+    ? "text-[length:min(32px,var(--pa-figure-fit))] tracking-tight"
+    : sole
+      ? "text-[length:min(26px,var(--pa-figure-fit))]"
+      : count <= 4 && !compact
+        ? "text-[length:min(23.5px,var(--pa-figure-fit))]"
+        : "text-[length:min(17px,var(--pa-figure-fit))]";
   // A figure cut short reads as another figure, so all of them shrink together until the widest
   // fits its column. Text wraps instead.
   const widest = Math.max(
@@ -91,13 +95,13 @@ export function KpiStage({
         ? "content-center text-center"
         : "content-start"
       : compact
-        ? "content-start grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-x-4 gap-y-3"
-        : "content-start grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-6 gap-y-5"
+        ? "content-start grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-x-6 gap-y-3"
+        : "content-start grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-6 gap-y-4"
   }`;
   const groupOf = (row: CrystalBoxPayload["rows"][number]) =>
     group.map((c) => cellText(row[c.key], c)).join(" · ");
   // Several figures in a tile keep the change beside the figure, which leaves room for more rows.
-  const beside = compact && !sole;
+  const beside = compact && (!sole || summary);
   const figures = (row: CrystalBoxPayload["rows"][number], rowIndex: number) =>
     measures.map((column) => {
       const cell = row[column.key];
@@ -119,13 +123,16 @@ export function KpiStage({
           ? unitLabel(column)
           : "";
       return (
-        <div key={JSON.stringify([rowIndex, column.key])} className="@container relative min-w-0">
+        <div
+          key={JSON.stringify([rowIndex, column.key])}
+          className={`@container relative min-w-0 ${sole ? "" : "before:absolute before:inset-y-0 before:-left-3 before:border-l before:border-trans-10"}`}
+        >
           {/* A lone figure under a title of the same name goes without a second one. */}
           <p
             className={
               sole && payload.title.includes(name)
                 ? "sr-only"
-                : "-mb-1 truncate pb-1 text-secondary text-xs"
+                : "-mb-1 truncate pb-1 text-gray-stronger text-xs leading-5"
             }
             title={name}
           >
@@ -135,7 +142,7 @@ export function KpiStage({
             </MeasureName>
           </p>
           <div
-            className={`mt-0.5 font-medium leading-tight tracking-tight tabular-nums ${size} ${beside ? "flex flex-wrap items-baseline gap-x-2" : ""}`}
+            className={`${beside ? "mt-0.5" : "mt-1"} font-book leading-tight tabular-nums ${size} ${beside ? "flex flex-wrap items-baseline gap-x-2" : ""}`}
             style={fit}
           >
             {cell?.suppressed ? (
@@ -153,7 +160,7 @@ export function KpiStage({
             )}
             {unit && (
               <span
-                className={`inline-block text-secondary text-sm font-normal tracking-normal ${beside ? "" : "ml-1"}`}
+                className={`inline-block text-secondary text-xs font-normal tracking-normal ${beside ? "" : "ml-1.5"}`}
               >
                 {unit}
               </span>
@@ -166,7 +173,9 @@ export function KpiStage({
             </p>
           )}
           {change && (
-            <p className={`text-secondary text-xs tabular-nums ${beside ? "" : "mt-1"}`}>
+            <p
+              className={`text-secondary text-xs tabular-nums ${summary ? "mt-2 border-t border-dashed border-trans-15 pt-2" : beside ? "" : "mt-1"}`}
+            >
               {!beside && change}
               {/* A narrow column breaks before what the figure is held against, not inside it. */}
               <span className="inline-block">
@@ -185,7 +194,7 @@ export function KpiStage({
           // biome-ignore lint/suspicious/noArrayIndexKey: 行的次序就是它在这次结果里的身份，分组名可能重复
           <section key={rowIndex} data-group={groupOf(row)}>
             <h3 className="mb-2 truncate font-book text-primary text-xs">{groupOf(row)}</h3>
-            <div className={grid}>{figures(row, rowIndex)}</div>
+            <div className={`${grid} overflow-x-clip`}>{figures(row, rowIndex)}</div>
           </section>
         ))}
       </div>

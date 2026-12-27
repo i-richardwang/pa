@@ -6,6 +6,7 @@ import type { AssetPage, UnitsNavigation } from "./units_model";
 
 /** What a page of the details panel is given to work with. */
 export type PageProps = {
+  inlineTitle?: string;
   id: string;
   /** The version of a metric to show; the current one when absent. */
   version?: string;
@@ -13,6 +14,8 @@ export type PageProps = {
   navigation: UnitsNavigation;
   /** Hands the page to the agent; absent without one. */
   ask?: () => void;
+  /** Keep the graph open while following references. */
+  graph?: { expanded: boolean; toggle: () => void };
 };
 
 /** A page's text over its actions, which stay in reach however long the text is. */
@@ -54,8 +57,8 @@ export function CopyIdItem({ id }: { id: string }): ReactElement {
           ),
         )
       }
+      icon={<CopyIcon />}
     >
-      <CopyIcon aria-hidden="true" />
       复制标识
     </MenuItem>
   );

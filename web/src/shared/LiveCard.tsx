@@ -1,5 +1,12 @@
 import { hasDrilldown, type CrystalAgentHandoff } from "@pa/kernel/protocol";
-import { type CardHost, type CardVisit, cardVisit, CrystalBoxCard } from "@pa/result-view";
+import {
+  type ResultFrame,
+  type CardHost,
+  CardSearchInput,
+  type CardVisit,
+  cardVisit,
+  CrystalBoxCard,
+} from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { copyText } from "#/lib/clipboard";
@@ -15,6 +22,7 @@ import {
   personalMetricsQueryOptions,
   useRerunCardMutation,
 } from "#/queries";
+import { Magpie } from "#/ui/index";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 
@@ -41,9 +49,10 @@ export function LiveCard({
   onPinToBoard,
   onSaveMetric,
   onCertify,
-  variant = "default",
+  variant = "analysis",
   controls,
   tools,
+  pickerSlot,
   expanded,
   onExpandedChange,
 }: {
@@ -57,15 +66,17 @@ export function LiveCard({
   onPinToBoard?: CardHost["pinToBoard"];
   onSaveMetric?: () => void;
   onCertify?: () => void;
-  variant?: "default" | "tile";
+  variant?: ResultFrame;
   controls?: boolean;
   tools?: HTMLElement | null;
+  /** A board can keep the active measure next to the period in its own header. */
+  pickerSlot?: HTMLElement | null;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }): ReactElement {
   const { payload, drillPath } = visit;
   // A tile reads its catalog only once its controls are asked for.
-  const editable = controls ?? (variant !== "tile" || !!expanded);
+  const editable = controls ?? (variant === "analysis" || !!expanded);
   const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: editable });
   const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: editable });
   const personal = useQuery({ ...personalMetricsQueryOptions, enabled: editable });
@@ -156,17 +167,20 @@ export function LiveCard({
 
   return (
     <>
-      <CrystalBoxCard
-        controls={controls}
-        drillPath={drillPath}
-        expanded={expanded}
-        host={host}
-        onExpandedChange={onExpandedChange}
-        payload={payload}
-        tools={tools}
-        variant={variant}
-        visitKey={visit}
-      />
+      <CardSearchInput value={Magpie.SearchInput}>
+        <CrystalBoxCard
+          controls={controls}
+          drillPath={drillPath}
+          expanded={expanded}
+          host={host}
+          onExpandedChange={onExpandedChange}
+          payload={payload}
+          tools={tools}
+          pickerSlot={pickerSlot}
+          variant={variant}
+          visitKey={visit}
+        />
+      </CardSearchInput>
       <RecordsSheet onClose={() => setDrill(null)} target={drill} />
     </>
   );

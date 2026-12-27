@@ -10,6 +10,8 @@ import {
   explainableMeasures,
 } from "@pa/kernel/protocol";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { ResultFrame, ResultSurface } from "../scene.ts";
 import type { CardHost } from "../card_host.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
@@ -24,8 +26,8 @@ import {
 } from "../view_edit.ts";
 import { AttributionSection } from "./AttributionPanel.tsx";
 import { ActiveConditions, CardControls } from "./CardControls.tsx";
-import { ActionFeedback, CardHeader, Description, ResultNotes } from "./CardHeader.tsx";
-import { ChartStage, StageSwitches, useStage } from "./ChartStage.tsx";
+import { ActionFeedback, CardHeader, ResultNotes } from "./CardHeader.tsx";
+import { ChartStage, StageSwitches, stagePicker, useStage } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
 import { CardFooter } from "./RunBasis.tsx";
@@ -39,8 +41,8 @@ interface CrystalBoxCardProps {
   visitKey?: unknown;
   /** What the surface showing the card lends it; a bare card is read-only. */
   host?: CardHost;
-  /** `tile`: the card fills a frame that already carries its title and actions. */
-  variant?: "default" | "tile";
+  /** Embedded frames provide their own title and actions. Legacy hosts use default / tile. */
+  variant?: ResultFrame | "default" | "tile";
   /** Whether the query controls are shown; a tile hides them until asked. */
   controls?: boolean;
   /**
@@ -48,6 +50,8 @@ interface CrystalBoxCardProps {
    * Left out, a tile shows them over its corner when it is pointed at.
    */
   tools?: HTMLElement | null;
+  /** A board can keep the active measure next to the period in its own header. */
+  pickerSlot?: HTMLElement | null;
   /** Controlled full screen, for a frame that offers its own way in. */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
@@ -107,9 +111,10 @@ export function CrystalBoxCard({
   drillPath = EMPTY_DRILL_PATH,
   visitKey,
   host: provided = BARE_HOST,
-  variant = "default",
+  variant = "analysis",
   controls,
   tools,
+  pickerSlot,
   expanded,
   onExpandedChange,
 }: CrystalBoxCardProps) {
@@ -160,7 +165,8 @@ export function CrystalBoxCard({
   const fullscreen = hosted?.active ?? overlay;
   const setOverlay = onExpandedChange ?? setSelfExpanded;
   const toggleFullscreen = hosted ? hosted.toggle : () => setOverlay(!overlay);
-  const isTile = variant === "tile" && !fullscreen;
+  const frame = variant === "tile" ? "standard" : variant === "default" ? "analysis" : variant;
+  const isTile = frame !== "analysis" && !fullscreen;
   const fill = isTile || fullscreen;
   const { compareBaseline, explain } = host;
   const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
@@ -191,9 +197,17 @@ export function CrystalBoxCard({
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
 
   const { shown, compiled } = stage.presentation;
+  const surface: ResultSurface = !isTile
+    ? "analysis"
+    : shown === "kpi" &&
+        payload.rows.length === 1 &&
+        payload.columns.filter((column) => column.role === "measure").length === 1
+      ? "summary"
+      : frame;
   const origin = (payload.diffs?.length || comparesBaseline) && (
     <DiffBanner
       key={payload.run_id}
+      compact={isTile}
       diffs={payload.diffs}
       reading={payload.reading}
       baselineOpen={baseline.open}
@@ -210,11 +224,13 @@ export function CrystalBoxCard({
     !payload.comparison?.suppressed_delta_count &&
     !comparisonGaps(payload.comparison!);
   const controlled = controls ?? !isTile;
+  const inCaption = isTile && !controlled && !!pickerSlot;
+  const picker = stagePicker(payload, host, stage, inCaption);
   const layout = overlay
     ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
     : isTile
-      ? "flex h-full min-h-0 flex-col gap-2"
-      : `flex flex-col gap-4 rounded-xl border border-trans-10 bg-surface-primary p-4 sm:p-5 ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
+      ? "pa-result-tile flex h-full min-h-0 flex-col gap-1"
+      : `flex flex-col gap-3 p-4 sm:p-5 pa-result-sheet ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
   return (
     <>
       <article
@@ -222,6 +238,7 @@ export function CrystalBoxCard({
         aria-busy={!!host.busy}
         data-trust={payload.trust_badge}
         data-stage-kind={stageKind}
+        data-surface={surface}
         className={`group/card ${layout} text-primary`}
         {...(overlay && {
           role: "dialog",
@@ -235,6 +252,7 @@ export function CrystalBoxCard({
             payload={payload}
             host={exportable ? host : { ...host, exportCsv: undefined }}
             fullscreen={fullscreen}
+            display={readable && <StageSwitches stage={stage} />}
             onToggleFullscreen={toggleFullscreen}
             onCopyTable={
               exportable && host.copyText && shown === "table"
@@ -256,12 +274,6 @@ export function CrystalBoxCard({
           </CardHeader>
         )}
         {!controlled && <ActiveConditions payload={payload} tile={isTile} />}
-        {isTile && payload.view_spec.description && (
-          <Description key={payload.view_spec.description} compact>
-            {payload.view_spec.description}
-          </Description>
-        )}
-        {isTile && origin}
         {decision}
         <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
         {controlled && (
@@ -271,7 +283,7 @@ export function CrystalBoxCard({
             drillHistory={drillHistory}
             onDrillBack={onDrillBack}
           >
-            {!isTile && readable && <StageSwitches stage={stage} />}
+            {!isTile && picker}
           </CardControls>
         )}
         {degenerateMeasures(payload).map(({ measure, title, reason, operation, whole_measure }) => (
@@ -285,12 +297,13 @@ export function CrystalBoxCard({
               : null}
           </p>
         ))}
+        {inCaption && picker && createPortal(picker, pickerSlot)}
         <ChartStage
           payload={payload}
           host={host}
-          compact={isTile}
+          surface={surface}
           fill={fill}
-          switched={controlled}
+          picker={!inCaption && (!controlled || isTile) && picker}
           tools={tools}
           stage={stage}
           table={table}
@@ -308,6 +321,7 @@ export function CrystalBoxCard({
           starred={shown === "chart" ? compiled?.chart.censored : undefined}
         />
         {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
+        {isTile && origin}
         {baseline.open && (
           <BaselinePanel
             id={baselinePanelId}

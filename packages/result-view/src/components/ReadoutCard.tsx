@@ -31,7 +31,7 @@ function SoleRow({ row }: { row: ReadoutRow }) {
     <div className="py-1">
       <span
         title={row.value}
-        className="block truncate font-medium text-lg text-primary leading-6 tabular-nums"
+        className="block truncate font-book text-lg text-primary leading-6 tabular-nums"
       >
         {row.value}
       </span>
@@ -44,10 +44,10 @@ function SoleRow({ row }: { row: ReadoutRow }) {
 function SeriesRow({ row }: { row: ReadoutRow }) {
   const { compared } = row;
   return (
-    <div className="grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-1.5 py-1 text-xs tabular-nums">
+    <div className="grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-1.5 py-0.5 text-xs leading-5 tabular-nums">
       {row.color ? <Marker color={row.color} mark={row.mark ?? "bar"} /> : <span />}
-      <span className="truncate text-secondary">{row.name}</span>
-      <span title={row.value} className="truncate pl-3 text-right font-book text-primary">
+      <span className="truncate text-gray-stronger">{row.name}</span>
+      <span title={row.value} className="truncate pl-2.5 text-right font-book text-primary">
         {row.value}
       </span>
       {compared && (
@@ -56,7 +56,7 @@ function SeriesRow({ row }: { row: ReadoutRow }) {
             对照 {compared.reference}
           </span>
           <span
-            className={`pl-3 text-right text-2xs ${SIGN_TONE[compared.sign]}`}
+            className={`pl-2.5 text-right text-2xs ${SIGN_TONE[compared.sign]}`}
             data-delta-sign={compared.sign}
           >
             {compared.diff}
@@ -133,15 +133,16 @@ export function ReadoutCard({
       )}
       {model.header && (
         <div
-          className={`truncate px-3.5 pt-2.5 text-2xs text-secondary ${
+          data-slot="readout-title"
+          className={`truncate px-3 pt-2 text-xs leading-5 text-secondary ${
             pinned && onClose ? "pr-10" : ""
           }`.trim()}
         >
           {model.header}
         </div>
       )}
-      <div className="flex flex-col divide-y-0.5 divide-trans-15">
-        <div className={`flex flex-col px-3.5 pt-1 pb-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
+      <div className="flex flex-col divide-y divide-trans-10">
+        <div className={`flex flex-col px-3 pt-1 pb-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
           {rows.map(({ key, row, open, locate }) => {
             const body = sole && !row.compared ? <SoleRow row={row} /> : <SeriesRow row={row} />;
             if (!pinned) {
@@ -209,7 +210,7 @@ export function ReadoutCard({
           })}
         </div>
         {!pinned && (canOpen || canLocate) && (
-          <p className="px-3.5 py-2 text-2xs text-secondary">
+          <p className="px-3 py-2 text-2xs text-secondary">
             {canOpen ? "点击固定读数后可查看明细" : "点击固定读数后可在表中定位"}
           </p>
         )}
@@ -217,7 +218,7 @@ export function ReadoutCard({
           <div
             id={hintId}
             data-slot="readout-hint"
-            className="flex items-center gap-1.5 px-3.5 py-2 text-2xs text-secondary"
+            className="flex items-center gap-1.5 px-3 py-2 text-2xs text-secondary"
           >
             {hasDrill ? (
               <>

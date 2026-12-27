@@ -164,7 +164,7 @@ test("单指标标题省略时，排行与指标卡仍展示单位，按人平�
     ],
   };
   const { container, rerender } = render(<CrystalBoxCard payload={payload} />);
-  expect(container.querySelector('[data-slot="stage-row"]')?.textContent).toContain("单位 册/人");
+  expect(container.querySelector('[aria-label="查询控件"]')?.textContent).toContain("单位 册/人");
   expect(container.querySelector('[data-stage="chart"]')?.textContent).toContain("4.5");
   rerender(
     <CrystalBoxCard

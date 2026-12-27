@@ -1,4 +1,3 @@
-import type { SeriesMark } from "@pa/kernel/protocol";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
@@ -7,7 +6,7 @@ import { SVGRenderer } from "echarts/renderers";
 import {
   chartOption,
   focusPatch,
-  legendLatest,
+  chartLayout,
   namesFit,
   pinPatch,
   type RenderState,
@@ -328,20 +327,29 @@ type ViewChartCanvasProps = {
   onLabelClick?: (value: DrillValue | null) => void;
   canClickNullLabel?: boolean;
   labelClickTitle?: string | ((category: ChartCategory) => string);
-  /** Chooses which series are drawn; it stands at the end of the legend that names them. */
+  /** Chooses which series are drawn above the chart. */
   seriesPicker?: ReactNode;
   measureEntry?: MeasureEntryRender;
-  /** Allows flipping a series layer between bar and line directly from the legend. */
-  onToggleMark?: (measure: string, next: SeriesMark) => void;
   /** Optional source row/cell to softly highlight on the chart (reserved for bidirectional tracing). */
   highlighted?: ChartRecordPoint | null;
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
   const dark = useDarkTheme();
-  if (props.chart.layout === "rank") return <RankRows {...props} dark={dark} />;
-  if (props.chart.temporal) return <EChartSurface {...props} dark={dark} />;
-  return <CategoryCanvas {...props} dark={dark} />;
+  return (
+    <>
+      {props.seriesPicker && (
+        <div className="flex shrink-0 justify-end pb-2">{props.seriesPicker}</div>
+      )}
+      {props.chart.layout === "rank" ? (
+        <RankRows {...props} dark={dark} />
+      ) : props.chart.temporal ? (
+        <EChartSurface {...props} dark={dark} />
+      ) : (
+        <CategoryCanvas {...props} dark={dark} />
+      )}
+    </>
+  );
 }
 
 /** Categories side by side while each has room for its name; single-axis bar charts fold to rows otherwise, while lines/dual-axis/points scroll horizontally to stay faithful. */
@@ -392,7 +400,6 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
             focused={focused}
             onFocus={setFocused}
             measureEntry={props.measureEntry}
-            onToggleMark={props.onToggleMark}
           />
           <RankRows {...props} chart={chart} focused={focused} />
         </>
@@ -410,9 +417,7 @@ function EChartSurface({
   labelClickTitle,
   dark,
   fill = false,
-  seriesPicker,
   measureEntry,
-  onToggleMark,
   highlighted = null,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
@@ -503,10 +508,11 @@ function EChartSurface({
   }, []);
 
   const pinnedIndex = pinned?.index ?? null;
-  const highlightedIndex = useMemo(
+  const sourceIndex = useMemo(
     () => highlightedCategoryIndex(chart, highlighted),
     [chart, highlighted],
   );
+  const highlightedIndex = chart.temporal ? (index ?? sourceIndex) : sourceIndex;
   // 整图重建只跟随图形、主题与尺寸；焦点、固定读数与溯源高亮各自以补丁/动作叠加，重建后按当前值补上。
   const overlay = useRef({ focused, pinnedIndex, highlightedIndex });
   overlay.current = { focused, pinnedIndex, highlightedIndex };
@@ -526,7 +532,9 @@ function EChartSurface({
       reducedMotion:
         typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches,
     };
-    current.setOption(chartOption(chart, state) as EChartOption, { notMerge: true });
+    const option = chartOption(chart, state);
+    if (chart.temporal) option.tooltip = { show: false, triggerOn: "none" };
+    current.setOption(option as EChartOption, { notMerge: true });
     const active = overlay.current;
     if (active.focused !== null)
       current.setOption(focusPatch(chart, active.focused, state) as EChartOption);
@@ -543,6 +551,9 @@ function EChartSurface({
   useEffect(() => {
     if (!viewport || appliedFocus.current === focused) return;
     instance.current?.setOption(focusPatch(chart, focused, { dark, viewport }) as EChartOption);
+    // ECharts 更新系列时会回收临时高亮点，重新点亮同一期。
+    if (chart.temporal && appliedHighlight.current !== null)
+      instance.current?.dispatchAction({ type: "highlight", dataIndex: appliedHighlight.current });
     appliedFocus.current = focused;
   }, [chart, dark, viewport, focused]);
   useEffect(() => {
@@ -553,7 +564,10 @@ function EChartSurface({
     appliedPin.current = pinnedIndex;
   }, [pinnedIndex]);
 
-  useEffect(() => subscribeReadout(instance.current, setIndex), []);
+  useEffect(
+    () => (chart.temporal ? undefined : subscribeReadout(instance.current, setIndex)),
+    [chart.temporal],
+  );
 
   useEffect(() => {
     const current = instance.current;
@@ -600,64 +614,113 @@ function EChartSurface({
     });
   };
 
-  const latest = useMemo(
-    () => (viewport ? legendLatest(chart, viewport) : undefined),
-    [chart, viewport],
+  const timeline = useMemo(() => {
+    if (!chart.temporal || !viewport || !chart.categories.length) return;
+    const { grid, plot, tracks } = chartLayout(chart, viewport);
+    const band = chart.series.some((s) => s.mark === "bar");
+    const step = plot.width / Math.max(1, chart.categories.length - (band ? 0 : 1));
+    return {
+      grid,
+      step,
+      width: band ? Math.max(1, step * 0.86) : 1,
+      start: grid.left + (band ? step / 2 : 0),
+      split: tracks !== undefined,
+    };
+  }, [chart, viewport]);
+  const selected = highlightedIndex ?? chart.latest?.index ?? chart.categories.length - 1;
+  const selectAt = (event: { clientX: number; currentTarget: HTMLDivElement }) => {
+    if (!timeline?.step) return;
+    const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
+    setIndex(
+      Math.max(
+        0,
+        Math.min(chart.categories.length - 1, Math.round((x - timeline.start) / timeline.step)),
+      ),
+    );
+  };
+  const legend = (
+    <ChartLegend
+      chart={chart}
+      dark={dark}
+      focused={focused}
+      onFocus={setLegendFocus}
+      measureEntry={measureEntry}
+      reading={
+        chart.temporal && selected >= 0
+          ? { index: selected, select: setIndex, open: onPointClick, locate: onLocatePoint }
+          : undefined
+      }
+    />
   );
   return (
     <div
       ref={block}
       className={fill ? "relative flex min-h-0 w-full flex-1 flex-col" : "relative w-full"}
     >
-      <ChartLegend
-        chart={chart}
-        latest={latest}
-        dark={dark}
-        focused={focused}
-        onFocus={setLegendFocus}
-        picker={seriesPicker}
-        measureEntry={measureEntry}
-        onToggleMark={onToggleMark}
-      />
+      {!chart.temporal && legend}
       <div
         data-slot="chart-canvas"
+        data-tracks={timeline?.split ? 2 : 1}
         data-highlighted-index={highlightedIndex ?? undefined}
         className={fill ? "relative min-h-28 w-full flex-1" : "relative w-full"}
-        style={fill ? { flexBasis: TILE_CHART_HEIGHT } : { height: FLOW_CHART_HEIGHT }}
+        style={
+          fill
+            ? { flexBasis: TILE_CHART_HEIGHT, ...(timeline?.split && { minHeight: 210 }) }
+            : { height: FLOW_CHART_HEIGHT }
+        }
       >
         {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和固定读数是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
         <div
-          className={`absolute inset-0 ${onPointClick || onLocatePoint ? "cursor-pointer" : ""}`}
-          onClick={() => setPinned(pinned ? null : hover)}
+          className={`absolute inset-0 ${chart.temporal ? "touch-pan-y cursor-crosshair" : onPointClick || onLocatePoint ? "cursor-pointer" : ""}`}
+          onPointerDown={chart.temporal ? selectAt : undefined}
+          onPointerMove={chart.temporal ? selectAt : undefined}
+          onClick={chart.temporal ? selectAt : () => setPinned(pinned ? null : hover)}
           onMouseLeave={() => {
-            setIndex(null);
+            if (!chart.temporal) setIndex(null);
             container.current?.removeAttribute("title");
           }}
-          onMouseMove={trackPointer}
+          onMouseMove={chart.temporal ? undefined : trackPointer}
           ref={container}
         />
+        {timeline && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute rounded-sm bg-trans-5"
+            style={{
+              top: timeline.grid.top,
+              bottom: timeline.grid.bottom,
+              left: timeline.start + selected * timeline.step - timeline.width / 2,
+              width: timeline.width,
+              ...(timeline.width === 1 && { background: "var(--trans-25)" }),
+            }}
+          />
+        )}
       </div>
-      <ReadoutLayer
-        card={card}
-        pointer={pointer}
-        chart={chart}
-        dark={dark}
-        readout={readout}
-        pinned={pinned !== null}
-        bounds={bounds}
-        onClose={() => setPinned(null)}
-        onFocus={setCardFocus}
-        onOpenPoint={onPointClick}
-        onLocatePoint={
-          onLocatePoint
-            ? (point) => {
-                setPinned(null);
-                onLocatePoint(point);
-              }
-            : undefined
-        }
-      />
+      {chart.temporal ? (
+        legend
+      ) : (
+        <ReadoutLayer
+          card={card}
+          pointer={pointer}
+          chart={chart}
+          dark={dark}
+          readout={readout}
+          pinned={pinned !== null}
+          bounds={bounds}
+          onClose={() => setPinned(null)}
+          onFocus={setCardFocus}
+          onOpenPoint={onPointClick}
+          onLocatePoint={
+            onLocatePoint
+              ? (point) => {
+                  setPinned(null);
+                  onLocatePoint(point);
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }

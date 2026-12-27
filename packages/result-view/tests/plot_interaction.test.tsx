@@ -22,9 +22,11 @@ import {
   headcountPair,
   labelled,
   measureOf,
+  choose,
   openMenu,
   openPlotEditor,
   pointCard,
+  displayOffers,
   presentation,
   pressEscape,
   type,
@@ -181,7 +183,7 @@ test("6 指标宽表在多选器勾选 3 列并将一列柱切为线，保存携
   expect(stage(container)).toBe("table");
   expect(container.querySelectorAll("thead th")).toHaveLength(7);
 
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(stage(container)).toBe("chart");
   expect(measureOf(container)).toBe("入职人数1/6");
 
@@ -198,7 +200,7 @@ test("6 指标宽表在多选器勾选 3 列并将一列柱切为线，保存携
   await click(labelled(editor, "将「入职人数」设为折线"));
   await pressEscape();
 
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved).toEqual([
     {
       default_view: "chart",
@@ -213,11 +215,11 @@ test("6 指标宽表在多选器勾选 3 列并将一列柱切为线，保存携
     },
   ]);
 
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(stage(container)).toBe("table");
   expect(container.querySelectorAll("thead th")).toHaveLength(7);
 
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(stage(container)).toBe("chart");
   expect(measureOf(container)).toBe("已绘制 3/6 项");
   const reopened = await openPlotEditor(container);
@@ -236,22 +238,21 @@ test("单指标流量柱状图通过统一图型切换一键切为折线图，�
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "bar",
   );
-  expect(container.querySelector('[data-slot="chart-legend"]')).toBeNull();
-  const formSwitch = labelled(container, "图型");
-  expect(button(formSwitch, "柱状图").getAttribute("aria-pressed")).toBe("true");
-  await click(button(formSwitch, "折线图"));
+  expect(container.querySelector('[data-slot="chart-readings"]')).not.toBeNull();
+  expect(labelled(container, "显示方式").textContent).toBe("柱状图");
+  await presentation(container, "折线图");
 
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
-  expect(button(formSwitch, "折线图").getAttribute("aria-pressed")).toBe("true");
+  expect(labelled(container, "显示方式").textContent).toBe("折线图");
   // Clicking the already active form is strictly idempotent.
-  await click(button(formSwitch, "折线图"));
+  await presentation(container, "折线图");
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
-  expect(button(formSwitch, "折线图").getAttribute("aria-pressed")).toBe("true");
-  await click(button(container, "存为视图"));
+  expect(labelled(container, "显示方式").textContent).toBe("折线图");
+  await choose(container, "存为视图");
   expect(saved).toEqual([
     {
       default_view: "chart",
@@ -270,32 +271,31 @@ test("单指标分类图可在排行条、柱状图与折线图间自由切换�
   );
   expect(stage(container)).toBe("chart");
   expect(container.querySelector('[data-slot="chart-canvas"]')).toBeNull();
-  const formSwitch = labelled(container, "图型");
-  expect(formSwitch.textContent).not.toContain("坐标图");
-  expect(button(formSwitch, "排行条").getAttribute("aria-pressed")).toBe("true");
+  expect(labelled(container, "显示方式").textContent).not.toContain("坐标图");
+  expect(labelled(container, "显示方式").textContent).toBe("排行条");
 
-  await click(button(formSwitch, "柱状图"));
-  expect(button(formSwitch, "柱状图").getAttribute("aria-pressed")).toBe("true");
-  await click(button(container, "存为视图"));
+  await presentation(container, "柱状图");
+  expect(labelled(container, "显示方式").textContent).toBe("柱状图");
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: { kind: "series", layers: [{ measure: "headcount", mark: "bar" }] },
   });
 
-  await click(button(formSwitch, "折线图"));
-  expect(button(formSwitch, "折线图").getAttribute("aria-pressed")).toBe("true");
+  await presentation(container, "折线图");
+  expect(labelled(container, "显示方式").textContent).toBe("折线图");
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: { kind: "series", layers: [{ measure: "headcount", mark: "line" }] },
   });
 
-  await click(button(formSwitch, "排行条"));
-  expect(button(formSwitch, "排行条").getAttribute("aria-pressed")).toBe("true");
-  await click(button(container, "存为视图"));
+  await presentation(container, "排行条");
+  expect(labelled(container, "显示方式").textContent).toBe("排行条");
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: { kind: "rank", measure: "headcount" },
@@ -317,7 +317,7 @@ test("表格表头勾选 2 列数值列后出现绘图按钮，点击一键进�
   expect(stage(container)).toBe("chart");
   expect(measureOf(container)).toBe("已绘制 2/6 项");
 
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(stage(container)).toBe("table");
   expect(container.querySelectorAll("thead th")).toHaveLength(7);
   expect(container.querySelector('[data-slot="table-plot-bar"]')).toBeNull();
@@ -435,7 +435,7 @@ test("多系列读数卡同时存在实名下钻与在表中定位时互不干�
   await click(button(editor, "离职率"));
   await pressEscape();
   expect(measureOf(container)).toBe("全部指标");
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(rankSaved).toEqual([
     {
       default_view: "chart",
@@ -468,7 +468,7 @@ test("选满 4 项同量纲指标后第 5 项被禁用并提示上限；透视�
     })),
   };
   const { container } = render(<CrystalBoxCard payload={fiveSameUnit} />);
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   const editor = await openPlotEditor(container);
   await click(button(editor, "指标2"));
   await click(button(editor, "指标3"));
@@ -536,7 +536,7 @@ test("打开已保存的 2 层显式 mark: bar 图表后，仅修改第一层为
   const editor = await openPlotEditor(container);
   await click(labelled(editor, "将「入职人数」设为折线"));
   await pressEscape();
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved).toEqual([
     {
       default_view: "chart",
@@ -550,8 +550,9 @@ test("打开已保存的 2 层显式 mark: bar 图表后，仅修改第一层为
     },
   ]);
 
-  await click(labelled(container, "将「入职人数」切换为柱状"));
-  await click(button(container, "存为视图"));
+  await click(labelled(await openPlotEditor(container), "将「入职人数」设为柱状"));
+  await pressEscape();
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: {
@@ -901,7 +902,7 @@ test("9 组分组趋势默认 1 期退回表格，通过 SeriesPicker 勾选第 
   expect(container.querySelector('[data-chart-hint="undrawable"]')).toBeNull();
 });
 
-test("有序分类双轴图在 PlotEditor 与 ChartLegend 中主轴与副轴（默认 point）均允许切换柱/线", async () => {
+test("有序分类双轴图仅在 PlotEditor 中主轴与副轴（默认 point）均允许切换柱/线", async () => {
   const levels = ["初级", "中级", "高级", "专家"];
   const orderedDualAxis: CrystalBoxPayload = {
     ...pointCard,
@@ -943,9 +944,9 @@ test("有序分类双轴图在 PlotEditor 与 ChartLegend 中主轴与副轴（�
   );
   expect(stage(container)).toBe("chart");
 
-  expect(labelled(container, "将「在职人数」切换为折线")).toBeTruthy();
-  expect(labelled(container, "将「离职率」切换为柱状")).toBeTruthy();
-  expect(labelled(container, "将「离职率」切换为折线")).toBeTruthy();
+  expect(
+    container.querySelector('[data-slot="chart-legend"] button[aria-label*="切换为"]'),
+  ).toBeNull();
 
   const editor = await openPlotEditor(container);
   expect(labelled(editor, "将「在职人数」设为柱状").getAttribute("aria-pressed")).toBe("true");
@@ -959,7 +960,7 @@ test("有序分类双轴图在 PlotEditor 与 ChartLegend 中主轴与副轴（�
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "combo",
   );
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: {
@@ -968,8 +969,9 @@ test("有序分类双轴图在 PlotEditor 与 ChartLegend 中主轴与副轴（�
     },
   });
 
-  await click(labelled(container, "将「离职率」切换为柱状"));
-  await click(button(container, "存为视图"));
+  await click(labelled(await openPlotEditor(container), "将「离职率」设为柱状"));
+  await pressEscape();
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: {
@@ -1106,7 +1108,7 @@ test("差值排行切换至未配对指标时自动退为当前值排行，保�
   expect(stage(container)).toBe("chart");
   expect(labelled(container, "切换指标，当前为离职率")).toBeTruthy();
 
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved).toEqual([
     {
       default_view: "chart",
@@ -1171,14 +1173,14 @@ test("差值排行切至表格后存为视图不携带对比专属 rank(delta)�
   );
   expect(stage(container)).toBe("chart");
 
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(stage(container)).toBe("table");
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({ default_view: "table" });
 
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(stage(container)).toBe("chart");
-  expect(button(container, "分组对比")).toBeTruthy();
+  expect(await displayOffers(container)).toContain("分组对比");
 });
 
 test("可比透视矩阵切至柱状图/折线图后仍保留图型切换器，可一键返回透视表或排行条", async () => {
@@ -1276,14 +1278,12 @@ test("可比透视矩阵切至柱状图/折线图后仍保留图型切换器，�
   const { container } = render(<CrystalBoxCard payload={comparableMatrix} />);
   expect(stage(container)).toBe("matrix");
 
-  const kindSwitch = labelled(container, "图型");
-  await click(button(kindSwitch, "柱状图"));
+  await presentation(container, "柱状图");
   expect(stage(container)).toBe("chart");
-  expect(button(container, "显示差值")).toBeTruthy();
+  expect(await displayOffers(container)).toContain("显示差值");
 
-  const afterSwitch = labelled(container, "图型");
-  expect(button(afterSwitch, "透视表")).toBeTruthy();
-  await click(button(afterSwitch, "透视表"));
+  expect(await displayOffers(container)).toContain("透视表");
+  await presentation(container, "透视表");
   expect(stage(container)).toBe("matrix");
 });
 
@@ -1377,11 +1377,11 @@ test("初始以表格或指标卡打开且携带对比专属 rank(delta) 时，�
     />,
   );
   expect(stage(tableView.container)).toBe("table");
-  await click(button(tableView.container, "存为视图"));
+  await choose(tableView.container, "存为视图");
   expect(savedTable).toEqual([{ default_view: "table" }]);
-  await click(presentation(tableView.container, "图表"));
+  await presentation(tableView.container, "图表");
   expect(stage(tableView.container)).toBe("chart");
-  expect(button(tableView.container, "分组对比")).toBeTruthy();
+  expect(await displayOffers(tableView.container)).toContain("分组对比");
   tableView.unmount();
 
   const savedKpi: (ViewPresentation | undefined)[] = [];
@@ -1392,7 +1392,7 @@ test("初始以表格或指标卡打开且携带对比专属 rank(delta) 时，�
     />,
   );
   expect(stage(kpiView.container)).toBe("kpi");
-  await click(button(kpiView.container, "存为视图"));
+  await choose(kpiView.container, "存为视图");
   expect(savedKpi).toEqual([{ default_view: "kpi" }]);
 });
 
@@ -1507,11 +1507,11 @@ test("多指标可比矩阵在展开卡片与桌面瓦片均提供完整图种�
   const full = render(<CrystalBoxCard payload={multiMeasureMatrix} />);
   expect(stage(full.container)).toBe("matrix");
   expect(labelled(full.container, "切换指标，当前为在职人数")).toBeTruthy();
-  await click(button(labelled(full.container, "图型"), "柱状图"));
+  await presentation(full.container, "柱状图");
   expect(stage(full.container)).toBe("chart");
-  await click(button(labelled(full.container, "图型"), "排行条"));
+  await presentation(full.container, "排行条");
   expect(stage(full.container)).toBe("chart");
-  await click(button(labelled(full.container, "图型"), "透视表"));
+  await presentation(full.container, "透视表");
   expect(stage(full.container)).toBe("matrix");
   full.unmount();
 
@@ -1521,11 +1521,11 @@ test("多指标可比矩阵在展开卡片与桌面瓦片均提供完整图种�
       <CrystalBoxCard payload={multiMeasureMatrix} variant="tile" tools={tools} />,
     );
     expect(stage(tile.container)).toBe("matrix");
-    await click(labelled(tools, "图型"));
+    await click(labelled(tools, "显示方式"));
     const menu = document.body.querySelector('[role="menu"]') as HTMLElement;
     await click(button(menu, "柱状图"));
     expect(stage(tile.container)).toBe("chart");
-    await click(labelled(tools, "图型"));
+    await click(labelled(tools, "显示方式"));
     const menu2 = document.body.querySelector('[role="menu"]') as HTMLElement;
     await click(button(menu2, "透视表"));
     expect(stage(tile.container)).toBe("matrix");
@@ -1568,7 +1568,7 @@ test("紧凑瓦片（对话卡/看板瓦片）单指标趋势、有序分类与�
       expect(
         tile.container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form"),
       ).toBe(initialForm);
-      await click(labelled(tools, "图型"));
+      await click(labelled(tools, "显示方式"));
       const menu = document.body.querySelector('[role="menu"]') as HTMLElement;
       await click(button(menu, targetForm));
       expect(
@@ -1610,7 +1610,7 @@ test("完整卡片多指标 3 层组合图 → 排行条 → 组合图无损恢�
   const { container } = render(
     <CrystalBoxCard payload={threeFlows} host={{ saveView: (s) => void saved.push(planned(s)) }} />,
   );
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   const editor = await openPlotEditor(container);
   await click(labelled(editor, "将「在职人数」设为折线"));
   await pressEscape();
@@ -1619,15 +1619,15 @@ test("完整卡片多指标 3 层组合图 → 排行条 → 组合图无损恢�
   );
 
   // Switch to rank: shows 1 measure, saves only rank, preserves 3-layer combo in memory.
-  await click(button(labelled(container, "图型"), "排行条"));
-  await click(button(container, "存为视图"));
+  await presentation(container, "排行条");
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: { kind: "rank", measure: "hires" },
   });
 
   // Switch back to combo: all 3 measures and explicit line mark restored!
-  await click(button(labelled(container, "图型"), "组合图"));
+  await presentation(container, "组合图");
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "combo",
   );
@@ -1686,13 +1686,13 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
     },
   };
   const { container, unmount } = render(<CrystalBoxCard payload={comparedSingle} />);
-  await click(button(labelled(container, "图型"), "折线图"));
+  await presentation(container, "折线图");
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
-  await click(button(container, "显示差值"));
-  expect(button(container, "分组对比")).toBeTruthy();
-  await click(button(container, "分组对比"));
+  await presentation(container, "显示差值");
+  expect(await displayOffers(container)).toContain("分组对比");
+  await presentation(container, "分组对比");
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
@@ -1707,7 +1707,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
   };
   const host: CardHost = { copyText: async () => true };
   const fullView = render(<CrystalBoxCard payload={suppressedAll} host={host} />);
-  expect(fullView.container.querySelector('[aria-label="视图切换"]')).toBeNull();
+  expect(fullView.container.querySelector('[aria-label="显示方式"]')).toBeNull();
   expect(fullView.container.querySelector('[aria-label="复制表格"]')).toBeNull();
   fullView.unmount();
 
@@ -1716,7 +1716,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
     const tileView = render(
       <CrystalBoxCard payload={suppressedAll} variant="tile" tools={tools} host={host} />,
     );
-    expect(tools.querySelector('[aria-label="视图切换"]')).toBeNull();
+    expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
     expect(tools.querySelector('[aria-label="图型"]')).toBeNull();
     expect(tools.querySelector('[aria-label="复制表格"]')).toBeNull();
     tileView.unmount();
@@ -1738,7 +1738,7 @@ test("P2-1 UI · 全受保护双指标表不显示表头选列绘图与弹层图
   expect(stage(container)).toBe("table");
   expect(container.querySelector('[aria-label="选择「在职人数」绘图"]')).toBeNull();
   expect(container.querySelector('[aria-label="选择「离职率」绘图"]')).toBeNull();
-  expect(container.querySelector('[aria-label="视图切换"]')).toBeNull();
+  expect(container.querySelector('[aria-label="显示方式"]')).toBeNull();
   unmount();
 
   const suppressedWithSavedPlot: CrystalBoxPayload = {
@@ -1753,28 +1753,28 @@ test("P2-1 UI · 全受保护双指标表不显示表头选列绘图与弹层图
   };
   const savedView = render(<CrystalBoxCard payload={suppressedWithSavedPlot} />);
   expect(savedView.container.querySelector('[aria-label="图型"]')).toBeNull();
-  expect(savedView.container.querySelector('[aria-label="视图切换"]')).toBeNull();
+  expect(savedView.container.querySelector('[aria-label="显示方式"]')).toBeNull();
   savedView.unmount();
 });
 
 test("P2-2 UI · 默认双轴 bar + point 识别为组合图，切排行 → 柱状 → 组合图完整恢复", async () => {
   const { container } = render(<CrystalBoxCard payload={pointCard} />);
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   const formAttr = () =>
     container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form");
   expect(formAttr()).toBe("combo");
-  expect(button(labelled(container, "图型"), "组合图").getAttribute("aria-pressed")).toBe("true");
+  expect(labelled(container, "显示方式").textContent).toBe("组合图");
 
-  await click(button(labelled(container, "图型"), "排行条"));
-  expect(button(labelled(container, "图型"), "排行条").getAttribute("aria-pressed")).toBe("true");
+  await presentation(container, "排行条");
+  expect(labelled(container, "显示方式").textContent).toBe("排行条");
 
-  await click(button(labelled(container, "图型"), "柱状图"));
+  await presentation(container, "柱状图");
   expect(formAttr()).toBe("bar");
-  expect(button(labelled(container, "图型"), "柱状图").getAttribute("aria-pressed")).toBe("true");
+  expect(labelled(container, "显示方式").textContent).toBe("柱状图");
 
-  await click(button(labelled(container, "图型"), "组合图"));
+  await presentation(container, "组合图");
   expect(formAttr()).toBe("combo");
-  expect(button(labelled(container, "图型"), "组合图").getAttribute("aria-pressed")).toBe("true");
+  expect(labelled(container, "显示方式").textContent).toBe("组合图");
 });
 
 test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表头绘图不复活旧折线、表格保存不带 plot", async () => {
@@ -1795,7 +1795,7 @@ test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表头绘图不复�
       host={{ saveView: (s) => void saved.push(planned(s)) }}
     />,
   );
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   await click(labelled(container, "选择「离职率」绘图"));
   await click(button(container, "绘图"));
   const editor = await openPlotEditor(container);
@@ -1806,7 +1806,7 @@ test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表头绘图不复�
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "bar",
   );
-  await click(button(container, "存为视图"));
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({
     default_view: "chart",
     plot: {
@@ -1815,8 +1815,8 @@ test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表头绘图不复�
     },
   });
 
-  await click(presentation(container, "表格"));
-  await click(button(container, "存为视图"));
+  await presentation(container, "表格");
+  await choose(container, "存为视图");
   expect(saved.at(-1)).toEqual({ default_view: "table" });
 });
 

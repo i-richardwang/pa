@@ -55,8 +55,8 @@ test("每栏 17 行，最多四栏，卡片宽度随栏数变化", async () => {
 });
 
 test("没有标题时不渲染标题行", async () => {
-  expect(await card({ header: "2026-07", rows: rows(2) })).toContain("pt-2.5");
-  expect(await card({ header: "", rows: rows(2) })).not.toContain("pt-2.5");
+  expect(await card({ header: "2026-07", rows: rows(2) })).toContain('data-slot="readout-title"');
+  expect(await card({ header: "", rows: rows(2) })).not.toContain('data-slot="readout-title"');
 });
 
 test("当期值旁写出对照值、差值与相对变化", async () => {
@@ -145,7 +145,7 @@ test("钉住的单行读数在分隔线下提供查看构成记录操作", () =>
   );
   const action = getByRole("button", { name: READOUT_RECORDS_ACTION });
   expect(action.closest('[data-slot="readout-actions"]')?.parentElement?.className).toContain(
-    "divide-y-0.5 divide-trans-15",
+    "divide-y divide-trans-10",
   );
   fireEvent.click(action);
   expect(opened).toEqual([point]);
@@ -176,7 +176,7 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
   const hint = container.querySelector('[data-slot="readout-hint"]');
   expect(hint?.textContent).toBe("点击系列查看构成记录");
   expect(hint?.id).toBeTruthy();
-  expect(hint?.parentElement?.className).toContain("divide-y-0.5 divide-trans-15");
+  expect(hint?.parentElement?.className).toContain("divide-y divide-trans-10");
   expect(hint?.closest("button")).toBeNull();
   expect(container.querySelector('[data-slot="readout-actions"]')).toBeNull();
 

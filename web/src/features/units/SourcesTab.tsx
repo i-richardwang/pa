@@ -3,8 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useMemo, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
-import { PRIVACY_TIER_LABELS } from "#/shared/labels";
-import { Badge, Table, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
+import { Table, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
 import { AssetSheet } from "./AssetSheet";
 import { ListTab, NameHead, AssetRow, type TabFrame, TextCell, WIDE_ONLY } from "./list_kit";
 import { type AssetPage, filterSources, type UnitsNavigation } from "./units_model";
@@ -47,11 +46,6 @@ export function SourcesTab({
             {rows.map((source) => (
               <AssetRow
                 key={source.id}
-                mark={
-                  source.privacy_tier === "strict_anonymous" ? (
-                    <Badge>{PRIVACY_TIER_LABELS[source.privacy_tier]}</Badge>
-                  ) : null
-                }
                 onOpen={() => setPage({ kind: "source", id: source.id, title: source.title })}
                 title={source.title}
               >

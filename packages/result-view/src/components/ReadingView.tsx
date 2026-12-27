@@ -593,7 +593,7 @@ function Measure({
       {drawn && (
         <p
           data-formula={measure.key}
-          className={`text-primary leading-6 ${nested ? "" : "text-sm"}`}
+          className={`text-primary leading-6 ${nested ? "" : "text-[15px] font-medium text-pretty"}`}
         >
           <Formula {...scope} formula={formula} />
         </p>

@@ -21,24 +21,7 @@ import {
   saveArtifactInput,
   saveTargetForPins,
 } from "#/shared/saved_view";
-import {
-  Alert,
-  AlertTitle,
-  Button,
-  Dialog,
-  DialogClose,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldLabel,
-  Form,
-  Input,
-  Textarea,
-  toastManager,
-} from "#/ui/index";
+import { Magpie, Alert, AlertTitle, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
 import {
   isPresentationConflict,
   planWithConflictRecovery,
@@ -83,21 +66,19 @@ export function SaveArtifactDialog({
   onSaved?: (artifact: ArtifactView) => void;
 }): ReactElement {
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-lg">
-        {open ? (
-          <SaveArtifactForm
-            key={instanceKey ?? payload.run_id}
-            onDone={(artifact) => {
-              onSaved?.(artifact);
-              onOpenChange(false);
-            }}
-            payload={payload}
-            saveSource={saveSource}
-          />
-        ) : null}
-      </DialogPopup>
-    </Dialog>
+    <Magpie.Dialog title="存为视图" size="lg" onOpenChange={onOpenChange} open={open}>
+      {open ? (
+        <SaveArtifactForm
+          key={instanceKey ?? payload.run_id}
+          onDone={(artifact) => {
+            onSaved?.(artifact);
+            onOpenChange(false);
+          }}
+          payload={payload}
+          saveSource={saveSource}
+        />
+      ) : null}
+    </Magpie.Dialog>
   );
 }
 
@@ -116,7 +97,6 @@ function SaveArtifactForm({
   saveSource?: SaveSource;
   onDone: (artifact: ArtifactView) => void;
 }): ReactElement {
-  const fieldId = useId();
   const advancedId = useId();
   const save = useSaveArtifactMutation();
   const inFlightRef = useRef(false);
@@ -194,37 +174,30 @@ function SaveArtifactForm({
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>存为视图</DialogTitle>
-      </DialogHeader>
-      <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-        <DialogPanel className="grid gap-4">
+    <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
+      <Magpie.DialogBody>
+        <div className="grid gap-4">
           {error ? (
             <Alert variant="error">
               <AlertTitle>{error}</AlertTitle>
             </Alert>
           ) : null}
-          <Field>
-            <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
+          <Magpie.Field label="名称">
             <Input
-              id={`${fieldId}-title`}
               maxLength={200}
               onChange={(event) => patchMeta({ title: event.target.value })}
               value={form.title}
             />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${fieldId}-description`}>说明（可选）</FieldLabel>
+          </Magpie.Field>
+          <Magpie.Field label="说明（可选）">
             <Textarea
               className="[&_textarea]:min-h-10"
-              id={`${fieldId}-description`}
               maxLength={2000}
               onChange={(event) => patchMeta({ description: event.target.value })}
               rows={2}
               value={form.description ?? ""}
             />
-          </Field>
+          </Magpie.Field>
 
           <ChoiceCards
             label="更新方式"
@@ -294,19 +267,19 @@ function SaveArtifactForm({
               </div>
             ) : null}
           </div>
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-          <Button
-            disabled={!form.title.trim() || submitting}
-            loading={submitting}
-            type="submit"
-            variant="primary"
-          >
-            存为视图
-          </Button>
-        </DialogFooter>
-      </Form>
-    </>
+        </div>
+      </Magpie.DialogBody>
+      <Magpie.DialogFooter>
+        <DialogClose render={<Magpie.Button variant="ghost" />}>取消</DialogClose>
+        <Magpie.Button
+          disabled={!form.title.trim() || submitting}
+          loading={submitting}
+          type="submit"
+          variant="primary"
+        >
+          存为视图
+        </Magpie.Button>
+      </Magpie.DialogFooter>
+    </Magpie.DialogForm>
   );
 }

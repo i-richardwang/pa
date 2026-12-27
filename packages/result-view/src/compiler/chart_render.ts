@@ -1,4 +1,10 @@
-import { formatMeasureValue, formatTick, axisPeriods } from "@pa/kernel/protocol";
+import {
+  formatMeasureValue,
+  formatTick,
+  axisPeriods,
+  unitLabel,
+  isPercent,
+} from "@pa/kernel/protocol";
 import { BLURRED, themedColor } from "../chart_config.ts";
 import type { ChartModel, ChartSeries } from "../components/ViewModels.ts";
 import { CHART_CHROME, FONT_FAMILY } from "../design_tokens.ts";
@@ -47,7 +53,7 @@ const seriesZ = (s: ChartSeries, index: number, focused = false) => {
 
 // ECharts 默认平滑把控制点钳制在相邻两点的包围盒内，曲线不会越过数据极值；系数 1/3 时切线长度与单调三次插值一致。
 const LINE_SMOOTHING = 1 / 3;
-const POINT = { size: 5.5, stroke: 1.5 } as const;
+const POINT = { size: 6, stroke: 1.5 } as const;
 // 衬底圆点比数据点大一圈，在线条交叠处留出与绘图面同色的描边环。
 const POINT_HALO_SIZE = POINT.size + 3 * POINT.stroke;
 const LINE_WIDTH = 2;
@@ -57,21 +63,21 @@ const SYMBOL_SPACING = 22;
 const TICK_SPACING = 64;
 const MAX_TICKS = 6;
 const AXIS_CAPTION = 24;
-const TICK_FONT = 11;
-const TICK_CHAR = 6.5;
+const TICK_FONT = 12;
+const TICK_CHAR = 7.25;
 const TICK_GAP = 10;
 /** Above the highest tick stands half of its label. */
 const HEADROOM = 10;
-const LABEL_FONT = 11;
+const LABEL_FONT = TICK_FONT;
 const CAPTION_WIDTH = 160;
-const LABEL_LINE = 26;
-const BAR = { width: 24, radius: 3 } as const;
+const LABEL_LINE = 28;
+const BAR = { width: 28, radius: 4 } as const;
 /** Up to this many lines carry their latest value at their end. */
 const MAX_END_LABELS = 4;
-const END_LABEL_LINE = 14;
-const LABEL = { gap: 12, wide: 11, narrow: 6.5 } as const;
+const END_LABEL_LINE = 16;
+const LABEL = { gap: 12, wide: LABEL_FONT, narrow: TICK_CHAR } as const;
 /** A category name takes up to two lines: cut short past four characters each, or whole past two. */
-const NAME = { lineHeight: 13, legible: 4 * LABEL.wide, shortest: 2 * LABEL.wide } as const;
+const NAME = { lineHeight: 15, legible: 4 * LABEL.wide, shortest: 2 * LABEL.wide } as const;
 const LOCK = { width: 9, height: 11, lift: 9, gap: 2 } as const;
 const LOCK_PATH =
   "path://M6 7V5a4 4 0 1 1 8 0v2h1a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h1zm2 0h4V5a2 2 0 1 0-4 0v2z";
@@ -217,7 +223,29 @@ function nameLabels(model: ChartModel, width: number): NameLabels {
   };
 }
 
+/** Only separate homogeneous line/bar axes. Axis order follows the query, not screen order. */
+function upperTrack(model: ChartModel): number | undefined {
+  if (!model.temporal || model.axes.length !== 2) return;
+  const line = model.series.find((s) => s.mark === "line")?.axis;
+  if (
+    line === undefined ||
+    !hasBars(model) ||
+    model.series.some((s) => s.mark !== (s.axis === line ? "line" : "bar"))
+  )
+    return;
+  const lines = model.series.find((s) => s.axis === line)!;
+  const bars = model.series.find((s) => s.axis !== line)!;
+  if (lines.quantity === "stock" && bars.quantity === "flow") return line;
+  if (isPercent(lines) !== isPercent(bars) || unitLabel(lines) !== unitLabel(bars)) return;
+  const peaks = model.axes.map((_, i) => {
+    const { low, high } = axisRange(model, i);
+    return Math.max(-low, high);
+  });
+  if (Math.max(...peaks) > 0 && Math.max(...peaks) >= 10 * Math.min(...peaks)) return line;
+}
+
 type Layout = {
+  tracks?: Rect[];
   grid: Rect;
   plot: Viewport;
   ends: EndLabels;
@@ -232,20 +260,38 @@ export function chartLayout(model: ChartModel, viewport: Viewport): Layout {
   const top = dual ? AXIS_CAPTION : HEADROOM;
   const heightAbove = (bottom: number) => Math.max(0, viewport.height - top - bottom);
   const ends = endLabels(model, heightAbove(LABEL_LINE));
-  const gutter = axisGutter(model, 0);
-  const inner = dual ? axisGutter(model, 1) : ends.width;
+  const upper = upperTrack(model);
+  const gutter = Math.max(axisGutter(model, 0), upper !== undefined ? axisGutter(model, 1) : 0);
+  const inner = upper !== undefined ? 0 : dual ? axisGutter(model, 1) : ends.width;
   const time = model.temporal
     ? timeLabels(model, Math.max(0, viewport.width - gutter - inner))
     : undefined;
-  // 线图首尾点落在绘图区边缘，时点标签以点为中心，两端须各容得下半个标签。
+  // 柱图首尾月份距边界已有半个列宽，仅补足标签伸出绘图区的部分。
+  const band = hasBars(model);
+  const halfColumn = band
+    ? Math.max(0, viewport.width - gutter - inner) / (2 * Math.max(1, model.categories.length))
+    : 0;
   const overhang = (label = "") =>
-    time && !hasBars(model) ? Math.ceil(labelWidth(label) / 2) + 2 : 0;
+    time && (!band || viewport.width > 0)
+      ? Math.max(0, Math.ceil(labelWidth(label) / 2 - halfColumn) + 2)
+      : 0;
   const left = Math.max(gutter, time?.drawn(0) ? overhang(time.labels[0]) : 0);
   const right = Math.max(inner, overhang(time?.labels.at(-1)), POINT.size);
   const width = Math.max(0, viewport.width - left - right);
   const names = time ? undefined : nameLabels(model, width);
   const bottom = LABEL_LINE + ((names?.lines ?? 1) - 1) * NAME.lineHeight;
+  const room = Math.max(0, heightAbove(bottom) - AXIS_CAPTION - HEADROOM);
+  const upperHeight = Math.round(room * 0.4);
+  const tracks =
+    upper === undefined
+      ? undefined
+      : model.axes.map((_, i) =>
+          i === upper
+            ? { left, right, top, bottom: viewport.height - top - upperHeight }
+            : { left, right, top: top + upperHeight + AXIS_CAPTION + HEADROOM, bottom },
+        );
   return {
+    tracks,
     grid: { left, right, top, bottom },
     plot: { width, height: heightAbove(bottom) },
     ends,
@@ -337,6 +383,9 @@ type Paint = { state: RenderState; layout: Layout; tone: (color: string) => stri
 /** Whether the readings lie far enough apart for each to be drawn as a point of its line. */
 function showsPoints(model: ChartModel, { plot }: Layout): boolean {
   if (!model.temporal) return true;
+  // 多条走势叠在一起时，点只用来指示正在读的那一期、末期和无法连线的读数。
+  if (model.categories.length > 4 && model.series.filter((s) => s.mark === "line").length > 1)
+    return false;
   return plot.width <= 0 || model.categories.length <= plot.width / SYMBOL_SPACING;
 }
 
@@ -349,7 +398,8 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
   const shown = paint.tone(color);
   const surface = paint.tone(SURFACE);
   const { viewport } = paint.state;
-  const { grid, ends } = paint.layout;
+  const { ends, tracks } = paint.layout;
+  const grid = tracks?.[s.axis] ?? paint.layout.grid;
   const floor = viewport.height > 0 ? viewport.height - grid.bottom - LOCK.lift : undefined;
   const marks: Option[] = (s.suppressed ?? []).flatMap((hidden, j) => {
     if (!hidden) return [];
@@ -357,7 +407,12 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
     // 同一位置有多条系列在底线受保护时，锁标自下而上逐个叠放。
     const below = model.series
       .slice(0, index)
-      .filter((other) => other.suppressed?.[j] && breakHeight(other, j) === undefined).length;
+      .filter(
+        (other) =>
+          (!tracks || other.axis === s.axis) &&
+          other.suppressed?.[j] &&
+          breakHeight(other, j) === undefined,
+      ).length;
     return [
       {
         name: "protected",
@@ -391,14 +446,19 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
           formatter: formatMeasureValue(s.values[latest], s),
           color: paint.tone(CHART_CHROME.labelText.light),
           fontSize: LABEL_FONT,
-          fontWeight: 500,
+          fontWeight: 450,
         },
       }),
     });
   // 前后都没有读数的点连不成线，点稀疏时由数据点画出，点密集时在此单独标出。
   if (s.mark === "line" && !showsPoints(model, paint.layout))
     s.values.forEach((value, j) => {
-      if (value === null || j === latest || s.values[j - 1] != null || s.values[j + 1] != null)
+      if (
+        value === null ||
+        (j === latest && !isReference(s)) ||
+        s.values[j - 1] != null ||
+        s.values[j + 1] != null
+      )
         return;
       marks.push({
         name: "isolated",
@@ -425,7 +485,7 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
       ...(isReference(s)
         ? {
             color: referenceFill(shown),
-            borderColor: withAlpha(shown, 0.6) ?? shown,
+            borderColor: shown,
             borderWidth: 1,
           }
         : { color: shown }),
@@ -441,8 +501,6 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
           color: shown,
           borderColor: paint.tone(CHART_CHROME.labelText.light),
           borderWidth: 2,
-          shadowBlur: 6,
-          shadowColor: withAlpha(shown, 0.35) ?? shown,
         };
     return { itemStyle, emphasis: { itemStyle: emphasisItemStyle }, ...markPoint };
   }
@@ -496,45 +554,50 @@ export function drawingOrder(model: ChartModel): number[] {
 function valueAxis(model: ChartModel, index: number, paint: Paint): Option {
   const axis = model.axes[index]!;
   const { plot } = paint.layout;
-  const side = index === 0 ? "left" : "right";
-  const sample = model.series.find((s) => s.axis === index) ?? {};
+  const track = paint.layout.tracks?.[index];
+  const height = track ? paint.state.viewport.height - track.top - track.bottom : plot.height;
+  const side = track || index === 0 ? "left" : "right";
+  const sample = model.series.find((s) => s.axis === index);
   const dual = model.axes.length > 1;
-  const text = paint.tone(axis.color ?? AXIS_TEXT);
+  const text = paint.tone(track ? AXIS_TEXT : (axis.color ?? AXIS_TEXT));
   return {
     type: "value",
     // 单轴的指标由标题、指标选择或图例说明；只有两条轴须各自标出单位。
     ...(dual && {
-      alignTicks: true,
-      name: axis.title,
+      alignTicks: !track,
+      ...(track && { gridIndex: index, position: "left", scale: sample?.mark === "line" }),
+      name: track ? `${sample?.mark === "line" ? "折线" : "柱状"} · ${axis.title}` : axis.title,
       nameLocation: "end",
       nameGap: 10,
       nameTextStyle: {
         align: side,
         color: text,
         fontSize: TICK_FONT,
-        width: plot.width > 0 ? Math.floor(plot.width / 2) : CAPTION_WIDTH,
+        width: plot.width > 0 ? Math.floor(plot.width / (track ? 1 : 2)) : CAPTION_WIDTH,
         overflow: "truncate",
       },
     }),
     splitNumber:
-      plot.height > 0
-        ? Math.min(MAX_TICKS, Math.max(2, Math.round(plot.height / TICK_SPACING)))
-        : 4,
+      height > 0 ? Math.min(MAX_TICKS, Math.max(2, Math.round(height / TICK_SPACING))) : 4,
     axisLabel: {
       hideOverlap: true,
       color: text,
       fontWeight: 400,
       fontSize: TICK_FONT,
       margin: TICK_GAP - 2,
-      formatter: (value: number) => formatTick(value, sample),
+      formatter: (value: number) => formatTick(value, sample ?? {}),
     },
     axisLine: { show: false },
     axisTick: { show: false },
     splitLine:
-      index === 0
+      track || index === 0
         ? {
             show: true,
-            lineStyle: { color: paint.tone(CHART_CHROME.gridLine.light), width: 1 },
+            lineStyle: {
+              color: paint.tone(CHART_CHROME.gridLine.light),
+              width: 1,
+              ...((track || model.temporal) && { type: [2, 3] }),
+            },
           }
         : { show: false },
   };
@@ -543,13 +606,14 @@ function valueAxis(model: ChartModel, index: number, paint: Paint): Option {
 /** The complete ECharts option of a cartesian chart model at one size and theme. */
 export function chartOption(model: ChartModel, state: RenderState): Option {
   const paint = paintOf(model, state);
-  const { grid, time, names } = paint.layout;
+  const { grid, time, names, tracks } = paint.layout;
   const bars = hasBars(model);
   const crossed = model.axes.findIndex((_, i) => {
     const { low, high } = axisRange(model, i);
     return low < 0 && high > 0;
   });
   const showSymbol = showsPoints(model, paint.layout);
+  const smooth = model.temporal && !tracks && model.series.length === 1 ? LINE_SMOOTHING : false;
 
   const series: Option[] = drawingOrder(model).map((i) => {
     const s = model.series[i]!;
@@ -558,6 +622,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       name: s.name,
       z: seriesZ(s, i),
       yAxisIndex: s.axis,
+      ...(tracks && { xAxisIndex: s.axis }),
       ...seriesStyle(model, i, s.color, paint),
     };
     if (s.mark === "bar")
@@ -574,9 +639,9 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
           };
           return Object.keys(itemStyle).length > 0 ? { value, itemStyle } : value;
         }),
-        barGap: "10%",
+        barGap: "16%",
         barMaxWidth: BAR.width,
-        barCategoryGap: "32%",
+        barCategoryGap: "36%",
       };
     if (s.mark === "point")
       return {
@@ -591,7 +656,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       ...base,
       type: "line",
       data: settledValues(s, tailStart(model, s)),
-      smooth: model.temporal ? LINE_SMOOTHING : false,
+      smooth,
       showSymbol,
       symbol: "circle",
       symbolSize: isReference(s) ? 3 : POINT.size,
@@ -608,8 +673,9 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         data: settledValues(s, tail),
         z: seriesZ(s, i) - 1,
         yAxisIndex: s.axis,
+        ...(tracks && { xAxisIndex: s.axis }),
         silent: true,
-        smooth: model.temporal ? LINE_SMOOTHING : false,
+        smooth,
         showSymbol,
         symbol: "circle",
         symbolSize: POINT_HALO_SIZE,
@@ -627,8 +693,9 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         ),
         z: seriesZ(s, i),
         yAxisIndex: s.axis,
+        ...(tracks && { xAxisIndex: s.axis }),
         silent: true,
-        smooth: model.temporal ? LINE_SMOOTHING : false,
+        smooth,
         showSymbol: true,
         symbol: "circle",
         symbolSize: POINT.size,
@@ -637,6 +704,40 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       });
   });
 
+  const categoryAxis = (track?: Rect, index = 0) => ({
+    ...(track && { gridIndex: index }),
+    type: "category",
+    data: model.categories.map(({ label }) => label),
+    ...(state.labelAction && { triggerEvent: true }),
+    boundaryGap: bars || !time,
+    axisLabel: {
+      show: !track || track.bottom === grid.bottom,
+      color: paint.tone(AXIS_TEXT),
+      fontWeight: 400,
+      fontSize: LABEL_FONT,
+      margin: 9,
+      lineHeight: NAME.lineHeight,
+      interval: time ? (i: number) => time.drawn(i) : 0,
+      formatter: (_: string, i: number) => (time ?? names)?.labels[i] ?? "",
+    },
+    axisLine: (
+      track
+        ? axisRange(model, index).low < 0 && axisRange(model, index).high > 0
+        : crossed >= 0
+    )
+      ? {
+          show: true,
+          onZero: true,
+          onZeroAxisIndex: track ? index : crossed,
+          lineStyle: { color: paint.tone(CHART_CHROME.zeroLine.light), width: 1 },
+        }
+      : {
+          show: true,
+          lineStyle: { color: paint.tone(CHART_CHROME.baseLine.light), width: 1 },
+        },
+    axisTick: { show: false },
+    splitLine: { show: false },
+  });
   return {
     textStyle: { fontFamily: FONT_FAMILY },
     animation: !state.reducedMotion,
@@ -644,7 +745,10 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
     animationDurationUpdate: 1,
     stateAnimation: { duration: 0 },
     // 刻度、末值与时点标签的位置由 chartLayout 预留，不再由 ECharts 二次收缩绘图区。
-    grid: { containLabel: false, ...grid },
+    grid: tracks
+      ? tracks.map((rect) => ({ ...rect, containLabel: false, outerBoundsMode: "none" }))
+      : { containLabel: false, ...grid },
+    ...(tracks && { axisPointer: { link: [{ xAxisIndex: "all" }] } }),
     // 启用 tooltip 但关闭 showContent，仅用于驱动 axisPointer 并通过 updateAxisPointer 向自定义读数浮层报出索引。
     tooltip: {
       show: true,
@@ -662,35 +766,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
             },
           },
     },
-    xAxis: {
-      type: "category",
-      data: model.categories.map(({ label }) => label),
-      ...(state.labelAction && { triggerEvent: true }),
-      boundaryGap: bars || !time,
-      axisLabel: {
-        color: paint.tone(AXIS_TEXT),
-        fontWeight: 400,
-        fontSize: LABEL_FONT,
-        margin: 9,
-        lineHeight: NAME.lineHeight,
-        interval: time ? (i: number) => time.drawn(i) : 0,
-        formatter: (_: string, i: number) => (time ?? names)?.labels[i] ?? "",
-      },
-      axisLine:
-        crossed >= 0
-          ? {
-              show: true,
-              onZero: true,
-              onZeroAxisIndex: crossed,
-              lineStyle: { color: paint.tone(CHART_CHROME.zeroLine.light), width: 1 },
-            }
-          : {
-              show: true,
-              lineStyle: { color: paint.tone(CHART_CHROME.baseLine.light), width: 1 },
-            },
-      axisTick: { show: false },
-      splitLine: { show: false },
-    },
+    xAxis: tracks ? tracks.map(categoryAxis) : categoryAxis(),
     yAxis: model.axes.map((_, i) => valueAxis(model, i, paint)),
     series,
   };

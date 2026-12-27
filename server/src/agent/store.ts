@@ -42,6 +42,7 @@ export interface StoredTurn {
   trace: TraceStep[];
   /** What the model was sent and answered; absent on a turn that ended before any was kept. */
   messages?: ProviderMessage[];
+  attachments?: string[];
   /** The size of the conversation once the turn had ended, in tokens. */
   context_tokens?: number;
   /** The publication an answer began on, as far as it was recorded. */
@@ -308,6 +309,18 @@ export class AgentSessionStore {
       );
   }
 
+  saveQuestion(turnId: number, messages: readonly ProviderMessage[], attachments: string[]): void {
+    this.db
+      .prepare(
+        "UPDATE kernel_agent_turn SET messages_json = ?, attachments_json = ? WHERE id = ? AND role = 'user'",
+      )
+      .run(
+        JSON.stringify(messages),
+        attachments.length ? JSON.stringify(attachments) : null,
+        turnId,
+      );
+  }
+
   /** Replaces what a turn the running one builds on keeps for the model. */
   saveMessages(turnId: number, messages: readonly ProviderMessage[]): void {
     this.db
@@ -393,6 +406,7 @@ export class AgentSessionStore {
         error: { code: String(row.error_code), message: text(row.error_message) ?? "" },
       }),
       trace: decoded<TraceStep[]>(row.trace_json) ?? [],
+      ...(text(row.attachments_json) && { attachments: decoded<string[]>(row.attachments_json) }),
       ...(text(row.messages_json) && {
         messages: decoded<ProviderMessage[]>(row.messages_json),
       }),

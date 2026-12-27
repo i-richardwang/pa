@@ -1,28 +1,18 @@
 import type { AdminUser, PrincipalView } from "@pa/server/console-protocol";
-import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
+import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useResetUserPasswordMutation, useSetUserBannedMutation } from "#/queries";
 import {
+  Magpie,
   AlertDialog,
   AlertDialogClose,
   AlertDialogDescription,
-  AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogFooter,
   AlertDialogPopup,
   AlertDialogTitle,
   Button,
-  Dialog,
   DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldError,
-  FieldLabel,
-  Form,
   FormError,
   Hint,
   Input,
@@ -40,7 +30,6 @@ export function ResetPasswordDialog({
   user: AdminUser | null;
   onClose: () => void;
 }): ReactElement {
-  const inputId = useId();
   const resetMutation = useResetUserPasswordMutation();
   const { reset } = resetMutation;
   const [password, setPassword] = useState("");
@@ -69,20 +58,25 @@ export function ResetPasswordDialog({
   const error = errorText(resetMutation.error);
 
   return (
-    <Dialog onOpenChange={(open) => !open && onClose()} open={user != null}>
-      <DialogPopup className="sm:max-w-sm">
-        <DialogHeader>
-          <DialogTitle>重置「{user?.name}」的密码</DialogTitle>
-          <DialogDescription className="sr-only">{user?.email}</DialogDescription>
-        </DialogHeader>
-        {user ? (
-          <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-            <DialogPanel className="flex flex-col gap-2">
-              <Field className="relative" validate={(value) => passwordProblem(String(value))}>
-                <FieldLabel htmlFor={inputId}>新密码（至少 8 位）</FieldLabel>
+    <Magpie.Dialog
+      busy={resetMutation.isPending}
+      title={`重置「${user?.name}」的密码`}
+      description={<span className="sr-only">{user?.email}</span>}
+      onOpenChange={(open) => !open && onClose()}
+      open={user != null}
+    >
+      {user ? (
+        <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
+          <Magpie.DialogBody>
+            <div className="flex flex-col gap-2">
+              <Magpie.Field
+                className="relative"
+                validate={(value) => passwordProblem(String(value))}
+                label="新密码（至少 8 位）"
+              >
                 <PasswordInput
+                  readOnly={resetMutation.isPending}
                   autoComplete="new-password"
-                  id={inputId}
                   maxLength={128}
                   onChange={(event) => {
                     reset();
@@ -90,21 +84,25 @@ export function ResetPasswordDialog({
                   }}
                   value={password}
                 />
-                <FieldError />
-              </Field>
+              </Magpie.Field>
               <Hint>此人会立即退出登录，API 密钥与外部应用授权同时失效。</Hint>
-            </DialogPanel>
-            <FormError>{error}</FormError>
-            <DialogFooter>
-              <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-              <Button loading={resetMutation.isPending} type="submit" variant="primary">
-                重置密码
-              </Button>
-            </DialogFooter>
-          </Form>
-        ) : null}
-      </DialogPopup>
-    </Dialog>
+            </div>
+          </Magpie.DialogBody>
+          <FormError>{error}</FormError>
+          <Magpie.DialogFooter>
+            <DialogClose
+              disabled={resetMutation.isPending}
+              render={<Magpie.Button variant="ghost" />}
+            >
+              取消
+            </DialogClose>
+            <Magpie.Button loading={resetMutation.isPending} type="submit" variant="primary">
+              重置密码
+            </Magpie.Button>
+          </Magpie.DialogFooter>
+        </Magpie.DialogForm>
+      ) : null}
+    </Magpie.Dialog>
   );
 }
 
@@ -117,7 +115,6 @@ export function BanUserAlertDialog({
   currentPrincipal: PrincipalView;
   onClose: () => void;
 }): ReactElement {
-  const reasonId = useId();
   const banMutation = useSetUserBannedMutation();
   const { reset } = banMutation;
   const [reason, setReason] = useState("");
@@ -150,7 +147,10 @@ export function BanUserAlertDialog({
   }
 
   return (
-    <AlertDialog onOpenChange={(open) => !open && onClose()} open={user != null}>
+    <AlertDialog
+      onOpenChange={(open) => !open && !banMutation.isPending && onClose()}
+      open={user != null}
+    >
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -165,20 +165,20 @@ export function BanUserAlertDialog({
 
         {user && willBan ? (
           <div className="px-6 pb-2">
-            <Field>
-              <FieldLabel htmlFor={reasonId}>停用原因（可选）</FieldLabel>
+            <Magpie.Field label="停用原因（可选）">
               <Input
-                id={reasonId}
                 maxLength={200}
                 onChange={(event) => setReason(event.target.value)}
                 value={reason}
               />
-            </Field>
+            </Magpie.Field>
           </div>
         ) : null}
 
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
+          <AlertDialogClose disabled={banMutation.isPending} render={<Button variant="tertiary" />}>
+            取消
+          </AlertDialogClose>
           <Button
             disabled={!guard.allowed}
             loading={banMutation.isPending}
