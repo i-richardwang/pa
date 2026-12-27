@@ -128,7 +128,7 @@ export function SavedViewDriftSheet({
             {artifact.owner === "self" ? (
               <DriftUpgradeActions
                 drift={(!compare.error && compare.data?.drift) || artifact.drift}
-                note="引用此视图的经营看板会一起更新，定稿汇报不受影响。"
+                note="引用此视图的看板和报告会一起更新，已定稿的副本不受影响。"
                 onUpgrade={upgrade}
                 pending={change.isPending ? change.variables.target : null}
               />

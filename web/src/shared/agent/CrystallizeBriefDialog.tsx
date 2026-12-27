@@ -1,11 +1,16 @@
-import type { AgentTurnView, BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
+import type {
+  AgentTurnView,
+  BoardLayout,
+  BoardPreset,
+  BoardVisibility,
+} from "@pa/server/console-protocol";
 import { type CardPayload, isAttribution } from "@pa/kernel/protocol";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useCrystallizeBriefMutation } from "#/queries";
-import { UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
+import { BoardLayoutChoice, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   ChoiceCards,
   ChoiceLine,
@@ -23,7 +28,7 @@ import {
 import { type BriefPiece, briefSections } from "./brief_board";
 
 const [LIVE, SNAPSHOT] = UPDATE_OPTIONS;
-/** A board keeps up with its data or stays as it is, and its kind follows from that. */
+/** Independent of layout, a saved conversation may lock its data immediately. */
 const PRESET_OPTIONS: readonly ChoiceOption<BoardPreset>[] = [
   { ...LIVE, value: "dashboard" },
   { ...SNAPSHOT, value: "report" },
@@ -130,6 +135,7 @@ function CrystallizeBriefForm({
   const [title, setTitle] = useState(sessionTitle);
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<BoardVisibility>("private");
+  const [layout, setLayout] = useState<BoardLayout>("grid");
   const [preset, setPreset] = useState<BoardPreset>("dashboard");
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   const busy = crystallize.isPending;
@@ -159,12 +165,16 @@ function CrystallizeBriefForm({
         title: title.trim(),
         ...(description.trim() && { description: description.trim() }),
         preset,
+        layout_mode: layout,
         visibility,
         items,
       },
       {
         onSuccess: (board) => {
-          toastManager.add({ type: "success", title: `已存为看板「${board.title}」` });
+          toastManager.add({
+            type: "success",
+            title: `已存为${layout === "document" ? "报告" : "看板"}「${board.title}」`,
+          });
           onDone();
           onOpenBoard(board.id);
         },
@@ -198,6 +208,7 @@ function CrystallizeBriefForm({
               value={description}
             />
           </Magpie.Field>
+          <BoardLayoutChoice value={layout} onChange={setLayout} />
           <ChoiceCards
             label="更新方式"
             onChange={setPreset}

@@ -1,8 +1,9 @@
+import { boardLayout, type BoardSummary } from "@pa/server/console-protocol";
 import {
   BookAIcon,
   BookmarkIcon,
   ChartColumnIcon,
-  FileCheckIcon,
+  FileTextIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
   PlusIcon,
@@ -14,6 +15,8 @@ import type * as React from "react";
 import { NavIcon } from "./nav_icon.tsx";
 import { type NavEntry, SHELL_PATHS } from "./navigation.ts";
 
+type PaletteBoard = Pick<BoardSummary, "id" | "title" | "preset" | "layout_mode">;
+
 export type PaletteItem =
   | { kind: "action"; id: string; label: string; path?: string }
   | ({ kind: "nav" } & Pick<NavEntry, "key" | "path" | "label" | "icon" | "keywords">)
@@ -21,7 +24,7 @@ export type PaletteItem =
   | { kind: "view"; id: string; title: string; description: string; domain?: string }
   | { kind: "personal" | "term"; id: string; title: string; description: string }
   | { kind: "unit"; id: string; title: string; description: string }
-  | { kind: "board"; id: string; title: string; preset: "dashboard" | "report" }
+  | ({ kind: "board" } & PaletteBoard)
   | { kind: "artifact"; id: string; title: string };
 
 export type PaletteGroup = {
@@ -35,7 +38,7 @@ export type PaletteSources = {
   personal?: ReadonlyArray<{ id: string; title: string; description?: string }>;
   terms?: ReadonlyArray<{ id: string; name: string; definition: string; aliases: string[] }>;
   units?: ReadonlyArray<{ id: string; title: string; description: string }> | null;
-  boards?: ReadonlyArray<{ id: string; title: string; preset: "dashboard" | "report" }> | null;
+  boards?: ReadonlyArray<PaletteBoard> | null;
   artifacts?: ReadonlyArray<{ id: string; title: string }> | null;
   isLoading?: boolean;
   /** Some list did not load, so finding nothing does not mean there is nothing. */
@@ -115,7 +118,7 @@ export function itemIcon(item: PaletteItem): React.ReactElement {
     case "unit":
       return <SigmaIcon />;
     case "board":
-      return item.preset === "report" ? <FileCheckIcon /> : <LayoutDashboardIcon />;
+      return boardLayout(item) === "document" ? <FileTextIcon /> : <LayoutDashboardIcon />;
     case "artifact":
       return <BookmarkIcon />;
   }
@@ -137,7 +140,7 @@ export function itemHint(item: PaletteItem): string | null {
     case "unit":
       return "官方指标";
     case "board":
-      return item.preset === "report" ? "定稿汇报" : "看板";
+      return boardLayout(item) === "document" ? "分析报告" : "看板";
     case "artifact":
       return "已存视图";
   }
@@ -176,7 +179,7 @@ export function buildPaletteGroups(
   } = {},
 ): PaletteGroup[] {
   const quickActions: PaletteItem[] = [
-    { kind: "action", id: "create", label: "新建看板", path: "/boards?create=true" },
+    { kind: "action", id: "create", label: "新建看板或报告", path: "/boards?create=true" },
     ...navItems.map(
       ({ key, path, label, icon, keywords }): PaletteItem => ({
         kind: "nav",

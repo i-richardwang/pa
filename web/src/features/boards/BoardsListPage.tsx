@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { LayoutDashboardIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { boardsQueryOptions } from "#/queries";
-import { PRESET_LABELS } from "#/shared/labels";
+import { BOARD_LAYOUT_OPTIONS } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
@@ -27,16 +27,15 @@ import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { BoardCover } from "./BoardCover";
 import { CreateBoardDialog } from "./BoardFormDialogs";
 import {
-  type BoardPresetFilter,
+  type BoardLayoutFilter,
   type BoardScope,
   filterBoards,
   SCOPE_OPTIONS,
 } from "./board_model";
 
-const PRESET_FILTER_OPTIONS: ReadonlyArray<{ value: BoardPresetFilter; label: string }> = [
+const LAYOUT_FILTER_OPTIONS: ReadonlyArray<{ value: BoardLayoutFilter; label: string }> = [
   { value: "all", label: "全部类型" },
-  { value: "dashboard", label: PRESET_LABELS.dashboard },
-  { value: "report", label: PRESET_LABELS.report },
+  ...BOARD_LAYOUT_OPTIONS,
 ];
 
 type BoardSortKey = "updated" | "title" | "tiles";
@@ -73,7 +72,7 @@ export function BoardsListPage({
 }): ReactElement {
   const [searchInput, setSearchInput] = useState("");
   const search = searchInput.trim();
-  const [preset, setPreset] = useState<BoardPresetFilter>("all");
+  const [layout, setLayout] = useState<BoardLayoutFilter>("all");
   const [driftOnly, setDriftOnly] = useState(false);
   const [sortBy, setSortBy] = useState<BoardSortKey>("updated");
   const [offset, setOffset] = useState(0);
@@ -90,15 +89,15 @@ export function BoardsListPage({
   const boards = boardsQuery.data;
   // Every board in the scope is already here. Search and sort that same set together.
   const matching = useMemo(
-    () => filterBoards(boards ?? [], preset, search),
-    [boards, preset, search],
+    () => filterBoards(boards ?? [], layout, search),
+    [boards, layout, search],
   );
   const drifted = useMemo(() => matching.filter((board) => board.has_drift), [matching]);
   const rows = useMemo(
     () => sortBoards(driftOnly ? drifted : matching, sortBy),
     [matching, drifted, driftOnly, sortBy],
   );
-  const narrowed = preset !== "all" || driftOnly;
+  const narrowed = layout !== "all" || driftOnly;
   const filtered = search !== "" || narrowed;
   /** Nobody has made a board yet: there is nothing to filter or search. */
   const blank = boards?.length === 0 && !filtered && scope === "all";
@@ -133,7 +132,7 @@ export function BoardsListPage({
             onClick={() => setCreateOpen(true)}
             variant="primary"
           >
-            新建看板
+            新建看板或报告
           </HeaderTextAction>
         ),
       [blank],
@@ -150,7 +149,7 @@ export function BoardsListPage({
 
   function showAll(): void {
     setSearchInput("");
-    setPreset("all");
+    setLayout("all");
     setDriftOnly(false);
     setOffset(0);
   }
@@ -164,9 +163,9 @@ export function BoardsListPage({
               <ListToolGroup label="看板筛选与排序">
                 <ListControlCategory
                   aria-label="看板类型"
-                  onValueChange={refilter(setPreset)}
-                  options={PRESET_FILTER_OPTIONS}
-                  value={preset}
+                  onValueChange={refilter(setLayout)}
+                  options={LAYOUT_FILTER_OPTIONS}
+                  value={layout}
                 />
                 <ListControlCategory
                   aria-label="排序"
@@ -193,7 +192,7 @@ export function BoardsListPage({
               searching={boardsQuery.isPending}
               aria-label="搜索看板"
               onValueChange={refilter(setSearchInput)}
-              placeholder="搜索看板名称"
+              placeholder="搜索看板或报告"
               value={searchInput}
             />
           }
@@ -202,7 +201,7 @@ export function BoardsListPage({
 
       <ListScrollBody
         className="-mx-2 mt-0 px-2 pt-4"
-        resetKey={JSON.stringify([scope, search, preset, driftOnly, sortBy])}
+        resetKey={JSON.stringify([scope, search, layout, driftOnly, sortBy])}
       >
         {boardsQuery.error ? (
           <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
@@ -227,7 +226,7 @@ export function BoardsListPage({
             ) : blank ? (
               <Button onClick={() => setCreateOpen(true)} variant="primary">
                 <PlusIcon aria-hidden="true" />
-                新建看板
+                新建看板或报告
               </Button>
             ) : (
               <Button onClick={() => onScopeChange("all")}>查看全部看板</Button>
@@ -254,7 +253,7 @@ export function BoardsListPage({
       <CreateBoardDialog
         onCreated={(board) => {
           setCreateOpen(false);
-          toastManager.add({ type: "success", title: `已创建看板「${board.title}」` });
+          toastManager.add({ type: "success", title: `已创建「${board.title}」` });
           onNavigateBoard(board.id);
         }}
         onOpenChange={setCreateOpen}

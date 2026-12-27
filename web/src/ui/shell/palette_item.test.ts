@@ -44,10 +44,16 @@ test("官方指标可按标题、标识和说明搜索，选择后在探索页�
   expect(paletteItemPath(unit)).toBe("/studio?unit=active_headcount");
 });
 
-test("看板按预设标注类型，已存视图在探索页打开", () => {
-  const report: PaletteItem = { kind: "board", id: "b 1", title: "组织健康", preset: "report" };
-  expect(itemHint(report)).toBe("定稿汇报");
-  expect(itemHint({ ...report, preset: "dashboard" })).toBe("看板");
+test("看板按布局标注类型，已存视图在探索页打开", () => {
+  const report: PaletteItem = {
+    kind: "board",
+    id: "b 1",
+    title: "组织健康",
+    preset: "dashboard",
+    layout_mode: "document",
+  };
+  expect(itemHint(report)).toBe("分析报告");
+  expect(itemHint({ ...report, preset: "report", layout_mode: "grid" })).toBe("看板");
   expect(paletteItemPath(report)).toBe("/boards/b%201");
   expect(paletteItemPath({ kind: "artifact", id: "a1", title: "离职率" })).toBe(
     "/studio?artifact=a1",
@@ -80,7 +86,7 @@ test("命令面板按快捷操作、官方指标、看板、已存视图分组�
   });
   expect(groups.map((g) => g.value)).toEqual(["快捷操作", "官方指标"]);
   expect(groups[0]?.items.map(itemLabel)).toEqual([
-    "新建看板",
+    "新建看板或报告",
     "看板",
     "探索",
     "指标字典",
@@ -170,9 +176,9 @@ test("空输入只列最近四个看板与可以开始的事，看板为空时�
     );
   expect(idle({ boards, views: [{ id: "v", title: "总览", description: "" }] })).toEqual([
     ["最近看板", ["看板 0", "看板 1", "看板 2", "看板 3"]],
-    ["快捷操作", ["新建看板", "探索"]],
+    ["快捷操作", ["新建看板或报告", "探索"]],
   ]);
-  expect(idle({ boards: null })).toEqual([["快捷操作", ["新建看板", "探索"]]]);
+  expect(idle({ boards: null })).toEqual([["快捷操作", ["新建看板或报告", "探索"]]]);
 });
 
 test("搜索按名称开头、名称包含、说明命中排序，多个词须同时命中", () => {

@@ -32,7 +32,7 @@ test("seed_demo seeds shared cards, a live dashboard, a frozen report and public
       assert.equal(first.dashboard.tiles.length, 4);
       assert.ok(first.dashboard.tiles.every((tile) => tile.kind === "artifact"));
       assert.equal(first.dashboard.tiles[0]?.layout.y, 0);
-      assert.equal(first.report.tiles.length, 3);
+      assert.equal(first.report.tiles.length, 4);
 
       const again = await seedDemo(runtime);
       assert.equal(again.dashboard.id, first.dashboard.id);
@@ -128,7 +128,7 @@ test("seedPresetAccessPacks prepares preset packs ahead of authenticated admin c
       });
       const seeded = await seedDemo(runtime, created.email);
       assert.equal(seeded.dashboard.tiles.length, 4);
-      assert.equal(seeded.report.tiles.length, 3);
+      assert.equal(seeded.report.tiles.length, 4);
     } finally {
       await runtime.close();
     }

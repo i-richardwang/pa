@@ -18,6 +18,7 @@ import {
 import type { Principal } from "../platform/principal.ts";
 import type { SaveIntent } from "../protocol/artifacts.ts";
 import {
+  type BoardLayout,
   type BoardPreset,
   type BoardView,
   type BoardVisibility,
@@ -44,6 +45,7 @@ interface BriefBoard {
   title: string;
   description?: string;
   preset: BoardPreset;
+  layout_mode?: BoardLayout;
   visibility: BoardVisibility;
   /** In reading order. */
   pieces: readonly BriefPiece[];

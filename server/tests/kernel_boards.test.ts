@@ -387,6 +387,130 @@ test("a run is pinned onto a new or existing board with its saved view, in one a
     );
   }));
 
+test("a document insertion follows position and preserves existing grid coordinates", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const run = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
+    assert.ok(run.ok);
+    const board = await boards.create(admin, {
+      title: "汇报",
+      preset: "report",
+      tiles: ["首段", "次段"].map((text, i) => ({
+        kind: "markdown",
+        markdown_text: text,
+        layout: layout(6 * i, 0, 6, 4),
+      })),
+    });
+    const updated = await boards.pinRun(admin, {
+      artifact: {
+        run_id: run.payload.run_id,
+        logic_mode: "pinned",
+        vintage_mode: "pinned",
+        clock_mode: "fixed",
+      },
+      size: { w: 6, h: 8 },
+      board: {
+        kind: "existing",
+        id: board.id,
+        revision: board.revision,
+        after_tile_id: board.tiles[0]!.id,
+      },
+    });
+    assert.deepEqual(
+      updated.tiles.map((t) => [t.kind, t.layout]),
+      [
+        ["markdown", layout()],
+        ["artifact", layout(0, 4, 12, 8)],
+        ["markdown", layout(6)],
+      ],
+    );
+  }));
+
+test("a pin saves the split document and the view together or leaves both untouched", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const run = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
+    assert.ok(run.ok);
+    const { run_id } = run.payload;
+    const line = (text: string, x: number) => ({
+      kind: "markdown",
+      markdown_text: text,
+      layout: layout(x),
+    });
+    const board = await boards.create(admin, {
+      title: "动态报告",
+      layout_mode: "document",
+      tiles: [line("上下", 6)],
+    });
+    const id = board.tiles[0]!.id;
+    const draft = [{ ...line("上", 6), id }, line("下", 0)];
+    const pin = (
+      target: { id: string; revision: number },
+      tiles: object[],
+      index: number,
+      extra: object = {},
+    ) =>
+      boards.pinRun(admin, {
+        artifact: { run_id, vintage_mode: "latest" },
+        size: { w: 6, h: 8 },
+        board: {
+          kind: "existing",
+          id: target.id,
+          revision: target.revision,
+          document: { tiles, index },
+          ...extra,
+        },
+      });
+    const grid = await boards.create(admin, { title: "经营" });
+    await rejectsWith(pin(grid, [], 0), 400, /只有文档/);
+    await assert.rejects(pin(board, draft, 3), /超出/);
+    await assert.rejects(pin(board, draft, 0, { after_tile_id: id }), /插入位置/);
+    await rejectsWith(pin(board, [draft[0]!, draft[0]!], 1), 400, /不能重复/);
+    assert.deepEqual(await boards.get(admin, board.id), board);
+    assert.equal(rowCount(db, "kernel_artifact"), 0);
+
+    const saved = await pin(board, draft, 1);
+    assert.equal(saved.revision, board.revision + 1);
+    assert.deepEqual(
+      saved.tiles.map((t) => (t.kind === "artifact" ? "图" : t.markdown_text)),
+      ["上", "图", "下"],
+    );
+    assert.equal(saved.tiles[0]!.id, id);
+    const chart = artifactTileOf(saved.tiles);
+    assert.ok(chart.available);
+    assert.equal(chart.artifact.vintage_pin.mode, "latest");
+    await rejectsWith(pin(board, draft, 1), 409, /刚在别处/);
+    const updated = await boards.update(admin, board.id, {
+      revision: saved.revision,
+      tiles: [
+        { ...draft[0], markdown_text: "前言" },
+        { kind: "retain", id: chart.id, layout: { ...chart.layout, span: "half" } },
+        { ...draft[1], id: saved.tiles[2]!.id },
+      ],
+    });
+    const frozen = await boards.cloneFreeze(admin, board.id);
+    assert.equal(frozen.layout_mode, "document");
+    assert.equal(frozen.preset, "report");
+    assert.deepEqual(
+      frozen.tiles.map((t) => t.layout),
+      [layout(6), { ...chart.layout, span: "half" }, layout()],
+    );
+    await rejectsWith(boards.update(admin, frozen.id, { preset: "dashboard" }), 409, /已定稿/);
+    await service.views.archiveArtifact(admin, chart.artifact_id);
+    const count = rowCount(db, "kernel_artifact");
+    await rejectsWith(pin(updated, draft, 1), 409, /有视图已不可用/);
+    assert.equal(rowCount(db, "kernel_artifact"), count);
+    const next = await pin(updated, [{ kind: "retain", id: chart.id, layout: chart.layout }], 0);
+    assert.ok(next.tiles[1]?.kind === "artifact" && !next.tiles[1].available);
+    assert.doesNotMatch(JSON.stringify(next), new RegExp(chart.artifact_id));
+  }));
+
 test("a pin that the board refuses leaves neither a saved view nor a board behind", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
@@ -424,6 +548,7 @@ test("a pin that the board refuses leaves neither a saved view nor a board behin
       409,
       /刚在别处改过/,
     );
+    await rejectsWith(pin({ ...existing(board), after_tile_id: "missing" }), 409, /刚在别处改过/);
     await rejectsWith(pin(existing(full)), 400, /最多容纳 100 个瓦片/);
     const live = { vintage_mode: "latest" };
     await rejectsWith(pin(existing(report), live), 409, /只能放固定不变的视图/);
@@ -715,6 +840,7 @@ test("report boards enforce fully locked tiles on create and update", () =>
       tiles: [{ kind: "artifact", artifact_id: locked, layout: layout() }],
     });
     assert.equal(report.preset, "report");
+    assert.equal(report.layout_mode, "document");
     await rejectsWith(
       boards.update(admin, report.id, {
         tiles: [
@@ -1687,7 +1813,7 @@ test("the queries of one board action share one time budget", () =>
 test("text written by the server keeps its publication until a person rewrites it, and no request can claim one", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
-    const written = { kind: "markdown" as const, markdown_text: "Org A 在职 7 人" };
+    const written = { kind: "markdown" as const, markdown_text: "    Org A 在职 7 人  \n" };
     const size = { w: 6, h: 4 };
     const id = boards.addTiles(
       admin,
@@ -1704,7 +1830,7 @@ test("text written by the server keeps its publication until a person rewrites i
         t.kind === "markdown" ? [[t.markdown_text, t.authored_publication_version]] : [],
       );
     assert.deepEqual(authored(board.tiles), [
-      ["Org A 在职 7 人", VINTAGE_1],
+      [written.markdown_text, VINTAGE_1],
       ["人工备注", undefined],
     ]);
     assert.equal("authored_publication_version" in board.tiles[1]!, false);
@@ -1723,7 +1849,7 @@ test("text written by the server keeps its publication until a person rewrites i
     const moved = await boards.update(admin, board.id, {
       tiles: [{ ...written, id: prose!.id, layout: layout(6) }, ...rest],
     });
-    assert.deepEqual(authored(moved.tiles)[0], ["Org A 在职 7 人", VINTAGE_1]);
+    assert.deepEqual(authored(moved.tiles)[0], [written.markdown_text, VINTAGE_1]);
     const frozen = await boards.cloneFreeze(admin, board.id);
     assert.deepEqual(authored(frozen.tiles), authored(moved.tiles));
 
@@ -1754,8 +1880,8 @@ test("text written by the server keeps its publication until a person rewrites i
       ],
     });
     assert.deepEqual(authored(retyped.tiles).slice(0, 2), [
-      ["Org A 在职 7 人", VINTAGE_1],
-      ["Org A 在职 7 人", undefined],
+      [written.markdown_text, VINTAGE_1],
+      [written.markdown_text, undefined],
     ]);
     const edited = { ...written, id: prose!.id, layout: layout() };
     const rewritten = await boards.update(admin, board.id, {

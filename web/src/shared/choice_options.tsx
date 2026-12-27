@@ -1,16 +1,31 @@
-import {
-  FileChartColumnIcon,
-  LayoutDashboardIcon,
-  LockKeyholeIcon,
-  UsersRoundIcon,
-} from "lucide-react";
-import type { ChoiceOption } from "#/ui/index";
-import { PRESET_LABELS } from "./labels";
+import { FileTextIcon, LayoutDashboardIcon, LockKeyholeIcon, UsersRoundIcon } from "lucide-react";
+import type { BoardLayout } from "@pa/server/console-protocol";
+import { ChoiceLine, type ChoiceOption } from "#/ui/index";
+import { BOARD_LAYOUT_OPTIONS } from "./labels";
 
-export const BOARD_PRESET_OPTIONS = [
-  { value: "dashboard", label: PRESET_LABELS.dashboard, icon: <LayoutDashboardIcon aria-hidden /> },
-  { value: "report", label: PRESET_LABELS.report, icon: <FileChartColumnIcon aria-hidden /> },
-] as const;
+const LAYOUT_OPTIONS = BOARD_LAYOUT_OPTIONS.map((option) => ({
+  ...option,
+  icon:
+    option.value === "grid" ? <LayoutDashboardIcon aria-hidden /> : <FileTextIcon aria-hidden />,
+}));
+
+export function BoardLayoutChoice({
+  value,
+  onChange,
+}: {
+  value: BoardLayout;
+  onChange: (layout: BoardLayout) => void;
+}) {
+  return (
+    <ChoiceLine
+      label="类型"
+      value={value}
+      options={LAYOUT_OPTIONS}
+      onChange={onChange}
+      hint={LAYOUT_OPTIONS.find((option) => option.value === value)?.description}
+    />
+  );
+}
 
 export const VISIBILITY_OPTIONS = [
   { value: "private", label: "仅自己", icon: <LockKeyholeIcon aria-hidden /> },

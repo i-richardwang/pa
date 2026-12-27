@@ -11,7 +11,7 @@ import {
   toastMutationFailure,
 } from "#/ui/index";
 
-/** Freezes a dashboard as a fully locked report: into a copy by default, or in place. */
+/** Locks all views without changing the layout: into a copy by default, or in place. */
 export function FreezeBoardDialog({
   board,
   asOf,
@@ -32,7 +32,7 @@ export function FreezeBoardDialog({
   const freeze = useFreezeBoardMutation();
   const clone = useCloneFreezeBoardMutation();
   const pending = freeze.isPending || clone.isPending;
-  const onError = (reason: unknown) => toastMutationFailure("冻结失败", reason);
+  const onError = (reason: unknown) => toastMutationFailure("定稿失败", reason);
 
   function submit(copyTitle: string | null): void {
     if (pending) return;
@@ -40,7 +40,7 @@ export function FreezeBoardDialog({
       freeze.mutate(board.id, {
         onSuccess: () => {
           onOpenChange(false);
-          toastManager.add({ type: "success", title: "已冻结为定稿汇报" });
+          toastManager.add({ type: "success", title: "已定稿" });
         },
         onError,
       });
@@ -53,7 +53,7 @@ export function FreezeBoardDialog({
           onOpenChange(false);
           toastManager.add({
             type: "success",
-            title: "已另存为定稿汇报，原看板不变",
+            title: "已另存为定稿，原页不变",
           });
           onOpenBoard(copy.id);
         },
@@ -64,12 +64,12 @@ export function FreezeBoardDialog({
 
   return (
     <Magpie.Dialog
-      title="冻结为定稿汇报"
+      title="定稿"
       description={
         <>
-          定稿会锁定每张视图当前保存的口径、数据和时点。
+          定稿会保留排版，固定每张视图的口径、数据和时点。
           {filtered ? "页面上的临时筛选不会带入。" : null}
-          {board.visibility === "shared" ? "汇报仍向团队共享。" : "汇报仍然仅自己可见。"}
+          {board.visibility === "shared" ? "定稿仍向团队共享。" : "定稿仍然仅自己可见。"}
         </>
       }
       busy={pending}
@@ -90,7 +90,7 @@ function FreezeForm({
   board: BoardView;
   asOf: string | null;
   pending: boolean;
-  /** A title for a new report or null to freeze the dashboard itself. */
+  /** A title for a copy or null to freeze in place. */
   onSubmit: (copyTitle: string | null) => void;
 }): ReactElement {
   const [mode, setMode] = useState<"clone" | "in_place">("clone");
@@ -110,11 +110,11 @@ function FreezeForm({
             label="定稿方式"
             disabled={pending}
             options={[
-              { value: "clone", label: "另存为一份汇报", description: "原看板保持不变" },
+              { value: "clone", label: "另存为副本", description: "原页保持不变" },
               {
                 value: "in_place",
-                label: "直接冻结当前看板",
-                description: "不能再改回经营看板",
+                label: "直接在原页定稿",
+                description: "只能添加固定视图，不能恢复自动更新",
               },
             ]}
             onChange={setMode}
@@ -124,8 +124,8 @@ function FreezeForm({
             <Magpie.Field
               key="copy"
               validationMode="onSubmit"
-              label="汇报名称"
-              validate={(value) => (String(value).trim() ? null : "请填写汇报名称")}
+              label="副本名称"
+              validate={(value) => (String(value).trim() ? null : "请填写副本名称")}
             >
               <Input
                 maxLength={200}
@@ -135,7 +135,7 @@ function FreezeForm({
               />
             </Magpie.Field>
           ) : (
-            <Magpie.Field key="current" label="将冻结的看板">
+            <Magpie.Field key="current" label="当前页面">
               <Input readOnly value={board.title} />
             </Magpie.Field>
           )}
@@ -150,7 +150,7 @@ function FreezeForm({
           type="submit"
           variant={mode === "clone" ? "primary" : "danger"}
         >
-          {mode === "clone" ? "另存为定稿" : "冻结当前看板"}
+          {mode === "clone" ? "另存为定稿" : "确认定稿"}
         </Magpie.Button>
       </Magpie.DialogFooter>
     </Magpie.DialogForm>
