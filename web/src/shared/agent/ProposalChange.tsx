@@ -213,7 +213,7 @@ export function ProposalChange({
           <Part title="核对基准">
             <CheckList
               evidence={change.evidence}
-              params={change.head.params}
+              params={change.head.params ?? []}
               reading={change.reading}
             />
           </Part>
@@ -228,10 +228,6 @@ export function ProposalChange({
             ...followsOf(change),
             { label: "谁能看", value: visibilityLabel(change.visibility) },
             description,
-            {
-              label: "同时保存",
-              value: change.promotes_recipe && "卡片的计算方法会存入「我的指标」",
-            },
           ]}
         />
       );

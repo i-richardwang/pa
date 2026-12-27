@@ -1,0 +1,70 @@
+/*
+ * Truncate (ui/cromma/truncate.tsx): words cut short with an ellipsis where they run past their
+ * line, or broken over their lines (`--cromma-truncate-lines`) and cut at the last. Where nothing
+ * can hover, no tooltip shows them, so words with nothing round them to show them whole either
+ * (`data-truncate-wraps`) wrap whole. What holds them sets their type and ink.
+ *
+ * Its box is the room its words are given, and they are cut at its edge, never scrolled: a link
+ * among them keeps its place as the keyboard reaches it. What is cut rather than scrolled would
+ * no longer give way in a row or a grid, so it is let shrink there to nothing, as what scrolls is.
+ */
+
+.cromma-truncate {
+  overflow: clip;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &:not([data-truncate='1']) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--cromma-truncate-lines);
+    white-space: normal;
+  }
+
+  /*
+   * A link that is all of a line's words (a name that opens its detail), which the contract puts
+   * in a Truncate as it does any words of a dense line: the words hug it, to their cut, and ring
+   * it while it has the keyboard, round what of it shows. Their own ring is not cut by their own
+   * edge, where the link's would be, on every side, so the link hands its ring over
+   * (`--cromma-text-link-ring`).
+   */
+  &[data-truncate='1']:has(> .cromma-text-link:only-child) {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: top;
+
+    &:has(> :focus-visible) {
+      --cromma-text-link-ring: none;
+
+      outline: var(--focus-ring-width) solid var(--focus-ring-color);
+      outline-offset: var(--focus-ring-offset);
+    }
+  }
+
+  @media (hover: none) {
+    &[data-truncate-wraps] {
+      overflow: visible;
+      display: block;
+      -webkit-line-clamp: none;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    /*
+     * A table's words wrap at their spaces: its column keeps room for the longest of them, and
+     * the table scrolls sideways before a word breaks. (Words that may break anywhere would let
+     * the column fall to a character's width.)
+     */
+    &[data-truncate-wraps]:where(td *, th *) {
+      overflow-wrap: break-word;
+    }
+  }
+}
+
+/* The card a Truncate's words are shown whole in: one line of it to each Truncate cut. */
+.cromma-truncate-whole {
+  display: block;
+}

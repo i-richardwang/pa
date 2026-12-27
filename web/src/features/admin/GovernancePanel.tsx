@@ -1,10 +1,7 @@
 import { periodText } from "@pa/kernel/protocol";
-import { LoadingMark } from "@pa/result-view";
 import type { AdminCatalogSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { CopyIcon } from "lucide-react";
 import { type ReactElement, useMemo } from "react";
-import { useCopyToClipboard } from "#/lib/clipboard";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { governanceQueryOptions } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
@@ -13,11 +10,11 @@ import {
   AlertDescription,
   AlertTitle,
   Badge,
+  CopyButton,
   EmptyPanel,
   Explained,
   ListScrollBody,
-  MenuItem,
-  RowMenu,
+  Magpie,
   Section,
   Table,
   TableBody,
@@ -26,7 +23,6 @@ import {
   TableHeader,
   TableRow,
   TimeText,
-  toastManager,
 } from "#/ui/index";
 import {
   groupReleases,
@@ -34,6 +30,7 @@ import {
   type ReleaseGroup,
   watermarkSpan,
 } from "./governance_format";
+import { PanelProgress } from "./PanelProgress";
 
 type GovernanceSourceRow = {
   source: AdminCatalogSource;
@@ -59,7 +56,7 @@ export function GovernancePanel(): ReactElement {
         {governance.error ? (
           <LoadFailure error={governance.error} retry={() => void governance.refetch()} />
         ) : (
-          <LoadingMark className="py-16" />
+          <PanelProgress />
         )}
       </ListScrollBody>
     );
@@ -75,11 +72,13 @@ export function GovernancePanel(): ReactElement {
       : "尚无可用数据";
 
   return (
-    <ListScrollBody className="pt-3">
-      <div className="flex flex-col gap-8 pb-8">
-        <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-2">
-          <h2 className="font-medium text-primary text-xl">{headline}</h2>
-          <p className="text-secondary text-xs tabular-nums">
+    <ListScrollBody>
+      <div className="flex flex-col gap-7">
+        <header className="flex flex-col gap-1.5 px-1">
+          <h2 className="text-figure text-primary font-medium tabular-nums text-balance">
+            {headline}
+          </h2>
+          <p className="text-secondary text-caption tabular-nums">
             <TimeText value={info.published_at} /> 发布
             {info.health ? (
               <span>
@@ -122,9 +121,9 @@ function SourceTable({ sources }: { sources: readonly GovernanceSourceRow[] }): 
       <TableHeader>
         <TableRow>
           <TableHead className="w-[28%]">名称</TableHead>
-          <TableHead className="w-[14%] max-md:hidden">数据粒度</TableHead>
+          <TableHead className="w-[14%] @max-xl/admin:hidden">数据粒度</TableHead>
           <TableHead className="w-[16%]">数据截至</TableHead>
-          <TableHead className="max-md:hidden">额外保护</TableHead>
+          <TableHead className="@max-xl/admin:hidden">额外保护</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -132,19 +131,21 @@ function SourceTable({ sources }: { sources: readonly GovernanceSourceRow[] }): 
           const rule = protectionRule(source);
           return (
             <TableRow key={source.id}>
-              <TableCell className="whitespace-normal font-book text-primary">
+              <TableCell className="whitespace-normal font-book text-primary wrap-anywhere">
                 {source.title}
                 {rule ? (
-                  <span className="block font-normal text-secondary text-xs md:hidden">{rule}</span>
+                  <span className="block font-normal text-secondary text-xs @xl/admin:hidden">
+                    <ProtectionRule source={source} />
+                  </span>
                 ) : null}
               </TableCell>
-              <TableCell className="text-secondary max-md:hidden">
+              <TableCell className="text-secondary @max-xl/admin:hidden">
                 {TIME_GRAIN_LABELS[source.time_grain]}
               </TableCell>
               <TableCell className="text-secondary tabular-nums">
                 {watermark ? periodText(watermark) : "—"}
               </TableCell>
-              <TableCell className="whitespace-normal text-secondary max-md:hidden">
+              <TableCell className="whitespace-normal text-secondary @max-xl/admin:hidden">
                 <ProtectionRule source={source} />
               </TableCell>
             </TableRow>
@@ -166,29 +167,30 @@ function ProtectionRule({ source }: { source: AdminCatalogSource }): ReactElemen
 }
 
 function ReleaseList({ releases }: { releases: readonly ReleaseGroup[] }): ReactElement {
-  const { copyToClipboard } = useCopyToClipboard({
-    onCopy: () => toastManager.add({ type: "success", title: "已复制版本标识" }),
-  });
   return (
-    <ul className="text-sm">
+    <Magpie.RowList ordered>
       {releases.map(({ period, vintages, current }) => (
-        <li
-          className="group flex min-h-11 items-center gap-2.5 border-gray-weaker border-t px-2 first:border-t-0 hover:bg-trans-2"
+        <Magpie.Row
           key={period}
+          inline
+          control={
+            <CopyButton
+              label={`复制${period ?? "其他发布"}的版本标识`}
+              hint={vintages.length > 1 ? `复制全部 ${vintages.length} 个版本标识` : "复制版本标识"}
+              iconOnly
+              value={vintages.join("\n")}
+            />
+          }
         >
-          <span className="font-book text-primary">{period ?? "其他发布"}</span>
-          {current ? <Badge>当前使用</Badge> : null}
-          <span className="min-w-0 flex-1 truncate text-secondary text-xs">
-            {vintages.length} 次发布
-          </span>
-          <RowMenu label={`${period ?? "其他"}的发布`} reveal="group">
-            <MenuItem onClick={() => copyToClipboard(vintages.join("\n"))}>
-              <CopyIcon aria-hidden="true" />
-              复制版本标识
-            </MenuItem>
-          </RowMenu>
-        </li>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-medium text-primary">{period ?? "其他发布"}</span>
+            {current ? <Badge>当前使用</Badge> : null}
+            <span className="ml-auto text-secondary text-caption tabular-nums">
+              {vintages.length} 次发布
+            </span>
+          </div>
+        </Magpie.Row>
       ))}
-    </ul>
+    </Magpie.RowList>
   );
 }

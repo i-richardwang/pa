@@ -78,7 +78,7 @@ function useBoardMutation<T, R extends { id: string }>(
         void queryClient.invalidateQueries({ queryKey: queryKeys.boards.tileRuns(board.id) });
       await Promise.all([
         refresh(board.id),
-        // A view saved with a tile may register a personal metric along with it.
+        // A board write can save a shared view and copy its owner's private dependencies.
         ...(invalidatesArtifacts
           ? [queryKeys.artifacts.all, queryKeys.personalMetrics].map((queryKey) =>
               queryClient.invalidateQueries({ queryKey }),

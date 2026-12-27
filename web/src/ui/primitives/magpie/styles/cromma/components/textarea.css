@@ -1,0 +1,33 @@
+/*
+ * Textarea (ui/cromma/textarea.tsx): the input's shell (input.css) for several lines, as
+ * CrommaCode's box for the rules of a prompt draws it: rounded 14px, what is typed in the ink, 10px
+ * in from its sides, 5.5px over and under its lines. It is as tall as its `rows`, and what runs past
+ * them scrolls inside it.
+ */
+
+.cromma-textarea {
+  display: block;
+  height: auto;
+  margin: 0;
+  padding: 5.5px 10px;
+  border-radius: calc(14px * var(--cromma-corner-k));
+  corner-shape: squircle;
+  font-family: inherit;
+  color: var(--color-ink);
+  resize: none;
+
+  /* The bar's ends keep clear of corners this round. */
+  &::-webkit-scrollbar-track {
+    margin-block: 9px;
+  }
+
+  /* One line is too short for the squircle, which would be cut to half its height. */
+  &[rows='1'] {
+    border-radius: 14px;
+    corner-shape: round;
+  }
+
+  &::placeholder {
+    color: var(--color-ink-2);
+  }
+}

@@ -45,10 +45,12 @@ type Recorded = Pick<
 >;
 
 /** The view of a stored run as it composes in `ctx`. */
-export const composedRun = (
+export function composedRun(
   ctx: RequestContext,
   { view_spec, clock }: Pick<KernelRunRecord, "view_spec" | "clock">,
-): ComposedView => prepareView(ctx, view_spec, clock);
+): ComposedView {
+  return prepareView(ctx, view_spec, clock);
+}
 
 type Projection = Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded };
 

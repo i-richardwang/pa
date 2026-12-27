@@ -303,8 +303,7 @@ export const argumentsOf = (
   args: MetricUse["bound_args"],
   params?: TermContext["params"],
 ): string[] =>
-  Object.entries(args).flatMap(([key, { title, type, value, param: name = key }]) => {
-    if (type === "dimensions") return [];
+  Object.entries(args).flatMap(([key, { title, value, param: name = key }]) => {
     const given = value === undefined ? params : { [name]: value };
     const text = termText({ t: "param", name, title, fp: "" }, { labels: {}, params: given });
     return `${title} = ${text}`;
@@ -376,7 +375,7 @@ function UseBranch({
   return (
     <div className="group/call space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        {onOpenMetric ? (
+        {onOpenMetric && !use.local ? (
           <span className="inline-flex min-w-0 items-center gap-1">
             <button
               type="button"
@@ -479,7 +478,7 @@ function Formula({ formula, onOpenMetric, ...scope }: Scope & { formula: Term })
       return (
         // biome-ignore lint/suspicious/noArrayIndexKey: 记号按书写次序排列，同一项可以出现多次
         <span key={i}>
-          {use && onOpenMetric ? (
+          {use && onOpenMetric && !use.local ? (
             <button
               type="button"
               title={versionOf(use)}

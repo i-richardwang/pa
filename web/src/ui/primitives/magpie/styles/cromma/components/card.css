@@ -1,0 +1,116 @@
+/*
+ * Card and its parts (ui/cromma/card.tsx): the grid, the card on torn paper (torn.css), its name and
+ * quiet line, the way to its page, what it holds, what it says in place of what it cannot show,
+ * and its skeleton.
+ */
+
+/* Columns at least 240px wide (all of a narrower frame), 16px apart. */
+.cromma-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * The card, 16px in from its sides. A card that opens its page answers the pointer with its
+ * edge, a step stronger, and one that opens nothing not at all.
+ */
+.cromma-card {
+  --frame-inset: 16px;
+
+  position: relative;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink);
+
+  &:has(.cromma-card-link):hover {
+    --cromma-torn-edge: var(--cromma-torn-edge-lit);
+  }
+}
+
+/* The name, at the body's size, over its quiet line. */
+.cromma-card-heading {
+  padding: 11px 16px;
+}
+
+.cromma-card-title {
+  margin: 0;
+  font-size: var(--text-heading);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-heading--line-height);
+}
+
+.cromma-card-description {
+  margin: 0;
+  color: var(--color-ink-2);
+}
+
+/*
+ * The way to its page: its words as they are, its hit area the whole card, ringed round the
+ * card while it has the keyboard.
+ */
+.cromma-card-link {
+  color: inherit;
+  text-decoration: none;
+  outline: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--cromma-torn-corner);
+    corner-shape: round;
+  }
+
+  @apply cromma-focus-ring-after;
+}
+
+/* What it holds, on the piece that takes the card's rest where it stands beside a taller one. */
+.cromma-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 11px 16px 13px;
+}
+
+/*
+ * What is wrong, in the secondary ink, and the way to put it right at the line's end, over the
+ * card's link.
+ */
+.cromma-card-unavailable {
+  flex-flow: row wrap;
+  align-content: flex-start;
+  align-items: center;
+  justify-content: space-between;
+
+  > :not(.cromma-card-reason) {
+    position: relative;
+  }
+}
+
+.cromma-card-reason {
+  margin: 0;
+  color: var(--color-ink-2);
+}
+
+/*
+ * A skeleton's name and quiet line, each a bar on the line it stands for, as long as they
+ * usually run.
+ */
+.cromma-card-skeleton-line {
+  display: flex;
+  align-items: center;
+  height: 1lh;
+}
+
+.cromma-card-skeleton-title {
+  width: 9em;
+}
+
+.cromma-card-skeleton-description {
+  width: 12em;
+}

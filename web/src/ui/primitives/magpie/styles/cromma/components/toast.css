@@ -1,0 +1,190 @@
+/*
+ * Toast (ui/cromma/toast.tsx): the viewport the toasts stand in, each toast, then what it holds, as
+ * CrommaCode's are drawn. Base UI writes on each toast its place (`--toast-index`, the newest is
+ * 0), the height of those under it (`--toast-offset-y`), and how far it has been dragged
+ * (`--toast-swipe-movement-x` and `-y`).
+ */
+
+/*
+ * 360px wide, 20px in from the window's bottom right corner; above every popup, so a toast raised
+ * from a dialog is not under it.
+ */
+.cromma-toast-viewport {
+  position: fixed;
+  z-index: calc(var(--z-index-popup) + 10);
+  right: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  width: min(360px, 100vw - 40px);
+  /* F6 moves the keyboard's focus here, and Tab on to the toasts, which show it. */
+  outline: none;
+}
+
+/*
+ * A card whose ground deepens to the muted grey in its middle, inside a 2px edge of it, over a
+ * shadow closer than a menu's. It stands 8px above the one under it, and moves up as a newer one
+ * comes, the newer over the older, so no shadow falls on a toast. It fades in and out where it
+ * stands.
+ */
+.cromma-toast {
+  --cromma-toast-gap: 8px;
+
+  cursor: default;
+  user-select: none;
+  position: absolute;
+  z-index: calc(-1 * var(--toast-index));
+  bottom: 0;
+  transform: translate(
+    var(--toast-swipe-movement-x, 0px),
+    calc(var(--toast-swipe-movement-y, 0px) - var(--toast-offset-y) - var(--toast-index) * var(--cromma-toast-gap))
+  );
+  box-sizing: border-box;
+  width: 100%;
+  border: 2px solid var(--color-muted);
+  border-radius: var(--radius-2xl);
+  color: var(--color-ink);
+  background: linear-gradient(to right, transparent, var(--color-muted), transparent) var(--color-page);
+  box-shadow: 0 10px 16px light-dark(#1a1a1a16, #00000066);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-base) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  /* Fills the gap over it, so the pointer crossing from one toast to the next still holds them. */
+  &::before {
+    content: '';
+    position: absolute;
+    bottom: 100%;
+    inset-inline: 0;
+    height: calc(var(--cromma-toast-gap) + 4px);
+  }
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+
+  /* Past the limit, a toast is not seen until one of the newer goes. */
+  &:is([data-ending-style], [data-limited]) {
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  /* While dragged it follows the finger at once. */
+  &[data-swiping] {
+    transition: none;
+  }
+}
+
+.cromma-toast-content {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 16px;
+}
+
+/*
+ * The disc, 40px: a grey face lit from above, in a 2px rim shaded the same way, standing in a 2px
+ * ring of light in the light scheme and of dark in the dark one. Its mark is 24px.
+ */
+.cromma-toast-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  corner-shape: round;
+  background:
+    linear-gradient(light-dark(#efefef, #2a2a2a), light-dark(#bdbdbd, #585858)) padding-box,
+    linear-gradient(light-dark(#cac8c7, #51504e), light-dark(#9b9a99, #777675)) border-box;
+  box-shadow: 0 0 0 2px light-dark(#fffdfb, #1e1d1a);
+
+  .cromma-toast[data-type='danger'] & {
+    color: var(--color-ink-danger);
+  }
+
+  & svg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/*
+ * Its title over what it says, 2px apart, each whole over as many lines as it takes: the toast
+ * grows to hold them.
+ */
+.cromma-toast-words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cromma-toast-title {
+  margin: 0;
+  font-size: var(--text-heading);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-heading--line-height);
+  overflow-wrap: anywhere;
+}
+
+.cromma-toast-description {
+  margin: 0;
+  font-size: var(--text-heading);
+  line-height: var(--text-heading--line-height);
+  color: color-mix(in srgb, var(--color-ink) 68%, transparent);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The close key, 40px round: let into the card in a thin edge, with a ring 3px wide inside it, broken
+ * at its top, round a small cross; level with the card under the pointer.
+ */
+.cromma-toast-close {
+  cursor: pointer;
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid light-dark(#cccccc, #404040);
+  border-radius: 9999px;
+  corner-shape: round;
+  color: var(--color-ink);
+  background: light-dark(var(--color-pane), var(--color-canvas));
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0.5px;
+    border-radius: 9999px;
+    corner-shape: round;
+    background: conic-gradient(
+      transparent 4.5deg,
+      color-mix(in srgb, var(--color-ink) 50%, transparent) 4.5deg 355.5deg,
+      transparent 355.5deg
+    );
+    mask: radial-gradient(closest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+  }
+
+  &:hover {
+    background: var(--color-muted);
+  }
+
+  & svg {
+    width: 16px;
+    height: 16px;
+  }
+}

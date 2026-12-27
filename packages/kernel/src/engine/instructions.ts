@@ -37,9 +37,9 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 | \`scan\` | \`{ "source": "<source_id>", "time": "at(clock)" }\`：读取实体快照、事件或流程源得到逐个体明细（明细层）；读取组织级事实（org_aggregate）直接得到群体层 |
 | \`survey_summarize\` | \`{ "source": "<survey_source>", "time": "latest_on_or_before(clock)", "where"?: "<slice_dim> IN ('a', 'b')", "answer_derive"?: { "<points>": "CASE WHEN <answer> >= 9 THEN 100 WHEN <answer> <= 6 THEN -100 ELSE 0 END" }, "by": ["<slice_dim>"], "measures": { "<n>": { "op": "count" }, "<avg>": { "op": "avg", "column": "<points>" } } }\`：强匿名问卷唯一的读取方式，直接产出群体层结果 |
 | \`attach_survival\` | \`{ "from": "<step>", "source": "<survival_source>", "time": "all_history", "entity_col": "<entity_key>", "extra_on"?: ["<checkpoint_col> = <period_col>"], "right_prefix"?: "s_", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`：全局存续流唯一的读取方式，按实体键逐个体左关联；单期查当前状态用 \`"at(clock)"\`（不写 \`extra_on\`），按历史检查点月份对齐必须用 \`"all_history"\`（或 \`"during(...)"\`），且 \`extra_on\` 右侧写源表原始列名（不加 \`right_prefix\`） |
-| \`call\` | \`{ "unit_id": "<certified_id>", "version"?: "1", "args": { "<param>": 2025 } }\` |
+| \`call\` | \`{ "unit_id": "<certified_id>", "version"?: "1", "group_by"?: "group_by", "args"?: { "<param>": 2025 } }\` |
 | \`filter\` | \`{ "from": "<step>", "where": "<bool_col> = 'x' AND <num_col> >= 3" }\` |
-| \`select\` | \`{ "from": "<step>", "cols": ["param(group_by)", "<col>", "<col> as <alias>"] }\` |
+| \`select\` | \`{ "from": "<step>", "cols": ["group_by", "<col>", "<col> as <alias>"] }\` |
 | \`derive\` | \`{ "from": "<step>", "cols": { "<new_col>": "<a> / <b>", "<new_col_2>": { "expr": "...", "title": "..." } } }\` |
 | \`dedupe\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> desc"], "keep": "first" }\` |
 | \`full_join\` | 仅用于两侧已汇总的群体结果，保留单边分组并匹配空键；参数同 left_join，禁止 horizon_guard |
@@ -51,53 +51,59 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 
 - 每个步骤都有唯一 \`id\`（小写 snake_case），可选 \`label\`（中文步骤名）。
 - \`derive.cols\` 可写 SQL 表达式字符串或含 \`expr\` 的对象，常量也写成表达式字符串（如 \`"2025"\`、\`"'group_a'"\`）。
-- \`join.on\`、\`aggregate\` 与 \`window\` 的列参数都须为上游已存在的普通列名（派生关联键或 \`date_diff\` 请先在 \`derive\` 中计算）。
+- 除内建分组轴外，\`join.on\`、\`aggregate\` 与 \`window\` 的列参数都须为上游已存在的普通列名（派生关联键或 \`date_diff\` 请先在 \`derive\` 中计算）。
 - \`select.cols\` 只列业务输出列，不要显式列出内核自动携带的 \`__clock_label\`。
 - \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`），前七个必须写 \`order\`，\`dedupe\` 也是。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
-- 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中；维度列表参数（dimensions）用于 \`aggregate\` / \`survey_summarize\` 的 \`by\`、\`join\` 的 \`on\` 与 \`select\` 的 \`cols\`（写作 \`"by": ["param(group_by)"]\`），传 \`[]\` 表示不追加分组，指标固有维度仍保留。
+- 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中。
+- group_by 是内建轴，不能用作业务列名。聚合与问卷用 "by": ["group_by"]，关联用 "on": ["group_by"]，投影用 "cols": ["group_by", "<metric>"]。call.group_by 写 "group_by" 转发查询分组，写列名数组指定分组，省略或 [] 只保留固有粒度。固定指标不能转发分组。params 和 call.args 只写业务参数，空时省略。
 - 聚合后的算术放到后续 \`derive\`。在数值度量、派生列和窗口函数中用 \`value_unit\` 声明单位，标题省略单位。\`"percent"\` 表示百分比（原值 0.01 显示为 1%），无单位的数值写 \`"number"\`，未声明的比值按原值展示，发布前须明确单位。人均值等其他比值写实际单位（如 \`{"symbol":"件/人"}\`）。\`{"symbol":"件","scale":"万"}\` 以件计算、以万件展示，公式保留原值。数值列加减、比较或合并分支时须有相同的基本单位。带单位的数值参与乘除时，须声明结果单位。
 - 调用认证单元时 \`version\` 写纯版本号字符串（如 \`"1"\`，不要加 \`"v"\` 前缀），或省略以使用最新版本。`;
 
-const METRIC_GUIDE = `### 基于认证口径派生
+const METRIC_GUIDE = `### 在 query.metrics 中组合、内联与派生
+业务参数写在指标引用的 params，分组统一写在查询的 group_by。新查询省略分组时按计算所需的最小粒度返回，通常为整体；续查沿用已有条件。按 controls.dimensions 中的 groupable 选择分组。结果含 degenerate_terms 时说明同值相除或相减的原因，查看各组占比时应选择分组。
 切片、分组、排序和趋势直接用 \`query\`，同比或环比用 \`compare_to\`（\`yoy\` / \`mom\`）。
-需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。若展开会改变转发分组的含义，返回的配方会保留该引用，可单独查阅被引用指标。临时探索用 \`query({ recipe })\` 直接计算，需要命名并留存时用 \`define_metric\`，两者都提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
-可变分组声明 \`params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }]\`，聚合用 \`"by": ["param(group_by)"]\`。按实际源替换列名。每个聚合度量（含 safe_ratio 的分子和分母）都写 \`title\` 说明统计的是什么，中英文均可；改了度量条件，就同步更新过时的 \`title\`。参数优先提供 default，recipe 的本次取值也写在 default。\`define_metric\` 中没有 default 的参数按符号检查，不必提供样例值，运行时再传实际值。`;
+\`query.metrics\` 数组中的每一项都是同等地位的指标引用，可自由混排：
+- **具名指标**：\`"<unit_id>"\` 或 \`{ "unit_id": "<unit_id>", "version"?, "local"?, "as"?, "params"? }\`。
+- **单源简写（\`aggregate\`）**：\`{ "aggregate": { "title", "source", "time", "where"?, "measures", "based_on"?, "primary_measure"? }, "as"? }\`，机械展开为支持动态分组的 \`scan → [filter] → aggregate\`，支持 \`safe_ratio\`，且必须显式声明 \`time\` 与度量 \`op\`；仅用于普通明细/事件/流程源（强匿名问卷用 \`survey_summarize\`、全局存续流用 \`attach_survival\`、组织汇总表直接 \`scan\`，均须使用 \`inline\`）。
+- **完整内联（\`inline\`）**：\`{ "inline": { "title", "steps", "output"?, "params"?, "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，用于多源关联、窗口、队列留存、问卷或存续流等完整 DAG。参数定义与调用实参分离：参数定义写在 \`inline.params\`（业务参数可提供 \`default\`），本次查询实参写在同层 \`params\`；\`define_metric\` 中没有 \`default\` 的参数按符号检查，不必提供样例值，运行时再传实际值。
 
-const GROUP_PARAMS =
-  '"params": [{ "name": "group_by", "type": "dimensions", "title": "分组维度", "default": [] }]';
+\`call\` 仅用于公式本身依赖另一指标数值的计算；若只是将官方指标与自定义指标并排展示或画组合图，直接并列放入 \`metrics: [...]\` 即可，无需用 \`call\` 包壳。
+需要改变认证指标的计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。若展开会改变转发分组的含义，返回的配方会保留该引用，可单独查阅被引用指标。临时探索直接在 \`query.metrics\` 中传 \`aggregate\` 或 \`inline\`，需要命名并留存时用 \`define_metric\`，两者都附带 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
+按实际源替换列名。每个聚合度量（含 safe_ratio 的分子和分母）都写 \`title\` 说明统计的是什么，中英文均可；改了度量条件，就同步更新过时的 \`title\`。`;
+
 const PATTERNS = `### 结构模式 A：队列 → 结局
 \`\`\`json
-{ "title": "队列留存人数", ${GROUP_PARAMS}, "steps": [
+{ "title": "队列留存人数", "steps": [
   { "id": "events", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))" },
   { "id": "cohort", "op": "dedupe", "from": "events", "by": ["<entity_key>"], "order": ["<event_date> desc"], "keep": "first" },
   { "id": "now", "op": "scan", "source": "<state_source>", "time": "at(clock)" },
   { "id": "linked", "op": "left_join", "left": "cohort", "right": "now", "on": ["<entity_key>"], "right_prefix": "now_", "org_attribution": "left" },
   { "id": "classified", "op": "derive", "from": "linked", "cols": { "<outcome>": "CASE WHEN now_<entity_key> IS NOT NULL AND now_<org_col> = <org_col> THEN 'retained' ELSE 'left_org' END" } },
-  { "id": "result", "op": "aggregate", "from": "classified", "by": ["param(group_by)"], "measures": { "<n>": { "title": "留存人数", "where": "<outcome> = 'retained'", "op": "count_distinct", "column": "<entity_key>" } } }
+  { "id": "result", "op": "aggregate", "from": "classified", "by": ["group_by"], "measures": { "<n>": { "title": "留存人数", "where": "<outcome> = 'retained'", "op": "count_distinct", "column": "<entity_key>" } } }
 ]}
 \`\`\`
 
 ### 结构模式 B：分子分母分别聚合再求比
 \`\`\`json
-{ "title": "事件发生率", ${GROUP_PARAMS}, "steps": [
+{ "title": "事件发生率", "steps": [
   { "id": "base", "op": "scan", "source": "<state_source>", "time": "at(clock)" },
-  { "id": "denominator", "op": "aggregate", "from": "base", "by": ["param(group_by)"], "measures": { "<den>": { "title": "基准人数", "op": "count_distinct", "column": "<entity_key>" } } },
+  { "id": "denominator", "op": "aggregate", "from": "base", "by": ["group_by"], "measures": { "<den>": { "title": "基准人数", "op": "count_distinct", "column": "<entity_key>" } } },
   { "id": "flows", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock), clock)" },
-  { "id": "numerator", "op": "aggregate", "from": "flows", "by": ["param(group_by)"], "measures": { "<num>": { "title": "事件人数", "op": "count_distinct", "column": "<entity_key>" } } },
-  { "id": "aligned", "op": "left_join", "left": "denominator", "right": "numerator", "on": ["param(group_by)"] },
+  { "id": "numerator", "op": "aggregate", "from": "flows", "by": ["group_by"], "measures": { "<num>": { "title": "事件人数", "op": "count_distinct", "column": "<entity_key>" } } },
+  { "id": "aligned", "op": "left_join", "left": "denominator", "right": "numerator", "on": ["group_by"] },
   { "id": "rate", "op": "derive", "from": "aligned", "cols": { "<rate>": { "title": "事件发生率", "expr": "<num> / <den>", "quantity": "rate", "value_unit": "percent" } } }
 ]}
 \`\`\`
 
 ### 结构模式 C：跨转岗队列留存（全局存续流 + 右删失）
 \`\`\`json
-{ "title": "跨转岗留存人数", ${GROUP_PARAMS}, "steps": [
+{ "title": "跨转岗留存人数", "steps": [
   { "id": "events", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))" },
   { "id": "cohort", "op": "dedupe", "from": "events", "by": ["<entity_key>"], "order": ["<event_date> desc"], "keep": "first" },
   { "id": "with_cp", "op": "derive", "from": "cohort", "cols": { "<checkpoint_col>": "date_trunc('month', <event_date>) + 12 month" } },
   { "id": "survived", "op": "attach_survival", "from": "with_cp", "source": "<survival_source>", "time": "all_history", "entity_col": "<entity_key>", "extra_on": ["<checkpoint_col> = <period_col>"], "right_prefix": "s_", "horizon_guard": { "anchor_col": "<event_date>", "window": "12 month", "policy": "exclude_immature" } },
-  { "id": "result", "op": "aggregate", "from": "survived", "by": ["param(group_by)"], "measures": { "<mature>": { "title": "到期人数", "op": "count_distinct", "column": "<entity_key>" }, "<retained>": { "title": "留存人数", "op": "count_distinct", "column": "<entity_key>", "where": "s_<period_col> IS NOT NULL" } } }
+  { "id": "result", "op": "aggregate", "from": "survived", "by": ["group_by"], "measures": { "<mature>": { "title": "到期人数", "op": "count_distinct", "column": "<entity_key>" }, "<retained>": { "title": "留存人数", "op": "count_distinct", "column": "<entity_key>", "where": "s_<period_col> IS NOT NULL" } } }
 ]}
 \`\`\`
 若同时需关联历史快照核验事件后归属组织，该历史快照同样建议使用 \`"all_history"\` 并按检查点月份对齐，避免手算起止月份遗漏边界期。`;

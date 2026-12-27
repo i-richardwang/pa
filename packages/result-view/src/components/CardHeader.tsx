@@ -16,6 +16,7 @@ import {
   LockKeyhole,
   Maximize2,
   Minimize2,
+  Save,
   ShieldCheck,
   Split,
   X,
@@ -28,7 +29,6 @@ import { CardPopup } from "./CardPopup.tsx";
 import { iconTrigger } from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { observeElementSize } from "../theme/element_size.ts";
-import { LoadingMark } from "./LoadingMark.tsx";
 import {
   MeasureDefinition,
   MeasureInfo,
@@ -53,7 +53,7 @@ export function CardTitle({
   return (
     <div className="flex min-w-0 items-start gap-2">
       <h2
-        className="line-clamp-4 min-w-0 break-words font-medium text-lg text-primary leading-7"
+        className="line-clamp-4 min-w-0 break-words text-balance font-medium text-lg text-primary leading-7"
         title={title}
       >
         {title}
@@ -89,7 +89,10 @@ export function Description({
   }, [open]);
   return (
     <div className="relative max-w-[88ch] shrink-0 text-secondary text-xs leading-5">
-      <p ref={text} className={open ? "inline" : compact ? "line-clamp-1" : "line-clamp-2"}>
+      <p
+        ref={text}
+        className={open ? "inline" : compact ? "line-clamp-1" : "line-clamp-2 text-balance"}
+      >
         {children}
       </p>
       {cut && (
@@ -151,6 +154,7 @@ export function CardHeader({
     ).map((entry) => ({ ...entry, disclosure: attribution })),
     ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
     ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
+    ...action("saveMetric", "存为个人指标", <Save />, host.saveMetric),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
     ...action("copy", "复制表格", <Copy />, onCopyTable).map((entry) => ({
       ...entry,
@@ -174,17 +178,18 @@ export function CardHeader({
     },
   ];
   const measure = titledMeasure(payload);
-  const running = host.busy && (
-    <span
-      role="status"
-      className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap text-2xs text-secondary @lg:mr-1 @lg:ml-3"
-    >
-      <LoadingMark size="small" decorative className="w-auto" />
-      正在重算…
-    </span>
-  );
   return (
-    <header className="@container">
+    <header className="@container relative">
+      {host.busy && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 -top-4 flex h-4 items-center justify-center gap-2 text-2xs text-secondary"
+        >
+          <span className="pa-calculating" />
+          正在重算…
+          <span className="pa-calculating" />
+        </div>
+      )}
       <div className="flex flex-wrap items-start gap-x-3">
         <div className="min-w-0 flex-1">
           <CardTitle title={payload.title} badge={payload.trust_badge}>
@@ -203,11 +208,9 @@ export function CardHeader({
                 disclosure={disclosure}
               />
             ))}
-            {running}
           </div>
         )}
         <div className="flex shrink-0 items-center gap-0.5 @lg:-ml-2.5">
-          {named.length === 0 && running}
           <CardMenu
             label="更多操作"
             title="更多操作"

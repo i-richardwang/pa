@@ -1,5 +1,5 @@
 import { type ReactElement, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ScrollArea } from "#/ui/primitives/scroll-area";
+import { ScrollArea } from "#/ui/index";
 import { type LineageEdge, type LineageNode, layoutLineage, lineageOf } from "./lineage_model";
 
 /** Side padding of the graph, which keeps it in line with the text around its wider scroller. */
@@ -28,11 +28,12 @@ export function LineageGraph({
   const lit = useMemo(() => (active ? lineageOf(active, edges) : undefined), [active, edges]);
   const litPaths = layout.paths.filter((path) => lit?.has(path.from) && lit.has(path.to));
   const home = layout.position.get(root);
+  const rightEdge = home && home.x + home.width + 2 * INSET;
 
   useLayoutEffect(() => {
     const box = scroller.current?.querySelector("[data-slot=scroll-area-viewport]");
-    if (box && home) box.scrollLeft = home.x + home.width + 2 * INSET - box.clientWidth;
-  }, [home]);
+    if (box && rightEdge !== undefined) box.scrollLeft = rightEdge - box.clientWidth;
+  }, [rightEdge]);
 
   return (
     <ScrollArea
@@ -77,7 +78,7 @@ export function LineageGraph({
                 <button
                   aria-current={node.key === root ? "true" : undefined}
                   className={
-                    "pa-focus block h-full w-full cursor-pointer truncate rounded-md border border-trans-10 bg-surface-primary px-2 text-left text-2xs text-primary transition-[opacity,border-color] hover:border-interactive-base aria-[current=true]:border-surface-inverse aria-[current=true]:bg-surface-inverse aria-[current=true]:font-book aria-[current=true]:text-inverse " +
+                    "pa-focus block h-full w-full cursor-pointer truncate rounded-lg border border-hairline-strong bg-raised px-2 text-left text-2xs text-primary transition-[opacity,border-color] hover:border-interactive-base aria-[current=true]:border-surface-inverse aria-[current=true]:bg-surface-inverse aria-[current=true]:font-book aria-[current=true]:text-inverse motion-reduce:transition-none " +
                     (lit && !lit.has(node.key) ? "opacity-40" : "")
                   }
                   onBlur={() => setTraced(undefined)}

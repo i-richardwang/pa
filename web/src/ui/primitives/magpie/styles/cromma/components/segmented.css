@@ -1,0 +1,12 @@
+/*
+ * Segmented (ui/cromma/segmented.tsx), drawn on the track whose row is shared (parts/track.css).
+ * This sheet holds only what is its own: a track as wide as what holds it.
+ */
+
+/* As wide as what holds it (`block`), its row filling it in equal parts (the track's `-equal`). */
+.cromma-segmented-block {
+  display: flex;
+  align-self: stretch;
+  justify-self: stretch;
+  width: 100%;
+}

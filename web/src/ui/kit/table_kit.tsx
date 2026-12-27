@@ -18,7 +18,7 @@ export function ListSegmentGroup({
     // biome-ignore lint/a11y/useSemanticElements: 本组是分段按钮而非表单控件，用 fieldset 会让读屏器误报为表单
     <div
       aria-label={label}
-      className={cn("flex flex-wrap items-center gap-1", className)}
+      className={cn("flex flex-wrap items-center gap-1 @max-sm/page:gap-0.5", className)}
       data-slot="list-segment-group"
       role="group"
     >
@@ -37,11 +37,9 @@ export function ListSegment({
     <button
       aria-pressed={selected}
       className={cn(
-        "inline-flex h-9 min-w-[46px] items-center justify-center whitespace-nowrap rounded-full px-3 pb-0.5 md:h-8 md:min-w-[40px] md:cursor-pointer md:rounded-md md:px-[9px]",
+        "inline-flex min-h-8 min-w-11 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 text-caption transition-colors duration-150 pointer-coarse:min-h-10 @max-sm/page:px-2",
         FOCUS_RING,
-        selected
-          ? "bg-trans-5 text-primary"
-          : "bg-transparent text-secondary active:hover:bg-trans-5 md:hover:bg-trans-5",
+        selected ? "bg-selected text-ink font-medium" : "bg-transparent text-ink-2 hover:bg-hover",
         className,
       )}
       data-slot="list-segment"
@@ -77,7 +75,7 @@ export function RowMenu({
   return (
     <div
       className={cn(
-        "flex justify-end focus-within:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100",
+        "flex justify-end focus-within:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100 @max-xl/page:opacity-100",
         ROW_MENU_REVEAL[reveal],
         className,
       )}

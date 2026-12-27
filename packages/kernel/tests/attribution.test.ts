@@ -84,14 +84,14 @@ const catalogAt = (k_anonymity: number) =>
   });
 const catalog = catalogAt(0);
 
-const recipe = (id: string, steps: object[], output: string, params = true): AnalysisUnit =>
+const recipe = (id: string, steps: object[], output: string): AnalysisUnit =>
   compileHybridUnit({
     id,
     title: id,
     version: "1",
     status: "draft",
     space: "personal",
-    params: params ? [{ name: "group_by", type: "dimensions", title: "分组", default: [] }] : [],
+
     steps,
     output,
   });
@@ -101,7 +101,7 @@ const headcount = [
     id: "hc",
     op: "aggregate",
     from: "people",
-    by: ["param(group_by)"],
+    by: ["group_by"],
     measures: { headcount: { op: "count_distinct", column: "person", title: "人数" } },
   },
 ];
@@ -111,7 +111,7 @@ const exitSteps = [
     id: "ex",
     op: "aggregate",
     from: "gone",
-    by: ["param(group_by)"],
+    by: ["group_by"],
     measures: { leavers: { op: "count_distinct", column: "person", title: "离职" } },
   },
 ];
@@ -121,14 +121,14 @@ const turnover = (op: string) =>
     [
       ...headcount,
       ...exitSteps,
-      { id: "both", op, left: "hc", right: "ex", on: ["param(group_by)"], org_attribution: "left" },
+      { id: "both", op, left: "hc", right: "ex", on: ["group_by"], org_attribution: "left" },
       {
         id: "rated",
         op: "derive",
         from: "both",
         cols: { rate: { expr: "coalesce(leavers, 0) / headcount", title: "离职率" } },
       },
-      { id: "clean", op: "select", from: "rated", cols: ["param(group_by)", "rate as turnover"] },
+      { id: "clean", op: "select", from: "rated", cols: ["group_by", "rate as turnover"] },
     ],
     "clean",
   );
@@ -140,7 +140,7 @@ const engagement = recipe(
       id: "scored",
       op: "aggregate",
       from: "people",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: {
         engaged_rate: {
           op: "safe_ratio",
@@ -171,7 +171,7 @@ async function run(
       watermarks: { staff: "2026-11", exits: "2026-11" },
     },
     clock: { kind: "point", at },
-    params: group_by ? { group_by } : {},
+    group_by,
     require_aggregated: true,
   });
   assert.ok(executed.ok, JSON.stringify(executed));
@@ -251,7 +251,6 @@ test("a join of records never matches two that both lack the key", async () => {
       },
     ],
     "counted",
-    false,
   );
   const hits = new Map(plain((await run(matched, undefined)).rows).map((r) => [r.region, r.hits]));
   assert.equal(hits.get("south"), 2);
@@ -265,7 +264,7 @@ test("a ratio is found through projections, defaults, guards and factors, and on
       [
         ...headcount,
         { id: "calc", op: "derive", from: "hc", cols: { x: { expr, title: "x" } } },
-        { id: "out", op: "select", from: "calc", cols: ["param(group_by)", "x as y"] },
+        { id: "out", op: "select", from: "calc", cols: ["group_by", "x as y"] },
       ],
       "out",
     );
@@ -298,7 +297,7 @@ test("a scaled ratio still conserves, since its factor moves into the numerator"
         op: "left_join",
         left: "hc",
         right: "ex",
-        on: ["param(group_by)"],
+        on: ["group_by"],
         org_attribution: "left",
       },
       {
@@ -811,9 +810,8 @@ test("explainable requires a single total: intrinsic axes must be pinned to one 
             measure_key: "n",
             site: { step: "n" },
             reading: { measures: [], uses: {} },
-            bound_args: {
-              group_by: { title: "分组", type: "dimensions", value: [] },
-            },
+            grouping: { value: [] },
+            bound_args: {},
           },
         },
       },
@@ -888,9 +886,8 @@ test("explainable requires a single total: intrinsic axes must be pinned to one 
           unit_id: "m_total",
           measure_key: "total",
           site: { step: "total" },
-          bound_args: {
-            group_by: { title: "分组", type: "dimensions", value: ["status"] },
-          },
+          grouping: { value: ["status"] },
+          bound_args: {},
         },
       },
     },
@@ -916,14 +913,8 @@ test("explainable requires a single total: intrinsic axes must be pinned to one 
       uses: {
         n: {
           ...base.reading.uses.n!,
-          bound_args: {
-            group_by: {
-              title: "分组",
-              type: "dimensions",
-              value: ["status", "org_name"],
-              required: ["status"],
-            },
-          },
+          grouping: { value: ["status", "org_name"], required: ["status"] },
+          bound_args: {},
         },
         total: {
           ...base.reading.uses.n!,
@@ -931,9 +922,8 @@ test("explainable requires a single total: intrinsic axes must be pinned to one 
           unit_id: "m_total",
           measure_key: "total",
           site: { step: "total" },
-          bound_args: {
-            group_by: { title: "分组", type: "dimensions", value: ["status", "org_name"] },
-          },
+          grouping: { value: ["status", "org_name"] },
+          bound_args: {},
         },
       },
     },

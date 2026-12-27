@@ -9,8 +9,6 @@ export type PageProps = {
   id: string;
   /** The version of a metric to show; the current one when absent. */
   version?: string;
-  /** The page the reader came from, which may have chosen a version or defaults for this one. */
-  from?: AssetPage;
   open: (page: AssetPage) => void;
   navigation: UnitsNavigation;
   /** Hands the page to the agent; absent without one. */
@@ -29,10 +27,14 @@ export function PageBody({
 }): ReactElement {
   return (
     <>
-      <SheetPanel className="flex flex-col">{children}</SheetPanel>
+      <SheetPanel className="flex min-w-0 flex-col wrap-anywhere">{children}</SheetPanel>
       {menu || actions ? (
-        <footer className="flex shrink-0 items-center justify-end gap-1.5 border-trans-10 border-t-0.5 px-6 py-3">
-          {menu ? <RowMenu reveal="always">{menu}</RowMenu> : null}
+        <footer className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 px-4 py-4 sm:px-6">
+          {menu ? (
+            <RowMenu className="mr-auto" reveal="always">
+              {menu}
+            </RowMenu>
+          ) : null}
           {actions}
         </footer>
       ) : null}

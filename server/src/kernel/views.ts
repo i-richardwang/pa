@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   composeView,
   diagnostic,
-  isSyntheticMetricId,
+  isLocalMetricRef,
+  isLocalUnitId,
   KernelError,
   logicDigest,
   resolveArtifactClock,
@@ -19,6 +20,7 @@ import {
 import {
   type ArtifactDrift,
   type ArtifactDriftReport,
+  canFollowLogic,
   type MetricPin,
   pinnedLogic,
 } from "../protocol/artifacts.ts";
@@ -26,6 +28,7 @@ import type { OfficialViewSummary } from "../protocol/workspace.ts";
 import type { MetricReader } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
+import type { RequestContext } from "./request_context.ts";
 import { FIRST_VERSION } from "./unit_repository.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
 
@@ -43,6 +46,7 @@ function findQuarantined(
 
 interface ViewContext extends MetricReader {
   quarantined?: readonly QuarantinedUnit[];
+  localUnits?: ReadonlyMap<string, AnalysisUnit>;
 }
 
 export function viewSummary({
@@ -63,6 +67,7 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): ComposedView | un
   const viewer = ctx.analysisFor(view);
   try {
     for (const ref of view.metrics) {
+      if (isLocalMetricRef(ref) && !ctx.localUnits?.has(ref.unit_id)) return undefined;
       const unit = registry.resolve(ref.unit_id, ref.version);
       if (!unit || !unitVisibleToViewer(unit, registry, catalog, policy, manifest, viewer))
         return undefined;
@@ -92,6 +97,7 @@ function resolveMetric(
   id: string,
   version?: string,
   quarantined?: readonly QuarantinedUnit[],
+  local?: boolean,
 ) {
   const metric = registry.resolve(id, version);
   if (!metric && quarantined) {
@@ -104,12 +110,42 @@ function resolveMetric(
         "REFERENCE_UNKNOWN",
         "",
         `找不到指标 ${id}`,
-        isSyntheticMetricId(id)
-          ? "临时配方没有登记，请用 from 引用它的 run_id，或重新提交 recipe"
+        local || isLocalUnitId(id)
+          ? "临时局部指标未登记到指标目录，请用 from 引用其所属的 run_id 或 view_id，或在 metrics 中重新提交 inline / aggregate"
           : "请核对指标标识和版本",
       ),
     ]);
   return metric;
+}
+
+/** Resolve top-level upgrades outside the registry that also holds private dependencies. */
+export function artifactSpec(
+  { ownRegistry }: RequestContext,
+  {
+    view_spec,
+    visibility,
+    logic_pin,
+  }: Pick<KernelArtifactRecord, "view_spec" | "visibility" | "logic_pin">,
+  latest: boolean,
+): ViewSpec {
+  return {
+    ...view_spec,
+    metrics: view_spec.metrics.map((ref, i) => {
+      const pin = logic_pin.metrics[i];
+      if (!pin || pin.unit_id !== ref.unit_id)
+        throw new KernelError([
+          diagnostic("REFERENCE_UNKNOWN", "", "视图的指标与版本锁定记录不一致", "请重新保存视图"),
+        ]);
+      // Only a private view can compare the owner's personal revisions on explicit request.
+      const mayUpgrade =
+        canFollowLogic(pin.status) || (visibility === "private" && logic_pin.mode === "pinned");
+      const candidate =
+        latest && mayUpgrade && !isLocalMetricRef(ref)
+          ? ownRegistry.resolve(ref.unit_id)
+          : undefined;
+      return { ...ref, version: candidate?.version ?? pin.version };
+    }),
+  };
 }
 
 // Bind versions before execution, including filtered views whose graph contains no remaining calls.
@@ -117,10 +153,7 @@ export function prepareView(
   ctx: ViewContext,
   view: ViewSpec,
   clock: ClockSpec,
-  {
-    latest,
-    inherit,
-  }: { latest?: boolean; inherit?: Parameters<typeof composeView>[0]["inherit"] } = {},
+  { inherit }: { inherit?: Parameters<typeof composeView>[0]["inherit"] } = {},
 ): ComposedView {
   const {
     registry,
@@ -128,11 +161,25 @@ export function prepareView(
     pkg: { catalog, manifest },
   } = ctx;
   const viewer = ctx.analysisFor(view);
-  const metrics = view.metrics.map((ref) => ({
-    ...ref,
-    version: resolveMetric(registry, ref.unit_id, latest ? undefined : ref.version, ctx.quarantined)
-      .version,
-  }));
+  const metrics = view.metrics.map((ref) => {
+    const isLocal = isLocalMetricRef(ref) || Boolean(ctx.localUnits?.has(ref.unit_id));
+    if (isLocal && !ctx.localUnits?.has(ref.unit_id)) {
+      throw new KernelError([
+        diagnostic(
+          "REFERENCE_UNKNOWN",
+          "",
+          `找不到局部指标 ${ref.unit_id}`,
+          "临时局部指标仅在所属运行或视图上下文中有效，请用 from 引用其所属的 run_id 或 view_id，或在 metrics 中重新提交 inline / aggregate",
+        ),
+      ]);
+    }
+    const unit = resolveMetric(registry, ref.unit_id, ref.version, ctx.quarantined, isLocal);
+    return {
+      ...ref,
+      version: unit.version,
+      ...(isLocal && { local: true as const }),
+    };
+  });
   return composeView({
     view: { ...view, clock, metrics },
     inherit,
@@ -151,12 +198,19 @@ export function executionDigest(
   view: ViewSpec,
 ) {
   const dependencies = view.metrics.map((ref) => {
-    const metric = resolveMetric(registry, ref.unit_id, ref.version);
+    const metric = resolveMetric(
+      registry,
+      ref.unit_id,
+      ref.version,
+      undefined,
+      isLocalMetricRef(ref),
+    );
     // Private dependencies get new IDs on copy-on-write. Their version and logic stay fixed, and
-    // an unnamed recipe already counts as the first version that saving it registers.
+    // a run-local metric normalizes to FIRST_VERSION so extracting it to a v1 personal metric
+    // keeps the execution digest unchanged.
     return [
       metric.status === "certified" ? metric.id : null,
-      isSyntheticMetricId(metric.id) ? FIRST_VERSION : metric.version,
+      isLocalMetricRef(ref) ? FIRST_VERSION : metric.version,
       logicDigest(metric, registry, catalog),
     ];
   });
@@ -174,7 +228,7 @@ export function metricPins(registry: UnitRegistry, view: ViewSpec): MetricPin[] 
 }
 
 export function viewDrift(
-  ctx: ViewContext,
+  ctx: RequestContext,
   artifact: KernelArtifactRecord,
   clockPin: ClockBinding,
 ): ArtifactDriftReport {
@@ -182,9 +236,9 @@ export function viewDrift(
     registry,
     pkg: { manifest, catalog },
   } = ctx;
-  const view = artifact.view_spec;
+  const view = artifactSpec(ctx, artifact, false);
   const clock = clockPin.mode === "fixed" ? clockPin.spec : { kind: "latest" as const };
-  const latest = prepareView(ctx, view, clock, { latest: true });
+  const latest = prepareView(ctx, artifactSpec(ctx, artifact, true), clock);
   const following = artifact.logic_pin.mode === "follow";
   const sameVersions = view.metrics.every(
     (m, i) => m.version === latest.view_spec.metrics[i]?.version,

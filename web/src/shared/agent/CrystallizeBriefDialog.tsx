@@ -1,5 +1,5 @@
 import type { AgentTurnView, BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
-import { type CardPayload, isAttribution, isSyntheticMetricId } from "@pa/kernel/protocol";
+import { type CardPayload, isAttribution } from "@pa/kernel/protocol";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -61,11 +61,7 @@ const keptAsView = (payload: CardPayload) =>
 function CardNote({ runId }: { runId: string }): ReactElement | null {
   const { data, error } = useQuery(shownCardQueryOptions(runId));
   if (error || !data) return null;
-  const view = keptAsView(data.payload);
-  if (!view) return <PieceNote>保留为文字摘要</PieceNote>;
-  return view.view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id)) ? (
-    <PieceNote>同时存为我的指标</PieceNote>
-  ) : null;
+  return keptAsView(data.payload) ? null : <PieceNote>保留为文字摘要</PieceNote>;
 }
 
 const PieceNote = ({ children }: { children: string }): ReactElement => (

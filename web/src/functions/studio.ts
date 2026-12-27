@@ -32,6 +32,7 @@ import {
   type CertifyResult,
   artifactRunInput,
   cardDimensionValuesInput,
+  defineInput,
   explainInput,
   metricRecipeInput,
   inspectRecordsInput,
@@ -154,6 +155,19 @@ export const certifyMetricFn = createServerFn({ method: "POST" })
     const { runtime, principal, envelope } = await access("admin");
     const { metrics } = runtime.kernel;
     return wire(await metrics.certifyMetric(principal, data, envelope, expect_digest));
+  });
+export const defineMetricFn = createServerFn({ method: "POST" })
+  .validator(validate(defineInput))
+  .handler(async ({ data }) => {
+    const { runtime, principal, envelope } = await access();
+    const result = settled(await runtime.kernel.metrics.defineMetric(principal, data, envelope));
+    return wire({
+      metric_id: result.metric_id,
+      version: result.version,
+      status: result.status,
+      title: result.title,
+      domain: result.domain,
+    });
   });
 export const getOrgDirectoryFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))

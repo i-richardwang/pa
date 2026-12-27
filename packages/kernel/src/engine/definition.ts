@@ -67,7 +67,7 @@ type Graph = DefinedGraph | CheckedGraph;
 
 /** The argument values of the root metric or one of its calls, under the same bindings. */
 export function boundArguments(
-  { unit, params, required_dimensions }: Graph,
+  { unit, params }: Graph,
   callee?: CalledUnit,
 ): MetricUse["bound_args"] {
   const bound = (callee ?? unit).params.map(
@@ -75,17 +75,12 @@ export function boundArguments(
       const label = { title, type };
       if (!callee) {
         const value = own(params, name);
-        const required =
-          type === "dimensions" && Array.isArray(value)
-            ? value.filter((key) => required_dimensions.has(key))
-            : [];
         return [
           name,
           {
             ...label,
             value,
-            ...(required.length && { required }),
-            ...(preset != null && type !== "dimensions" && { has_default: true as const }),
+            ...(preset != null && { has_default: true as const }),
           },
         ];
       }
@@ -94,13 +89,20 @@ export function boundArguments(
       const param =
         arg.kind === "param" ? arg.name : arg.kind === "param_ref" ? arg.param : undefined;
       if (!param) return [name, { ...label, value: formatCallArg(arg) }];
-      const raw = own(params, param);
-      const value =
-        type === "dimensions" && Array.isArray(raw) ? additionalGroups(raw, callee.fixed) : raw;
+      const value = own(params, param);
       return [name, { ...label, ...(value !== undefined && { value }), param }];
     },
   );
   return Object.fromEntries(bound);
+}
+
+function metricGrouping(graph: Graph, callee?: CalledUnit): MetricUse["grouping"] {
+  const forwarded = callee?.group_by === "group_by";
+  const value = Array.isArray(callee?.group_by)
+    ? callee.group_by
+    : additionalGroups(graph.group_by, callee?.fixed);
+  const required = value.filter((key) => graph.required_dimensions.has(key));
+  return { value, ...(required.length && { required }), ...(forwarded && { forwarded: true }) };
 }
 
 /** `RowStep` before it is placed and fingerprinted. */
@@ -573,24 +575,21 @@ export class DefinitionReader {
     return { t: "figure", key, fp: figure.fp };
   }
 
-  /**
-   * What a node groups by. A definition leaves its `dimensions` parameter open: the default columns
-   * count only through what computes them, so another default is another way to call the unit.
-   */
   private grouping(
     { linked }: CheckedNode,
     node: AggregateNode | SurveySummarizeNode,
     column: (name: string) => Term,
   ): Grouping {
-    const open = this.shared.g.phase === "definition" && "group_by_param" in linked;
-    const { group_by: written, group_by_param } = open ? (linked as typeof node) : node;
+    const open =
+      this.shared.g.phase === "definition" && "with_group_by" in linked && !!linked.with_group_by;
+    const written = open ? linked.group_by : node.group_by;
     const by = node.group_by.map(column);
     const filled = node.group_by.filter((name) => !written.includes(name)).map(column);
     const computed = filled.filter((t) => t.t !== "column");
-    const param = open ? group_by_param : undefined;
+
     return {
-      fp: fingerprint([unorderedFps(written.map(column)), param, unorderedFps(computed)]),
-      written: canonical([param, written.toSorted()]),
+      fp: fingerprint([unorderedFps(written.map(column)), open, unorderedFps(computed)]),
+      written: canonical([open, written.toSorted()]),
       by,
     };
   }
@@ -627,6 +626,7 @@ export class DefinitionReader {
       status,
       measure_key: name,
       measure_title,
+      ...(callee.group_by !== undefined && { grouping: metricGrouping(this.shared.g, callee) }),
       bound_args: boundArguments(this.shared.g, callee),
       by: this.named(
         c,
@@ -827,9 +827,9 @@ export class DefinitionReader {
     const target = this.rows(node.right);
     const on = this.pairs(node, node.on);
     const written = "on" in c.linked ? c.linked.on : [];
-    const param = "on_param" in c.linked ? c.linked.on_param : undefined;
-    const open = param !== undefined && this.shared.g.phase === "definition";
-    const keys = open ? [param, pairsContent(this.pairs(node, written))] : pairsContent(on);
+    const open =
+      this.shared.g.phase === "definition" && "on_group_by" in c.linked && !!c.linked.on_group_by;
+    const keys = [open, pairsContent(open ? this.pairs(node, written) : on)];
     const keep = KEEPS[node.join_type];
     const { org_attribution } = node;
     const { org_context } = c.type;
@@ -1013,7 +1013,7 @@ export interface ViewMetricPart {
  * column's own key and read as that metric reads by itself.
  */
 export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definition {
-  const uses = parts.flatMap(({ id, checked, measures }) => {
+  const uses = parts.flatMap(({ id, ref, checked, measures }) => {
     const { unit, output } = checked;
     const reader = readerOf(checked);
     const bound_args = boundArguments(checked);
@@ -1023,11 +1023,13 @@ export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definitio
         key,
         unit_id: unit.id,
         version: unit.version,
+        ...(ref.local && { local: true as const }),
         title: unit.title,
         status: unit.status,
         measure_key: from,
         measure_title: reading.measures[0]!.title,
         bound_args,
+        ...(checked.supports_group_by && { grouping: metricGrouping(checked) }),
         by: dimensionsOf(output),
         site: { step: id },
         reading,

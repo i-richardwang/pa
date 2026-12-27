@@ -55,13 +55,17 @@ import {
 } from "./ir.ts";
 import {
   anchorSource,
+  clockAnchorSources,
   latestWatermark,
+  latestWatermarkFromSets,
   linkCalls,
   primaryMeasureOf,
   reachableNodes,
+  reachableSources,
   resolveParams,
 } from "./linker.ts";
-import { additionalGroups, groupingOf } from "./grouping.ts";
+import { GroupBySchema } from "../protocol/schema_primitives.ts";
+import { additionalGroups, groupingOf, unitAcceptsGrouping } from "./grouping.ts";
 import { uniqueKeys } from "./grain.ts";
 import { outputTitle, unnamedMeasures } from "./naming.ts";
 import { extractPolicy } from "./policy.ts";
@@ -75,7 +79,13 @@ import {
 } from "./source_read.ts";
 import { resolveClock, type ClockPoint } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
-import { KernelError, own, type KernelDiagnostic, type OutputColumn } from "../protocol/types.ts";
+import {
+  diagnostic,
+  KernelError,
+  own,
+  type KernelDiagnostic,
+  type OutputColumn,
+} from "../protocol/types.ts";
 import type { RelationBase, RelationType } from "./types.ts";
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
@@ -259,8 +269,48 @@ export function resolveUnitClock(
   return clockPoints(linked, unit.output, clock, manifest.watermarks);
 }
 
+/**
+ * Resolves `clock` symmetrically across multiple units (matching `composeView`'s multi-metric
+ * watermark semantics) so pre-composition audit entries never depend on metric order.
+ */
+export function resolveUnitsClock(
+  units: readonly AnalysisUnit[],
+  registry: UnitResolver,
+  manifest: Publication,
+  clock: ClockSpec,
+): ClockPoint[] {
+  if (clock.kind !== "latest") return resolveClock(clock, undefined);
+  const exact: string[] = [];
+  const all: string[] = [];
+  for (const unit of units) {
+    const diags: KernelDiagnostic[] = [];
+    const linked = linkCalls(unit, registry, diags);
+    if (!linked) throw new KernelError(diags);
+    exact.push(...clockAnchorSources(linked, unit.output));
+    all.push(...reachableSources(linked, unit.output));
+  }
+  return resolveClock(clock, latestWatermarkFromSets(exact, all, manifest.watermarks));
+}
+
 /** The checks both phases share. `params` is absent for a definition, which leaves them open. */
-function checkNodes(input: CheckInput, aggregate?: string) {
+function checkGraph(input: CheckInput, minimum = false) {
+  if (!minimum) return checkBoundGraph(input);
+  const missingPeriods = new Set<string>();
+  const result = checkBoundGraph(input, [], missingPeriods);
+  // Recheck the whole graph: a required key must survive every projection, call and join.
+  return !result.ok && missingPeriods.size
+    ? checkBoundGraph(input, [...missingPeriods].sort())
+    : result;
+}
+
+function checkNodes(
+  input: CheckInput,
+  {
+    aggregate,
+    groups,
+    missingPeriods,
+  }: { aggregate?: string; groups?: string[]; missingPeriods?: Set<string> } = {},
+) {
   const grants = orgClauseIssues(input.viewer);
   if (grants.length) return { ok: false as const, diagnostics: grants };
   const valid = validateUnit(input.unit);
@@ -270,17 +320,26 @@ function checkNodes(input: CheckInput, aggregate?: string) {
   const params = resolveParams(param_defs, input.params, diags);
   const fixedOf = groupingOf(input.registry);
   const fixed_dimensions = fixedOf(valid.unit);
-  for (const { name, type } of param_defs) {
-    const value = own(params.values, name);
-    if (type === "dimensions" && Array.isArray(value))
-      params.values[name] = additionalGroups(value, fixed_dimensions);
-  }
+  const supports_group_by = unitAcceptsGrouping(valid.unit);
+  const parsed = GroupBySchema.safeParse(groups ?? input.group_by ?? []);
+  const group_by = additionalGroups(parsed.data ?? [], fixed_dimensions);
+  if (!parsed.success || (!supports_group_by && group_by.length))
+    diags.push(
+      diagnostic(
+        "PARAM_INVALID",
+        "",
+        parsed.success ? "指标不支持动态分组" : "group_by 不合法",
+        "请检查分组维度",
+      ),
+    );
   const ctx: Ctx = {
     ...input,
     policy: input.policy ?? extractPolicy(input.catalog),
     diags,
     defs: new Map(param_defs.map((p) => [p.name, p])),
     resolvedParams: params.values,
+    group_by,
+    missingPeriods,
     timeEnds: params.ends,
     timeStarts: params.starts,
     points: [],
@@ -290,6 +349,13 @@ function checkNodes(input: CheckInput, aggregate?: string) {
   if (!linked) return failed();
   const unit = valid.unit;
   const needed = aggregate && reachableNodes(linked, aggregate);
+  // Check grants before resolving watermarks. Drill privileges cover only the selected lineage.
+  for (const { node } of linked) {
+    if (needed && !needed.has(node.id)) continue;
+    if (node.op === "scan" || node.op === "survey_summarize" || node.op === "attach_survival")
+      findSource(ctx, at(ctx, node.id), node.source);
+  }
+  if (diags.length) return failed();
   try {
     ctx.points = clockPoints(linked, unit.output, input.clock, input.manifest.watermarks);
   } catch (error) {
@@ -318,7 +384,7 @@ function checkNodes(input: CheckInput, aggregate?: string) {
       ? aliased && { node, type: aliased, input_types: [aliased] }
       : node.op !== "call" && inputs.every((t) => t)
         ? (CHECKERS[node.op] as Checker<GraphNode>)(
-            fixed ? { ...ctx, fixed } : ctx,
+            fixed ? { ...ctx, group_by: additionalGroups(group_by, fixed) } : ctx,
             withLegacyUnit(node),
             inputs as RelationType[],
           )
@@ -357,14 +423,15 @@ function checkNodes(input: CheckInput, aggregate?: string) {
     unit,
     params,
     param_defs,
+    supports_group_by,
     fixed_dimensions,
     diags,
     failed,
   };
 }
 
-function checkGraph(input: CheckInput) {
-  const result = checkNodes(input);
+function checkBoundGraph(input: CheckInput, groups?: string[], missingPeriods?: Set<string>) {
+  const result = checkNodes(input, { groups, missingPeriods });
   if (!result.ok) return result;
   const { ctx, checked, linked, params, param_defs, fixed_dimensions, diags, failed } = result;
   const primary_measure = primaryMeasureOf(result.unit, linked, result.unit.output);
@@ -403,6 +470,8 @@ function checkGraph(input: CheckInput) {
     output,
     params: params.values,
     param_defs,
+    group_by: ctx.group_by,
+    supports_group_by: result.supports_group_by,
     fixed_dimensions,
     required_dimensions: new Set(checked.flatMap((c) => c.required_dimensions ?? [])),
     output_columns: outputColumns(output.type, vectorized, unit),
@@ -412,21 +481,21 @@ function checkGraph(input: CheckInput) {
 }
 
 /**
- * Verifies a unit as its author wrote it. Parameters with a default take it; any other stays a
+ * Verifies a unit as its author wrote it. Business parameters with a default take it; any other stays a
  * symbol, neither missing nor given a made-up value, and what depends on its value is left to the
  * run that binds it.
  */
 export function checkDefinition(input: DefinitionInput): DefinitionResult {
   const { clock = { kind: "latest" }, ...rest } = input;
-  const result = checkGraph({ ...rest, clock, params: undefined });
+  const result = checkGraph({ ...rest, clock, params: undefined }, true);
   return result.ok
     ? { ok: true, checked: { phase: "definition", ...result.graph, viewer: input.viewer } }
     : result;
 }
 
 /** Static type and governance verification of one run. Every diagnostic is reported before execution. */
-export function typeCheck(input: CheckInput): CheckResult {
-  const result = checkGraph({ ...input, params: input.params ?? {} });
+export function typeCheck(input: CheckInput, minimum = false): CheckResult {
+  const result = checkGraph({ ...input, params: input.params ?? {} }, minimum);
   if (!result.ok) return result;
   const { graph, linked, points, vectorized } = result;
   const sources = union(graph.nodes.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));
@@ -449,8 +518,8 @@ export function typeCheck(input: CheckInput): CheckResult {
 }
 
 /** Type-checks an ordinary analysis run: accepts only `AnalysisViewer` and defaults `require_aggregated` to true. */
-export function typeCheckAnalysis(input: AnalysisCheckInput): CheckResult {
-  return typeCheck({ ...input, require_aggregated: input.require_aggregated ?? true });
+export function typeCheckAnalysis(input: AnalysisCheckInput, minimum = false): CheckResult {
+  return typeCheck({ ...input, require_aggregated: input.require_aggregated ?? true }, minimum);
 }
 
 /** Type-checks a controlled drilldown run: accepts only `DrilldownViewer`. */
@@ -464,7 +533,7 @@ export function checkDrillPlan(
   agg_node_id: string,
   measure_key: string,
 ): DrillPlanResult {
-  const result = checkNodes({ ...input, params: input.params ?? {} }, agg_node_id);
+  const result = checkNodes({ ...input, params: input.params ?? {} }, { aggregate: agg_node_id });
   if (!result.ok) return result;
   const { checked: nodes, ctx, param_defs, params } = result;
   const agg = nodes.find((c) => c.node.id === agg_node_id);

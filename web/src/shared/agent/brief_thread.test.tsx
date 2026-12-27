@@ -19,6 +19,7 @@ import {
   sessionOf,
 } from "../../../tests/agent_harness";
 import { cityDiff, countOf } from "../../../tests/definitions";
+import { queryKeys } from "#/queries/keys_factory";
 import type { BriefHost } from "./brief_host";
 import type { AgentCopilot } from "./copilot_context";
 
@@ -395,6 +396,15 @@ describe("提案", () => {
     return proposal(patch);
   };
 
+  test("已开始执行的提案不再标记待确认，也不能重复提交", async () => {
+    const { view } = await openThread(withProposal({ status: "executing" }));
+    expect(view.getByRole("status").textContent).toBe("正在执行");
+    expect(view.queryByText("待确认")).toBeNull();
+    expect((view.getByRole("button", { name: "存为视图" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
   test("确认后按服务端结果显示已完成，并可前往新建的视图", async () => {
     harness.server.answers.executeAgentProposalFn = () =>
       settle({ status: "executed", result: { view_id: "view_new" } });
@@ -623,7 +633,10 @@ describe("提案", () => {
 
 describe("存为看板", () => {
   const unnamed = cardOf("run_unnamed", { title: "临时口径", trust_badge: "derived" });
-  unnamed.view_spec = { ...unnamed.view_spec, metrics: [{ unit_id: "metric_0a1b2c3d" }] };
+  unnamed.view_spec = {
+    ...unnamed.view_spec,
+    metrics: [{ unit_id: "local_0a1b2c3d", local: true }],
+  };
   const turns = [
     asked(1, "人数如何"),
     answered(2, [cardOf("run_plain"), unnamed, comparedCardOf("run_compared")], {
@@ -650,15 +663,17 @@ describe("存为看板", () => {
 
   test("说明每项内容会变成什么，一次提交所选内容的位置，不提交内容本身", async () => {
     harness.server.answers.crystallizeBriefFn = created;
-    const { view, piece, press, boards } = await openDialog();
+    const { view, piece, press, boards, client } = await openDialog();
+    client.setQueryData(queryKeys.personalMetrics, []);
     expect(piece("card").map((li) => li.textContent)).toEqual([
       "卡片 run_plain",
-      "临时口径同时存为我的指标",
+      "临时口径",
       "卡片 run_compared保留为文字摘要",
     ]);
     for (const box of view.getAllByRole("checkbox"))
       expect(box.getAttribute("aria-checked")).toBe("true");
     await press("存为看板");
+    expect(client.getQueryState(queryKeys.personalMetrics)?.isInvalidated).toBe(true);
     expect(harness.called("crystallizeBriefFn")).toEqual([
       {
         session_id: "s1",

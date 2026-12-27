@@ -231,9 +231,9 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
         metrics: [
-          { id: unit_id, as: "official" },
+          { unit_id, as: "official" },
           { unit_id: derived.metric_id, as: "derived" },
-          { id: first.metric_id, as: "draft" },
+          { unit_id: first.metric_id, as: "draft" },
         ],
         compare_to: "baseline",
       }),
@@ -413,7 +413,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     const peer = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
-        compare_to: { metrics: [{ id: unit_id, as: "peer_count" }] },
+        compare_to: { metrics: [{ unit_id, as: "peer_count" }] },
       }),
     );
     assert.equal(peer.comparison?.measure_pairs[0]?.reference.key, "peer_count");
@@ -665,12 +665,17 @@ test("a run neither reopens nor replays once its personal metric is gone", () =>
     // The run holds a reference to its metric, not a copy: without the metric nothing vouches for it.
     for (const orphaned of [
       service.cards.getCrystalPayload(admin, original.run_id),
-      service.queries.runAlgebraicQuery(admin, replay),
+      service.queries.runAlgebraicQuery(admin, { from: original.run_id }),
     ])
       await assert.rejects(
         orphaned,
         (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
       );
+    for (const edited of [
+      await service.queries.runAlgebraicQuery(admin, replay),
+      await service.queries.rerunCard(admin, { run_id: original.run_id, clock: "2026-11" }),
+    ])
+      assert.deepEqual(!edited.ok && edited.diagnostics.map((d) => d.code), ["REFERENCE_UNKNOWN"]);
     const named = await service.queries.runAlgebraicQuery(admin, {
       ...query,
       metrics: [metric.metric_id],
@@ -679,21 +684,21 @@ test("a run neither reopens nor replays once its personal metric is gone", () =>
     assert.equal((await service.catalog.browseCatalog(admin)).personal_metrics, undefined);
   }));
 
-test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清理失效排序", () =>
+test("Studio 参数与卡片切维共用 F2，切换分组清理失效排序", () =>
   withKernel(async ({ service }) => {
     const metric = success(
       await service.metrics.defineMetric(admin, {
         title: "人数",
-        params: [{ name: "dimensions", type: "dimensions", title: "维度", default: ["org_name"] }],
-        steps: [draft.steps[0], { ...draft.steps[1], by: ["param(dimensions)"] }],
+        params: [],
+        steps: [draft.steps[0], { ...draft.steps[1], by: ["group_by"] }],
       }),
     );
     const metrics = [metric.metric_id];
     const studio = success(
       await service.queries.runAlgebraicQuery(
         admin,
-        { ...query, metrics },
-        { title: "全体人数", params: { dimensions: [] } },
+        { ...query, metrics, group_by: [] },
+        { title: "全体人数" },
       ),
     ).payload;
     assert.equal(studio.title, "全体人数");
@@ -709,7 +714,8 @@ test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清�
       ).ok,
       false,
     );
-    for (const group_by of [undefined, ["org_name"]]) {
+    {
+      const group_by = ["org_name"];
       const grouped = success(
         await service.queries.runAlgebraicQuery(admin, {
           ...query,
@@ -719,9 +725,9 @@ test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清�
         }),
       ).payload;
       assert.equal(grouped.view_spec?.sort?.[0]?.column, "org_name");
-      for (const edit of [{ group_by: [] }, { params: { dimensions: [] } }]) {
+      {
         const result = success(
-          await service.queries.rerunCard(admin, { run_id: grouped.run_id, ...edit }),
+          await service.queries.rerunCard(admin, { run_id: grouped.run_id, group_by: [] }),
         ).payload;
         assert.equal(result.view_spec?.sort, undefined);
         assert.deepEqual(result.view_spec?.group_by, []);
@@ -768,7 +774,7 @@ test("definition pins calls, certification rejects incorrect checks, and baselin
     const sliced = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
-        metrics: [{ id: derived.metric_id, as: "count_level" }],
+        metrics: [{ unit_id: derived.metric_id, as: "count_level" }],
         filters: [{ column: "org_name", value: "Org A" }],
         limit: 1,
       }),
@@ -839,7 +845,7 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
   withKernel(async ({ service }) => {
     const surface = createKernelToolSurface({ kernel: service });
     const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
-    for (const extra of [{ title: "标题" }, { params: { group_by: [] } }, { certifiedOnly: true }])
+    for (const extra of [{ title: "标题" }, { params: {} }, { certifiedOnly: true }])
       assert.equal(queryTool.inputSchema.safeParse({ ...query, ...extra }).success, false);
     const schemaLen = JSON.stringify(
       z.toJSONSchema(queryTool.inputSchema, {
@@ -867,7 +873,8 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     ]);
     const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
     assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
-    assert.ok(schemaLen < 7200, `expected compact query schema < 7200 chars, got ${schemaLen}`);
+    // Compact budget accounts for inline DAG + aggregate shorthand inside querySliceInput (used by metrics & compare_to).
+    assert.ok(schemaLen < 10500, `expected compact query schema < 10500 chars, got ${schemaLen}`);
 
     await assert.rejects(
       service.catalog.lookupEntities(admin, {}),
@@ -918,11 +925,11 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
 
 test("static metric previews, inherited parameters, certification and wrapped provenance agree", () =>
   withKernel(async ({ service }) => {
-    const params = [{ name: "group_by", title: "分组", type: "dimensions", default: ["org_name"] }];
+    const params = [{ name: "year", type: "year", title: "年份", default: 2025 }];
     const count = { op: "count_distinct", column: "employee_id" };
     const aggregate = {
       ...draft.steps[1],
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: { headcount: count },
     };
     const definition = {
@@ -955,10 +962,10 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     // A parameter with no default is held to its type, and nobody has to make a value up for it.
     const sample = {
       ...definition,
-      params: [{ name: "group_by", title: "分组", type: "dimensions" }],
+      params: [{ name: "year", type: "year", title: "年份" }],
     };
     await assert.rejects(
-      service.metrics.defineMetric(admin, { ...sample, sample_params: { group_by: ["org_name"] } }),
+      service.metrics.defineMetric(admin, { ...sample, sample_params: { year: 2025 } }),
     );
     const required = success(await service.metrics.defineMetric(admin, sample));
     const inspect = async (id: string, unfold = false) => {
@@ -978,7 +985,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       id: "certified_people",
       version: "1",
       domain: "规模",
-      checks: [ORG_A_OCTOBER],
+      checks: [{ ...ORG_A_OCTOBER, group_by: ["org_name"] }],
     };
     const bad = await service.metrics.certifyMetric(admin, {
       ...certification,
@@ -1066,7 +1073,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       (m) => m.id === next.metric_id,
     );
     assert.equal(item?.supports_group_by, true);
-    assert.deepEqual(item?.params, ["hire_year"]);
+    assert.deepEqual(item?.params, ["year", "hire_year"]);
     const fallback = success(
       await service.metrics.defineMetric(admin, {
         ...revision,
@@ -1528,7 +1535,8 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
     const swapped = await run({ from: sorted.run_id, metrics });
     assert.equal(swapped.view_spec?.sort, undefined);
     assert.ok(swapped.rows.length && swapped.rows[0]?.active_headcount);
-    for (const group_by of [undefined, ["organization_name"]]) {
+    {
+      const group_by = ["organization_name"];
       const grouped = await run({ metrics, group_by, sort: "+organization_name" });
       const overall = await run({ from: grouped.run_id, group_by: [] });
       assert.equal(overall.view_spec?.sort, undefined);
@@ -1545,11 +1553,14 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
     assert.equal(official.space, "official");
     assert.ok(official.domain && official.description);
     assert.deepEqual((await run({ from, filters: [] })).view_spec, official);
+    const unrankedLimit = await service.queries.runAlgebraicQuery(admin, { from, limit: 1 });
+    assert.equal(unrankedLimit.ok, false);
+    if (!unrankedLimit.ok) assert.equal(unrankedLimit.diagnostics[0]?.disposition, "ask_user");
     for (const patch of [
       { group_by: ["organization_name"] },
       { clock: "2026-10" },
       { sort: "-active_headcount" },
-      { limit: 1 },
+      { sort: "-active_headcount", limit: 1 },
       { org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }] },
     ]) {
       const modified = (await run({ from, ...patch })).view_spec!;
@@ -1567,7 +1578,7 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
     for (const key of ["domain", "description", "presentation", "assertions", "invariants"])
       assert.ok(!Object.hasOwn(fresh, key));
     const cohort = "hire_cohort_retention";
-    const year = (hire_year: number) => ({ id: cohort, params: { hire_year } });
+    const year = (hire_year: number) => ({ unit_id: cohort, params: { hire_year } });
     for (const metric of [cohort, year(2024)]) {
       const { comparison } = await run({
         metrics: [metric],

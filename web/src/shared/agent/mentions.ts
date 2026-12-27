@@ -24,7 +24,7 @@ export function typedMention(before: string, after: string, caret: number): numb
 }
 
 /** Everything the user may point the agent at, read once it is asked for. */
-export function useMentionables(enabled: boolean): { groups: MentionGroup[]; loading: boolean } {
+export function useMentionables(enabled: boolean) {
   const metrics = useQuery({ ...certifiedUnitsQueryOptions, enabled });
   const personal = useQuery({ ...personalMetricsQueryOptions, enabled });
   const official = useQuery({ ...officialViewsQueryOptions, enabled });
@@ -65,8 +65,15 @@ export function useMentionables(enabled: boolean): { groups: MentionGroup[]; loa
     terms.data,
     workspace.data,
   ]);
-  const loading = [metrics, personal, official, saved, boards, terms, workspace].some(
-    (q) => q.isLoading,
-  );
-  return { groups, loading };
+  const sources = [metrics, personal, official, saved, boards, terms, workspace];
+  const failed = sources.filter((source) => source.isError);
+  return {
+    groups,
+    loading: sources.some((source) => source.isLoading),
+    incomplete: failed.length > 0,
+    retry: () => {
+      for (const source of failed) void source.refetch();
+    },
+    retrying: failed.some((source) => source.isFetching),
+  };
 }

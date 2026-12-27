@@ -1,6 +1,6 @@
 id: new_hire_90d_attrition
 title: 新员工入职 90 天流失率
-description: 指定年份入职的员工中，90 天内离职的比例。入职未满 90 天的不计入，默认按入职组织分组。
+description: 指定年份入职的员工中，90 天内离职的比例。入职未满 90 天的不计入。
 domain: 人员流动
 primary_measure: attrition_90d_rate
 version: "1"
@@ -11,11 +11,6 @@ params:
     type: year
     title: 入职年份
     default: 2025
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: hires
     label: 读取指定入职年份的入职事件
@@ -72,7 +67,7 @@ steps:
     op: aggregate
     from: outcomes
     by:
-      - param(group_by)
+      - group_by
     measures:
       attrition_90d_rate:
         value_unit: percent
@@ -91,6 +86,7 @@ output: summary
 assertions:
   - id: hire_2025_customer_solutions_rate
     description: 2025 年客户解决方案事业部入职队列 90 天流失率约 32.30%（73 / 226）
+    group_by: [organization_name]
     clock:
       kind: point
       at: "2026-11"
@@ -101,6 +97,7 @@ assertions:
     tolerance: 0.0001
   - id: hire_2025_product_tech_rate
     description: 2025 年产品与技术事业部入职队列 90 天流失率约 19.66%（46 / 234）
+    group_by: [organization_name]
     clock:
       kind: point
       at: "2026-11"
@@ -114,6 +111,7 @@ assertions:
     clock:
       kind: point
       at: "2026-11"
+    group_by: [organization_name]
     params:
       hire_year: 2026
     row_where:

@@ -5,12 +5,6 @@ primary_measure: respondents
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: q12_summary
     label: 有效答卷人数
@@ -18,7 +12,7 @@ steps:
     source: q12_survey
     time: latest_on_or_before(clock)
     by:
-      - param(group_by)
+      - group_by
     measures:
       respondents:
         op: count
@@ -26,6 +20,7 @@ steps:
 output: q12_summary
 assertions:
   - id: respondents_2026_11
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

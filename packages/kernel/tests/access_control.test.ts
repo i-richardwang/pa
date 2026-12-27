@@ -661,14 +661,14 @@ describe("6 · projectCatalogForViewer capability matrix and analysisAccessSubsu
       },
       { groupable: false, filterable: false, enumerable: false, identity: "entity_key" },
     );
-    // Numeric attribute is filterable but neither groupable nor enumerable.
+    // Numeric attributes allow grouping and filtering without value enumeration.
     assert.deepEqual(
       {
         groupable: snapCols.get("age")!.groupable,
         filterable: snapCols.get("age")!.filterable,
         enumerable: snapCols.get("age")!.enumerable,
       },
-      { groupable: false, filterable: true, enumerable: false },
+      { groupable: true, filterable: true, enumerable: false },
     );
 
     // Hierarchies trim out unauthorized columns (`job` disappears completely since neither level is granted).

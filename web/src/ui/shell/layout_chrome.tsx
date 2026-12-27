@@ -1,4 +1,4 @@
-import { SearchIcon } from "lucide-react";
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import type * as React from "react";
 import { createContext, useCallback, useContext, useLayoutEffect, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -64,6 +64,8 @@ type DetailCrumb = {
   parentHref: string;
   parentLabel: string;
   current: string;
+  /** 正文已在显示标题时，让顶栏只保留返回入口。 */
+  heading?: React.RefObject<HTMLElement | null>;
   onParentNavigate?: () => void;
 };
 
@@ -96,7 +98,10 @@ export function ListPageBody({
 }): React.ReactElement {
   return (
     <div
-      className={cn("flex min-h-0 w-full flex-1 flex-col px-4", className)}
+      className={cn(
+        "mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 flex-col px-4 text-caption @2xl/page:px-6",
+        className,
+      )}
       data-slot="list-page-body"
     >
       {children}
@@ -113,7 +118,7 @@ export function ListScrollBody({
 }): React.ReactElement {
   return (
     <div
-      className={cn("min-h-0 flex-1 overflow-y-auto pt-5 pb-10", className)}
+      className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain pt-4 pb-8", className)}
       data-slot="list-scroll-body"
     >
       {children}
@@ -134,8 +139,8 @@ export function DocumentColumn({
   return (
     <div
       className={cn(
-        "mx-auto flex w-full flex-col px-4 md:px-6",
-        measure === "wide" ? "max-w-[1180px]" : "max-w-[832px]",
+        "mx-auto flex w-full flex-col px-4 @2xl/page:px-6",
+        measure === "wide" ? "max-w-[1200px]" : "max-w-[832px]",
         className,
       )}
       data-slot="document-column"
@@ -145,10 +150,7 @@ export function DocumentColumn({
   );
 }
 
-/**
- * Filters on the left, search on the right. A page with neither shows no bar. On a phone the search
- * has the first row to itself; the filters follow, and what stood beside the search closes their row.
- */
+/** Filters and actions share a row until the pane needs the search on its own line. */
 export function ListControlBar({
   left,
   right,
@@ -159,16 +161,16 @@ export function ListControlBar({
   if (!left && !right) return null;
   return (
     <nav
-      className="flex shrink-0 flex-row items-center justify-between gap-2 rounded-xl border-0.5 border-trans-10 bg-surface-secondary p-2.5 max-md:flex-wrap max-md:justify-start max-md:gap-x-0 max-md:[&_[data-slot=select-trigger]]:gap-1 max-md:[&_[data-slot=select-trigger]]:px-2 max-md:border-0 max-md:bg-transparent max-md:p-0 dark:border-trans-5"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-1 @max-2xl/page:justify-start @max-sm/page:gap-x-1 @max-sm/page:[&_[data-slot=select-trigger]]:px-1.5 @max-sm/page:[&_[data-slot=select-trigger]]:gap-1"
       data-slot="list-control-bar"
     >
       {left ? (
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 max-md:contents">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 @max-2xl/page:contents">
           {left}
         </div>
       ) : null}
       {right ? (
-        <div className="ml-auto flex shrink-0 items-center gap-2 max-md:contents max-md:[&>:not(label)]:ml-auto max-md:[&>label]:order-first max-md:[&>label]:basis-full">
+        <div className="ml-auto flex min-w-0 items-center gap-2 @max-2xl/page:contents @max-2xl/page:[&>:not([data-slot=list-search])]:ml-auto">
           {right}
         </div>
       ) : null}
@@ -222,26 +224,17 @@ export function ListControlSearch({
   "aria-label"?: string;
 }): React.ReactElement {
   return (
-    <label
-      className={cn(
-        "group flex h-10 w-[182px] max-w-full gap-2 rounded-full border border-trans-10 px-3 transition duration-200 ease-in-out md:h-8 md:rounded-lg md:px-2 md:hover:not-has-disabled:border-trans-15",
-        "pa-focus-within",
-      )}
+    <div
+      data-slot="list-search"
+      className="w-56 max-w-full @max-2xl/page:order-first @max-2xl/page:basis-full"
     >
-      <SearchIcon
-        aria-hidden="true"
-        className="my-auto size-5 shrink-0 text-input-placeholder group-focus-within:text-gray-strong md:size-4"
-      />
-      <input
+      <Magpie.SearchInput
         aria-label={ariaLabel}
-        autoComplete="off"
-        className="w-full min-w-0 bg-transparent pb-0.5 text-primary leading-tight outline-none max-md:text-base placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
-        onChange={(e) => onValueChange(e.target.value)}
-        placeholder={placeholder}
-        spellCheck={false}
-        type="search"
         value={value}
+        placeholder={placeholder}
+        onValueChange={onValueChange}
+        className="h-8 @max-2xl/page:h-9"
       />
-    </label>
+    </div>
   );
 }

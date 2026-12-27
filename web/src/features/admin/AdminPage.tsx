@@ -1,14 +1,14 @@
-import { LoadingMark } from "@pa/result-view";
 import type { AccessPack } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
-import { type ReactElement, useCallback, useMemo } from "react";
+import { type ReactElement, useMemo } from "react";
 import {
   accessPacksQueryOptions,
   adminOrgDirectoryQueryOptions,
   governanceQueryOptions,
   sessionQueryOptions,
 } from "#/queries";
+import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
   EmptyPanel,
@@ -22,6 +22,7 @@ import {
 import { AccessPacksPanel } from "./AccessPacksPanel";
 import { AuditUsagePanel } from "./AuditUsagePanel";
 import { GovernancePanel } from "./GovernancePanel";
+import { PanelProgress } from "./PanelProgress";
 import { TermsAdminPanel } from "./TermsAdminPanel";
 import { UsersPanel } from "./UsersPanel";
 
@@ -58,10 +59,6 @@ export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactE
   const governanceQuery = useQuery({ ...governanceQueryOptions, enabled: isAdmin });
 
   const { tabProps, panelProps } = useDetachedTabs(tab);
-  // 窄屏下页签横向滚动，当前页签滚入可见范围。
-  const revealTab = useCallback((node: HTMLButtonElement | null) => {
-    node?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, []);
 
   useSetTitlebarTabs(
     useMemo(
@@ -76,26 +73,25 @@ export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactE
           >
             <TextTabsList aria-label="系统管理模块" placement="titlebar">
               {ADMIN_TABS.map((entry) => (
-                <TextTab
-                  key={entry.value}
-                  ref={entry.value === tab ? revealTab : undefined}
-                  value={entry.value}
-                  {...tabProps(entry.value)}
-                >
+                <TextTab key={entry.value} value={entry.value} {...tabProps(entry.value)}>
                   {entry.label}
                 </TextTab>
               ))}
             </TextTabsList>
           </TextTabs>
         ) : null,
-      [isAdmin, onTabChange, revealTab, tab, tabProps],
+      [isAdmin, onTabChange, tab, tabProps],
     ),
   );
 
-  if (sessionQuery.isPending && !principal) {
+  if (!principal && (sessionQuery.isPending || sessionQuery.error)) {
     return (
       <ListPageBody>
-        <LoadingMark className="py-16" />
+        {sessionQuery.error ? (
+          <LoadFailure error={sessionQuery.error} retry={() => void sessionQuery.refetch()} />
+        ) : (
+          <PanelProgress />
+        )}
       </ListPageBody>
     );
   }
@@ -118,8 +114,8 @@ export function AdminPage({ tab, onTabChange, onLeave }: AdminPageProps): ReactE
   }
 
   return (
-    <ListPageBody>
-      <div className="flex min-h-0 flex-1 flex-col outline-none" {...panelProps}>
+    <ListPageBody className="@container/admin">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" {...panelProps}>
         {tab === "users" ? (
           <UsersPanel
             authEnabled={sessionQuery.data?.authEnabled ?? false}

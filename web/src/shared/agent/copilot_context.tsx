@@ -55,7 +55,7 @@ export interface PageContext {
 }
 
 /** What the server accepts in one message. */
-const MAX_MENTIONS = 10;
+export const MAX_MENTIONS = 10;
 
 const UNREACHABLE = "AI 助手暂时不可用，请稍后重试";
 
@@ -282,12 +282,14 @@ export function AgentCopilotProvider({
     }
   }
 
-  async function sendDraft(written = draft): Promise<void> {
+  async function sendDraft(suggestion?: string): Promise<void> {
+    const written = suggestion ?? draft;
     if (!written.trim() || isRunning || locked) return;
-    setDraft("");
+    if (suggestion === undefined) setDraft("");
     if (await start(written, { handoff, mentions })) {
-      setHandoff(undefined);
-      setMentions([]);
+      // While the receipt travels, new references can already belong to the next message.
+      setHandoff((current) => (current === handoff ? undefined : current));
+      setMentions((current) => current.filter((item) => !mentions.includes(item)));
     } else setDraft((current) => current || written);
   }
 

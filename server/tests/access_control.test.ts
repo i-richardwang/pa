@@ -163,16 +163,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           active_headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
         },
@@ -185,16 +183,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: { active_fte: { op: "sum", column: "fte", title: "全职当量" } },
       },
     ],
@@ -205,16 +201,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: { avg_age: { op: "avg", column: "age", title: "平均年龄" } },
       },
     ],
@@ -244,9 +238,7 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       {
         id: "base",
@@ -258,7 +250,7 @@ const ACCESS_UNITS = [
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           hire_count: { op: "count_distinct", column: "employee_id", title: "入职人数" },
         },
@@ -271,9 +263,7 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "hires", op: "scan", source: "hire_events", time: "all_history" },
       {
@@ -289,7 +279,7 @@ const ACCESS_UNITS = [
         id: "agg",
         op: "aggregate",
         from: "surv",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           retention_rate: {
             op: "safe_ratio",
@@ -313,16 +303,14 @@ const ACCESS_UNITS = [
     version: "1",
     status: "certified",
     space: "certified",
-    params: [
-      { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-    ],
+    params: [],
     steps: [
       { id: "base", op: "scan", source: "headcount_plan", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "base",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           planned_headcount: { op: "sum", column: "planned_headcount", title: "计划编制" },
         },
@@ -598,6 +586,7 @@ test("2. column-allowlist pack authorizes only granted columns without leaking u
     // active_headcount and active_fte work (structural keys auto-included).
     const hc = await service.queries.runAlgebraicQuery(reader, {
       metrics: ["active_headcount"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.equal(hc.ok, true);
@@ -605,6 +594,7 @@ test("2. column-allowlist pack authorizes only granted columns without leaking u
 
     const fte = await service.queries.runAlgebraicQuery(reader, {
       metrics: ["active_fte"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.equal(fte.ok, true);
@@ -664,6 +654,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
 
     const hc = await service.queries.runAlgebraicQuery(user, {
       metrics: ["active_headcount"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.ok(hc.ok);
@@ -707,6 +698,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
     );
     const hires = await service.queries.runAlgebraicQuery(user, {
       metrics: ["monthly_hires"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.ok(hires.ok);
@@ -787,6 +779,19 @@ test("4. revoking an unread column preserves cards; revoking a read column locks
       clock: "2026-10",
     });
     assert.ok(hc.ok && age.ok);
+    assert.deepEqual(age.payload.view_spec.group_by, []);
+    assert.equal(age.payload.rows[0]?.avg_age?.value, 219 / 7);
+    assert.ok(
+      (await service.catalog.discoverWorkspace(user)).certified_units.some(
+        (u) => u.id === "avg_age",
+      ),
+    );
+    assert.ok(!age.payload.controls?.dimensions.some((d) => d.key === "job_level_band"));
+    const denied = await service.queries.rerunCard(user, {
+      run_id: age.payload.run_id,
+      group_by: ["job_level_band"],
+    });
+    assert.equal(denied.ok, false);
 
     // 1. Revoke unread column `gender`: both active_headcount and avg_age cards stay open.
     const packV2 = await services.accessPacks.update(localAdmin, pack.id, {
@@ -1064,6 +1069,7 @@ test("7. entity_survival auto-attaches for any granted same-entity source and st
 
     const retention = await service.queries.runAlgebraicQuery(recruiter, {
       metrics: ["hire_cohort_company_retention"],
+      group_by: ["organization_name"],
       clock: "2026-10",
     });
     assert.equal(retention.ok, true, JSON.stringify(retention));
@@ -1294,7 +1300,7 @@ test("9. migration 0025 preserves legacy audit sensitivity_tags_json separately 
     ).run("legacy_user", "query", '["restricted_plan"]', "2026-10-01T00:00:00.000Z");
 
     const applied = await migrateDatabase(db, migrationsDir);
-    assert.deepEqual(applied, [25]);
+    assert.deepEqual(applied, [25, 26, 27]);
 
     const userRow = db
       .prepare("SELECT role, revision FROM user_authorization WHERE user_id = ?")
@@ -1859,16 +1865,14 @@ test("15. comparison partial failure and compareBaseline both audit every access
     const derived = await service.metrics.defineMetric(viewer, {
       title: "入职口径派生人数",
       based_on: { unit_id: "active_headcount" },
-      params: [
-        { name: "group_by", type: "dimensions", title: "分组", default: ["organization_name"] },
-      ],
+      params: [],
       steps: [
         { id: "h", op: "scan", source: "hire_events", time: "during(2026-01, clock)" },
         {
           id: "agg",
           op: "aggregate",
           from: "h",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: {
             active_headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
           },

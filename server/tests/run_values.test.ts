@@ -115,12 +115,12 @@ test("an equal run is one stored value, served without entering the execution ga
 
 /** Queries whose view goes by an id made up for the occasion, in each way one can be asked. */
 const unnamedViews = [
-  { ...query, metrics: [{ id: "headcount_by_org", as: "people" }] },
+  { ...query, metrics: [{ unit_id: "headcount_by_org", as: "people" }] },
   {
     ...query,
     metrics: [
-      { id: "headcount_by_org", as: "people" },
-      { id: "headcount_by_org", as: "staff" },
+      { unit_id: "headcount_by_org", as: "people" },
+      { unit_id: "headcount_by_org", as: "staff" },
     ],
   },
   { ...query, sort: [{ column: "headcount", direction: "desc" }], limit: 1 },
@@ -922,7 +922,10 @@ test("audit records an observation exclusion even when the excluded count is pro
         },
       ],
     };
-    const result = await service.queries.runAlgebraicQuery(admin, { recipe, clock: "2026-11" });
+    const result = await service.queries.runAlgebraicQuery(admin, {
+      metrics: [{ inline: recipe }],
+      clock: "2026-11",
+    });
     assert.ok(result.ok);
     const gate = result.payload.run_facts.gates.find((g) => g.kind === "censored");
     assert.deepEqual(gate?.excluded, [{ clock_label: "2026-11", count: null }]);

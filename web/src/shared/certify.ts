@@ -4,9 +4,8 @@ import {
   type CrystalDimensionOption,
   dotted,
   formatExactValue,
+  isReservedMetricId,
   isPercent,
-  isSyntheticMetricId,
-  isSyntheticViewId,
   type MeasureDef,
   type ParamDef,
   type Scalar,
@@ -28,7 +27,7 @@ export interface CheckDraft {
   column: string;
   /** One point in time as typed, such as `2026-11`. */
   clock: string;
-  /** Every parameter but the grouping, as typed. */
+  /** Business parameters, as typed. */
   params: Readonly<Record<string, string>>;
   /** The group the figure is of; everyone when empty. */
   row: readonly { column: string; value: Scalar }[];
@@ -40,6 +39,7 @@ export interface CheckDraft {
 
 /** What a draft is checked against: the metric's parameters and the columns it can be grouped by. */
 export interface CheckFrame {
+  supports_group_by?: boolean;
   params: readonly ParamDef[];
   measures: readonly Pick<MeasureDef, "key" | "title" | "quantity" | "value_unit">[];
   dimensions: readonly Pick<CrystalDimensionOption, "key" | "title" | "scalar">[];
@@ -154,12 +154,7 @@ export function readCheck(
   const at = ClockPointSchema.safeParse(clock.trim());
   if (!at.success) return { ok: false, hint: "时点格式示例：2026-11、2026-Q4、2026" };
   const bound: Record<string, unknown> = {};
-  const [grouping, ...others] = frame.params.filter(({ type }) => type === "dimensions");
-  for (const { name } of others) bound[name] = [];
-  // The kernel removes intrinsic keys at each call boundary and keeps required grouping arguments.
-  if (grouping) bound[grouping.name] = row.map((group) => group.column);
   for (const def of frame.params) {
-    if (def.type === "dimensions") continue;
     const parsed = parseParamText(def, params[def.name] ?? "");
     if (!parsed.ok) return parsed;
     bound[def.name] = parsed.value;
@@ -197,6 +192,7 @@ export function readCheck(
     check: {
       clock: at.data,
       params: bound,
+      ...(frame.supports_group_by && { group_by: row.map((group) => group.column) }),
       ...(row.length > 0 && { row_where }),
       column,
       ...known,
@@ -260,14 +256,14 @@ const UNIT_ID = /^[a-z][a-z0-9_]*$/;
 /** What a personal metric is called when nobody named it. */
 const GENERATED_ID = /^m_[0-9a-f]{8}$/;
 
-export const isUnitId = (id: string): boolean =>
-  UNIT_ID.test(id) && !isSyntheticViewId(id) && !isSyntheticMetricId(id);
+export const isUnitId = (id: string): boolean => UNIT_ID.test(id) && !isReservedMetricId(id);
 
 /** An official identifier for a metric: its own name, or what it is about when it has none. */
 export function suggestUnitId(
   id: string,
   { derived_from, recipe }: Pick<MetricInspection, "derived_from" | "recipe">,
 ): string {
-  if (!GENERATED_ID.test(id) && !isSyntheticMetricId(id)) return `${id}_official`;
-  return `${derived_from?.id ?? recipe.primary_measure ?? "metric"}_custom`;
+  if (!GENERATED_ID.test(id) && isUnitId(id)) return `${id}_official`;
+  const suggestion = `${derived_from?.id ?? recipe.primary_measure ?? "metric"}_custom`;
+  return isUnitId(suggestion) ? suggestion : "metric_custom";
 }

@@ -1,0 +1,13 @@
+/* Meter (ui/cromma/meter.tsx): the hue the bar of parts/progress.css is filled in for each tone. */
+
+.cromma-meter-success {
+  --cromma-progress-fill: var(--color-success);
+}
+
+.cromma-meter-warning {
+  --cromma-progress-fill: var(--color-warning);
+}
+
+.cromma-meter-danger {
+  --cromma-progress-fill: var(--color-danger);
+}

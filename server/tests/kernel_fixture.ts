@@ -381,14 +381,14 @@ export const HEADCOUNT_UNIT = {
 /** A cross-period stock. The organization is optional, the month is required. */
 export const MONTHLY_PLAN = {
   title: "各组织逐月编制",
-  params: [{ name: "by", type: "dimensions", title: "分组", default: ["org_name", "plan_month"] }],
+  params: [],
   steps: [
     { id: "base", op: "scan", source: "hc_plan", time: "during(clock - 2 month, clock)" },
     {
       id: "grouped",
       op: "aggregate",
       from: "base",
-      by: ["param(by)"],
+      by: ["group_by"],
       measures: { planned: { op: "sum", column: "planned_headcount", title: "计划编制" } },
     },
   ],
@@ -425,7 +425,7 @@ export async function defineAndQuery(
   const metric = await service.metrics.defineMetric(principal, definition);
   if (!metric.ok) return metric;
   return service.queries.runAlgebraicQuery(principal, {
-    metrics: [{ id: metric.metric_id, version: metric.version }],
+    metrics: [{ unit_id: metric.metric_id, version: metric.version }],
     clock,
     group_by,
   });
@@ -697,7 +697,12 @@ export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
   options: Pick<
     KernelServiceOptions,
-    "maxResultRows" | "runTtlMs" | "queryTimeoutMs" | "maxConcurrentQueries" | "maxQueuedQueries"
+    | "authDb"
+    | "maxResultRows"
+    | "runTtlMs"
+    | "queryTimeoutMs"
+    | "maxConcurrentQueries"
+    | "maxQueuedQueries"
   > = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));

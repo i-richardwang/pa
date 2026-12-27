@@ -87,6 +87,9 @@ export const OrderSpecSchema = ColumnOrderSchema.extend({
 export const ordersComparison = (order: OrderSpec) => !!order.value && order.value !== "current";
 export type OrderSpec = z.infer<typeof OrderSpecSchema>;
 
+export const isCategorical = (scalar: z.infer<typeof ScalarTypeSchema>) =>
+  scalar === "string" || scalar === "boolean";
+
 export const ParamTypeSchema = z.enum([
   "string",
   "number",
@@ -96,7 +99,6 @@ export const ParamTypeSchema = z.enum([
   "year",
   "string_list",
   "number_list",
-  "dimensions",
 ]);
 export type ParamType = z.infer<typeof ParamTypeSchema>;
 export interface ParamDef {
@@ -105,8 +107,17 @@ export interface ParamDef {
   title: string;
   default?: unknown;
 }
+export const ColumnNameSchema = IdentSchema.refine(
+  (key) => key !== "group_by",
+  "group_by 是内建分组轴，不能用作列名",
+);
+export const GroupBySchema = z
+  .array(ColumnNameSchema)
+  .refine((keys) => new Set(keys).size === keys.length, "分组维度不能重复");
+export const CallGroupingSchema = z.union([z.literal("group_by"), GroupBySchema]);
+
 export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
-  name: IdentSchema,
+  name: IdentSchema.refine((key) => key !== "group_by", "group_by 是内建分组轴"),
   type: ParamTypeSchema,
   title: z.string().min(1),
   default: z.unknown().optional(),

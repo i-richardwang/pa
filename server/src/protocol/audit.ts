@@ -2,9 +2,9 @@ import type { CanonicalHybridUnit, Scalar, ViewSpec } from "@pa/kernel/protocol"
 
 /**
  * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
- * it produced. Never result rows, a reading or a viewer, and no title but those a `recipe` spells
- * out. A view refused before it composed keeps what had resolved: a metric may lack its version,
- * and the view its `logic_digest`.
+ * it produced. Never result rows, a reading or a viewer, and no title beyond what `local_units`
+ * spells out. A view refused before it composed keeps what had resolved: a metric may lack its
+ * version, and the view its `logic_digest`.
  */
 export interface AuditedView {
   /** Each metric at the version it resolved to; a parameter left out took that version's default. */
@@ -16,8 +16,8 @@ export interface AuditedView {
   limit?: number;
   /** The observation points the clock resolved to, `latest` included. */
   clock_points: string[];
-  /** The whole definition of a metric nobody named, which no unit table can look up later. */
-  recipe?: CanonicalHybridUnit;
+  /** Whole definitions of run-local metrics used by this view, sorted by id. */
+  local_units?: CanonicalHybridUnit[];
   logic_digest?: string;
 }
 

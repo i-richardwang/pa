@@ -4,6 +4,7 @@ import {
   diagnostic,
   KernelError,
   type UnitRegistry,
+  unitAcceptsGrouping,
 } from "@pa/kernel";
 import type { CardMetricOption } from "@pa/kernel/protocol";
 import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
@@ -59,6 +60,8 @@ export function visibleSources(
       scalar: c.scalar,
       ...(c.hidden !== undefined && { hidden: c.hidden }),
       groupable: c.groupable,
+      filterable: c.filterable,
+      enumerable: c.enumerable,
       ...(c.display_order !== undefined && { display_order: c.display_order }),
       ...(c.description !== undefined && { description: c.description }),
       ...(c.quantity !== undefined && { quantity: c.quantity }),
@@ -199,5 +202,6 @@ export const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   ...(u.primary_measure && { primary_measure: u.primary_measure }),
   ...(u.description && { description: u.description }),
   params: u.params,
+  supports_group_by: unitAcceptsGrouping(u),
   output: u.output,
 });

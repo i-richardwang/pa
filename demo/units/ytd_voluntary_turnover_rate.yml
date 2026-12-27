@@ -5,31 +5,23 @@ primary_measure: voluntary_turnover_rate
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: base
     op: call
     unit_id: ytd_avg_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: events
     op: call
     unit_id: ytd_voluntary_leavers
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: aligned
     op: left_join
     left: base
     right: events
     on:
-      - param(group_by)
+      - group_by
     org_attribution: left
   - id: result
     op: derive
@@ -44,12 +36,13 @@ steps:
     op: select
     from: result
     cols:
-      - param(group_by)
+      - group_by
       - voluntary_turnover_rate
 output: clean
 assertions:
   - id: corporate_functions_voluntary_rate_2026_11
     description: 2026 年 1–11 月企业职能中心主动离职率约 7.81%（21 / 268.92）
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11
@@ -66,5 +59,4 @@ assertions:
     column: voluntary_turnover_rate
     expect: 0.094414
     tolerance: 0.0001
-    params:
-      group_by: []
+    group_by: []

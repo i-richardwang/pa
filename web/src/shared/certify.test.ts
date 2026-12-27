@@ -23,10 +23,8 @@ const frame: CheckFrame = {
     { key: "legacy", title: "流失率", quantity: "rate" },
     { key: "multiple", title: "倍数", quantity: "rate", value_unit: "number" },
   ],
-  params: [
-    { name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] },
-    { name: "hire_year", type: "year", title: "入职年份", default: 2024 },
-  ],
+  supports_group_by: true,
+  params: [{ name: "hire_year", type: "year", title: "入职年份", default: 2024 }],
   dimensions: [
     { key: "org_name", title: "组织", scalar: "string" },
     { key: "is_intern", title: "是否实习生", scalar: "boolean" },
@@ -45,14 +43,29 @@ const draft: CheckDraft = {
 const read = (patch: Partial<CheckDraft>) => readCheck({ ...draft, ...patch }, frame);
 
 test("业务标识只接受可以长期使用的名字；建议沿用指标自己的名字，系统编号则改用原指标或主要数值", () => {
-  for (const id of ["view_1234abcd", "metric_1234abcd", "Headcount", "1_headcount", "在职人数", ""])
+  for (const id of [
+    "local",
+    "local_",
+    "local_x",
+    "view_1234abcd",
+    "local_1234abcd",
+    "Headcount",
+    "1_headcount",
+    "在职人数",
+    "",
+  ])
     expect(isUnitId(id)).toBe(false);
   const metric = (primary_measure?: string, parent?: string) =>
     ({
       recipe: { primary_measure },
       ...(parent && { derived_from: { id: parent, version: "1", title: parent } }),
     }) as unknown as MetricInspection;
+  for (const id of ["local", "local_", "local_x", "view_1234abcd"])
+    expect(isUnitId(suggestUnitId(id, metric("local_count")))).toBe(true);
   expect(suggestUnitId("sales_headcount", metric())).toBe("sales_headcount_official");
+  expect(suggestUnitId("local_26c8a81e", metric("headcount", "active_headcount"))).toBe(
+    "active_headcount_custom",
+  );
   expect(suggestUnitId("m_26c8a81e", metric("headcount", "active_headcount"))).toBe(
     "active_headcount_custom",
   );
@@ -139,7 +152,8 @@ describe("核对项", () => {
       ok: true,
       check: {
         clock: "2026-11",
-        params: { group_by: [], hire_year: 2024 },
+        group_by: [],
+        params: { hire_year: 2024 },
         column: "headcount",
         expect: 2246,
         decimals: 0,
@@ -151,7 +165,7 @@ describe("核对项", () => {
     ];
     expect(read({ row })).toMatchObject({
       check: {
-        params: { group_by: ["org_name", "is_intern"] },
+        group_by: ["org_name", "is_intern"],
         row_where: { org_name: "Org A", is_intern: false },
       },
     });
@@ -179,7 +193,8 @@ describe("核对项", () => {
     ).toMatchObject({
       ok: true,
       check: {
-        params: { group_by: ["org_name", "level"], hire_year: 2024 },
+        group_by: ["org_name", "level"],
+        params: { hire_year: 2024 },
         row_where: { org_name: "Org A", level: "P5" },
       },
     });

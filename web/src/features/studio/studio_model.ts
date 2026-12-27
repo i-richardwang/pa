@@ -1,6 +1,6 @@
 import {
   type CrystalBoxPayload,
-  isSyntheticMetricId,
+  isLocalMetricRef,
   type KernelOrgDirectoryView,
   type ViewSpec,
 } from "@pa/kernel/protocol";
@@ -26,6 +26,11 @@ export type StudioSearch = {
   /** Reopen an agent conversation. */
   session?: string;
 };
+
+export type ChangeStudioSearch = (
+  update: (current: StudioSearch) => StudioSearch,
+  history?: "push",
+) => void;
 
 const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact", "fork", "session"] as const;
 
@@ -88,15 +93,11 @@ export function targetSearch(target: StudioTarget, session: string | undefined):
   return { ...(session && { session }), [target.kind]: addressed(target) };
 }
 
-/**
- * The card's organization narrowing, when every entry it names is in the caller's own directory.
- * A shared card scoped outside the caller's directory can replay, but must not poison a new query
- * launched from it.
- */
-export function inheritableOrgScope(
-  scope: ViewSpec["org_scope"] | undefined,
+/** Each clause narrows the result. Dropping an entire clause could widen it. */
+function visibleOrgScope(
+  scope: ViewSpec["org_scope"],
   directory: KernelOrgDirectoryView | undefined,
-): ViewSpec["org_scope"] | null {
+) {
   if (!scope?.length || !directory) return null;
   const orgs = new Set(directory.organizations);
   const depts = new Set(
@@ -104,12 +105,33 @@ export function inheritableOrgScope(
       .filter((d) => !(d.represents_org && orgs.has(d.represents_org)))
       .map((d) => d.department_id),
   );
-  const known = scope.every(
-    (clause) =>
-      (clause.organizations ?? []).every((o) => orgs.has(o)) &&
-      (clause.department_ids ?? []).every((id) => depts.has(id)),
-  );
-  return known ? scope : null;
+  let clipped = false;
+  const visible = [];
+  for (const clause of scope) {
+    const organizations = clause.organizations?.filter((o) => orgs.has(o));
+    const department_ids = clause.department_ids?.filter((id) => depts.has(id));
+    if (!organizations?.length && !department_ids?.length) return null;
+    if (
+      organizations?.length !== clause.organizations?.length ||
+      department_ids?.length !== clause.department_ids?.length
+    )
+      clipped = true;
+    visible.push({
+      kind: clause.kind,
+      ...(organizations?.length && { organizations }),
+      ...(department_ids?.length && { department_ids }),
+    });
+  }
+  return { scope: clipped ? visible : scope, clipped };
+}
+
+/** Switching catalog entries inherits only a fully visible selection. */
+export function inheritableOrgScope(
+  scope: ViewSpec["org_scope"],
+  directory: KernelOrgDirectoryView | undefined,
+): ViewSpec["org_scope"] | null {
+  const visible = visibleOrgScope(scope, directory);
+  return visible && !visible.clipped ? visible.scope : null;
 }
 
 /** The request that opens a target's card under the organization scope of the card it is opened from. */
@@ -137,6 +159,42 @@ export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | nu
       };
     }
   }
+}
+
+/** Reuse the call and its output keys, never the local identity or the source view's grants. */
+export function savedMetricLaunch(
+  { view_spec: view, clock }: CrystalBoxPayload,
+  saved: { metric_id: string; version: string },
+  directory: KernelOrgDirectoryView | undefined,
+): CardLaunch {
+  const { params, as, measures } = view.metrics[0]!;
+  const clip = (scope: ViewSpec["org_scope"]) => {
+    if (!scope?.length) return undefined;
+    const visible = visibleOrgScope(scope, directory);
+    if (!visible)
+      throw new Error(
+        "原组织范围包含当前不可见的组织或部门，无法自动打开。请返回原卡片重新选择组织范围。",
+      );
+    return visible.scope;
+  };
+  const org_scope = clip(view.org_scope);
+  const peer = view.compare_to;
+  const compare_to =
+    typeof peer === "object" && "org_scope" in peer && peer.org_scope
+      ? { ...peer, org_scope: clip(peer.org_scope) }
+      : peer;
+  return {
+    kind: "query",
+    input: {
+      metrics: [{ unit_id: saved.metric_id, version: saved.version, params, as, measures }],
+      group_by: view.group_by,
+      clock: view.clock ?? clock,
+      ...(org_scope && { org_scope }),
+      ...(compare_to && { compare_to }),
+      sort: view.sort,
+      limit: view.limit,
+    },
+  };
 }
 
 export interface LedgerItem {
@@ -193,8 +251,9 @@ export function followupEdit(followup: CardFollowup) {
 }
 
 /**
- * Whether a card shows one metric as it is defined, which is what can be published: a filter or a
- * second metric belongs to the view, and an unnamed recipe is saved, and so named, first.
+ * Whether a card shows one named non-official metric as it is defined, which can be published: a
+ * filter or a second metric belongs to the view, and a run-local metric must be saved as a
+ * personal metric first.
  */
 export function certifiable({ trust_badge, view_spec }: CrystalBoxPayload): boolean {
   const [metric, ...others] = view_spec.metrics;
@@ -203,8 +262,28 @@ export function certifiable({ trust_badge, view_spec }: CrystalBoxPayload): bool
     !!metric &&
     others.length === 0 &&
     !view_spec.filters?.length &&
-    !isSyntheticMetricId(metric.unit_id)
+    !isLocalMetricRef(metric)
   );
+}
+
+export interface ExtractableMetric {
+  unit_id: string;
+  title: string;
+}
+
+/**
+ * The single run-local metric a card evaluates on its own, eligible to be saved as a personal
+ * metric; filters or additional metrics belong to the view rather than the metric definition.
+ */
+export function extractableMetric(payload: CrystalBoxPayload): ExtractableMetric | undefined {
+  const [metric, ...others] = payload.view_spec.metrics;
+  if (!metric || others.length > 0 || payload.view_spec.filters?.length) return undefined;
+  if (!isLocalMetricRef(metric)) return undefined;
+  const uses = Object.values(payload.reading.uses);
+  const use =
+    uses.find((u) => u.unit_id === metric.unit_id && u.local === true) ??
+    uses.find((u) => u.unit_id === metric.unit_id);
+  return { unit_id: metric.unit_id, title: use?.title ?? payload.title };
 }
 
 export function certifyAssistPrompt(payload: CrystalBoxPayload): string {

@@ -240,11 +240,11 @@ export const pointCard: CrystalBoxPayload = {
   run_facts: { ...base.run_facts, clock_points: ["2026-11"], gates: [] },
 };
 
-/** The same card over a metric that declares a dimensions parameter, so its grouping can change. */
+/** The same card over a metric that accepts dynamic grouping, so its grouping can change. */
 export const regroupable: CrystalBoxPayload = calledWith(pointCard, {
+  grouping: { value: ["org_name"] },
   bound_args: {
     level: { title: "职级", type: "string", value: "P5" },
-    by: { title: "分组维度", type: "dimensions", value: ["org_name"] },
   },
 });
 

@@ -8,6 +8,7 @@ import { orgDirectoryQueryOptions, useOpenCardMutation } from "#/queries";
 import {
   cardLaunch,
   inheritableOrgScope,
+  type ChangeStudioSearch,
   type StudioSearch,
   type StudioTarget,
   studioTarget,
@@ -42,7 +43,7 @@ export function useStudioCards({
   onClearHandedOff,
 }: {
   search: StudioSearch;
-  onSearchChange: (update: (current: StudioSearch) => StudioSearch) => void;
+  onSearchChange: ChangeStudioSearch;
   /** Whether it is known if there is an agent to hand a forked card to. */
   ready: boolean;
   onForked: (payload: CrystalBoxPayload) => void;
@@ -87,9 +88,9 @@ export function useStudioCards({
     if (handedOff) onClearHandedOff?.();
   }, [handedOff, onClearHandedOff]);
 
-  function address(next: StudioTarget): void {
+  function address(next: StudioTarget, historyMode?: "push"): void {
     shown.current = targetKey(next);
-    onSearchChange((prev) => targetSearch(next, prev.session));
+    onSearchChange((prev) => targetSearch(next, prev.session), historyMode);
   }
   function show(entry: Omit<Entry, "at" | "visitId">): void {
     const visitId = ++visits.current;
@@ -108,11 +109,14 @@ export function useStudioCards({
     open.reset();
   }
   /** Shows a card visit as the newest entry and points the address at its run. */
-  function record(entry: Pick<Entry, "visit" | "pins">, lineage = ++lineages.current): void {
+  function record(
+    entry: Pick<Entry, "visit" | "pins">,
+    { lineage = ++lineages.current, historyMode }: { lineage?: number; historyMode?: "push" } = {},
+  ): void {
     abandonLaunch();
     const nextTarget: StudioTarget = { kind: "run", id: entry.visit.payload.run_id };
     show({ ...entry, lineage, addressKey: targetKey(nextTarget) });
-    address(nextTarget);
+    address(nextTarget, historyMode);
   }
   function launch(next: StudioTarget, then?: (payload: CrystalBoxPayload) => void): void {
     const handle = launches.begin();
@@ -206,8 +210,12 @@ export function useStudioCards({
     failure: open.error,
     retry: () => target && launch(target),
     start,
+    // Extraction creates a new asset. Browser Back should still reach the source card.
+    openSavedMetric: (payload: CrystalBoxPayload) =>
+      record({ visit: cardVisit(payload), pins: null }, { historyMode: "push" }),
     /** Shows the card visit an edit of the one on screen produced. */
-    amend: (visit: CardVisit) => current && record({ visit, pins: current.pins }, current.lineage),
+    amend: (visit: CardVisit) =>
+      current && record({ visit, pins: current.pins }, { lineage: current.lineage }),
     /**
      * Opens a run. A handed-off `CardVisit` is matched by visit identity (or recorded verbatim).
      * Opening by bare `run_id` reuses the latest stateless visit in history or records a fresh

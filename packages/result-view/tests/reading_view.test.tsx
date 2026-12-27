@@ -289,8 +289,8 @@ test("算式里同一计算的两个版本各自打开自己的版本，不按�
 test("引用时传入的参数写在指标旁，分组列不重复说", () => {
   const uses = usesOf(
     use("events", "leavers", leavers, {
+      grouping: { value: ["org_name"], forwarded: true },
       bound_args: {
-        group_by: { title: "分组维度", type: "dimensions", value: ["org_name"], param: "group_by" },
         year: { title: "离职年份", type: "year", value: 2024 },
         level: { title: "职级", type: "string", param: "level" },
       },
@@ -449,4 +449,28 @@ test("可以定位步骤时每一项都带去处；引用的指标自己的步�
   const plain = render(<ReadingView reading={counted} onJumpStep={(at) => jumps.push(at)} />);
   await click(button(plain.container, "按员工编号去重计数"));
   expect(jumps.at(-1)).toBe("by_org");
+});
+
+test("局部指标显示为临时版且不作为可跳转的指标详情链接", async () => {
+  const opened: object[] = [];
+  const uses = usesOf(
+    use("m_0", "local_deadbeef", leavers, {
+      version: "local",
+      local: true,
+      status: "draft",
+      title: "临时离职口径",
+    }),
+  );
+  const reading = define(
+    [{ key: "leavers", title: "临时离职口径", formula: leaf({ uses }, "m_0.value") }],
+    { uses },
+  );
+  const { container } = render(
+    <ReadingView reading={reading} onOpenMetric={(ref) => opened.push(ref)} />,
+  );
+  const toggle = exact(container, "临时离职口径");
+  expect(toggle.getAttribute("title")).toBe("local_deadbeef 临时版");
+  expect(container.textContent).toContain("探索草稿");
+  await click(toggle);
+  expect(opened).toEqual([]);
 });

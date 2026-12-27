@@ -60,8 +60,8 @@ export function UpgradeBoardDialog({
     });
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md">
+    <Dialog onOpenChange={upgrade.isPending ? undefined : onOpenChange} open={open}>
+      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: upgrade.isPending }}>
         <DialogHeader>
           <DialogTitle>升级到最新口径与数据</DialogTitle>
         </DialogHeader>
@@ -79,7 +79,9 @@ export function UpgradeBoardDialog({
           </ul>
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+          <DialogClose disabled={upgrade.isPending} render={<Button variant="tertiary" />}>
+            取消
+          </DialogClose>
           <Button loading={upgrade.isPending} onClick={confirm} variant="primary">
             全部升级
           </Button>

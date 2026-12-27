@@ -1,4 +1,4 @@
-import { type ReactElement, useCallback, useMemo, useState } from "react";
+import { type ReactElement, useMemo, useState } from "react";
 import { TextTab, TextTabs, TextTabsList, useDetachedTabs, useSetTitlebarTabs } from "#/ui/index";
 import type { TabFrame } from "./list_kit";
 import { MetricsTab } from "./MetricsTab";
@@ -23,9 +23,6 @@ export function UnitsPage({
   const [keyword, setKeyword] = useState("");
   const [picked, setPicked] = useState<readonly string[]>();
   const { tabProps, panelProps } = useDetachedTabs(tab);
-  const revealTab = useCallback((node: HTMLButtonElement | null) => {
-    node?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, []);
 
   useSetTitlebarTabs(
     useMemo(
@@ -39,21 +36,14 @@ export function UnitsPage({
         >
           <TextTabsList aria-label="指标字典" placement="titlebar">
             {UNITS_TABS.map((entry) => (
-              <TextTab
-                // Brought into view clear of the fade at the edge of the narrow title bar.
-                className="scroll-mx-8"
-                key={entry.value}
-                ref={entry.value === tab ? revealTab : undefined}
-                value={entry.value}
-                {...tabProps(entry.value)}
-              >
+              <TextTab key={entry.value} value={entry.value} {...tabProps(entry.value)}>
                 {entry.label}
               </TextTab>
             ))}
           </TextTabsList>
         </TextTabs>
       ),
-      [onTabChange, revealTab, tab, tabProps],
+      [onTabChange, tab, tabProps],
     ),
   );
 

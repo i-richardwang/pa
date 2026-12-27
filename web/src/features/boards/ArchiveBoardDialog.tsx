@@ -36,7 +36,10 @@ export function ArchiveBoardDialog({
     });
   }
   return (
-    <AlertDialog onOpenChange={(open) => !open && onClose()} open={board != null}>
+    <AlertDialog
+      onOpenChange={(open) => !open && !archive.isPending && onClose()}
+      open={board != null}
+    >
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>{board ? `归档看板「${board.title}」？` : "归档看板"}</AlertDialogTitle>
@@ -45,7 +48,9 @@ export function ArchiveBoardDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
+          <AlertDialogClose disabled={archive.isPending} render={<Button variant="tertiary" />}>
+            取消
+          </AlertDialogClose>
           <Button loading={archive.isPending} onClick={confirm} variant="primary-destructive">
             归档
           </Button>

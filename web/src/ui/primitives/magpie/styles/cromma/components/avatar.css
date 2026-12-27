@@ -1,0 +1,50 @@
+/*
+ * Avatar (ui/cromma/avatar.tsx): CrommaCode's tile for a person, a superellipse filled in the hue its
+ * module gives it, one letter on it, a little over half its height, in the page's ink turned over.
+ * It is square and 18px tall, as beside a name in a row, or as tall as what holds it sets
+ * (`--cromma-avatar-size`); the profile page's is 96px tall and a little narrower. What is given in
+ * the letter's place stands on the quiet grey, a picture filling the tile. In a line it stands on
+ * the line's middle, as a word does (base.css).
+ */
+
+.cromma-avatar {
+  --cromma-avatar-height: var(--cromma-avatar-size, 18px);
+
+  user-select: none;
+  overflow: clip;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--cromma-avatar-height);
+  height: var(--cromma-avatar-height);
+  border-radius: 26%;
+  background: var(--cromma-avatar-ground, var(--color-muted));
+
+  @apply cromma-line-mark;
+
+  /* The superellipse of exponent 4.5, which is 2 to the 2.17th. */
+  @supports (corner-shape: superellipse(2.17)) {
+    border-radius: 50%;
+    corner-shape: superellipse(2.17);
+  }
+
+  & > img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.cromma-avatar-lg {
+  --cromma-avatar-size: 96px;
+
+  width: 88px;
+}
+
+.cromma-avatar-letter {
+  font-size: calc(var(--cromma-avatar-height) * 0.55);
+  font-weight: 400;
+  line-height: 1;
+  color: var(--color-brand-ink);
+}

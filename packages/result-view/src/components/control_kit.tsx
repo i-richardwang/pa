@@ -4,11 +4,11 @@ import { CardPopup } from "./CardPopup.tsx";
 
 /** What the card is set to, one condition at a time: quiet text that answers a pointer. */
 export const chip =
-  "inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
-export const chipButton = `${chip} cursor-pointer enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 pa-focus`;
+  "inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-full px-2.5 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
+export const chipButton = `${chip} cursor-pointer not-aria-disabled:enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-60 pa-focus`;
 /** Marks a condition the reader can change; one that is only stated goes without. */
 export const conditionFrame =
-  "border border-trans-10 bg-surface-control shadow-control hover:border-trans-15 dark:border-trans-5 dark:hover:border-trans-10";
+  "border border-trans-10 bg-surface-control not-aria-disabled:hover:border-trans-15";
 
 export function ClearCondition({
   label,

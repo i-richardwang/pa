@@ -31,6 +31,7 @@ import {
   auditCell,
   auditDetail,
   auditError,
+  auditMemberLabel,
   auditRuns,
   auditSubject,
   formatAccessedSources,
@@ -73,11 +74,11 @@ export function AuditEntries({
       <Table className="table-fixed">
         <TableHeader>
           <TableRow>
-            <TableHead className="w-21 md:w-26">时间</TableHead>
-            <TableHead className="w-32 max-lg:hidden">成员</TableHead>
-            <TableHead className="lg:w-40 xl:w-68">动作</TableHead>
-            <TableHead className="max-lg:hidden">对象</TableHead>
-            <TableHead className="w-29 md:w-36 xl:w-44">结果</TableHead>
+            <TableHead className="w-24 @xl/admin:w-32">时间</TableHead>
+            <TableHead className="w-32 @max-3xl/admin:hidden">成员</TableHead>
+            <TableHead className="@3xl/admin:w-44 @5xl/admin:w-60">动作</TableHead>
+            <TableHead className="@max-3xl/admin:hidden">对象</TableHead>
+            <TableHead className="w-20 @lg/admin:w-28 @3xl/admin:w-36">结果</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -140,27 +141,34 @@ function EntryRow({
       <span className={failureTone(entry.error_code)}>{auditError(entry.error_code)}</span>
     ) : null;
   return (
-    <OpenRow className={nested ? "bg-trans-2 hover:bg-trans-5" : undefined} onOpen={onOpen}>
+    <OpenRow className={nested ? "bg-trough hover:bg-hover" : undefined} onOpen={onOpen}>
       <TableCell
         className={cn(
-          "text-secondary tabular-nums",
-          nested && "pl-5 shadow-[inset_2px_0_0_var(--color-trans-15)]",
+          "text-secondary text-caption tabular-nums whitespace-normal",
+          nested && "bg-selected/30 @xl/admin:pl-5",
         )}
       >
         {nested ? (
           formatClockSeconds(entry.created_at)
         ) : (
           <>
-            <TimeText value={entry.created_at} />
-            <span className="block truncate text-xs lg:hidden">{entry.user_name}</span>
+            <TimeText className="text-pretty" value={entry.created_at} />
+            <span className="block truncate text-xs @3xl/admin:hidden">
+              {auditMemberLabel(entry)}
+            </span>
           </>
         )}
       </TableCell>
-      <TableCell className="truncate max-lg:hidden" title={entry.user_email}>
-        {nested ? null : entry.user_name}
+      <TableCell className="truncate @max-3xl/admin:hidden" title={entry.user_email}>
+        {nested ? null : auditMemberLabel(entry)}
       </TableCell>
       <TableCell>
-        <div className={cn("flex min-w-0 items-center gap-1.5", nested && "pl-3 text-secondary")}>
+        <div
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5",
+            nested && "pl-3 text-secondary",
+          )}
+        >
           <RowOpener expanded={expanded}>{auditActionLabel(entry.action)}</RowOpener>
           {times ? (
             <span className="flex shrink-0 items-center gap-0.5 text-secondary text-xs tabular-nums">
@@ -175,22 +183,33 @@ function EntryRow({
             </span>
           ) : null}
           {context && !nested ? (
-            <span className="truncate text-secondary text-xs max-xl:hidden">{context}</span>
+            <span className="truncate text-secondary text-xs" title={context}>
+              {context}
+            </span>
           ) : null}
         </div>
+
         {subject ? (
-          <span className={cn("block truncate text-secondary text-xs lg:hidden", nested && "pl-3")}>
+          <span
+            className={cn(
+              "block truncate text-secondary text-xs @3xl/admin:hidden",
+              nested && "pl-3",
+            )}
+          >
             {subject.title}
           </span>
         ) : null}
       </TableCell>
-      <TableCell className="truncate max-lg:hidden" title={subject ? subject.title : undefined}>
+      <TableCell
+        className="truncate @max-3xl/admin:hidden"
+        title={subject ? subject.title : undefined}
+      >
         {subject ? (
           <span className={subject.known ? undefined : "text-tertiary"}>{subject.title}</span>
         ) : null}
       </TableCell>
-      <TableCell className="whitespace-normal text-balance text-secondary tabular-nums max-md:pr-1 max-md:text-xs">
-        {failure ?? (times || entry.row_count === null ? null : `${entry.row_count} 行`)}
+      <TableCell className="whitespace-normal text-balance text-secondary tabular-nums @max-xl/admin:pr-1 @max-xl/admin:text-xs">
+        {failure ?? (times || entry.row_count === null ? "成功" : `${entry.row_count} 行`)}
       </TableCell>
     </OpenRow>
   );
@@ -208,10 +227,11 @@ function EntrySheet({
       <SheetHeader>
         <SheetTitle>{auditActionLabel(entry.action)}</SheetTitle>
         <SheetDescription>
-          {[entry.user_name, entry.user_email].filter(Boolean).join(" · ")}
+          {[entry.user_name, entry.user_email].filter(Boolean).join(" · ") ||
+            auditMemberLabel(entry)}
         </SheetDescription>
       </SheetHeader>
-      <SheetPanel className="flex flex-col gap-6">
+      <SheetPanel className="flex flex-col gap-6 wrap-anywhere">
         <MetaList
           items={[
             { label: "时间", value: formatExactTime(entry.created_at) },

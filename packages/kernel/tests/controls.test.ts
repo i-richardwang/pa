@@ -29,21 +29,17 @@ test("observesOutcome 次要流不抹掉左侧统计对象维度：离职系列�
     assert.equal(byKey.has("employee_id"), false, `${unitId} must exclude identity key`);
     assert.equal(byKey.has("employee_name"), false, `${unitId} must exclude PII column`);
     assert.equal(byKey.has("department_id"), false, `${unitId} must exclude hidden column`);
-    assert.equal(
-      byKey.get("period_month")?.groupable,
-      false,
-      `${unitId} period_month is range filter`,
-    );
+    assert.equal(byKey.get("period_month")?.groupable, true, `${unitId} period_month is groupable`);
     assert.equal(ctx.membership_only, false);
     assert.deepEqual(ctx.org_hierarchy, ["organization_name", "department_name"]);
   }
 });
 
-test("hire_cohort_retention 保留入职流可用日期列 period_month 筛选，排除自身时间列 record_date", () => {
+test("hire_cohort_retention 保留入职流可用日期列 period_month 分组和筛选，排除自身时间列 record_date", () => {
   const ctx = controlsForUnit("hire_cohort_retention");
   const byKey = new Map(ctx.dimensions.map((d) => [d.key, d]));
   assert.equal(byKey.get("period_month")?.scalar, "date");
-  assert.equal(byKey.get("period_month")?.groupable, false);
+  assert.equal(byKey.get("period_month")?.groupable, true);
   assert.equal(byKey.has("record_date"), false);
   assert.equal(byKey.get("organization_name")?.groupable, true);
   assert.equal(byKey.has("fte"), false);
@@ -54,7 +50,7 @@ test("ytd_avg_headcount 保持多阶段动态传递，ytd_turnover_rate 排除�
   const avgKeys = new Map(avg.dimensions.map((d) => [d.key, d]));
   assert.equal(avgKeys.get("organization_name")?.groupable, true);
   assert.equal(avgKeys.get("job_level_band")?.groupable, true);
-  assert.equal(avgKeys.get("fte")?.groupable, false);
+  assert.equal(avgKeys.get("fte")?.groupable, true);
   assert.equal(avgKeys.has("period_month"), false);
 
   for (const unitId of [
@@ -121,7 +117,7 @@ test("数据源授权 fail-closed：缺任一非存续流源则返回空；缺�
   assert.ok(retention.dimensions.some((d) => d.key === "organization_name" && d.groupable));
 });
 
-const group = "param(group_by)";
+const group = "group_by";
 const org = "organization_name";
 const dept = "department_name";
 const scan = { id: "raw", op: "scan", source: "employee_snapshot", time: "at(clock)" };
@@ -144,19 +140,15 @@ const sum = (by: string[]) => ({
 
 function choices(
   steps: unknown[],
-  defaults: string[] | null = [],
+  groups: string[] | null = [],
   viewer: ViewerContext = demo.viewer,
 ) {
   const unit = compileHybridUnit({
     id: "group_choices",
     title: "人数",
-    params:
-      defaults === null
-        ? []
-        : [{ name: "group_by", title: "分组", type: "dimensions", default: defaults }],
     steps,
   });
-  const result = typeCheck({ ...demo, unit, viewer });
+  const result = typeCheck({ ...demo, unit, viewer, group_by: groups ?? [] });
   if (!result.ok) throw new KernelError(result.diagnostics);
   const { checked } = result;
   const { dimensions } = analysisControls([checked], demoSources, checked.output_columns);
@@ -313,7 +305,7 @@ test("跨期存量必需分组不标为可选分组，其余合法维度保持�
   const unit = compileHybridUnit({
     id: "multi_period_fte",
     title: "各月全职当量占比",
-    params: [{ name: "group_by", title: "分组", type: "dimensions", default: ["period_month"] }],
+    params: [],
     steps: [
       {
         id: "raw",
@@ -344,7 +336,7 @@ test("跨期存量必需分组不标为可选分组，其余合法维度保持�
       },
     ],
   });
-  const checked = typeCheck({ ...demo, unit });
+  const checked = typeCheck({ ...demo, unit, group_by: ["period_month"] });
   assert.equal(checked.ok, true);
   if (!checked.ok) return;
   assert.deepEqual([...checked.checked.fixed_dimensions], [org]);

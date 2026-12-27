@@ -1,0 +1,39 @@
+/*
+ * Radio (ui/cromma/radio.tsx), placed as every choice's control is (choice.css): a hairline ring
+ * in the secondary ink while it is unchosen, and a thicker one in the info blue round a dot of
+ * it once it is chosen. Found wrong, the rings are danger's, and the chosen one's dot.
+ */
+
+.cromma-radio {
+  --cromma-choice-size: 13px;
+
+  border: 1px solid var(--color-ink-2);
+  border-radius: 9999px;
+  corner-shape: round;
+  color: var(--color-info);
+  background: transparent;
+
+  &[data-checked] {
+    border-width: 1.5px;
+    border-color: currentcolor;
+  }
+
+  &[data-invalid] {
+    border-color: currentcolor;
+    color: var(--color-danger);
+  }
+
+  &[data-disabled] {
+    border-color: currentcolor;
+    color: var(--color-ink-3);
+  }
+}
+
+.cromma-radio-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: currentcolor;
+}

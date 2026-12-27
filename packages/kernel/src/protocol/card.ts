@@ -13,9 +13,9 @@ import { z } from "zod";
 import { MetricChangeSchema, type DefinitionDiff, type MetricChange } from "./diff.ts";
 import {
   DefinitionSchema,
+  degenerateTerms,
   ObservationExclusionSchema,
   RunFactsSchema,
-  type BoundArg,
   type Definition,
   type MetricUse,
   type RunFacts,
@@ -125,7 +125,15 @@ export const cardCalls = ({ reading }: Pick<CrystalBoxPayload, "reading">): Metr
 export interface ColumnDefinition
   extends Pick<
     MetricUse,
-    "reading" | "unit_id" | "version" | "title" | "status" | "measure_key" | "bound_args"
+    | "reading"
+    | "unit_id"
+    | "version"
+    | "local"
+    | "title"
+    | "status"
+    | "measure_key"
+    | "bound_args"
+    | "grouping"
   > {
   /** How the metric departs from its official parent, all its measures included. */
   diff?: DefinitionDiff;
@@ -137,18 +145,37 @@ export function columnDefinition(
 ): ColumnDefinition | undefined {
   const use = own(view.uses, key);
   if (!use) return undefined;
-  const { reading, unit_id, version, title, status, measure_key, bound_args, site } = use;
+  const { reading, unit_id, version, local, title, status, measure_key, bound_args, site } = use;
   const diff = diffs?.find(({ use_id }) => use_id === site.step)?.diff;
   return {
     reading,
     unit_id,
     version,
+    ...(local && { local }),
     title,
     status,
     measure_key,
     bound_args,
+    ...(use.grouping && { grouping: use.grouping }),
     ...(diff && { diff }),
   };
+}
+
+/** The view formula is a reference; compare operands inside each projected metric. */
+export function degenerateMeasures({ reading }: Pick<CrystalBoxPayload, "reading">) {
+  return reading.measures.flatMap(({ key, title, formula }) => {
+    const root = own(reading.uses, key)?.reading.measures[0]?.formula ?? formula;
+    const terms = degenerateTerms(root);
+    return terms
+      .filter(({ term }, i) => terms.findIndex((t) => t.term.op === term.op) === i)
+      .map(({ term, reason }) => ({
+        measure: key,
+        title,
+        reason,
+        operation: term.op,
+        whole_measure: term === root,
+      }));
+  });
 }
 
 /** Conditions of the authorized view, shared by the model's query, inspection and handoff. */
@@ -160,9 +187,11 @@ export function agentScope(
 ) {
   const { view_spec, clock, department_labels } = payload;
   const { description, filters, org_scope, sort, limit, compare_to } = view_spec;
+  const degenerate_terms = degenerateMeasures(payload);
   const required = regroupable(payload) ? requiredGroupBy(payload) : [];
   return {
     group_by: activeGroupBy(payload),
+    ...(degenerate_terms.length && { degenerate_terms }),
     ...(required.length && { required_group_by: required }),
     clock,
     ...(description && { description }),
@@ -186,6 +215,7 @@ export interface CrystalAgentHandoff extends ReturnType<typeof agentScope> {
     title: string;
     unit_id: string;
     version: string;
+    local?: true;
     params: Record<string, unknown>;
   }[];
 }
@@ -197,15 +227,14 @@ export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
     title,
     trust_badge,
     ...agentScope(payload),
-    metrics: cardCalls(payload).map(({ key, title, unit_id, version, bound_args }) => ({
+    metrics: cardCalls(payload).map(({ key, title, unit_id, version, local, bound_args }) => ({
       measure: key,
       title,
       unit_id,
       version,
+      ...(local && { local }),
       params: Object.fromEntries(
-        Object.entries(bound_args).flatMap(([name, { type, value }]) =>
-          type === "dimensions" ? [] : [[name, value]],
-        ),
+        Object.entries(bound_args).map(([name, { value }]) => [name, value]),
       ),
     })),
   };
@@ -232,6 +261,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     "请基于这张 PA 分析卡片继续调整分析结构：",
     `- 卡片：「${title}」（${TRUST_BADGE_LABEL[trust_badge]}）`,
     `- run_id：${run_id}`,
+    ...(handoff.degenerate_terms ?? []).map(({ title, reason }) => `- 「${title}」${reason}`),
     ...metrics.map((metric) => {
       const { measure, params } = metric;
       const bound = Object.keys(params).length ? `，参数 ${JSON.stringify(params)}` : "";
@@ -248,7 +278,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     ...(sort ? [`- 排序 sort：${JSON.stringify(sort)}`] : []),
     ...(limit !== undefined ? [`- 取前 ${limit} 项（limit）`] : []),
     ...(description ? [`- 视图说明：${JSON.stringify(description)}`] : []),
-    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 catalog 的 inspect 传入 run_id 与 measure 取得该列指标的配方，再用 query 的 recipe 提交；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
+    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 catalog 的 inspect 传入 run_id 与 measure 取得该列指标的配方，再在 query 的 metrics 中以 inline（完整步骤）或 aggregate（单源简写）提交；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
   ].join("\n");
 }
 
@@ -514,9 +544,6 @@ export const CardHostContextSchema: z.ZodType<CardHostContext> = CardContextSche
   available_metrics: z.array(CardMetricOptionSchema),
 });
 
-export const groupingArgument = ({ bound_args }: MetricUse): BoundArg | undefined =>
-  Object.values(bound_args).find(({ type }) => type === "dimensions");
-
 /** A selected grouping takes precedence over extra labels. A fixed one is the output grain. */
 export function activeGroupBy({
   view_spec,
@@ -527,36 +554,21 @@ export function activeGroupBy({
     : columns.filter((c) => c.role === "dimension").map((c) => c.key);
 }
 
-/**
- * Grouping axes the view must keep in `group_by`: axes another metric supplies inherently that the
- * rest must request to align with it, and axes a metric's own additivity proof requires from its
- * dimensions parameter.
- */
+/** A key shared with a fixed grain or required by an additivity proof cannot be dropped. */
 export function requiredGroupBy(
   payload: Pick<CrystalBoxPayload, "reading" | "view_spec">,
 ): string[] {
   const calls = cardCalls(payload);
-  if (!calls.length) return [];
-  const groups = calls.map((call) => {
-    const arg = groupingArgument(call);
-    return {
-      value: Array.isArray(arg?.value) ? arg.value : [],
-      required: arg?.required ?? [],
-    };
-  });
   return (payload.view_spec.group_by ?? []).filter((key) =>
-    groups.some((group) => !group.value.includes(key) || group.required.includes(key)),
+    calls.some(
+      ({ grouping }) => !grouping?.value?.includes(key) || grouping.required?.includes(key),
+    ),
   );
 }
 
-/**
- * Whether the card's grouping can be edited. A metric takes another grouping only through its
- * dimensions parameter; without one its grouping is part of its definition, and of every view that
- * shows it.
- */
 export function regroupable(payload: Pick<CrystalBoxPayload, "reading">): boolean {
   const calls = cardCalls(payload);
-  return calls.length > 0 && calls.every(groupingArgument);
+  return calls.length > 0 && calls.every((call) => !!call.grouping);
 }
 
 /**

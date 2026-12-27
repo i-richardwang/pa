@@ -62,7 +62,7 @@ const CONTROL_FOCUS =
 
 const selectTriggerVariants = cva(
   cn(
-    "group relative flex w-full min-w-0 items-center justify-start border text-left text-primary outline-none transition duration-200 ease-in-out active:opacity-50 md:cursor-pointer md:active:opacity-100 aria-invalid:border-negative data-disabled:cursor-default data-disabled:text-disabled data-disabled:active:opacity-100 data-disabled:[&_svg]:text-disabled [&_svg]:pointer-events-none [&_svg]:shrink-0",
+    "group relative flex w-full min-w-0 items-center justify-start border text-left text-primary outline-none transition duration-(--duration-fast) ease-standard cursor-pointer aria-invalid:border-negative data-disabled:cursor-default data-disabled:text-disabled data-disabled:active:opacity-100 data-disabled:[&_svg]:text-disabled [&_svg]:pointer-events-none [&_svg]:shrink-0",
     CONTROL_FOCUS,
   ),
   {
@@ -72,11 +72,10 @@ const selectTriggerVariants = cva(
     },
     variants: {
       size: {
-        sm: "min-h-8 gap-2 rounded-lg px-2.5 md:min-h-7 md:gap-1.5 md:rounded-md md:px-2",
-        default: "min-h-9 gap-2.5 rounded-[10px] px-3 md:min-h-8 md:gap-2 md:rounded-lg md:px-2.5",
-        // 与带标签的 Field 同一副外框，同排摆放时高度一致。
-        field:
-          "min-h-14 gap-2 rounded-lg px-3 py-[7px] bg-transparent! shadow-none! dark:border-trans-10! dark:not-data-disabled:hover:border-trans-15!",
+        sm: "min-h-7 gap-1.5 rounded-full px-2.5 text-caption pointer-coarse:min-h-9",
+        default: "min-h-8 gap-2 rounded-full px-3 text-caption pointer-coarse:min-h-10",
+
+        field: "min-h-9 gap-2 rounded-full px-3 bg-field shadow-none! pointer-coarse:min-h-10",
       },
       variant: {
         outline:
@@ -104,7 +103,7 @@ export function SelectTrigger({
   VariantProps<typeof selectTriggerVariants> & {
     label?: React.ReactNode;
   }): React.ReactElement {
-  return (
+  const trigger = (
     <SelectPrimitive.Trigger
       aria-label={typeof label === "string" ? label : undefined}
       className={cn(
@@ -114,28 +113,22 @@ export function SelectTrigger({
       data-slot="select-trigger"
       {...props}
     >
-      {label == null ? (
-        <span
-          className="flex min-w-0 grow items-center pb-0.5 md:pb-px"
-          data-slot="select-trigger-value"
-        >
-          {children}
-        </span>
-      ) : (
-        <span className="flex min-w-0 grow flex-col gap-1">
-          <span
-            className="truncate text-2xs text-tertiary group-focus-visible:text-highlight"
-            data-slot="select-trigger-label"
-          >
-            {label}
-          </span>
-          <span className="flex h-5 min-w-0 items-center pb-0.5 text-sm">{children}</span>
-        </span>
-      )}
+      <span className="flex min-w-0 grow items-center" data-slot="select-trigger-value">
+        {children}
+      </span>
       <SelectPrimitive.Icon data-slot="select-icon">
         <ChevronsUpDownIcon className={selectTriggerIconClassName} />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
+  );
+  if (label == null) return trigger;
+  return (
+    <div className="cromma-field">
+      <span className="cromma-field-label" data-slot="select-trigger-label">
+        {label}
+      </span>
+      {trigger}
+    </div>
   );
 }
 

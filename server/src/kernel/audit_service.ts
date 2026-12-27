@@ -62,6 +62,30 @@ function requestMetrics(
   return [];
 }
 
+function requestLocalUnitTitles(request: AuditRequest | undefined): Map<string, string> {
+  const titles = new Map<string, string>();
+  if (!request) return titles;
+  const collect = (units: unknown) => {
+    if (!Array.isArray(units)) return;
+    for (const unit of units) {
+      if (
+        unit &&
+        typeof unit === "object" &&
+        typeof (unit as { id?: unknown }).id === "string" &&
+        typeof (unit as { title?: unknown }).title === "string"
+      ) {
+        titles.set((unit as { id: string }).id, (unit as { title: string }).title);
+      }
+    }
+  };
+  if (request.kind === "records") collect(request.view.local_units);
+  else if (request.kind === "view" || request.kind === "attribution") {
+    collect(request.view.local_units);
+    collect(request.reference?.local_units);
+  }
+  return titles;
+}
+
 /** A diagnostics-only rejection: returned to the caller for self-healing and audited as an error. */
 export function rejected(
   diagnostics: KernelDiagnostic[],
@@ -438,12 +462,15 @@ export class AuditService {
     };
 
     for (const entry of entries) {
+      const localTitles = requestLocalUnitTitles(entry.request);
+      const resolveMetricTitle = (id: string, version?: string): string | undefined =>
+        localTitles.get(id) ?? resolveCatalogTitle(id, version);
       if (entry.target_id) {
         const title = resolveTargetTitle(entry.action, entry.target_id, entry.request);
         if (title !== undefined) entry.target_title = title;
       }
       if (entry.unit_id) {
-        const title = resolveCatalogTitle(entry.unit_id, entry.unit_version);
+        const title = resolveMetricTitle(entry.unit_id, entry.unit_version);
         if (title !== undefined) entry.unit_title = title;
       }
       const metrics = requestMetrics(entry.request);
@@ -452,7 +479,7 @@ export class AuditService {
         let resolvedCount = 0;
         for (const m of metrics) {
           if (Object.hasOwn(titles, m.unit_id)) continue;
-          const title = resolveCatalogTitle(m.unit_id, m.version);
+          const title = resolveMetricTitle(m.unit_id, m.version);
           if (title !== undefined) {
             titles[m.unit_id] = title;
             resolvedCount++;

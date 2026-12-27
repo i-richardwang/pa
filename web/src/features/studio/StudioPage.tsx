@@ -1,5 +1,5 @@
 import { agentHandoff, cardCalls, type CrystalBoxPayload } from "@pa/kernel/protocol";
-import { cardVisit, LoadingMark, type SaveSource } from "@pa/result-view";
+import { cardVisit, type SaveSource } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTitle } from "#/lib/page_title";
@@ -19,6 +19,7 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
 import {
   DocumentColumn,
+  Magpie,
   toastManager,
   toastMutationFailure,
   useSetTitlebarActions,
@@ -28,12 +29,15 @@ import { Catalog, CATALOG_START, CatalogSheet, type CatalogState } from "./Catal
 import { OfficialViews } from "./OfficialViews";
 import { PinToBoardDialog } from "./PinToBoardDialog";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
+import { SaveMetricDialog } from "./SaveMetricDialog";
 import { CardTitle, StudioActions } from "./StudioTitlebar";
 import {
   certifiable,
   certifyAssistPrompt,
+  extractableMetric,
   followupEdit,
   studioLedger,
+  type ChangeStudioSearch,
   type StudioSearch,
   type StudioTarget,
 } from "./studio_model";
@@ -44,7 +48,7 @@ import { useStudioCards } from "./use_studio_cards";
 const FORK_PROMPT = "请基于这项官方指标派生一个新指标：";
 
 /** The column a conversation is read in; its composer shares it. */
-const COLUMN = "mx-auto w-full max-w-3xl md:px-6";
+const COLUMN = "mx-auto w-full max-w-3xl px-4 @2xl/workspace:px-6";
 
 type SessionDialog = {
   token: number;
@@ -63,7 +67,7 @@ type CardDialog =
     }
   | {
       token: number;
-      kind: "certify";
+      kind: "certify" | "save_metric";
       addressKey: string;
       visitId: number;
       runId: string;
@@ -80,11 +84,11 @@ export function StudioPage({
   onNavigate,
 }: {
   search: StudioSearch;
-  onSearchChange: (update: (current: StudioSearch) => StudioSearch) => void;
+  onSearchChange: ChangeStudioSearch;
   onNavigate: (href: string) => void;
 }): ReactElement {
   const copilot = useAgentCopilot();
-  const { enabled: agentEnabled, sessionId, turns, asking, focusKey } = copilot;
+  const { enabled: agentEnabled, sessionId, turns, focusKey } = copilot;
   const context = useQuery(studioContextQueryOptions);
   const session = useQuery(sessionQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
@@ -115,6 +119,7 @@ export function StudioPage({
   useSessionAddress(search, onSearchChange);
   const { addressed: inspecting, current } = cards;
   const card = current?.visit.payload;
+  const extractable = card ? extractableMetric(card) : undefined;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
   // While the brief has the canvas, the card stays in the history but is no longer the page.
   useRegisterPageContext(
@@ -207,7 +212,7 @@ export function StudioPage({
             ledger={ledger}
             onBack={hasBack ? on.back : undefined}
             onForward={hasForward ? on.forward : undefined}
-            onLeave={on.leave}
+            onLeave={agentEnabled && !begun ? on.newSession : on.leave}
             onOpenRun={on.openRun}
             pins={pins}
           />
@@ -238,7 +243,7 @@ export function StudioPage({
                     })
                 : undefined
             }
-            onNewSession={agentEnabled && (inspecting || begun) ? on.newSession : undefined}
+            onNewSession={agentEnabled && begun ? on.newSession : undefined}
             onOpenRun={on.openRun}
             onSaveAsBoard={
               reading && boardable && sessionId
@@ -276,6 +281,8 @@ export function StudioPage({
   const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
   const saveToken = activeCardDialog?.kind === "save" ? activeCardDialog.token : undefined;
   const boardToken = activeCardDialog?.kind === "board" ? activeCardDialog.token : undefined;
+  const saveMetricToken =
+    activeCardDialog?.kind === "save_metric" ? activeCardDialog.token : undefined;
   const certifyToken = activeCardDialog?.kind === "certify" ? activeCardDialog.token : undefined;
   const deleteToken =
     activeSessionDialog?.kind === "delete" ? activeSessionDialog.token : undefined;
@@ -289,12 +296,21 @@ export function StudioPage({
   return (
     <>
       {context.isPending ? (
-        <LoadingMark className="py-24" />
+        <div className="m-auto">
+          <Magpie.Spinner aria-label="正在打开探索" size="lg" />
+        </div>
+      ) : context.isError && !context.data ? (
+        <div className="mx-auto w-full max-w-3xl p-6">
+          <LoadFailure error={context.error} retry={() => void context.refetch()} />
+        </div>
       ) : inspecting ? (
         <section aria-label="探索结果" className="min-h-0 flex-1 overflow-y-auto">
           <DocumentColumn className="min-h-full gap-4 pt-2 pb-8">
             {!cards.failure ? null : current ? (
-              <LoadFailure error={cards.failure} retry={cards.retry} />
+              <div className="flex flex-col gap-2">
+                <LoadFailure error={cards.failure} retry={cards.retry} />
+                <p className="text-caption text-ink-2">新卡片未打开，仍显示上一张卡片的结果。</p>
+              </div>
             ) : (
               <PageFailure
                 error={cards.failure}
@@ -321,12 +337,26 @@ export function StudioPage({
                     : undefined
                 }
                 onPinToBoard={cards.settled ? keepIn("board") : undefined}
+                onSaveMetric={
+                  extractable && cards.settled && cards.addressKey
+                    ? () =>
+                        setCardDialog({
+                          token: ++dialogTokens.current,
+                          kind: "save_metric",
+                          addressKey: cards.addressKey!,
+                          visitId: current.visitId,
+                          runId: current.visit.payload.run_id,
+                        })
+                    : undefined
+                }
                 onSaveView={cards.settled ? keepIn("save") : undefined}
                 onVisitChange={cards.amend}
                 visit={current.visit}
               />
-            ) : cards.opening ? (
-              <LoadingMark className="py-24" />
+            ) : !cards.failure ? (
+              <div className="m-auto">
+                <Magpie.Spinner aria-label="正在打开卡片" size="lg" />
+              </div>
             ) : null}
           </DocumentColumn>
         </section>
@@ -335,16 +365,20 @@ export function StudioPage({
           <BriefThread
             className={COLUMN}
             empty={
-              asking === undefined ? (
-                <OfficialViews onRun={(id) => cards.start({ kind: "view", id })} />
-              ) : null
+              <OfficialViews
+                onBrowse={() => {
+                  setCatalog((state) => ({ ...state, tab: "views" }));
+                  setCatalogOpen(true);
+                }}
+                onRun={(id) => cards.start({ kind: "view", id })}
+              />
             }
             host={host}
           />
-          <AgentComposer className={`${COLUMN} px-4 pt-1 pb-5`} />
+          <AgentComposer className={`${COLUMN} pt-2 pb-4 @2xl/workspace:pb-6`} />
         </section>
       ) : (
-        <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pt-4">
+        <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pt-2">
           <Catalog {...catalogProps} />
         </div>
       )}
@@ -393,6 +427,18 @@ export function StudioPage({
               activeCardDialog?.kind === "board" ? activeCardDialog.saveSource : undefined
             }
           />
+          {extractable ? (
+            <SaveMetricDialog
+              defaultTitle={extractable.title}
+              instanceKey={saveMetricToken}
+              onOpenChange={(open) => {
+                if (!open && saveMetricToken !== undefined) closeCardDialog(saveMetricToken);
+              }}
+              onSaved={cards.openSavedMetric}
+              open={saveMetricToken !== undefined}
+              payload={card}
+            />
+          ) : null}
           {publishable ? (
             <CertifyDialog
               key={certifyToken ?? "closed"}

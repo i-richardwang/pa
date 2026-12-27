@@ -70,7 +70,9 @@ function BoardForm({
   const fieldId = useId();
   const [draft, setDraft] = useState(initial);
   const shared = draft.visibility === "shared";
-  const set = (patch: Partial<BoardDraft>) => setDraft((current) => ({ ...current, ...patch }));
+  const set = (patch: Partial<BoardDraft>) => {
+    if (!pending) setDraft((current) => ({ ...current, ...patch }));
+  };
 
   function handleSubmit(event: FormEvent): void {
     event.preventDefault();
@@ -102,6 +104,7 @@ function BoardForm({
               id={`${fieldId}-title`}
               maxLength={200}
               onChange={(event) => set({ title: event.target.value })}
+              readOnly={pending}
               value={draft.title}
             />
             <FieldError />
@@ -113,13 +116,18 @@ function BoardForm({
               id={`${fieldId}-description`}
               maxLength={2000}
               onChange={(event) => set({ description: event.target.value })}
+              readOnly={pending}
               value={draft.description}
             />
           </Field>
-          <div className="grid gap-3 pt-1">
+          <div className="grid gap-3 pt-1" inert={pending}>
             {choosesPreset ? (
               <ChoiceLine<BoardPreset>
-                hint={draft.preset === "report" ? "数字固定不变，适合留档和汇报" : null}
+                hint={
+                  draft.preset === "report"
+                    ? "只收录固定口径、数据和时点的视图。"
+                    : "可以同时放入随数据更新和固定不变的视图。"
+                }
                 label="类型"
                 onChange={(preset) => set({ preset })}
                 options={[
@@ -131,9 +139,11 @@ function BoardForm({
             ) : null}
             <ChoiceLine<BoardVisibility>
               hint={
-                shared
-                  ? "其中的视图也必须是团队共享的，文字则按原文向所有查看者展示，不按查看者的权限裁剪"
-                  : null
+                !shared
+                  ? null
+                  : privateTexts > 0
+                    ? "看板中的视图也须共享给团队。"
+                    : "视图须共享给团队，文字则按原文向所有查看者展示。"
               }
               label="谁能看"
               onChange={(visibility) => set({ visibility })}
@@ -144,14 +154,16 @@ function BoardForm({
               <Alert variant="warning">
                 <AlertDescription>
                   共享后，{privateTexts}{" "}
-                  个文本瓦片会按原文向所有查看者展示，不会按查看者的组织或数据权限重新裁剪，请确认不含越权数据。
+                  段文字会按原文向所有查看者展示，不受数据权限限制。请确认内容适合公开给团队。
                 </AlertDescription>
               </Alert>
             ) : null}
           </div>
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+          <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
+            取消
+          </DialogClose>
           <Button loading={pending} type="submit" variant="primary">
             {submitLabel}
           </Button>
@@ -177,8 +189,8 @@ export function CreateBoardDialog({
   }, [open, reset]);
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md">
+    <Dialog onOpenChange={create.isPending ? undefined : onOpenChange} open={open}>
+      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: create.isPending }}>
         {open ? (
           <BoardForm
             choosesPreset
@@ -216,8 +228,8 @@ export function BoardSettingsDialog({
   }, [open, reset]);
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md">
+    <Dialog onOpenChange={update.isPending ? undefined : onOpenChange} open={open}>
+      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: update.isPending }}>
         {open ? (
           <BoardForm
             choosesPreset={false}

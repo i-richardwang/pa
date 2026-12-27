@@ -200,17 +200,17 @@ describe("ShellChromeProvider 交互", () => {
     const view = rtl.within(baseElement);
 
     rtl.fireEvent.keyDown(window, { key: "[" });
-    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(true);
+    expect(document.documentElement.dataset.sidebar !== "collapsed").toBe(true);
     rtl.fireEvent.keyDown(window, { key: "b", metaKey: true });
-    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(false);
+    expect(document.documentElement.dataset.sidebar !== "collapsed").toBe(false);
 
     rtl.fireEvent.keyDown(window, { key: "b", ctrlKey: true });
-    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(true);
+    expect(document.documentElement.dataset.sidebar !== "collapsed").toBe(true);
     // 带 Shift 的组合属于浏览器，外壳不响应。
     rtl.fireEvent.keyDown(window, { key: "K", metaKey: true, shiftKey: true });
     rtl.fireEvent.keyDown(window, { key: "B", metaKey: true, shiftKey: true });
     expect(paletteEvents).toEqual([]);
-    expect(view.getByTitle("打开侧栏").classList.contains("md:hidden")).toBe(true);
+    expect(document.documentElement.dataset.sidebar !== "collapsed").toBe(true);
     rtl.fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(paletteEvents).toEqual([true]);
     const search = view.getByLabelText("全局搜索");
@@ -278,7 +278,7 @@ test("SSR 安全：无 window 环境下导入统一 ui barrel 并渲染 AppShell
       </ui.ToastProvider>
     </ui.TooltipProvider>,
   );
-  expect(html).toContain('data-slot="sidebar-wrapper"');
+  expect(html).toContain("<nav");
   expect(html).toContain("Alice");
   expect(html).toContain("系统管理");
   expect(html).toContain("暂无看板");

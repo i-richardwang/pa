@@ -96,8 +96,7 @@ function conditionsOf(props: ControlProps): Condition[] {
             label: "分组",
             icon: <Layers />,
             popupLabel: "选择分组维度",
-            value: groupSummary({ payload, host }),
-            hideLabel: "narrow" as const,
+            value: groupSummary({ payload, host }) ?? "整体",
             Panel: GroupPanel,
           },
         ]

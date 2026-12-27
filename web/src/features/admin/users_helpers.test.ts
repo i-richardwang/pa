@@ -14,7 +14,7 @@ import {
   summarizeUserPacks,
   togglePackId,
   USERS_PAGE_SIZE,
-  userInitial,
+  userAvatarName,
 } from "./users_helpers";
 
 describe("users_helpers", () => {
@@ -25,11 +25,11 @@ describe("users_helpers", () => {
     expect(isUserRole(null)).toBe(false);
   });
 
-  test("userInitial 优先取姓名首字，缺省回退邮箱首字母或问号", () => {
-    expect(userInitial({ name: " 张三", email: "zhang@example.com" })).toBe("张");
-    expect(userInitial({ name: "alice", email: "a@example.com" })).toBe("A");
-    expect(userInitial({ name: "   ", email: "bob@example.com" })).toBe("B");
-    expect(userInitial({ name: "", email: "" })).toBe("?");
+  test("userAvatarName 优先取完整姓名，缺省回退邮箱或问号", () => {
+    expect(userAvatarName({ name: " 张三", email: "zhang@example.com" })).toBe("张三");
+    expect(userAvatarName({ name: "alice", email: "a@example.com" })).toBe("alice");
+    expect(userAvatarName({ name: "   ", email: "bob@example.com" })).toBe("bob@example.com");
+    expect(userAvatarName({ name: "", email: "" })).toBe("?");
   });
 
   test("nextUserSort 在同列翻转方向并在切换列时默认升序", () => {

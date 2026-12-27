@@ -107,6 +107,25 @@ test("多选是一个明说的状态：平时没有勾选框，打开后点行�
   expect(page.getByRole("toolbar").textContent).toContain("勾选要放在一起看的指标");
 });
 
+test("搜索后可以检查并移除当前列表外的已选指标，退出多选恢复焦点", async () => {
+  const { page, opened, click } = await openTab();
+  await click("多选");
+  await click("指标 0");
+  await click("指标 2");
+  await rtl.act(async () => {
+    rtl.fireEvent.change(page.getByLabelText("搜索指标字典"), { target: { value: "指标 2" } });
+  });
+  expect(page.queryByRole("button", { name: "指标 0" })).toBeNull();
+  await click("已选 2 项");
+  await rtl.act(async () => {
+    rtl.fireEvent.click(page.getByRole("menuitem", { name: "移除指标 0" }));
+  });
+  await click("查看数据");
+  expect(opened).toEqual(["metric_2"]);
+  await click("退出多选");
+  expect(document.activeElement).toBe(page.getByRole("button", { name: "多选" }));
+});
+
 test("多选时行末菜单让位给勾选，Esc 退出多选", async () => {
   const { page, click } = await openTab();
   expect(page.getAllByRole("button", { name: /^指标操作/ })).toHaveLength(METRICS.length);

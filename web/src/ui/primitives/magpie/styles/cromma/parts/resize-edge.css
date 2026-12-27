@@ -1,0 +1,37 @@
+/*
+ * ResizeEdge (ui/cromma/resize-edge.tsx), the gap between two panes, by which the one beside it is
+ * made wider or narrower: the sidebar's and a SplitPage's side panel's. Its wearer places it in
+ * the gap and sets its width, the gap's. As in CrommaCode nothing is drawn there, under the pointer
+ * or while it is dragged, but the pointer's own arrows; while it has the keyboard's focus, a line
+ * in the focus's colour runs down its middle, short of the panes' corners.
+ */
+.cromma-resize-edge {
+  touch-action: none;
+  cursor: col-resize;
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  height: auto;
+  margin: 0;
+  border: 0;
+  outline: none;
+
+  &:focus-visible::after {
+    content: '';
+    position: absolute;
+    inset-block: 24px;
+    inset-inline: calc(50% - 1px);
+    border-radius: 9999px;
+    corner-shape: round;
+    background-color: var(--focus-ring-color);
+  }
+
+  /* A finger finds it 6px further to each side than the gap it is in. */
+  @media (pointer: coarse) {
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0 -6px;
+    }
+  }
+}

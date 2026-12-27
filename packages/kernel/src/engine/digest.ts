@@ -193,7 +193,7 @@ export function digestNodes(
     }
     const content = nodeContent(step, input, source);
     const fixed = origin?.callee.fixed;
-    if (fixed && (content.group_by_param || content.columns_param || content.on_param))
+    if (fixed && (content.with_group_by || content.pass_group_by || content.on_group_by))
       content.fixed = [...fixed].sort();
     out.set(node.id, fingerprint(content));
   }

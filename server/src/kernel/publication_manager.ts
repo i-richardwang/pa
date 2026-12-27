@@ -4,6 +4,7 @@ import { readdir } from "node:fs/promises";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import type { GovernancePolicy } from "@pa/kernel";
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import { currentAuthorization } from "../core/auth.ts";
 import {
   buildAdminCatalogSources,
   compileEffectiveAccess,
@@ -167,6 +168,23 @@ export class PublicationManager {
     while (this.vintages.size > VINTAGE_CACHE_SIZE)
       this.vintages.delete(this.vintages.keys().next().value!);
     return pkg;
+  }
+
+  grantGuard(principal: Principal, pkg: KernelPackage, access: EffectiveAccess) {
+    const { db, authDb } = this.options;
+    const read = () => currentAuthorization(db, authDb, principal);
+    return {
+      planned: { source: read()?.source, grant: access.grantSnapshot() },
+      now: () => {
+        const live = read();
+        return (
+          live && {
+            source: live.source,
+            grant: this.accessFor(live.principal, pkg).grantSnapshot(),
+          }
+        );
+      },
+    };
   }
 
   /** Compiles `EffectiveAccess` for `principal` on `pkg` under `policy` from live access packs. */

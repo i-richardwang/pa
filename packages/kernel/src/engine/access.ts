@@ -1,6 +1,6 @@
 import type { CardHierarchy } from "../protocol/card.ts";
 import type { OrgScope } from "../protocol/org.ts";
-import type { ValueUnit } from "../protocol/schema_primitives.ts";
+import { isCategorical, type ValueUnit } from "../protocol/schema_primitives.ts";
 import {
   own,
   type PrivacyTier,
@@ -109,18 +109,14 @@ export function projectCatalogForViewer(
       const identity = col.identity?.class ?? g.personal_identity?.class;
       const visibleDim = !col.hidden && !identity;
       const safeForTier = p.privacy_tier !== "strict_anonymous" || safeSlices.has(name);
-      const categorical = col.scalar === "string" || col.scalar === "boolean";
+      const categorical = isCategorical(col.scalar);
       return {
         name,
         title: col.title,
         scalar: col.scalar,
         ...(col.hidden !== undefined && { hidden: col.hidden }),
         groupable:
-          visibleDim &&
-          name !== source.time_column &&
-          categorical &&
-          col.groupable !== false &&
-          safeForTier,
+          visibleDim && name !== source.time_column && col.groupable !== false && safeForTier,
         filterable: visibleDim && name !== source.time_column && safeForTier,
         enumerable: source.role !== "entity_survival" && visibleDim && categorical && safeForTier,
         ...(col.display_order !== undefined && { display_order: col.display_order }),

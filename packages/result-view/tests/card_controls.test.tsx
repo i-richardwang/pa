@@ -418,9 +418,9 @@ test("多维分组打开浮层即可见各维度的先后；单一分组只以�
   const crossed = render(
     <CrystalBoxCard
       payload={calledWith(withView(regroupable, { group_by: ["job_family", "org_name"] }), {
+        grouping: { value: ["job_family", "org_name"] },
         bound_args: {
           ...regroupable.reading.uses.headcount!.bound_args,
-          by: { title: "分组维度", type: "dimensions", value: ["job_family", "org_name"] },
         },
       })}
       host={host}
@@ -514,6 +514,63 @@ test("宿主目录里没有的指标以卡片自己的名称出现，不露编�
   expect(menu.textContent).not.toContain("headcount_by_org");
 });
 
+test("含局部指标的卡片在增减与调序时完整保留 local 引用字段，不混入全局目录", async () => {
+  const localRef = {
+    unit_id: "local_deadbeef",
+    local: true as const,
+    as: "custom_hc",
+    params: { level: "P5" },
+    measures: "primary" as const,
+  };
+  const payload: CrystalBoxPayload = {
+    ...regroupable,
+    title: "研发部定制人数",
+    trust_badge: "draft",
+    view_spec: {
+      ...regroupable.view_spec,
+      metrics: [localRef],
+    },
+    reading: {
+      ...regroupable.reading,
+      measures: [
+        {
+          key: "custom_hc",
+          title: "研发部定制人数",
+          formula: { t: "use", key: "custom_hc", fp: "u1" },
+        },
+      ],
+      uses: {
+        custom_hc: {
+          ...regroupable.reading.uses.headcount!,
+          key: "custom_hc",
+          unit_id: "local_deadbeef",
+          version: "local",
+          local: true,
+          title: "研发部定制人数",
+          status: "draft",
+        },
+      },
+    },
+  };
+  const { patches, host } = recorder({
+    availableMetrics: [
+      { id: "leave_rate", title: "离职率" },
+      { id: "local_deadbeef", title: "同名干扰项" },
+    ],
+  });
+  const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+  const menu = await openPill(container, "指标", "增减指标");
+  const firstItem = menu.querySelector("li")!;
+  expect(firstItem.textContent).toContain("研发部定制人数");
+  expect(firstItem.textContent).toContain("临时");
+  expect(firstItem.textContent).not.toContain("local_deadbeef");
+  expect(firstItem.textContent).not.toContain("同名干扰项");
+  await click(button(menu, "离职率"));
+  await click(labelled(menu, "上移 离职率"));
+  await click(button(menu, "更新指标"));
+  expect(patches).toEqual([{ metrics: [{ unit_id: "leave_rate" }, localRef] }]);
+});
+
 test("只限定一个部门时，组织范围写出部门名称", () => {
   const { host } = recorder({ orgDirectory });
   const { container } = render(
@@ -543,6 +600,7 @@ test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用，�
         exportCsv: act("export"),
         pinToBoard: act("pin"),
         saveView: act("save"),
+        saveMetric: act("saveMetric"),
         certify: act("certify"),
       }}
     />,
@@ -550,7 +608,7 @@ test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用，�
   for (const name of ["添加到看板", "存为视图"])
     expect((button(container, name) as HTMLButtonElement).disabled, name).toBe(true);
   const menu = await openMenu(container, "更多操作");
-  for (const name of ["发布为官方指标", "导出 CSV"]) {
+  for (const name of ["存为个人指标", "发布为官方指标", "导出 CSV"]) {
     const entry = exact(menu, name) as HTMLButtonElement;
     expect(entry.disabled, name).toBe(true);
     await click(entry);
@@ -646,9 +704,8 @@ test("删除前 N 的排序列时，取消不改查询，改按保留列或取�
 test("逐月汇总切换或清除追加分组时始终保留月份", async () => {
   const groups = ["month", "org_name"];
   const payload = calledWith(withView(regroupable, { group_by: groups }), {
-    bound_args: {
-      by: { title: "分组", type: "dimensions", value: groups, required: ["month"] },
-    },
+    grouping: { value: groups, required: ["month"] },
+    bound_args: {},
   });
   payload.columns = [
     { key: "month", title: "月份", scalar: "date", role: "dimension", suppressible: false },
@@ -969,9 +1026,8 @@ test("结果卡透传 orgDirectory 执行非均衡跳过下钻，并支持非组
         rows: [{ organization_name: { value: "企业职能中心" }, headcount: { value: 200 } }],
       },
       {
-        bound_args: {
-          by: { title: "分组维度", type: "dimensions", value: ["organization_name"] },
-        },
+        grouping: { value: ["organization_name"] },
+        bound_args: {},
       },
     ),
   );
@@ -1219,13 +1275,8 @@ test("双层级交叉表格与矩阵支持独立下钻、按行精确悬停提�
       ],
     },
     {
-      bound_args: {
-        by: {
-          title: "分组维度",
-          type: "dimensions",
-          value: ["organization_name", "job_family_name"],
-        },
-      },
+      grouping: { value: ["organization_name", "job_family_name"] },
+      bound_args: {},
     },
   );
   const { patches, host } = recorder({
@@ -1289,9 +1340,8 @@ test("双层级交叉表格与矩阵支持独立下钻、按行精确悬停提�
         ],
       },
       {
-        bound_args: {
-          by: { title: "分组维度", type: "dimensions", value: ["department_name", "job_title"] },
-        },
+        grouping: { value: ["department_name", "job_title"] },
+        bound_args: {},
       },
     ),
   );
@@ -1374,7 +1424,8 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
           rows,
         },
         {
-          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+          grouping: { value: groupBy },
+          bound_args: {},
         },
       ),
     );
@@ -1550,7 +1601,8 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
           rows,
         },
         {
-          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+          grouping: { value: groupBy },
+          bound_args: {},
         },
       ),
     );
@@ -1626,7 +1678,8 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
         ],
       },
       {
-        bound_args: { by: { title: "分组维度", type: "dimensions", value: ["is_lead"] } },
+        grouping: { value: ["is_lead"] },
+        bound_args: {},
       },
     ),
   );
@@ -1682,7 +1735,8 @@ test("探索页后退前进与对话卡片跨组件交接保留下钻历史，�
           rows,
         },
         {
-          bound_args: { by: { title: "分组维度", type: "dimensions", value: groupBy } },
+          grouping: { value: groupBy },
+          bound_args: {},
         },
       ),
     );

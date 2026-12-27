@@ -53,7 +53,7 @@ function card(
   const points = [...new Set(cells.flatMap((c) => c.__clock_label ?? []))].map(String);
   return {
     run_id: "run_1",
-    reading: { uses: {} },
+    reading: { uses: {}, measures: [] },
     clock: { kind: "latest" },
     title: "测试",
     columns,

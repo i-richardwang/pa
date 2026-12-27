@@ -1,0 +1,198 @@
+/*
+ * CommandPalette (ui/cromma/command.tsx): the viewport its card hangs in, the card, a dialog's
+ * (overlay.css), its head, and what was found, in rows.
+ */
+
+/* The card hangs an eighth of the window down, and what it finds grows down under the field. */
+.cromma-command-viewport {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block-start: max(16px, 12.5dvh);
+}
+
+/* 600px wide, a wide dialog's, and as tall as what it holds up to three quarters of the window. */
+.cromma-command {
+  width: min(600px, 100% - 32px);
+  max-height: 75dvh;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+}
+
+/* The head, 48px: the glass, the field (input.css) and the close key where a dialog has it. */
+.cromma-command-head {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 12px 6px 20px;
+}
+
+.cromma-command-glass {
+  display: flex;
+  flex: none;
+  color: var(--color-ink-2);
+
+  & svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+/* What was found, scrolling once the card is as tall as it goes. */
+.cromma-command-list {
+  --cromma-scroll-area-bar: 1;
+  --cromma-scroll-area-overscroll: contain;
+
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.cromma-command-results {
+  padding: 4px 8px 8px;
+}
+
+/* A row of placeholder, as high as a result, its bar of a width of its own. */
+.cromma-command-placeholder {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding-inline: 12px;
+
+  @media (hover: none) {
+    height: 44px;
+  }
+}
+
+.cromma-command-placeholder-bar {
+  width: 62%;
+  height: 12px;
+
+  .cromma-command-placeholder:nth-child(2) > & {
+    width: 45%;
+  }
+
+  .cromma-command-placeholder:nth-child(3) > & {
+    width: 70%;
+  }
+
+  .cromma-command-placeholder:nth-child(4) > & {
+    width: 38%;
+  }
+}
+
+.cromma-command-empty {
+  margin: 0;
+  padding: 28px 12px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The groups and the rows in them, 2px apart. What was found last fades while the next answer is on
+ * its way, which the list says (`aria-busy`).
+ */
+.cromma-command-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &:empty {
+    display: none;
+  }
+
+  &[aria-busy='true'] {
+    opacity: 0.6;
+  }
+}
+
+.cromma-command-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A group's name, a heading as a menu's group has. */
+.cromma-command-heading {
+  user-select: none;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 7px 12px;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * A result, a menu's row: its icon, its title, then the line on it, under the title where the row
+ * is too narrow for both. The one Enter opens is lit in the accent, as in CrommaCode's list of
+ * commands, whether the keys or the pointer came to it. Where nothing can hover it is as tall as a
+ * finger needs.
+ */
+.cromma-command-item {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 18px;
+  corner-shape: round;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink);
+  text-align: start;
+  text-decoration: none;
+  outline: none;
+
+  @media (hover: none) {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+
+  &[data-highlighted] {
+    background: var(--color-accent);
+  }
+}
+
+.cromma-command-icon {
+  display: flex;
+  flex: none;
+  color: var(--color-ink-2);
+
+  & svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.cromma-command-words {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  min-width: 0;
+}
+
+.cromma-command-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cromma-command-description {
+  min-width: 0;
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}

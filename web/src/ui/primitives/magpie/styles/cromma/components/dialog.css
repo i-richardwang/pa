@@ -1,0 +1,35 @@
+/*
+ * Dialog and ConfirmDialog (ui/cromma/dialog.tsx): the viewport that centres the card, and the
+ * card (overlay.css) at the two widths CrommaCode's dialogs have. It fades in and out where it
+ * stands.
+ */
+
+.cromma-dialog-viewport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 380px wide, and never nearer than 16px to the window's edges. */
+.cromma-dialog {
+  --cromma-dialog-width: 380px;
+
+  width: min(var(--cromma-dialog-width), 100% - 32px);
+  max-height: calc(100% - 32px);
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+}
+
+/* For a table, figures, or a form laid out in two columns. */
+.cromma-dialog-lg {
+  --cromma-dialog-width: 600px;
+}
+
+/* With nothing between them, the question's words stand clear of the foot. */
+.cromma-dialog-confirm-header {
+  padding-block-end: 8px;
+}

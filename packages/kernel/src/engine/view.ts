@@ -1,6 +1,5 @@
 import { canonicalGroupKey } from "./check_rows.ts";
 import { isPercent } from "../protocol/format.ts";
-import { ordersComparison } from "../protocol/schema_primitives.ts";
 import { z } from "zod";
 import {
   presentationMeasures,
@@ -25,8 +24,14 @@ import {
   type SelectItem,
   type UnitResolver,
 } from "./ir.ts";
-import { canonical, type ParamDef, sameValueUnit } from "../protocol/schema_primitives.ts";
+import {
+  canonical,
+  ordersComparison,
+  type ParamDef,
+  sameValueUnit,
+} from "../protocol/schema_primitives.ts";
 import { derivedDiff } from "./diff.ts";
+import { additionalGroups, unitAcceptsGrouping } from "./grouping.ts";
 import { reachableNodes } from "./linker.ts";
 import { censorScopes, censorSubjects } from "./run_facts.ts";
 import { buildViewDefinition, type ViewMetricPart } from "./definition.ts";
@@ -36,11 +41,16 @@ import type { GovernancePolicy } from "./policy_validate.ts";
 import { observesOutcome, filterPlacement } from "./population.ts";
 import { typeCheckAnalysis } from "./type_checker.ts";
 import type { AnalysisCheckInput, CheckedGraph, CheckedNode } from "./check_context.ts";
-import { diagnostic, KernelError, own, type DiagnosticCode } from "../protocol/types.ts";
+import {
+  diagnostic,
+  KernelError,
+  own,
+  type DiagnosticCode,
+  type Scalar,
+} from "../protocol/types.ts";
 import type { MetricChange } from "../protocol/diff.ts";
 import { sameMeasureSource, type Definition, type RunFacts } from "../protocol/reading.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
-import type { Scalar } from "../protocol/types.ts";
 import type { ColumnType } from "./types.ts";
 
 /** A view as a semantic package declares it, with the checks its certification runs. */
@@ -95,25 +105,57 @@ function checkMetric(
   context: ReturnType<typeof projectionContext>,
   unit: AnalysisUnit,
   ref: ViewMetricRef,
+  dynamic: boolean,
   groupBy?: string[],
 ) {
-  const dims = unit.params.filter((p) => p.type === "dimensions");
-  const params = { ...ref.params };
-  if (
-    dims.length > 1 ||
-    dims.some((d) => Object.hasOwn(params, d.name)) ||
-    Object.hasOwn(params, "group_by")
-  )
-    reject(
-      "PARAM_INVALID",
-      `「${unit.title}」的分组参数不明确`,
-      "指标只声明一个 dimensions 参数，分组统一在视图 group_by 中指定",
-    );
-  if (groupBy && dims[0]) params[dims[0].name] = groupBy;
-  const result = typeCheckAnalysis({ ...context, unit, params });
+  const result = typeCheckAnalysis(
+    { ...context, unit, params: ref.params, group_by: dynamic ? groupBy : undefined },
+    dynamic && groupBy === undefined,
+  );
   if (!result.ok) throw new KernelError(result.diagnostics);
-  const requested = groupBy ?? (dims[0]?.default as string[] | undefined);
-  return { checked: result.checked, dimension: dims[0]?.name, requested };
+  return result.checked;
+}
+
+const outputDimensions = (checked: CheckedGraph) =>
+  checked.output_columns.filter((c) => c.role === "dimension").map((c) => c.key);
+
+const sameDimensionSet = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((k) => b.includes(k));
+
+/** Preserves a shared declared order; falls back to lexical order so result axes never depend on metric order. */
+function canonicalAxes(lists: readonly (readonly string[])[]): string[] {
+  const first = lists[0] ?? [];
+  const aligned = lists.every(
+    (list) => list.length === first.length && list.every((k, i) => k === first[i]),
+  );
+  return aligned ? [...first] : [...first].toSorted();
+}
+
+function isGroupingCompatible(
+  checked: CheckedGraph,
+  keys: readonly string[],
+  whole: boolean,
+): boolean {
+  const type = checked.output.type;
+  const dimensions = outputDimensions(checked);
+  return (
+    keys.every((k) => own(type.columns, k)?.role === "dimension") &&
+    (dimensions.every((k) => keys.includes(k)) ||
+      (!whole && type.unique_keys.some((key) => key.every((k) => keys.includes(k)))))
+  );
+}
+
+/** Order-independent common key set that every probed metric is compatible with, or `undefined` on conflict. */
+function commonCompatibleAxes(
+  probes: readonly { checked: CheckedGraph; dimensions: string[] }[],
+): string[] | undefined {
+  const first = probes[0]?.dimensions ?? [];
+  const common = first.filter((key) => probes.every((p) => p.dimensions.includes(key)));
+  const allEqual = probes.every((p) => sameDimensionSet(p.dimensions, common));
+  const candidate = allEqual ? canonicalAxes(probes.map((p) => p.dimensions)) : common.toSorted();
+  return probes.every((p) => isGroupingCompatible(p.checked, candidate, false))
+    ? candidate
+    : undefined;
 }
 
 function and(expressions: Expr[]): Expr {
@@ -184,10 +226,6 @@ function conditioned(
       const next = inputs.map((v) => v.id);
       // `renameNodeRefs` visits references in `nodeInputs` order.
       const body = { ...renameNodeRefs(node, () => next.shift()!, false), id };
-      // Checked columns are already bound at each call. The flat branch must not bind them again.
-      if ("group_by_param" in body) delete body.group_by_param;
-      if ("on_param" in body) delete body.on_param;
-      if ("columns_param" in body) delete body.columns_param;
       const subject = subjects.get(node.id);
       if (subject) subjects.set(id, subject);
       if (!where.length) return [body];
@@ -402,17 +440,24 @@ function resolveReferences(
       );
     return true;
   });
-  // Omitting sort inherits it. Clearing it on a ranked view cannot silently select the first column.
+  // Omitting sort inherits it. Clearing it on a ranked view, or limiting a view without a unique
+  // lead measure, cannot silently select the first column.
   if (
     view.limit !== undefined &&
-    (removed.length || (inherit?.source.view_spec.limit !== undefined && !order?.length))
+    (removed.length ||
+      (inherit?.source.view_spec.limit !== undefined && !order?.length) ||
+      (!order?.length && !lead))
   ) {
     delete view.sort;
-    return { limit: view.limit, removed };
+    return {
+      limit: view.limit,
+      removed,
+      ambiguous: !removed.length && !order?.length && !lead,
+    };
   }
   if (order?.length) view.sort = order;
   else if (view.limit !== undefined)
-    view.sort = [{ column: lead ?? columns[0]!, direction: lead ? "desc" : "asc" }];
+    view.sort = [{ column: lead!, direction: own(reading.uses, lead!) ? "desc" : "asc" }];
   else delete view.sort;
 }
 
@@ -471,7 +516,7 @@ export function composeView(input: ComposeInput): ComposedView {
   const refs = view.metrics.map((ref) => {
     const unit = registry.resolve(ref.unit_id, ref.version);
     if (!unit) reject("REFERENCE_UNKNOWN", `找不到指标「${ref.unit_id}」`, "请核对指标标识和版本");
-    return { ref, unit };
+    return { ref, unit, dynamic: unitAcceptsGrouping(unit) };
   });
   // A lone metric under its own name is shown whole, with every dimension and measure it produces;
   // any other contributes the measures its reference asks for, aligned on the view's grouping.
@@ -486,67 +531,114 @@ export function composeView(input: ComposeInput): ComposedView {
   const inlinePolicy = extractPolicy(catalog);
   const effectivePolicy = input.policy ? policyMeet(inlinePolicy, input.policy) : inlinePolicy;
   const shown = new Set<string>();
-  // Only a dimensions argument belongs to the view. With fixed metrics the caller can confirm
-  // the grouping, but the metric version determines the keys and their order on every replay.
-  const selectable = refs.some(({ unit }) => unit.params.some((p) => p.type === "dimensions"));
+  const selectable = refs.some((r) => r.dynamic);
   const fixed = selectable ? undefined : view.group_by;
-  // A dimensions argument is a choice of extra axes. A metric can also keep fixed axes
-  // in its output. Align those rows, without feeding their keys back into another call
-  // (for instance a denominator computed over the whole set of categories).
+
+  const probes =
+    view.group_by === undefined
+      ? refs.map(({ unit, ref, dynamic }) => {
+          const checked = checkMetric(context, unit, ref, dynamic);
+          return { checked, dimensions: outputDimensions(checked), dynamic };
+        })
+      : [];
   let requested = selectable ? view.group_by : undefined;
-  let groups: string[] | undefined;
-  const extraKeys = new Set<string>();
-  const calls = refs.map(({ unit, ref }) => {
-    const { checked, dimension, requested: selection } = checkMetric(context, unit, ref, requested);
-    const values = checked.params;
-    const type = checked.output.type;
-    const dimensions = checked.output_columns
-      .filter((c) => c.role === "dimension")
-      .map((c) => c.key);
-    const compatible = (keys: string[]) =>
-      keys.every((k) => own(type.columns, k)?.role === "dimension") &&
-      (dimensions.every((k) => keys.includes(k)) ||
-        (!whole && type.unique_keys.some((key) => key.every((k) => keys.includes(k)))));
-    const group_by = dimension ? (own(values, dimension) as string[]) : (requested ?? dimensions);
-    if (dimension) for (const key of group_by) extraKeys.add(key);
-    const keys = groups ?? (whole || !compatible(group_by) ? dimensions : group_by);
-    if (
-      !compatible(keys) ||
-      (!whole && group_by.some((key) => !keys.includes(key))) ||
-      (fixed && (fixed.length !== keys.length || fixed.some((k) => !keys.includes(k))))
-    )
-      reject(
-        "PARAM_INVALID",
-        dimension
-          ? `「${unit.title}」的输出分组与视图不一致`
-          : `「${unit.title}」固定分组维度为 ${JSON.stringify(dimensions)}`,
-        dimension ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
-      );
-    ref.measures = viewMeasures(ref, refs.length === 1);
-    const projected = projectedMeasures(
-      checked.output_columns.filter((c) => c.role === "measure"),
-      ref.measures,
-      unit.primary_measure,
-    );
-    if (!projected.length && !whole)
-      reject("GRAPH_INVALID", `「${unit.title}」没有可展示的度量列`, "请保留至少一个汇总指标");
-    if (ref.as && projected.length !== 1)
-      reject(
-        "PARAM_INVALID",
-        `「${unit.title}」没有唯一可重命名的主指标`,
-        "请指定 primary_measure 或移除 as",
-      );
-    const measures = projected.map((m) => ({ key: ref.as ?? m.key, from: m.key }));
-    for (const { key } of measures) {
-      if (keys.includes(key) || shown.has(key))
-        reject("COLUMN_CONFLICT", `输出指标列「${key}」重名`, "请用 as 为每个指标设置不同的列名");
-      shown.add(key);
+  if (selectable && !requested) {
+    const pinned = probes.filter((probe) => !probe.dynamic);
+    if (pinned.length) {
+      requested = commonCompatibleAxes(pinned);
+      if (!requested)
+        reject("PARAM_INVALID", "指标的固定分组维度无法对齐", "请移除固定分组冲突的指标");
+    } else {
+      const axes = probes.flatMap(({ checked, dimensions }) => [
+        ...checked.required_dimensions,
+        ...(refs.length > 1 ? dimensions : []),
+      ]);
+      requested = [...new Set(axes)].sort();
     }
-    requested ??= selection ?? dimensions;
-    groups ??= keys;
-    const part = { id: measures[0]?.key ?? unit.id, ref, unit, checked, measures };
-    return { part, values, group_by, keys };
+  }
+
+  const extraKeys = new Set<string>();
+  const checkedCalls = refs.map(({ unit, ref, dynamic }, index) => {
+    const probe = probes[index];
+    const reuse =
+      probe &&
+      (!dynamic ||
+        canonical(additionalGroups(requested!, probe.checked.fixed_dimensions)) ===
+          canonical(probe.checked.group_by));
+    const checked = reuse ? probe.checked : checkMetric(context, unit, ref, dynamic, requested);
+    const values = checked.params;
+    const dimensions = outputDimensions(checked);
+    const group_by = dynamic ? checked.group_by : (requested ?? dimensions);
+    if (dynamic) for (const key of group_by) extraKeys.add(key);
+    return { ref, unit, dynamic, checked, values, dimensions, group_by };
   });
+
+  // Determine the shared alignment keys symmetrically across all checked metrics.
+  // Axes not consumed by any metric are inherent; excluding them from the
+  // requested prefix makes repeating an inherent axis in `group_by` strictly idempotent.
+  let groups: string[];
+  if (checkedCalls.length === 1) {
+    const single = checkedCalls[0]!;
+    groups =
+      whole || !isGroupingCompatible(single.checked, single.group_by, whole)
+        ? single.dimensions
+        : single.group_by;
+  } else if (requested !== undefined) {
+    const active = requested.filter((key) => extraKeys.has(key));
+    const incompatible = checkedCalls.filter(
+      (c) => !isGroupingCompatible(c.checked, active, false),
+    );
+    if (!incompatible.length) {
+      groups = active;
+    } else {
+      const extras = incompatible.map((c) => c.dimensions.filter((k) => !active.includes(k)));
+      const merged = extras.every((list) => sameDimensionSet(list, extras[0]!))
+        ? canonicalAxes(extras)
+        : [...new Set(extras.flat())].toSorted();
+      groups = [...active, ...merged];
+    }
+  } else {
+    groups = commonCompatibleAxes(checkedCalls) ?? checkedCalls[0]!.dimensions;
+  }
+
+  const calls = checkedCalls.map(
+    ({ ref, unit, dynamic, checked, values, dimensions, group_by }) => {
+      if (
+        !isGroupingCompatible(checked, groups, whole) ||
+        (!whole && group_by.some((key) => !groups.includes(key))) ||
+        (fixed && (fixed.length !== groups.length || fixed.some((k) => !groups.includes(k))))
+      )
+        reject(
+          "PARAM_INVALID",
+          dynamic
+            ? `「${unit.title}」的输出分组与视图不一致`
+            : `「${unit.title}」固定分组维度为 ${JSON.stringify(dimensions)}`,
+          dynamic ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
+        );
+      ref.measures = viewMeasures(ref, refs.length === 1);
+      const projected = projectedMeasures(
+        checked.output_columns.filter((c) => c.role === "measure"),
+        ref.measures,
+        unit.primary_measure,
+      );
+      if (!projected.length && !whole)
+        reject("GRAPH_INVALID", `「${unit.title}」没有可展示的度量列`, "请保留至少一个汇总指标");
+      if (ref.as && projected.length !== 1)
+        reject(
+          "PARAM_INVALID",
+          `「${unit.title}」没有唯一可重命名的主指标`,
+          "请指定 primary_measure 或移除 as",
+        );
+      const measures = projected.map((m) => ({ key: ref.as ?? m.key, from: m.key }));
+      for (const { key } of measures) {
+        if (groups.includes(key) || shown.has(key))
+          reject("COLUMN_CONFLICT", `输出指标列「${key}」重名`, "请用 as 为每个指标设置不同的列名");
+        shown.add(key);
+      }
+      const part = { id: measures[0]?.key ?? unit.id, ref, unit, checked, measures };
+      return { part, values, keys: groups };
+    },
+  );
   const parts = calls.map((call) => call.part);
   const reading = buildViewDefinition(parts);
   const titles = new Map(reading.measures.map((m) => [m.key, m.title]));
@@ -562,7 +654,7 @@ export function composeView(input: ComposeInput): ComposedView {
   const defs: ParamDef[] = [];
   const params: Record<string, unknown> = {};
   let output = "";
-  for (const [i, { part, values, group_by, keys }] of calls.entries()) {
+  for (const [i, { part, values, keys }] of calls.entries()) {
     const { ref, unit, checked } = part;
     const id = `m_${i}`;
     const columns: SelectItem[] = [
@@ -578,8 +670,6 @@ export function composeView(input: ComposeInput): ComposedView {
     ];
     const args = Object.fromEntries(
       unit.params.map((p) => {
-        if (p.type === "dimensions")
-          return [p.name, { kind: "dimensions", columns: group_by } as const];
         const name = `${id}_${p.name}`;
         params[name] = own(values, p.name);
         defs.push({ ...p, name });
@@ -589,14 +679,21 @@ export function composeView(input: ComposeInput): ComposedView {
     if (!filters.length) {
       const callId = `${id}_call`;
       nodes.push(
-        { id: callId, op: "call", unit_id: unit.id, version: unit.version, args },
+        {
+          id: callId,
+          op: "call",
+          unit_id: unit.id,
+          version: unit.version,
+          group_by: checked.group_by,
+          args,
+        },
         { id, op: "select", input: callId, columns },
       );
     } else {
       const subjects = censorSubjects(checked);
       const branch = injectFilters(checked, effectivePolicy, filters, subjects);
       const expanded = instantiateCall(
-        { id, op: "call", unit_id: unit.id, args },
+        { id, op: "call", unit_id: unit.id, group_by: checked.group_by, args },
         branch,
         `${id}__${branch.output}`,
       );
@@ -637,13 +734,14 @@ export function composeView(input: ComposeInput): ComposedView {
   });
   if (selectable) view.group_by = requested!.filter((key) => extraKeys.has(key));
   else delete view.group_by;
-  const conflict = resolveReferences(
-    view,
-    input.inherit,
-    reading,
-    columns,
-    primary_measure ?? measures[0],
-  );
+  const lead =
+    primary_measure ??
+    (!others.length && measures.length === 1
+      ? measures[0]
+      : !measures.length && columns.length === 1
+        ? columns[0]
+        : undefined);
+  const conflict = resolveReferences(view, input.inherit, reading, columns, lead);
   if (input.inherit) inheritIdentity(view, parts, input.inherit);
   if (view.sort) {
     const ranked = view.sort.some(ordersComparison);
@@ -683,16 +781,20 @@ export function composeView(input: ComposeInput): ComposedView {
     const options = check.checked.output_columns
       .filter(({ key }) => columns.includes(key))
       .map(({ key, title }) => ({ key, title }));
+    const { ambiguous, ...ranking } = conflict;
+    const message = ambiguous
+      ? `视图包含多个指标列且未指定排序，请明确选择前 ${conflict.limit} 项的排序依据`
+      : `原排序依据已移除或更换，请重新选择前 ${conflict.limit} 项的排序`;
     throw new KernelError([
       {
         ...diagnostic(
           "PARAM_INVALID",
           "",
-          `原排序依据已移除或更换，请重新选择前 ${conflict.limit} 项的排序`,
+          message,
           "请用户选择新排序后用 sort 指定，或经用户同意用 limit: null 取消条数限制",
           "ask_user",
         ),
-        ranking: { ...conflict, options },
+        ranking: { ...ranking, options },
       },
     ]);
   }

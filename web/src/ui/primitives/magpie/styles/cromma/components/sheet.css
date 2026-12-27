@@ -1,0 +1,24 @@
+/*
+ * Sheet (ui/cromma/sheet.tsx): a dialog's card (overlay.css) on a side of the window, which Base UI
+ * writes as `data-swipe-direction`, 6px in from its edges, as CrommaCode's panes stand in their
+ * window, and a dialog's 380px wide.
+ */
+
+.cromma-sheet {
+  --cromma-overlay-edge-x: 1;
+  --cromma-overlay-edge-y: 0;
+  --cromma-overlay-away: calc(100% + 6px);
+
+  inset-block: 6px;
+  width: min(380px, 100vw - 12px);
+
+  &[data-swipe-direction='right'] {
+    right: 6px;
+  }
+
+  &[data-swipe-direction='left'] {
+    --cromma-overlay-edge-x: -1;
+
+    left: 6px;
+  }
+}

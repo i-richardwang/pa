@@ -1,4 +1,3 @@
-import { LoadingMark } from "@pa/result-view";
 import type {
   AccessPack,
   AdminCatalogSource,
@@ -19,7 +18,6 @@ import { usersQueryOptions } from "#/queries";
 import { ROLE_LABELS } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Avatar,
   Badge,
   ControlCell,
   EmptyPanel,
@@ -28,6 +26,7 @@ import {
   ListControlCategory,
   ListControlSearch,
   ListScrollBody,
+  Magpie,
   MenuItem,
   OpenRow,
   PopupSection,
@@ -45,6 +44,7 @@ import {
   TableRow,
   useSetTitlebarActions,
 } from "#/ui/index";
+import { PanelProgress } from "./PanelProgress";
 import { BanUserAlertDialog, ResetPasswordDialog } from "./UserActionDialogs";
 import { CreateUserDialog, EditAuthorizationSheet } from "./UserEditorDialog";
 import type { OrgDirectoryState } from "./UserPermissionFields";
@@ -62,10 +62,10 @@ import {
   DEFAULT_USER_SORT,
   nextUserSort,
   summarizeUserPacks,
+  userAvatarName,
   USER_SORT_OPTIONS,
   USERS_SEARCH_DEBOUNCE_MS,
   type UserSortKey,
-  userInitial,
 } from "./users_helpers";
 
 export function UsersPanel({
@@ -97,12 +97,13 @@ export function UsersPanel({
   const [banTarget, setBanTarget] = useState<AdminUser | null>(null);
 
   useEffect(() => {
+    if (debouncedSearch === searchInput.trim()) return;
     const timer = setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
       setPage(1);
     }, USERS_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [searchInput]);
+  }, [debouncedSearch, searchInput]);
 
   const queryParams = useMemo(
     () => buildUsersQueryParams({ search: debouncedSearch, roleFilter, sort, page }),
@@ -116,12 +117,13 @@ export function UsersPanel({
   });
   const data = usersQuery.data;
   const failed = [usersQuery, packsQuery].find((query) => query.error);
+  const updating = usersQuery.isPlaceholderData || searchInput.trim() !== debouncedSearch;
 
   useEffect(() => {
-    if (!data) return;
+    if (!data || updating) return;
     const clamped = clampPage(page, data.total, data.page_size);
     if (clamped !== page) setPage(clamped);
-  }, [data, page]);
+  }, [data, page, updating]);
 
   useSetTitlebarActions(
     useMemo(
@@ -156,6 +158,14 @@ export function UsersPanel({
       />
     );
   }
+
+  const permissions = {
+    packs,
+    packsLoaded,
+    catalogSources,
+    packsError: packsQuery.error,
+    onRefreshPacks: () => void packsQuery.refetch(),
+  };
 
   return (
     <>
@@ -195,6 +205,7 @@ export function UsersPanel({
       />
 
       <ListScrollBody>
+        {data?.users.length && updating ? <PanelProgress updating /> : null}
         {failed ? (
           <div className="mb-4">
             <LoadFailure error={failed.error} retry={() => void failed.refetch()} />
@@ -203,37 +214,42 @@ export function UsersPanel({
 
         {!data ? (
           usersQuery.isPending ? (
-            <LoadingMark className="py-16" />
+            <PanelProgress />
           ) : null
         ) : data.users.length === 0 ? (
-          <EmptyPanel text="没有符合条件的成员" />
+          updating ? (
+            <PanelProgress />
+          ) : (
+            <EmptyPanel text="没有符合条件的成员" />
+          )
         ) : (
-          <div
-            className={usersQuery.isPlaceholderData ? "opacity-60 transition-opacity" : undefined}
-          >
-            <Table>
+          <div aria-busy={updating}>
+            <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <SortableHead
-                    className="md:w-1/2 lg:w-[34%]"
+                    className="@xl/admin:w-1/2 @3xl/admin:w-[34%]"
                     k="name"
                     label="成员"
                     onToggle={toggleSort}
                     sort={sort}
                   />
                   <SortableHead
-                    className="w-28"
+                    className="w-23 @xl/admin:w-28"
                     k="role"
                     label="角色"
                     onToggle={toggleSort}
                     sort={sort}
                   />
-                  <TableHead className="max-md:hidden">组织范围</TableHead>
-                  <TableHead className="max-lg:hidden">数据权限包</TableHead>
+                  <TableHead className="@max-xl/admin:hidden">组织范围</TableHead>
+                  <TableHead className="@max-3xl/admin:hidden">数据权限包</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
-              <TableBody>
+              <TableBody
+                inert={updating}
+                className="inert:opacity-50 transition-opacity motion-reduce:transition-none"
+              >
                 {data.users.map((user) => (
                   <UserRow
                     currentUserId={currentPrincipal.userId}
@@ -250,7 +266,7 @@ export function UsersPanel({
             </Table>
 
             <TablePager
-              offset={(clampPage(page, data.total, data.page_size) - 1) * data.page_size}
+              offset={(data.page - 1) * data.page_size}
               onOffset={(nextOffset) => setPage(Math.floor(nextOffset / data.page_size) + 1)}
               pageSize={data.page_size}
               total={data.total}
@@ -260,20 +276,16 @@ export function UsersPanel({
       </ListScrollBody>
 
       <CreateUserDialog
-        catalogSources={catalogSources}
+        {...permissions}
         directory={directory}
         onOpenChange={setCreateOpen}
         open={createOpen}
-        packs={packs}
       />
       <EditAuthorizationSheet
-        catalogSources={catalogSources}
+        {...permissions}
         currentPrincipal={currentPrincipal}
         directory={directory}
         onClose={() => setEditTarget(null)}
-        onRefreshPacks={() => void packsQuery.refetch()}
-        packs={packs}
-        packsLoaded={packsLoaded}
         user={editTarget}
       />
       <ResetPasswordDialog onClose={() => setResetTarget(null)} user={resetTarget} />
@@ -309,29 +321,35 @@ function UserRow({
   const packSummary = summarizeUserPacks(user.packIds, packsById);
   return (
     <OpenRow onOpen={onEdit}>
-      <TableCell className="max-w-0">
+      <TableCell>
         <div className="flex min-w-0 items-center gap-2.5">
-          <Avatar aria-hidden="true">{userInitial(user)}</Avatar>
+          <Magpie.Avatar
+            name={userAvatarName(user)}
+            className="[--cromma-avatar-size:28px] @max-xs/admin:hidden"
+          />
           <RowTitle
-            description={isSelf ? `${user.email} · 当前账号` : user.email}
+            description={user.email}
             title={
               <span className="flex min-w-0 items-center gap-2">
                 <RowOpener>{user.name}</RowOpener>
+                {isSelf ? (
+                  <span className="shrink-0 text-secondary text-xs font-normal">当前账号</span>
+                ) : null}
                 {user.banned ? <Badge className="shrink-0">已停用</Badge> : null}
               </span>
             }
           />
         </div>
       </TableCell>
-      <TableCell className="text-secondary">{ROLE_LABELS[user.role]}</TableCell>
-      <TableCell className="max-w-60 truncate text-secondary max-md:hidden">
+      <TableCell className="text-secondary text-caption">{ROLE_LABELS[user.role]}</TableCell>
+      <TableCell className="truncate text-secondary @max-xl/admin:hidden">
         {orgSummary.kind === "empty" ? (
           <Badge variant="warning">未授权</Badge>
         ) : (
           <span title={orgSummary.text}>{orgSummary.text}</span>
         )}
       </TableCell>
-      <TableCell className="max-w-56 truncate text-secondary max-lg:hidden">
+      <TableCell className="truncate text-secondary @max-3xl/admin:hidden">
         {packSummary ? (
           <span title={packSummary}>{packSummary}</span>
         ) : (

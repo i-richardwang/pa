@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
 import { queryKeys, queryRoots } from "#/queries";
-import { Button, Field, FieldError, FieldLabel, Input, PasswordInput } from "#/ui/index";
+import { Field, FieldError, FieldLabel, Input, Magpie, PasswordInput } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
 import { resolveAuthErrorMessage } from "./auth_format";
 import { sanitizeRedirect } from "./redirect";
@@ -117,8 +117,8 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
   }
 
   return (
-    <AuthFrame title="登录 PA 人员分析">
-      <form className="mt-8 flex flex-col gap-3" noValidate onSubmit={handleSubmit}>
+    <AuthFrame title="登录">
+      <form className="mt-6 flex flex-col gap-4" noValidate onSubmit={handleSubmit}>
         <Field>
           <FieldLabel>邮箱</FieldLabel>
           <Input
@@ -156,14 +156,15 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             {error.message}
           </p>
         ) : null}
-        <Button
-          className="mt-3 h-11 w-full text-sm md:h-11"
+        <Magpie.Button
+          className="mt-2 w-full"
+          size="lg"
           loading={pending}
           type="submit"
           variant="primary"
         >
           登录
-        </Button>
+        </Magpie.Button>
       </form>
     </AuthFrame>
   );

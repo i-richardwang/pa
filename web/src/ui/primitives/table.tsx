@@ -16,7 +16,7 @@ export function Table({ className, render, ...props }: TableProps): React.ReactE
         {...props}
       />
     ),
-    className: "w-full overflow-x-auto",
+    className: "w-full overflow-x-auto overscroll-x-contain",
     "data-slot": "table-container",
   };
 
@@ -47,13 +47,16 @@ export function TableBody({
   className,
   ...props
 }: React.ComponentProps<"tbody">): React.ReactElement {
-  return <tbody className={cn("text-sm", className)} data-slot="table-body" {...props} />;
+  return <tbody className={cn("text-sm leading-5", className)} data-slot="table-body" {...props} />;
 }
 
 export function TableRow({ className, ...props }: React.ComponentProps<"tr">): React.ReactElement {
   return (
     <tr
-      className={cn("group/row relative border-gray-weaker border-t hover:bg-trans-2", className)}
+      className={cn(
+        "group/row relative border-gray-weaker border-t hover:bg-muted focus-within:bg-muted",
+        className,
+      )}
       data-slot="table-row"
       {...props}
     />
@@ -64,7 +67,7 @@ export function TableHead({ className, ...props }: React.ComponentProps<"th">): 
   return (
     <th
       className={cn(
-        "whitespace-nowrap p-2 text-left align-middle font-normal text-sm text-tertiary md:text-xs has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
+        "whitespace-nowrap p-2 text-left align-middle font-normal text-caption text-ink-2 has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
         className,
       )}
       data-slot="table-head"
@@ -77,7 +80,7 @@ export function TableCell({ className, ...props }: React.ComponentProps<"td">): 
   return (
     <td
       className={cn(
-        "whitespace-nowrap px-2 py-3 align-middle has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
+        "whitespace-nowrap px-2 py-3.5 align-middle has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
         className,
       )}
       data-slot="table-cell"

@@ -6,23 +6,24 @@ import {
   formatHybridUnit,
   KernelError,
   resolveUnitClock,
+  resolveUnitsClock,
   type ViewSpec,
 } from "@pa/kernel";
 import type { AuditedView, AuditRequest } from "../protocol/audit.ts";
 import type { KernelRunRecord } from "./records.ts";
-import { recipeOf, type RequestContext } from "./request_context.ts";
+import { localUnitsOf, type RequestContext } from "./request_context.ts";
 
 type ViewRequest = Extract<AuditRequest, { kind: "view" }>;
 
 interface AskedLogic {
-  recipe?: AnalysisUnit;
+  local_units?: readonly AnalysisUnit[];
   logic_digest?: string;
 }
 
 function auditedView(
   view: ViewSpec,
   clock_points: string[],
-  { recipe, logic_digest }: AskedLogic,
+  { local_units, logic_digest }: AskedLogic,
 ): AuditedView {
   return {
     metrics: view.metrics,
@@ -32,7 +33,9 @@ function auditedView(
     ...(view.sort?.length && { sort: view.sort }),
     ...(view.limit !== undefined && { limit: view.limit }),
     clock_points,
-    ...(recipe && { recipe: formatHybridUnit(recipe, { include_assertions: false }) }),
+    ...(local_units?.length && {
+      local_units: local_units.map((unit) => formatHybridUnit(unit, { include_assertions: false })),
+    }),
     ...(logic_digest && { logic_digest }),
   };
 }
@@ -50,13 +53,27 @@ function pointsOf(ctx: RequestContext, unit: AnalysisUnit | undefined, clock: Cl
 
 /**
  * A view as it was asked for, before it composed: each metric at the version it would run, and the
- * clock resolved against the first of them. This is what a view refused in composition leaves.
+ * clock resolved symmetrically across every resolved metric. This is what a view refused in
+ * composition leaves.
  */
 export function askedRequest(ctx: RequestContext, view: ViewSpec): AuditedView {
   const units = view.metrics.map((ref) => ctx.registry.resolve(ref.unit_id, ref.version));
   const metrics = view.metrics.map((ref, i) => ({ ...ref, version: units[i]?.version }));
-  const points = pointsOf(ctx, units[0], view.clock ?? { kind: "latest" });
-  return auditedView({ ...view, metrics }, points, { recipe: recipeOf(ctx, view) });
+  const resolved = units.filter((u): u is AnalysisUnit => u !== undefined);
+  let points: string[] = [];
+  if (resolved.length > 0) {
+    try {
+      points = resolveUnitsClock(
+        resolved,
+        ctx.registry,
+        ctx.pkg.manifest,
+        view.clock ?? { kind: "latest" },
+      ).map((p) => p.label);
+    } catch (error) {
+      if (!(error instanceof KernelError)) throw error;
+    }
+  }
+  return auditedView({ ...view, metrics }, points, { local_units: localUnitsOf(ctx, view) });
 }
 
 /** A composed view as its audit entry keeps it. */
@@ -68,7 +85,7 @@ export function composedRequest(
   const { unit, view_spec } = composed;
   const points = pointsOf(ctx, unit, view_spec.clock ?? { kind: "latest" });
   return auditedView({ ...view_spec, group_by: activeGroupBy(composed) }, points, {
-    recipe: recipeOf(ctx, view_spec),
+    local_units: localUnitsOf(ctx, view_spec),
     logic_digest,
   });
 }
@@ -79,11 +96,11 @@ export const requestedView = (request?: AuditRequest): AuditedView | undefined =
 
 /** A stored run as an audit entry keeps it. */
 export function runRequest(run: KernelRunRecord): AuditedView {
-  const { view_spec, values, recipe, governance } = run;
+  const { view_spec, values, local_units, governance } = run;
   const { logic_digest } = governance;
   const group_by = activeGroupBy({ view_spec, columns: values.columns });
   return auditedView({ ...view_spec, group_by }, values.meta.clock_points, {
-    recipe,
+    local_units,
     logic_digest,
   });
 }

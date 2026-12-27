@@ -1,0 +1,27 @@
+/*
+ * Toolbar (ui/cromma/toolbar.tsx): a round band in a control's edge, over the shadow of what floats,
+ * holding its buttons 3px in from it; then its buttons, the bare icon key (`cromma-button-glyph`,
+ * button.css) at an IconButton's middle size.
+ */
+
+/* As wide as what it holds, and never wider than its place. */
+.cromma-toolbar {
+  box-sizing: border-box;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--color-hairline-strong);
+  border-radius: 9999px;
+  corner-shape: round;
+  color: var(--color-ink);
+  background: var(--color-raised);
+  box-shadow: var(--cromma-popup-shadow);
+}
+
+.cromma-toolbar-button {
+  --cromma-button-square: 28px;
+  --cromma-button-icon-size: 17px;
+}

@@ -5,12 +5,6 @@ primary_measure: active_fte
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: base
     label: 读取观察时点月末在职快照
@@ -22,7 +16,7 @@ steps:
     op: aggregate
     from: base
     by:
-      - param(group_by)
+      - group_by
     measures:
       active_fte:
         op: sum
@@ -32,6 +26,7 @@ steps:
 output: by_level
 assertions:
   - id: active_fte_2026_11
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11
@@ -42,6 +37,7 @@ assertions:
     description: 2026 年 11 月口径下产品与技术事业部的在职FTE
 invariants:
   - id: non_negative_active_fte
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

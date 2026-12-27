@@ -1,5 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { type AnalysisUnit, KernelError, UnitRegistry } from "@pa/kernel";
+import {
+  type AnalysisUnit,
+  isLocalMetricRef,
+  isReservedMetricId,
+  KernelError,
+  UnitRegistry,
+} from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
 import type { CertificationRecordView } from "../protocol/workspace.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
@@ -109,36 +115,59 @@ export class UnitRepository {
   }
 
   /**
-   * Resolver scoped to a single authorized artifact: includes the shared artifact's own
-   * personal units and every unit they transitively `call`, without leaking other users'
-   * personal units into general discovery.
+   * Resolver scoped to a single authorized artifact: overlays the artifact's own `local_units` and
+   * for another owner's shared view loads only the exact `(unit_id, version)` personal closure
+   * referenced by the view (respecting `logic_pin`) and its `local_units`, without leaking other
+   * versions, unrelated dependencies or other users' personal units.
    */
   resolverForArtifact(
     principal: Principal,
-    artifact: Pick<KernelArtifactRecord, "owner_id" | "visibility" | "view_spec">,
+    artifact: Pick<
+      KernelArtifactRecord,
+      "owner_id" | "visibility" | "view_spec" | "local_units" | "logic_pin"
+    >,
     baseUnits: readonly AnalysisUnit[],
   ): UnitRegistry {
     const base = this.resolverFor(principal, baseUnits);
-    if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) return base;
+    const localUnits = artifact.local_units ?? [];
+    if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) {
+      return localUnits.length ? base.overlay(localUnits) : base;
+    }
     const registry = base.clone();
-    const versions = this.db.prepare(
-      "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space = 'personal' ORDER BY created_at, rowid",
+    const byExact = this.db.prepare(
+      "SELECT unit_json FROM kernel_unit WHERE id = ? AND version = ? AND owner_id = ? AND space = 'personal' LIMIT 1",
     );
-    const pending = artifact.view_spec.metrics.map((m) => m.unit_id);
-    const loaded = new Set<string>();
-    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
-      if (loaded.has(id)) continue;
-      loaded.add(id);
-      for (const row of versions.all(id, artifact.owner_id) as Row[]) {
-        try {
-          const unit = registry.register(JSON.parse(String(row.unit_json)));
-          for (const node of unit.nodes) if (node.op === "call") pending.push(node.unit_id);
-        } catch (error) {
-          if (!(error instanceof KernelError)) throw error;
-        }
+    const pending: { unit_id: string; version: string }[] = [];
+    for (const [i, ref] of artifact.view_spec.metrics.entries()) {
+      const pin = artifact.logic_pin.metrics[i];
+      if (!isLocalMetricRef(ref) && pin?.unit_id === ref.unit_id && pin.status !== "certified")
+        pending.push(pin);
+    }
+    const enqueueCalls = (unit: AnalysisUnit) => {
+      for (const node of unit.nodes) {
+        if (node.op === "call" && node.version)
+          pending.push({ unit_id: node.unit_id, version: node.version });
+      }
+    };
+    for (const unit of localUnits) enqueueCalls(unit);
+    const visited = new Set<string>();
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const { unit_id, version } = next;
+      const key = `${unit_id}@${version}`;
+      if (visited.has(key) || registry.resolve(unit_id, version)) continue;
+      visited.add(key);
+      const row = byExact.get(unit_id, version, artifact.owner_id) as Row | undefined | null;
+      if (!row) continue;
+      try {
+        const target = JSON.parse(String(row.unit_json)) as AnalysisUnit;
+        if (target?.id !== unit_id || target.version !== version || target.space !== "personal")
+          continue;
+        enqueueCalls(registry.register(target));
+      } catch (error) {
+        if (!(error instanceof KernelError || error instanceof SyntaxError)) throw error;
       }
     }
-    return registry;
+    return localUnits.length ? registry.overlay(localUnits) : registry;
   }
 
   certifiedUnitCount(): number {
@@ -163,13 +192,16 @@ export class UnitRepository {
 
   /** An id no unit has, for a new personal metric; it starts with `hint` when there is one. */
   newPersonalId(baseUnits: readonly AnalysisUnit[], hint?: string): string {
+    if (hint !== undefined && isReservedMetricId(hint)) {
+      throw kernelErrors.validation("系统保留标识，请使用业务指标标识");
+    }
     const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
     let id: string;
     do {
       id = hint
         ? `${hint}_${randomBytes(3).toString("hex")}`
         : `m_${randomBytes(4).toString("hex")}`;
-    } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
+    } while (isReservedMetricId(id) || baseUnits.some((u) => u.id === id) || exists(used.get(id)));
     return id;
   }
 
@@ -254,8 +286,10 @@ export class UnitRepository {
     );
   }
 
-  /** Refuses an id that belongs to another space and a version that is already on record. */
+  /** Refuses reserved ids, an id that belongs to another space, and a version already on record. */
   requireFree(unit: AnalysisUnit, baseUnits: readonly AnalysisUnit[]): void {
+    if (isReservedMetricId(unit.id))
+      throw kernelErrors.validation(`单元 ID「${unit.id}」为系统保留标识，请使用业务指标标识`);
     const spaces = new Set([
       ...baseUnits.filter((u) => u.id === unit.id).map((u) => u.space),
       ...(

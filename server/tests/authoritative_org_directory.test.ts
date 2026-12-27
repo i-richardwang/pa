@@ -263,14 +263,14 @@ const HEADCOUNT_UNIT = {
   version: "1",
   status: "certified",
   space: "certified",
-  params: [{ name: "group_by", title: "分组", type: "dimensions", default: ["org_name"] }],
+  params: [],
   steps: [
     { id: "base", op: "scan", source: "staff", time: "at(clock)" },
     {
       id: "agg",
       op: "aggregate",
       from: "base",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
     },
   ],
@@ -1799,14 +1799,14 @@ test("P1-6: standalone policy tightening strict_slice_keys trims both org_hierar
     version: "1",
     status: "certified",
     space: "certified",
-    params: [{ name: "group_by", title: "分组", type: "dimensions", default: ["org_name"] }],
+    params: [],
     steps: [
       {
         id: "agg",
         op: "survey_summarize",
         source: "survey",
         time: "at(clock)",
-        by: ["param(group_by)"],
+        by: ["group_by"],
         measures: {
           responses: { op: "count_distinct", column: "response_id", title: "有效答卷数" },
         },

@@ -1,0 +1,12 @@
+/*
+ * ContextMenu (ui/cromma/context-menu.tsx): the area a right click opens it over, laid out as if
+ * it were not there, and the menu's card (menu.css), 240px wide unless its rows are wider.
+ */
+
+.cromma-context-menu-area {
+  display: contents;
+}
+
+.cromma-context-menu {
+  min-width: min(240px, var(--available-width));
+}

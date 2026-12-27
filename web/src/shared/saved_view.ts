@@ -1,4 +1,9 @@
-import type { CrystalBoxPayload, RelativeClockSpec, ViewPresentation } from "@pa/kernel/protocol";
+import {
+  clockSummary,
+  type CrystalBoxPayload,
+  type RelativeClockSpec,
+  type ViewPresentation,
+} from "@pa/kernel/protocol";
 import {
   type ArtifactView,
   classifyPinIntent,
@@ -9,7 +14,7 @@ import {
   type SaveIntent,
   suggestTileSize,
 } from "@pa/server/console-protocol";
-import { clockSummary, type SaveTarget } from "@pa/result-view";
+import type { SaveTarget } from "@pa/result-view";
 import { matches } from "./catalog";
 
 export type PinForm = {

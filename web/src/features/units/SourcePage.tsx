@@ -2,11 +2,13 @@ import { periodText, QUANTITY_LABEL } from "@pa/kernel/protocol";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { SparklesIcon } from "lucide-react";
-import type { ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
+import { matches } from "#/shared/catalog";
 import {
   Button,
+  Magpie,
   MetaList,
   RowTitle,
   SheetSection,
@@ -51,6 +53,7 @@ function noteOf(column: Column, source: WorkspaceSource): string | undefined {
 /** One source: how recent it is, the privacy rules every query against it obeys, and its fields. */
 export function SourcePage({ id, ask }: PageProps): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
+  const [keyword, setKeyword] = useState("");
   const source = workspace.error
     ? undefined
     : workspace.data?.sources.find((item) => item.id === id);
@@ -60,6 +63,9 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
         <QueryState query={workspace} />
       </PageBody>
     );
+  const columns = source.columns.filter((column) =>
+    matches(keyword, column.title, column.name, column.description),
+  );
   const titleOf = (name: string) => source.columns.find((c) => c.name === name)?.title;
   const slices = source.safe_slice_dimensions?.flatMap((name) => titleOf(name) ?? []) ?? [];
   return (
@@ -76,7 +82,7 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
       <SheetSection>
         <MetaList
           items={[
-            { label: "数据截至", value: source.watermark && periodText(source.watermark) },
+            { label: "数据截至", value: source.watermark ? periodText(source.watermark) : "未知" },
             { label: "数据粒度", value: TIME_GRAIN_LABELS[source.time_grain] },
             {
               label: "隐私保护",
@@ -88,14 +94,27 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
       </SheetSection>
       <SheetSection
         action={
-          <span className="text-secondary text-xs tabular-nums">{source.columns.length} 个</span>
+          <span aria-live="polite" className="text-secondary text-caption tabular-nums">
+            {columns.length === source.columns.length
+              ? columns.length
+              : `${columns.length} / ${source.columns.length}`}{" "}
+            个
+          </span>
         }
         title="字段"
       >
-        <div className="-mx-2">
-          <Table>
+        {source.columns.length > 10 || keyword ? (
+          <Magpie.SearchInput
+            aria-label="搜索字段"
+            onValueChange={setKeyword}
+            placeholder="搜索字段名或说明"
+            value={keyword}
+          />
+        ) : null}
+        {columns.length > 0 ? (
+          <Table aria-label="数据源字段">
             <TableBody>
-              {source.columns.map((column) => (
+              {columns.map((column) => (
                 <TableRow className="first:border-t-0" key={column.name}>
                   <TableCell className="w-full max-w-0 py-2" title={column.name}>
                     <RowTitle description={noteOf(column, source)} title={column.title} />
@@ -107,7 +126,11 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
               ))}
             </TableBody>
           </Table>
-        </div>
+        ) : (
+          <p className="py-4 text-caption text-secondary">
+            {keyword.trim() ? "没有匹配的字段" : "没有可见字段"}
+          </p>
+        )}
       </SheetSection>
     </PageBody>
   );

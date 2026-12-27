@@ -13,12 +13,13 @@ import {
   type ReactElement,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { cn } from "#/lib/cn";
 import { Button, Textarea } from "#/ui/index";
-import { type Mention, mentionKey, useAgentCopilot } from "./copilot_context";
+import { MAX_MENTIONS, type Mention, mentionKey, useAgentCopilot } from "./copilot_context";
 import { MentionPicker } from "./MentionPicker";
 import { typedMention } from "./mentions";
 
@@ -31,6 +32,7 @@ const MENTION_LABELS = {
   term: "业务术语",
   source: "数据源",
 } as const;
+const MAX_LENGTH = 4000;
 
 /** One thing the message points at. The icon tells its kind; the name has the room. */
 function ContextChip({
@@ -48,7 +50,7 @@ function ContextChip({
 }): ReactElement {
   return (
     <span
-      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-lg bg-trans-5 pr-0.5 pl-2 text-2xs [&>svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-secondary"
+      className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg bg-muted pr-0.5 pl-2 text-micro [&>svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-ink-2"
       data-context-chip
       title={`${kind}：${title}`}
     >
@@ -76,12 +78,25 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
   const copilot = useAgentCopilot();
   const { draft, setDraft, mentions, handoff, page, pageExcluded, isRunning, isRunningHere } =
     copilot;
-  const { focusKey, claimFocus, runningSessionId, locked } = copilot;
+  const { focusKey, claimFocus, runningSessionId, locked, asking } = copilot;
   const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   /** Where the `@` that opened the picker stands in the draft. */
   const [typedAt, setTypedAt] = useState<number>();
   const [picking, setPicking] = useState(false);
+  const returnCaret = useRef<number>(undefined);
+  const mentionsFull = mentions.length >= MAX_MENTIONS;
+  const sending = asking !== undefined;
+  const canStop = isRunningHere && !sending;
+  const canSend = Boolean(draft.trim()) && !isRunning && locked === undefined;
+  const action = sending ? "正在发送" : canStop ? "停止生成" : "发送";
+
+  useLayoutEffect(() => {
+    if (picking || returnCaret.current === undefined) return;
+    const position = returnCaret.current;
+    returnCaret.current = undefined;
+    input.current?.setSelectionRange(position, position);
+  }, [picking]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusKey 的变化就是取得焦点的时机
   useEffect(() => {
@@ -89,13 +104,24 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
   }, [focusKey, claimFocus]);
 
   const pageIsCard = page?.run_id !== undefined && page.run_id === handoff?.run_id;
+  function returnToDraft(): void {
+    if (!typesOnScreen()) input.current?.focus({ preventScroll: true });
+  }
   function send(): void {
+    if (!canSend) return;
     copilot.sendDraft();
     if (typesOnScreen()) input.current?.blur();
+    else returnToDraft();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (
+      event.key !== "Enter" ||
+      event.shiftKey ||
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229
+    )
+      return;
     event.preventDefault();
     send();
   }
@@ -104,12 +130,12 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
     <div
       className={cn(
         // The conversation fades out above; a mask on its scroller would clip a card gone full screen.
-        "relative flex flex-col gap-2 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-10 before:bg-linear-to-t before:from-surface-primary before:to-transparent",
+        "relative flex shrink-0 flex-col gap-2 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-5 before:bg-linear-to-t before:from-page before:to-transparent",
         className,
       )}
     >
       {isRunning && !isRunningHere && runningSessionId ? (
-        <p className="flex items-center justify-center gap-1 text-2xs text-secondary">
+        <p className="flex items-center justify-center gap-1 text-caption text-ink-2">
           另一段对话正在分析
           <Button
             onClick={() => copilot.selectSession(runningSessionId)}
@@ -121,11 +147,11 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
         </p>
       ) : null}
       <div
-        className="flex flex-col rounded-2xl border border-trans-10 bg-surface-primary shadow-control transition-[border-color,box-shadow] duration-200 not-has-[textarea:focus]:hover:border-trans-15 has-[textarea:focus]:border-interactive-base has-[textarea:focus]:shadow-focus-glow"
+        className="flex flex-col rounded-3xl border border-hairline-strong bg-field transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
         ref={box}
       >
         {handoff || page || mentions.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2.5">
+          <div className="mx-3 mt-3 flex max-h-[min(7rem,18dvh)] flex-wrap items-center gap-1.5 overflow-y-auto">
             {handoff ? (
               <ContextChip
                 icon={<SlidersHorizontalIcon aria-hidden="true" />}
@@ -133,6 +159,7 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
                 onRemove={() => {
                   copilot.attachHandoff(undefined);
                   if (pageIsCard) copilot.excludePage(true);
+                  returnToDraft();
                 }}
                 removeLabel="移除卡片上下文"
                 title={`${handoff.title} · ${orgScopeLabel(handoff.org_scope, handoff.department_labels)}`}
@@ -142,8 +169,11 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
               pageExcluded ? (
                 <Button
                   aria-label={`附上当前页面：${page.label}`}
-                  className="h-7 rounded-lg px-2 text-2xs md:h-7 md:px-2"
-                  onClick={() => copilot.excludePage(false)}
+                  onClick={() => {
+                    copilot.excludePage(false);
+                    returnToDraft();
+                  }}
+                  size="xs"
                   title={page.label}
                   variant="tertiary-subtle"
                 >
@@ -154,7 +184,10 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
                 <ContextChip
                   icon={<PanelTopIcon aria-hidden="true" />}
                   kind="当前页面"
-                  onRemove={() => copilot.excludePage(true)}
+                  onRemove={() => {
+                    copilot.excludePage(true);
+                    returnToDraft();
+                  }}
                   removeLabel="移除页面上下文"
                   title={page.label}
                 />
@@ -165,7 +198,10 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
                 icon={<AtSignIcon aria-hidden="true" />}
                 key={mentionKey(mention)}
                 kind={`@${MENTION_LABELS[mention.kind]}`}
-                onRemove={() => copilot.removeMention(mention)}
+                onRemove={() => {
+                  copilot.removeMention(mention);
+                  returnToDraft();
+                }}
                 removeLabel={`移除引用：${mentionLabel(mention)}`}
                 title={mentionLabel(mention)}
               />
@@ -174,12 +210,12 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
         ) : null}
         <Textarea
           aria-label="向 AI 助手提问"
-          className="flex [&_textarea]:max-h-60 [&_textarea]:min-h-16 [&_textarea]:px-4 [&_textarea]:pt-3 [&_textarea]:pb-1 [&_textarea]:text-sm [&_textarea]:leading-6"
-          maxLength={4000}
+          className="flex [&_textarea]:max-h-[min(15rem,30dvh)] [&_textarea]:min-h-16 [&_textarea]:px-4 [&_textarea]:pt-3 [&_textarea]:pb-1 [&_textarea]:text-body [&_textarea]:leading-6 pointer-coarse:[&_textarea]:text-base"
+          maxLength={MAX_LENGTH}
           onChange={({ target: { value, selectionStart } }) => {
             const at = typedMention(draft, value, selectionStart);
             setDraft(value);
-            if (at === undefined) return;
+            if (at === undefined || mentionsFull) return;
             setTypedAt(at);
             setPicking(true);
           }}
@@ -197,47 +233,50 @@ export function AgentComposer({ className }: { className?: string }): ReactEleme
           unstyled
           value={draft}
         />
-        <div className="flex items-center justify-between px-2.5 pb-2.5">
+        <div className="flex items-center gap-2 px-2.5 pb-2.5">
           <MentionPicker
             composer={box}
+            disabled={mentionsFull || locked !== undefined}
             onOpenChange={(open) => {
               setPicking(open);
               if (!open) setTypedAt(undefined);
             }}
             onPick={(mention) => {
               copilot.addMention(mention);
-              if (typedAt !== undefined && draft[typedAt] === "@")
+              if (typedAt !== undefined && draft[typedAt] === "@") {
+                returnCaret.current = typedAt;
                 setDraft(draft.slice(0, typedAt) + draft.slice(typedAt + 1));
+              }
               setTypedAt(undefined);
               setPicking(false);
             }}
             open={picking}
             returnFocus={input}
           />
-          {isRunningHere ? (
-            <Button
-              aria-label="停止生成"
-              circular
-              onClick={copilot.cancelTurn}
-              size="icon-sm"
-              title="停止生成"
-              variant="primary"
-            >
-              <SquareIcon aria-hidden="true" className="size-2.5" fill="currentColor" />
-            </Button>
-          ) : (
-            <Button
-              aria-label="发送"
-              circular
-              disabled={!draft.trim() || isRunning || locked !== undefined}
-              onClick={send}
-              size="icon-sm"
-              title="发送"
-              variant="primary"
-            >
+          {mentionsFull ? (
+            <span className="text-micro text-ink-2" role="status">
+              最多引用 {MAX_MENTIONS} 项
+            </span>
+          ) : null}
+          <span className="ml-auto text-micro text-ink-2 tabular-nums">
+            {draft.length >= MAX_LENGTH * 0.9 ? `${draft.length} / ${MAX_LENGTH}` : null}
+          </span>
+          <Button
+            aria-label={action}
+            circular
+            disabled={!canStop && !canSend}
+            loading={sending}
+            onClick={canStop ? copilot.cancelTurn : send}
+            size="icon"
+            title={action}
+            variant="primary"
+          >
+            {canStop ? (
+              <SquareIcon aria-hidden="true" className="size-3" fill="currentColor" />
+            ) : (
               <ArrowUpIcon aria-hidden="true" />
-            </Button>
-          )}
+            )}
+          </Button>
         </div>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import {
   type AlignedComparison,
+  type AnalysisUnit,
   type BusinessComparison,
   ordersComparison,
   clockRangeLabel,
@@ -17,13 +18,13 @@ import {
   NULL_FILTER_HINT,
   ViewFilterSchema,
   ViewMetricRefSchema,
-  ViewSpecSchema,
   type ClockSpec,
   type CardHostContext,
   type ComposedView,
   type CrystalBoxPayload,
   type QueryComparison,
   type QueryFramePatch,
+  type ViewMetricRef,
   type ViewPresentation,
   type ViewSpec,
 } from "@pa/kernel";
@@ -32,13 +33,14 @@ import { compareRuns, compareView } from "./card_projection.ts";
 import { rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import {
   type CardResult,
-  type metricRefInput,
+  type metricItemInput,
   type queryFilterInput,
   type queryInput,
   querySliceInput,
 } from "./inputs.ts";
+import { compileAggregateMetric, compileInlineMetric } from "./metric_definition.ts";
 import { versionChanges } from "./metric_reading.ts";
-import type { RequestContext } from "./request_context.ts";
+import { type RequestContext, withLocalUnits } from "./request_context.ts";
 import { frozenClock, newViewId, prepareView } from "./views.ts";
 
 type Query = z.infer<typeof queryInput>;
@@ -48,14 +50,43 @@ function invalid(message: string): never {
     diagnostic("PARAM_INVALID", "", message, "请用 catalog 核对视图、指标及其版本"),
   ]);
 }
-function parseMetricRef(m: z.infer<typeof metricRefInput>) {
-  if (typeof m === "string") return ViewMetricRefSchema.parse({ unit_id: m });
-  if (m.id && m.unit_id && m.id !== m.unit_id) invalid("指标引用不能同时指定不同的 id 与 unit_id");
-  const unit_id = m.unit_id ?? m.id;
-  if (!unit_id) invalid("指标引用须指定 id 或 unit_id");
+function parseMetricItem(
+  ctx: RequestContext,
+  m: z.infer<typeof metricItemInput>,
+  compiledLocals: AnalysisUnit[],
+): ViewMetricRef {
+  if (typeof m === "string") {
+    const local = ctx.localUnits.has(m);
+    return ViewMetricRefSchema.parse({ unit_id: m, ...(local && { local: true }) });
+  }
+  if ("inline" in m) {
+    const unit = compileInlineMetric(ctx, m.inline);
+    compiledLocals.push(unit);
+    return ViewMetricRefSchema.parse({
+      unit_id: unit.id,
+      version: unit.version,
+      local: true,
+      ...(m.as !== undefined && { as: m.as }),
+      ...(m.params !== undefined && { params: m.params }),
+      ...(m.measures !== undefined && { measures: m.measures }),
+    });
+  }
+  if ("aggregate" in m) {
+    const unit = compileAggregateMetric(ctx, m.aggregate);
+    compiledLocals.push(unit);
+    return ViewMetricRefSchema.parse({
+      unit_id: unit.id,
+      version: unit.version,
+      local: true,
+      ...(m.as !== undefined && { as: m.as }),
+      ...(m.measures !== undefined && { measures: m.measures }),
+    });
+  }
+  const local = m.local === true || ctx.localUnits.has(m.unit_id);
   return ViewMetricRefSchema.parse({
-    unit_id,
+    unit_id: m.unit_id,
     ...(m.version !== undefined && { version: m.version }),
+    ...(local && { local: true }),
     ...(m.as !== undefined && { as: m.as }),
     ...(m.params !== undefined && { params: m.params }),
     ...(m.measures !== undefined && { measures: m.measures }),
@@ -92,43 +123,100 @@ function metricTitle(titles: string[], composed?: ComposedView) {
 }
 
 /** An edit names a call by metric and alias. Without an exact match, only a unique call is implicit. */
-function metricRefs(input: Query, source?: ComposedView) {
+function metricRefs(ctx: RequestContext, input: Query, source?: ComposedView) {
   let retained = false;
   let added = false;
-  const metrics = input.metrics?.map(parseMetricRef).map((ref) => {
-    const matches = source?.view_spec.metrics.filter((m) => m.unit_id === ref.unit_id) ?? [];
-    if (matches.length) retained = true;
-    let previous = matches.find((m) => m.as === ref.as);
-    if (!previous && !ref.as) {
-      if (matches.length > 1)
-        throw new KernelError([
-          diagnostic(
-            "PARAM_INVALID",
-            "",
-            `「${ref.unit_id}」在视图中有多个别名（${matches.map((m) => m.as).join("、")}）`,
-            "请确认要保留哪一列，用 as 指定其别名。另加一列请使用新别名。",
-            "ask_user",
-          ),
-        ]);
-      previous = matches[0];
-    }
-    if (!previous) {
-      added = true;
-      return ref;
-    }
-    return {
-      ...previous,
-      ...ref,
-      ...(ref.params && { params: { ...previous.params, ...ref.params } }),
-    };
-  });
+  const compiledLocals: AnalysisUnit[] = [];
+  const sharedForeign = Boolean(ctx.artifactId);
+  // New inline/aggregate formulas authored while editing another owner's shared view may only
+  // resolve official metrics and the caller's own personal metrics, never the author's private ones.
+  const authorCtx: RequestContext = sharedForeign
+    ? { ...ctx, registry: ctx.ownRegistry, localUnits: new Map() }
+    : ctx;
+  const metrics = input.metrics
+    ?.map((item) => {
+      const isAuthoredLocal = typeof item === "object" && ("inline" in item || "aggregate" in item);
+      const ref = parseMetricItem(isAuthoredLocal ? authorCtx : ctx, item, compiledLocals);
+      return { ref, isAuthoredLocal };
+    })
+    .map(({ ref, isAuthoredLocal }) => {
+      const matches = source?.view_spec.metrics.filter((m) => m.unit_id === ref.unit_id) ?? [];
+      if (matches.length) retained = true;
+      let previous = matches.find((m) => m.as === ref.as);
+      if (!previous && !ref.as) {
+        if (matches.length > 1)
+          throw new KernelError([
+            diagnostic(
+              "PARAM_INVALID",
+              "",
+              `「${ref.unit_id}」在视图中有多个别名（${matches.map((m) => m.as).join("、")}）`,
+              "请确认要保留哪一列，用 as 指定其别名。另加一列请使用新别名。",
+              "ask_user",
+            ),
+          ]);
+        previous = matches[0];
+      }
+      if (!previous) {
+        if (sharedForeign && !isAuthoredLocal) {
+          if (
+            ref.local ||
+            ctx.localUnits.has(ref.unit_id) ||
+            !ctx.ownRegistry.resolve(ref.unit_id, ref.version)
+          ) {
+            throw new KernelError([
+              diagnostic(
+                "REFERENCE_UNKNOWN",
+                "",
+                `找不到指标「${ref.unit_id}」`,
+                "请核对指标标识和版本",
+              ),
+            ]);
+          }
+        }
+        added = true;
+        return ref;
+      }
+      if (sharedForeign && !isAuthoredLocal) {
+        const callerOwns =
+          !previous.local &&
+          !ctx.localUnits.has(previous.unit_id) &&
+          ctx.ownRegistry.resolve(previous.unit_id, previous.version) !== undefined;
+        if (!callerOwns) {
+          if (
+            ref.version !== undefined &&
+            previous.version !== undefined &&
+            ref.version !== previous.version
+          ) {
+            throw new KernelError([
+              diagnostic(
+                "REFERENCE_UNKNOWN",
+                "",
+                `找不到指标「${ref.unit_id}」的版本 ${ref.version}`,
+                "请核对指标标识和版本",
+              ),
+            ]);
+          }
+          return {
+            ...previous,
+            ...ref,
+            ...(previous.version !== undefined && { version: previous.version }),
+            ...(ref.params && { params: { ...previous.params, ...ref.params } }),
+          };
+        }
+      }
+      return {
+        ...previous,
+        ...ref,
+        ...(ref.params && { params: { ...previous.params, ...ref.params } }),
+      };
+    });
   // A new column must align to the rows already on screen, including intrinsic axes omitted
-  // from view_spec.group_by. Each metric binds only the keys it still needs.
+  // from view_spec.group_by. Each metric binds only the keys it still needs, regardless of order.
   const group_by =
     source && metrics && metrics.length > 1 && retained && added
       ? source.columns.filter((c) => c.role === "dimension").map((c) => c.key)
       : undefined;
-  return { metrics, group_by };
+  return { ctx: withLocalUnits(ctx, compiledLocals), metrics, group_by };
 }
 
 /** Submitting the current defaults from a card must not pin them on a view that follows the metric. */
@@ -140,8 +228,8 @@ function keepImplicitArguments(source: ComposedView, metrics: ViewSpec["metrics"
     );
     if (!previous) continue;
     const explicit = previous.ref.params;
-    for (const { name, type, default: preset } of previous.unit.params) {
-      if (type === "dimensions" || !Object.hasOwn(ref.params, name)) continue;
+    for (const { name, default: preset } of previous.unit.params) {
+      if (!Object.hasOwn(ref.params, name)) continue;
       // Null clears an override. Storing the current default would pin it on future runs.
       const reset = ref.params[name] === null && preset != null;
       if (
@@ -159,6 +247,8 @@ export interface QueryOptions {
   /** Also describe what the card's query controls may offer its viewer. */
   hostContext?: boolean;
   rerun?: boolean;
+  /** True when `compare_to` was inherited from a prior card rather than passed explicitly. */
+  inheritedComparison?: boolean;
   title?: string;
   /** Arguments for the metric that yields the column `measure`, or for the view's only one. */
   params?: Record<string, unknown>;
@@ -188,17 +278,14 @@ export function resolveFixedClock(raw: unknown): ClockSpec {
 
 /**
  * What a query's `params` set on `metrics`: arguments of the metric that yields the column
- * `measure` of `base`, or of the only one. A lone metric's dimensions argument is the grouping of
- * the whole view.
+ * `measure` of `base`, or of the only one.
  */
 function argumentsOf(
-  ctx: RequestContext,
   metrics: ViewSpec["metrics"],
   base: ComposedView | undefined,
   { params = {}, measure }: QueryOptions,
-): Pick<QueryFramePatch, "args" | "group_by"> {
-  const passed = (metric: number, values: Record<string, unknown>) =>
-    Object.keys(values).length ? { args: { metric, values } } : {};
+): QueryFramePatch["args"] {
+  let metric = 0;
   if (measure !== undefined) {
     const source = base && columnSource(base, measure);
     const index =
@@ -206,18 +293,10 @@ function argumentsOf(
       metrics.findIndex((ref) => ref.unit_id === source.ref.unit_id && ref.as === source.ref.as);
     if (index === undefined || index < 0)
       invalid(`结果中没有指标列「${measure}」，无法为它设置参数`);
-    if (metrics.length > 1) return passed(index, params);
-  }
-  const [ref, ...others] = metrics;
-  if (others.length && Object.keys(params).length)
+    metric = index;
+  } else if (metrics.length > 1 && Object.keys(params).length)
     invalid("视图含多个指标，请用 measure 指明 params 属于哪个指标列");
-  const unit = ctx.registry.resolve(ref!.unit_id, ref!.version);
-  const dimension = unit?.params.find((p) => p.type === "dimensions")?.name;
-  if (dimension === undefined || !Object.hasOwn(params, dimension)) return passed(0, params);
-  const { [dimension]: raw, ...values } = params;
-  const grouping = ViewSpecSchema.shape.group_by.safeParse(unwrapJsonInput(raw, dimension));
-  if (!grouping.success) invalid("分组维度不合法");
-  return { ...passed(0, values), group_by: grouping.data };
+  return Object.keys(params).length ? { metric, values: params } : undefined;
 }
 
 function businessComparison(input: Query["compare_to"]): BusinessComparison | null | undefined {
@@ -249,21 +328,21 @@ function queryView(
   const sort = clearRank ? [] : typeof input.sort === "string" ? [input.sort] : input.sort;
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
-  const edited = metricRefs(input, source);
-  const metrics = input.recipe && ctx.recipe ? [{ unit_id: ctx.recipe.id }] : edited.metrics;
+  const edited = metricRefs(ctx, input, source);
+  const queryCtx = edited.ctx;
+  const metrics = edited.metrics;
   const refs = metrics ?? previous?.metrics;
-  for (const ref of refs ?? []) rejectArchivedMetric(ctx, ref.unit_id);
+  for (const ref of refs ?? []) rejectArchivedMetric(queryCtx, ref.unit_id);
   const first = refs?.[0];
-  const unit = first && ctx.registry.resolve(first.unit_id, first.version);
+  const unit = first && queryCtx.registry.resolve(first.unit_id, first.version);
   if (options.certifiedOnly && (refs?.length !== 1 || unit?.status !== "certified"))
     throw new KernelError([
       diagnostic("REFERENCE_UNKNOWN", "", "官方指标不存在", "请从当前工作区选择官方指标"),
     ]);
-  const asked = refs && argumentsOf(ctx, refs, source, options);
-  const group_by = input.group_by ?? asked?.group_by ?? edited.group_by;
+  const group_by = input.group_by ?? edited.group_by;
   const frame = transformFrame(previous, {
     metrics,
-    args: asked?.args,
+    args: refs && argumentsOf(refs, source, options),
     group_by,
     filters: input.filters?.map(parseFilter),
     sort: sort?.map((s) =>
@@ -272,7 +351,7 @@ function queryView(
         : s,
     ),
     compare_to,
-    limit: clearRank ? null : input.limit,
+    limit: clearRank && input.limit === undefined ? null : input.limit,
     org_scope: input.org_scope,
     clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
   });
@@ -284,17 +363,17 @@ function queryView(
   });
   const inherit = source && {
     source,
-    origin: ctx.sourceView?.view,
+    origin: queryCtx.sourceView?.view,
     sort: input.sort === undefined,
     focus: input.presentation === undefined,
   };
-  return { view, parsed, inherit, title: options.title };
+  return { ctx: queryCtx, view, parsed, inherit, title: options.title };
 }
 
-function composeQueryView(
-  ctx: RequestContext,
-  { view, parsed, inherit, title }: ReturnType<typeof queryView>,
-) {
+function composeQueryView({ ctx, view, parsed, inherit, title }: ReturnType<typeof queryView>): {
+  ctx: RequestContext;
+  composed: ComposedView;
+} {
   const clock =
     parsed.kind === "clock"
       ? parsed.clock
@@ -314,7 +393,16 @@ function composeQueryView(
     composed.view_spec.title = title;
     composed.unit.title = title;
   }
-  return composed;
+  return { ctx, composed };
+}
+
+function prepareQuery(
+  ctx: RequestContext,
+  input: Query,
+  base?: ComposedView,
+  options?: QueryOptions,
+) {
+  return composeQueryView(queryView(ctx, input, base, options));
 }
 
 export function prepareQueryView(
@@ -323,21 +411,21 @@ export function prepareQueryView(
   base?: ComposedView,
   options?: QueryOptions,
 ): ComposedView {
-  return composeQueryView(ctx, queryView(ctx, input, base, options));
+  return prepareQuery(ctx, input, base, options).composed;
 }
 
-/** `prepareQueryView` for the view a caller asked for by name, told to the runtime before it composes. */
+/** `prepareQuery` for the view a caller asked for by name, told to the runtime before it composes. */
 function prepareAskedView(
   { asked }: Pick<QueryRuntime, "asked">,
   ctx: RequestContext,
   input: Query,
   base?: ComposedView,
   options?: QueryOptions,
-): ComposedView {
+) {
   const query = queryView(ctx, input, base, options);
   const { view, parsed } = query;
-  asked(ctx, parsed.kind === "clock" ? { ...view, clock: parsed.clock } : view);
-  return composeQueryView(ctx, query);
+  asked(query.ctx, parsed.kind === "clock" ? { ...view, clock: parsed.clock } : view);
+  return composeQueryView(query);
 }
 
 /** `view` with every derived metric replaced by the official one it was derived from. */
@@ -347,7 +435,7 @@ export function baselineView(ctx: RequestContext, view: ViewSpec): ViewSpec {
     if (unit?.status !== "derived" || !unit.lineage) return ref;
     const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
     if (parent.status !== "certified") invalid("这个指标没有可以对比的官方指标");
-    const { params = {}, ...call } = ref;
+    const { params = {}, local: _, ...call } = ref;
     const shared = Object.entries(params).filter(([k]) => parent.params.some((p) => p.name === k));
     return {
       ...call,
@@ -507,22 +595,24 @@ export async function comparePinnedToLatest(
 ) {
   input = { ...input, compare_to: "latest" };
   const saved = await runtime.resolve(false);
-  const target = prepareAskedView(runtime, saved.ctx, input, saved.view, options);
-  const pinned = await ran(
+  const { ctx: savedCtx, composed: target } = prepareAskedView(
     runtime,
     saved.ctx,
-    prepareQueryView(saved.ctx, { limit: null }, target),
+    input,
+    saved.view,
+    options,
   );
+  const pinned = await ran(runtime, savedCtx, prepareQueryView(savedCtx, { limit: null }, target));
   const live = await runtime.resolve(true);
   const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
-  const head = prepareQueryView(live.ctx, { ...input, clock }, live.view, options);
-  const latest = await ran(runtime, live.ctx, head);
-  const diffs = versionChanges(saved.ctx, target, head);
+  const head = prepareQuery(live.ctx, { ...input, clock }, live.view, options);
+  const latest = await ran(runtime, head.ctx, head.composed);
+  const diffs = versionChanges(savedCtx, target, head.composed);
   return {
     pinned,
     latest,
     comparison: compareView(latest, pinned, "latest", diffs),
-    presentation: head.view_spec.presentation,
+    presentation: head.composed.view_spec.presentation,
   };
 }
 
@@ -533,7 +623,7 @@ export async function evaluateQuery(
   options?: QueryOptions,
 ): Promise<EvaluatedQuery> {
   const { resolve } = runtime;
-  const kind = input.compare_to;
+  const kind = input.compare_to ?? undefined;
   if (kind === "latest" && !fromSaved) invalid("latest 对比须从已存视图发起");
   if (kind === "latest") {
     const { pinned, latest, comparison, presentation } = await comparePinnedToLatest(
@@ -544,35 +634,38 @@ export async function evaluateQuery(
     return { ok: true, payload: latest, comparison, reference: pinned, presentation };
   }
   const { ctx, view } = await resolve(input.pin_mode === "latest");
-  const target = prepareAskedView(runtime, ctx, input, view, options);
+  const { ctx: queryCtx, composed: target } = prepareAskedView(runtime, ctx, input, view, options);
   const presentation = target.view_spec.presentation;
-  const payload = await ran(runtime, ctx, target);
+  const payload = await ran(runtime, queryCtx, target);
   if (target.view_spec.compare_to)
     return {
       ok: true,
       payload,
       presentation,
-      ...(await compareBusiness(runtime, ctx, target, payload, target.view_spec.compare_to)),
+      ...(await compareBusiness(runtime, queryCtx, target, payload, target.view_spec.compare_to)),
     };
   if (!kind) return { ok: true, payload, presentation };
   let reference: CrystalBoxPayload;
   const base = target.view_spec;
   if (kind === "baseline") {
-    reference = await ran(runtime, ctx, prepareView(ctx, baselineView(ctx, base), payload.clock));
+    const hasDerived = base.metrics.some((ref) => {
+      const u = queryCtx.registry.resolve(ref.unit_id, ref.version);
+      return u?.status === "derived" && !!u.lineage;
+    });
+    if (!hasDerived && options?.inheritedComparison) {
+      return { ok: true, payload, presentation };
+    }
+    reference = await ran(
+      runtime,
+      queryCtx,
+      prepareView(queryCtx, baselineView(queryCtx, base), payload.clock),
+    );
   } else if (typeof kind === "string") {
     reference = await runtime.reference(kind);
   } else {
     if ("shift" in kind) invalid("无效的时间偏移");
-    const peerView = prepareQueryView(
-      ctx,
-      {
-        ...kind,
-        limit: null,
-        compare_to: null,
-      },
-      target,
-    );
-    reference = await ran(runtime, ctx, peerView);
+    const peer = prepareQuery(queryCtx, { ...kind, limit: null, compare_to: null }, target);
+    reference = await ran(runtime, peer.ctx, peer.composed);
   }
   const comparison =
     kind === "baseline"

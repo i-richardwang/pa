@@ -6,12 +6,13 @@ import {
   visibleTermsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
+import { LoadFailure } from "#/shared/LoadFailure";
 import {
   buildTermMemberOptions,
   TERM_MEMBER_KIND_LABELS,
   type TermMemberKind,
 } from "#/shared/terms";
-import { Button, MetaList, SheetSection } from "#/ui/index";
+import { Button, Magpie, MetaList, SheetSection } from "#/ui/index";
 import { CopyIdItem, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 
@@ -20,8 +21,11 @@ const MEMBER_KINDS = ["unit", "source", "column"] as const satisfies readonly Te
 /** A business term: its definition and the metrics and data it explains. */
 export function TermPage({ id, open, ask }: PageProps): ReactElement {
   const terms = useQuery(visibleTermsQueryOptions);
-  const sources = useQuery(workspaceQueryOptions).data?.sources;
-  const units = useQuery(certifiedUnitsQueryOptions).data;
+  const workspace = useQuery(workspaceQueryOptions);
+  const metrics = useQuery(certifiedUnitsQueryOptions);
+  const sources = workspace.data?.sources;
+  const units = metrics.data;
+  const failed = [workspace, metrics].find((query) => query.error);
   const options = useMemo(
     () => new Map(buildTermMemberOptions(sources ?? [], units ?? []).map((o) => [o.id, o])),
     [sources, units],
@@ -46,12 +50,19 @@ export function TermPage({ id, open, ask }: PageProps): ReactElement {
       menu={<CopyIdItem id={id} />}
     >
       <SheetSection>
-        <p className="text-pretty text-primary text-sm leading-6">{term.definition}</p>
+        <p className="text-pretty text-primary text-body">{term.definition}</p>
         {term.context ? (
           <p className="text-pretty text-secondary text-xs leading-5">{term.context}</p>
         ) : null}
-        <MetaList items={[{ label: "又称", value: term.aliases.join("、") }]} />
+        {term.aliases.length ? (
+          <MetaList items={[{ label: "又称", value: term.aliases.join("、") }]} />
+        ) : null}
       </SheetSection>
+      {term.members.length > 0 && failed ? (
+        <LoadFailure error={failed.error} retry={() => void failed.refetch()} />
+      ) : term.members.length > 0 && (workspace.isPending || metrics.isPending) ? (
+        <Magpie.Spinner aria-label="正在读取关联内容" />
+      ) : null}
       {members.length > 0 ? (
         <SheetSection title="相关内容">
           <MetaList

@@ -1,4 +1,4 @@
-import type { ViewMetricRef } from "@pa/kernel/protocol";
+import { isLocalMetricRef, type ViewMetricRef } from "@pa/kernel/protocol";
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { metricTitle } from "../../view_edit.ts";
@@ -10,6 +10,7 @@ import {
   primaryButton,
   quietButton,
   SearchField,
+  tag,
 } from "../control_kit.tsx";
 import type { PanelProps } from "./control_props.ts";
 
@@ -21,7 +22,7 @@ export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
   const query = needle.trim().toLowerCase();
   const addable = available.filter(
     (m) =>
-      !refs.some((r) => r.unit_id === m.id) &&
+      !refs.some((r) => !isLocalMetricRef(r) && r.unit_id === m.id) &&
       (!query || `${m.title} ${m.id}`.toLowerCase().includes(query)),
   );
   const move = (index: number, delta: number) =>
@@ -37,8 +38,12 @@ export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
     <>
       <ul className="m-0 list-none space-y-0.5 p-0">
         {refs.map((ref, i) => (
-          <li key={ref.as ?? ref.unit_id} className="flex items-center gap-1 px-2 py-1 text-xs">
+          <li
+            key={`${isLocalMetricRef(ref) ? "local:" : ""}${ref.as ?? ref.unit_id}`}
+            className="flex items-center gap-1 px-2 py-1 text-xs"
+          >
             <span className="min-w-0 flex-1 truncate text-primary">{title(ref)}</span>
+            {isLocalMetricRef(ref) && <span className={tag}>临时</span>}
             <button
               type="button"
               aria-label={`上移 ${title(ref)}`}

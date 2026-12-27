@@ -42,8 +42,6 @@ test("demo grouping and filter choices agree with composing each candidate, incl
       if (field.hidden || field.identity || active.some((s) => s.time_column === key)) continue;
       const label = `${view.title}.${key}`;
       const choice = offered.get(key);
-      const categorical = field.scalar === "string" || field.scalar === "boolean";
-      if (categorical && field.groupable === false) continue;
       const value =
         field.ordered_values?.[0] ??
         {
@@ -55,7 +53,7 @@ test("demo grouping and filter choices agree with composing each candidate, incl
         }[field.scalar];
       const filtered = accepts({ ...base.view_spec, filters: [{ column: key, op: "eq", value }] });
       assert.equal(!!choice, !!filtered, `${label} filter`);
-      if (!categorical || !regroupable(base)) continue;
+      if (!regroupable(base)) continue;
       const grouped = accepts({ ...base.view_spec, group_by: [key] });
       const kept =
         grouped?.view_spec.group_by?.includes(key) &&
@@ -65,7 +63,7 @@ test("demo grouping and filter choices agree with composing each candidate, incl
   }
 });
 
-test("a newly visible categorical field needs no change to the metric or its default grouping", () => {
+test("a newly visible categorical field needs no change to the metric or its grouping", () => {
   const catalog = structuredClone(demo.catalog);
   const source = catalog.sources.employee_snapshot!;
   const field = { name: "office_mode", title: "办公方式", scalar: "string" } as const;
@@ -89,7 +87,16 @@ test("a newly visible categorical field needs no change to the metric or its def
   const visible = sources.map((s) =>
     s.id === source.id ? { ...s, columns: [...s.columns, field] } : s,
   );
-  assert.deepEqual(view.view_spec.group_by, ["organization_name"]);
+  assert.deepEqual(view.view_spec.group_by, []);
+  const restricted = visible.map((s) => ({
+    ...s,
+    columns: s.columns.map((c) => (c.name === field.name ? { ...c, groupable: false } : c)),
+  }));
+  assert.equal(
+    analysisControls([graph], restricted, view.columns).dimensions.find((d) => d.key === field.name)
+      ?.groupable,
+    false,
+  );
   assert.equal(hasField(visible), true);
   assert.equal(hasField(sources), false);
 });

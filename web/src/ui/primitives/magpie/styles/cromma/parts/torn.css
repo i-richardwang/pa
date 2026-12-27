@@ -1,0 +1,64 @@
+/*
+ * Torn paper (ui/cromma/torn.tsx), what CrommaCode's cards are: one sheet torn across into pieces
+ * a few pixels apart, still joined between two notches at its sides. Its corners are plain arcs,
+ * large at the sheet's ends and 8px at a tear; its edge runs round every piece and down the walls
+ * of the notches, and what it casts falls round the whole of it, into the notches too. A Card and
+ * a Ticket wear it.
+ *
+ * What wears it sets its corner (`--cromma-torn-corner`), how wide a tear is
+ * (`--cromma-torn-gap`) and its edge (`--cromma-torn-edge`), a step stronger
+ * (`--cromma-torn-edge-lit`) under the pointer where it opens what it stands for.
+ */
+
+.cromma-torn {
+  --cromma-torn-corner: 14px;
+  --cromma-torn-gap: 4px;
+  --cromma-torn-edge: light-dark(#f2f2f2, #303030);
+  --cromma-torn-edge-lit: light-dark(#dbdbdb, #474747);
+  --cromma-torn-face: light-dark(#ffffff, #262626);
+  /* How far in from its sides the notches end. */
+  --cromma-torn-notch: 14px;
+
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  filter: drop-shadow(0 1px 2.5px light-dark(#1a1a1a1f, #00000073));
+}
+
+/* A piece, square to no other: small corners at a tear, the sheet's at its own ends. */
+.cromma-torn-piece {
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--cromma-torn-edge);
+  border-radius: 8px;
+  corner-shape: round;
+  background-color: var(--cromma-torn-face);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+
+  &:first-child {
+    border-start-start-radius: var(--cromma-torn-corner);
+    border-start-end-radius: var(--cromma-torn-corner);
+  }
+
+  &:last-child {
+    border-end-start-radius: var(--cromma-torn-corner);
+    border-end-end-radius: var(--cromma-torn-corner);
+  }
+}
+
+/*
+ * A tear: what joins two pieces between the notches, over both their edges, its sides the
+ * notches' walls.
+ */
+.cromma-torn-tear {
+  pointer-events: none;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  height: calc(var(--cromma-torn-gap) + 2px);
+  margin-block: -1px;
+  margin-inline: var(--cromma-torn-notch);
+  border-inline: 1px solid var(--cromma-torn-edge);
+  background-color: var(--cromma-torn-face);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}

@@ -1,0 +1,407 @@
+/*
+ * AppShell and Sidebar (ui/cromma/shell.tsx), as CrommaCode's window: the canvas and the link past
+ * the sidebar; the sidebar's pane (pane.css), its head, its search, its rows and who is signed
+ * in; the same folded to the window's icon rail; and on a narrow window the strip over the page
+ * and the panel it opens. The page draws its own pane on the canvas (page.css).
+ *
+ * Whether the sidebar is folded, and how wide it was made, are on the document's root
+ * (`data-sidebar="collapsed"`, `--sidebar-width`), restored before the page paints.
+ */
+
+/*
+ * The canvas, and on it the frame, 6px in from every side. The frame's width, the window's in an
+ * app and the box's in an example, sets a page's gutter (page.css) and whether a split page's
+ * panes stand side by side (split-page.css); folding the sidebar or dragging its edge leaves it
+ * as wide.
+ */
+.cromma-shell {
+  container: cromma-shell / inline-size;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  box-sizing: border-box;
+  height: 100dvh;
+  padding-block: 6px;
+  color: var(--color-ink);
+  background-color: var(--color-canvas);
+}
+
+/* The first Tab stop, out of sight until it has the focus, then a pill in the top left corner. */
+.cromma-shell-skip {
+  position: absolute;
+  z-index: var(--z-index-popup);
+  inset-block-start: -100px;
+  inset-inline-start: 12px;
+  padding: 7px 16px;
+  border: 1px solid var(--cromma-key-edge);
+  border-radius: 9999px;
+  corner-shape: round;
+  line-height: 20px;
+  color: var(--color-ink);
+  white-space: nowrap;
+  text-decoration: none;
+  background: var(--color-raised);
+  box-shadow: var(--cromma-popup-shadow);
+
+  @apply cromma-focus-ring;
+
+  &:focus {
+    inset-block-start: 12px;
+  }
+}
+
+/*
+ * The page, filling what the sidebar leaves; the skip link focuses it, and it shows no ring for
+ * that.
+ */
+.cromma-shell-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding-inline-end: 6px;
+  outline: none;
+}
+
+/*
+ * The sidebar's place: the pane, as wide as it was made within its bounds, 6px of the canvas
+ * before it and the 6px gap to the page after it. Folded, it is the 48px icon rail.
+ *
+ * How far it is folded, `--cromma-shell-fold`, from 0 (open) to 1 (the rail), is the one thing that
+ * moves: every size and colour of what stands on it follows from it, so all of it travels
+ * together, as a card slides in from the window's edge. The width is not eased itself, so a drag of
+ * the edge moves it at once.
+ */
+@property --cromma-shell-fold {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.cromma-shell-sidebar {
+  --cromma-shell-width: clamp(220px, var(--sidebar-width, 264px), 520px);
+
+  position: relative;
+  flex: none;
+  box-sizing: content-box;
+  width: calc(var(--cromma-shell-width) + (48px - var(--cromma-shell-width)) * var(--cromma-shell-fold));
+  padding-inline: calc(6px * (1 - var(--cromma-shell-fold)));
+  transition: --cromma-shell-fold var(--duration-base) var(--ease-standard);
+
+  :root[data-style='cromma'][data-sidebar='collapsed'] & {
+    --cromma-shell-fold: 1;
+  }
+}
+
+/* The gap after the pane (resize-edge.css). */
+.cromma-shell-sidebar-edge {
+  inset-inline-end: 0;
+  width: 6px;
+}
+
+/* The sidebar's pane beside the page, whose ground goes as it folds. */
+.cromma-shell-column {
+  --cromma-pane-ground: color-mix(in srgb, var(--color-pane) calc(100% * (1 - var(--cromma-shell-fold))), transparent);
+
+  user-select: none;
+  height: 100%;
+}
+
+/*
+ * The head: the logo at its start and the key at its end, on the line a page's head stands on,
+ * the key's middle 28px from the pane's edge and, folded, in the rail's.
+ */
+.cromma-shell-head {
+  display: flex;
+  flex: none;
+  gap: calc(8px * (1 - var(--cromma-shell-fold)));
+  align-items: center;
+  box-sizing: border-box;
+  height: calc(50px - 1px * var(--cromma-shell-fold));
+  padding-inline: calc(16px * (1 - var(--cromma-shell-fold))) calc(10px - 4px * var(--cromma-shell-fold));
+}
+
+/* What the rail has no room for: the logo, a row's words and what follows them. */
+.cromma-shell-logo,
+.cromma-shell-label,
+.cromma-shell-search-keys,
+.cromma-shell-account-chevron {
+  opacity: calc(1 - var(--cromma-shell-fold));
+}
+
+/* The logo, on one line. Folded, it is out of reach as well as out of sight. */
+.cromma-shell-logo {
+  overflow: hidden;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+
+  :root[data-style='cromma'][data-sidebar='collapsed'] .cromma-shell-sidebar & {
+    visibility: hidden;
+  }
+}
+
+/* What stands in the pane is 8px in from its sides, and on the rail 6px. */
+.cromma-shell-search-slot,
+.cromma-shell-rows,
+.cromma-shell-account-slot {
+  padding-inline: calc(8px - 2px * var(--cromma-shell-fold));
+}
+
+.cromma-shell-search-slot {
+  display: flex;
+  flex: none;
+}
+
+/*
+ * The places, scrolling between the search and who is signed in, 2px apart and on the rail 6px,
+ * the foot's rows at the bottom; what scrolls measures itself by the area, to stand as tall as
+ * it at least.
+ */
+.cromma-shell-body {
+  container-type: size;
+  flex: 1;
+  min-height: 0;
+}
+
+.cromma-shell-rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px + 4px * var(--cromma-shell-fold));
+  box-sizing: border-box;
+  min-height: 100cqb;
+  padding-block: 8px;
+
+  .cromma-shell-search-slot + .cromma-shell-body & {
+    padding-block-start: calc(10px - 4px * var(--cromma-shell-fold));
+  }
+}
+
+.cromma-shell-foot {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  margin-block-start: auto;
+  padding-block-start: 12px;
+}
+
+.cromma-shell-account-slot {
+  display: flex;
+  flex: none;
+  padding-block-end: 8px;
+}
+
+/*
+ * A row: a pill 32px high, its 16px icon 10px in and 14px before its words, a caption's in the
+ * ink; its light under the pointer, and the selected fill where one is.
+ * On the rail, a circle of 36px, its lights the canvas's own. Where nothing can hover it is 44px,
+ * for a finger, as the search over it is.
+ */
+.cromma-shell-row {
+  --cromma-shell-row-size: 32px;
+
+  @media (hover: none) {
+    --cromma-shell-row-size: 44px;
+  }
+
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  flex: none;
+  gap: calc(14px * (1 - var(--cromma-shell-fold)));
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: calc(var(--cromma-shell-row-size) + (36px - var(--cromma-shell-row-size)) * var(--cromma-shell-fold));
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9999px;
+  corner-shape: round;
+  font: inherit;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink);
+  text-align: start;
+  text-decoration: none;
+  background: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  &:hover,
+  &[data-pressed] {
+    background-color: color-mix(
+      in srgb,
+      light-dark(#d2d2d2, #272727) calc(100% * var(--cromma-shell-fold)),
+      light-dark(#e5e5e5, #2d2d2d)
+    );
+  }
+
+  &[aria-current='page'] {
+    font-weight: var(--font-weight-medium);
+    background-color: color-mix(
+      in srgb,
+      light-dark(#c8c8c8, #333333) calc(100% * var(--cromma-shell-fold)),
+      var(--color-selected)
+    );
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
+/* A row's icon, in the ink where one is. */
+.cromma-shell-icon {
+  display: flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-2);
+  transition: color var(--duration-fast) var(--ease-standard);
+
+  [aria-current='page'] > & {
+    color: var(--color-ink);
+  }
+
+  & > svg {
+    width: 100%;
+    height: 100%;
+  }
+}
+
+/* A row's words, on lines cut where the row ends. */
+.cromma-shell-label {
+  overflow: hidden;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The search: a field, 36px high, whose edge and ground go as the sidebar folds. */
+.cromma-shell-search {
+  --cromma-kbd-fill: light-dark(var(--color-muted), var(--color-selected));
+  --cromma-shell-row-size: 36px;
+
+  @media (hover: none) {
+    --cromma-shell-row-size: 44px;
+  }
+
+  padding-inline-end: calc(6px + 4px * var(--cromma-shell-fold));
+  color: var(--color-ink-2);
+  background-color: color-mix(in srgb, var(--color-field) calc(100% * (1 - var(--cromma-shell-fold))), transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--color-hairline-strong) calc(100% * (1 - var(--cromma-shell-fold))), transparent);
+}
+
+.cromma-shell-search-keys {
+  overflow: hidden;
+  display: flex;
+  flex: 0 1 auto;
+}
+
+/*
+ * Who is signed in: 44px high, their 24px avatar on the line of the rows' icons, 10px before
+ * their name.
+ */
+.cromma-shell-account {
+  --cromma-avatar-size: 24px;
+  --cromma-shell-row-size: 44px;
+
+  gap: calc(10px * (1 - var(--cromma-shell-fold)));
+  padding-inline: 6px calc(12px - 6px * var(--cromma-shell-fold));
+  line-height: 1.4;
+}
+
+.cromma-shell-avatar {
+  display: flex;
+  flex: none;
+}
+
+.cromma-shell-account-detail {
+  display: flex;
+  min-width: 0;
+  font-size: var(--text-micro);
+  line-height: var(--text-micro--line-height);
+  color: var(--color-ink-2);
+}
+
+.cromma-shell-account-chevron {
+  overflow: hidden;
+  display: flex;
+  flex: 0 1 14px;
+  color: var(--color-ink-2);
+
+  & > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/*
+ * On a narrow window, the window's strip of keys over the page: 48px, its circles 6px in, the
+ * logo after the first.
+ */
+.cromma-shell-strip {
+  display: none;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 48px;
+  padding-inline: 6px 16px;
+}
+
+.cromma-shell-strip-logo {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/*
+ * The panel the strip opens: the sidebar's pane over the page (an edge panel, overlay.css), 6px in
+ * from the window's sides, as wide as beside it, and never so wide that no page shows past it to
+ * press.
+ */
+.cromma-shell-panel {
+  --cromma-overlay-edge-x: -1;
+  --cromma-overlay-edge-y: 0;
+  --cromma-overlay-away: 24px;
+  --cromma-pane-ground: var(--color-pane);
+
+  inset-block: 6px;
+  inset-inline-start: 6px;
+  width: min(264px, 100vw - 60px);
+  outline: none;
+}
+
+@media (width < 768px) {
+  .cromma-shell {
+    flex-direction: column;
+    padding: 0;
+  }
+
+  .cromma-shell-sidebar {
+    display: none;
+  }
+
+  .cromma-shell-strip {
+    display: flex;
+  }
+
+  .cromma-shell-main {
+    padding: 6px;
+
+    /* The strip over the page is all the canvas there is above it. */
+    .cromma-shell-strip + & {
+      padding-block-start: 0;
+    }
+  }
+}

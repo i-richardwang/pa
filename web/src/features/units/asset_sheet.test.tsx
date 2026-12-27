@@ -25,7 +25,7 @@ const VIEW = {
   title: "组织健康度",
   description: "规模与流动",
   metrics: [
-    { unit_id: "turnover", version: "1" },
+    { unit_id: "turnover", version: "1", params: { year: 2023 } },
     { unit_id: "headcount", version: "1" },
     { unit_id: "unseen_metric", version: "1" },
   ],
@@ -54,6 +54,7 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
     id,
     version,
     title: TITLES[id]!,
+    supports_group_by: false,
     params: [],
     output: "base",
     status: "certified",
@@ -83,6 +84,7 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
       id: metric,
       version: "1",
       title: TITLES[metric]!,
+      supports_group_by: false,
       params: [],
       output: "base",
     })),
@@ -133,7 +135,11 @@ describe("字典详情抽屉", () => {
             id: "staff",
             title: "人员月快照",
             watermark: "2026-11",
-            columns: [],
+            columns: Array.from({ length: 12 }, (_, at) => ({
+              name: `field_${at}`,
+              title: `字段 ${at}`,
+              scalar: "string",
+            })),
             dimensions: [],
           },
         ],
@@ -350,6 +356,33 @@ describe("字典详情抽屉", () => {
     expect(heading()).toBe("在职人数");
   });
 
+  test("数据源字段可按标识查找，Esc 清空时保留输入焦点与详情", async () => {
+    const { page } = await openDetails({ kind: "source", id: "staff", title: "人员月快照" });
+    const search = page.getByRole("searchbox", { name: "搜索字段" });
+    search.focus();
+    await rtl.act(async () => {
+      rtl.fireEvent.change(search, { target: { value: "FIELD_11" } });
+    });
+    expect(page.getByText("字段 11")).toBeTruthy();
+    expect(page.queryByText("字段 3")).toBeNull();
+    expect(page.getByText("1 / 12 个")).toBeTruthy();
+    await rtl.act(async () => {
+      rtl.fireEvent.keyDown(search, { key: "Escape" });
+    });
+    expect(page.getByText("字段 3")).toBeTruthy();
+    expect(document.activeElement).toBe(search);
+    await rtl.act(async () => {
+      rtl.fireEvent.keyDown(search, { key: "Escape" });
+    });
+    expect(page.queryByRole("dialog")).toBeNull();
+  });
+
+  test("部分数据源的截止时间未知时，逐一说明各来源的进度", async () => {
+    extra = { sources: ["staff", "other"] };
+    const { page } = await openDetails(TURNOVER);
+    expect(page.getByRole("dialog").textContent).toContain("截至人员月快照 2026年11月；other 未知");
+  });
+
   test("页面不列校验用例，按需展开可核对的正式定义", async () => {
     const { page, click } = await openDetails(TURNOVER);
     const text = page.getByRole("dialog").textContent!;
@@ -408,11 +441,26 @@ describe("字典详情抽屉", () => {
     expect(text).not.toContain("user_internal_id");
   });
 
-  test("指标详情显示固定拆分并从可追加维度中排除固定轴，且只列可分组维度", async () => {
+  test("从视图打开指标仍显示定义中的业务参数", async () => {
+    extra = {
+      metric: {
+        ...inspect("turnover").metric,
+        params: [{ name: "year", title: "入职年份", type: "year", default: 2025 }],
+      },
+    };
+    const { page, click } = await openDetails(ORG_HEALTH);
+    await click(page.getByRole("button", { name: "离职率" }));
+    const section = page.getByText("计算参数").closest("section")!;
+    expect(section.textContent).toContain("入职年份2025");
+    expect(section.textContent).not.toContain("2023");
+  });
+
+  test("固有粒度在计算方式中说明，分组不占用计算参数区", async () => {
     extra = {
       metric: {
         ...inspect("headcount").metric,
-        params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: [] }],
+        supports_group_by: true,
+        params: [],
       },
       fixed_dimensions: [{ key: "org_name", title: "组织", scalar: "string" }],
       dimensions: [
@@ -422,10 +470,8 @@ describe("字典详情抽屉", () => {
       ],
     };
     const { page } = await openDetails({ kind: "metric", id: "headcount", title: "在职人数" });
-    const section = page.getByText("拆分与参数").closest("section")!;
-    expect(section.textContent).toContain("固定拆分组织");
-    expect(section.textContent).toContain("默认追加拆分不追加");
-    expect(section.textContent).toContain("还可以按城市");
-    expect(section.textContent).not.toContain("全职当量");
+    expect(page.queryByText("拆分与参数")).toBeNull();
+    expect(page.queryByText("计算参数")).toBeNull();
+    expect(page.getByText("计算方式").closest("section")!.textContent).toContain("按组织分别计算");
   });
 });

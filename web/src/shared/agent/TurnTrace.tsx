@@ -2,7 +2,7 @@ import { type AgentTurnView, type TraceStep, writeHeadline } from "@pa/server/co
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
-import { TextMarkdown } from "#/ui/index";
+import { Magpie, TextMarkdown } from "#/ui/index";
 
 type ToolStep = Extract<TraceStep, { kind: "tool" }>;
 
@@ -22,13 +22,13 @@ function progress(trace: readonly TraceStep[], answering: boolean): string {
 
 function Step({ step, turn }: { step: TraceStep; turn: AgentTurnView }): ReactElement {
   if (step.kind === "narration")
-    return <TextMarkdown byModel className="text-2xs text-secondary leading-5" md={step.text} />;
+    return <TextMarkdown byModel className="text-caption text-ink-2" md={step.text} />;
   const { status, title, proposal_id } = step;
   const proposal = turn.proposals?.find((p) => p.id === proposal_id);
   const time = took(step.duration_ms);
   return (
     <p className="flex min-w-0 flex-wrap items-center gap-x-2">
-      <span className={cn(status === "running" && "pa-shimmer")}>
+      <span>
         {proposal
           ? `提议${proposal.change ? writeHeadline(proposal.change) : proposal.title}`
           : title}
@@ -61,16 +61,17 @@ export function TurnTrace({
     steps.reduce((sum, s) => sum + ((s.kind === "tool" && s.duration_ms) || 0), 0),
   );
   return (
-    <div className="text-2xs text-secondary leading-5" data-trace>
+    <div className="text-caption text-ink-2" data-trace>
       <button
-        aria-controls={id}
+        aria-controls={open ? id : undefined}
         aria-expanded={open}
-        className="pa-focus group/trace -ml-1 flex max-w-full cursor-pointer items-center gap-1 rounded-md px-1 text-left hover:text-primary"
+        className="-ml-1 flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1 py-0 text-left hover:text-ink"
         onClick={() => setOpen(!open)}
-        title={total && `查询用时 ${total}`}
+        title={total && `工具累计用时 ${total}`}
         type="button"
       >
-        <span aria-live="polite" className={cn("min-w-0 truncate", running && "pa-shimmer")}>
+        {running ? <LiveMark /> : null}
+        <span aria-live="polite" className="min-w-0 truncate">
           {running ? progress(steps, answering) : `分析过程 · ${steps.length} 步`}
         </span>
         <ChevronRightIcon
@@ -95,10 +96,25 @@ export function TurnTrace({
 }
 
 /** Stands where the trace will be until the turn has taken its first step. */
-export function Thinking({ answering = false }: { answering?: boolean }): ReactElement {
+export function Thinking({
+  answering = false,
+  sending = false,
+}: {
+  answering?: boolean;
+  sending?: boolean;
+}): ReactElement {
   return (
-    <p className="text-2xs text-secondary leading-5" role="status">
-      <span className="pa-shimmer">{answering ? ANSWERING : THINKING}</span>
+    <p className="flex min-h-7 items-center gap-1.5 text-caption text-ink-2" role="status">
+      <LiveMark />
+      {sending ? "正在发送" : answering ? ANSWERING : THINKING}
     </p>
+  );
+}
+
+function LiveMark(): ReactElement {
+  return (
+    <span className="inline-flex text-excite">
+      <Magpie.Spinner size="sm" />
+    </span>
   );
 }

@@ -418,7 +418,7 @@ test("默认与手动设置的入职年份在 CSV 上完全相同，每列只解
     const local = ["hire_cohort_company_retention", "new_hire_90d_attrition"];
     const plain = await query(service, { metrics: local, group_by: [] });
     const set = await query(service, {
-      metrics: local.map((id, i) => ({ id, params: { hire_year: 2024 + i } })),
+      metrics: local.map((unit_id, i) => ({ unit_id, params: { hire_year: 2024 + i } })),
       group_by: [],
     });
     const titles = (payload: CrystalBoxPayload) =>
@@ -436,35 +436,43 @@ test("临时指标的分母是部门数时保留原值，声明人均单位后�
   withDemoService(async ({ service }) => {
     const run = (value_unit?: { symbol: string }) =>
       query(service, {
-        recipe: {
-          title: "部门平均人数",
-          steps: [
-            { id: "people", op: "scan", source: "employee_snapshot", time: "at(clock)" },
-            {
-              id: "counts",
-              op: "aggregate",
-              from: "people",
-              by: [],
-              measures: {
-                employees: { op: "count_distinct", column: "employee_id", title: "在职人数" },
-                departments: { op: "count_distinct", column: "department_name", title: "部门数" },
-              },
-            },
-            {
-              id: "computed",
-              op: "derive",
-              from: "counts",
-              cols: {
-                average: {
-                  expr: "safe_div(employees, departments)",
-                  title: "部门平均人数",
-                  value_unit,
+        metrics: [
+          {
+            inline: {
+              title: "部门平均人数",
+              steps: [
+                { id: "people", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+                {
+                  id: "counts",
+                  op: "aggregate",
+                  from: "people",
+                  by: [],
+                  measures: {
+                    employees: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+                    departments: {
+                      op: "count_distinct",
+                      column: "department_name",
+                      title: "部门数",
+                    },
+                  },
                 },
-              },
+                {
+                  id: "computed",
+                  op: "derive",
+                  from: "counts",
+                  cols: {
+                    average: {
+                      expr: "safe_div(employees, departments)",
+                      title: "部门平均人数",
+                      value_unit,
+                    },
+                  },
+                },
+                { id: "result", op: "select", from: "computed", cols: ["average"] },
+              ],
             },
-            { id: "result", op: "select", from: "computed", cols: ["average"] },
-          ],
-        },
+          },
+        ],
       });
     const draft = await run();
     const typed = await run({ symbol: "人/部门" });

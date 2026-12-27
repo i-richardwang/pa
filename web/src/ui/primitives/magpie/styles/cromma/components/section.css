@@ -1,0 +1,190 @@
+/*
+ * Section (ui/cromma/section.tsx), as a group of CrommaCode's settings: its head (the title, the line
+ * under it, its controls), the card under it, the body that fills the card and how it holds what
+ * it is given, then the empty line and the failure.
+ */
+
+/* The head 7px over the card. */
+.cromma-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+/*
+ * The title over its line, 4px in from the card's sides, the controls at their end, on their
+ * middle, as a setting's are.
+ */
+.cromma-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 4px;
+}
+
+.cromma-section-heading {
+  display: flex;
+  flex: 1 1 min-content;
+  flex-direction: column;
+  min-width: min(10rem, 100%);
+}
+
+/*
+ * The title, a caption in capitals and the secondary ink; in danger's ink where the section is a
+ * danger's. It holds the focus a retry's button had once that goes, ringed where the keyboard
+ * pressed it.
+ */
+.cromma-section-title {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+  text-transform: uppercase;
+
+  @apply cromma-focus-ring;
+}
+
+.cromma-section-title-danger {
+  color: var(--color-ink-danger);
+}
+
+.cromma-section-description {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+}
+
+.cromma-section-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+/*
+ * The card: a hairline round the page's own ground, rounded at 16px, cutting off what runs past
+ * its corners.
+ */
+.cromma-section-card {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-2xl);
+}
+
+/*
+ * What holds the content, filling the card and taking its corners, but none at its foot while
+ * it keeps room there, so what ends above that is square (`data-room`). While the content is read
+ * again it fades to 60%, a beat late and at an easy pace, so a quick answer does not flicker,
+ * and comes back at once.
+ */
+.cromma-section-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: inherit;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+
+  &[data-room] {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  &[aria-busy='true'] {
+    opacity: 0.6;
+    transition-delay: var(--duration-fast);
+    transition-duration: var(--duration-slow);
+  }
+}
+
+/* A figure, as far in from the card's edges as a row's words are from its sides (ruled-row.css). */
+.cromma-section-figure {
+  --frame-inset: 12px;
+
+  padding: var(--frame-inset);
+}
+
+/*
+ * Inside another framed surface (docs/contract.md, Frames), a titled group: no card, its head in
+ * the frame's own inset, then what it holds, ruled from it. Directly in the frame it runs out to
+ * the frame's edges, through any padding of it, so its head and rows stand as far in as the
+ * frame's own; among a frame's rows it is one of them. At the frame's foot, what it holds takes
+ * the frame's corners.
+ */
+.cromma-section:where([data-frame] *) {
+  gap: 0;
+
+  > .cromma-section-header {
+    padding: 12px 12px 6px;
+  }
+
+  > .cromma-section-card {
+    overflow: visible;
+    border: 0;
+    border-block-start: 1px solid var(--color-hairline);
+    border-radius: 0;
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+.cromma-section:where([data-frame] > *) {
+  margin-inline: calc(var(--frame-inset) * -1);
+
+  &:first-child {
+    margin-block-start: calc(var(--frame-inset) * -1);
+  }
+
+  &:last-child {
+    margin-block-end: calc(var(--frame-inset) * -1);
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+}
+
+/* One quiet line where a row's words would start, 12px in from the card's edges. */
+.cromma-section-empty,
+.cromma-section-failed {
+  margin: 0;
+  padding: 12px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--color-ink-2);
+}
+
+/*
+ * That it could not be read, after a 15px mark, and the button that reads it again at the
+ * line's end.
+ */
+.cromma-section-failure {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-end: 12px;
+}
+
+.cromma-section-failed {
+  display: flex;
+  gap: 5px;
+  align-items: flex-start;
+  color: var(--color-ink-danger);
+
+  > svg {
+    flex: none;
+    width: 15px;
+    height: 1lh;
+  }
+}

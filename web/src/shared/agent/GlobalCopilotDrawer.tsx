@@ -1,5 +1,12 @@
 import { Maximize2Icon, SquarePenIcon, XIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { Button } from "#/ui/index";
 import { AgentComposer } from "./AgentComposer";
 import type { BriefHost } from "./brief_host";
@@ -28,15 +35,38 @@ function HeaderAction({
   return (
     <Button
       aria-label={label}
-      className="text-secondary"
+      circular
       onClick={onClick}
-      size="icon-sm"
+      size="icon"
       title={label}
-      variant="tertiary"
+      variant="tertiary-subtle"
     >
       {children}
     </Button>
   );
+}
+
+/** Only while the panel covers the page can Tab lead to controls hidden underneath it. */
+function keepTabInOverlay(event: KeyboardEvent<HTMLElement>): void {
+  const panel = event.currentTarget;
+  if (getComputedStyle(panel).position !== "fixed") return;
+  const stops = [
+    ...panel.querySelectorAll<HTMLElement>(
+      "button, a[href], input, textarea, select, [tabindex], [contenteditable]",
+    ),
+  ].filter(
+    (node) =>
+      node.tabIndex >= 0 &&
+      !node.matches(":disabled") &&
+      !node.closest("[inert]") &&
+      node.getClientRects().length > 0,
+  );
+  const first = stops[0];
+  const last = stops.at(-1);
+  if (!first || !last) return;
+  if (event.target !== panel && event.target !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
 }
 
 /** The conversation beside any page but the studio, which shows the same one in full. */
@@ -53,6 +83,8 @@ export function GlobalCopilotDrawer({
   useLayoutEffect(() => {
     const opener = document.activeElement;
     const drawer = panel.current;
+    if (drawer && getComputedStyle(drawer).position === "fixed")
+      drawer.focus({ preventScroll: true });
     return () => {
       if (drawer?.contains(document.activeElement) && opener instanceof HTMLElement) opener.focus();
     };
@@ -73,33 +105,38 @@ export function GlobalCopilotDrawer({
   return (
     <aside
       aria-label="AI 助手"
-      className="fixed inset-y-0 right-0 z-30 flex w-full flex-col border-trans-10 border-l bg-surface-primary shadow-popover-glow sm:w-105 xl:static xl:z-auto xl:w-96 xl:shrink-0 xl:shadow-none 2xl:w-105"
+      className="fixed inset-0 z-30 flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-page shadow-popover-glow outline-none sm:inset-1.5 sm:left-auto sm:w-105 sm:rounded-3xl @5xl/workspace:static @5xl/workspace:z-auto @5xl/workspace:w-96 @5xl/workspace:shadow-none @7xl/workspace:w-105"
       onKeyDown={(event) => {
         // Popups of the drawer render elsewhere and close themselves first.
         if (
-          event.key === "Escape" &&
-          !event.nativeEvent.isComposing &&
-          !event.defaultPrevented &&
-          event.target instanceof Node &&
-          event.currentTarget.contains(event.target)
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229 ||
+          event.defaultPrevented ||
+          !(event.target instanceof Node) ||
+          !event.currentTarget.contains(event.target)
         )
-          closeCopilot();
+          return;
+        if (event.key === "Escape") closeCopilot();
+        if (event.key === "Tab") keepTabInOverlay(event);
       }}
       ref={panel}
+      tabIndex={-1}
     >
-      <header className="flex h-titlebar shrink-0 items-center gap-0.5 px-2">
+      <header className="flex h-titlebar shrink-0 items-center gap-1 px-3">
         <div className="min-w-0 flex-1">
           <SessionSwitcher onOpen={selectSession} />
         </div>
-        <HeaderAction
-          label="新对话"
-          onClick={() => {
-            selectSession(undefined);
-            focusComposer();
-          }}
-        >
-          <SquarePenIcon aria-hidden="true" />
-        </HeaderAction>
+        {sessionId ? (
+          <HeaderAction
+            label="新对话"
+            onClick={() => {
+              selectSession(undefined);
+              focusComposer();
+            }}
+          >
+            <SquarePenIcon aria-hidden="true" />
+          </HeaderAction>
+        ) : null}
         <HeaderAction
           label="在探索页展开"
           onClick={() => {
@@ -114,7 +151,7 @@ export function GlobalCopilotDrawer({
         </HeaderAction>
       </header>
       <BriefThread host={host} />
-      <AgentComposer className="px-3 pt-1 pb-3" />
+      <AgentComposer className="px-3 pt-2 pb-3" />
     </aside>
   );
 }

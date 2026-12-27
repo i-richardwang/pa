@@ -1,6 +1,8 @@
 import {
+  columnDrilldown,
   type CrystalBoxPayload,
   DEFAULT_TOP_CATEGORIES,
+  hasDrilldown,
   isPercent,
   MAX_GROUPED_BAR_CATEGORIES,
   type PresentationMode,
@@ -39,7 +41,6 @@ import { Receipt } from "./Receipt.tsx";
 import { SeriesPicker, type Stage, StageSwitches, TileSwitches } from "./StageControls.tsx";
 import { TableStage } from "./TableStage.tsx";
 import type { TableView } from "./table_view.ts";
-import { hasDrilldown, columnDrilldown } from "@pa/kernel/protocol";
 import type { ChartRecordPoint } from "./ViewModels.ts";
 
 export { StageSwitches, type Stage };

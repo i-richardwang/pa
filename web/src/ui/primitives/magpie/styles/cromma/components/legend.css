@@ -1,0 +1,160 @@
+/*
+ * Legend (ui/cromma/legend.tsx), as CrommaCode's usage page draws its two, all of it at 13px. On a
+ * line: an 8px dot in the series' colour, the name a step under the ink and the figure in the ink,
+ * 6px between each, the entries 12px apart in a row; one under another, their figures end in line.
+ * With a word to the figure: a bar 3px wide and as tall as the entry, 10px off the name, and under
+ * the name the figure in the medium weight at the size of running text and its word in grey on its
+ * baseline; over or under a chart these stand on columns all as wide.
+ */
+
+.cromma-legend {
+  display: flex;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  list-style: none;
+
+  &:has(.cromma-legend-item-detailed) {
+    row-gap: 10px;
+  }
+}
+
+.cromma-legend-vertical {
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) auto;
+  column-gap: 6px;
+  justify-content: start;
+}
+
+.cromma-legend-horizontal {
+  flex-wrap: wrap;
+
+  &:has(.cromma-legend-item-detailed) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
+  }
+}
+
+.cromma-legend-entry {
+  min-width: 0;
+  max-width: 100%;
+
+  .cromma-legend-vertical > & {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+  }
+}
+
+.cromma-legend-item {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  font: inherit;
+  color: var(--color-ink-soft);
+  text-align: start;
+  white-space: nowrap;
+  background: none;
+
+  .cromma-legend-vertical > * > & {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+  }
+}
+
+.cromma-legend-entry > .cromma-legend-item-detailed {
+  display: grid;
+  grid-template-columns: 3px auto minmax(0, 1fr);
+  gap: 2.5px 6px;
+  align-items: baseline;
+}
+
+.cromma-legend-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  corner-shape: round;
+
+  .cromma-legend-item-detailed > & {
+    grid-row: 1 / 3;
+    align-self: stretch;
+    width: 3px;
+    height: auto;
+    margin-inline-end: 4px;
+  }
+}
+
+.cromma-legend-name {
+  min-width: 0;
+
+  .cromma-legend-item-detailed > & {
+    grid-column: 2 / 4;
+  }
+}
+
+.cromma-legend-value {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+  text-align: end;
+
+  .cromma-legend-item-detailed > & {
+    font-size: var(--text-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--text-body--line-height);
+  }
+}
+
+.cromma-legend-detail {
+  overflow: hidden;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-2);
+  text-overflow: ellipsis;
+}
+
+/*
+ * One that picks its series out: its name turns to the ink under the pointer, as the words of a
+ * quiet control do, and while one is pressed the others are faded, the one the keyboard is on
+ * whole, its ring with it.
+ */
+.cromma-legend-toggle {
+  /* The ring stands clear of the words, which run to the entry's edge. */
+  --focus-ring-offset: 2px;
+
+  cursor: pointer;
+  user-select: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  /* As tall as a finger needs, where nothing can hover. */
+  @media (hover: none) {
+    min-height: 36px;
+  }
+
+  &[data-pressed] {
+    color: var(--color-ink);
+  }
+
+  @media (hover: hover) {
+    &:hover {
+      color: var(--color-ink);
+    }
+  }
+
+  .cromma-legend:has([data-pressed]) &:not([data-pressed], :focus-visible) {
+    opacity: 0.5;
+  }
+}

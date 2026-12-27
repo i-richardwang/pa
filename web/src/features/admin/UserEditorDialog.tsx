@@ -1,10 +1,4 @@
-import type {
-  AccessPack,
-  AdminCatalogSource,
-  AdminUser,
-  AuthorizationGrant,
-  PrincipalView,
-} from "@pa/server/console-protocol";
+import type { AdminUser, AuthorizationGrant, PrincipalView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
@@ -35,7 +29,12 @@ import {
   SheetTitle,
   toastManager,
 } from "#/ui/index";
-import { AccessFields, type OrgDirectoryState, RoleSelect } from "./UserPermissionFields";
+import {
+  AccessFields,
+  type OrgDirectoryState,
+  type PermissionPacks,
+  RoleSelect,
+} from "./UserPermissionFields";
 import {
   guardSelfRoleChange,
   isSelfAccount,
@@ -54,14 +53,11 @@ export function CreateUserDialog({
   open,
   onOpenChange,
   directory,
-  packs,
-  catalogSources,
-}: {
+  ...permissions
+}: PermissionPacks & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   directory: OrgDirectoryState;
-  packs: readonly AccessPack[];
-  catalogSources?: readonly AdminCatalogSource[];
 }): ReactElement {
   const id = useId();
   const createMutation = useCreateUserMutation();
@@ -146,13 +142,7 @@ export function CreateUserDialog({
                 <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
               </div>
             </SheetSection>
-            <AccessFields
-              catalogSources={catalogSources}
-              directory={directory}
-              grant={grant}
-              onChange={change}
-              packs={packs}
-            />
+            <AccessFields {...permissions} directory={directory} grant={grant} onChange={change} />
           </DialogPanel>
           <FormError>{error}</FormError>
           <DialogFooter>
@@ -167,13 +157,9 @@ export function CreateUserDialog({
   );
 }
 
-type EditAuthorizationSheetProps = {
+type EditAuthorizationSheetProps = PermissionPacks & {
   user: AdminUser | null;
   directory: OrgDirectoryState;
-  packs: readonly AccessPack[];
-  packsLoaded?: boolean;
-  onRefreshPacks?: () => unknown;
-  catalogSources?: readonly AdminCatalogSource[];
   currentPrincipal: PrincipalView;
   onClose: () => void;
 };
@@ -181,12 +167,9 @@ type EditAuthorizationSheetProps = {
 export function EditAuthorizationSheet({
   user,
   directory,
-  packs,
-  packsLoaded = true,
-  onRefreshPacks,
-  catalogSources,
   currentPrincipal,
   onClose,
+  ...permissions
 }: EditAuthorizationSheetProps): ReactElement {
   return (
     <Sheet onOpenChange={(open) => !open && onClose()} open={user != null}>
@@ -200,14 +183,11 @@ export function EditAuthorizationSheet({
         </SheetHeader>
         {user ? (
           <EditAuthorizationSession
-            catalogSources={catalogSources}
+            {...permissions}
             currentPrincipal={currentPrincipal}
             directory={directory}
             key={`${user.id}@${user.revision}`}
             onClose={onClose}
-            onRefreshPacks={onRefreshPacks}
-            packs={packs}
-            packsLoaded={packsLoaded}
             user={user}
           />
         ) : null}
@@ -219,15 +199,11 @@ export function EditAuthorizationSheet({
 function EditAuthorizationSession({
   user,
   directory,
-  packs,
-  packsLoaded,
-  onRefreshPacks,
-  catalogSources,
   currentPrincipal,
   onClose,
-}: Omit<EditAuthorizationSheetProps, "user" | "packsLoaded"> & {
+  ...permissions
+}: Omit<EditAuthorizationSheetProps, "user"> & {
   user: AdminUser;
-  packsLoaded: boolean;
 }): ReactElement {
   const updateMutation = useUpdateUserAuthMutation();
   const { reset } = updateMutation;
@@ -276,18 +252,15 @@ function EditAuthorizationSession({
           {isSelf ? <Hint>{SELF_ROLE_DEMOTION_HINT}</Hint> : null}
         </SheetSection>
         <AccessFields
-          catalogSources={catalogSources}
+          {...permissions}
           directory={directory}
           grant={grant}
           initialPackIds={user.packIds}
           onChange={change}
-          onRefreshPacks={onRefreshPacks}
-          packs={packs}
-          packsLoaded={packsLoaded}
         />
       </SheetPanel>
       <FormError>{error}</FormError>
-      <DialogFooter className="mt-auto border-trans-10 border-t-0.5 pt-4">
+      <DialogFooter className="mt-auto border-hairline border-t pt-4">
         <Button onClick={onClose} type="button" variant="tertiary">
           取消
         </Button>

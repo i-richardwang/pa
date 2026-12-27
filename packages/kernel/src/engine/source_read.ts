@@ -254,6 +254,17 @@ export function findSource(ctx: Ctx, fail: Fail, id: string): GovernedSource | u
         return ctx.viewer.sources === "all" || Object.hasOwn(ctx.viewer.sources, s.id);
       })
       .map((s) => s.id);
+  if (ctx.viewer.sources !== "all" && !Object.hasOwn(ctx.viewer.sources, id)) {
+    const usable = visibleSourceIds();
+    fail(
+      "ACCESS_UNAUTHORIZED",
+      `当前查看者无权访问数据源「${id}」`,
+      usable.length
+        ? `当前已授权数据源：${usable.join("、")}；请停止该受限部分查询并提示用户核对权限`
+        : "请停止该受限部分查询并提示用户核对权限",
+    );
+    return undefined;
+  }
   const source = own(ctx.catalog.sources, id);
   const policy = own(ctx.policy.sources, id);
   if (!source || !policy || !governs(source, policy)) {
@@ -262,17 +273,6 @@ export function findSource(ctx: Ctx, fail: Fail, id: string): GovernedSource | u
       "REFERENCE_UNKNOWN",
       source ? `数据源「${id}」在当前治理策略下不可用` : `数据源「${id}」不在目录中`,
       usable.length ? `可用数据源：${usable.join("、")}` : "当前无可用数据源",
-    );
-    return undefined;
-  }
-  if (ctx.viewer.sources !== "all" && !Object.hasOwn(ctx.viewer.sources, id)) {
-    const usable = visibleSourceIds();
-    fail(
-      "ACCESS_UNAUTHORIZED",
-      `当前查看者无权访问数据源「${id}」`,
-      usable.length
-        ? `当前已授权数据源：${usable.join("、")}；请停止该受限部分查询并提示用户核对权限`
-        : undefined,
     );
     return undefined;
   }

@@ -1,0 +1,14 @@
+/*
+ * Where what a popup's card holds scrolls once it outgrows the card (ui/cromma/popup-area.tsx): a
+ * ScrollArea (scroll-area.css) under a bar in sight all the while, clear of the card's corners and
+ * laid over the ends of what it holds, so that stands as far in from one side as from the other.
+ */
+
+.cromma-popup-area {
+  --cromma-scroll-area-bar: 1;
+  --cromma-scroll-area-bar-inset: 10px;
+  --cromma-scroll-area-corner: 8px;
+  --cromma-scroll-area-overscroll: contain;
+
+  flex: 1 1 auto;
+}

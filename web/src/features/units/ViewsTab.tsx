@@ -53,7 +53,7 @@ export function ViewsTab({
         total={views.data?.length ?? 0}
       >
         <Table>
-          <TableHeader className="max-sm:hidden">
+          <TableHeader className="@max-lg/catalog:hidden">
             <TableRow>
               <NameHead>视图</NameHead>
               <TableHead className={WIDE_ONLY}>包含指标</TableHead>

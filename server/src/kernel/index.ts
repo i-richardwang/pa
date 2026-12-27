@@ -42,6 +42,7 @@ export {
   type CertifyResult,
   type KernelServiceOptions,
 } from "./inputs.ts";
+export { defineInput, type DefineInput } from "./metric_definition.ts";
 export type { KernelArtifactRecord, KernelRunRecord } from "./records.ts";
 export { KernelService } from "./service.ts";
 export { KernelStore, type KernelAuditEntry } from "./store.ts";

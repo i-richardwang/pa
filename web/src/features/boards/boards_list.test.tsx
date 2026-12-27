@@ -130,10 +130,30 @@ describe("看板列表", () => {
     expect(titles()).toEqual(["看板 01"]);
   });
 
-  test("有更新的看板就在名称旁标出，并能只看这些", async () => {
+  test("已加载的看板可连续筛选，名称、更新数量与当前条件一致", async () => {
+    boards = [summary(1), summary(2, { has_drift: true })];
+    const { view, titles } = await openList();
+    const search = view.getByRole("searchbox") as HTMLInputElement;
+    const query = async (value: string) => {
+      await rtl.act(async () => {
+        rtl.fireEvent.change(search, { target: { value } });
+      });
+    };
+    search.focus();
+    refusal = new Error("搜索不应重复加载当前范围的看板");
+    await query("01");
+    expect(titles()).toEqual(["看板 01"]);
+    expect(view.getByRole("button", { name: /^有更新/ }).textContent).toContain("0");
+    await query("02");
+    expect(titles()).toEqual(["看板 02"]);
+    expect(view.getByRole("button", { name: /^有更新/ }).textContent).toContain("1");
+    expect(document.activeElement).toBe(search);
+  });
+
+  test("有更新的看板在卡片上标出，并能只看这些", async () => {
     boards = [summary(1), summary(2, { has_drift: true })];
     const { view, press, titles } = await openList();
-    const row = view.getByRole("link", { name: "看板 02" }).closest("tr")!;
+    const row = view.getByRole("link", { name: "看板 02" }).closest("li")!;
     expect(rtl.within(row).getByText("有更新")).toBeTruthy();
     await press(/^有更新/);
     expect(titles()).toEqual(["看板 02"]);
@@ -155,5 +175,27 @@ describe("看板列表", () => {
     const { view } = await openList();
     expect(view.getAllByRole("button", { name: /^看板操作/ })).toHaveLength(1);
     expect(view.getByText("他人共享")).toBeTruthy();
+  });
+
+  test("封面按已知布局分别统计视图与文字，旧版摘要只提供内容总数", async () => {
+    const text = { id: "t", kind: "markdown" as const, layout: { x: 0, y: 0, w: 12, h: 3 } };
+    boards = [
+      summary(1, {
+        tile_count: 3,
+        composition: [
+          text,
+          { id: "v1", kind: "artifact", layout: { x: 0, y: 3, w: 6, h: 6 } },
+          { id: "v2", kind: "artifact", layout: { x: 6, y: 3, w: 6, h: 6 } },
+        ],
+      }),
+      summary(2, { composition: [text] }),
+      summary(3),
+      summary(4, { tile_count: 0 }),
+    ];
+    const { view } = await openList();
+    expect(view.getByText("2 张视图 · 1 段文字")).toBeTruthy();
+    expect(view.getByText("1 段文字")).toBeTruthy();
+    expect(view.getByText("1 项内容")).toBeTruthy();
+    expect(view.getByText("暂无内容")).toBeTruthy();
   });
 });

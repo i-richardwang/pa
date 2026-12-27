@@ -18,14 +18,14 @@ test("不同指标各自保留固有维度，交叉分析中只有共同追加�
       compileHybridUnit({
         id,
         title: id,
-        params: [{ name: "dims", title: "分组", type: "dimensions", default: [] }],
+        params: [],
         steps: [
           { id: "raw", op: "scan", source: "employee_snapshot", time: "at(clock)" },
           {
             id: "total",
             op: "aggregate",
             from: "raw",
-            by: ["param(dims)", key],
+            by: ["group_by", key],
             measures: { [id]: { op: "count_distinct", column: "employee_id", title: "人数" } },
           },
         ],
@@ -70,7 +70,7 @@ test("不同指标各自保留固有维度，交叉分析中只有共同追加�
   assert.deepEqual(cardGrouping(reset).fixed, [org, dept]);
 });
 
-test("普通指标的默认分组可以移除，旧卡片缺少分组时仍可读取输出维度", () => {
+test("普通指标的追加分组可以移除，旧卡片缺少分组时仍可读取输出维度", () => {
   const card = composeView({
     ...demo,
     view: {
@@ -78,6 +78,7 @@ test("普通指标的默认分组可以移除，旧卡片缺少分组时仍可�
       title: "人数",
       space: "personal",
       metrics: [{ unit_id: "active_headcount" }],
+      group_by: [org],
     },
   });
   assert.deepEqual(cardGrouping(card), { required: [], fixed: [], extra: [org], axes: [org] });

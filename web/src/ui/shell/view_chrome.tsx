@@ -12,7 +12,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "#/ui/primitives/dialog";
-import { ToggleGroup, ToggleGroupItem } from "#/ui/primitives/toggle-group";
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { availableShortcuts } from "./navigation.ts";
 
 export function HeaderTextAction({
@@ -35,7 +35,8 @@ const THEME_OPTIONS: ReadonlyArray<{
 export function ThemeSwitcher(): React.ReactElement {
   const [preference, setPreference] = useState(getThemePreference);
   return (
-    <ToggleGroup
+    <Magpie.MenuRadioGroup
+      label="外观"
       aria-label="主题外观"
       onValueChange={(picked) => {
         const option = THEME_OPTIONS.find(({ value }) => value === picked);
@@ -43,21 +44,14 @@ export function ThemeSwitcher(): React.ReactElement {
         setThemePreference(option.value);
         setPreference(option.value);
       }}
-      size="small"
       value={preference}
     >
       {THEME_OPTIONS.map((option) => (
-        <ToggleGroupItem
-          aria-label={option.label}
-          className="px-2 [&_svg]:size-4 md:[&_svg]:size-3.5"
-          key={option.value}
-          title={option.label}
-          value={option.value}
-        >
-          {option.icon}
-        </ToggleGroupItem>
+        <Magpie.MenuRadioItem key={option.value} icon={option.icon} value={option.value}>
+          {option.label}
+        </Magpie.MenuRadioItem>
       ))}
-    </ToggleGroup>
+    </Magpie.MenuRadioGroup>
   );
 }
 

@@ -652,7 +652,8 @@ test("a tool's outcome says what it carries, and every channel reads that instea
     CsvExportResultSchema.parse(carried.export_csv.data);
     // The recipe is the card's alone; what may reach a model only says which metric it is of.
     const { recipe } = carried.metric_recipe.data as { recipe: CanonicalHybridUnit };
-    assert.deepEqual(HybridUnitSchema.parse(recipe), recipe);
+    assert.ok(!("params" in recipe));
+    assert.deepEqual(HybridUnitSchema.parse(recipe), { ...recipe, params: [] });
     assert.equal(recipe.id, "headcount_by_org");
     assert.equal("assertions" in recipe, false);
     assert.deepEqual(carried.metric_recipe.structured, {
@@ -787,6 +788,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       run_id: payload.run_id,
       title: "在职人数（按组织）",
       trust_badge: "certified",
+      group_by: ["org_name"],
     });
     assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
     assert.deepEqual(

@@ -76,23 +76,14 @@ test(
           id: "by_org",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { [key]: measure },
-        },
-      ];
-      const params = [
-        {
-          name: "group_by",
-          type: "dimensions",
-          title: "分组维度",
-          default: ["organization_name"],
         },
       ];
       const { metric_id } = await defined(service, cleared, {
         title: "月末在岗人数",
         based_on: { unit_id: "planned_headcount" },
         steps: byOrg("people", { op: "count_distinct", column: "employee_id", title: "在岗人数" }),
-        params,
       });
       const ask = async (principal: Principal, clock = "2026-11", input: object = {}) =>
         card(
@@ -136,7 +127,6 @@ test(
       const age = await defined(service, cleared, {
         title: "月末在岗平均年龄",
         steps: byOrg("age", { op: "avg", column: "age", title: "平均年龄" }),
-        params,
       });
       const several = card(
         await service.queries.runAlgebraicQuery(cleared, {

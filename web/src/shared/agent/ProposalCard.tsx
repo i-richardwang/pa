@@ -92,20 +92,24 @@ export function ProposalCard({
     <section
       aria-label={`提案 · ${title}`}
       className={cn(
-        "flex flex-col gap-3 rounded-xl border px-4 py-3",
-        destructive && !settled ? "border-negative-strong/20" : "border-trans-10",
+        "flex min-w-0 flex-col gap-4 rounded-2xl border p-4",
+        destructive && !settled ? "border-negative-strong/20" : "border-hairline",
         (status === "dismissed" || status === "expired") && "text-secondary",
       )}
       data-proposal={status}
     >
       <header className="flex items-start gap-2">
-        <h3 className="min-w-0 flex-1 break-words font-medium text-sm leading-6">{title}</h3>
+        <h3 className="min-w-0 flex-1 wrap-anywhere font-medium text-heading leading-6">{title}</h3>
         {settled ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-secondary leading-6">
+          <span className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 leading-6">
             {status === "executed" ? (
               <CheckIcon aria-hidden="true" className="size-3.5 text-positive" />
             ) : null}
             {settled}
+          </span>
+        ) : busy ? (
+          <span className="shrink-0 text-caption text-ink-2 leading-6" role="status">
+            {executing ? "正在执行" : "正在忽略"}
           </span>
         ) : (
           <Badge className="mt-0.5" variant={destructive ? "error" : "warning"}>
@@ -180,7 +184,7 @@ export function ProposalCard({
             忽略
           </Button>
           <Button
-            disabled={busy || blank || !change}
+            disabled={busy || blank || !change || Boolean(unavailable_reason)}
             loading={executing}
             onClick={() =>
               change &&

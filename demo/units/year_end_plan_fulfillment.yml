@@ -5,31 +5,23 @@ primary_measure: fulfillment_rate
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: actual
     op: call
     unit_id: active_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: plan
     op: call
     unit_id: year_end_planned_headcount
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: aligned
     op: left_join
     left: actual
     right: plan
     on:
-      - param(group_by)
+      - group_by
     org_attribution: left
   - id: result
     op: derive
@@ -44,12 +36,13 @@ steps:
     op: select
     from: result
     cols:
-      - param(group_by)
+      - group_by
       - fulfillment_rate
 output: clean
 assertions:
   - id: product_tech_2025_11_vs_dec_plan
     description: 2025 年 11 月产品与技术事业部对比 2025 年 12 月编制达成率约 96.24%
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2025-11
@@ -60,6 +53,7 @@ assertions:
     tolerance: 0.0001
   - id: product_tech_2026_11_latest_plan
     description: 2026 年 11 月产品与技术事业部对比 2026 年最新编制计划（1158）达成率约 93.09%
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11
@@ -71,6 +65,7 @@ assertions:
 invariants:
   - id: fulfillment_non_negative
     description: 年末编制达成率非负
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

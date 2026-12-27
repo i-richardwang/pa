@@ -1,13 +1,6 @@
 import { analyzeResult } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
-import {
-  type CardVisit,
-  cardVisit,
-  clockSummary,
-  LoadingMark,
-  TileCaliber,
-  TRUST,
-} from "@pa/result-view";
+import { type CardVisit, cardVisit, clockSummary, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   DownloadIcon,
@@ -23,24 +16,24 @@ import { tileRunQueryOptions } from "#/queries";
 import { definitionHost, LiveCard } from "#/shared/LiveCard";
 import { mayPass } from "#/shared/LoadFailure";
 import { useCardExportCsv } from "#/shared/use_card_export_csv";
-import { Badge, Button, MenuItem, RowMenu, toastManager } from "#/ui/index";
+import { Badge, Button, Magpie, MenuItem, RowMenu, toastManager } from "#/ui/index";
 import { BoardText } from "./BoardText";
 import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
 import { TILE_TOOLS_CLEARANCE, type TileEditing, TileFrame, TileTools } from "./TileFrame";
 
 /** A box of fixed size around one view: on the grid it never asks for more rows than it was given. */
-const VIEW_FRAME = "border border-trans-10 bg-surface-primary lg:contain-size";
+const VIEW_FRAME = "border border-hairline-strong bg-page @3xl/board:contain-size";
 
 /**
  * On a narrow screen a view stands as tall as what it shows, up to a limit past which it scrolls.
- * Until there is something to show, it holds that limit.
+ * Across changes of viewport it holds the last measured height even as the view inside remounts.
  */
 const NARROW_VIEW =
-  "max-lg:max-h-(--narrow-height) max-lg:not-has-[[data-stage]]:h-(--narrow-height)";
+  "@max-3xl/board:max-h-(--narrow-height) @max-3xl/board:not-has-[[data-stage]]:h-[var(--ready-height,var(--narrow-height))]";
 
 /** The frame of a text being edited. It reaches further out on the left, around the handle there. */
 const TEXT_FRAME =
-  "before:pointer-events-none before:absolute before:-inset-y-2 before:-right-2 before:-left-2 before:rounded-xl before:border before:border-trans-15 before:border-dashed lg:before:-left-4.5";
+  "before:pointer-events-none before:absolute before:-inset-y-2 before:-right-2 before:-left-2 before:rounded-xl before:border before:border-line before:border-dashed @3xl/board:before:-left-4.5";
 
 type BoardTileProps = {
   boardId: string;
@@ -67,20 +60,22 @@ export function BoardTile(props: BoardTileProps): ReactElement {
         tile={tile}
         title="文本"
       >
-        {editing ? (
-          <TileTools
-            className="absolute -top-1 right-0 z-10 rounded-md bg-surface-primary"
-            editing={editing}
-            onRewrite={rewrite}
+        <div className="flow-root">
+          {editing ? (
+            <TileTools
+              className="float-end relative z-10 -mt-1 ml-2 rounded-md bg-page"
+              editing={editing}
+              onRewrite={rewrite}
+              tile={tile}
+              title="文本"
+            />
+          ) : null}
+          <BoardText
+            onRewrite={editing ? undefined : rewrite}
+            publication={props.publication}
             tile={tile}
-            title="文本"
           />
-        ) : null}
-        <BoardText
-          onRewrite={editing ? undefined : rewrite}
-          publication={props.publication}
-          tile={tile}
-        />
+        </div>
       </TileFrame>
     );
   }
@@ -88,7 +83,7 @@ export function BoardTile(props: BoardTileProps): ReactElement {
     const title = "不可用的视图";
     return (
       <TileFrame
-        className={cn(VIEW_FRAME, "border-dashed max-lg:h-28")}
+        className={cn(VIEW_FRAME, "border-dashed @max-3xl/board:h-28")}
         editing={editing}
         tile={tile}
         title={title}
@@ -110,7 +105,19 @@ export function BoardTile(props: BoardTileProps): ReactElement {
   }
   const tileInput = tileRunInput(props.boardId, tile.id, props.viewport);
   return (
-    <ViewTileContent key={JSON.stringify(tileInput)} {...props} tile={tile} tileInput={tileInput} />
+    <TileFrame
+      className={cn(VIEW_FRAME, NARROW_VIEW)}
+      editing={editing}
+      tile={tile}
+      title={tile.artifact.title}
+    >
+      <ViewTileContent
+        key={JSON.stringify(tileInput)}
+        {...props}
+        tile={tile}
+        tileInput={tileInput}
+      />
+    </TileFrame>
   );
 }
 
@@ -133,17 +140,13 @@ function TileHeader({
     <header className="flex shrink-0 items-start gap-2 px-4 pt-3 pb-2">
       <div className="min-w-0 flex-1">
         <h3
-          className={cn(
-            "truncate font-medium text-primary text-sm leading-5",
-            editing && TILE_TOOLS_CLEARANCE,
-          )}
-          title={title}
+          className={cn("font-medium text-heading text-primary", editing && TILE_TOOLS_CLEARANCE)}
         >
-          {title}
+          <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
         </h3>
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-h-5 items-center gap-1.5 empty:hidden">
           {caption ? (
-            <p className="wrap-anywhere text-2xs text-secondary leading-4 tabular-nums">
+            <p className="wrap-anywhere text-micro text-secondary leading-5 tabular-nums">
               {caption}
             </p>
           ) : null}
@@ -197,7 +200,7 @@ function ViewTileContent({
     : null;
 
   return (
-    <TileFrame className={cn(VIEW_FRAME, NARROW_VIEW)} editing={editing} tile={tile} title={title}>
+    <>
       <TileHeader
         caption={caption}
         editing={editing !== null}
@@ -230,7 +233,7 @@ function ViewTileContent({
           />
         ) : (
           <div
-            className="absolute top-2.5 right-2 flex h-5.5 shrink-0 items-center rounded-md bg-surface-primary pl-1 opacity-0 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:-mt-1.5 pointer-coarse:-mr-2 [&_button]:text-secondary group-hover/tile:opacity-100 has-data-popup-open:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
+            className="absolute top-2.5 right-2 flex h-5.5 shrink-0 items-center rounded-md bg-page pl-1 opacity-0 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:-mt-1.5 pointer-coarse:-mr-2 [&_button]:text-secondary group-hover/tile:opacity-100 has-data-popup-open:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
             data-slot="tile-actions"
           >
             <div className="flex items-center" ref={setTools} />
@@ -256,7 +259,7 @@ function ViewTileContent({
                   放大查看
                 </MenuItem>
               ) : null}
-              <MenuItem onClick={() => setControlsOpen((open) => !open)}>
+              <MenuItem disabled={!payload} onClick={() => setControlsOpen((open) => !open)}>
                 <SlidersHorizontalIcon aria-hidden="true" />
                 {controlsOpen ? "收起筛选" : "调整时点与维度"}
               </MenuItem>
@@ -290,7 +293,9 @@ function ViewTileContent({
             ) : null}
           </div>
         ) : !visit || !baseVisit ? (
-          <LoadingMark className="m-auto" />
+          <div className="m-auto">
+            <Magpie.Spinner aria-label={`正在加载${title}`} size="lg" />
+          </div>
         ) : (
           <LiveCard
             controls={controlsOpen || undefined}
@@ -303,6 +308,6 @@ function ViewTileContent({
           />
         )}
       </div>
-    </TileFrame>
+    </>
   );
 }

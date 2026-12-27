@@ -1022,9 +1022,11 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
   const guide = buildExploreGuide();
   const [syntax, axioms] = guide.split(INSTRUCTION_LAYER_HEADINGS[1]);
   assert.ok(syntax?.startsWith(INSTRUCTION_LAYER_HEADINGS[0]));
+  assert.match(syntax!, /query\.metrics.*aggregate.*inline.*inline\.params.*同层 `params`/s);
+  assert.match(syntax!, /`call` 仅用于公式本身依赖另一指标数值的计算.*metrics: \[\.\.\.\]/);
   assert.match(
     syntax!,
-    /catalog\({ inspect: { metrics: \["<unit_id>"\] } }\).*保留 `call` 和未改动步骤的 `id`.*unfold.*query\({ recipe }\).*define_metric.*based_on.*Diff/,
+    /catalog\({ inspect: { metrics: \["<unit_id>"\] } }\).*保留 `call` 和未改动步骤的 `id`.*unfold.*query\.metrics.*aggregate.*inline.*define_metric.*based_on.*Diff/,
   );
   for (const name of [
     "13 个可编写算子",
@@ -1058,6 +1060,14 @@ test("handoff routes slicing, comparisons and trial calculations to query and na
         version: "2",
         params: { year: 2024 },
       },
+      {
+        measure: "trial",
+        title: "试算人数",
+        unit_id: "local_deadbeef",
+        version: "1",
+        local: true,
+        params: {},
+      },
     ],
     group_by: ["org_name"],
     clock: { kind: "latest" },
@@ -1065,7 +1075,8 @@ test("handoff routes slicing, comparisons and trial calculations to query and na
   assert.match(prompt, /run_42/);
   assert.match(prompt, /「人数」（population v1，列 people）/);
   assert.match(prompt, /「留存率」（retention v2，列 kept，参数 {"year":2024}）/);
+  assert.match(prompt, /「试算人数」（local_deadbeef 临时版，列 trial）/);
   assert.match(prompt, /group_by：\["org_name"\]/);
-  assert.match(prompt, /切片.*趋势.*对比.*query.*recipe.*define_metric.*query/);
+  assert.match(prompt, /切片.*趋势.*对比.*query.*inline.*aggregate.*define_metric.*query/);
   assert.doesNotMatch(prompt, /analyze|fork|compose/);
 });

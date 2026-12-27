@@ -66,8 +66,8 @@ export const demo = {
   },
 } satisfies ValidationContext & { units: AnalysisUnit[] };
 
-export function checkDemo(unit: AnalysisUnit, params?: Record<string, unknown>): CheckedGraph {
-  const result = typeCheck({ ...demo, unit, params });
+export function checkDemo(unit: AnalysisUnit, group_by?: string[]): CheckedGraph {
+  const result = typeCheck({ ...demo, unit, group_by });
   if (!result.ok) throw new KernelError(result.diagnostics);
   return result.checked;
 }

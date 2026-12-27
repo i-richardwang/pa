@@ -185,14 +185,15 @@ function differenceLabels(
     const calls = JSON.stringify([a.site.step, b.site.step]);
     if (described.has(calls)) continue;
     described.add(calls);
-    if (a.version !== b.version) {
+    const [va, vb] = [versionLabel(a), versionLabel(b)];
+    if (va !== vb) {
       byMeasure = false;
-      add(`${a.title} ${versionLabel(a)}`, `${b.title} ${versionLabel(b)}`);
+      add(`${a.title} ${va}`, `${b.title} ${vb}`);
     }
     for (const name of new Set([...Object.keys(a.bound_args), ...Object.keys(b.bound_args)])) {
       const x = own(a.bound_args, name),
         y = own(b.bound_args, name);
-      if (x?.type === "dimensions" || y?.type === "dimensions" || x?.value === y?.value) continue;
+      if (x?.value === y?.value) continue;
       if (m.title === other.title) byMeasure = false;
       // The column title can already contain the argument that this label spells out.
       const label = (title: string, arg: typeof x) =>

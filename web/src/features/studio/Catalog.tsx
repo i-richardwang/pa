@@ -1,9 +1,6 @@
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { XIcon } from "lucide-react";
+import { ChevronRightIcon, XIcon } from "lucide-react";
 import { type ReactElement, type ReactNode, useMemo, useState } from "react";
-import { cn } from "#/lib/cn";
-import { errorText } from "#/lib/errors";
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
@@ -11,6 +8,7 @@ import {
   personalMetricsQueryOptions,
 } from "#/queries";
 import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
+import { LoadFailure } from "#/shared/LoadFailure";
 import {
   artifactHasDrift,
   artifactMetricSummary,
@@ -18,14 +16,11 @@ import {
   filterArtifacts,
 } from "#/shared/saved_view";
 import {
-  Alert,
-  AlertTitle,
   Badge,
   Button,
   Checkbox,
-  Input,
   ListControlCategory,
-  RowTitle,
+  Magpie,
   ScrollArea,
   Sheet,
   SheetHeader,
@@ -65,30 +60,42 @@ function Entry({
   title,
   description,
   trailing,
-  leading,
+  control,
   onOpen,
 }: {
   title: string;
   description?: string;
   trailing?: ReactNode;
-  leading?: ReactNode;
+  control?: ReactNode;
   onOpen: () => void;
 }): ReactElement {
   return (
-    <li className="flex items-center rounded-lg hover:bg-trans-5">
-      {leading}
-      <button
-        className={cn(
-          "pa-focus flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-2 pr-2.5 text-left",
-          leading ? "pl-2.5" : "pl-3",
-        )}
-        onClick={onOpen}
-        type="button"
-      >
-        <RowTitle className="flex-1" description={description} title={title} />
+    <Magpie.Row control={control} inline>
+      <div className="flex min-w-0 items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <Magpie.RowButton onClick={onOpen} title={description}>
+            <span className="font-medium">{title}</span>
+          </Magpie.RowButton>
+          {description && description !== title ? (
+            <p className="mt-0.5 line-clamp-2 text-caption text-ink-2 pointer-coarse:line-clamp-none">
+              {description}
+            </p>
+          ) : null}
+        </div>
         {trailing}
-      </button>
-    </li>
+        {!control ? (
+          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-2" />
+        ) : null}
+      </div>
+    </Magpie.Row>
+  );
+}
+
+function EntryList({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <div className="rounded-2xl border border-hairline" data-frame="rows">
+      <Magpie.RowList>{children}</Magpie.RowList>
+    </div>
   );
 }
 
@@ -101,9 +108,20 @@ function Entries({
   pending: boolean;
   empty: string | null;
   children: ReactNode;
-}): ReactElement {
-  if (pending) return <LoadingMark className="py-10" />;
-  if (empty) return <p className="px-3 py-10 text-center text-secondary text-xs">{empty}</p>;
+}): ReactElement | null {
+  if (pending)
+    return (
+      <div className="flex justify-center py-10">
+        <Magpie.Spinner aria-label="正在读取目录" size="lg" />
+      </div>
+    );
+  if (empty === "") return null;
+  if (empty)
+    return (
+      <p className="px-3 py-10 text-center text-caption text-ink-2" role="status">
+        {empty}
+      </p>
+    );
   return <>{children}</>;
 }
 
@@ -126,15 +144,17 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
   );
   const domains = useMemo(() => groupByDomain(units).map((group) => group.domain), [units]);
   const views = filterOfficialViews(officialViews.data ?? [], keyword);
+  const shownDomain = domains.includes(domain) ? domain : ALL_DOMAINS;
   const groups = groupByDomain(filterMetrics(units, keyword)).filter(
-    (group) => domain === ALL_DOMAINS || group.domain === domain,
+    (group) => shownDomain === ALL_DOMAINS || group.domain === shownDomain,
   );
   const saved = filterArtifacts(artifacts.data ?? [], keyword);
   const titleOf = (id: string) => units.find((unit) => unit.id === id)?.title ?? id;
-  const error = [officialViews, certified, personal, artifacts].map((q) => errorText(q.error));
-  const failure = error.find(Boolean);
+  const sources =
+    tab === "metrics" ? [certified, personal] : tab === "views" ? [officialViews] : [artifacts];
+  const failure = sources.find((source) => source.isError);
   const absent = (count: number, none: string) =>
-    count > 0 || failure ? null : keyword.trim() ? "没有匹配的结果" : none;
+    count > 0 ? null : failure ? "" : keyword.trim() ? "没有匹配的结果" : none;
 
   const toggle = (id: string) =>
     onState({
@@ -147,21 +167,22 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
     });
 
   return (
-    <section aria-label="指标目录" className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-1 px-6 pb-1">
-        <Input
+    <section aria-label="指标目录" className="@container/catalog flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-col gap-3 px-4 pb-3 @md/catalog:px-6">
+        <Magpie.SearchInput
           aria-label="搜索视图或指标"
-          onChange={(event) => setKeyword(event.target.value)}
-          placeholder="搜索"
-          type="search"
+          onValueChange={setKeyword}
+          placeholder={
+            tab === "metrics" ? "搜索指标" : tab === "views" ? "搜索官方视图" : "搜索已存视图"
+          }
           value={keyword}
         />
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <TextTabs
             onValueChange={(next: CatalogState["tab"]) => onState({ ...state, tab: next })}
             value={tab}
           >
-            <TextTabsList aria-label="目录分类" className="h-10 px-0 text-sm md:h-10 md:text-xs">
+            <TextTabsList aria-label="目录分类">
               {TABS.map(({ id, label }) => (
                 <TextTab key={id} value={id}>
                   {label}
@@ -170,31 +191,36 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
             </TextTabsList>
           </TextTabs>
           {tab === "metrics" && domains.length > 1 ? (
-            <div className="-mr-2.5">
+            <div className="min-w-0 max-w-full">
               <ListControlCategory
                 aria-label="业务域"
                 onValueChange={setDomain}
                 options={[ALL_DOMAINS, ...domains].map((value) => ({ value, label: value }))}
-                value={domain}
+                value={shownDomain}
               />
             </div>
           ) : null}
         </div>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1" scrollFade>
-        <div className="px-3 pb-4">
+      <ScrollArea className="min-h-0 flex-1" key={tab} scrollFade>
+        <div className="px-4 pb-4 @md/catalog:px-6">
           {failure ? (
-            <Alert className="mx-3" variant="error">
-              <AlertTitle>{failure}</AlertTitle>
-            </Alert>
+            <div className="mb-3">
+              <LoadFailure
+                error={failure.error}
+                retry={() => {
+                  for (const source of sources) if (source.isError) void source.refetch();
+                }}
+              />
+            </div>
           ) : null}
           {tab === "views" ? (
             <Entries
               empty={absent(views.length, "还没有官方视图")}
               pending={officialViews.isPending}
             >
-              <ul>
+              <EntryList>
                 {views.map(({ id, title, description }) => (
                   <Entry
                     description={description}
@@ -203,7 +229,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
                     title={title}
                   />
                 ))}
-              </ul>
+              </EntryList>
             </Entries>
           ) : tab === "metrics" ? (
             <Entries
@@ -211,18 +237,20 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
               pending={certified.isPending || personal.isPending}
             >
               {groups.map((group) => (
-                <section aria-label={group.domain} className="not-first:mt-4" key={group.domain}>
-                  <h3 className="px-3 pt-1 pb-1 text-2xs text-tertiary">{group.domain}</h3>
-                  <ul>
+                <section aria-label={group.domain} className="not-first:mt-5" key={group.domain}>
+                  <h3 className="px-1 pb-1.5 font-medium text-caption text-ink-2">
+                    {group.domain}
+                  </h3>
+                  <EntryList>
                     {group.items.map(({ id, title, description }) => (
                       <Entry
                         description={description}
                         key={id}
-                        leading={
+                        control={
                           <Checkbox
                             aria-label={`勾选组合指标 ${title}`}
                             checked={selected.includes(id)}
-                            className="ml-3"
+                            disabled={selected.length >= MAX_METRICS && !selected.includes(id)}
                             onCheckedChange={() => toggle(id)}
                           />
                         }
@@ -230,7 +258,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
                         title={title}
                       />
                     ))}
-                  </ul>
+                  </EntryList>
                 </section>
               ))}
             </Entries>
@@ -239,7 +267,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
               empty={absent(saved.length, "还没有存过视图。打开一张卡片，选「存为视图」")}
               pending={artifacts.isPending}
             >
-              <ul>
+              <EntryList>
                 {saved.map((artifact) => (
                   <Entry
                     description={[
@@ -257,7 +285,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
                     }
                   />
                 ))}
-              </ul>
+              </EntryList>
             </Entries>
           )}
         </div>
@@ -266,15 +294,17 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
       {selected.length > 0 ? (
         <section
           aria-label="多指标组合栏"
-          className="flex flex-col gap-3 border-trans-10 border-t px-6 py-4"
+          className="flex shrink-0 flex-col gap-3 border-hairline border-t p-4 @md/catalog:px-6"
         >
-          <ul className="flex flex-wrap gap-1.5">
+          <ul className="flex max-h-[min(8rem,21dvh)] flex-wrap gap-1.5 overflow-y-auto">
             {selected.map((id) => (
               <li
-                className="flex h-7 min-w-0 items-center rounded-lg bg-trans-5 pr-0.5 pl-2 text-2xs"
+                className="flex min-h-7 min-w-0 items-center rounded-lg bg-muted pr-0.5 pl-2 text-micro"
                 key={id}
               >
-                <span className="max-w-40 truncate">{titleOf(id)}</span>
+                <span className="max-w-40 truncate" title={titleOf(id)}>
+                  {titleOf(id)}
+                </span>
                 <Button
                   aria-label={`移除 ${titleOf(id)}`}
                   className="text-secondary"
@@ -287,7 +317,12 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
               </li>
             ))}
           </ul>
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {selected.length === MAX_METRICS ? (
+              <span className="mr-auto text-caption text-ink-2" role="status">
+                最多组合 {MAX_METRICS} 项
+              </span>
+            ) : null}
             <Button onClick={() => onState({ ...state, selected: [] })} variant="tertiary">
               清空
             </Button>

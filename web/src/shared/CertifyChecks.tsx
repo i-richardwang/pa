@@ -45,8 +45,6 @@ interface ChecksFrame extends CheckFrame {
   fixed: readonly string[];
   /** The groups of the card at hand, offered as they stand there. */
   groups: readonly Group[];
-  /** The columns the metric is grouped by unless told otherwise. */
-  grouping: readonly string[];
 }
 
 /**
@@ -120,7 +118,7 @@ function Check({
   onRemove: () => void;
 }): ReactElement {
   const fieldId = useId();
-  const { measures, dimensions, selectable, fixed, groups, grouping, params } = frame;
+  const { measures, dimensions, selectable, fixed, groups, params } = frame;
   const fixedSet = new Set(fixed);
   const options = measures.map((measure) => {
     const unit = unitLabel(measure);
@@ -141,11 +139,7 @@ function Check({
   const titleOf = (column: string) => dimensions.find(({ key }) => key === column)?.title ?? column;
   const free = selectable.filter(({ key }) => !draft.row.some(({ column }) => column === key));
   const picked = groups.findIndex(({ row }) => sameRow(row, draft.row));
-  const written = fixed.length
-    ? [...fixed, ...grouping]
-    : grouping.length > 0
-      ? grouping
-      : selectable.slice(0, 1).map(({ key }) => key);
+  const written = fixed.length ? fixed : selectable.slice(0, 1).map(({ key }) => key);
   const whom = [
     ...(fixed.length === 0 ? [{ value: OVERALL, label: "整体" }] : []),
     ...groups.map(({ label }, at) => ({ value: String(at), label })),
@@ -272,22 +266,20 @@ function Check({
             )}
           </div>
         )}
-        {params.map((def) =>
-          def.type === "dimensions" ? null : (
-            <Field key={def.name}>
-              <FieldLabel htmlFor={`${fieldId}-param-${def.name}`}>{def.title}</FieldLabel>
-              <Input
-                autoComplete="off"
-                id={`${fieldId}-param-${def.name}`}
-                onChange={(event) =>
-                  patch({ params: { ...draft.params, [def.name]: event.target.value } })
-                }
-                placeholder={paramPlaceholder(def)}
-                value={draft.params[def.name] ?? ""}
-              />
-            </Field>
-          ),
-        )}
+        {params.map((def) => (
+          <Field key={def.name}>
+            <FieldLabel htmlFor={`${fieldId}-param-${def.name}`}>{def.title}</FieldLabel>
+            <Input
+              autoComplete="off"
+              id={`${fieldId}-param-${def.name}`}
+              onChange={(event) =>
+                patch({ params: { ...draft.params, [def.name]: event.target.value } })
+              }
+              placeholder={paramPlaceholder(def)}
+              value={draft.params[def.name] ?? ""}
+            />
+          </Field>
+        ))}
       </div>
       {draft.row.length > 0 && picked < 0 ? (
         <div className="grid gap-2.5 sm:grid-cols-2">

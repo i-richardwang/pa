@@ -1,5 +1,6 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { ResolvedPins } from "@pa/server/console-protocol";
+import { CalendarClockIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import { Button, MetaList, Popover, PopoverPopup, PopoverTrigger } from "#/ui/index";
 import { resolvedPinsBadge } from "./studio_model";
@@ -28,14 +29,16 @@ export function PinsLine({
       <PopoverTrigger
         render={
           <Button
-            className="shrink-0 text-secondary"
+            aria-label={label}
+            className="shrink-0 text-secondary @max-lg/page:w-8 @max-lg/page:px-0"
             size="xs"
-            title="更新方式"
+            title={`更新方式 · ${label}`}
             variant="tertiary"
           />
         }
       >
-        {label}
+        <span className="@max-lg/page:hidden">{label}</span>
+        <CalendarClockIcon aria-hidden="true" className="hidden @max-lg/page:inline" />
       </PopoverTrigger>
       <PopoverPopup align="start" aria-label="更新方式" className="p-4" width="medium">
         <MetaList

@@ -3,7 +3,9 @@ import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   certifyAssistPrompt,
   cardLaunch,
+  savedMetricLaunch,
   certifiable,
+  extractableMetric,
   followupEdit,
   inheritableOrgScope,
   studioTarget,
@@ -125,6 +127,88 @@ describe("studio_model", () => {
     });
   });
 
+  test("提取后按新版本保留调用参数、输出别名与空分组，不继承局部标记或目录外组织", () => {
+    const clock = { kind: "point" as const, at: "2025-12" };
+    const sort = [{ column: "people", direction: "desc" as const }];
+    const call = { params: { level: "P5" }, as: "people", measures: "primary" as const };
+    const source: CrystalBoxPayload = {
+      ...payload,
+      view_spec: {
+        ...payload.view_spec,
+        metrics: [{ unit_id: "local_deadbeef", local: true, version: "local", ...call }],
+        group_by: [],
+        clock,
+        sort,
+        limit: 5,
+        org_scope: [
+          { kind: "scoped", organizations: ["Org A", "Org B"] },
+          { kind: "scoped", department_ids: ["D1"] },
+        ],
+      },
+    };
+    expect(
+      savedMetricLaunch(
+        source,
+        { metric_id: "m_new", version: "2" },
+        {
+          organizations: ["Org A", "Org C"],
+          departments: [
+            {
+              department_id: "D1",
+              department_name: "研发",
+              department_id_path: "/D1/",
+              organization: "Org A",
+              parent_id: null,
+            },
+          ],
+        },
+      ),
+    ).toEqual({
+      kind: "query",
+      input: {
+        metrics: [{ unit_id: "m_new", version: "2", ...call }],
+        group_by: [],
+        clock,
+        sort,
+        limit: 5,
+        org_scope: [
+          { kind: "scoped", organizations: ["Org A"] },
+          { kind: "scoped", department_ids: ["D1"] },
+        ],
+      },
+    });
+    for (const directory of [undefined, { organizations: ["Org A"], departments: [] }])
+      expect(() =>
+        savedMetricLaunch(source, { metric_id: "m_new", version: "2" }, directory),
+      ).toThrow("重新选择组织范围");
+  });
+
+  test("提取后保留对照侧的显式清空与时间平移，拒绝丢弃整条不可见的组织子句", () => {
+    const launch = (compare_to: CrystalBoxPayload["view_spec"]["compare_to"]) =>
+      savedMetricLaunch(
+        {
+          ...payload,
+          view_spec: {
+            ...payload.view_spec,
+            metrics: [{ unit_id: "local_deadbeef", local: true }],
+            compare_to,
+          },
+        },
+        { metric_id: "m_new", version: "1" },
+        { organizations: ["Org A"], departments: [] },
+      );
+    for (const peer of [{ org_scope: null }, { shift: { months: -3 } }, "yoy"] as const)
+      expect(launch(peer)).toHaveProperty("input.compare_to", peer);
+    expect(() =>
+      launch({
+        org_scope: [
+          { kind: "scoped", organizations: ["Org A"] },
+          { kind: "scoped", organizations: ["Org B"] },
+        ],
+      }),
+    ).toThrow("重新选择组织范围");
+  });
+
   test("inheritableOrgScope 只沿用当前目录可见的合法范围，排除历史遗留的 represents_org 部门与归档部门", () => {
     const dir = {
       organizations: ["产品与技术事业部"],
@@ -215,24 +299,65 @@ describe("studio_model", () => {
     ).toBe("随数据更新");
   });
 
-  test("certifiable 只放行原样展示一个具名非官方指标的卡片，筛选与多指标属于视图", () => {
+  test("certifiable 只放行原样展示一个具名非官方指标的卡片，局部指标与筛选、多指标不直接发布", () => {
     const shown = (
       trust_badge: typeof payload.trust_badge,
-      unit_id: string,
+      metric: { unit_id: string; local?: true },
       view: Partial<typeof payload.view_spec> = {},
     ) =>
       certifiable({
         ...payload,
         trust_badge,
-        view_spec: { ...payload.view_spec, metrics: [{ unit_id }], ...view },
+        view_spec: { ...payload.view_spec, metrics: [metric], ...view },
       });
-    expect(shown("draft", "m_0a1b2c3d")).toBe(true);
-    expect(shown("derived", "metric_0a1b2c3d")).toBe(false);
-    expect(shown("certified", "active_headcount")).toBe(false);
+    expect(shown("draft", { unit_id: "m_0a1b2c3d" })).toBe(true);
+    expect(shown("derived", { unit_id: "local_0a1b2c3d", local: true })).toBe(false);
+    expect(shown("certified", { unit_id: "active_headcount" })).toBe(false);
     const filters = [{ column: "org", op: "eq", value: "Org A" }] as const;
-    expect(shown("draft", "m_0a1b2c3d", { filters: [...filters] })).toBe(false);
+    expect(shown("draft", { unit_id: "m_0a1b2c3d" }, { filters: [...filters] })).toBe(false);
     const metrics = [{ unit_id: "m_0a1b2c3d" }, { unit_id: "headcount" }];
-    expect(shown("draft", "m_0a1b2c3d", { metrics })).toBe(false);
+    expect(shown("draft", { unit_id: "m_0a1b2c3d" }, { metrics })).toBe(false);
+  });
+
+  test("extractableMetric 只放行无筛选的单一局部指标卡片，并优先取局部指标定义名称", () => {
+    const localCard = (
+      metrics: typeof payload.view_spec.metrics,
+      view: Partial<typeof payload.view_spec> = {},
+      uses: Record<string, { unit_id: string; title: string; local?: true }> = {
+        headcount: { unit_id: "local_0a1b2c3d", title: "研发部核心人数", local: true },
+      },
+    ) =>
+      extractableMetric({
+        ...payload,
+        title: "研发部核心人数（按组织）",
+        trust_badge: "draft",
+        view_spec: { ...payload.view_spec, metrics, ...view },
+        reading: {
+          measures: [],
+          figures: {},
+          rows: {},
+          result: [],
+          uses,
+        } as unknown as CrystalBoxPayload["reading"],
+      });
+
+    expect(localCard([{ unit_id: "local_0a1b2c3d", local: true }])).toEqual({
+      unit_id: "local_0a1b2c3d",
+      title: "研发部核心人数",
+    });
+    expect(localCard([{ unit_id: "local_0a1b2c3d", local: true }], {}, {})).toEqual({
+      unit_id: "local_0a1b2c3d",
+      title: "研发部核心人数（按组织）",
+    });
+    expect(localCard([{ unit_id: "m_0a1b2c3d" }])).toBeUndefined();
+    expect(
+      localCard([{ unit_id: "local_0a1b2c3d", local: true }], {
+        filters: [{ column: "org_name", op: "eq", value: "Org A" }],
+      }),
+    ).toBeUndefined();
+    expect(
+      localCard([{ unit_id: "local_0a1b2c3d", local: true }, { unit_id: "active_headcount" }]),
+    ).toBeUndefined();
   });
 
   test("certifyAssistPrompt 只请 AI 起草名称与说明，不改计算方法", () => {

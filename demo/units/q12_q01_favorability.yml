@@ -5,12 +5,6 @@ primary_measure: q01_favorability
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: q12_summary
     label: Q01 工作期望清晰认同度
@@ -22,7 +16,7 @@ steps:
         expr: CASE WHEN q01_score >= 4 THEN 1 ELSE 0 END
         title: Q01 高分认同（4-5分）
     by:
-      - param(group_by)
+      - group_by
     measures:
       q01_favorability:
         value_unit: percent
@@ -40,6 +34,7 @@ output: q12_summary
 assertions:
   - id: q01_favorability_product_tech_2026_09
     description: 2026 年 9 月期产品与技术事业部 Q01 工作期望清晰认同度约 83.17%
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

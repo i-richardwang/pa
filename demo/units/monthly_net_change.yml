@@ -5,31 +5,23 @@ primary_measure: net_change
 version: "1"
 status: certified
 space: certified
-params:
-  - name: group_by
-    type: dimensions
-    title: 分组维度
-    default:
-      - organization_name
 steps:
   - id: hires
     op: call
     unit_id: monthly_hires
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: leavers
     op: call
     unit_id: monthly_leavers
     version: "1"
-    args:
-      group_by: param(group_by)
+    group_by: group_by
   - id: aligned
     op: full_join
     left: hires
     right: leavers
     on:
-      - param(group_by)
+      - group_by
     org_attribution: left
   - id: result
     op: derive
@@ -43,12 +35,13 @@ steps:
     op: select
     from: result
     cols:
-      - param(group_by)
+      - group_by
       - net_change
 output: clean
 assertions:
   - id: product_tech_net_change_2026_11
     description: 2026 年 11 月产品与技术事业部净增 2 人（入职 12 − 离职 10）
+    group_by: [organization_name]
     clock:
       kind: point
       at: 2026-11

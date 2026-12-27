@@ -1,0 +1,141 @@
+/*
+ * Input (ui/cromma/input.tsx): the shell a line is typed in, as CrommaCode's settings draw it, then
+ * the control inside it with the placeholder drawn over it. What another field typed into draws
+ * otherwise (a Textarea, a SearchInput, a NumberField's figure), its own sheet says.
+ */
+
+/*
+ * The field: 28px high and fully round, a shade off the page inside a hairline, what is typed a step
+ * under the ink. While it is typed in, and not while a button in it has the keys, its edge takes the
+ * focus's grey and a faint even shade of it lies round the field; the pointer changes nothing. Where
+ * the system sets the colours the shade is not drawn, and a transparent outline, which the system
+ * draws, stands in for it.
+ */
+.cromma-input {
+  cursor: text;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding-inline: 8px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 9999px;
+  corner-shape: round;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  color: var(--color-ink-soft);
+  background: var(--color-field);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+
+  &:is(:focus, :has(.cromma-input-control:focus)) {
+    border-color: var(--color-focus);
+    outline: var(--focus-ring-width) solid transparent;
+    box-shadow: var(--cromma-focus-shade);
+  }
+
+  &:is([data-invalid], :has(.cromma-input-control[data-invalid])) {
+    border-color: var(--color-danger);
+  }
+
+  /* Off, it fades with all it holds. It is read from the control, not from anything beside it. */
+  &:is([data-disabled], :has(.cromma-input-control[data-disabled])) {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+}
+
+/*
+ * The control and its placeholder, drawn over it (ui/cromma/input.tsx), one on the other: what
+ * takes the room its shell leaves, as wide as a share of it rather than as the control's own
+ * width, so a shell squeezed by what holds it gives way rather than standing out of it. A field
+ * that draws no shell of its own stands it on its own line too (the search heading a Combobox's
+ * list, a CommandPalette's field), setting its type and how far in its words stand
+ * (`--cromma-input-control-inset`) on what holds it, for the control and the placeholder alike.
+ */
+.cromma-input-stack {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+
+  > * {
+    grid-area: 1 / 1;
+  }
+}
+
+/*
+ * The control: a bare line typed into, filling the stack. What is typed longer than its room is
+ * cut with an ellipsis while the control is left, and scrolls under the caret while it has the
+ * focus.
+ */
+.cromma-input-control {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding-block: 0;
+  padding-inline: var(--cromma-input-control-inset, 0px);
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-overflow: ellipsis;
+  appearance: none;
+  background: transparent;
+  outline: none;
+
+  &::placeholder {
+    color: var(--color-ink-2);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+  }
+
+  /*
+   * In a stack, its own placeholder is kept, for what it says and to tell when it shows, but
+   * unseen: the one drawn over it shows instead.
+   */
+  .cromma-input-stack > &::placeholder {
+    color: transparent;
+  }
+}
+
+/*
+ * The placeholder drawn over the control while the control shows its own, on exactly its pixels:
+ * as far in, and on the control's own line, as the browser stands its placeholder. It is
+ * generated content, as the browser's is, which a search of the page does not find nor a copy
+ * take. The browser cuts its own placeholder with an ellipsis only while the field is left, and
+ * at the letter while it has the caret; this one is cut with an ellipsis wherever the caret is.
+ * As the browser's, it takes no width of its own, so a field given no width is as wide as its
+ * control, however long the placeholder. A wearer whose placeholder is set smaller than what is
+ * typed says so (`--cromma-input-placeholder-size`), and one whose words are not at the start
+ * where they are (`--cromma-input-placeholder-align`).
+ */
+.cromma-input-placeholder {
+  pointer-events: none;
+  visibility: hidden;
+  contain: inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: var(--cromma-input-placeholder-align, start);
+  min-width: 0;
+  padding-inline: var(--cromma-input-control-inset, 0px);
+  font-size: var(--cromma-input-placeholder-size, inherit);
+  color: var(--color-ink-2);
+
+  &::before {
+    content: attr(data-placeholder);
+    overflow: hidden;
+    min-width: 0;
+    text-overflow: ellipsis;
+    white-space: pre;
+  }
+
+  .cromma-input-control:placeholder-shown + & {
+    visibility: visible;
+  }
+}

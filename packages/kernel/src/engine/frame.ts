@@ -13,7 +13,7 @@ export const QueryFrameSchema = ViewSpecSchema.pick({
   limit: true,
 });
 type QueryFrame = z.infer<typeof QueryFrameSchema>;
-/** `limit` and `org_scope` replace the base's as a whole; `null` clears them. */
+/** `limit`, `org_scope` and `compare_to` replace the base's as a whole; `null` clears them. */
 export type QueryFramePatch = Partial<Omit<QueryFrame, "limit" | "org_scope" | "compare_to">> & {
   compare_to?: QueryFrame["compare_to"] | null;
   limit?: number | null;
@@ -52,7 +52,7 @@ export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePa
   const metrics = (patch.metrics ?? base?.metrics)?.map((ref, i) =>
     i === args?.metric ? { ...ref, params: { ...ref.params, ...args.values } } : ref,
   );
-  if (!metrics?.length) invalid("请指定 from、metrics 或 recipe");
+  if (!metrics?.length) invalid("请指定 from 或 metrics");
   const compare_to = patch.compare_to === undefined ? base?.compare_to : patch.compare_to;
   const sort = patch.sort ?? base?.sort;
   const filters = patch.filters ?? base?.filters;

@@ -40,11 +40,10 @@ import {
 } from "../src/view_edit.ts";
 import { cardOf, headcount, leavers, use } from "./_reading.ts";
 
-/** The card's one metric, called with `bound_args`. */
-const called = (bound_args: MetricUse["bound_args"]) => ({
-  reading: cardOf(use("hc", "hc", headcount, { key: "hc", measure_key: "hc", bound_args })),
+const called = (patch: Partial<MetricUse>) => ({
+  reading: cardOf(use("hc", "hc", headcount, { key: "hc", measure_key: "hc", ...patch })),
 });
-const by = (value: unknown) => ({ by: { title: "分组维度", type: "dimensions", value } }) as const;
+const by = (value: string[]) => ({ grouping: { value } });
 
 function card(patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
   return {
@@ -158,20 +157,20 @@ test("组织下钻逐级向下：从最深的已分组层级进入下一可分�
   assert.equal(orgDrill(card(called({})), host), undefined);
 });
 
-test("分组可改当且仅当卡片里的每个指标都声明了维度参数", () => {
+test("分组可改当且仅当卡片里的每个指标都支持动态分组", () => {
   assert.equal(regroupable(card()), true);
   assert.equal(regroupable(card(called({}))), false);
   const level = { title: "职级", type: "string", value: "P5" } as const;
-  assert.equal(regroupable(card(called({ level }))), false);
-  const both = (rate: MetricUse["bound_args"]) =>
+  assert.equal(regroupable(card(called({ bound_args: { level } }))), false);
+  const both = (rate: Partial<MetricUse>) =>
     card({
       reading: cardOf(
-        use("hc", "hc", headcount, { key: "hc", bound_args: by(["org"]) }),
-        use("rate", "rate", leavers, { key: "rate", bound_args: rate }),
+        use("hc", "hc", headcount, { key: "hc", ...by(["org"]) }),
+        use("rate", "rate", leavers, { key: "rate", ...rate }),
       ),
     });
   assert.equal(regroupable(both(by(["org"]))), true);
-  assert.equal(regroupable(both({ level })), false);
+  assert.equal(regroupable(both({ bound_args: { level } })), false);
 });
 
 test("下钻补丁换掉被下钻的分组层级并钉住所点的值，其余分组与筛选不动", () => {

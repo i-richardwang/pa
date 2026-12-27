@@ -8,14 +8,17 @@ import { cn } from "#/lib/cn";
 import { Button } from "#/ui/primitives/button";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 
-export const Dialog: typeof DialogPrimitive.Root = DialogPrimitive.Root;
+import { innermostEscape } from "./magpie/components/ui/contract/overlay";
+
+export const Dialog: typeof DialogPrimitive.Root = ({ onOpenChange, ...props }) => (
+  <DialogPrimitive.Root {...props} onOpenChange={innermostEscape(onOpenChange)} />
+);
 
 export function DialogClose(props: DialogPrimitive.Close.Props): React.ReactElement {
   return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
 }
 
-export const DIALOG_BACKDROP_CLASS =
-  "fixed inset-0 z-50 bg-dimmer-color backdrop-grayscale transition-opacity duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0";
+export const DIALOG_BACKDROP_CLASS = "cromma-overlay-backdrop";
 
 export const OVERLAY_CLOSE_INSET_CLASS = "absolute end-2 top-2 md:end-3 md:top-3";
 
@@ -27,7 +30,7 @@ export function OverlayCloseButton(props: React.ComponentProps<typeof Button>): 
 }
 
 export const dialogViewportVariants = cva(
-  "fixed inset-0 z-50 grid grid-rows-[1fr_auto_3fr] justify-items-center p-4",
+  "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
   {
     defaultVariants: { variant: "form" },
     variants: {
@@ -41,7 +44,7 @@ export const dialogViewportVariants = cva(
 );
 
 export const dialogPopupVariants = cva(
-  "relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 origin-center flex-col rounded-3xl bg-surface-primary text-primary ring-1 ring-trans-5 opacity-[calc(1-0.1*var(--nested-dialogs))] shadow-stage outline-none transition-[scale,opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0 sm:scale-[calc(1-0.1*var(--nested-dialogs))] sm:data-ending-style:translate-y-2.5 sm:data-starting-style:translate-y-2.5",
+  "cromma-overlay-card row-start-2 max-h-full w-full min-w-0 text-caption transition-[opacity,translate] duration-(--duration-fast) ease-standard data-ending-style:opacity-0 data-starting-style:opacity-0",
   {
     defaultVariants: { variant: "form" },
     variants: {
@@ -144,7 +147,7 @@ export function DialogTitle({
   return (
     <DialogPrimitive.Title
       className={cn(
-        "line-clamp-2 min-w-0 font-medium text-sm leading-5 [overflow-wrap:anywhere]",
+        "line-clamp-2 min-w-0 font-medium text-headline [overflow-wrap:anywhere]",
         className,
       )}
       data-slot="dialog-title"

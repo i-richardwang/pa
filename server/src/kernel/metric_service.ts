@@ -5,8 +5,12 @@ import {
   analysisControls,
   buildDefinition,
   certify,
+  columnSource,
+  type ComposedView,
   type Definition,
+  diagnostic,
   diffDefinitions,
+  isLocalMetricRef,
   type KernelDiagnostic,
   KernelError,
   logicDigest,
@@ -24,6 +28,7 @@ import type {
 } from "../protocol/workspace.ts";
 import { compactDiff } from "./agent_format.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
+import type { CardAccess } from "./card_access.ts";
 import {
   admitMetric,
   type AdmittedMetric,
@@ -39,11 +44,13 @@ import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { type CertifyResult, certifyInput } from "./inputs.ts";
 import { gatherEvidence, settledEvidence } from "./metric_certification.ts";
-import { compileMetric } from "./metric_definition.ts";
+import { compileMetric, parseDefineInput } from "./metric_definition.ts";
 import { authoredRecipe, diffOf, parentOf, refOf } from "./metric_reading.ts";
+import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
+import type { ViewService } from "./view_service.ts";
 import { orgScopeWithin, WHOLE_GRANT } from "./viewer_adapter.ts";
 import { viewSummary, visibleView } from "./views.ts";
 import {
@@ -125,11 +132,96 @@ function sourcesOf(ctx: RequestContext, unit: AnalysisUnit): string[] {
   return [...sources];
 }
 
+/** Snapshot of an artifact's readability and definition state for extraction TOCTOU guards. */
+function artifactExtractionState(a: KernelArtifactRecord) {
+  return {
+    id: a.id,
+    visibility: a.visibility,
+    updated_at: a.updated_at,
+    view_spec: a.view_spec,
+    local_units: a.local_units ?? [],
+    logic_pin: a.logic_pin,
+    vintage_pin: a.vintage_pin,
+    clock_pin: a.clock_pin,
+  };
+}
+
+/** Selects the single run-local unit to extract from `composed`, rejecting registered metrics. */
+function selectLocalUnitForExtraction(
+  composed: ComposedView,
+  localUnits: ReadonlyMap<string, AnalysisUnit>,
+  measure?: string,
+): AnalysisUnit {
+  if (measure !== undefined) {
+    const source = columnSource(composed, measure);
+    if (!source)
+      throw new KernelError([
+        diagnostic(
+          "PARAM_INVALID",
+          "",
+          `没有指标列「${measure}」`,
+          `可用指标列：${composed.reading.measures.map((m) => m.key).join("、") || "无"}`,
+        ),
+      ]);
+    if (!isLocalMetricRef(source.ref))
+      throw new KernelError([
+        diagnostic(
+          "LIFECYCLE_INVALID",
+          "",
+          `指标列「${measure}」属于已登记指标「${source.unit.title}」（${source.unit.id}），不能通过提取重复登记`,
+          "只有查询中的临时局部指标才支持通过 from_run / from_view 提取；如需基于官方指标派生，请使用 steps 或 aggregate 并指定 based_on",
+        ),
+      ]);
+    const local = localUnits.get(source.unit.id);
+    if (!local)
+      throw new KernelError([
+        diagnostic(
+          "REFERENCE_UNKNOWN",
+          "",
+          `找不到局部指标「${source.unit.id}」`,
+          "请核对来源卡片或视图",
+        ),
+      ]);
+    return local;
+  }
+
+  const localParts = composed.parts.filter((part) => isLocalMetricRef(part.ref));
+  const distinct = new Map<string, AnalysisUnit>();
+  for (const part of localParts) {
+    const local = localUnits.get(part.unit.id);
+    if (local) distinct.set(local.id, local);
+  }
+  if (distinct.size === 0)
+    throw new KernelError([
+      diagnostic(
+        "PARAM_INVALID",
+        "",
+        "该卡片或视图不包含可提取的临时局部指标",
+        "只有使用 inline 或 aggregate 产生的局部指标才能通过 from_run / from_view 提取",
+      ),
+    ]);
+  if (distinct.size > 1) {
+    const columns = localParts.flatMap((part) => part.measures.map((m) => m.key));
+    throw new KernelError([
+      diagnostic(
+        "PARAM_INVALID",
+        "",
+        "该卡片或视图包含多个局部指标，请用 measure 指明要提取的指标列",
+        `可选局部指标列：${columns.join("、")}`,
+      ),
+    ]);
+  }
+  const [unit] = distinct.values();
+  return unit!;
+}
+
 /** The life of a metric: defined as a personal draft, certified on evidence, inspected, archived. */
 export class MetricService {
   private readonly store: KernelStore;
   private readonly units: UnitRepository;
   private readonly contexts: RequestContexts;
+  private readonly cards: CardAccess;
+  private readonly views: ViewService;
   private readonly audit: AuditService;
   private readonly instance: DuckDBInstance;
   private readonly gate: ExecutionGate;
@@ -138,6 +230,8 @@ export class MetricService {
     store: KernelStore,
     units: UnitRepository,
     contexts: RequestContexts,
+    cards: CardAccess,
+    views: ViewService,
     audit: AuditService,
     instance: DuckDBInstance,
     gate: ExecutionGate,
@@ -146,6 +240,8 @@ export class MetricService {
     this.store = store;
     this.units = units;
     this.contexts = contexts;
+    this.cards = cards;
+    this.views = views;
     this.audit = audit;
     this.instance = instance;
     this.gate = gate;
@@ -189,20 +285,108 @@ export class MetricService {
   definition(principal: Principal, raw: unknown): WriteRequest<DefinitionResult> {
     return {
       entry: { action: "define_metric" },
-      plan: async () => {
+      plan: async (envelope) => {
+        const parsed = parseDefineInput(raw);
         const ctx = await this.contexts.live(principal);
+        const publicationTarget = ctx.pkg.publication_dir;
+        let extracted: AnalysisUnit | undefined;
+        let sourceCtx: RequestContext | undefined;
+        const sourceGuards: Guard[] = [
+          { planned: publicationTarget, now: () => this.contexts.livePublicationTarget() },
+          this.contexts.grantGuard(principal, ctx),
+        ];
+        if (parsed.from_run) {
+          const { run_id, measure } = parsed.from_run;
+          const opened = await this.cards.open(principal, run_id, {
+            live: ctx,
+            fallbackToCurrent: false,
+            envelope,
+          });
+          sourceCtx = opened.ctx;
+          extracted = selectLocalUnitForExtraction(opened.composed, opened.ctx.localUnits, measure);
+          sourceGuards.push({
+            planned: opened.run.id,
+            now: () => this.store.findRun(principal, opened.run.id)?.id ?? null,
+          });
+          const sharedArtifactId = opened.run.governance.artifact_id;
+          if (sharedArtifactId) {
+            const shared = this.store.findArtifact(principal, sharedArtifactId);
+            if (!shared || shared.archived_at)
+              throw kernelErrors.notFound("已存视图不存在或无权访问");
+            sourceGuards.push({
+              planned: artifactExtractionState(shared),
+              now: () => {
+                const live = this.store.findArtifact(principal, shared.id);
+                return live && !live.archived_at ? artifactExtractionState(live) : null;
+              },
+            });
+          }
+          if (opened.ctx.historical) {
+            sourceGuards.push({
+              planned: opened.ctx.pkg.publication_dir,
+              now: () => this.contexts.vintageTarget(opened.run.publication_version),
+            });
+          }
+        } else if (parsed.from_view) {
+          const { view_id, measure } = parsed.from_view;
+          const artifact = this.store.getArtifact(principal, view_id);
+          if (artifact.archived_at) throw kernelErrors.notFound("已存视图不存在或无权访问");
+          const resolved = await this.views.resolveArtifact(principal, { artifact_id: view_id });
+          if (!resolved.composed) {
+            if (
+              resolved.diagnostics.some(
+                (d) => d.code === "ACCESS_UNAUTHORIZED" || d.code === "PII_UNAUTHORIZED",
+              )
+            )
+              throw kernelErrors.notFound("已存视图不存在或无权访问");
+            throw new KernelError(resolved.diagnostics);
+          }
+          sourceCtx = resolved.runCtx;
+          extracted = selectLocalUnitForExtraction(
+            resolved.composed,
+            resolved.runCtx.localUnits,
+            measure,
+          );
+          sourceGuards.push({
+            planned: artifactExtractionState(artifact),
+            now: () => {
+              const live = this.store.findArtifact(principal, artifact.id);
+              return live && !live.archived_at ? artifactExtractionState(live) : null;
+            },
+          });
+          if (resolved.runCtx.historical) {
+            const vintage = resolved.runCtx.pkg.manifest.vintage;
+            sourceGuards.push({
+              planned: resolved.runCtx.pkg.publication_dir,
+              now: () => this.contexts.vintageTarget(vintage),
+            });
+          }
+        }
         const { unit, graph, columns, metric_id, revised, prev, parent } = compileMetric(
           ctx,
-          raw,
+          parsed,
           (id) => this.units.nextVersion(principal.userId, id),
+          extracted,
         );
+        const targetDigest = this.digestIn(ctx, unit);
+        if (extracted && sourceCtx && this.digestIn(sourceCtx, extracted) !== targetDigest) {
+          throw new KernelError([
+            diagnostic(
+              "LIFECYCLE_INVALID",
+              "",
+              "局部指标在最新数据发布下的计算口径已与原卡片或视图不一致，不能直接提取",
+              "请先在最新数据发布下重新运行并核对结果后再提取",
+            ),
+          ]);
+        }
         const { wording } = split(unit);
         const [before, official] = [prev, parent].map((u) => u && admitMetric(ctx, u));
         return planWrite({
           kind: "metric.define",
           effect: "mutate",
-          base: { unit: split(unit).unit, metric_id, logic_digest: this.digestIn(ctx, unit) },
+          base: { unit: split(unit).unit, metric_id, logic_digest: targetDigest },
           guards: [
+            ...sourceGuards,
             this.builtOn(principal, ctx, [
               ...(revised ? [{ unit_id: unit.id }] : []),
               ...(parent ? [{ unit_id: parent.id, version: parent.version }] : []),
@@ -506,6 +690,7 @@ export class MetricService {
             clock: item.figure.clock,
             manifest: readCtx.pkg.manifest,
             params: item.figure.params,
+            group_by: item.figure.group_by,
             require_aggregated: true,
           });
           if (!check.ok)

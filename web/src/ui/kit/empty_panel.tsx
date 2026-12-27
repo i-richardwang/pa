@@ -1,14 +1,6 @@
 import { InboxIcon } from "lucide-react";
 import type * as React from "react";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "#/ui/primitives/empty";
-
+import { Empty } from "#/ui/primitives/magpie/components/ui/index";
 export function EmptyPanel({
   text,
   description,
@@ -23,13 +15,13 @@ export function EmptyPanel({
   className?: string;
 }): React.ReactElement {
   return (
-    <Empty className={className}>
-      <EmptyHeader>
-        <EmptyMedia variant="icon">{icon ?? <InboxIcon />}</EmptyMedia>
-        <EmptyTitle>{text}</EmptyTitle>
-        {description ? <EmptyDescription>{description}</EmptyDescription> : null}
-      </EmptyHeader>
-      {action ? <EmptyContent>{action}</EmptyContent> : null}
+    <Empty
+      title={text}
+      description={description}
+      icon={icon ?? <InboxIcon />}
+      className={className}
+    >
+      {action}
     </Empty>
   );
 }

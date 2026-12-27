@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cardOf } from "../../../tests/agent_harness";
 import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
-import type { TileInput } from "./board_model";
+import { type BoardViewport, EMPTY_VIEWPORT, type TileInput } from "./board_model";
 
 const text = (id: string, y: number): BoardTileView => ({
   id,
@@ -61,6 +61,8 @@ describe("看板编辑", () => {
   let refusal: Error | null = null;
   let orgScope: OrgScope | null = null;
   let tilePayload: ReturnType<typeof cardOf> | null = null;
+  let pickedView: Promise<ReturnType<typeof cardOf>> | null = null;
+  const pinRun = mock(async () => stored);
   let rerunHandler:
     | ((input: unknown, signal?: AbortSignal) => Promise<ReturnType<typeof cardOf>>)
     | null = null;
@@ -77,6 +79,9 @@ describe("看板编辑", () => {
       getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
       listCertifiedUnitsFn: async () => [],
       listPersonalMetricsFn: async () => [],
+      listOfficialViewsFn: async () => [{ id: "staff", title: "当月人员规模" }],
+      listArtifactsFn: async () => [],
+      runQueryFn: async () => pickedView,
       rerunCardFn: async ({ data, signal }: { data: unknown; signal?: AbortSignal }) => {
         if (rerunHandler) return rerunHandler(data, signal);
         throw new Error("本测试不重算卡片");
@@ -93,6 +98,7 @@ describe("看板编辑", () => {
         return stored;
       },
       listBoardsFn: async () => [],
+      pinRunFn: pinRun,
       archiveBoardFn: async () => {
         if (refusal) throw refusal;
       },
@@ -142,6 +148,8 @@ describe("看板编辑", () => {
     refusal = null;
     orgScope = null;
     tilePayload = null;
+    pickedView = null;
+    pinRun.mockClear();
     rerunHandler = null;
   });
 
@@ -150,7 +158,11 @@ describe("看板编辑", () => {
     await teardown();
   });
 
-  async function openBoard(board: BoardView, onNavigateList = () => {}) {
+  async function openBoard(
+    board: BoardView,
+    onNavigateList = () => {},
+    viewport: BoardViewport = EMPTY_VIEWPORT,
+  ) {
     stored = board;
     const Actions = () => <>{ui.useTitlebarActions()}</>;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -167,7 +179,7 @@ describe("看板编辑", () => {
                   onOpenArtifactInStudio={() => {}}
                   onOpenBoard={() => {}}
                   onViewportChange={() => {}}
-                  viewport={{ org: null, month: null, latest: false }}
+                  viewport={viewport}
                 />
               </ui.ShellChromeProvider>
             </ui.ToastProvider>
@@ -263,6 +275,7 @@ describe("看板编辑", () => {
     expect(view.queryByRole("button", { name: "添加视图" })).toBeNull();
 
     await press("button", "编辑");
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "完成" }));
     expect(tools()).toHaveLength(6);
     // Dragging takes a pointer; the keyboard moves tiles from the layout menu, so it skips the handle.
     expect(tools().filter((tool) => tool.tabIndex >= 0)).toHaveLength(4);
@@ -272,6 +285,7 @@ describe("看板编辑", () => {
     await rtl.waitFor(() => expect(view.getAllByRole("button", { name: "撤销" })).toHaveLength(1));
 
     await press("button", "完成");
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "编辑" }));
     expect(tools()).toHaveLength(0);
     await rtl.waitFor(() => expect(view.queryByRole("button", { name: "撤销" })).toBeNull());
     expect(saves).toHaveLength(2);
@@ -291,6 +305,27 @@ describe("看板编辑", () => {
     expect(view.getByRole("button", { name: "退出演示 · Esc" })).toBeTruthy();
     await pressEscape();
     expect(view.queryByRole("button", { name: "退出演示 · Esc" })).toBeNull();
+  });
+
+  test("点击视图时只在当前行显示进度，查询期间关闭后迟到的结果不会写入看板", async () => {
+    const run = Promise.withResolvers<ReturnType<typeof cardOf>>();
+    pickedView = run.promise;
+    const { view, press, pressEscape } = await openBoard(boardOf(1, [text("a", 0)]));
+    await press("button", "编辑");
+    await press("button", "添加视图");
+    const row = await view.findByRole("button", { name: "当月人员规模" });
+    row.focus();
+    await press("button", "当月人员规模");
+    expect(row.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(row);
+    await pressEscape(view.getByRole("dialog"));
+    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await press("button", "添加视图");
+    await rtl.act(async () => run.resolve(cardOf("late")));
+    expect(pinRun).not.toHaveBeenCalled();
+    expect(view.getByRole("button", { name: "当月人员规模" }).getAttribute("aria-busy")).toBe(
+      "false",
+    );
   });
 
   test("空看板直接进入编辑；他人的看板与已归档的看板都不提供编辑", async () => {
@@ -410,6 +445,7 @@ describe("看板编辑", () => {
     const title = () => view.getByRole("textbox", { name: "汇报名称" }) as HTMLInputElement;
     await fromMenu("冻结为定稿汇报");
     expect(title().value).toBe("经营总览 · 2026年11月定稿");
+    expect(view.getByText(/汇报仍然仅自己可见/)).toBeTruthy();
     await rtl.act(async () => {
       rtl.fireEvent.change(title(), { target: { value: "临时标题" } });
     });
@@ -430,6 +466,16 @@ describe("看板编辑", () => {
     expect(title().value).toBe("经营总览 · 2026年11月定稿");
   });
 
+  test("定稿前说明会沿用团队共享范围，但不会写入临时筛选", async () => {
+    const { view, fromMenu } = await openBoard(
+      { ...boardOf(1, [text("a", 0)]), visibility: "shared" },
+      undefined,
+      { ...EMPTY_VIEWPORT, month: "2026-10" },
+    );
+    await fromMenu("冻结为定稿汇报");
+    expect(view.getByText(/临时筛选不会带入。汇报仍向团队共享/)).toBeTruthy();
+  });
+
   test("把含文字的看板改为共享时写明多少段文字会原样公开；没有文字或本已共享时不提醒", async () => {
     const setting = async (board: BoardView) => {
       const page = await openBoard(board);
@@ -440,7 +486,7 @@ describe("看板编辑", () => {
     const own = await setting(boardOf(1, texts));
     expect(own.warning()).toBeUndefined();
     await own.press("radio", "团队共享");
-    expect(own.warning()).toContain("2 个文本瓦片会按原文向所有查看者展示");
+    expect(own.warning()).toContain("2 段文字会按原文向所有查看者展示");
     await own.press("radio", "仅自己");
     expect(own.warning()).toBeUndefined();
     rtl.cleanup();
@@ -506,6 +552,26 @@ describe("看板编辑", () => {
     rtl.cleanup();
     const mixed = await openBoard(boardOf(1, [text("a", 0), missing("x", 4)]));
     expect(mixed.view.getByRole("group", { name: "筛选" })).toBeTruthy();
+  });
+
+  test("演示时保留当前观察范围、对照和版本说明，退出后继续调整原条件", async () => {
+    const { view, fromMenu, pressEscape } = await openBoard(
+      boardOf(1, [missing("x", 0)]),
+      undefined,
+      {
+        org: { kind: "scoped", organizations: ["企业职能中心"] },
+        month: "2026-10",
+        compare: "mom",
+        latest: true,
+      },
+    );
+    await fromMenu("演示");
+    expect(view.queryByRole("group", { name: "筛选" })).toBeNull();
+    expect(view.getByText(/企业职能中心 · 观察月 2026年10月 · 环比/)).toBeTruthy();
+    expect(view.getByText(/正在预览最新数据/)).toBeTruthy();
+    await pressEscape();
+    expect(view.getByRole("button", { name: "环比", pressed: true })).toBeTruthy();
+    expect(view.getByRole("button", { name: "预览最新数据", pressed: true })).toBeTruthy();
   });
 
   test("还没保存的文字不会随关闭丢掉：先问，继续则原样保留，放弃才关闭", async () => {

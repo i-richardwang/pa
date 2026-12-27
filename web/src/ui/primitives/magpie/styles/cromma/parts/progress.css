@@ -1,0 +1,40 @@
+/*
+ * The bar a Progress and a Meter are, as CrommaCode's usage page draws its own: fully round, 6px
+ * tall on the quiet fill, or 4px under a figure or in a row, on a stronger one, each the ink laid
+ * thin, so it shows on a page, a tile and a card alike. It is filled from its start to the reading,
+ * round at both ends, in the first of the chart's hues or the one its wearer gives
+ * (`--cromma-progress-fill`). Base UI writes the fill's width; it and its colour ease there.
+ */
+
+.cromma-progress {
+  display: block;
+  min-width: 0;
+}
+
+.cromma-progress-md {
+  --cromma-progress-height: 6px;
+  --cromma-progress-ground: var(--color-muted);
+}
+
+.cromma-progress-sm {
+  --cromma-progress-height: 4px;
+  --cromma-progress-ground: var(--color-hairline-strong);
+}
+
+.cromma-progress-track {
+  overflow: hidden;
+  height: var(--cromma-progress-height);
+  border-radius: 9999px;
+  corner-shape: round;
+  background: var(--cromma-progress-ground);
+}
+
+.cromma-progress-indicator {
+  height: 100%;
+  border-radius: inherit;
+  corner-shape: round;
+  background: var(--cromma-progress-fill, var(--color-chart-1));
+  transition:
+    width var(--duration-slow) var(--ease-standard),
+    background-color var(--duration-slow) var(--ease-standard);
+}

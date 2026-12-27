@@ -24,7 +24,6 @@ import {
   rejectCrossEntity,
   relabelViolation,
   remapDeps,
-  resolveDimensionParam,
   scopeOf,
   union,
   type Ctx,
@@ -48,6 +47,7 @@ import {
   type DedupeNode,
   type DeriveNode,
   type FilterNode,
+  bindGrouping,
   type SelectNode,
   type SortLimitNode,
   type WindowNode,
@@ -78,26 +78,14 @@ export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): No
 /** Pure projection / rename: it cannot branch on, deduplicate by or copy a value, so taint is kept. */
 export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
-  const dynamic = resolveDimensionParam(ctx, fail, node.columns_param);
-  const staticPassthrough = new Set(
-    node.columns
-      .filter((item) => item.as === undefined || item.as === item.column)
-      .map((item) => item.column),
-  );
-  const dynamicItems: SelectNode["columns"] = [];
-  for (const col of dynamic)
-    if (!staticPassthrough.has(col) && !dynamicItems.some((item) => item.column === col))
-      dynamicItems.push({ column: col });
-  const resolvedColumns = [...dynamicItems, ...node.columns];
+  const resolvedNode = bindGrouping(node, ctx.group_by);
+  const resolvedColumns = resolvedNode.columns;
   if (resolvedColumns.length === 0)
     fail(
       "GRAPH_INVALID",
       "select 步骤解析后不包含任何输出列",
-      "请在 cols 中至少保留一个静态列，或为 dimensions 参数传入非空列名列表",
+      "请在 cols 中至少保留一个静态列，或为 group_by 传入非空列名列表",
     );
-  const resolvedNode: SelectNode = node.columns_param
-    ? { ...node, columns: resolvedColumns }
-    : node;
   const columns: Record<string, ColumnType> = {};
   const projectedAs = new Map<string, string[]>();
   for (const item of resolvedColumns) {

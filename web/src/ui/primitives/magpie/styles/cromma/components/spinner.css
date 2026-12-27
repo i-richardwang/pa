@@ -1,0 +1,45 @@
+/*
+ * Spinner (ui/cromma/spinner.tsx): CrommaCode's loader, eight short rays turning at an even pace in
+ * the ink of what holds it: 12px beside a small label, 15px in a line of text, a field or a key,
+ * and 20px alone in a panel, where, standing for the whole panel's work, it is lit. It keeps
+ * turning for a reader who prefers less motion (base.css): still, it would read as stuck.
+ */
+
+.cromma-spinner {
+  display: inline-flex;
+  flex: none;
+  width: var(--cromma-spinner-size);
+  height: var(--cromma-spinner-size);
+
+  > svg {
+    width: 100%;
+    height: 100%;
+    animation: cromma-spinner-turn 1.2s linear infinite;
+  }
+}
+
+.cromma-spinner-sm {
+  --cromma-spinner-size: 12px;
+}
+
+.cromma-spinner-md {
+  --cromma-spinner-size: 15px;
+}
+
+.cromma-spinner-lg {
+  --cromma-spinner-size: 20px;
+
+  color: var(--color-excite);
+}
+
+@keyframes cromma-spinner-turn {
+  to {
+    rotate: 1turn;
+  }
+}
+
+/* Named, the progress Base UI says it is, holding the rays. */
+.cromma-spinner-named {
+  display: inline-flex;
+  flex: none;
+}

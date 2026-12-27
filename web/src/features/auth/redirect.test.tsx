@@ -113,7 +113,7 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
       <LoginPage redirect="/studio?unit=active_headcount" />
     </QueryClientProvider>,
   );
-  expect(loginHtml).toContain("登录 PA 人员分析");
+  expect(loginHtml).toContain("人员分析");
   expect(loginHtml).toContain("邮箱");
   expect(loginHtml).toContain("密码");
   expect(loginHtml).toContain("登录");

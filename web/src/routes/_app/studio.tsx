@@ -19,11 +19,11 @@ function StudioRoute(): ReactElement {
     <StudioPage
       onNavigate={useCallback((href) => void navigate({ href }), [navigate])}
       onSearchChange={useCallback(
-        (update) =>
+        (update, historyMode) =>
           void navigate({
             to: "/studio",
             search: (current) => update(validateStudioSearch(current)),
-            replace: true,
+            replace: historyMode !== "push",
           }),
         [navigate],
       )}

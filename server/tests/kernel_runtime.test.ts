@@ -1,4 +1,3 @@
-import { hasDrilldown } from "@pa/kernel/protocol";
 import { strict as assert } from "node:assert";
 import { copyFile, mkdir, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,7 +16,7 @@ import {
   type KernelRow,
   type OrgClause,
 } from "@pa/kernel";
-import type { ScopedOrgScope } from "@pa/kernel/protocol";
+import { hasDrilldown, type ScopedOrgScope } from "@pa/kernel/protocol";
 import {
   compileEffectiveAccess,
   recordedRunViewer,
@@ -126,7 +125,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 25 }, (_, i) => i + 1),
+      Array.from({ length: 27 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -291,8 +290,8 @@ test("the card takes column titles and arguments from the admitted uses on every
     const original = ok(
       await service.queries.runAlgebraicQuery(admin, {
         metrics: [
-          { id: "headcount_by_org", as: "people" },
-          { id: "headcount_by_org", as: "staff" },
+          { unit_id: "headcount_by_org", as: "people" },
+          { unit_id: "headcount_by_org", as: "staff" },
         ],
         clock: "2026-10",
       }),
@@ -1958,7 +1957,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
       const upgraded = await migrateDatabase(legacyDb);
       assert.deepEqual(
         upgraded,
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
       );
       // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
       assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
@@ -2058,7 +2057,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
       assert.deepEqual(
         await migrateDatabase(upgradedDb),
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
       );
       seedFixtureAccessPacks(upgradedDb);
       upgradedService = await KernelService.open({
@@ -2227,8 +2226,16 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     const removedPulse = structuredClone(CATALOG);
     delete (removedPulse.sources as Record<string, unknown>).pulse;
     await publish("2026-10-v5", { catalog: removedPulse });
+    // Scoped viewers never learn whether a source outside their effective grant was removed or unauthorized;
+    // open-mode viewers receive REFERENCE_UNKNOWN directly.
     assert.ok(
       codes(await defineAndQuery(service, analystA, pulseByDept, "2026-10")).includes(
+        "ACCESS_UNAUTHORIZED",
+      ),
+    );
+    const openAdmin: Principal = { ...admin, openMode: true };
+    assert.ok(
+      codes(await defineAndQuery(service, openAdmin, pulseByDept, "2026-10")).includes(
         "REFERENCE_UNKNOWN",
       ),
     );
@@ -2238,7 +2245,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         artifact_id: v4Art.id,
         ...extra,
       });
-      assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+      assert.ok(codes(replay).includes("ACCESS_UNAUTHORIZED"));
     }
 
     // 6. Re-saving a historical replay produced under raised current k_anonymity uses the publication logic digest.
@@ -2362,7 +2369,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         artifact_id: leaverArt.id,
         ...extra,
       });
-      assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+      assert.ok(codes(replay).includes("ACCESS_UNAUTHORIZED"));
     }
 
     // attach_survival implicit entity key and UNION DISTINCT restricted columns are hidden from discovery & blocked.
@@ -2511,7 +2518,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
           artifact_id: d11Art.id,
           ...extra,
         });
-        assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+        assert.ok(codes(replay).includes("ACCESS_UNAUTHORIZED"));
       }
     }
 
@@ -3313,6 +3320,10 @@ test("reopened cells keep the recorded department after a grant expands and disc
     ).run(run.run_id);
     const opened = await service.cards.open(expanded, run.run_id);
     assert.ok(!("drillable_dimensions" in opened.run.values));
+    assert.equal(
+      opened.run.values.columns.some((column) => column.drilldown),
+      false,
+    );
     assert.ok(hasDrilldown(opened.payload));
     const page = await service.drilldown.inspectRecords(expanded, address);
     assert.equal(page.total_records, run.rows[0]!.headcount!.value);
@@ -3435,7 +3446,6 @@ test("overall records bind the ungrouped entity join, including its dynamic join
         admin,
         {
           title: "动态关联人数",
-          params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
           steps: [
             HEADCOUNT_UNIT.steps[0],
             {
@@ -3449,7 +3459,7 @@ test("overall records bind the ungrouped entity join, including its dynamic join
               op: "left_join",
               left: "base",
               right: "other",
-              on: ["employee_id", "param(group_by)"],
+              on: ["employee_id", "group_by"],
               right_prefix: "r_",
               org_attribution: "left",
             },
@@ -3457,7 +3467,7 @@ test("overall records bind the ungrouped entity join, including its dynamic join
               id: "totals",
               op: "aggregate",
               from: "joined",
-              by: ["param(group_by)"],
+              by: ["group_by"],
               measures: { people: { op: "count" } },
             },
           ],

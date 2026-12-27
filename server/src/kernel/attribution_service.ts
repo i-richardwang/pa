@@ -1,4 +1,5 @@
 import {
+  isCategorical,
   type AnalysisUnit,
   attributeDimension,
   type AttributionDimension,
@@ -13,6 +14,7 @@ import {
   diagnostic,
   extractRatioSpec,
   isAttributionId,
+  isLocalMetricRef,
   type KernelDiagnostic,
   KernelError,
   MAX_ATTRIBUTION_DIMENSIONS,
@@ -45,10 +47,10 @@ import {
 } from "./card_access.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { explainInput } from "./inputs.ts";
-import { unnamedRecipe } from "./metric_definition.ts";
+import { localUnit } from "./metric_definition.ts";
 import type { QueryExecutionService } from "./query_service.ts";
 import type { AttributionMember, KernelRunRecord } from "./records.ts";
-import type { RequestContext } from "./request_context.ts";
+import { type RequestContext, withLocalUnits } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import { frozenClock, newViewId, prepareView } from "./views.ts";
 
@@ -65,6 +67,8 @@ interface Side {
   ctx: RequestContext;
   view: ViewSpec;
   columns: MeasuredColumns;
+  /** True when `view` runs a synthesized ratio companion unit rather than the user's metric. */
+  isCompanion?: true;
 }
 
 /** `metric` with the two quantities of the ratio `measure` beside it, when it is one. */
@@ -77,7 +81,7 @@ function companionOf(
   const ratio = extractRatioSpec(flat, measure);
   if (!ratio) return undefined;
   const { lineage: _, assertions: _a, invariants: _i, ...unit } = withRatioParts(flat, ratio);
-  return unnamedRecipe({ ...unit, version: "draft", status: "draft", space: "personal" });
+  return localUnit({ ...unit, status: "draft", space: "personal" });
 }
 
 /** The checked view of `side` under `group_by`, before anything runs it. */
@@ -95,24 +99,34 @@ function sideOf({ run, ctx, composed: card }: OpenCard, measure: string): Side {
   if (!source) throw new Error(`No metric of run ${run.run_id} yields ${measure}`);
   const { filters, org_scope } = run.view_spec;
   const { ref, unit: metric } = source;
-  const of = (unit: AnalysisUnit): ViewSpec => ({
+  const of = (unit: AnalysisUnit, local: boolean): ViewSpec => ({
     id: newViewId(),
     title: metric.title,
     space: "personal",
     metrics: [
-      { unit_id: unit.id, version: unit.version, ...(ref.params && { params: ref.params }) },
+      {
+        unit_id: unit.id,
+        version: unit.version,
+        ...(local && { local: true as const }),
+        ...(ref.params && { params: ref.params }),
+      },
     ],
     ...(filters && { filters }),
     ...(org_scope && { org_scope }),
     clock: frozenClock(run.clock, run.values.meta.clock_points),
   });
-  const plain: Side = { ctx, view: of(metric), columns: { measure: source.measure } };
+  const plain: Side = {
+    ctx,
+    view: of(metric, isLocalMetricRef(ref)),
+    columns: { measure: source.measure },
+  };
   const companion = companionOf(ctx, metric, source.measure);
   if (!companion) return plain;
   const widened: Side = {
-    ctx: { ...ctx, recipe: companion, registry: ctx.registry.overlay(companion) },
-    view: of(companion),
+    ctx: withLocalUnits(ctx, [companion]),
+    view: of(companion, true),
     columns: { ...plain.columns, ...RATIO_PARTS },
+    isCompanion: true,
   };
   try {
     composed(widened, []);
@@ -329,8 +343,12 @@ export class AttributionService {
     const place = (key: string) => (shown.includes(key) ? shown.indexOf(key) : shown.length);
     const candidates = (total.controls?.dimensions ?? [])
       .filter((d) => d.groupable && !pinned.has(d.key))
-      .map(({ key, title }) => ({ key, title }))
-      .toSorted((a, b) => place(a.key) - place(b.key));
+      .toSorted(
+        (a, b) =>
+          Number(isCategorical(b.scalar)) - Number(isCategorical(a.scalar)) ||
+          place(a.key) - place(b.key),
+      )
+      .map(({ key, title }) => ({ key, title }));
     if (!candidates.length)
       refuse(
         `「${base.payload.title}」没有可供拆解的维度`,
@@ -385,13 +403,17 @@ class Attributor {
       side.ctx,
       view,
       this.envelope,
+      side.isCompanion ? { internalAttribution: true } : undefined,
     );
     if (!value.ok) throw new KernelError(value.diagnostics);
     const { payload: card } = value;
     this.members.push({ dimension, run_id: card.run_id });
     for (const source of audit?.accessed_sources ?? []) this.accessedSources.add(source);
     this.suppressed += card.meta.suppressed_cell_count;
-    return { card, evidence: evidenceOf(this.store.getRun(this.principal, card.run_id)) };
+    return {
+      card,
+      evidence: evidenceOf(this.store.getAttributionRun(this.principal, card.run_id)),
+    };
   }
 
   /** The whole a side's dimensions are parts of. */

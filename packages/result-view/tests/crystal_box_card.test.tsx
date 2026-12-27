@@ -585,7 +585,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
       host={host}
     />,
   );
-  expect(hasPill(overall.container, "分组")).toBe(false);
+  expect(pill(overall.container, "分组").textContent).toContain("整体");
   menu = await openPill(overall.container, "分组", "选择分组维度");
   expect(button(menu, "整体（不分组）").querySelector("svg")).not.toBeNull();
   cleanup();
@@ -614,11 +614,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
     },
     ...ungrouped.columns.slice(1),
   ];
-  for (const use of Object.values(appended.reading.uses))
-    use.bound_args = {
-      ...use.bound_args,
-      by: { title: "分组维度", type: "dimensions", value: ["dept_name"] },
-    };
+  for (const use of Object.values(appended.reading.uses)) use.grouping = { value: ["dept_name"] };
   const withAppended = render(<CrystalBoxCard payload={appended} host={host} />);
   expect(pill(withAppended.container, "分组").textContent).toContain("组织 × 部门");
   menu = await openPill(withAppended.container, "分组", "选择分组维度");
@@ -638,7 +634,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   const mixed = structuredClone(regroupable);
   const second = mixed.reading.uses.leave_rate!;
   second.site.step = second.key;
-  second.bound_args = { by: { type: "dimensions", title: "分组", value: [] } };
+  second.grouping = { value: [] };
   const joined = render(<CrystalBoxCard payload={mixed} host={host} />);
   expect(pill(joined.container, "分组").textContent).toContain("组织");
   menu = await openPill(joined.container, "分组", "选择分组维度");
@@ -650,8 +646,8 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
 
   const mixedAppended = structuredClone(mixed);
   mixedAppended.view_spec.group_by = ["org_name", "dept_name"];
-  mixedAppended.reading.uses.headcount!.bound_args.by!.value = ["org_name", "dept_name"];
-  mixedAppended.reading.uses.leave_rate!.bound_args.by!.value = ["dept_name"];
+  mixedAppended.reading.uses.headcount!.grouping!.value = ["org_name", "dept_name"];
+  mixedAppended.reading.uses.leave_rate!.grouping!.value = ["dept_name"];
   const joinedAppended = render(<CrystalBoxCard payload={mixedAppended} host={host} />);
   expect(pill(joinedAppended.container, "分组").textContent).toContain("组织 × 部门");
   menu = await openPill(joinedAppended.container, "分组", "选择分组维度");
@@ -1047,11 +1043,7 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
       { column: "job_family", op: "eq", value: "技术" },
     ],
   };
-  for (const use of Object.values(drilled.reading.uses))
-    use.bound_args = {
-      ...use.bound_args,
-      by: { title: "分组维度", type: "dimensions", value: ["dept_name"] },
-    };
+  for (const use of Object.values(drilled.reading.uses)) use.grouping = { value: ["dept_name"] };
   const deep = render(<CrystalBoxCard payload={drilled} host={host} />);
   const back = button(deep.container, "返回组织");
   expect(back.title).toBe("Org A · 按部门");
@@ -1112,7 +1104,8 @@ test("混合分支空值行在表格中可点击下钻并在卡片控件中一�
         ],
       },
       {
-        bound_args: { by: { title: "分组维度", type: "dimensions", value: ["dept_set"] } },
+        grouping: { value: ["dept_set"] },
+        bound_args: {},
       },
     ),
   );
@@ -1356,12 +1349,13 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
         exportCsv: () => calls.push("export"),
         pinToBoard: () => calls.push("pin"),
         saveView: () => calls.push("save"),
+        saveMetric: () => calls.push("saveMetric"),
         certify: () => calls.push("certify"),
       }}
     />,
   );
   for (const text of ["让 AI 调整", "添加到看板", "存为视图"]) await click(button(container, text));
-  for (const text of ["发布为官方指标", "导出 CSV"]) await choose(container, text);
+  for (const text of ["存为个人指标", "发布为官方指标", "导出 CSV"]) await choose(container, text);
   expect(handoffs).toEqual([
     {
       run_id: "run-1",
@@ -1380,9 +1374,9 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
       clock: { kind: "point", at: "2026-11" },
     },
   ]);
-  expect(calls).toEqual(["pin", "save", "certify", "export"]);
+  expect(calls).toEqual(["pin", "save", "saveMetric", "certify", "export"]);
   const bare = renderHtml(<CrystalBoxCard payload={pointCard} />);
-  for (const text of ["导出 CSV", "添加到看板", "存为视图", "发布为官方指标"])
+  for (const text of ["导出 CSV", "添加到看板", "存为视图", "存为个人指标", "发布为官方指标"])
     expect(bare).not.toContain(text);
 });
 
@@ -1406,9 +1400,11 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   );
   expect(container.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
   expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
-  expect(container.querySelector('[role="status"]')?.textContent).toContain("正在重算…");
+  expect(container.querySelector('[role="status"][aria-label="重算进度"]')?.textContent).toContain(
+    "正在重算…",
+  );
   for (const label of ["观察时点", "分组", "职级", "添加"])
-    expect(pill(container, label).disabled).toBe(true);
+    expect(pill(container, label).matches(':disabled, [aria-disabled="true"]')).toBe(true);
   for (const text of ["导出 CSV", "让 AI 调整"])
     expect(button(container, text).hasAttribute("disabled")).toBe(true);
   await click(pill(container, "观察时点"));

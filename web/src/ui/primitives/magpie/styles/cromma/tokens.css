@@ -1,0 +1,287 @@
+/*
+ * cromma's design tokens: what its components and an app's own pages read, one meaning each.
+ * Their values are CrommaCode's (docs/cromma.md), each under the name it goes by in
+ * CrommaCode's own palette where it has one, noted beside it.
+ *
+ * The roles every style has are named as the contract names them (docs/contract.md), and
+ * declared once for every style in `../contract/roles.css`: an app's page that keeps to those
+ * is drawn by any style. The others are cromma's own, here for its components, declared below
+ * by name alone, so Tailwind writes a utility that reads each and sets no value of its own.
+ * Every value, the roles' and cromma's own, is set on cromma's root,
+ * `:root[data-style='cromma']`, so nothing here reaches a page drawn by another style.
+ *
+ * What differs between the schemes is one light-dark() of its two values, or mixed from ones
+ * that are, so the scheme follows `color-scheme` on the root: the system by default, or the one
+ * the app lets its user choose (data-theme on <html>). A shadow is the same layers in both, and
+ * a layer one scheme has no use for is clear there.
+ *
+ * A token a single component needs lives in that component's sheet.
+ */
+@theme inline reference {
+  /* How each step of the type scale is set beyond its size. */
+  --text-micro--line-height: var(--text-micro--line-height);
+  --text-caption--line-height: var(--text-caption--line-height);
+  --text-body--line-height: var(--text-body--line-height);
+  --text-title--line-height: var(--text-title--line-height);
+  --text-heading--line-height: var(--text-heading--line-height);
+  --text-headline--line-height: var(--text-headline--line-height);
+  --text-figure--line-height: var(--text-figure--line-height);
+  --text-hero--line-height: var(--text-hero--line-height);
+  /* The page's line height. */
+  --leading-page: var(--leading-page);
+
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-2xl);
+  --radius-3xl: var(--radius-3xl);
+
+  --ease-standard: var(--ease-standard);
+
+  --color-pane: var(--color-pane);
+  --color-raised: var(--color-raised);
+  --color-field: var(--color-field);
+  --color-muted: var(--color-muted);
+  --color-hover: var(--color-hover);
+  --color-accent: var(--color-accent);
+  --color-accent-pressed: var(--color-accent-pressed);
+  --color-selected: var(--color-selected);
+  --color-track: var(--color-track);
+  --color-thumb: var(--color-thumb);
+  --color-trough: var(--color-trough);
+  --color-hairline: var(--color-hairline);
+  --color-hairline-strong: var(--color-hairline-strong);
+  --color-ink-soft: var(--color-ink-soft);
+  --color-excite: var(--color-excite);
+  --color-chart-4: var(--color-chart-4);
+  --color-scrim: var(--color-scrim);
+  --color-focus: var(--color-focus);
+  --color-selection: var(--color-selection);
+
+  --z-index-popup: var(--z-index-popup);
+}
+
+@layer theme {
+  :root[data-style='cromma'] {
+    /*
+     * CrommaCode's faces: Google Sans Flex, whose letters its own Cell Sans is, and Google Sans
+     * Code for code; Chinese falls to the system's own.
+     */
+    --font-sans:
+      'Google Sans Flex Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC',
+      'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: 'Google Sans Code Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /*
+     * The type scale, under the contract's names. CrommaCode sets its interface on 17px and
+     * every step is a part of that, drawn at the whole pixel it comes to. micro: a figure's unit,
+     * a line under a name (0.7). caption: a label, a line of explanation, a row of a menu or of the
+     * sidebar (0.75). body: running text, a setting's name, a button's words (0.875). heading: a
+     * section's, a card's and a panel's title, told apart by where it stands and not by its size
+     * (0.875). title: a page's (1). headline: the title of a dialog (0.875). figure: the numbers a
+     * reader comes for (1.375). hero: the one line a page leads with (1.5). What is read stands on
+     * lines of the golden ratio.
+     */
+    --text-micro: 0.75rem;
+    --text-micro--line-height: 1.4;
+    --text-caption: 0.8125rem;
+    --text-caption--line-height: 1.618;
+    --text-body: 0.9375rem;
+    --text-body--line-height: 1.618;
+    --text-heading: 0.9375rem;
+    --text-heading--line-height: 1.4;
+    --text-headline: 0.9375rem;
+    --text-headline--line-height: 1.4;
+    --text-title: 1.0625rem;
+    --text-title--line-height: 1.4;
+    --text-figure: 1.46875rem;
+    --text-figure--line-height: 1.25;
+    --text-hero: 1.625rem;
+    --text-hero--line-height: 1.3;
+    /* The page's line height, the body's. */
+    --leading-page: 1.618;
+    /*
+     * Rank is told by one step of weight, CrommaCode's medium, half of the usual one: what names a
+     * thing, what is pressed, what is chosen and a figure are in it, and what is read is regular.
+     * It has nothing between that and bold, so an app's `font-semibold` is that step too.
+     */
+    --font-weight-medium: 450;
+    --font-weight-semibold: 450;
+
+    /*
+     * Radii, each named by the round corner it stands for. CrommaCode draws every corner as a
+     * squircle, whose radius is its round corner's over 0.565, the two cutting off the same
+     * area; where the browser draws none (base.css), the corner is the round one. The contract's
+     * four: a tag's and a key cap's (4px); a segment's, a tooltip's and a small box's (6px); a
+     * track's and a tile's (8px); a button's (10px). cromma's own: xl, a table's box
+     * and a figure's (12px); 2xl, a menu's and a framed card's (16px); 3xl, a pane's and a dialog's
+     * (24px). Fully round is `rounded-full`.
+     */
+    --cromma-corner-k: calc(1 / 0.565);
+
+    @supports not (corner-shape: squircle) {
+      --cromma-corner-k: 1;
+    }
+
+    --radius-xs: calc(4px * var(--cromma-corner-k));
+    --radius-sm: calc(6px * var(--cromma-corner-k));
+    --radius-md: calc(8px * var(--cromma-corner-k));
+    --radius-lg: calc(10px * var(--cromma-corner-k));
+    --radius-xl: calc(12px * var(--cromma-corner-k));
+    --radius-2xl: calc(16px * var(--cromma-corner-k));
+    --radius-3xl: calc(24px * var(--cromma-corner-k));
+
+    /*
+     * The corner of a key and of a groove, 28px high and 24px: CrommaCode's 10px squircle runs past
+     * the middle of a box this short, which a browser holds to half the box, squarer than the app
+     * draws it. This is the curve nearest to what shows of it, and the round corner where the
+     * browser draws no such curve.
+     */
+    --cromma-key-corner: 13.25px;
+    --cromma-key-shape: superellipse(1.6);
+    --cromma-small-key-corner: 12px;
+    --cromma-small-key-shape: superellipse(1.35);
+
+    @supports not (corner-shape: squircle) {
+      --cromma-key-corner: 10px;
+      --cromma-small-key-corner: 10px;
+    }
+
+    /* A box where it stands (docs/contract.md, Frames): on open ground, a tile's corner. */
+    --box-radius: var(--radius-md);
+
+    /*
+     * Motion: CrommaCode's one curve and its one step, 140ms, which everything that changes
+     * under the hand takes (`fast`). What travels further has longer: a thumb, a panel folding
+     * (`base`, 200ms), a bar's fill and what a Section holds fading while it is read again
+     * (`slow`, 300ms). Plain variables, as Tailwind has no duration namespace.
+     */
+    --ease-standard: cubic-bezier(0.38, 0.7, 0.125, 1);
+    --duration-fast: 140ms;
+    --duration-base: 200ms;
+    --duration-slow: 300ms;
+
+    /*
+     * Surfaces, all of them neutral. canvas: the window everything stands on (window). pane: a
+     * panel beside the page, the sidebar's (pane). page: what content is laid on (panel, card).
+     * raised: what floats, a menu's ground (popover). field: what is typed in (field). muted: the
+     * quiet fill of a tag and of a key that is off, the ink laid thin, so it shows on a trough as
+     * on the page (muted). hover: a row's under the pointer (hover). accent: a row's while it is
+     * the one highlighted (accent), then pressed (accent-pressed). selected: the current place in
+     * a list (sidebar-selected). track and thumb: a segmented control's groove and what slides in
+     * it (tab-track, tab-thumb). trough: a box let into the page, a table's and a tile's (trough).
+     */
+    --color-canvas: light-dark(#e1e1e1, #141414);
+    --color-pane: light-dark(#f2f2f2, #1b1b1b);
+    --color-page: light-dark(#fafafa, #222222);
+    --color-raised: light-dark(#fafafa, #262626);
+    --color-field: light-dark(#fafafa, #2b2b2b);
+    --color-muted: light-dark(
+      color-mix(in srgb, var(--color-ink) 4.9%, transparent),
+      color-mix(in srgb, var(--color-ink) 4%, transparent)
+    );
+    --color-hover: light-dark(#ebebeb, #323232);
+    --color-accent: light-dark(#dedede, #3e3e3e);
+    --color-accent-pressed: light-dark(#d0d0d0, #4a4a4a);
+    --color-selected: light-dark(#d6d6d6, #3b3b3b);
+    --color-track: light-dark(#e4e4e4, #171717);
+    --color-thumb: light-dark(#ffffff, #363636);
+    --color-trough: light-dark(#f2f2f2, #1b1b1b);
+    /*
+     * Edges, the ink laid thin over any ground: a card's, a menu's and the rule between rows
+     * (hairline), a control's (hairline-strong). An app's own lines are the same two.
+     */
+    --color-hairline: light-dark(
+      color-mix(in srgb, var(--color-ink) 7.84%, transparent),
+      color-mix(in srgb, var(--color-ink) 7.06%, transparent)
+    );
+    --color-hairline-strong: light-dark(
+      color-mix(in srgb, var(--color-ink) 14.12%, transparent),
+      color-mix(in srgb, var(--color-ink) 12.16%, transparent)
+    );
+    --color-line: var(--color-hairline-strong);
+    --color-line-soft: var(--color-hairline);
+    /*
+     * Text, by emphasis. ink: what is read (foreground). ink-soft: a step under it, a choice not
+     * taken, a label over a figure (muted-foreground). ink-2: everything secondary, a line of
+     * explanation, and a glyph at rest (faint-foreground, glyph). ink-3: what carries nothing
+     * that must be read, a placeholder, a glyph that is off (whisper-foreground).
+     */
+    --color-ink: light-dark(#1a1a1a, #ececec);
+    --color-ink-soft: light-dark(#424242, #c4c4c4);
+    --color-ink-2: light-dark(#5c5c5c, #919191);
+    --color-ink-3: light-dark(#8a8a8a, #707070);
+    /* The one action to take, in the ink itself, and what is written on it (primary). */
+    --color-brand: light-dark(#1a1a1a, #ececec);
+    --color-brand-ink: light-dark(#fafafa, #141414);
+    /* The pink CrommaCode keeps for what is live: the caret, work under way (excite). */
+    --color-excite: light-dark(#cc215c, #ff3782);
+    /* The four hues kept for how something stands (info, success, warning, destructive). */
+    --color-info: light-dark(#0c67c5, #5aa3ff);
+    --color-success: light-dark(#007d37, #47b968);
+    --color-warning: light-dark(#9a6700, #db9a0d);
+    --color-danger: light-dark(#d0121c, #fd5a51);
+    --color-ink-danger: var(--color-danger);
+    /* A chart's series, in order, as the usage page draws its models. */
+    --color-chart-1: light-dark(#3a75bf, #75aef5);
+    --color-chart-2: light-dark(#399d57, #6ccd83);
+    --color-chart-3: light-dark(#ad51a7, #dc89d5);
+    --color-chart-4: light-dark(#c48225, #f6b15b);
+    /* What a dialog dims the page with (scrim). */
+    --color-scrim: light-dark(#1a1a1a47, #0e0e0e8c);
+    /* The keyboard's focus (ring). */
+    --color-focus: light-dark(#737373, #787878);
+    /* And the even shade of it round a field typed in and a menu's row. */
+    --cromma-focus-shade: 0 0 18px color-mix(in srgb, var(--color-focus) 11%, transparent);
+    /* Selected text (selection). */
+    --color-selection: light-dark(#ffcbd7, #5e303b);
+
+    /*
+     * The step popups are stacked at. They are portalled to the end of <body> in the order they
+     * open, so one step serves them all: a later one covers an earlier one by coming after it.
+     */
+    --z-index-popup: 50;
+
+    /*
+     * The keys, CrommaCode's one material: a face lit from above, sunk the other way up while it
+     * is pressed, in an edge, over a short drop, drawn in closer under the pointer and closer
+     * still under a press. The plain key's, then the brand's, which is mixed from the brand so
+     * that a skin's own is lit as the ink is. A face is laid over the whole box, under its edge
+     * (`background-origin: border-box`).
+     */
+    --cromma-key-face: linear-gradient(light-dark(#fafafa, #393939), light-dark(#f2f2f2, #2b2b2b));
+    --cromma-key-face-hover: linear-gradient(light-dark(#f7f7f7, #4b4b4b), light-dark(#e7e7e7, #393939));
+    --cromma-key-face-pressed: linear-gradient(light-dark(#cbcbcb, #3d3d3d), light-dark(#d7d7d7, #4a4a4a));
+    --cromma-key-edge: var(--color-hairline-strong);
+    --cromma-key-shadow: 0 1px 4px light-dark(#1a1a1a0c, #00000052);
+    --cromma-key-shadow-hover: 0 1px 2px light-dark(#1a1a1a10, #0000005c);
+    --cromma-key-shadow-pressed: 0 1px 1px light-dark(#1a1a1a10, #00000052);
+    /* A bare key while it is pressed: a line of light under it, or on a dark page a shade in it. */
+    --cromma-pressed-rim: 0 1px light-dark(#ffffffd9, transparent), inset 0 1px 2px light-dark(transparent, #00000066);
+    --cromma-brand-key-face: linear-gradient(
+      light-dark(
+        color-mix(in oklab, var(--color-brand), white 17%),
+        color-mix(in oklab, var(--color-brand), white 42%)
+      ),
+      light-dark(var(--color-brand), color-mix(in oklab, var(--color-brand), black 4%))
+    );
+    --cromma-brand-key-face-hover: linear-gradient(
+      light-dark(
+        color-mix(in oklab, var(--color-brand), white 33%),
+        color-mix(in oklab, var(--color-brand), white 48%)
+      ),
+      light-dark(color-mix(in oklab, var(--color-brand), white 9%), color-mix(in oklab, var(--color-brand), black 5%))
+    );
+    --cromma-brand-key-face-pressed: linear-gradient(
+      light-dark(
+        color-mix(in oklab, var(--color-brand), white 11%),
+        color-mix(in oklab, var(--color-brand), black 14%)
+      ),
+      light-dark(color-mix(in oklab, var(--color-brand), white 16%), color-mix(in oklab, var(--color-brand), black 8%))
+    );
+    --cromma-brand-key-shadow: 0 1px 4px light-dark(#1a1a1a2e, #00000052);
+    --cromma-brand-key-shadow-hover: 0 1px 2px light-dark(#1a1a1a33, #0000005c);
+    --cromma-brand-key-shadow-pressed: 0 1px 1px light-dark(#1a1a1a33, #00000052);
+
+    /* What floats over the page, a menu and all that opens as one does: a faint, close shadow. */
+    --cromma-popup-shadow: 0 1px 8px light-dark(#1a1a1a0d, #00000061);
+  }
+}

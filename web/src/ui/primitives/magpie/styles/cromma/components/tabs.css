@@ -1,0 +1,32 @@
+/*
+ * Tabs (ui/cromma/tabs.tsx), drawn on the track whose row scrolls (parts/track.css): the list is
+ * the row, Base UI's indicator its thumb and the tabs its items. This sheet holds only what is
+ * its own: the column the list and the panel stand in, the indicator placed by the
+ * `--active-tab-*` variables Base UI writes on it, and the panel.
+ */
+
+.cromma-tabs {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.cromma-tabs-indicator {
+  --cromma-track-thumb-left: var(--active-tab-left);
+  --cromma-track-thumb-top: var(--active-tab-top);
+  --cromma-track-thumb-width: var(--active-tab-width);
+  --cromma-track-thumb-height: var(--active-tab-height);
+}
+
+/*
+ * A panel stands 12px under the tabs. It takes focus as the next stop after them, so it shows
+ * the ring, 2px out from it, as it has no edge of its own to darken.
+ */
+.cromma-tabs-panel {
+  --focus-ring-offset: 2px;
+
+  margin-block-start: 12px;
+  outline: none;
+
+  @apply cromma-focus-ring;
+}

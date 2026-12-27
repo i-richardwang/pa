@@ -1,0 +1,41 @@
+/*
+ * Checkbox (ui/cromma/checkbox.tsx), placed as every choice's control is (choice.css): a small
+ * square key, plain while it is unticked and the brand's once it is ticked, or mixed, when it
+ * holds a dash in place of the tick. Found wrong, it is edged in danger.
+ */
+
+.cromma-checkbox {
+  --cromma-choice-size: 16px;
+
+  border: 1px solid var(--cromma-key-edge);
+  border-radius: var(--radius-xs);
+  color: var(--color-brand-ink);
+  background: var(--cromma-key-face);
+  background-origin: border-box;
+
+  &:is([data-checked], [data-indeterminate]) {
+    border-color: var(--color-brand);
+    background-image: var(--cromma-brand-key-face);
+    box-shadow: var(--cromma-brand-key-shadow);
+  }
+
+  &[data-invalid] {
+    border-color: var(--color-danger);
+  }
+
+  &[data-disabled] {
+    border-color: var(--color-hairline);
+    color: var(--color-ink-3);
+    background: var(--color-muted);
+    box-shadow: none;
+  }
+}
+
+.cromma-checkbox-indicator {
+  display: flex;
+
+  > svg {
+    width: 14px;
+    height: 14px;
+  }
+}

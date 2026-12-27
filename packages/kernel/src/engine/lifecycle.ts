@@ -1,5 +1,6 @@
 import type { ClockBinding, ClockSpec } from "../protocol/clock.ts";
 import { diagnostic, KernelError, type KernelDiagnostic } from "../protocol/types.ts";
+import { isReservedMetricId } from "../protocol/view_spec.ts";
 import type { Publication } from "./catalog.ts";
 import { parseUnit, type AnalysisUnit, type GraphNode, type UnitResolver } from "./ir.ts";
 import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
@@ -26,22 +27,25 @@ export function compareUnitVersions(a: AnalysisUnit, b: AnalysisUnit): number {
 /** Versioned unit store. Certified discovery never surfaces personal units. */
 export class UnitRegistry implements UnitResolver {
   private readonly units = new Map<string, AnalysisUnit[]>();
-  private unlisted?: AnalysisUnit;
+  private readonly locals = new Map<string, AnalysisUnit>();
 
   clone(): UnitRegistry {
     const registry = new UnitRegistry();
     for (const [id, versions] of this.units) registry.units.set(id, versions);
-    registry.unlisted = this.unlisted;
+    for (const [id, unit] of this.locals) registry.locals.set(id, unit);
     return registry;
   }
-  /** A copy that also resolves `unit`, which stays unregistered: discovery never lists it. */
-  overlay(unit: AnalysisUnit): UnitRegistry {
+  /** A copy that also resolves run-local `units`, which stay unregistered: discovery never lists them. */
+  overlay(units: AnalysisUnit | readonly AnalysisUnit[]): UnitRegistry {
     const registry = this.clone();
-    registry.unlisted = unit;
+    const list: readonly AnalysisUnit[] = Array.isArray(units) ? units : [units as AnalysisUnit];
+    for (const unit of list) registry.locals.set(unit.id, unit);
     return registry;
   }
   register(input: AnalysisUnit): AnalysisUnit {
     const unit = parseUnit(input);
+    if (isReservedMetricId(unit.id))
+      throw lifecycleError(`单元 ID「${unit.id}」为系统保留标识`, "请使用业务指标标识");
     if ((unit.status === "certified") !== (unit.space === "certified"))
       throw lifecycleError(
         `单元「${unit.title}」的状态「${unit.status}」与空间「${unit.space}」不匹配`,
@@ -70,7 +74,9 @@ export class UnitRegistry implements UnitResolver {
   }
 
   resolve(unitId: string, version?: string): AnalysisUnit | undefined {
-    const versions = this.unlisted?.id === unitId ? [this.unlisted] : this.units.get(unitId);
+    const local = this.locals.get(unitId);
+    if (local) return !version || local.version === version ? local : undefined;
+    const versions = this.units.get(unitId);
     if (!versions) return undefined;
     return version ? versions.find((v) => v.version === version) : versions.at(-1);
   }
@@ -181,6 +187,19 @@ export function certify(draft: AnalysisUnit, options: CertifyOptions): Lifecycle
       ],
     };
   const { validation, version, id, title, domain } = options;
+  const targetId = id ?? draft.id;
+  if (isReservedMetricId(targetId))
+    return {
+      ok: false,
+      diagnostics: [
+        diagnostic(
+          "LIFECYCLE_INVALID",
+          "",
+          `正式指标 ID「${targetId}」为系统保留标识`,
+          "请使用业务指标标识",
+        ),
+      ],
+    };
   const diagnostics: KernelDiagnostic[] = [];
   const nodes = pinCalls(draft.nodes, validation.registry, diagnostics);
   if (diagnostics.length) return { ok: false, diagnostics };

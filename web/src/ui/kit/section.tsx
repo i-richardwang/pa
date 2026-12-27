@@ -1,52 +1,20 @@
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 
-/** A titled part of a page. Whitespace separates sections; a box is reserved for objects. */
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 export function Section({
   title,
   action,
   children,
-  className,
 }: {
   title: string;
   action?: React.ReactNode;
   children: React.ReactNode;
-  className?: string;
-}): React.ReactElement {
+}) {
   return (
-    <section aria-label={title} className={cn("flex min-w-0 flex-col gap-2", className)}>
-      <div className="flex min-h-8 items-center justify-between gap-3 px-2">
-        <h2 className="min-w-0 truncate font-medium text-base text-primary">{title}</h2>
-        {action}
-      </div>
+    <Magpie.Section title={title} actions={action}>
       {children}
-    </section>
-  );
-}
-
-/** Headline figures of a page on one line, divided by hairlines; two columns on a narrow screen. */
-export function StatLine({
-  items,
-  className,
-}: {
-  items: readonly { label: string; value: React.ReactNode }[];
-  className?: string;
-}): React.ReactElement {
-  return (
-    <dl
-      className={cn("flex gap-y-4 px-2 max-md:grid max-md:grid-cols-2", className)}
-      data-slot="stat-line"
-    >
-      {items.map(({ label, value }) => (
-        <div
-          className="flex min-w-fit flex-col gap-1 whitespace-nowrap border-trans-10 md:pr-6 md:not-first:border-l-0.5 md:not-first:pl-6 lg:min-w-28 lg:pr-8 lg:not-first:pl-8"
-          key={label}
-        >
-          <dt className="text-secondary text-xs">{label}</dt>
-          <dd className="font-book text-2xl text-primary tabular-nums">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    </Magpie.Section>
   );
 }
 

@@ -14,10 +14,6 @@ function okCard(result: CardResult) {
 }
 
 const staffScan = { id: "raw", op: "scan", source: "staff", time: "at(clock)" };
-const dimsParam = (fallback: string[]) => [
-  { name: "dims", type: "dimensions", title: "分组", default: fallback },
-];
-
 async function groupingMetrics(service: KernelService) {
   const define = async (input: unknown) => {
     const res = await service.metrics.defineMetric(admin, input);
@@ -27,24 +23,23 @@ async function groupingMetrics(service: KernelService) {
   const levelShare = await define({
     title: "职级人数占比",
     primary_measure: "level_share",
-    params: dimsParam(["org_name"]),
     steps: [
       staffScan,
       {
         id: "num",
         op: "aggregate",
         from: "raw",
-        by: ["param(dims)", "job_level"],
+        by: ["group_by", "job_level"],
         measures: { members: { op: "count_distinct", column: "employee_id", title: "职级人数" } },
       },
       {
         id: "den",
         op: "aggregate",
         from: "raw",
-        by: ["param(dims)"],
+        by: ["group_by"],
         measures: { total: { op: "count_distinct", column: "employee_id", title: "总人数" } },
       },
-      { id: "joined", op: "left_join", left: "num", right: "den", on: ["param(dims)"] },
+      { id: "joined", op: "left_join", left: "num", right: "den", on: ["group_by"] },
       {
         id: "calc",
         op: "derive",
@@ -57,20 +52,19 @@ async function groupingMetrics(service: KernelService) {
           },
         },
       },
-      { id: "out", op: "select", from: "calc", cols: ["param(dims)", "job_level", "level_share"] },
+      { id: "out", op: "select", from: "calc", cols: ["group_by", "job_level", "level_share"] },
     ],
   });
   const count = (key: string, title: string, fixed?: string) =>
     define({
       title,
-      params: dimsParam([fixed ? "org_name" : "department_id"]),
       steps: [
         staffScan,
         {
           id: "agg",
           op: "aggregate",
           from: "raw",
-          by: fixed ? ["param(dims)", fixed] : ["param(dims)"],
+          by: fixed ? ["group_by", fixed] : ["group_by"],
           measures: { [key]: { op: "count_distinct", column: "employee_id", title } },
         },
       ],
@@ -82,14 +76,13 @@ async function groupingMetrics(service: KernelService) {
   const planTotal = await define({
     title: "计划编制",
     primary_measure: "planned",
-    params: dimsParam(["org_name"]),
     steps: [
       { id: "raw", op: "scan", source: "hc_plan", time: "at(clock)" },
       {
         id: "agg",
         op: "aggregate",
         from: "raw",
-        by: ["param(dims)"],
+        by: ["group_by"],
         measures: { planned: { op: "sum", column: "planned_headcount", title: "计划编制" } },
       },
     ],
@@ -103,6 +96,7 @@ test("adding an ordinary metric inherits the table grain across Web and query ed
     const base = okCard(
       await service.queries.runAlgebraicQuery(admin, {
         metrics: [m.levelShare],
+        group_by: ["org_name"],
         clock,
         sort: "-level_share",
         limit: 2,
@@ -132,10 +126,8 @@ test("adding an ordinary metric inherits the table grain across Web and query ed
           extra: ["org_name"],
           axes: ["job_level", "org_name"],
         });
-        assert.deepEqual(columnDefinition(card, "level_share")?.bound_args.dims?.value, [
-          "org_name",
-        ]);
-        assert.deepEqual(columnDefinition(card, "people")?.bound_args.dims?.value, [
+        assert.deepEqual(columnDefinition(card, "level_share")?.grouping?.value, ["org_name"]);
+        assert.deepEqual(columnDefinition(card, "people")?.grouping?.value, [
           "org_name",
           "job_level",
         ]);
@@ -155,8 +147,8 @@ test("adding an ordinary metric inherits the table grain across Web and query ed
       await service.queries.runAlgebraicQuery(admin, {
         from: base.run_id,
         metrics: [
-          { id: m.levelShare, as: "s" },
-          { id: m.ordinaryCount, as: "n" },
+          { unit_id: m.levelShare, as: "s" },
+          { unit_id: m.ordinaryCount, as: "n" },
         ],
         sort: "-s",
       }),
@@ -184,8 +176,8 @@ test("adding an ordinary metric inherits the table grain across Web and query ed
         await service.queries.rerunCard(admin, { run_id: flat.run_id, metrics }),
       );
       assert.deepEqual(aligned.view_spec.group_by, ["job_level"]);
-      assert.deepEqual(columnDefinition(aligned, "level_share")?.bound_args.dims?.value, []);
-      assert.deepEqual(columnDefinition(aligned, "people")?.bound_args.dims?.value, ["job_level"]);
+      assert.deepEqual(columnDefinition(aligned, "level_share")?.grouping?.value, []);
+      assert.deepEqual(columnDefinition(aligned, "people")?.grouping?.value, ["job_level"]);
       const p5 = aligned.rows.find((r) => r.job_level?.value === "P5");
       const p6 = aligned.rows.find((r) => r.job_level?.value === "P6");
       assert.deepEqual(
@@ -216,6 +208,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
     const single = okCard(
       await service.queries.runAlgebraicQuery(admin, {
         metrics: [m.levelShare],
+        group_by: ["org_name"],
         clock,
         sort: "+job_level",
         limit: 1,
@@ -266,7 +259,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
         metrics: [m.ordinaryCount],
       }),
     );
-    assert.deepEqual(swapped.view_spec.group_by, ["department_id"]);
+    assert.deepEqual(swapped.view_spec.group_by, []);
 
     const pair = okCard(
       await service.queries.runAlgebraicQuery(admin, {
@@ -274,7 +267,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
         clock,
       }),
     );
-    assert.deepEqual(pair.view_spec.group_by, ["org_name"]);
+    assert.deepEqual(pair.view_spec.group_by, []);
     for (const edit of [
       { metrics: [m.levelShare] },
       { metrics: [m.levelCount, m.levelShare] },
@@ -284,7 +277,7 @@ test("explicit group_by, fresh queries, and remove/replace/reorder/sort edits ke
       const edited = okCard(
         await service.queries.rerunCard(admin, { run_id: pair.run_id, ...edit }),
       );
-      assert.deepEqual(edited.view_spec.group_by, ["org_name"]);
+      assert.deepEqual(edited.view_spec.group_by, []);
     }
 
     const combined = okCard(

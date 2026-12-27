@@ -1,0 +1,141 @@
+/*
+ * ToggleGroup (ui/cromma/toggle-group.tsx): the row the toggles stand in, a toggle, how each of
+ * the two looks draws it, and what it holds.
+ */
+
+/*
+ * The row, as wide as its toggles, 4px apart, and never wider than what holds it. Where they
+ * outgrow it, it scrolls sideways with its scrollbar hidden and fades at an end with more past
+ * it, over twice the blank between two toggles' words.
+ */
+.cromma-toggle-group {
+  --cromma-fade-blank: 22px;
+
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: auto hidden;
+  scrollbar-width: none;
+
+  @apply cromma-fade-inline;
+}
+
+/*
+ * Not stretched in a column or a grid, unless what holds it places it otherwise: this weighs
+ * nothing.
+ */
+:where(.cromma-toggle-group) {
+  align-self: flex-start;
+  justify-self: start;
+}
+
+/* A toggle. Its ring is drawn inside it, where the row, which scrolls, cannot cut it off. */
+.cromma-toggle {
+  --focus-ring-offset: calc(-1 * var(--focus-ring-width));
+
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 24px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  font: inherit;
+  font-size: var(--text-caption);
+  color: var(--color-ink-soft);
+  background: var(--color-trough);
+  outline: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+
+  @apply cromma-focus-ring;
+
+  &[data-pressed] {
+    color: var(--color-ink);
+
+    @apply cromma-chosen-words;
+  }
+
+  &[data-disabled] {
+    cursor: not-allowed;
+    color: var(--color-ink-3);
+  }
+
+  /*
+   * Flat and fully round, a step greyer under the pointer and another where it is on; on a dark
+   * page the first is the shorter, so what is pointed at is not taken for what is on. One that is on
+   * stays as it is under the pointer.
+   */
+  .cromma-toggle-group-pills > & {
+    border-radius: 9999px;
+    corner-shape: round;
+
+    &:hover:not([data-pressed], [data-disabled]) {
+      background: light-dark(var(--color-accent), var(--color-hover));
+    }
+
+    &[data-pressed] {
+      background: var(--color-accent-pressed);
+    }
+
+    /* Off for good, its fill a step paler, on which its words can still be read. */
+    &[data-pressed][data-disabled] {
+      color: var(--color-ink-2);
+      background: var(--color-accent);
+    }
+  }
+
+  /*
+   * Edged, sunk in the page; its edge a step stronger under the pointer, and where it is on, level
+   * with the page in a stronger one.
+   */
+  .cromma-toggle-group-chips > & {
+    padding-inline: 9px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-sm);
+
+    &:hover:not([data-pressed], [data-disabled]) {
+      border-color: var(--color-hairline-strong);
+      color: var(--color-ink);
+    }
+
+    &[data-pressed] {
+      border-color: light-dark(
+        color-mix(in srgb, var(--color-ink) 34%, transparent),
+        color-mix(in srgb, var(--color-ink) 21%, transparent)
+      );
+      background: var(--color-page);
+    }
+  }
+}
+
+.cromma-toggle-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-ink-2);
+
+  .cromma-toggle[data-disabled] > & {
+    color: inherit;
+  }
+
+  > svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+/* Its words, cut by the Truncate in them where the toggle is narrower than they are. */
+.cromma-toggle-words {
+  min-width: 0;
+  white-space: nowrap;
+}

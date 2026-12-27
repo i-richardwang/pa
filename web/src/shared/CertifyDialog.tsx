@@ -20,7 +20,6 @@ import {
   certifiedUnitsQueryOptions,
   inspectMetricQueryOptions,
   useCertifyMetricMutation,
-  workspaceQueryOptions,
 } from "#/queries";
 import {
   Alert,
@@ -145,12 +144,11 @@ function CertifyForm({
   const fieldId = useId();
   const publish = useCertifyMetricMutation();
   const units = useQuery(certifiedUnitsQueryOptions);
-  const sources = useQuery(workspaceQueryOptions).data?.sources ?? NO_SOURCES;
   const domains = useMemo(
     () => [...new Set((units.data ?? []).flatMap((unit) => unit.domain?.trim() || []))],
     [units.data],
   );
-  const { params } = metric;
+  const { params, supports_group_by: grouping } = metric;
   const bound = card && cardCalls(card)[0]?.bound_args;
   const diff = told(parentDiff);
 
@@ -179,7 +177,6 @@ function CertifyForm({
   const observed = previewed?.find(({ basis }) => basis === "snapshot")?.figure;
 
   const frame = useMemo(() => {
-    const grouping = params.find(({ type }) => type === "dimensions");
     const fixed = fixed_dimensions?.length
       ? fixed_dimensions
       : !grouping && observed?.row_where
@@ -205,11 +202,6 @@ function CertifyForm({
             fixed.every(({ key }) => row.some(({ column }) => column === key)),
         )
       : [];
-    const defaultGrouping = Array.isArray(grouping?.default)
-      ? grouping.default
-          .map(String)
-          .filter((key) => !fixedKeys.has(key) && selectable.some((d) => d.key === key))
-      : [];
     return {
       params,
       measures: reading.measures,
@@ -217,9 +209,9 @@ function CertifyForm({
       selectable,
       fixed: fixed.map(({ key }) => key),
       groups,
-      grouping: defaultGrouping,
+      supports_group_by: grouping,
     };
-  }, [card, params, reading, dimensions, fixed_dimensions, observed]);
+  }, [card, params, grouping, reading, dimensions, fixed_dimensions, observed]);
   const checks = drafts.map((draft) => readCheck(draft, frame));
   const first = checks[0]?.ok ? checks[0].check : undefined;
   const leaning = lead.length > 0 || preview.data?.ok === false;
@@ -325,7 +317,7 @@ function CertifyForm({
             <MetaList
               items={params.map((param) => ({
                 label: param.title,
-                value: formatParamDefault(param, sources),
+                value: formatParamDefault(param),
               }))}
             />
           ) : null}
@@ -448,7 +440,7 @@ function CertifyForm({
           {plan.error && !taken && !planning ? (
             <LoadFailure error={plan.error} retry={() => void plan.refetch()} />
           ) : snapshots.length > 0 ? (
-            <CheckList evidence={snapshots} params={params} reading={reading} />
+            <CheckList evidence={snapshots} params={metric.params} reading={reading} />
           ) : evidence ? (
             <Hint>最新结果为空或受最小样本量保护，这次只以外部核对为准。</Hint>
           ) : preview.isFetching ? (
@@ -524,5 +516,3 @@ function CertifyForm({
     </Form>
   );
 }
-
-const NO_SOURCES: never[] = [];

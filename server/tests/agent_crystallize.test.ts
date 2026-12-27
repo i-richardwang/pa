@@ -25,10 +25,10 @@ const RECIPE = {
   title: "在职人数（临时）",
   steps: [HEADCOUNT_UNIT.steps[0], HEADCOUNT_UNIT.steps[1]],
 };
-/** One answer: a certified card, an unnamed recipe and a comparison, beside one card only checked. */
+/** One answer: a certified card, an inline metric and a comparison, beside one card only checked. */
 const ANSWER: Step[] = [
   () => [query()],
-  () => [call("query", { recipe: RECIPE, clock: "2026-10" })],
+  () => [call("query", { metrics: [{ inline: RECIPE }], clock: "2026-10" })],
   () => [
     query({ clock: "2026-11", compare_to: "mom" }),
     query({ clock: "2026-09", present: false }),
@@ -100,6 +100,12 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
       ],
       "a view follows the board's preset unless the request says otherwise",
     );
+    assert.equal(
+      views[1]!.logic_pin.metrics[0]!.status,
+      "draft",
+      "the inline metric stays a draft local metric on the saved view",
+    );
+    assert.equal(count(db, "kernel_unit"), 0, "saving an inline view registers no personal metric");
     assert.equal(views[2]!.view_spec.compare_to, "mom");
     assert.equal(views[2]!.clock_pin.mode, "relative");
     const replay = await service.queries.runArtifactCard(
@@ -108,7 +114,6 @@ test("an answer becomes a board in one request: text dated by its cards, cards a
       { compare_to: "yoy" },
     );
     assert.ok(replay.ok && replay.payload.comparison?.kind === "mom");
-    assert.equal(views[1]!.logic_pin.metrics[0]!.status, "draft", "the recipe became a metric");
     const cells = board.tiles.flatMap(({ layout: { x, y, w, h } }) =>
       Array.from({ length: w * h }, (_, i) => `${x + (i % w)},${y + Math.floor(i / w)}`),
     );

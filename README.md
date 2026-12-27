@@ -7,6 +7,8 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 - 在 `/units` 查看指标口径、配方、从数据源到看板的血缘、已存视图、业务术语和数据源。
 - 管理员在 `/admin` 管理成员与权限、数据权限包、数据与发布、业务术语，并查阅使用记录。
 
+查询用 `clock` 和 `group_by` 指定观察时点与分组，指标的 `params` 只传入业务参数。分组转发和固有粒度见[指标架构](docs/metric_architecture.md)。
+
 ## 本地启动
 
 需要 Bun 1.4.4、Node 24、uv。在仓库根目录运行以下命令。示例为首次部署创建管理员，密码由当前终端输入。
@@ -86,7 +88,9 @@ docker compose ps
 
 在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
 
-模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，也可用 `recipe` 直接计算未登记的配方，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 创建个人指标，`save_view` 保存或归档视图，并把其中未登记的配方登记为个人指标，`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`metric_recipe`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
+模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，通过统一的 `metrics[]` 数组支持已登记指标、`inline` 完整 DAG 与 `aggregate` 单源简写并排混查，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 登记或修订个人指标（支持 `steps`、`aggregate` 及通过 `from_run` / `from_view` 从已有卡片或视图显式提取局部指标），`save_view` 独立保存或归档视图（随视图保留局部指标，不自动登记个人指标），`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`metric_recipe`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
+
+只读重开 `query({ from: run_id })` 或仅换图时，保留原结果和对照。保存视图或加入看板时，局部指标与业务对照（同比、环比、时间平移、固定时点、筛选或组织切片）一起保存。指定独立 `metrics` 的对照切片、`baseline`、`latest` 和另一张卡片的 `run_id` 属于诊断对比，不写入视图。编辑运行或调用 `rerun_card` 时，省略 `compare_to` 会继承业务对照、适用的 `baseline` 或指标切片，传 `null` 则清除对照。
 
 ## 语义包
 

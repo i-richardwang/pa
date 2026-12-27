@@ -57,7 +57,7 @@ export function PersonalTab({
       <ListTab
         empty={{
           text: "还没有自己的指标",
-          description: "在探索中调整官方指标的口径后，会保存在这里。",
+          description: "在探索中派生或新建指标，保存后可在这里查看。",
           action: (
             <Button onClick={navigation.openStudio} variant="secondary">
               打开探索
@@ -72,7 +72,7 @@ export function PersonalTab({
         unit="项指标"
       >
         <Table>
-          <TableHeader className="max-lg:hidden">
+          <TableHeader className="@max-lg/catalog:hidden">
             <TableRow>
               <NameHead>指标</NameHead>
               <TableHead className="p-0" />

@@ -192,6 +192,47 @@ export function effectiveGrant(
     packIds: [...new Set(packIds)].sort(),
   });
 }
+function isBanned(banned: boolean, expires: Date | null | undefined): boolean {
+  return banned && (!expires || expires.getTime() >= Date.now());
+}
+
+/** Read under the application's write lock. Account bans live in Better Auth, grants in the app. */
+export function currentAuthorization(
+  db: SqliteDatabase,
+  authDb: SqliteDatabase | undefined,
+  principal: Principal,
+) {
+  if (principal.openMode) return { principal, source: null };
+  const id = principal.userId;
+  const account = authDb
+    ?.prepare('SELECT role, banned, banExpires FROM "user" WHERE id = ?')
+    .get(id) as
+    | { role: string | null; banned: number | null; banExpires: string | number | null }
+    | undefined
+    | null;
+  if (
+    account &&
+    isBanned(
+      Boolean(account.banned),
+      account.banExpires == null ? null : new Date(account.banExpires),
+    )
+  )
+    return null;
+  const row = grantsFor(db, [id]).get(id);
+  const packIds = (packsForUsers(db, [id]).get(id) ?? []).map((p) => p.id).sort();
+  // A caller injected without persisted grants must stay distinct from a deleted binding.
+  const source = {
+    account: account ? { role: account.role } : null,
+    revision: row?.revision ?? null,
+    packIds,
+  };
+  const grant =
+    row || account
+      ? effectiveGrant({ id, role: account?.role }, row, packIds)
+      : { packIds: packIds.length ? packIds : principal.packIds };
+  return { principal: { ...principal, ...grant }, source };
+}
+
 export function resolvePrincipalFromUser(
   db: SqliteDatabase,
   input: unknown,
@@ -200,8 +241,7 @@ export function resolvePrincipalFromUser(
   const parsed = storedUser.safeParse(input);
   if (!parsed.success) throw new UnauthorizedError();
   const u = parsed.data;
-  if (u.banned && (!u.banExpires || u.banExpires.getTime() >= Date.now()))
-    throw new UnauthorizedError();
+  if (isBanned(Boolean(u.banned), u.banExpires)) throw new UnauthorizedError();
   const row = grantsFor(db, [u.id]).get(u.id);
   const assigned = packsForUsers(db, [u.id]).get(u.id) ?? [];
   const grant = effectiveGrant(

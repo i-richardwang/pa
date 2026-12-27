@@ -45,14 +45,14 @@ OPEN.sources.staff.k_anonymity = 0;
 const HEADCOUNT = {
   title: "在职人数",
   primary_measure: "headcount",
-  params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+  params: [],
   steps: [
     { id: "base", op: "scan", source: "staff", time: "at(clock)" },
     {
       id: "by_group",
       op: "aggregate",
       from: "base",
-      by: ["param(group_by)"],
+      by: ["group_by"],
       measures: {
         headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
         levels: { op: "count_distinct", column: "job_level", title: "职级数" },
@@ -112,7 +112,7 @@ const withPeople = (fn: Parameters<typeof withKernel>[0]) =>
 
 test("a card's total splits by each dimension on its own and its comparison by the change", () =>
   withPeople(async ({ service }) => {
-    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const card = await query(service, ANALYST, { metrics: [{ inline: single }], clock: "2026-11" });
     const whole = await explain(service, ANALYST, { run_id: card.run_id });
     AttributionPayloadSchema.parse(whole);
     assert.match(whole.run_id, /^attr_/);
@@ -191,7 +191,7 @@ test("attribution keeps the card's unit choices and reports raw figures to the m
         },
       ],
     };
-    const card = await query(service, ANALYST, { recipe, clock: "2026-11" });
+    const card = await query(service, ANALYST, { metrics: [{ inline: recipe }], clock: "2026-11" });
     const tool = createKernelToolSurface({ kernel: service })
       .modelToolsFor(ANALYST)
       .find((t) => t.name === "explain")!;
@@ -217,7 +217,8 @@ test("attribution keeps the card's unit choices and reports raw figures to the m
 
 test("a card that cannot be explained is refused with what to do instead", () =>
   withPeople(async ({ service, db }) => {
-    const on = (input: object) => query(service, ANALYST, { recipe: single, ...input });
+    const on = (input: object) =>
+      query(service, ANALYST, { metrics: [{ inline: single }], ...input });
     const refused = async (card: CrystalBoxPayload, pattern: RegExp, input: object = {}) =>
       assert.rejects(
         explain(service, ANALYST, { run_id: card.run_id, ...input }),
@@ -225,7 +226,10 @@ test("a card that cannot be explained is refused with what to do instead", () =>
       );
     await refused(await on({ clock: ["2026-10", "2026-11"] }), /单个时点.*包含 2 个时点/);
 
-    const several = await query(service, ANALYST, { recipe: HEADCOUNT, clock: "2026-11" });
+    const several = await query(service, ANALYST, {
+      metrics: [{ inline: HEADCOUNT }],
+      clock: "2026-11",
+    });
     await refused(several, /用 measure 指定一个：headcount（在职人数）、levels（职级数）/);
     await refused(several, /没有可归因的指标列「missing」/, { measure: "missing" });
     const chosen = await explain(service, ANALYST, {
@@ -284,7 +288,7 @@ test("one metric of a composed card is explained on its own, under the name the 
       ],
     });
     const card = await query(service, ANALYST, {
-      metrics: [people, { id: seniors, as: "seniors" }],
+      metrics: [people, { unit_id: seniors, as: "seniors" }],
       clock: "2026-11",
       group_by: ["org_name"],
       sort: "-seniors",
@@ -387,10 +391,17 @@ test("two calls of one metric keep their arguments, names and definition apart e
         levels.map((level) => [level.toLowerCase(), { level }]),
       );
     }
+    const misplaced = await service.queries.rerunCard(ANALYST, {
+      run_id: both.run_id,
+      measure: "p5",
+      params: { group_by: ["org_name"] },
+    });
+    assert.deepEqual(!misplaced.ok && misplaced.diagnostics.map((d) => d.code), [
+      "REFERENCE_UNKNOWN",
+    ]);
     for (const edit of [
       { params: { level: "P7" } },
       { params: { level: "P7" }, measure: "headcount" },
-      { params: { group_by: ["org_name"] }, measure: "p5" },
     ]) {
       const refused = await service.queries.rerunCard(ANALYST, { run_id: both.run_id, ...edit });
       assert.deepEqual(!refused.ok && refused.diagnostics.map((d) => d.code), ["PARAM_INVALID"]);
@@ -399,7 +410,7 @@ test("two calls of one metric keep their arguments, names and definition apart e
 
 test("a group below the anonymity threshold withholds its dimension and names no remainder", () =>
   withKernel(async ({ service }) => {
-    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const card = await query(service, ANALYST, { metrics: [{ inline: single }], clock: "2026-11" });
     const attribution = await explain(service, ANALYST, {
       run_id: card.run_id,
       dimensions: ["org_name", "department_id"],
@@ -415,7 +426,7 @@ test("a group below the anonymity threshold withholds its dimension and names no
 
 test("equal attributions share one record, which keeps its runs exactly as long as its card", () =>
   withPeople(async ({ service, db }) => {
-    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const card = await query(service, ANALYST, { metrics: [{ inline: single }], clock: "2026-11" });
     const input = { run_id: card.run_id, dimensions: ["org_name", "job_level"] };
     const first = await explain(service, ANALYST, input);
     const runs = count(db, "kernel_run");
@@ -469,7 +480,7 @@ test("equal attributions share one record, which keeps its runs exactly as long 
 
 test("a dimension whose domain is revoked leaves alone; the card's own revocation refuses it all", () =>
   withPeople(async ({ service, db }) => {
-    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const card = await query(service, ANALYST, { metrics: [{ inline: single }], clock: "2026-11" });
     const attribution = await explain(service, ANALYST, {
       run_id: card.run_id,
       dimensions: ["perf_rating", "org_name"],
@@ -492,7 +503,7 @@ test("a dimension whose domain is revoked leaves alone; the card's own revocatio
 
 test("an attribution belongs to its session: shown, read back, retained and locked with it", () =>
   withPeople(async ({ service, db }) => {
-    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const card = await query(service, ANALYST, { metrics: [{ inline: single }], clock: "2026-11" });
     let handle = "";
     const script = scripted([
       () => [call("query", { from: card.run_id })],
@@ -554,6 +565,26 @@ test("an attribution belongs to its session: shown, read back, retained and lock
   }));
 
 test(
+  "automatic attribution puts categories before a displayed numeric key",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const card = await query(service, localAdmin, {
+        metrics: ["active_headcount"],
+        group_by: ["age"],
+      });
+      const whole = await explain(service, localAdmin, { run_id: card.run_id });
+      assert.equal(whole.dimensions.length, 8);
+      assert.ok(whole.unexplored.some((d) => d.key === "age"));
+      const byAge = await explain(service, localAdmin, {
+        run_id: card.run_id,
+        dimensions: ["age"],
+      });
+      assert.equal(byAge.dimensions[0]?.key, "age");
+    }),
+);
+
+test(
   "the demo turnover rate splits into rates and mix that sum to its value and its change",
   { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
   () =>
@@ -605,14 +636,14 @@ test("intrinsic output axes require a single-value filter and never misreport mu
     const withIntrinsic = {
       title: "按组织在职人数",
       primary_measure: "headcount",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+      params: [],
       steps: [
         { id: "base", op: "scan", source: "staff", time: "at(clock)" },
         {
           id: "by_org",
           op: "aggregate",
           from: "base",
-          by: ["param(group_by)", "org_name"],
+          by: ["group_by", "org_name"],
           measures: { headcount: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -658,8 +689,8 @@ test("intrinsic output axes require a single-value filter and never misreport mu
 
     // Mixed view: only the explainable measure is offered and chosen when `measure` is omitted.
     const metrics = [
-      { id: metric.metric_id, as: "by_org_hc" },
-      { id: plain.metric_id, as: "overall_hc" },
+      { unit_id: metric.metric_id, as: "by_org_hc" },
+      { unit_id: plain.metric_id, as: "overall_hc" },
     ];
     const mixed = await query(service, ANALYST, {
       metrics,

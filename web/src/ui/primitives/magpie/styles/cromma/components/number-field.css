@@ -1,0 +1,95 @@
+/*
+ * NumberField (ui/cromma/number-field.tsx): the stepper CrommaCode sets a type size with, a figure
+ * between two round keys. The row, the figure, then the keys.
+ */
+
+/* As wide as its number asks unless it is given a width, the keys then at its ends. */
+.cromma-number-field {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.cromma-number-field-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/*
+ * The figure, in the middle of 48px between the keys, and of more where it is longer. It is typed in
+ * as any field is (input.css), but shows the field only while it is in use or wrong: a press on a key
+ * beside it puts the caret in it for the keyboard to go on from, and shows none of that
+ * (`data-stepped`) until a key is pressed.
+ */
+.cromma-number-field-box {
+  --cromma-input-placeholder-align: center;
+
+  flex: 1;
+  width: auto;
+  min-width: 40px;
+  padding-inline: 5px;
+  color: var(--color-ink);
+
+  &:not(:has(.cromma-number-field-control:is(:focus, [data-invalid]))),
+  .cromma-number-field-row[data-stepped] > &:not(:has(.cromma-number-field-control[data-invalid])) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+.cromma-number-field-control {
+  field-sizing: content;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+
+  .cromma-number-field-row[data-stepped] & {
+    caret-color: transparent;
+  }
+}
+
+/*
+ * A step: a 28px round key (tokens.css), its sign in the ink. Where the number can go no further
+ * that way, or cannot be changed, it lies flat, as a key that is off does.
+ */
+.cromma-number-field-step {
+  cursor: pointer;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--cromma-key-edge);
+  border-radius: 9999px;
+  corner-shape: round;
+  font-size: var(--text-body);
+  line-height: 1;
+  color: var(--color-ink);
+  background: var(--cromma-key-face) border-box;
+  box-shadow: var(--cromma-key-shadow);
+  user-select: none;
+
+  @apply cromma-focus-ring;
+
+  &:hover {
+    background-image: var(--cromma-key-face-hover);
+    box-shadow: var(--cromma-key-shadow-hover);
+  }
+
+  &:active {
+    background-image: var(--cromma-key-face-pressed);
+    box-shadow: var(--cromma-key-shadow-pressed);
+  }
+
+  &:is([data-disabled], [data-readonly]) {
+    cursor: not-allowed;
+    border-color: transparent;
+    color: var(--color-ink-2);
+    background: var(--color-muted);
+    box-shadow: none;
+  }
+}

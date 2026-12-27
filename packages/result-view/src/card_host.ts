@@ -181,6 +181,8 @@ export interface CardHost {
   /** Single immutable save source passed to Save View / Pin to Board dialogs. */
   saveView?: (source: SaveSource) => void;
   pinToBoard?: (source: SaveSource) => void;
+  /** Extracts the card's single run-local metric into a personal metric. */
+  saveMetric?: () => void;
   /** Publishes the card's metric as an official one. */
   certify?: () => void;
 }

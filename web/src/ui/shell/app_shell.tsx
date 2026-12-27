@@ -1,4 +1,4 @@
-import { SparklesIcon } from "lucide-react";
+import { ChevronLeftIcon, SparklesIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -7,14 +7,9 @@ import { usePageTitle } from "#/lib/page_title";
 import { ErrorBoundary } from "#/ui/kit/error_boundary";
 import { Button } from "#/ui/primitives/button";
 import { useOpenerFocus } from "#/ui/primitives/command";
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarSearchButton,
-  SidebarTrigger,
-} from "#/ui/primitives/sidebar";
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { Titlebar } from "#/ui/primitives/titlebar";
-import { AppSidebar, buildNavMainGroups, type ShellUser } from "./app_sidebar.tsx";
+import { AppSidebar, type ShellUser } from "./app_sidebar.tsx";
 import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
@@ -26,8 +21,6 @@ import {
 import { availableShortcuts, routeTitle, visibleNavItems } from "./navigation.ts";
 import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
 import { ShortcutsDialog } from "./view_chrome.tsx";
-
-const NAV_OPEN_KEY = "pa.nav-open";
 
 /** The built-in agent as the shell knows it: something to open, which may be at work. */
 type ShellCopilot = {
@@ -57,7 +50,6 @@ type AppShellProps = {
   listChrome?: boolean;
   /** The page brings tabs to the title bar, which keeps their row free until it has mounted. */
   tabbed?: boolean;
-  defaultSidebarOpen?: boolean;
   /** Absent where no built-in agent is configured. */
   copilot?: ShellCopilot;
   /** A panel beside the page, which stays while pages change. */
@@ -81,36 +73,16 @@ export function AppShell({
   title,
   listChrome = false,
   tabbed = false,
-  defaultSidebarOpen = true,
   copilot,
   aside,
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
-  const resolvedGroups = useMemo(() => buildNavMainGroups(isAdmin), [isAdmin]);
   const flatNavItems = useMemo(() => visibleNavItems(isAdmin), [isAdmin]);
 
-  const [sidebarOpen, setSidebarOpenState] = useState(defaultSidebarOpen);
   const [paletteOpen, setPaletteOpenState] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const paletteFocus = useOpenerFocus();
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const stored = window.localStorage.getItem(NAV_OPEN_KEY);
-      if (stored === "0") setSidebarOpenState(false);
-      else if (stored === "1") setSidebarOpenState(true);
-    } catch {}
-  }, []);
-
-  const setSidebarOpen = useCallback((next: boolean) => {
-    setSidebarOpenState(next);
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(NAV_OPEN_KEY, next ? "1" : "0");
-    } catch {}
-  }, []);
 
   const setPaletteOpen = useCallback(
     (next: boolean) => {
@@ -126,6 +98,7 @@ export function AppShell({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing) return;
       const primaryModifier = hasPrimaryModifier(event);
       const shortcut = availableShortcuts(hasCopilot).find(
         (item) =>
@@ -141,7 +114,7 @@ export function AppShell({
           setPaletteOpen(!paletteOpen);
           break;
         case "toggle_sidebar":
-          setSidebarOpen(!sidebarOpen);
+          Magpie.setSidebarCollapsed(document.documentElement.dataset.sidebar !== "collapsed");
           break;
         case "toggle_copilot":
           toggleCopilot?.();
@@ -153,47 +126,41 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, sidebarOpen, setPaletteOpen, setSidebarOpen, hasCopilot, toggleCopilot]);
+  }, [paletteOpen, setPaletteOpen, hasCopilot, toggleCopilot]);
 
   const resolvedTitle = title ?? routeTitle(shownPathname);
 
   return (
     <ShellChromeProvider>
-      <SidebarProvider
-        className="h-svh overflow-hidden"
-        onOpenChange={setSidebarOpen}
-        open={sidebarOpen}
-      >
-        <AppSidebar
-          groups={resolvedGroups}
-          recent={paletteSources?.boards?.slice(0, 4)}
-          watermark={watermark}
-          onNavigate={onNavigate}
-          onOpenAccount={onOpenAccount}
-          onOpenKeys={onOpenKeys}
-          onOpenSearch={() => setPaletteOpen(true)}
-          onOpenSettings={onOpenSettings}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
-          onSignOut={onSignOut}
-          pathname={pathname}
-          user={user}
-        />
-        <SidebarInset>
-          <MainColumn
-            aside={aside}
-            copilot={copilot}
-            listChrome={listChrome}
+      <Magpie.AppShell
+        sidebar={
+          <AppSidebar
+            recent={paletteSources?.boards?.slice(0, 4)}
+            watermark={watermark}
             onNavigate={onNavigate}
+            onOpenAccount={onOpenAccount}
+            onOpenKeys={onOpenKeys}
             onOpenSearch={() => setPaletteOpen(true)}
-            pathname={shownPathname}
-            sidebarOpen={sidebarOpen}
-            tabbed={tabbed}
-            title={resolvedTitle}
-          >
-            {children}
-          </MainColumn>
-        </SidebarInset>
-      </SidebarProvider>
+            onOpenSettings={onOpenSettings}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onSignOut={onSignOut}
+            pathname={pathname}
+            user={user}
+          />
+        }
+      >
+        <MainColumn
+          aside={aside}
+          copilot={copilot}
+          listChrome={listChrome}
+          onNavigate={onNavigate}
+          pathname={shownPathname}
+          tabbed={tabbed}
+          title={resolvedTitle}
+        >
+          {children}
+        </MainColumn>
+      </Magpie.AppShell>
       <CommandPalette
         finalFocus={paletteFocus.finalFocus}
         navItems={flatNavItems}
@@ -212,37 +179,31 @@ export function AppShell({
 }
 
 function MainColumn({
-  sidebarOpen,
   listChrome,
   tabbed,
   title,
   pathname,
   onNavigate,
-  onOpenSearch,
   copilot,
   aside,
   children,
 }: {
-  sidebarOpen: boolean;
   listChrome: boolean;
   tabbed: boolean;
   title: string;
   pathname: string;
   onNavigate: (path: string) => void;
-  onOpenSearch: () => void;
   copilot: ShellCopilot | undefined;
   aside: React.ReactNode;
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <div className="flex min-h-0 flex-1 flex-row">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5">
+      <div className="@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page">
         <ShellTitlebar
           copilot={copilot}
           listChrome={listChrome}
           onNavigate={onNavigate}
-          onOpenSearch={onOpenSearch}
-          sidebarOpen={sidebarOpen}
           tabbed={tabbed}
           title={title}
         />
@@ -261,23 +222,19 @@ function MainColumn({
 }
 
 /** A page at work on a phone may mark its actions `alone`, so that its title keeps room beside them. */
-const ALONE_HIDDEN = "max-md:group-has-data-[titlebar=alone]/actions:hidden";
+const ALONE_HIDDEN = "@max-md/page:group-has-data-[titlebar=alone]/actions:hidden";
 
 function ShellTitlebar({
-  sidebarOpen,
   listChrome,
   tabbed,
   title,
   onNavigate,
-  onOpenSearch,
   copilot,
 }: {
-  sidebarOpen: boolean;
   listChrome: boolean;
   tabbed: boolean;
   title: string;
   onNavigate: (path: string) => void;
-  onOpenSearch: () => void;
   copilot: ShellCopilot | undefined;
 }): React.ReactElement {
   const titlebarTitle = useTitlebarTitle();
@@ -286,10 +243,17 @@ function ShellTitlebar({
   const titlebarTabs = useTitlebarTabs();
   const hasTabs = tabbed || Boolean(titlebarTabs);
   usePageTitle(detailCrumb?.current);
-  // Decided by style, not by a measured width, so that the page as served already has its bar right.
-  const wideHidden = sidebarOpen && "md:hidden";
-  const wideNeeded = listChrome || Boolean(detailCrumb) || Boolean(titlebarActions);
-
+  const [pastHeading, setPastHeading] = useState(false);
+  useEffect(() => {
+    const heading = detailCrumb?.heading?.current;
+    if (!heading || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setPastHeading(!entry.isIntersecting));
+    observer.observe(heading);
+    return () => {
+      observer.disconnect();
+      setPastHeading(false);
+    };
+  }, [detailCrumb]);
   function handleCrumbClick(event: React.MouseEvent<HTMLAnchorElement>): void {
     if (
       !detailCrumb ||
@@ -311,38 +275,26 @@ function ShellTitlebar({
   }
 
   return (
-    <Titlebar
-      className={cn(
-        "gap-0 max-md:h-auto max-md:min-h-titlebar max-md:flex-wrap",
-        // The first row stays at the height it has on pages without tabs.
-        hasTabs && "max-md:pt-1.25",
-        !wideNeeded && wideHidden,
-      )}
-    >
-      <SidebarTrigger className={cn("-ms-1", wideHidden)} title="打开侧栏" />
-      <div
-        className={cn(
-          "flex min-w-24 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-medium text-primary text-sm",
-          hasTabs ? "max-md:flex-1 md:shrink-0" : "flex-1",
-        )}
-      >
+    <Titlebar className="mx-auto h-auto min-h-titlebar w-full max-w-[1200px] flex-wrap gap-x-3 gap-y-0 px-4 @2xl/page:px-6">
+      <div className="flex h-titlebar min-w-0 flex-1 items-center truncate text-left font-medium text-title">
         {titlebarTitle ? (
           titlebarTitle
         ) : detailCrumb ? (
           <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1">
             <a
-              className="hidden cursor-pointer truncate hover:opacity-60 sm:inline"
+              aria-label={detailCrumb.parentLabel}
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full pr-2 text-ink-2 text-caption hover:text-ink pa-focus"
               href={detailCrumb.parentHref}
               onClick={handleCrumbClick}
             >
-              {detailCrumb.parentLabel}
+              <ChevronLeftIcon className="size-4" />{" "}
+              <span className="@max-xs/page:hidden">{detailCrumb.parentLabel}</span>
             </a>
-            <span aria-hidden="true" className="hidden shrink-0 px-1.5 text-trans-15 sm:inline">
-              /
-            </span>
-            <span aria-current="page" className="truncate" title={detailCrumb.current}>
-              {detailCrumb.current}
-            </span>
+            {(!detailCrumb.heading || pastHeading) && (
+              <span aria-current="page" className="truncate text-body" title={detailCrumb.current}>
+                {detailCrumb.current}
+              </span>
+            )}
           </nav>
         ) : listChrome ? (
           <h1 className="min-w-0 truncate">{title}</h1>
@@ -350,16 +302,15 @@ function ShellTitlebar({
           title
         )}
       </div>
-      {hasTabs ? (
-        // 窄屏下页签自成一行，标题与动作留在第一行；放不下时两端渐隐，静止时渐隐落在留白上。
+      {hasTabs && (
         <div
-          className="no-scrollbar min-h-titlebar min-w-0 overflow-x-auto mask-x-from-[calc(100%-1rem)] px-4 max-md:order-last max-md:-mx-3 max-md:basis-[calc(100%+(--spacing(6)))] md:-ml-2 md:flex-1"
+          className="order-last flex h-11 w-full min-w-0 items-start @max-xl/page:h-[88px]"
           data-slot="titlebar-tabs"
         >
           {titlebarTabs}
         </div>
-      ) : null}
-      <div className="group/actions flex min-w-0 shrink-0 items-center gap-1">
+      )}
+      <div className="group/actions flex min-w-0 max-w-[80%] items-center gap-1 text-caption">
         {titlebarActions}
         {copilot && !copilot.onPage ? (
           <Button
@@ -375,17 +326,12 @@ function ShellTitlebar({
             <SparklesIcon aria-hidden="true" />
             {copilot.running ? (
               <span
-                className="absolute top-1.5 right-1.5 size-1.5 animate-pulse rounded-full bg-interactive-base"
+                className="absolute top-1.5 right-1.5 size-1.5 animate-pulse rounded-full bg-excite"
                 data-slot="copilot-running"
               />
             ) : null}
           </Button>
         ) : null}
-        <SidebarSearchButton
-          className={cn(ALONE_HIDDEN, wideHidden)}
-          onClick={onOpenSearch}
-          title="全局搜索"
-        />
       </div>
     </Titlebar>
   );

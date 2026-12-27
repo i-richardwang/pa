@@ -72,7 +72,7 @@ test("编辑卡片时省略 compare_to 沿用同比、环比与官方指标，nu
     assert.ok(metric.ok);
     const derived = ok(
       await service.queries.runAlgebraicQuery(admin, {
-        metrics: [{ id: metric.metric_id, version: metric.version }],
+        metrics: [{ unit_id: metric.metric_id, version: metric.version }],
         clock: "2026-10",
         compare_to: "baseline",
       }),
@@ -114,8 +114,23 @@ test("切片对照连同它的切片一起沿用；历史运行与版本对比�
       }),
     );
     assert.equal(compared(against).kind, "run");
-    const next = ok(await service.queries.rerunCard(admin, { run_id: against.run_id, limit: 1 }));
-    assert.equal(next.comparison, undefined);
+    const saved = await service.views.saveArtifact(admin, { run_id: first.run_id });
+    const latest = ok(
+      await service.queries.runAlgebraicQuery(admin, { from: saved.id, compare_to: "latest" }),
+    );
+    assert.equal(compared(latest).kind, "latest");
+    for (const original of [against, latest]) {
+      const from = original.run_id;
+      for (const edits of [{}, { presentation: { default_view: "table" } }]) {
+        const opened = ok(await service.queries.runAlgebraicQuery(admin, { from, ...edits }));
+        assert.deepEqual(opened.rows, original.rows);
+        assert.deepEqual(opened.comparison, original.comparison);
+      }
+      const edited = ok(await service.queries.runAlgebraicQuery(admin, { from, limit: 1 }));
+      const next = ok(await service.queries.rerunCard(admin, { run_id: from, limit: 1 }));
+      assert.equal(edited.comparison, undefined);
+      assert.equal(next.comparison, undefined);
+    }
   }));
 
 test("卡片候选值按卡片自己的组织范围与来源读取，敏感列、实名列与匿名源的非安全切片一律为空", () =>
@@ -169,7 +184,7 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
     assert.ok(survey.ok);
     const anonymous = ok(
       await service.queries.runAlgebraicQuery(admin, {
-        metrics: [{ id: survey.metric_id, version: survey.version }],
+        metrics: [{ unit_id: survey.metric_id, version: survey.version }],
         clock: "2026-10",
       }),
     );
@@ -428,7 +443,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
     // Main population is `leavers`, qualified via semi_join against `staff` (which lacks `leave_type`).
     const qualifiedLeavers = await service.metrics.defineMetric(admin, {
       title: "在职口径内离职人数",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "pop", op: "scan", source: "staff", time: "all_history" },
         { id: "gone", op: "scan", source: "leavers", time: "all_history" },
@@ -437,7 +452,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
           id: "agg",
           op: "aggregate",
           from: "in_pop",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -468,7 +483,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
     // Main population is `staff`, left_join `leavers` only observes outcomes: `leave_type` must not leak.
     const observedStaff = await service.metrics.defineMetric(admin, {
       title: "在职员工离职观测",
-      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      params: [],
       steps: [
         { id: "pop", op: "scan", source: "staff", time: "at(clock)" },
         { id: "gone", op: "scan", source: "leavers", time: "all_history" },
@@ -485,7 +500,7 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
           id: "agg",
           op: "aggregate",
           from: "obs",
-          by: ["param(group_by)"],
+          by: ["group_by"],
           measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
         },
       ],
@@ -563,14 +578,14 @@ test("跨来源筛选只提供各来源都允许的值，开放取值不限制�
     const metric = async (source: string, time: string, title: string) => {
       const result = await service.metrics.defineMetric(admin, {
         title,
-        params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+        params: [],
         steps: [
           { id: "s", op: "scan", source, time },
           {
             id: "a",
             op: "aggregate",
             from: "s",
-            by: ["param(group_by)"],
+            by: ["group_by"],
             measures: { [`${source}_n`]: { op: "count_distinct", column: "employee_id", title } },
           },
         ],

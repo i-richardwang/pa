@@ -1,4 +1,3 @@
-import { LoadingMark } from "@pa/result-view";
 import type { AccessPack } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
@@ -9,6 +8,7 @@ import {
   governanceQueryOptions,
   useDeleteAccessPackMutation,
 } from "#/queries";
+import { matches } from "#/shared/catalog";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   AlertDialog,
@@ -22,6 +22,9 @@ import {
   Button,
   ControlCell,
   EmptyPanel,
+  HeaderTextAction,
+  ListControlBar,
+  ListControlSearch,
   ListScrollBody,
   MenuItem,
   OpenRow,
@@ -37,9 +40,11 @@ import {
   TableRow,
   toastManager,
   toastMutationFailure,
+  useSetTitlebarActions,
 } from "#/ui/index";
 import { AccessPackEditorSheet } from "./AccessPackEditorSheet";
 import { type AccessPackCatalogState, summarizeAccessPack } from "./access_packs_helpers";
+import { PanelProgress } from "./PanelProgress";
 
 export function AccessPacksPanel(): ReactElement {
   const packsQuery = useQuery(accessPacksQueryOptions);
@@ -50,6 +55,7 @@ export function AccessPacksPanel(): ReactElement {
     open: false,
     pack: null,
   });
+  const [keyword, setKeyword] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<AccessPack | null>(null);
 
   const catalogSources = governanceQuery.data?.catalog_sources;
@@ -70,6 +76,33 @@ export function AccessPacksPanel(): ReactElement {
   }, [catalogSources, governanceQuery.error, governanceQuery.refetch]);
   const packs = packsQuery.data;
   const failed = [packsQuery, governanceQuery].find((query) => query.error);
+  const summaries = useMemo(
+    () =>
+      (packs ?? []).map((pack) => ({ pack, summary: summarizeAccessPack(pack, catalogSources) })),
+    [packs, catalogSources],
+  );
+  const scopeUnavailable =
+    catalogState.status === "loading"
+      ? "正在核对"
+      : catalogState.status === "failed"
+        ? "无法核对"
+        : undefined;
+  const rows = summaries.filter(({ pack, summary }) =>
+    matches(keyword, pack.name, pack.description, ...(catalogSources ? summary.sourceTitles : [])),
+  );
+  const checkingMatches = Boolean(keyword.trim()) && catalogState.status === "loading";
+
+  useSetTitlebarActions(
+    useMemo(
+      () => (
+        <HeaderTextAction onClick={() => setEditor({ open: true, pack: null })}>
+          <PlusIcon aria-hidden="true" />
+          新建配置包
+        </HeaderTextAction>
+      ),
+      [],
+    ),
+  );
 
   async function handleConfirmDelete(): Promise<void> {
     if (!deleteTarget || deleteMutation.isPending) return;
@@ -92,95 +125,117 @@ export function AccessPacksPanel(): ReactElement {
 
   return (
     <>
-      <ListScrollBody className="pt-3">
-        <div className="flex flex-col gap-5 pb-8">
-          <header className="flex flex-wrap items-start justify-between gap-3 px-2">
-            <div className="flex min-w-0 flex-col gap-1">
-              <h2 className="font-medium text-primary text-xl">数据权限包</h2>
-              <p className="text-secondary text-xs leading-5">
-                按数据表、可选业务字段与受控实名下钻组合权限包，分配给成员后即刻生效。
-              </p>
-            </div>
-            <Button onClick={() => setEditor({ open: true, pack: null })} variant="primary">
-              <PlusIcon aria-hidden="true" />
-              新建配置包
-            </Button>
-          </header>
-
+      <ListControlBar
+        left={
+          packs?.length && !checkingMatches ? (
+            <span aria-live="polite" className="px-2 text-secondary text-caption tabular-nums">
+              {rows.length === packs.length ? rows.length : `${rows.length} / ${packs.length}`}{" "}
+              个权限包
+            </span>
+          ) : null
+        }
+        right={
+          packsQuery.isPending || packs?.length || keyword ? (
+            <ListControlSearch
+              aria-label="搜索数据权限包"
+              onValueChange={setKeyword}
+              placeholder="搜索权限包或数据表"
+              value={keyword}
+            />
+          ) : null
+        }
+      />
+      <ListScrollBody>
+        <div className="flex flex-col gap-4">
           {failed ? <LoadFailure error={failed.error} retry={() => void failed.refetch()} /> : null}
 
-          {!packs ? (
-            packsQuery.isPending ? (
-              <LoadingMark className="py-16" />
-            ) : null
-          ) : packs.length === 0 ? (
+          {checkingMatches || packsQuery.isPending ? (
+            <PanelProgress />
+          ) : !packs ? null : packs.length === 0 ? (
             <EmptyPanel
-              action={
-                <Button onClick={() => setEditor({ open: true, pack: null })} variant="primary">
-                  新建配置包
-                </Button>
-              }
-              description="创建数据权限包后，可在「成员与权限」中为成员分配。"
+              description="选择可访问的数据表、业务字段与实名下钻范围，再到「成员与权限」分配。"
               text="还没有数据权限包"
             />
+          ) : rows.length === 0 ? (
+            <EmptyPanel
+              text={
+                catalogState.status === "failed" ? "包名和说明中没有匹配项" : "没有匹配的数据权限包"
+              }
+            />
           ) : (
-            <Table>
+            <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="md:w-[38%]">名称与说明</TableHead>
-                  <TableHead className="max-md:hidden">数据表与字段</TableHead>
-                  <TableHead className="w-36 max-lg:hidden">实名明细下钻</TableHead>
-                  <TableHead className="w-28">已分配成员</TableHead>
+                  <TableHead className="@xl/admin:w-[40%]">名称与说明</TableHead>
+                  <TableHead className="@max-xl/admin:hidden">数据表与字段</TableHead>
+                  <TableHead className="w-36 @max-3xl/admin:hidden">实名明细下钻</TableHead>
+                  <TableHead className="w-20 text-right @xl/admin:w-28">成员数</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {packs.map((pack) => {
-                  const summary = summarizeAccessPack(pack, catalogSources);
-                  return (
-                    <OpenRow key={pack.id} onOpen={() => setEditor({ open: true, pack })}>
-                      <TableCell className="max-w-0">
-                        <RowTitle
-                          description={pack.description}
-                          title={<RowOpener>{pack.name}</RowOpener>}
-                        />
-                      </TableCell>
-                      <TableCell
-                        className="max-w-64 truncate text-secondary max-md:hidden"
-                        title={summary.sourceTitles.join("、") || undefined}
-                      >
-                        {summary.scopeText}
-                      </TableCell>
-                      <TableCell
-                        className="text-secondary max-lg:hidden"
-                        title={summary.drilldownTitles.join("、") || undefined}
-                      >
-                        {summary.drilldownCount > 0 ? (
-                          <Badge>{summary.drilldownText}</Badge>
-                        ) : (
-                          summary.drilldownText
-                        )}
-                      </TableCell>
-                      <TableCell className="text-secondary tabular-nums">
-                        {pack.user_count} 人
-                      </TableCell>
-                      <ControlCell className="w-12 px-1.5">
-                        <RowMenu label={`配置包操作：${pack.name}`}>
-                          <MenuItem onClick={() => setEditor({ open: true, pack })}>
-                            <PencilIcon aria-hidden="true" />
-                            编辑
+                {rows.map(({ pack, summary }) => (
+                  <OpenRow key={pack.id} onOpen={() => setEditor({ open: true, pack })}>
+                    <TableCell>
+                      <RowTitle
+                        description={
+                          <>
+                            <span className="@max-xl/admin:hidden" title={pack.description}>
+                              {pack.description}
+                            </span>
+                            <span className="@xl/admin:hidden">
+                              {scopeUnavailable ??
+                                (summary.sourceCount
+                                  ? `${summary.sourceCount} 张表 · ${summary.drilldownCount > 0 ? "可查实名明细" : "仅看汇总"}`
+                                  : "未授权任何表")}
+                            </span>
+                          </>
+                        }
+                        title={<RowOpener>{pack.name}</RowOpener>}
+                      />
+                    </TableCell>
+                    <TableCell
+                      className="max-w-64 truncate text-secondary @max-xl/admin:hidden"
+                      title={summary.sourceTitles.join("、") || undefined}
+                    >
+                      {scopeUnavailable ?? summary.scopeText}
+                      {!scopeUnavailable && summary.drilldownCount > 0 ? (
+                        <span className="block text-xs @3xl/admin:hidden">允许实名下钻</span>
+                      ) : null}
+                    </TableCell>
+                    <TableCell
+                      className="text-secondary @max-3xl/admin:hidden"
+                      title={summary.drilldownTitles.join("、") || undefined}
+                    >
+                      {scopeUnavailable ? (
+                        "—"
+                      ) : summary.drilldownCount > 0 ? (
+                        <Badge>{summary.drilldownText}</Badge>
+                      ) : summary.sourceCount ? (
+                        summary.drilldownText
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right text-secondary tabular-nums">
+                      {pack.user_count} 人
+                    </TableCell>
+                    <ControlCell className="w-12 px-1.5">
+                      <RowMenu label={`配置包操作：${pack.name}`}>
+                        <MenuItem onClick={() => setEditor({ open: true, pack })}>
+                          <PencilIcon aria-hidden="true" />
+                          编辑
+                        </MenuItem>
+                        <PopupSection>
+                          <MenuItem onClick={() => setDeleteTarget(pack)}>
+                            <Trash2Icon aria-hidden="true" />
+                            删除
                           </MenuItem>
-                          <PopupSection>
-                            <MenuItem onClick={() => setDeleteTarget(pack)}>
-                              <Trash2Icon aria-hidden="true" />
-                              删除
-                            </MenuItem>
-                          </PopupSection>
-                        </RowMenu>
-                      </ControlCell>
-                    </OpenRow>
-                  );
-                })}
+                        </PopupSection>
+                      </RowMenu>
+                    </ControlCell>
+                  </OpenRow>
+                ))}
               </TableBody>
             </Table>
           )}

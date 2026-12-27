@@ -3,7 +3,7 @@ import type { PrincipalView } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
 import { ROLE_LABELS } from "#/shared/labels";
 import {
-  Avatar,
+  Magpie,
   Dialog,
   DialogHeader,
   DialogPanel,
@@ -29,11 +29,6 @@ export function AccountDialog({
   principal,
   orgDirectory,
 }: AccountDialogProps): ReactElement {
-  const initial = (
-    principal.name.trim().charAt(0) ||
-    principal.email.charAt(0) ||
-    "?"
-  ).toUpperCase();
   const scope = summarizeOrgScope(principal.orgScope, orgDirectory);
   const packNames = (principal.packs ?? []).map((pack) => pack.name);
   const drilldownCount = principal.drilldownSources?.length ?? 0;
@@ -46,9 +41,10 @@ export function AccountDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="flex items-center gap-3">
-            <Avatar aria-hidden="true" className="size-10 text-sm" shape="square" tone="accent">
-              {initial}
-            </Avatar>
+            <Magpie.Avatar
+              name={principal.name.trim() || principal.email}
+              className="[--cromma-avatar-size:40px]"
+            />
             <div className="min-w-0">
               <div className="font-medium text-sm [overflow-wrap:anywhere]">{principal.name}</div>
               <div className="text-secondary text-xs [overflow-wrap:anywhere]">

@@ -27,7 +27,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 25 }, (_, i) => i + 1),
+        Array.from({ length: 27 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','user','[]')",
@@ -47,10 +47,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0026_fixture.sql"),
+        join(migrations, "0028_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [26]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [28]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='user'").get() as {
@@ -60,7 +60,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0027_fixture.sql"),
+        join(migrations, "0029_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -68,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 26);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 28);
     } finally {
       db.close();
     }
@@ -918,7 +918,7 @@ test("0025 migrates roles to user/admin, creates access packs, clears transient 
           VALUES('p1','s1',1,'u_admin','board','mutate','标题','d','{}','2026');
       `);
 
-      assert.deepEqual(await migrateDatabase(db), [25]);
+      assert.deepEqual(await migrateDatabase(db), [25, 26, 27]);
 
       assert.deepEqual(
         db
@@ -989,6 +989,63 @@ test("0025 migrates roles to user/admin, creates access packs, clears transient 
         ],
       );
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    } finally {
+      db.close();
+    }
+  }));
+
+test("0027 converts stored and local recipes and certification evidence without changing pins", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 26));
+      const year = { name: "year", title: "年份", type: "year" };
+      const arg = { kind: "param", name: "year" };
+      const body = {
+        params: [{ name: "split", type: "dimensions", title: "分组" }, year],
+        assertions: [{ params: { split: ["org"], year: 2026 } }],
+        invariants: [{ params: { split: [] } }],
+        nodes: [
+          { op: "aggregate", group_by_param: "split", group_by: ["month"] },
+          { op: "call", args: { by: { kind: "param", name: "split" }, year: arg } },
+          { op: "call", args: { by: { kind: "dimensions", columns: ["org"] } } },
+          { op: "join", on_param: "split", on: [] },
+          { op: "select", columns_param: "split", columns: [] },
+        ],
+      };
+      db.prepare(
+        "INSERT INTO kernel_unit(id,version,space,status,owner_id,title,unit_json) VALUES('u','1','certified','certified','admin','指标',?)",
+      ).run(JSON.stringify(body));
+      db.prepare(
+        "INSERT INTO kernel_artifact(id,owner_id,title,view_spec_json,logic_pin_json,vintage_pin_json,clock_pin_json,local_units_json) VALUES('v','admin','视图','{}','{\"logic_digest\":\"pin\"}','{}','{}',?)",
+      ).run(JSON.stringify([body, body]));
+      db.exec(`INSERT INTO kernel_certification(unit_id,unit_version,logic_digest,certified_by,certified_at,publication_version,org_scope_json,evidence_json)
+        VALUES('u','1','pin','admin','2026','v','{}','[{"figure":{"params":{"split":["org"],"year":2026}}}]')`);
+      assert.deepEqual(await migrateDatabase(db), [27]);
+      const read = (sql: string) => JSON.parse((db.prepare(sql).get() as { body: string }).body);
+      const expected = {
+        params: [year],
+        assertions: [{ group_by: ["org"], params: { year: 2026 } }],
+        invariants: [{ group_by: [], params: {} }],
+        nodes: [
+          { op: "aggregate", with_group_by: true, group_by: ["month"] },
+          { op: "call", args: { year: arg }, group_by: "group_by" },
+          { op: "call", args: {}, group_by: ["org"] },
+          { op: "join", on_group_by: true, on: [] },
+          { op: "select", pass_group_by: true, columns: [] },
+        ],
+      };
+      assert.deepEqual(read("SELECT unit_json AS body FROM kernel_unit"), expected);
+      assert.deepEqual(read("SELECT local_units_json AS body FROM kernel_artifact"), [
+        expected,
+        expected,
+      ]);
+      assert.deepEqual(read("SELECT logic_pin_json AS body FROM kernel_artifact"), {
+        logic_digest: "pin",
+      });
+      assert.deepEqual(read("SELECT evidence_json AS body FROM kernel_certification"), [
+        { figure: { params: { year: 2026 }, group_by: ["org"] } },
+      ]);
     } finally {
       db.close();
     }
