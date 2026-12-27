@@ -1,0 +1,160 @@
+import { comparisonGaps, type CrystalBoxPayload, dotted, resultContext } from "@pa/kernel/protocol";
+import { Download, ExternalLink, Minimize2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import type { ReadingCardHost } from "../card_host.ts";
+import { IconButton } from "./IconButton.tsx";
+import { ActionButton } from "./ActionButton.tsx";
+import { CardTitle, ConditionSummary } from "./CardHeader.tsx";
+import {
+  MeasureWarnings,
+  StageNotes,
+  useCardLayout,
+  useCardStage,
+  useCurrentPayload,
+} from "./CardSurface.tsx";
+import { ChartStage, stagePicker, StageSwitches } from "./ChartStage.tsx";
+import { compareSummary, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
+import { MeasureInfo, titledMeasure } from "./MeasureDefinition.tsx";
+import { CardFooter } from "./RunBasis.tsx";
+
+export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
+  payload: CrystalBoxPayload;
+  host?: H & Record<Exclude<keyof H, keyof ReadingCardHost>, never>;
+  frame: "compact" | "standard";
+  /** Undefined leaves the switches on the stage, null hides them. */
+  tools?: HTMLElement | null;
+  /** Undefined keeps the measure on the stage, null hides it. */
+  pickerSlot?: HTMLElement | null;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+}
+
+/** A tile's frame already names the clock. A full-screen result has to stand on its own. */
+function ActiveConditions({ payload, tile }: { payload: CrystalBoxPayload; tile: boolean }) {
+  const { clock, scope, order } = resultContext(payload);
+  const text = dotted(
+    [...scope, order, !tile && compareSummary(payload), !tile && clock].filter(Boolean),
+  );
+  if (!text) return null;
+  return (
+    <section
+      aria-label="生效条件"
+      data-conditions={text}
+      className="wrap-anywhere shrink-0 tabular-nums"
+    >
+      <ConditionSummary key={text}>{text}</ConditionSummary>
+    </section>
+  );
+}
+
+export function ReadingCard<H extends ReadingCardHost>({
+  payload: source,
+  host: provided,
+  frame,
+  tools,
+  pickerSlot,
+  expanded,
+  onExpandedChange,
+}: ReadingCardProps<H>) {
+  const {
+    copyText,
+    metricRecipe,
+    drilldown,
+    exportCsv,
+    fullscreen: hosted,
+    onExplore,
+  }: ReadingCardHost = provided ?? {};
+  const payload = useCurrentPayload(source);
+  const { fullscreen, toggleFullscreen, article } = useCardLayout(
+    payload.title,
+    hosted,
+    true,
+    expanded,
+    onExpandedChange,
+  );
+  // Forward only reading capabilities, even when the caller supplies a structurally wider object.
+  const host = { copyText, metricRecipe, drilldown, exportCsv };
+  const { stage, table, actions } = useCardStage(payload, host, fullscreen);
+  const { shown, stageKind } = stage.presentation;
+  const summary =
+    !fullscreen &&
+    shown === "kpi" &&
+    payload.rows.length === 1 &&
+    payload.columns.filter((column) => column.role === "measure").length === 1;
+  const compared =
+    !fullscreen &&
+    shown === "kpi" &&
+    payload.comparison?.comparable &&
+    !payload.comparison.suppressed_delta_count &&
+    !comparisonGaps(payload.comparison);
+  const measure = titledMeasure(payload);
+  const inCaption = !fullscreen && pickerSlot !== undefined;
+  const picker = stagePicker(payload, host, stage, inCaption);
+  return (
+    <article
+      {...article}
+      aria-busy={false}
+      data-trust={payload.trust_badge}
+      data-stage-kind={stageKind}
+      data-surface={fullscreen ? "standard" : summary ? "summary" : frame}
+    >
+      {fullscreen && (
+        <header className="@container flex flex-wrap items-start gap-2">
+          <div className="min-w-[min(8rem,100%)] flex-1">
+            <CardTitle title={payload.title} badge={payload.trust_badge}>
+              {measure && <MeasureInfo payload={payload} column={measure} host={host} />}
+            </CardTitle>
+          </div>
+          <div className="ml-auto flex flex-wrap items-center gap-1">
+            <StageSwitches actions={actions} compact />
+            {actions.exportCsv && (
+              <IconButton label="导出 CSV" onClick={actions.exportCsv}>
+                <Download />
+              </IconButton>
+            )}
+            {onExplore && (
+              <ActionButton label="在探索中打开" icon={<ExternalLink />} onClick={onExplore} />
+            )}
+            {toggleFullscreen && (
+              <IconButton label="退出全屏" onClick={toggleFullscreen}>
+                <Minimize2 />
+              </IconButton>
+            )}
+          </div>
+        </header>
+      )}
+      <ActiveConditions payload={payload} tile={!fullscreen} />
+      <MeasureWarnings payload={payload} />
+      {inCaption && picker && pickerSlot && createPortal(picker, pickerSlot)}
+      <ChartStage
+        payload={payload}
+        host={host}
+        scene={{ kind: "reading", frame, fullscreen }}
+        summary={summary}
+        actions={actions}
+        picker={!inCaption && picker}
+        tools={tools}
+        stage={stage}
+        table={table}
+      />
+      <StageNotes payload={payload} stage={stage} />
+      {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
+      {!!payload.diffs?.length && (
+        <DiffBanner
+          key={payload.run_id}
+          compact={!fullscreen}
+          diffs={payload.diffs}
+          reading={payload.reading}
+        />
+      )}
+      {fullscreen && (
+        <CardFooter
+          payload={payload}
+          copyText={copyText}
+          recordsElsewhere={false}
+          receipt={table.notice}
+        />
+      )}
+    </article>
+  );
+}

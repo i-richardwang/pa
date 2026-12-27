@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { CrystalBoxPayload, ViewFilter } from "@pa/kernel/protocol";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { rankFit } from "../src/components/RankRows.tsx";
 import {
@@ -10,6 +11,7 @@ import {
   calledWith,
   click,
   dimensions,
+  derived,
   labelled,
   measureOf,
   openMenu,
@@ -32,7 +34,7 @@ test("瓦片把图型切换与复制交给外框的位置；外框尚未就位�
   const written: string[] = [];
   const host = { copyText: async (text: string) => written.push(text) > 0 };
   const card = (slot: HTMLElement | null | undefined) => (
-    <CrystalBoxCard payload={asChart(pointCard)} variant="tile" host={host} tools={slot} />
+    <ReadingCard payload={asChart(pointCard)} frame="standard" host={host} tools={slot} />
   );
   const { container, rerender } = render(card(null));
   expect(switches(container)).toBe(0);
@@ -64,7 +66,7 @@ test("瓦片把图型切换与复制交给外框的位置；外框尚未就位�
 
 test("瓦片上的多个指标收成一个下拉，当前指标直接可见", async () => {
   const { container } = render(
-    <CrystalBoxCard payload={asChart(trend, "headcount")} variant="tile" tools={null} />,
+    <ReadingCard payload={asChart(trend, "headcount")} frame="standard" tools={null} />,
   );
   expect(measureOf(container)).toBe("在职人数");
   const menu = await openMenu(container, "切换指标，当前为在职人数");
@@ -113,7 +115,7 @@ test("「添加」只列还没设置的条件；选定一项后在同一浮层�
 });
 
 test("表格放不下时横向滚动、首列固定，单元格不逐字换行", async () => {
-  const { container } = render(<CrystalBoxCard payload={asTable(pointCard)} variant="tile" />);
+  const { container } = render(<ReadingCard payload={asTable(pointCard)} frame="standard" />);
   for (const cell of Array.from(container.querySelectorAll("th, tbody td"))) {
     expect(cell.className).toContain("whitespace-nowrap");
     expect(cell.className).toContain("first:sticky");
@@ -123,8 +125,8 @@ test("表格放不下时横向滚动、首列固定，单元格不逐字换行",
 
 test("一次给出多个读数时按宽度分列；多组多指标时组名作小标题，指标名不被截掉", async () => {
   const GRID = /grid-cols-\[repeat\(auto-fit,minmax\(min\(100%,[\d.]+rem\),1fr\)\)\]/;
-  for (const variant of ["default", "tile"] as const) {
-    const { container } = render(<CrystalBoxCard payload={pointCard} variant={variant} />);
+  for (const Card of [CrystalBoxCard, ReadingCard]) {
+    const { container } = render(<Card payload={pointCard} frame="standard" />);
     await presentation(container, "指标卡");
     const groups = Array.from(container.querySelectorAll("[data-group]"));
     expect(groups.map((g) => g.querySelector("h3")?.textContent)).toEqual(["Org A", "Org B"]);
@@ -138,7 +140,7 @@ test("一次给出多个读数时按宽度分列；多组多指标时组名作�
     cleanup();
 
     const sole = { ...pointCard, columns: pointCard.columns.slice(0, 2) };
-    const flat = render(<CrystalBoxCard payload={sole} variant={variant} />).container;
+    const flat = render(<Card payload={sole} frame="standard" />).container;
     await presentation(flat, "指标卡");
     expect(flat.querySelector('[data-stage="kpi"]')?.className).toMatch(GRID);
     expect(flat.querySelector("[data-group]")).toBeNull();
@@ -183,16 +185,18 @@ test("瓦片上的表格省去只是名称编码的列，展开的卡片两列�
     rows: pointCard.rows.map((row, at) => ({ org_code: { value: `o${at}` }, ...row })),
     overall_row: { headcount: { value: 2000 }, leave_rate: { value: 0.045 } },
   });
-  const read = (variant: "tile" | "default") => {
-    const { container, unmount } = render(<CrystalBoxCard payload={coded} variant={variant} />);
+  const read = (expanded: boolean) => {
+    const { container, unmount } = render(
+      <ReadingCard payload={coded} frame="standard" expanded={expanded} />,
+    );
     const texts = (selector: string) =>
       Array.from(container.querySelectorAll(selector)).map((cell) => cell.textContent);
     const seen = { head: texts("th"), foot: texts("tfoot td")[0] };
     unmount();
     return seen;
   };
-  expect(read("tile")).toEqual({ head: ["组织", "在职人数", "离职率"], foot: "整体2 行" });
-  expect(read("default")).toEqual({
+  expect(read(false)).toEqual({ head: ["组织", "在职人数", "离职率"], foot: "整体2 行" });
+  expect(read(true)).toEqual({
     head: ["组织", "组织编码", "在职人数", "离职率"],
     foot: "整体2 行",
   });
@@ -202,7 +206,7 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
   const written: string[] = [];
   const host = { copyText: async (text: string) => written.push(text) > 0 };
   const card = (payload: typeof pointCard, slot: HTMLElement | null) => (
-    <CrystalBoxCard payload={asChart(payload)} variant="tile" host={host} tools={slot} />
+    <ReadingCard payload={asChart(payload)} frame="standard" host={host} tools={slot} />
   );
   const { container, rerender } = render(card(pointCard, null));
   const tools = document.body.appendChild(document.createElement("div"));
@@ -259,7 +263,7 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
   tools.remove();
 });
 
-test("展开的卡片把显示方式放在标题旁，切换表格和隐藏查询条件都不移位", async () => {
+test("分析卡把显示方式放在标题旁，切换表格后仍在原位", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
   const placed = () => labelled(container, "显示方式").closest("header");
@@ -270,12 +274,6 @@ test("展开的卡片把显示方式放在标题旁，切换表格和隐藏查�
   const tools = container.querySelector('[data-slot="stage-row"]')!;
   expect(labelled(tools, "选择指标绘图")).toBeTruthy();
   expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
-  cleanup();
-
-  const bare = render(
-    <CrystalBoxCard payload={regroupable} host={host} controls={false} />,
-  ).container;
-  expect(labelled(bare, "显示方式").closest("header")).not.toBeNull();
 });
 
 test("被隐藏的大号读数写明「已隐藏」，不画成一条横线", async () => {
@@ -284,7 +282,7 @@ test("被隐藏的大号读数写明「已隐藏」，不画成一条横线", as
     columns: pointCard.columns.slice(1, 2),
     rows: [{ headcount: { value: null, suppressed: true as const } }],
   };
-  const { container } = render(<CrystalBoxCard payload={hidden} variant="tile" />);
+  const { container } = render(<ReadingCard payload={hidden} frame="standard" />);
   expect(stage(container)).toBe("kpi");
   const figure = container.querySelector('[data-stage="kpi"] [data-suppressed="true"]');
   expect(figure?.textContent).toBe("已隐藏");
@@ -294,9 +292,9 @@ test("被隐藏的大号读数写明「已隐藏」，不画成一条横线", as
 test("数字按所在列收缩字号，一组数字取最宽的一个，大小一致", async () => {
   const fits = (rows: (typeof pointCard)["rows"]) => {
     const { container } = render(
-      <CrystalBoxCard
+      <ReadingCard
         payload={{ ...pointCard, columns: pointCard.columns.slice(1), rows }}
-        variant="tile"
+        frame="standard"
       />,
     );
     const figures = Array.from(
@@ -318,7 +316,7 @@ test("数字按所在列收缩字号，一组数字取最宽的一个，大小�
   expect(long[0]!).toBeLessThan(short!);
 });
 
-test("紧凑卡片、隐藏控件与只读结果都保留实际排名范围，静态说明按需查看", () => {
+test("阅读卡和分析卡都保留实际排名范围，静态说明按需查看", () => {
   const description = "离职总数含其他离职";
   const payload = {
     ...pointCard,
@@ -333,15 +331,15 @@ test("紧凑卡片、隐藏控件与只读结果都保留实际排名范围，�
       ],
     },
   };
-  for (const props of [{ variant: "tile" as const }, { controls: false }, {}]) {
-    const { container } = render(<CrystalBoxCard payload={payload} {...props} />);
+  for (const Card of [CrystalBoxCard, ReadingCard]) {
+    const { container } = render(<Card payload={payload} frame="standard" />);
     expect(container.textContent).toContain("离职率降序、组织升序 · 前 1 项");
     expect(container.textContent).not.toContain(description);
     cleanup();
   }
 });
 
-test("收起控件时保留运行筛选、组织交集和实际参数，展开控件后各条件只显示一次", () => {
+test("阅读卡保留运行筛选、组织交集和实际参数，分析卡的各条件只显示一次", () => {
   const filters: ViewFilter[] = [
     { column: "hire_channel", op: "eq", value: "校招" },
     { column: "is_manager", op: "eq", value: false },
@@ -375,37 +373,29 @@ test("收起控件时保留运行筛选、组织交集和实际参数，展开�
     },
   };
   const { host } = recorder({ dimensions, orgDirectory });
-  const tile = (controls: boolean) => (
-    <CrystalBoxCard
-      payload={payload}
-      variant="tile"
-      controls={controls}
-      host={controls ? host : undefined}
-    />
-  );
-  const { container, rerender } = render(tile(false));
+  const { container, rerender } = render(<ReadingCard payload={payload} frame="standard" />);
   const summary = labelled(container, "生效条件");
   expect(summary.textContent).toBe(
     "组织范围：Org A ∩ 平台组 · 招聘渠道：校招 · 管理者：否 · 岗位序列 排除 技术、运营 · 司龄≥3 · 包含远程：否 · 职级：P5",
   );
   expect(summary.querySelector("button")).toBeNull();
   expect(container.textContent).not.toContain("默认包含所有招聘渠道");
-  rerender(tile(true));
+  rerender(<CrystalBoxCard payload={payload} host={host} />);
   expect(container.querySelector('[aria-label="生效条件"]')).toBeNull();
   const controls = labelled(container, "查询控件");
   expect(controls.querySelectorAll("[data-filter-chip]")).toHaveLength(4);
   expect(controls.textContent).toContain("管理者：否");
   expect(controls.textContent).toContain("Org A ∩ 平台组");
   expect(container.textContent?.split("招聘渠道：校招")).toHaveLength(2);
-  rerender(<CrystalBoxCard payload={payload} controls={false} />);
+  rerender(<ReadingCard frame="standard" expanded payload={payload} />);
   expect(labelled(container, "生效条件").textContent).toContain("2026年11月");
   rerender(
-    <CrystalBoxCard payload={{ ...pointCard, run_facts: payload.run_facts }} variant="tile" />,
+    <ReadingCard payload={{ ...pointCard, run_facts: payload.run_facts }} frame="standard" />,
   );
   expect(labelled(container, "生效条件").textContent).toContain("招聘渠道：校招");
-  rerender(<CrystalBoxCard payload={pointCard} variant="tile" />);
+  rerender(<ReadingCard payload={pointCard} frame="standard" />);
   expect(labelled(container, "生效条件").textContent).toBe("职级：P5");
-  rerender(<CrystalBoxCard payload={calledWith(pointCard, { bound_args: {} })} variant="tile" />);
+  rerender(<ReadingCard payload={calledWith(pointCard, { bound_args: {} })} frame="standard" />);
   expect(container.querySelector('[aria-label="生效条件"]')).toBeNull();
 });
 
@@ -415,8 +405,8 @@ test("长筛选可在卡片内展开和收起全文，换条件后重新收起",
   Object.defineProperty(prototype, "scrollHeight", { configurable: true, value: 100 });
   try {
     const card = (last: string) => (
-      <CrystalBoxCard
-        variant="tile"
+      <ReadingCard
+        frame="standard"
         payload={{
           ...pointCard,
           view_spec: {
@@ -437,5 +427,62 @@ test("长筛选可在卡片内展开和收起全文，换条件后重新收起",
     expect(summary().textContent).toContain("组织：北区、南区、西区");
   } finally {
     delete prototype.scrollHeight;
+  }
+});
+
+test("阅读卡嵌入和放大仅允许单指标切换，多指标图通过图例读口径", async () => {
+  for (const expanded of [false, true]) {
+    const { container, rerender, unmount } = render(
+      <ReadingCard
+        frame="standard"
+        expanded={expanded}
+        payload={asChart(pointCard, "headcount")}
+      />,
+    );
+    const menu = await openMenu(container, "切换指标，当前为在职人数");
+    await click(button(menu, "离职率"));
+    expect(measureOf(container)).toBe("离职率");
+    expect(container.querySelector('[aria-label="查询控件"]')).toBeNull();
+    rerender(
+      <ReadingCard key="multi" frame="standard" expanded={expanded} payload={asChart(pointCard)} />,
+    );
+    expect(measureOf(container)).toBeUndefined();
+    expect(container.textContent).toContain("在职人数");
+    expect(container.textContent).toContain("离职率");
+    await presentation(container, "表格");
+    expect(container.querySelector('[aria-label="选择指标绘图"]')).toBeNull();
+    unmount();
+  }
+});
+
+test("阅读卡只接收阅读能力，派生差异可展开且组织名不触发重算", async () => {
+  const { host, patches } = recorder({
+    dimensions,
+    orgDirectory,
+    orgHierarchy: ["org_name", "dept_name"],
+  });
+  const payload = asTable({ ...regroupable, trust_badge: "derived", diffs: derived.diffs });
+  for (const expanded of [false, true]) {
+    const wider = {
+      ...host,
+      compareBaseline: () => Promise.reject(),
+      explain: () => Promise.reject(),
+    };
+    const { container, unmount } = render(
+      // @ts-expect-error 分析宿主不可传给阅读卡，未经过类型校验的调用也不能启用分析能力。
+      <ReadingCard frame="compact" expanded={expanded} host={wider} payload={payload} />,
+    );
+    expect(
+      container.querySelector(
+        '[aria-label="查询控件"],[aria-label="选择指标绘图"],[aria-label="更多操作"],[aria-label="归因拆解"]',
+      ),
+    ).toBeNull();
+    expect(container.textContent).not.toContain("对比官方指标");
+    expect(container.querySelector("tbody td:first-child button")).toBeNull();
+    await click(container.querySelector("tbody td:first-child")!);
+    expect(patches).toHaveLength(0);
+    await click(button(container, "查看差异"));
+    expect(container.textContent).toContain("职级 = P5");
+    unmount();
   }
 });

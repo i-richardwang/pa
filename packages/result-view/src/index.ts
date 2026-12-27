@@ -7,6 +7,7 @@ export {
 export { useDarkTheme } from "./theme/use_dark_theme.ts";
 export {
   type CardHost,
+  type ReadingCardHost,
   type CardVisit,
   cardVisit,
   type CrystalDrillCell,
@@ -53,3 +54,4 @@ export { TRUST } from "./components/trust.ts";
 export { DefinitionView } from "./components/DefinitionView.tsx";
 export { ReadingView } from "./components/ReadingView.tsx";
 export { MetricChanges, RecipeDiffView } from "./components/RecipeDiffView.tsx";
+export { ReadingCard, type ReadingCardProps } from "./components/ReadingCard.tsx";

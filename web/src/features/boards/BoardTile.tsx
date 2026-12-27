@@ -1,22 +1,15 @@
 import { canExportResult } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
-import { type CardVisit, cardVisit, clockSummary, TileCaliber, TRUST } from "@pa/result-view";
+import { clockSummary, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import {
-  DownloadIcon,
-  ExternalLinkIcon,
-  EyeOffIcon,
-  Maximize2Icon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { DownloadIcon, ExternalLinkIcon, EyeOffIcon, Maximize2Icon } from "lucide-react";
 import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
-import { definitionHost, LiveCard } from "#/shared/LiveCard";
+import { definitionHost, ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
-import { useCardExportCsv } from "#/shared/use_card_export_csv";
-import { Badge, Button, Magpie, MenuItem, RowMenu, toastManager } from "#/ui/index";
+import { Badge, Button, Magpie, MenuItem, RowMenu } from "#/ui/index";
 import { BoardText } from "./BoardText";
 import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
 import { TILE_TOOLS_CLEARANCE, type TileEditing, TileFrame, TileTools } from "./TileFrame";
@@ -35,7 +28,10 @@ const NARROW_VIEW =
 const TEXT_FRAME =
   "before:pointer-events-none before:absolute before:-inset-y-2 before:-right-2 before:-left-2 before:rounded-xl before:border before:border-line before:border-dashed @3xl/board:before:-left-4.5";
 
+export type StudioTarget = { artifactId: string; runId?: string };
+
 type BoardTileProps = {
+  presenting: boolean;
   boardId: string;
   tile: BoardTileView;
   /** The publication the charts of a live board read now; none on a report, whose charts are fixed. */
@@ -46,7 +42,7 @@ type BoardTileProps = {
   /** Rewrites a text; absent for anyone who may not change the board. */
   onRewrite?: (tile: TextTile) => void;
   onCompare: (tile: ViewTile) => void;
-  onOpenInStudio: (artifactId: string) => void;
+  onOpenInStudio: (target: StudioTarget) => void;
 };
 
 export function BoardTile(props: BoardTileProps): ReactElement {
@@ -153,7 +149,9 @@ function TileHeader({
             </p>
           ) : null}
           {mark}
-          <div ref={pickerRef} className="group/picker -my-1 min-w-0 max-w-full empty:hidden" />
+          {!editing && (
+            <div ref={pickerRef} className="group/picker -my-1 min-w-0 max-w-full empty:hidden" />
+          )}
         </div>
       </div>
       {children}
@@ -165,35 +163,25 @@ function ViewTileContent({
   tile,
   tileInput,
   editing,
+  presenting,
   onCompare,
   onOpenInStudio,
 }: BoardTileProps & { tile: ViewTile; tileInput: ReturnType<typeof tileRunInput> }): ReactElement {
   const run = useQuery(tileRunQueryOptions(tileInput));
-  const { exporting, exportCsv } = useCardExportCsv({
-    onExported: (title) => toastManager.add({ type: "success", title }),
-    onFailed: (description) =>
-      toastManager.add({ type: "error", title: "导出 CSV 失败", description }),
-  });
-  // `ViewTileContent` remounts per viewport key; keying `edited` on `baseVisit` also resets local
-  // edits if the same viewport refetches a newer payload (e.g. after a single-tile upgrade).
-  const baseVisit = useMemo(
-    () => (run.data && !run.error ? cardVisit(run.data.payload) : undefined),
-    [run.data, run.error],
-  );
-  const [edited, setEdited] = useState<{ base: CardVisit; visit: CardVisit } | null>(null);
-  const [controlsOpen, setControlsOpen] = useState(false);
+  const { exporting, exportCsv } = useReadingExport();
   const [expanded, setExpanded] = useState(false);
   /** Where the card shows its own switches; it shows none while the board is being edited. */
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const [pickerSlot, setPickerSlot] = useState<HTMLElement | null>(null);
   const error = errorText(run.error);
-  const visit = baseVisit ? (edited?.base === baseVisit ? edited.visit : baseVisit) : undefined;
-  const payload = visit?.payload;
+  const payload = run.error ? undefined : run.data?.payload;
+  const openInStudio = () =>
+    onOpenInStudio({ artifactId: tile.artifact.id, runId: payload?.run_id });
   const exportable = useMemo(() => (payload ? canExportResult(payload) : false), [payload]);
   const { title } = tile.artifact;
   const caption = payload
     ? [
-        !controlsOpen && clockSummary(payload.clock, payload.meta.clock_points),
+        clockSummary(payload.clock, payload.meta.clock_points),
         payload.trust_badge === "certified" ? null : TRUST[payload.trust_badge].label,
       ]
         .filter(Boolean)
@@ -207,7 +195,7 @@ function ViewTileContent({
         pickerRef={setPickerSlot}
         editing={editing !== null}
         mark={
-          tile.has_drift ? (
+          !presenting && tile.has_drift ? (
             <Badge
               className="h-4 px-1.5 text-2xs md:h-4 md:px-1.5 md:text-2xs"
               render={
@@ -244,41 +232,33 @@ function ViewTileContent({
                 <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
                 <Magpie.IconButton
                   label={`放大查看：${title}`}
-                  className="pointer-coarse:hidden"
+                  className={presenting ? undefined : "pointer-coarse:hidden"}
                   icon={<Maximize2Icon />}
                   onClick={() => setExpanded(true)}
                 />
               </>
             ) : null}
-            <RowMenu label={`卡片操作：${title}`} reveal="always">
-              {payload ? (
-                <MenuItem onClick={() => setExpanded(true)} icon={<Maximize2Icon />}>
-                  放大查看
+            {!presenting && (
+              <RowMenu label={`卡片操作：${title}`} reveal="always">
+                {payload ? (
+                  <MenuItem onClick={() => setExpanded(true)} icon={<Maximize2Icon />}>
+                    放大查看
+                  </MenuItem>
+                ) : null}
+                {payload && exportable ? (
+                  <MenuItem
+                    disabled={exporting}
+                    onClick={() => exportCsv(payload.run_id)}
+                    icon={<DownloadIcon />}
+                  >
+                    导出 CSV
+                  </MenuItem>
+                ) : null}
+                <MenuItem onClick={openInStudio} icon={<ExternalLinkIcon />}>
+                  在探索中打开
                 </MenuItem>
-              ) : null}
-              <MenuItem
-                disabled={!payload}
-                onClick={() => setControlsOpen((open) => !open)}
-                icon={<SlidersHorizontalIcon />}
-              >
-                {controlsOpen ? "收起筛选" : "调整时点与维度"}
-              </MenuItem>
-              {payload && exportable ? (
-                <MenuItem
-                  disabled={exporting}
-                  onClick={() => exportCsv(payload.run_id)}
-                  icon={<DownloadIcon />}
-                >
-                  导出 CSV
-                </MenuItem>
-              ) : null}
-              <MenuItem
-                onClick={() => onOpenInStudio(tile.artifact.id)}
-                icon={<ExternalLinkIcon />}
-              >
-                在探索中打开
-              </MenuItem>
-            </RowMenu>
+              </RowMenu>
+            )}
           </div>
         )}
       </TileHeader>
@@ -297,20 +277,20 @@ function ViewTileContent({
               </Button>
             ) : null}
           </div>
-        ) : !visit || !baseVisit ? (
+        ) : !payload ? (
           <div className="m-auto">
             <Magpie.Spinner aria-label={`正在加载${title}`} size="lg" />
           </div>
         ) : (
-          <LiveCard
-            controls={controlsOpen || undefined}
+          <ReadingLiveCard
+            allowDrilldown={!presenting}
             expanded={expanded}
             onExpandedChange={setExpanded}
-            onVisitChange={(next) => setEdited({ base: baseVisit, visit: next })}
-            tools={tools}
-            pickerSlot={pickerSlot}
-            variant="standard"
-            visit={visit}
+            onExplore={presenting ? undefined : openInStudio}
+            exportCsv={presenting ? undefined : () => exportCsv(payload.run_id)}
+            {...(editing ? { tools: null } : { tools, pickerSlot })}
+            frame="standard"
+            payload={payload}
           />
         )}
       </div>

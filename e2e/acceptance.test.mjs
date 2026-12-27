@@ -703,6 +703,12 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   const answeredSession = new URL(page.url()).searchParams.get("session");
   assert.equal(new URL(page.url()).searchParams.has("run"), false);
 
+  await button(exhibit, `放大查看：${derivedCardTitle}`).click();
+  const fullBrief = page.getByRole("dialog", { name: `${derivedCardTitle} · 全屏预览` });
+  await button(fullBrief, "在探索中打开").waitFor();
+  assert.equal(await fullBrief.getByRole("region", { name: "查询控件" }).count(), 0);
+  assert.equal(await button(fullBrief, "对比官方指标").count(), 0);
+  await button(fullBrief, "退出全屏").click();
   await button(exhibit, "调整").click();
   await page.waitForURL((url) => url.searchParams.has("run"));
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
@@ -2023,6 +2029,20 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await readyCard(tile).waitFor();
   await boardAction(page, "演示");
   await button(page, "退出演示 · Esc").waitFor();
+  assert.equal(await tile.getByRole("button", { name: /卡片操作|有更新|构成记录/ }).count(), 0);
+  await tile.hover();
+  await button(tile, "放大查看：各组织在职人数").click();
+  const projection = page.getByRole("dialog", { name: "各组织在职人数 · 全屏预览" });
+  await projection.waitFor();
+  assert.equal(
+    await projection
+      .getByRole("button", { name: /在探索中打开|导出 CSV|构成记录|选择指标绘图/ })
+      .count(),
+    0,
+  );
+  await page.keyboard.press("Escape");
+  await projection.waitFor({ state: "hidden" });
+  await button(page, "退出演示 · Esc").waitFor();
   await page.keyboard.press("Escape");
   await button(page, "退出演示 · Esc").waitFor({ state: "detached" });
   await button(filters, "同比").click();
@@ -2038,6 +2058,39 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     .getByText(/2025年11月.*2026年10月/)
     .first()
     .waitFor();
+  await button(filters, "同比").click();
+  await button(filters, "组织").click();
+  const tree = page.getByRole("dialog", { name: "筛选组织" });
+  await button(tree, "展开产品与技术事业部").click();
+  await tree.getByText("工程研发", { exact: true }).click();
+  await page.waitForURL(
+    (url) => url.searchParams.has("org") && url.searchParams.get("compare") === "yoy",
+  );
+  await page.keyboard.press("Escape");
+  const filteredBoard = page.url();
+  const readings = async (card) =>
+    (await card.locator('[data-stage="kpi"]').innerText()).replace(/\s+/g, "");
+  const filteredReadings = await readings(readyCard(tile));
+  await tile.hover();
+  await button(tile, "卡片操作：各组织在职人数").click();
+  await page.getByRole("menuitem", { name: "在探索中打开" }).click();
+  await page.waitForURL(
+    (url) =>
+      url.pathname === "/studio" &&
+      url.searchParams.has("run") &&
+      !url.searchParams.has("artifact"),
+  );
+  const opened = readyCard(page.getByRole("region", { name: "探索结果" }));
+  const conditions = opened.getByRole("region", { name: "查询控件" });
+  await conditions.waitFor();
+  assert.match(await conditions.innerText(), /2026年10月/);
+  assert.match(await conditions.innerText(), /同比/);
+  assert.match(await conditions.innerText(), /工程研发/);
+  assert.equal(await readings(opened), filteredReadings);
+  await page.goto(filteredBoard);
+  await button(filters, "清除组织筛选").click();
+  await button(filters, "同比").click();
+  await page.waitForURL((url) => !url.searchParams.has("org") && !url.searchParams.has("compare"));
   await filters.getByRole("button", { name: /^时点.*2026年10月/ }).click();
   await button(month, "恢复默认时点").click();
   await month.waitFor({ state: "hidden" });
@@ -2091,17 +2144,9 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.mouse.move(0, 0);
   assert.equal(await tileMenuOpacity(), "0");
 
-  // Board tile supports on-demand controls, fullscreen modal inspection, and direct CSV export.
   await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
-  await page.getByRole("menuitem", { name: "调整时点与维度" }).click();
-  await readyCard(tile)
-    .getByRole("button", { name: /观察时点|近 6 月趋势/ })
-    .first()
-    .waitFor();
-
-  await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
+  assert.equal(await page.getByRole("menuitem", { name: "调整时点与维度" }).count(), 0);
   await page.getByRole("menuitem", { name: "放大查看" }).click();
-  // Expanding is the same card laid over the page: one card, its query controls on, no second copy.
   const expandedCard = page.getByRole("dialog", { name: "各组织在职人数 · 全屏预览" });
   await expandedCard.waitFor();
   assert.equal(
@@ -2110,7 +2155,9 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     "Expanding a tile must not mount a second card",
   );
   assert.equal(await expandedCard.getAttribute("aria-busy"), "false");
-  await expandedCard.getByRole("region", { name: "查询控件" }).waitFor();
+  assert.equal(await expandedCard.getByRole("region", { name: "查询控件" }).count(), 0);
+  assert.equal(await button(expandedCard, "选择指标绘图").count(), 0);
+  await button(expandedCard, "在探索中打开").waitFor();
   await page.keyboard.press("Escape");
   await expandedCard.waitFor({ state: "hidden" });
   await readyCard(tile).waitFor();
@@ -2164,6 +2211,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const idxBefore = orderBefore.indexOf(pinnedTitle);
   assert.ok(idxBefore > 0, "Pinned tile should start after existing tiles");
   await button(page, "编辑").click();
+  assert.equal(await pinnedTile.getByRole("button", { name: /^切换指标/ }).count(), 0);
   await button(pinnedTile, `调整布局：${pinnedTitle}`).click();
   await page.getByRole("menuitem", { name: "前移" }).click();
   await page.waitForFunction(

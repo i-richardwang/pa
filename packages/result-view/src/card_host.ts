@@ -186,3 +186,10 @@ export interface CardHost {
   /** Publishes the card's metric as an official one. */
   certify?: () => void;
 }
+
+export type ReadingCardHost = Pick<
+  CardHost,
+  "copyText" | "exportCsv" | "metricRecipe" | "drilldown" | "fullscreen"
+> & {
+  onExplore?: () => void;
+};

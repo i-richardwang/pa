@@ -28,7 +28,7 @@ import { BoardGrid } from "./BoardGrid";
 import { BoardsPending } from "./BoardsPending";
 import { BoardMasthead } from "./BoardMasthead";
 import { BoardNotice, UpgradeBoardDialog } from "./BoardNotices";
-import { BoardTile } from "./BoardTile";
+import { BoardTile, type StudioTarget } from "./BoardTile";
 import {
   type BoardViewport,
   driftedParts,
@@ -51,7 +51,7 @@ type BoardNavigation = {
   onViewportChange: (viewport: BoardViewport) => void;
   onOpenBoard: (id: string) => void;
   onNavigateList: () => void;
-  onOpenArtifactInStudio: (artifactId: string) => void;
+  onOpenInStudio: (target: StudioTarget) => void;
 };
 
 export function BoardPage({
@@ -113,7 +113,7 @@ function BoardCanvas({
   onViewportChange,
   onOpenBoard,
   onNavigateList,
-  onOpenArtifactInStudio,
+  onOpenInStudio,
 }: BoardNavigation & { board: BoardView; heading: React.Ref<HTMLHeadingElement> }): ReactElement {
   /** May change the board, whether or not it is being edited right now. */
   const canEdit = board.owner === "self" && !board.archived;
@@ -201,7 +201,7 @@ function BoardCanvas({
   useSetTitlebarActions(
     useMemo(
       () =>
-        editing ? (
+        presenting ? null : editing ? (
           <EditingActions
             doneButton={modeButton}
             saving={edits.pending}
@@ -213,7 +213,10 @@ function BoardCanvas({
           <ReadingActions
             blocked={blocked}
             onCopy={copy}
-            onPresent={() => setMode("present")}
+            onPresent={() => {
+              setOverlay(null);
+              setMode("present");
+            }}
             owner={
               canEdit
                 ? {
@@ -231,6 +234,7 @@ function BoardCanvas({
           />
         ),
       [
+        presenting,
         editing,
         canEdit,
         freezable,
@@ -359,9 +363,10 @@ function BoardCanvas({
               <BoardTile
                 boardId={board.id}
                 editing={tools}
+                presenting={presenting}
                 key={tile.id}
                 onCompare={(view) => setOverlay({ kind: "compare", tile: view })}
-                onOpenInStudio={onOpenArtifactInStudio}
+                onOpenInStudio={onOpenInStudio}
                 onRewrite={canEdit && !presenting ? rewrite : undefined}
                 publication={
                   board.preset === "dashboard" ? workspace.data?.publication_version : undefined
@@ -424,17 +429,21 @@ function BoardCanvas({
         onArchived={onNavigateList}
         onClose={close}
       />
-      <UpgradeBoardDialog
-        board={board}
-        onOpenChange={closeUnless}
-        open={overlay?.kind === "upgrade"}
-      />
-      <DriftCompareSheet
-        boardId={board.id}
-        canUpgrade={canEdit}
-        onClose={close}
-        tile={overlay?.kind === "compare" ? overlay.tile : null}
-      />
+      {!presenting && (
+        <>
+          <UpgradeBoardDialog
+            board={board}
+            onOpenChange={closeUnless}
+            open={overlay?.kind === "upgrade"}
+          />
+          <DriftCompareSheet
+            boardId={board.id}
+            canUpgrade={canEdit}
+            onClose={close}
+            tile={overlay?.kind === "compare" ? overlay.tile : null}
+          />
+        </>
+      )}
     </div>
   );
 }

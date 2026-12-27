@@ -21,14 +21,7 @@ import {
   type StageAction,
   type StagePresentation,
 } from "../compiler/stage_presentation.ts";
-import {
-  allDrills,
-  drillPatch,
-  drillUnit,
-  type DrillValue,
-  type OrgDrill,
-  resolveDrillTarget,
-} from "../view_edit.ts";
+import { drillUnit, type DrillValue, type OrgDrill, resolveDrillTarget } from "../view_edit.ts";
 import { SearchField } from "./control_kit.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
 import type { CardScene } from "../scene.ts";
@@ -36,7 +29,6 @@ import { KpiStage } from "./KpiStage.tsx";
 import { MatrixStage } from "./MatrixStage.tsx";
 import { MeasureInfo, MeasureName, titledMeasure } from "./MeasureDefinition.tsx";
 import { MeasurePicker } from "./MeasurePicker.tsx";
-import { PlotEditor, TablePlotPicker } from "./PlotEditor.tsx";
 import { Receipt } from "./Receipt.tsx";
 import { SeriesPicker, type Stage, StageSwitches, type ResultActions } from "./StageControls.tsx";
 import { TableStage } from "./TableStage.tsx";
@@ -82,14 +74,17 @@ export function useStage(payload: CrystalBoxPayload): Stage {
 /** Kept next to the query summary, including when an undrawable choice falls back to rows. */
 export function stagePicker(
   payload: CrystalBoxPayload,
-  host: CardHost,
+  host: Pick<CardHost, "metricRecipe" | "copyText" | "busy">,
   stage: Stage,
-  inCaption = false,
+  inCaption: boolean,
+  editor?: React.ReactNode,
 ) {
   const { presentation, dispatch } = stage;
   const { measureControl: control, compiled, shown } = presentation;
   if (control.kind !== "chart_measure" && control.kind !== "label") return null;
   const measure = control.column;
+  // Multi-measure plots already name each measure in the legend.
+  if (!measure && !editor) return null;
   const unit = measure && !isPercent(measure) && unitLabel(measure);
   const info = measure && (
     <span
@@ -105,16 +100,15 @@ export function stagePicker(
   const picker =
     control.kind === "chart_measure" ? (
       <>
-        {control.selection === "editor" ? (
-          <PlotEditor control={control} disabled={!!host.busy} dispatch={dispatch} />
-        ) : (
-          <MeasurePicker
-            disabled={host.busy}
-            options={control.options}
-            active={control.column}
-            onChange={(key) => dispatch({ type: "select_measure", key })}
-          />
-        )}
+        {editor ??
+          (measure && (
+            <MeasurePicker
+              disabled={host.busy}
+              options={control.options}
+              active={measure}
+              onChange={(key) => dispatch({ type: "select_measure", key })}
+            />
+          ))}
         {info}
       </>
     ) : (
@@ -146,77 +140,58 @@ export function stagePicker(
     </div>
   );
 }
-/**
- * The result itself: a KPI, a chart or a table, with what picks among its measures and series.
- * Nothing here asks the host for a new result except an organization drill.
- */
+
 export function ChartStage({
   payload,
   host,
   scene,
   summary,
   actions,
-  onPlot,
+  createPlot,
+  canRemoveFilters,
   picker,
   tools,
   stage,
   table,
-  onDrillGroup: providedDrillGroup,
+  drills = [],
+  onDrillGroup,
 }: {
   payload: CrystalBoxPayload;
-  host: CardHost;
+  host: Pick<CardHost, "metricRecipe" | "copyText" | "busy" | "drilldown" | "orgDirectory">;
   scene: CardScene;
   summary: boolean;
-  actions: ResultActions;
-  onPlot: (action: Extract<StageAction, { type: "plot_columns" }>) => void;
+  actions?: Pick<ResultActions, "display" | "copyTable">;
+  createPlot?: React.ReactNode;
+  canRemoveFilters?: boolean;
   picker?: React.ReactNode;
   /** Where a tile's frame shows the switches; `undefined` leaves them on the stage itself. */
   tools?: HTMLElement | null;
   stage: Stage;
   table: TableView;
+  drills?: readonly OrgDrill[];
   onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
 }) {
-  const reading = scene.kind === "reading";
-  const fill = reading || scene.fullscreen;
+  const embedded = scene.kind === "reading" && !scene.fullscreen;
+  const fill = embedded || scene.fullscreen;
   const { presentation, state, dispatch } = stage;
   const { mode, shown, compiled, matrix, capabilities } = presentation;
-  const { edit, feedback } = host;
 
   const busy = !!host.busy;
   const onDrill = hasDrilldown(payload) && !busy ? host.drilldown : undefined;
-  const drills = busy ? [] : allDrills(payload, host);
-  const onDrillGroup =
-    drills.length > 0 && host.edit
-      ? (providedDrillGroup ??
-        ((drill: OrgDrill, value: DrillValue | null) =>
-          host.edit?.(drillPatch(payload, drill, value, host.orgDirectory))))
-      : undefined;
   const chartDrill = compiled
     ? drills.find((d) => d.column === compiled.categoryColumn)
     : undefined;
   const drawing = mode === "chart";
   const readable = capabilities.has_readable_figure;
-  const floor = reading ? "min-h-0" : FULLSCREEN_FLOOR[shown];
+  const floor = embedded ? "min-h-0" : FULLSCREEN_FLOOR[shown];
   const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
-
-  const control = presentation.measureControl;
-  const createPlot = !reading && control.kind === "create_plot" && (
-    <TablePlotPicker
-      key={payload.run_id}
-      payload={payload}
-      state={state}
-      control={control}
-      disabled={busy}
-      dispatch={onPlot}
-    />
-  );
 
   if (shown === "empty")
     return (
       <div className={`${frame} ${fill ? "justify-center" : ""}`}>
         <p className="py-6 text-center text-secondary text-xs">
           当前条件下没有结果
-          {edit && !!payload.view_spec.filters?.length && "，可以移除筛选条件再看"}
+          {canRemoveFilters && "，可以移除筛选条件再看"}
         </p>
       </div>
     );
@@ -240,7 +215,7 @@ export function ChartStage({
       className="max-w-[236px]"
     />
   );
-  const lent = reading && (actions.display || actions.copyTable) && (
+  const lent = embedded && actions && (actions.display || actions.copyTable) && (
     <StageSwitches actions={actions} compact />
   );
   // Keep series selection reachable even when the selected series cannot be drawn.
@@ -286,7 +261,7 @@ export function ChartStage({
       )}
       {hasStageRow && (
         <div
-          className={`flex min-h-7 shrink-0 flex-wrap items-center gap-2 ${fill && !reading ? "mb-2" : ""}`}
+          className={`flex min-h-7 shrink-0 flex-wrap items-center gap-2 ${fill && !embedded ? "mb-2" : ""}`}
           data-slot="stage-row"
         >
           {picker}
@@ -324,7 +299,7 @@ export function ChartStage({
         <KpiStage
           payload={payload}
           summary={summary}
-          compact={reading}
+          compact={embedded}
           fill={fill}
           host={host}
           onDrill={onDrill}
@@ -392,8 +367,8 @@ export function ChartStage({
         <TableStage
           payload={payload}
           fill={fill}
-          tile={reading}
-          preview={reading && scene.frame === "compact"}
+          tile={embedded}
+          preview={embedded && scene.frame === "compact"}
           view={table}
           host={host}
           onDrill={onDrill}
@@ -401,9 +376,9 @@ export function ChartStage({
           onDrillGroup={onDrillGroup}
         />
       )}
-      {reading && (
+      {embedded && (
         <div className="pointer-events-none absolute inset-x-0 bottom-1 z-30 flex justify-center">
-          <Receipt>{table.notice || feedback?.notice}</Receipt>
+          <Receipt>{table.notice}</Receipt>
         </div>
       )}
     </div>

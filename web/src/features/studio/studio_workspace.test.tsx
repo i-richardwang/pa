@@ -692,7 +692,7 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
   expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).not.toBe("true");
 });
 
-test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保留原 in 筛选，后续裸链接仍无状态", async () => {
+test("全局 AI 抽屉只读，调整后在探索页下钻保留原 in 筛选，后续裸链接仍无状态（StrictMode）", async () => {
   const dims = [
     { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
     { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
@@ -846,7 +846,19 @@ test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保�
     copilot.selectSession("s1");
     copilot.openCopilot();
   });
-  // Drill `甲` inside GlobalCopilotDrawer -> hands off CardVisit to StudioPage in StrictMode.
+  const drawerCell = () => document.querySelector("[data-exhibit] tbody td:first-child")!;
+  for (const expanded of [false, true]) {
+    if (expanded) await page.press("放大查看：卡片 run_drawer_0");
+    expect(drawerCell().textContent).toBe("甲");
+    expect(drawerCell().querySelector("button")).toBeNull();
+    await harness.rtl.act(async () => {
+      harness.rtl.fireEvent.click(drawerCell());
+    });
+    expect(harness.called("rerunCardFn")).toEqual([]);
+    expect(document.querySelector('[aria-label="查询控件"]')).toBeNull();
+  }
+  await page.press("在探索中打开");
+  expect(copilot.page?.run_id).toBe("run_drawer_0");
   await harness.rtl.act(async () => {
     const table = document.querySelector('[data-stage="table"]') as HTMLElement;
     const btn = Array.from(table.querySelectorAll("button")).find((b) =>
@@ -863,8 +875,7 @@ test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保�
     filters: inFilters,
   });
 
-  // 2. Open another card C, card-back twice to handed-off R, then external browser-back to B:
-  //    Studio must NOT skip external address B just because `current.visit === initialVisit`.
+  // Studio history and external address changes must both apply after the handoff.
   await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_C" } });
   await page.press("后退");
   await page.press("后退");

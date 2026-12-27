@@ -4,6 +4,7 @@ import type { CanonicalHybridUnit, CrystalBoxPayload } from "@pa/kernel/protocol
 import { parse } from "yaml";
 import type { CardHost } from "../src/card_host.ts";
 import { TileCaliber } from "../src/components/CardHeader.tsx";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   asChart,
@@ -70,7 +71,7 @@ describe("指标名在哪里出现，就在哪里打开这一列的口径", () =
       column.key === "leave_rate" ? { ...column, title } : column,
     );
     const { container } = render(
-      <CrystalBoxCard payload={asTable({ ...pointCard, columns })} variant="tile" />,
+      <ReadingCard payload={asTable({ ...pointCard, columns })} frame="standard" />,
     );
     const name = exact(thead(container), title);
     expect(name.closest("th")?.getAttribute("scope")).toBe("col");

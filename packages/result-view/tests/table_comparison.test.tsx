@@ -15,6 +15,7 @@ import {
   headcountPair,
   ratePair,
 } from "./_card.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 
 afterEach(cleanup);
@@ -424,7 +425,7 @@ test("当期有行但全空时直接读对照分组，完整卡与瓦片复制�
   expect(exported).toBe(true);
   await choose(container, "复制表格");
   expect(copied[0]).toContain("42");
-  rerender(<CrystalBoxCard payload={payload} host={host} variant="compact" />);
+  rerender(<ReadingCard payload={payload} host={host} frame="compact" />);
   expect(container.querySelector('[aria-label="显示方式"]')).toBeNull();
   await click(labelled(container, "复制表格"));
   expect(copied[1]).toBe(copied[0]!);
@@ -481,7 +482,7 @@ test("对比主表把编码放到名称后，窄瓦片省略编码", () => {
   const labels = () =>
     Array.from(container.querySelectorAll("thead tr:last-child th"), (h) => h.textContent);
   expect(labels().slice(0, 2)).toEqual(["部门", "编码"]);
-  rerender(<CrystalBoxCard payload={payload} variant="tile" />);
+  rerender(<ReadingCard payload={payload} frame="standard" />);
   expect(labels()[0]).toBe("部门");
   expect(labels()).not.toContain("编码");
 });

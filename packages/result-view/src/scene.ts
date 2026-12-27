@@ -1,7 +1,7 @@
 /** A summary is earned by a scalar KPI. It cannot be forced over a saved chart or table. */
 export type ResultFrame = "compact" | "standard" | "analysis";
 export type CardScene =
-  | { kind: "reading"; frame: "compact" | "standard" }
+  | { kind: "reading"; fullscreen: boolean; frame: "compact" | "standard" }
   | { kind: "analysis"; fullscreen: boolean };
 export type ResultSurface = ResultFrame | "summary";
 

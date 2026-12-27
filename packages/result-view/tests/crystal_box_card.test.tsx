@@ -11,6 +11,7 @@ import { parse as parseYaml } from "yaml";
 import type { CrystalDrillCell } from "../src/card_host.ts";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import { readoutModel } from "../src/compiler/readout.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   base,
@@ -1424,25 +1425,12 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   await click(labelled(container, "关闭提示"));
   expect(dismissed).toBe(1);
   cleanup();
-  // A receipt never covers the figures: it takes the footer row, which a compact card does not have.
-  const receiptOf = (props: { variant?: "tile" }) => {
-    const noticed = render(
-      <CrystalBoxCard
-        payload={pointCard}
-        host={{ feedback: { notice: "已复制调整上下文" } }}
-        {...props}
-      />,
-    );
-    const receipts = Array.from(noticed.container.querySelectorAll('[role="status"]')).filter(
-      (status) => status.textContent === "已复制调整上下文",
-    );
-    expect(receipts).toHaveLength(1);
-    const over = receipts[0]!.closest(".absolute") !== null;
-    cleanup();
-    return over;
-  };
-  expect(receiptOf({})).toBe(false);
-  expect(receiptOf({ variant: "tile" })).toBe(true);
+  const noticed = render(
+    <CrystalBoxCard payload={pointCard} host={{ feedback: { notice: "已复制调整上下文" } }} />,
+  );
+  expect(noticed.container.querySelector('footer [role="status"]')?.textContent).toBe(
+    "已复制调整上下文",
+  );
 });
 
 test("没有可读的数字时不提供归因拆解与导出", async () => {
@@ -1457,28 +1445,18 @@ test("没有可读的数字时不提供归因拆解与导出", async () => {
   expect(await offers({ ...pointCard, rows: [] })).toBe(false);
 });
 
-test("tile 变体去除标题框与口径抽屉，仅按需展开查询控件并保留异常治理提示", () => {
-  const host = recorder({ dimensions }).host;
-  const tileHtml = renderHtml(<CrystalBoxCard payload={pointCard} variant="tile" host={host} />);
+test("嵌入阅读卡省去标题框和查询控件并保留异常治理提示", () => {
+  const tileHtml = renderHtml(<ReadingCard payload={pointCard} frame="standard" />);
   expect(tileHtml).toContain('data-trust="certified"');
   expect(tileHtml).not.toContain("<h2");
   expect(tileHtml).not.toContain("查询控件");
   expect(tileHtml).not.toContain("口径说明");
   expect(tileHtml).not.toContain("全屏");
 
-  const withControls = renderHtml(
-    <CrystalBoxCard payload={pointCard} variant="tile" controls host={host} />,
-  );
-  expect(withControls).toContain("查询控件");
-  expect(withControls).toContain("观察时点");
-  expect(
-    renderHtml(<CrystalBoxCard payload={pointCard} controls={false} host={host} />),
-  ).not.toContain("查询控件");
-
   const suppressedHtml = renderHtml(
-    <CrystalBoxCard
+    <ReadingCard
       payload={{ ...pointCard, meta: { ...pointCard.meta, suppressed_cell_count: 3 } }}
-      variant="tile"
+      frame="standard"
     />,
   );
   expect(suppressedHtml).toContain("人数不足已隐藏 3 个单元格");
@@ -1640,7 +1618,7 @@ test("有负值的排行以零为中心，整体基准与受保护行按行标�
       leave_rate: { value, ...(i === 2 && { suppressed: true as const }) },
     })),
   };
-  const { container } = render(<CrystalBoxCard payload={payload} variant="tile" />);
+  const { container } = render(<ReadingCard payload={payload} frame="standard" />);
   expect(container.querySelector('[data-bar="negative"]')?.getAttribute("style")).toContain(
     "left: 25%",
   );
@@ -1748,7 +1726,7 @@ test("分组总览筛到一行仍是表格，选指标卡可内联对照，各�
   expect(html).toContain("官方 v3「在职人数（按组织）」");
   expect(html.indexOf("−1.8 pp")).toBeLessThan(html.indexOf("data-comparison"));
   // KPI tiles keep the protection notice even when the delta fits inline.
-  const tile = renderHtml(<CrystalBoxCard payload={payload} variant="tile" />);
+  const tile = renderHtml(<ReadingCard payload={payload} frame="standard" />);
   expect(tile).toContain("−1.8 pp");
   expect(tile).toContain("受最小样本量保护");
   expect(
@@ -1854,7 +1832,7 @@ test("嵌入时暂停全屏搜索，表格与复制恢复全量，再次放大�
   const written: string[] = [];
   const host = { copyText: async (text: string) => written.push(text) > 0 };
   const card = (expanded: boolean) => (
-    <CrystalBoxCard payload={payload} host={host} variant="standard" expanded={expanded} />
+    <ReadingCard payload={payload} host={host} frame="standard" expanded={expanded} />
   );
   const { container, rerender } = render(card(false));
   const search = () => container.querySelector<HTMLInputElement>('[aria-label="筛选表内数据"]');
@@ -1862,7 +1840,7 @@ test("嵌入时暂停全屏搜索，表格与复制恢复全量，再次放大�
   rerender(card(true));
   await type(search()!, "分组 15");
   expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
-  await choose(container, "复制表格");
+  await presentation(container, "复制表格");
   expect(written[0]?.split("\n")).toHaveLength(2);
   rerender(card(false));
   expect(search()).toBeNull();
@@ -1897,7 +1875,7 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
     expect.stringContaining(group(600)),
   ]);
   expect(notice()).toBeNull();
-  rerender(<CrystalBoxCard payload={long} variant="standard" />);
+  rerender(<ReadingCard payload={long} frame="standard" />);
   expect(notice()?.textContent).toContain("放大后可搜索筛选或导出完整 CSV");
 });
 
@@ -2049,18 +2027,17 @@ test("宿主接管全屏时卡片只转达意图；框架可受控展开 tile �
 
   const changes: boolean[] = [];
   const tile = render(
-    <CrystalBoxCard
+    <ReadingCard
       payload={pointCard}
-      variant="tile"
+      frame="standard"
       expanded
       onExpandedChange={(next) => changes.push(next)}
-      host={recorder().host}
     />,
   );
   const expanded = tile.container.querySelector("article")!;
   expect(expanded.getAttribute("role")).toBe("dialog");
   expect(expanded.querySelector("h2")?.textContent).toBe("在职人数（按组织）");
-  expect(expanded.querySelector('[aria-label="查询控件"]')).not.toBeNull();
+  expect(expanded.querySelector('[aria-label="查询控件"]')).toBeNull();
   await pressEscape();
   await click(labelled(tile.container, "退出全屏"));
   expect(changes).toEqual([false, false]);

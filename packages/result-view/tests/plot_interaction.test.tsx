@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { CardHost, SaveSource } from "../src/card_host.ts";
 import { defaultPresentationOf, planSavePresentation } from "../src/compiler/stage_presentation.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { viewOption } from "../src/components/ViewSwitch.tsx";
 import {
@@ -381,7 +382,7 @@ test("降级长表只有图表指标入口，搜索与它同时可用且能清�
     },
     "headcount",
   );
-  const { container } = render(<CrystalBoxCard payload={payload} controls={false} />);
+  const { container } = render(<ReadingCard payload={payload} frame="standard" expanded />);
   expect(stage(container)).toBe("table");
   expect(container.querySelectorAll('[aria-label^="切换指标"]')).toHaveLength(1);
   expect(container.querySelector('[aria-label="选择指标绘图"]')).toBeNull();
@@ -416,7 +417,7 @@ test("重算关闭绘图草稿和图层编辑，忙碌时两个入口都不能�
 });
 
 test("紧凑瓦片不提供表格绘图浮层", () => {
-  const { container } = render(<CrystalBoxCard variant="tile" payload={wideSixMeasures} />);
+  const { container } = render(<ReadingCard frame="standard" payload={wideSixMeasures} />);
   expect(stage(container)).toBe("table");
   expect(container.querySelector('[aria-label="选择指标绘图"]')).toBeNull();
 });
@@ -1445,7 +1446,7 @@ test("多指标可比矩阵在展开卡片与桌面瓦片均提供完整图种�
   const tools = document.body.appendChild(document.createElement("div"));
   try {
     const tile = render(
-      <CrystalBoxCard payload={multiMeasureMatrix} variant="tile" tools={tools} />,
+      <ReadingCard payload={multiMeasureMatrix} frame="standard" tools={tools} />,
     );
     expect(stage(tile.container)).toBe("matrix");
     await click(labelled(tools, "显示方式"));
@@ -1490,7 +1491,7 @@ test("紧凑瓦片（对话卡/看板瓦片）单指标趋势、有序分类与�
   ] as const) {
     const tools = document.body.appendChild(document.createElement("div"));
     try {
-      const tile = render(<CrystalBoxCard payload={payload} variant="tile" tools={tools} />);
+      const tile = render(<ReadingCard payload={payload} frame="standard" tools={tools} />);
       expect(stage(tile.container)).toBe("chart");
       expect(
         tile.container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form"),
@@ -1632,7 +1633,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
       headcount: { value: null, suppressed: true },
     })),
   };
-  const host: CardHost = { copyText: async () => true };
+  const host = { copyText: async () => true };
   const fullView = render(<CrystalBoxCard payload={suppressedAll} host={host} />);
   expect(fullView.container.querySelector('[aria-label="显示方式"]')).toBeNull();
   expect(fullView.container.querySelector('[aria-label="复制表格"]')).toBeNull();
@@ -1641,7 +1642,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
   const tools = document.body.appendChild(document.createElement("div"));
   try {
     const tileView = render(
-      <CrystalBoxCard payload={suppressedAll} variant="tile" tools={tools} host={host} />,
+      <ReadingCard payload={suppressedAll} frame="standard" tools={tools} host={host} />,
     );
     expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
     expect(tools.querySelector('[aria-label="图型"]')).toBeNull();
@@ -1777,7 +1778,7 @@ test("P2-1 & P2-3 UI · 全受保护显式双层图隐藏逐层柱线编辑；�
   const tileTools = document.body.appendChild(document.createElement("div"));
   try {
     const tileSup = render(
-      <CrystalBoxCard payload={suppressedSeries} variant="tile" tools={tileTools} />,
+      <ReadingCard payload={suppressedSeries} frame="standard" tools={tileTools} />,
     );
     expect(tileSup.container.querySelector('[aria-label*="切换指标"]')).toBeNull();
     expect(tileTools.querySelector('[aria-label="显示方式"]')).toBeNull();
@@ -1843,9 +1844,7 @@ test("P2-1 & P2-3 UI · 全受保护显式双层图隐藏逐层柱线编辑；�
   };
   const matrixTools = document.body.appendChild(document.createElement("div"));
   try {
-    const view = render(
-      <CrystalBoxCard payload={crossMatrix} variant="tile" tools={matrixTools} />,
-    );
+    const view = render(<ReadingCard payload={crossMatrix} frame="standard" tools={matrixTools} />);
     expect(stage(view.container)).toBe("matrix");
     const menu = await openMenu(matrixTools, "显示方式");
     const radios = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
@@ -1924,14 +1923,7 @@ test("触屏瓦片在 39 组自动差值排行下从表格直选排行条与先�
       deltas,
     },
   };
-  const saved: (ViewPresentation | undefined)[] = [];
-  const view = render(
-    <CrystalBoxCard
-      payload={autoDeltaTile}
-      variant="tile"
-      host={{ saveView: (s) => void saved.push(planned(s)) }}
-    />,
-  );
+  const view = render(<ReadingCard payload={autoDeltaTile} frame="standard" />);
   expect(stage(view.container)).toBe("chart");
   // 触屏菜单：表格 → 直选排行条，仍保持自动差值（分组对比按钮仍在）
   const m1 = await openMenu(view.container, "显示方式");

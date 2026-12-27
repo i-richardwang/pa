@@ -12,6 +12,7 @@ import {
   type ViewFilter,
 } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, type ViewEditPatch } from "../src/card_host.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { ORG_HISTORY_ATTRIBUTION_NOTE } from "../src/org_directory_model.ts";
 import type { DrillHistoryEntry } from "../src/view_edit.ts";
@@ -828,18 +829,18 @@ test("多指标卡按调用列出所有有效参数，默认值与手动设置�
   rerender(<CrystalBoxCard payload={payload} />);
   expect(labelled(container, "查询控件").textContent).toContain("P5");
   expect(labelled(container, "查询控件").textContent).toContain("P6");
-  rerender(<CrystalBoxCard payload={payload} variant="tile" />);
+  rerender(<ReadingCard payload={payload} frame="standard" />);
   const text = labelled(container, "生效条件").textContent;
   expect(text).toBe("在职人数（按组织）· 职级：P5 · 人数对照 · 职级：P6");
   rerender(
-    <CrystalBoxCard
+    <ReadingCard
       payload={withView(payload, {
         metrics: [
           { unit_id: first.unit_id },
           { unit_id: first.unit_id, as: "other", params: { level: "P6" } },
         ],
       })}
-      variant="tile"
+      frame="standard"
     />,
   );
   expect(labelled(container, "生效条件").textContent).toBe(text);
@@ -1715,7 +1716,7 @@ test("CrystalBoxCard 下钻返回无损恢复原有 in/is_null 筛选，并支�
   ]);
 });
 
-test("探索页后退前进与对话卡片跨组件交接保留下钻历史，无损恢复原 in 与 eq 筛选（含双轴）", async () => {
+test("探索页后退前进与分析卡重新挂载保留下钻历史，无损恢复原 in 与 eq 筛选（含双轴）", async () => {
   const dualDims = [
     { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
     { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
@@ -1757,17 +1758,12 @@ test("探索页后退前进与对话卡片跨组件交接保留下钻历史，�
       ),
     );
 
-  const renderVisit = (
-    visit: CardVisit,
-    host: CardHost,
-    extra: Partial<Parameters<typeof CrystalBoxCard>[0]> = {},
-  ) => (
+  const renderVisit = (visit: CardVisit, host: CardHost) => (
     <CrystalBoxCard
       payload={visit.payload}
       drillPath={visit.drillPath}
       visitKey={visit}
       host={host}
-      {...extra}
     />
   );
 
@@ -1838,7 +1834,7 @@ test("探索页后退前进与对话卡片跨组件交接保留下钻历史，�
   });
   cleanup();
 
-  // 3. Cross-component handoff (ExhibitCard #1 unmounts while LiveCard builds CardVisit for Studio Card #2) + dual-axis drill & back.
+  // 3. Dual-axis drill and back across analysis card remounts.
   const crossVisit0 = cardVisit(
     makeRun("run_cross_0", ["organization_name", "job_family_name"], inFilters, [
       {
@@ -1850,7 +1846,7 @@ test("探索页后退前进与对话卡片跨组件交接保留下钻历史，�
   );
   let crossPatch1: ViewEditPatch | undefined;
   let crossBuildPath1: ((next: CrystalBoxPayload) => readonly DrillHistoryEntry[]) | undefined;
-  const exhibitHost: CardHost = {
+  const firstHost: CardHost = {
     dimensions: dualDims,
     hierarchies: dualHierarchies,
     edit: (patch, _choose, nextDrillPath) => {
@@ -1858,16 +1854,14 @@ test("探索页后退前进与对话卡片跨组件交接保留下钻历史，�
       crossBuildPath1 = nextDrillPath;
     },
   };
-  const exhibitCard = render(
-    renderVisit(crossVisit0, exhibitHost, { variant: "tile", controls: false }),
-  );
+  const firstCard = render(renderVisit(crossVisit0, firstHost));
   await click(
     button(
-      exhibitCard.container.querySelector('[data-stage="table"]') as HTMLElement,
+      firstCard.container.querySelector('[data-stage="table"]') as HTMLElement,
       "产品与技术事业部",
     ),
   );
-  exhibitCard.unmount();
+  firstCard.unmount();
 
   const crossPayload1 = makeRun("run_cross_1", crossPatch1!.group_by!, crossPatch1!.filters, [
     {

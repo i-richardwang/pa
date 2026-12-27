@@ -33,10 +33,6 @@ function BoardDetailRoute(): ReactElement {
   const { boardId } = Route.useParams();
   const navigate = useNavigate();
   const toList = useCallback(() => void navigate({ to: "/boards" }), [navigate]);
-  const openArtifactInStudio = useCallback(
-    (artifactId: string) => void navigate({ to: "/studio", search: { artifact: artifactId } }),
-    [navigate],
-  );
   const openBoard = useCallback(
     (id: string) => void navigate({ to: "/boards/$boardId", params: { boardId: id }, search: {} }),
     [navigate],
@@ -46,7 +42,9 @@ function BoardDetailRoute(): ReactElement {
       boardId={boardId}
       key={boardId}
       onNavigateList={toList}
-      onOpenArtifactInStudio={openArtifactInStudio}
+      onOpenInStudio={({ runId, artifactId }) =>
+        void navigate({ to: "/studio", search: runId ? { run: runId } : { artifact: artifactId } })
+      }
       onOpenBoard={openBoard}
       onViewportChange={(v) =>
         void navigate({
