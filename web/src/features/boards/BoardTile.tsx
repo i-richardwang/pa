@@ -1,13 +1,20 @@
-import { canExportResult } from "@pa/kernel/protocol";
+import { agentHandoff, canExportResult, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
 import { clockSummary, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { DownloadIcon, ExternalLinkIcon, EyeOffIcon, Maximize2Icon } from "lucide-react";
+import {
+  DownloadIcon,
+  ExternalLinkIcon,
+  EyeOffIcon,
+  Maximize2Icon,
+  SparklesIcon,
+} from "lucide-react";
 import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
 import { copyText } from "#/lib/clipboard";
+import { useCardQuestion } from "#/shared/agent/copilot_context";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
 import { Badge, Button, Magpie, MenuItem, RowMenu } from "#/ui/index";
@@ -188,6 +195,15 @@ function TileHeader({
   );
 }
 
+function AskAboutView({ payload }: { payload: CrystalBoxPayload }) {
+  const ask = useCardQuestion();
+  return ask ? (
+    <MenuItem icon={<SparklesIcon />} onClick={() => ask(agentHandoff(payload))}>
+      向 AI 询问这张视图
+    </MenuItem>
+  ) : null;
+}
+
 function ViewTileContent({
   tile,
   tileInput,
@@ -274,6 +290,7 @@ function ViewTileContent({
                     放大查看
                   </MenuItem>
                 ) : null}
+                {payload && exportable ? <AskAboutView payload={payload} /> : null}
                 {payload && exportable ? (
                   <MenuItem
                     disabled={exporting}
