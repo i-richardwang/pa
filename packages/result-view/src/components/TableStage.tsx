@@ -2,13 +2,12 @@ import {
   cellText,
   type CrystalBoxPayload,
   formatTableCell,
-  measureSelectionIssue,
   measureTitle,
   type OutputColumn,
   sharedDecimals,
 } from "@pa/kernel/protocol";
-import { ArrowDown, ArrowDownUp, ArrowUp, BarChart3, Check } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowDownUp, ArrowUp } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { CardHost, CrystalDrillCell } from "../card_host.ts";
 
 import { scrollPane } from "../scene.ts";
@@ -20,7 +19,6 @@ import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 import { cellValue, MAX_RENDERED_ROWS, type TableView } from "./table_view.ts";
 import { ValueCell } from "./ValueCell.tsx";
-import type { ChartRecordPoint } from "./ViewModels.ts";
 
 /** The first column stays in sight while the others scroll under it. */
 const FIRST = "first:sticky first:left-0 first:pl-0 first:z-1";
@@ -80,13 +78,6 @@ export function TableStage({
   drills,
   orgDrill,
   onDrillGroup,
-  selectableColumns,
-  selectedColumns = [],
-  singleMeasureOnly = false,
-  onToggleColumn,
-  highlighted = null,
-  onHighlight,
-  onLocateCell,
 }: Omit<MeasureEntry, "column" | "host"> & {
   host: MeasureEntry["host"] & Pick<CardHost, "orgDirectory">;
   fill: boolean;
@@ -98,22 +89,12 @@ export function TableStage({
   drills?: readonly OrgDrill[];
   orgDrill?: OrgDrill;
   onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
-  /** Plottable numeric measure column keys that can be selected from headers to chart directly. */
-  selectableColumns?: ReadonlySet<string>;
-  selectedColumns?: readonly string[];
-  singleMeasureOnly?: boolean;
-  onToggleColumn?: (key: string) => void;
-  /** Optional source cell to softly highlight and scroll into view. */
-  highlighted?: ChartRecordPoint | null;
-  onHighlight?: (point: ChartRecordPoint | null) => void;
-  /** Keyboard-accessible action to jump straight from a table cell to its mark on the chart. */
-  onLocateCell?: (point: ChartRecordPoint) => void;
 }) {
   const activeDrills = drills ?? (orgDrill ? [orgDrill] : []);
   const drillOf = (column: string) => activeDrills.find((d) => d.column === column);
   const { rows, sort, chosen, toggle } = view;
   const [expandedRun, setExpandedRun] = useState<string>();
-  const canPreview = preview && rows.length > PREVIEW_ROWS && !view.search?.value && !highlighted;
+  const canPreview = preview && rows.length > PREVIEW_ROWS;
   const truncated = canPreview && expandedRun !== payload.run_id;
   const limit = truncated ? PREVIEW_ROWS : MAX_RENDERED_ROWS;
   const columns = tile ? view.columns.filter(({ code }) => !code) : view.columns;
@@ -122,40 +103,6 @@ export function TableStage({
     ? "max-w-[min(36cqi,18rem)] @max-md:max-w-[40cqi] @max-[19rem]:max-w-[31cqi]"
     : "max-w-[min(36cqi,18rem)]";
   const heading = tile ? "max-w-[clamp(7em,18cqi,13em)] @max-[18rem]:max-w-[5em]" : "max-w-[14em]";
-  const highlightedCellRef = useRef<HTMLTableCellElement | null>(null);
-  const highlightedRow = highlighted?.row;
-  const highlightedCol = highlighted?.column;
-  const highlightPosition =
-    highlightedRow !== undefined && highlightedRow >= 0 && highlightedRow < payload.rows.length
-      ? rows.findIndex((entry) => entry.position === highlightedRow)
-      : -1;
-  const highlightVisible = highlightPosition >= 0 && highlightPosition < MAX_RENDERED_ROWS;
-  const hiddenBySearch =
-    highlighted !== null &&
-    highlightedRow !== undefined &&
-    highlightedRow >= 0 &&
-    highlightedRow < payload.rows.length &&
-    highlightPosition === -1 &&
-    Boolean(view.search?.value.trim());
-  const hiddenByCap = highlighted !== null && highlightPosition >= MAX_RENDERED_ROWS;
-  const hiddenNotice = hiddenBySearch
-    ? "所定位的记录已被当前筛选隐藏"
-    : hiddenByCap
-      ? `所定位的记录位于第 ${highlightPosition + 1} 行（当前仅展示前 ${MAX_RENDERED_ROWS} 行），可搜索筛选定位`
-      : undefined;
-  useEffect(() => {
-    if (!highlightVisible || highlightedRow === undefined || highlightedCol === undefined) return;
-    highlightedCellRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [highlightVisible, highlightedRow, highlightedCol]);
-
-  const selectedColMeta = useMemo(
-    () =>
-      selectedColumns.flatMap((key) => {
-        const col = payload.columns.find((c) => c.key === key);
-        return col ? [col] : [];
-      }),
-    [payload.columns, selectedColumns],
-  );
   const decimals = useMemo(
     () =>
       new Map(
@@ -192,7 +139,6 @@ export function TableStage({
     row: CrystalBoxPayload["rows"][number],
     column: OutputColumn,
     position: number | "overall",
-    locate?: () => void,
   ) {
     const total = position === "overall";
     const cell = row[column.key];
@@ -209,7 +155,7 @@ export function TableStage({
         </span>
       );
     }
-    const valueNode = (
+    return (
       <ValueCell
         cell={cell}
         column={column}
@@ -226,44 +172,9 @@ export function TableStage({
         }
       />
     );
-    return (
-      <>
-        {locate ? (
-          <span className="inline-flex items-center justify-end gap-1">
-            <button
-              type="button"
-              aria-label={`在图中定位「${measureTitle(column)}」`}
-              onClick={(event) => {
-                event.stopPropagation();
-                locate();
-              }}
-              className="inline-grid size-4 shrink-0 cursor-pointer place-items-center rounded-xs text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/row:opacity-100 group-focus-within/cell:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 pa-focus"
-            >
-              <BarChart3 aria-hidden="true" className="size-3" />
-            </button>
-            {valueNode}
-          </span>
-        ) : (
-          valueNode
-        )}
-      </>
-    );
   }
   return (
     <>
-      {hiddenNotice && (
-        <div
-          data-slot="highlight-notice"
-          className="mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-md bg-trans-2 px-2.5 py-1.5 text-2xs text-secondary"
-        >
-          <span>{hiddenNotice}</span>
-          {hiddenBySearch && view.search && (
-            <button type="button" onClick={() => view.search?.onChange("")} className={quietButton}>
-              清除筛选
-            </button>
-          )}
-        </div>
-      )}
       <section
         data-stage="table"
         aria-label="结果表格"
@@ -313,13 +224,6 @@ export function TableStage({
                       className={`size-3 ${direction && chosen ? "text-primary" : "text-tertiary opacity-0 group-hover/head:opacity-100 group-focus-within/head:opacity-100 pointer-coarse:opacity-100"}`}
                     />
                   );
-                  const canSelect = Boolean(onToggleColumn && selectableColumns?.has(c.key));
-                  const isSelected = canSelect && selectedColumns.includes(c.key);
-                  const selectReason =
-                    canSelect && !isSelected
-                      ? measureSelectionIssue(singleMeasureOnly, selectedColMeta, c)
-                      : undefined;
-                  const incompatible = selectReason !== undefined;
                   return (
                     <th
                       key={c.key}
@@ -350,30 +254,6 @@ export function TableStage({
                             >
                               {arrow}
                             </button>
-                            {canSelect && (
-                              <button
-                                type="button"
-                                aria-label={`选择「${measureTitle(c)}」绘图`}
-                                aria-pressed={isSelected}
-                                disabled={incompatible}
-                                title={
-                                  selectReason ??
-                                  (isSelected
-                                    ? `取消选择「${measureTitle(c)}」`
-                                    : `选择「${measureTitle(c)}」绘图`)
-                                }
-                                onClick={() => onToggleColumn?.(c.key)}
-                                className={`grid size-3.5 shrink-0 cursor-pointer place-items-center rounded-xs border transition-opacity pa-focus disabled:cursor-not-allowed ${
-                                  isSelected
-                                    ? "border-interactive-base bg-interactive-base text-on-interactive opacity-100"
-                                    : incompatible
-                                      ? "border-trans-15 opacity-0 group-hover/head:opacity-40 group-focus-within/head:opacity-40 pointer-coarse:opacity-40"
-                                      : "border-trans-20 text-transparent opacity-0 hover:border-interactive-base group-hover/head:opacity-100 group-focus-within/head:opacity-100 pointer-coarse:opacity-100"
-                                }`}
-                              >
-                                {isSelected && <Check aria-hidden="true" className="size-2.5" />}
-                              </button>
-                            )}
                             {field ? (
                               <button
                                 type="button"
@@ -428,51 +308,11 @@ export function TableStage({
                       colDrill !== undefined &&
                       onDrillGroup !== undefined &&
                       (drillUnit(cellObj) !== undefined || canDrillNullCell(cellObj, colDrill));
-                    const isHighlighted =
-                      highlighted !== null &&
-                      highlighted.row === position &&
-                      highlighted.column === c.key;
-                    const canHighlight = Boolean(
-                      onHighlight &&
-                        original(c.key) &&
-                        isNumeric(c) &&
-                        !row[c.key]?.suppressed &&
-                        typeof raw === "number",
-                    );
-                    const canLocate = Boolean(
-                      onLocateCell &&
-                        original(c.key) &&
-                        isNumeric(c) &&
-                        !row[c.key]?.suppressed &&
-                        typeof raw === "number",
-                    );
                     return (
-                      // biome-ignore lint/a11y/useKeyWithClickEvents: 单元格点击是鼠标快捷高亮；键盘用户可通过单元格内独立的「在图中定位」按钮直达图内定位
                       <td
                         key={c.key}
-                        ref={isHighlighted ? highlightedCellRef : undefined}
                         data-code-column={code || undefined}
-                        data-highlighted={isHighlighted ? "true" : undefined}
-                        onClick={
-                          canHighlight
-                            ? (event) => {
-                                if (
-                                  event.target instanceof Element &&
-                                  event.target.closest("button")
-                                ) {
-                                  return;
-                                }
-                                onHighlight?.(
-                                  isHighlighted ? null : { row: position, column: c.key },
-                                );
-                              }
-                            : undefined
-                        }
-                        className={`group/cell border-trans-10 border-b py-2 pointer-coarse:h-12 ${cellClass} ${
-                          isHighlighted
-                            ? "bg-surface-primary bg-linear-to-r from-trans-blue to-trans-blue ring-1 ring-interactive-base/40 ring-inset"
-                            : "bg-surface-primary group-hover/row:bg-surface-secondary group-focus-within/row:bg-surface-secondary"
-                        } ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-gray-stronger first:text-primary"}`}
+                        className={`border-trans-10 border-b py-2 pointer-coarse:h-12 ${cellClass} bg-surface-primary group-hover/row:bg-surface-secondary group-focus-within/row:bg-surface-secondary ${isNumeric(c) ? "text-right" : "text-left"} ${code ? "text-2xs text-secondary" : "text-gray-stronger first:text-primary"}`}
                       >
                         {canDrill ? (
                           <div
@@ -488,14 +328,7 @@ export function TableStage({
                             />
                           </div>
                         ) : c.role === "measure" || row[c.key]?.suppressed ? (
-                          measureCell(
-                            row,
-                            c,
-                            position,
-                            canLocate
-                              ? () => onLocateCell?.({ row: position, column: c.key })
-                              : undefined,
-                          )
+                          measureCell(row, c, position)
                         ) : (
                           <span
                             className={`block ${labelWidth} whitespace-normal text-pretty [overflow-wrap:anywhere] ${raw === null ? "text-tertiary" : ""}`}
@@ -513,8 +346,8 @@ export function TableStage({
                 <tr data-row-cap>
                   <td colSpan={columns.length} className="py-2 text-secondary">
                     <span className="sticky left-0">
-                      仅展示前 {MAX_RENDERED_ROWS} 行（共 {rows.length} 行），可搜索筛选或导出完整
-                      CSV
+                      仅展示前 {MAX_RENDERED_ROWS} 行（共 {rows.length} 行），
+                      {view.search ? "" : "放大后"}可搜索筛选或导出完整 CSV
                     </span>
                   </td>
                 </tr>

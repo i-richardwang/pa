@@ -267,7 +267,9 @@ test("展开的卡片把显示方式放在标题旁，切换表格和隐藏查�
   await presentation(container, "表格");
   expect(stage(container)).toBe("table");
   expect(placed()).not.toBeNull();
-  expect(container.querySelector('[data-slot="stage-row"]')).toBeNull();
+  const tools = container.querySelector('[data-slot="stage-row"]')!;
+  expect(labelled(tools, "选择指标绘图")).toBeTruthy();
+  expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
   cleanup();
 
   const bare = render(

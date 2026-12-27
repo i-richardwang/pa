@@ -12,6 +12,7 @@ import {
   measureAxisCompatible,
   normalizePresentation,
   openingView,
+  orderedMeasureCandidates,
   type OutputColumn,
   own,
   type PlotLayer,
@@ -168,12 +169,34 @@ export interface DeltaToggle {
   label: string;
 }
 
+export type MeasureControl =
+  | { kind: "none" }
+  | { kind: "label"; column: OutputColumn }
+  | {
+      kind: "chart_measure";
+      selection: "single";
+      options: readonly OutputColumn[];
+      column: OutputColumn;
+    }
+  | {
+      kind: "chart_measure";
+      selection: "editor";
+      options: readonly OutputColumn[];
+      column?: OutputColumn;
+      activePlot: ResolvedPlot;
+      rememberedSelection: readonly PlotLayer[] | null;
+      together: boolean;
+      canEditMarks: boolean;
+    }
+  | { kind: "create_plot"; options: readonly OutputColumn[]; selection: "single" | "multiple" };
+
 export interface StagePresentation {
   modes: PresentationMode[];
   mode: PresentationMode;
   shown: "empty" | "kpi" | "chart" | "matrix" | "table";
   stageKind: ResultStageKind;
   capabilities: PresentationCapabilities;
+  measureControl: MeasureControl;
   activePlot?: ResolvedPlot;
   activeForm?: ChartForm;
   previewPlot?: ResolvedPlot;
@@ -182,13 +205,6 @@ export interface StagePresentation {
   compiled: CompiledCrystalChart | null;
   matrix: CompiledCrystalMatrix | null;
   focus?: string;
-  retainedPlot?: PlotSpec;
-  /** Remembered multi-layer selection while temporarily viewing single-focus `rank` or `matrix`. */
-  rememberedLayers: readonly PlotLayer[] | null;
-  /** Whether every numeric measure in this result can be drawn together in one series chart. */
-  canDrawAllMeasures: boolean;
-  /** Whether per-layer bar/line mark editing is allowed on the current drawn series chart. */
-  canEditMarks: boolean;
   /** Present when the current comparison chart can enter or exit delta view. */
   deltaToggle?: DeltaToggle;
   /** True when the current delta ranking came from the >12-category automatic recommendation. */
@@ -204,6 +220,7 @@ export interface ActionPlan {
   allowed: boolean;
   session: ReadingSession;
   reason?: string;
+  notice?: string;
 }
 
 type StageContext = PresentationContext<CrystalBoxPayload, QueryComparisonDelta>;
@@ -1768,10 +1785,20 @@ function planActionWithCtx(
         chart: { kind: "selection", basket },
         viewport: session.viewport,
       };
-      if (!interpret(ctx, candidate).chartActive) {
-        return deny("所选列在当前数据下无法成图");
+      const preview = interpret(ctx, candidate);
+      if (preview.shown === "chart" || preview.shown === "matrix") return accept(candidate);
+      const projection = preview.chart?.kind === "valid" && preview.chart.projection;
+      if (projection && projection.kind === "categorical" && projection.hiddenReadings) {
+        const expanded = {
+          ...candidate,
+          viewport: { ...candidate.viewport, showAllCategories: true },
+        };
+        const full = interpret(ctx, expanded);
+        if (full.shown === "chart" || full.shown === "matrix")
+          return { ...accept(expanded), notice: `将展开全部 ${projection.totalCategories} 项绘制` };
+        return deny(full.notice ?? "展开全部后仍无法成图");
       }
-      return accept(candidate);
+      return deny(preview.notice ?? "所选列在当前数据下无法成图");
     }
   }
 }
@@ -2097,7 +2124,16 @@ export function resolveStagePresentation(
   const { profile: p, capabilities } = ctx;
   const decision = interpret(ctx, session);
   const { focusLost, chartUnavailable, notice } = decision;
-  const onlyReference = p.rowCount === 0 && !!payload.comparison?.reference_only?.length;
+  const comparison = payload.comparison;
+  const onlyReference =
+    !p.hasReadableFigure &&
+    !!comparison?.measure_pairs.length &&
+    !comparison.structurally_incompatible &&
+    !!(
+      comparison.reference_only?.length ||
+      comparison.reference_rows?.length ||
+      comparison.deltas.length
+    );
   const mode = onlyReference ? "table" : decision.mode;
   const shown = onlyReference ? "table" : decision.shown;
 
@@ -2108,10 +2144,7 @@ export function resolveStagePresentation(
       ? decision.chart.projection
       : undefined;
 
-  const entered =
-    decision.mode === "chart" && decision.chartActive && !focusLost
-      ? { plan: { allowed: true, session }, decision }
-      : planEnterChart(ctx, session, decision);
+  const entered = planEnterChart(ctx, session, decision);
   const previewPlot =
     activePlot ??
     (entered?.decision.chartActive && entered.decision.chart?.kind === "valid"
@@ -2181,42 +2214,43 @@ export function resolveStagePresentation(
     }
   }
 
-  // Retained plot derived strictly from the single interpreter (never diverges from preview/active).
-  let retainedPlot: PlotSpec | undefined;
-  let retainedResolved: ResolvedPlot | undefined;
-  if (!focusLost) {
-    if (
-      decision.chart?.kind === "valid" &&
-      decision.origin !== "auto" &&
-      (decision.chartActive || p.rowCount === 0)
+  const selectedKey = activePlot && focusOfPlot(activePlot);
+  const focus = shown === "chart" || shown === "matrix" ? selectedKey : undefined;
+  const column = selectedKey ? own(p.colByKey, selectedKey) : undefined;
+  const multiple = p.supportsSeries && !p.singleMeasureOnly;
+  let measureControl: MeasureControl = { kind: "none" };
+  if (p.hasReadableFigure && p.numericMeasures.length > 1) {
+    const options = orderedMeasureCandidates(p, payload.primary_measure);
+    if (mode === "chart" && activePlot) {
+      if (multiple) {
+        measureControl = {
+          kind: "chart_measure",
+          selection: "editor",
+          options,
+          column,
+          activePlot,
+          rememberedSelection: decision.rememberedLayers,
+          together: canDrawAllNumericMeasures(payload, p),
+          canEditMarks: shown === "chart" && activePlot.kind === "series",
+        };
+      } else if (column) {
+        measureControl = { kind: "chart_measure", selection: "single", options, column };
+      }
+    } else if (
+      mode === "table" &&
+      shown === "table" &&
+      capabilities.kinds.length &&
+      p.rowCount >= 2
     ) {
-      retainedPlot = decision.chart.spec;
-      retainedResolved = decision.chart.plot;
-    } else if (session.phase === "override" && session.mode !== "chart") {
-      const memEval = evaluateChartMemory(ctx, session.chart, session.viewport);
-      if (
-        memEval.origin !== "auto" &&
-        memEval.evaluation.kind === "valid" &&
-        (isChartUsable(p, memEval.evaluation, memEval.hasExplicitPlot) || p.rowCount === 0)
-      ) {
-        retainedPlot = memEval.evaluation.spec;
-        retainedResolved = memEval.evaluation.plot;
-      }
-    } else if (session.phase === "follow" && payload.view_spec.presentation?.plot) {
-      const baseEval = evaluateChartMemory(ctx, { kind: "baseline" }, session.viewport);
-      if (baseEval.evaluation.kind === "valid") {
-        retainedPlot = baseEval.evaluation.spec;
-        retainedResolved = baseEval.evaluation.plot;
-      }
+      measureControl = {
+        kind: "create_plot",
+        options,
+        selection: multiple ? "multiple" : "single",
+      };
     }
+  } else if (mode === "chart" && column) {
+    measureControl = { kind: "label", column };
   }
-
-  const fp = activePlot ?? retainedResolved;
-  const focus = fp ? focusOfPlot(fp) : undefined;
-  const canDrawAllMeasures = canDrawAllNumericMeasures(payload, p);
-  const canEditMarks = Boolean(
-    p.hasReadableFigure && mode === "chart" && shown === "chart" && activePlot?.kind === "series",
-  );
 
   return {
     modes,
@@ -2224,6 +2258,7 @@ export function resolveStagePresentation(
     shown,
     stageKind: p.stageKind,
     capabilities,
+    measureControl,
     ...(activePlot && { activePlot }),
     ...(activeForm && { activeForm }),
     ...(previewPlot && { previewPlot }),
@@ -2232,10 +2267,6 @@ export function resolveStagePresentation(
     compiled,
     matrix,
     ...(focus && { focus }),
-    ...(retainedPlot && { retainedPlot }),
-    rememberedLayers: decision.rememberedLayers,
-    canDrawAllMeasures,
-    canEditMarks,
     ...(decision.deltaToggle && { deltaToggle: decision.deltaToggle }),
     autoDelta: decision.autoDelta,
     focusLost,

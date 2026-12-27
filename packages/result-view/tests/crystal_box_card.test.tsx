@@ -1149,7 +1149,6 @@ test("多度量分组趋势先给全表，主动切到折线图后可切换指�
   expect(compiled?.chart.series.map((s) => s.name)).toEqual(["Org A", "Org B"]);
   // A suppressed cell is a gap in the series, never a number.
   expect(compiled?.chart.series[1]?.values).toEqual([500, null, 520]);
-  expect(compiled?.measureOptions.map((m) => m.key)).toEqual(["headcount", "leave_rate"]);
 
   const { container } = render(<CrystalBoxCard payload={trend} />);
   expect(container.querySelector("article")?.getAttribute("data-stage-kind")).toBe("grouped_trend");
@@ -1546,6 +1545,28 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
   );
 });
 
+test("查询排序相同时沿用本地表头排序，显式改变查询排序时按新结果顺序展示", async () => {
+  const { container, rerender } = render(<CrystalBoxCard payload={asTable(sortedCard)} />);
+  await click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
+  const next = { ...structuredClone(sortedCard), run_id: "same-order" };
+  rerender(<CrystalBoxCard payload={asTable(next)} />);
+  expect(labels()).toEqual(["B", "C", "A"]);
+  const changed: CrystalBoxPayload = {
+    ...next,
+    run_id: "new-order",
+    rows: next.rows.toReversed(),
+    view_spec: { ...next.view_spec, sort: [{ column: "leave_rate", direction: "asc" }] },
+  };
+  rerender(<CrystalBoxCard payload={asTable(changed)} />);
+  expect(labels()).toEqual(["B", "A", "C"]);
+  expect(container.querySelector('[data-sort="chosen"]')).toBeNull();
+  expect(container.querySelector('th[aria-sort="ascending"]')?.textContent).toContain("离职率");
+  rerender(<CrystalBoxCard payload={asTable(next)} />);
+  expect(labels()).toEqual(["C", "A", "B"]);
+});
+
 test("按次指标排序的表格在取消列头排序后恢复内核行序", async () => {
   const { container } = render(<CrystalBoxCard payload={sortedCard} />);
   await presentation(container, "表格");
@@ -1828,6 +1849,31 @@ test("大表按可见文本筛选且隐藏值无法命中", async () => {
   }
 });
 
+test("嵌入时暂停全屏搜索，表格与复制恢复全量，再次放大恢复草稿", async () => {
+  const payload = asTable(wide);
+  const written: string[] = [];
+  const host = { copyText: async (text: string) => written.push(text) > 0 };
+  const card = (expanded: boolean) => (
+    <CrystalBoxCard payload={payload} host={host} variant="standard" expanded={expanded} />
+  );
+  const { container, rerender } = render(card(false));
+  const search = () => container.querySelector<HTMLInputElement>('[aria-label="筛选表内数据"]');
+  expect(search()).toBeNull();
+  rerender(card(true));
+  await type(search()!, "分组 15");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  await choose(container, "复制表格");
+  expect(written[0]?.split("\n")).toHaveLength(2);
+  rerender(card(false));
+  expect(search()).toBeNull();
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(16);
+  await click(button(await openMenu(container, "显示方式"), "复制表格"));
+  expect(written[1]?.split("\n")).toHaveLength(17);
+  rerender(card(true));
+  expect(search()?.value).toBe("分组 15");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+});
+
 test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部行", async () => {
   const group = (i: number) => `第${String(i).padStart(4, "0")}组`;
   const long = asTable({
@@ -1838,7 +1884,7 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
     })),
     overall_row: { headcount: { value: 12345 } },
   });
-  const { container } = render(<CrystalBoxCard payload={long} />);
+  const { container, rerender } = render(<CrystalBoxCard payload={long} />);
   const drawn = () => container.querySelectorAll("tbody tr:not([data-row-cap])");
   const notice = () => container.querySelector("tbody tr[data-row-cap]");
   expect(drawn()).toHaveLength(500);
@@ -1851,6 +1897,8 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
     expect.stringContaining(group(600)),
   ]);
   expect(notice()).toBeNull();
+  rerender(<CrystalBoxCard payload={long} variant="standard" />);
+  expect(notice()?.textContent).toContain("放大后可搜索筛选或导出完整 CSV");
 });
 
 test("对比主表只画前 500 行并说明总数，整体差值始终在列", async () => {

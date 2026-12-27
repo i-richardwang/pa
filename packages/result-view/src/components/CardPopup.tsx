@@ -45,6 +45,7 @@ export function CardPopup({
   onPoint?: (over: boolean) => void;
 }) {
   const [local, setLocal] = useState(false);
+  if (disabled && local) setLocal(false);
   const open = controlled ?? local;
   const { refs, context, floatingStyles, elements } = useFloating<HTMLButtonElement>({
     open,

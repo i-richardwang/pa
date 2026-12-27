@@ -569,7 +569,7 @@ describe("卡片上的归因拆解", () => {
     );
   });
 
-  test("首次展开才计算，收起再展开沿用结果；切换指标时保留当前结果直到新结果到达", async () => {
+  test("首次展开才计算，收起再展开沿用结果；切换归因指标时清空旧结果，收起后按舞台目标重开", async () => {
     const asked: { measure?: string }[] = [];
     let answer = deferred<AttributionPayload>();
     const explain = (input: { measure?: string }) => {
@@ -599,17 +599,48 @@ describe("卡片上的归因拆解", () => {
     answer = deferred();
     await pickMeasure(panel()!, "离职率");
     expect(asked.at(-1)).toEqual({ measure: "leave_rate" });
-    expect(panel()?.textContent).toContain("+200");
+    expect(panel()?.textContent).not.toContain("+200");
     answer.resolve(leaveRate);
     await click(container);
     expect(reading(panel()!)?.dataset.conservation).toBe("ratio_bennet");
+    await click(button(container, "收起归因"));
+    answer = deferred();
+    await click(button(container, "归因拆解"));
+    expect(asked.at(-1)).toEqual({ measure: "headcount" });
+    expect(panel()?.textContent).not.toContain("离职率");
+    answer.resolve(headcount);
+    await click(container);
+    expect(slice(panel()!, "Org A").cells).toContain("+200");
+  });
+
+  test("图表聚焦不可归因列后切回表格，入口仍指向首个可归因指标", async () => {
+    const mixed = structuredClone(regroupable);
+    mixed.reading.uses.leave_rate!.site.step = "leave_rate";
+    mixed.reading.uses.leave_rate!.grouping = { value: [] };
+    const asked: string[] = [];
+    const { container } = render(
+      <CrystalBoxCard
+        payload={asChart(mixed, "leave_rate")}
+        host={{
+          ...host,
+          explain: async ({ measure }) => {
+            asked.push(measure!);
+            return headcount;
+          },
+        }}
+      />,
+    );
+    expect(container.querySelector('[aria-label="归因拆解"]')).toBeNull();
+    await presentation(container, "表格");
+    await click(button(container, "归因拆解"));
+    expect(asked).toEqual(["headcount"]);
   });
 
   test("拆解读者正在看的指标", async () => {
     const asked: { measure?: string }[] = [];
     const explain = async (input: { measure?: string }) => {
       asked.push(input);
-      return leaveRate;
+      return input.measure === "headcount" ? headcount : leaveRate;
     };
     const deltas = regroupable.rows.map((row, i) => ({
       key_values: { org_name: row.org_name!.value },
@@ -645,12 +676,21 @@ describe("卡片上的归因拆解", () => {
     await pickMeasure(container, "离职率");
     await click(button(container, "归因拆解"));
     expect(asked).toEqual([{ measure: "leave_rate" }]);
+    await presentation(container, "表格");
+    expect(container.querySelector('[data-attribution="panel"]')).toBeNull();
+    await click(button(container, "归因拆解"));
+    expect(asked).toEqual([{ measure: "leave_rate" }, { measure: "headcount" }]);
+    await click(button(container, "收起归因"));
+    await presentation(container, "图表");
+    await click(button(container, "归因拆解"));
+    expect(asked.map((a) => a.measure)).toEqual(["leave_rate", "headcount", "leave_rate"]);
+    asked.length = 0;
     cleanup();
 
     const focused = asChart(compared, "leave_rate");
     const saved = render(<CrystalBoxCard payload={focused} host={{ ...host, explain }} />);
     await click(button(saved.container, "归因拆解"));
-    expect(asked).toEqual([{ measure: "leave_rate" }, { measure: "leave_rate" }]);
+    expect(asked).toEqual([{ measure: "leave_rate" }]);
   });
 
   test("失败时显示原因，可就地重试；换了运行即中止在途请求并收起", async () => {

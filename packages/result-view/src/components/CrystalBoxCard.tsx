@@ -1,4 +1,5 @@
 import {
+  hasExportableReadings,
   hasDrilldown,
   type AttributionPayload,
   type BaselineComparison,
@@ -9,9 +10,9 @@ import {
   type CrystalBoxPayload,
   explainableMeasures,
 } from "@pa/kernel/protocol";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ResultFrame, ResultSurface } from "../scene.ts";
+import type { ResultFrame, CardScene, ResultSurface } from "../scene.ts";
 import type { CardHost } from "../card_host.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
@@ -31,6 +32,7 @@ import { ChartStage, StageSwitches, stagePicker, useStage } from "./ChartStage.t
 import { BaselinePanel, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
 import { CardFooter } from "./RunBasis.tsx";
+import type { ResultActions } from "./StageControls.tsx";
 import { useTableView } from "./table_view.ts";
 
 interface CrystalBoxCardProps {
@@ -60,46 +62,53 @@ interface CrystalBoxCardProps {
 const BARE_HOST: CardHost = {};
 const EMPTY_DRILL_PATH: readonly DrillHistoryEntry[] = [];
 
-type Panel<T> = { runId: string; open: boolean; loading: boolean; data?: T; error?: string };
+type Panel<T> = {
+  scope: string;
+  target?: string;
+  open: boolean;
+  loading: boolean;
+  data?: T;
+  error?: string;
+};
 
-/** A panel opened on request: fetched on first opening, then kept for the run it is about. */
-function useRunPanel<T>(runId: string, failure: string) {
+/** A panel opened on request: fetched on first opening, then kept for the same run and target. */
+function useRunPanel<T>(runId: string, failure: string, target?: string) {
+  const scope = JSON.stringify([runId, target]);
   const [state, setState] = useState<Panel<T> | null>(null);
   const request = useRef<AbortController | null>(null);
-  const asked = useRef<((signal: AbortSignal) => Promise<T>) | null>(null);
-  if (state && state.runId !== runId) setState(null);
-  const current = state?.runId === runId ? state : null;
+  const retry = useRef<() => void>(() => {});
+  if (state && state.scope !== scope) setState(null);
+  const current = state?.scope === scope ? state : null;
   const { open = false, loading = false, data, error } = current ?? {};
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 在途请求只属于发起它的那次运行，换了运行即中止
-  useEffect(() => () => request.current?.abort(), [runId]);
-  /** What is on screen stays until the answer replaces it. */
-  function load(fetch: (signal: AbortSignal) => Promise<T>) {
-    asked.current = fetch;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 运行或默认归因指标变化时中止在途请求
+  useEffect(() => () => request.current?.abort(), [scope]);
+  function load(fetch: (signal: AbortSignal) => Promise<T>, requested = target) {
+    retry.current = () => load(fetch, requested);
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
-    setState({ runId, open: true, loading: true, data });
+    setState({ scope, target: requested, open: true, loading: true });
     fetch(signal).then(
       (next) => {
-        if (!signal.aborted) setState({ runId, open: true, loading: false, data: next });
+        if (!signal.aborted)
+          setState({ scope, target: requested, open: true, loading: false, data: next });
       },
       (reason: unknown) => {
         if (signal.aborted) return;
         const error = reason instanceof Error && reason.message ? reason.message : failure;
-        setState({ runId, open: true, loading: false, data, error });
+        setState({ scope, target: requested, open: true, loading: false, error });
       },
     );
   }
   function toggle(fetch: (signal: AbortSignal) => Promise<T>) {
     if (!open && !data) return load(fetch);
     request.current?.abort();
-    setState({ runId, open: !open, loading: false, data });
+    setState(
+      current?.target === target ? { scope, target, open: !open, loading: false, data } : null,
+    );
   }
-  const retry = () => {
-    if (asked.current) load(asked.current);
-  };
-  return { open, loading, data, error, load, toggle, retry };
+  return { open, loading, data, error, load, toggle, retry: () => retry.current() };
 }
 
 /**
@@ -132,7 +141,6 @@ export function CrystalBoxCard({
     visitKey: visitIdentity,
   });
   const stage = useStage(payload);
-  const table = useTableView(payload);
   const drillHistory = useMemo(() => pruneDrillHistory(drillPath, payload), [drillPath, payload]);
   // Non-drill edits preserve any still-valid drill entries on the new visit and prune invalidated ones.
   const host: CardHost = rankingHost.edit
@@ -166,8 +174,21 @@ export function CrystalBoxCard({
   const setOverlay = onExpandedChange ?? setSelfExpanded;
   const toggleFullscreen = hosted ? hosted.toggle : () => setOverlay(!overlay);
   const frame = variant === "tile" ? "standard" : variant === "default" ? "analysis" : variant;
-  const isTile = frame !== "analysis" && !fullscreen;
-  const fill = isTile || fullscreen;
+  const scene: CardScene =
+    frame === "analysis" || fullscreen
+      ? { kind: "analysis", fullscreen }
+      : { kind: "reading", frame };
+  const reading = scene.kind === "reading";
+  const { shown, compiled } = stage.presentation;
+  const table = useTableView(payload, !reading && shown === "table");
+  const displayRef = useRef<HTMLButtonElement>(null);
+  const plotting = useRef(false);
+  useLayoutEffect(() => {
+    if (plotting.current && (shown === "chart" || shown === "matrix")) {
+      plotting.current = false;
+      displayRef.current?.focus({ preventScroll: true });
+    }
+  }, [shown]);
   const { compareBaseline, explain } = host;
   const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
   const baseline = useRunPanel<BaselineComparison>(
@@ -176,38 +197,44 @@ export function CrystalBoxCard({
   );
   const comparesBaseline =
     compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
-  const attribution = useRunPanel<AttributionPayload>(payload.run_id, "无法完成归因拆解。");
   const readable = stage.presentation.capabilities.has_readable_figure;
-  const { fields, rows } = table.projection;
-  const exportable =
-    readable ||
-    [...fields].some(
-      ([key, field]) =>
-        field.value === "reference" &&
-        rows.some((row) => !row[key]?.suppressed && row[key]?.value != null),
-    );
+  const exportable = useMemo(() => hasExportableReadings(table.projection), [table.projection]);
   const stageKind = stage.presentation.stageKind;
   const targets = explainableMeasures(payload, { dimensions });
   /** The measure being read, or the first explainable one: an attribution breaks down one at a time. */
   const focus = stage.presentation.focus;
   const measure = focus !== undefined ? targets.find((c) => c.key === focus)?.key : targets[0]?.key;
-  const explains = readable && explain && measure !== undefined;
+  const attribution = useRunPanel<AttributionPayload>(
+    payload.run_id,
+    "无法完成归因拆解。",
+    measure,
+  );
+  const { copyText } = host;
+  const actions: ResultActions = {
+    copyTable:
+      exportable && copyText && shown === "table" ? () => void table.copy(copyText) : undefined,
+    exportCsv: exportable ? host.exportCsv : undefined,
+    display: readable ? stage : undefined,
+    explain:
+      readable && explain && measure !== undefined
+        ? () => attribution.toggle((signal) => explain({ measure }, signal))
+        : undefined,
+  };
 
   useModalSurface(overlay, root);
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
 
-  const { shown, compiled } = stage.presentation;
-  const surface: ResultSurface = !isTile
+  const surface: ResultSurface = !reading
     ? "analysis"
     : shown === "kpi" &&
         payload.rows.length === 1 &&
         payload.columns.filter((column) => column.role === "measure").length === 1
       ? "summary"
-      : frame;
+      : scene.frame;
   const origin = (payload.diffs?.length || comparesBaseline) && (
     <DiffBanner
       key={payload.run_id}
-      compact={isTile}
+      compact={reading}
       diffs={payload.diffs}
       reading={payload.reading}
       baselineOpen={baseline.open}
@@ -219,16 +246,17 @@ export function CrystalBoxCard({
   // A figure carries its difference and names what it is held against.
   const inlineDelta = shown === "kpi" && !!payload.comparison?.comparable;
   const compared =
-    isTile &&
+    reading &&
     inlineDelta &&
     !payload.comparison?.suppressed_delta_count &&
     !comparisonGaps(payload.comparison!);
-  const controlled = controls ?? !isTile;
-  const inCaption = isTile && !controlled && !!pickerSlot;
+  const showQuery = controls ?? !reading;
+  const inCaption = reading && !showQuery && !!pickerSlot;
+  const inQuery = !reading && showQuery;
   const picker = stagePicker(payload, host, stage, inCaption);
   const layout = overlay
     ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
-    : isTile
+    : reading
       ? "pa-result-tile flex h-full min-h-0 flex-col gap-1"
       : `flex flex-col gap-3 p-4 sm:p-5 pa-result-sheet ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
   return (
@@ -247,25 +275,21 @@ export function CrystalBoxCard({
           tabIndex: -1,
         })}
       >
-        {!isTile && (
+        {!reading && (
           <CardHeader
             payload={payload}
-            host={exportable ? host : { ...host, exportCsv: undefined }}
+            host={host}
+            actions={actions}
             fullscreen={fullscreen}
-            display={readable && <StageSwitches stage={stage} />}
+            display={<StageSwitches actions={actions} triggerRef={displayRef} />}
             onToggleFullscreen={toggleFullscreen}
-            onCopyTable={
-              exportable && host.copyText && shown === "table"
-                ? () => void table.copy(host.copyText!)
-                : undefined
-            }
             saveSource={stage.presentation.saveSource}
             attribution={
-              explains
+              actions.explain
                 ? {
                     open: attribution.open,
                     panelId: attributionPanelId,
-                    toggle: () => attribution.toggle((signal) => explain({ measure }, signal)),
+                    toggle: actions.explain,
                   }
                 : undefined
             }
@@ -273,17 +297,17 @@ export function CrystalBoxCard({
             {origin}
           </CardHeader>
         )}
-        {!controlled && <ActiveConditions payload={payload} tile={isTile} />}
+        {!showQuery && <ActiveConditions payload={payload} tile={reading} />}
         {decision}
         <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
-        {controlled && (
+        {showQuery && (
           <CardControls
             payload={payload}
             host={host}
             drillHistory={drillHistory}
             onDrillBack={onDrillBack}
           >
-            {!isTile && picker}
+            {inQuery && picker}
           </CardControls>
         )}
         {degenerateMeasures(payload).map(({ measure, title, reason, operation, whole_measure }) => (
@@ -301,9 +325,14 @@ export function CrystalBoxCard({
         <ChartStage
           payload={payload}
           host={host}
-          surface={surface}
-          fill={fill}
-          picker={!inCaption && (!controlled || isTile) && picker}
+          scene={scene}
+          summary={surface === "summary"}
+          actions={actions}
+          onPlot={(action) => {
+            plotting.current = true;
+            stage.dispatch(action);
+          }}
+          picker={!inCaption && !inQuery && picker}
           tools={tools}
           stage={stage}
           table={table}
@@ -311,17 +340,11 @@ export function CrystalBoxCard({
         />
         <ResultNotes
           payload={payload}
-          measure={
-            shown === "chart"
-              ? compiled?.activeMeasureKey
-              : shown === "matrix"
-                ? stage.presentation.matrix?.activeMeasure.key
-                : undefined
-          }
+          measure={focus}
           starred={shown === "chart" ? compiled?.chart.censored : undefined}
         />
         {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
-        {isTile && origin}
+        {reading && origin}
         {baseline.open && (
           <BaselinePanel
             id={baselinePanelId}
@@ -332,17 +355,19 @@ export function CrystalBoxCard({
             onRetry={baseline.retry}
           />
         )}
-        {!isTile && explains && attribution.open && (
+        {!reading && actions.explain && explain && attribution.open && (
           <AttributionSection
             id={attributionPanelId}
             attribution={attribution.data}
             loading={attribution.loading}
             error={attribution.error}
             onRetry={attribution.retry}
-            onMeasure={(measure) => attribution.load((signal) => explain({ measure }, signal))}
+            onMeasure={(measure) =>
+              attribution.load((signal) => explain({ measure }, signal), measure)
+            }
           />
         )}
-        {!isTile && (
+        {!reading && (
           <CardFooter
             payload={payload}
             copyText={host.copyText}

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cardOf } from "../../../tests/agent_harness";
+import { cardOf, comparedCardOf } from "../../../tests/agent_harness";
 import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
 import { type BoardViewport, EMPTY_VIEWPORT, type TileInput } from "./board_model";
@@ -812,6 +812,29 @@ describe("看板编辑", () => {
     await suppressedView.press("button", "卡片操作：在职人数");
     expect(suppressedView.view.queryByRole("menuitem", { name: "导出 CSV" })).toBeNull();
     rtl.cleanup();
+
+    const emptyGroup = {
+      org: { value: "Org A" },
+      headcount: { value: null },
+      leave_rate: { value: null },
+    };
+    for (const rows of [[], [emptyGroup]]) {
+      const reference = comparedCardOf(`run_reference_only_${rows.length}`);
+      tilePayload = {
+        ...reference,
+        rows,
+        comparison: {
+          ...reference.comparison!,
+          comparable: false,
+          deltas: [],
+          reference_only: [{ org: { value: "Org C" }, headcount: { value: 42 } }],
+        },
+      };
+      const referenceView = await openBoard(boardOf(1, [tile]));
+      await referenceView.press("button", "卡片操作：在职人数");
+      expect(referenceView.view.queryByRole("menuitem", { name: "导出 CSV" })).not.toBeNull();
+      rtl.cleanup();
+    }
 
     tilePayload = cardOf("run_readable", { title: "在职人数" });
     const readableView = await openBoard(boardOf(1, [tile]));

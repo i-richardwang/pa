@@ -38,25 +38,6 @@ export type ChartAxis = { title: string; quantity?: QuantityKind; color?: string
 
 export type ChartRecordPoint = { row: number; column: string };
 
-/** Category index matching a highlighted source row/cell, or `null` when absent. */
-export function highlightedCategoryIndex(
-  chart: ChartModel,
-  highlighted?: ChartRecordPoint | null,
-): number | null {
-  if (!highlighted || !chart.records) return null;
-  const tracks = chart.records.locate ?? chart.records.points;
-  for (const track of tracks) {
-    const exact = track.findIndex(
-      (point) =>
-        point !== null &&
-        point.row === highlighted.row &&
-        (!highlighted.column || point.column === highlighted.column),
-    );
-    if (exact >= 0) return exact;
-  }
-  return null;
-}
-
 /** A chart as data: what is drawn, with no trace of the library that draws it. */
 export type ChartModel = {
   form: "line" | "bar" | "combo";
@@ -77,8 +58,6 @@ export type ChartModel = {
   records?: {
     /** Coordinates eligible for real-name record drilldown (`null` for delta-only rows). */
     points: (ChartRecordPoint | null)[][];
-    /** Coordinates eligible for chart <-> table bidirectional locate; defaults to `points`. */
-    locate?: (ChartRecordPoint | null)[][];
   };
   /** Clock labels whose observation window is incomplete for every series on both sides. */
   censored?: string[];

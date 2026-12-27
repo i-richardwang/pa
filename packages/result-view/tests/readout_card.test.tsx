@@ -108,6 +108,8 @@ test("只有钉住后才显示关闭按钮和可点击的行", async () => {
       { series: 0, name: "在职人数", value: "1,200", point: { row: 7, column: "hr.headcount" } },
     ],
   };
+  expect(await card(model)).not.toContain("点击固定读数");
+  expect(await card(model, { pinned: true })).not.toContain("<button");
   const open = () => {};
   const hovering = await card(model, { onRowClick: open });
   expect(hovering).toContain("点击固定读数后可查看明细");
@@ -218,11 +220,10 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
   cleanup();
 });
 
-test("固定读数逐系列区分明细和表格定位，多轨排行只打开所点数值", () => {
+test("固定读数只有可下钻的系列提供按钮，多轨排行只打开所点数值", () => {
   const a = { row: 2, column: "a" },
     b = { row: 2, column: "b" };
-  const opened: string[] = [],
-    located: string[] = [];
+  const opened: string[] = [];
   const read = render(
     <ReadoutCard
       pinned
@@ -231,17 +232,16 @@ test("固定读数逐系列区分明细和表格定位，多轨排行只打开�
         header: "",
         rows: [
           { name: "在职", value: "4", point: a },
-          { name: "净增", value: "1", locate: b },
+          { name: "净增", value: "1" },
         ],
       }}
       onRowClick={(p) => opened.push(p.column)}
-      onLocatePoint={(p) => located.push(p.column)}
     />,
   );
   fireEvent.click(read.getByText("净增"));
   fireEvent.click(read.getByText("在职"));
   expect(opened).toEqual(["a"]);
-  expect(located).toEqual(["b"]);
+  expect(read.getByText("净增").closest("button")).toBeNull();
   cleanup();
   const rank = render(
     <RankRows

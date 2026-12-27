@@ -1,5 +1,5 @@
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
-import { ChevronRightIcon, ListIcon, Table2, XIcon } from "lucide-react";
+import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
 import { useId } from "react";
 import { themedColor } from "../chart_config.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
@@ -69,7 +69,6 @@ function SeriesRow({ row }: { row: ReadoutRow }) {
 }
 
 export const READOUT_RECORDS_ACTION = "查看构成记录";
-export const READOUT_LOCATE_ACTION = "在表中定位";
 
 export function ReadoutCard({
   model,
@@ -78,7 +77,6 @@ export function ReadoutCard({
   onClose,
   onRowHover,
   onRowClick,
-  onLocatePoint,
 }: {
   model: ReadoutModel;
   dark: boolean;
@@ -86,7 +84,6 @@ export function ReadoutCard({
   onClose?: () => void;
   onRowHover?: (series: number | null) => void;
   onRowClick?: (point: ChartRecordPoint) => void;
-  onLocatePoint?: (point: ChartRecordPoint) => void;
 }) {
   const columns = columnCount(model.rows.length);
   const sole = model.rows.length === 1;
@@ -97,8 +94,6 @@ export function ReadoutCard({
     seenNames.set(baseKey, count + 1);
     const point = row.point;
     const open = pinned && point && onRowClick ? () => onRowClick(point) : undefined;
-    const address = row.locate ?? point;
-    const locate = pinned && address && onLocatePoint ? () => onLocatePoint(address) : undefined;
     return {
       key: count === 0 ? baseKey : `${baseKey}#${count}`,
       row: {
@@ -106,20 +101,15 @@ export function ReadoutCard({
         color: row.color ? themedColor(row.color, dark) : undefined,
       },
       open,
-      locate,
     };
   });
   const hintId = useId();
   const soleOpen = sole ? rows[0]?.open : undefined;
-  const soleLocate = sole ? rows[0]?.locate : undefined;
   const hasDrill = !sole && rows.some(({ open }) => open);
-  const hasLocate = !sole && rows.some(({ locate }) => locate);
-  const showHint = hasDrill || hasLocate;
-  const rowLayout = showHint
+  const rowLayout = hasDrill
     ? "grid grid-cols-[minmax(0,1fr)_0.75rem] items-center gap-x-1"
     : "block";
   const canOpen = onRowClick && model.rows.some((row) => row.point);
-  const canLocate = onLocatePoint && model.rows.some((row) => row.point || row.locate);
   return (
     <div
       className={`pa-popup-surface pa-popup-surface-card relative flex max-h-full flex-col overflow-y-auto overflow-x-hidden ${COLUMN_TIERS[columns - 1]}`}
@@ -143,7 +133,7 @@ export function ReadoutCard({
       )}
       <div className="flex flex-col divide-y divide-trans-10">
         <div className={`flex flex-col px-3 pt-1 pb-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
-          {rows.map(({ key, row, open, locate }) => {
+          {rows.map(({ key, row, open }) => {
             const body = sole && !row.compared ? <SoleRow row={row} /> : <SeriesRow row={row} />;
             if (!pinned) {
               return (
@@ -159,17 +149,16 @@ export function ReadoutCard({
               onMouseEnter: () => onRowHover?.(row.series ?? null),
               onMouseLeave: () => onRowHover?.(null),
             };
-            const primary = open ?? locate;
-            if (primary && !sole) {
-              const rowBtn = (
+            if (open && !sole) {
+              return (
                 <button
                   aria-describedby={hintId}
-                  className={`group -mx-1.5 cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-0 text-left pa-focus hover:bg-trans-5 focus-visible:bg-trans-5 ${rowLayout} ${open && locate ? "min-w-0 flex-1" : "w-full"}`}
-                  key={open && locate ? undefined : key}
-                  onClick={primary}
+                  className={`group -mx-1.5 cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-0 text-left pa-focus hover:bg-trans-5 focus-visible:bg-trans-5 ${rowLayout} w-full`}
+                  key={key}
+                  onClick={open}
                   type="button"
                   {...hoverProps}
-                  title={open ? READOUT_RECORDS_ACTION : READOUT_LOCATE_ACTION}
+                  title={READOUT_RECORDS_ACTION}
                 >
                   {body}
                   <ChevronRightIcon
@@ -178,23 +167,6 @@ export function ReadoutCard({
                   />
                 </button>
               );
-              if (open && locate) {
-                return (
-                  <div key={key} className="flex items-center gap-0.5">
-                    {rowBtn}
-                    <button
-                      type="button"
-                      aria-label={`${READOUT_LOCATE_ACTION}：${row.name}`}
-                      title={READOUT_LOCATE_ACTION}
-                      onClick={locate}
-                      className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary hover:bg-trans-5 hover:text-primary pa-focus"
-                    >
-                      <Table2 aria-hidden="true" className="size-3" />
-                    </button>
-                  </div>
-                );
-              }
-              return rowBtn;
             }
             return (
               <div
@@ -209,58 +181,31 @@ export function ReadoutCard({
             );
           })}
         </div>
-        {!pinned && (canOpen || canLocate) && (
-          <p className="px-3 py-2 text-2xs text-secondary">
-            {canOpen ? "点击固定读数后可查看明细" : "点击固定读数后可在表中定位"}
-          </p>
+        {!pinned && canOpen && (
+          <p className="px-3 py-2 text-2xs text-secondary">点击固定读数后可查看明细</p>
         )}
-        {showHint && (
+        {hasDrill && (
           <div
             id={hintId}
             data-slot="readout-hint"
             className="flex items-center gap-1.5 px-3 py-2 text-2xs text-secondary"
           >
-            {hasDrill ? (
-              <>
-                <ListIcon aria-hidden="true" className="size-3 shrink-0 text-tertiary" />
-                {rows.some((r) => !r.open && r.locate)
-                  ? "点击系列查看构成记录或在表中定位"
-                  : "点击系列查看构成记录"}
-              </>
-            ) : (
-              <>
-                <Table2 aria-hidden="true" className="size-3 shrink-0 text-tertiary" />
-                点击系列在表中定位
-              </>
-            )}
+            <ListIcon aria-hidden="true" className="size-3 shrink-0 text-tertiary" />
+            点击系列查看构成记录
           </div>
         )}
-        {(soleOpen || soleLocate) && (
+        {soleOpen && (
           <div className="flex flex-col p-2" data-slot="readout-actions">
-            {soleOpen && (
-              <button
-                className="group flex min-h-[18px] w-full cursor-pointer items-center gap-x-1.5 rounded-md border-0 bg-transparent px-2 py-1.5 hover:bg-trans-5 pa-focus"
-                onClick={soleOpen}
-                type="button"
-              >
-                <ListIcon aria-hidden="true" className="size-3 shrink-0 text-secondary" />
-                <span className="min-w-0 flex-1 truncate pb-px text-left text-primary text-xs">
-                  {READOUT_RECORDS_ACTION}
-                </span>
-              </button>
-            )}
-            {soleLocate && (
-              <button
-                className="group flex min-h-[18px] w-full cursor-pointer items-center gap-x-1.5 rounded-md border-0 bg-transparent px-2 py-1.5 hover:bg-trans-5 pa-focus"
-                onClick={soleLocate}
-                type="button"
-              >
-                <Table2 aria-hidden="true" className="size-3 shrink-0 text-secondary" />
-                <span className="min-w-0 flex-1 truncate pb-px text-left text-primary text-xs">
-                  {READOUT_LOCATE_ACTION}
-                </span>
-              </button>
-            )}
+            <button
+              className="group flex min-h-[18px] w-full cursor-pointer items-center gap-x-1.5 rounded-md border-0 bg-transparent px-2 py-1.5 hover:bg-trans-5 pa-focus"
+              onClick={soleOpen}
+              type="button"
+            >
+              <ListIcon aria-hidden="true" className="size-3 shrink-0 text-secondary" />
+              <span className="min-w-0 flex-1 truncate pb-px text-left text-primary text-xs">
+                {READOUT_RECORDS_ACTION}
+              </span>
+            </button>
           </div>
         )}
       </div>

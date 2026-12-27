@@ -1,3 +1,5 @@
+import { drawn } from "./_plot.ts";
+import { resolveStagePresentation } from "../src/compiler/stage_presentation.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CrystalBoxPayload, KernelCell, QuantityKind } from "@pa/kernel/protocol";
@@ -5,6 +7,12 @@ import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/cryst
 import { readoutModel } from "../src/compiler/readout.ts";
 import type { ChartModel } from "../src/components/ViewModels.ts";
 import { define } from "./_reading.ts";
+
+function optionsOf(payload: CrystalBoxPayload) {
+  const { measureControl } = resolveStagePresentation(payload);
+  assert.ok(measureControl.kind === "create_plot" || measureControl.kind === "chart_measure");
+  return measureControl.options.map((m) => m.key);
+}
 
 const labelsOf = (chart: ChartModel) => chart.categories.map((c) => c.label);
 
@@ -121,10 +129,7 @@ test("categorical rank and grouped bars honor ascending and secondary sorts with
   assert.deepEqual(grouped.records?.points[1], [null, null, null]);
   assert.deepEqual(grouped.series[0]?.values, [2, 1, 3]);
   assert.deepEqual(grouped.series[1]?.values, [0.5, 0.4, 0.3]);
-  assert.deepEqual(
-    grouped.records?.locate?.[1]?.map((p) => p?.row),
-    [0, 1, 2],
-  );
+  assert.deepEqual(Object.keys(grouped.records!), ["points"]);
 });
 
 test("compileCrystalChart sorts categorical bars by ordered_values while preserving sourceRows indices", () => {
@@ -301,12 +306,14 @@ test("compileCrystalChart defaults to primary_measure when multiple measures exi
   });
   const compiled = compileCrystalChart(payload);
   assert.ok(compiled);
-  assert.equal(compiled.activeMeasureKey, "attrition_90d_rate");
-  assert.equal(
-    compileCrystalChart(payload, {
-      plot: { kind: "series", layers: [{ measure: "mature_hires" }] },
-    })?.activeMeasureKey,
-    "mature_hires",
+  assert.deepEqual(drawn(compiled), ["attrition_90d_rate"]);
+  assert.deepEqual(
+    drawn(
+      compileCrystalChart(payload, {
+        plot: { kind: "series", layers: [{ measure: "mature_hires" }] },
+      }),
+    ),
+    ["mature_hires"],
   );
 });
 
@@ -404,13 +411,12 @@ test("compileCrystalChart renders 29-org multi-month trend with Top-6 default an
   const top6 = compileCrystalChart(payload);
   assert.ok(top6);
   assert.equal(top6.chart.form, "line");
-  assert.equal(top6.allSeriesNames?.length, 29);
-  assert.equal(top6.selectedSeriesNames?.length, 6);
-  assert.equal(top6.selectedSeriesNames?.[0], "组织_29");
+  assert.equal(top6.allSeriesOptions?.length, 29);
+  assert.equal(top6.chart.series.length, 6);
+  assert.equal(top6.chart.series[0]?.name, "组织_29");
 
   const custom = compileCrystalChart(payload, { selectedSeries: ["组织_01", "组织_02"] });
   assert.ok(custom);
-  assert.deepEqual(custom.selectedSeriesNames, ["组织_01", "组织_02"]);
   assert.deepEqual(
     custom.chart.series.map((s) => s.name),
     ["组织_01", "组织_02"],
@@ -504,16 +510,19 @@ test("a crowded trend offers only named groups to the series picker", () => {
   const payload = trendPayload(rows, clocks);
   const top = compileCrystalChart(payload);
   assert.ok(top);
-  assert.equal(top.allSeriesNames?.length, 10);
-  assert.equal(new Set(top.allSeriesNames).size, 10);
-  assert.ok(!top.allSeriesNames?.includes("已隐藏"));
-  assert.deepEqual(top.selectedSeriesNames?.slice(0, 2), ["组织_9", "组织_8"]);
+  assert.equal(top.allSeriesOptions?.length, 10);
+  assert.equal(new Set(top.allSeriesOptions?.map((group) => group.label)).size, 10);
+  assert.ok(!top.allSeriesOptions?.map((group) => group.label)?.includes("已隐藏"));
+  assert.deepEqual(top.chart.series.map((series) => series.name).slice(0, 2), ["组织_9", "组织_8"]);
 
   const picked = compileCrystalChart(payload, {
     selectedSeries: ["已隐藏", "组织_0", "组织_0", "不存在"],
   });
   assert.ok(picked);
-  assert.deepEqual(picked.selectedSeriesNames, ["组织_0"]);
+  assert.deepEqual(
+    picked.chart.series.map((series) => series.name),
+    ["组织_0"],
+  );
 });
 
 test("compileCrystalMatrix pivots 2D cross-tab respecting ordered_values and preserving drilldown indices", () => {
@@ -713,42 +722,35 @@ const trend = basePayload({
 });
 test("多时点先呈现主指标，超出容量或两个量纲后每项均可选", () => {
   const first = compileCrystalChart(trend)!;
-  assert.equal(first.activeMeasureKey, "m4");
-  assert.deepEqual(
-    first.measureOptions.map((m) => m.key),
-    ["m4", "m0", "m1", "m2", "m3"],
-  );
+  assert.deepEqual(drawn(first), ["m4"]);
+  assert.deepEqual(optionsOf(trend), ["m4", "m0", "m1", "m2", "m3"]);
   for (const m of measures) {
     const selected = compileCrystalChart(trend, {
       plot: { kind: "series", layers: [{ measure: m.key }] },
     })!;
     assert.equal(selected.chart.series[0]?.name, m.title);
-    assert.deepEqual(selected.measureOptions, first.measureOptions);
+    assert.deepEqual(drawn(selected), [m.key]);
   }
-  assert.equal(
-    compileCrystalChart({ ...trend, columns: trend.columns.slice(0, 4) })?.measureOptions.length,
-    3,
-  );
+  assert.equal(optionsOf({ ...trend, columns: trend.columns.slice(0, 4) }).length, 3);
 });
 test("画在一起的指标也可以只画一项，画了哪些都如实给出", () => {
   const pair = { ...trend, columns: trend.columns.slice(0, 3) };
   const together = compileCrystalChart(pair)!;
-  const keys = together.measureOptions.map((m) => m.key);
+  const keys = measures.slice(0, 2).map((m) => m.key);
   assert.equal(keys.length, 2);
-  assert.deepEqual(together.drawn, keys);
-  assert.equal(together.activeMeasureKey, undefined);
+  assert.deepEqual(drawn(together), keys);
   const one = compileCrystalChart(pair, {
     plot: { kind: "series", layers: [{ measure: keys[1]! }] },
   })!;
-  assert.deepEqual([one.drawn, one.activeMeasureKey], [[keys[1]], keys[1]]);
+  assert.deepEqual(drawn(one), [keys[1]]);
 
   const blank = {
     ...pair,
     rows: pair.rows.map((row) => ({ ...row, [keys[1]!]: { value: null } })),
   };
-  assert.deepEqual(compileCrystalChart(blank)!.drawn, [keys[0]]);
+  assert.deepEqual(drawn(compileCrystalChart(blank)), [keys[0]]);
   const all = compileCrystalChart(trend)!;
-  assert.deepEqual(all.drawn, ["m4"]);
+  assert.deepEqual(drawn(all), ["m4"]);
 });
 test("并列柱沿用结果的行序，只画一项才按它从高到低排", () => {
   const payload = basePayload({
@@ -1267,11 +1269,8 @@ test("画不成趋势时保住读者的选择器：换成稀疏指标或稀疏�
     plot: { kind: "series", layers: [{ measure: "exit" }] },
   })!;
   assert.equal(sparse.undrawable, "one_clock");
-  assert.equal(sparse.activeMeasureKey, "exit");
-  assert.deepEqual(
-    sparse.measureOptions.map((m) => m.key),
-    ["hc", "exit"],
-  );
+  assert.deepEqual(drawn(sparse), ["exit"]);
+  assert.deepEqual(optionsOf(grouped), ["hc", "exit"]);
   const silent = {
     ...grouped,
     rows: grouped.rows.map((row) => ({ ...row, exit: HIDDEN })),
@@ -1295,7 +1294,7 @@ test("画不成趋势时保住读者的选择器：换成稀疏指标或稀疏�
     plot: { kind: "series", layers: [{ measure: "exit" }] },
   })!;
   assert.equal(single.undrawable, "one_clock");
-  assert.equal(single.measureOptions.length, 2);
+  assert.equal(optionsOf(compared).length, 2);
 
   const crowded = basePayload({
     meta,
@@ -1313,8 +1312,11 @@ test("画不成趋势时保住读者的选择器：换成稀疏指标或稀疏�
   });
   const picked = compileCrystalChart(crowded, { selectedSeries: ["新组织"] })!;
   assert.equal(picked.undrawable, "one_clock");
-  assert.deepEqual(picked.selectedSeriesNames, ["新组织"]);
-  assert.equal(picked.allSeriesNames?.length, 10);
+  assert.deepEqual(
+    picked.chart.series.map((series) => series.name),
+    ["新组织"],
+  );
+  assert.equal(picked.allSeriesOptions?.length, 10);
 });
 
 test("分类图的稀疏指标同样保住指标选择器，只有一个指标时退回表格", () => {
@@ -1330,7 +1332,7 @@ test("分类图的稀疏指标同样保住指标选择器，只有一个指标�
   });
   const blank = compileCrystalChart(payload, { plot: { kind: "rank", measure: "exit" } })!;
   assert.equal(blank.undrawable, "no_readings");
-  assert.equal(blank.measureOptions.length, 3);
+  assert.equal(optionsOf(payload).length, 3);
   assert.equal(compileCrystalChart({ ...payload, columns: [orgColumn, PAIR[1]!] }), null);
 });
 
@@ -1430,7 +1432,7 @@ test("显式 PlotSpec 图元覆盖：flow 可画折线，stock 可画竖柱，6 
   })!;
   assert.equal(combo.chart.layout, "cartesian");
   assert.equal(combo.chart.form, "combo");
-  assert.deepEqual(combo.drawn, ["hires", "leavers", "headcount"]);
+  assert.deepEqual(drawn(combo), ["hires", "leavers", "headcount"]);
   assert.deepEqual(
     combo.chart.series.map((s) => [s.name, s.mark, s.axis]),
     [

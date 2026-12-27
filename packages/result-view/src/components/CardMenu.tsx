@@ -11,6 +11,7 @@ import {
   useFloating,
   useInteractions,
   useListNavigation,
+  useMergeRefs,
   useRole,
 } from "@floating-ui/react";
 import { Check } from "lucide-react";
@@ -37,6 +38,8 @@ export function CardMenu({
   title,
   entries,
   align = "start",
+  triggerRef,
+  disabled,
 }: {
   label: string;
   trigger: ReactNode;
@@ -44,8 +47,11 @@ export function CardMenu({
   title?: string;
   entries: readonly MenuEntry[];
   align?: "start" | "end";
+  triggerRef?: React.Ref<HTMLButtonElement>;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  if (disabled && open) setOpen(false);
   const [shown, setShown] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
@@ -72,8 +78,9 @@ export function CardMenu({
       }),
     ],
   });
+  const reference = useMergeRefs([refs.setReference, triggerRef]);
   const { getReferenceProps, getFloatingProps, getItemProps } = useInteractions([
-    useClick(context),
+    useClick(context, { enabled: !disabled }),
     useDismiss(context, { escapeKey: false }),
     useRole(context, { role: panel ? "dialog" : "menu" }),
     useListNavigation(context, {
@@ -92,7 +99,8 @@ export function CardMenu({
     <>
       <button
         type="button"
-        ref={refs.setReference}
+        ref={reference}
+        disabled={disabled}
         aria-label={label}
         title={title}
         className={className}

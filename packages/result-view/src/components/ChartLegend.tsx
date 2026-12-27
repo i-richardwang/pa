@@ -1,5 +1,5 @@
 import { formatMeasureValue, isPercent, periodText, unitLabel } from "@pa/kernel/protocol";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Table2 } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { inFocus } from "../compiler/chart_render.ts";
@@ -7,7 +7,7 @@ import { listedSeries, readoutModel, type ReadoutRow } from "../compiler/readout
 import { CHART_CHROME } from "../design_tokens.ts";
 import { IconButton } from "./IconButton.tsx";
 import { Marker } from "./Marker.tsx";
-import { READOUT_LOCATE_ACTION, READOUT_RECORDS_ACTION } from "./ReadoutCard.tsx";
+import { READOUT_RECORDS_ACTION } from "./ReadoutCard.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 import type { ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
@@ -22,7 +22,6 @@ type Reading = {
   index: number;
   select: (index: number) => void;
   open?: (point: ChartRecordPoint) => void;
-  locate?: (point: ChartRecordPoint) => void;
 };
 
 function PeriodControl({
@@ -83,9 +82,9 @@ function PeriodControl({
   );
 }
 
-/** Reserve room for the widest period, including its unit and the table locator.
+/** Reserve room for the widest period, including its unit.
  * Moving along the time axis must not change how many columns fit. */
-function readingWidth(chart: ChartModel, locate: boolean): number {
+function readingWidth(chart: ChartModel): number {
   let widest = 0;
   for (const series of chart.series) {
     if (series.pair !== undefined) continue;
@@ -99,12 +98,11 @@ function readingWidth(chart: ChartModel, locate: boolean): number {
       widest = Math.max(widest, length * 0.65 + unitWidth);
     }
   }
-  return widest + (locate ? 2.75 : 1);
+  return widest + 1;
 }
 
 function ReadingValue({ row, reading, unit }: { row: ReadoutRow; reading: Reading; unit: string }) {
   const { point, compared } = row;
-  const address = row.locate ?? point;
   const value = row.value + (row.suppressed || row.value === "—" ? "" : unit);
   const delta = compared && `${compared.diff}${compared.change ? `（${compared.change}）` : ""}`;
   return (
@@ -123,16 +121,6 @@ function ReadingValue({ row, reading, unit }: { row: ReadoutRow; reading: Readin
         ) : (
           <span className="wrap-anywhere font-medium text-base text-primary" title={value}>
             {value}
-          </span>
-        )}
-        {address && reading.locate && (
-          <span className="shrink-0 opacity-0 transition-opacity group-hover/reading:opacity-100 group-focus-within/reading:opacity-100 pointer-coarse:opacity-100">
-            <IconButton
-              label={`${READOUT_LOCATE_ACTION} · ${row.name}`}
-              onClick={() => reading.locate?.(address)}
-            >
-              <Table2 />
-            </IconButton>
           </span>
         )}
       </div>
@@ -168,11 +156,7 @@ export function ChartLegend({
   const expanded = expandedFor === chart;
   const { comparison } = chart;
   const hasReadings = Boolean(reading);
-  const locate = Boolean(reading?.locate);
-  const width = useMemo(
-    () => (hasReadings ? readingWidth(chart, locate) : 0),
-    [chart, hasReadings, locate],
-  );
+  const width = useMemo(() => (hasReadings ? readingWidth(chart) : 0), [chart, hasReadings]);
   const model = reading && readoutModel(chart, reading.index);
   const items = model ? model.rows.map((row) => row.series!) : listedSeries(chart);
   const reference = chart.series.find((item) => item.pair !== undefined);
@@ -234,7 +218,7 @@ export function ChartLegend({
         return (
           <fieldset
             key={i}
-            className={`group/reading m-0 min-w-0 border-0 p-0 transition-opacity ${reading ? "grid grid-cols-[3px_minmax(0,1fr)] grid-rows-[1fr_auto_auto] gap-x-1.5 text-left" : "inline-flex max-w-full"} ${active ? "" : "opacity-50"}`}
+            className={`m-0 min-w-0 border-0 p-0 transition-opacity ${reading ? "grid grid-cols-[3px_minmax(0,1fr)] grid-rows-[1fr_auto_auto] gap-x-1.5 text-left" : "inline-flex max-w-full"} ${active ? "" : "opacity-50"}`}
             onMouseEnter={() => onFocus(i)}
             onMouseLeave={() => onFocus(null)}
             onFocus={() => onFocus(i)}

@@ -498,10 +498,20 @@ async function verifyOfficialOverviews(page) {
   await button(await openControl(page, stage, /^观察时点/, "选择观察时点"), "近 6 月").click();
   await card.locator('[data-stage="table"]').waitFor();
 
+  const createPlot = button(card, "选择指标绘图");
+  await createPlot.press("Enter");
+  await page.keyboard.press("Escape");
+  await card.locator('button[aria-label="选择指标绘图"]:focus').waitFor();
+  await createPlot.press("Enter");
+  const plotPicker = page.getByRole("dialog", { name: "选择指标绘图", exact: true });
+  assert.ok(await button(plotPicker, "绘图").isDisabled());
   for (const col of ["当月入职人数", "当月离职人数", "在职人数"]) {
-    await card.getByRole("button", { name: new RegExp(`选择「${col}」绘图`) }).click();
+    await button(plotPicker, col).click();
   }
-  await button(card, "绘图").click();
+  await button(plotPicker, "绘图").press("Enter");
+  await plotPicker.waitFor({ state: "hidden" });
+  await card.locator('button[aria-label="显示方式"]:focus').waitFor();
+  assert.equal(await createPlot.count(), 0);
   const chartStage = card.locator('[data-stage="chart"]');
   await chartStage.waitFor();
   await button(card, "切换指标，当前为已绘制 3/6 项").waitFor();

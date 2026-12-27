@@ -39,6 +39,7 @@ import {
 } from "./MeasureDefinition.tsx";
 import { gateText, RunBasis } from "./RunBasis.tsx";
 import { TRUST } from "./trust.ts";
+import type { ResultActions } from "./StageControls.tsx";
 import { YamlText } from "./YamlText.tsx";
 
 /** A title, marked only where the result is not of the official caliber. */
@@ -107,7 +108,7 @@ export function CardHeader({
   host,
   fullscreen,
   onToggleFullscreen,
-  onCopyTable,
+  actions,
   saveSource,
   attribution,
   display,
@@ -117,8 +118,7 @@ export function CardHeader({
   host: CardHost;
   fullscreen: boolean;
   onToggleFullscreen?: () => void;
-  /** Present while the table is on stage and the host can write to the clipboard. */
-  onCopyTable?: () => void;
+  actions: Pick<ResultActions, "copyTable" | "exportCsv">;
   /** Immutable snapshot of the reader's saveable presentation state. */
   saveSource: SaveSource;
   /** The attribution panel of a card that can be explained. */
@@ -135,8 +135,8 @@ export function CardHeader({
     ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
     ...action("saveMetric", "存为个人指标", <Save />, host.saveMetric),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
-    ...action("copy", "复制表格", <Copy />, onCopyTable),
-    ...action("export", "导出 CSV", <Download />, host.exportCsv),
+    ...action("copy", "复制表格", <Copy />, actions.copyTable),
+    ...action("export", "导出 CSV", <Download />, actions.exportCsv),
     {
       key: "view",
       label: "视图定义",
