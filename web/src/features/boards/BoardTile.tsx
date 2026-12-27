@@ -139,22 +139,23 @@ function TileHeader({
   children: ReactNode;
 }): ReactElement {
   return (
-    <header className="flex shrink-0 items-start gap-2 px-4 pt-3 pb-2">
-      <div className="min-w-0 flex-1">
-        <h3
-          className={cn("font-medium text-heading text-primary", editing && TILE_TOOLS_CLEARANCE)}
-        >
-          <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
-        </h3>
-        <div className="flex min-h-5 flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden">
-          {caption ? (
-            <p className="wrap-anywhere text-micro text-secondary leading-5 tabular-nums">
-              {caption}
-            </p>
-          ) : null}
-          {mark}
-          <div ref={pickerRef} className="group/picker -my-1 min-w-0 max-w-full empty:hidden" />
-        </div>
+    <header className="flex shrink-0 flex-wrap items-start gap-x-2 px-4 pt-3 pb-2">
+      <h3
+        className={cn(
+          "min-w-0 flex-1 font-medium text-heading text-primary",
+          editing && TILE_TOOLS_CLEARANCE,
+        )}
+      >
+        <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
+      </h3>
+      <div className="order-1 flex min-h-5 w-full flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden">
+        {caption ? (
+          <p className="wrap-anywhere text-balance text-micro text-secondary leading-5 tabular-nums">
+            {caption}
+          </p>
+        ) : null}
+        {mark}
+        <div ref={pickerRef} className="group/picker -my-1 min-w-0 max-w-full empty:hidden" />
       </div>
       {children}
     </header>

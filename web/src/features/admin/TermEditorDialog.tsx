@@ -11,14 +11,7 @@ import {
   Badge,
   Button,
   Checkbox,
-  Dialog,
   DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
   Field,
   FieldError,
   FieldLabel,
@@ -27,6 +20,7 @@ import {
   Hint,
   Input,
   Magpie,
+  SearchInput,
   ScrollArea,
   SheetSection,
   Textarea,
@@ -128,21 +122,25 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
   const displayError = errorText(createMutation.error) ?? errorText(updateMutation.error);
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{editing ? `编辑「${editing.name}」` : "新建术语"}</DialogTitle>
-          <DialogDescription className="sr-only">术语的定义、叫法与关联内容</DialogDescription>
-        </DialogHeader>
-        <Form
-          className="contents"
-          onChange={() => {
-            createMutation.reset();
-            updateMutation.reset();
-          }}
-          onSubmit={(event) => void handleSubmit(event)}
-        >
-          <DialogPanel>
+    <Magpie.Dialog
+      title={editing ? `编辑「${editing.name}」` : "新建术语"}
+      description={<span className="sr-only">术语的定义、叫法与关联内容</span>}
+      busy={pending}
+      disablePointerDismissal
+      size="lg"
+      onOpenChange={onOpenChange}
+      open={open}
+    >
+      <Form
+        className="contents"
+        onChange={() => {
+          createMutation.reset();
+          updateMutation.reset();
+        }}
+        onSubmit={(event) => void handleSubmit(event)}
+      >
+        <Magpie.DialogBody>
+          <div inert={pending}>
             <SheetSection>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field validate={(value) => (String(value).trim() ? null : "请填写术语")}>
@@ -224,7 +222,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                 </Alert>
               ) : null}
               <Hint>可关联已发布的数据源、字段或官方指标，展示时按查看者权限自动过滤。</Hint>
-              <Magpie.SearchInput
+              <SearchInput
                 aria-label="搜索关联内容"
                 onValueChange={setMemberSearch}
                 placeholder="搜索指标、数据源或字段"
@@ -271,22 +269,24 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                 ) : null}
               </ScrollArea>
             </SheetSection>
-          </DialogPanel>
-          <FormError>{displayError}</FormError>
-          <DialogFooter>
-            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-            <Button
-              disabled={offlineMembers.length > 0}
-              loading={pending}
-              type="submit"
-              variant="primary"
-            >
-              {editing ? "保存" : "创建术语"}
-            </Button>
-          </DialogFooter>
-        </Form>
-      </DialogPopup>
-    </Dialog>
+          </div>
+        </Magpie.DialogBody>
+        <FormError>{displayError}</FormError>
+        <Magpie.DialogFooter>
+          <DialogClose disabled={pending} render={<Magpie.Button variant="ghost" />}>
+            取消
+          </DialogClose>
+          <Button
+            disabled={offlineMembers.length > 0}
+            loading={pending}
+            type="submit"
+            variant="primary"
+          >
+            {editing ? "保存" : "创建术语"}
+          </Button>
+        </Magpie.DialogFooter>
+      </Form>
+    </Magpie.Dialog>
   );
 }
 

@@ -10,8 +10,10 @@ import {
   ControlCell,
   EmptyPanel,
   HeaderTextAction,
-  Magpie,
+  ListControlCategory,
+  ListCount,
   ListControlBar,
+  ListToolGroup,
   ListControlSearch,
   ListReset,
   ListScrollBody,
@@ -20,7 +22,7 @@ import {
   RowMenu,
   RowOpener,
   RowTitle,
-  Table,
+  ListTable,
   TableBody,
   TableCell,
   TableHead,
@@ -112,13 +114,17 @@ export function TermsAdminPanel(): ReactElement {
     <>
       <ListControlBar
         left={
-          <Magpie.Segmented
-            aria-label="术语状态"
-            size="sm"
-            value={filter}
-            onValueChange={setFilter}
-            options={ARCHIVE_FILTER_OPTIONS}
-          />
+          <>
+            <ListToolGroup label="术语筛选">
+              <ListControlCategory
+                aria-label="术语状态"
+                value={filter}
+                onValueChange={setFilter}
+                options={ARCHIVE_FILTER_OPTIONS}
+              />
+            </ListToolGroup>
+            {termsQuery.isSuccess && <ListCount shown={visibleTerms.length} unit="个术语" />}
+          </>
         }
         right={
           <ListControlSearch
@@ -131,7 +137,7 @@ export function TermsAdminPanel(): ReactElement {
         }
       />
 
-      <ListScrollBody>
+      <ListScrollBody resetKey={JSON.stringify([filter, keyword.trim()])}>
         {termsQuery.error ? (
           <div className="mb-4">
             <LoadFailure error={termsQuery.error} retry={() => void termsQuery.refetch()} />
@@ -165,7 +171,7 @@ export function TermsAdminPanel(): ReactElement {
             }
           />
         ) : (
-          <Table className="table-fixed">
+          <ListTable stack className="table-fixed">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[38%] @xl/admin:w-[30%] @5xl/admin:w-[22%]">术语</TableHead>
@@ -191,7 +197,7 @@ export function TermsAdminPanel(): ReactElement {
                   </TableCell>
                   <TableCell className="min-w-0">
                     <span
-                      className="line-clamp-2 whitespace-normal text-pretty text-secondary text-xs leading-5"
+                      className="line-clamp-2 whitespace-normal text-pretty text-secondary text-caption leading-5"
                       title={term.context ? `${term.definition}\n${term.context}` : term.definition}
                     >
                       {term.definition}
@@ -200,7 +206,7 @@ export function TermsAdminPanel(): ReactElement {
                   <TableCell className="min-w-0 @max-3xl/admin:hidden">
                     <TermMembers members={resolveTermMembers(term, memberById)} />
                   </TableCell>
-                  <TableCell className="text-secondary text-xs tabular-nums @max-xl/admin:hidden">
+                  <TableCell className="text-secondary text-caption tabular-nums @max-xl/admin:hidden">
                     <TimeText value={term.updated_at} />
                   </TableCell>
                   <ControlCell className="w-12 px-1.5">
@@ -233,7 +239,7 @@ export function TermsAdminPanel(): ReactElement {
                 </OpenRow>
               ))}
             </TableBody>
-          </Table>
+          </ListTable>
         )}
       </ListScrollBody>
 
@@ -259,7 +265,7 @@ function TermMembers({
     .join("、");
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <span className="truncate text-secondary text-xs" title={titles}>
+      <span className="truncate text-secondary text-caption" title={titles}>
         {titles}
       </span>
       {offline > 0 ? <Badge variant="warning">{offline} 项已下线</Badge> : null}

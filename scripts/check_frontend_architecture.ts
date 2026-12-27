@@ -642,6 +642,14 @@ function analyzeFile(file: string, code: string): ParsedFile {
             message: `Layer "${webLayer}" cannot import "${targetLayer}" via "${specifier}"`,
           });
         }
+        if (PRODUCT_LAYERS.has(webLayer) && localPath.startsWith("web/src/ui/primitives/magpie/")) {
+          violations.push({
+            file,
+            line,
+            rule: "no-direct-magpie-import",
+            message: 'Use the public Magpie exports from "#/ui" or add an adapter in ui/primitives',
+          });
+        }
         // Rule 10: Features know nothing of each other; what two of them need lives in web/src/shared/
         const feature = featureOf(file);
         const target = featureOf(localPath);
@@ -714,6 +722,28 @@ function analyzeFile(file: string, code: string): ParsedFile {
     }
   };
 
+  function checkControlLookup(node: t.CallExpression | t.OptionalCallExpression) {
+    if (!webLayer || !PRODUCT_LAYERS.has(webLayer)) return;
+    const { callee } = node;
+    if (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression") return;
+    const method = memberName(callee, callee.property);
+    if (method !== "querySelector" && method !== "querySelectorAll" && method !== "closest") return;
+    const selector = staticStringValue(node.arguments[0]);
+    if (
+      selector &&
+      /\.cromma-|\[role\s*=\s*["']?combobox\b|\[data-slot\s*=\s*["']?(?:list-search|metric-reader|row-title)\b/.test(
+        selector,
+      )
+    ) {
+      violations.push({
+        file,
+        line: node.loc?.start.line ?? 1,
+        rule: "no-control-lookup",
+        message: "Address a list control through its ref instead of looking up its rendered markup",
+      });
+    }
+  }
+
   traverse(ast, {
     ImportDeclaration({ node }: NodePath<t.ImportDeclaration>) {
       recordSpecifier(
@@ -758,7 +788,11 @@ function analyzeFile(file: string, code: string): ParsedFile {
         });
       }
     },
+    OptionalCallExpression({ node }: NodePath<t.OptionalCallExpression>) {
+      checkControlLookup(node);
+    },
     CallExpression({ node }: NodePath<t.CallExpression>) {
+      checkControlLookup(node);
       const { callee, arguments: args } = node;
       const line = node.loc?.start.line ?? 1;
       if (callee.type === "Import") recordCall(args[0], line);
@@ -1121,6 +1155,30 @@ function runSelfTest(): void {
   const flags = (file: string, code: string, rule: string) =>
     analyzeFile(file, code).violations.some((v) => v.rule === rule);
   const clean = (file: string, code: string) => analyzeFile(file, code).violations.length === 0;
+
+  const screen = "web/src/features/demo/Page.tsx";
+  const adapter = "web/src/ui/primitives/filter.tsx";
+  const vendor = `import { Select } from "#/ui/primitives/magpie/components/ui/cromma/select";`;
+  assertSelfTest(
+    flags(screen, vendor, "no-direct-magpie-import"),
+    "screens use the UI entry point",
+  );
+  assertSelfTest(
+    clean(adapter, vendor) && clean(screen, `import { Magpie } from "#/ui/index";`),
+    "UI adapters can use vendor sources",
+  );
+  for (const code of [
+    `row.querySelector('[role="combobox"]')`,
+    `box?.querySelector?.("[data-slot=list-search] input")`,
+    `node.closest(".cromma-trigger")`,
+  ]) {
+    assertSelfTest(flags(screen, code, "no-control-lookup"), "product code uses the control's ref");
+    assertSelfTest(clean(adapter, code), "UI adapter can inspect its own controls");
+  }
+  assertSelfTest(
+    clean(screen, `prose.querySelectorAll("h1, h2")`),
+    "local content navigation is allowed",
+  );
 
   // Rule 1: Layer DAG positive & negative
   assertSelfTest(

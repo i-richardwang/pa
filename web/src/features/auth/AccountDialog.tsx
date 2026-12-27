@@ -2,15 +2,7 @@ import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { PrincipalView } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
 import { ROLE_LABELS } from "#/shared/labels";
-import {
-  Magpie,
-  Dialog,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  MetaList,
-} from "#/ui/index";
+import { Magpie, MetaList } from "#/ui/index";
 import { summarizeOrgScope } from "./auth_format";
 
 type AccountDialogProps = {
@@ -34,55 +26,48 @@ export function AccountDialog({
   const drilldownCount = principal.drilldownSources?.length ?? 0;
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
-        <DialogHeader>
-          <DialogTitle>账户</DialogTitle>
-        </DialogHeader>
-        <DialogPanel>
-          <div className="flex items-center gap-3">
-            <Magpie.Avatar
-              name={principal.name.trim() || principal.email}
-              className="[--cromma-avatar-size:40px]"
-            />
-            <div className="min-w-0">
-              <div className="font-medium text-sm [overflow-wrap:anywhere]">{principal.name}</div>
-              <div className="text-secondary text-xs [overflow-wrap:anywhere]">
-                {principal.email}
-              </div>
-            </div>
-          </div>
-          <MetaList
-            className="mt-5 leading-5"
-            items={[
-              { label: "角色", value: ROLE_LABELS[principal.role] },
-              {
-                label: "组织范围",
-                value:
-                  scope.kind === "scoped"
-                    ? [...scope.organizations, ...scope.departments].join("、")
-                    : scope.label,
-              },
-              {
-                label: "数据权限包",
-                value: principal.openMode
-                  ? "全部数据（开放模式）"
-                  : packNames.length > 0
-                    ? packNames.join("、")
-                    : NOT_ASSIGNED,
-              },
-              {
-                label: "实名明细下钻",
-                value: principal.openMode
-                  ? "全部实体表"
-                  : drilldownCount > 0
-                    ? `可下钻 ${drilldownCount} 张表`
-                    : NOT_GRANTED,
-              },
-            ]}
+    <Magpie.Dialog title="账户" size="lg" open={open} onOpenChange={onOpenChange}>
+      <Magpie.DialogBody>
+        <div className="flex items-center gap-3">
+          <Magpie.Avatar
+            name={principal.name.trim() || principal.email}
+            className="[--cromma-avatar-size:40px]"
           />
-        </DialogPanel>
-      </DialogPopup>
-    </Dialog>
+          <div className="min-w-0">
+            <div className="font-medium text-sm [overflow-wrap:anywhere]">{principal.name}</div>
+            <div className="text-secondary text-xs [overflow-wrap:anywhere]">{principal.email}</div>
+          </div>
+        </div>
+        <MetaList
+          className="mt-5 leading-5"
+          items={[
+            { label: "角色", value: ROLE_LABELS[principal.role] },
+            {
+              label: "组织范围",
+              value:
+                scope.kind === "scoped"
+                  ? [...scope.organizations, ...scope.departments].join("、")
+                  : scope.label,
+            },
+            {
+              label: "数据权限包",
+              value: principal.openMode
+                ? "全部数据（开放模式）"
+                : packNames.length > 0
+                  ? packNames.join("、")
+                  : NOT_ASSIGNED,
+            },
+            {
+              label: "实名明细下钻",
+              value: principal.openMode
+                ? "全部实体表"
+                : drilldownCount > 0
+                  ? `可下钻 ${drilldownCount} 张表`
+                  : NOT_GRANTED,
+            },
+          ]}
+        />
+      </Magpie.DialogBody>
+    </Magpie.Dialog>
   );
 }

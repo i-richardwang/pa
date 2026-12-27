@@ -17,6 +17,7 @@ import {
   Hint,
   Input,
   Magpie,
+  SearchInput,
   SheetSection,
   Textarea,
   toastManager,
@@ -244,7 +245,7 @@ function AccessPackEditorSession({
                     <div className="flex flex-col gap-3">
                       <Hint>选表即含时间、组织和主键等结构列。新增业务字段需另行勾选。</Hint>
                       {configurable.length > 5 || search ? (
-                        <Magpie.SearchInput
+                        <SearchInput
                           aria-label="搜索数据表"
                           placeholder="搜索数据表"
                           value={search}
@@ -402,7 +403,7 @@ function SourceRuleRow({
             </div>
 
             {businessCols.length > 12 && (
-              <Magpie.SearchInput
+              <SearchInput
                 aria-label={`搜索${source.title}的业务字段`}
                 placeholder="搜索业务字段"
                 value={query}

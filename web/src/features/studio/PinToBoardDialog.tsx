@@ -14,27 +14,25 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { boardsQueryOptions, usePinRunMutation } from "#/queries";
+import { BOARD_PRESET_OPTIONS, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
+import { boardPinForm, saveArtifactInput, saveTargetForPins } from "#/shared/saved_view";
 import {
   ChoiceCards,
   ChoiceLine,
-  type ChoiceOption,
-  UPDATE_OPTIONS,
-  VISIBILITY_OPTIONS,
-} from "#/shared/Choice";
-import { PRESET_LABELS } from "#/shared/labels";
-import { boardPinForm, saveArtifactInput, saveTargetForPins } from "#/shared/saved_view";
-import { Magpie, Alert, AlertTitle, DialogClose, Hint, Input, toastManager } from "#/ui/index";
+  Magpie,
+  Alert,
+  AlertTitle,
+  DialogClose,
+  Hint,
+  Input,
+  toastManager,
+} from "#/ui/index";
 import {
   isPresentationConflict,
   planWithConflictRecovery,
   resolveSaveSelection,
   SavePresentationChoice,
 } from "./SavePresentationChoice";
-
-const PRESET_OPTIONS: readonly ChoiceOption<BoardPreset>[] = [
-  { value: "dashboard", label: PRESET_LABELS.dashboard },
-  { value: "report", label: PRESET_LABELS.report },
-];
 
 /** The entry of the board list that asks for a new board. */
 const NEW_BOARD = "new";
@@ -282,7 +280,7 @@ function PinToBoardForm({
                   if (!inFlightRef.current) setSubmitFailure(null);
                   setNewBoardPreset(next);
                 }}
-                options={PRESET_OPTIONS}
+                options={BOARD_PRESET_OPTIONS}
                 value={newBoardPreset}
               />
               <ChoiceLine

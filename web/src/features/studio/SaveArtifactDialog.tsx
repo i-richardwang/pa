@@ -6,13 +6,7 @@ import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } f
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
-import {
-  ChoiceCards,
-  ChoiceLine,
-  type ChoiceOption,
-  UPDATE_OPTIONS,
-  VISIBILITY_OPTIONS,
-} from "#/shared/Choice";
+import { UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   applySaveIntent,
   defaultPinForm,
@@ -21,7 +15,18 @@ import {
   saveArtifactInput,
   saveTargetForPins,
 } from "#/shared/saved_view";
-import { Magpie, Alert, AlertTitle, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
+import {
+  ChoiceCards,
+  ChoiceLine,
+  type ChoiceOption,
+  Magpie,
+  Alert,
+  AlertTitle,
+  DialogClose,
+  Input,
+  Textarea,
+  toastManager,
+} from "#/ui/index";
 import {
   isPresentationConflict,
   planWithConflictRecovery,
@@ -257,7 +262,8 @@ function SaveArtifactForm({
                   value={form.clock_mode}
                 />
                 {form.clock_mode === "relative" ? (
-                  <ChoiceLine
+                  <ChoiceCards
+                    compact
                     label="时间范围"
                     onChange={(label) => patchStrategy({ relative: windows.get(label)! })}
                     options={Array.from(windows.keys(), (label) => ({ value: label, label }))}

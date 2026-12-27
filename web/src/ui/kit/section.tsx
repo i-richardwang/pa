@@ -72,7 +72,7 @@ export function RowTitle({
         </span>
         {description ? (
           <span
-            className="truncate text-secondary text-xs"
+            className="truncate text-secondary text-xs @max-md/list-table:line-clamp-2"
             title={typeof description === "string" ? description : undefined}
           >
             {description}
@@ -80,5 +80,20 @@ export function RowTitle({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** A shared header height keeps the covers aligned when only some cards have a description. */
+export function CardGrid({
+  children,
+  ...props
+}: Pick<React.ComponentProps<"ul">, "aria-busy" | "aria-label" | "children">) {
+  return (
+    <ul
+      {...props}
+      className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4 @2xl/page:has-[.cromma-card-description]:[&_.cromma-card-heading]:min-h-[calc(22px+var(--text-heading)*var(--text-heading--line-height)+var(--text-caption)*var(--text-caption--line-height))]"
+    >
+      {children}
+    </ul>
   );
 }

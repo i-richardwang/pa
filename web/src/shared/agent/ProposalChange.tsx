@@ -10,7 +10,7 @@ import type { ReactElement, ReactNode } from "react";
 import { copyText } from "#/lib/clipboard";
 import { Alert, AlertTitle, MetaList, ScrollArea, TextMarkdown } from "#/ui/index";
 import { CheckList } from "../CheckList";
-import { VISIBILITY_OPTIONS } from "../Choice";
+import { VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import { PRESET_LABELS } from "../labels";
 import { PIN_LABELS } from "../saved_view";
 

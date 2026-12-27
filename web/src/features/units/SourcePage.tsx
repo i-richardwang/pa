@@ -9,7 +9,7 @@ import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 import { matches } from "#/shared/catalog";
 import {
   Button,
-  Magpie,
+  SearchInput,
   MetaList,
   RowTitle,
   SheetSection,
@@ -111,7 +111,7 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
         title="字段"
       >
         {source.columns.length > 10 || keyword ? (
-          <Magpie.SearchInput
+          <SearchInput
             aria-label="搜索字段"
             onValueChange={setKeyword}
             placeholder="搜索字段名或说明"

@@ -2,14 +2,15 @@ import type { BoardPreset, BoardView, BoardVisibility } from "@pa/server/console
 import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation, useUpdateBoardMutation } from "#/queries";
-import { ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
-import { PRESET_LABELS } from "#/shared/labels";
+import { BOARD_PRESET_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
+  ChoiceLine,
   Magpie,
   Alert,
   AlertDescription,
   AlertTitle,
   DialogClose,
+  focusDialogInput,
   Input,
   Textarea,
   toastManager,
@@ -28,20 +29,6 @@ const NEW_BOARD: BoardDraft = {
   visibility: "private",
   preset: "dashboard",
 };
-
-// 等原生弹窗记住返回位置并接到焦点，再交给首个输入框。触屏保留弹窗焦点，避免弹出键盘。
-function focusBoardName(input: HTMLInputElement | null) {
-  if (!input || window.matchMedia?.("(pointer: coarse)").matches) return;
-  const dialog = input.closest('[role="dialog"]');
-  if (!dialog) return;
-  const focus = () => {
-    if (document.activeElement === dialog && input.isConnected)
-      input.focus({ preventScroll: true });
-  };
-  if (document.activeElement === dialog) focus();
-  else dialog.addEventListener("focus", focus, { once: true });
-  return () => dialog.removeEventListener("focus", focus);
-}
 
 /** Name, description and audience of a board, and what kind it is while that can still be chosen. */
 function BoardForm({
@@ -89,11 +76,12 @@ function BoardForm({
             </Alert>
           ) : null}
           <Magpie.Field
+            validationMode="onSubmit"
             validate={(value) => (String(value).trim() ? null : "请填写名称")}
             label="名称"
           >
             <Input
-              ref={focusBoardName}
+              ref={focusDialogInput}
               maxLength={200}
               onChange={(event) => set({ title: event.target.value })}
               readOnly={pending}
@@ -109,30 +97,27 @@ function BoardForm({
               value={draft.description}
             />
           </Magpie.Field>
-          <div className="grid gap-3 pt-1" inert={pending}>
+          <div className="grid gap-4" inert={pending}>
             {choosesPreset ? (
               <ChoiceLine<BoardPreset>
                 hint={
                   draft.preset === "report"
                     ? "只收录固定口径、数据和时点的视图。"
-                    : "可以同时放入随数据更新和固定不变的视图。"
+                    : "可同时添加随数据更新的视图和固定视图。"
                 }
                 label="类型"
                 onChange={(preset) => set({ preset })}
-                options={[
-                  { value: "dashboard", label: PRESET_LABELS.dashboard },
-                  { value: "report", label: PRESET_LABELS.report },
-                ]}
+                options={BOARD_PRESET_OPTIONS}
                 value={draft.preset}
               />
             ) : null}
             <ChoiceLine<BoardVisibility>
               hint={
                 !shared
-                  ? null
+                  ? "可添加私有视图和团队共享视图。"
                   : privateTexts > 0
                     ? "看板中的视图也须共享给团队。"
-                    : "视图须共享给团队，文字则按原文向所有查看者展示。"
+                    : "视图须共享，文字则按原文向所有查看者展示。"
               }
               label="谁能看"
               onChange={(visibility) => set({ visibility })}

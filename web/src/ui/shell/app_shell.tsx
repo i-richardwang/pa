@@ -13,6 +13,7 @@ import {
   pageColumn,
   ShellChromeProvider,
   useDetailCrumb,
+  useSplitPage,
   useTitlebarActions,
   useTitlebarTabs,
   useTitlebarTitle,
@@ -201,10 +202,12 @@ function MainColumn({
   children: React.ReactNode;
 }): React.ReactElement {
   const measure = pageMeasure(pathname);
+  const split = useSplitPage();
   return (
     <div className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5">
       <div
         data-page-measure={measure}
+        data-split-view={split || undefined}
         className={cn(
           "@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
           PAGE_WIDTH[measure],

@@ -3,23 +3,10 @@ import type { BoardView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useState } from "react";
 import { useCloneFreezeBoardMutation, useFreezeBoardMutation } from "#/queries";
 import {
-  Button,
-  Dialog,
+  ChoiceCards,
   DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldError,
-  FieldLabel,
-  Form,
-  Hint,
   Input,
-  RadioField,
-  RadioGroup,
+  Magpie,
   toastManager,
   toastMutationFailure,
 } from "#/ui/index";
@@ -76,35 +63,32 @@ export function FreezeBoardDialog({
   }
 
   return (
-    <Dialog onOpenChange={pending ? undefined : onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: pending }}>
-        <DialogHeader>
-          <DialogTitle>冻结为定稿汇报</DialogTitle>
-        </DialogHeader>
-        {open ? (
-          <FreezeForm
-            asOf={asOf}
-            board={board}
-            filtered={filtered}
-            pending={pending}
-            onSubmit={submit}
-          />
-        ) : null}
-      </DialogPopup>
-    </Dialog>
+    <Magpie.Dialog
+      title="冻结为定稿汇报"
+      description={
+        <>
+          定稿会锁定每张视图当前保存的口径、数据和时点。
+          {filtered ? "页面上的临时筛选不会带入。" : null}
+          {board.visibility === "shared" ? "汇报仍向团队共享。" : "汇报仍然仅自己可见。"}
+        </>
+      }
+      busy={pending}
+      onOpenChange={onOpenChange}
+      open={open}
+    >
+      <FreezeForm asOf={asOf} board={board} pending={pending} onSubmit={submit} />
+    </Magpie.Dialog>
   );
 }
 
 function FreezeForm({
   board,
   asOf,
-  filtered,
   onSubmit,
   pending,
 }: {
   board: BoardView;
   asOf: string | null;
-  filtered: boolean;
   pending: boolean;
   /** A title for a new report or null to freeze the dashboard itself. */
   onSubmit: (copyTitle: string | null) => void;
@@ -119,49 +103,56 @@ function FreezeForm({
   }
 
   return (
-    <Form className="contents" onSubmit={submit}>
-      <DialogPanel className="grid gap-4 text-xs">
-        <DialogDescription>
-          定稿会锁定每张视图当前保存的口径、数据和时点。
-          {filtered ? "页面上的临时筛选不会带入。" : null}
-          {board.visibility === "shared" ? "汇报仍向团队共享。" : "汇报仍然仅自己可见。"}
-        </DialogDescription>
-        <RadioGroup<"clone" | "in_place">
-          disabled={pending}
-          className="gap-3"
-          onValueChange={setMode}
-          value={mode}
-        >
-          <RadioField label="另存为一份汇报" value="clone" />
+    <Magpie.DialogForm onSubmit={submit}>
+      <Magpie.DialogBody>
+        <div className="grid gap-4">
+          <ChoiceCards<"clone" | "in_place">
+            label="定稿方式"
+            disabled={pending}
+            options={[
+              { value: "clone", label: "另存为一份汇报", description: "原看板保持不变" },
+              {
+                value: "in_place",
+                label: "直接冻结当前看板",
+                description: "不能再改回经营看板",
+              },
+            ]}
+            onChange={setMode}
+            value={mode}
+          />
           {mode === "clone" ? (
-            <Field
-              className="ml-6 w-auto"
+            <Magpie.Field
+              key="copy"
+              validationMode="onSubmit"
+              label="汇报名称"
               validate={(value) => (String(value).trim() ? null : "请填写汇报名称")}
             >
-              <FieldLabel>汇报名称</FieldLabel>
               <Input
                 maxLength={200}
                 onChange={(event) => setCopyTitle(event.target.value)}
                 readOnly={pending}
                 value={title}
               />
-              <FieldError />
-            </Field>
-          ) : null}
-          <RadioField label="直接冻结当前看板" value="in_place" />
-          {mode === "in_place" ? (
-            <Hint className="ml-6">这块看板会变成定稿汇报，不能再改回经营看板。</Hint>
-          ) : null}
-        </RadioGroup>
-      </DialogPanel>
-      <DialogFooter>
-        <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
+            </Magpie.Field>
+          ) : (
+            <Magpie.Field key="current" label="将冻结的看板">
+              <Input readOnly value={board.title} />
+            </Magpie.Field>
+          )}
+        </div>
+      </Magpie.DialogBody>
+      <Magpie.DialogFooter>
+        <DialogClose disabled={pending} render={<Magpie.Button variant="ghost" />}>
           取消
         </DialogClose>
-        <Button loading={pending} type="submit" variant="primary">
+        <Magpie.Button
+          loading={pending}
+          type="submit"
+          variant={mode === "clone" ? "primary" : "danger"}
+        >
           {mode === "clone" ? "另存为定稿" : "冻结当前看板"}
-        </Button>
-      </DialogFooter>
-    </Form>
+        </Magpie.Button>
+      </Magpie.DialogFooter>
+    </Magpie.DialogForm>
   );
 }

@@ -5,14 +5,11 @@ import { type FormEvent, type ReactElement, useId, useMemo, useState } from "rea
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useCrystallizeBriefMutation } from "#/queries";
+import { UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   ChoiceCards,
   ChoiceLine,
   type ChoiceOption,
-  UPDATE_OPTIONS,
-  VISIBILITY_OPTIONS,
-} from "#/shared/Choice";
-import {
   Magpie,
   Alert,
   AlertDescription,

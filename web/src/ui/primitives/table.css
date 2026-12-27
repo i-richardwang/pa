@@ -1,0 +1,79 @@
+/* 页面列表随正文滚动。用单元格分隔线，粘住表头时线条也跟随。 */
+.pa-list-table {
+  min-width: 0;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-xl);
+  overflow: clip;
+
+  & > table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  & thead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--color-trough);
+  }
+
+  & th {
+    height: 38px;
+    padding-block: 0;
+    border-bottom: 1px solid var(--color-hairline);
+  }
+
+  & :is(th, td):first-child { padding-inline-start: 12px; }
+  & :is(th, td):last-child { padding-inline-end: 12px; }
+
+  & tbody {
+    font-size: var(--text-caption);
+    line-height: 20px;
+  }
+
+  & td {
+    height: 48px;
+    padding-block: 10px;
+  }
+
+  & tbody tr + tr td { border-top: 1px solid var(--color-hairline); }
+  & tbody tr:not([data-openable]):hover { background: transparent; }
+  & tbody tr[data-openable]:is(:hover, :focus-within) { background: var(--color-hover); }
+  & [data-slot="row-menu"] { margin-inline-end: -4px; }
+}
+
+/* 名称和说明并成一列，行末始终留给操作。 */
+.pa-list-table:has([data-stack]) { container: list-table / inline-size; }
+
+@container list-table (width < 28rem) {
+  .pa-list-table > table[data-stack] {
+    & thead { display: none; }
+    & tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 44px;
+      align-items: center;
+      gap: 4px 0;
+      padding-block: 12px;
+      border-top: none;
+    }
+    & tbody tr + tr { border-top: 1px solid var(--color-hairline); }
+    & tbody tr td {
+      min-width: 0;
+      height: auto;
+      padding-block: 0;
+      padding-inline: 12px 4px;
+      border: 0;
+    }
+    & tbody tr td:not(:last-child) { grid-column: 1; max-width: none; }
+    & tbody tr td:last-child {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      width: auto;
+      padding-inline: 0 12px;
+    }
+    & td span.truncate { white-space: normal; overflow-wrap: anywhere; }
+  }
+}
+
+/* Magpie Section 自带外框。 */
+[data-frame] .pa-list-table { border: 0; border-radius: 0; }

@@ -13,7 +13,7 @@ export function OpenRow({
   className?: string;
 }): ReactElement {
   return (
-    <TableRow className={cn("cursor-pointer", className)} onClick={onOpen}>
+    <TableRow data-openable="" className={cn("cursor-pointer", className)} onClick={onOpen}>
       {children}
     </TableRow>
   );
@@ -22,16 +22,19 @@ export function OpenRow({
 /** The name of an `OpenRow`: its click is the row's own, so it takes no handler. */
 export function RowOpener({
   children,
+  ref,
   expanded,
   current,
 }: {
   children: ReactNode;
   /** Set on a row that unfolds further rows in place, to whether it has. */
   expanded?: boolean;
+  ref?: React.Ref<HTMLButtonElement>;
   current?: boolean;
 }): ReactElement {
   return (
     <button
+      ref={ref}
       aria-current={current || undefined}
       aria-expanded={expanded}
       className={cn(

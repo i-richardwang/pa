@@ -62,13 +62,14 @@ export function PersonalTab({
         total={query.data?.length ?? 0}
         unit="项指标"
       >
-        {(current, read) => (
+        {(current, read, opener) => (
           <MetricList>
             <TableBody>
               {rows.map((metric) => {
                 const mention = { kind: "metric", id: metric.id, title: metric.title } as const;
                 return (
                   <AssetRow
+                    opener={opener}
                     description={
                       metric.description ||
                       (metric.derived_from && `基于「${metric.derived_from.title}」`)

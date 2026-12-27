@@ -4,6 +4,12 @@
 @import "../ui/primitives/magpie/styles/contract/roles.css";
 @import "../ui/primitives/magpie/styles/cromma/index.css";
 @import "@pa/result-view/tokens.css";
+@import "../ui/primitives/table.css";
+@import "../ui/primitives/radio.css";
+@import "../ui/kit/search_input.css";
+@import "../ui/kit/list_controls.css";
+@import "../ui/shell/split_layout.css";
+
 
 /* 控制台沿用 Cromma 的角色；独立结果卡保留宿主无关的默认值。 */
 :root[data-style="cromma"] {
@@ -83,7 +89,7 @@
 
 @media (pointer: coarse) {
   .cromma-search { min-height: 36px; }
-  .cromma-track-sm { --cromma-track-item-height: 32px; }
+  .cromma-track-sm, .cromma-segmented-block { --cromma-track-item-height: 32px; }
   .cromma-icon-button-md { --cromma-button-square: 36px; }
   :is(.cromma-button-sm, .cromma-button-md):not(.cromma-button-icon-only) { min-height: 36px; }
 }
@@ -92,6 +98,9 @@
 .cromma-shell-sidebar {
   --cromma-shell-width: clamp(220px, var(--sidebar-width, 264px), min(520px, 100vw - 26rem));
 }
+
+/* 无视觉描述的弹窗不在标题下预留一行空白。 */
+.cromma-overlay-description:has(> .sr-only:only-child) { padding-block: 0; }
 
 /* 手机将通知放在上方，给输入法和底栏操作留出空间。 */
 @media (width < 48rem) {

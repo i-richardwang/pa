@@ -56,6 +56,10 @@ describe("看板列表", () => {
     await teardown();
   });
 
+  function PageTabs() {
+    return ui.useTitlebarTabs();
+  }
+
   async function openList(scope: BoardScope = "all") {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await rtl.act(async () =>
@@ -64,6 +68,7 @@ describe("看板列表", () => {
           <ui.TooltipProvider>
             <ui.ToastProvider>
               <ui.ShellChromeProvider>
+                <PageTabs />
                 <BoardsListPage onNavigateBoard={() => {}} onScopeChange={() => {}} scope={scope} />
               </ui.ShellChromeProvider>
             </ui.ToastProvider>

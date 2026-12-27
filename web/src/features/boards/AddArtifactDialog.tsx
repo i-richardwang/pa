@@ -17,12 +17,8 @@ import { artifactModeBadge, boardPin, filterArtifacts } from "#/shared/saved_vie
 import {
   Alert,
   AlertTitle,
-  Dialog,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
   EmptyPanel,
+  focusDialogInput,
   Hint,
   Magpie,
   SearchInput,
@@ -153,7 +149,6 @@ export function AddArtifactDialog({
   );
   const busy = pending || busyId !== null;
   const problem = tab === "saved" ? error : actionError;
-  const search = useRef<HTMLInputElement>(null);
 
   const visibleViews = useMemo(
     () => filterOfficialViews(views.data ?? [], keyword),
@@ -246,10 +241,12 @@ export function AddArtifactDialog({
           ));
 
   return (
-    <Dialog
+    <Magpie.Dialog
+      title="添加视图"
+      size="lg"
+      busy={saving}
       onOpenChange={(next) => {
         if (!next) {
-          if (saving) return;
           run.current++;
           setBusyId(null);
           setActionError(null);
@@ -258,16 +255,8 @@ export function AddArtifactDialog({
       }}
       open={open}
     >
-      <DialogPopup
-        className="sm:max-w-xl"
-        closeProps={{ disabled: saving }}
-        // 触屏上一打开就聚焦会弹出键盘，盖住要挑选的列表。
-        initialFocus={(opened) => (opened === "touch" ? true : search.current)}
-      >
-        <DialogHeader>
-          <DialogTitle>添加视图</DialogTitle>
-        </DialogHeader>
-        <DialogPanel className="flex flex-col gap-3 pt-2">
+      <Magpie.DialogBody>
+        <div className="flex flex-col gap-3">
           <TextTabs
             onValueChange={(next: PickerTab) => {
               setActionError(null);
@@ -288,7 +277,7 @@ export function AddArtifactDialog({
             onValueChange={setKeyword}
             placeholder="搜索视图或指标"
             readOnly={busy}
-            ref={search}
+            ref={focusDialogInput}
             value={keyword}
           />
           {problem ? (
@@ -318,8 +307,8 @@ export function AddArtifactDialog({
               ? "引用已存视图，保留原有的更新方式。"
               : `新视图将${reportBoard ? "固定在当前数据" : "随数据更新"}，${sharedBoard ? "并共享给团队" : "仅自己可见"}。`}
           </Hint>
-        </DialogPanel>
-      </DialogPopup>
-    </Dialog>
+        </div>
+      </Magpie.DialogBody>
+    </Magpie.Dialog>
   );
 }

@@ -1,10 +1,12 @@
 import { type ReactElement, type ReactNode, useMemo, useState } from "react";
+import { ALL_DOMAINS, useDomainPicker } from "#/shared/domain_picker";
 import { groupByDomain } from "#/shared/catalog";
 import {
   EmptyPanel,
   ListControlBar,
-  ListControlCategory,
+  ListToolGroup,
   ListControlSearch,
+  ListCount,
   ListReset,
   ListPageBody,
   ListScrollBody,
@@ -26,153 +28,101 @@ export type TabFrame = {
 };
 
 /** A filter that leaves some rows out, and the way to have them back. */
-export type Narrowing = { active: boolean; clear: () => void };
+export type Narrowing = { value: string; active: boolean; clear: () => void };
 
-/**
- * One tab: the shared search and its own filter over a table. Whatever stands in for the table is
- * decided here for every tab alike: loading, a failure, nothing matching, or nothing yet, which
- * leaves nothing to search either.
- */
-export function ListTab({
-  frame,
-  query,
-  total,
-  shown,
-  noun,
-  unit,
-  empty,
-  narrowing,
-  filter,
-  floating,
-  reader,
-  single,
-  browsing,
-  children,
-}: {
+export type ListContent = {
   frame: TabFrame;
   query: QueryProgress;
-  /** Rows there are, and rows left by the search and the filter. */
   total: number;
-  shown: number;
-  /** What the rows are, for the sentences that say there are none. */
   noun: string;
   unit?: string;
-  /** What to say, and to offer, before the first row exists. */
   empty?: { text?: string; description?: string; action?: ReactNode };
   narrowing?: Narrowing;
   filter?: ReactNode;
-  /** Stays above the rows. */
-  floating?: ReactNode;
-  reader?: ReactNode;
-  single?: boolean;
-  browsing?: boolean;
-  children: ReactNode;
-}): ReactElement {
+};
+
+export function listState(
+  { frame, query, total, noun, empty, narrowing }: ListContent,
+  shown: number,
+) {
   const searched = frame.keyword.trim() !== "";
   const showAll = () => {
     frame.onKeyword("");
     narrowing?.clear();
   };
+  const status =
+    query.error || query.isPending ? (
+      <QueryState query={query} />
+    ) : total === 0 ? (
+      <EmptyPanel text={`还没有${noun}`} {...empty} />
+    ) : shown === 0 ? (
+      <EmptyPanel
+        action={<ListReset onReset={showAll} searched={searched} filtered={narrowing?.active} />}
+        text={`没有匹配的${noun}`}
+      />
+    ) : null;
+  return {
+    status,
+    searched,
+    showControls: query.isPending || searched || (!query.error && total > 0),
+    resetKey: JSON.stringify([frame.keyword.trim(), narrowing?.value]),
+  };
+}
+
+export function ListTab(props: ListContent & { shown: number; children: ReactNode }): ReactElement {
+  const { frame, query, total, shown, noun, unit, filter, children } = props;
+  const { status, showControls, resetKey } = listState(props, shown);
   return (
     <ListPageBody className="@container/catalog relative">
       <div
         {...frame.panelProps}
         aria-busy={query.isPending}
-        className="flex min-h-0 flex-1 outline-none"
+        className="flex min-h-0 flex-1 flex-col outline-none"
       >
-        <div
-          className={
-            single
-              ? "hidden"
-              : browsing && total > 0
-                ? "flex min-h-0 min-w-0 flex-1 flex-col @min-[800px]/page:flex-none @min-[800px]/page:w-[35%] @min-[800px]/page:pr-5"
-                : "flex min-h-0 min-w-0 flex-1 flex-col"
-          }
-        >
-          <div className={browsing ? "@container/page" : "contents"}>
-            {query.isPending || searched || (!query.error && total > 0) ? (
-              <ListControlBar
-                left={
-                  query.error ? null : query.isPending ? (
-                    <Magpie.Skeleton className="mx-2 h-4 w-24" />
-                  ) : (
-                    <>
-                      {filter}
-                      <span
-                        aria-live="polite"
-                        className="px-2 text-secondary text-xs tabular-nums whitespace-nowrap"
-                      >
-                        {shown === total ? shown : `${shown} / ${total}`} {unit ?? "项"}
-                      </span>
-                    </>
-                  )
-                }
-                right={
-                  <ListControlSearch
-                    searching={query.isPending}
-                    aria-label={browsing !== undefined ? "搜索指标字典" : `搜索${noun}`}
-                    onValueChange={frame.onKeyword}
-                    placeholder={`搜索${noun}`}
-                    value={frame.keyword}
-                  />
-                }
+        {showControls && (
+          <ListControlBar
+            left={
+              query.error ? null : query.isPending ? (
+                <Magpie.Skeleton className="mx-2 h-4 w-24" />
+              ) : (
+                <>
+                  {filter && <ListToolGroup label={`${noun}筛选`}>{filter}</ListToolGroup>}
+                  <ListCount shown={shown} total={total} unit={unit} />
+                </>
+              )
+            }
+            right={
+              <ListControlSearch
+                searching={query.isPending}
+                aria-label={`搜索${noun}`}
+                onValueChange={frame.onKeyword}
+                placeholder={`搜索${noun}`}
+                value={frame.keyword}
               />
-            ) : null}
-          </div>
-          <ListScrollBody className={floating ? "pb-20" : undefined}>
-            {query.error || query.isPending ? (
-              <QueryState query={query} />
-            ) : total === 0 ? (
-              <EmptyPanel text={`还没有${noun}`} {...empty} />
-            ) : shown === 0 ? (
-              <EmptyPanel
-                action={
-                  <ListReset onReset={showAll} searched={searched} filtered={narrowing?.active} />
-                }
-                text={`没有匹配的${noun}`}
-              />
-            ) : (
-              children
-            )}
-          </ListScrollBody>
-        </div>
-        {reader}
+            }
+          />
+        )}
+        <ListScrollBody resetKey={resetKey}>{status ?? children}</ListScrollBody>
       </div>
-      {floating ? (
-        <div className="pointer-events-none absolute inset-x-2 bottom-5 flex justify-center">
-          {floating}
-        </div>
-      ) : null}
     </ListPageBody>
   );
 }
 
-const EVERY_DOMAIN = "";
 const domainOf = (item: { domain?: string }) => item.domain?.trim() || "其他";
 
 /** Narrows a list to one business domain; the choice disappears when there is nothing to choose. */
 export function useDomainFilter<T extends { domain?: string }>(
   items: readonly T[] | undefined,
-): { control: ReactNode; narrowing: Narrowing; within: (rows: readonly T[]) => readonly T[] } {
-  const [chosen, setChosen] = useState(EVERY_DOMAIN);
+  layout: "compact" | "normal" = "normal",
+) {
+  const [chosen, setChosen] = useState(ALL_DOMAINS);
   const domains = useMemo(() => groupByDomain(items ?? []).map((group) => group.domain), [items]);
-  const domain = domains.includes(chosen) ? chosen : EVERY_DOMAIN;
+  const picker = useDomainPicker(domains, chosen, setChosen, layout === "compact");
+  const domain = picker.narrowing.value;
   return {
-    control:
-      domains.length > 1 ? (
-        <ListControlCategory
-          aria-label="业务域"
-          onValueChange={setChosen}
-          options={[
-            { value: EVERY_DOMAIN, label: "全部业务域" },
-            ...domains.map((name) => ({ value: name, label: name })),
-          ]}
-          value={domain}
-        />
-      ) : null,
-    narrowing: { active: domain !== EVERY_DOMAIN, clear: () => setChosen(EVERY_DOMAIN) },
-    within: (rows) =>
-      domain === EVERY_DOMAIN ? rows : rows.filter((item) => domainOf(item) === domain),
+    ...picker,
+    within: (rows: readonly T[]) =>
+      domain === ALL_DOMAINS ? rows : rows.filter((item) => domainOf(item) === domain),
   };
 }
 
@@ -230,6 +180,7 @@ export function AssetRow({
   description,
   selected,
   current,
+  opener,
   mark,
   onOpen,
   children,
@@ -238,6 +189,7 @@ export function AssetRow({
   description?: string;
   selected?: boolean;
   current?: boolean;
+  opener?: React.Ref<HTMLButtonElement>;
   /** An exception worth seeing beside the name. */
   mark?: ReactNode;
   onOpen: () => void;
@@ -245,14 +197,22 @@ export function AssetRow({
 }): ReactElement {
   return (
     <OpenRow
-      className={selected || current ? "bg-hover hover:bg-hover focus-within:bg-hover" : undefined}
+      className={
+        selected || current
+          ? "bg-selected/70 hover:bg-selected/70 focus-within:bg-selected/70"
+          : undefined
+      }
       onOpen={onOpen}
     >
       <TableCell className="w-full max-w-0">
         <div className="flex min-w-0 items-center gap-2">
           <RowTitle
             description={description !== title ? description : undefined}
-            title={<RowOpener current={current}>{title}</RowOpener>}
+            title={
+              <RowOpener ref={current ? opener : undefined} current={current}>
+                {title}
+              </RowOpener>
+            }
           />
           {mark}
         </div>
@@ -266,7 +226,7 @@ export function MetricList({ children }: { children: ReactNode }): ReactElement 
   return (
     <Table
       aria-label="指标列表"
-      className="border-separate border-spacing-y-0.5 [&_tr]:border-0 [&_td]:py-1.5 [&_td:first-child]:rounded-l-lg [&_td:last-child]:rounded-r-lg"
+      className="border-separate border-spacing-y-0.5 [&_tr]:border-0 [&_td]:h-9 [&_td]:py-1 pointer-coarse:[&_td]:h-11 [&_td:first-child]:rounded-l-2xl [&_td:first-child]:pl-2.5 [&_td:last-child]:rounded-r-2xl [&_td:last-child]:pr-1 [&_th]:pl-2.5 [&_tbody:first-child_th]:pt-1"
     >
       {children}
     </Table>

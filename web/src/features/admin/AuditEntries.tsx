@@ -11,7 +11,7 @@ import {
   MetaList,
   OpenRow,
   RowOpener,
-  Table,
+  ListTable,
   TableBody,
   TableCell,
   TableHead,
@@ -66,7 +66,7 @@ export function AuditEntries({
     return <EmptyPanel text={filtered ? "没有符合条件的记录" : "这段时间没有记录"} />;
   return (
     <>
-      <Table className="table-fixed">
+      <ListTable className="table-fixed">
         <TableHeader>
           <TableRow>
             <TableHead className="w-24 @xl/admin:w-32">时间</TableHead>
@@ -105,7 +105,7 @@ export function AuditEntries({
             );
           })}
         </TableBody>
-      </Table>
+      </ListTable>
       <TablePager offset={offset} onOffset={onOffset} pageSize={AUDIT_PAGE_SIZE} total={total} />
       <Magpie.Sheet
         title={opened && auditActionLabel(opened.action)}

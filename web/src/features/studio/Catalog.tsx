@@ -8,6 +8,7 @@ import {
   personalMetricsQueryOptions,
 } from "#/queries";
 import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
+import { ALL_DOMAINS, useDomainPicker } from "#/shared/domain_picker";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   artifactHasDrift,
@@ -19,8 +20,8 @@ import {
   Badge,
   Button,
   Checkbox,
-  ListControlCategory,
   Magpie,
+  SearchInput,
   ScrollArea,
   Sheet,
   SheetHeader,
@@ -40,7 +41,6 @@ const TABS = [
 
 /** Metrics one card may combine. */
 const MAX_METRICS = 12;
-const ALL_DOMAINS = "全部业务域";
 
 /** What the reader is in the middle of; the page keeps it while the catalog is closed. */
 export interface CatalogState {
@@ -149,7 +149,8 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
   );
   const domains = useMemo(() => groupByDomain(units).map((group) => group.domain), [units]);
   const views = filterOfficialViews(officialViews.data ?? [], keyword);
-  const shownDomain = domains.includes(domain) ? domain : ALL_DOMAINS;
+  const picker = useDomainPicker(domains, domain, (next) => onState({ ...state, domain: next }));
+  const shownDomain = picker.narrowing.value;
   const groups = groupByDomain(filterMetrics(units, keyword)).filter(
     (group) => shownDomain === ALL_DOMAINS || group.domain === shownDomain,
   );
@@ -174,14 +175,18 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
   return (
     <section aria-label="指标目录" className="@container/catalog flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-3 px-4 pb-3 @md/catalog:px-6">
-        <Magpie.SearchInput
-          aria-label="搜索视图或指标"
-          onValueChange={(keyword) => onState({ ...state, keyword })}
-          placeholder={
-            tab === "metrics" ? "搜索指标" : tab === "views" ? "搜索官方视图" : "搜索已存视图"
-          }
-          value={keyword}
-        />
+        <div className="flex min-h-9 items-center gap-1" data-slot="catalog-tools">
+          <SearchInput
+            className="flex-1"
+            aria-label="搜索视图或指标"
+            onValueChange={(keyword) => onState({ ...state, keyword })}
+            placeholder={
+              tab === "metrics" ? "搜索指标" : tab === "views" ? "搜索官方视图" : "搜索已存视图"
+            }
+            value={keyword}
+          />
+          {tab === "metrics" && picker.control}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TextTabs
             onValueChange={(next: CatalogState["tab"]) => onState({ ...state, tab: next })}
@@ -195,16 +200,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
               ))}
             </TextTabsList>
           </TextTabs>
-          {tab === "metrics" && domains.length > 1 ? (
-            <div className="min-w-0 max-w-full">
-              <ListControlCategory
-                aria-label="业务域"
-                onValueChange={(domain) => onState({ ...state, domain })}
-                options={[ALL_DOMAINS, ...domains].map((value) => ({ value, label: value }))}
-                value={shownDomain}
-              />
-            </div>
-          ) : null}
+          {tab === "metrics" && picker.chip}
         </div>
       </div>
 
@@ -247,9 +243,11 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
             >
               {groups.map((group) => (
                 <section aria-label={group.domain} className="not-first:mt-5" key={group.domain}>
-                  <h3 className="px-1 pb-1.5 font-medium text-caption text-ink-2">
-                    {group.domain}
-                  </h3>
+                  {shownDomain === ALL_DOMAINS && (
+                    <h3 className="px-1 pb-1.5 font-medium text-caption text-ink-2">
+                      {group.domain}
+                    </h3>
+                  )}
                   <EntryList>
                     {group.items.map(({ id, title, description }) => (
                       <Entry
@@ -367,7 +365,7 @@ export function CatalogSheet({
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetPopup className="max-w-md">
-        <SheetHeader className="pb-3">
+        <SheetHeader className="px-4 pb-3">
           <SheetTitle>指标目录</SheetTitle>
         </SheetHeader>
         <Catalog
