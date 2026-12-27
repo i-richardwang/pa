@@ -140,10 +140,8 @@ function PinToBoardForm({
   );
   const strategyKey = JSON.stringify({
     board: activeBoard?.id ?? (creatingNew ? `new:${newBoardLayout}` : ""),
-    logic: effectivePins.logic_mode,
-    vintage: effectivePins.vintage_mode,
-    clock: effectivePins.clock_mode,
-    relative: effectivePins.clock_mode === "relative" ? effectivePins.relative : null,
+    preset: targetPreset,
+    intent,
   });
   const failureForStrategy = submitFailure?.strategyKey === strategyKey ? submitFailure : null;
 
@@ -159,11 +157,12 @@ function PinToBoardForm({
     choiceId,
   );
 
-  const submitError = failureForStrategy
-    ? (errorText(failureForStrategy.error) ?? "添加到看板失败")
-    : null;
+  const submitError =
+    failureForStrategy && !failureForStrategy.conflict
+      ? (errorText(failureForStrategy.error) ?? "添加到看板失败")
+      : null;
   const notes = [
-    ...(targetPreset === "report" ? ["已定稿，添加时将固定当前口径、数据与时点。"] : []),
+    ...(targetPreset === "report" ? ["已定稿，添加时将保存当前结果，数字固定不变。"] : []),
     ...(activeBoard && targetShared ? ["团队成员可见，数据按各自权限展示。"] : []),
   ];
 

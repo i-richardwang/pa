@@ -17,11 +17,7 @@ test("按提问分组，先卡片后文字；重复的卡片、空白文字与�
   expect(sections.map((s) => [s.question, s.pieces.map((p) => p.item)])).toEqual([
     [
       "人数如何",
-      [
-        { kind: "card", turn_id: 2, run_id: "run_plain" },
-        { kind: "card", turn_id: 2, run_id: "attr_a" },
-        { kind: "prose", turn_id: 2 },
-      ],
+      [{ kind: "card", turn_id: 2, run_id: "run_plain" }, null, { kind: "prose", turn_id: 2 }],
     ],
     ["再看一次", [{ kind: "prose", turn_id: 4 }]],
   ]);

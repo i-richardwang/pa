@@ -3,7 +3,7 @@ import type { AgentTurnView, CrystallizeBriefInput, TurnCard } from "@pa/server/
 type BriefItem = CrystallizeBriefInput["items"][number];
 
 /** A part of an answer as a board could hold it. */
-export type BriefPiece = { key: string; item: BriefItem } & (
+export type BriefPiece = { key: string; item: BriefItem | null } & (
   | { kind: "prose"; markdown: string }
   | { kind: "card"; card: TurnCard }
 );
@@ -29,7 +29,14 @@ export function briefSections(turns: readonly AgentTurnView[]): BriefSection[] {
       const { run_id } = card;
       if (seen.has(run_id)) return [];
       seen.add(run_id);
-      return [{ key: run_id, kind: "card", item: { kind: "card", turn_id: id, run_id }, card }];
+      return [
+        {
+          key: run_id,
+          kind: "card",
+          item: card.view_unsupported ? null : { kind: "card", turn_id: id, run_id },
+          card,
+        },
+      ];
     });
     if (content.trim())
       pieces.push({

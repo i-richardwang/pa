@@ -4,7 +4,11 @@ import { isUnitsTab, UnitsPage, type UnitsTab } from "#/features/units";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
 export const Route = createFileRoute("/_app/units")({
-  validateSearch: (search: Record<string, unknown>) => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: UnitsTab; term?: string; metric?: string; version?: string } => ({
+    metric: typeof search.metric === "string" ? search.metric : undefined,
+    version: typeof search.version === "string" ? search.version : undefined,
     tab: isUnitsTab(search.tab) ? search.tab : undefined,
     term: typeof search.term === "string" ? search.term : undefined,
   }),
@@ -27,7 +31,7 @@ export const Route = createFileRoute("/_app/units")({
 });
 
 function UnitsRoute() {
-  const { tab } = Route.useSearch();
+  const { tab, metric, version } = Route.useSearch();
   const navigate = useNavigate();
   const openTab = useCallback(
     (next: UnitsTab) =>
@@ -40,6 +44,15 @@ function UnitsRoute() {
   return (
     <UnitsPage
       tab={tab === "personal" ? tab : "certified"}
+      linked={
+        metric
+          ? {
+              id: metric,
+              version,
+              close: () => void navigate({ to: "/units", search: { tab }, replace: true }),
+            }
+          : undefined
+      }
       navigation={useCatalogNavigation()}
       onTabChange={openTab}
     />

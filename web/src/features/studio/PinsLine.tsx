@@ -7,7 +7,7 @@ import { resolvedPinsBadge } from "./studio_model";
 
 const FIXED = "固定不变";
 const FOLLOWS = "随数据更新";
-/** What each pin does with its part of the card, in the words of the save dialog. */
+
 const PIN_MODE_LABEL = {
   logic: { pinned: FIXED, follow: "跟随官方口径" },
   vintage: { pinned: FIXED, latest: FOLLOWS },
@@ -45,15 +45,11 @@ export function PinsLine({
         items={[
           {
             label: "口径",
-            value: <span title={`v${logic.unit_version}`}>{PIN_MODE_LABEL.logic[logic.mode]}</span>,
+            value: PIN_MODE_LABEL.logic[logic.mode],
           },
           {
             label: "数据",
-            value: (
-              <span title={vintage.publication_version}>
-                {PIN_MODE_LABEL.vintage[vintage.mode]}
-              </span>
-            ),
+            value: PIN_MODE_LABEL.vintage[vintage.mode],
           },
           { label: "月份", value: PIN_MODE_LABEL.clock[clock.mode] },
         ]}

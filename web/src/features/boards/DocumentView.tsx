@@ -77,8 +77,7 @@ function Figure({ node, editor, getPos, selected, updateAttributes, deleteNode }
           flow
           editing={null}
           publication={undefined}
-          onCompare={() => {}}
-          onOpenInStudio={() => {}}
+          presenting={false}
         />
       ) : (
         <div

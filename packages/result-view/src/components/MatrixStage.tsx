@@ -4,16 +4,14 @@ import {
   type KernelOrgDirectoryView,
   sharedDecimals,
 } from "@pa/kernel/protocol";
-import { Table2 } from "lucide-react";
 import { type CSSProperties, useMemo, useState } from "react";
 import type { CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { scrollPane } from "../scene.ts";
 import type { DrillValue, OrgDrill } from "../view_edit.ts";
-import { ColumnPosition } from "./ColumnPosition.tsx";
+import { columnPosition } from "./column_position.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
 import { ValueCell } from "./ValueCell.tsx";
-import type { ChartRecordPoint } from "./ViewModels.ts";
 
 /** Share of the hue in the lightest and the strongest cell; the figure stays readable on both. */
 const HEAT = { from: 6, span: 40 } as const;
@@ -27,8 +25,6 @@ export function MatrixStage({
   drills,
   orgDrill,
   onDrillGroup,
-  highlighted = null,
-  onLocatePoint,
 }: {
   payload: CrystalBoxPayload;
   matrix: CompiledCrystalMatrix;
@@ -38,9 +34,6 @@ export function MatrixStage({
   drills?: readonly OrgDrill[];
   orgDrill?: OrgDrill;
   onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
-  /** Optional source row/cell to softly highlight in the matrix. */
-  highlighted?: ChartRecordPoint | null;
-  onLocatePoint?: (point: ChartRecordPoint) => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const extent = useMemo(
@@ -72,6 +65,7 @@ export function MatrixStage({
   const rowDrill = drillOf(matrix.rowDim.key);
   return (
     <section
+      ref={columnPosition}
       data-stage="matrix"
       aria-label="矩阵表格"
       className={`@container pa-focus ${scrollPane(fill)}`}
@@ -155,24 +149,17 @@ export function MatrixStage({
                     ? `color-mix(in oklab,var(--chart-${sign < 0 ? "negative" : "positive"}) ${HEAT.from + HEAT.span * Math.sqrt(Math.abs(v) / extent)}%, transparent)`
                     : undefined;
                 const col = matrix.columns[colIdx]!.key;
-                const isHighlighted =
-                  highlighted !== null &&
-                  entry.rowIndex >= 0 &&
-                  entry.rowIndex === highlighted.row &&
-                  (!highlighted.column || highlighted.column === matrix.activeMeasure.key);
-                const canLocate = Boolean(onLocatePoint && entry.rowIndex >= 0 && v != null);
                 return (
                   <td
                     onMouseEnter={() => setHover(col)}
                     onFocus={() => setHover(col)}
-                    data-highlighted={isHighlighted ? "true" : undefined}
                     style={
                       heat
                         ? ({ "--heat": heat, backgroundColor: "var(--heat)" } as CSSProperties)
                         : undefined
                     }
                     key={col}
-                    className={`group/cell relative whitespace-nowrap rounded-sm px-2 py-2 pointer-coarse:h-12 text-right text-primary ${canLocate ? "pl-6" : ""} ${isHighlighted ? "ring-1 ring-interactive-base ring-inset" : "hover:ring-1 hover:ring-trans-25 hover:ring-inset"} ${heat ? "" : "bg-trans-2"}`}
+                    className={`whitespace-nowrap rounded-sm px-2 py-2 pointer-coarse:h-12 text-right text-primary hover:ring-1 hover:ring-trans-25 hover:ring-inset ${heat ? "" : "bg-trans-2"}`}
                   >
                     <ValueCell
                       cell={entry.cell}
@@ -185,23 +172,6 @@ export function MatrixStage({
                           : undefined
                       }
                     />
-                    {canLocate && (
-                      <button
-                        type="button"
-                        aria-label={`在表中定位：${r.category.label} / ${matrix.columns[colIdx]!.label}`}
-                        title="在表中定位"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onLocatePoint?.({
-                            row: entry.rowIndex,
-                            column: matrix.activeMeasure.key,
-                          });
-                        }}
-                        className="absolute top-1/2 -translate-y-1/2 left-1 grid size-4 cursor-pointer place-items-center rounded-xs text-tertiary opacity-0 transition-opacity hover:bg-trans-5 hover:text-primary group-hover/cell:opacity-100 group-focus-within/cell:opacity-100 pointer-coarse:opacity-100 pa-focus"
-                      >
-                        <Table2 aria-hidden="true" className="size-2.5" />
-                      </button>
-                    )}
                   </td>
                 );
               })}
@@ -209,7 +179,6 @@ export function MatrixStage({
           ))}
         </tbody>
       </table>
-      <ColumnPosition />
     </section>
   );
 }

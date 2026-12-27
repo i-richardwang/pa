@@ -9,6 +9,7 @@ import type {
 } from "@pa/kernel/protocol";
 import type { CardHost, SaveSource } from "../src/card_host.ts";
 import { defaultPresentationOf, planSavePresentation } from "../src/compiler/stage_presentation.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   asChart,
@@ -81,16 +82,16 @@ test("磁贴只在屏幕上真是指标卡时收起对比面板；图表画不�
     view_spec: { ...pointCard.view_spec, presentation: { default_view: "kpi" as const } },
     comparison: comparisonOver(pointCard, () => 5),
   };
-  const inline = render(<CrystalBoxCard payload={kpi} variant="tile" />);
+  const inline = render(<ReadingCard payload={kpi} frame="standard" />);
   expect(stage(inline.container)).toBe("kpi");
   expect(inline.container.querySelector("[data-comparison]")).toBeNull();
   cleanup();
 
   const twice = { ...pointCard, rows: [...pointCard.rows, pointCard.rows[0]!] };
   const fallen = render(
-    <CrystalBoxCard
+    <ReadingCard
       payload={{ ...twice, comparison: comparisonOver(twice, () => 5) }}
-      variant="tile"
+      frame="standard"
     />,
   );
   expect(stage(fallen.container)).toBe("table");
@@ -259,7 +260,7 @@ test("表内搜索只属于这一次运行，短表没有搜索框时也绝不�
 test("换运行后列仍在则列头排序延续，列没了则回到结果自己的顺序", async () => {
   const table = asTable(pointCard);
   const { container, rerender } = render(<CrystalBoxCard payload={table} />);
-  await click(labelled(container, "按「离职率」排序"));
+  await click(labelled(container, "按「离职率」排序当前结果"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
   rerender(<CrystalBoxCard payload={{ ...table, run_id: "run-2" }} />);
   expect(labels(container)).toEqual(["Org B", "Org A"]);
@@ -274,7 +275,7 @@ test("换运行后列仍在则列头排序延续，列没了则回到结果自�
 test("点已按默认降序排列的列立即转为升序，每次点击都改变行序", async () => {
   const sole = { ...pointCard, columns: pointCard.columns.slice(0, 2) };
   const { container } = render(<CrystalBoxCard payload={asTable(sole)} />);
-  const header = () => labelled(container, "按「在职人数」排序");
+  const header = () => labelled(container, "按「在职人数」排序当前结果");
   const sorted = () => header().closest("th")!.getAttribute("aria-sort");
   expect([sorted(), labels(container)]).toEqual(["descending", ["Org A", "Org B"]]);
   await click(header());
@@ -372,7 +373,7 @@ test("磁贴的对照期算不出时，数值照常显示并说明原因", () =>
   };
   for (const payload of [kpi, pointCard]) {
     const { container } = render(
-      <CrystalBoxCard payload={{ ...payload, comparison: failed }} variant="tile" />,
+      <ReadingCard payload={{ ...payload, comparison: failed }} frame="standard" />,
     );
     expect(container.querySelector("[data-comparison]")?.textContent).toContain(failed.note!);
     expect(container.querySelector("[data-stage]")).not.toBeNull();
@@ -388,9 +389,9 @@ test("指标卡磁贴只有在对比覆盖不全时才展开对比面板", () =>
   };
   const panel = (patch: Partial<QueryComparison>) => {
     const { container } = render(
-      <CrystalBoxCard
+      <ReadingCard
         payload={{ ...kpi, comparison: { ...comparisonOver(pointCard, () => 5), ...patch } }}
-        variant="tile"
+        frame="standard"
       />,
     );
     const shown = container.querySelector("[data-comparison]") !== null;
@@ -643,9 +644,9 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
   expect(kept).toEqual([chosen, chosen]);
   cleanup();
   const reopened = render(
-    <CrystalBoxCard
+    <ReadingCard
       payload={{ ...mixed, view_spec: { ...mixed.view_spec, presentation: chosen } }}
-      variant="tile"
+      frame="standard"
     />,
   );
   expect(stage(reopened.container)).toBe("chart");
@@ -657,7 +658,7 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
 
 test("点名列的技术别名被不同指标复用后，先展示完整结果并说明原因", async () => {
   const { container, rerender } = render(<CrystalBoxCard payload={pointCard} />);
-  await click(labelled(container, "按「离职率」排序"));
+  await click(labelled(container, "按「离职率」排序当前结果"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
   await presentation(container, "图表");
   const editor = await openPlotEditor(container);
@@ -710,14 +711,9 @@ test("点名的图切到表格再切回仍画原列，另存表格只保存表�
     expect(saved).toEqual([{ default_view: "table" }, undefined]);
     expect(savedPlans).toEqual(["replace", "inherit"]);
     cleanup();
-    const reopenedSaved: unknown[] = [];
     const reopened = render(
-      <CrystalBoxCard
-        variant="tile"
-        host={{
-          saveView: (source) =>
-            void reopenedSaved.push(defaultPresentationOf(planSavePresentation(source))),
-        }}
+      <ReadingCard
+        frame="standard"
         payload={{
           ...payload,
           view_spec: {
@@ -748,19 +744,19 @@ test("单值摘要只用于嵌入的指标卡，显式表格和放大阅读保�
     rows: [{ headcount: { value: 1200 } }],
     view_spec: { ...pointCard.view_spec, presentation: { default_view: "kpi" } },
   };
-  const { container, rerender } = render(<CrystalBoxCard variant="standard" payload={scalar} />);
+  const { container, rerender } = render(<ReadingCard frame="standard" payload={scalar} />);
   const surface = () => container.querySelector("[data-surface]")?.getAttribute("data-surface");
   expect(surface()).toBe("summary");
-  rerender(<CrystalBoxCard variant="compact" payload={asTable(scalar)} />);
+  rerender(<ReadingCard frame="compact" payload={asTable(scalar)} />);
   expect(surface()).toBe("compact");
   expect(stage(container)).toBe("table");
-  rerender(<CrystalBoxCard variant="compact" payload={scalar} expanded />);
-  expect(surface()).toBe("analysis");
+  rerender(<ReadingCard frame="compact" payload={scalar} expanded />);
+  expect(surface()).toBe("standard");
 });
 
 test("紧凑预览按当前顺序展示前五行，展开不丢行，放大与收回保留阅读选择", async () => {
   const payload = asTable(wide);
-  const { container, rerender } = render(<CrystalBoxCard variant="compact" payload={payload} />);
+  const { container, rerender } = render(<ReadingCard frame="compact" payload={payload} />);
   const count = () => container.querySelectorAll("tbody tr").length;
   expect(count()).toBe(5);
   expect(container.textContent).not.toContain("987,654");
@@ -768,12 +764,12 @@ test("紧凑预览按当前顺序展示前五行，展开不丢行，放大与�
   expect(more.textContent).toContain("已显示前 5 行，共 16 行");
   await click(more);
   expect(count()).toBe(16);
-  rerender(<CrystalBoxCard variant="compact" expanded payload={payload} />);
+  rerender(<ReadingCard frame="compact" expanded payload={payload} />);
   expect(count()).toBe(16);
-  rerender(<CrystalBoxCard variant="compact" payload={payload} />);
+  rerender(<ReadingCard frame="compact" payload={payload} />);
   expect(count()).toBe(16);
   await click(button(container, "收起至前 5 行"));
   expect(count()).toBe(5);
-  rerender(<CrystalBoxCard variant="standard" payload={payload} />);
+  rerender(<ReadingCard frame="standard" payload={payload} />);
   expect(count()).toBe(16);
 });

@@ -34,6 +34,10 @@ export const VISIBILITY_OPTIONS = [
 
 /** How a saved card keeps up with its data, in the words every surface uses for it. */
 export const UPDATE_OPTIONS = [
-  { value: "live", label: "随数据更新", description: "每次打开都用最新数据" },
-  { value: "snapshot", label: "固定不变", description: "数字停在现在，适合汇报留档" },
+  { value: "live", label: "持续跟踪（随数据更新）", description: "每次打开都用最新数据" },
+  {
+    value: "snapshot",
+    label: "保存当前结果（固定不变）",
+    description: "数字停在现在，适合汇报留档",
+  },
 ] as const satisfies readonly ChoiceOption<"live" | "snapshot">[];

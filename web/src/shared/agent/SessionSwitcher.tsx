@@ -102,7 +102,7 @@ export function SessionSwitcher({
                   {visible.map(({ id, title: name, updated_at }) => (
                     <li
                       className={cn(
-                        "group/session relative flex items-center rounded-xl hover:bg-hover focus-within:bg-hover",
+                        "group/session flex items-center rounded-xl hover:bg-hover focus-within:bg-hover",
                         id === sessionId && "bg-selected",
                       )}
                       key={id}
@@ -130,20 +130,19 @@ export function SessionSwitcher({
                         {id === runningSessionId ? (
                           <span
                             aria-label="正在分析"
-                            className="mr-8 size-1.5 shrink-0 rounded-full bg-excite"
+                            className="size-1.5 shrink-0 rounded-full bg-excite"
                             role="img"
                             title="正在分析"
                           />
-                        ) : (
-                          <TimeText
-                            className="shrink-0 text-micro text-ink-2 tabular-nums group-focus-within/session:invisible group-hover/session:invisible pointer-coarse:mr-8 pointer-coarse:visible!"
-                            value={updated_at}
-                          />
-                        )}
+                        ) : null}
+                        <TimeText
+                          className="shrink-0 text-micro text-ink-2 tabular-nums"
+                          value={updated_at}
+                        />
                       </Button>
                       <Button
                         aria-label={`删除对话：${name}`}
-                        className="absolute right-1 text-secondary opacity-0 focus-visible:opacity-100 group-focus-within/session:opacity-100 group-hover/session:opacity-100 pointer-coarse:opacity-100"
+                        className="mr-1 shrink-0 text-secondary opacity-0 focus-visible:opacity-100 group-focus-within/session:opacity-100 group-hover/session:opacity-100 pointer-coarse:opacity-100"
                         onClick={() => {
                           setOpen(false);
                           setDeleting(id);

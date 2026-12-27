@@ -1,6 +1,5 @@
 import { hasDrilldown, type CrystalAgentHandoff } from "@pa/kernel/protocol";
 import {
-  type ResultFrame,
   type CardHost,
   CardSearchInput,
   type CardVisit,
@@ -9,7 +8,6 @@ import {
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { copyText } from "#/lib/clipboard";
 import { errorText, normalizeAppError } from "#/lib/errors";
 import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
@@ -17,29 +15,17 @@ import {
   fetchAttribution,
   fetchBaseline,
   fetchCardDimensionValues,
-  fetchMetricRecipe,
   orgDirectoryQueryOptions,
   personalMetricsQueryOptions,
   useRerunCardMutation,
 } from "#/queries";
 import { Magpie } from "#/ui/index";
+import { copyText } from "#/lib/clipboard";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 
 const NOTICE_MS = 4000;
 
-export function definitionHost(run_id: string): Pick<CardHost, "copyText" | "metricRecipe"> {
-  return {
-    copyText,
-    metricRecipe: (measure, signal) => fetchMetricRecipe({ run_id, measure }, signal),
-  };
-}
-
-/**
- * The console's host for one card: it lends the card the caller's catalog, organization directory
- * and server actions, and alone among the hosts opens the real-name records behind a cell. Every
- * action re-checks the caller's live grant.
- */
 export function LiveCard({
   visit,
   onVisitChange,
@@ -49,12 +35,6 @@ export function LiveCard({
   onPinToBoard,
   onSaveMetric,
   onCertify,
-  variant = "analysis",
-  controls,
-  tools,
-  pickerSlot,
-  expanded,
-  onExpandedChange,
 }: {
   visit: CardVisit;
   /** Shows the card visit an edit produced. */
@@ -66,20 +46,11 @@ export function LiveCard({
   onPinToBoard?: CardHost["pinToBoard"];
   onSaveMetric?: () => void;
   onCertify?: () => void;
-  variant?: ResultFrame;
-  controls?: boolean;
-  tools?: HTMLElement | null;
-  /** A board can keep the active measure next to the period in its own header. */
-  pickerSlot?: HTMLElement | null;
-  expanded?: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }): ReactElement {
   const { payload, drillPath } = visit;
-  // A tile reads its catalog only once its controls are asked for.
-  const editable = controls ?? (variant === "analysis" || !!expanded);
-  const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: editable });
-  const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: editable });
-  const personal = useQuery({ ...personalMetricsQueryOptions, enabled: editable });
+  const directory = useQuery(orgDirectoryQueryOptions);
+  const certified = useQuery(certifiedUnitsQueryOptions);
+  const personal = useQuery(personalMetricsQueryOptions);
   const { mutate: rerun, reset: resetRerun, isPending: rerunning } = useRerunCardMutation();
   const [edits] = useState(createRequestCoordinator);
   const [drill, setDrill] = useState<DrillTarget | null>(null);
@@ -154,7 +125,7 @@ export function LiveCard({
       setActionError(null);
       exportCsv(payload.run_id);
     },
-    ...definitionHost(payload.run_id),
+    copyText,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     handoff: onAskAgent,
@@ -168,18 +139,7 @@ export function LiveCard({
   return (
     <>
       <CardSearchInput value={Magpie.SearchInput}>
-        <CrystalBoxCard
-          controls={controls}
-          drillPath={drillPath}
-          expanded={expanded}
-          host={host}
-          onExpandedChange={onExpandedChange}
-          payload={payload}
-          tools={tools}
-          pickerSlot={pickerSlot}
-          variant={variant}
-          visitKey={visit}
-        />
+        <CrystalBoxCard drillPath={drillPath} host={host} payload={payload} visitKey={visit} />
       </CardSearchInput>
       <RecordsSheet onClose={() => setDrill(null)} target={drill} />
     </>

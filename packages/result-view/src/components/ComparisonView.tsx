@@ -12,6 +12,7 @@ import {
   type OutputColumn,
   periodText,
   type QueryComparison,
+  type QueryComparisonKind,
   type Scalar,
 } from "@pa/kernel/protocol";
 import { useId, useState } from "react";
@@ -21,6 +22,27 @@ import { DEPARTURE, MetricChanges } from "./RecipeDiffView.tsx";
 import { gateText } from "./RunBasis.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
 import { MAX_RENDERED_ROWS } from "./table_view.ts";
+
+const COMPARISON_LABEL: Record<QueryComparisonKind, string> = {
+  yoy: "同比",
+  mom: "环比",
+  peer: "切片对照",
+  baseline: "官方口径",
+  latest: "版本对比",
+  run: "历史运行",
+};
+
+export function compareSummary({ comparison, view_spec }: CrystalBoxPayload) {
+  const spec = view_spec.compare_to;
+  if (typeof spec === "object") {
+    if ("shift" in spec)
+      return "years" in spec.shift
+        ? `${-spec.shift.years} 年前同期`
+        : `${-spec.shift.months} 个月前`;
+    if (spec.clock) return periodText(comparison?.reference_label ?? "指定时间");
+  }
+  return comparison && COMPARISON_LABEL[comparison.kind];
+}
 
 /** How far the metrics of a card are from their official parents, by the one furthest away. */
 function departure(diffs: readonly MetricChange[]): string | undefined {
@@ -40,19 +62,13 @@ export function DiffBanner({
   compact = false,
   diffs = [],
   reading,
-  baselineOpen,
-  baselinePanelId,
-  busy,
-  onCompareBaseline,
+  baseline,
 }: {
   compact?: boolean;
   diffs?: readonly MetricChange[];
   /** The definition on show, which names the metrics called. */
   reading?: Definition;
-  baselineOpen: boolean;
-  baselinePanelId: string;
-  busy?: boolean;
-  onCompareBaseline?: () => void;
+  baseline?: { open: boolean; panelId: string; busy?: boolean; toggle: () => void };
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -69,21 +85,21 @@ export function DiffBanner({
             {open ? "收起差异" : "查看差异"}
           </DisclosureButton>
         )}
-        {onCompareBaseline && (
+        {baseline && (
           <DisclosureButton
-            open={baselineOpen}
-            panelId={baselinePanelId}
-            disabled={busy}
-            onToggle={onCompareBaseline}
+            open={baseline.open}
+            panelId={baseline.panelId}
+            disabled={baseline.busy}
+            onToggle={baseline.toggle}
           >
-            {baselineOpen ? "收起官方指标对比" : "对比官方指标"}
+            {baseline.open ? "收起官方指标对比" : "对比官方指标"}
           </DisclosureButton>
         )}
       </div>
       {open && (
         <div id={id} className="mt-2 max-w-[72ch]">
           {compact && <p className="mb-1 leading-5">{told}</p>}
-          <MetricChanges changes={diffs} reading={reading} />
+          <MetricChanges summaryOnly changes={diffs} reading={reading} />
         </div>
       )}
     </section>

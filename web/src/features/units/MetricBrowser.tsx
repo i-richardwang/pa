@@ -64,7 +64,6 @@ function MetricToolbar({
 export function MetricBrowser({
   rows,
   navigation,
-  selection,
   chip,
   children,
   ...list
@@ -72,7 +71,6 @@ export function MetricBrowser({
   rows: readonly Candidate[];
   navigation: UnitsNavigation;
   chip?: ReactNode;
-  selection?: (split: boolean) => ReactNode;
   children: (
     current: string | undefined,
     read: (id: string) => void,
@@ -88,8 +86,12 @@ export function MetricBrowser({
   const opener = useRef<HTMLButtonElement>(null);
   const reader = useRef<HTMLDivElement>(null);
   const { status, searched, showControls, resetKey } = listState(list, rows.length);
-  const candidate = rows.find((row) => row.id === chosen) ?? (wide ? rows[0] : undefined);
-  const current = selection || status ? undefined : candidate;
+  const { linked } = list.frame;
+  const selected = rows.find((row) => row.id === (linked?.id ?? chosen));
+  const candidate = linked
+    ? selected && { ...selected, version: linked.version ?? selected.version }
+    : (selected ?? (wide ? rows[0] : undefined));
+  const current = status ? undefined : candidate;
   const root = current && {
     kind: "metric" as const,
     id: current.id,
@@ -98,12 +100,14 @@ export function MetricBrowser({
   };
 
   function read(id: string) {
+    linked?.close();
     entering.current = true;
     setChosen(id);
     // Selecting the same candidate again also returns from any reference being read.
     setRevision((value) => value + 1);
   }
   function back() {
+    linked?.close();
     if (wide) activeRow.current?.focus();
     else {
       opener.current = activeRow.current;
@@ -115,27 +119,25 @@ export function MetricBrowser({
       entering.current = false;
       reader.current?.focus({ preventScroll: true });
     }
-    if (!chosen && opener.current) {
+    if (!chosen && !linked?.id && opener.current) {
       opener.current.focus({ preventScroll: true });
       opener.current = null;
     }
-  }, [chosen, revision]);
+  }, [chosen, revision, linked?.id]);
 
-  const floating = !wide && selection?.(false);
-  const details =
-    wide && selection ? (
-      selection(true)
-    ) : root ? (
-      <AssetSheet
-        key={`${pageKey(root)}:${revision}`}
-        readerRef={reader}
-        inline={wide ? "split" : "single"}
-        onRead={() => setChosen(root.id)}
-        close={back}
-        navigation={navigation}
-        root={root}
-      />
-    ) : null;
+  const details = root ? (
+    <AssetSheet
+      key={`${pageKey(root)}:${revision}`}
+      readerRef={reader}
+      inline={wide ? "split" : "single"}
+      onRead={() => {
+        if (!linked) setChosen(root.id);
+      }}
+      close={back}
+      navigation={navigation}
+      root={root}
+    />
+  ) : null;
   const statusInReader = wide && !details && status;
   return (
     <SplitLayout
@@ -153,7 +155,7 @@ export function MetricBrowser({
               shown={rows.length}
             />
           )}
-          <ListScrollBody resetKey={resetKey} className={floating ? "pb-20" : undefined}>
+          <ListScrollBody resetKey={resetKey}>
             {statusInReader ? null : (status ?? children(current?.id, read, activeRow))}
           </ListScrollBody>
         </>
@@ -161,7 +163,6 @@ export function MetricBrowser({
       reader={
         statusInReader ? <div className="overflow-y-auto px-6 pt-titlebar">{status}</div> : details
       }
-      floating={floating}
     />
   );
 }

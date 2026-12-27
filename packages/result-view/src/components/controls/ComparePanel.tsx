@@ -1,9 +1,7 @@
 import {
   BusinessComparisonSchema,
   type BusinessComparison,
-  type CrystalBoxPayload,
   periodText,
-  type QueryComparisonKind,
   type ViewFilter,
 } from "@pa/kernel/protocol";
 import { Check, ChevronRight } from "lucide-react";
@@ -11,27 +9,6 @@ import { useState } from "react";
 import { menuItem, field, primaryButton, quietButton, Segmented } from "../control_kit.tsx";
 import { FilterEditor } from "../FilterControl.tsx";
 import type { PanelProps } from "./control_props.ts";
-
-const COMPARISON_LABEL: Record<QueryComparisonKind, string> = {
-  yoy: "同比",
-  mom: "环比",
-  peer: "切片对照",
-  baseline: "官方口径",
-  latest: "版本对比",
-  run: "历史运行",
-};
-
-export function compareSummary({ comparison, view_spec }: CrystalBoxPayload) {
-  const spec = view_spec.compare_to;
-  if (typeof spec === "object") {
-    if ("shift" in spec)
-      return "years" in spec.shift
-        ? `${-spec.shift.years} 年前同期`
-        : `${-spec.shift.months} 个月前`;
-    if (spec.clock) return periodText(comparison?.reference_label ?? "指定时间");
-  }
-  return comparison && COMPARISON_LABEL[comparison.kind];
-}
 
 function TimeEditor({
   spec,

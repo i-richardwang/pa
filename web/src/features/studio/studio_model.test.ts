@@ -1,13 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
-  certifyAssistPrompt,
   cardLaunch,
   savedMetricLaunch,
   certifiable,
   extractableMetric,
-  followupEdit,
-  inheritableOrgScope,
   studioTarget,
   targetKey,
   targetSearch,
@@ -98,8 +95,16 @@ describe("studio_model", () => {
     expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
   });
 
-  test("目标按当前组织范围发起：运行直接读取，其余重新查询或回放已存视图", () => {
+  test("独立打开按资产定义查询，只有显式指定的范围才传给新查询", () => {
     const org = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
+    expect(cardLaunch({ kind: "unit", id: "u1" })).toEqual({
+      kind: "query",
+      input: { metrics: ["u1"] },
+    });
+    expect(cardLaunch({ kind: "artifact", id: "a1" })).toEqual({
+      kind: "artifact",
+      input: { artifact_id: "a1" },
+    });
     expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
     expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
       kind: "artifact",
@@ -207,49 +212,6 @@ describe("studio_model", () => {
         ],
       }),
     ).toThrow("重新选择组织范围");
-  });
-
-  test("inheritableOrgScope 只沿用当前目录可见的合法范围，排除历史遗留的 represents_org 部门与归档部门", () => {
-    const dir = {
-      organizations: ["产品与技术事业部"],
-      departments: [
-        {
-          department_id: "technology",
-          department_name: "产品与技术事业部",
-          department_id_path: "/technology/",
-          organization: "产品与技术事业部",
-          parent_id: null,
-          represents_org: "产品与技术事业部",
-        },
-        {
-          department_id: "engineering",
-          department_name: "工程研发",
-          department_id_path: "/technology/engineering/",
-          organization: "产品与技术事业部",
-          parent_id: "technology",
-        },
-      ],
-    };
-    const orgScope = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
-    const deptScope = [{ kind: "scoped" as const, department_ids: ["engineering"] }];
-    const combinedScope = [
-      {
-        kind: "scoped" as const,
-        organizations: ["产品与技术事业部"],
-        department_ids: ["engineering"],
-      },
-    ];
-    const legacyRepDept = [{ kind: "scoped" as const, department_ids: ["technology"] }];
-    const legacyArchivedDept = [{ kind: "scoped" as const, department_ids: ["legacy_support"] }];
-    const foreignOrg = [{ kind: "scoped" as const, organizations: ["企业职能中心"] }];
-
-    expect(inheritableOrgScope(orgScope, dir)).toEqual(orgScope);
-    expect(inheritableOrgScope(deptScope, dir)).toEqual(deptScope);
-    expect(inheritableOrgScope(combinedScope, dir)).toEqual(combinedScope);
-    expect(inheritableOrgScope(legacyRepDept, dir)).toBeNull();
-    expect(inheritableOrgScope(legacyArchivedDept, dir)).toBeNull();
-    expect(inheritableOrgScope(foreignOrg, dir)).toBeNull();
-    expect(inheritableOrgScope(orgScope, undefined)).toBeNull();
   });
 
   test("resolvedPinsBadge 以业务状态呈现随数据更新、固定不变与自定义更新", () => {
@@ -360,13 +322,6 @@ describe("studio_model", () => {
     ).toBeUndefined();
   });
 
-  test("certifyAssistPrompt 只请 AI 起草名称与说明，不改计算方法", () => {
-    const prompt = certifyAssistPrompt(payload);
-    expect(prompt).toContain("把当前分析「在职人数」发布为官方指标，计算方法保持不变");
-    expect(prompt).toContain("certify_metric");
-    expect(prompt).not.toMatch(/lift_params|primary_measure|断言|校验用例/);
-  });
-
   test("账本把手动打开的卡片与对话中的卡片并成一列：按时间倒序，同一次运行只列一行并仍算对话中的", () => {
     const opened = (run_id: string, at: number) => ({
       at,
@@ -411,21 +366,5 @@ describe("studio_model", () => {
       ],
     );
     expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", shown: true });
-  });
-
-  test("下一步分析对应一次重算：拆分、同环比与官方指标各改一项", () => {
-    const step = { run_id: "r1", label: "", prompt: "" };
-    expect(followupEdit({ ...step, kind: "group_by", group_by: ["level"] })).toEqual({
-      run_id: "r1",
-      group_by: ["level"],
-    });
-    expect(followupEdit({ ...step, kind: "compare_to", compare_to: "yoy" })).toEqual({
-      run_id: "r1",
-      compare_to: "yoy",
-    });
-    expect(followupEdit({ ...step, kind: "baseline" })).toEqual({
-      run_id: "r1",
-      compare_to: "baseline",
-    });
   });
 });

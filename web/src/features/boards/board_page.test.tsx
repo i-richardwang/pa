@@ -4,7 +4,7 @@ import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import type { Editor } from "@tiptap/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cardOf } from "../../../tests/agent_harness";
+import { cardOf, comparedCardOf } from "../../../tests/agent_harness";
 import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
 import { type BoardViewport, EMPTY_VIEWPORT, type TileInput } from "./board_model";
@@ -64,9 +64,14 @@ describe("看板编辑", () => {
   let tilePayload: ReturnType<typeof cardOf> | null = null;
   let pickedView: Promise<ReturnType<typeof cardOf>> | null = null;
   const pinRun = mock(async () => stored);
-  let rerunHandler:
-    | ((input: unknown, signal?: AbortSignal) => Promise<ReturnType<typeof cardOf>>)
-    | null = null;
+  const rerun = mock(async () => {
+    throw new Error("阅读卡不应重算");
+  });
+  const openStudio = mock(() => {});
+  const runTile = mock(async (_request: { data: unknown }) => {
+    if (tilePayload) return { payload: tilePayload };
+    throw new Error("本测试不运行视图");
+  });
 
   beforeAll(async () => {
     for (const path of [boardsFnPath, studioFnPath, sessionFnPath])
@@ -83,10 +88,7 @@ describe("看板编辑", () => {
       listOfficialViewsFn: async () => [{ id: "staff", title: "当月人员规模" }],
       listArtifactsFn: async () => [],
       runQueryFn: async () => pickedView,
-      rerunCardFn: async ({ data, signal }: { data: unknown; signal?: AbortSignal }) => {
-        if (rerunHandler) return rerunHandler(data, signal);
-        throw new Error("本测试不重算卡片");
-      },
+      rerunCardFn: rerun,
     }));
     mock.module(sessionFnPath, () => ({
       ...originals.get(sessionFnPath),
@@ -103,10 +105,7 @@ describe("看板编辑", () => {
       archiveBoardFn: async () => {
         if (refusal) throw refusal;
       },
-      runTileFn: async () => {
-        if (tilePayload) return { payload: tilePayload };
-        throw new Error("本测试不运行视图");
-      },
+      runTileFn: runTile,
       compareTileDriftFn: async () => {
         if (refusal) throw refusal;
         return {
@@ -151,7 +150,9 @@ describe("看板编辑", () => {
     tilePayload = null;
     pickedView = null;
     pinRun.mockClear();
-    rerunHandler = null;
+    rerun.mockClear();
+    openStudio.mockClear();
+    runTile.mockClear();
   });
 
   afterAll(async () => {
@@ -177,7 +178,7 @@ describe("看板编辑", () => {
                 <BoardPage
                   boardId={board.id}
                   onNavigateList={onNavigateList}
-                  onOpenArtifactInStudio={() => {}}
+                  onOpenInStudio={openStudio}
                   onOpenBoard={() => {}}
                   onViewportChange={() => {}}
                   viewport={viewport}
@@ -220,34 +221,131 @@ describe("看板编辑", () => {
   }
   const ids = (save: Save) => save.patch.tiles.map((tile) => tile.id);
 
-  test("看板卡片展开和收起控件时，观察时点与当前筛选始终各显示一次", async () => {
-    tilePayload = cardOf("staff", { title: "在职人数" });
+  const viewTile = {
+    id: "v",
+    kind: "artifact",
+    available: true,
+    has_drift: false,
+    artifact_id: "art_1",
+    artifact: {
+      id: "art_1",
+      title: "在职人数",
+      drift: { logic: { status: "drifted" }, vintage: { status: "current" } },
+    },
+    layout: { x: 0, y: 0, w: 6, h: 8 },
+  } as unknown as BoardTileView;
+
+  test("只有口径变化时提供查看变化，数据滞后时才提供最新数据预览", async () => {
+    const tile = { ...viewTile, has_drift: true } as BoardTileView;
+    const board = { ...boardOf(1, [tile]), has_drift: true };
+    const { view } = await openBoard(board);
+    expect(await view.findByRole("button", { name: /有更新，查看变化/ })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "预览最新数据" })).toBeNull();
+    rtl.cleanup();
+    if (tile.kind !== "artifact" || !tile.available) throw new Error("缺少视图");
+    const moved = {
+      ...tile,
+      artifact: {
+        ...tile.artifact,
+        drift: { logic: { status: "current" }, vintage: { status: "drifted" } },
+      },
+    } as BoardTileView;
+    const next = await openBoard({ ...board, tiles: [moved] });
+    expect(next.view.getByRole("button", { name: "预览最新数据" })).toBeTruthy();
+  });
+
+  test("定稿预览只覆盖数据版本，保留口径", async () => {
+    const { view } = await openBoard({ ...boardOf(1, [viewTile]), preset: "report" }, undefined, {
+      ...EMPTY_VIEWPORT,
+      latest: true,
+    });
+    expect(view.getByText(/正在预览最新数据，沿用原口径/)).toBeTruthy();
+    expect(runTile.mock.calls[0]?.[0].data).toMatchObject({
+      pin_mode: "pinned",
+      vintage_override: "latest",
+    });
+  });
+
+  test("视口条件只展示一次，瓦片菜单和全屏都打开当前运行", async () => {
+    tilePayload = cardOf("filtered_run", { title: "在职人数" });
     const filter = { column: "is_remote", op: "eq", value: false } as const;
     tilePayload.view_spec.filters = [filter];
     tilePayload.run_facts.view_filters = [{ filter, title: "远程办公" }];
-    const tile = {
-      id: "v",
-      kind: "artifact",
-      available: true,
-      has_drift: false,
-      artifact_id: "art_1",
-      artifact: { id: "art_1", title: "在职人数" },
-      layout: { x: 0, y: 0, w: 6, h: 8 },
-    } as BoardTileView;
-    const { view, press } = await openBoard(boardOf(1, [tile]));
+    const org: OrgScope = { kind: "scoped", department_ids: ["dept_1"] };
+    const { view, press } = await openBoard(boardOf(1, [viewTile]), undefined, {
+      org,
+      month: "2026-11",
+      compare: "yoy",
+      latest: false,
+    });
     const card = view.getByRole("region", { name: "在职人数" });
-    const check = async (label: string) => {
-      await rtl.within(card).findByRole("region", { name: label });
-      expect(card.textContent?.split("2026年11月")).toHaveLength(2);
-      expect(card.textContent?.split("远程办公：否")).toHaveLength(2);
+    await rtl.within(card).findByRole("region", { name: "生效条件" });
+    expect(runTile.mock.calls[0]?.[0].data).toMatchObject({
+      org_scope: [org],
+      month: "2026-11",
+      compare_to: "yoy",
+    });
+    expect(card.textContent?.split("2026年11月")).toHaveLength(2);
+    expect(card.textContent?.split("远程办公：否")).toHaveLength(2);
+    await press("button", "卡片操作：在职人数");
+    expect(view.queryByRole("menuitem", { name: "调整时点与维度" })).toBeNull();
+    await press("menuitem", "在探索中打开");
+    await press("button", "放大查看：在职人数");
+    await press("button", "在探索中打开");
+    expect(openStudio.mock.calls).toEqual(
+      Array(2).fill([{ artifactId: "art_1", runId: "filtered_run" }]),
+    );
+    expect(card.querySelector('[aria-label="查询控件"],[aria-label="选择指标绘图"]')).toBeNull();
+    expect(rerun).not.toHaveBeenCalled();
+  });
+
+  test("瓦片仍在加载时按视图打开探索", async () => {
+    runTile.mockImplementationOnce(() => new Promise(() => {}));
+    const { press } = await openBoard(boardOf(1, [viewTile]));
+    await press("button", "卡片操作：在职人数");
+    await press("menuitem", "在探索中打开");
+    expect(openStudio).toHaveBeenCalledWith({ artifactId: "art_1", runId: undefined });
+  });
+
+  test("演示和演示全屏均隐藏升级、实名明细、导出与探索", async () => {
+    tilePayload = cardOf("drill", { title: "在职人数" });
+    tilePayload.columns[1]!.drilldown = { kind: "records", dimensions: ["org"] };
+    const { view, press, fromMenu } = await openBoard(
+      boardOf(1, [{ ...viewTile, has_drift: true } as BoardTileView]),
+    );
+    await view.findByRole("button", { name: /有更新，查看变化/ });
+    await view.findByText("Org A");
+    expect(document.querySelector("[data-drilldown-cell]")).toBeTruthy();
+    await fromMenu("演示");
+    const quiet = () => {
+      expect(
+        view.queryByRole("button", { name: /有更新|升级|卡片操作|在探索中打开|导出 CSV|构成记录/ }),
+      ).toBeNull();
+      expect(document.querySelector("[data-drilldown-cell]")).toBeNull();
     };
-    await check("生效条件");
-    await press("button", "卡片操作：在职人数");
-    await press("menuitem", "调整时点与维度");
-    await check("查询控件");
-    await press("button", "卡片操作：在职人数");
-    await press("menuitem", "收起筛选");
-    await check("生效条件");
+    quiet();
+    await press("button", "放大查看：在职人数");
+    expect(view.getByRole("dialog", { name: /全屏预览/ })).toBeTruthy();
+    quiet();
+    await press("button", "退出全屏");
+    await press("button", "退出演示 · Esc");
+    expect(document.querySelector("[data-drilldown-cell]")).toBeTruthy();
+    expect(rerun).not.toHaveBeenCalled();
+  });
+
+  test("编辑布局时移除瓦片标题中的指标切换器", async () => {
+    tilePayload = cardOf("chart");
+    tilePayload.view_spec.presentation = {
+      default_view: "chart",
+      plot: { kind: "rank", measure: "headcount" },
+    };
+    const { view, press } = await openBoard(boardOf(1, [viewTile]));
+    const picker = { name: /^切换指标/ };
+    expect((await view.findByRole("button", picker)).closest("header")).toBeTruthy();
+    await press("button", "编辑");
+    expect(view.queryByRole("button", picker)).toBeNull();
+    await press("button", "完成");
+    expect(view.getByRole("button", picker)).toBeTruthy();
   });
 
   test("撤销提交的是那次修改产生的修订号：无人再改时恢复原布局，已有新编辑时由服务端拒绝", async () => {
@@ -763,107 +861,6 @@ describe("看板编辑", () => {
     expect(view.queryByRole("button", { name: "编辑文本" })).toBeNull();
   });
 
-  test("看板视图卡片在两个命中同一 run_id 的缓存视口间切换时，立即中止旧视口在途重算且不串台", async () => {
-    const viewTile = {
-      id: "t_view",
-      position: 0,
-      kind: "artifact",
-      available: true,
-      artifact_id: "v_1",
-      layout: { x: 0, y: 0, w: 12, h: 6 },
-      has_drift: false,
-      artifact: {
-        id: "v_1",
-        title: "在职人数",
-        space: "official",
-        description: null,
-        updated_at: "2026-11-01T00:00:00Z",
-      },
-    } as unknown as BoardTileView;
-    const sharedPayload = cardOf("run_shared_tile");
-    sharedPayload.view_spec.sort = [{ column: "headcount", direction: "desc" }];
-    tilePayload = sharedPayload;
-    stored = boardOf(1, [viewTile]);
-
-    const signals: (AbortSignal | undefined)[] = [];
-    let resolvePending: ((card: ReturnType<typeof cardOf>) => void) | undefined;
-    rerunHandler = (_input, signal) => {
-      signals.push(signal);
-      return new Promise((resolve) => {
-        resolvePending = resolve;
-      });
-    };
-
-    const Actions = () => <>{ui.useTitlebarActions()}</>;
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const renderAt = (month: string | null) => (
-      <QueryClientProvider client={client}>
-        <ui.TooltipProvider>
-          <ui.ToastProvider>
-            <ui.ShellChromeProvider>
-              <Actions />
-              <BoardPage
-                boardId={stored.id}
-                onNavigateList={() => {}}
-                onOpenArtifactInStudio={() => {}}
-                onOpenBoard={() => {}}
-                onViewportChange={() => {}}
-                viewport={{ org: null, month, latest: false }}
-              />
-            </ui.ShellChromeProvider>
-          </ui.ToastProvider>
-        </ui.TooltipProvider>
-      </QueryClientProvider>
-    );
-
-    const rendered = await rtl.act(async () => rtl.render(renderAt("2026-10")));
-    const view = rtl.within(document.body);
-    // Warm the cache for the second viewport (which also resolves to the exact same `run_shared_tile`).
-    await rtl.act(async () => rendered.rerender(renderAt("2026-11")));
-    await rtl.act(async () => rendered.rerender(renderAt("2026-10")));
-
-    // Open controls and trigger an in-flight edit on viewport 2026-10.
-    await rtl.act(async () => {
-      rtl.fireEvent.click(view.getByRole("button", { name: "卡片操作：在职人数" }));
-    });
-    await rtl.act(async () => {
-      rtl.fireEvent.click(view.getByRole("menuitem", { name: "调整时点与维度" }));
-    });
-    await rtl.act(async () => {
-      rtl.fireEvent.click(view.getByRole("button", { name: /^排序/ }));
-    });
-    const dialogEl = await view.findByRole("dialog", { name: "排序与前 N 项" });
-    await rtl.act(async () => {
-      rtl.fireEvent.click(rtl.within(dialogEl).getByRole("button", { name: "离职率" }));
-    });
-    await rtl.act(async () => {
-      rtl.fireEvent.submit(dialogEl.querySelector("form")!);
-    });
-    expect(signals).toHaveLength(1);
-    expect(signals[0]?.aborted).toBe(false);
-
-    // Switch to the already-cached viewport 2026-11 (same run_id!) while the edit is still in flight.
-    await rtl.act(async () => rendered.rerender(renderAt("2026-11")));
-    expect(signals[0]?.aborted).toBe(true);
-
-    // Late response from viewport 2026-10 carries a distinct visible table cell and MUST NOT appear.
-    await rtl.act(async () => {
-      resolvePending?.(
-        cardOf("run_stale_from_2026_10", {
-          rows: [
-            {
-              org: { value: "旧视口迟到组织" },
-              headcount: { value: 9999 },
-              leave_rate: { value: 0.99 },
-            },
-          ],
-        }),
-      );
-    });
-    expect(document.body.textContent).toContain("Org A");
-    expect(document.body.textContent).not.toContain("旧视口迟到组织");
-  });
-
   test("全受保护瓦片菜单隐藏「导出 CSV」，有可读数值时保留导出入口", async () => {
     const tile = {
       id: "v_suppressed",
@@ -889,6 +886,29 @@ describe("看板编辑", () => {
     await suppressedView.press("button", "卡片操作：在职人数");
     expect(suppressedView.view.queryByRole("menuitem", { name: "导出 CSV" })).toBeNull();
     rtl.cleanup();
+
+    const emptyGroup = {
+      org: { value: "Org A" },
+      headcount: { value: null },
+      leave_rate: { value: null },
+    };
+    for (const rows of [[], [emptyGroup]]) {
+      const reference = comparedCardOf(`run_reference_only_${rows.length}`);
+      tilePayload = {
+        ...reference,
+        rows,
+        comparison: {
+          ...reference.comparison!,
+          comparable: false,
+          deltas: [],
+          reference_only: [{ org: { value: "Org C" }, headcount: { value: 42 } }],
+        },
+      };
+      const referenceView = await openBoard(boardOf(1, [tile]));
+      await referenceView.press("button", "卡片操作：在职人数");
+      expect(referenceView.view.queryByRole("menuitem", { name: "导出 CSV" })).not.toBeNull();
+      rtl.cleanup();
+    }
 
     tilePayload = cardOf("run_readable", { title: "在职人数" });
     const readableView = await openBoard(boardOf(1, [tile]));

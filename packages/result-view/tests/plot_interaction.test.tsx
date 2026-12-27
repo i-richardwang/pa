@@ -12,10 +12,14 @@ import {
 } from "lucide-react";
 import type { CardHost, SaveSource } from "../src/card_host.ts";
 import { defaultPresentationOf, planSavePresentation } from "../src/compiler/stage_presentation.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
-import { READOUT_LOCATE_ACTION, ReadoutCard } from "../src/components/ReadoutCard.tsx";
 import { viewOption } from "../src/components/ViewSwitch.tsx";
 import {
+  asChart,
+  asTable,
+  wide,
+  type as enter,
   base,
   button,
   click,
@@ -29,8 +33,8 @@ import {
   displayOffers,
   presentation,
   pressEscape,
-  type,
-  wide,
+  popup,
+  popupOpen,
 } from "./_card.ts";
 
 afterEach(cleanup);
@@ -302,118 +306,123 @@ test("单指标分类图可在排行条、柱状图与折线图间自由切换�
   });
 });
 
-test("表格表头勾选 2 列数值列后出现绘图按钮，点击一键进图；不兼容第 3 量纲禁用；切回表格保留全部列", async () => {
+async function openTablePicker(container: ParentNode) {
+  await click(labelled(container, "选择指标绘图"));
+  return popup("选择指标绘图");
+}
+
+test("表格从空选开始，限制第三种量纲，确认后切图并在返回全表后恢复组合", async () => {
   const { container } = render(<CrystalBoxCard payload={wideSixMeasures} />);
   expect(stage(container)).toBe("table");
-  expect(container.querySelector('[data-slot="table-plot-bar"]')).toBeNull();
-
-  await click(labelled(container, "选择「入职人数」绘图"));
-  await click(labelled(container, "选择「在职人数」绘图"));
-  const bar = container.querySelector('[data-slot="table-plot-bar"]')!;
-  expect(bar.textContent).toContain("已选 2 列");
-  expect(labelled(container, "选择「离职率」绘图").hasAttribute("disabled")).toBe(true);
-
-  await click(button(bar, "绘图"));
+  expect(container.querySelector("thead [aria-pressed]")).toBeNull();
+  const picker = await openTablePicker(container);
+  const confirm = button(picker, "绘图");
+  expect(confirm.disabled).toBe(true);
+  await click(button(picker, "入职人数"));
+  expect(confirm.disabled).toBe(false);
+  await click(button(picker, "入职人数"));
+  expect(confirm.disabled).toBe(true);
+  await click(button(picker, "入职人数"));
+  await click(button(picker, "在职人数"));
+  expect(button(picker, "离职率").disabled).toBe(true);
+  expect(picker.textContent).toContain("一张图最多两种量纲");
+  await click(confirm);
+  expect(popupOpen("选择指标绘图")).toBe(false);
   expect(stage(container)).toBe("chart");
   expect(measureOf(container)).toBe("已绘制 2/6 项");
-
   await presentation(container, "表格");
-  expect(stage(container)).toBe("table");
   expect(container.querySelectorAll("thead th")).toHaveLength(7);
-  expect(container.querySelector('[data-slot="table-plot-bar"]')).toBeNull();
+  await presentation(container, "图表");
+  expect(measureOf(container)).toBe("已绘制 2/6 项");
 });
 
-test("固定读数卡支持在表中定位，独立于实名下钻权限", () => {
-  const point = { row: 1, column: "headcount" };
-  const located: unknown[] = [];
-  const { getByRole } = render(
-    <ReadoutCard
-      model={{
-        header: "2026年10月",
-        rows: [{ series: 0, name: "在职人数", value: "1,234", point }],
-      }}
-      dark={false}
-      pinned
-      onLocatePoint={(p) => located.push(p)}
-    />,
-  );
-  fireEvent.click(getByRole("button", { name: READOUT_LOCATE_ACTION }));
-  expect(located).toEqual([point]);
-});
-
-test("图表 ↔ 表格双向溯源定位：排行行在表中定位标亮对应单元格，表格点选切图高亮对应项，非当前层列静默不生效，Esc 或清除清空", async () => {
-  const { container, rerender } = render(<CrystalBoxCard payload={singleMeasureCategory} />);
-  expect(stage(container)).toBe("chart");
-
-  await click(labelled(container, "在表中定位：Org B"));
-  expect(stage(container)).toBe("table");
-  const highlightedCell = container.querySelector('tbody td[data-highlighted="true"]');
-  expect(highlightedCell?.textContent).toContain("800");
-
-  await click(button(container, "清除定位"));
-  expect(container.querySelector('[data-highlighted="true"]')).toBeNull();
-
-  const orgACell = Array.from(container.querySelectorAll("tbody tr"))
-    .find((tr) => tr.textContent?.includes("Org A"))!
-    .querySelector("td:nth-child(2)")!;
-  await click(orgACell);
-  expect(orgACell.getAttribute("data-highlighted")).toBe("true");
-  await click(button(container, "在图中定位"));
-  expect(stage(container)).toBe("chart");
-  const litRow = container.querySelector('tbody tr[data-highlighted="true"]');
-  expect(litRow?.textContent).toContain("Org A");
-
+test("数据不足的选区保留在浮层并提示原因，改选后可绘图，取消后清空草稿", async () => {
+  const payload = {
+    ...wideSixMeasures,
+    rows: wideSixMeasures.rows.map((row) => ({ ...row, hires: { value: null } })),
+  };
+  const { container } = render(<CrystalBoxCard payload={payload} />);
+  const picker = await openTablePicker(container);
+  await click(button(picker, "入职人数"));
+  expect(button(picker, "绘图").disabled).toBe(true);
+  expect(picker.querySelector('[role="status"]')?.textContent).toBeTruthy();
+  expect(button(picker, "入职人数").getAttribute("aria-pressed")).toBe("true");
   await pressEscape();
-  expect(container.querySelector('[data-highlighted="true"]')).toBeNull();
-
-  await click(labelled(container, "在表中定位：Org A"));
-  expect(container.querySelector('td[data-highlighted="true"]')).not.toBeNull();
-  rerender(<CrystalBoxCard payload={{ ...singleMeasureCategory, run_id: "run-next" }} />);
-  expect(container.querySelector('[data-highlighted="true"]')).toBeNull();
-  cleanup();
-
-  const wide = render(<CrystalBoxCard payload={wideSixMeasures} />);
-  const rateCell = wide.container.querySelector("tbody tr:first-child td:nth-child(5)")!;
-  expect(rateCell.textContent).toContain("1.7%");
-  await click(rateCell);
-  expect(rateCell.getAttribute("data-highlighted")).toBe("true");
-  await click(button(wide.container, "在图中定位"));
-  expect(stage(wide.container)).toBe("chart");
-  expect(
-    wide.container
-      .querySelector('[data-slot="chart-canvas"]')
-      ?.getAttribute("data-highlighted-index"),
-  ).toBeNull();
+  const again = await openTablePicker(container);
+  expect(button(again, "入职人数").getAttribute("aria-pressed")).toBe("false");
+  await click(button(again, "离职人数"));
+  await click(button(again, "绘图"));
+  expect(stage(container)).toBe("chart");
 });
 
-test("多系列读数卡同时存在实名下钻与在表中定位时互不干扰；排行态勾选第 2 项自动平滑切至多指标图", async () => {
-  const points = [
-    { row: 0, column: "hires" },
-    { row: 0, column: "leavers" },
-  ];
-  const drilled: unknown[] = [];
-  const located: unknown[] = [];
-  const { getByRole } = render(
-    <ReadoutCard
-      model={{
-        header: "2026年9月",
-        rows: [
-          { series: 0, name: "入职人数", value: "45", point: points[0] },
-          { series: 1, name: "离职人数", value: "20", point: points[1] },
-        ],
-      }}
-      dark={false}
-      pinned
-      onRowClick={(p) => drilled.push(p)}
-      onLocatePoint={(p) => located.push(p)}
-    />,
-  );
-  fireEvent.click(getByRole("button", { name: /^入职人数/ }));
-  fireEvent.click(getByRole("button", { name: `${READOUT_LOCATE_ACTION}：离职人数` }));
-  expect(drilled).toEqual([points[0]]);
-  expect(located).toEqual([points[1]]);
-  cleanup();
+test("选列绘图预演可展开的分类窗口，一次确认展示全部并把焦点交给显示方式", async () => {
+  const payload = asTable({
+    ...wide,
+    view_spec: { ...wide.view_spec, sort: [{ column: "org_name", direction: "asc" }] },
+    rows: wide.rows.map((row, i) => ({ ...row, headcount: { value: i === 15 ? 42 : null } })),
+  });
+  const { container } = render(<CrystalBoxCard payload={payload} />);
+  const picker = await openTablePicker(container);
+  await click(button(picker, "在职人数"));
+  expect(picker.querySelector('[role="status"]')?.textContent).toContain("展开全部 16 项");
+  const confirm = button(picker, "绘图");
+  expect(confirm.disabled).toBe(false);
+  confirm.focus();
+  await click(confirm);
+  expect(stage(container)).toBe("chart");
+  expect(button(container, "收起为前 15 项")).toBeTruthy();
+  expect(document.activeElement).toBe(labelled(container, "显示方式"));
+});
 
+test("降级长表只有图表指标入口，搜索与它同时可用且能清空", async () => {
+  const payload = asChart(
+    {
+      ...wide,
+      rows: wide.rows.map((row) => ({ ...row, headcount: { value: null } })),
+    },
+    "headcount",
+  );
+  const { container } = render(<ReadingCard payload={payload} frame="standard" expanded />);
+  expect(stage(container)).toBe("table");
+  expect(container.querySelectorAll('[aria-label^="切换指标"]')).toHaveLength(1);
+  expect(container.querySelector('[aria-label="选择指标绘图"]')).toBeNull();
+  const search = labelled(container, "筛选表内数据");
+  enter(search, "分组 15");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  enter(search, "");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(16);
+});
+
+test("重算关闭绘图草稿和图层编辑，忙碌时两个入口都不能打开", async () => {
+  const card = (busy: boolean) => <CrystalBoxCard payload={wideSixMeasures} host={{ busy }} />;
+  const { container, rerender } = render(card(false));
+  const picker = await openTablePicker(container);
+  await click(button(picker, "入职人数"));
+  expect(button(picker, "绘图").disabled).toBe(false);
+  rerender(card(true));
+  expect(popupOpen("选择指标绘图")).toBe(false);
+  await click(labelled(container, "选择指标绘图"));
+  expect(popupOpen("选择指标绘图")).toBe(false);
+  rerender(card(false));
+  expect(stage(container)).toBe("table");
+  expect(button(await openTablePicker(container), "绘图").disabled).toBe(true);
+  await pressEscape();
+  await presentation(container, "图表");
+  await openPlotEditor(container);
+  rerender(card(true));
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="切换指标"]')!;
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  await click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("紧凑瓦片不提供表格绘图浮层", () => {
+  const { container } = render(<ReadingCard frame="standard" payload={wideSixMeasures} />);
+  expect(stage(container)).toBe("table");
+  expect(container.querySelector('[aria-label="选择指标绘图"]')).toBeNull();
+});
+
+test("排行态勾选第 2 项切至多指标图", async () => {
   const rankSaved: (ViewPresentation | undefined)[] = [];
   const rankedTwo = {
     ...pointCard,
@@ -444,7 +453,7 @@ test("多系列读数卡同时存在实名下钻与在表中定位时互不干�
   ]);
 });
 
-test("选满 4 项同量纲指标后第 5 项被禁用并提示上限；透视矩阵单元格支持在表中定位", async () => {
+test("选满 4 项同量纲指标后第 5 项被禁用并提示上限", async () => {
   const fiveSameUnit: CrystalBoxPayload = {
     ...wideSixMeasures,
     columns: [
@@ -476,8 +485,9 @@ test("选满 4 项同量纲指标后第 5 项被禁用并提示上限；透视�
   expect(button(editor, "指标5").hasAttribute("disabled")).toBe(true);
   expect(button(editor, "指标5").getAttribute("title")).toBe("最多同图 4 项指标");
   expect(editor.querySelector("[data-plot-limit]")?.textContent).toContain("最多同图 4 项指标");
-  cleanup();
+});
 
+test("透视矩阵保留热力读数，格内无额外操作", () => {
   const levelCol: OutputColumn = {
     key: "level",
     title: "职级",
@@ -497,11 +507,8 @@ test("选满 4 项同量纲指标后第 5 项被禁用并提示上限；透视�
   };
   const mat = render(<CrystalBoxCard payload={matrixPayload} />);
   expect(stage(mat.container)).toBe("matrix");
-  await click(labelled(mat.container, "在表中定位：Org B / P6"));
-  expect(stage(mat.container)).toBe("table");
-  expect(mat.container.querySelector('tbody td[data-highlighted="true"]')?.textContent).toContain(
-    "42",
-  );
+  expect(mat.container.querySelector("tbody")?.textContent).toContain("42");
+  expect(mat.container.querySelector('td [aria-label*="定位"]')).toBeNull();
 });
 
 test("打开已保存的 2 层显式 mark: bar 图表后，仅修改第一层为 line，保存时第二层仍保留显式 mark: bar", async () => {
@@ -565,7 +572,7 @@ test("打开已保存的 2 层显式 mark: bar 图表后，仅修改第一层为
   });
 });
 
-test("差值排行条支持「在表中定位」并高亮对应单元格，但严格不暴露实名下钻", async () => {
+test("差值排行条只读且不暴露实名下钻", async () => {
   const drilled: unknown[] = [];
   const deltaRankPayload: CrystalBoxPayload = {
     ...singleMeasureCategory,
@@ -622,17 +629,6 @@ test("差值排行条支持「在表中定位」并高亮对应单元格，但�
   expect(container.querySelector('[aria-label^="查看明细"]')).toBeNull();
   await click(container.querySelector("tbody tr")!);
   expect(drilled).toEqual([]);
-
-  await click(labelled(container, "在表中定位：Org B"));
-  expect(stage(container)).toBe("table");
-  const litCell = container.querySelector('tbody td[data-highlighted="true"]');
-  expect(litCell?.textContent).toContain("800");
-
-  await click(button(container, "在图中定位"));
-  expect(stage(container)).toBe("chart");
-  expect(container.querySelector('tbody tr[data-highlighted="true"]')?.textContent).toContain(
-    "Org B",
-  );
 });
 
 test("矩阵全部受保护退回表格时保留降级原因与指标切换器，切到可读指标后立即可见矩阵", async () => {
@@ -690,84 +686,16 @@ test("矩阵全部受保护退回表格时保留降级原因与指标切换器�
   expect(measureOf(container)).toBe("在职人数");
 
   const editor = await openPlotEditor(container);
-  await click(button(editor, "离职率"));
+  expect(
+    editor
+      .querySelector('[role="radiogroup"][aria-label="透视指标"]')
+      ?.querySelectorAll('[role="radio"]'),
+  ).toHaveLength(2);
+  expect(button(editor, "在职人数").getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(button(editor, "在职人数"), { key: "ArrowDown" });
+  expect(button(editor, "离职率").getAttribute("aria-checked")).toBe("true");
   expect(stage(container)).toBe("matrix");
   expect(container.querySelector('[data-chart-hint="undrawable"]')).toBeNull();
-});
-
-test("表格单元格提供键盘可达的「在图中定位」按钮，且表内搜索过滤掉定位行时显示提示并可一键清除筛选", async () => {
-  const searchableSingle: CrystalBoxPayload = {
-    ...wide,
-    rows: wide.rows.map(({ org_name, headcount }) => ({
-      org_name: org_name!,
-      headcount: headcount!,
-    })),
-    columns: wide.columns
-      .slice(0, 2)
-      .map((c) =>
-        c.role === "measure" ? { ...c, drilldown: { kind: "records", dimensions: [] } } : c,
-      ),
-  };
-  const drilled: unknown[] = [];
-  const { container } = render(
-    <CrystalBoxCard
-      payload={searchableSingle}
-      host={{ drilldown: (cell) => void drilled.push(cell) }}
-    />,
-  );
-  expect(stage(container)).toBe("chart");
-
-  await click(labelled(container, "在表中定位：分组 15"));
-  expect(stage(container)).toBe("table");
-  expect(container.querySelector('tbody td[data-highlighted="true"]')?.textContent).toContain("15");
-
-  const searchInput = labelled(container, "筛选表内数据") as HTMLInputElement;
-  await type(searchInput, "分组 2");
-  const notice = container.querySelector('[data-slot="highlight-notice"]');
-  expect(notice?.textContent).toContain("所定位的记录已被当前筛选隐藏");
-  expect(container.querySelector('tbody td[data-highlighted="true"]')).toBeNull();
-
-  const filteredCell = container.querySelector("tbody [data-drilldown-cell]")!;
-  await click(filteredCell);
-  expect(drilled).toEqual([
-    {
-      measure: "headcount",
-      row: searchableSingle.rows.findIndex((r) => r.org_name?.value === "分组 2"),
-    },
-  ]);
-  drilled.length = 0;
-  await click(button(notice!, "清除筛选"));
-  expect(searchInput.value).toBe("");
-  expect(container.querySelector('[data-slot="highlight-notice"]')).toBeNull();
-  expect(container.querySelector('tbody td[data-highlighted="true"]')?.textContent).toContain("15");
-
-  const row14 = Array.from(container.querySelectorAll("tbody tr")).find((tr) =>
-    tr.textContent?.includes("分组 14"),
-  )!;
-  const cellLocateBtn = labelled(row14, "在图中定位「在职人数」");
-  expect(cellLocateBtn.tagName).toBe("BUTTON");
-  await click(cellLocateBtn);
-  expect(drilled).toEqual([]);
-  expect(stage(container)).toBe("chart");
-  expect(container.querySelector('tbody tr[data-highlighted="true"]')?.textContent).toContain(
-    "分组 14",
-  );
-  cleanup();
-
-  const overCap: CrystalBoxPayload = {
-    ...singleMeasureCategory,
-    rows: Array.from({ length: 505 }, (_, i) => ({
-      org_name: { value: `部门_${String(i + 1).padStart(3, "0")}` },
-      headcount: { value: 1000 - i },
-    })),
-  };
-  const capView = render(<CrystalBoxCard payload={overCap} />);
-  await click(button(capView.container, "展示全部 505 项"));
-  await click(labelled(capView.container, "在表中定位：部门_505"));
-  expect(stage(capView.container)).toBe("table");
-  expect(capView.container.querySelector('[data-slot="highlight-notice"]')?.textContent).toContain(
-    "所定位的记录位于第 505 行（当前仅展示前 500 行），可搜索筛选定位",
-  );
 });
 
 test("窄屏（240px）下有序分类显式折线图仍渲染 ECharts 画布，不退化为 RankRows 横条", () => {
@@ -1518,7 +1446,7 @@ test("多指标可比矩阵在展开卡片与桌面瓦片均提供完整图种�
   const tools = document.body.appendChild(document.createElement("div"));
   try {
     const tile = render(
-      <CrystalBoxCard payload={multiMeasureMatrix} variant="tile" tools={tools} />,
+      <ReadingCard payload={multiMeasureMatrix} frame="standard" tools={tools} />,
     );
     expect(stage(tile.container)).toBe("matrix");
     await click(labelled(tools, "显示方式"));
@@ -1563,7 +1491,7 @@ test("紧凑瓦片（对话卡/看板瓦片）单指标趋势、有序分类与�
   ] as const) {
     const tools = document.body.appendChild(document.createElement("div"));
     try {
-      const tile = render(<CrystalBoxCard payload={payload} variant="tile" tools={tools} />);
+      const tile = render(<ReadingCard payload={payload} frame="standard" tools={tools} />);
       expect(stage(tile.container)).toBe("chart");
       expect(
         tile.container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form"),
@@ -1705,7 +1633,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
       headcount: { value: null, suppressed: true },
     })),
   };
-  const host: CardHost = { copyText: async () => true };
+  const host = { copyText: async () => true };
   const fullView = render(<CrystalBoxCard payload={suppressedAll} host={host} />);
   expect(fullView.container.querySelector('[aria-label="显示方式"]')).toBeNull();
   expect(fullView.container.querySelector('[aria-label="复制表格"]')).toBeNull();
@@ -1714,7 +1642,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
   const tools = document.body.appendChild(document.createElement("div"));
   try {
     const tileView = render(
-      <CrystalBoxCard payload={suppressedAll} variant="tile" tools={tools} host={host} />,
+      <ReadingCard payload={suppressedAll} frame="standard" tools={tools} host={host} />,
     );
     expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
     expect(tools.querySelector('[aria-label="图型"]')).toBeNull();
@@ -1725,7 +1653,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
   }
 });
 
-test("P2-1 UI · 全受保护双指标表不显示表头选列绘图与弹层图型切换", () => {
+test("P2-1 UI · 全受保护双指标表不显示表格绘图入口与弹层图型切换", () => {
   const suppressedDual: CrystalBoxPayload = {
     ...pointCard,
     rows: pointCard.rows.map((r) => ({
@@ -1736,8 +1664,7 @@ test("P2-1 UI · 全受保护双指标表不显示表头选列绘图与弹层图
   };
   const { container, unmount } = render(<CrystalBoxCard payload={suppressedDual} />);
   expect(stage(container)).toBe("table");
-  expect(container.querySelector('[aria-label="选择「在职人数」绘图"]')).toBeNull();
-  expect(container.querySelector('[aria-label="选择「离职率」绘图"]')).toBeNull();
+  expect(container.querySelector('[aria-label="选择指标绘图"]')).toBeNull();
   expect(container.querySelector('[aria-label="显示方式"]')).toBeNull();
   unmount();
 
@@ -1777,7 +1704,7 @@ test("P2-2 UI · 默认双轴 bar + point 识别为组合图，切排行 → 柱
   expect(labelled(container, "显示方式").textContent).toBe("组合图");
 });
 
-test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表头绘图不复活旧折线、表格保存不带 plot", async () => {
+test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表格绘图不复活旧折线、表格保存不带 plot", async () => {
   const saved: (ViewPresentation | undefined)[] = [];
   const presetDualLine: CrystalBoxPayload = {
     ...pointCard,
@@ -1796,8 +1723,9 @@ test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表头绘图不复�
     />,
   );
   await presentation(container, "表格");
-  await click(labelled(container, "选择「离职率」绘图"));
-  await click(button(container, "绘图"));
+  const picker = await openTablePicker(container);
+  await click(button(picker, "离职率"));
+  await click(button(picker, "绘图"));
   const editor = await openPlotEditor(container);
   await click(button(editor, "全部指标"));
   await click(labelled(editor, "将「离职率」设为柱状"));
@@ -1850,7 +1778,7 @@ test("P2-1 & P2-3 UI · 全受保护显式双层图隐藏逐层柱线编辑；�
   const tileTools = document.body.appendChild(document.createElement("div"));
   try {
     const tileSup = render(
-      <CrystalBoxCard payload={suppressedSeries} variant="tile" tools={tileTools} />,
+      <ReadingCard payload={suppressedSeries} frame="standard" tools={tileTools} />,
     );
     expect(tileSup.container.querySelector('[aria-label*="切换指标"]')).toBeNull();
     expect(tileTools.querySelector('[aria-label="显示方式"]')).toBeNull();
@@ -1916,9 +1844,7 @@ test("P2-1 & P2-3 UI · 全受保护显式双层图隐藏逐层柱线编辑；�
   };
   const matrixTools = document.body.appendChild(document.createElement("div"));
   try {
-    const view = render(
-      <CrystalBoxCard payload={crossMatrix} variant="tile" tools={matrixTools} />,
-    );
+    const view = render(<ReadingCard payload={crossMatrix} frame="standard" tools={matrixTools} />);
     expect(stage(view.container)).toBe("matrix");
     const menu = await openMenu(matrixTools, "显示方式");
     const radios = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
@@ -1997,14 +1923,7 @@ test("触屏瓦片在 39 组自动差值排行下从表格直选排行条与先�
       deltas,
     },
   };
-  const saved: (ViewPresentation | undefined)[] = [];
-  const view = render(
-    <CrystalBoxCard
-      payload={autoDeltaTile}
-      variant="tile"
-      host={{ saveView: (s) => void saved.push(planned(s)) }}
-    />,
-  );
+  const view = render(<ReadingCard payload={autoDeltaTile} frame="standard" />);
   expect(stage(view.container)).toBe("chart");
   // 触屏菜单：表格 → 直选排行条，仍保持自动差值（分组对比按钮仍在）
   const m1 = await openMenu(view.container, "显示方式");

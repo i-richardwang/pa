@@ -1,9 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import type { AttributionPayload, CrystalBoxPayload } from "@pa/kernel/protocol";
-import { ORTHOGONAL_DIMENSIONS_NOTE } from "@pa/kernel/protocol";
 import { AgentRequestError, type KernelAgentService } from "../src/agent/index.ts";
-import { attributionSummary, comparisonSummary } from "../src/kernel/brief_board.ts";
 import type { AgentTurnView, BoardView } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
@@ -11,6 +8,7 @@ import {
   call,
   converse,
   REVOKE_RUN,
+  runIdFrom,
   say,
   scripted,
   sessionOf,
@@ -18,7 +16,7 @@ import {
 } from "./agent_fixture.ts";
 import { HEADCOUNT_UNIT, PRINCIPALS, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
-const { admin, analystA, viewerB } = PRINCIPALS;
+const { analystA, viewerB } = PRINCIPALS;
 const query = (more: object = {}) =>
   call("query", { metrics: ["headcount_by_org"], clock: "2026-10", ...more });
 const RECIPE = {
@@ -219,73 +217,30 @@ test("an answer its user may no longer read cannot be kept, even its text alone"
       );
   }));
 
-test("a comparison in words lists its largest part and counts the rest", () =>
-  withKernel(async ({ service }) => {
-    const result = await service.queries.runAlgebraicQuery(admin, {
-      metrics: ["headcount_by_org"],
-      clock: "2026-11",
-      compare_to: "mom",
-    });
-    assert.ok(result.ok);
-    const { payload } = result;
-    const comparison = payload.comparison!;
-    const [delta] = comparison.deltas;
-    const deltas = Array.from({ length: 11 }, () => delta!);
-    const summary = comparisonSummary(payload, {
-      ...comparison,
-      overall_delta: undefined,
-      deltas,
-      suppressed_delta_count: 1,
-    });
-    assert.equal(summary.match(/^- /gm)!.length, 8);
-    assert.match(summary, /另有 3 项变化未列出。/);
-    assert.match(summary, /1 项因保护规则隐藏。/);
-    assert.doesNotMatch(summary, /未计算差值/);
-    const partial = comparisonSummary(payload, { ...comparison, unmatched_reference_count: 2 });
-    assert.match(partial, /另有 2 项仅对照有，未计算差值。/);
-    const apart = { ...comparison, deltas: [], overall_delta: undefined, comparable: false };
-    const { note: _, ...unexplained } = apart;
-    assert.match(comparisonSummary(payload as CrystalBoxPayload, unexplained), /两侧无法逐行对比/);
+test("诊断对比卡不能随正文和视图写入看板，拒绝后不留下部分内容", () =>
+  withKernel(async ({ service, db }) => {
+    const agent = agentFor(
+      service,
+      db,
+      scripted([
+        () => [query()],
+        (request) => [query({ clock: "2026-11", compare_to: runIdFrom(request) })],
+        () => [say("历史对比如上。")],
+      ]).provider,
+    );
+    const { session_id, turn } = await answered(agent);
+    assert.deepEqual(
+      turn.cards?.map((c) => c.view_unsupported),
+      [undefined, true],
+    );
+    const before = written(db);
+    await assert.rejects(
+      agent.crystallizeBrief(analystA, {
+        ...REQUEST,
+        session_id,
+        items: [prose(turn), card(turn, 0), card(turn, 1)],
+      }),
+      { code: "VALIDATION_ERROR", message: /诊断对比卡不支持存为视图/ },
+    );
+    assert.deepEqual(written(db), before);
   }));
-
-test("an attribution in words gives its total, its largest groups and what it could not explain", () => {
-  const slice = (key: string, delta: number) => ({
-    key,
-    status: "both" as const,
-    share: null,
-    current: 1200,
-    reference: 1200 - delta,
-    delta,
-    contribution: delta,
-  });
-  const payload = {
-    run_id: "attr_1",
-    base_run_id: "run_1",
-    mode: "change",
-    title: "在职人数 · 归因拆解",
-    measure: { key: "headcount", title: "在职人数" },
-    current_label: "2026-11",
-    reference_label: "2026-10",
-    current_total: 2000,
-    reference_total: 1980,
-    delta: 20,
-    dimensions: [
-      {
-        key: "org_name",
-        title: "组织",
-        status: "explained",
-        conservation: "additive",
-        slices: [slice("Org A", 14), slice("Org B", 8), slice("Org C", 3), slice("Org D", -5)],
-        total_slices: 4,
-        truncated: false,
-      },
-      { key: "job_level", title: "职级", status: "suppressed", reason: "受隐私保护，不可分解" },
-    ],
-  } as unknown as AttributionPayload;
-  assert.deepEqual(attributionSummary(payload).split("\n\n"), [
-    "**在职人数 · 归因拆解**",
-    "在职人数 1,980 → 2,000（+20） · 2026年11月 对比 2026年10月",
-    "- 组织（严格加总守恒，贡献）：Org A +14；Org B +8；Org C +3；另有 1 个分组\n- 职级：受隐私保护，不可分解",
-    ORTHOGONAL_DIMENSIONS_NOTE,
-  ]);
-});

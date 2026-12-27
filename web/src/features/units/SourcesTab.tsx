@@ -16,7 +16,11 @@ export function SourcesTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
-  const [page, setPage] = useState<AssetPage>();
+  const [picked, setPage] = useState<AssetPage>();
+  const linked =
+    frame.linked && workspace.data?.sources?.find((item) => item.id === frame.linked?.id);
+  const page =
+    picked ?? (linked && { kind: "source" as const, id: linked.id, title: linked.title });
   const rows = useMemo(
     () => filterSources(workspace.data?.sources ?? [], frame.keyword),
     [workspace.data, frame.keyword],
@@ -60,7 +64,15 @@ export function SourcesTab({
         </ListTable>
       </ListTab>
       {page ? (
-        <AssetSheet close={() => setPage(undefined)} navigation={navigation} root={page} />
+        <AssetSheet
+          key={page.id}
+          close={() => {
+            setPage(undefined);
+            frame.linked?.close();
+          }}
+          navigation={navigation}
+          root={page}
+        />
       ) : null}
     </>
   );

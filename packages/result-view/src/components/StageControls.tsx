@@ -28,10 +28,15 @@ import { viewOption, type ViewVisual } from "./ViewSwitch.tsx";
 export interface Stage {
   presentation: StagePresentation;
   state: ReadingSession;
-  /** True when the chart stage exposes the multi-measure `PlotEditor`. */
-  canMultiMeasure: boolean;
   dispatch: (action: StageAction) => void;
   switchMode: (mode: PresentationMode) => void;
+}
+
+export interface ResultActions {
+  copyTable?: () => void;
+  exportCsv?: () => void;
+  display?: Stage;
+  explain?: () => void;
 }
 
 export function viewVisual(presentation: StagePresentation): ViewVisual {
@@ -141,15 +146,22 @@ export function SeriesPicker({
 
 /** The same presentation menu serves a result, its full screen and its board tile. */
 export function StageSwitches({
-  stage,
+  actions,
   compact = false,
-  onCopy,
+  triggerRef,
 }: {
-  stage: Stage;
+  actions: ResultActions;
   compact?: boolean;
-  onCopy?: () => void;
+  triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const { presentation, dispatch, switchMode } = stage;
+  const onCopy = compact ? actions.copyTable : undefined;
+  const copyButton = onCopy && (
+    <IconButton label="复制表格" onClick={onCopy}>
+      <Copy />
+    </IconButton>
+  );
+  if (!actions.display) return copyButton ?? null;
+  const { presentation, dispatch, switchMode } = actions.display;
   const { modes, mode, activeForm, availableForms, deltaToggle } = presentation;
   const visual = viewVisual(presentation);
   const options = modes.flatMap((option) =>
@@ -165,20 +177,15 @@ export function StageSwitches({
       icon: <Diff />,
       onSelect: () => dispatch({ type: "toggle_delta" }),
     });
+  if (!entries.length) return copyButton ?? null;
   if (onCopy) entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy });
-  if (!entries.length) return null;
-  if (entries.length === 1 && onCopy)
-    return (
-      <IconButton label="复制表格" onClick={onCopy}>
-        <Copy />
-      </IconButton>
-    );
   const current = options.find((entry) => entry.checked);
   const { icon: Current, label } = viewOption(mode, visual);
   const title = current?.label ?? label;
 
   return (
     <CardMenu
+      triggerRef={triggerRef}
       label="显示方式"
       title={`显示方式 · ${title}`}
       align="end"
@@ -207,7 +214,4 @@ export function StageSwitches({
       entries={entries}
     />
   );
-}
-export function TileSwitches({ stage, onCopy }: { stage: Stage; onCopy?: () => void }) {
-  return <StageSwitches stage={stage} compact onCopy={onCopy} />;
 }

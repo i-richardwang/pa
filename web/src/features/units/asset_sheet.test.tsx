@@ -193,10 +193,10 @@ describe("字典详情抽屉", () => {
       ),
     );
     const page = rtl.within(document.body);
-    const graph = () => rtl.within(document.querySelector<HTMLElement>("svg[aria-label]")!);
+    const relationships = () => rtl.within(page.getByText("上下游").closest("section")!);
     return {
       page,
-      graph,
+      relationships,
       heading: () =>
         document.getElementById(page.getByRole("dialog").getAttribute("aria-labelledby")!)!
           .textContent,
@@ -208,7 +208,7 @@ describe("字典详情抽屉", () => {
   }
 
   test("从官方视图翻到指标、再沿上下游翻下去，每页用自己的标题并能逐级退回", async () => {
-    const { page, graph, heading, click } = await openDetails(ORG_HEALTH);
+    const { page, relationships, heading, click } = await openDetails(ORG_HEALTH);
     expect(heading()).toBe("组织健康度");
     expect(page.getByText("规模与流动")).toBeTruthy();
     expect(page.queryByRole("button", { name: /^返回/ })).toBeNull();
@@ -218,7 +218,7 @@ describe("字典详情抽屉", () => {
     expect(document.activeElement?.textContent).toBe("离职率");
     expect(page.queryByText("规模与流动")).toBeNull();
 
-    await click(graph().getByRole("button", { name: "离职人数" }));
+    await click(relationships().getByRole("button", { name: "离职人数" }));
     expect(heading()).toBe("离职人数");
     await click(page.getByRole("button", { name: "返回「离职率」" }));
     expect(heading()).toBe("离职率");
@@ -227,19 +227,19 @@ describe("字典详情抽屉", () => {
   });
 
   test("新的一页从头读起，返回的页停在离开时的位置", async () => {
-    const { page, graph, click } = await openDetails(TURNOVER);
+    const { page, relationships, click } = await openDetails(TURNOVER);
     const scroller = () => document.querySelector("[data-slot=scroll-area-viewport]")!;
     scroller().scrollTop = 120;
-    await click(graph().getByRole("button", { name: "离职人数" }));
+    await click(relationships().getByRole("button", { name: "离职人数" }));
     expect(scroller().scrollTop).toBe(0);
     await click(page.getByRole("button", { name: "返回「离职率」" }));
     expect(scroller().scrollTop).toBe(120);
   });
 
   test("翻回已经看过的页时退到那一页，不把路径越走越长", async () => {
-    const { page, graph, heading, click } = await openDetails(TURNOVER);
-    await click(graph().getByRole("button", { name: "离职人数" }));
-    await click(graph().getByRole("button", { name: "离职率" }));
+    const { page, relationships, heading, click } = await openDetails(TURNOVER);
+    await click(relationships().getByRole("button", { name: "离职人数" }));
+    await click(relationships().getByRole("button", { name: "离职率" }));
     expect(heading()).toBe("离职率");
     expect(page.queryByRole("button", { name: /^返回/ })).toBeNull();
   });
@@ -256,7 +256,7 @@ describe("字典详情抽屉", () => {
 
   test("沿引用打开的是所引用的那个版本；不是最新版时写明，数据按最新版查看", async () => {
     extra = { derived_from: { id: "headcount", version: "0", title: "在职人数" } };
-    const { page, graph, click } = await openDetails({
+    const { page, relationships, click } = await openDetails({
       kind: "metric",
       id: "leavers",
       version: "1",
@@ -267,7 +267,7 @@ describe("字典详情抽屉", () => {
     await click(rtl.within(page.getByText(/^基于/)).getByRole("button", { name: "在职人数" }));
     expect(page.getByText("历史版本 v0")).toBeTruthy();
     expect(page.getByRole("button", { name: "查看最新版数据" })).toBeTruthy();
-    await click(graph().getByRole("button", { name: "离职率" }));
+    await click(relationships().getByRole("button", { name: "离职率" }));
     expect(inspected).toEqual([
       ["leavers", "1"],
       ["headcount", "0"],
@@ -283,18 +283,6 @@ describe("字典详情抽屉", () => {
     expect(heading()).toBe("在职人数");
   });
 
-  test("换到另一指标的血缘图后，上一张图里悬停的节点不再高亮", async () => {
-    const { graph, click } = await openDetails(TURNOVER);
-    const dimmed = () => document.querySelectorAll("foreignObject button.opacity-40").length;
-    const leavers = graph().getByRole("button", { name: "离职人数" });
-    await rtl.act(async () => {
-      rtl.fireEvent.mouseEnter(leavers);
-    });
-    expect(dimmed()).toBe(1);
-    await click(leavers);
-    expect(dimmed()).toBe(0);
-  });
-
   test("向 AI 提问把当前指标作为引用交给 AI 助手并收起抽屉，按钮与快捷键一致", async () => {
     const asking = [
       (page: Awaited<ReturnType<typeof openDetails>>) =>
@@ -303,7 +291,7 @@ describe("字典详情抽屉", () => {
     ];
     for (const ask of asking) {
       const details = await openDetails(TURNOVER);
-      await details.click(details.graph().getByRole("button", { name: "离职人数" }));
+      await details.click(details.relationships().getByRole("button", { name: "离职人数" }));
       expect(copilot.page).toMatchObject({ label: "指标「离职人数」", unit_id: "leavers" });
       await ask(details);
       expect(copilot.open).toBe(true);
@@ -335,7 +323,7 @@ describe("字典详情抽屉", () => {
     expect(copilot.mentions).toEqual([old]);
   });
 
-  test("派生指标写明来源并能翻到原指标，与原指标的差异单列一节，上下游只画计算依赖", async () => {
+  test("派生指标写明来源并能翻到原指标，与原指标的差异单列一节，上下游只列计算依赖", async () => {
     extra = {
       derived_from: { id: "headcount", version: "1", title: "在职人数" },
       diff: cityDiff(
@@ -344,7 +332,7 @@ describe("字典详情抽屉", () => {
         "上海",
       ),
     };
-    const { page, graph, heading, click } = await openDetails({
+    const { page, relationships, heading, click } = await openDetails({
       kind: "metric",
       id: "leavers",
       title: "离职人数",
@@ -352,7 +340,7 @@ describe("字典详情抽屉", () => {
     const section = page.getByText("与原指标的差异").closest("section")!;
     await click(rtl.within(section).getByRole("button", { name: /^定义改动/ }));
     expect(section.textContent).toContain("city = '上海'");
-    expect(graph().queryByRole("button", { name: "在职人数" })).toBeNull();
+    expect(relationships().queryByRole("button", { name: "在职人数" })).toBeNull();
     const origin = page.getByText(/^基于/);
     expect(origin.textContent).toBe("基于「在职人数」派生");
     await click(rtl.within(origin).getByRole("button", { name: "在职人数" }));

@@ -1134,7 +1134,7 @@ test("outermost actions own audit rows across certification, card open, board fr
       },
     ]);
 
-    // P2-6: crystallizeBrief rendering a MoM comparison card & attribution card as Markdown audits their sources.
+    // A replayable comparison records its sources even when a later card blocks the board.
     const { provider: briefProvider } = scripted([
       () => [
         call(
@@ -1165,22 +1165,30 @@ test("outermost actions own audit rows across certification, card open, board fr
     assert.ok(briefTurn?.cards && briefTurn.cards.length >= 2);
     const momCard = briefTurn.cards.find((c) => !c.run_id.startsWith("attr_"))!;
     const attrCard = briefTurn.cards.find((c) => c.run_id.startsWith("attr_"))!;
+    assert.equal(attrCard.view_unsupported, true);
+    const saveBrief = (cards: { run_id: string }[]) =>
+      briefAgent.crystallizeBrief(
+        admin,
+        {
+          session_id: briefStart.session_id,
+          title: "对话转看板审计测试",
+          preset: "report",
+          visibility: "private",
+          items: cards.map(({ run_id }) => ({ kind: "card", turn_id: briefTurn.id, run_id })),
+        },
+        { channel: "web" },
+      );
     since = mark();
-    await briefAgent.crystallizeBrief(
-      admin,
-      {
-        session_id: briefStart.session_id,
-        title: "对话转看板审计测试",
-        preset: "report",
-        visibility: "private",
-        items: [
-          { kind: "card", turn_id: briefTurn.id, run_id: momCard.run_id },
-          { kind: "card", turn_id: briefTurn.id, run_id: attrCard.run_id },
-        ],
-      },
-      { channel: "web" },
-    );
+    await assert.rejects(saveBrief([momCard, attrCard]), /归因卡.*不支持存为视图/);
+    await saveBrief([momCard]);
     assert.deepEqual(auditRowsSince(since), [
+      {
+        action: "board_create",
+        outcome: "error",
+        error_code: "VALIDATION_ERROR",
+        proposal_id: null,
+        accessed_sources: ["staff"],
+      },
       {
         action: "board_create",
         outcome: "ok",

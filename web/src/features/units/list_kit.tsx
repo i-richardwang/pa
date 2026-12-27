@@ -23,6 +23,7 @@ import { type QueryProgress, QueryState } from "./QueryState";
 /** What every tab of the dictionary takes from the page around it. */
 export type TabFrame = {
   keyword: string;
+  linked?: { id: string; version?: string; close: () => void };
   onKeyword: (keyword: string) => void;
   panelProps: Record<string, unknown>;
 };
@@ -178,7 +179,6 @@ export function LongTextCell({ text }: { text?: string }): ReactElement {
 export function AssetRow({
   title,
   description,
-  selected,
   current,
   opener,
   mark,
@@ -187,7 +187,6 @@ export function AssetRow({
 }: {
   title: string;
   description?: string;
-  selected?: boolean;
   current?: boolean;
   opener?: React.Ref<HTMLButtonElement>;
   /** An exception worth seeing beside the name. */
@@ -198,9 +197,7 @@ export function AssetRow({
   return (
     <OpenRow
       className={
-        selected || current
-          ? "bg-selected/70 hover:bg-selected/70 focus-within:bg-selected/70"
-          : undefined
+        current ? "bg-selected/70 hover:bg-selected/70 focus-within:bg-selected/70" : undefined
       }
       onOpen={onOpen}
     >

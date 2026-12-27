@@ -8,15 +8,18 @@ type Option = Pick<OutputColumn, "key" | "title" | "value_unit" | "quantity">;
 export function MeasurePicker({
   options,
   active,
+  disabled,
   onChange,
 }: {
   options: readonly Option[];
   active: Option;
+  disabled?: boolean;
   onChange: (key: string) => void;
 }) {
   const title = measureTitle(active);
   return (
     <CardMenu
+      disabled={disabled}
       label={`切换指标，当前为${title}`}
       className="inline-flex min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 text-primary text-xs hover:bg-trans-5 aria-expanded:bg-trans-5 pa-focus"
       trigger={

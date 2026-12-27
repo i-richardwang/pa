@@ -1,10 +1,12 @@
 import type {
   CanonicalHybridUnit,
+  CardPayload,
   Definition,
   DefinitionDiff,
   MetricRef,
   TrustBadge,
 } from "@pa/kernel/protocol";
+import { isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { PinModes } from "./artifacts.ts";
 import {
@@ -51,10 +53,15 @@ export interface TurnCard {
   run_id: string;
   /** The card an attribution explains, for a surface that opens cards only. */
   base_run_id?: string;
+  view_unsupported?: true;
   title: string;
   trust_badge: TrustBadge;
   /** Rows of a query's card, dimensions of an attribution. */
   row_count: number;
+}
+
+export function canReplayBriefCard(payload: CardPayload): boolean {
+  return !isAttribution(payload) && (!payload.comparison || !!payload.view_spec.compare_to);
 }
 
 export type ProposalEffect = "mutate" | "destructive";
@@ -195,7 +202,7 @@ export interface AgentProposal {
   resolved_at?: string;
 }
 
-/** A next step the card of `run_id` admits, which acts on it without asking the model. */
+/** A suggested question and the card operation it describes. */
 export type LegalFollowup = { run_id: string; label: string; prompt: string } & (
   | { kind: "group_by"; group_by: string[] }
   | { kind: "compare_to"; compare_to: "yoy" | "mom" }

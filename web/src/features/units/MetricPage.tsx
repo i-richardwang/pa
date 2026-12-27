@@ -3,7 +3,7 @@ import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { GitForkIcon, PlayIcon, SparklesIcon, StampIcon } from "lucide-react";
-import { type ReactElement, useMemo, useState } from "react";
+import { type ReactElement, useState } from "react";
 import { copyText } from "#/lib/clipboard";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import {
@@ -16,13 +16,11 @@ import {
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { formatParamDefault } from "#/shared/catalog";
 import { Badge, Button, Magpie, MenuItem, MetaList, SheetSection } from "#/ui/index";
-import { CopyIdItem, InlineLink, PageBody, type PageProps } from "./asset_page";
+import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { CertificationRecordDialog } from "./CertificationRecordDialog";
-import { LineageGraph } from "./LineageGraph";
-import { metricLineage } from "./lineage_model";
 import { MetricTicket } from "./MetricTicket";
 import { QueryState } from "./QueryState";
-import type { AssetPage } from "./units_model";
+import { type AssetPage, metricKey } from "./units_model";
 
 const NO_SOURCES: readonly WorkspaceSource[] = [];
 
@@ -78,7 +76,6 @@ export function MetricPage({
   open,
   navigation,
   ask,
-  graph,
 }: PageProps): ReactElement {
   const query = useQuery(inspectMetricQueryOptions(id, version));
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
@@ -93,7 +90,6 @@ export function MetricPage({
   const workspace = useQuery(workspaceQueryOptions);
   const d = query.error ? undefined : query.data;
   const sources = workspace.data?.sources ?? NO_SOURCES;
-  const lineage = useMemo(() => d && metricLineage(d, sources), [d, sources]);
   const metric = d?.metric;
   const newest = [...(certified.data ?? []), ...(own.data ?? [])].find((unit) => unit.id === id);
   const superseded = metric && newest && newest.version !== metric.version;
@@ -104,7 +100,7 @@ export function MetricPage({
       unit_version: version,
     },
   );
-  if (!d || !metric || !lineage)
+  if (!d || !metric)
     return (
       <PageBody>
         {inlineTitle && <h2>{inlineTitle}</h2>}
@@ -112,7 +108,7 @@ export function MetricPage({
       </PageBody>
     );
 
-  const openMetric = (ref: { id: string; version: string; title?: string }) =>
+  const openMetric = (ref: { id: string; version?: string; title?: string }) =>
     open({
       kind: "metric",
       id: ref.id,
@@ -128,15 +124,38 @@ export function MetricPage({
   ) : null;
   const parent = d.derived_from;
   const groups = d.dimensions.filter((item) => item.groupable).map((item) => item.title);
-  const references = [
-    [d.calls.length, "项上游指标"],
-    [d.downstream.length, "项下游指标"],
-    [d.official_views.length, "个官方视图"],
-    [d.boards.length, "个看板"],
-  ]
-    .filter(([count]) => count)
-    .map(([count, label]) => `${count} ${label}`)
-    .join(" · ");
+  const metricLink = (ref: { id: string; version?: string; title: string }) => (
+    <span key={metricKey(ref.id, ref.version)}>
+      <InlineLink onClick={() => openMetric(ref)}>{ref.title}</InlineLink>
+      {ref.version && <span className="ml-1.5 text-secondary">v{ref.version}</span>}
+    </span>
+  );
+  const relationships = [
+    {
+      label: "上游指标",
+      items: d.calls.map(({ unit_id, version, title }) =>
+        metricLink({ id: unit_id, version, title }),
+      ),
+    },
+    { label: "下游指标", items: d.downstream.map(metricLink) },
+    {
+      label: "官方视图",
+      items: d.official_views.map(({ id, title }) => (
+        <InlineLink key={id} onClick={() => open({ kind: "view", id, title })}>
+          {title}
+        </InlineLink>
+      )),
+    },
+    {
+      label: "看板",
+      items: d.boards.map(({ id, title }) => (
+        <InlineLink key={id} onClick={() => navigation.openBoard(id)}>
+          {title}
+        </InlineLink>
+      )),
+    },
+  ].filter(({ items }) => items.length);
+  const showRecord = admin && metric.status === "certified";
 
   return (
     <PageBody
@@ -156,20 +175,26 @@ export function MetricPage({
           </Magpie.Button>
         </>
       }
+      link={assetLink("/units", {
+        metric: id,
+        version: metric.version,
+        tab: metric.space === "personal" ? "personal" : undefined,
+      })}
       menu={
-        <>
-          {ask ? (
-            <MenuItem onClick={() => navigation.forkUnit(id, version)} icon={<GitForkIcon />}>
-              派生新指标
-            </MenuItem>
-          ) : null}
-          {admin && metric.status === "certified" ? (
-            <MenuItem onClick={() => setRecordOpen(true)} icon={<StampIcon />}>
-              查看认证记录
-            </MenuItem>
-          ) : null}
-          <CopyIdItem id={id} />
-        </>
+        (ask || showRecord) && (
+          <>
+            {ask ? (
+              <MenuItem onClick={() => navigation.forkUnit(id, version)} icon={<GitForkIcon />}>
+                派生新指标
+              </MenuItem>
+            ) : null}
+            {showRecord ? (
+              <MenuItem onClick={() => setRecordOpen(true)} icon={<StampIcon />}>
+                查看认证记录
+              </MenuItem>
+            ) : null}
+          </>
+        )
       }
     >
       {inlineTitle && <MetricTicket inspection={d} sources={sourceList} />}
@@ -257,36 +282,16 @@ export function MetricPage({
       {!inlineTitle && sourceList ? (
         <SheetSection title="数据与时间">{sourceList}</SheetSection>
       ) : null}
-      <SheetSection
-        action={
-          graph ? (
-            <Button
-              aria-expanded={graph.expanded}
-              onClick={graph.toggle}
-              size="xs"
-              variant="tertiary-subtle"
-            >
-              {graph.expanded ? "收起关系图" : "展开关系图"}
-            </Button>
-          ) : null
-        }
-        title="上下游"
-      >
-        {references ? (
-          <p className="text-caption text-secondary tabular-nums">{references}</p>
-        ) : null}
-        {graph && !graph.expanded ? null : (
-          <LineageGraph
-            {...lineage}
-            onOpen={(node) => {
-              const { target, title } = node;
-              if (target.kind === "board") navigation.openBoard(target.id);
-              else if (target.kind === "metric") open({ ...target, title });
-              else open({ kind: target.kind, id: target.id, title });
-            }}
+      {relationships.length > 0 && (
+        <SheetSection title="上下游">
+          <MetaList
+            items={relationships.map(({ label, items }) => ({
+              label,
+              value: <span className="flex flex-col items-start gap-1.5">{items}</span>,
+            }))}
           />
-        )}
-      </SheetSection>
+        </SheetSection>
+      )}
       {recordOpen ? (
         <CertificationRecordDialog
           close={() => setRecordOpen(false)}

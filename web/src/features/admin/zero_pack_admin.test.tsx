@@ -16,7 +16,7 @@ const ZERO_PACK_GOVERNANCE: LiveGovernanceInfo = {
   publication_version: "pkg_v4_2026_11_ab12cd",
   published_at: "2026-12-01T08:00:00.000Z",
   watermarks: {},
-  history_vintages: ["pkg_v4_2026_11_ab12cd"],
+  history_vintages: ["release", "pkg_v4_2026_11_ab12cd", "pkg_v3_2026_11_12ab34"],
   health: { metrics: 2, views: 1, assertions: 4, quarantined: 0 },
   catalog_sources: [
     {
@@ -346,6 +346,13 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     await rtl.waitFor(() => {
       expect(view.getByText("当前发布包含 2 个数据源")).toBeTruthy();
     });
+    const releases = view.getAllByRole("button", { name: /^复制版本标识 / });
+    expect(releases.map((button) => button.getAttribute("aria-label"))).toEqual(
+      ZERO_PACK_GOVERNANCE.history_vintages.map((version) => `复制版本标识 ${version}`),
+    );
+    expect(view.getByText("当前使用").parentElement?.textContent).toContain(
+      ZERO_PACK_GOVERNANCE.publication_version,
+    );
     expect(view.getByText("员工月度快照")).toBeTruthy();
     expect(view.getByText("Q12 匿名敬业度")).toBeTruthy();
     expect(view.getByRole("cell", { name: "按月" })).toBeTruthy();

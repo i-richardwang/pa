@@ -2,10 +2,8 @@ import {
   cardArguments,
   cardGrouping,
   own,
-  resultContext,
   clockSummary,
   type CrystalBoxPayload,
-  dotted,
   regroupable,
 } from "@pa/kernel/protocol";
 import {
@@ -23,10 +21,10 @@ import {
 import { type ComponentType, type ReactNode, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { allDrillBacks, type DrillBack, type DrillHistoryEntry, sortable } from "../view_edit.ts";
-import { ConditionSummary } from "./CardHeader.tsx";
+import { compareSummary } from "./ComparisonView.tsx";
 import { chip, chipButton, ControlPopup, menuItem } from "./control_kit.tsx";
 import { ClockPanel } from "./controls/ClockPanel.tsx";
-import { ComparePanel, compareSummary } from "./controls/ComparePanel.tsx";
+import { ComparePanel } from "./controls/ComparePanel.tsx";
 import type { ControlProps, PanelProps } from "./controls/control_props.ts";
 import { GroupPanel, groupSummary } from "./controls/GroupPanel.tsx";
 import { MetricsPanel } from "./controls/MetricsPanel.tsx";
@@ -120,10 +118,10 @@ function conditionsOf(props: ControlProps): Condition[] {
       : []),
     {
       key: "sort",
-      label: "排序",
+      label: "排名",
       icon: <ArrowDownUp />,
-      offer: limitable(payload) ? "排序与前 N 项" : undefined,
-      popupLabel: limitable(payload) ? "排序与前 N 项" : "排序",
+      offer: limitable(payload) ? "排名与前 N 项" : undefined,
+      popupLabel: limitable(payload) ? "排名与前 N 项" : "排名",
       value: sortSummary(props),
       readOnly: !sortable(payload),
       Panel: SortPanel,
@@ -198,24 +196,6 @@ function ArgumentControls({ payload, host: { edit, busy } }: ControlProps) {
         </ControlPopup>
       )}
     </>
-  );
-}
-
-/** A tile's frame already names the clock. A full-screen result has to stand on its own. */
-export function ActiveConditions({ payload, tile }: { payload: CrystalBoxPayload; tile: boolean }) {
-  const { clock, scope, order } = resultContext(payload);
-  const text = dotted(
-    [...scope, order, !tile && compareSummary(payload), !tile && clock].filter(Boolean),
-  );
-  if (!text) return null;
-  return (
-    <section
-      aria-label="生效条件"
-      data-conditions={text}
-      className="wrap-anywhere shrink-0 tabular-nums"
-    >
-      <ConditionSummary key={text}>{text}</ConditionSummary>
-    </section>
   );
 }
 

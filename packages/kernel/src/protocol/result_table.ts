@@ -11,6 +11,7 @@ import {
   signOf,
   cellText,
 } from "./format.ts";
+import { hasAnyReading } from "./presentation/profile.ts";
 import { periodText } from "./period.ts";
 import type { KernelCell, KernelRow, OutputColumn, Scalar } from "./types.ts";
 
@@ -191,4 +192,23 @@ export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
         )
       : undefined;
   return { columns, rows, fields, overall_row };
+}
+
+/** Export covers the projected current and reference readings, including unmatched groups. */
+export function canExportResult(payload: CrystalBoxPayload): boolean {
+  return hasExportableReadings(projectResultTable(payload));
+}
+
+export function hasExportableReadings(table: ResultTable): boolean {
+  const keys = table.columns
+    .filter(({ key, role, scalar }) => {
+      const field = table.fields.get(key);
+      return (
+        role === "measure" &&
+        scalar === "number" &&
+        (!field || field.value === "current" || field.value === "reference")
+      );
+    })
+    .map(({ key }) => key);
+  return hasAnyReading(table.rows, keys);
 }

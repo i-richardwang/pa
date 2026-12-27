@@ -1,4 +1,6 @@
 import {
+  canonical,
+  comparisonPair,
   compareTableValues,
   formatTableCell,
   projectResultTable,
@@ -11,7 +13,7 @@ import {
 } from "@pa/kernel/protocol";
 import { useEffect, useMemo, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { columnOrigin, sameOrigin } from "../view_edit.ts";
+import { columnOrigin } from "../view_edit.ts";
 import { type TableColumn, tableColumns } from "../compiler/table_columns.ts";
 
 export type Sort = { key: string; direction: "asc" | "desc" };
@@ -44,7 +46,7 @@ const NOTICE_MS = 2000;
 /** Rows a table draws; its search and sort still cover all of them. */
 export const MAX_RENDERED_ROWS = 500;
 /** Rows a reader takes in at a glance; a longer table can be searched. */
-export const SEARCHABLE_ROWS = 15;
+const SEARCHABLE_ROWS = 15;
 
 const flip = (direction: Sort["direction"]) => (direction === "desc" ? "asc" : "desc");
 
@@ -68,14 +70,17 @@ export interface TableView {
 }
 
 /** The table of one card as its reader has sorted and searched it, held while it is off screen. */
-export function useTableView(payload: CrystalBoxPayload): TableView {
+export function useTableView(payload: CrystalBoxPayload, analysisTable: boolean): TableView {
   const [notice, setNotice] = useState("");
+  const querySort = canonical(payload.view_spec.sort ?? []);
   const [reader, setReader] = useState<{
     run: string;
+    querySort: string;
     search: string;
-    chosen: (Sort & { origin: ReturnType<typeof columnOrigin> }) | null;
+    chosen: (Sort & { origin: string }) | null;
   }>({
     run: payload.run_id,
+    querySort,
     search: "",
     chosen: null,
   });
@@ -86,21 +91,35 @@ export function useTableView(payload: CrystalBoxPayload): TableView {
     table.rows.length >= (payload.view_spec.limit === undefined ? 2 : 1)
       ? table.overall_row
       : undefined;
-  const origin = (key: string) => columnOrigin(payload, table.fields.get(key)?.measure.key ?? key);
+  const origin = (key: string) => {
+    const field = table.fields.get(key);
+    const current = columnOrigin(payload, field?.measure.key ?? key);
+    const comparison = payload.comparison;
+    if (!field || field.value === "current" || !comparison) return canonical(current ?? null);
+    return canonical([
+      field.value,
+      field.measure.key,
+      current ?? null,
+      comparison.kind,
+      comparisonPair(comparison, field.measure.key)?.reference.key ?? null,
+      comparison.slice?.metrics ?? null,
+    ]);
+  };
   const picked =
+    reader.querySort === querySort &&
     reader.chosen &&
     columns.some(({ column: c }) => c.key === reader.chosen?.key) &&
-    sameOrigin(reader.chosen.origin, origin(reader.chosen.key))
+    reader.chosen.origin === origin(reader.chosen.key)
       ? reader.chosen
       : null;
-  // A search looks for rows of one run; a sort goes on with the columns that carry it.
-  if (reader.run !== payload.run_id) setReader({ run: payload.run_id, search: "", chosen: picked });
+  if (reader.run !== payload.run_id || reader.querySort !== querySort)
+    setReader({ run: payload.run_id, querySort, search: "", chosen: picked });
   const setChosen = (chosen: Sort | null) =>
     setReader((now) => ({
       ...now,
       chosen: chosen && { ...chosen, origin: origin(chosen.key) },
     }));
-  const searchable = table.rows.length > SEARCHABLE_ROWS || table.fields.size > 0;
+  const searchable = analysisTable && table.rows.length > SEARCHABLE_ROWS;
   const search = searchable ? reader.search : "";
   useEffect(() => {
     if (!notice) return;

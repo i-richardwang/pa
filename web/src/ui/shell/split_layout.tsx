@@ -40,14 +40,12 @@ export function SplitLayout({
   layout: { host, bounds },
   directory,
   reader,
-  floating,
   panelProps,
   pending,
 }: {
   layout: ReturnType<typeof useSplitLayout>;
   directory: ReactNode;
   reader: ReactNode;
-  floating?: ReactNode;
   panelProps: React.HTMLAttributes<HTMLDivElement>;
   pending: boolean;
 }) {
@@ -105,11 +103,6 @@ export function SplitLayout({
             </div>
           </div>
         </div>
-        {floating && (
-          <div className="pointer-events-none absolute inset-x-2 bottom-5 flex justify-center">
-            {floating}
-          </div>
-        )}
       </ListPageBody>
     </div>
   );

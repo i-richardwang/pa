@@ -17,24 +17,18 @@ export function ChoiceCards<T extends string>({
   options,
   onChange,
   disabled,
-  compact,
 }: {
   label: string;
   value: T | undefined;
   options: readonly ChoiceOption<T>[];
   onChange: (value: T) => void;
   disabled?: boolean;
-  compact?: boolean;
 }): ReactElement {
   return (
     <Magpie.Field label={label} disabled={disabled}>
       <Magpie.RadioGroup<T | null>
         aria-label={label}
-        className={
-          compact
-            ? "grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-2"
-            : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2"
-        }
+        className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2"
         onValueChange={(next) => next !== null && onChange(next)}
         value={value ?? null}
       >

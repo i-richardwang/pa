@@ -113,22 +113,19 @@ test("返回简报后卡片不再是当前页面，此后的提问不带上它�
   expect(harness.server.started[0]).not.toHaveProperty("context");
 });
 
-test("精调产生的新运行并入账本，回答中的卡片保持不变", async () => {
+test("点击下一步建议在原对话提问并保留当前卡片", async () => {
   harness.server.sessions = [conversation()];
-  harness.server.answers.rerunCardFn = () => cardOf("run_tuned");
+  harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
   const turn = harness.server.sessions[0]!.turns[1]!;
   turn.followups = [
     { kind: "compare_to", compare_to: "yoy", run_id: "run_a", label: "看同比", prompt: "同比如何" },
   ];
-  const { press, ledger, view } = await openStudio({ session: "s1" });
-  await press("只看卡片：看同比");
-  expect(harness.called("rerunCardFn")).toEqual([{ run_id: "run_a", compare_to: "yoy" }]);
-  expect(address).toEqual({ session: "s1", run: "run_tuned" });
-  expect(await ledger("切换卡片，当前为卡片 run_tuned")).toEqual([
-    ["对话引用", "卡片 run_a"],
-    ["手动打开", "卡片 run_tuned2026年11月"],
-  ]);
-  await press("返回对话");
+  const { press, view } = await openStudio({ session: "s1" });
+  expect(view.queryByRole("button", { name: /只看卡片/ })).toBeNull();
+  await press("看同比");
+  expect(harness.server.started).toMatchObject([{ session_id: "s1", message: "同比如何" }]);
+  expect(harness.called("rerunCardFn")).toEqual([]);
+  expect(address).toEqual({ session: "s1" });
   expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
 });
 
@@ -311,7 +308,7 @@ test("对比差值卡片存为视图时在弹窗内展示单侧保存选项并�
   await press("显示差值");
   await press("存为视图");
   const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
-  expect(dialog.getByText(/目标视图不支持当前差值排行/)).toBeTruthy();
+  expect(dialog.getByText(/保存后无法按差值排名/)).toBeTruthy();
   // 选择「折线图」保留底层单侧折线保存
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "折线图" }));
@@ -326,30 +323,10 @@ test("对比差值卡片存为视图时在弹窗内展示单侧保存选项并�
     plot: { kind: "series", layers: [{ measure: "headcount", mark: "line" }] },
   });
 
-  // P2-3：打开差值保存弹窗后在高级设置里改选「近 3 月」，「当前值排行」自动移除且默认切换为合法「折线图」
   await press("存为视图");
-  const dlg2 = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
-  expect(dlg2.getByRole("radio", { name: "当前值排行" })).toBeTruthy();
-  await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dlg2.getByRole("button", { name: "分别设置口径、数据和月份" }));
-  });
-  await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dlg2.getByRole("radio", { name: "近 3 月" }));
-  });
-  expect(dlg2.queryByRole("radio", { name: "当前值排行" })).toBeNull();
-  expect(dlg2.getByRole("radio", { name: "折线图" }).getAttribute("aria-checked")).toBe("true");
-  await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dlg2.getByRole("button", { name: "存为视图" }));
-  });
-  expect(harness.called("saveArtifactFn").at(-1)).toMatchObject({
-    run_id: "run_delta",
-    clock_mode: "relative",
-    relative_clock: { kind: "trailing", count: 3, unit: "month" },
-    presentation: {
-      default_view: "chart",
-      plot: { kind: "series", layers: [{ measure: "headcount", mark: "line" }] },
-    },
-  });
+  const options = view.getByRole("radiogroup", { name: "更新方式" });
+  expect(harness.rtl.within(options).getAllByRole("radio")).toHaveLength(2);
+  expect(view.queryByRole("button", { name: "分别设置口径、数据和月份" })).toBeNull();
 });
 
 test("保存视图与添加到看板弹窗严格绑定发起运行，导航切换卡片时立即关闭且绝不提交新卡片", async () => {
@@ -387,23 +364,21 @@ test("保存视图与添加到看板弹窗严格绑定发起运行，导航切�
   expect(harness.called("pinRunFn")).toHaveLength(0);
 });
 
-test("有不止一张卡片时可在它们之间后退、前进", async () => {
+test("卡片清单与浏览器地址都可切换卡片，切换后回到顶部", async () => {
   harness.server.sessions = [conversation()];
-  const { press, view } = await openStudio({ session: "s1", run: "run_b" });
-  expect(view.queryByRole("button", { name: "后退" })).toBeNull();
+  const { press, view, choose } = await openStudio({ session: "s1", run: "run_b" });
+  expect(view.queryByRole("button", { name: /^(后退|前进)$/ })).toBeNull();
   await harness.rtl.act(async () => copilot.focusComposer());
   await press("调整");
   expect(address.run).toBe("run_a");
   const stage = () => view.getByRole("region", { name: "探索结果" });
   stage().scrollTop = 400;
-  await press("后退");
+  await press(/^切换卡片/);
+  await choose(/卡片 run_b/);
   expect(address.run).toBe("run_b");
   expect(stage().scrollTop).toBe(0);
-  expect(view.getByRole("button", { name: "后退" }).getAttribute("aria-disabled")).toBe("true");
-  await press("后退");
-  expect(address.run).toBe("run_b");
-  await press("前进");
-  expect(address.run).toBe("run_a");
+  await follow({ session: "s1", run: "run_a" });
+  expect(copilot.page?.run_id).toBe("run_a");
 });
 
 test("目录在侧边打开：勾选在收起后保留，组合查看后目录收起并打开卡片", async () => {
@@ -507,7 +482,7 @@ test("未配置内置 AI 时只有目录与卡片，没有对话入口", async (
   expect(view.queryByRole("textbox", { name: "向 AI 助手提问" })).toBeNull();
 });
 
-test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取消：后退恢复原筛选，菜单切到同 run_id 立即作废旧请求", async () => {
+test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取消：下钻返回恢复原筛选，菜单切到同 run_id 立即作废旧请求", async () => {
   const dims = [
     { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
     { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
@@ -650,13 +625,10 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
   await drillCell("甲");
   expect(address.run).toBe("run_dedup_R");
 
-  // 3. Back x3 to Visit 1 (`run_dedup_R` with `in [甲, 乙]`): start returning (held in flight),
-  //    then switch to Visit 2 (`run_dedup_R` with `[]`) via the card menu BEFORE the response arrives.
-  await press("后退");
-  await press("后退");
-  await press("后退");
-  expect(address.run).toBe("run_dedup_R");
-
+  // Recreate the filtered drill before switching to the same run without a drill path.
+  await press("切换卡片，当前为卡片 run_dedup_R");
+  await choose(/卡片 run_in/);
+  await drillCell("甲");
   holdNextBack = true;
   await press("返回事业部");
   expect(harness.called("rerunCardFn").at(-1)).toMatchObject({
@@ -678,21 +650,9 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
     group_by: ["organization_name"],
     filters: [],
   });
-
-  // 5. P2-1: history now holds an earlier stateless `run_dedup_R` (`[5]`), `run_all` (`[6]`);
-  //    drill once more to append a later drilled `run_dedup_R` (`[7]`), step back to `[6]`, then
-  //    open bare `run_dedup_R` via the menu -> must jump to `[5]` WITHOUT truncating forward history.
-  await drillCell("甲");
-  await press("后退");
-  expect(address.run).toBe("run_all");
-  expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).not.toBe("true");
-  await press("切换卡片，当前为卡片 run_all");
-  await choose(/卡片 run_dedup_R/);
-  expect(address.run).toBe("run_dedup_R");
-  expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).not.toBe("true");
 });
 
-test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保留原 in 筛选，后续裸链接仍无状态", async () => {
+test("全局 AI 抽屉只读，调整后在探索页下钻保留原 in 筛选，后续裸链接仍无状态（StrictMode）", async () => {
   const dims = [
     { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
     { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
@@ -846,7 +806,19 @@ test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保�
     copilot.selectSession("s1");
     copilot.openCopilot();
   });
-  // Drill `甲` inside GlobalCopilotDrawer -> hands off CardVisit to StudioPage in StrictMode.
+  const drawerCell = () => document.querySelector("[data-exhibit] tbody td:first-child")!;
+  for (const expanded of [false, true]) {
+    if (expanded) await page.press("放大查看：卡片 run_drawer_0");
+    expect(drawerCell().textContent).toBe("甲");
+    expect(drawerCell().querySelector("button")).toBeNull();
+    await harness.rtl.act(async () => {
+      harness.rtl.fireEvent.click(drawerCell());
+    });
+    expect(harness.called("rerunCardFn")).toEqual([]);
+    expect(document.querySelector('[aria-label="查询控件"]')).toBeNull();
+  }
+  await page.press("在探索中打开");
+  expect(copilot.page?.run_id).toBe("run_drawer_0");
   await harness.rtl.act(async () => {
     const table = document.querySelector('[data-stage="table"]') as HTMLElement;
     const btn = Array.from(table.querySelectorAll("button")).find((b) =>
@@ -863,19 +835,12 @@ test("全局 AI 抽屉下钻交接 CardVisit 到探索页（StrictMode）：保�
     filters: inFilters,
   });
 
-  // 2. Open another card C, card-back twice to handed-off R, then external browser-back to B:
-  //    Studio must NOT skip external address B just because `current.visit === initialVisit`.
   await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_C" } });
-  await page.press("后退");
-  await page.press("后退");
-  expect(copilot.page?.run_id).toBe("run_drawer_R");
+  expect(copilot.page?.run_id).toBe("run_drawer_C");
   await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_B" } });
   expect(copilot.page?.run_id).toBe("run_drawer_B");
   expect(harness.called("getCardFn").at(-1)).toEqual({ run_id: "run_drawer_B" });
 
-  // 3. Keeping Studio mounted: navigate back to R, return to conversation (`返回对话`), then open
-  //    bare `/studio?session=s1&run=run_drawer_R` -> must fetch stateless R (`filters: []`), NOT `in [甲, 乙]`.
-  await page.press("后退");
   await page.press("返回对话");
   await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_R" } });
   await page.press("返回事业部");
@@ -962,13 +927,13 @@ test("S1 (P1-3) · 非连续双月折线图添加到动态看板显示单侧选�
 
   // 切到「固定不变」（快照）时原双月折线合法，选项收起且提交不覆盖 presentation（继承折线）
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "固定不变" }));
+    harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "保存当前结果（固定不变）" }));
   });
   expect(dialog.queryByRole("radio", { name: "指标卡" })).toBeNull();
 
   // 切回「随数据更新」并选「表格」提交
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "随数据更新" }));
+    harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "持续跟踪（随数据更新）" }));
   });
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "表格" }));
@@ -1048,7 +1013,7 @@ test("S5 · 真实服务端序列化错误（VALIDATION_ERROR + node_id: present
     harness.rtl.fireEvent.click(saveDlg.getByRole("button", { name: "存为视图" }));
   });
   expect(view.queryByRole("dialog", { name: "存为视图" })).not.toBeNull();
-  expect(saveDlg.getByRole("alert").textContent).toContain("透视表列数超过 24 列上限");
+  expect(saveDlg.getByText(/数据无法用当前图表展示/)).toBeTruthy();
   expect(saveDlg.getByRole("radio", { name: "自动适配" }).getAttribute("aria-checked")).toBe(
     "true",
   );
@@ -1068,7 +1033,7 @@ test("S5 · 真实服务端序列化错误（VALIDATION_ERROR + node_id: present
     harness.rtl.fireEvent.click(pinDlg.getByRole("button", { name: "添加" }));
   });
   expect(view.queryByRole("dialog", { name: "添加到看板" })).not.toBeNull();
-  expect(pinDlg.getByRole("alert").textContent).toContain("分组超过同图上限");
+  expect(pinDlg.getByText(/数据无法用当前图表展示/)).toBeTruthy();
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(pinDlg.getByRole("radio", { name: "表格" }));
   });
@@ -1136,7 +1101,7 @@ test("S5 · 真实服务端序列化错误（VALIDATION_ERROR + node_id: present
   await press("存为视图");
   const dlg3 = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dlg3.getByRole("radio", { name: "固定不变" }));
+    harness.rtl.fireEvent.click(dlg3.getByRole("radio", { name: "保存当前结果（固定不变）" }));
   });
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dlg3.getByRole("button", { name: "存为视图" }));
@@ -1144,7 +1109,7 @@ test("S5 · 真实服务端序列化错误（VALIDATION_ERROR + node_id: present
   expect(concurrentCalls).toBe(1);
   // 在途切回「随数据更新」，提交按钮仍保持禁用且不会发起第二次提交
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dlg3.getByRole("radio", { name: "随数据更新" }));
+    harness.rtl.fireEvent.click(dlg3.getByRole("radio", { name: "持续跟踪（随数据更新）" }));
   });
   const submitBtn = dlg3.getByRole("button", { name: /^存为视图/, busy: true });
   expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
@@ -1347,7 +1312,7 @@ test("终局收敛 · 弹窗冲突归属 strategyKey：改名称不抹除已选�
   });
   // 在途切到固定不变（定格快照）
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(saveDlg2.getByRole("radio", { name: "固定不变" }));
+    harness.rtl.fireEvent.click(saveDlg2.getByRole("radio", { name: "保存当前结果（固定不变）" }));
   });
   // 旧动态请求迟到失败
   await harness.rtl.act(async () => {
@@ -1419,7 +1384,7 @@ test("终局收敛 · 弹窗冲突归属 strategyKey：改名称不抹除已选�
     harness.rtl.fireEvent.click(pinDlg2.getByRole("button", { name: "添加" }));
   });
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(pinDlg2.getByRole("radio", { name: "固定不变" }));
+    harness.rtl.fireEvent.click(pinDlg2.getByRole("radio", { name: "保存当前结果（固定不变）" }));
   });
   await harness.rtl.act(async () => {
     rejectLivePin?.(realPresentationWireError("旧动态看板冲突"));
@@ -1600,10 +1565,7 @@ test("StrictMode 下提取带必填实参的局部指标，定义失败可重试
       limit: 5,
     },
   ]);
-  await press("后退");
-  expect(address).toEqual({ run: "run_local" });
-  await press("前进");
-  expect(address).toEqual({ run: "run_saved_personal" });
+
   expect(harness.called("runQueryFn")).toHaveLength(1);
 
   // 跳转到具名个人指标后，管理员立即看到「发布为官方指标」且不再显示「存为个人指标」

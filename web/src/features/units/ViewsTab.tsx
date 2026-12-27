@@ -37,7 +37,9 @@ export function ViewsTab({
 }): ReactElement {
   const views = useQuery(officialViewsQueryOptions);
   const copilot = useAgentCopilot();
-  const [page, setPage] = useState<AssetPage>();
+  const [picked, setPage] = useState<AssetPage>();
+  const linked = frame.linked && views.data?.find((item) => item.id === frame.linked?.id);
+  const page = picked ?? (linked && { kind: "view" as const, id: linked.id, title: linked.title });
   const domain = useDomainFilter(views.data);
   const rows = filterOfficialViews(domain.within(views.data ?? []), frame.keyword);
 
@@ -102,7 +104,15 @@ export function ViewsTab({
         </ListTable>
       </ListTab>
       {page ? (
-        <AssetSheet close={() => setPage(undefined)} navigation={navigation} root={page} />
+        <AssetSheet
+          key={page.id}
+          close={() => {
+            setPage(undefined);
+            frame.linked?.close();
+          }}
+          navigation={navigation}
+          root={page}
+        />
       ) : null}
     </>
   );

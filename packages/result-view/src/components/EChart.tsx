@@ -21,12 +21,7 @@ import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { ChartLegend, type MeasureEntryRender } from "./ChartLegend.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
-import {
-  type ChartCategory,
-  type ChartModel,
-  type ChartRecordPoint,
-  highlightedCategoryIndex,
-} from "./ViewModels.ts";
+import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
 echarts.use([
   BarChart,
@@ -270,7 +265,6 @@ function ReadoutLayer({
   onClose,
   onFocus,
   onOpenPoint,
-  onLocatePoint,
 }: {
   chart: ChartModel;
   dark: boolean;
@@ -282,7 +276,6 @@ function ReadoutLayer({
   onClose: () => void;
   onFocus: (series: number | null) => void;
   onOpenPoint?: (point: ChartRecordPoint) => void;
-  onLocatePoint?: (point: ChartRecordPoint) => void;
 }) {
   const model: ReadoutModel | null = readout ? readoutModel(chart, readout.index) : null;
   const { held, open } = useFloatingPresence(
@@ -310,7 +303,6 @@ function ReadoutLayer({
         onClose={onClose}
         onRowHover={onFocus}
         onRowClick={onOpenPoint}
-        onLocatePoint={onLocatePoint}
       />
     </div>
   );
@@ -321,8 +313,6 @@ type ViewChartCanvasProps = {
   /** The chart takes the height its container sets, or its own in one that only sets a limit. */
   fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
-  /** Locates the source row/cell in the table view without replacing real-name drilldown. */
-  onLocatePoint?: (point: ChartRecordPoint) => void;
   /** Answers a category label that names a drillable hierarchy unit (or null on an optional tier). */
   onLabelClick?: (value: DrillValue | null) => void;
   canClickNullLabel?: boolean;
@@ -330,8 +320,6 @@ type ViewChartCanvasProps = {
   /** Chooses which series are drawn above the chart. */
   seriesPicker?: ReactNode;
   measureEntry?: MeasureEntryRender;
-  /** Optional source row/cell to softly highlight on the chart (reserved for bidirectional tracing). */
-  highlighted?: ChartRecordPoint | null;
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
@@ -411,14 +399,12 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
 function EChartSurface({
   chart,
   onPointClick,
-  onLocatePoint,
   onLabelClick,
   canClickNullLabel = false,
   labelClickTitle,
   dark,
   fill = false,
   measureEntry,
-  highlighted = null,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -508,17 +494,13 @@ function EChartSurface({
   }, []);
 
   const pinnedIndex = pinned?.index ?? null;
-  const sourceIndex = useMemo(
-    () => highlightedCategoryIndex(chart, highlighted),
-    [chart, highlighted],
-  );
-  const highlightedIndex = chart.temporal ? (index ?? sourceIndex) : sourceIndex;
-  // 整图重建只跟随图形、主题与尺寸；焦点、固定读数与溯源高亮各自以补丁/动作叠加，重建后按当前值补上。
-  const overlay = useRef({ focused, pinnedIndex, highlightedIndex });
-  overlay.current = { focused, pinnedIndex, highlightedIndex };
+  const periodIndex = chart.temporal ? index : null;
+  // ECharts 重建后需要恢复系列焦点、固定读数与时间图当前时点。
+  const overlay = useRef({ focused, pinnedIndex, periodIndex });
+  overlay.current = { focused, pinnedIndex, periodIndex };
   const appliedFocus = useRef<number | null>(null);
   const appliedPin = useRef<number | null>(null);
-  const appliedHighlight = useRef<number | null>(null);
+  const appliedPeriod = useRef<number | null>(null);
   const labelAction = onLabelClick !== undefined;
   type EChartOption = Parameters<echarts.ECharts["setOption"]>[0];
   useEffect(() => {
@@ -543,17 +525,17 @@ function EChartSurface({
       current.setOption(pinPatch(true) as EChartOption);
       applyPin(current, active.pinnedIndex);
     }
-    if (active.highlightedIndex !== null) {
-      current.dispatchAction({ type: "highlight", dataIndex: active.highlightedIndex });
+    if (active.periodIndex !== null) {
+      current.dispatchAction({ type: "highlight", dataIndex: active.periodIndex });
     }
-    appliedHighlight.current = active.highlightedIndex;
+    appliedPeriod.current = active.periodIndex;
   }, [chart, dark, viewport, labelAction]);
   useEffect(() => {
     if (!viewport || appliedFocus.current === focused) return;
     instance.current?.setOption(focusPatch(chart, focused, { dark, viewport }) as EChartOption);
     // ECharts 更新系列时会回收临时高亮点，重新点亮同一期。
-    if (chart.temporal && appliedHighlight.current !== null)
-      instance.current?.dispatchAction({ type: "highlight", dataIndex: appliedHighlight.current });
+    if (chart.temporal && appliedPeriod.current !== null)
+      instance.current?.dispatchAction({ type: "highlight", dataIndex: appliedPeriod.current });
     appliedFocus.current = focused;
   }, [chart, dark, viewport, focused]);
   useEffect(() => {
@@ -571,15 +553,15 @@ function EChartSurface({
 
   useEffect(() => {
     const current = instance.current;
-    if (!current || !viewport || appliedHighlight.current === highlightedIndex) return;
-    if (appliedHighlight.current !== null) {
-      current.dispatchAction({ type: "downplay", dataIndex: appliedHighlight.current });
+    if (!current || !viewport || appliedPeriod.current === periodIndex) return;
+    if (appliedPeriod.current !== null) {
+      current.dispatchAction({ type: "downplay", dataIndex: appliedPeriod.current });
     }
-    if (highlightedIndex !== null) {
-      current.dispatchAction({ type: "highlight", dataIndex: highlightedIndex });
+    if (periodIndex !== null) {
+      current.dispatchAction({ type: "highlight", dataIndex: periodIndex });
     }
-    appliedHighlight.current = highlightedIndex;
-  }, [viewport, highlightedIndex]);
+    appliedPeriod.current = periodIndex;
+  }, [viewport, periodIndex]);
 
   useEffect(() => {
     const el = container.current;
@@ -627,7 +609,7 @@ function EChartSurface({
       split: tracks !== undefined,
     };
   }, [chart, viewport]);
-  const selected = highlightedIndex ?? chart.latest?.index ?? chart.categories.length - 1;
+  const selected = periodIndex ?? chart.latest?.index ?? chart.categories.length - 1;
   const selectAt = (event: { clientX: number; currentTarget: HTMLDivElement }) => {
     if (!timeline?.step) return;
     const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
@@ -647,7 +629,7 @@ function EChartSurface({
       measureEntry={measureEntry}
       reading={
         chart.temporal && selected >= 0
-          ? { index: selected, select: setIndex, open: onPointClick, locate: onLocatePoint }
+          ? { index: selected, select: setIndex, open: onPointClick }
           : undefined
       }
     />
@@ -661,7 +643,6 @@ function EChartSurface({
       <div
         data-slot="chart-canvas"
         data-tracks={timeline?.split ? 2 : 1}
-        data-highlighted-index={highlightedIndex ?? undefined}
         className={fill ? "relative min-h-28 w-full flex-1" : "relative w-full"}
         style={
           fill
@@ -672,7 +653,7 @@ function EChartSurface({
         {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和固定读数是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
         <div
-          className={`absolute inset-0 ${chart.temporal ? "touch-pan-y cursor-crosshair" : onPointClick || onLocatePoint ? "cursor-pointer" : ""}`}
+          className={`absolute inset-0 ${chart.temporal ? "touch-pan-y cursor-crosshair" : onPointClick ? "cursor-pointer" : ""}`}
           onPointerDown={chart.temporal ? selectAt : undefined}
           onPointerMove={chart.temporal ? selectAt : undefined}
           onClick={chart.temporal ? selectAt : () => setPinned(pinned ? null : hover)}
@@ -711,14 +692,6 @@ function EChartSurface({
           onClose={() => setPinned(null)}
           onFocus={setCardFocus}
           onOpenPoint={onPointClick}
-          onLocatePoint={
-            onLocatePoint
-              ? (point) => {
-                  setPinned(null);
-                  onLocatePoint(point);
-                }
-              : undefined
-          }
         />
       )}
     </div>

@@ -12,6 +12,7 @@ import {
   measureAxisCompatible,
   normalizePresentation,
   openingView,
+  orderedMeasureCandidates,
   type OutputColumn,
   own,
   type PlotLayer,
@@ -168,12 +169,34 @@ export interface DeltaToggle {
   label: string;
 }
 
+export type MeasureControl =
+  | { kind: "none" }
+  | { kind: "label"; column: OutputColumn }
+  | {
+      kind: "chart_measure";
+      selection: "single";
+      options: readonly OutputColumn[];
+      column: OutputColumn;
+    }
+  | {
+      kind: "chart_measure";
+      selection: "editor";
+      options: readonly OutputColumn[];
+      column?: OutputColumn;
+      activePlot: ResolvedPlot;
+      rememberedSelection: readonly PlotLayer[] | null;
+      together: boolean;
+      canEditMarks: boolean;
+    }
+  | { kind: "create_plot"; options: readonly OutputColumn[]; selection: "single" | "multiple" };
+
 export interface StagePresentation {
   modes: PresentationMode[];
   mode: PresentationMode;
   shown: "empty" | "kpi" | "chart" | "matrix" | "table";
   stageKind: ResultStageKind;
   capabilities: PresentationCapabilities;
+  measureControl: MeasureControl;
   activePlot?: ResolvedPlot;
   activeForm?: ChartForm;
   previewPlot?: ResolvedPlot;
@@ -182,13 +205,6 @@ export interface StagePresentation {
   compiled: CompiledCrystalChart | null;
   matrix: CompiledCrystalMatrix | null;
   focus?: string;
-  retainedPlot?: PlotSpec;
-  /** Remembered multi-layer selection while temporarily viewing single-focus `rank` or `matrix`. */
-  rememberedLayers: readonly PlotLayer[] | null;
-  /** Whether every numeric measure in this result can be drawn together in one series chart. */
-  canDrawAllMeasures: boolean;
-  /** Whether per-layer bar/line mark editing is allowed on the current drawn series chart. */
-  canEditMarks: boolean;
   /** Present when the current comparison chart can enter or exit delta view. */
   deltaToggle?: DeltaToggle;
   /** True when the current delta ranking came from the >12-category automatic recommendation. */
@@ -204,6 +220,7 @@ export interface ActionPlan {
   allowed: boolean;
   session: ReadingSession;
   reason?: string;
+  notice?: string;
 }
 
 type StageContext = PresentationContext<CrystalBoxPayload, QueryComparisonDelta>;
@@ -1768,10 +1785,20 @@ function planActionWithCtx(
         chart: { kind: "selection", basket },
         viewport: session.viewport,
       };
-      if (!interpret(ctx, candidate).chartActive) {
-        return deny("所选列在当前数据下无法成图");
+      const preview = interpret(ctx, candidate);
+      if (preview.shown === "chart" || preview.shown === "matrix") return accept(candidate);
+      const projection = preview.chart?.kind === "valid" && preview.chart.projection;
+      if (projection && projection.kind === "categorical" && projection.hiddenReadings) {
+        const expanded = {
+          ...candidate,
+          viewport: { ...candidate.viewport, showAllCategories: true },
+        };
+        const full = interpret(ctx, expanded);
+        if (full.shown === "chart" || full.shown === "matrix")
+          return { ...accept(expanded), notice: `将展开全部 ${projection.totalCategories} 项绘制` };
+        return deny(full.notice ?? "展开全部后仍无法成图");
       }
-      return accept(candidate);
+      return deny(preview.notice ?? "所选列在当前数据下无法成图");
     }
   }
 }
@@ -1873,7 +1900,7 @@ function planPlotOnTarget(
 
   const titleOf = (key: string) => own(targetProfile.colByKey, key)?.title ?? key;
   const options: SaveOption[] = [];
-  let reason = "当前图表形态在目标视图结构下不适用，请选择保存后的展示方式。";
+  let reason = "保存后的数据无法用当前图表展示，请选择保存后的展示方式。";
 
   if (
     plot.kind === "series" &&
@@ -1881,7 +1908,7 @@ function planPlotOnTarget(
     targetProfile.isMultiClock &&
     targetProfile.dimensions.length === 1
   ) {
-    reason = "目标时间范围为多时点分组趋势，一次仅支持展示 1 项指标。";
+    reason = "按组查看多个时期的趋势时，一次只能展示一项指标。";
     const orderedLayers = focus
       ? [
           ...plot.layers.filter((l) => l.measure === focus),
@@ -1903,7 +1930,7 @@ function planPlotOnTarget(
     }
     options.push({ ...tableOption, description: "以完整数据表保存全部指标" });
   } else if (targetProfile.isMultiClock) {
-    reason = "目标时间范围为多时点，原单时点图型不适用。";
+    reason = "保存后会显示多个时期，当前图表只能显示一个时期。";
     const m = plot.kind === "series" ? plot.layers[0]?.measure : plot.measure;
     if (m) {
       const explicitMark =
@@ -1915,19 +1942,19 @@ function planPlotOnTarget(
         options.push({
           id: "trend_series",
           label: formLabel,
-          description: `目标时间范围为多时点，按${formLabel}展示`,
+          description: `用${formLabel}展示`,
           presentation: normalizePresentation({ default_view: "chart", plot: trendPlot })!,
         });
       }
     }
     options.push(tableOption);
   } else if (!targetProfile.isMultiClock && targetProfile.dimensions.length === 0) {
-    reason = "目标时间范围为单时点且无分组维度，无法绘制趋势图。";
+    reason = "保存后只显示一期汇总数据，无法绘制趋势图。";
     if (targetProfile.canKpi) {
       options.push({
         id: "kpi",
         label: "指标卡",
-        description: "按单时点指标卡展示",
+        description: "用指标卡显示本期数值",
         presentation: { default_view: "kpi" },
       });
     }
@@ -1966,7 +1993,7 @@ export function planSavePresentation(
   const autoOption: SaveOption = {
     id: "auto",
     label: "自动适配",
-    description: "清除原图表设置，由目标结果自动决定展示方式",
+    description: "系统会根据数据选择合适的展示方式。",
     presentation: { default_view: "auto" },
   };
 
@@ -1988,7 +2015,7 @@ export function planSavePresentation(
         reason:
           request.reason === "focus_lost"
             ? "原图表聚焦的指标已不存在，请选择保存后的展示方式。"
-            : "原图表形态与当前结果结构不兼容，请选择保存后的展示方式。",
+            : "当前数据无法用原图表展示，请选择保存后的展示方式。",
         options: [autoOption, tableOption],
       };
 
@@ -2011,7 +2038,7 @@ export function planSavePresentation(
         options.push({
           id: "rank_current",
           label: "当前值排行",
-          description: "按当前侧数值排行展示",
+          description: "按当前值排名",
           presentation: { default_view: "chart", plot: rankPlot },
         });
       }
@@ -2027,9 +2054,7 @@ export function planSavePresentation(
           options.push({
             id: "underlying_series",
             label,
-            description: clockShifted
-              ? `在目标时间范围下按${label}展示（当前侧数据）`
-              : `保留原${label}（当前侧数据）`,
+            description: clockShifted ? `用${label}展示所选时期的数值` : `用原${label}展示当前值`,
             presentation: { default_view: "chart", plot: seriesPlot },
           });
         }
@@ -2037,7 +2062,7 @@ export function planSavePresentation(
       options.push(tableOption);
       return {
         kind: "choose",
-        reason: "目标视图不支持当前差值排行，请选择展示方式。",
+        reason: "保存后无法按差值排名，请选择其他展示方式。",
         options: options as [SaveOption, ...SaveOption[]],
       };
     }
@@ -2065,7 +2090,7 @@ export function planSavePresentation(
       }
       return {
         kind: "choose",
-        reason: "当前图表设置无法在目标视图中直接重放，请选择保存后的展示方式。",
+        reason: "保存后无法沿用当前图表，请选择保存后的展示方式。",
         options: [autoOption, tableOption],
       };
     }
@@ -2097,7 +2122,16 @@ export function resolveStagePresentation(
   const { profile: p, capabilities } = ctx;
   const decision = interpret(ctx, session);
   const { focusLost, chartUnavailable, notice } = decision;
-  const onlyReference = p.rowCount === 0 && !!payload.comparison?.reference_only?.length;
+  const comparison = payload.comparison;
+  const onlyReference =
+    !p.hasReadableFigure &&
+    !!comparison?.measure_pairs.length &&
+    !comparison.structurally_incompatible &&
+    !!(
+      comparison.reference_only?.length ||
+      comparison.reference_rows?.length ||
+      comparison.deltas.length
+    );
   const mode = onlyReference ? "table" : decision.mode;
   const shown = onlyReference ? "table" : decision.shown;
 
@@ -2108,10 +2142,7 @@ export function resolveStagePresentation(
       ? decision.chart.projection
       : undefined;
 
-  const entered =
-    decision.mode === "chart" && decision.chartActive && !focusLost
-      ? { plan: { allowed: true, session }, decision }
-      : planEnterChart(ctx, session, decision);
+  const entered = planEnterChart(ctx, session, decision);
   const previewPlot =
     activePlot ??
     (entered?.decision.chartActive && entered.decision.chart?.kind === "valid"
@@ -2181,42 +2212,43 @@ export function resolveStagePresentation(
     }
   }
 
-  // Retained plot derived strictly from the single interpreter (never diverges from preview/active).
-  let retainedPlot: PlotSpec | undefined;
-  let retainedResolved: ResolvedPlot | undefined;
-  if (!focusLost) {
-    if (
-      decision.chart?.kind === "valid" &&
-      decision.origin !== "auto" &&
-      (decision.chartActive || p.rowCount === 0)
+  const selectedKey = activePlot && focusOfPlot(activePlot);
+  const focus = shown === "chart" || shown === "matrix" ? selectedKey : undefined;
+  const column = selectedKey ? own(p.colByKey, selectedKey) : undefined;
+  const multiple = p.supportsSeries && !p.singleMeasureOnly;
+  let measureControl: MeasureControl = { kind: "none" };
+  if (p.hasReadableFigure && p.numericMeasures.length > 1) {
+    const options = orderedMeasureCandidates(p, payload.primary_measure);
+    if (mode === "chart" && activePlot) {
+      if (multiple) {
+        measureControl = {
+          kind: "chart_measure",
+          selection: "editor",
+          options,
+          column,
+          activePlot,
+          rememberedSelection: decision.rememberedLayers,
+          together: canDrawAllNumericMeasures(payload, p),
+          canEditMarks: shown === "chart" && activePlot.kind === "series",
+        };
+      } else if (column) {
+        measureControl = { kind: "chart_measure", selection: "single", options, column };
+      }
+    } else if (
+      mode === "table" &&
+      shown === "table" &&
+      capabilities.kinds.length &&
+      p.rowCount >= 2
     ) {
-      retainedPlot = decision.chart.spec;
-      retainedResolved = decision.chart.plot;
-    } else if (session.phase === "override" && session.mode !== "chart") {
-      const memEval = evaluateChartMemory(ctx, session.chart, session.viewport);
-      if (
-        memEval.origin !== "auto" &&
-        memEval.evaluation.kind === "valid" &&
-        (isChartUsable(p, memEval.evaluation, memEval.hasExplicitPlot) || p.rowCount === 0)
-      ) {
-        retainedPlot = memEval.evaluation.spec;
-        retainedResolved = memEval.evaluation.plot;
-      }
-    } else if (session.phase === "follow" && payload.view_spec.presentation?.plot) {
-      const baseEval = evaluateChartMemory(ctx, { kind: "baseline" }, session.viewport);
-      if (baseEval.evaluation.kind === "valid") {
-        retainedPlot = baseEval.evaluation.spec;
-        retainedResolved = baseEval.evaluation.plot;
-      }
+      measureControl = {
+        kind: "create_plot",
+        options,
+        selection: multiple ? "multiple" : "single",
+      };
     }
+  } else if (mode === "chart" && column) {
+    measureControl = { kind: "label", column };
   }
-
-  const fp = activePlot ?? retainedResolved;
-  const focus = fp ? focusOfPlot(fp) : undefined;
-  const canDrawAllMeasures = canDrawAllNumericMeasures(payload, p);
-  const canEditMarks = Boolean(
-    p.hasReadableFigure && mode === "chart" && shown === "chart" && activePlot?.kind === "series",
-  );
 
   return {
     modes,
@@ -2224,6 +2256,7 @@ export function resolveStagePresentation(
     shown,
     stageKind: p.stageKind,
     capabilities,
+    measureControl,
     ...(activePlot && { activePlot }),
     ...(activeForm && { activeForm }),
     ...(previewPlot && { previewPlot }),
@@ -2232,10 +2265,6 @@ export function resolveStagePresentation(
     compiled,
     matrix,
     ...(focus && { focus }),
-    ...(retainedPlot && { retainedPlot }),
-    rememberedLayers: decision.rememberedLayers,
-    canDrawAllMeasures,
-    canEditMarks,
     ...(decision.deltaToggle && { deltaToggle: decision.deltaToggle }),
     autoDelta: decision.autoDelta,
     focusLost,

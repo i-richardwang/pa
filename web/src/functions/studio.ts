@@ -1,7 +1,6 @@
 import {
   type AttributionPayload,
   type BaselineComparison,
-  type CanonicalHybridUnit,
   type CardPayload,
   type CrystalBoxPayload,
   type CsvExportResult,
@@ -34,7 +33,6 @@ import {
   cardDimensionValuesInput,
   defineInput,
   explainInput,
-  metricRecipeInput,
   inspectRecordsInput,
   KernelError,
   rerunCardInput,
@@ -207,13 +205,6 @@ export const rerunCardFn = createServerFn({ method: "POST" })
       settled(await runtime.kernel.queries.rerunCard(principal, data, undefined, envelope)).payload,
     );
   });
-export const metricRecipeFn = createServerFn({ method: "POST" })
-  .validator(validate(metricRecipeInput))
-  .handler(async ({ data }): Promise<Wire<CanonicalHybridUnit>> => {
-    const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.queries.metricRecipe(principal, data, envelope));
-  });
-
 export const compareBaselineFn = createServerFn({ method: "POST" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<BaselineComparison>> => {

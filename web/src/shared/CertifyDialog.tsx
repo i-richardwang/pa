@@ -3,7 +3,6 @@ import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kern
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { SparklesIcon } from "lucide-react";
 import {
   type FormEvent,
   type ReactElement,
@@ -66,7 +65,6 @@ type CertifyProps = {
   personal: { id: string; version: string; title?: string };
   /** The card it is published from, which only offers its groups for a check to be about. */
   card?: CrystalBoxPayload;
-  onAskAiAssist?: () => void;
 };
 
 /**
@@ -76,7 +74,6 @@ type CertifyProps = {
 export function CertifyDialog({
   open,
   onOpenChange,
-  onAskAiAssist,
   personal,
   card,
 }: CertifyProps & {
@@ -97,14 +94,6 @@ export function CertifyDialog({
           <CertifyBody
             card={card}
             key={`${personal.id}@${personal.version}`}
-            onAskAiAssist={
-              onAskAiAssist
-                ? () => {
-                    onOpenChange(false);
-                    onAskAiAssist();
-                  }
-                : undefined
-            }
             onDone={() => onOpenChange(false)}
             personal={personal}
           />
@@ -140,7 +129,6 @@ function CertifyForm({
   metric: { metric, reading, recipe, derived_from, diff: parentDiff, dimensions, fixed_dimensions },
   card,
   onDone,
-  onAskAiAssist,
 }: CertifyProps & { metric: MetricInspection; onDone: () => void }): ReactElement {
   const fieldId = useId();
   const publish = useCertifyMetricMutation();
@@ -323,22 +311,7 @@ function CertifyForm({
             需要新增参数时，请先在探索中修订指标。
           </Hint>
         </SheetSection>
-        <SheetSection
-          action={
-            onAskAiAssist ? (
-              <Button
-                className="-my-1 -mr-3 md:-mr-2.5"
-                onClick={onAskAiAssist}
-                size="xs"
-                type="button"
-                variant="tertiary"
-              >
-                <SparklesIcon aria-hidden="true" />让 AI 起草
-              </Button>
-            ) : null
-          }
-          title="发布设置"
-        >
+        <SheetSection title="发布设置">
           <div className="grid gap-3 sm:grid-cols-3">
             <Field className="sm:col-span-2">
               <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>

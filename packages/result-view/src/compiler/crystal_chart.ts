@@ -56,22 +56,12 @@ export interface CompiledCrystalChart {
    * table stands in meanwhile.
    */
   undrawable?: "no_readings" | "one_clock";
-  /** The measures one of which can be drawn alone; empty when there is nothing to choose between. */
-  measureOptions: OutputColumn[];
-  /** The one measure drawn; unset while several are drawn together. */
-  activeMeasureKey?: string;
-  /** The measures drawn. */
-  drawn: string[];
   /** Differences are ranked by size because the view sets no order of its own. */
   rankedByDelta?: boolean;
   /** Total category count when categorical chart exceeds the default top window. */
   totalCategories?: number;
   /** Number of categories currently plotted. */
   shownCategories?: number;
-  /** All available trend series names when multi-clock groups exceed the default cap. */
-  allSeriesNames?: string[];
-  /** Currently plotted trend series names. */
-  selectedSeriesNames?: string[];
   /** Structured trend series options keyed by group identity to avoid colliding duplicate labels. */
   allSeriesOptions?: { key: string; label: string }[];
   /** Currently plotted structured group keys. */
@@ -81,7 +71,6 @@ export interface CompiledCrystalChart {
 export interface CompiledCrystalMatrix {
   rowDim: OutputColumn;
   colDim: OutputColumn;
-  measureOptions: OutputColumn[];
   activeMeasure: OutputColumn;
   columns: ChartCategory[];
   rows: {
@@ -243,9 +232,10 @@ function plotChart(
       ...(cells.some((c) => c?.suppressed) && { suppressed: cells.map((c) => !!c?.suppressed) }),
       ...(compared && { deltas }),
     });
+    const drillable = columnDrilldown(payload, draft.column.key);
     points.push(
       values.map((value, j) =>
-        value === null ? null : { row: draft.rows[j]!, column: draft.column.key },
+        !drillable || value === null ? null : { row: draft.rows[j]!, column: draft.column.key },
       ),
     );
     if (compared && names) {
@@ -291,13 +281,7 @@ function plotChart(
       latest: { index: latestIndex, label: categories[latestIndex]!.label },
     }),
     records: {
-      locate: [...points, ...references.map(() => categories.map(() => null))],
-      points: [
-        ...points.map((track, i) =>
-          columnDrilldown(payload, drafts[i]!.column.key) ? track : track.map(() => null),
-        ),
-        ...references.map(() => categories.map(() => null)),
-      ],
+      points: [...points, ...references.map(() => categories.map(() => null))],
     },
     ...(censored.length > 0 && { censored }),
   };
@@ -338,9 +322,7 @@ export function compileResolvedChart(
 ): CompiledCrystalChart | null {
   const profile = providedProfile ?? analyzeResult(payload);
   const deltaIndex = providedDeltaIndex ?? createDeltaIndex<QueryComparisonDelta>(payload);
-  const measures = orderedMeasureCandidates(profile, payload.primary_measure);
-  if (measures.length === 0) return null;
-  const colByKey = new Map(measures.map((m) => [m.key, m]));
+  const colByKey = new Map(profile.numericMeasures.map((m) => [m.key, m]));
   const undrawable = projectionUndrawable(projection.undrawable);
 
   if (projection.kind === "trend") {
@@ -365,9 +347,6 @@ export function compileResolvedChart(
         true,
         deltaIndex,
       ),
-      measureOptions: measures.length > 1 ? measures : [],
-      ...(picked.length === 1 && { activeMeasureKey: picked[0]!.column!.key }),
-      drawn: picked.map(({ column }) => column!.key),
     };
   }
 
@@ -398,12 +377,7 @@ export function compileResolvedChart(
         ),
         ...(!dim.ordered_values?.length && { ranked: true }),
       },
-      measureOptions: measures.length > 1 ? measures : [],
-      activeMeasureKey: active.key,
-      drawn: [active.key],
       ...(projection.crowded && {
-        allSeriesNames: projection.allSeriesOptions.map((o) => o.label),
-        selectedSeriesNames: projection.groups.map((g) => g.label),
         allSeriesOptions: projection.allSeriesOptions,
         selectedSeriesKeys: projection.selectedSeriesKeys,
       }),
@@ -424,7 +398,6 @@ export function compileResolvedChart(
   if (plot.kind === "series") {
     const picked = plot.layers.map((layer) => ({ layer, column: colByKey.get(layer.measure) }));
     if (picked.length === 0 || picked.some((p) => !p.column)) return null;
-    const single = picked.length === 1 ? picked[0]!.column! : undefined;
 
     return {
       plot,
@@ -443,9 +416,6 @@ export function compileResolvedChart(
       ),
       categoryColumn,
       ...(undrawable && { undrawable }),
-      measureOptions: measures.length > 1 ? measures : [],
-      ...(single && { activeMeasureKey: single.key }),
-      drawn: picked.map(({ column }) => column!.key),
       ...windowMeta,
     };
   }
@@ -495,22 +465,10 @@ export function compileResolvedChart(
       ...(overall && { total: overall }),
       records: {
         points: [isDelta ? categories.map(() => null) : base.records!.points[0]!],
-        ...(!isDelta
-          ? { locate: [base.records!.locate![0]!] }
-          : {
-              locate: [
-                visible.map((r, idx) =>
-                  lead.deltas?.[idx]?.diff == null ? null : { row: r, column: active.key },
-                ),
-              ],
-            }),
       },
     },
     categoryColumn,
     ...(undrawable && { undrawable }),
-    measureOptions: measures.length > 1 ? measures : [],
-    activeMeasureKey: active.key,
-    drawn: [active.key],
     ...(projection.rankedByDelta && { rankedByDelta: true }),
     ...windowMeta,
   };
@@ -526,8 +484,7 @@ export function compileResolvedMatrix(
   providedProfile?: ResultProfile,
 ): CompiledCrystalMatrix | null {
   const profile = providedProfile ?? analyzeResult(payload);
-  const measures = orderedMeasureCandidates(profile, payload.primary_measure);
-  const activeMeasure = measures.find((m) => m.key === plot.measure);
+  const activeMeasure = profile.numericMeasures.find((m) => m.key === plot.measure);
   if (!activeMeasure) return null;
 
   const { rowDim, colDim } = projection;
@@ -567,7 +524,6 @@ export function compileResolvedMatrix(
   return {
     rowDim,
     colDim,
-    measureOptions: measures.length > 1 ? measures : [],
     activeMeasure,
     columns,
     rows: rows.map((category) => ({

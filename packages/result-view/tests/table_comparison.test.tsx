@@ -3,6 +3,8 @@ import { cleanup, render } from "./_dom.ts";
 import type { QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
 import {
   asChart,
+  popup,
+  button,
   asTable,
   base,
   choose,
@@ -13,6 +15,7 @@ import {
   headcountPair,
   ratePair,
 } from "./_card.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 
 afterEach(cleanup);
@@ -137,9 +140,7 @@ test("表格按显示尺度对齐小数，复制按同一尺度带表头，明�
   const change = table.querySelector("[data-change]");
   expect(change?.textContent).toBe("+8.3%");
   expect(change?.className).toContain("text-chart-positive");
-  enter(labelled(container, "筛选表内数据"), "+8.3%");
-  expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
-  enter(labelled(container, "筛选表内数据"), "");
+  expect(container.querySelector('[aria-label="筛选表内数据"]')).toBeNull();
   await choose(container, "复制表格");
   expect(written).toEqual([
     "组织\t藏书量（2026年10月）（万册）\t藏书量（2026年11月）（万册）\t藏书量 差值（万册）\t藏书量 变化率\nOrg A\t3\t3.25\t+0.25\t+8.3%\nOrg B\t—\t3\t未对比\t—",
@@ -324,6 +325,14 @@ test("同名对照列的参数在图例和指标卡各显示一次", () => {
 test("对照列和差值列可排序，搜索后只复制匹配行及完整表头", async () => {
   const payload = asTable({
     ...pointCard,
+    rows: [
+      ...pointCard.rows,
+      ...Array.from({ length: 14 }, (_, i) => ({
+        org_name: { value: `组${i}` },
+        headcount: { value: i },
+        leave_rate: { value: null },
+      })),
+    ],
     comparison: { ...comparison, overall_delta: undefined },
   });
   const copied: string[] = [];
@@ -331,12 +340,12 @@ test("对照列和差值列可排序，搜索后只复制匹配行及完整表�
     <CrystalBoxCard payload={payload} host={{ copyText: async (text) => copied.push(text) > 0 }} />,
   );
   const table = container.querySelector('[data-stage="table"] table')!;
-  const delta = labelled(table, "按「在职人数 差值」排序");
+  const delta = labelled(table, "按「在职人数 差值」排序当前结果");
   await click(delta);
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org A");
   await click(delta);
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org B");
-  await click(labelled(table, "按「在职人数 2026年10月」排序"));
+  await click(labelled(table, "按「在职人数 2026年10月」排序当前结果"));
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org A");
   enter(labelled(container, "筛选表内数据"), "+5");
   expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
@@ -346,7 +355,83 @@ test("对照列和差值列可排序，搜索后只复制匹配行及完整表�
   expect(copied[0]!.split("\n")[0]!.split("\t")).toHaveLength(8);
 });
 
-test("只有对照侧有行时仍展示分组与原值", () => {
+test("单指标对照从表格绘图时单选替换，确认后只绘制所选项", async () => {
+  const { container } = render(<CrystalBoxCard payload={asTable({ ...pointCard, comparison })} />);
+  await click(labelled(container, "选择指标绘图"));
+  const picker = popup("选择指标绘图");
+  expect(labelled(picker, "绘制指标").querySelectorAll('[role="radio"]')).toHaveLength(2);
+  await click(button(picker, "在职人数"));
+  await click(button(picker, "离职率"));
+  expect(button(picker, "在职人数").getAttribute("aria-checked")).toBe("false");
+  expect(button(picker, "离职率").getAttribute("aria-checked")).toBe("true");
+  await click(button(picker, "绘图"));
+  expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
+  expect(labelled(container, "切换指标，当前为离职率")).toBeTruthy();
+});
+
+test("对照值、差值和变化率排序只跨同源重算保留，当期排序独立于对照", async () => {
+  const card = (run_id: string, unit_id: string) => (
+    <CrystalBoxCard
+      payload={asTable({
+        ...pointCard,
+        run_id,
+        comparison: {
+          ...comparison,
+          kind: "peer",
+          slice: { metrics: [{ unit_id, as: "headcount" }] },
+        },
+      })}
+    />
+  );
+  for (const label of ["2026年10月", "差值", "变化率", "2026年11月"]) {
+    const { container, rerender, unmount } = render(card("a", "planned"));
+    await click(labelled(container, `按「在职人数 ${label}」排序当前结果`));
+    const sorted = () => container.querySelector('[data-sort="chosen"]');
+    rerender(card("b", "planned"));
+    expect(sorted()).not.toBeNull();
+    rerender(card("c", "target"));
+    expect(!!sorted()).toBe(label === "2026年11月");
+    unmount();
+  }
+});
+
+test("当期有行但全空时直接读对照分组，完整卡与瓦片复制一致且无图型入口", async () => {
+  const payload = {
+    ...pointCard,
+    view_spec: { ...pointCard.view_spec, presentation: { default_view: "kpi" as const } },
+    rows: [
+      { org_name: { value: "Org A" }, headcount: { value: null }, leave_rate: { value: null } },
+    ],
+    comparison: {
+      ...comparison,
+      comparable: false,
+      deltas: [],
+      overall_delta: undefined,
+      reference_only: [{ org_name: { value: "Org C" }, headcount: { value: 42 } }],
+    },
+  };
+  const copied: string[] = [];
+  let exported = false;
+  const host = {
+    copyText: async (text: string) => copied.push(text) > 0,
+    exportCsv: () => {
+      exported = true;
+    },
+  };
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} host={host} />);
+  expect(container.querySelector("tbody")?.textContent).toContain("Org C");
+  expect(container.querySelector('[aria-label="显示方式"]')).toBeNull();
+  await choose(container, "导出 CSV");
+  expect(exported).toBe(true);
+  await choose(container, "复制表格");
+  expect(copied[0]).toContain("42");
+  rerender(<ReadingCard payload={payload} host={host} frame="compact" />);
+  expect(container.querySelector('[aria-label="显示方式"]')).toBeNull();
+  await click(labelled(container, "复制表格"));
+  expect(copied[1]).toBe(copied[0]!);
+});
+
+test("只有对照侧有行时仍展示分组与原值并允许导出", async () => {
   const payload = asTable({
     ...pointCard,
     rows: [],
@@ -358,7 +443,19 @@ test("只有对照侧有行时仍展示分组与原值", () => {
       reference_only: [{ org_name: { value: "Org C" }, headcount: { value: 42 } }],
     },
   });
-  const { container } = render(<CrystalBoxCard payload={payload} />);
+  let exported = false;
+  const { container } = render(
+    <CrystalBoxCard
+      payload={payload}
+      host={{
+        exportCsv: () => {
+          exported = true;
+        },
+      }}
+    />,
+  );
+  await choose(container, "导出 CSV");
+  expect(exported).toBe(true);
   const row = container.querySelector('[data-stage="table"] tbody tr');
   expect(row?.textContent).toContain("Org C");
   expect(row?.textContent).toContain("42");
@@ -385,7 +482,7 @@ test("对比主表把编码放到名称后，窄瓦片省略编码", () => {
   const labels = () =>
     Array.from(container.querySelectorAll("thead tr:last-child th"), (h) => h.textContent);
   expect(labels().slice(0, 2)).toEqual(["部门", "编码"]);
-  rerender(<CrystalBoxCard payload={payload} variant="tile" />);
+  rerender(<ReadingCard payload={payload} frame="standard" />);
   expect(labels()[0]).toBe("部门");
   expect(labels()).not.toContain("编码");
 });
@@ -443,6 +540,12 @@ test("对比表只对可下钻的当前列和当前整体行开放明细下钻�
     container.querySelectorAll('[data-stage="table"] tfoot [data-drilldown-cell="true"]'),
   );
   expect(overallButtons.map((button) => button.textContent)).toEqual(["1,999"]);
+  const cell = bodyButtons[0]!.closest("td")!;
+  expect(cell.querySelectorAll("button")).toHaveLength(1);
+  expect(container.querySelector('tbody [aria-label*="定位"]')).toBeNull();
+  await click(cell);
+  expect(cell.hasAttribute("data-highlighted")).toBe(false);
+  expect(drilled).toEqual([]);
   await click(bodyButtons[0] as HTMLElement);
   await click(overallButtons[0] as HTMLElement);
   expect(drilled).toEqual([

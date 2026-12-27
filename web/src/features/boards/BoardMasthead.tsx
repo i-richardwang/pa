@@ -17,7 +17,7 @@ function boardFacts(
 ): string {
   const facts: string[] = [];
   if (board.tiles.some((tile) => tile.kind === "artifact")) {
-    if (latest) facts.push("正在预览最新数据");
+    if (latest) facts.push("正在预览最新数据，沿用原口径");
     else if (board.preset === "report") facts.push("数据已固定");
     else if (watermark) facts.push(`可见数据最晚至 ${periodText(watermark)}`);
   }

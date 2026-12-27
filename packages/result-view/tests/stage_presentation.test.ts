@@ -1,3 +1,4 @@
+import { drawn } from "./_plot.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -7,6 +8,7 @@ import {
   type PlotSpec,
   type QuantityKind,
   resolvePresentation,
+  plotSpecFromResolved,
   type ViewPresentation,
 } from "@pa/kernel/protocol";
 import {
@@ -108,8 +110,7 @@ const run = (payload: CrystalBoxPayload, ...actions: StageAction[]): ReadingSess
 
 /** What is on stage, and the one measure it is about where it is about one. */
 const staged = (payload: CrystalBoxPayload, state?: ReadingSession) => {
-  const { shown, compiled, matrix } = resolveStagePresentation(payload, state);
-  const subject = compiled ? compiled.activeMeasureKey : matrix?.activeMeasure.key;
+  const { shown, focus: subject } = resolveStagePresentation(payload, state);
   return shown === "chart" || shown === "matrix" ? [shown, subject] : [shown];
 };
 
@@ -164,15 +165,37 @@ test("画不出图时不提供图表，要求的图表落到表格而非指标�
   }
 });
 
+test("表格绘图只允许可成图的选区，切回表格保留图表但不提供归因焦点", () => {
+  assert.equal(
+    planAction(sparse, emptySession(), { type: "plot_columns", keys: ["days"] }).allowed,
+    false,
+  );
+  const chart = run(flows, { type: "plot_columns", keys: ["net"] });
+  assert.equal(resolveStagePresentation(flows, chart).focus, "net");
+  const table = reduceSession(chart, { type: "switch_mode", mode: "table" }, flows);
+  const stage = resolveStagePresentation(flows, table);
+  assert.equal(stage.shown, "table");
+  assert.deepEqual(stage.previewPlot, resolveStagePresentation(flows, chart).activePlot);
+  assert.equal(stage.focus, undefined);
+  assert.equal(
+    resolveStagePresentation(
+      flows,
+      reduceSession(table, { type: "switch_mode", mode: "chart" }, flows),
+    ).focus,
+    "net",
+  );
+});
+
 test("所选指标画不成趋势时仍停在图表方式：选择器在，内容由表格代替", () => {
   const plot: PlotSpec = { kind: "series", layers: [{ measure: "days" }] };
-  const state = run(sparse, { type: "plot_columns", keys: ["days"] });
+  const state = run(sparse, { type: "select_measure", key: "days" });
   const stage = resolveStagePresentation(sparse, state);
   assert.ok(stage.modes.includes("chart"));
   assert.deepEqual([stage.mode, stage.shown], ["chart", "table"]);
   assert.equal(stage.compiled?.undrawable, "one_clock");
-  assert.equal(stage.compiled?.measureOptions.length, 2);
-  assert.deepEqual(stage.retainedPlot, plot);
+  assert.equal(stage.measureControl.kind, "chart_measure");
+  assert.equal(stage.measureControl.options.length, 2);
+  assert.deepEqual(chosenOf(stage)?.plot, plot);
 });
 
 test("自动呈现不漏列：图画不全所有指标就先给表格，单指标与同量纲趋势直接画图", () => {
@@ -184,7 +207,7 @@ test("自动呈现不漏列：图画不全所有指标就先给表格，单指�
   const leavers = measure("leavers", "flow");
   const together = resolveStagePresentation(monthly([hires, leavers]));
   assert.equal(together.shown, "chart");
-  assert.deepEqual(together.compiled?.drawn, ["hires", "leavers"]);
+  assert.deepEqual(drawn(together.compiled), ["hires", "leavers"]);
   assert.deepEqual(staged(monthly([hires, measure("hc")])), ["table"]);
 
   // A measure that is no number is still one a drawing would leave out.
@@ -211,7 +234,7 @@ test("视图只说要图表时，画得全才打开图表；点名一个指标�
   ] satisfies ViewPresentation[]) {
     const stage = resolveStagePresentation(prefer(flows, presentation));
     assert.deepEqual([stage.shown, stage.focus, stage.focusLost], ["chart", "net", false]);
-    assert.deepEqual(stage.compiled?.drawn, ["net"]);
+    assert.deepEqual(drawn(stage.compiled), ["net"]);
   }
   assert.deepEqual(
     staged(prefer(flows, { default_view: "table", plot: { kind: "rank", measure: "net" } })),
@@ -372,7 +395,7 @@ test("读者的选择只跟着同一结构走：结构不变时原样保留，�
     ...base,
     ...run(
       sparse,
-      { type: "plot_columns", keys: ["days"] },
+      { type: "select_measure", key: "days" },
       { type: "set_show_all_categories", showAll: true },
       { type: "set_selected_series", selectedSeries: ["A"] },
     ),
@@ -404,7 +427,7 @@ test("读者的选择只跟着同一结构走：结构不变时原样保留，�
     resolveStagePresentation(pointInTime, scopeSession(pointInTime, picked)).focus,
     "days",
   );
-  assert.equal(resolveStagePresentation(compared, scopeSession(compared, picked)).focus, "days");
+  assert.equal(resolveStagePresentation(compared, scopeSession(compared, picked)).focus, undefined);
   const without = { ...sparse, columns: sparse.columns.filter((c) => c.key !== "days") };
   const lost = scopeSession(without, picked);
   assert.equal(selectionOf(lost), undefined);
@@ -429,7 +452,9 @@ test("空列不能作为已画全，单列与完整图的偏好在数据恢复�
 
   const oneState = run(sparseFlow, { type: "switch_mode", mode: "chart" });
   const one = resolveStagePresentation(sparseFlow, oneState);
-  assert.equal(one.canDrawAllMeasures, false);
+  assert.equal(one.measureControl.kind, "chart_measure");
+  assert.equal(one.measureControl.selection, "editor");
+  assert.equal(one.measureControl.together, false);
   assert.deepEqual(chosenOf(one), {
     default_view: "chart",
     plot: { kind: "series", layers: [{ measure: "hires" }] },
@@ -475,7 +500,7 @@ test("6 指标宽表显式选 3 列柱线双轴成功成图，切回表格保留
   assert.equal(chartStage.shown, "chart");
   assert.equal(chartStage.activeForm, "combo");
   assert.equal(chartStage.chartUnavailable, false);
-  assert.deepEqual(chartStage.compiled?.drawn, ["hires", "leavers", "hc"]);
+  assert.deepEqual(drawn(chartStage.compiled), ["hires", "leavers", "hc"]);
   assert.deepEqual(chartStage.activePlot, {
     kind: "series",
     layers: [
@@ -493,7 +518,7 @@ test("6 指标宽表显式选 3 列柱线双轴成功成图，切回表格保留
   const s2 = reduceSession(s1, { type: "switch_mode", mode: "table" }, wide6);
   const tableStage = resolveStagePresentation(wide6, s2);
   assert.equal(tableStage.shown, "table");
-  assert.deepEqual(tableStage.retainedPlot, expectedPlot);
+  assert.deepEqual(tableStage.previewPlot, chartStage.activePlot);
   assert.deepEqual(chosenOf(tableStage), { default_view: "table" });
 
   const s3 = reduceSession(s2, { type: "switch_mode", mode: "chart" }, wide6);
@@ -527,14 +552,15 @@ test("insufficient_data 保留原 plot 声明并展表，数据恢复后自动�
   assert.equal(degraded.shown, "table");
   assert.equal(degraded.focusLost, false);
   assert.equal(degraded.compiled?.undrawable, "one_clock");
-  assert.deepEqual(degraded.retainedPlot, plot);
+  assert.ok(degraded.activePlot);
+  assert.deepEqual(plotSpecFromResolved(degraded.activePlot), plot);
   assert.ok(degraded.notice);
 
   const restored = resolveStagePresentation(recovered);
   assert.equal(restored.mode, "chart");
   assert.equal(restored.shown, "chart");
   assert.equal(restored.compiled?.undrawable, undefined);
-  assert.deepEqual(restored.compiled?.drawn, ["hires", "hc"]);
+  assert.deepEqual(drawn(restored.compiled), ["hires", "hc"]);
 });
 
 test("scopeSession 多层 series 部分移除时过滤保留剩余层，全失效时重置并设 focusLost", () => {
@@ -680,7 +706,7 @@ test("矩阵 2 指标中主指标全受保护、次指标可读时，shown === t
   for (const row of suppressedMatrix.rows) {
     row.hc = { value: null, suppressed: true };
   }
-  const s1 = run(suppressedMatrix, { type: "plot_columns", keys: ["hc"] });
+  const s1 = run(suppressedMatrix, { type: "select_measure", key: "hc" });
   const stage = resolveStagePresentation(suppressedMatrix, s1);
   assert.equal(stage.mode, "chart");
   assert.equal(stage.shown, "table");
@@ -688,7 +714,7 @@ test("矩阵 2 指标中主指标全受保护、次指标可读时，shown === t
   assert.equal(stage.compiled, null);
   assert.ok(stage.notice);
   assert.deepEqual(stage.activePlot, { kind: "matrix", measure: "hc" });
-  assert.equal(stage.focus, "hc");
+  assert.equal(stage.focus, undefined);
 
   const s2 = reduceSession(s1, { type: "toggle_measure", key: "rate" }, suppressedMatrix);
   const switched = resolveStagePresentation(suppressedMatrix, s2);
@@ -911,13 +937,13 @@ test("Astra #2 · 3 指标组合图 → 排行条 → 切回柱/线/组合图，
   const pCombo = resolveStagePresentation(combo3, sCombo);
   assert.equal(pCombo.activeForm, "combo");
   assert.deepEqual(pCombo.availableForms, ["rank", "bar", "line", "combo"]);
-  assert.deepEqual(pCombo.compiled?.drawn, ["hires", "leavers", "hc"]);
+  assert.deepEqual(drawn(pCombo.compiled), ["hires", "leavers", "hc"]);
 
   // Switch to rank: shows single focus `hires`, saves ONLY rank(hires), keeps 3-layer memory!
   const sRank = reduceSession(sCombo, { type: "set_form", form: "rank" }, combo3);
   const pRank = resolveStagePresentation(combo3, sRank);
   assert.equal(pRank.activeForm, "rank");
-  assert.deepEqual(pRank.compiled?.drawn, ["hires"]);
+  assert.deepEqual(drawn(pRank.compiled), ["hires"]);
   assert.deepEqual(pRank.availableForms, ["rank", "bar", "line", "combo"]);
   assert.deepEqual(chosenOf(pRank), {
     default_view: "chart",
@@ -928,7 +954,7 @@ test("Astra #2 · 3 指标组合图 → 排行条 → 切回柱/线/组合图，
   const sBar = reduceSession(sRank, { type: "set_form", form: "bar" }, combo3);
   const pBar = resolveStagePresentation(combo3, sBar);
   assert.equal(pBar.activeForm, "bar");
-  assert.deepEqual(pBar.compiled?.drawn, ["hires", "leavers", "hc"]);
+  assert.deepEqual(drawn(pBar.compiled), ["hires", "leavers", "hc"]);
   assert.ok(
     pBar.activePlot?.kind === "series" && pBar.activePlot.layers.every((l) => l.mark === "bar"),
   );
@@ -937,7 +963,7 @@ test("Astra #2 · 3 指标组合图 → 排行条 → 切回柱/线/组合图，
   const sLine = reduceSession(sBar, { type: "set_form", form: "line" }, combo3);
   const pLine = resolveStagePresentation(combo3, sLine);
   assert.equal(pLine.activeForm, "line");
-  assert.deepEqual(pLine.compiled?.drawn, ["hires", "leavers", "hc"]);
+  assert.deepEqual(drawn(pLine.compiled), ["hires", "leavers", "hc"]);
   assert.ok(
     pLine.activePlot?.kind === "series" && pLine.activePlot.layers.every((l) => l.mark === "line"),
   );
@@ -1064,7 +1090,7 @@ test("Astra #5 · 对照折线 → 显示差值 → 分组对比，完好恢复�
   assert.equal(pRestored.deltaToggle?.active, false);
 });
 
-test("Astra #6 · 相同数据、相同选列下，表头绘图、图表入口与自动推荐产出完全一致", () => {
+test("Astra #6 · 相同数据、相同选列下，表格绘图、图表入口与自动推荐产出完全一致", () => {
   const ordered = card(
     [dimension("level", ["P5", "P6", "P7"]), measure("hc", "stock")],
     [
@@ -1161,7 +1187,7 @@ test("P1-2 · focus 永远约束在 layers 内且优先尊重 primary_measure", 
   );
   const pRankAfterRemove = resolveStagePresentation(flows, sRemovedA);
   assert.equal(pRankAfterRemove.focus, "leavers");
-  assert.deepEqual(pRankAfterRemove.compiled?.drawn, ["leavers"]);
+  assert.deepEqual(drawn(pRankAfterRemove.compiled), ["leavers"]);
 
   // 路径 2：双指标可比卡排行条从 A 换 B 再切折线图，画 B 绝不跳回 A
   const comparedTwo: CrystalBoxPayload = {
@@ -1220,7 +1246,7 @@ test("P1-2 · focus 永远约束在 layers 内且优先尊重 primary_measure", 
   const pComparedLine = resolveStagePresentation(comparedTwo, sComparedLine);
   assert.equal(pComparedLine.activeForm, "line");
   assert.equal(pComparedLine.focus, "rate");
-  assert.deepEqual(pComparedLine.compiled?.drawn, ["rate"]);
+  assert.deepEqual(drawn(pComparedLine.compiled), ["rate"]);
 
   // 路径 3：primary_measure 为第 2 列时，从完整多指标图切排行条自动聚焦 primary_measure
   const secondPrimary: CrystalBoxPayload = { ...flows, primary_measure: "leavers" };
@@ -1231,7 +1257,7 @@ test("P1-2 · focus 永远约束在 layers 内且优先尊重 primary_measure", 
   );
   const pPrimaryRank = resolveStagePresentation(secondPrimary, sPrimaryRank);
   assert.equal(pPrimaryRank.focus, "leavers");
-  assert.deepEqual(pPrimaryRank.compiled?.drawn, ["leavers"]);
+  assert.deepEqual(drawn(pPrimaryRank.compiled), ["leavers"]);
 });
 
 test("P1-3 · 初始预设 headcount(line) → 仅选 leave_rate 绘图 → 全部指标 → 仅设 leave_rate 为 bar，不复活旧折线", () => {
@@ -1310,7 +1336,7 @@ test("P1-4 · 路径 A（矩阵变嵌套切图表保 3 指标）与路径 B（�
   // 释放不兼容的 matrix 形态后，保留的 3 指标篮子（含显式 hc: line）一步恢复为完整组合图
   assert.equal(pRepaired.activeForm, "combo");
   assert.deepEqual(pRepaired.availableForms, ["rank", "bar", "line", "combo"]);
-  assert.deepEqual(pRepaired.compiled?.drawn, ["hires", "leavers", "hc"]);
+  assert.deepEqual(drawn(pRepaired.compiled), ["hires", "leavers", "hc"]);
   assert.deepEqual(pRepaired.activePlot, {
     kind: "series",
     layers: [
@@ -1363,7 +1389,7 @@ test("P1-5 · 图里调折线切表格或指标卡保存不携带后台图层，
   });
 });
 
-test("P1-6 · 日期维度 + 存量 + 对比表头选列绘图保存无固化 mark: bar", () => {
+test("P1-6 · 日期维度 + 存量 + 对比表格选列绘图保存无固化 mark: bar", () => {
   const dateCol: OutputColumn = {
     key: "hire_date",
     title: "入职日期",
@@ -1661,7 +1687,7 @@ test("性质 1 · 自动推荐无历史依赖：120 组同结构行数变化与�
   const p2 = makeComparedCategorical(2, dual, { preset: { default_view: "chart" } });
   const afterFilter = scopeSession(p2, scopeSession(p16, null));
   const afterUncheck = reduceSession(afterFilter, { type: "toggle_measure", key: "hc" }, p2);
-  assert.deepEqual(resolveStagePresentation(p2, afterUncheck).compiled?.drawn, ["rate"]);
+  assert.deepEqual(drawn(resolveStagePresentation(p2, afterUncheck).compiled), ["rate"]);
   const afterLine = reduceSession(afterFilter, { type: "set_form", form: "line" }, p2);
   assert.deepEqual(resolveStagePresentation(p2, afterLine).activePlot, {
     kind: "series",
@@ -1824,7 +1850,7 @@ test("性质 6 · 临时投影可逆与跨结构迁移（P1-3 / P1-4 / 量纲变
   const sRemovedYoy = scopeSession(dualNoCmp, { ...sAddedYoy, ...sYoyLine });
   const pRestored = resolveStagePresentation(dualNoCmp, sRemovedYoy);
   assert.equal(pRestored.activeForm, "line");
-  assert.deepEqual(pRestored.compiled?.drawn, ["hc", "age"]);
+  assert.deepEqual(drawn(pRestored.compiled), ["hc", "age"]);
 
   // P1-3 反例：同比选 B 折线 → 表格 → 切环比 → 图表仍保留 B 折线
   const dualMom = makeComparedCategorical(2, [measure("hc", "stock"), measure("age", "duration")], {
@@ -1916,8 +1942,8 @@ test("性质 6 · 临时投影可逆与跨结构迁移（P1-3 / P1-4 / 量纲变
   const sRevalidated = scopeSession(threeDiffUnits, sThree);
   const pRevalidated = resolveStagePresentation(threeDiffUnits, sRevalidated);
   assert.equal(pRevalidated.shown, "chart");
-  assert.ok(pRevalidated.compiled!.drawn.includes("b"));
-  assert.ok(pRevalidated.compiled!.drawn.length <= 2);
+  assert.ok(drawn(pRevalidated.compiled).includes("b"));
+  assert.ok(drawn(pRevalidated.compiled).length <= 2);
 });
 
 test("性质 7 & 8 · Preview === Execute（P1-6 + 嵌套矩阵）与入口等价（表态直选图型 === 先切图表再换图型）", () => {
@@ -2220,7 +2246,7 @@ test("Astra 复审 3 收口回归 · P1-1 至 P1-6 与 P2-1 至 P2-4 全部结�
     { kind: "series", layers: [{ measure: "b", mark: "bar", axis: 0 }] },
   );
 
-  // P1-5 反例 B：表头 plot_columns([a, b]) → 新增同比 → 点选 a 或 b → 取消同比恢复双指标组合图
+  // P1-5 反例 B：表格 plot_columns([a, b]) → 新增同比 → 点选 a 或 b → 取消同比恢复双指标组合图
   const sPlotAB = {
     ...scopeSession(dualNoCmp, null),
     ...run(dualNoCmp, { type: "plot_columns", keys: ["a", "b"] }),
@@ -2463,7 +2489,7 @@ test("A3 · 对照操作绑定实际作用指标：参照侧临时为空不丢�
   const pDuringEmpty = resolveStagePresentation(refEmpty, sDuringEmpty);
   assert.equal(pDuringEmpty.mode, "chart");
   assert.equal(pDuringEmpty.shown, "table");
-  assert.equal(pDuringEmpty.focus, "b");
+  assert.equal(pDuringEmpty.focus, undefined);
   assert.deepEqual(pDuringEmpty.activePlot, { kind: "rank", measure: "b", value: "delta" });
   assert.equal(pDuringEmpty.deltaToggle?.active, true);
   assert.ok(pDuringEmpty.notice);
@@ -3021,7 +3047,7 @@ test("终审收口回归 · P1-2 / P1-3 / P1-4 / P1-5 / P2-1 / P2-2 全反例闭
   const shapePlan = savePlanOf(pShapeIncompatible);
   assert.equal(shapePlan.kind, "choose");
   if (shapePlan.kind === "choose") {
-    assert.match(shapePlan.reason, /形态.*不兼容/);
+    assert.match(shapePlan.reason, /无法用原图表展示/);
   }
 
   // P2-2 · A4: 表态直选不合法图型被拒绝时，ActionPlan.session 严格等于调用方原始 session 引用
@@ -3056,7 +3082,7 @@ test("终局收敛 BFS-1 · 选列篮子代数：层序/轴绑定/原始标记/�
     { meta: { clock_points: ["2026-11"] } as CrystalBoxPayload["meta"] },
   );
 
-  // Review 7 P1-1 原始 DOM 路径：表头选 age → 全部指标 → 设 age 折线 → 排行条 → 逐项勾回 hc，与全部指标保持完全一致的层序、左右轴与标记
+  // Review 7 P1-1 原始 DOM 路径：表格选 age → 全部指标 → 设 age 折线 → 排行条 → 逐项勾回 hc，与全部指标保持完全一致的层序、左右轴与标记
   const baseDual = run(
     dualOrg,
     { type: "plot_columns", keys: ["age"] },
@@ -3328,7 +3354,7 @@ test("终局收敛 BFS-2 · 动作与重算交错迁移：零行/空对照不复
   const pServerLost = resolveStagePresentation(serverRewroteTable, sServerLost);
   assert.equal(savePlanOf(pServerLost).kind, "choose");
 
-  // 同源隐患 #6: 已保存 rank(delta) → 点「分组对比」→ 切表格，retainedPlot 与 previewPlot 均为 series(hc)，绝不复活 rank(delta)
+  // 同源隐患 #6: 已保存 rank(delta) → 点「分组对比」→ 切表格，重新进图仍为 series(hc)，绝不复活 rank(delta)
   const savedDelta = makeComparedCategorical(2, [measure("hc", "stock")], {
     kind: "yoy",
     preset: { default_view: "chart", plot: { kind: "rank", measure: "hc", value: "delta" } },
@@ -3339,10 +3365,15 @@ test("终局收敛 BFS-2 · 动作与重算交错迁移：零行/空对照不复
     { type: "switch_mode", mode: "table" },
   );
   const pDeltaTable = resolveStagePresentation(savedDelta, sDeltaToPairedTable);
-  assert.deepEqual(pDeltaTable.retainedPlot, {
-    kind: "series",
-    layers: [{ measure: "hc" }],
-  });
+  const resumed = reduceSession(
+    sDeltaToPairedTable,
+    { type: "switch_mode", mode: "chart" },
+    savedDelta,
+  );
+  assert.deepEqual(
+    resolveStagePresentation(savedDelta, resumed).activePlot,
+    pDeltaTable.previewPlot,
+  );
   assert.equal(pDeltaTable.previewPlot?.kind, "series");
 
   // 交错 BFS：随机/系统化交错执行用户动作与重算迁移，检验核心结构不变量永不被破坏
@@ -3389,10 +3420,21 @@ test("终局收敛 BFS-2 · 动作与重算交错迁移：零行/空对照不复
               assert.equal(pl.layers.length, 1);
             }
           }
-          // 不变量 C: retainedPlot 若存在则必与单解释器 previewPlot/activePlot 一致（绝不复活 rank(delta) 冲突）
-          if (st.mode !== "chart" && st.retainedPlot && st.previewPlot) {
-            assert.equal(st.retainedPlot.kind, st.previewPlot.kind);
+          if (st.mode !== "chart" && st.previewPlot && st.modes.includes("chart")) {
+            const entered = reduceSession(
+              migrated,
+              { type: "switch_mode", mode: "chart" },
+              nextPayload,
+            );
+            assert.deepEqual(
+              resolveStagePresentation(nextPayload, entered).activePlot,
+              st.previewPlot,
+            );
           }
+          const control = st.measureControl;
+          if (control.kind === "create_plot")
+            assert.deepEqual([st.mode, st.shown], ["table", "table"]);
+          if (control.kind === "chart_measure") assert.equal(st.mode, "chart");
           const fp = `${wIdx}:${JSON.stringify({ p: migrated.phase, m: migrated.phase === "override" ? migrated.mode : null, c: migrated.phase === "override" ? migrated.chart : null })}`;
           if (!seenKey.has(fp) && nextFrontier.length < 180) {
             seenKey.add(fp);
@@ -3629,7 +3671,7 @@ test("终局收敛 BFS-3 · 独立协议保存重放闭合：任意可达态 × 
   assert.ok(replayedSubmissions >= 1500);
 });
 
-test("克制收口回归 · P1-2 同别名换参照重置差值 / P1-3 表格进图零行保完整双层 / P1-4 & P2-2 裸 chart 临时回退不固化且 retainedPlot 不分歧", () => {
+test("克制收口回归 · P1-2 同别名换参照重置差值 / P1-3 表格进图零行保完整双层 / P1-4 & P2-2 裸 chart 临时回退不固化", () => {
   // P1-2 · A3: 跨指标对照将 planned_headcount 起别名为 active_headcount（与主列同名），改为同指标切片对照时重置差值
   const peerAliased: CrystalBoxPayload = {
     ...byOrg,
@@ -3729,8 +3771,6 @@ test("克制收口回归 · P1-2 同别名换参照重置差值 / P1-3 表格进
     },
   });
 
-  // P1-4 & P2-2 · A1/S3: 裸 { default_view: "chart" } 某列临时全空展表时 retainedPlot 不与 previewPlot 分歧；
-  // 点图表临时单列查看后清除筛选恢复可读，自动回归双层序列图而非锁死在单指标
   const fullDual = prefer(
     card(
       [dimension("org"), measure("hc", "stock"), measure("hires", "flow")],
@@ -3749,7 +3789,7 @@ test("克制收口回归 · P1-2 同别名换参照重置差值 / P1-3 表格进
   };
   const pBeforeEnter = resolveStagePresentation(partialNullDual);
   assert.equal(pBeforeEnter.shown, "table");
-  assert.equal(pBeforeEnter.retainedPlot, undefined);
+  assert.equal(pBeforeEnter.activePlot, undefined);
   assert.deepEqual(pBeforeEnter.previewPlot, { kind: "rank", measure: "hc", value: "current" });
 
   const sTempChart = {

@@ -17,17 +17,11 @@ import {
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { LockKeyholeIcon, Maximize2Icon, SlidersHorizontalIcon } from "lucide-react";
-import {
-  type ReactElement,
-  type ReactNode,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
-import { definitionHost, LiveCard } from "#/shared/LiveCard";
+import { copyText } from "#/lib/clipboard";
+import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { Button, Magpie } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
@@ -134,6 +128,34 @@ function ExhibitFrame({
   );
 }
 
+function StaleResult({ host, run_id }: { host: BriefHost; run_id: string }) {
+  const rerun = useRerunCardMutation();
+  return (
+    <>
+      数据已更新，这里仍是当时的结果。
+      <Button
+        className="text-blue-strong"
+        loading={rerun.isPending}
+        onClick={() =>
+          rerun.mutate(
+            { input: { run_id, pin_mode: "latest" } },
+            { onSuccess: (next) => host.inspect(next.run_id, cardVisit(next)) },
+          )
+        }
+        size="xs"
+        variant="tertiary"
+      >
+        查看最新结果
+      </Button>
+      {rerun.error ? (
+        <p className="w-full text-negative" role="alert">
+          {errorText(rerun.error)}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function QueryExhibit({
   grouped,
   card,
@@ -161,9 +183,12 @@ function QueryExhibit({
   const compact = grouped || narrow;
   const [expanded, setExpanded] = useState(false);
   const [tools, setTools] = useState<HTMLElement | null>(null);
-  const rerun = useRerunCardMutation();
-  const visit = useMemo(() => cardVisit(payload), [payload]);
+  const { exportCsv } = useReadingExport();
   const { run_id } = payload;
+  const inspect = () => {
+    setExpanded(false);
+    host.inspect(run_id, cardVisit(payload));
+  };
   return (
     <ExhibitFrame
       actions={
@@ -171,7 +196,7 @@ function QueryExhibit({
           <div className="flex items-center gap-0.5">
             <div className="flex items-center opacity-0 transition-opacity group-hover/exhibit:opacity-100 group-focus-within/exhibit:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
               <div className="flex items-center" ref={setTools} />
-              <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
+              <TileCaliber payload={payload} host={{ copyText }} />
             </div>
             {hasDrilldown(payload) ? (
               <span
@@ -190,57 +215,25 @@ function QueryExhibit({
               onClick={() => setExpanded(true)}
             />
           </div>
-          <Magpie.IconButton
-            icon={<SlidersHorizontalIcon />}
-            label="调整"
-            onClick={() => host.inspect(run_id, visit)}
-          />
+          <Magpie.IconButton icon={<SlidersHorizontalIcon />} label="调整" onClick={inspect} />
         </>
       }
       card={card}
-      footer={
-        stale ? (
-          <>
-            数据已更新，这里仍是当时的结果。
-            <Button
-              className="text-blue-strong"
-              loading={rerun.isPending}
-              onClick={() =>
-                rerun.mutate(
-                  { input: { run_id, pin_mode: "latest" } },
-                  { onSuccess: (next) => host.inspect(next.run_id, cardVisit(next)) },
-                )
-              }
-              size="xs"
-              variant="tertiary"
-            >
-              查看最新结果
-            </Button>
-            {rerun.error ? (
-              <p className="w-full text-negative" role="alert">
-                {errorText(rerun.error)}
-              </p>
-            ) : null}
-          </>
-        ) : null
-      }
+      footer={stale && <StaleResult host={host} run_id={run_id} />}
       subtitle={sliceSummary(payload)}
     >
       <div
         ref={body}
         className={`flex max-h-[min(28rem,65dvh)] min-w-0 flex-col overflow-auto px-3 pb-3 @xs/exhibit:px-4 ${compact ? "has-[[data-slot=chart-canvas]]:h-72" : "has-[[data-slot=chart-canvas]]:h-96"}`}
       >
-        <LiveCard
-          controls={false}
+        <ReadingLiveCard
           expanded={expanded}
           onExpandedChange={setExpanded}
-          onVisitChange={(next) => {
-            setExpanded(false);
-            host.inspect(next.payload.run_id, next);
-          }}
+          onExplore={inspect}
+          exportCsv={() => exportCsv(run_id)}
           tools={tools}
-          variant={compact ? "compact" : "standard"}
-          visit={visit}
+          frame={compact ? "compact" : "standard"}
+          payload={payload}
         />
       </div>
     </ExhibitFrame>
@@ -277,10 +270,6 @@ function AttributionExhibit({
   );
 }
 
-/**
- * A card an answer shows, as it was in that turn. Nothing done to it changes it: every edit opens
- * the run it produced where cards are tuned.
- */
 export function ExhibitCard({
   card,
   host,

@@ -9,7 +9,7 @@ import {
   scalarLabel,
   unitLabel,
 } from "@pa/kernel/protocol";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CardHost } from "../card_host.ts";
 import type { CompiledCrystalChart } from "../compiler/crystal_chart.ts";
@@ -21,28 +21,18 @@ import {
   type StageAction,
   type StagePresentation,
 } from "../compiler/stage_presentation.ts";
-import { useEscapeLayer } from "../theme/dismiss.ts";
-import {
-  allDrills,
-  drillPatch,
-  drillUnit,
-  type DrillValue,
-  type OrgDrill,
-  resolveDrillTarget,
-} from "../view_edit.ts";
-import { primaryButton, quietButton, SearchField } from "./control_kit.tsx";
+import { drillUnit, type DrillValue, type OrgDrill, resolveDrillTarget } from "../view_edit.ts";
+import { SearchField } from "./control_kit.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
-import type { ResultSurface } from "../scene.ts";
+import type { CardScene } from "../scene.ts";
 import { KpiStage } from "./KpiStage.tsx";
 import { MatrixStage } from "./MatrixStage.tsx";
 import { MeasureInfo, MeasureName, titledMeasure } from "./MeasureDefinition.tsx";
 import { MeasurePicker } from "./MeasurePicker.tsx";
-import { PlotEditor } from "./PlotEditor.tsx";
 import { Receipt } from "./Receipt.tsx";
-import { SeriesPicker, type Stage, StageSwitches, TileSwitches } from "./StageControls.tsx";
+import { SeriesPicker, type Stage, StageSwitches, type ResultActions } from "./StageControls.tsx";
 import { TableStage } from "./TableStage.tsx";
-import { SEARCHABLE_ROWS, type TableView } from "./table_view.ts";
-import type { ChartRecordPoint } from "./ViewModels.ts";
+import type { TableView } from "./table_view.ts";
 
 export { StageSwitches, type Stage };
 
@@ -60,24 +50,12 @@ const FULLSCREEN_FLOOR: Record<StagePresentation["shown"], string> = {
   table: "min-h-64",
 };
 
-/** What the measure picker calls all of them drawn together; no measure has an empty key. */
-const ALL_MEASURES = { key: "", title: "全部指标" };
-
 /** The stage of one card: what it shows, and the reader's orthogonal state behind it. */
 export function useStage(payload: CrystalBoxPayload): Stage {
   const [held, setHeld] = useState<ScopedReadingSession>(() => scopeSession(payload, null));
   const scoped = useMemo(() => scopeSession(payload, held), [payload, held]);
   if (scoped !== held) setHeld(scoped);
   const presentation = useMemo(() => resolveStagePresentation(payload, scoped), [payload, scoped]);
-  const canMultiMeasure = useMemo(() => {
-    const { capabilities, activePlot } = presentation;
-    return Boolean(
-      activePlot &&
-        !capabilities.single_measure_only &&
-        capabilities.kinds.includes("series") &&
-        capabilities.plottable_measures.length > 1,
-    );
-  }, [presentation]);
   const dispatch = (action: StageAction) =>
     setHeld((now) => {
       const base = scopeSession(payload, now);
@@ -88,7 +66,6 @@ export function useStage(payload: CrystalBoxPayload): Stage {
   return {
     presentation,
     state: scoped,
-    canMultiMeasure,
     dispatch,
     switchMode: (mode: PresentationMode) => dispatch({ type: "switch_mode", mode }),
   };
@@ -97,34 +74,17 @@ export function useStage(payload: CrystalBoxPayload): Stage {
 /** Kept next to the query summary, including when an undrawable choice falls back to rows. */
 export function stagePicker(
   payload: CrystalBoxPayload,
-  host: CardHost,
+  busy: boolean | undefined,
   stage: Stage,
-  inCaption = false,
+  inCaption: boolean,
+  editor?: React.ReactNode,
 ) {
-  const { presentation, canMultiMeasure, dispatch } = stage;
-  const { mode, compiled, activePlot, activeForm, capabilities, matrix, shown } = presentation;
-  if (mode !== "chart") return null;
-  const readable = capabilities.has_readable_figure;
-  const byKey = new Map(payload.columns.map((c) => [c.key, c]));
-  const plottableColumns = capabilities.plottable_measures
-    .flatMap((m) => {
-      const col = byKey.get(m.key);
-      return col ? [col] : [];
-    })
-    .toSorted(
-      (a, b) =>
-        Number(b.key === payload.primary_measure) - Number(a.key === payload.primary_measure),
-    );
-  const measureOptions = plottableColumns.length > 1 ? plottableColumns : [];
-  const activeMeasureKey =
-    compiled?.activeMeasureKey ??
-    matrix?.activeMeasure.key ??
-    (activePlot?.kind === "matrix" || activePlot?.kind === "rank"
-      ? activePlot.measure
-      : activePlot?.kind === "series" && activePlot.layers.length === 1
-        ? activePlot.layers[0]!.measure
-        : undefined);
-  const measure = activeMeasureKey ? byKey.get(activeMeasureKey) : undefined;
+  const { presentation, dispatch } = stage;
+  const { measureControl: control, compiled, shown } = presentation;
+  if (control.kind !== "chart_measure" && control.kind !== "label") return null;
+  const measure = control.column;
+  // Multi-measure plots already name each measure in the legend.
+  if (!measure && !editor) return null;
   const unit = measure && !isPercent(measure) && unitLabel(measure);
   const info = measure && (
     <span
@@ -134,33 +94,21 @@ export function stagePicker(
           : "contents"
       }
     >
-      <MeasureInfo payload={payload} column={measure} host={host} />
+      <MeasureInfo payload={payload} column={measure} />
     </span>
   );
   const picker =
-    readable && canMultiMeasure && activePlot && activeForm ? (
+    control.kind === "chart_measure" ? (
       <>
-        <PlotEditor
-          options={measureOptions}
-          activePlot={activePlot}
-          rememberedSelection={presentation.rememberedLayers}
-          together={presentation.canDrawAllMeasures}
-          canEditMarks={presentation.canEditMarks}
-          dispatch={dispatch}
-        />
-        {info}
-      </>
-    ) : readable && measureOptions.length > 1 ? (
-      <>
-        <MeasurePicker
-          options={
-            presentation.canDrawAllMeasures ? [ALL_MEASURES, ...measureOptions] : measureOptions
-          }
-          active={measure ?? ALL_MEASURES}
-          onChange={(key) =>
-            dispatch(key ? { type: "select_measure", key } : { type: "select_all_measures" })
-          }
-        />
+        {editor ??
+          (measure && (
+            <MeasurePicker
+              disabled={busy}
+              options={control.options}
+              active={measure}
+              onChange={(key) => dispatch({ type: "select_measure", key })}
+            />
+          ))}
         {info}
       </>
     ) : (
@@ -172,7 +120,6 @@ export function stagePicker(
         <MeasureName
           payload={payload}
           column={measure}
-          host={host}
           className="-mb-1 truncate pb-1 text-secondary text-xs"
         />
       ))
@@ -192,119 +139,58 @@ export function stagePicker(
     </div>
   );
 }
-/**
- * The result itself: a KPI, a chart or a table, with what picks among its measures and series.
- * Nothing here asks the host for a new result except an organization drill.
- */
+
 export function ChartStage({
   payload,
   host,
-  surface,
-  fill,
+  scene,
+  summary,
+  actions,
+  createPlot,
+  canRemoveFilters,
   picker,
   tools,
   stage,
   table,
-  highlighted: controlledHighlight,
-  onDrillGroup: providedDrillGroup,
+  drills = [],
+  onDrillGroup,
 }: {
   payload: CrystalBoxPayload;
-  host: CardHost;
-  surface: ResultSurface;
-  fill: boolean;
+  host: Pick<CardHost, "busy" | "drilldown" | "orgDirectory">;
+  scene: CardScene;
+  summary: boolean;
+  actions?: Pick<ResultActions, "display" | "copyTable">;
+  createPlot?: React.ReactNode;
+  canRemoveFilters?: boolean;
   picker?: React.ReactNode;
   /** Where a tile's frame shows the switches; `undefined` leaves them on the stage itself. */
   tools?: HTMLElement | null;
   stage: Stage;
   table: TableView;
-  /** Optional source row/cell to softly highlight on the active chart or matrix. */
-  highlighted?: ChartRecordPoint | null;
+  drills?: readonly OrgDrill[];
   onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
 }) {
-  const compact = surface !== "analysis";
-  const stageRef = useRef<HTMLDivElement>(null);
-  const { presentation, state, dispatch, switchMode } = stage;
-  const { modes, mode, shown, compiled, matrix, capabilities } = presentation;
-  const { copyText, edit, feedback } = host;
-
-  const [localHighlight, setLocalHighlight] = useState<{
-    runId: string;
-    point: ChartRecordPoint;
-  } | null>(null);
-  const activeHighlight =
-    controlledHighlight !== undefined
-      ? controlledHighlight
-      : localHighlight?.runId === payload.run_id
-        ? localHighlight.point
-        : null;
-  const setHighlight = (point: ChartRecordPoint | null) =>
-    setLocalHighlight(point ? { runId: payload.run_id, point } : null);
-  useEscapeLayer(
-    "highlight",
-    activeHighlight !== null && controlledHighlight === undefined,
-    stageRef,
-    () => setHighlight(null),
-  );
-
-  const [tableSelection, setTableSelection] = useState<{
-    runId: string;
-    columns: string[];
-  }>({ runId: payload.run_id, columns: [] });
-  const plottableKeys = useMemo(
-    () => new Set(capabilities.plottable_measures.map((m) => m.key)),
-    [capabilities.plottable_measures],
-  );
-  const selectedColumns = useMemo(() => {
-    if (tableSelection.runId !== payload.run_id) return [];
-    return tableSelection.columns.filter((key) => plottableKeys.has(key));
-  }, [tableSelection, payload.run_id, plottableKeys]);
-  const setSelectedColumns = (next: string[] | ((prev: string[]) => string[])) =>
-    setTableSelection((cur) => {
-      const baseCols = cur.runId === payload.run_id ? cur.columns : [];
-      return {
-        runId: payload.run_id,
-        columns: typeof next === "function" ? next(baseCols) : next,
-      };
-    });
+  const embedded = scene.kind === "reading" && !scene.fullscreen;
+  const fill = embedded || scene.fullscreen;
+  const { presentation, state, dispatch } = stage;
+  const { mode, shown, compiled, matrix, capabilities } = presentation;
 
   const busy = !!host.busy;
   const onDrill = hasDrilldown(payload) && !busy ? host.drilldown : undefined;
-  const drills = busy ? [] : allDrills(payload, host);
-  const onDrillGroup =
-    drills.length > 0 && host.edit
-      ? (providedDrillGroup ??
-        ((drill: OrgDrill, value: DrillValue | null) =>
-          host.edit?.(drillPatch(payload, drill, value, host.orgDirectory))))
-      : undefined;
   const chartDrill = compiled
     ? drills.find((d) => d.column === compiled.categoryColumn)
     : undefined;
   const drawing = mode === "chart";
   const readable = capabilities.has_readable_figure;
-  const floor = compact ? "min-h-0" : FULLSCREEN_FLOOR[shown];
+  const floor = embedded ? "min-h-0" : FULLSCREEN_FLOOR[shown];
   const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
-
-  const canPlotFromTable =
-    !compact &&
-    readable &&
-    shown === "table" &&
-    capabilities.kinds.length > 0 &&
-    capabilities.plottable_measures.length > 1 &&
-    payload.rows.length >= 2;
-
-  function plotSelectedColumns() {
-    if (selectedColumns.length === 0) return;
-    const keys = selectedColumns;
-    setSelectedColumns([]);
-    dispatch({ type: "plot_columns", keys });
-  }
 
   if (shown === "empty")
     return (
       <div className={`${frame} ${fill ? "justify-center" : ""}`}>
         <p className="py-6 text-center text-secondary text-xs">
           当前条件下没有结果
-          {edit && !!payload.view_spec.filters?.length && "，可以移除筛选条件再看"}
+          {canRemoveFilters && "，可以移除筛选条件再看"}
         </p>
       </div>
     );
@@ -319,64 +205,20 @@ export function ChartStage({
         onChange={(selectedSeries) => dispatch({ type: "set_selected_series", selectedSeries })}
       />
     );
-  // Full analysis can search individual comparison values. A short tile only needs a search
-  // box when a filter is already active, including one entered while expanded.
-  const search = shown === "table" &&
-    table.search &&
-    (!compact || table.projection.rows.length > SEARCHABLE_ROWS || !!table.search.value) && (
-      <SearchField
-        label="筛选表内数据"
-        placeholder="筛选表内数据"
-        value={table.search.value}
-        onChange={table.search.onChange}
-        className="max-w-[236px]"
-      />
-    );
-  const tablePlotBar = canPlotFromTable && selectedColumns.length > 0 && (
-    <div className="flex shrink-0 items-center gap-1.5" data-slot="table-plot-bar">
-      <span className="text-2xs text-secondary tabular-nums">已选 {selectedColumns.length} 列</span>
-      <button type="button" onClick={plotSelectedColumns} className={primaryButton}>
-        绘图
-      </button>
-      <button type="button" onClick={() => setSelectedColumns([])} className={quietButton}>
-        清除
-      </button>
-    </div>
-  );
-  const highlightBar = activeHighlight !== null && (
-    <div className="flex shrink-0 items-center gap-1" data-slot="highlight-bar">
-      {shown === "table" && modes.includes("chart") && (
-        <button type="button" onClick={() => switchMode("chart")} className={quietButton}>
-          在图中定位
-        </button>
-      )}
-      <button type="button" onClick={() => setHighlight(null)} className={quietButton}>
-        清除定位
-      </button>
-    </div>
-  );
-  // A tile keeps its switches in its frame, out of the way until they are reached for.
-  // Consistent with CrystalBoxCard: hide switches and copy button when there are no readable figures.
-  const lent = compact && readable && (
-    <TileSwitches
-      stage={stage}
-      onCopy={shown === "table" && copyText ? () => void table.copy(copyText) : undefined}
+  const search = table.search && (
+    <SearchField
+      label="筛选表内数据"
+      placeholder="筛选表内数据"
+      value={table.search.value}
+      onChange={table.search.onChange}
+      className="max-w-[236px]"
     />
+  );
+  const lent = embedded && actions && (actions.display || actions.copyTable) && (
+    <StageSwitches actions={actions} compact />
   );
   // Keep series selection reachable even when the selected series cannot be drawn.
   const strayPicker = shown !== "chart" && seriesPicker;
-  const onLocateInTable = modes.includes("table")
-    ? (point: ChartRecordPoint) => {
-        setHighlight(point);
-        switchMode("table");
-      }
-    : undefined;
-  const onLocateInChart = modes.includes("chart")
-    ? (point: ChartRecordPoint) => {
-        setHighlight(point);
-        switchMode("chart");
-      }
-    : undefined;
   const undrawableNotice =
     drawing && shown === "table"
       ? (presentation.notice ??
@@ -406,10 +248,10 @@ export function ChartStage({
       </button>
     </p>
   );
-  const hasStageRow = Boolean(picker || strayPicker || search || tablePlotBar || highlightBar);
+  const hasStageRow = Boolean(picker || strayPicker || search || createPlot);
   const autoDeltaBanner = presentation.autoDelta;
   return (
-    <div ref={stageRef} className={`relative ${frame} ${fill ? "" : "space-y-3"}`}>
+    <div className={`relative ${frame} ${fill ? "" : "space-y-3"}`}>
       {lent && tools && createPortal(lent, tools)}
       {lent && tools === undefined && (
         <div className="pointer-events-none absolute top-0 right-0 z-20 flex items-center rounded-md bg-surface-primary opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/card:pointer-events-auto group-hover/card:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
@@ -418,12 +260,12 @@ export function ChartStage({
       )}
       {hasStageRow && (
         <div
-          className={`flex min-h-7 shrink-0 flex-wrap items-center gap-2 ${fill && !compact ? "mb-2" : ""}`}
+          className={`flex min-h-7 shrink-0 flex-wrap items-center gap-2 ${fill && !embedded ? "mb-2" : ""}`}
           data-slot="stage-row"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1">{picker || search}</div>
-          {tablePlotBar}
-          {highlightBar}
+          {picker}
+          {search}
+          {createPlot}
           {strayPicker}
         </div>
       )}
@@ -455,10 +297,9 @@ export function ChartStage({
       {shown === "kpi" ? (
         <KpiStage
           payload={payload}
-          summary={surface === "summary"}
-          compact={compact}
+          summary={summary}
+          compact={embedded}
           fill={fill}
-          host={host}
           onDrill={onDrill}
         />
       ) : shown === "chart" && compiled ? (
@@ -470,17 +311,14 @@ export function ChartStage({
           <ViewChartCanvas
             chart={compiled.chart}
             fill={fill}
-            highlighted={activeHighlight}
             seriesPicker={seriesPicker}
             measureEntry={(key, entry) => (
               <MeasureName
                 {...entry}
                 payload={payload}
                 column={payload.columns.find((c) => c.key === key)!}
-                host={host}
               />
             )}
-            onLocatePoint={onLocateInTable}
             onLabelClick={
               chartDrill && onDrillGroup ? (value) => onDrillGroup(chartDrill, value) : undefined
             }
@@ -518,8 +356,6 @@ export function ChartStage({
           matrix={matrix}
           fill={fill}
           orgDirectory={host.orgDirectory}
-          highlighted={activeHighlight}
-          onLocatePoint={onLocateInTable}
           onDrill={onDrill}
           drills={drills}
           onDrillGroup={onDrillGroup}
@@ -528,32 +364,18 @@ export function ChartStage({
         <TableStage
           payload={payload}
           fill={fill}
-          tile={compact}
-          preview={surface === "compact"}
+          tile={embedded}
+          preview={embedded && scene.frame === "compact"}
           view={table}
           host={host}
           onDrill={onDrill}
           drills={drills}
           onDrillGroup={onDrillGroup}
-          selectableColumns={canPlotFromTable ? plottableKeys : undefined}
-          selectedColumns={canPlotFromTable ? selectedColumns : undefined}
-          singleMeasureOnly={capabilities.single_measure_only}
-          onToggleColumn={
-            canPlotFromTable
-              ? (key) =>
-                  setSelectedColumns((prev) =>
-                    prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
-                  )
-              : undefined
-          }
-          highlighted={activeHighlight}
-          onHighlight={setHighlight}
-          onLocateCell={onLocateInChart}
         />
       )}
-      {compact && (
+      {embedded && (
         <div className="pointer-events-none absolute inset-x-0 bottom-1 z-30 flex justify-center">
-          <Receipt>{table.notice || feedback?.notice}</Receipt>
+          <Receipt>{table.notice}</Receipt>
         </div>
       )}
     </div>

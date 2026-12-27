@@ -1,7 +1,6 @@
 import type {
   AttributionPayload,
   BaselineComparison,
-  CanonicalHybridUnit,
   CardHierarchy,
   CardMetricOption,
   ClockSpec,
@@ -163,8 +162,6 @@ export interface CardHost {
   exportCsv?: () => void;
   /** Writes text to the viewer's clipboard; resolves `false` when the surface refuses. */
   copyText?: (text: string) => Promise<boolean>;
-  /** The metric behind one output measure, as this run used it, if the viewer may read it now. */
-  metricRecipe?: (measure: string, signal: AbortSignal) => Promise<CanonicalHybridUnit>;
   /** Runs the certified baseline of a derived card. */
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
   /** Breaks down one measure of the card, or the change it shows, by the available dimensions. */
@@ -186,3 +183,10 @@ export interface CardHost {
   /** Publishes the card's metric as an official one. */
   certify?: () => void;
 }
+
+export type ReadingCardHost = Pick<
+  CardHost,
+  "copyText" | "exportCsv" | "drilldown" | "fullscreen"
+> & {
+  onExplore?: () => void;
+};

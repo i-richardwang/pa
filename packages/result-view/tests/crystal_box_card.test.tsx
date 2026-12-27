@@ -7,15 +7,14 @@ import type {
   DimensionValues,
   QueryComparison,
 } from "@pa/kernel/protocol";
-import { parse as parseYaml } from "yaml";
 import type { CrystalDrillCell } from "../src/card_host.ts";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import { readoutModel } from "../src/compiler/readout.ts";
+import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   base,
   calledWith,
-  recipe,
   derived,
   pointCard,
   headcountPair,
@@ -234,7 +233,7 @@ test("视图说明仅在运行依据中展示一次，不列出全部指标", as
   expect(container.querySelector("[data-reading]")).toBeNull();
 });
 
-test("同一版本的两次引用各带本次实参，换列后旧定义即使晚到也不能覆盖新列", async () => {
+test("同一版本的两次引用各带本次实参", async () => {
   const source = base.reading.uses.headcount!;
   const calls = ["P5", "P6"].map((level) => {
     const key = level.toLowerCase();
@@ -271,36 +270,15 @@ test("同一版本的两次引用各带本次实参，换列后旧定义即使�
     })),
     reading: cardOf(...calls),
   });
-  const first = deferred<typeof recipe>();
-  const asked: { measure: string; signal: AbortSignal }[] = [];
-  const { container } = render(
-    <CrystalBoxCard
-      payload={payload}
-      host={{
-        metricRecipe: async (measure, signal) => {
-          asked.push({ measure, signal });
-          return measure === "p5" ? first.promise : recipe;
-        },
-      }}
-    />,
-  );
+  const { container } = render(<CrystalBoxCard payload={payload} />);
   const header = container.querySelector("thead")!;
   for (const level of ["P5", "P6"]) {
     await click(exact(header, `在职人数（${level}）`));
     const detail = popup(`「在职人数（${level}）」的口径`);
     expect(detail.textContent).toContain(`职级 = ${level}`);
-    await click(button(detail, "完整定义"));
-    if (level === "P5") await pressEscape();
+    expect(detail.querySelector("pre")).toBeNull();
+    await pressEscape();
   }
-  expect(asked.map(({ measure }) => measure)).toEqual(["p5", "p6"]);
-  expect(asked[0]!.signal.aborted).toBe(true);
-  await act(async () => {
-    first.resolve({ ...recipe, title: "迟到的结果" });
-  });
-  const latest = popup("「在职人数（P6）」的口径");
-  expect(latest.textContent).not.toContain("迟到的结果");
-  expect(latest.textContent).toContain("职级 = P6");
-  expect(parseYaml(latest.querySelector("pre")!.textContent!)).toEqual(recipe);
 });
 
 test("别名与多列共用同一套列口径，只有派生列提示名称沿用和差异", async () => {
@@ -360,7 +338,7 @@ test("只读卡片的控件区只陈述：时点是静态文字，参数不可�
     (b) => !b.closest('[aria-label="显示方式"]'),
   );
   expect(editable).toHaveLength(0);
-  for (const text of ["对比", "分组", "筛选", "排序", "添加", "让 AI 调整"])
+  for (const text of ["对比", "分组", "筛选", "排名", "添加", "让 AI 调整"])
     expect(controls.textContent).not.toContain(text);
   // With nothing to act on, what the figures are read at is still told.
   const bare = render(
@@ -848,33 +826,33 @@ const sortedCard: CrystalBoxPayload = {
   overall_row: { headcount: { value: 6 } },
 };
 
-test("排序与前 N 项：选列、方向和数量一次提交，非法数量不可提交，可一键清除", async () => {
+test("排名与前 N 项：选列、方向和数量一次提交，非法数量不可提交，可一键清除", async () => {
   const { patches, host } = recorder();
   const { container } = render(<CrystalBoxCard payload={sortedCard} host={host} />);
-  expect(pill(container, "排序").textContent).toContain("离职率降序");
-  const menu = await openPill(container, "排序", "排序与前 N 项");
-  const columns = labelled(menu, "排序列");
+  expect(pill(container, "排名").textContent).toContain("离职率降序");
+  const menu = await openPill(container, "排名", "排名与前 N 项");
+  const columns = labelled(menu, "排名依据");
   expect(button(columns, "离职率").getAttribute("aria-pressed")).toBe("true");
   await click(button(columns, "在职人数"));
-  await click(button(labelled(menu, "排序方向"), "升序"));
+  await click(button(labelled(menu, "排名方向"), "升序"));
   const limit = menu.querySelector("input")!;
   await type(limit, "0");
   expect(limit.getAttribute("aria-invalid")).toBe("true");
-  expect(button(menu, "应用排序").hasAttribute("disabled")).toBe(true);
+  expect(button(menu, "应用排名").hasAttribute("disabled")).toBe(true);
   await type(limit, "2");
   await act(() => {
     fireEvent.submit(limit.closest("form")!);
   });
   expect(patches).toEqual([{ sort: [{ column: "headcount", direction: "asc" }], limit: 2 }]);
 
-  const again = await openPill(container, "排序", "排序与前 N 项");
-  await click(button(labelled(again, "排序列"), "默认顺序"));
-  expect(again.querySelector('[aria-label="排序方向"]')).toBeNull();
+  const again = await openPill(container, "排名", "排名与前 N 项");
+  await click(button(labelled(again, "排名依据"), "默认顺序"));
+  expect(again.querySelector('[aria-label="排名方向"]')).toBeNull();
   await act(() => {
     fireEvent.submit(again.querySelector("form")!);
   });
   expect(patches.at(-1)).toEqual({ sort: [], limit: null });
-  await click(button(await openPill(container, "排序", "排序与前 N 项"), "清除排序与限制"));
+  await click(button(await openPill(container, "排名", "排名与前 N 项"), "清除排名与限制"));
   expect(patches.at(-1)).toEqual({ sort: [], limit: null });
   cleanup();
 
@@ -884,7 +862,7 @@ test("排序与前 N 项：选列、方向和数量一次提交，非法数量�
       host={host}
     />,
   );
-  expect(pill(limited.container, "排序").textContent).toContain("离职率降序 · 前 5 项");
+  expect(pill(limited.container, "排名").textContent).toContain("离职率降序 · 前 5 项");
   cleanup();
 
   // A single value or a pure time series has no rows to rank.
@@ -899,7 +877,7 @@ test("排序与前 N 项：选列、方向和数量一次提交，非法数量�
     />,
   );
   await click(pill(single.container, "调整查询"));
-  expect(popup("添加条件").textContent).not.toContain("排序");
+  expect(popup("添加条件").textContent).not.toContain("排名");
 });
 
 test("增减指标：调序、移除与搜索添加后整组提交为 metrics", async () => {
@@ -1149,7 +1127,6 @@ test("多度量分组趋势先给全表，主动切到折线图后可切换指�
   expect(compiled?.chart.series.map((s) => s.name)).toEqual(["Org A", "Org B"]);
   // A suppressed cell is a gap in the series, never a number.
   expect(compiled?.chart.series[1]?.values).toEqual([500, null, 520]);
-  expect(compiled?.measureOptions.map((m) => m.key)).toEqual(["headcount", "leave_rate"]);
 
   const { container } = render(<CrystalBoxCard payload={trend} />);
   expect(container.querySelector("article")?.getAttribute("data-stage-kind")).toBe("grouped_trend");
@@ -1425,61 +1402,36 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   await click(labelled(container, "关闭提示"));
   expect(dismissed).toBe(1);
   cleanup();
-  // A receipt never covers the figures: it takes the footer row, which a compact card does not have.
-  const receiptOf = (props: { variant?: "tile" }) => {
-    const noticed = render(
-      <CrystalBoxCard
-        payload={pointCard}
-        host={{ feedback: { notice: "已复制调整上下文" } }}
-        {...props}
-      />,
-    );
-    const receipts = Array.from(noticed.container.querySelectorAll('[role="status"]')).filter(
-      (status) => status.textContent === "已复制调整上下文",
-    );
-    expect(receipts).toHaveLength(1);
-    const over = receipts[0]!.closest(".absolute") !== null;
-    cleanup();
-    return over;
-  };
-  expect(receiptOf({})).toBe(false);
-  expect(receiptOf({ variant: "tile" })).toBe(true);
+  const noticed = render(
+    <CrystalBoxCard payload={pointCard} host={{ feedback: { notice: "已复制调整上下文" } }} />,
+  );
+  expect(noticed.container.querySelector('footer [role="status"]')?.textContent).toBe(
+    "已复制调整上下文",
+  );
 });
 
 test("没有可读的数字时不提供归因拆解与导出", async () => {
   const host = { ...recorder({ dimensions }).host, exportCsv: () => undefined };
-  const offers = async (payload: typeof pointCard) => {
-    const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
-    const text = (await openMenu(container, "更多操作")).textContent ?? "";
-    cleanup();
-    return text.includes("导出 CSV");
-  };
-  expect(await offers(pointCard)).toBe(true);
-  expect(await offers({ ...pointCard, rows: [] })).toBe(false);
+  const { container, rerender } = render(<CrystalBoxCard payload={pointCard} host={host} />);
+  expect((await openMenu(container, "更多操作")).textContent).toContain("导出 CSV");
+  await pressEscape();
+  rerender(<CrystalBoxCard payload={{ ...pointCard, rows: [] }} host={host} />);
+  expect(container.querySelector('[aria-label="更多操作"]')).toBeNull();
+  expect(container.querySelector('[aria-label="归因拆解"]')).toBeNull();
 });
 
-test("tile 变体去除标题框与口径抽屉，仅按需展开查询控件并保留异常治理提示", () => {
-  const host = recorder({ dimensions }).host;
-  const tileHtml = renderHtml(<CrystalBoxCard payload={pointCard} variant="tile" host={host} />);
+test("嵌入阅读卡省去标题框和查询控件并保留异常治理提示", () => {
+  const tileHtml = renderHtml(<ReadingCard payload={pointCard} frame="standard" />);
   expect(tileHtml).toContain('data-trust="certified"');
   expect(tileHtml).not.toContain("<h2");
   expect(tileHtml).not.toContain("查询控件");
   expect(tileHtml).not.toContain("口径说明");
   expect(tileHtml).not.toContain("全屏");
 
-  const withControls = renderHtml(
-    <CrystalBoxCard payload={pointCard} variant="tile" controls host={host} />,
-  );
-  expect(withControls).toContain("查询控件");
-  expect(withControls).toContain("观察时点");
-  expect(
-    renderHtml(<CrystalBoxCard payload={pointCard} controls={false} host={host} />),
-  ).not.toContain("查询控件");
-
   const suppressedHtml = renderHtml(
-    <CrystalBoxCard
+    <ReadingCard
       payload={{ ...pointCard, meta: { ...pointCard.meta, suppressed_cell_count: 3 } }}
-      variant="tile"
+      frame="standard"
     />,
   );
   expect(suppressedHtml).toContain("人数不足已隐藏 3 个单元格");
@@ -1546,12 +1498,35 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
   );
 });
 
+test("查询排序相同时沿用本地表头排序，显式改变查询排序时按新结果顺序展示", async () => {
+  const { container, rerender } = render(<CrystalBoxCard payload={asTable(sortedCard)} />);
+  await click(labelled(container.querySelector("thead")!, "按「在职人数」排序当前结果"));
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
+  const next = { ...structuredClone(sortedCard), run_id: "same-order" };
+  rerender(<CrystalBoxCard payload={asTable(next)} />);
+  expect(labels()).toEqual(["B", "C", "A"]);
+  const changed: CrystalBoxPayload = {
+    ...next,
+    run_id: "new-order",
+    rows: next.rows.toReversed(),
+    view_spec: { ...next.view_spec, sort: [{ column: "leave_rate", direction: "asc" }] },
+  };
+  rerender(<CrystalBoxCard payload={asTable(changed)} />);
+  expect(labels()).toEqual(["B", "A", "C"]);
+  expect(container.querySelector('[data-sort="chosen"]')).toBeNull();
+  expect(container.querySelector('th[aria-sort="ascending"]')?.textContent).toContain("离职率");
+  rerender(<CrystalBoxCard payload={asTable(next)} />);
+  expect(labels()).toEqual(["C", "A", "B"]);
+});
+
 test("按次指标排序的表格在取消列头排序后恢复内核行序", async () => {
   const { container } = render(<CrystalBoxCard payload={sortedCard} />);
   await presentation(container, "表格");
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
-  const sort = () => click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
+  const sort = () =>
+    click(labelled(container.querySelector("thead")!, "按「在职人数」排序当前结果"));
   expect(labels()).toEqual(["C", "A", "B"]);
   await sort();
   expect(labels()).toEqual(["B", "C", "A"]);
@@ -1619,7 +1594,7 @@ test("有负值的排行以零为中心，整体基准与受保护行按行标�
       leave_rate: { value, ...(i === 2 && { suppressed: true as const }) },
     })),
   };
-  const { container } = render(<CrystalBoxCard payload={payload} variant="tile" />);
+  const { container } = render(<ReadingCard payload={payload} frame="standard" />);
   expect(container.querySelector('[data-bar="negative"]')?.getAttribute("style")).toContain(
     "left: 25%",
   );
@@ -1727,7 +1702,7 @@ test("分组总览筛到一行仍是表格，选指标卡可内联对照，各�
   expect(html).toContain("官方 v3「在职人数（按组织）」");
   expect(html.indexOf("−1.8 pp")).toBeLessThan(html.indexOf("data-comparison"));
   // KPI tiles keep the protection notice even when the delta fits inline.
-  const tile = renderHtml(<CrystalBoxCard payload={payload} variant="tile" />);
+  const tile = renderHtml(<ReadingCard payload={payload} frame="standard" />);
   expect(tile).toContain("−1.8 pp");
   expect(tile).toContain("受最小样本量保护");
   expect(
@@ -1778,7 +1753,7 @@ test("时点在首列时整体标记放在维度列，升降序均将空值与�
     ["1", "3", "0", "2"],
     ["3", "1", "0", "2"],
   ]) {
-    await click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
+    await click(labelled(container.querySelector("thead")!, "按「在职人数」排序当前结果"));
     expect(labels()).toEqual(expected);
   }
   expect(container.querySelector("tfoot td:nth-child(2)")?.textContent).toBe("整体4 行");
@@ -1828,6 +1803,31 @@ test("大表按可见文本筛选且隐藏值无法命中", async () => {
   }
 });
 
+test("嵌入时暂停全屏搜索，表格与复制恢复全量，再次放大恢复草稿", async () => {
+  const payload = asTable(wide);
+  const written: string[] = [];
+  const host = { copyText: async (text: string) => written.push(text) > 0 };
+  const card = (expanded: boolean) => (
+    <ReadingCard payload={payload} host={host} frame="standard" expanded={expanded} />
+  );
+  const { container, rerender } = render(card(false));
+  const search = () => container.querySelector<HTMLInputElement>('[aria-label="筛选表内数据"]');
+  expect(search()).toBeNull();
+  rerender(card(true));
+  await type(search()!, "分组 15");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  await presentation(container, "复制表格");
+  expect(written[0]?.split("\n")).toHaveLength(2);
+  rerender(card(false));
+  expect(search()).toBeNull();
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(16);
+  await click(button(await openMenu(container, "显示方式"), "复制表格"));
+  expect(written[1]?.split("\n")).toHaveLength(17);
+  rerender(card(true));
+  expect(search()?.value).toBe("分组 15");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+});
+
 test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部行", async () => {
   const group = (i: number) => `第${String(i).padStart(4, "0")}组`;
   const long = asTable({
@@ -1838,7 +1838,7 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
     })),
     overall_row: { headcount: { value: 12345 } },
   });
-  const { container } = render(<CrystalBoxCard payload={long} />);
+  const { container, rerender } = render(<CrystalBoxCard payload={long} />);
   const drawn = () => container.querySelectorAll("tbody tr:not([data-row-cap])");
   const notice = () => container.querySelector("tbody tr[data-row-cap]");
   expect(drawn()).toHaveLength(500);
@@ -1851,6 +1851,8 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
     expect.stringContaining(group(600)),
   ]);
   expect(notice()).toBeNull();
+  rerender(<ReadingCard payload={long} frame="standard" />);
+  expect(notice()?.textContent).toContain("放大后可搜索筛选或导出完整 CSV");
 });
 
 test("对比主表只画前 500 行并说明总数，整体差值始终在列", async () => {
@@ -1900,7 +1902,7 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
   const article = container.querySelector("article")!;
   await presentation(container, "表格");
   await type(labelled(container, "筛选表内数据"), "分组 1");
-  await click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
+  await click(labelled(container.querySelector("thead")!, "按「在职人数」排序当前结果"));
   const state = () => ({
     mode: labelled(container, "显示方式").textContent,
     search: (labelled(container, "筛选表内数据") as HTMLInputElement).value,
@@ -2001,18 +2003,17 @@ test("宿主接管全屏时卡片只转达意图；框架可受控展开 tile �
 
   const changes: boolean[] = [];
   const tile = render(
-    <CrystalBoxCard
+    <ReadingCard
       payload={pointCard}
-      variant="tile"
+      frame="standard"
       expanded
       onExpandedChange={(next) => changes.push(next)}
-      host={recorder().host}
     />,
   );
   const expanded = tile.container.querySelector("article")!;
   expect(expanded.getAttribute("role")).toBe("dialog");
   expect(expanded.querySelector("h2")?.textContent).toBe("在职人数（按组织）");
-  expect(expanded.querySelector('[aria-label="查询控件"]')).not.toBeNull();
+  expect(expanded.querySelector('[aria-label="查询控件"]')).toBeNull();
   await pressEscape();
   await click(labelled(tile.container, "退出全屏"));
   expect(changes).toEqual([false, false]);
@@ -2035,7 +2036,7 @@ test("所有查询控件都是卡片自己的浮层：整张卡片没有任何�
     ["对比", "选择对比方式"],
     ["分组", "选择分组维度"],
     ["筛选", "添加筛选"],
-    ["排序", "排序与前 N 项"],
+    ["排名", "排名与前 N 项"],
     ["指标", "增减指标"],
   ] as const) {
     const menu = await openPill(container, label, popupLabel);

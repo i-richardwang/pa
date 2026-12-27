@@ -135,7 +135,7 @@ const TOKEN_CAPABILITIES = [
   "edit",
   "listDimensionValues",
   "compareBaseline",
-  "metricRecipe",
+
   "explain",
   "exportCsv",
 ] as const;
@@ -151,35 +151,6 @@ describe("crystal_card", () => {
     lifecycle.onToolResult(delivery("run_b", "tok_b"));
     for (const capability of TOKEN_CAPABILITIES)
       expect(host()[capability]).toBeInstanceOf(Function);
-  });
-
-  test("仅用当前卡片凭证和输出列取正式定义，换卡时取消未完成的读取", async () => {
-    const { lifecycle, host, calls, runId } = widget();
-    lifecycle.onToolResult(delivery("run_a", "tok_a"));
-    const { signal } = new AbortController();
-    const loaded = host().metricRecipe!("hc", signal);
-    expect(calls[0]).toMatchObject({
-      name: "metric_recipe",
-      arguments: { run_id: "run_a", widget_token: "tok_a", measure: "hc" },
-    });
-    await calls[0]!.answer({ _meta: { payload: { recipe } } });
-    expect(await loaded).toEqual(recipe);
-    expect(runId()).toBe("run_a");
-    const stale = outcome(host().metricRecipe!("hc", signal));
-    lifecycle.onToolResult(delivery("run_b", "tok_b"));
-    expect(await stale).toBe("AbortError");
-  });
-
-  test("正式定义只从卡片私有载荷读取，公开文本和不完整的定义均不能代替", async () => {
-    const { lifecycle, host, calls } = widget();
-    lifecycle.onToolResult(delivery("run_a", "tok_a"));
-    const { signal } = new AbortController();
-    const missing = outcome(host().metricRecipe!("hc", signal));
-    await calls[0]!.answer({ structuredContent: { recipe } });
-    expect(await missing).toBe("Error");
-    const invalid = outcome(host().metricRecipe!("hc", signal));
-    await calls[1]!.answer({ _meta: { payload: { recipe: { id: "x" } } } });
-    expect(await invalid).toBe("Error");
   });
 
   test("重算携带卡片凭证；结果换上新卡片与它自己的凭证和组织范围", async () => {
