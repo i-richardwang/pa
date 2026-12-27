@@ -136,7 +136,11 @@ def leaks(text: str) -> list[str]:
     ]
 
 
-REVIEWED_IMAGES: dict[str, str] = {}
+REVIEWED_IMAGES: dict[str, str] = {
+    "web/public/apple-touch-icon.png": "395a60a377d2291c4674ec47c657fd1844dc19910a7eaa9e9ddee95c92d41e9c",
+    "web/public/icon-192.png": "d2656aa8b2c83ccc9496db69664b89a62a24a4918a36681520375438fa2ab611",
+    "web/public/icon-512.png": "8d12adc678427e10a6e0bb000f5a44186ef6d870f89cb22c10a6b2e7d86704c8",
+}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".heic", ".tiff"}
 
 

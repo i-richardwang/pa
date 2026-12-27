@@ -19,6 +19,10 @@
 
 页面保留一个主内容区。控制台在 [app.css](../web/src/styles/app.css) 中将共享色值映射到 Cromma，独立结果卡使用结果视图包的默认主题。侧栏提供导航、搜索、最近更新的看板与可见数据源的最晚期次，各卡片的实际观察时点以卡内标注为准。快捷键与说明共用 [navigation.ts](../web/src/ui/shell/navigation.ts)。
 
+### 应用图标
+
+站内标志以 [ProductIcon](../web/src/ui/shell/product_icon.tsx) 为母版，浏览器小图标使用单独调整过间距的 [favicon.svg](../web/public/favicon.svg)。更新任一母版后，在仓库根目录运行 `bun web/scripts/generate_icons.tsx`，使用与端到端验收相同的 Playwright Chromium 生成桌面、主屏幕与插件资源。核对图案、裁切和明暗对比后，将发生变化的 PNG 的 SHA-256 更新到 [REVIEWED_IMAGES](../scripts/check_open_source_boundary.py)。
+
 ### 页面宽度
 
 页面按主要任务选择内容宽度。标题、主要操作、筛选和正文共用一列，在侧栏与 AI 助手之间的可用空间中居中。下表为包含左右内边距的最大宽度。可用空间不足时用满剩余宽度，紧凑布局两侧各留 16px，常规布局各留 24px。

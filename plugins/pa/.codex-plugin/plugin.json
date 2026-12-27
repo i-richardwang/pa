@@ -21,6 +21,8 @@
       "按组织比较最近三个月的在职人数，并显示同比变化",
       "将当前分析保存为定格快照"
     ],
-    "brandColor": "#0F766E"
+    "brandColor": "#1A1A1A",
+    "logo": "./assets/logo.svg",
+    "composerIcon": "./assets/logo.svg"
   }
 }
