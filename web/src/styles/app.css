@@ -90,7 +90,7 @@
 @media (pointer: coarse) {
   .cromma-search { min-height: 36px; }
   .cromma-track-sm, .cromma-segmented-block { --cromma-track-item-height: 32px; }
-  .cromma-icon-button-md { --cromma-button-square: 36px; }
+  .cromma-icon-button-md, .cromma-toolbar-button { --cromma-button-square: 36px; }
   :is(.cromma-button-sm, .cromma-button-md):not(.cromma-button-icon-only) { min-height: 36px; }
 }
 

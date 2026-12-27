@@ -47,6 +47,7 @@ function useGrantedPart(): string | null {
 }
 
 type HeadingEditor = {
+  titleRef: React.Ref<HTMLTextAreaElement>;
   title: string;
   description: string;
   onTitle: (value: string) => void;
@@ -77,6 +78,7 @@ function HeadingField({
     >
       <Magpie.Textarea
         {...input}
+        ref={title ? editor.titleRef : undefined}
         className="absolute inset-0 h-full w-full rounded-none border-0 bg-transparent p-0 [font:inherit] [color:inherit] [letter-spacing:inherit] focus:shadow-none"
         aria-label={label}
         placeholder={`添加${label}`}
@@ -149,7 +151,7 @@ export function BoardMasthead({
       >
         {board.preset === "report" ? <Badge>已定稿</Badge> : null}
         {board.archived ? <Badge>已归档</Badge> : null}
-        <p className="wrap-anywhere text-caption text-secondary tabular-nums">
+        <p className="wrap-anywhere text-pretty text-caption text-secondary tabular-nums">
           {boardFacts(board, watermark, latest, granted)}
         </p>
         {editor && !showDescription ? (

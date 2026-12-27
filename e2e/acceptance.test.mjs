@@ -2153,6 +2153,8 @@ async function verifyDocumentAutosave(page) {
   await field.and(page.locator(":focus")).waitFor();
   await page.reload();
   await field.and(page.locator(":focus")).waitFor();
+  const history = page.getByRole("toolbar", { name: "正文历史" });
+  const initial = await history.boundingBox();
   const first = Promise.withResolvers();
   const release = Promise.withResolvers();
   const hold = async (route) => {
@@ -2166,6 +2168,7 @@ async function verifyDocumentAutosave(page) {
   try {
     await page.keyboard.insertText("第一段");
     await page.getByText("正在保存…", { exact: true }).waitFor();
+    assert.deepEqual(await history.boundingBox(), initial);
     await Promise.race([
       first.promise,
       delay(5000).then(() => {
@@ -2187,7 +2190,22 @@ async function verifyDocumentAutosave(page) {
   await page.getByText(/^(未保存|正在保存…)$/).waitFor({ state: "hidden" });
   await page.unroute("**/_serverFn/*", hold);
   await field.and(page.locator(":focus")).waitFor();
-  await page.getByRole("textbox", { name: "标题", exact: true }).fill("动态分析报告");
+  await page.getByText("已保存", { exact: true }).waitFor();
+  assert.deepEqual(await history.boundingBox(), initial);
+  await field.getByText("慢网输入").dblclick();
+  const bold = button(page.getByRole("toolbar", { name: "文字格式" }), "加粗");
+  await bold.click();
+  await field.locator("strong").waitFor();
+  assert.equal(await bold.getAttribute("aria-pressed"), "true");
+  await bold.click();
+  await field.locator("strong").waitFor({ state: "hidden" });
+  await field.and(page.locator(":focus")).waitFor();
+  const title = page.getByRole("textbox", { name: "标题", exact: true });
+  await title.fill("");
+  await button(page, "完成").click();
+  await button(page, "填写标题").click();
+  await title.and(page.locator(":focus")).waitFor();
+  await title.fill("动态分析报告");
   const url = page.url();
   await page.locator('a[href="/boards"]').first().click();
   await page.waitForURL(/\/boards$/);
@@ -2218,7 +2236,15 @@ async function verifyDocumentAutosave(page) {
   assert.equal(editing.length, 4);
   await page.keyboard.press("Enter");
   await page.keyboard.press("/");
-  await page.getByRole("menuitem", { name: "引用", exact: true }).click();
+  const commands = page.getByRole("menu", { name: "插入内容" });
+  await commands.waitFor();
+  await page.keyboard.press("ArrowUp");
+  const active = commands.locator("[data-highlighted]");
+  assert.equal(await active.textContent(), "分隔线");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await active.textContent(), "数据视图");
+  await field.and(page.locator(":focus")).waitFor();
+  await commands.getByRole("menuitem", { name: "引用", exact: true }).click();
   await field.locator("blockquote").waitFor();
   await button(page, "完成").click();
   await button(page, "编辑").waitFor();
@@ -2273,6 +2299,44 @@ async function verifyArchivedDraft(page, errors) {
   }
 }
 
+async function verifyReportContinuity(page, report) {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(`/boards/${report.id}`);
+  const gap = page.getByRole("region", { name: "编制缺口（定稿）" });
+  const figureTop = async () => (await gap.boundingBox()).y;
+  await readyCard(gap).waitFor();
+  await button(page, "目录").click();
+  await page.getByRole("menuitem", { name: /编制缺口/ }).click();
+  await gap.and(page.locator(":focus")).waitFor();
+  const y = await figureTop();
+  assert.ok(y > 0 && y < 320);
+  await button(page, "编辑").click();
+  const field = page.getByLabel("内容（支持 Markdown）");
+  await field.and(page.locator(":focus")).waitFor();
+  await readyCard(gap).waitFor();
+  assert.ok(Math.abs((await figureTop()) - y) < 2, "进入编辑后图表跳位");
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+  assert.ok(Math.abs((await figureTop()) - y) < 2, "完成编辑后图表跳位");
+
+  await boardAction(page, "演示");
+  const exit = page.getByRole("button", { name: /退出演示/ });
+  await button(page, "目录").click();
+  await page.getByRole("menuitem", { name: /编制缺口/ }).click();
+  await gap.and(page.locator(":focus")).waitFor();
+  const bar = await exit.boundingBox();
+  assert.ok((await figureTop()) >= bar.y + bar.height && (await figureTop()) < 320);
+  const menu = page.getByRole("menuitem", { name: /编制缺口/ });
+  await menu.waitFor({ state: "hidden" });
+  await button(page, "目录").click();
+  await menu.waitFor();
+  await page.keyboard.press("Escape");
+  await button(page, "目录").and(page.locator(":focus")).waitFor();
+  assert.ok(await exit.isVisible());
+  await page.keyboard.press("Escape");
+  await button(page, "编辑").waitFor();
+}
+
 async function verifyReportWriting(page) {
   const gap = page.getByRole("region", { name: "编制缺口（定稿）" });
   await button(page, "目录").click();
@@ -2318,6 +2382,10 @@ async function verifyReportWriting(page) {
   await saving.waitFor({ state: "hidden" });
   const figureMenu = button(field, "年初至今离职率总览 排版");
   await figureMenu.click();
+  assert.ok(await page.getByRole("menuitemradio", { name: "通栏" }).isChecked());
+  await page.getByRole("menuitemradio", { name: "二分之一宽" }).click();
+  await figureMenu.click();
+  assert.ok(await page.getByRole("menuitemradio", { name: "二分之一宽" }).isChecked());
   await page.getByRole("menuitem", { name: "移出视图" }).click();
   await inserted.waitFor({ state: "hidden" });
   await saving.waitFor({ state: "hidden" });
@@ -4407,6 +4475,8 @@ async function main() {
     });
     await verifyListLayouts(responsive);
     await verifyCompactControls(responsive);
+    await verifyReportContinuity(responsive, report);
+    console.log("✓ 窄屏报告目录、读写位置与演示退出层级");
     await responsive.setViewportSize({ width: 1100, height: 790 });
     console.log("✓ 管理列表对齐、窄屏布局、指标分栏与多选焦点");
     await verifyRecalculation(responsive);

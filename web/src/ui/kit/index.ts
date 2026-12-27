@@ -1,3 +1,4 @@
+export * from "./caret_menu";
 export * from "./choice";
 export * from "./dialog_focus";
 export * from "./copy_button.tsx";

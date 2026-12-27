@@ -1,8 +1,16 @@
 import type { BoardView } from "@pa/server/console-protocol";
+import { TextSelection } from "@tiptap/pm/state";
 import { undoDepth, redoDepth } from "@tiptap/pm/history";
 import type { Editor } from "@tiptap/core";
 import { useEditor, useEditorState } from "@tiptap/react";
-import { PlusIcon, Redo2Icon, Undo2Icon } from "lucide-react";
+import {
+  CloudCheckIcon,
+  CloudOffIcon,
+  CloudUploadIcon,
+  PlusIcon,
+  Redo2Icon,
+  Undo2Icon,
+} from "lucide-react";
 import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
 import { randomUuid } from "#/lib/uuid";
 import { errorText } from "#/lib/errors";
@@ -24,6 +32,40 @@ import {
 } from "./prose";
 import { type Insertion, useDocumentSync } from "./use_document_sync";
 
+function SaveStatus({
+  busy,
+  dirty,
+  conflict,
+  error,
+}: Pick<ReturnType<typeof useDocumentSync>, "busy" | "dirty" | "conflict" | "error">) {
+  const label = conflict
+    ? dirty
+      ? "保存暂停"
+      : "版本已变更"
+    : busy
+      ? "正在保存…"
+      : error
+        ? "保存失败"
+        : dirty
+          ? "未保存"
+          : "已保存";
+  const Icon = conflict || error ? CloudOffIcon : dirty ? CloudUploadIcon : CloudCheckIcon;
+  return (
+    <span
+      role="status"
+      title={label}
+      className="mr-1 inline-flex w-4 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap text-caption text-secondary @lg/page:w-24"
+    >
+      {busy && !conflict ? (
+        <Magpie.Spinner size="sm" aria-hidden />
+      ) : (
+        <Icon aria-hidden className="size-4 shrink-0" />
+      )}
+      <span className="@max-lg/page:sr-only">{label}</span>
+    </span>
+  );
+}
+
 export default function DocumentEditor({
   board,
   heading,
@@ -34,6 +76,7 @@ export default function DocumentEditor({
   onDone,
   focusTile,
   insertFirst,
+  restorePosition,
 }: {
   board: BoardView;
   heading: Ref<HTMLHeadingElement>;
@@ -44,8 +87,10 @@ export default function DocumentEditor({
   onDone: () => void;
   focusTile?: string;
   insertFirst: boolean;
+  restorePosition: () => number | undefined;
 }) {
   const sync = useDocumentSync(board);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
   const { session, busy, conflict, meta } = sync;
   const [insertion, setInsertion] = useState<Insertion | null>(null);
   const [discard, setDiscard] = useState(false);
@@ -74,7 +119,16 @@ export default function DocumentEditor({
         });
       // The heading is already interactive while Tiptap mounts. Respect a click there.
       if (document.activeElement?.matches("textarea,input")) return;
-      if (target !== "start") editor.commands.setTextSelection(target);
+      const top = restorePosition();
+      if (top !== undefined && target === "start") {
+        const left = editor.view.dom.getBoundingClientRect().left;
+        target = editor.view.posAtCoords({ left: left + 4, top: top + 32 })?.pos ?? "start";
+      }
+      if (target !== "start") {
+        // A hit on a chart can land between blocks. Resolve to an actual text cursor.
+        const point = editor.state.doc.resolve(target);
+        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.between(point, point)));
+      }
       editor.view.focus();
       if (focusTile) editor.commands.scrollIntoView();
     },
@@ -144,23 +198,21 @@ export default function DocumentEditor({
 
   useSetTitlebarActions(
     <div className="flex items-center gap-1" data-titlebar="alone">
-      <span className="text-caption text-secondary @max-lg/page:sr-only" role="status">
-        {busy ? "正在保存…" : sync.dirty ? "未保存" : ""}
-      </span>
-      <HeaderTextAction
-        aria-label="撤销"
-        title="撤销"
-        disabled={!history?.undo}
-        icon={<Undo2Icon />}
-        onClick={() => editor?.chain().focus().undo().run()}
-      />
-      <HeaderTextAction
-        aria-label="重做"
-        title="重做"
-        disabled={!history?.redo}
-        icon={<Redo2Icon />}
-        onClick={() => editor?.chain().focus().redo().run()}
-      />
+      <SaveStatus busy={busy} dirty={sync.dirty} conflict={conflict} error={sync.error} />
+      <Magpie.Toolbar aria-label="正文历史" className="mr-1 shadow-control">
+        <Magpie.ToolbarButton
+          label="撤销"
+          icon={<Undo2Icon />}
+          disabled={!history?.undo}
+          onClick={() => editor?.chain().focus().undo().run()}
+        />
+        <Magpie.ToolbarButton
+          label="重做"
+          icon={<Redo2Icon />}
+          disabled={!history?.redo}
+          onClick={() => editor?.chain().focus().redo().run()}
+        />
+      </Magpie.Toolbar>
       <HeaderTextAction
         compact
         icon={<PlusIcon />}
@@ -188,6 +240,7 @@ export default function DocumentEditor({
         latest={viewport.latest}
         editor={{
           ...meta,
+          titleRef,
           onTitle: (title) => editor && sync.changed(editor, { ...meta, title }),
           onDescription: (description) => editor && sync.changed(editor, { ...meta, description }),
           onEnter: () => editor?.commands.focus("start"),
@@ -195,56 +248,65 @@ export default function DocumentEditor({
       >
         {children}
       </BoardMasthead>
-      {conflict ? (
-        <BoardNotice
-          action={
-            <>
-              {sync.dirty && (
-                <Button size="xs" loading={copy.isPending} onClick={() => void saveCopy()}>
-                  另存私人副本
+      <div className="sticky top-0 z-20 bg-page pb-3 empty:hidden">
+        {conflict ? (
+          <BoardNotice
+            action={
+              <>
+                {sync.dirty && (
+                  <Button size="xs" loading={copy.isPending} onClick={() => void saveCopy()}>
+                    另存私人副本
+                  </Button>
+                )}
+                <Button
+                  disabled={copy.isPending}
+                  size="xs"
+                  variant="tertiary"
+                  onClick={() => (sync.dirty ? setDiscard(true) : onDone())}
+                >
+                  {board.archived ? (sync.dirty ? "放弃修改" : "退出编辑") : "查看最新版本"}
                 </Button>
-              )}
-              <Button
-                size="xs"
-                variant="tertiary"
-                onClick={() => (sync.dirty ? setDiscard(true) : onDone())}
-              >
-                查看最新版本
-              </Button>
-            </>
-          }
-        >
-          {board.archived
-            ? sync.dirty
-              ? "报告已归档，本页的修改尚未保存。"
-              : "报告已归档。"
-            : sync.dirty
-              ? "其他位置已更新，本页草稿未覆盖新版本。"
-              : "其他位置已更新，请重新打开最新版本。"}
-          {problem}
-        </BoardNotice>
-      ) : !insertion && (problem || sync.error) ? (
-        <BoardNotice
-          action={
-            <>
-              <Button size="xs" variant="tertiary" onClick={() => setDiscard(true)}>
-                放弃修改
-              </Button>
-              <Button
-                size="xs"
-                onClick={() => {
-                  setProblem(null);
-                  if (editor) void sync.flush(editor);
-                }}
-              >
-                重试
-              </Button>
-            </>
-          }
-        >
-          {problem ?? sync.error}
-        </BoardNotice>
-      ) : null}
+              </>
+            }
+          >
+            {board.archived
+              ? sync.dirty
+                ? "报告已归档。未保存的修改仅保留在本页。"
+                : "报告已归档。"
+              : sync.dirty
+                ? "其他位置已更新。未保存的修改仅保留在本页。"
+                : "其他位置已更新，请重新打开最新版本。"}
+            {problem && <span className="block">{problem}</span>}
+          </BoardNotice>
+        ) : !insertion && (problem || sync.error) ? (
+          <BoardNotice
+            action={
+              problem ? (
+                <Button size="xs" variant="tertiary" onClick={() => setProblem(null)}>
+                  关闭
+                </Button>
+              ) : (
+                <>
+                  <Button size="xs" variant="tertiary" onClick={() => setDiscard(true)}>
+                    放弃修改
+                  </Button>
+                  {meta.title.trim() ? (
+                    <Button size="xs" onClick={() => editor && void sync.flush(editor)}>
+                      重试
+                    </Button>
+                  ) : (
+                    <Button size="xs" onClick={() => titleRef.current?.focus()}>
+                      填写标题
+                    </Button>
+                  )}
+                </>
+              )
+            }
+          >
+            {problem ?? sync.error}
+          </BoardNotice>
+        ) : null}
+      </div>
       <Magpie.ConfirmDialog
         open={discard}
         onOpenChange={setDiscard}

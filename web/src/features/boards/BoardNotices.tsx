@@ -15,13 +15,15 @@ export function BoardNotice({
 }): ReactElement {
   return (
     <div
-      className="flex items-center gap-2 rounded-lg bg-yellow-base/8 py-1.5 pr-1.5 pl-3 text-primary text-xs"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-yellow-base/8 py-2 pr-2 pl-3 text-primary text-caption"
       data-slot="board-notice"
       role="status"
     >
-      <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-yellow-strong" />
-      <span className="min-w-0 flex-1">{children}</span>
-      {action}
+      <div className="flex min-w-0 flex-1 basis-48 items-start gap-2">
+        <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-yellow-strong" />
+        <span className="min-w-0 wrap-anywhere">{children}</span>
+      </div>
+      <div className="ml-auto flex flex-wrap justify-end gap-1">{action}</div>
     </div>
   );
 }

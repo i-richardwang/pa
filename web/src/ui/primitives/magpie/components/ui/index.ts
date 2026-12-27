@@ -36,3 +36,4 @@ export { Radio, RadioGroup } from "./cromma/radio";
 export { ResizeEdge } from "./cromma/resize-edge";
 export { useSidePanelWidth, setSidePanelWidth } from "./contract/split-page";
 export { widthWithin } from "./contract/resize-edge";
+export { Toolbar, ToolbarButton } from "./cromma/toolbar";

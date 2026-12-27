@@ -19,7 +19,6 @@ import {
   ListScrollBody,
   Magpie,
   TablePager,
-  toastManager,
   useSetTitlebarActions,
   useSetTitlebarTabs,
 } from "#/ui/index";
@@ -253,7 +252,6 @@ export function BoardsListPage({
       <CreateBoardDialog
         onCreated={(board) => {
           setCreateOpen(false);
-          toastManager.add({ type: "success", title: `已创建「${board.title}」` });
           onNavigateBoard(board.id);
         }}
         onOpenChange={setCreateOpen}

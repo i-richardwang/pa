@@ -161,6 +161,7 @@ function TileHeader({
           className={cn(
             "min-w-0 flex-1 font-medium text-heading text-primary",
             editing && "pointer-coarse:pr-24",
+            preview && "pr-9 @xl/figure:pr-0",
             flow && "@xl/figure:flex-initial",
           )}
         >
