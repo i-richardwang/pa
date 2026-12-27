@@ -1,3 +1,4 @@
+import { compareSql } from "./reference_check.ts";
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -107,6 +108,7 @@ async function rows(steps: unknown[], clock: ClockSpec) {
     steps,
     output: (steps.at(-1) as { id: string }).id,
   });
+  if (clock.kind === "point") return plain((await compareSql({ ...env, unit, clock })).rows);
   const executed = await executeUnit({ ...env, unit, clock });
   if (!executed.ok) assert.fail(JSON.stringify(executed.diagnostics, null, 2));
   return plain(executed.result.rows);

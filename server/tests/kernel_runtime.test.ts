@@ -532,7 +532,7 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
     assert.equal(draft.meta.suppressed_cell_count, 1);
     const stored = await service.cards.getCrystalPayload(admin, draft.run_id);
     const call = singleCall(CrystalBoxPayloadSchema.parse(stored));
-    const recipe = await service.queries.metricRecipe(admin, {
+    const { recipe } = await service.queries.metricRecipe(admin, {
       run_id: stored.run_id,
       measure: call.key,
     });
@@ -1603,11 +1603,17 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     assert.equal(definition.isError, undefined);
     assert.equal(definition._meta.payload.recipe.id, "headcount_by_org");
     assert.equal("recipe" in definition.structuredContent, false);
+    assert.ok(definition._meta.payload.sql.blocks.length);
+    assert.doesNotMatch(
+      JSON.stringify([definition.content, definition.structuredContent]),
+      /"sql"|SELECT /,
+    );
     assert.doesNotMatch(JSON.stringify(definition.content), /employee_id/);
     const noGrant = await call(admin, "metric_recipe", lookup);
     assert.equal(JSON.parse(noGrant.content[0].text).code, "FORBIDDEN");
     const inspected = await call(admin, "catalog", { inspect: lookup });
     assert.deepEqual(inspected.structuredContent.run.recipe, definition._meta.payload.recipe);
+    assert.doesNotMatch(JSON.stringify(inspected), /"sql"|SELECT /);
     const overview = await call(admin, "catalog", { inspect: { run_id: runId } });
     assert.equal("recipe" in overview.structuredContent.run, false);
 
@@ -1743,7 +1749,7 @@ test("Crystal cards strip regression assertions and key drilldown by lineage dim
     const run = ok(await certified(service, admin));
     const card = await service.cards.getCrystalPayload(admin, run.run_id);
     assert.equal("hybrid_unit" in card, false);
-    const recipe = await service.queries.metricRecipe(admin, {
+    const { recipe } = await service.queries.metricRecipe(admin, {
       run_id: card.run_id,
       measure: singleCall(card).key,
     });
@@ -3325,6 +3331,12 @@ test("reopened cells keep the recorded department after a grant expands and disc
       false,
     );
     assert.ok(hasDrilldown(opened.payload));
+    const doc = await service.queries.metricRecipe(expanded, {
+      run_id: run.run_id,
+      measure: "headcount",
+    });
+    assert.match(doc.sql.context!, /未包含组织范围/);
+    assert.doesNotMatch(JSON.stringify(doc.sql), /D11|dept_ids|org_clauses/);
     const page = await service.drilldown.inspectRecords(expanded, address);
     assert.equal(page.total_records, run.rows[0]!.headcount!.value);
     assert.equal(page.total_records, 3);
@@ -3487,4 +3499,87 @@ test("overall records bind the ungrouped entity join, including its dynamic join
     assert.equal(page.total_records, card.overall_row?.people?.value);
     assert.ok(page.rows.every((r) => r.r_job_level === r.job_level));
     assert.deepEqual(page.coordinates, []);
+  }));
+
+test("a definition describes the proven grouping even when a projection drops its key or adds a constant", () =>
+  withKernel(async ({ service }) => {
+    const inspect = async (steps: object[]) => {
+      const metric = await service.metrics.defineMetric(admin, { title: "口径测试", steps });
+      assert.ok(metric.ok, JSON.stringify(metric));
+      const doc = await service.metrics.inspectMetric(admin, metric.metric_id);
+      return doc.sql.context;
+    };
+    assert.match(
+      (await inspect([
+        ...HEADCOUNT_UNIT.steps,
+        { op: "select", id: "shown", from: "by_org", cols: ["headcount"] },
+      ]))!,
+      /按组织分组/,
+    );
+    const history = { ...HEADCOUNT_UNIT.steps[0], time: "all_history" };
+    const total = { ...HEADCOUNT_UNIT.steps[1], by: [] };
+    assert.equal(
+      await inspect([
+        history,
+        total,
+        {
+          op: "derive",
+          id: "shown",
+          from: "by_org",
+          cols: { label: { expr: "'全部'", title: "标签" } },
+        },
+      ]),
+      "整体",
+    );
+    assert.equal(await inspect([history, total]), "整体");
+  }));
+
+test("a fallback card keeps its execution watermark after the original publication is removed", () =>
+  withKernel(async ({ service, publish, dir }) => {
+    await publish(VINTAGE_2, { watermarks: { staff: "2026-12" } });
+    const card = ok(
+      await defineAndQuery(
+        service,
+        admin,
+        {
+          title: "有存续观察期的人数",
+          steps: [
+            { op: "scan", id: "base", source: "staff", time: "all_history" },
+            {
+              op: "attach_survival",
+              id: "matched",
+              from: "base",
+              source: "survival",
+              time: "all_history",
+              entity_col: "employee_id",
+              extra_on: ["snapshot_month = status_month"],
+              horizon_guard: {
+                anchor_col: "snapshot_month",
+                window: "1 month",
+                policy: "exclude_immature",
+              },
+            },
+            {
+              op: "aggregate",
+              id: "summary",
+              from: "matched",
+              by: [],
+              measures: { people: { op: "count_distinct", column: "employee_id", title: "人数" } },
+            },
+          ],
+        },
+        "2026-12",
+      ),
+    );
+    const open = async () =>
+      (await service.queries.metricRecipe(admin, { run_id: card.run_id, measure: "people" })).sql;
+    const before = await open();
+    assert.match(before.context!, /观察时点 2026-12/);
+    assert.match(JSON.stringify(before.blocks), /LEAST\(DATE '2026-12-31', DATE '2026-11-30'\)/);
+    await publish("20261228T000000Z", { watermarks: { staff: "2026-12", survival: "2026-12" } });
+    await rm(join(dir, "data", "versions", VINTAGE_2), { recursive: true });
+    const fallback = await service.cards.open(admin, card.run_id);
+    assert.ok(fallback.stale);
+    assert.equal(fallback.ctx.pkg.manifest.watermarks.survival, "2026-12");
+    assert.deepEqual(await open(), before);
   }));

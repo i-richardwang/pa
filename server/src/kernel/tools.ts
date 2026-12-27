@@ -3,7 +3,7 @@ import { agentScope, isPercent, type CrystalBoxPayload } from "@pa/kernel/protoc
 import type {
   AttributionPayload,
   BaselineComparison,
-  CanonicalHybridUnit,
+  MetricDefinitionDoc,
   CardHostContext,
   CardPayload,
   CsvExportResult,
@@ -107,7 +107,7 @@ export type KernelToolOutcome =
         | BaselineComparison
         | CsvExportResult
         | AttributionPayload
-        | { recipe: CanonicalHybridUnit };
+        | MetricDefinitionDoc;
       referencedRuns?: string[];
       /** How many entries a search matched, kept with the call's audit entry only. */
       matched?: number;
@@ -240,6 +240,12 @@ const attributionSummary = z.strictObject({
   base_run_id: z.string(),
   dimension_count: z.number(),
 });
+function modelChange(change: WriteChange): WriteChange {
+  if (change.kind !== "metric.define" && change.kind !== "metric.certify") return change;
+  const { sql: _, ...summary } = change;
+  return summary;
+}
+
 const recipeSummary = z.strictObject({
   run_id: z.string(),
   measure: z.string(),
@@ -440,7 +446,10 @@ function toolDefiner(kernel: KernelService) {
             const { dry_run, expect_digest, request } = asked(principal, input);
             return replied(
               dry_run
-                ? { dry_run: true, change: (await review(request, expect_digest, envelope)).change }
+                ? {
+                    dry_run: true,
+                    change: modelChange((await review(request, expect_digest, envelope)).change),
+                  }
                 : reply(await commitWrite(kernel, principal, envelope, request, expect_digest)),
             );
           }),
@@ -836,16 +845,16 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       inputSchema: metricRecipeInput,
       outputSchema: recipeSummary,
       run: async (principal, input, envelope) => {
-        const recipe = await service.queries.metricRecipe(principal, input, envelope);
+        const doc = await service.queries.metricRecipe(principal, input, envelope);
         return {
           ok: true,
           structured: recipeSummary.parse({
             ...input,
-            unit_id: recipe.id,
-            version: recipe.version,
+            unit_id: doc.recipe.id,
+            version: doc.recipe.version,
           }),
           text: "已取得指标配方。",
-          data: { recipe },
+          data: doc,
         };
       },
     }),

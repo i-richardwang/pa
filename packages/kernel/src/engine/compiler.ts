@@ -1,3 +1,23 @@
+import {
+  COPIES_ONE_ROW,
+  type Declared,
+  declaredOrder,
+  dedupeOrder,
+  flagsOf,
+  fullJoinKeys,
+  groupsByClock,
+  horizonEnd,
+  joinEquality,
+  lacksSupport,
+  limitOrder,
+  orderColumnSql,
+  publishedOrder,
+  quoteIdent,
+  rank,
+  unrank,
+  windowFrame,
+} from "./sql_semantics.ts";
+export { quoteIdent, orderColumnSql } from "./sql_semantics.ts";
 import { entityKey, type SourceSpec } from "./catalog.ts";
 import {
   type AggregateNode,
@@ -33,7 +53,7 @@ import {
   type TimeExpr,
 } from "./temporal.ts";
 import type { TimeUnit } from "../protocol/schema_primitives.ts";
-import { CLOCK_LABEL, CLOCK_POINT, isClock } from "./expr_check.ts";
+import { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
 import type { CheckedDrillPlan, CheckedGraph, CheckedNode, ScanPlan } from "./check_context.ts";
 import {
   type TimeGrain,
@@ -42,7 +62,7 @@ import {
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import type { ColumnType, RelationType } from "./types.ts";
+import type { RelationType } from "./types.ts";
 
 /** A wave is an irregular observation identified by its own day, like a `day` period. */
 export function truncatePeriodSql(grain: TimeGrain, sql: string): string {
@@ -59,42 +79,6 @@ export function periodEndSql(grain: TimeGrain, sql: string): string {
     : `CAST(${start} + INTERVAL 1 ${grain} - INTERVAL 1 DAY AS DATE)`;
 }
 
-const OPPOSITE = { asc: "desc", desc: "asc" } as const;
-
-type Bind = (value: string) => string;
-
-/**
- * Position of a value in its column's declared order, the only order such a column has. Published
- * data is verified against the declared values, so every non-NULL value has a position.
- */
-function rank(sql: string, values: string[], bind: Bind): string {
-  return `CASE ${sql} ${values.map((v, i) => `WHEN ${bind(v)} THEN ${i}`).join(" ")} END`;
-}
-
-/** The declared value at a position: the inverse of `rank`. */
-function unrank(sql: string, values: string[], bind: Bind): string {
-  return `CASE ${sql} ${values.map((v, i) => `WHEN ${i} THEN ${bind(v)}`).join(" ")} END`;
-}
-
-type Declared = (name: string) => string[] | undefined;
-const declaredOrder =
-  (columns: Record<string, { ordered_values?: string[] }>): Declared =>
-  (name) =>
-    own(columns, name)?.ordered_values;
-
-/** One sort key: a column with declared values follows their order; NULL is last in both directions. */
-export function orderColumnSql(
-  col: string,
-  type: Pick<ColumnType, "ordered_values"> | undefined,
-  direction: OrderSpec["direction"],
-  bind: Bind,
-): string {
-  const values = type?.ordered_values;
-  return `${values ? rank(col, values, bind) : col} ${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`;
-}
-
-/** Window functions whose value is one other row's. */
-const COPIES_ONE_ROW = new Set(["lag", "lead", "first_value", "last_value"]);
 const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
 const CLOCK_START = "__clock_start";
@@ -123,7 +107,6 @@ export interface CompiledPlan {
   column_suppression: Record<string, string[]>;
 }
 
-export const quoteIdent = (name: string) => `"${name.replaceAll('"', '""')}"`;
 /** FROM-clause SQL of a catalog `table_ref`: a bound Parquet path or a quoted DuckDB table name. */
 export const tableSql = (ref: string, bind: (path: string) => string): string =>
   ref.endsWith(".parquet")
@@ -132,16 +115,10 @@ export const tableSql = (ref: string, bind: (path: string) => string): string =>
 const guardCte = (nodeId: string) => `__guard_${nodeId}`;
 const CLOCK_POINT_SAFE = quoteIdent(CLOCK_POINT);
 
-/** NULL also counts: an unmatched left-join row has no proven support. */
-function masked(flags: string[] | undefined, alias: string, sql: string): string {
+function masked(flags: string[] | undefined, col: (name: string) => string, sql: string): string {
   if (!flags?.length) return sql;
-  const hidden = flags.map((f) => `${alias}.${quoteIdent(f)} IS DISTINCT FROM FALSE`).join(" OR ");
-  return `CASE WHEN ${hidden} THEN NULL ELSE (${sql}) END`;
+  return `CASE WHEN ${lacksSupport(flags, col)} THEN NULL ELSE (${sql}) END`;
 }
-
-/** Every `__k_sup_*` column a relation's SQL carries; only the cohort layer has any. */
-const flagsOf = (rel: RelationType | undefined) =>
-  rel?.layer === "cohort" ? rel.suppression_flags : [];
 
 const anySuppressed = (flags: string[], alias: string) =>
   flags.map((f) => `coalesce(${alias}.${quoteIdent(f)}, FALSE)`).join(" OR ");
@@ -398,23 +375,6 @@ class GraphCompiler {
       .join(", ");
   }
 
-  /**
-   * `order` made total over the final output columns of `rel`: its other columns break ties,
-   * dimensions first, measures next, and pseudonyms last.
-   */
-  totalOrder(order: OrderSpec[], rel: RelationType): OrderSpec[] {
-    const placed = new Set(order.map((o) => o.column));
-    const rank = ({ role, identity }: ColumnType) =>
-      identity?.class === "join_only_pseudonym" ? 2 : role === "dimension" ? 0 : 1;
-    return [
-      ...order,
-      ...Object.entries(rel.columns)
-        .filter(([column]) => !placed.has(column))
-        .toSorted(([, a], [, b]) => rank(a) - rank(b))
-        .map(([column]): OrderSpec => ({ column, direction: "asc" })),
-    ];
-  }
-
   private partition(cols: string[], alias: string, clocked: boolean): string {
     const all = [...(clocked ? [CLOCK_POINT] : []), ...cols.filter((c) => c !== CLOCK_POINT)];
     return all.length
@@ -546,46 +506,37 @@ class GraphCompiler {
     const s = this.scope("i", c.input_types[0]!, c.type.clocked);
     const cols = Object.entries(node.columns).map(
       ([name, d]) =>
-        `${masked(own(c.type.columns, name)?.suppression_flags, "i", this.expr(d.expr, s))} AS ${quoteIdent(name)}`,
+        `${masked(own(c.type.columns, name)?.suppression_flags, s.col, this.expr(d.expr, s))} AS ${quoteIdent(name)}`,
     );
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, c.cross_clock)}`;
   }
 
   dedupe(c: CheckedNode, node: DedupeNode): string {
-    const last = node.keep === "last";
-    const ranked = node.order_by.map((o) =>
-      last ? { ...o, direction: OPPOSITE[o.direction] } : o,
-    );
+    const ranked = dedupeOrder(node);
     const order = this.order(ranked, c.input_types[0]!, "i");
     return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (${this.partition(node.partition_by, "i", c.type.clocked)} ORDER BY ${order}) = 1`;
   }
 
   window(c: CheckedNode, node: WindowNode): string {
     const input = c.input_types[0]!;
+    const s = this.scope("i", input, c.type.clocked);
     const part = this.partition(node.partition_by, "i", c.type.clocked);
     const order = node.order_by.length ? ` ORDER BY ${this.order(node.order_by, input, "i")}` : "";
     const cols = Object.entries(node.functions).flatMap(([name, w]) => {
-      const col = w.column ? `i.${quoteIdent(w.column)}` : "";
+      const col = w.column ? s.col(w.column) : "";
       const copy = (arg: string) =>
         w.fn === "lag" || w.fn === "lead" ? `${w.fn}(${arg}, ${w.offset ?? 1})` : `${w.fn}(${arg})`;
-      const frameKind =
-        w.frame ?? (w.fn === "first_value" || w.fn === "last_value" ? "partition" : undefined);
-      const frame =
-        frameKind === "running"
-          ? " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
-          : frameKind === "partition"
-            ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
-            : "";
+      const frame = windowFrame(w);
       const over = ` OVER (${part}${order}${frame})`;
       const value =
         w.fn === "min" || w.fn === "max"
-          ? this.extreme(w.fn, col, own(input.columns, w.column!)?.ordered_values, over)
+          ? this.extreme(w.fn, col, s.ordered(w.column!), over)
           : `${w.fn === "count" ? `count(${col || "*"})` : copy(col)}${over}`;
       const flag = own(c.window_flags ?? {}, name);
       const rowFlags = own(c.type.columns, name)?.suppression_flags?.filter(
         (f) => f !== flag?.name,
       );
-      if (!flag) return [`${masked(rowFlags, "i", value)} AS ${quoteIdent(name)}`];
+      if (!flag) return [`${masked(rowFlags, s.col, value)} AS ${quoteIdent(name)}`];
       // The flag reads exactly the rows the value does: one copied row, or every row of its frame.
       const read = (flags: string[]) => anySuppressed(flags, "i");
       const hidden = [
@@ -599,7 +550,7 @@ class GraphCompiler {
         .map((sql) => `coalesce(${sql}, FALSE)`)
         .join(" OR ");
       return [
-        `${masked(rowFlags, "i", `CASE WHEN ${hidden} THEN NULL ELSE ${value} END`)} AS ${quoteIdent(name)}`,
+        `${masked(rowFlags, s.col, `CASE WHEN ${hidden} THEN NULL ELSE ${value} END`)} AS ${quoteIdent(name)}`,
         `(${hidden}) AS ${quoteIdent(flag.name)}`,
       ];
     });
@@ -643,6 +594,8 @@ class GraphCompiler {
         const read = cond.where ? ` AND (${this.expr(cond.where, s)}) IS NOT FALSE` : "";
         return `bool_or((${anySuppressed(cond.flags, "i")})${read})`;
       }
+      case "group_key":
+        return `bool_or(${lacksSupport(cond.flags, s.col)})`;
       case "all_hidden":
         return `bool_and(${anySuppressed(cond.flags, "i")})`;
       case "any":
@@ -662,13 +615,15 @@ class GraphCompiler {
     measures: Record<string, MeasureSpec>,
   ): string {
     const groups = [
-      ...(c.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
+      ...(groupsByClock(c) ? [CLOCK_POINT, CLOCK_LABEL] : []),
       ...groupBy.filter((g) => g !== CLOCK_POINT && g !== CLOCK_LABEL),
     ];
     const plan = c.suppression;
-    const keys = groups.map((g) => `i.${quoteIdent(g)}`);
+    const keys = groups.map((g) =>
+      masked(own(c.input_types[0]?.columns ?? {}, g)?.suppression_flags, s.col, s.col(g)),
+    );
     const inner = [
-      ...groups.map((g) => `i.${quoteIdent(g)} AS ${quoteIdent(g)}`),
+      ...groups.map((g, i) => `${keys[i]} AS ${quoteIdent(g)}`),
       ...Object.entries(measures).map(
         ([name, m]) => `${this.measure(m, s)} AS ${quoteIdent(name)}`,
       ),
@@ -782,10 +737,7 @@ class GraphCompiler {
       : plan.horizon.flag
         ? `(SELECT * EXCLUDE (${maturity}), ${maturity} AS ${quoteIdent(plan.horizon.flag)} FROM ${guard})`
         : `(SELECT * EXCLUDE (${maturity}) FROM ${guard} WHERE ${maturity})`;
-    // Aggregated rows hold NULL as one group of its own; in entity rows it is an unknown key.
-    const grouped = c.input_types[0]?.layer === "cohort" && c.input_types[1]?.layer === "cohort";
-    const aligned = type === "full" || (grouped && (type === "left" || type === "inner"));
-    const equality = aligned ? "IS NOT DISTINCT FROM" : "=";
+    const equality = joinEquality(c, type);
     const conds = keys.map((p) => `l.${quoteIdent(p.left)} ${equality} r.${quoteIdent(p.right)}`);
     if (plan.align_clock) conds.push(`l.${CLOCK_POINT_SAFE} = r.${CLOCK_POINT_SAFE}`);
     const on = conds.length ? conds.join(" AND ") : "TRUE";
@@ -799,11 +751,7 @@ class GraphCompiler {
     }
     const leftCols = ["l.*"];
     if (type === "full") {
-      const pairs = new Map(keys.map((p) => [p.left, p.right]));
-      if (plan.align_clock) {
-        pairs.set(CLOCK_POINT, CLOCK_POINT);
-        pairs.set(CLOCK_LABEL, CLOCK_LABEL);
-      }
+      const pairs = fullJoinKeys(keys, plan.align_clock);
       const l = c.input_types[0]!;
       leftCols.length = 0;
       for (const name of [
@@ -849,9 +797,11 @@ class GraphCompiler {
     const plan = c.join!;
     const left = this.clockedSide(this.resolve(primaryInput(c.node)!), plan.cross_left);
     const horizon = `x.${quoteIdent(CLOCK_POINT)}`;
-    const observed = plan.horizon?.watermark
-      ? `least(${horizon}, CAST(${this.b.bind(plan.horizon.watermark)} AS DATE))`
-      : horizon;
+    const observed = horizonEnd(
+      horizon,
+      plan.horizon?.watermark,
+      (v) => `CAST(${this.b.bind(v)} AS DATE)`,
+    );
     return `SELECT x.*, coalesce(CAST(x.${quoteIdent(g.anchor_col)} + ${UNIT_FN[g.unit]}(${g.amount}) AS DATE) <= ${observed}, FALSE) AS ${quoteIdent(MATURITY_COLUMN)} FROM ${left} AS x`;
   }
 
@@ -891,7 +841,7 @@ class GraphCompiler {
   sortLimit(c: CheckedNode, node: SortLimitNode): string {
     if (!node.limit) return `SELECT i.* FROM ${this.from(node.input, false)}`;
     const input = c.input_types[0]!;
-    const order = this.order([...node.order_by, ...(c.tie_breakers ?? [])], input, "i");
+    const order = this.order(limitOrder(c, node.order_by), input, "i");
     if (c.type.clocked)
       return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (PARTITION BY i.${quoteIdent(CLOCK_POINT)} ORDER BY ${order}) <= ${node.limit}`;
     return `SELECT i.* FROM ${this.from(node.input, false)} ORDER BY ${order} LIMIT ${node.limit}`;
@@ -1221,44 +1171,9 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     ...flagsOf(rel),
   ];
   const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
-  /** The nearest `sort_limit` order that reaches the output unbroken, in output column names. */
-  const publishedOrder = (gc: GraphCompiler): OrderSpec[] | undefined => {
-    let rename = (column: string): string | undefined => column;
-    for (let c = byId.get(gc.resolve(outputId)); c; ) {
-      const node = c.node;
-      let upstream: string;
-      if (c.alias_of) upstream = c.alias_of;
-      else if (node.op === "sort_limit") {
-        const order = node.order_by.map((o) => ({ ...o, column: rename(o.column) }));
-        const kept = (o: { column?: string }): o is OrderSpec =>
-          !!o.column && (isClock(o.column) || !!own(rel.columns, o.column));
-        return order.every(kept) ? order : undefined;
-      } else if (node.op === "select") {
-        const outer = rename;
-        rename = (column) => {
-          const item = node.columns.find((x) => x.column === column);
-          const name = item ? (item.as ?? item.column) : isClock(column) ? column : undefined;
-          return name && outer(name);
-        };
-        upstream = node.input;
-      } else if (node.op === "derive" || node.op === "filter" || node.op === "window")
-        upstream = node.input;
-      else return undefined;
-      c = byId.get(gc.resolve(upstream));
-    }
-    return undefined;
-  };
   const outputOrder = (gc: GraphCompiler): string => {
-    const published = publishedOrder(gc);
-    const columns = Object.entries(rel.columns);
-    if (!published && !columns.some(([, c]) => c.ordered_values?.length)) return "ALL";
-    const order = published ?? columns.map(([column]): OrderSpec => ({ column, direction: "asc" }));
-    // Rows read by observation point first unless the author placed the clock themselves.
-    const clock: OrderSpec[] =
-      rel.clocked && !order.some((o) => isClock(o.column))
-        ? [{ column: CLOCK_POINT, direction: "asc" }]
-        : [];
-    return gc.order(gc.totalOrder([...clock, ...order], rel), rel, "o");
+    const order = publishedOrder(out, byId, (id) => gc.resolve(id));
+    return order ? gc.order(order, rel, "o") : "ALL";
   };
   const main = statement(g, salt, (gc) => {
     const needed = gc.ancestors([outputId]);

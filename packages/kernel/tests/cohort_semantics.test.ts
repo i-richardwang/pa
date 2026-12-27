@@ -1,3 +1,4 @@
+import { compareSql } from "./reference_check.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -717,9 +718,7 @@ test("declared values order every sort, ranking and dedupe; NULL is last", async
   const byBand = { ...count, by: ["band"] };
   const run = async (steps: unknown[], at: ClockSpec = clock) => {
     const metric = compileHybridUnit({ id: "ordering", steps });
-    const res = await executeUnit({ ...ctx, clock: at, unit: metric });
-    if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
-    return res.result.rows;
+    return (await compareSql({ ...ctx, clock: at, unit: metric })).rows;
   };
   const bands = async (steps: unknown[]) => (await run(steps)).map((r) => r.band?.value);
   const sorted = (order: string, limit?: number) => ({
@@ -766,11 +765,8 @@ const roster = { ...scan, source: "ladder" };
 const ladder = (id: string, steps: unknown[], extra: object = {}) =>
   compileHybridUnit({ id, steps: [roster, ...steps], ...extra });
 async function ladderRows(steps: unknown[], extra: object = {}, params?: Record<string, unknown>) {
-  const res = await executeUnit({ ...ctx, unit: ladder("ladder_case", steps, extra), params });
-  if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
-  return res.result.rows.map((r) =>
-    Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])),
-  );
+  const { rows } = await compareSql({ ...ctx, unit: ladder("ladder_case", steps, extra), params });
+  return rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
 }
 function ladderCodes(steps: unknown[], extra: object = {}, params?: Record<string, unknown>) {
   const res = typeCheck({ ...ctx, unit: ladder("ladder_case", steps, extra), params });
@@ -1061,9 +1057,8 @@ test("SQL date_sub and invariant evaluator agree on signed anniversaries, leap d
       expr: `${id} = ${expr}`,
     })),
   });
-  const sql = await executeUnit({ ...ctx, unit: metric });
-  if (!sql.ok) assert.fail(JSON.stringify(sql.diagnostics));
-  const row = sql.result.rows[0]!;
+  const { rows } = await compareSql({ ...ctx, unit: metric });
+  const row = rows[0]!;
   assert.deepEqual(
     [
       row.forward_year_0?.value,

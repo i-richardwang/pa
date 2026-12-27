@@ -191,12 +191,18 @@ export function guardTaint(
 }
 
 /** A grouping column on the far side of an aggregate; entity-layer aggregates keep org-crop provenance. */
-export function dimension(c: ColumnType, staysEntity = false): ColumnType {
-  const { suppression_flags, guard_taint: _taint, drill_source: _drill, scope_tag, ...plain } = c;
+export function dimension(c: ColumnType, staysEntity = false, flag?: string): ColumnType {
+  const {
+    suppression_flags: _flags,
+    guard_taint: _taint,
+    drill_source: _drill,
+    scope_tag,
+    ...plain
+  } = c;
   return {
     ...plain,
     role: "dimension",
-    ...protection(suppression_flags ?? []),
+    ...protection(flag ? [flag] : []),
     ...(staysEntity && scope_tag && { scope_tag }),
   };
 }

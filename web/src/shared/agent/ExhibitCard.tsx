@@ -20,7 +20,7 @@ import { LockKeyholeIcon, Maximize2Icon, SlidersHorizontalIcon } from "lucide-re
 import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
-import { copyText } from "#/lib/clipboard";
+import { definitionHost } from "#/shared/definition_host";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { Button, Magpie } from "#/ui/index";
@@ -196,7 +196,7 @@ function QueryExhibit({
           <div className="flex items-center gap-0.5">
             <div className="flex items-center opacity-0 transition-opacity group-hover/exhibit:opacity-100 group-focus-within/exhibit:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
               <div className="flex items-center" ref={setTools} />
-              <TileCaliber payload={payload} host={{ copyText }} />
+              <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
             </div>
             {hasDrilldown(payload) ? (
               <span

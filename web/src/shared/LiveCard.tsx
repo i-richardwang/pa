@@ -20,7 +20,7 @@ import {
   useRerunCardMutation,
 } from "#/queries";
 import { Magpie } from "#/ui/index";
-import { copyText } from "#/lib/clipboard";
+import { definitionHost } from "#/shared/definition_host";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 
@@ -125,7 +125,7 @@ export function LiveCard({
       setActionError(null);
       exportCsv(payload.run_id);
     },
-    copyText,
+    ...definitionHost(payload.run_id),
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     handoff: onAskAgent,

@@ -135,12 +135,31 @@ const TOKEN_CAPABILITIES = [
   "edit",
   "listDimensionValues",
   "compareBaseline",
-
+  "metricRecipe",
   "explain",
   "exportCsv",
 ] as const;
 
 describe("crystal_card", () => {
+  test("完整定义只从卡片私有载荷读取，兼容仅有 YAML 的旧载荷", async () => {
+    const { lifecycle, host, calls } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    const load = () => host().metricRecipe!("hc", new AbortController().signal);
+    const sql = { blocks: [{ text: "SELECT 1;" }] };
+    for (const payload of [{ recipe, sql }, { recipe }]) {
+      const result = load();
+      const call = calls.at(-1)!;
+      expect(call).toMatchObject({
+        name: "metric_recipe",
+        arguments: { run_id: "run_a", widget_token: "tok_a", measure: "hc" },
+      });
+      await call.answer({ content: [], _meta: { payload } });
+      expect(await result).toEqual(payload);
+    }
+    const rejected = load().catch((error: Error) => error.message);
+    await calls.at(-1)!.answer({ content: [], structuredContent: { recipe, sql } });
+    expect(await rejected).toContain("指标定义无法显示");
+  });
   test("没有卡片凭证时不提供任何须服务端授权的能力，其余能力保留", () => {
     const { lifecycle, host } = widget();
     lifecycle.onToolResult(delivery("run_a"));

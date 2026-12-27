@@ -14,7 +14,7 @@ import {
 } from "./CardSurface.tsx";
 import { ChartStage, stagePicker, StageSwitches } from "./ChartStage.tsx";
 import { compareSummary, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
-import { MeasureInfo, titledMeasure } from "./MeasureDefinition.tsx";
+import { DefinitionHost, MeasureInfo, titledMeasure } from "./MeasureDefinition.tsx";
 import { CardFooter } from "./RunBasis.tsx";
 
 export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
@@ -54,6 +54,7 @@ export function ReadingCard<H extends ReadingCardHost>({
 }: ReadingCardProps<H>) {
   const {
     copyText,
+    metricRecipe,
     drilldown,
     exportCsv,
     fullscreen: hosted,
@@ -86,70 +87,72 @@ export function ReadingCard<H extends ReadingCardHost>({
   const inCaption = !fullscreen && pickerSlot !== undefined;
   const picker = stagePicker(payload, false, stage, inCaption);
   return (
-    <article
-      {...article}
-      aria-busy={false}
-      data-trust={payload.trust_badge}
-      data-stage-kind={stageKind}
-      data-surface={fullscreen ? "standard" : summary ? "summary" : frame}
-    >
-      {fullscreen && (
-        <header className="@container flex flex-wrap items-start gap-2">
-          <div className="min-w-[min(8rem,100%)] flex-1">
-            <CardTitle title={payload.title} badge={payload.trust_badge}>
-              {measure && <MeasureInfo payload={payload} column={measure} />}
-            </CardTitle>
-          </div>
-          <div className="ml-auto flex flex-wrap items-center gap-1">
-            <StageSwitches actions={actions} compact />
-            {actions.exportCsv && (
-              <IconButton label="导出 CSV" onClick={actions.exportCsv}>
-                <Download />
-              </IconButton>
-            )}
-            {onExplore && (
-              <ActionButton label="在探索中打开" icon={<ExternalLink />} onClick={onExplore} />
-            )}
-            {toggleFullscreen && (
-              <IconButton label="退出全屏" onClick={toggleFullscreen}>
-                <Minimize2 />
-              </IconButton>
-            )}
-          </div>
-        </header>
-      )}
-      <ActiveConditions payload={payload} tile={!fullscreen} />
-      <MeasureWarnings payload={payload} />
-      {inCaption && picker && pickerSlot && createPortal(picker, pickerSlot)}
-      <ChartStage
-        payload={payload}
-        host={host}
-        scene={{ kind: "reading", frame, fullscreen }}
-        summary={summary}
-        actions={actions}
-        picker={!inCaption && picker}
-        tools={tools}
-        stage={stage}
-        table={table}
-      />
-      <StageNotes payload={payload} stage={stage} />
-      {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
-      {!!payload.diffs?.length && (
-        <DiffBanner
-          key={payload.run_id}
-          compact={!fullscreen}
-          diffs={payload.diffs}
-          reading={payload.reading}
-        />
-      )}
-      {fullscreen && (
-        <CardFooter
+    <DefinitionHost value={{ copyText, metricRecipe }}>
+      <article
+        {...article}
+        aria-busy={false}
+        data-trust={payload.trust_badge}
+        data-stage-kind={stageKind}
+        data-surface={fullscreen ? "standard" : summary ? "summary" : frame}
+      >
+        {fullscreen && (
+          <header className="@container flex flex-wrap items-start gap-2">
+            <div className="min-w-[min(8rem,100%)] flex-1">
+              <CardTitle title={payload.title} badge={payload.trust_badge}>
+                {measure && <MeasureInfo payload={payload} column={measure} />}
+              </CardTitle>
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-1">
+              <StageSwitches actions={actions} compact />
+              {actions.exportCsv && (
+                <IconButton label="导出 CSV" onClick={actions.exportCsv}>
+                  <Download />
+                </IconButton>
+              )}
+              {onExplore && (
+                <ActionButton label="在探索中打开" icon={<ExternalLink />} onClick={onExplore} />
+              )}
+              {toggleFullscreen && (
+                <IconButton label="退出全屏" onClick={toggleFullscreen}>
+                  <Minimize2 />
+                </IconButton>
+              )}
+            </div>
+          </header>
+        )}
+        <ActiveConditions payload={payload} tile={!fullscreen} />
+        <MeasureWarnings payload={payload} />
+        {inCaption && picker && pickerSlot && createPortal(picker, pickerSlot)}
+        <ChartStage
           payload={payload}
-          copyText={copyText}
-          recordsElsewhere={false}
-          receipt={table.notice}
+          host={host}
+          scene={{ kind: "reading", frame, fullscreen }}
+          summary={summary}
+          actions={actions}
+          picker={!inCaption && picker}
+          tools={tools}
+          stage={stage}
+          table={table}
         />
-      )}
-    </article>
+        <StageNotes payload={payload} stage={stage} />
+        {payload.comparison && !compared && <ComparisonNotice comparison={payload.comparison} />}
+        {!!payload.diffs?.length && (
+          <DiffBanner
+            key={payload.run_id}
+            compact={!fullscreen}
+            diffs={payload.diffs}
+            reading={payload.reading}
+          />
+        )}
+        {fullscreen && (
+          <CardFooter
+            payload={payload}
+            copyText={copyText}
+            recordsElsewhere={false}
+            receipt={table.notice}
+          />
+        )}
+      </article>
+    </DefinitionHost>
   );
 }

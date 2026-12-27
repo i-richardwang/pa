@@ -126,7 +126,16 @@ const told = (diff: DefinitionDiff | undefined) =>
 
 function CertifyForm({
   personal,
-  metric: { metric, reading, recipe, derived_from, diff: parentDiff, dimensions, fixed_dimensions },
+  metric: {
+    metric,
+    reading,
+    recipe,
+    sql,
+    derived_from,
+    diff: parentDiff,
+    dimensions,
+    fixed_dimensions,
+  },
   card,
   onDone,
 }: CertifyProps & { metric: MetricInspection; onDone: () => void }): ReactElement {
@@ -135,7 +144,6 @@ function CertifyForm({
   const units = useQuery(certifiedUnitsQueryOptions);
   const { params, supports_group_by: grouping } = metric;
   const bound = card && cardCalls(card)[0]?.bound_args;
-  const diff = told(parentDiff);
 
   const [title, setTitle] = useState(personal.title ?? metric.title);
   const [typedDomain, setDomain] = useState<string>();
@@ -230,6 +238,10 @@ function CertifyForm({
   const refusals = planning || !plan.data || plan.data.ok ? [] : plan.data.diagnostics;
   const taken = !planning && isConflict(plan.error) ? errorText(plan.error) : undefined;
 
+  const definition = change
+    ? { reading: change.reading, recipe: change.head, sql: change.sql, title: change.head.title }
+    : { reading, recipe, sql, title: metric.title };
+  const diff = told(change ? change.diff : parentDiff);
   const evidence = change?.evidence ?? previewed;
   const snapshots = evidence?.filter(({ basis }) => basis === "snapshot") ?? [];
   const blocker =
@@ -287,14 +299,8 @@ function CertifyForm({
           </SheetSection>
         ) : null}
         <SheetSection title="将发布的定义">
-          <DefinitionView
-            copyText={copyText}
-            diff={diff}
-            reading={reading}
-            recipe={recipe}
-            title={metric.title}
-          >
-            {diff ? <RecipeDiffView diff={diff} reading={reading} /> : null}
+          <DefinitionView copyText={copyText} diff={diff} {...definition}>
+            {diff ? <RecipeDiffView diff={diff} reading={definition.reading} /> : null}
           </DefinitionView>
         </SheetSection>
         <SheetSection title="可调参数">

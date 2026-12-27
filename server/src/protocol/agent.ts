@@ -4,6 +4,7 @@ import type {
   Definition,
   DefinitionDiff,
   MetricRef,
+  MetricSql,
   TrustBadge,
 } from "@pa/kernel/protocol";
 import { isAttribution } from "@pa/kernel/protocol";
@@ -101,6 +102,7 @@ export type WriteChange = ChangeBase &
         domain?: string;
         description?: string;
         head: CanonicalHybridUnit;
+        sql?: MetricSql;
         reading: Definition;
         /** Against the version the author revises. */
         revision_diff?: DefinitionDiff;
@@ -112,6 +114,7 @@ export type WriteChange = ChangeBase &
         subject: MetricRef;
         as: { id: string; version: string; title: string; domain?: string; description?: string };
         head: CanonicalHybridUnit;
+        sql?: MetricSql;
         reading: Definition;
         /** Against the official metric it derives from. */
         diff?: DefinitionDiff;

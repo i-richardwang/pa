@@ -1,75 +1,172 @@
-import type { CanonicalHybridUnit, Definition, DefinitionDiff } from "@pa/kernel/protocol";
+import {
+  metricSqlText,
+  type CanonicalHybridUnit,
+  type Definition,
+  type DefinitionDiff,
+  type TermContext,
+} from "@pa/kernel/protocol";
 import { type ReactNode, useId, useState } from "react";
-import type { CardHost } from "../card_host.ts";
-import { changedSteps, keptNames } from "../compiler/recipe_yaml.ts";
+import type { CardHost, CardDefinition } from "../card_host.ts";
+import { changedSteps, keptNames, toYaml } from "../compiler/recipe_yaml.ts";
+import { PanelError } from "./PanelError.tsx";
+import { Segmented } from "./control_kit.tsx";
+import { CopyButton } from "./CopyButton.tsx";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { ReadingView } from "./ReadingView.tsx";
 import { RecipeView } from "./RecipeView.tsx";
+import { SqlView } from "./SqlView.tsx";
+import { useRunPanel } from "./use_run_panel.ts";
 import type { OpenMetric } from "./YamlText.tsx";
 
-/**
- * What a definition computes, in words, over the definition itself. A fact leads to the step that
- * decides it, which opens the definition there.
- */
+type Format = "SQL" | "YAML";
+const preference = "pa.metric.definition.format";
+const formats = [
+  { value: "SQL", label: "SQL" },
+  { value: "YAML", label: "YAML" },
+] as const;
+const preferred = (): Format => {
+  try {
+    return window.sessionStorage.getItem(preference) === "YAML" ? "YAML" : "SQL";
+  } catch {
+    return "SQL";
+  }
+};
+
+type ViewProps = {
+  diff?: DefinitionDiff;
+  onOpenMetric?: OpenMetric;
+  copyText?: CardHost["copyText"];
+};
+
+function CompleteDefinition({
+  recipe,
+  sql,
+  at,
+  clearJump,
+  diff,
+  onOpenMetric,
+  copyText,
+}: CardDefinition & ViewProps & { at?: { step: string }; clearJump(): void }) {
+  const [mode, setMode] = useState<Format>(preferred);
+  const pick = (format: Format) => {
+    clearJump();
+    setMode(format);
+    try {
+      window.sessionStorage.setItem(preference, format);
+    } catch {
+      /* An embedded card may have no storage access. */
+    }
+  };
+  const shown = mode === "SQL" ? sql : undefined;
+  const view = { at, changed: diff && changedSteps(diff), onOpenMetric };
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {sql ? (
+          <Segmented label="定义格式" value={mode} options={formats} onChange={pick} />
+        ) : (
+          <span className="text-secondary">YAML</span>
+        )}
+        {copyText && (
+          <CopyButton
+            name={shown ? " SQL" : " YAML"}
+            text={() => (shown ? metricSqlText(shown) : toYaml(recipe))}
+            copyText={copyText}
+          />
+        )}
+      </div>
+      {shown?.context && <p className="text-secondary text-2xs">{shown.context}</p>}
+      {shown ? <SqlView sql={shown} {...view} /> : <RecipeView recipe={recipe} {...view} />}
+    </div>
+  );
+}
+
+type DefinitionSource =
+  | (CardDefinition & { load?: never })
+  | { load?: (signal: AbortSignal) => Promise<CardDefinition>; recipe?: never; sql?: never };
+
 export function DefinitionView({
   reading,
   recipe,
+  sql,
+  load,
+  params,
   title,
   compact,
   diff,
   onOpenMetric,
   copyText,
   children,
-}: {
-  reading: Definition;
-  recipe: CanonicalHybridUnit;
-  title?: string;
-  compact?: boolean;
-  /** How it departs from the definition it was made from: names that no longer fit, steps edited. */
-  diff?: DefinitionDiff;
-  onOpenMetric?: OpenMetric;
-  copyText?: CardHost["copyText"];
-  /** What else is said about the definition, between the words and its text. */
-  children?: ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
+}: ViewProps &
+  DefinitionSource & {
+    reading: Definition;
+    params?: TermContext["params"];
+    title?: string;
+    compact?: boolean;
+    children?: ReactNode;
+  }) {
+  const [expanded, setExpanded] = useState(false);
   const [at, setAt] = useState<{ step: string }>();
   const id = useId();
-  const view = { at, changed: diff && changedSteps(diff), onOpenMetric, copyText };
+  const panel = useRunPanel<CardDefinition>(id, "无法加载指标定义，请重试。");
+  const open = load ? panel.open : expanded;
+  const doc = load ? panel.data : recipe && { recipe, sql };
+  const toggle = () => (load ? panel.toggle(load) : setExpanded(!expanded));
+  const available = !!(load || recipe);
   return (
     <div className="space-y-3 text-xs">
       <ReadingView
         reading={reading}
-        params={defaultsOf(recipe)}
+        params={params ?? (recipe && defaultsOf(recipe))}
         title={title}
         compact={compact}
         keptNames={diff && keptNames(diff)}
         onOpenMetric={onOpenMetric}
-        onJumpStep={(step) => {
-          setOpen(true);
-          setAt({ step });
-        }}
+        onJumpStep={
+          available
+            ? (step) => {
+                if (!open) toggle();
+                setAt({ step });
+              }
+            : undefined
+        }
       />
       {children}
-      <DisclosureButton
-        open={open}
-        panelId={id}
-        onToggle={() => {
-          setOpen(!open);
-          setAt(undefined);
-        }}
-      >
-        完整定义
-      </DisclosureButton>
+      {available && (
+        <DisclosureButton
+          open={open}
+          panelId={id}
+          onToggle={() => {
+            toggle();
+            setAt(undefined);
+          }}
+        >
+          完整定义
+        </DisclosureButton>
+      )}
       {open && (
         <div id={id}>
-          <RecipeView recipe={recipe} {...view} />
+          {load && panel.loading && (
+            <p role="status" className="text-secondary">
+              正在加载定义…
+            </p>
+          )}
+          {load && panel.error && <PanelError message={panel.error} onRetry={panel.retry} />}
+          {doc && (
+            <CompleteDefinition
+              {...doc}
+              at={at}
+              clearJump={() => setAt(undefined)}
+              diff={diff}
+              copyText={copyText}
+              onOpenMetric={onOpenMetric}
+            />
+          )}
         </div>
       )}
     </div>
   );
 }
-
 const defaultsOf = (recipe: CanonicalHybridUnit) =>
   Object.fromEntries(
     (recipe.params ?? []).flatMap((p) => (p.default === undefined ? [] : [[p.name, p.default]])),

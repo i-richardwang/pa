@@ -249,6 +249,7 @@ export function MetricPage({
             onOpenMetric={openMetric}
             reading={d.reading}
             recipe={d.recipe}
+            sql={d.sql}
             title={metric.title}
           />
         )}

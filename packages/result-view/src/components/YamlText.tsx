@@ -16,7 +16,7 @@ export const Sign = ({ sign }: { sign: "+" | "−" }) => (
 );
 
 /** Where a line broken for width goes on: under its own text, not at the margin. */
-const hanging = ({ indent }: YamlLine): CSSProperties => ({
+export const hanging = ({ indent }: Pick<YamlLine, "indent">): CSSProperties => ({
   paddingLeft: `${indent + 2}ch`,
   textIndent: `-${indent + 2}ch`,
 });
@@ -103,13 +103,8 @@ export const YamlDiff = ({ lines }: { lines: readonly SignedLine[] }) => (
 export const yamlBox =
   "m-0 whitespace-pre-wrap break-words rounded-lg bg-surface-secondary p-3 font-mono text-2xs text-primary leading-5";
 
-export const CopyDefinition = ({
-  value,
-  copyText,
-}: {
-  value: unknown;
-  copyText?: CardHost["copyText"];
-}) => copyText && <CopyButton name="定义" text={() => toYaml(value)} copyText={copyText} />;
+const CopyDefinition = ({ value, copyText }: { value: unknown; copyText?: CardHost["copyText"] }) =>
+  copyText && <CopyButton name="定义" text={() => toYaml(value)} copyText={copyText} />;
 
 /** Any definition as text. */
 export function YamlText({ value, copyText }: { value: unknown; copyText?: CardHost["copyText"] }) {

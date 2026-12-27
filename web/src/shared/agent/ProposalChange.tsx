@@ -1,4 +1,9 @@
-import type { CanonicalHybridUnit, Definition, DefinitionDiff } from "@pa/kernel/protocol";
+import type {
+  CanonicalHybridUnit,
+  MetricSql,
+  Definition,
+  DefinitionDiff,
+} from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView, viewOption } from "@pa/result-view";
 import {
   boardLayout,
@@ -49,11 +54,13 @@ function Part({ title, children }: { title: string; children: ReactNode }): Reac
 function MetricDefinition({
   title,
   head,
+  sql,
   reading,
   diffs,
 }: {
   title: string;
   head: CanonicalHybridUnit;
+  sql?: MetricSql;
   reading: Definition;
   /** What it is compared with, by the name of that comparison. */
   diffs: readonly (readonly [string, DefinitionDiff | undefined])[];
@@ -75,6 +82,7 @@ function MetricDefinition({
           diff={shown[0]?.[1]}
           reading={reading}
           recipe={head}
+          sql={sql}
           title={title}
         />
       </Part>
@@ -185,6 +193,7 @@ export function ProposalChange({
               ["与原指标的差异", change.parent_diff],
             ]}
             head={change.head}
+            sql={change.sql}
             reading={change.reading}
             title={change.title}
           />
@@ -208,6 +217,7 @@ export function ProposalChange({
           <MetricDefinition
             diffs={[["与原指标的差异", change.diff]]}
             head={change.head}
+            sql={change.sql}
             reading={change.reading}
             title={change.title}
           />

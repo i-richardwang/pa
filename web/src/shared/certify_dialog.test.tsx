@@ -27,7 +27,8 @@ const inspection = {
     space: "personal",
   },
   reading,
-  recipe: { ...headcountRecipe, primary_measure: "headcount" },
+  sql: { blocks: [{ text: "SELECT 1;" }] },
+  recipe: { ...headcountRecipe, ...personal, primary_measure: "headcount" },
   sources: ["staff"],
   dimensions: [
     { key: "org", title: "组织", scalar: "string", groupable: true },
@@ -59,7 +60,19 @@ interface PlanInput {
 const DIGEST = "d1";
 const planned = (evidence: CertificationEvidence[] = [snapshot], digest = DIGEST) => ({
   ok: true,
-  change: { evidence, digest },
+  change: {
+    evidence,
+    digest,
+    reading,
+    head: {
+      ...inspection.recipe,
+      id: "headcount_custom_official",
+      version: "1",
+      status: "certified",
+      space: "certified",
+    },
+    sql: { blocks: [{ text: "SELECT 2;" }] },
+  },
 });
 /** Longer than the form waits for its reader to stop typing. */
 const settle = () =>
@@ -433,4 +446,25 @@ test("固定分组或含固有轴的指标不提供整体选项，也不能删�
   expect(view.queryByRole("option", { name: "整体" })).toBeNull();
   expect(view.getByLabelText("组织")).toBeTruthy();
   expect(view.queryByLabelText("不按组织分组")).toBeNull();
+});
+
+test("将发布的定义随正式计划同时切换说明、SQL 和 YAML", async () => {
+  const { press, view } = await openDialog(() => {
+    const plan = planned();
+    return {
+      ...plan,
+      change: { ...plan.change, reading: countOf("正式人数", "正式员工快照", "headcount") },
+    };
+  });
+  await press("完整定义");
+  const code = () => view.getByRole("dialog").querySelector("pre")?.textContent;
+  expect(code()).toBe("SELECT 1;");
+  await press(/^采用建议/);
+  expect(view.getByRole("dialog").textContent).toContain("正式员工快照");
+  expect(code()).toBe("SELECT 2;");
+  await press("YAML");
+  expect(code()).toContain("id: headcount_custom_official");
+  expect(code()).toContain('version: "1"');
+  expect(code()).toContain("status: certified");
+  await press("SQL");
 });

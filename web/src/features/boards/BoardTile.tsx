@@ -13,7 +13,7 @@ import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
-import { copyText } from "#/lib/clipboard";
+import { definitionHost } from "#/shared/definition_host";
 import { useCardQuestion } from "#/shared/agent/copilot_context";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
@@ -274,7 +274,7 @@ function ViewTileContent({
             <div className="flex items-center" ref={setTools} />
             {payload ? (
               <>
-                <TileCaliber payload={payload} host={{ copyText }} />
+                <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
                 <Magpie.IconButton
                   label={`放大查看：${title}`}
                   className={presenting ? undefined : "pointer-coarse:hidden"}

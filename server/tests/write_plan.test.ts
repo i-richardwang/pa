@@ -130,7 +130,13 @@ test("a dry run over MCP is the plan the agent proposes; its digest admits that 
       const { change } = dry.structuredContent as { change: WriteChange };
       assert.equal(change.kind, kind);
       assert.match(change.digest, /^[0-9a-f]{64}$/);
-      assert.deepEqual(change, JSON.parse(JSON.stringify(await plan(name, input))));
+      const review = await plan(name, input);
+      assert.doesNotMatch(JSON.stringify(dry), /"sql"|SELECT /);
+      if (review.kind === "metric.define" || review.kind === "metric.certify") {
+        const { sql, ...rest } = review;
+        assert.ok(sql?.blocks.length);
+        assert.deepEqual(change, JSON.parse(JSON.stringify(rest)));
+      } else assert.deepEqual(change, JSON.parse(JSON.stringify(review)));
       assert.deepEqual(written(db), before, `${name}: a dry run writes nothing`);
 
       const refused = await mcp(name, { ...input, ...edit, expect_digest: change.digest });

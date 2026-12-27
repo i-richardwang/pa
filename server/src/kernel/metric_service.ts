@@ -45,7 +45,7 @@ import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { type CertifyResult, certifyInput } from "./inputs.ts";
 import { gatherEvidence, settledEvidence } from "./metric_certification.ts";
 import { compileMetric, parseDefineInput } from "./metric_definition.ts";
-import { authoredRecipe, diffOf, parentOf, refOf } from "./metric_reading.ts";
+import { authoredRecipe, referenceSql, diffOf, parentOf, refOf } from "./metric_reading.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
@@ -105,6 +105,7 @@ function told(ctx: RequestContext, metric: AdmittedMetric, wording: Wording) {
   const { unit, graph } = renamed(metric, wording);
   return {
     head: authoredRecipe(ctx, unit),
+    sql: referenceSql(ctx, graph),
     reading: buildDefinition(graph),
     against: (base: AdmittedMetric) => diffDefinitions(base.graph, graph, ctx.registry),
   };
@@ -396,13 +397,18 @@ export class MetricService {
           wording,
           editable: ["title", "description"],
           describe: ({ title, description }) => {
-            const { head, reading, against } = told(ctx, { unit, graph }, { title, description });
+            const { head, sql, reading, against } = told(
+              ctx,
+              { unit, graph },
+              { title, description },
+            );
             return {
               revised,
               ...(revised && { metric_id: unit.id }),
               ...(unit.domain && { domain: unit.domain }),
               ...(description && { description }),
               head,
+              sql,
               reading,
               ...(before && { revision_diff: against(before) }),
               ...(official && { parent_diff: against(official) }),
@@ -554,11 +560,12 @@ export class MetricService {
           editable: ["title", "description"],
           settled: (base) => ({ ...base, evidence: base.evidence.map(settledEvidence) }),
           describe: (words) => {
-            const { head, reading, against } = told(ctx, official, words);
+            const { head, sql, reading, against } = told(ctx, official, words);
             return {
               subject: refOf(subject),
               as: { id, version, ...words, ...(unit.domain && { domain: unit.domain }) },
               head,
+              sql,
               reading,
               ...(parent && { diff: against(parent) }),
               evidence,
@@ -780,6 +787,7 @@ export class MetricService {
       ).dimensions,
       ...(fixed.length && { fixed_dimensions: fixed }),
       recipe: authoredRecipe(ctx, unit),
+      sql: referenceSql(ctx, graph),
       ...(parent && { derived_from: refOf(parent), diff: diffOf(ctx, parent, unit) }),
       sources: sourcesOf(ctx, unit),
       calls: callsOf(unit).flatMap((ref) => {

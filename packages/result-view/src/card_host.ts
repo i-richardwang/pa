@@ -9,6 +9,7 @@ import type {
   CrystalDimensionOption,
   DimensionValues,
   KernelOrgDirectoryView,
+  MetricDefinitionDoc,
   PlotLayer,
   PlotSpec,
   RankingConflict,
@@ -19,6 +20,10 @@ import type {
   ViewPresentation,
   ViewSpec,
 } from "@pa/kernel/protocol";
+
+/** Older card hosts supply the authored recipe alone. */
+export type CardDefinition = Pick<MetricDefinitionDoc, "recipe"> &
+  Partial<Pick<MetricDefinitionDoc, "sql">>;
 
 export interface SaveOption {
   id: string;
@@ -159,6 +164,8 @@ export interface CardHost {
   /** Metrics that can be added to the card. */
   availableMetrics?: readonly CardMetricOption[];
 
+  /** Full definition for one measure with the arguments of this run. */
+  metricRecipe?: (measure: string, signal: AbortSignal) => Promise<CardDefinition>;
   exportCsv?: () => void;
   /** Writes text to the viewer's clipboard; resolves `false` when the surface refuses. */
   copyText?: (text: string) => Promise<boolean>;
@@ -186,7 +193,7 @@ export interface CardHost {
 
 export type ReadingCardHost = Pick<
   CardHost,
-  "copyText" | "exportCsv" | "drilldown" | "fullscreen"
+  "metricRecipe" | "copyText" | "exportCsv" | "drilldown" | "fullscreen"
 > & {
   onExplore?: () => void;
 };

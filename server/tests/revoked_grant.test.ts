@@ -99,7 +99,10 @@ test(
       assert.equal(shown.diffs?.[0]?.diff.base.id, "planned_headcount");
       const recipeOf = (principal: Principal, card: string) =>
         service.queries.metricRecipe(principal, { run_id: card, measure: "people" });
-      assert.equal((await recipeOf(cleared, run_id)).lineage?.parent_id, "planned_headcount");
+      assert.equal(
+        (await recipeOf(cleared, run_id)).recipe.lineage?.parent_id,
+        "planned_headcount",
+      );
       assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);
 
       // The run holds what it computed, and none of what a card says about it.
@@ -181,7 +184,10 @@ test(
       // A metric its reader may no longer read has no recipe for them, not even its latest one.
       const plan = await ask(cleared, "2026-11", { metrics: ["planned_headcount"] });
       const column = { run_id: plan.run_id, measure: plan.reading.measures[0]!.key };
-      assert.equal((await service.queries.metricRecipe(cleared, column)).id, "planned_headcount");
+      assert.equal(
+        (await service.queries.metricRecipe(cleared, column)).recipe.id,
+        "planned_headcount",
+      );
       await assert.rejects(
         service.queries.metricRecipe(revoked, column),
         (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",

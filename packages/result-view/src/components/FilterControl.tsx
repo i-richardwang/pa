@@ -1,3 +1,4 @@
+import { readerError } from "./reader_error.ts";
 import {
   type CrystalBoxPayload,
   type CrystalDimensionOption,
@@ -70,8 +71,9 @@ function useCandidates(
     if (!column || !list) return;
     const controller = new AbortController();
     setFetched({ column, values: null, error: null, partial: false });
-    list(column, controller.signal).then(
-      ({ values, truncated }) => {
+    void (async () => {
+      try {
+        const { values, truncated } = await list(column, controller.signal);
         if (!controller.signal.aborted)
           setFetched({
             column,
@@ -79,17 +81,16 @@ function useCandidates(
             error: null,
             partial: truncated,
           });
-      },
-      (error: unknown) => {
+      } catch (error) {
         if (!controller.signal.aborted)
           setFetched({
             column,
             values: [],
-            error: error instanceof Error && error.message ? error.message : "无法读取可选取值",
+            error: readerError(error, "无法读取可选取值"),
             partial: true,
           });
-      },
-    );
+      }
+    })();
     return () => controller.abort();
   }, [column]);
   if (declared) return { values: [...declared], error: null, partial: false };

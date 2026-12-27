@@ -20,6 +20,7 @@ import {
   type DimensionValues,
   DimensionValuesSchema,
   isRecord,
+  MetricDefinitionDocSchema,
   RankingConflictSchema,
 } from "@pa/kernel/protocol";
 import type { z } from "zod";
@@ -104,6 +105,10 @@ function deliver<T>(
   const parsed = schema.safeParse(result._meta?.payload);
   return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: invalid };
 }
+
+const recipePayload = MetricDefinitionDocSchema.partial({ sql: true });
+export const deliverMetricRecipe = (result: ToolResult) =>
+  deliver(result, recipePayload, "无法加载指标定义。", "指标定义无法显示，请重试。");
 
 export const deliverCard = (result: ToolResult): Delivered<CrystalBoxPayload> =>
   deliver(

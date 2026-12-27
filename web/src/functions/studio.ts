@@ -7,6 +7,7 @@ import {
   type DimensionValues,
   EntityIdSchema,
   type KernelOrgDirectoryView,
+  type MetricDefinitionDoc,
   ViewSpecSchema,
 } from "@pa/kernel/protocol";
 import {
@@ -34,6 +35,7 @@ import {
   defineInput,
   explainInput,
   inspectRecordsInput,
+  metricRecipeInput,
   KernelError,
   rerunCardInput,
   saveArtifactInput,
@@ -100,6 +102,13 @@ export const listPersonalMetricsFn = createServerFn({ method: "GET" })
     const { runtime, principal } = await access();
     return wire(await runtime.kernel.metrics.listPersonalMetrics(principal));
   });
+export const metricRecipeFn = createServerFn({ method: "POST" })
+  .validator(validate(metricRecipeInput))
+  .handler(async ({ data }): Promise<Wire<MetricDefinitionDoc>> => {
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.kernel.queries.metricRecipe(principal, data, envelope));
+  });
+
 export const inspectMetricFn = createServerFn({ method: "GET" })
   .validator(
     validate(z.strictObject({ unit_id: EntityIdSchema, version: EntityIdSchema.optional() })),

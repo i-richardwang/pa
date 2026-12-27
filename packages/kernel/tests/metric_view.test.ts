@@ -1,3 +1,4 @@
+import { compareSql, logicalViews } from "./reference_check.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
@@ -32,6 +33,7 @@ import { openingView, ViewSpecSchema, type ViewSpec } from "../src/protocol/view
 import { buildFixture, plain, retention18mUnit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
+await logicalViews(fx);
 after(() => fx.cleanup());
 const registry = new UnitRegistry();
 const ctx = {
@@ -834,6 +836,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
     },
   ]);
   for (const unit of [derivedAlias, renamedAlias]) {
+    await compareSql({ ...ctx, unit, group_by: ["report_month", "job_level"] });
     const view = compose([{ unit_id: unit.id }], { group_by: ["report_month", "job_level"] });
     assert.deepEqual(cardGrouping(view), {
       required: ["report_month"],
@@ -864,6 +867,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       steps: [{ id: "inner", op: "call", unit_id: fteSum.id, group_by: "group_by" }],
     }),
   );
+  await compareSql({ ...ctx, unit: forwarded, group_by: ["snapshot_month", "job_level"] });
   const fwdView = compose([{ unit_id: forwarded.id }], {
     group_by: ["snapshot_month", "job_level"],
   });
@@ -891,6 +895,7 @@ test("required caller grouping tracks multi-metric, aliases and nested calls wit
       measures: { avg_fte: { op: "avg", column: "total_fte", title: "月均全职当量" } },
     },
   ]);
+  await compareSql({ ...ctx, unit: nestedCollapsedAvg, group_by: [] });
   const collapsedView = compose([{ unit_id: nestedCollapsedAvg.id }], { group_by: [] });
   assert.deepEqual([...collapsedView.parts[0]!.checked.required_dimensions], []);
   assert.equal(collapsedView.reading.uses.avg_fte!.grouping!.required, undefined);
