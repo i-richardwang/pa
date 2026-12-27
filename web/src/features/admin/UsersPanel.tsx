@@ -23,8 +23,10 @@ import {
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
+  ListToolGroup,
   ListControlCategory,
   ListControlSearch,
+  ListCount,
   ListReset,
   ListScrollBody,
   Magpie,
@@ -36,7 +38,7 @@ import {
   RowTitle,
   SortableHead,
   type SortState,
-  Table,
+  ListTable,
   TableBody,
   TableCell,
   TableHead,
@@ -187,26 +189,32 @@ export function UsersPanel({
       <ListControlBar
         left={
           <>
-            <ListControlCategory
-              aria-label="角色"
-              onValueChange={(next) => {
-                setRoleFilter(next);
-                setPage(1);
-              }}
-              options={ROLE_FILTER_OPTIONS}
-              value={roleFilter}
-            />
-            <ListControlCategory
-              aria-label="排序"
-              onValueChange={(next) => {
-                const option = USER_SORT_OPTIONS.find(({ key }) => key === next);
-                if (!option) return;
-                setSort({ key: option.key, dir: option.dir });
-                setPage(1);
-              }}
-              options={USER_SORT_OPTIONS.map(({ key, label }) => ({ value: key, label }))}
-              value={sort.key}
-            />
+            <ListToolGroup label="成员筛选与排序">
+              <ListControlCategory
+                aria-label="角色"
+                onValueChange={(next) => {
+                  setRoleFilter(next);
+                  setPage(1);
+                }}
+                options={ROLE_FILTER_OPTIONS}
+                value={roleFilter}
+              />
+              <ListControlCategory
+                aria-label="排序"
+                onValueChange={(next) => {
+                  const option = USER_SORT_OPTIONS.find(({ key, dir }) => `${key}-${dir}` === next);
+                  if (!option) return;
+                  setSort({ key: option.key, dir: option.dir });
+                  setPage(1);
+                }}
+                options={USER_SORT_OPTIONS.map(({ key, dir, label }) => ({
+                  value: `${key}-${dir}`,
+                  label,
+                }))}
+                value={`${sort.key}-${sort.dir}`}
+              />
+            </ListToolGroup>
+            {data && !updating && <ListCount shown={data.total} unit="人" />}
           </>
         }
         right={
@@ -220,7 +228,7 @@ export function UsersPanel({
         }
       />
 
-      <ListScrollBody>
+      <ListScrollBody resetKey={updating ? undefined : JSON.stringify(queryParams)}>
         {data?.users.length && updating ? <PanelProgress updating /> : null}
         {failed ? (
           <div className="mb-4">
@@ -253,12 +261,8 @@ export function UsersPanel({
             />
           )
         ) : (
-          <div
-            aria-busy={updating}
-            inert={updating}
-            className="inert:opacity-50 transition-opacity motion-reduce:transition-none"
-          >
-            <Table className="table-fixed">
+          <div aria-busy={updating}>
+            <ListTable stack className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <SortableHead
@@ -280,7 +284,7 @@ export function UsersPanel({
                   <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
-              <TableBody>
+              <TableBody inert={updating} className="inert:opacity-50">
                 {data.users.map((user) => (
                   <UserRow
                     currentUserId={currentPrincipal.userId}
@@ -295,14 +299,16 @@ export function UsersPanel({
                   />
                 ))}
               </TableBody>
-            </Table>
+            </ListTable>
 
-            <TablePager
-              offset={(data.page - 1) * data.page_size}
-              onOffset={(nextOffset) => setPage(Math.floor(nextOffset / data.page_size) + 1)}
-              pageSize={data.page_size}
-              total={data.total}
-            />
+            <div inert={updating} className="inert:opacity-50">
+              <TablePager
+                offset={(data.page - 1) * data.page_size}
+                onOffset={(nextOffset) => setPage(Math.floor(nextOffset / data.page_size) + 1)}
+                pageSize={data.page_size}
+                total={data.total}
+              />
+            </div>
           </div>
         )}
       </ListScrollBody>
@@ -411,7 +417,7 @@ function UserRow({
             {packSummary}
           </span>
         ) : (
-          <span>未分配</span>
+          <span className="@max-md/admin:hidden">未分配</span>
         )}
         {orgSummary.kind === "empty" || !user.packIds.length ? (
           <span className="block whitespace-normal text-xs">无业务数据权限</span>

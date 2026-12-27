@@ -247,7 +247,7 @@ export function StudioPage({
             onOpenRun={on.openRun}
           />
         ) : agentEnabled ? (
-          <h1 className="-ml-2 flex min-w-0">
+          <h1 className="flex min-w-0">
             <SessionSwitcher onOpen={on.readSession} />
           </h1>
         ) : null,

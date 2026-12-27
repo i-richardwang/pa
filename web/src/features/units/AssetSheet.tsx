@@ -1,4 +1,4 @@
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, BookOpenTextIcon } from "lucide-react";
 import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEscape } from "#/shared/use_escape";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
@@ -23,11 +23,13 @@ const PAGES: Record<AssetPage["kind"], (props: PageProps) => ReactElement> = {
  */
 export function AssetSheet({
   inline,
+  readerRef,
   onRead,
   root,
   navigation,
   close,
 }: {
+  readerRef?: React.RefObject<HTMLDivElement | null>;
   onRead?: () => void;
   inline?: "split" | "single";
   root: AssetPage;
@@ -61,7 +63,8 @@ export function AssetSheet({
 
   /** How far down each page of the trail was when the reader turned away from it. */
   const left = useRef<readonly number[]>([]);
-  const popup = useRef<HTMLDivElement>(null);
+  const localPopup = useRef<HTMLDivElement>(null);
+  const popup = readerRef ?? localPopup;
   const scroller = () => popup.current?.querySelector("[data-slot=scroll-area-viewport]");
   function turn(next: readonly AssetPage[]): void {
     turned.current = true;
@@ -106,7 +109,7 @@ export function AssetSheet({
     from || inline === "single" ? (
       <Button
         aria-label={from ? `返回「${from.title}」` : "返回指标列表"}
-        className="-ml-2 max-w-[calc(100%-2rem)] self-start px-2"
+        className="-ml-2 max-w-[calc(100%-2rem)] px-2"
         onClick={back}
         size="xs"
         variant="tertiary-subtle"
@@ -124,10 +127,22 @@ export function AssetSheet({
         onFocusCapture={onRead}
         onClickCapture={onRead}
         ref={popup}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${inline === "split" ? "border-l border-hairline" : "-mx-4"}`}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${inline === "split" ? "[&_[data-slot=sheet-panel]]:pt-1" : "-mx-4"}`}
       >
-        <header className="flex flex-col gap-1.5 px-6 pt-1">
-          {previous}
+        <header
+          className={
+            inline === "split"
+              ? "flex min-h-titlebar shrink-0 flex-wrap items-center gap-2 pl-6 pr-16"
+              : "flex flex-col items-start gap-1.5 px-6 pt-1 empty:hidden"
+          }
+        >
+          {previous ??
+            (inline === "split" && (
+              <span className="flex items-center gap-2 text-secondary">
+                <BookOpenTextIcon aria-hidden="true" className="size-4" />
+                指标详情
+              </span>
+            ))}
           {page.kind !== "metric" ? (
             <h2
               className="wrap-anywhere text-balance text-title font-medium leading-6 outline-none"

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useState } from "react";
 import { visibleTermsQueryOptions } from "#/queries";
 import { filterBusinessTerms } from "#/shared/terms";
-import { Table, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
+import { ListTable, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
 import { AssetSheet } from "./AssetSheet";
 import { ListTab, LongTextCell, NameHead, AssetRow, type TabFrame, WIDE_ONLY } from "./list_kit";
 import type { UnitsNavigation } from "./units_model";
@@ -34,7 +34,7 @@ export function TermsTab({
         total={query.data?.length ?? 0}
         unit="个术语"
       >
-        <Table>
+        <ListTable>
           <TableHeader className={WIDE_ONLY}>
             <TableRow>
               <NameHead>术语</NameHead>
@@ -53,7 +53,7 @@ export function TermsTab({
               </AssetRow>
             ))}
           </TableBody>
-        </Table>
+        </ListTable>
       </ListTab>
       {shown && query.data ? (
         <AssetSheet

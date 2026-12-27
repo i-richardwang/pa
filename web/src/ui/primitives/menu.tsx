@@ -1,4 +1,5 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
+import { CheckIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 import { MenuRows } from "./magpie/components/ui/index";
@@ -27,6 +28,7 @@ export function MenuPopup({
   sideOffset = 4,
   align = "center",
   alignOffset,
+  collisionPadding,
   side = "bottom",
   anchor,
   portalProps,
@@ -35,6 +37,7 @@ export function MenuPopup({
   width?: PopupWidth;
   align?: MenuPrimitive.Positioner.Props["align"];
   sideOffset?: MenuPrimitive.Positioner.Props["sideOffset"];
+  collisionPadding?: MenuPrimitive.Positioner.Props["collisionPadding"];
   alignOffset?: MenuPrimitive.Positioner.Props["alignOffset"];
   side?: MenuPrimitive.Positioner.Props["side"];
   anchor?: MenuPrimitive.Positioner.Props["anchor"];
@@ -46,6 +49,7 @@ export function MenuPopup({
         align={align}
         alignOffset={alignOffset}
         anchor={anchor}
+        collisionPadding={collisionPadding}
         className="cromma-menu-positioner"
         data-slot="menu-positioner"
         side={side}
@@ -60,5 +64,23 @@ export function MenuPopup({
         </MenuPrimitive.Popup>
       </MenuPrimitive.Positioner>
     </MenuPrimitive.Portal>
+  );
+}
+
+/** Icon-led choices line up with neighbouring actions. Only the current row gets a check. */
+export function MenuChoice({
+  icon,
+  className,
+  children,
+  ...props
+}: React.ComponentProps<typeof MenuPrimitive.RadioItem> & { icon: React.ReactNode }) {
+  return (
+    <MenuPrimitive.RadioItem {...props} className={cn("cromma-menu-item", className)}>
+      <span className="cromma-menu-icon">{icon}</span>
+      <span className="cromma-menu-label">{children}</span>
+      <MenuPrimitive.RadioItemIndicator>
+        <CheckIcon aria-hidden className="size-4" />
+      </MenuPrimitive.RadioItemIndicator>
+    </MenuPrimitive.RadioItem>
   );
 }

@@ -193,7 +193,8 @@ describe("ShellChromeProvider 交互", () => {
     );
     const view = rtl.render(page("/admin/governance"));
     for (const [path, measure] of [
-      ["/admin/governance", "reading"],
+      ["/admin", "list"],
+      ["/admin/governance", "list"],
       ["/sources", "reading"],
       ["/terms", "reading"],
       ["/admin/packs", "list"],
@@ -201,7 +202,7 @@ describe("ShellChromeProvider 交互", () => {
       ["/admin/terms", "list"],
       ["/views/", "list"],
       ["/units", "workspace"],
-      ["/admin/audit", "workspace"],
+      ["/admin/audit", "list"],
       ["/boards", "workspace"],
       ["/boards/demo", "canvas"],
       ["/studio", "canvas"],

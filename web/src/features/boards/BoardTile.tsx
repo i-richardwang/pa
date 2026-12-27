@@ -145,26 +145,36 @@ function TileHeader({
 }): ReactElement {
   return (
     <header
-      className={cn("flex shrink-0 items-start gap-2 px-4 pt-3 pb-2", flow && "@container/figure")}
+      className={cn(
+        "flex shrink-0 flex-wrap items-start gap-x-2 px-4 pt-3 pb-2",
+        flow && "@container/figure",
+      )}
     >
       <div
         className={cn(
-          "min-w-0 flex-1",
+          "contents",
           flow &&
-            "@xl/figure:flex @xl/figure:flex-wrap @xl/figure:items-center @xl/figure:gap-x-3 @xl/figure:pr-32",
+            "@xl/figure:flex @xl/figure:min-w-0 @xl/figure:flex-1 @xl/figure:flex-wrap @xl/figure:items-center @xl/figure:gap-x-3 @xl/figure:pr-32",
         )}
       >
         <h3
           className={cn(
-            "min-w-0 font-medium text-heading text-primary",
+            "min-w-0 flex-1 font-medium text-heading text-primary",
             editing && "pointer-coarse:pr-24",
+            preview && "pr-9 @xl/figure:pr-0",
+            flow && "@xl/figure:flex-initial",
           )}
         >
           <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
         </h3>
-        <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden">
+        <div
+          className={cn(
+            "order-1 flex min-h-5 w-full min-w-0 flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden",
+            flow && "@xl/figure:w-auto",
+          )}
+        >
           {caption ? (
-            <p className="wrap-anywhere text-micro text-secondary leading-5 tabular-nums">
+            <p className="wrap-anywhere text-balance text-micro text-secondary leading-5 tabular-nums">
               {caption}
             </p>
           ) : null}

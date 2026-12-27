@@ -13,24 +13,35 @@ interface Entry {
 /** Only the reader's visible labels and rendered Markdown headings belong in the outline. */
 function entries(root: HTMLElement | null): Entry[] {
   const result: Entry[] = [];
+  let level: number | undefined;
   for (const tile of root?.querySelectorAll<HTMLElement>("[data-board-grid] > section") ?? []) {
     if (tile.dataset.contentKind === "artifact") {
       const title = tile.getAttribute("aria-label");
-      if (title) result.push({ key: tile.id, target: tile, title, depth: 0, view: true });
+      if (title)
+        result.push({
+          key: tile.id,
+          target: tile,
+          title,
+          depth: level === undefined ? 0 : level + 1,
+          view: true,
+        });
       continue;
     }
     for (const [index, target] of tile.querySelectorAll<HTMLElement>("h3,h4,h5,h6").entries()) {
       const title = target.textContent?.trim();
       if (!title) continue;
+      level = Number(target.tagName.slice(1)) - 3;
       result.push({
         key: `${tile.id}-${index}`,
         target,
         title,
-        depth: Number(target.tagName.slice(1)) - 3,
+        depth: level,
         view: false,
       });
     }
   }
+  const top = Math.min(...result.map((entry) => entry.depth));
+  for (const entry of result) entry.depth -= top;
   return result;
 }
 
@@ -40,7 +51,7 @@ export function BoardOutline({ root }: { root: RefObject<HTMLElement | null> }) 
     setItems(entries(root.current));
   }, [root]);
   if (!items.length) return null;
-  const firstLevel = Math.min(...items.filter((item) => !item.view).map((item) => item.depth));
+
   return (
     <Menu
       onOpenChange={(open) => {
@@ -54,7 +65,14 @@ export function BoardOutline({ root }: { root: RefObject<HTMLElement | null> }) 
       >
         目录
       </MenuTrigger>
-      <MenuPopup width="medium" align="end">
+      <MenuPopup
+        width="large"
+        align="end"
+        sideOffset={8}
+        collisionPadding={12}
+        className="max-w-[calc(100vw-24px)]"
+        aria-label="报告目录"
+      >
         {items.map(({ key, target, title, view, depth }) => (
           <MenuItem
             key={key}
@@ -68,8 +86,12 @@ export function BoardOutline({ root }: { root: RefObject<HTMLElement | null> }) 
             }}
           >
             <span
-              className="flex min-w-0 items-center gap-2"
-              style={{ paddingInlineStart: view ? 0 : (depth - firstLevel) * 12 }}
+              className={
+                view
+                  ? "flex min-w-0 items-center gap-2 text-secondary"
+                  : "flex min-w-0 font-medium text-primary"
+              }
+              style={{ paddingInlineStart: depth * 14 }}
             >
               {view ? (
                 <ChartColumnIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />

@@ -2,10 +2,11 @@ import type { ArtifactView } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useState } from "react";
 import { artifactDriftOptions, useAssetMutation, useUpgradeArtifactMutation } from "#/queries";
-import { ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
+import { VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import { DriftInspector } from "#/shared/DriftInspector";
 import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeActions";
 import {
+  ChoiceLine,
   Magpie,
   DialogClose,
   Hint,

@@ -9,16 +9,18 @@ import {
   Button,
   DEFAULT_PAGE_SIZE,
   HeaderTextAction,
+  CardGrid,
   ListControlBar,
   ListControlCategory,
+  ListToolGroup,
   ListControlSearch,
   ListReset,
   ListPageBody,
   ListScrollBody,
   Magpie,
   TablePager,
-  toastManager,
   useSetTitlebarActions,
+  useSetTitlebarTabs,
 } from "#/ui/index";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { BoardCover } from "./BoardCover";
@@ -56,8 +58,6 @@ const EMPTY_TEXT: Record<BoardScope, string> = {
   shared: "还没有团队共享的看板",
 };
 
-const COVER_GRID =
-  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4 @2xl/page:has-[.cromma-card-description]:[&_.cromma-card-heading]:min-h-[calc(22px+var(--text-heading)*var(--text-heading--line-height)+var(--text-caption)*var(--text-caption--line-height))]";
 export function BoardsListPage({
   create,
   scope,
@@ -102,6 +102,26 @@ export function BoardsListPage({
   const blank = boards?.length === 0 && !filtered && scope === "all";
   const safeOffset = offset >= rows.length ? 0 : offset;
 
+  useSetTitlebarTabs(
+    useMemo(
+      () =>
+        blank ? null : (
+          <Magpie.Segmented
+            aria-label="看板范围"
+            className="@md/page:self-center"
+            size="md"
+            value={scope}
+            onValueChange={(next) => {
+              setOffset(0);
+              onScopeChange(next);
+            }}
+            options={SCOPE_OPTIONS}
+          />
+        ),
+      [blank, scope, onScopeChange],
+    ),
+  );
+
   useSetTitlebarActions(
     useMemo(
       () =>
@@ -139,19 +159,20 @@ export function BoardsListPage({
         <ListControlBar
           left={
             <>
-              <Magpie.Segmented
-                aria-label="看板范围"
-                size="sm"
-                value={scope}
-                onValueChange={refilter(onScopeChange)}
-                options={SCOPE_OPTIONS}
-              />
-              <ListControlCategory
-                aria-label="看板类型"
-                onValueChange={refilter(setLayout)}
-                options={LAYOUT_FILTER_OPTIONS}
-                value={layout}
-              />
+              <ListToolGroup label="看板筛选与排序">
+                <ListControlCategory
+                  aria-label="看板类型"
+                  onValueChange={refilter(setLayout)}
+                  options={LAYOUT_FILTER_OPTIONS}
+                  value={layout}
+                />
+                <ListControlCategory
+                  aria-label="排序"
+                  onValueChange={refilter(setSortBy)}
+                  options={SORT_OPTIONS}
+                  value={sortBy}
+                />
+              </ListToolGroup>
               {boards?.some((board) => board.has_drift) || driftOnly ? (
                 <Magpie.Button
                   size="sm"
@@ -166,40 +187,32 @@ export function BoardsListPage({
             </>
           }
           right={
-            <>
-              <ListControlCategory
-                aria-label="排序"
-                onValueChange={refilter(setSortBy)}
-                options={SORT_OPTIONS}
-                value={sortBy}
-              />
-              <ListControlSearch
-                searching={boardsQuery.isPending}
-                aria-label="搜索看板"
-                onValueChange={refilter(setSearchInput)}
-                placeholder="搜索看板或报告"
-                value={searchInput}
-              />
-            </>
+            <ListControlSearch
+              searching={boardsQuery.isPending}
+              aria-label="搜索看板"
+              onValueChange={refilter(setSearchInput)}
+              placeholder="搜索看板或报告"
+              value={searchInput}
+            />
           }
         />
       )}
 
       <ListScrollBody
-        className="-mx-2 px-2 pt-4"
-        key={JSON.stringify([scope, search, layout, driftOnly, sortBy])}
+        className="-mx-2 mt-0 px-2 pt-4"
+        resetKey={JSON.stringify([scope, search, layout, driftOnly, sortBy])}
       >
         {boardsQuery.error ? (
           <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
         ) : !boards ? (
-          <ul aria-busy="true" aria-label="正在加载看板" className={COVER_GRID}>
+          <CardGrid aria-busy="true" aria-label="正在加载看板">
             {[1, 2, 3].map((key) => (
               <Magpie.CardSkeleton key={key}>
                 <Magpie.Skeleton className="aspect-[2/1] max-h-52 min-h-36 w-full" />
                 <Magpie.Skeleton className="h-10 w-2/3" />
               </Magpie.CardSkeleton>
             ))}
-          </ul>
+          </CardGrid>
         ) : rows.length === 0 ? (
           <Magpie.Empty
             className="h-full"
@@ -220,7 +233,7 @@ export function BoardsListPage({
           </Magpie.Empty>
         ) : (
           <>
-            <ul aria-label="看板列表" className={COVER_GRID}>
+            <CardGrid aria-label="看板列表">
               {rows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE).map((board) => (
                 <BoardCover
                   board={board}
@@ -229,7 +242,7 @@ export function BoardsListPage({
                   onOpen={() => onNavigateBoard(board.id)}
                 />
               ))}
-            </ul>
+            </CardGrid>
             <TablePager offset={safeOffset} onOffset={setOffset} total={rows.length} />
           </>
         )}
@@ -239,7 +252,6 @@ export function BoardsListPage({
       <CreateBoardDialog
         onCreated={(board) => {
           setCreateOpen(false);
-          toastManager.add({ type: "success", title: `已创建「${board.title}」` });
           onNavigateBoard(board.id);
         }}
         onOpenChange={setCreateOpen}

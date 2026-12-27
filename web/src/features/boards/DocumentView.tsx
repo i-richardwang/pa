@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { createContext, useContext } from "react";
 import { cn } from "#/lib/cn";
-import { MenuItem, PopupSection, RowMenu } from "#/ui/index";
+import { Magpie, MenuChoice, MenuItem, PopupSection, RowMenu } from "#/ui/index";
 import { BoardTile } from "./BoardTile";
 import type { BoardViewport } from "./board_model";
 import { documentSpan } from "./document_layout";
@@ -66,7 +66,7 @@ function Figure({ node, editor, getPos, selected, updateAttributes, deleteNode }
   return (
     <NodeViewWrapper
       contentEditable={false}
-      className={cn("group/figure relative rounded-xl", selected && "ring-2 ring-chart-1")}
+      className={cn("group/figure relative rounded-xl", selected && "[&>section]:border-ink-2")}
     >
       {tile ? (
         <BoardTile
@@ -88,25 +88,26 @@ function Figure({ node, editor, getPos, selected, updateAttributes, deleteNode }
           正在恢复视图…
         </div>
       )}
-      <div className="absolute top-2 right-2 z-10 rounded-lg bg-page opacity-0 focus-within:opacity-100 group-hover/figure:opacity-100 pointer-coarse:opacity-100">
+      <div className="absolute top-2 right-2 z-10 rounded-lg bg-page opacity-0 focus-within:opacity-100 has-data-popup-open:opacity-100 group-hover/figure:opacity-100 pointer-coarse:opacity-100">
         <RowMenu label={`${title} 排版`} reveal="always">
-          {(
-            [
-              ["常规", null, RectangleHorizontalIcon],
-              ["宽幅", "wide", MaximizeIcon],
-              ["二分之一宽", "half", Columns2Icon],
-              ["三分之一宽", "third", Columns3Icon],
-            ] as const
-          ).map(([label, span, Icon]) => (
-            <MenuItem
-              key={label}
-              icon={<Icon />}
-              disabled={node.attrs.span === span}
-              onClick={() => updateAttributes({ span })}
-            >
-              {label}
-            </MenuItem>
-          ))}
+          <Magpie.MenuRadioGroup
+            aria-label="图幅"
+            value={node.attrs.span ?? "full"}
+            onValueChange={(value) => updateAttributes({ span: value === "full" ? null : value })}
+          >
+            {(
+              [
+                ["通栏", "full", RectangleHorizontalIcon],
+                ["宽幅", "wide", MaximizeIcon],
+                ["二分之一宽", "half", Columns2Icon],
+                ["三分之一宽", "third", Columns3Icon],
+              ] as const
+            ).map(([label, span, Icon]) => (
+              <MenuChoice key={label} icon={<Icon />} value={span} closeOnClick>
+                {label}
+              </MenuChoice>
+            ))}
+          </Magpie.MenuRadioGroup>
           <PopupSection>
             <MenuItem disabled={!bounds.up} icon={<ArrowUpIcon />} onClick={() => move(-1)}>
               上移

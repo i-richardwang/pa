@@ -13,7 +13,6 @@ export * from "./input.tsx";
 export * from "./menu.tsx";
 export * from "./month-picker.tsx";
 export * from "./popover.tsx";
-export * from "./radio.tsx";
 export * from "./scroll-area.tsx";
 export * from "./sheet.tsx";
 export * from "./status.ts";

@@ -24,9 +24,11 @@ export const USER_SORT_OPTIONS: ReadonlyArray<
   NonNullable<SortState<UserSortKey>> & { label: string }
 > = [
   { ...DEFAULT_USER_SORT, label: "最近加入" },
-  { key: "name", dir: "asc", label: "按姓名" },
+  { key: "name", dir: "asc", label: "姓名升序" },
+  { key: "name", dir: "desc", label: "姓名降序" },
   { key: "email", dir: "asc", label: "按邮箱" },
-  { key: "role", dir: "asc", label: "按角色" },
+  { key: "role", dir: "asc", label: "管理员在前" },
+  { key: "role", dir: "desc", label: "普通用户在前" },
   { key: "banned", dir: "desc", label: "已停用在前" },
 ];
 

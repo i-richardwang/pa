@@ -9,6 +9,7 @@ import {
   isComposingKey,
   Button,
   Magpie,
+  SearchInput,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -75,7 +76,7 @@ export function SessionSwitcher({
         </PopoverTrigger>
         <PopoverPopup
           aria-label="对话列表"
-          className="flex max-h-96 flex-col"
+          className="max-h-[min(24rem,var(--available-height))]"
           width="large"
           onKeyDown={moveFocus}
         >
@@ -83,7 +84,7 @@ export function SessionSwitcher({
             <>
               {(sessions.data.length > 8 || search) && (
                 <div className="shrink-0 p-2 pb-1">
-                  <Magpie.SearchInput
+                  <SearchInput
                     aria-label="搜索对话"
                     placeholder="搜索对话"
                     value={search}

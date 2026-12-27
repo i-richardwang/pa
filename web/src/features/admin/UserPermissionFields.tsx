@@ -16,9 +16,8 @@ import {
   CheckboxField,
   Hint,
   Magpie,
+  SearchInput,
   OrgTree,
-  RadioField,
-  RadioGroup,
   SheetSection,
 } from "#/ui/index";
 import { summarizeAccessPack } from "./access_packs_helpers";
@@ -116,9 +115,10 @@ export function AccessFields({
         {role === "admin" ? (
           <Hint>管理员仅拥有系统管理与官方指标认证权限。查看业务数据仍需组织范围和权限包。</Hint>
         ) : null}
-        <RadioGroup
+        <Magpie.Segmented
+          block
           aria-label="组织范围"
-          layout="wrap"
+          options={ORG_SCOPE_MODE_OPTIONS}
           onValueChange={(next) => {
             const resolved = resolveOrgScopeForMode(next);
             if (!resolved || resolved.kind === orgScope.kind) return;
@@ -128,16 +128,7 @@ export function AccessFields({
             });
           }}
           value={orgScope.kind}
-        >
-          {ORG_SCOPE_MODE_OPTIONS.map((option) => (
-            <RadioField
-              className="text-sm"
-              key={option.value}
-              label={option.label}
-              value={option.value}
-            />
-          ))}
-        </RadioGroup>
+        />
         {orgScope.kind === "scoped" ? (
           <>
             <OrgTree
@@ -220,7 +211,7 @@ export function AccessFields({
         ) : packs.length > 0 ? (
           <>
             {packs.length > 5 || search ? (
-              <Magpie.SearchInput
+              <SearchInput
                 aria-label="搜索可分配的权限包"
                 placeholder={catalogSources ? "搜索权限包或数据表" : "搜索权限包"}
                 value={search}

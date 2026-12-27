@@ -8,7 +8,7 @@ import {
   TILE_ROWS,
 } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { LayoutDashboardIcon, PlusIcon } from "lucide-react";
+import { FileTextIcon, LayoutDashboardIcon, MinimizeIcon, PlusIcon } from "lucide-react";
 import {
   lazy,
   startTransition,
@@ -73,8 +73,11 @@ import { DriftCompareSheet } from "./DriftCompareSheet";
 import { FreezeBoardDialog } from "./FreezeBoardDialog";
 
 import { TileFrame, type InsertKind } from "./TileFrame";
+import { useReportPosition } from "./use_report_position";
 import { useBoardEdits } from "./use_board_edits";
 
+const REPORT_SCROLL = "min-h-0 flex-1 overflow-y-auto";
+const REPORT_COLUMN = "max-w-[66rem] @4xl/page:px-24";
 const DocumentEditor = lazy(() => import("./DocumentEditor"));
 const BlockEditor = lazy(async () => ({ default: (await import("./BlockEditor")).BlockEditor }));
 function CanvasActions({ actions }: { actions: ReactNode }) {
@@ -188,6 +191,7 @@ function BoardCanvas({
   const flow = boardLayout(board) === "document";
   // Permission to start an edit is independent of owning an already-open draft.
   const writingDocument = flow && mode === "edit";
+  const { remember, restore } = useReportPosition(root, mode);
   const [focusTile, setFocusTile] = useState<string>();
   const edits = useBoardEdits(board);
   const pin = usePinRunMutation();
@@ -263,11 +267,12 @@ function BoardCanvas({
     }
   }, []);
   const read = useCallback(() => {
+    if (flow) remember();
     moveFocus.current = editing;
     setInsertFirst(false);
     setFocusTile(undefined);
     setMode("read");
-  }, [editing]);
+  }, [editing, flow, remember]);
   useEscape(mode !== "read" && !writingDocument && !draft && !edits.pending, read);
   // The offer to undo belongs to the editing it came from.
   useEffect(() => (editing ? withdrawUndo : undefined), [editing, withdrawUndo]);
@@ -322,12 +327,16 @@ function BoardCanvas({
           <ReadingActions
             blocked={blocked}
             onCopy={copy}
-            onPresent={() => setMode("present")}
+            onPresent={() => {
+              if (flow) remember();
+              setMode("present");
+            }}
             owner={
               canEdit
                 ? {
                     editButton: modeButton,
                     onEdit: () => {
+                      if (flow) remember();
                       moveFocus.current = !flow;
                       startTransition(() => setMode("edit"));
                     },
@@ -344,6 +353,7 @@ function BoardCanvas({
       editing,
       flow,
       board.tiles.length,
+      remember,
       draft,
       write,
       canEdit,
@@ -386,8 +396,8 @@ function BoardCanvas({
   );
   if (writingDocument) {
     return (
-      <div className="min-w-0" ref={root} data-mode="edit" data-slot="board">
-        <DocumentColumn className="@container/board max-w-[66rem] pb-16 @4xl/page:px-24">
+      <div className={cn("min-w-0", REPORT_SCROLL)} ref={root} data-mode="edit" data-slot="board">
+        <DocumentColumn className={cn("@container/board pb-16", REPORT_COLUMN)}>
           <Suspense
             fallback={
               <BoardMasthead
@@ -407,6 +417,7 @@ function BoardCanvas({
               watermark={watermark}
               focusTile={focusTile}
               insertFirst={insertFirst}
+              restorePosition={restore}
               onDirty={onDirty}
               onDone={read}
             >
@@ -419,23 +430,26 @@ function BoardCanvas({
   }
   return (
     <div
-      className={cn("min-w-0", presenting && "fixed inset-0 z-40 overflow-y-auto bg-page")}
+      className={cn(
+        "min-w-0",
+        flow && REPORT_SCROLL,
+        presenting && "fixed inset-0 z-40 @container/page overflow-y-auto scroll-pt-14 bg-page",
+      )}
       ref={root}
       data-mode={mode}
       data-slot="board"
     >
-      <CanvasActions actions={actions} />
+      <CanvasActions actions={presenting ? null : actions} />
       {presenting ? (
         // A strip of its own: the board scrolls beneath it, never behind the button.
-        <div className="sticky top-0 z-10 flex justify-end bg-surface-primary px-4 py-2">
-          <Button autoFocus onClick={read}>
+        <div className="sticky top-0 z-20 flex items-center justify-end gap-2 bg-page px-4 py-2">
+          {flow && board.tiles.length > 0 && <BoardOutline root={root} />}
+          <Magpie.Button autoFocus icon={<MinimizeIcon />} onClick={read}>
             退出演示<span className="pointer-coarse:hidden"> · Esc</span>
-          </Button>
+          </Magpie.Button>
         </div>
       ) : null}
-      <DocumentColumn
-        className={cn("@container/board pb-16", flow && "max-w-[66rem] @4xl/page:px-24")}
-      >
+      <DocumentColumn className={cn("@container/board pb-16", flow && REPORT_COLUMN)}>
         <BoardMasthead
           heading={heading}
           board={board}
@@ -487,7 +501,7 @@ function BoardCanvas({
             description={
               canEdit && !presenting ? "写下要讨论的问题，或插入一张数据视图。" : undefined
             }
-            icon={<LayoutDashboardIcon />}
+            icon={flow ? <FileTextIcon /> : <LayoutDashboardIcon />}
             title={flow ? "报告还是空的" : "看板还是空的"}
           >
             {canEdit && !presenting ? (

@@ -69,7 +69,10 @@ export function SortableHead<K extends string>({
       className={cn("group/head pr-1", className)}
     >
       <button
-        className={cn("flex w-full cursor-pointer items-center gap-0.5 text-left", FOCUS_RING)}
+        className={cn(
+          "flex w-full cursor-pointer items-center px-0 py-1 gap-0.5 text-left",
+          FOCUS_RING,
+        )}
         onClick={() => onToggle(k)}
         type="button"
       >
@@ -81,7 +84,9 @@ export function SortableHead<K extends string>({
             ) : (
               <ChevronUpIcon className="size-3" />
             )
-          ) : null}
+          ) : (
+            <ChevronUpIcon className="size-3 opacity-0 group-hover/head:opacity-60 group-focus-within/head:opacity-60" />
+          )}
         </span>
       </button>
     </TableHead>

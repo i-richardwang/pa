@@ -23,9 +23,19 @@ import {
   TypeIcon,
   type LucideIcon,
 } from "lucide-react";
-import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isComposingKey, Button, Menu, MenuItem, MenuPopup, MenuTrigger } from "#/ui/index";
+import {
+  isComposingKey,
+  CaretMenuItem,
+  CaretMenu,
+  Magpie,
+  Button,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+} from "#/ui/index";
 
 type Command = {
   name: string;
@@ -109,21 +119,41 @@ function SlashMenu({
   range,
   selected,
   choose,
+  highlight,
 }: {
   editor: Editor;
   items: Command[];
   range: Range;
   selected: number;
+  highlight: (index: number) => void;
   choose: (command: Command) => void;
 }) {
   const { refs, floatingStyles } = useFloating({
     strategy: "fixed",
     placement: "bottom-start",
-    middleware: [offset(6), flip(), shift({ padding: 8 })],
+    middleware: [
+      offset(8),
+      flip({ padding: 12 }),
+      size({
+        padding: 12,
+        apply({ availableHeight, availableWidth, elements }) {
+          elements.floating.style.setProperty(
+            "--available-height",
+            `${Math.max(0, availableHeight)}px`,
+          );
+          elements.floating.style.setProperty(
+            "--available-width",
+            `${Math.max(0, availableWidth)}px`,
+          );
+        },
+      }),
+      // Fit on the chosen side first. During keyboard scrolling the caret can leave the viewport.
+      shift({ padding: 12, crossAxis: true }),
+    ],
     whileElementsMounted: autoUpdate,
   });
   const { from } = range;
-  const { setReference, setFloating, floating } = refs;
+  const { setReference, setFloating } = refs;
   useLayoutEffect(() => {
     setReference({
       contextElement: editor.view.dom,
@@ -134,35 +164,20 @@ function SlashMenu({
       },
     });
   }, [editor, from, setReference]);
-  useLayoutEffect(() => {
-    floating.current?.children[selected]?.scrollIntoView({ block: "nearest" });
-  }, [floating, selected]);
   return createPortal(
-    <div
-      ref={setFloating}
-      role="menu"
-      aria-label="插入内容"
-      style={floatingStyles}
-      className="cromma-menu-positioner cromma-menu-surface cromma-menu-rows w-48 max-h-[min(22rem,52vh)] overflow-y-auto"
-    >
-      {items.map(({ name, icon: Icon }, i) => (
-        <button
-          key={name}
-          type="button"
-          role="menuitem"
-          className="cromma-menu-item hover:bg-trans-5"
-          tabIndex={-1}
-          data-highlighted={i === selected ? "" : undefined}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => choose(items[i]!)}
-        >
-          <span className="cromma-menu-icon">
-            <Icon aria-hidden="true" />
-          </span>
-          {name}
-        </button>
+    <CaretMenu ref={setFloating} label="插入内容" style={floatingStyles}>
+      {items.map((item, i) => (
+        <CaretMenuItem
+          key={item.name}
+          label={item.name}
+          icon={<item.icon aria-hidden />}
+          divider={i > 0 && !items[i - 1]?.apply}
+          active={i === selected}
+          onHighlight={() => highlight(i)}
+          onPick={() => choose(item)}
+        />
       ))}
-    </div>,
+    </CaretMenu>,
     document.body,
   );
 }
@@ -200,7 +215,7 @@ function BlockHandle({ editor, onView }: Props) {
     <DragHandle
       editor={editor}
       computePositionConfig={handlePosition}
-      className="flex w-max items-center pr-1 pt-0.5 text-tertiary [&.compact-grip]:pr-0 [&.compact-grip>button]:hidden"
+      className="flex w-max items-center gap-0.5 pr-1 pt-0.5 text-tertiary [&.compact-grip]:pr-0 [&.compact-grip>button]:hidden"
       onNodeChange={({ node, pos }) => {
         if (node) after.current = pos + node.nodeSize;
       }}
@@ -208,18 +223,29 @@ function BlockHandle({ editor, onView }: Props) {
       <Menu
         onOpenChange={(open) => {
           if (open) target.current = after.current;
+          editor.commands.setMeta("lockDragHandle", open);
         }}
       >
         <MenuTrigger
-          render={<Button size="icon-xs" variant="tertiary-subtle" aria-label="在下方插入" />}
+          render={
+            <Button
+              size="icon-xs"
+              variant="tertiary-subtle"
+              title="在下方插入"
+              aria-label="在下方插入"
+            />
+          }
         >
           <PlusIcon aria-hidden="true" />
         </MenuTrigger>
         <MenuPopup align="start" finalFocus={false}>
           {(onView ? withView : textCommands).map((command) => (
-            <MenuItem key={command.name} icon={<command.icon />} onClick={() => insert(command)}>
-              {command.name}
-            </MenuItem>
+            <Fragment key={command.name}>
+              <MenuItem icon={<command.icon />} onClick={() => insert(command)}>
+                {command.name}
+              </MenuItem>
+              {!command.apply && <Magpie.MenuSeparator />}
+            </Fragment>
           ))}
         </MenuPopup>
       </Menu>
@@ -250,23 +276,21 @@ function FormatBar({ editor }: Props) {
         state.selection instanceof TextSelection &&
         !state.selection.empty
       }
-      className="z-20 flex items-center gap-0.5 rounded-xl border border-line bg-page p-1 shadow-control"
+      options={{ offset: 8, flip: { padding: 12 }, shift: { padding: 12 } }}
+      className="z-20"
     >
-      {marks.map(([mark, label, Icon], i) => (
-        <Button
-          key={mark}
-          size="icon-sm"
-          variant="tertiary"
-          aria-label={label}
-          title={label}
-          aria-pressed={active[i]}
-          className="aria-pressed:bg-trans-10"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => editor.chain().focus().toggleMark(mark).run()}
-        >
-          <Icon aria-hidden="true" />
-        </Button>
-      ))}
+      <Magpie.Toolbar aria-label="文字格式">
+        {marks.map(([mark, label, Icon], i) => (
+          <Magpie.ToolbarButton
+            key={mark}
+            label={label}
+            icon={<Icon aria-hidden />}
+            aria-pressed={active[i]}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => editor.chain().focus().toggleMark(mark).run()}
+          />
+        ))}
+      </Magpie.Toolbar>
     </BubbleMenu>
   );
 }
@@ -328,7 +352,14 @@ export function ProseSurface({ editor, onView }: Props) {
       {editor.schema.nodes.viewBlock ? <BlockHandle editor={editor} onView={onView} /> : null}
       <FormatBar editor={editor} />
       {match && items.length > 0 ? (
-        <SlashMenu editor={editor} range={match} items={items} selected={index} choose={choose} />
+        <SlashMenu
+          editor={editor}
+          range={match}
+          items={items}
+          selected={index}
+          choose={choose}
+          highlight={(index) => setFocus({ index, query })}
+        />
       ) : null}
     </div>
   );

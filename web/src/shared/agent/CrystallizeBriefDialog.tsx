@@ -7,18 +7,14 @@ import type {
 import { type CardPayload, isAttribution } from "@pa/kernel/protocol";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
-import { BOARD_LAYOUT_OPTIONS } from "#/shared/labels";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useCrystallizeBriefMutation } from "#/queries";
+import { BoardLayoutChoice, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   ChoiceCards,
   ChoiceLine,
   type ChoiceOption,
-  UPDATE_OPTIONS,
-  VISIBILITY_OPTIONS,
-} from "#/shared/Choice";
-import {
   Magpie,
   Alert,
   AlertDescription,
@@ -175,7 +171,10 @@ function CrystallizeBriefForm({
       },
       {
         onSuccess: (board) => {
-          toastManager.add({ type: "success", title: `已存为看板「${board.title}」` });
+          toastManager.add({
+            type: "success",
+            title: `已存为${layout === "document" ? "报告" : "看板"}「${board.title}」`,
+          });
           onDone();
           onOpenBoard(board.id);
         },
@@ -209,12 +208,7 @@ function CrystallizeBriefForm({
               value={description}
             />
           </Magpie.Field>
-          <ChoiceLine
-            label="类型"
-            options={BOARD_LAYOUT_OPTIONS}
-            value={layout}
-            onChange={setLayout}
-          />
+          <BoardLayoutChoice value={layout} onChange={setLayout} />
           <ChoiceCards
             label="更新方式"
             onChange={setPreset}

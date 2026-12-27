@@ -1,17 +1,17 @@
 import type { CanonicalHybridUnit, Definition, DefinitionDiff } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView, viewOption } from "@pa/result-view";
-import type {
-  EditableField,
-  ViewFollows,
-  ViewOpening,
-  WriteChange,
+import {
+  boardLayout,
+  type EditableField,
+  type ViewFollows,
+  type ViewOpening,
+  type WriteChange,
 } from "@pa/server/console-protocol";
 import type { ReactElement, ReactNode } from "react";
 import { copyText } from "#/lib/clipboard";
 import { Alert, AlertTitle, MetaList, ScrollArea, TextMarkdown } from "#/ui/index";
 import { CheckList } from "../CheckList";
-import { VISIBILITY_OPTIONS } from "../Choice";
-import { boardLayout } from "@pa/server/console-protocol";
+import { VISIBILITY_OPTIONS } from "../choice_options";
 import { BOARD_LAYOUT_LABELS } from "../labels";
 import { PIN_LABELS } from "../saved_view";
 

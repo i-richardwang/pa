@@ -1,51 +1,102 @@
 import {
-  type ComponentProps,
   type ReactElement,
   type ReactNode,
+  type Ref,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import {
+  ListControlSearch,
+  ListCount,
+  ListScrollBody,
+  SplitLayout,
+  useSplitLayout,
+} from "#/ui/index";
 import { AssetSheet } from "./AssetSheet";
-import { ListTab } from "./list_kit";
+import { type ListContent, listState } from "./list_kit";
 import { pageKey, type UnitsNavigation } from "./units_model";
 
 type Candidate = { id: string; title: string; version: string };
 
+function MetricToolbar({
+  list,
+  chip,
+  shown,
+  wide,
+  searched,
+}: {
+  list: ListContent;
+  chip?: ReactNode;
+  shown: number;
+  wide: boolean;
+  searched: boolean;
+}) {
+  const { frame, query, narrowing, total, noun, filter, unit } = list;
+  return (
+    <div data-slot="catalog-tools" className={wide ? "px-1" : undefined}>
+      <div className="flex items-center gap-1">
+        <ListControlSearch
+          searching={query.isPending}
+          aria-label="搜索指标字典"
+          onValueChange={frame.onKeyword}
+          placeholder={
+            narrowing?.active
+              ? "在当前业务域搜索"
+              : total && !query.error
+                ? `搜索 ${total} 项${noun}`
+                : `搜索${noun}`
+          }
+          value={frame.keyword}
+        />
+        {!query.error && filter}
+      </div>
+      {(searched || chip) && !query.error && !query.isPending && (
+        <div className="mt-2 flex items-center justify-between text-caption">
+          {chip}
+          <ListCount shown={shown} total={total} unit={unit} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MetricBrowser({
   rows,
   navigation,
-  picking,
+  selection,
+  chip,
   children,
   ...list
-}: Omit<ComponentProps<typeof ListTab>, "children" | "shown" | "reader" | "single" | "browsing"> & {
+}: ListContent & {
   rows: readonly Candidate[];
   navigation: UnitsNavigation;
-  picking?: boolean;
-  children: (current: string | undefined, read: (id: string) => void) => ReactNode;
+  chip?: ReactNode;
+  selection?: (split: boolean) => ReactNode;
+  children: (
+    current: string | undefined,
+    read: (id: string) => void,
+    opener: Ref<HTMLButtonElement>,
+  ) => ReactNode;
 }): ReactElement {
-  const host = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(false);
+  const layout = useSplitLayout();
+  const wide = !!layout.bounds;
   const [chosen, setChosen] = useState<string>();
   const [revision, setRevision] = useState(0);
   const entering = useRef(false);
-  const opener = useRef<HTMLButtonElement | null>(null);
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWide(entry.contentRect.width >= 800);
-    });
-    observer.observe(host.current!);
-    return () => observer.disconnect();
-  }, []);
-
+  const activeRow = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const reader = useRef<HTMLDivElement>(null);
+  const { status, searched, showControls, resetKey } = listState(list, rows.length);
   const candidate = rows.find((row) => row.id === chosen) ?? (wide ? rows[0] : undefined);
-  const current = picking || list.query.error || list.query.isPending ? undefined : candidate;
+  const current = selection || status ? undefined : candidate;
   const root = current && {
     kind: "metric" as const,
     id: current.id,
     title: current.title,
     version: current.version,
   };
+
   function read(id: string) {
     entering.current = true;
     setChosen(id);
@@ -53,49 +104,64 @@ export function MetricBrowser({
     setRevision((value) => value + 1);
   }
   function back() {
-    opener.current =
-      host.current?.querySelector<HTMLButtonElement>(
-        "[data-slot=row-title] button[aria-current=true]",
-      ) ?? null;
-    if (wide) {
-      opener.current?.focus();
-      opener.current = null;
-    } else setChosen(undefined);
+    if (wide) activeRow.current?.focus();
+    else {
+      opener.current = activeRow.current;
+      setChosen(undefined);
+    }
   }
   useLayoutEffect(() => {
     if (entering.current && revision) {
       entering.current = false;
-      host.current
-        ?.querySelector<HTMLElement>("[data-slot=metric-reader]")
-        ?.focus({ preventScroll: true });
+      reader.current?.focus({ preventScroll: true });
     }
     if (!chosen && opener.current) {
       opener.current.focus({ preventScroll: true });
       opener.current = null;
     }
   }, [chosen, revision]);
+
+  const floating = !wide && selection?.(false);
+  const details =
+    wide && selection ? (
+      selection(true)
+    ) : root ? (
+      <AssetSheet
+        key={`${pageKey(root)}:${revision}`}
+        readerRef={reader}
+        inline={wide ? "split" : "single"}
+        onRead={() => setChosen(root.id)}
+        close={back}
+        navigation={navigation}
+        root={root}
+      />
+    ) : null;
+  const statusInReader = wide && !details && status;
   return (
-    <div ref={host} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ListTab
-        {...list}
-        browsing={!picking}
-        shown={rows.length}
-        single={!!root && !wide}
-        reader={
-          root ? (
-            <AssetSheet
-              key={`${pageKey(root)}:${revision}`}
-              inline={wide ? "split" : "single"}
-              onRead={() => setChosen(root.id)}
-              close={back}
-              navigation={navigation}
-              root={root}
+    <SplitLayout
+      layout={layout}
+      panelProps={list.frame.panelProps}
+      pending={list.query.isPending}
+      directory={
+        <>
+          {showControls && (
+            <MetricToolbar
+              list={list}
+              searched={searched}
+              chip={chip}
+              wide={wide}
+              shown={rows.length}
             />
-          ) : undefined
-        }
-      >
-        {children(current?.id, read)}
-      </ListTab>
-    </div>
+          )}
+          <ListScrollBody resetKey={resetKey} className={floating ? "pb-20" : undefined}>
+            {statusInReader ? null : (status ?? children(current?.id, read, activeRow))}
+          </ListScrollBody>
+        </>
+      }
+      reader={
+        statusInReader ? <div className="overflow-y-auto px-6 pt-titlebar">{status}</div> : details
+      }
+      floating={floating}
+    />
   );
 }

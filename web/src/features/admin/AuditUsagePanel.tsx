@@ -1,8 +1,15 @@
 import { encodeCsv } from "@pa/kernel/protocol";
 import type { KernelAuditOverview } from "@pa/server/console-protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { DownloadIcon, XIcon } from "lucide-react";
-import { type ReactElement, useCallback, useMemo, useState } from "react";
+import {
+  CalendarDaysIcon,
+  DownloadIcon,
+  XIcon,
+  UsersRoundIcon,
+  MousePointerClickIcon,
+  CircleCheckIcon,
+} from "lucide-react";
+import { type ReactElement, useCallback, useMemo, useRef, useState } from "react";
 import { downloadText } from "#/lib/download";
 import { AUDIT_PAGE_SIZE, auditEntries, auditQueryOptions, DEFAULT_AUDIT_DAYS } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
@@ -11,6 +18,7 @@ import {
   HeaderTextAction,
   Magpie,
   ListControlBar,
+  ListToolGroup,
   ListControlCategory,
   ListScrollBody,
   toastManager,
@@ -86,6 +94,7 @@ export function AuditUsagePanel(): ReactElement {
         left={
           <>
             <Magpie.Segmented
+              className="self-center"
               aria-label="使用记录视图"
               size="sm"
               value={segment}
@@ -93,7 +102,7 @@ export function AuditUsagePanel(): ReactElement {
               options={SEGMENTS}
             />
             {segment === "entries" ? (
-              <div className="flex min-w-0 flex-1 items-center justify-end gap-1 @max-4xl/admin:order-last @max-4xl/admin:basis-full @max-4xl/admin:justify-start">
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-1 @max-2xl/admin:order-last @max-2xl/admin:basis-full @max-2xl/admin:justify-start">
                 <EntryFilters
                   everything={everything.data}
                   filter={filter}
@@ -103,20 +112,26 @@ export function AuditUsagePanel(): ReactElement {
               </div>
             ) : null}
             <div className="ml-auto">
-              <ListControlCategory
-                aria-label="时间范围"
-                onValueChange={(next) => {
-                  setDays(Number(next));
-                  setOffset(0);
-                }}
-                options={DAY_OPTIONS}
-                value={String(days)}
-              />
+              <ListToolGroup label="查询时段">
+                <ListControlCategory
+                  icon={<CalendarDaysIcon />}
+                  aria-label="时间范围"
+                  onValueChange={(next) => {
+                    setDays(Number(next));
+                    setOffset(0);
+                  }}
+                  options={DAY_OPTIONS}
+                  value={String(days)}
+                />
+              </ListToolGroup>
             </div>
           </>
         }
       />
-      <ListScrollBody key={segment}>
+      <ListScrollBody
+        key={segment}
+        resetKey={isPlaceholderData ? undefined : JSON.stringify([days, filter])}
+      >
         {isPlaceholderData ? <PanelProgress updating /> : null}
         {error ? (
           <div className="mb-4">
@@ -163,6 +178,7 @@ function EntryFilters({
   within: KernelAuditOverview | undefined;
   everything: KernelAuditOverview | undefined;
 }): ReactElement {
+  const member = useRef<HTMLButtonElement>(null);
   // Reading named records can be filtered for even when nobody did, to confirm exactly that.
   const actions = new Set(["inspect_records", ...(within?.by_action ?? []).map((r) => r.action)]);
   if (filter.action) actions.add(filter.action);
@@ -172,11 +188,14 @@ function EntryFilters({
     filter.user_id,
   );
   return (
-    <>
+    <ListToolGroup label="记录筛选">
       {filter.action || filter.user_id || filter.outcome ? (
         <Button
           aria-label="清除筛选"
-          onClick={() => onFilter({})}
+          onClick={() => {
+            member.current?.focus();
+            onFilter({});
+          }}
           size="icon"
           variant="tertiary"
           title="清除筛选"
@@ -185,13 +204,18 @@ function EntryFilters({
         </Button>
       ) : null}
       <ListControlCategory
+        ref={member}
         aria-label="成员"
+        active={!!filter.user_id}
+        icon={<UsersRoundIcon />}
         onValueChange={(next) => onFilter({ ...filter, user_id: next || undefined })}
         options={[{ value: ALL, label: "全部成员" }, ...members]}
         value={filter.user_id ?? ALL}
       />
       <ListControlCategory
         aria-label="动作"
+        active={!!filter.action}
+        icon={<MousePointerClickIcon />}
         onValueChange={(next) => onFilter({ ...filter, action: next || undefined })}
         options={[
           { value: ALL, label: "全部动作" },
@@ -201,13 +225,15 @@ function EntryFilters({
       />
       <ListControlCategory
         aria-label="结果"
+        active={!!filter.outcome}
+        icon={<CircleCheckIcon />}
         onValueChange={(next) =>
           onFilter({ ...filter, outcome: next === "ok" || next === "error" ? next : undefined })
         }
         options={OUTCOME_OPTIONS}
         value={filter.outcome ?? ALL}
       />
-    </>
+    </ListToolGroup>
   );
 }
 

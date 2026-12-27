@@ -722,6 +722,17 @@ describe("存为看板", () => {
     expect(boards).toEqual(["board_new"]);
   });
 
+  test("对话可存为持续更新的分析报告，切换排版不会联动定稿", async () => {
+    harness.server.answers.crystallizeBriefFn = created;
+    const { view, click, press } = await openDialog();
+    await click(view.getByRole("radio", { name: "分析报告" }));
+    await press("存为看板");
+    expect(harness.called("crystallizeBriefFn")[0]).toMatchObject({
+      layout_mode: "document",
+      preset: "dashboard",
+    });
+  });
+
   test("可跳过任一内容；失败说明原因，重试提交同样的选择", async () => {
     harness.server.answers.crystallizeBriefFn = () => {
       throw new Error("服务繁忙");

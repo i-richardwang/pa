@@ -15,7 +15,7 @@ import {
   ListControlCategory,
   MenuItem,
   RowMenu,
-  Table,
+  ListTable,
   TableBody,
   TableHead,
   TableHeader,
@@ -100,13 +100,13 @@ export function SavedViewsTab({
           />
         }
         frame={frame}
-        narrowing={{ active: owner !== "all", clear: () => setOwner("all") }}
+        narrowing={{ value: owner, active: owner !== "all", clear: () => setOwner("all") }}
         noun="已存视图"
         query={artifacts}
         shown={rows.length}
         total={live.length}
       >
-        <Table>
+        <ListTable stack>
           <TableHeader>
             <TableRow>
               <NameHead>视图</NameHead>
@@ -149,6 +149,7 @@ export function SavedViewsTab({
                 </TextCell>
                 <TextCell className={WIDE_ONLY}>{sharingOf(artifact)}</TextCell>
                 <TextCell>
+                  <span className="hidden @max-md/list-table:inline">更新于 </span>
                   <TimeText value={artifact.updated_at} />
                 </TextCell>
                 <ControlCell>
@@ -181,7 +182,7 @@ export function SavedViewsTab({
               </AssetRow>
             ))}
           </TableBody>
-        </Table>
+        </ListTable>
       </ListTab>
       {!target ? null : opened?.as === "drift" ? (
         <SavedViewDriftSheet artifact={target} close={close} />

@@ -15,7 +15,7 @@ import {
   EmptyPanel,
   Hint,
   Input,
-  ListControlSearch,
+  SearchInput,
   Sheet,
   SheetDescription,
   SheetHeader,
@@ -92,6 +92,7 @@ function RecordsBody({
   const [fetchError, setFetchError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   const [offset, setOffset] = useState(0);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
   const [sort, setSort] = useState<SortState<string>>(null);
@@ -175,8 +176,10 @@ function RecordsBody({
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 pt-1" data-slot="sheet-panel">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <Hint>实名明细，AI 不可见；每次查阅都会记入审计日志。</Hint>
-          <div className="max-sm:w-full max-sm:[&>label]:w-full">
-            <ListControlSearch
+          <div className="w-[236px] max-w-full max-sm:w-full">
+            <SearchInput
+              ref={searchInput}
+              placeholder="搜索"
               aria-label="搜索明细"
               onValueChange={(value) => setSearch(value.slice(0, 100))}
               value={search}
@@ -191,7 +194,13 @@ function RecordsBody({
           term ? (
             <EmptyPanel
               action={
-                <Button onClick={() => setSearch("")} variant="secondary">
+                <Button
+                  onClick={() => {
+                    searchInput.current?.focus();
+                    setSearch("");
+                  }}
+                  variant="secondary"
+                >
                   清空搜索
                 </Button>
               }
