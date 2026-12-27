@@ -169,6 +169,24 @@ test("每个点宽度不足 22px 时折线圆点与衬底圈一起收起；连�
   assert.deepEqual(isolated(at(400)), [[3, 4]]);
 });
 
+test("多线趋势保留末期、断点和对照孤点，隐藏重复的圆圈与衬底", () => {
+  const chart = cartesian(
+    [series("人数", [1, 2, null, 4, null, 6]), series("对照", [2, 3, 4, 5, null, 7], { pair: 0 })],
+    { latest: { index: 5, label: "2026-06" } },
+  );
+  const lines = drawn(chart, { viewport: { width: 900, height: 300 } });
+  assert.ok(lines.every((line) => !line.showSymbol && !line.smooth));
+  const marks = (i: number) =>
+    lines
+      .find((line) => line.id === seriesId(i))!
+      .markPoint.data.map((mark: Drawn) => [mark.name, mark.coord]);
+  assert.deepEqual(marks(0), [
+    ["latest", [5, 6]],
+    ["isolated", [3, 4]],
+  ]);
+  assert.deepEqual(marks(1), [["isolated", [5, 7]]]);
+});
+
 test("两条数值轴各自写明单位并随系列着色；只有一条轴时不写轴名，用中性色", () => {
   const dual = cartesian(
     [
@@ -213,14 +231,18 @@ test("两条数值轴各自写明单位并随系列着色；只有一条轴时�
 test("折线语言：空心圆点、激活点变实心、单系列填面积，最新一期带实心标记，衬底与底色相同", () => {
   const [line, halo] = drawn(trend());
   assert.equal(line!.id, seriesId(0));
-  assert.deepEqual(line!.itemStyle, { color: "#ffffff", borderColor: INK, borderWidth: 1.5 });
+  assert.deepEqual(line!.itemStyle, {
+    color: CHART_CHROME.surface.light,
+    borderColor: INK,
+    borderWidth: 1.5,
+  });
   assert.deepEqual(line!.lineStyle, { width: 2, color: INK, cap: "round", join: "round" });
   const [top, bottom] = line!.areaStyle.color.colorStops as { color: string }[];
   assert.match(top!.color, /^rgba\(.+, 0\.08\)$/);
   assert.match(bottom!.color, /^rgba\(.+, 0\)$/);
   assert.deepEqual(line!.emphasis.itemStyle, {
     color: INK,
-    borderColor: "#ffffff",
+    borderColor: CHART_CHROME.surface.light,
     borderWidth: 1.5,
   });
   assert.equal(line!.emphasis.lineStyle.color, line!.lineStyle.color);
@@ -517,7 +539,7 @@ test("对照柱是带描边的浅色柱，与任何当期柱都不同形；明�
     ] as const) {
       const solid = byId(items, seriesId(current))!.itemStyle;
       const outlined = byId(items, seriesId(reference))!;
-      assert.match(outlined.itemStyle.borderColor, /^rgba\(.+, 0\.6\)$/);
+      assert.equal(outlined.itemStyle.borderColor, solid.color);
       assert.equal(outlined.itemStyle.borderWidth, 1);
       assert.equal(outlined.itemStyle.color, referenceFill(solid.color));
       assert.match(outlined.itemStyle.color, /^rgba\(.+, 0\.2\)$/);
@@ -892,4 +914,50 @@ test("分类折线图（非时序）：直线段（smooth: false）、始终显�
   const darkItems = drawn(ordered, { dark: true, viewport: { width: 520, height: 280 } });
   assert.equal(byId(darkItems, seriesId(0))!.itemStyle.color, CHART_CHROME.surface.dark);
   assert.equal(byId(darkItems, haloId(0))!.lineStyle.color, CHART_CHROME.surface.dark);
+});
+
+test("存量折线始终位于流量柱上方，跨轨月份对齐，柱从零起绘", () => {
+  for (const upper of [0, 1] as const) {
+    const lower = upper === 0 ? 1 : 0;
+    const model = cartesian(
+      [
+        series("入职", [18, 26, 21], { axis: lower, mark: "bar", quantity: "flow" }),
+        series("离职", [10, 8, 16], { axis: lower, mark: "bar", quantity: "flow" }),
+        series("在职", [2200, 2218, 2223], {
+          axis: upper,
+          quantity: "stock",
+          censored: ["2026-03"],
+        }),
+      ],
+      { form: "combo" },
+    );
+    for (const width of [320, 800]) {
+      const viewport = { width, height: 260 };
+      const instance = echarts.init(null, null, { renderer: "svg", ssr: true, ...viewport });
+      try {
+        const option = chartOption(
+          model,
+          state({ viewport, dark: width === 320, reducedMotion: true }),
+        );
+        instance.setOption(option as Parameters<typeof instance.setOption>[0]);
+        const grids = option.grid as Drawn[];
+        assert.ok(grids[upper]!.top < grids[lower]!.top);
+        for (const item of option.series as Drawn[]) assert.equal(item.xAxisIndex, item.yAxisIndex);
+        for (const month of [0, 1, 2])
+          assert.equal(
+            instance.convertToPixel({ xAxisIndex: upper }, month),
+            instance.convertToPixel({ xAxisIndex: lower }, month),
+          );
+        assert.equal(
+          instance.convertToPixel({ yAxisIndex: lower }, 0),
+          viewport.height - grids[lower]!.bottom,
+        );
+        assert.ok(Number(instance.convertToPixel({ yAxisIndex: upper }, 0)) > viewport.height);
+        assert.match(instance.renderToSVGString(), /折线 · 在职/);
+      } finally {
+        instance.dispose();
+      }
+    }
+    assert.ok(!Array.isArray(chartOption({ ...model, temporal: false }, state()).grid));
+  }
 });

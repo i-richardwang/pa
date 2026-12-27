@@ -53,9 +53,16 @@ export function RunBasis({
   copyText?: CardHost["copyText"];
 }) {
   const { clock_points, watermarks, gates } = payload.run_facts;
+  const description = payload.view_spec.description?.trim() || payload.description?.trim();
   const through = Map.groupBy(watermarks, (w) => w.through);
   return (
     <div data-run-basis className="space-y-2 text-xs leading-5">
+      {description && (
+        <section className="space-y-1 border-b border-trans-10 pb-2">
+          <h4 className="font-medium text-secondary">视图说明</h4>
+          <p className="whitespace-pre-wrap wrap-anywhere">{description}</p>
+        </section>
+      )}
       <Facts>
         <Entry term="观察时点">
           {clock_points.length > 0 && (

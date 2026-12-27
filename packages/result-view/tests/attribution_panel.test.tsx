@@ -641,7 +641,7 @@ describe("卡片上的归因拆解", () => {
       },
     };
     const { container } = render(<CrystalBoxCard payload={compared} host={{ ...host, explain }} />);
-    await click(presentation(container, "图表"));
+    await presentation(container, "图表");
     await pickMeasure(container, "离职率");
     await click(button(container, "归因拆解"));
     expect(asked).toEqual([{ measure: "leave_rate" }]);

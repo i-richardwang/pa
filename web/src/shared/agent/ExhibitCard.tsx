@@ -16,8 +16,15 @@ import {
   TRUST,
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { LockKeyholeIcon, Maximize2Icon } from "lucide-react";
-import { type ReactElement, type ReactNode, useMemo, useState } from "react";
+import { LockKeyholeIcon, Maximize2Icon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { definitionHost, LiveCard } from "#/shared/LiveCard";
@@ -35,17 +42,27 @@ const COMPARED: Record<QueryComparisonKind, string> = {
 };
 
 /** What tells apart two exhibits of one metric: its grouping, its comparison and its clock. */
-function sliceSummary(payload: CrystalBoxPayload): string {
+function sliceSummary(payload: CrystalBoxPayload): ReactNode {
   const { comparison, clock, meta, trust_badge } = payload;
   const groups = tableColumns(payload)
     .filter(({ column, code }) => column.role === "dimension" && !code)
     .map(({ column }) => column.title);
-  return dotted([
-    ...(groups.length ? [`按${groups.join("、")}`] : []),
+  const summary = dotted([
     ...(comparison ? [COMPARED[comparison.kind]] : []),
     clockSummary(clock, meta.clock_points),
     ...(trust_badge === "certified" ? [] : [TRUST[trust_badge].label]),
   ]);
+  return (
+    <>
+      {groups.length > 0 && (
+        <span className="group-has-[[data-stage=table],[data-stage=matrix]]/exhibit:sr-only">
+          按{groups.join("、")}
+          {summary && " · "}
+        </span>
+      )}
+      {summary}
+    </>
+  );
 }
 
 /** Leaves the answer for the card. */
@@ -74,7 +91,7 @@ function ExhibitFrame({
   children,
 }: {
   card: TurnCard;
-  subtitle?: string;
+  subtitle?: ReactNode;
   actions?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
@@ -82,25 +99,29 @@ function ExhibitFrame({
   return (
     <section
       aria-label={`卡片 · ${title}`}
-      className="flex min-w-0 flex-col rounded-2xl border border-hairline bg-page"
+      className="@container/exhibit group/exhibit flex min-w-0 scroll-mt-4 flex-col rounded-2xl border border-hairline bg-page"
       data-exhibit={run_id}
+      tabIndex={-1}
     >
-      <header className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 px-4 pt-3 pb-2">
-        <div className="min-w-0 flex-[1_1_11rem]">
-          <h3 className="text-pretty font-medium text-heading text-ink leading-6" title={title}>
-            {title}
-          </h3>
-          {subtitle ? (
-            <p
-              className="mt-0.5 wrap-anywhere text-caption text-ink-2 tabular-nums"
-              data-exhibit-slice
-            >
-              {subtitle}
-            </p>
-          ) : null}
-        </div>
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 px-3 pt-3 pb-2 @xs/exhibit:px-4">
+        <h3
+          className="wrap-anywhere text-pretty font-medium text-heading text-ink leading-6"
+          title={title}
+        >
+          {title}
+        </h3>
+        {subtitle ? (
+          <p
+            className="col-span-full row-start-2 mt-0.5 wrap-anywhere text-caption text-ink-2 tabular-nums"
+            data-exhibit-slice
+          >
+            {subtitle}
+          </p>
+        ) : null}
         {actions ? (
-          <div className="ml-auto flex flex-wrap items-center gap-1">{actions}</div>
+          <div className="col-start-2 row-start-1 -mr-1 flex items-center gap-0.5 text-ink-2">
+            {actions}
+          </div>
         ) : null}
       </header>
       {children}
@@ -114,16 +135,30 @@ function ExhibitFrame({
 }
 
 function QueryExhibit({
+  grouped,
   card,
   payload,
   stale,
   host,
 }: {
   card: TurnCard;
+  grouped: boolean;
   payload: CrystalBoxPayload;
   stale: boolean;
   host: BriefHost;
 }): ReactElement {
+  const body = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (!node || grouped || typeof ResizeObserver === "undefined") return;
+    const measure = () => setNarrow(node.clientWidth < 480);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [grouped]);
+  const compact = grouped || narrow;
   const [expanded, setExpanded] = useState(false);
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const rerun = useRerunCardMutation();
@@ -134,6 +169,10 @@ function QueryExhibit({
       actions={
         <>
           <div className="flex items-center gap-0.5">
+            <div className="flex items-center opacity-0 transition-opacity group-hover/exhibit:opacity-100 group-focus-within/exhibit:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
+              <div className="flex items-center" ref={setTools} />
+              <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
+            </div>
             {hasDrilldown(payload) ? (
               <span
                 aria-label="实名明细只有你能看到，AI 看不到"
@@ -144,21 +183,15 @@ function QueryExhibit({
                 <LockKeyholeIcon aria-hidden="true" className="size-3.5" />
               </span>
             ) : null}
-            <div className="flex items-center" ref={setTools} />
-            <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
-            <Button
-              aria-label={`放大查看：${payload.title}`}
+            <Magpie.IconButton
+              label={`放大查看：${payload.title}`}
               className="text-secondary"
+              icon={<Maximize2Icon />}
               onClick={() => setExpanded(true)}
-              size="icon-xs"
-              title="放大查看"
-              variant="tertiary"
-            >
-              <Maximize2Icon aria-hidden="true" className="size-3.5" />
-            </Button>
+            />
           </div>
-          <OpenCardButton
-            hint="打开这张卡片，更换分组、时间或指标"
+          <Magpie.IconButton
+            icon={<SlidersHorizontalIcon />}
             label="调整"
             onClick={() => host.inspect(run_id, visit)}
           />
@@ -193,7 +226,10 @@ function QueryExhibit({
       }
       subtitle={sliceSummary(payload)}
     >
-      <div className="flex max-h-96 min-w-0 flex-col overflow-auto px-4 pb-3">
+      <div
+        ref={body}
+        className={`flex max-h-[min(28rem,65dvh)] min-w-0 flex-col overflow-auto px-3 pb-3 @xs/exhibit:px-4 ${compact ? "has-[[data-slot=chart-canvas]]:h-72" : "has-[[data-slot=chart-canvas]]:h-96"}`}
+      >
         <LiveCard
           controls={false}
           expanded={expanded}
@@ -203,7 +239,7 @@ function QueryExhibit({
             host.inspect(next.payload.run_id, next);
           }}
           tools={tools}
-          variant="tile"
+          variant={compact ? "compact" : "standard"}
           visit={visit}
         />
       </div>
@@ -245,7 +281,15 @@ function AttributionExhibit({
  * A card an answer shows, as it was in that turn. Nothing done to it changes it: every edit opens
  * the run it produced where cards are tuned.
  */
-export function ExhibitCard({ card, host }: { card: TurnCard; host: BriefHost }): ReactElement {
+export function ExhibitCard({
+  card,
+  host,
+  grouped = false,
+}: {
+  card: TurnCard;
+  host: BriefHost;
+  grouped?: boolean;
+}): ReactElement {
   const { data, error, refetch } = useQuery(shownCardQueryOptions(card.run_id));
   if (error || !data)
     return (
@@ -270,6 +314,6 @@ export function ExhibitCard({ card, host }: { card: TurnCard; host: BriefHost })
   return isAttribution(payload) ? (
     <AttributionExhibit card={card} host={host} payload={payload} stale={stale} />
   ) : (
-    <QueryExhibit card={card} host={host} payload={payload} stale={stale} />
+    <QueryExhibit grouped={grouped} card={card} host={host} payload={payload} stale={stale} />
   );
 }

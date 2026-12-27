@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { activeNavPath, routeTitle, visibleNavItems } from "./navigation.ts";
+import {
+  activeNavPath,
+  navigationSection,
+  routeTitle,
+  searchablePages,
+  visibleNavItems,
+} from "./navigation.ts";
 import {
   buildPaletteGroups,
   idlePaletteGroups,
@@ -110,6 +116,30 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
   expect(routeTitle("/missing")).toBe("");
 });
 
+test("侧栏只展开所在任务的页面，全局搜索可跨任务，管理入口随身份隔离", () => {
+  expect(navigationSection("/studio?session=a", false)?.items.map((item) => item.path)).toEqual([
+    "/views",
+  ]);
+  expect(navigationSection("/views?saved=true", false)?.id).toBe("studio");
+  expect(navigationSection("/terms?term=x", false)?.items.map((item) => item.path)).toEqual([
+    "/terms",
+    "/sources",
+  ]);
+  expect(navigationSection("/boards", true)).toBeUndefined();
+  expect(navigationSection("/admin/packs", false)).toBeUndefined();
+  expect(navigationSection("/admin/audit", true)?.items).toHaveLength(5);
+  expect(searchablePages(false).some((item) => item.path.startsWith("/admin"))).toBe(false);
+  expect(routeTitle("/admin/packs")).toBe("数据权限包");
+  expect(routeTitle("/views?saved=true")).toBe("视图库");
+  const pages = buildPaletteGroups({}, searchablePages(false));
+  expect(
+    searchPalette(
+      pages.flatMap((group) => group.items),
+      "已存视图",
+    ).map(paletteItemPath),
+  ).toContain("/views");
+});
+
 test("个人指标与业务术语可检索且跳转到对应对象", () => {
   const groups = buildPaletteGroups(
     {
@@ -124,7 +154,7 @@ test("个人指标与业务术语可检索且跳转到对应对象", () => {
   expect(terms).toHaveLength(1);
   expect(personal).toHaveLength(1);
   expect(itemText(terms[0]!)).toContain("员工");
-  expect(paletteItemPath(terms[0]!)).toBe("/units?tab=terms&term=term%201");
+  expect(paletteItemPath(terms[0]!)).toBe("/terms?term=term%201");
   expect(paletteItemPath(personal[0]!)).toBe("/studio?unit=metric_id");
 });
 

@@ -373,9 +373,9 @@ export function OrgTree({
       {hasDirectory ? (
         <SearchInput
           aria-label="搜索组织或部门"
-          onChange={(e) => {
+          onValueChange={(next) => {
             if (!search) setUnsearchedHeight(departmentList.current?.offsetHeight);
-            setSearch(e.target.value);
+            setSearch(next);
             setSearchExtraLimit(0);
           }}
           placeholder="搜索组织或部门"

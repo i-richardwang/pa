@@ -1,7 +1,7 @@
 import { type RefObject, useEffect } from "react";
 import { focusedDialog } from "./dismiss.ts";
 
-const TAB_STOPS =
+export const TAB_STOPS =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /** Where Tab goes when it would leave `root`; `undefined` while the browser's own order serves. */

@@ -29,19 +29,19 @@ function contentsOf(board: BoardSummary): string {
 // The board list only knows the saved layout and the kind of each tile. Never run a view for its cover.
 function BoardPreview({ board }: { board: BoardSummary }): ReactElement {
   const tiles = board.composition;
-  const report = board.preset === "report";
-  const Icon = report ? FileCheckIcon : LayoutDashboardIcon;
+  const EmptyIcon = board.preset === "report" ? FileCheckIcon : LayoutDashboardIcon;
   return (
     <div
       aria-hidden="true"
+      data-slot="board-preview"
       className={cn(
-        "pointer-events-none relative grid aspect-[2.5] max-h-56 min-h-36 w-full place-items-center rounded-xl bg-trough [background-image:radial-gradient(var(--color-line)_0.8px,transparent_0.8px)] [background-size:12px_12px]",
-        report ? "text-chart-3" : "text-chart-1",
+        "pointer-events-none relative grid aspect-[2/1] max-h-52 min-h-36 w-full shrink-0 place-items-center overflow-hidden rounded-xl bg-trough [background-image:radial-gradient(var(--color-line)_0.8px,transparent_0.8px)] [background-size:12px_12px]",
+        board.preset === "report" ? "text-chart-4" : "text-chart-1",
       )}
     >
       {tiles?.length ? (
         <div
-          className="absolute inset-x-0 top-[11%] mx-auto grid h-[78%] w-[72%] max-w-80 grid-cols-12 rounded-lg border border-line bg-page p-1.5 shadow-control"
+          className="absolute inset-x-[12%] inset-y-[11%] grid min-h-0 grid-cols-12 rounded-lg border border-line bg-page p-1.5 shadow-control"
           style={{
             gridTemplateRows: `repeat(${Math.max(...tiles.map(({ layout }) => layout.y + layout.h))}, minmax(0, 1fr))`,
           }}
@@ -53,19 +53,19 @@ function BoardPreview({ board }: { board: BoardSummary }): ReactElement {
                 key={id}
                 style={tileGridStyle(layout)}
                 className={cn(
-                  "m-0.5 flex min-h-0 min-w-0 items-center justify-center overflow-hidden rounded-sm",
+                  "m-0.5 flex min-h-0 min-w-0 items-center justify-center overflow-hidden rounded-md",
                   kind === "markdown"
                     ? "bg-muted text-ink-2"
-                    : "bg-current/10 ring-1 ring-current/15 ring-inset",
+                    : "bg-current/10 ring-1 ring-inset ring-current/15",
                 )}
               >
-                <Mark className="size-5 max-h-[75%] max-w-[75%]" />
+                <Mark className="size-5 max-h-[72%] max-w-[72%]" strokeWidth={1.5} />
               </div>
             );
           })}
         </div>
       ) : (
-        <Icon className="size-10 text-ink-3" strokeWidth={1.25} />
+        <EmptyIcon className="size-9 text-tertiary" strokeWidth={1.25} />
       )}
     </div>
   );
@@ -104,6 +104,7 @@ export function BoardCover({
               <Icon aria-hidden="true" className="size-3.5 text-secondary" />
               {PRESET_LABELS[board.preset]}
             </span>
+
             <span className="text-secondary tabular-nums">{contentsOf(board)}</span>
             {board.has_drift ? <Badge variant="warning">有更新</Badge> : null}
           </div>
@@ -116,9 +117,8 @@ export function BoardCover({
           </p>
         </div>
         {board.owner === "self" ? (
-          <RowMenu className="relative -mr-1.5" label={`看板操作：${board.title}`} reveal="always">
-            <MenuItem onClick={onArchive}>
-              <ArchiveIcon aria-hidden="true" />
+          <RowMenu className="relative -mr-1.5" reveal="always" label={`看板操作：${board.title}`}>
+            <MenuItem onClick={onArchive} icon={<ArchiveIcon />}>
               归档
             </MenuItem>
           </RowMenu>

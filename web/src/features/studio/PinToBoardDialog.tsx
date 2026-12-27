@@ -11,7 +11,7 @@ import {
   suggestTileSize,
 } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactElement, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { boardsQueryOptions, usePinRunMutation } from "#/queries";
 import {
@@ -23,29 +23,7 @@ import {
 } from "#/shared/Choice";
 import { PRESET_LABELS } from "#/shared/labels";
 import { boardPinForm, saveArtifactInput, saveTargetForPins } from "#/shared/saved_view";
-import {
-  Alert,
-  AlertTitle,
-  Button,
-  Dialog,
-  DialogClose,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldLabel,
-  Form,
-  Hint,
-  Input,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-  toastManager,
-} from "#/ui/index";
+import { Magpie, Alert, AlertTitle, DialogClose, Hint, Input, toastManager } from "#/ui/index";
 import {
   isPresentationConflict,
   planWithConflictRecovery,
@@ -85,22 +63,20 @@ export function PinToBoardDialog({
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-lg">
-        {open ? (
-          <PinToBoardForm
-            key={instanceKey ?? payload.run_id}
-            onDone={(boardId) => {
-              onOpenChange(false);
-              onPinned?.(boardId);
-            }}
-            onOpenBoard={onOpenBoard}
-            payload={payload}
-            saveSource={saveSource}
-          />
-        ) : null}
-      </DialogPopup>
-    </Dialog>
+    <Magpie.Dialog title="添加到看板" size="lg" onOpenChange={onOpenChange} open={open}>
+      {open ? (
+        <PinToBoardForm
+          key={instanceKey ?? payload.run_id}
+          onDone={(boardId) => {
+            onOpenChange(false);
+            onPinned?.(boardId);
+          }}
+          onOpenBoard={onOpenBoard}
+          payload={payload}
+          saveSource={saveSource}
+        />
+      ) : null}
+    </Magpie.Dialog>
   );
 }
 
@@ -121,7 +97,6 @@ function PinToBoardForm({
   onDone: (boardId: string) => void;
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
-  const fieldId = useId();
   const boards = useQuery(boardsQueryOptions({ scope: "mine" }));
   const pin = usePinRunMutation();
   const inFlightRef = useRef(false);
@@ -242,22 +217,17 @@ function PinToBoardForm({
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>添加到看板</DialogTitle>
-      </DialogHeader>
-      <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-        <DialogPanel className="grid gap-4">
+    <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
+      <Magpie.DialogBody>
+        <div className="grid gap-4">
           {submitError ? (
             <Alert variant="error">
               <AlertTitle>{submitError}</AlertTitle>
             </Alert>
           ) : null}
 
-          <Field>
-            <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
+          <Magpie.Field label="名称">
             <Input
-              id={`${fieldId}-title`}
               maxLength={200}
               onChange={(event) => {
                 clearNonConflictFailure();
@@ -265,36 +235,27 @@ function PinToBoardForm({
               }}
               value={title}
             />
-          </Field>
+          </Magpie.Field>
 
           {boards.isPending ? (
             <LoadingMark className="py-4" />
           ) : (
             <div className="grid gap-1.5">
-              <Select
-                items={[
-                  ...editableBoards.map(({ id, title: label }) => ({ value: id, label })),
-                  { value: NEW_BOARD, label: "新建看板" },
-                ]}
-                onValueChange={(next) => {
-                  if (!next) return;
-                  if (!inFlightRef.current) setSubmitFailure(null);
-                  setTarget(next);
-                }}
-                value={explicitTargetMissing ? "" : (activeBoard?.id ?? NEW_BOARD)}
-              >
-                <SelectTrigger label="看板">
-                  <SelectValue placeholder="请选择看板" />
-                </SelectTrigger>
-                <SelectPopup>
-                  {editableBoards.map((board) => (
-                    <SelectItem key={board.id} value={board.id}>
-                      {board.title}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value={NEW_BOARD}>新建看板</SelectItem>
-                </SelectPopup>
-              </Select>
+              <Magpie.Field label="看板">
+                <Magpie.Select
+                  options={[
+                    ...editableBoards.map(({ id, title: label }) => ({ value: id, label })),
+                    { value: NEW_BOARD, label: "新建看板" },
+                  ]}
+                  onValueChange={(next) => {
+                    if (!next) return;
+                    if (!inFlightRef.current) setSubmitFailure(null);
+                    setTarget(next);
+                  }}
+                  value={explicitTargetMissing ? null : (activeBoard?.id ?? NEW_BOARD)}
+                  placeholder="请选择看板"
+                />
+              </Magpie.Field>
               {explicitTargetMissing ? (
                 <Hint className="text-danger leading-5">
                   所选看板已不可用，请重新选择目标看板或新建看板。
@@ -305,10 +266,8 @@ function PinToBoardForm({
 
           {boards.data && creatingNew ? (
             <>
-              <Field>
-                <FieldLabel htmlFor={`${fieldId}-board-title`}>新看板名称</FieldLabel>
+              <Magpie.Field label="新看板名称">
                 <Input
-                  id={`${fieldId}-board-title`}
                   maxLength={200}
                   onChange={(event) => {
                     clearNonConflictFailure();
@@ -316,7 +275,7 @@ function PinToBoardForm({
                   }}
                   value={newBoardTitle}
                 />
-              </Field>
+              </Magpie.Field>
               <ChoiceLine
                 label="类型"
                 onChange={(next) => {
@@ -355,14 +314,14 @@ function PinToBoardForm({
             selectedOption={selectedOption}
           />
           {notes.length > 0 ? <Hint className="leading-5">{notes.join("")}</Hint> : null}
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-          <Button disabled={!canSubmit} loading={submitting} type="submit" variant="primary">
-            添加
-          </Button>
-        </DialogFooter>
-      </Form>
-    </>
+        </div>
+      </Magpie.DialogBody>
+      <Magpie.DialogFooter>
+        <DialogClose render={<Magpie.Button variant="ghost" />}>取消</DialogClose>
+        <Magpie.Button disabled={!canSubmit} loading={submitting} type="submit" variant="primary">
+          添加
+        </Magpie.Button>
+      </Magpie.DialogFooter>
+    </Magpie.DialogForm>
   );
 }

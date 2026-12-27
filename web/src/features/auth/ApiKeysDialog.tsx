@@ -7,13 +7,7 @@ import { errorText } from "#/lib/errors";
 import { apiKeysQueryOptions, useCreateApiKeyMutation, useRevokeApiKeyMutation } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
+  Magpie,
   Badge,
   Button,
   CheckboxField,
@@ -30,11 +24,6 @@ import {
   Form,
   FormError,
   Input,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
   SheetSection,
   TimeText,
   ToggleGroup,
@@ -189,29 +178,18 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
         </DialogPopup>
       </Dialog>
 
-      <AlertDialog
+      <Magpie.ConfirmDialog
         onOpenChange={(next) => {
           if (!next) setRevokeTarget(null);
         }}
         open={revokeTarget !== null}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>吊销「{revokeTarget?.name || "未命名"}」？</AlertDialogTitle>
-            <AlertDialogDescription>
-              使用此密钥的客户端与脚本会立即失去访问权限，且无法恢复，需要重新创建密钥。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
-            <AlertDialogClose
-              render={<Button onClick={handleConfirmRevoke} variant="primary-destructive" />}
-            >
-              吊销密钥
-            </AlertDialogClose>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
+        busy={revokeMutation.isPending}
+        title={<>吊销「{revokeTarget?.name || "未命名"}」？</>}
+        description="使用此密钥的客户端与脚本会立即失去访问权限，且无法恢复，需要重新创建密钥。"
+        confirmLabel="吊销密钥"
+        onConfirm={handleConfirmRevoke}
+        variant="danger"
+      />
     </>
   );
 }
@@ -315,27 +293,15 @@ function CreateKeyStep({
           />
           <FieldError />
         </Field>
-        <Select
-          items={EXPIRY_OPTIONS.map((option) => ({
-            label: option.label,
-            value: option.value,
-          }))}
-          onValueChange={(value) => {
-            if (typeof value === "string") setExpiryValue(value);
-          }}
-          value={expiryValue}
-        >
-          <SelectTrigger label="有效期">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectPopup>
-            {EXPIRY_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <Magpie.Field label="有效期">
+          <Magpie.Select
+            options={EXPIRY_OPTIONS}
+            onValueChange={(value) => {
+              if (typeof value === "string") setExpiryValue(value);
+            }}
+            value={expiryValue}
+          />
+        </Magpie.Field>
       </DialogPanel>
       <FormError>{errorText(createMutation.error)}</FormError>
       <DialogFooter>

@@ -54,6 +54,15 @@ export interface PageContext {
   run_id?: string;
 }
 
+/** A specific version and the latest version are distinct references. */
+export function mentionsPage(mention: Mention, page: PageContext | undefined): boolean {
+  return (
+    mention.kind === "metric" &&
+    mention.id === page?.unit_id &&
+    mention.version === page.unit_version
+  );
+}
+
 /** What the server accepts in one message. */
 export const MAX_MENTIONS = 10;
 
@@ -180,7 +189,7 @@ export function AgentCopilotProvider({
   const [focusKey, setFocusKey] = useState(0);
 
   const subscription = useRef<AbortController>(undefined);
-  /** The last question that reached the server, which keeps its text only. */
+  /** In-memory handles for retrying the last submitted question. */
   const asked = useRef<{ sessionId: string; question: string; attached: Attached }>(undefined);
   const selected = useRef(sessionId);
   selected.current = sessionId;
@@ -250,8 +259,9 @@ export function AgentCopilotProvider({
   async function start(prompt: string, attached: Attached = {}): Promise<boolean> {
     const message = prompt.trim();
     if (!message || isRunning || locked || !enabled) return false;
-    const { label: _, ...handles } = (!excluded && page) || { label: "" };
     const { handoff: card, mentions: named = [] } = attached;
+    const includePage = !excluded && !named.some((mention) => mentionsPage(mention, page));
+    const { label: _, ...handles } = (includePage && page) || { label: "" };
     const context = {
       ...handles,
       ...(named.length > 0 && { mentions: named.map(({ title: _, ...ref }) => ref) }),
@@ -352,7 +362,16 @@ export function AgentCopilotProvider({
     turns,
     loading: session.isLoading && turns.length === 0,
     asking: asking?.sessionId === sessionId ? asking?.question : undefined,
-    tentative: blocked || !here ? "" : live.tentative,
+    // The completion event precedes the snapshot. Keep the visible text through that gap
+    // without promoting it to a stored answer, or showing it after access has been withdrawn.
+    tentative:
+      here &&
+      !blocked &&
+      !superseded &&
+      turns.at(-1)?.id === live.turn.id &&
+      (live.turn.status === "running" || (live.turn.status === "completed" && !live.turn.content))
+        ? live.tentative
+        : "",
     isRunning,
     runningSessionId: live?.turn.status === "running" ? live.sessionId : undefined,
     isRunningHere: asking ? asking.sessionId === sessionId : here && isRunning,

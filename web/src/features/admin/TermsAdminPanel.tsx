@@ -10,11 +10,11 @@ import {
   ControlCell,
   EmptyPanel,
   HeaderTextAction,
+  Magpie,
   ListControlBar,
   ListControlSearch,
+  ListReset,
   ListScrollBody,
-  ListSegment,
-  ListSegmentGroup,
   MenuItem,
   OpenRow,
   RowMenu,
@@ -68,8 +68,11 @@ export function TermsAdminPanel(): ReactElement {
   useSetTitlebarActions(
     useMemo(
       () => (
-        <HeaderTextAction onClick={() => setEditor({ open: true, term: null })}>
-          <PlusIcon aria-hidden="true" />
+        <HeaderTextAction
+          icon={<PlusIcon />}
+          variant="primary"
+          onClick={() => setEditor({ open: true, term: null })}
+        >
           新建术语
         </HeaderTextAction>
       ),
@@ -109,20 +112,17 @@ export function TermsAdminPanel(): ReactElement {
     <>
       <ListControlBar
         left={
-          <ListSegmentGroup label="术语状态">
-            {ARCHIVE_FILTER_OPTIONS.map((option) => (
-              <ListSegment
-                key={option.value}
-                onClick={() => setFilter(option.value)}
-                selected={filter === option.value}
-              >
-                {option.label}
-              </ListSegment>
-            ))}
-          </ListSegmentGroup>
+          <Magpie.Segmented
+            aria-label="术语状态"
+            size="sm"
+            value={filter}
+            onValueChange={setFilter}
+            options={ARCHIVE_FILTER_OPTIONS}
+          />
         }
         right={
           <ListControlSearch
+            searching={termsQuery.isPending}
             aria-label="搜索业务术语"
             onValueChange={setKeyword}
             placeholder="搜索术语或定义"
@@ -138,12 +138,22 @@ export function TermsAdminPanel(): ReactElement {
           </div>
         ) : null}
 
-        {!termsQuery.data ? (
+        {termsQuery.error || !termsQuery.data ? (
           termsQuery.isPending ? (
             <PanelProgress />
           ) : null
         ) : visibleTerms.length === 0 ? (
           <EmptyPanel
+            action={
+              <ListReset
+                searched={Boolean(keyword.trim())}
+                filtered={filter !== "all" && termsQuery.data.length > 0}
+                onReset={() => {
+                  setKeyword("");
+                  setFilter("all");
+                }}
+              />
+            }
             text={
               keyword.trim()
                 ? "没有匹配的术语"
@@ -195,24 +205,26 @@ export function TermsAdminPanel(): ReactElement {
                   </TableCell>
                   <ControlCell className="w-12 px-1.5">
                     <RowMenu label={`术语操作：${term.name}`}>
-                      <MenuItem onClick={() => setEditor({ open: true, term })}>
-                        <PencilIcon aria-hidden="true" />
+                      <MenuItem
+                        onClick={() => setEditor({ open: true, term })}
+                        icon={<PencilIcon />}
+                      >
                         编辑
                       </MenuItem>
                       {term.archived_at !== null ? (
                         <MenuItem
                           disabled={archiveMutation.isPending}
                           onClick={() => setArchived(term, false)}
+                          icon={<RotateCcwIcon />}
                         >
-                          <RotateCcwIcon aria-hidden="true" />
                           恢复
                         </MenuItem>
                       ) : (
                         <MenuItem
                           disabled={archiveMutation.isPending}
                           onClick={() => setArchived(term, true)}
+                          icon={<ArchiveIcon />}
                         >
-                          <ArchiveIcon aria-hidden="true" />
                           归档
                         </MenuItem>
                       )}

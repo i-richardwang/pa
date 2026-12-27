@@ -3,7 +3,7 @@ import { PlayIcon, SparklesIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { officialViewsQueryOptions } from "#/queries";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
-import { filterOfficialViews } from "#/shared/catalog";
+import { filterOfficialViews, matches } from "#/shared/catalog";
 import {
   MenuItem,
   RowMenu,
@@ -66,7 +66,11 @@ export function ViewsTab({
               const mention = { kind: "view", id: view.id, title: view.title } as const;
               return (
                 <AssetRow
-                  description={view.description}
+                  description={
+                    frame.keyword.trim() && matches(frame.keyword, view.description)
+                      ? view.description
+                      : undefined
+                  }
                   key={view.id}
                   onOpen={() => setPage(mention)}
                   title={view.title}
@@ -75,8 +79,7 @@ export function ViewsTab({
                   <DomainCell domain={view.domain} />
                   <ControlCell>
                     <RowMenu label={`视图操作：${view.title}`}>
-                      <MenuItem onClick={() => navigation.runView(view.id)}>
-                        <PlayIcon aria-hidden="true" />
+                      <MenuItem onClick={() => navigation.runView(view.id)} icon={<PlayIcon />}>
                         打开视图
                       </MenuItem>
                       {copilot.enabled ? (
@@ -85,8 +88,9 @@ export function ViewsTab({
                             copilot.addMention(mention);
                             copilot.openCopilot();
                           }}
+                          icon={<SparklesIcon />}
                         >
-                          <SparklesIcon aria-hidden="true" />向 AI 提问
+                          向 AI 提问
                         </MenuItem>
                       ) : null}
                     </RowMenu>

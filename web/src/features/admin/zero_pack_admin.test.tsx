@@ -9,6 +9,7 @@ import type {
   PrincipalView,
 } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { groupProtections } from "./governance_format";
 import { installHappyDom } from "../../../tests/happy_dom";
 
 const ZERO_PACK_GOVERNANCE: LiveGovernanceInfo = {
@@ -85,6 +86,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
   let GovernancePanel: typeof import("./GovernancePanel").GovernancePanel;
   let TermEditorDialog: typeof import("./TermEditorDialog").TermEditorDialog;
   let TermsAdminPanel: typeof import("./TermsAdminPanel").TermsAdminPanel;
+  let Magpie: typeof import("#/ui/index").Magpie;
   let AuditEntries: typeof import("./AuditEntries").AuditEntries;
   let AuditMissing: typeof import("./AuditMissing").AuditMissing;
   let EditAuthorizationSheet: typeof import("./UserEditorDialog").EditAuthorizationSheet;
@@ -176,6 +178,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     ({ GovernancePanel } = await import("./GovernancePanel"));
     ({ TermEditorDialog } = await import("./TermEditorDialog"));
     ({ TermsAdminPanel } = await import("./TermsAdminPanel"));
+    ({ Magpie } = await import("#/ui/index"));
     ({ AuditEntries } = await import("./AuditEntries"));
     ({ AuditMissing } = await import("./AuditMissing"));
     ({ EditAuthorizationSheet } = await import("./UserEditorDialog"));
@@ -200,7 +203,11 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
-    return rtl.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+    return rtl.render(
+      <QueryClientProvider client={client}>
+        <Magpie.UiScope labels={Magpie.CHINESE}>{node}</Magpie.UiScope>
+      </QueryClientProvider>,
+    );
   }
 
   test("TermEditorDialog 与 TermsAdminPanel 仅通过 governanceQueryOptions 加载官方指标与源，并传递 revision", async () => {
@@ -298,7 +305,9 @@ describe("零权限包管理员控制面完全解耦测试", () => {
       />,
     );
     const view = rtl.within(baseElement);
-    rtl.fireEvent.click(await view.findByRole("button", { name: "保存权限" }));
+    rtl.fireEvent.click(await view.findByRole("radio", { name: "指定组织与部门" }));
+    rtl.fireEvent.click(view.getByText("研发中心"));
+    rtl.fireEvent.click(view.getByRole("button", { name: "保存权限" }));
     await rtl.waitFor(() => {
       expect(updatedUserAuths).toHaveLength(1);
     });
@@ -306,10 +315,28 @@ describe("零权限包管理员控制面完全解耦测试", () => {
       id: "u_target",
       revision: 7,
       role: "user",
-      orgScope: { kind: "all" },
+      orgScope: { kind: "scoped", organizations: ["研发中心"] },
       packIds: [],
     });
     expect(forbiddenCalls).toEqual([]);
+  });
+
+  test("相同保护规则只列一次，人数门槛或拆分限制不同时分开列", () => {
+    const [standard, survey] = ZERO_PACK_GOVERNANCE.catalog_sources!;
+    const groups = groupProtections([
+      standard!,
+      survey!,
+      { ...survey!, id: "other_survey" },
+      { ...survey!, id: "other_threshold", k_anonymity: 10 },
+      { ...survey!, id: "other_slices", safe_slice_dimensions: [] },
+    ]);
+    expect(groups.map((group) => group.sources.map((source) => source.id))).toEqual([
+      ["q12_survey", "other_survey"],
+      ["other_threshold"],
+      ["other_slices"],
+    ]);
+    expect(groups[0]?.slices).toEqual(["波次"]);
+    expect(groupProtections([standard!])).toEqual([]);
   });
 
   test("GovernancePanel 仅依赖 governanceQueryOptions 渲染粒度、隐私保护与零包水位的破折号", async () => {
@@ -321,9 +348,20 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     });
     expect(view.getByText("员工月度快照")).toBeTruthy();
     expect(view.getByText("Q12 匿名敬业度")).toBeTruthy();
-    expect(view.getByText("按月")).toBeTruthy();
-    expect(view.getByText("按季")).toBeTruthy();
-    expect(view.getAllByText("强匿名，少于 5 人隐藏").length).toBeGreaterThan(0);
+    expect(view.getByRole("cell", { name: "按月" })).toBeTruthy();
+    expect(view.getByRole("cell", { name: "按季" })).toBeTruthy();
+    expect(view.queryByText(/少于 5 人隐藏/)).toBeNull();
+    expect(view.queryByText("回归断言")).toBeNull();
+    rtl.fireEvent.click(view.getByRole("button", { name: "发布详情" }));
+    const release = rtl.within(await view.findByRole("dialog", { name: "当前发布详情" }));
+    expect(release.getByText("回归断言")).toBeTruthy();
+    expect(release.getByText("4")).toBeTruthy();
+    rtl.fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    rtl.fireEvent.click(view.getByRole("button", { name: "保护规则" }));
+    const rules = rtl.within(await view.findByRole("dialog", { name: "数据源保护规则" }));
+    expect(rules.getByText("强匿名，少于 5 人隐藏")).toBeTruthy();
+    expect(rules.getByText("波次")).toBeTruthy();
+    expect(rules.queryByText("员工月度快照")).toBeNull();
     expect(view.getAllByText("—")).toHaveLength(2);
     expect(forbiddenCalls).toEqual([]);
   });

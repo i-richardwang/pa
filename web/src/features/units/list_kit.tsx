@@ -1,17 +1,18 @@
 import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { groupByDomain } from "#/shared/catalog";
 import {
-  Button,
   EmptyPanel,
   ListControlBar,
   ListControlCategory,
   ListControlSearch,
+  ListReset,
   ListPageBody,
   ListScrollBody,
   Magpie,
   OpenRow,
   RowOpener,
   RowTitle,
+  Table,
   TableCell,
   TableHead,
 } from "#/ui/index";
@@ -43,6 +44,9 @@ export function ListTab({
   narrowing,
   filter,
   floating,
+  reader,
+  single,
+  browsing,
   children,
 }: {
   frame: TabFrame;
@@ -59,6 +63,9 @@ export function ListTab({
   filter?: ReactNode;
   /** Stays above the rows. */
   floating?: ReactNode;
+  reader?: ReactNode;
+  single?: boolean;
+  browsing?: boolean;
   children: ReactNode;
 }): ReactElement {
   const searched = frame.keyword.trim() !== "";
@@ -68,53 +75,69 @@ export function ListTab({
   };
   return (
     <ListPageBody className="@container/catalog relative">
-      {!query.error && (query.isPending || total > 0 || searched) ? (
-        <ListControlBar
-          left={
-            query.isPending ? (
-              <Magpie.Skeleton className="mx-2 h-4 w-24" />
+      <div
+        {...frame.panelProps}
+        aria-busy={query.isPending}
+        className="flex min-h-0 flex-1 outline-none"
+      >
+        <div
+          className={
+            single
+              ? "hidden"
+              : browsing && total > 0
+                ? "flex min-h-0 min-w-0 flex-1 flex-col @min-[800px]/page:flex-none @min-[800px]/page:w-[35%] @min-[800px]/page:pr-5"
+                : "flex min-h-0 min-w-0 flex-1 flex-col"
+          }
+        >
+          <div className={browsing ? "@container/page" : "contents"}>
+            {query.isPending || searched || (!query.error && total > 0) ? (
+              <ListControlBar
+                left={
+                  query.error ? null : query.isPending ? (
+                    <Magpie.Skeleton className="mx-2 h-4 w-24" />
+                  ) : (
+                    <>
+                      {filter}
+                      <span
+                        aria-live="polite"
+                        className="px-2 text-secondary text-xs tabular-nums whitespace-nowrap"
+                      >
+                        {shown === total ? shown : `${shown} / ${total}`} {unit ?? "项"}
+                      </span>
+                    </>
+                  )
+                }
+                right={
+                  <ListControlSearch
+                    searching={query.isPending}
+                    aria-label={browsing !== undefined ? "搜索指标字典" : `搜索${noun}`}
+                    onValueChange={frame.onKeyword}
+                    placeholder={`搜索${noun}`}
+                    value={frame.keyword}
+                  />
+                }
+              />
+            ) : null}
+          </div>
+          <ListScrollBody className={floating ? "pb-20" : undefined}>
+            {query.error || query.isPending ? (
+              <QueryState query={query} />
+            ) : total === 0 ? (
+              <EmptyPanel text={`还没有${noun}`} {...empty} />
+            ) : shown === 0 ? (
+              <EmptyPanel
+                action={
+                  <ListReset onReset={showAll} searched={searched} filtered={narrowing?.active} />
+                }
+                text={`没有匹配的${noun}`}
+              />
             ) : (
-              <>
-                {filter}
-                <span
-                  aria-live="polite"
-                  className="px-2 text-secondary text-xs tabular-nums whitespace-nowrap"
-                >
-                  {shown === total ? shown : `${shown} / ${total}`} {unit ?? "项"}
-                </span>
-              </>
-            )
-          }
-          right={
-            <ListControlSearch
-              aria-label="搜索指标字典"
-              onValueChange={frame.onKeyword}
-              placeholder={`搜索${noun}`}
-              value={frame.keyword}
-            />
-          }
-        />
-      ) : null}
-      <ListScrollBody className={floating ? "pb-20" : undefined}>
-        <div aria-busy={query.isPending} className="outline-none" {...frame.panelProps}>
-          {query.error || query.isPending ? (
-            <QueryState query={query} />
-          ) : total === 0 ? (
-            <EmptyPanel text={`还没有${noun}`} {...empty} />
-          ) : shown === 0 ? (
-            <EmptyPanel
-              action={
-                <Button onClick={showAll} variant="secondary">
-                  {!searched ? "查看全部" : narrowing?.active ? "清除搜索和筛选" : "清空搜索"}
-                </Button>
-              }
-              text={`没有匹配的${noun}`}
-            />
-          ) : (
-            children
-          )}
+              children
+            )}
+          </ListScrollBody>
         </div>
-      </ListScrollBody>
+        {reader}
+      </div>
       {floating ? (
         <div className="pointer-events-none absolute inset-x-2 bottom-5 flex justify-center">
           {floating}
@@ -206,6 +229,7 @@ export function AssetRow({
   title,
   description,
   selected,
+  current,
   mark,
   onOpen,
   children,
@@ -213,6 +237,7 @@ export function AssetRow({
   title: string;
   description?: string;
   selected?: boolean;
+  current?: boolean;
   /** An exception worth seeing beside the name. */
   mark?: ReactNode;
   onOpen: () => void;
@@ -220,19 +245,30 @@ export function AssetRow({
 }): ReactElement {
   return (
     <OpenRow
-      className={selected ? "bg-selected hover:bg-selected focus-within:bg-selected" : undefined}
+      className={selected || current ? "bg-hover hover:bg-hover focus-within:bg-hover" : undefined}
       onOpen={onOpen}
     >
       <TableCell className="w-full max-w-0">
         <div className="flex min-w-0 items-center gap-2">
           <RowTitle
             description={description !== title ? description : undefined}
-            title={<RowOpener>{title}</RowOpener>}
+            title={<RowOpener current={current}>{title}</RowOpener>}
           />
           {mark}
         </div>
       </TableCell>
       {children}
     </OpenRow>
+  );
+}
+
+export function MetricList({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <Table
+      aria-label="指标列表"
+      className="border-separate border-spacing-y-0.5 [&_tr]:border-0 [&_td]:py-1.5 [&_td:first-child]:rounded-l-lg [&_td:last-child]:rounded-r-lg"
+    >
+      {children}
+    </Table>
   );
 }

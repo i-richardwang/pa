@@ -49,6 +49,24 @@ export function protectionRule(
   return rules.join("，") || null;
 }
 
+/** Sources with the same restrictions can be checked together in the rule sheet. */
+export function groupProtections(sources: readonly AdminCatalogSource[]) {
+  type Group = { rule: string | null; slices: string[]; sources: AdminCatalogSource[] };
+  const groups = new Map<string, Group>();
+  for (const source of sources) {
+    const rule = protectionRule(source);
+    const slices = (source.safe_slice_dimensions ?? []).map(
+      (name) => source.columns.find((column) => column.name === name)?.title ?? name,
+    );
+    if (!rule && !slices.length) continue;
+    const key = JSON.stringify([rule, slices]);
+    const group = groups.get(key);
+    if (group) group.sources.push(source);
+    else groups.set(key, { rule, slices, sources: [source] });
+  }
+  return [...groups.values()];
+}
+
 /** The last day of a clock point, by which points of different grains compare. */
 function lastDay(point: string): string {
   const [year = "", part = "", day] = point.split("-");

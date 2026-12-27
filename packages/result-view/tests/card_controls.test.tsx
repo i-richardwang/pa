@@ -408,13 +408,33 @@ test("季度与年度区间在观察时点浮层里原样往返；输入框不�
   }
 });
 
-test("多维分组打开浮层即可见各维度的先后；单一分组只以名称标记", async () => {
-  const { host } = recorder({ dimensions });
-  const badges = (menu: ParentNode) =>
-    ["组织", "部门", "岗位序列"].map((title) => {
-      const toggle = labelled(menu, `叠加维度 ${title}`);
-      return [toggle.getAttribute("aria-pressed"), toggle.textContent];
-    });
+test("交叉分组搜索无匹配仍保留草稿，清空后可重新选择", async () => {
+  const extra = Array.from({ length: 5 }, (_, i) => ({
+    ...dimensions[0]!,
+    key: `field_${i}`,
+    title: `字段${i}`,
+  }));
+  const { host, patches } = recorder({ dimensions: [...dimensions, ...extra] });
+  const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
+  const menu = await openPill(container, "分组", "选择分组维度");
+  const search = labelled(menu, "搜索分组字段");
+  await click(button(menu, "交叉分组"));
+  await type(search, "DEPT");
+  await click(button(menu, "部门"));
+  await type(search, "不存在");
+  expect(menu.textContent).toContain("没有匹配的字段");
+  await type(search, "");
+  expect(button(menu, "部门").textContent).toBe("部门2");
+  await click(button(menu, "清空选择"));
+  await click(button(menu, "部门"));
+  await click(button(menu, "组织"));
+  expect(patches).toEqual([]);
+  await click(button(menu, "应用"));
+  expect(patches).toEqual([{ group_by: ["dept_name", "org_name"] }]);
+});
+
+test("已有交叉分组展示顺序，编辑时可移除并重新排序", async () => {
+  const { host, patches } = recorder({ dimensions });
   const crossed = render(
     <CrystalBoxCard
       payload={calledWith(withView(regroupable, { group_by: ["job_family", "org_name"] }), {
@@ -426,18 +446,16 @@ test("多维分组打开浮层即可见各维度的先后；单一分组只以�
       host={host}
     />,
   );
-  expect(badges(await openPill(crossed.container, "分组", "选择分组维度"))).toEqual([
-    ["true", "2"],
-    ["false", ""],
-    ["true", "1"],
-  ]);
-  cleanup();
-  const single = render(<CrystalBoxCard payload={regroupable} host={host} />);
-  expect(badges(await openPill(single.container, "分组", "选择分组维度"))).toEqual([
-    ["false", ""],
-    ["false", ""],
-    ["false", ""],
-  ]);
+  const menu = await openPill(crossed.container, "分组", "选择分组维度");
+  expect(button(menu, "组织").textContent).toBe("组织2");
+  expect(button(menu, "岗位序列").textContent).toBe("岗位序列1");
+  await click(button(menu, "交叉分组"));
+  await click(button(menu, "岗位序列"));
+  expect(button(menu, "组织").textContent).toBe("组织1");
+  await click(button(menu, "岗位序列"));
+  expect(patches).toEqual([]);
+  await click(button(menu, "应用"));
+  expect(patches).toEqual([{ group_by: ["org_name", "job_family"] }]);
 });
 
 test("只改主排序或数量时保留次要排序；同列升为主排序时不重复", async () => {
@@ -605,10 +623,8 @@ test("卡片忙碌时，凡是针对当前结果的页眉动作一律停用，�
       }}
     />,
   );
-  for (const name of ["添加到看板", "存为视图"])
-    expect((button(container, name) as HTMLButtonElement).disabled, name).toBe(true);
   const menu = await openMenu(container, "更多操作");
-  for (const name of ["存为个人指标", "发布为官方指标", "导出 CSV"]) {
+  for (const name of ["添加到看板", "存为视图", "存为个人指标", "发布为官方指标", "导出 CSV"]) {
     const entry = exact(menu, name) as HTMLButtonElement;
     expect(entry.disabled, name).toBe(true);
     await click(entry);
@@ -1386,7 +1402,7 @@ test("现行目录为空时，持有历史组织范围的卡片仍可打开组�
   // Without an active org_scope, an empty directory remains non-editable (not offered under 添加).
   const noScopeRec = recorder({ orgDirectory: emptyDir });
   const noScopeView = render(<CrystalBoxCard payload={pointCard} host={noScopeRec.host} />);
-  const addMenu = await openPill(noScopeView.container, "添加", "添加条件");
+  const addMenu = await openPill(noScopeView.container, "调整查询", "添加条件");
   expect(addMenu.textContent).not.toContain("组织范围");
 });
 

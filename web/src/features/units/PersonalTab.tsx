@@ -6,29 +6,19 @@ import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { CertifyDialog } from "#/shared/CertifyDialog";
 import { matches } from "#/shared/catalog";
 import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
+  Magpie,
   Badge,
   Button,
   MenuItem,
   RowMenu,
-  Table,
   TableBody,
-  TableHead,
-  TableHeader,
-  TableRow,
   toastManager,
   toastMutationFailure,
   ControlCell,
 } from "#/ui/index";
-import { AssetSheet } from "./AssetSheet";
-import { AssetRow, ListTab, NameHead, type TabFrame } from "./list_kit";
-import type { AssetPage, UnitsNavigation } from "./units_model";
+import { MetricBrowser } from "./MetricBrowser";
+import { AssetRow, MetricList, type TabFrame } from "./list_kit";
+import type { UnitsNavigation } from "./units_model";
 
 type PersonalMetric = { id: string; version: string; title: string };
 
@@ -44,7 +34,7 @@ export function PersonalTab({
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
   const copilot = useAgentCopilot();
   const change = useAssetMutation();
-  const [page, setPage] = useState<AssetPage>();
+
   const [certifying, setCertifying] = useState<PersonalMetric>();
   const [archiving, setArchiving] = useState<PersonalMetric>();
 
@@ -54,7 +44,9 @@ export function PersonalTab({
 
   return (
     <>
-      <ListTab
+      <MetricBrowser
+        rows={rows}
+        navigation={navigation}
         empty={{
           text: "还没有自己的指标",
           description: "在探索中派生或新建指标，保存后可在这里查看。",
@@ -67,106 +59,87 @@ export function PersonalTab({
         frame={frame}
         noun="指标"
         query={query}
-        shown={rows.length}
         total={query.data?.length ?? 0}
         unit="项指标"
       >
-        <Table>
-          <TableHeader className="@max-lg/catalog:hidden">
-            <TableRow>
-              <NameHead>指标</NameHead>
-              <TableHead className="p-0" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((metric) => {
-              const mention = { kind: "metric", id: metric.id, title: metric.title } as const;
-              return (
-                <AssetRow
-                  description={
-                    metric.description ||
-                    (metric.derived_from && `基于「${metric.derived_from.title}」`)
-                  }
-                  key={metric.id}
-                  mark={metric.status === "derived" ? null : <Badge>草稿</Badge>}
-                  onOpen={() => setPage({ ...mention, version: metric.version })}
-                  title={metric.title}
-                >
-                  <ControlCell>
-                    <RowMenu label={`指标操作：${metric.title}`}>
-                      <MenuItem onClick={() => navigation.runUnit(metric.id)}>
-                        <PlayIcon aria-hidden="true" />
-                        查看数据
-                      </MenuItem>
-                      {copilot.enabled ? (
-                        <MenuItem
-                          onClick={() => {
-                            copilot.addMention(mention);
-                            copilot.openCopilot();
-                          }}
-                        >
-                          <SparklesIcon aria-hidden="true" />向 AI 提问
+        {(current, read) => (
+          <MetricList>
+            <TableBody>
+              {rows.map((metric) => {
+                const mention = { kind: "metric", id: metric.id, title: metric.title } as const;
+                return (
+                  <AssetRow
+                    description={
+                      metric.description ||
+                      (metric.derived_from && `基于「${metric.derived_from.title}」`)
+                    }
+                    key={metric.id}
+                    current={current === metric.id}
+                    mark={metric.status === "derived" ? null : <Badge>草稿</Badge>}
+                    onOpen={() => read(metric.id)}
+                    title={metric.title}
+                  >
+                    <ControlCell>
+                      <RowMenu label={`指标操作：${metric.title}`}>
+                        <MenuItem onClick={() => navigation.runUnit(metric.id)} icon={<PlayIcon />}>
+                          查看数据
                         </MenuItem>
-                      ) : null}
-                      {admin ? (
-                        <MenuItem onClick={() => setCertifying(metric)}>
-                          <BadgeCheckIcon aria-hidden="true" />
-                          发布为官方指标
+                        {copilot.enabled ? (
+                          <MenuItem
+                            onClick={() => {
+                              copilot.addMention(mention);
+                              copilot.openCopilot();
+                            }}
+                            icon={<SparklesIcon />}
+                          >
+                            向 AI 提问
+                          </MenuItem>
+                        ) : null}
+                        {admin ? (
+                          <MenuItem onClick={() => setCertifying(metric)} icon={<BadgeCheckIcon />}>
+                            发布为官方指标
+                          </MenuItem>
+                        ) : null}
+                        <MenuItem onClick={() => setArchiving(metric)} icon={<ArchiveIcon />}>
+                          归档
                         </MenuItem>
-                      ) : null}
-                      <MenuItem onClick={() => setArchiving(metric)}>
-                        <ArchiveIcon aria-hidden="true" />
-                        归档
-                      </MenuItem>
-                    </RowMenu>
-                  </ControlCell>
-                </AssetRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </ListTab>
-      {page ? (
-        <AssetSheet close={() => setPage(undefined)} navigation={navigation} root={page} />
-      ) : null}
+                      </RowMenu>
+                    </ControlCell>
+                  </AssetRow>
+                );
+              })}
+            </TableBody>
+          </MetricList>
+        )}
+      </MetricBrowser>
       {certifying ? (
         <CertifyDialog onOpenChange={() => setCertifying(undefined)} open personal={certifying} />
       ) : null}
-      <AlertDialog onOpenChange={(open) => !open && setArchiving(undefined)} open={!!archiving}>
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>归档「{archiving?.title}」？</AlertDialogTitle>
-            <AlertDialogDescription>
-              归档后不能在控制台恢复。已保存的视图和看板不受影响。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
-            <Button
-              loading={change.isPending}
-              onClick={() =>
-                archiving &&
-                change.mutate(
-                  { id: archiving.id, action: "archivePersonal" },
-                  {
-                    onError: (reason) => toastMutationFailure("归档失败", reason),
-                    onSuccess: () => {
-                      toastManager.add({
-                        type: "success",
-                        title: `已归档「${archiving.title}」`,
-                      });
-                      setArchiving(undefined);
-                    },
-                  },
-                )
-              }
-              variant="primary-destructive"
-            >
-              归档
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
+      <Magpie.ConfirmDialog
+        onOpenChange={(open) => !open && setArchiving(undefined)}
+        open={!!archiving}
+        busy={change.isPending}
+        title={<>归档「{archiving?.title}」？</>}
+        description="归档后不能在控制台恢复。已保存的视图和看板不受影响。"
+        confirmLabel="归档"
+        onConfirm={() =>
+          archiving &&
+          change.mutate(
+            { id: archiving.id, action: "archivePersonal" },
+            {
+              onError: (reason) => toastMutationFailure("归档失败", reason),
+              onSuccess: () => {
+                toastManager.add({
+                  type: "success",
+                  title: `已归档「${archiving.title}」`,
+                });
+                setArchiving(undefined);
+              },
+            },
+          )
+        }
+        variant="danger"
+      />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRightIcon, XIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useMemo, useState } from "react";
+import { type ReactElement, type ReactNode, useMemo } from "react";
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
@@ -47,8 +47,15 @@ export interface CatalogState {
   tab: (typeof TABS)[number]["id"];
   /** Metrics ticked to be read together. */
   selected: readonly string[];
+  keyword: string;
+  domain: string;
 }
-export const CATALOG_START: CatalogState = { tab: "views", selected: [] };
+export const CATALOG_START: CatalogState = {
+  tab: "views",
+  selected: [],
+  keyword: "",
+  domain: ALL_DOMAINS,
+};
 
 interface CatalogProps {
   state: CatalogState;
@@ -93,7 +100,7 @@ function Entry({
 
 function EntryList({ children }: { children: ReactNode }): ReactElement {
   return (
-    <div className="rounded-2xl border border-hairline" data-frame="rows">
+    <div className="rounded-xl" data-frame="rows">
       <Magpie.RowList>{children}</Magpie.RowList>
     </div>
   );
@@ -127,13 +134,11 @@ function Entries({
 
 /** Everything a card can be opened from: official views, metrics to combine, and saved views. */
 export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
-  const { tab, selected } = state;
+  const { tab, selected, keyword, domain } = state;
   const officialViews = useQuery(officialViewsQueryOptions);
   const certified = useQuery(certifiedUnitsQueryOptions);
   const personal = useQuery(personalMetricsQueryOptions);
   const artifacts = useQuery(artifactsQueryOptions);
-  const [keyword, setKeyword] = useState("");
-  const [domain, setDomain] = useState(ALL_DOMAINS);
 
   const units = useMemo(
     () => [
@@ -171,7 +176,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
       <div className="flex flex-col gap-3 px-4 pb-3 @md/catalog:px-6">
         <Magpie.SearchInput
           aria-label="搜索视图或指标"
-          onValueChange={setKeyword}
+          onValueChange={(keyword) => onState({ ...state, keyword })}
           placeholder={
             tab === "metrics" ? "搜索指标" : tab === "views" ? "搜索官方视图" : "搜索已存视图"
           }
@@ -194,7 +199,7 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
             <div className="min-w-0 max-w-full">
               <ListControlCategory
                 aria-label="业务域"
-                onValueChange={setDomain}
+                onValueChange={(domain) => onState({ ...state, domain })}
                 options={[ALL_DOMAINS, ...domains].map((value) => ({ value, label: value }))}
                 value={shownDomain}
               />
@@ -203,7 +208,11 @@ export function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement 
         </div>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1" key={tab} scrollFade>
+      <ScrollArea
+        className="min-h-0 flex-1"
+        key={JSON.stringify([tab, keyword, shownDomain])}
+        scrollFade
+      >
         <div className="px-4 pb-4 @md/catalog:px-6">
           {failure ? (
             <div className="mb-3">

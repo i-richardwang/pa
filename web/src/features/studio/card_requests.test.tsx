@@ -457,7 +457,7 @@ describe("卡片请求的取消与取代", () => {
       expect(title()).toBe("卡片 run_a");
       await press("前进");
       expect(title()).toBe("卡片 run_one");
-      expect((view.getByRole("button", { name: "前进" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).toBe("true");
     });
 
     test("组织范围只认卡片自己携带的那一份：新目标沿用它，清除后不再携带", async () => {

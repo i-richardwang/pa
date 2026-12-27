@@ -34,6 +34,7 @@ import {
   pill,
   popup,
   popupOpen,
+  displayOffers,
   presentation,
   labelled,
   exact,
@@ -41,6 +42,7 @@ import {
   type,
   pressEscape,
   openPill,
+  openMenu,
   recorder,
   deferred,
 } from "./_card.ts";
@@ -180,7 +182,7 @@ test("单行纯指标结果以读数卡片呈现", () => {
   );
   expect(html).toContain('data-stage-kind="kpi"');
   expect(html).not.toContain("<table");
-  expect(html).not.toContain("视图切换");
+  expect(html).not.toContain("显示方式");
   expect(html).toContain("在职人数");
   expect(html).toContain("42");
   expect(html).toContain("2026年10月");
@@ -219,14 +221,15 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   expect(hint?.closest('[aria-label="查询控件"]')).toBeNull();
 });
 
-test("视图说明只出现一次，展开运行依据也不列出全部指标", async () => {
+test("视图说明仅在运行依据中展示一次，不列出全部指标", async () => {
   const description = "各列使用同一观察范围。";
   const { container } = render(<CrystalBoxCard payload={asTable({ ...pointCard, description })} />);
-  expect(container.textContent?.split(description)).toHaveLength(2);
+  expect(container.textContent).not.toContain(description);
   expect(container.textContent).not.toContain("口径说明");
   const toggle = button(container, "运行依据");
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   await click(toggle);
+  expect(container.textContent?.split(description)).toHaveLength(2);
   expect(container.textContent).toContain("2026年11月员工月末快照");
   expect(container.querySelector("[data-reading]")).toBeNull();
 });
@@ -354,7 +357,7 @@ test("只读卡片的控件区只陈述：时点是静态文字，参数不可�
   expect(controls.textContent).toContain("2026年11月");
   expect(controls.textContent).toContain("职级P5");
   const editable = Array.from(controls.querySelectorAll("button")).filter(
-    (b) => !b.closest('[aria-label="视图切换"]'),
+    (b) => !b.closest('[aria-label="显示方式"]'),
   );
   expect(editable).toHaveLength(0);
   for (const text of ["对比", "分组", "筛选", "排序", "添加", "让 AI 调整"])
@@ -545,7 +548,7 @@ test("对比控件：同比、环比、切片对照与取消对比都落在 comp
   expect(patches.at(-1)).toEqual({ compare_to: null });
 });
 
-test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整体清空分组", async () => {
+test("分组控件：整行单选立即切换，交叉分组按选择顺序应用，整体清空分组", async () => {
   const { patches, host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
   expect(pill(container, "分组").textContent).toContain("组织");
@@ -555,20 +558,24 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   expect(popupOpen("选择分组维度")).toBe(false);
 
   menu = await openPill(container, "分组", "选择分组维度");
-  await click(labelled(menu, "叠加维度 岗位序列"));
-  expect(labelled(menu, "叠加维度 岗位序列").textContent).toBe("2");
-  expect(labelled(menu, "叠加维度 组织").textContent).toBe("1");
-  expect(menu.textContent).toContain("已选 2 个维度");
-  await click(labelled(menu, "叠加维度 是否管理者"));
-  // Three crossed dimensions is the most a card takes.
-  await click(labelled(menu, "叠加维度 部门"));
-  expect(labelled(menu, "叠加维度 部门").getAttribute("aria-pressed")).toBe("false");
-  await click(labelled(menu, "叠加维度 是否管理者"));
+  expect(button(menu, "组织").getAttribute("aria-pressed")).toBe("true");
+  expect(button(menu, "组织").textContent).toBe("组织");
+  await click(button(menu, "交叉分组"));
+  await click(button(menu, "岗位序列"));
+  expect(button(menu, "岗位序列").textContent).toBe("岗位序列2");
+  expect(button(menu, "组织").textContent).toBe("组织1");
+  expect(menu.textContent).toContain("已选 2 / 3");
+  await click(button(menu, "是否管理者"));
+  expect(button(menu, "部门").disabled).toBe(true);
+  await click(button(menu, "是否管理者"));
+  expect(button(menu, "部门").disabled).toBe(false);
   await click(button(menu, "应用"));
 
   menu = await openPill(container, "分组", "选择分组维度");
-  await click(labelled(menu, "叠加维度 部门"));
+  await click(button(menu, "交叉分组"));
+  await click(button(menu, "部门"));
   await click(button(menu, "取消"));
+  expect(document.activeElement).toBe(button(menu, "交叉分组"));
   expect(menu.textContent).not.toContain("已选");
   await click(button(menu, "整体（不分组）"));
   expect(patches).toEqual([
@@ -595,7 +602,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   menu = await openPill(kept.container, "分组", "选择分组维度");
   expect(button(menu, "不追加分组").querySelector("svg")).not.toBeNull();
   expect(menu.textContent).toContain("保留组织");
-  expect(menu.querySelector('[aria-label="叠加维度 组织"]')).toBeNull();
+  expect(() => button(menu, "组织")).toThrow();
   await click(button(menu, "部门"));
   expect(patches.at(-1)).toEqual({ group_by: ["dept_name"] });
   cleanup();
@@ -639,7 +646,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   expect(pill(joined.container, "分组").textContent).toContain("组织");
   menu = await openPill(joined.container, "分组", "选择分组维度");
   expect(menu.textContent).toContain("保留组织");
-  expect(menu.querySelector('[aria-label="叠加维度 组织"]')).toBeNull();
+  expect(() => button(menu, "组织")).toThrow();
   await click(button(menu, "部门"));
   expect(patches.at(-1)).toEqual({ group_by: ["org_name", "dept_name"] });
   cleanup();
@@ -664,7 +671,7 @@ test("分组控件：点名称立即切换，+ 叠加交叉后统一应用，整
   );
   const controls = labelled(fixed.container, "查询控件");
   expect(controls.textContent).not.toContain("分组");
-  await click(pill(fixed.container, "添加"));
+  await click(pill(fixed.container, "调整查询"));
   expect(popup("添加条件").textContent).toContain("筛选");
   expect(popup("添加条件").textContent).not.toContain("分组");
   expect(fixed.container.querySelector('button[title^="下钻查看"]')).toBeNull();
@@ -891,7 +898,7 @@ test("排序与前 N 项：选列、方向和数量一次提交，非法数量�
       host={host}
     />,
   );
-  await click(pill(single.container, "添加"));
+  await click(pill(single.container, "调整查询"));
   expect(popup("添加条件").textContent).not.toContain("排序");
 });
 
@@ -1005,7 +1012,7 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
 
   // No directory, no narrowing control.
   const none = render(<CrystalBoxCard payload={pointCard} host={recorder().host} />);
-  await click(pill(none.container, "添加"));
+  await click(pill(none.container, "调整查询"));
   expect(popup("添加条件").textContent).not.toContain("组织范围");
 });
 
@@ -1147,13 +1154,13 @@ test("多度量分组趋势先给全表，主动切到折线图后可切换指�
   const { container } = render(<CrystalBoxCard payload={trend} />);
   expect(container.querySelector("article")?.getAttribute("data-stage-kind")).toBe("grouped_trend");
   expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
     "line",
   );
   await pickMeasure(container, "离职率");
   expect(measureOf(container)).toBe("离职率");
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(container.querySelector('[data-stage="table"] table')).not.toBeNull();
 });
 
@@ -1354,7 +1361,7 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
       }}
     />,
   );
-  for (const text of ["让 AI 调整", "添加到看板", "存为视图"]) await click(button(container, text));
+  for (const text of ["让 AI 调整", "添加到看板", "存为视图"]) await choose(container, text);
   for (const text of ["存为个人指标", "发布为官方指标", "导出 CSV"]) await choose(container, text);
   expect(handoffs).toEqual([
     {
@@ -1403,10 +1410,13 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   expect(container.querySelector('[role="status"][aria-label="重算进度"]')?.textContent).toContain(
     "正在重算…",
   );
-  for (const label of ["观察时点", "分组", "职级", "添加"])
+  for (const label of ["观察时点", "分组", "职级", "调整查询"])
     expect(pill(container, label).matches(':disabled, [aria-disabled="true"]')).toBe(true);
-  for (const text of ["导出 CSV", "让 AI 调整"])
-    expect(button(container, text).hasAttribute("disabled")).toBe(true);
+  expect(labelled(container, "让 AI 调整").hasAttribute("disabled")).toBe(true);
+  expect(button(await openMenu(container, "更多操作"), "导出 CSV").hasAttribute("disabled")).toBe(
+    true,
+  );
+  await pressEscape();
   await click(pill(container, "观察时点"));
   expect(popupOpen("选择观察时点")).toBe(false);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -1436,16 +1446,16 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   expect(receiptOf({ variant: "tile" })).toBe(true);
 });
 
-test("没有可读的数字时不提供归因拆解与导出", () => {
+test("没有可读的数字时不提供归因拆解与导出", async () => {
   const host = { ...recorder({ dimensions }).host, exportCsv: () => undefined };
-  const offers = (payload: typeof pointCard) => {
+  const offers = async (payload: typeof pointCard) => {
     const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
-    const text = container.textContent ?? "";
+    const text = (await openMenu(container, "更多操作")).textContent ?? "";
     cleanup();
     return text.includes("导出 CSV");
   };
-  expect(offers(pointCard)).toBe(true);
-  expect(offers({ ...pointCard, rows: [] })).toBe(false);
+  expect(await offers(pointCard)).toBe(true);
+  expect(await offers({ ...pointCard, rows: [] })).toBe(false);
 });
 
 test("tile 变体去除标题框与口径抽屉，仅按需展开查询控件并保留异常治理提示", () => {
@@ -1538,7 +1548,7 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
 
 test("按次指标排序的表格在取消列头排序后恢复内核行序", async () => {
   const { container } = render(<CrystalBoxCard payload={sortedCard} />);
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
   const sort = () => click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
@@ -1562,9 +1572,9 @@ test("升序排名图和表格保持一致，限一行时仍显示整体基准",
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr"), (r) => r.textContent?.match(/[ABC]/)?.[0]);
   expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
-  await click(button(labelled(container, "图型"), "排行条"));
+  await presentation(container, "排行条");
   expect(labels().slice(0, 3)).toEqual(["A", "C", "B"]);
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(labels()).toEqual(["A", "C", "B"]);
   const single = { ...payload, rows: payload.rows.slice(0, 1) };
   rerender(<CrystalBoxCard payload={single} />);
@@ -1584,7 +1594,7 @@ test("律 7 · 表格按维度和主度量降序展示内核行序，单行仍�
     const view_spec = { ...sortedCard.view_spec, sort: [{ column, direction: "desc" as const }] };
     const payload = { ...sortedCard, rows, view_spec };
     const { container, rerender, unmount } = render(<CrystalBoxCard payload={payload} />);
-    await click(presentation(container, "表格"));
+    await presentation(container, "表格");
     const labels = () =>
       Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
     expect(labels()).toEqual(rows.map((r) => String(r.org_name!.value)));
@@ -1688,13 +1698,13 @@ test("多度量分类对比先给表格，切图后可切换差值并查看明�
   ]);
   const { container } = render(<CrystalBoxCard payload={payload} />);
   expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
   expect(container.innerHTML.indexOf('data-stage="chart"')).toBeLessThan(
     container.innerHTML.indexOf("data-comparison"),
   );
-  await click(button(container, "显示差值"));
-  expect(button(container, "分组对比")).toBeDefined();
+  await presentation(container, "显示差值");
+  expect(await displayOffers(container)).toContain("分组对比");
   expect(container.querySelector('[data-bar="negative"]')).not.toBeNull();
   expect(container.textContent).toContain("−300");
 });
@@ -1739,13 +1749,11 @@ test("分组总览筛到一行仍是表格，选指标卡可内联对照，各�
     const { container } = render(<CrystalBoxCard payload={view} />);
     const opened = default_view === "auto" ? "table" : default_view;
     expect(container.querySelector(`[data-stage="${opened}"]`)).not.toBeNull();
-    const offered = labelled(container, "视图切换").querySelectorAll("button");
-    expect(Array.from(offered, (b) => b.getAttribute("aria-label"))).toEqual([
-      "指标卡",
-      "图表",
-      "表格",
-    ]);
-    await click(presentation(container, opened === "table" ? "图表" : "表格"));
+    const offered = await displayOffers(container);
+    expect(offered).toContain("指标卡");
+    expect(offered).toContain("表格");
+    expect(offered.length).toBeGreaterThan(2);
+    await presentation(container, opened === "table" ? "图表" : "表格");
     expect(
       container.querySelector(`[data-stage="${opened === "table" ? "chart" : "table"}"]`),
     ).not.toBeNull();
@@ -1890,16 +1898,16 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={wide} host={host} />);
   const article = container.querySelector("article")!;
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   await type(labelled(container, "筛选表内数据"), "分组 1");
   await click(labelled(container.querySelector("thead")!, "按「在职人数」排序"));
   const state = () => ({
-    mode: presentation(container, "表格").getAttribute("aria-pressed"),
+    mode: labelled(container, "显示方式").textContent,
     search: (labelled(container, "筛选表内数据") as HTMLInputElement).value,
     rows: Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent),
   });
   const before = state();
-  expect(before.mode).toBe("true");
+  expect(before.mode).toBe("表格");
   expect(before.rows).toEqual([
     "分组 15",
     "分组 14",
@@ -1938,7 +1946,7 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
 
 test("全屏保留图表内的度量选择与差值切换；焦点在别的对话框里时 Esc 归它，通知条不拦 Esc", async () => {
   const { container } = render(<CrystalBoxCard payload={trend} />);
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   await pickMeasure(container, "离职率");
   await click(labelled(container, "全屏"));
   expect(measureOf(container)).toBe("离职率");

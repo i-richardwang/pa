@@ -5,17 +5,12 @@ import { cn } from "#/lib/cn";
 import { formatClockSeconds, formatExactTime } from "#/lib/format_time";
 import { AUDIT_PAGE_SIZE } from "#/queries";
 import {
+  Magpie,
   CopyButton,
   EmptyPanel,
   MetaList,
   OpenRow,
   RowOpener,
-  Sheet,
-  SheetDescription,
-  SheetHeader,
-  SheetPanel,
-  SheetPopup,
-  SheetTitle,
   Table,
   TableBody,
   TableCell,
@@ -112,9 +107,18 @@ export function AuditEntries({
         </TableBody>
       </Table>
       <TablePager offset={offset} onOffset={onOffset} pageSize={AUDIT_PAGE_SIZE} total={total} />
-      <Sheet onOpenChange={(open) => !open && setOpened(null)} open={opened !== null}>
-        {opened ? <EntrySheet entry={opened} sourceTitles={sourceTitles} /> : null}
-      </Sheet>
+      <Magpie.Sheet
+        title={opened && auditActionLabel(opened.action)}
+        description={
+          opened &&
+          ([opened.user_name, opened.user_email].filter(Boolean).join(" · ") ||
+            auditMemberLabel(opened))
+        }
+        onOpenChange={(open) => !open && setOpened(null)}
+        open={opened !== null}
+      >
+        {opened ? <EntryDetails entry={opened} sourceTitles={sourceTitles} /> : null}
+      </Magpie.Sheet>
     </>
   );
 }
@@ -215,7 +219,7 @@ function EntryRow({
   );
 }
 
-function EntrySheet({
+function EntryDetails({
   entry,
   sourceTitles,
 }: {
@@ -223,15 +227,8 @@ function EntrySheet({
   sourceTitles: Readonly<Record<string, string>>;
 }): ReactElement {
   return (
-    <SheetPopup className="max-w-md">
-      <SheetHeader>
-        <SheetTitle>{auditActionLabel(entry.action)}</SheetTitle>
-        <SheetDescription>
-          {[entry.user_name, entry.user_email].filter(Boolean).join(" · ") ||
-            auditMemberLabel(entry)}
-        </SheetDescription>
-      </SheetHeader>
-      <SheetPanel className="flex flex-col gap-6 wrap-anywhere">
+    <Magpie.SheetBody>
+      <div className="flex flex-col gap-6 wrap-anywhere">
         <MetaList
           items={[
             { label: "时间", value: formatExactTime(entry.created_at) },
@@ -282,7 +279,7 @@ function EntrySheet({
           value={JSON.stringify(entry, null, 2)}
           variant="secondary"
         />
-      </SheetPanel>
-    </SheetPopup>
+      </div>
+    </Magpie.SheetBody>
   );
 }

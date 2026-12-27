@@ -1,5 +1,6 @@
 import { ArrowLeftIcon } from "lucide-react";
 import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEscape } from "#/shared/use_escape";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { Button, Sheet, SheetHeader, SheetPopup, SheetTitle } from "#/ui/index";
 import type { PageProps } from "./asset_page";
@@ -21,15 +22,20 @@ const PAGES: Record<AssetPage["kind"], (props: PageProps) => ReactElement> = {
  * the panel to that thing's own page; the way back stays at the top.
  */
 export function AssetSheet({
+  inline,
+  onRead,
   root,
   navigation,
   close,
 }: {
+  onRead?: () => void;
+  inline?: "split" | "single";
   root: AssetPage;
   navigation: UnitsNavigation;
   close: () => void;
 }): ReactElement {
   const [trail, setTrail] = useState<readonly AssetPage[]>([root]);
+  const [expanded, setExpanded] = useState(!inline);
   const page = trail.at(-1)!;
   const from = trail.at(-2);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -41,6 +47,7 @@ export function AssetSheet({
   function ask(): void {
     copilot.addMention(page);
     copilot.openCopilot();
+    if (inline) return;
     handedOver.current = true;
     close();
   }
@@ -48,7 +55,7 @@ export function AssetSheet({
   const wasOpen = useRef(copilot.open);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只以 AI 助手抽屉的开合为时机
   useEffect(() => {
-    if (!wasOpen.current && copilot.open) ask();
+    if (!inline && !wasOpen.current && copilot.open) ask();
     wasOpen.current = copilot.open;
   }, [copilot.open]);
 
@@ -70,11 +77,70 @@ export function AssetSheet({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只以翻页为时机
   useLayoutEffect(() => {
     if (!turned.current) return;
-    heading.current?.focus({ preventScroll: true });
+    (heading.current ?? popup.current)?.focus({ preventScroll: true });
     scroller()?.scrollTo({ top: left.current[trail.length - 1] ?? 0 });
   }, [page]);
 
   const Page = PAGES[page.kind];
+  function back() {
+    if (from) turn(trail.slice(0, -1));
+    else close();
+  }
+  useEscape(!!inline, () => {
+    if (inline === "single" || popup.current?.contains(document.activeElement)) back();
+  });
+
+  const body = (
+    <Page
+      inlineTitle={inline ? page.title : undefined}
+      ask={copilot.enabled ? ask : undefined}
+      graph={{ expanded, toggle: () => setExpanded((value) => !value) }}
+      id={page.id}
+      key={pageKey(page)}
+      navigation={navigation}
+      open={open}
+      version={page.kind === "metric" ? page.version : undefined}
+    />
+  );
+  const previous =
+    from || inline === "single" ? (
+      <Button
+        aria-label={from ? `返回「${from.title}」` : "返回指标列表"}
+        className="-ml-2 max-w-[calc(100%-2rem)] self-start px-2"
+        onClick={back}
+        size="xs"
+        variant="tertiary-subtle"
+      >
+        <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
+        <span className="truncate">{from?.title ?? "指标列表"}</span>
+      </Button>
+    ) : null;
+  if (inline)
+    return (
+      <section
+        aria-label="指标详情"
+        data-slot="metric-reader"
+        tabIndex={-1}
+        onFocusCapture={onRead}
+        onClickCapture={onRead}
+        ref={popup}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${inline === "split" ? "border-l border-hairline" : "-mx-4"}`}
+      >
+        <header className="flex flex-col gap-1.5 px-6 pt-1">
+          {previous}
+          {page.kind !== "metric" ? (
+            <h2
+              className="wrap-anywhere text-balance text-title font-medium leading-6 outline-none"
+              tabIndex={-1}
+              ref={heading}
+            >
+              {page.title}
+            </h2>
+          ) : null}
+        </header>
+        {body}
+      </section>
+    );
   return (
     <Sheet onOpenChange={(next) => !next && close()} open>
       <SheetPopup
@@ -86,18 +152,7 @@ export function AssetSheet({
         side="right"
       >
         <SheetHeader className="gap-1.5">
-          {from ? (
-            <Button
-              aria-label={`返回「${from.title}」`}
-              className="-ml-2 max-w-[calc(100%-2rem)] self-start px-2"
-              onClick={() => turn(trail.slice(0, -1))}
-              size="xs"
-              variant="tertiary-subtle"
-            >
-              <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
-              <span className="truncate">{from.title}</span>
-            </Button>
-          ) : null}
+          {previous}
           <SheetTitle
             className="wrap-anywhere text-balance leading-6 outline-none"
             ref={heading}
@@ -106,14 +161,7 @@ export function AssetSheet({
             {page.title}
           </SheetTitle>
         </SheetHeader>
-        <Page
-          ask={copilot.enabled ? ask : undefined}
-          id={page.id}
-          key={pageKey(page)}
-          navigation={navigation}
-          open={open}
-          version={page.kind === "metric" ? page.version : undefined}
-        />
+        {body}
       </SheetPopup>
     </Sheet>
   );

@@ -3,30 +3,14 @@ import { type FormEvent, type ReactElement, useEffect, useId, useState } from "r
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
 import {
-  Button,
-  Dialog,
+  Magpie,
   DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldError,
-  FieldLabel,
   Form,
   FormError,
   Hint,
   Input,
   PasswordInput,
-  Sheet,
-  SheetDescription,
-  SheetHeader,
-  SheetPanel,
-  SheetPopup,
   SheetSection,
-  SheetTitle,
   toastManager,
 } from "#/ui/index";
 import {
@@ -59,7 +43,6 @@ export function CreateUserDialog({
   onOpenChange: (open: boolean) => void;
   directory: OrgDirectoryState;
 }): ReactElement {
-  const id = useId();
   const createMutation = useCreateUserMutation();
   const { reset } = createMutation;
 
@@ -96,64 +79,70 @@ export function CreateUserDialog({
   const error = errorText(createMutation.error);
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>新建成员</DialogTitle>
-          <DialogDescription className="sr-only">创建账号并设置可查看的数据</DialogDescription>
-        </DialogHeader>
-        <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-          <DialogPanel>
+    <Magpie.Dialog
+      busy={createMutation.isPending}
+      title="新建成员"
+      size="lg"
+      description={<span className="sr-only">创建账号并设置可查看的数据</span>}
+      onOpenChange={onOpenChange}
+      open={open}
+    >
+      <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
+        <Magpie.DialogBody>
+          <div inert={createMutation.isPending}>
             <SheetSection>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field validate={(value) => (String(value).trim() ? null : "请填写姓名")}>
-                  <FieldLabel htmlFor={`${id}-name`}>姓名</FieldLabel>
+                <Magpie.Field
+                  validate={(value) => (String(value).trim() ? null : "请填写姓名")}
+                  label="姓名"
+                >
                   <Input
-                    id={`${id}-name`}
                     maxLength={300}
                     onChange={(event) => change({ name: event.target.value })}
                     value={name}
                   />
-                  <FieldError />
-                </Field>
-                <Field validate={(value) => emailProblem(String(value))}>
-                  <FieldLabel htmlFor={`${id}-email`}>邮箱</FieldLabel>
+                </Magpie.Field>
+                <Magpie.Field validate={(value) => emailProblem(String(value))} label="邮箱">
                   <Input
                     autoCapitalize="none"
                     autoComplete="off"
-                    id={`${id}-email`}
                     inputMode="email"
                     onChange={(event) => change({ email: event.target.value })}
                     value={email}
                   />
-                  <FieldError />
-                </Field>
-                <Field className="relative" validate={(value) => passwordProblem(String(value))}>
-                  <FieldLabel htmlFor={`${id}-password`}>初始密码（至少 8 位）</FieldLabel>
+                </Magpie.Field>
+                <Magpie.Field
+                  className="relative"
+                  validate={(value) => passwordProblem(String(value))}
+                  label="初始密码（至少 8 位）"
+                >
                   <PasswordInput
                     autoComplete="new-password"
-                    id={`${id}-password`}
                     maxLength={128}
                     onChange={(event) => change({ password: event.target.value })}
                     value={password}
                   />
-                  <FieldError />
-                </Field>
+                </Magpie.Field>
                 <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
               </div>
             </SheetSection>
             <AccessFields {...permissions} directory={directory} grant={grant} onChange={change} />
-          </DialogPanel>
-          <FormError>{error}</FormError>
-          <DialogFooter>
-            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-            <Button loading={createMutation.isPending} type="submit" variant="primary">
-              创建成员
-            </Button>
-          </DialogFooter>
-        </Form>
-      </DialogPopup>
-    </Dialog>
+          </div>
+        </Magpie.DialogBody>
+        <FormError>{error}</FormError>
+        <Magpie.DialogFooter>
+          <DialogClose
+            disabled={createMutation.isPending}
+            render={<Magpie.Button variant="ghost" />}
+          >
+            取消
+          </DialogClose>
+          <Magpie.Button loading={createMutation.isPending} type="submit" variant="primary">
+            创建成员
+          </Magpie.Button>
+        </Magpie.DialogFooter>
+      </Magpie.DialogForm>
+    </Magpie.Dialog>
   );
 }
 
@@ -170,30 +159,53 @@ export function EditAuthorizationSheet({
   currentPrincipal,
   onClose,
   ...permissions
-}: EditAuthorizationSheetProps): ReactElement {
-  return (
-    <Sheet onOpenChange={(open) => !open && onClose()} open={user != null}>
-      <SheetPopup className="max-w-xl" side="right">
-        <SheetHeader>
-          <SheetTitle>{user?.name}</SheetTitle>
-          <SheetDescription>
-            {user?.email}
-            {user?.banned ? " · 账号已停用，权限在恢复后生效" : null}
-          </SheetDescription>
-        </SheetHeader>
-        {user ? (
-          <EditAuthorizationSession
-            {...permissions}
-            currentPrincipal={currentPrincipal}
-            directory={directory}
-            key={`${user.id}@${user.revision}`}
-            onClose={onClose}
-            user={user}
-          />
-        ) : null}
-      </SheetPopup>
-    </Sheet>
-  );
+}: EditAuthorizationSheetProps): ReactElement | null {
+  return user ? (
+    <EditAuthorizationSession
+      {...permissions}
+      currentPrincipal={currentPrincipal}
+      directory={directory}
+      key={`${user.id}@${user.revision}`}
+      onClose={onClose}
+      user={user}
+    />
+  ) : null;
+}
+
+/** A set can be checked in a different order without changing anyone's access. */
+function sameMembers(before: readonly string[] = [], after: readonly string[] = []): boolean {
+  const old = new Set(before);
+  return old.size === new Set(after).size && after.every((id) => old.has(id));
+}
+
+function changedGrant(before: AuthorizationGrant, after: AuthorizationGrant): string[] {
+  const previous = before.orgScope;
+  const next = after.orgScope;
+  const changes: string[] = [];
+  if (before.role !== after.role)
+    changes.push(after.role === "admin" ? "设为管理员" : "设为普通用户");
+  if (
+    previous.kind !== next.kind ||
+    (previous.kind === "scoped" &&
+      next.kind === "scoped" &&
+      (!sameMembers(previous.organizations, next.organizations) ||
+        !sameMembers(previous.department_ids, next.department_ids)))
+  ) {
+    changes.push(
+      next.kind === "all"
+        ? "改为全部组织"
+        : next.organizations?.length || next.department_ids?.length
+          ? "调整组织范围"
+          : "移除组织范围",
+    );
+  }
+  const added = after.packIds.filter((id) => !before.packIds.includes(id)).length;
+  const removed = before.packIds.filter((id) => !after.packIds.includes(id)).length;
+  if (added || removed)
+    changes.push(
+      ["权限包", added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" "),
+    );
+  return changes;
 }
 
 function EditAuthorizationSession({
@@ -205,6 +217,7 @@ function EditAuthorizationSession({
 }: Omit<EditAuthorizationSheetProps, "user"> & {
   user: AdminUser;
 }): ReactElement {
+  const formId = useId();
   const updateMutation = useUpdateUserAuthMutation();
   const { reset } = updateMutation;
   const [grant, setGrant] = useState<AuthorizationGrant>(() => ({
@@ -217,6 +230,7 @@ function EditAuthorizationSession({
     setGrant((current) => ({ ...current, ...patch }));
   };
 
+  const changes = changedGrant(user, grant);
   const selfId = currentPrincipal.userId;
   const isSelf = isSelfAccount(user.id, selfId);
 
@@ -227,7 +241,7 @@ function EditAuthorizationSession({
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (updateMutation.isPending) return;
+    if (updateMutation.isPending || !changes.length) return;
     if (!guardSelfRoleChange(user.id, selfId, grant.role).allowed) return;
     try {
       await updateMutation.mutateAsync({
@@ -245,29 +259,56 @@ function EditAuthorizationSession({
   const error = errorText(updateMutation.error);
 
   return (
-    <Form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => void handleSubmit(event)}>
-      <SheetPanel>
-        <SheetSection>
-          <RoleSelect disabled={isSelf} onChange={changeRole} role={grant.role} />
-          {isSelf ? <Hint>{SELF_ROLE_DEMOTION_HINT}</Hint> : null}
-        </SheetSection>
-        <AccessFields
-          {...permissions}
-          directory={directory}
-          grant={grant}
-          initialPackIds={user.packIds}
-          onChange={change}
-        />
-      </SheetPanel>
+    <Magpie.Sheet
+      open
+      busy={updateMutation.isPending}
+      onOpenChange={(open) => !open && onClose()}
+      title={user.name}
+      description={user.banned ? `${user.email} · 已停用，恢复后权限生效` : user.email}
+    >
+      <Magpie.SheetBody>
+        <Form id={formId} onSubmit={(event) => void handleSubmit(event)}>
+          <div inert={updateMutation.isPending}>
+            <SheetSection>
+              <RoleSelect disabled={isSelf} onChange={changeRole} role={grant.role} />
+              {isSelf ? <Hint>{SELF_ROLE_DEMOTION_HINT}</Hint> : null}
+            </SheetSection>
+            <AccessFields
+              {...permissions}
+              directory={directory}
+              grant={grant}
+              initialPackIds={user.packIds}
+              onChange={change}
+            />
+          </div>
+        </Form>
+      </Magpie.SheetBody>
       <FormError>{error}</FormError>
-      <DialogFooter className="mt-auto border-hairline border-t pt-4">
-        <Button onClick={onClose} type="button" variant="tertiary">
+      <Magpie.SheetFooter>
+        <span
+          aria-live="polite"
+          className="mr-auto min-w-0 text-pretty text-caption text-secondary tabular-nums"
+        >
+          {changes.join(" · ")}
+        </span>
+        <Magpie.Button
+          disabled={updateMutation.isPending}
+          onClick={onClose}
+          type="button"
+          variant="ghost"
+        >
           取消
-        </Button>
-        <Button loading={updateMutation.isPending} type="submit" variant="primary">
+        </Magpie.Button>
+        <Magpie.Button
+          form={formId}
+          disabled={!changes.length}
+          loading={updateMutation.isPending}
+          type="submit"
+          variant="primary"
+        >
           保存权限
-        </Button>
-      </DialogFooter>
-    </Form>
+        </Magpie.Button>
+      </Magpie.SheetFooter>
+    </Magpie.Sheet>
   );
 }

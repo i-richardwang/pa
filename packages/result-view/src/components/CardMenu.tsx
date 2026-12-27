@@ -119,6 +119,7 @@ export function CardMenu({
                 entries.map((entry, index) => (
                   <button
                     key={entry.key}
+                    data-action={entry.key}
                     ref={(node) => {
                       items.current[index] = node;
                     }}

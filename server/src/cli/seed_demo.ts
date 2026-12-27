@@ -63,6 +63,7 @@ async function seedArtifact(
   return kernel.views.saveArtifact(owner, {
     run_id: run.payload.run_id,
     title: seed.title,
+    ...(seed.presentation && { presentation: seed.presentation }),
     visibility: "shared",
     ...pinsForIntent(
       preset === "report" ? "snapshot" : "live",
@@ -87,17 +88,26 @@ async function seedBoard(
   const artifacts: ArtifactView[] = [];
   for (const seed of spec.artifacts)
     artifacts.push(await seedArtifact(runtime, owner, existing, seed, preset));
+  const hasNarrative = spec.narrative.trim().length > 0;
   const board = await boards.create(owner, {
     title: spec.title,
     description: spec.description,
     preset,
     visibility: "shared",
     tiles: [
-      { kind: "markdown", markdown_text: spec.narrative, layout: { x: 0, y: 0, w: 12, h: 3 } },
+      ...(hasNarrative
+        ? [
+            {
+              kind: "markdown" as const,
+              markdown_text: spec.narrative,
+              layout: { x: 0, y: 0, w: 12, h: 3 },
+            },
+          ]
+        : []),
       ...artifacts.map((a, i) => ({
         kind: "artifact" as const,
         artifact_id: a.id,
-        layout: { x: (i % 2) * 6, y: 3 + Math.floor(i / 2) * 8, w: 6, h: 8 },
+        layout: { x: (i % 2) * 6, y: (hasNarrative ? 3 : 0) + Math.floor(i / 2) * 8, w: 6, h: 8 },
       })),
     ],
   });

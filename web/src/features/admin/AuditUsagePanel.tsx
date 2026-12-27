@@ -9,11 +9,10 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
   HeaderTextAction,
+  Magpie,
   ListControlBar,
   ListControlCategory,
   ListScrollBody,
-  ListSegment,
-  ListSegmentGroup,
   toastManager,
   toastMutationFailure,
   useSetTitlebarActions,
@@ -86,20 +85,13 @@ export function AuditUsagePanel(): ReactElement {
       <ListControlBar
         left={
           <>
-            <ListSegmentGroup
-              label="使用记录视图"
-              className="@max-sm/admin:gap-0 @max-sm/admin:[&>button]:px-2"
-            >
-              {SEGMENTS.map(({ value, label }) => (
-                <ListSegment
-                  key={value}
-                  onClick={() => setSegment(value)}
-                  selected={segment === value}
-                >
-                  {label}
-                </ListSegment>
-              ))}
-            </ListSegmentGroup>
+            <Magpie.Segmented
+              aria-label="使用记录视图"
+              size="sm"
+              value={segment}
+              onValueChange={setSegment}
+              options={SEGMENTS}
+            />
             {segment === "entries" ? (
               <div className="flex min-w-0 flex-1 items-center justify-end gap-1 @max-4xl/admin:order-last @max-4xl/admin:basis-full @max-4xl/admin:justify-start">
                 <EntryFilters
@@ -260,8 +252,12 @@ function ExportAction({
   useSetTitlebarActions(
     useMemo(
       () => (
-        <HeaderTextAction disabled={disabled} loading={exporting} onClick={() => void run()}>
-          <DownloadIcon aria-hidden="true" />
+        <HeaderTextAction
+          icon={<DownloadIcon />}
+          disabled={disabled}
+          loading={exporting}
+          onClick={() => void run()}
+        >
           导出 CSV
         </HeaderTextAction>
       ),

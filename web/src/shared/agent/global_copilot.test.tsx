@@ -53,6 +53,25 @@ async function openDrawer(page?: PageContext) {
 const receipt = (turn_id: number) =>
   ({ session_id: "s1", title: "人数", turn_id, status: "running" }) as const;
 
+test("对话较多时可搜索，方向键从结果首项开始，切换保留草稿", async () => {
+  harness.server.sessions = Array.from({ length: 10 }, (_, i) =>
+    sessionOf(`s${i}`, [asked(1, "问题"), answered(2, [])]),
+  );
+  const { view, press, input, type } = await openDrawer();
+  await type(input(), "草稿");
+  await press("新对话");
+  const search = view.getByRole("searchbox", { name: "搜索对话" });
+  await type(search, "s7");
+  expect(view.queryByText("对话 s6")).toBeNull();
+  harness.rtl.fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(document.activeElement?.getAttribute("data-session")).toBe("s7");
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.click(document.activeElement!);
+  });
+  expect(copilot.sessionId).toBe("s7");
+  expect(input().value).toBe("草稿");
+});
+
 describe("后台轮次", () => {
   test("换页不打断正在进行的一轮，收起再打开仍接着显示", async () => {
     harness.server.receipt = receipt(2);
@@ -72,10 +91,10 @@ describe("后台轮次", () => {
     harness.server.sessions = [
       sessionOf("s1", [asked(1, "上海有多少人"), answered(2, [cardOf("run_a")])]),
     ];
-    await turn!.send(
-      { type: "turn_state", turn_id: 2, status: "completed", seq: 3 },
-      { type: "snapshot", turn: answered(2, [cardOf("run_a")]), seq: 4 },
-    );
+    await turn!.send({ type: "turn_state", turn_id: 2, status: "completed", seq: 3 });
+    expect(view.getByText("正在汇总")).toBeTruthy();
+    await turn!.send({ type: "snapshot", turn: answered(2, [cardOf("run_a")]), seq: 4 });
+    expect(view.queryByText("正在汇总")).toBeNull();
     await turn!.end();
     expect(copilot.isRunning).toBe(false);
     expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
@@ -277,6 +296,31 @@ describe("提问的上下文", () => {
     await goTo({ label: "指标「在职人数」", unit_id: "headcount" });
     await send("怎么算的");
     expect(harness.server.started[0]!.context).toEqual({ unit_id: "headcount" });
+  });
+
+  test("同版指标只附显式引用，移除后不自动附回页面，异版仍可比较", async () => {
+    harness.server.receipt = receipt(2);
+    const { view, press, send } = await openDrawer({
+      label: "指标「在职人数」",
+      unit_id: "headcount",
+      unit_version: "2",
+    });
+    const metric = { kind: "metric", id: "headcount", title: "在职人数", version: "2" } as const;
+    await harness.rtl.act(async () => copilot.addMention(metric));
+    expect(view.queryByText("当前页面")).toBeNull();
+    await press("移除引用：在职人数 v2");
+    expect(copilot.pageExcluded).toBe(true);
+    await press("附上当前页面：指标「在职人数」");
+    await harness.rtl.act(async () => copilot.addMention({ ...metric, version: "1" }));
+    expect(view.getByText("当前页面")).toBeTruthy();
+    await harness.rtl.act(async () => copilot.addMention(metric));
+    await send("版本差异");
+    expect(harness.server.started[0]!.context).toEqual({
+      mentions: [
+        { kind: "metric", id: "headcount", version: "1" },
+        { kind: "metric", id: "headcount", version: "2" },
+      ],
+    });
   });
 
   test("移除页面上下文后提问不带任何页面信息", async () => {

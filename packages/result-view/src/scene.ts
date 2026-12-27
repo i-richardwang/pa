@@ -1,3 +1,7 @@
+/** A summary is earned by a scalar KPI. It cannot be forced over a saved chart or table. */
+export type ResultFrame = "compact" | "standard" | "analysis";
+export type ResultSurface = ResultFrame | "summary";
+
 /** Height of a chart whose container sets none; a container with a height is filled instead. */
 export const FLOW_CHART_HEIGHT = 320;
 /** Height a chart in a tile asks for: what it takes in a frame that only sets a limit. */

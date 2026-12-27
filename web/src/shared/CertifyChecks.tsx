@@ -13,11 +13,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
+  Magpie,
   SheetSection,
 } from "#/ui/index";
 import {
@@ -170,26 +166,17 @@ function Check({
         </Button>
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2">
-        <Select
-          items={options}
-          onValueChange={(column) =>
-            column &&
-            column !== draft.column &&
-            patch({ column, scale: undefined, value: "", rounded: false })
-          }
-          value={draft.column}
-        >
-          <SelectTrigger label="数值">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectPopup>
-            {options.map(({ value, label }) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <Magpie.Field label="数值">
+          <Magpie.Select
+            options={options}
+            onValueChange={(column) =>
+              column &&
+              column !== draft.column &&
+              patch({ column, scale: undefined, value: "", rounded: false })
+            }
+            value={draft.column}
+          />
+        </Magpie.Field>
         <Field>
           <FieldLabel htmlFor={`${fieldId}-clock`}>时点</FieldLabel>
           <Input
@@ -200,22 +187,13 @@ function Check({
             value={draft.clock}
           />
         </Field>
-        <Select
-          items={whom}
-          onValueChange={pick}
-          value={draft.row.length === 0 ? OVERALL : picked < 0 ? CUSTOM : String(picked)}
-        >
-          <SelectTrigger label="核对对象">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectPopup>
-            {whom.map(({ value, label }) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <Magpie.Field label="核对对象">
+          <Magpie.Select
+            options={whom}
+            onValueChange={pick}
+            value={draft.row.length === 0 ? OVERALL : picked < 0 ? CUSTOM : String(picked)}
+          />
+        </Magpie.Field>
         <div className="flex min-w-0 gap-1">
           <Field className="min-w-0">
             <FieldLabel htmlFor={`${fieldId}-value`}>
@@ -232,22 +210,13 @@ function Check({
             />
           </Field>
           {typeof unit === "object" && (
-            <Select<NonNullable<CheckDraft["scale"]>>
-              items={scales}
-              onValueChange={(scale) => scale !== null && patch({ scale, rounded: false })}
-              value={unit.scale ?? ""}
-            >
-              <SelectTrigger className="w-auto max-w-1/2 shrink-0" label="来源单位">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                {scales.map(({ value, label }) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+            <Magpie.Field label="来源单位" className="w-auto max-w-1/2 shrink-0">
+              <Magpie.Select<NonNullable<CheckDraft["scale"]>>
+                options={scales}
+                onValueChange={(scale) => scale !== null && patch({ scale, rounded: false })}
+                value={unit.scale ?? ""}
+              />
+            </Magpie.Field>
           )}
         </div>
         {reading && (

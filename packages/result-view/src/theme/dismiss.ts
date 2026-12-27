@@ -69,6 +69,13 @@ export function focusedDialog(target: EventTarget | null): Element | null {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (event.key !== "Escape" || event.isComposing) return;
+  // A populated search owns the first Escape. Leave it to its input method or clear handler.
+  if (
+    event.target instanceof HTMLInputElement &&
+    event.target.value &&
+    event.target.closest(".pa-card-search")
+  )
+    return;
   const layer = innermostLayer([...open], focusedDialog(event.target));
   if (!layer) return;
   // 在捕获阶段截下：这一下只关一层，卡片外同样监听 Escape 的界面不再响应。

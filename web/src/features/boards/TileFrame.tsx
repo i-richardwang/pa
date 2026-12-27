@@ -86,7 +86,7 @@ const WIDTHS = TILE_WIDTHS.map(({ w, short, label }) => ({ value: w, text: short
 const HEIGHTS = TILE_HEIGHTS.map(({ h, label }) => ({ value: h, text: label, name: label }));
 
 /** How far a view's title stays clear of its `TileTools`. */
-export const TILE_TOOLS_CLEARANCE = "pr-17";
+export const TILE_TOOLS_CLEARANCE = "pr-12";
 
 /** Size, order and removal of one tile. The keyboard reaches everything dragging does. */
 export function TileTools({
@@ -110,7 +110,7 @@ export function TileTools({
           aria-label="编辑文本"
           disabled={saving}
           onClick={onRewrite}
-          size="icon-sm"
+          size="icon"
           title="编辑文本"
           variant="tertiary-subtle"
         >
@@ -123,7 +123,7 @@ export function TileTools({
             <Button
               aria-label={`调整布局：${title}`}
               disabled={saving}
-              className="gap-0.5 px-1.5 tabular-nums"
+              className="gap-0.5 px-1.5 tabular-nums pointer-coarse:min-h-10 pointer-coarse:min-w-10"
               size="xs"
               title={resizable ? "大小与顺序" : "顺序"}
               variant="tertiary-subtle"
@@ -162,27 +162,33 @@ export function TileTools({
             </>
           ) : null}
           <PopupSection>
-            <MenuItem disabled={saving || !canMovePrev} onClick={() => onMove("prev")}>
-              <ArrowUpIcon aria-hidden="true" />
+            <MenuItem
+              disabled={saving || !canMovePrev}
+              onClick={() => onMove("prev")}
+              icon={<ArrowUpIcon />}
+            >
               前移
             </MenuItem>
-            <MenuItem disabled={saving || !canMoveNext} onClick={() => onMove("next")}>
-              <ArrowDownIcon aria-hidden="true" />
+            <MenuItem
+              disabled={saving || !canMoveNext}
+              onClick={() => onMove("next")}
+              icon={<ArrowDownIcon />}
+            >
               后移
+            </MenuItem>
+          </PopupSection>
+          <PopupSection>
+            <MenuItem
+              aria-label={`移出看板：${title}`}
+              disabled={saving}
+              onClick={onRemove}
+              icon={<XIcon />}
+            >
+              移出看板
             </MenuItem>
           </PopupSection>
         </MenuPopup>
       </Menu>
-      <Button
-        aria-label={`移出看板：${title}`}
-        disabled={saving}
-        onClick={onRemove}
-        size="icon-sm"
-        title="移出看板"
-        variant="tertiary-subtle"
-      >
-        <XIcon aria-hidden="true" />
-      </Button>
     </div>
   );
 }

@@ -28,6 +28,7 @@ import {
   headcountPair,
   pointCard,
   popupOpen,
+  displayOffers,
   presentation,
   pressEscape,
   recorder,
@@ -126,15 +127,15 @@ test("存为视图与添加到看板带上读者选过的展示方式；没选�
   const { container } = render(<CrystalBoxCard payload={trend} host={host} />);
   const keep = async () => {
     kept.length = 0;
-    await click(button(container, "存为视图"));
-    await click(button(container, "添加到看板"));
+    await choose(container, "存为视图");
+    await choose(container, "添加到看板");
     return kept;
   };
   expect(await keep()).toEqual([
     ["save", undefined],
     ["pin", undefined],
   ]);
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(measureOf(container)).toBe("在职人数");
   await pickMeasure(container, "离职率");
   const focused = {
@@ -145,12 +146,12 @@ test("存为视图与添加到看板带上读者选过的展示方式；没选�
     ["save", focused],
     ["pin", focused],
   ]);
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(await keep()).toEqual([
     ["save", { default_view: "table" }],
     ["pin", { default_view: "table" }],
   ]);
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(measureOf(container)).toBe("离职率");
   expect(await keep()).toEqual([
     ["save", focused],
@@ -174,7 +175,7 @@ test("视图指定的指标已不在结果里时说明原因；读者换过展�
   const hint = () => container.querySelector('[data-chart-hint="focus"]');
   expect(stage(container)).toBe("table");
   expect(hint()?.textContent).toContain("已展示全部指标");
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(stage(container)).toBe("chart");
   expect(hint()).toBeNull();
 });
@@ -204,14 +205,14 @@ test("同结构换数据时保留读者的选择；分组、指标或对比变�
 
   // The paired bars chosen for one comparison are not carried to another kind of it.
   rerender(<CrystalBoxCard payload={payload} />);
-  await click(button(container, "分组对比"));
-  expect(button(container, "显示差值")).toBeDefined();
+  await presentation(container, "分组对比");
+  expect(await displayOffers(container)).toContain("显示差值");
   rerender(
     <CrystalBoxCard
       payload={{ ...payload, comparison: { ...payload.comparison, kind: "peer" } }}
     />,
   );
-  expect(button(container, "分组对比")).toBeDefined();
+  expect(await displayOffers(container)).toContain("分组对比");
 });
 
 test("差值排行按差值大小排列并如实说明；视图自带排序时说明仍按视图排序", () => {
@@ -495,7 +496,7 @@ test("键盘焦点离开透视表后列高亮随之清除", async () => {
   expect(lit()).toBe(1);
   await act(() => second!.focus());
   expect(lit()).toBe(1);
-  await act(() => button(container, "添加到看板").focus());
+  await act(() => labelled(container, "更多操作").focus());
   expect(lit()).toBe(0);
 });
 
@@ -519,7 +520,7 @@ test("四舍五入为零的差值在指标卡、对比表与差值排行里都�
       payload={{ ...pointCard, columns: pointCard.columns.slice(0, 2), comparison: hair }}
     />,
   );
-  await click(button(ranked.container, "显示差值"));
+  await presentation(ranked.container, "显示差值");
   expect(toned(ranked.container)).toBe(0);
 });
 
@@ -594,7 +595,7 @@ test("宿主全屏时卡片撑满外框并在内部滚动，图表保住可读�
     expect(article.classList.contains(name), name).toBe(true);
   const frame = () => container.querySelector("[data-stage]")!.parentElement!;
   expect(frame().className).toContain("min-h-96");
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(frame().className).toContain("min-h-64");
   expect(container.querySelector('[data-stage="table"]')?.className).toContain(
     "min-h-0 flex-1 overflow-auto",
@@ -625,16 +626,16 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
   const { container } = render(<CrystalBoxCard payload={asChart(mixed)} host={host} />);
   expect(stage(container)).toBe("table");
   expect(container.querySelector('[data-chart-hint="coverage"]')).not.toBeNull();
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(measureOf(container)).toBe("在职人数");
   const editor = await openPlotEditor(container);
   expect(editor.textContent).not.toContain("全部指标");
   await click(button(editor, "离职率"));
   await click(button(editor, "在职人数"));
-  await click(button(editor, "排行条"));
   await pressEscape();
-  await click(button(container, "存为视图"));
-  await click(button(container, "添加到看板"));
+  await presentation(container, "排行条");
+  await choose(container, "存为视图");
+  await choose(container, "添加到看板");
   const chosen = {
     default_view: "chart" as const,
     plot: { kind: "rank" as const, measure: "leave_rate" },
@@ -650,7 +651,7 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
   expect(stage(reopened.container)).toBe("chart");
   expect(measureOf(reopened.container)).toBe("离职率");
   expect(reopened.container.textContent).toContain("仅绘制");
-  await click(presentation(reopened.container, "表格"));
+  await presentation(reopened.container, "表格");
   expect(stage(reopened.container)).toBe("table");
 });
 
@@ -658,7 +659,7 @@ test("点名列的技术别名被不同指标复用后，先展示完整结果�
   const { container, rerender } = render(<CrystalBoxCard payload={pointCard} />);
   await click(labelled(container, "按「离职率」排序"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   const editor = await openPlotEditor(container);
   await click(button(editor, "在职人数"));
   await pressEscape();
@@ -677,7 +678,7 @@ test("点名列的技术别名被不同指标复用后，先展示完整结果�
   expect(stage(container)).toBe("table");
   expect(labels(container)).toEqual(["Org A", "Org B"]);
   expect(container.querySelector('[data-chart-hint="focus"]')).not.toBeNull();
-  await click(presentation(container, "图表"));
+  await presentation(container, "图表");
   expect(measureOf(container)).toBe("全部指标");
 });
 
@@ -700,11 +701,11 @@ test("点名的图切到表格再切回仍画原列，另存表格只保存表�
       <CrystalBoxCard payload={asChart(payload, "leave_rate")} host={host} />,
     );
     expect(measureOf(container)).toBe("离职率");
-    await click(presentation(container, "表格"));
-    await click(button(container, "存为视图"));
-    await click(presentation(container, "图表"));
+    await presentation(container, "表格");
+    await choose(container, "存为视图");
+    await presentation(container, "图表");
     expect(measureOf(container)).toBe("离职率");
-    await click(button(container, "存为视图"));
+    await choose(container, "存为视图");
     // 回到与初始打开完全一致的图表时，savePlan 为 inherit（chosen 为 undefined），服务端原样继承 expectedPlot
     expect(saved).toEqual([{ default_view: "table" }, undefined]);
     expect(savedPlans).toEqual(["replace", "inherit"]);
@@ -727,7 +728,7 @@ test("点名的图切到表格再切回仍画原列，另存表格只保存表�
       />,
     );
     expect(stage(reopened.container)).toBe("table");
-    await click(presentation(reopened.container, "图表"));
+    await presentation(reopened.container, "图表");
     expect(measureOf(reopened.container)).toBe("离职率");
     cleanup();
   }
@@ -735,7 +736,44 @@ test("点名的图切到表格再切回仍画原列，另存表格只保存表�
   const editor = await openPlotEditor(container);
   await click(button(editor, "全部指标"));
   await pressEscape();
-  await click(presentation(container, "表格"));
-  await click(presentation(container, "图表"));
+  await presentation(container, "表格");
+  await presentation(container, "图表");
   expect(measureOf(container)).toBe("全部指标");
+});
+
+test("单值摘要只用于嵌入的指标卡，显式表格和放大阅读保留各自的展示", () => {
+  const scalar: CrystalBoxPayload = {
+    ...pointCard,
+    columns: [pointCard.columns[1]!],
+    rows: [{ headcount: { value: 1200 } }],
+    view_spec: { ...pointCard.view_spec, presentation: { default_view: "kpi" } },
+  };
+  const { container, rerender } = render(<CrystalBoxCard variant="standard" payload={scalar} />);
+  const surface = () => container.querySelector("[data-surface]")?.getAttribute("data-surface");
+  expect(surface()).toBe("summary");
+  rerender(<CrystalBoxCard variant="compact" payload={asTable(scalar)} />);
+  expect(surface()).toBe("compact");
+  expect(stage(container)).toBe("table");
+  rerender(<CrystalBoxCard variant="compact" payload={scalar} expanded />);
+  expect(surface()).toBe("analysis");
+});
+
+test("紧凑预览按当前顺序展示前五行，展开不丢行，放大与收回保留阅读选择", async () => {
+  const payload = asTable(wide);
+  const { container, rerender } = render(<CrystalBoxCard variant="compact" payload={payload} />);
+  const count = () => container.querySelectorAll("tbody tr").length;
+  expect(count()).toBe(5);
+  expect(container.textContent).not.toContain("987,654");
+  const more = button(container, "展开全部");
+  expect(more.textContent).toContain("已显示前 5 行，共 16 行");
+  await click(more);
+  expect(count()).toBe(16);
+  rerender(<CrystalBoxCard variant="compact" expanded payload={payload} />);
+  expect(count()).toBe(16);
+  rerender(<CrystalBoxCard variant="compact" payload={payload} />);
+  expect(count()).toBe(16);
+  await click(button(container, "收起至前 5 行"));
+  expect(count()).toBe(5);
+  rerender(<CrystalBoxCard variant="standard" payload={payload} />);
+  expect(count()).toBe(16);
 });

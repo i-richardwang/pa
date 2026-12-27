@@ -225,6 +225,29 @@ describe("数据权限包管理与成员权限配置组件", () => {
     };
   }
 
+  test("实名下钻筛选与数据表搜索取交集，清空搜索保留筛选", async () => {
+    storedPacks = [...INITIAL_PACKS];
+    const { baseElement } = renderQuery(
+      <shell.ShellChromeProvider>
+        <AccessPacksPanel />
+      </shell.ShellChromeProvider>,
+    );
+    const view = rtl.within(baseElement);
+    rtl.fireEvent.click(await view.findByRole("combobox", { name: "权限包筛选" }));
+    const option = (await view.findAllByRole("option", { name: "含实名下钻" })).find((item) =>
+      item.closest("[data-open]"),
+    )!;
+    rtl.fireEvent.pointerDown(option);
+    rtl.fireEvent.click(option);
+    expect(view.queryByText("基础人事与敬业度")).toBeNull();
+    const search = view.getByRole("searchbox", { name: "搜索数据权限包" });
+    rtl.fireEvent.change(search, { target: { value: "q12" } });
+    expect(view.getByText("没有匹配的数据权限包")).toBeTruthy();
+    rtl.fireEvent.change(search, { target: { value: "" } });
+    expect(view.getByText("员工实名明细")).toBeTruthy();
+    expect(view.queryByText("基础人事与敬业度")).toBeNull();
+  });
+
   test("AccessPacksPanel 与编辑器：过滤 entity_survival、按 supports_drilldown 显隐下钻与实名列、取消下钻清空 PII 并校验带 revision 删除", async () => {
     storedPacks = [...INITIAL_PACKS];
     const { baseElement } = renderQuery(
@@ -249,14 +272,15 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(view.getByRole("button", { name: "基础人事与敬业度" })).toBeTruthy();
     rtl.fireEvent.change(search, { target: { value: "" } });
 
-    rtl.fireEvent.click(view.getByRole("button", { name: "新建配置包" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "新建权限包" }));
     const nameInput = await view.findByLabelText("名称");
     rtl.fireEvent.change(nameInput, { target: { value: "人事分析包" } });
 
     expect(view.queryByText("在职存续流")).toBeNull();
-    expect(view.getByText("强匿名")).toBeTruthy();
+    expect(view.queryByText(/强匿名/)).toBeNull();
 
     rtl.fireEvent.click(view.getByRole("checkbox", { name: /Q12 匿名敬业度/ }));
+    expect(view.getByText("强匿名，少于 5 人隐藏")).toBeTruthy();
     rtl.fireEvent.click(view.getByRole("checkbox", { name: /编制计划/ }));
     expect(view.queryByRole("checkbox", { name: "允许受控实名明细下钻" })).toBeNull();
 
@@ -281,12 +305,14 @@ describe("数据权限包管理与成员权限配置组件", () => {
     rtl.fireEvent.click(drillCheckbox);
     const piiCheckbox = view.getByRole("checkbox", { name: "员工姓名" });
     rtl.fireEvent.click(piiCheckbox);
+    expect(view.getByText("3 张表 · 1 张允许实名下钻")).toBeTruthy();
     expect(piiCheckbox.getAttribute("aria-checked")).toBe("true");
 
     rtl.fireEvent.click(drillCheckbox);
     expect(view.queryByRole("checkbox", { name: "员工姓名" })).toBeNull();
+    expect(view.getByText("3 张表 · 仅聚合")).toBeTruthy();
 
-    rtl.fireEvent.click(view.getByRole("button", { name: "创建配置包" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "创建权限包" }));
     await rtl.waitFor(() => {
       expect(createdPayloads).toHaveLength(1);
     });
@@ -299,10 +325,10 @@ describe("数据权限包管理与成员权限配置组件", () => {
       },
     });
 
-    rtl.fireEvent.click(view.getByRole("button", { name: "配置包操作：基础人事与敬业度" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "权限包操作：基础人事与敬业度" }));
     rtl.fireEvent.click(await view.findByRole("menuitem", { name: "删除" }));
     expect(await view.findByText(/当前有 2 名成员绑定了该数据权限包/)).toBeTruthy();
-    rtl.fireEvent.click(view.getByRole("button", { name: "删除配置包" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "删除权限包" }));
     await rtl.waitFor(() => {
       expect(deletedPayloads).toEqual([{ id: "pack_core", revision: 2 }]);
     });
@@ -344,7 +370,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     );
 
     // 未触碰规则直接保存：必须省略 sources，绝不清空原有规则
-    rtl.fireEvent.click(loadingView.getByRole("button", { name: "保存配置包" }));
+    rtl.fireEvent.click(loadingView.getByRole("button", { name: "保存权限包" }));
     await rtl.waitFor(() => {
       expect(updatedPayloads).toHaveLength(1);
     });
@@ -382,7 +408,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
 
     const descInput = failedView.getByLabelText("说明（可选）");
     rtl.fireEvent.change(descInput, { target: { value: "失败状态下更新说明" } });
-    rtl.fireEvent.click(failedView.getByRole("button", { name: "保存配置包" }));
+    rtl.fireEvent.click(failedView.getByRole("button", { name: "保存权限包" }));
     await rtl.waitFor(() => {
       expect(updatedPayloads).toHaveLength(1);
     });
@@ -396,7 +422,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect("sources" in updatedPayloads[0]!.patch).toBe(false);
     failedRender.unmount();
 
-    // 3. 新建配置包在目录 loading / failed 时必须禁用提交
+    // 3. 新建权限包在目录 loading / failed 时必须禁用提交
     const newLoadingRender = renderQuery(
       <AccessPackEditorSheet
         catalogState={{ status: "loading" }}
@@ -407,9 +433,54 @@ describe("数据权限包管理与成员权限配置组件", () => {
     );
     const createBtn = (await rtl
       .within(newLoadingRender.baseElement)
-      .findByRole("button", { name: "创建配置包" })) as HTMLButtonElement;
-    expect(createBtn.disabled).toBe(true);
+      .findByRole("button", { name: "创建权限包" })) as HTMLButtonElement;
+    expect(createBtn.getAttribute("aria-disabled")).toBe("true");
     newLoadingRender.unmount();
+  });
+
+  test("多表权限包先展示授权摘要，收起和展开保留修改，搜索时不批量改动隐藏字段", async () => {
+    const source = CATALOG_SOURCES[0]!;
+    const extra = Array.from({ length: 14 }, (_, i) => ({
+      name: `extra_${i}`,
+      title: `字段 ${i}`,
+      scalar: "number" as const,
+      pii: false,
+      structural: false,
+    }));
+    const { baseElement } = renderQuery(
+      <AccessPackEditorSheet
+        catalogState={{
+          status: "ready",
+          sources: [
+            { ...source, columns: [...source.columns, ...extra] },
+            ...CATALOG_SOURCES.slice(1),
+          ],
+        }}
+        onOpenChange={() => {}}
+        open
+        pack={INITIAL_PACKS[0]!}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    const expand = async () => {
+      await rtl.act(async () => {
+        rtl.fireEvent.click(view.getByRole("button", { name: "展开员工月度快照的字段" }));
+      });
+    };
+    expect(view.queryByRole("checkbox", { name: "性别" })).toBeNull();
+    await expand();
+    const search = view.getByRole("searchbox", { name: "搜索员工月度快照的业务字段" });
+    rtl.fireEvent.change(search, { target: { value: "性别" } });
+    expect(view.queryByRole("button", { name: "全选当前列" })).toBeNull();
+    expect(view.queryByRole("button", { name: "清空" })).toBeNull();
+    rtl.fireEvent.click(view.getByRole("checkbox", { name: "性别" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "收起员工月度快照的字段" }));
+    await expand();
+    expect(view.getByRole("checkbox", { name: "性别" }).getAttribute("aria-checked")).toBe("false");
+    rtl.fireEvent.change(view.getByRole("searchbox"), { target: { value: "" } });
+    expect(view.getByRole("checkbox", { name: "全职当量" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
   });
 
   test("含失效规则的现有包：默认展示告警不静默裁剪，改规则前禁提，点击「移除已失效规则」后可提交清理结果", async () => {
@@ -446,18 +517,18 @@ describe("数据权限包管理与成员权限配置组件", () => {
     // 仅修改名称时仍可直接保存，不发送 sources，不静默丢弃规则
     const nameInput = view.getByLabelText("名称");
     rtl.fireEvent.change(nameInput, { target: { value: "历史综合包（仅改名）" } });
-    const saveBtn = view.getByRole("button", { name: "保存配置包" }) as HTMLButtonElement;
-    expect(saveBtn.disabled).toBe(false);
+    const saveBtn = view.getByRole("button", { name: "保存权限包" }) as HTMLButtonElement;
+    expect(saveBtn.getAttribute("aria-disabled")).not.toBe("true");
 
     // 勾选一条业务字段但尚未移除失效规则：禁止保存规则变更
     rtl.fireEvent.click(view.getByRole("checkbox", { name: "全职当量" }));
-    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.getAttribute("aria-disabled")).toBe("true");
     expect(view.getByText("存在已失效的数据表或字段规则，请先移除后再保存规则修改")).toBeTruthy();
 
     // 显式点击「移除已失效规则」后告警消失、解锁保存并提交清理后的 sources + revision
     rtl.fireEvent.click(view.getByRole("button", { name: "移除已失效规则" }));
     expect(view.queryByText(/ghost_source/)).toBeNull();
-    expect(saveBtn.disabled).toBe(false);
+    expect(saveBtn.getAttribute("aria-disabled")).not.toBe("true");
 
     rtl.fireEvent.click(saveBtn);
     await rtl.waitFor(() => {
@@ -475,7 +546,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     });
   });
 
-  test("AccessPacksPanel 编辑现有含下钻配置包时回填实名列并携带 revision，409 冲突时显示错误并刷新列表", async () => {
+  test("AccessPacksPanel 编辑现有含下钻权限包时回填实名列并携带 revision，409 冲突时显示错误并刷新列表", async () => {
     storedPacks = [...INITIAL_PACKS];
     const { baseElement } = renderQuery(
       <shell.ShellChromeProvider>
@@ -496,7 +567,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
       "true",
     );
 
-    // 先模拟 409 乐观锁冲突：展示明确错误且自动刷新配置包列表
+    // 先模拟 409 乐观锁冲突：展示明确错误且自动刷新权限包列表
     const callsBeforeConflict = listPacksCalls;
     updateOverride = async () => {
       throw new AppClientError(
@@ -505,7 +576,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
       );
     };
     rtl.fireEvent.click(view.getByRole("checkbox", { name: "全职当量" }));
-    rtl.fireEvent.click(view.getByRole("button", { name: "保存配置包" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "保存权限包" }));
 
     expect(await view.findByText("数据权限包已被其他人修改，请刷新后重试")).toBeTruthy();
     await rtl.waitFor(() => {
@@ -515,7 +586,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     // 恢复正常提交并验证携带 revision 且仅传变更字段 + sources
     updatedPayloads = [];
     updateOverride = null;
-    rtl.fireEvent.click(view.getByRole("button", { name: "保存配置包" }));
+    rtl.fireEvent.click(view.getByRole("button", { name: "保存权限包" }));
 
     await rtl.waitFor(() => {
       expect(updatedPayloads).toHaveLength(1);
@@ -569,6 +640,15 @@ describe("数据权限包管理与成员权限配置组件", () => {
     const { baseElement } = renderQuery(<Harness />);
     const view = rtl.within(baseElement);
 
+    const drillPack = view.getByRole("checkbox", { name: /员工实名明细/ });
+    expect(drillPack.getAttribute("aria-checked")).toBe("false");
+    expect(view.queryByText("受控实名下钻")).toBeNull();
+    expect(view.getByText("允许实名下钻 · 员工月度快照")).toBeTruthy();
+    expect(view.queryByText("员工月度快照")).toBeNull();
+    rtl.fireEvent.click(view.getByRole("button", { name: "「员工实名明细」的说明" }));
+    expect(await view.findByText("受控实名下钻")).toBeTruthy();
+    expect(drillPack.getAttribute("aria-checked")).toBe("false");
+    rtl.fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     const coreCheckbox = view.getByRole("checkbox", { name: /基础人事与敬业度/ });
     expect(coreCheckbox.getAttribute("aria-checked")).toBe("true");
     expect(view.queryByText(/管理员仅拥有系统管理与官方指标认证权限/)).toBeNull();

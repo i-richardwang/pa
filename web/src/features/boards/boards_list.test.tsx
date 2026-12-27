@@ -89,7 +89,7 @@ describe("看板列表", () => {
 
     const mine = await openList("mine");
     expect(mine.view.getByText("还没有自己的看板")).toBeTruthy();
-    expect(mine.view.getByRole("button", { name: "团队共享" })).toBeTruthy();
+    expect(mine.view.getByRole("radio", { name: "团队共享" })).toBeTruthy();
   });
 
   test("没有匹配时一步回到全部看板，搜索词一并清空", async () => {
@@ -103,6 +103,20 @@ describe("看板列表", () => {
     await press("清空搜索");
     expect(titles()).toEqual(["看板 01", "看板 02"]);
     expect(search.value).toBe("");
+  });
+
+  test("新建看板聚焦名称，空白提交后将校验提示关联到名称", async () => {
+    const { view, press } = await openList();
+    await press(/^新建看板/);
+    const dialog = rtl.within(view.getByRole("dialog", { name: "新建看板" }));
+    const name = dialog.getByRole("textbox", { name: "名称" });
+    expect(document.activeElement).toBe(name);
+    await rtl.act(async () => {
+      rtl.fireEvent.change(name, { target: { value: "   " } });
+      rtl.fireEvent.click(dialog.getByRole("button", { name: "创建" }));
+    });
+    const error = await dialog.findByText("请填写名称");
+    expect(name.getAttribute("aria-describedby")?.split(" ")).toContain(error.id);
   });
 
   test("新建看板选团队共享时说明文字按原文展示，仅自己时不说", async () => {
@@ -193,6 +207,13 @@ describe("看板列表", () => {
       summary(4, { tile_count: 0 }),
     ];
     const { view } = await openList();
+    const cover = view.getByText("2 张视图 · 1 段文字").closest("li")!;
+    const cells = Array.from(cover.querySelectorAll<HTMLElement>("[style*='grid-column']"));
+    expect(cells.map(({ style }) => [style.gridColumn, style.gridRow])).toEqual([
+      ["1 / span 12", "1 / span 3"],
+      ["1 / span 6", "4 / span 6"],
+      ["7 / span 6", "4 / span 6"],
+    ]);
     expect(view.getByText("2 张视图 · 1 段文字")).toBeTruthy();
     expect(view.getByText("1 段文字")).toBeTruthy();
     expect(view.getByText("1 项内容")).toBeTruthy();

@@ -37,6 +37,7 @@ function departure(diffs: readonly MetricChange[]): string | undefined {
 }
 
 export function DiffBanner({
+  compact = false,
   diffs = [],
   reading,
   baselineOpen,
@@ -44,6 +45,7 @@ export function DiffBanner({
   busy,
   onCompareBaseline,
 }: {
+  compact?: boolean;
   diffs?: readonly MetricChange[];
   /** The definition on show, which names the metrics called. */
   reading?: Definition;
@@ -56,9 +58,12 @@ export function DiffBanner({
   const id = useId();
   const told = departure(diffs);
   return (
-    <section aria-label="派生来源" className="shrink-0 text-secondary text-xs">
+    <section
+      aria-label="派生来源"
+      className={`shrink-0 text-secondary text-xs ${compact ? "pt-1.5" : ""}`}
+    >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        {told && <p className="min-w-0 truncate leading-5">{told}</p>}
+        {told && !compact && <p className="min-w-0 truncate leading-5">{told}</p>}
         {told && (
           <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
             {open ? "收起差异" : "查看差异"}
@@ -77,6 +82,7 @@ export function DiffBanner({
       </div>
       {open && (
         <div id={id} className="mt-2 max-w-[72ch]">
+          {compact && <p className="mb-1 leading-5">{told}</p>}
           <MetricChanges changes={diffs} reading={reading} />
         </div>
       )}

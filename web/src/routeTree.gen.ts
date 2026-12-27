@@ -18,9 +18,13 @@ import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as DotwellKnownSplatRouteImport } from './routes/[.]well-known.$'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
-import { Route as AppAdminRouteImport } from './routes/_app/admin'
+import { Route as AppSourcesRouteImport } from './routes/_app/sources'
 import { Route as AppStudioRouteImport } from './routes/_app/studio'
+import { Route as AppTermsRouteImport } from './routes/_app/terms'
 import { Route as AppUnitsRouteImport } from './routes/_app/units'
+import { Route as AppViewsRouteImport } from './routes/_app/views'
+import { Route as AppAdminIndexRouteImport } from './routes/_app/admin.index'
+import { Route as AppAdminSectionRouteImport } from './routes/_app/admin.$section'
 import { Route as AppBoardsIndexRouteImport } from './routes/_app/boards.index'
 import { Route as AppBoardsBoardIdRouteImport } from './routes/_app/boards.$boardId'
 import { Route as ApiAgentSplatRouteImport } from './routes/api.agent.$'
@@ -71,9 +75,9 @@ const AppSplatRoute = AppSplatRouteImport.update({
   path: '/$',
   getParentRoute: () => AppRoute,
 } as any)
-const AppAdminRoute = AppAdminRouteImport.update({
-  id: '/admin',
-  path: '/admin',
+const AppSourcesRoute = AppSourcesRouteImport.update({
+  id: '/sources',
+  path: '/sources',
   getParentRoute: () => AppRoute,
 } as any)
 const AppStudioRoute = AppStudioRouteImport.update({
@@ -81,9 +85,29 @@ const AppStudioRoute = AppStudioRouteImport.update({
   path: '/studio',
   getParentRoute: () => AppRoute,
 } as any)
+const AppTermsRoute = AppTermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppUnitsRoute = AppUnitsRouteImport.update({
   id: '/units',
   path: '/units',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppViewsRoute = AppViewsRouteImport.update({
+  id: '/views',
+  path: '/views',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAdminIndexRoute = AppAdminIndexRouteImport.update({
+  id: '/admin/',
+  path: '/admin/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAdminSectionRoute = AppAdminSectionRouteImport.update({
+  id: '/admin/$section',
+  path: '/admin/$section',
   getParentRoute: () => AppRoute,
 } as any)
 const AppBoardsIndexRoute = AppBoardsIndexRouteImport.update({
@@ -121,13 +145,17 @@ export interface FileRoutesByFullPath {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/$': typeof AppSplatRoute
-  '/admin': typeof AppAdminRoute
+  '/sources': typeof AppSourcesRoute
   '/studio': typeof AppStudioRoute
+  '/terms': typeof AppTermsRoute
   '/units': typeof AppUnitsRoute
+  '/views': typeof AppViewsRoute
+  '/admin/$section': typeof AppAdminSectionRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/exports/$ticket': typeof ApiExportsTicketRoute
+  '/admin/': typeof AppAdminIndexRoute
   '/boards/': typeof AppBoardsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -139,13 +167,17 @@ export interface FileRoutesByTo {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/$': typeof AppSplatRoute
-  '/admin': typeof AppAdminRoute
+  '/sources': typeof AppSourcesRoute
   '/studio': typeof AppStudioRoute
+  '/terms': typeof AppTermsRoute
   '/units': typeof AppUnitsRoute
+  '/views': typeof AppViewsRoute
+  '/admin/$section': typeof AppAdminSectionRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/exports/$ticket': typeof ApiExportsTicketRoute
+  '/admin': typeof AppAdminIndexRoute
   '/boards': typeof AppBoardsIndexRoute
 }
 export interface FileRoutesById {
@@ -159,13 +191,17 @@ export interface FileRoutesById {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/_app/$': typeof AppSplatRoute
-  '/_app/admin': typeof AppAdminRoute
+  '/_app/sources': typeof AppSourcesRoute
   '/_app/studio': typeof AppStudioRoute
+  '/_app/terms': typeof AppTermsRoute
   '/_app/units': typeof AppUnitsRoute
+  '/_app/views': typeof AppViewsRoute
+  '/_app/admin/$section': typeof AppAdminSectionRoute
   '/_app/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/exports/$ticket': typeof ApiExportsTicketRoute
+  '/_app/admin/': typeof AppAdminIndexRoute
   '/_app/boards/': typeof AppBoardsIndexRoute
 }
 export interface FileRouteTypes {
@@ -179,13 +215,17 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/$'
-    | '/admin'
+    | '/sources'
     | '/studio'
+    | '/terms'
     | '/units'
+    | '/views'
+    | '/admin/$section'
     | '/boards/$boardId'
     | '/api/agent/$'
     | '/api/auth/$'
     | '/api/exports/$ticket'
+    | '/admin/'
     | '/boards/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -197,13 +237,17 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/$'
-    | '/admin'
+    | '/sources'
     | '/studio'
+    | '/terms'
     | '/units'
+    | '/views'
+    | '/admin/$section'
     | '/boards/$boardId'
     | '/api/agent/$'
     | '/api/auth/$'
     | '/api/exports/$ticket'
+    | '/admin'
     | '/boards'
   id:
     | '__root__'
@@ -216,13 +260,17 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/_app/$'
-    | '/_app/admin'
+    | '/_app/sources'
     | '/_app/studio'
+    | '/_app/terms'
     | '/_app/units'
+    | '/_app/views'
+    | '/_app/admin/$section'
     | '/_app/boards/$boardId'
     | '/api/agent/$'
     | '/api/auth/$'
     | '/api/exports/$ticket'
+    | '/_app/admin/'
     | '/_app/boards/'
   fileRoutesById: FileRoutesById
 }
@@ -305,11 +353,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSplatRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/admin': {
-      id: '/_app/admin'
-      path: '/admin'
-      fullPath: '/admin'
-      preLoaderRoute: typeof AppAdminRouteImport
+    '/_app/sources': {
+      id: '/_app/sources'
+      path: '/sources'
+      fullPath: '/sources'
+      preLoaderRoute: typeof AppSourcesRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/studio': {
@@ -319,11 +367,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppStudioRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/terms': {
+      id: '/_app/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof AppTermsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/units': {
       id: '/_app/units'
       path: '/units'
       fullPath: '/units'
       preLoaderRoute: typeof AppUnitsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/views': {
+      id: '/_app/views'
+      path: '/views'
+      fullPath: '/views'
+      preLoaderRoute: typeof AppViewsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/admin/': {
+      id: '/_app/admin/'
+      path: '/admin'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AppAdminIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/admin/$section': {
+      id: '/_app/admin/$section'
+      path: '/admin/$section'
+      fullPath: '/admin/$section'
+      preLoaderRoute: typeof AppAdminSectionRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/boards/': {
@@ -366,19 +442,27 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppSplatRoute: typeof AppSplatRoute
-  AppAdminRoute: typeof AppAdminRoute
+  AppSourcesRoute: typeof AppSourcesRoute
   AppStudioRoute: typeof AppStudioRoute
+  AppTermsRoute: typeof AppTermsRoute
   AppUnitsRoute: typeof AppUnitsRoute
+  AppViewsRoute: typeof AppViewsRoute
+  AppAdminSectionRoute: typeof AppAdminSectionRoute
   AppBoardsBoardIdRoute: typeof AppBoardsBoardIdRoute
+  AppAdminIndexRoute: typeof AppAdminIndexRoute
   AppBoardsIndexRoute: typeof AppBoardsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppSplatRoute: AppSplatRoute,
-  AppAdminRoute: AppAdminRoute,
+  AppSourcesRoute: AppSourcesRoute,
   AppStudioRoute: AppStudioRoute,
+  AppTermsRoute: AppTermsRoute,
   AppUnitsRoute: AppUnitsRoute,
+  AppViewsRoute: AppViewsRoute,
+  AppAdminSectionRoute: AppAdminSectionRoute,
   AppBoardsBoardIdRoute: AppBoardsBoardIdRoute,
+  AppAdminIndexRoute: AppAdminIndexRoute,
   AppBoardsIndexRoute: AppBoardsIndexRoute,
 }
 

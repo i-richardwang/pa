@@ -64,6 +64,28 @@ describe("指标名在哪里出现，就在哪里打开这一列的口径", () =
     expect(exact(thead(container), org!.title).closest("th")!.hasAttribute("aria-sort")).toBe(true);
   });
 
+  test("瓦片长表头保留完整口径与独立排序，横向滚动时仍有位置提示", async () => {
+    const title = "年初至今主动离职率（含跨组织调动）";
+    const columns = pointCard.columns.map((column) =>
+      column.key === "leave_rate" ? { ...column, title } : column,
+    );
+    const { container } = render(
+      <CrystalBoxCard payload={asTable({ ...pointCard, columns })} variant="tile" />,
+    );
+    const name = exact(thead(container), title);
+    expect(name.closest("th")?.getAttribute("scope")).toBe("col");
+    expect(
+      container.querySelector('[data-stage="table"] [data-slot="column-position"]'),
+    ).not.toBeNull();
+    const before = order(container);
+    await click(name);
+    expect(popup(`「${title}」的口径`).textContent).toContain("是否离职取平均");
+    expect(order(container)).toEqual(before);
+    await pressEscape();
+    await click(labelled(container, `按「${title}」排序`));
+    expect(order(container)).toEqual(before.toReversed());
+  });
+
   test("指标卡、单指标图与透视表：名称本身就是入口，分组名不是", async () => {
     const kpi = render(<CrystalBoxCard payload={lone} />);
     await click(exact(kpi.container.querySelector('[data-stage="kpi"]')!, "在职人数"));
@@ -80,7 +102,7 @@ describe("指标名在哪里出现，就在哪里打开这一列的口径", () =
     const drawn = { ...pointCard, title: "各组织规模", columns: [org!, headcountColumn!] };
     const chart = render(<CrystalBoxCard payload={drawn} />);
     expect(chart.container.querySelector('[data-stage="chart"]')).not.toBeNull();
-    await click(exact(chart.container.querySelector('[data-slot="stage-row"]')!, "在职人数"));
+    await click(exact(chart.container.querySelector('[aria-label="查询控件"]')!, "在职人数"));
     expect(popupOpen(HEADCOUNT)).toBe(true);
     cleanup();
 

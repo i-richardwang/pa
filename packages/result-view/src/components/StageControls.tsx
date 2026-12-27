@@ -4,7 +4,7 @@ import {
   MAX_TREND_SERIES,
   type PresentationMode,
 } from "@pa/kernel/protocol";
-import { Copy, Diff, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Copy, Diff, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import type {
   ReadingSession,
@@ -13,10 +13,17 @@ import type {
 } from "../compiler/stage_presentation.ts";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
-import { CheckRow, chipButton, field, ListNote, quietButton, SearchField } from "./control_kit.tsx";
+import {
+  CheckRow,
+  chipButton,
+  iconTrigger,
+  ListNote,
+  quietButton,
+  SearchField,
+} from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
-import { CHART_FORM_ICON, CHART_FORM_LABEL, ChartFormSwitch } from "./PlotEditor.tsx";
-import { viewOption, ViewSwitch, type ViewVisual } from "./ViewSwitch.tsx";
+import { CHART_FORM_ICON, CHART_FORM_LABEL } from "./PlotEditor.tsx";
+import { viewOption, type ViewVisual } from "./ViewSwitch.tsx";
 
 export interface Stage {
   presentation: StagePresentation;
@@ -102,7 +109,7 @@ export function SeriesPicker({
         placeholder="搜索名称…"
         value={keyword}
         onChange={setKeyword}
-        className={`${field} mb-2`}
+        className="mb-2"
       />
       <div className="pa-fade-y max-h-56 space-y-0.5 overflow-y-auto">
         {visible.map((item) => {
@@ -132,111 +139,75 @@ export function SeriesPicker({
   );
 }
 
-/** The switches that change only how the rows on screen are read. */
+/** The same presentation menu serves a result, its full screen and its board tile. */
 export function StageSwitches({
-  stage: { presentation, dispatch, switchMode },
+  stage,
   compact = false,
+  onCopy,
 }: {
   stage: Stage;
   compact?: boolean;
+  onCopy?: () => void;
 }) {
-  const { modes, mode, activeForm, availableForms, deltaToggle } = presentation;
-  const showFormSwitch = mode === "chart" && activeForm !== undefined && availableForms.length > 1;
-  const ActiveFormIcon = activeForm ? CHART_FORM_ICON[activeForm] : CHART_FORM_ICON.bar;
-  return (
-    <>
-      {showFormSwitch && activeForm && !compact && (
-        <ChartFormSwitch
-          forms={availableForms}
-          value={activeForm}
-          onChange={(form) => dispatch({ type: "set_form", form })}
-        />
-      )}
-      {showFormSwitch && activeForm && compact && (
-        <CardMenu
-          label="图型"
-          title="切换图型"
-          align="end"
-          className="grid size-7 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
-          trigger={<ActiveFormIcon />}
-          entries={formMenuEntries(availableForms, activeForm, dispatch)}
-        />
-      )}
-      {deltaToggle && (
-        <button
-          type="button"
-          onClick={() => dispatch({ type: "toggle_delta" })}
-          className={chipButton}
-        >
-          {deltaToggle.label}
-        </button>
-      )}
-      <ViewSwitch
-        modes={modes}
-        mode={mode}
-        visual={viewVisual(presentation)}
-        onChange={switchMode}
-      />
-    </>
-  );
-}
-
-/**
- * What a tile lends its frame: the switches side by side, or behind one button where a finger
- * keeps them on screen for good and they would stand in the way of the title.
- * On coarse pointers, the display targets form a single mutually-exclusive radio group so exactly
- * one display mode/form is checked at any time.
- */
-export function TileSwitches({ stage, onCopy }: { stage: Stage; onCopy?: () => void }) {
   const { presentation, dispatch, switchMode } = stage;
   const { modes, mode, activeForm, availableForms, deltaToggle } = presentation;
   const visual = viewVisual(presentation);
-  const expandForms = modes.includes("chart") && availableForms.length > 1;
-  const displayEntries: MenuEntry[] = expandForms
-    ? [
-        ...(modes.includes("kpi") ? [modeEntry("kpi", mode, visual, switchMode)] : []),
-        ...formMenuEntries(availableForms, mode === "chart" ? activeForm : undefined, dispatch),
-        ...(modes.includes("table") ? [modeEntry("table", mode, visual, switchMode)] : []),
-      ]
-    : (modes.length > 1 ? modes : []).map((option) => modeEntry(option, mode, visual, switchMode));
-  const entries: MenuEntry[] = [
-    ...displayEntries,
-    ...(deltaToggle
-      ? [
-          {
-            key: "delta",
-            label: deltaToggle.label,
-            icon: <Diff />,
-            onSelect: () => dispatch({ type: "toggle_delta" }),
-          },
-        ]
-      : []),
-    ...(onCopy ? [{ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy }] : []),
-  ];
-  const { icon: Current } = viewOption(mode, visual);
-  const folds = entries.length > 1;
-  return (
-    <>
-      <div className={`flex items-center ${folds ? "pointer-coarse:hidden" : ""}`}>
-        <StageSwitches stage={stage} compact />
-        {onCopy && (
-          <IconButton label="复制表格" onClick={onCopy}>
-            <Copy />
-          </IconButton>
-        )}
-      </div>
-      {folds && (
-        <div className="hidden pointer-coarse:block">
-          <CardMenu
-            label="显示方式"
-            title="显示方式"
-            align="end"
-            className="grid size-7 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
-            trigger={<Current />}
-            entries={entries}
-          />
-        </div>
-      )}
-    </>
+  const options = modes.flatMap((option) =>
+    option === "chart" && availableForms.length
+      ? formMenuEntries(availableForms, mode === "chart" ? activeForm : undefined, dispatch)
+      : [modeEntry(option, mode, visual, switchMode)],
   );
+  const entries: MenuEntry[] = options.length > 1 ? options : [];
+  if (deltaToggle)
+    entries.push({
+      key: "delta",
+      label: deltaToggle.label,
+      icon: <Diff />,
+      onSelect: () => dispatch({ type: "toggle_delta" }),
+    });
+  if (onCopy) entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy });
+  if (!entries.length) return null;
+  if (entries.length === 1 && onCopy)
+    return (
+      <IconButton label="复制表格" onClick={onCopy}>
+        <Copy />
+      </IconButton>
+    );
+  const current = options.find((entry) => entry.checked);
+  const { icon: Current, label } = viewOption(mode, visual);
+  const title = current?.label ?? label;
+
+  return (
+    <CardMenu
+      label="显示方式"
+      title={`显示方式 · ${title}`}
+      align="end"
+      className={
+        compact
+          ? iconTrigger
+          : "inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-secondary text-xs hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
+      }
+      trigger={
+        <>
+          <span
+            data-mode={mode}
+            data-form={visual.form}
+            className={compact ? "" : "@max-xs:hidden"}
+          >
+            <Current />
+          </span>
+          {!compact && (
+            <>
+              {title}
+              <ChevronDown className="size-3!" />
+            </>
+          )}
+        </>
+      }
+      entries={entries}
+    />
+  );
+}
+export function TileSwitches({ stage, onCopy }: { stage: Stage; onCopy?: () => void }) {
+  return <StageSwitches stage={stage} compact onCopy={onCopy} />;
 }

@@ -2,12 +2,14 @@ import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test";
 import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import { countOf } from "../../../tests/definitions";
 import { installHappyDom } from "../../../tests/happy_dom";
 import { MAX_COMPOSED_METRICS, type UnitsNavigation } from "./units_model";
 
 const METRICS = Array.from({ length: MAX_COMPOSED_METRICS + 1 }, (_, at) => ({
   id: `metric_${at}`,
   title: `指标 ${at}`,
+  version: "1",
   sources: ["staff"],
   calls: [],
 }));
@@ -27,6 +29,35 @@ beforeAll(async () => {
     listCertifiedUnitsFn: async () => {
       if (offline) throw new TypeError("Failed to fetch");
       return METRICS;
+    },
+    inspectMetricFn: async ({ data }: { data: { unit_id: string } }) => {
+      const metric = METRICS.find((item) => item.id === data.unit_id)!;
+      const reading = countOf(metric.title, "人员月快照");
+      reading.org_context = "月末所在组织";
+      reading.measures[0]!.value_unit = { symbol: "人" };
+      reading.measures[0]!.quantity = metric.id === "metric_1" ? "flow" : "stock";
+      return {
+        metric: {
+          ...metric,
+          domain: "人员统计",
+          params: [],
+          space: "certified",
+          status: "certified",
+        },
+        reading,
+        recipe: {
+          ...metric,
+          params: [],
+          steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+          output: "base",
+        },
+        sources: ["staff"],
+        calls: [],
+        dimensions: [],
+        downstream: [],
+        official_views: [],
+        boards: [],
+      };
     },
     listSourcesFn: async () => ({ sources: [] }),
   }));
@@ -169,4 +200,85 @@ test("只选一项时直接运行它；选满后其余的不能再选", async ()
   const last = page.getByRole("checkbox", { name: `选择 ${METRICS.at(-1)!.title}` });
   expect(last.getAttribute("aria-checked")).toBe("false");
   expect(last.getAttribute("aria-disabled")).toBe("true");
+});
+
+test("窄面板原处阅读，返回和 Esc 都把焦点交还所选行", async () => {
+  const { page, click } = await openTab();
+  const row = page.getByRole("button", { name: "指标 2" });
+  await click("指标 2");
+  expect(page.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(page.getByRole("region", { name: "指标详情" }));
+  await click("返回指标列表");
+  expect(document.activeElement).toBe(row);
+  await click("指标 2");
+  await rtl.act(async () => {
+    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
+  });
+  expect(document.activeElement).toBe(row);
+  expect(page.queryByRole("region", { name: "指标详情" })).toBeNull();
+});
+
+test("宽面板连续核对指标，搜索不抢焦点，多选暂停阅读", async () => {
+  const original = globalThis.ResizeObserver;
+  let resize: ((width: number) => void) | undefined;
+  globalThis.ResizeObserver = class extends original {
+    constructor(callback: ResizeObserverCallback) {
+      super(callback);
+      resize ??= (width) => callback([{ contentRect: { width } } as ResizeObserverEntry], this);
+    }
+  };
+  try {
+    const { page, click, opened } = await openTab();
+    await rtl.act(async () => {
+      resize!(960);
+    });
+    expect(page.getByRole("heading", { name: "指标 0" })).toBeTruthy();
+    expect(page.queryByRole("button", { name: "返回指标列表" })).toBeNull();
+    await click("指标 2");
+    expect(page.getByRole("heading", { name: "指标 2" })).toBeTruthy();
+    expect(page.getByRole("button", { name: "指标 2" }).getAttribute("aria-current")).toBe("true");
+    await click("展开关系图");
+    expect(document.querySelector('svg[aria-label="上下游关系图"]')).toBeTruthy();
+    await click("指标 1");
+    expect(document.querySelector('svg[aria-label="上下游关系图"]')).toBeNull();
+    await click("查看数据");
+    expect(opened).toEqual(["metric_1"]);
+    const search = page.getByLabelText("搜索指标字典");
+    await rtl.act(async () => {
+      search.focus();
+      rtl.fireEvent.change(search, { target: { value: "指标 3" } });
+    });
+    expect(document.activeElement).toBe(search);
+    expect(page.getByRole("heading", { name: "指标 3" })).toBeTruthy();
+    await click("多选");
+    expect(page.queryByRole("region", { name: "指标详情" })).toBeNull();
+    await click("退出多选");
+    await click("指标 3");
+    await rtl.act(async () => {
+      resize!(420);
+    });
+    await click("返回指标列表");
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "指标 3" }));
+  } finally {
+    globalThis.ResizeObserver = original;
+  }
+});
+
+test("票据按当前指标展示口径、归属与单位，切换后重新折叠完整依据", async () => {
+  const { page, click } = await openTab();
+  await click("指标 2");
+  const ticket = page.getByRole("article");
+  expect(ticket.querySelectorAll(".cromma-ticket-piece")).toHaveLength(2);
+  expect(ticket.textContent).toContain("人员统计");
+  expect(ticket.textContent).toContain("按员工编号去重计数");
+  expect(ticket.textContent).toContain("观察月末 · 单位 人");
+  expect(ticket.textContent).toContain("组织归属月末所在组织");
+  expect(ticket.textContent).toContain("来源信息不可用，截止时间未知");
+  expect(page.queryByRole("button", { name: /完整定义/ })).toBeNull();
+  await click("展开口径说明");
+  expect(page.getByRole("button", { name: /完整定义/ })).toBeTruthy();
+  await click("返回指标列表");
+  await click("指标 1");
+  expect(page.getByRole("article").getAttribute("style")).not.toBe(ticket.getAttribute("style"));
+  expect(page.queryByRole("button", { name: /完整定义/ })).toBeNull();
 });

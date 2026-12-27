@@ -16,7 +16,7 @@ import {
   streamAgentResponse,
   type AgentModelProvider,
 } from "../src/agent/index.ts";
-import { HOST_NOTE, questionText } from "../src/agent/context.ts";
+import { HOST_NOTE, prepareQuestion } from "../src/agent/context.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { KernelService } from "../src/kernel/service.ts";
@@ -1066,17 +1066,17 @@ test("提问中提及的对象按目录写出名称，业务术语也不例外�
     { kind: "term", id: "term_2" },
   ] as const;
   assert.equal(
-    questionText("问题", visible, { mentions }, [], undefined),
+    prepareQuestion("问题", visible, { mentions }, [], undefined).content,
     "问题\n\n用户在提问中提及：指标「在职人数」（metric_id=headcount）、业务术语「编制」（term_id=term_1）",
   );
-  assert.equal(questionText("问题", visible, { board_id: "b1" }, [], undefined), "问题");
+  assert.equal(prepareQuestion("问题", visible, { board_id: "b1" }, [], undefined).content, "问题");
   // An earlier version goes by the title it had, and only where the caller may use it.
   const page = { unit_id: "headcount", unit_version: "1" };
   const versions = ["1", "9"].map(
     (version) => ({ kind: "metric", id: "headcount", version }) as const,
   );
   assert.equal(
-    questionText("问题", visible, { ...page, mentions: versions }, [], undefined),
+    prepareQuestion("问题", visible, { ...page, mentions: versions }, [], undefined).content,
     [
       "问题\n",
       "用户当前页面：指标「在册人数」（metric_id=headcount，version=1）",

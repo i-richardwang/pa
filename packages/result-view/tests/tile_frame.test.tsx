@@ -26,7 +26,7 @@ afterEach(cleanup);
 
 const stage = (container: ParentNode) =>
   container.querySelector("[data-stage]")?.getAttribute("data-stage");
-const switches = (scope: ParentNode) => scope.querySelectorAll('[aria-label="视图切换"]').length;
+const switches = (scope: ParentNode) => scope.querySelectorAll('[aria-label="显示方式"]').length;
 
 test("瓦片把图型切换与复制交给外框的位置；外框尚未就位时先不画，不给位置时浮在卡片角上", async () => {
   const written: string[] = [];
@@ -41,16 +41,16 @@ test("瓦片把图型切换与复制交给外框的位置；外框尚未就位�
   rerender(card(tools));
   expect([switches(tools), switches(container)]).toEqual([1, 0]);
   expect(tools.querySelector('[aria-label="复制表格"]')).toBeNull();
-  await click(presentation(tools, "表格"));
+  await presentation(tools, "表格");
   expect(stage(container)).toBe("table");
-  await click(labelled(tools, "复制表格"));
+  await presentation(tools, "复制表格");
   expect(written).toHaveLength(1);
   expect(container.querySelector('[role="status"]')?.textContent).toBe("已复制");
 
   rerender(card(undefined));
   expect([switches(tools), switches(container)]).toEqual([0, 1]);
   // Out of sight until pointed at, focused or touched, and never by moving the figures.
-  const corner = labelled(container, "视图切换").closest(".absolute")!;
+  const corner = labelled(container, "显示方式").closest(".absolute")!;
   for (const name of [
     "absolute",
     "opacity-0",
@@ -100,7 +100,7 @@ test("菜单打开时键盘落在当前项上，Esc 关闭并把焦点交还按�
 test("「添加」只列还没设置的条件；选定一项后在同一浮层里设置", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
-  await click(button(labelled(container, "查询控件"), "添加"));
+  await click(labelled(container, "调整查询"));
   const offered = popup("添加条件");
   expect(Array.from(offered.querySelectorAll("button"), (b) => b.textContent)).toEqual([
     "对比",
@@ -125,7 +125,7 @@ test("一次给出多个读数时按宽度分列；多组多指标时组名作�
   const GRID = /grid-cols-\[repeat\(auto-fit,minmax\(min\(100%,[\d.]+rem\),1fr\)\)\]/;
   for (const variant of ["default", "tile"] as const) {
     const { container } = render(<CrystalBoxCard payload={pointCard} variant={variant} />);
-    await click(presentation(container, "指标卡"));
+    await presentation(container, "指标卡");
     const groups = Array.from(container.querySelectorAll("[data-group]"));
     expect(groups.map((g) => g.querySelector("h3")?.textContent)).toEqual(["Org A", "Org B"]);
     for (const group of groups) {
@@ -139,7 +139,7 @@ test("一次给出多个读数时按宽度分列；多组多指标时组名作�
 
     const sole = { ...pointCard, columns: pointCard.columns.slice(0, 2) };
     const flat = render(<CrystalBoxCard payload={sole} variant={variant} />).container;
-    await click(presentation(flat, "指标卡"));
+    await presentation(flat, "指标卡");
     expect(flat.querySelector('[data-stage="kpi"]')?.className).toMatch(GRID);
     expect(flat.querySelector("[data-group]")).toBeNull();
     expect(flat.textContent).toContain("Org A · 在职人数");
@@ -207,10 +207,7 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
   const { container, rerender } = render(card(pointCard, null));
   const tools = document.body.appendChild(document.createElement("div"));
   rerender(card(pointCard, tools));
-  const spread = labelled(tools, "视图切换").parentElement!;
-  const folded = labelled(tools, "显示方式").parentElement!;
-  expect(spread.classList.contains("pointer-coarse:hidden")).toBe(true);
-  expect(folded.className).toBe("hidden pointer-coarse:block");
+  expect(switches(tools)).toBe(1);
   const entries = async () => {
     const menu = await openMenu(tools, "显示方式");
     return Array.from(menu.querySelectorAll<HTMLElement>("button"));
@@ -257,17 +254,17 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
     ),
   );
   expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
-  expect(tools.querySelector('[aria-label="视图切换"]')).toBeNull();
+  expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
   expect(tools.querySelector('[aria-label="复制表格"]')).toBeNull();
   tools.remove();
 });
 
-test("展开的卡片把图型切换放在查询控件一行，换成表格也不移位；没有控件的卡片放在图形上方", async () => {
+test("展开的卡片把显示方式放在标题旁，切换表格和隐藏查询条件都不移位", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
-  const placed = () => labelled(container, "视图切换").closest('[aria-label="查询控件"]');
+  const placed = () => labelled(container, "显示方式").closest("header");
   expect(placed()).not.toBeNull();
-  await click(presentation(container, "表格"));
+  await presentation(container, "表格");
   expect(stage(container)).toBe("table");
   expect(placed()).not.toBeNull();
   expect(container.querySelector('[data-slot="stage-row"]')).toBeNull();
@@ -276,7 +273,7 @@ test("展开的卡片把图型切换放在查询控件一行，换成表格也�
   const bare = render(
     <CrystalBoxCard payload={regroupable} host={host} controls={false} />,
   ).container;
-  expect(labelled(bare, "视图切换").closest('[data-slot="stage-row"]')).not.toBeNull();
+  expect(labelled(bare, "显示方式").closest("header")).not.toBeNull();
 });
 
 test("被隐藏的大号读数写明「已隐藏」，不画成一条横线", async () => {
@@ -319,7 +316,7 @@ test("数字按所在列收缩字号，一组数字取最宽的一个，大小�
   expect(long[0]!).toBeLessThan(short!);
 });
 
-test("紧凑卡片、隐藏控件与只读结果都说明查询的排名范围和作者提示", () => {
+test("紧凑卡片、隐藏控件与只读结果都保留实际排名范围，静态说明按需查看", () => {
   const description = "离职总数含其他离职";
   const payload = {
     ...pointCard,
@@ -337,7 +334,7 @@ test("紧凑卡片、隐藏控件与只读结果都说明查询的排名范围�
   for (const props of [{ variant: "tile" as const }, { controls: false }, {}]) {
     const { container } = render(<CrystalBoxCard payload={payload} {...props} />);
     expect(container.textContent).toContain("离职率降序、组织升序 · 前 1 项");
-    expect(container.textContent?.split(description)).toHaveLength(2);
+    expect(container.textContent).not.toContain(description);
     cleanup();
   }
 });
@@ -390,7 +387,7 @@ test("收起控件时保留运行筛选、组织交集和实际参数，展开�
     "组织范围：Org A ∩ 平台组 · 招聘渠道：校招 · 管理者：否 · 岗位序列 排除 技术、运营 · 司龄≥3 · 包含远程：否 · 职级：P5",
   );
   expect(summary.querySelector("button")).toBeNull();
-  expect(container.textContent).toContain("默认包含所有招聘渠道");
+  expect(container.textContent).not.toContain("默认包含所有招聘渠道");
   rerender(tile(true));
   expect(container.querySelector('[aria-label="生效条件"]')).toBeNull();
   const controls = labelled(container, "查询控件");

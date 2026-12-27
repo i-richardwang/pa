@@ -3,10 +3,25 @@ export const SHELL_PATHS = {
   boards: "/boards",
   units: "/units",
   admin: "/admin",
+  views: "/views",
+  terms: "/terms",
+  sources: "/sources",
 } as const;
 
-type ShellRouteKey = keyof typeof SHELL_PATHS;
-type ShellRoutePath = (typeof SHELL_PATHS)[ShellRouteKey];
+export const ADMIN_PAGES = [
+  { key: "users", label: "成员与权限" },
+  { key: "packs", label: "数据权限包" },
+  { key: "governance", label: "数据与发布" },
+  { key: "terms", label: "业务术语管理" },
+  { key: "audit", label: "使用记录" },
+] as const;
+export type AdminSection = (typeof ADMIN_PAGES)[number]["key"];
+export function isAdminSection(value: unknown): value is AdminSection {
+  return ADMIN_PAGES.some((page) => page.key === value);
+}
+
+type ShellRouteKey = keyof typeof SHELL_PATHS | `admin-${AdminSection}`;
+type ShellRoutePath = (typeof SHELL_PATHS)[keyof typeof SHELL_PATHS] | `/admin/${AdminSection}`;
 
 export type NavIconName = ShellRouteKey;
 
@@ -50,6 +65,57 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
     ],
   },
 ];
+
+const SECTIONS: readonly NavGroup[] = [
+  {
+    id: "studio",
+    label: "分析工具",
+    items: [
+      {
+        key: "views",
+        label: "视图库",
+        path: SHELL_PATHS.views,
+        icon: "views",
+        keywords: ["官方视图", "已存视图"],
+      },
+    ],
+  },
+  {
+    id: "units",
+    label: "参考资料",
+    items: [
+      { key: "terms", label: "业务术语", path: SHELL_PATHS.terms, icon: "terms" },
+      { key: "sources", label: "数据源", path: SHELL_PATHS.sources, icon: "sources" },
+    ],
+  },
+  {
+    id: "admin",
+    label: "系统管理模块",
+    items: ADMIN_PAGES.map(({ key, label }) => ({
+      key: `admin-${key}`,
+      label,
+      path: `/admin/${key}`,
+      icon: `admin-${key}`,
+      adminOnly: true,
+    })),
+  },
+];
+
+export function navigationSection(pathname: string, isAdmin: boolean): NavGroup | undefined {
+  return SECTIONS.find(
+    (group) =>
+      (isAdmin || group.id !== "admin") &&
+      (isNavPathActive(pathname, `/${group.id}`) ||
+        group.items.some((item) => isNavPathActive(pathname, item.path))),
+  );
+}
+
+export function searchablePages(isAdmin: boolean): NavEntry[] {
+  return [
+    ...visibleNavItems(isAdmin),
+    ...SECTIONS.flatMap((group) => group.items.filter((item) => !item.adminOnly || isAdmin)),
+  ];
+}
 
 const SHELL_SHORTCUTS = [
   {
@@ -95,6 +161,17 @@ function normalizePathname(pathname: string): string {
   return withoutQuery || "/";
 }
 
+/** Width follows the work on screen. Opening a detail or changing a filter keeps the same column. */
+export function pageMeasure(pathname: string) {
+  const path = normalizePathname(pathname);
+  if (path === SHELL_PATHS.studio || path.startsWith(`${SHELL_PATHS.boards}/`)) return "canvas";
+  if (path === SHELL_PATHS.units || path === SHELL_PATHS.boards || path === "/admin/audit")
+    return "workspace";
+  if (path === "/admin/governance" || path === SHELL_PATHS.terms || path === SHELL_PATHS.sources)
+    return "reading";
+  return "list";
+}
+
 export function visibleNavGroups(isAdmin: boolean): NavGroup[] {
   return SHELL_NAV_GROUPS.map((group) => ({
     ...group,
@@ -124,8 +201,12 @@ export function activeNavPath(pathname: string, paths: readonly string[]): strin
 /** What a page is called, also for someone whose sidebar does not lead there. */
 export function routeTitle(
   pathname: string,
-  items: readonly { path: string; label: string }[] = visibleNavItems(true),
+  items: readonly { path: string; label: string }[] = searchablePages(true),
   fallback = "",
 ): string {
-  return items.find((item) => isNavPathActive(pathname, item.path))?.label ?? fallback;
+  const path = activeNavPath(
+    pathname,
+    items.map((item) => item.path),
+  );
+  return items.find((item) => item.path === path)?.label ?? fallback;
 }

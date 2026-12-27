@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   autoUpdate,
   flip,
@@ -14,6 +14,7 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
+import { TAB_STOPS } from "../theme/modal_surface.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 
 /** The margin of a phone page and of an embedded card, whose width a popup there takes up. */
@@ -71,6 +72,15 @@ export function CardPopup({
     useDismiss(context, { escapeKey: false }),
     useRole(context),
   ]);
+  // Floating UI 默认在下一帧聚焦首项，可能覆盖读者刚选中的另一项。
+  useLayoutEffect(() => {
+    const panel = elements.floating;
+    if (!open || !panel || panel.contains(panel.ownerDocument.activeElement)) return;
+    const first = Array.from(panel.querySelectorAll<HTMLElement>(TAB_STOPS)).find(
+      (item) => item.tabIndex >= 0 && item.getClientRects().length && !item.closest("[inert]"),
+    );
+    (first ?? panel).focus({ preventScroll: true });
+  }, [open, elements.floating]);
   useEscapeLayer("popup", open, refs.floating, (event) =>
     context.onOpenChange(false, event, "escape-key"),
   );
@@ -100,12 +110,13 @@ export function CardPopup({
           root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
         >
           {/* A panel may replace the button that was just pressed; the keyboard stays in the popup. */}
-          <FloatingFocusManager context={context} modal={false} restoreFocus>
+          <FloatingFocusManager context={context} modal={false} initialFocus={-1} restoreFocus>
             <div
               ref={refs.setFloating}
               data-card-layer="popup"
               style={floatingStyles}
               role="dialog"
+              tabIndex={-1}
               aria-label={label}
               className={`pa-popup-surface z-[60] overflow-y-auto p-2.5 outline-none max-[420px]:w-[calc(100vw-2rem)] ${wide ? "w-[30rem]" : "w-64"}`}
               {...getFloatingProps()}

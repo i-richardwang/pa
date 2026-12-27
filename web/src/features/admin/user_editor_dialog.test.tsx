@@ -144,13 +144,17 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     const view = rtl.within(baseElement);
 
     // 显式告警未在本地列表中的权限包 ID，并提供勾选与刷新按钮
-    expect(await view.findByText("成员持有未在本地列表中的权限包 ID")).toBeTruthy();
+    expect(await view.findByText("有权限包不在当前列表中")).toBeTruthy();
     const unknownCheckbox = view.getByRole("checkbox", { name: /pack_from_admin_b/ });
     expect(unknownCheckbox.getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("button", { name: "刷新权限包列表" })).toBeTruthy();
 
+    expect(view.getByRole("button", { name: "保存权限" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
     // 仅切换组织范围并提交，未知 packId 必须原样保留
     rtl.fireEvent.click(view.getByRole("radio", { name: "指定组织与部门" }));
+    expect(view.getByText("移除组织范围")).toBeTruthy();
     rtl.fireEvent.click(view.getByRole("button", { name: "保存权限" }));
 
     await rtl.waitFor(() => {
@@ -243,7 +247,7 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     rtl.fireEvent.click(refreshView.getByRole("button", { name: "刷新权限包列表" }));
 
     expect(refreshes).toBe(1);
-    expect(refreshView.queryByText("成员持有未在本地列表中的权限包 ID")).toBeNull();
+    expect(refreshView.queryByText("有权限包不在当前列表中")).toBeNull();
     expect(
       refreshView
         .getByRole("checkbox", { name: /管理员 B 新建权限包/ })
@@ -252,6 +256,12 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     expect(
       refreshView.getByRole("radio", { name: "指定组织与部门" }).getAttribute("aria-checked"),
     ).toBe("true");
+
+    rtl.fireEvent.click(refreshView.getByText("研发中心"));
+    expect(refreshView.getByRole("button", { name: "移除组织研发中心" })).toBeTruthy();
+    rtl.fireEvent.click(refreshView.getByRole("radio", { name: "全部组织" }));
+    rtl.fireEvent.click(refreshView.getByRole("radio", { name: "指定组织与部门" }));
+    expect(refreshView.getByRole("button", { name: "移除组织研发中心" })).toBeTruthy();
 
     // 3. user.revision 推进后会话按键 remount，重置为最新服务端状态
     await rtl.act(async () => {

@@ -10,7 +10,7 @@ import {
 import type * as React from "react";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { NavIcon } from "./nav_icon.tsx";
-import { activeNavPath, visibleNavItems } from "./navigation.ts";
+import { activeNavPath, navigationSection, visibleNavItems } from "./navigation.ts";
 import { ThemeSwitcher } from "./view_chrome.tsx";
 
 export type ShellUser = {
@@ -89,14 +89,16 @@ function Account({
 
 function Places({ user, recent, pathname, onNavigate }: AppSidebarProps) {
   const { close } = Magpie.useSidebarPlace();
-  const items = visibleNavItems(user.isAdmin ?? user.role === "admin");
+  const isAdmin = user.isAdmin ?? user.role === "admin";
+  const items = visibleNavItems(isAdmin);
+  const section = navigationSection(pathname, isAdmin);
   const boards = (recent ?? []).map(({ id, title }) => ({
     path: `/boards/${encodeURIComponent(id)}`,
     title,
   }));
   const current = activeNavPath(
     pathname,
-    [...items, ...boards].map((item) => item.path),
+    [...items, ...(section?.items ?? []), ...boards].map((item) => item.path),
   );
   const follow = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (
@@ -125,6 +127,24 @@ function Places({ user, recent, pathname, onNavigate }: AppSidebarProps) {
           {label}
         </Magpie.NavLink>
       ))}
+      {section && (
+        <section aria-label={section.label} className="mt-4 flex flex-col gap-0.5">
+          <h2 className="px-2.5 pb-1.5 text-micro text-ink-2 md:in-[[data-sidebar=collapsed]]:hidden">
+            {section.label}
+          </h2>
+          {section.items.map(({ key, icon, label, path }) => (
+            <Magpie.NavLink
+              key={key}
+              current={current === path}
+              href={path}
+              icon={<NavIcon name={icon} />}
+              onClick={follow}
+            >
+              {label}
+            </Magpie.NavLink>
+          ))}
+        </section>
+      )}
       {boards.length > 0 && (
         <div className="mt-5 flex flex-col gap-0.5 md:in-[[data-sidebar=collapsed]]:hidden">
           <h2 className="px-2.5 pb-1.5 text-micro text-ink-2">最近更新的看板</h2>

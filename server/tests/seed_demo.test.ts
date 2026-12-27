@@ -29,7 +29,9 @@ test("seed_demo seeds shared cards, a live dashboard, a frozen report and public
       const first = await seedDemo(runtime);
       assert.equal(first.dashboard.preset, "dashboard");
       assert.equal(first.report.preset, "report");
-      assert.equal(first.dashboard.tiles.length, 5);
+      assert.equal(first.dashboard.tiles.length, 4);
+      assert.ok(first.dashboard.tiles.every((tile) => tile.kind === "artifact"));
+      assert.equal(first.dashboard.tiles[0]?.layout.y, 0);
       assert.equal(first.report.tiles.length, 3);
 
       const again = await seedDemo(runtime);
@@ -125,7 +127,7 @@ test("seedPresetAccessPacks prepares preset packs ahead of authenticated admin c
         revision: created.revision,
       });
       const seeded = await seedDemo(runtime, created.email);
-      assert.equal(seeded.dashboard.tiles.length, 5);
+      assert.equal(seeded.dashboard.tiles.length, 4);
       assert.equal(seeded.report.tiles.length, 3);
     } finally {
       await runtime.close();

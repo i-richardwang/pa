@@ -13,21 +13,12 @@ import {
   VISIBILITY_OPTIONS,
 } from "#/shared/Choice";
 import {
+  Magpie,
   Alert,
   AlertDescription,
   AlertTitle,
-  Button,
   Checkbox,
-  Dialog,
   DialogClose,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldLabel,
-  Form,
   Input,
   Textarea,
   toastManager,
@@ -118,11 +109,9 @@ export function CrystallizeBriefDialog({
   onOpenBoard: (boardId: string) => void;
 }): ReactElement {
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-2xl">
-        {open ? <CrystallizeBriefForm {...form} onDone={() => onOpenChange(false)} /> : null}
-      </DialogPopup>
-    </Dialog>
+    <Magpie.Dialog title="存为看板" size="lg" onOpenChange={onOpenChange} open={open}>
+      {open ? <CrystallizeBriefForm {...form} onDone={() => onOpenChange(false)} /> : null}
+    </Magpie.Dialog>
   );
 }
 
@@ -139,7 +128,6 @@ function CrystallizeBriefForm({
   onOpenBoard: (boardId: string) => void;
   onDone: () => void;
 }): ReactElement {
-  const field = useId();
   const crystallize = useCrystallizeBriefMutation();
   const sections = useMemo(() => briefSections(turns), [turns]);
   const [title, setTitle] = useState(sessionTitle);
@@ -188,38 +176,31 @@ function CrystallizeBriefForm({
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>存为看板</DialogTitle>
-      </DialogHeader>
-      <Form className="contents" onSubmit={submit}>
-        <DialogPanel className="grid gap-4">
+    <Magpie.DialogForm onSubmit={submit}>
+      <Magpie.DialogBody>
+        <div className="grid gap-4">
           {failure ? (
             <Alert variant="error">
               <AlertTitle>{failure}</AlertTitle>
             </Alert>
           ) : null}
-          <Field>
-            <FieldLabel htmlFor={`${field}-title`}>名称</FieldLabel>
+          <Magpie.Field label="名称">
             <Input
-              id={`${field}-title`}
               maxLength={200}
               onChange={(event) => setTitle(event.target.value)}
               required
               value={title}
             />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${field}-description`}>说明（可选）</FieldLabel>
+          </Magpie.Field>
+          <Magpie.Field label="说明（可选）">
             <Textarea
               className="[&_textarea]:min-h-10"
-              id={`${field}-description`}
               maxLength={2000}
               onChange={(event) => setDescription(event.target.value)}
               rows={2}
               value={description}
             />
-          </Field>
+          </Magpie.Field>
           <ChoiceCards
             label="更新方式"
             onChange={setPreset}
@@ -268,19 +249,19 @@ function CrystallizeBriefForm({
               </section>
             ))}
           </div>
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose render={<Button disabled={busy} variant="tertiary" />}>取消</DialogClose>
-          <Button
-            disabled={!title.trim() || items.length === 0}
-            loading={busy}
-            type="submit"
-            variant="primary"
-          >
-            存为看板
-          </Button>
-        </DialogFooter>
-      </Form>
-    </>
+        </div>
+      </Magpie.DialogBody>
+      <Magpie.DialogFooter>
+        <DialogClose render={<Magpie.Button disabled={busy} variant="ghost" />}>取消</DialogClose>
+        <Magpie.Button
+          disabled={!title.trim() || items.length === 0}
+          loading={busy}
+          type="submit"
+          variant="primary"
+        >
+          存为看板
+        </Magpie.Button>
+      </Magpie.DialogFooter>
+    </Magpie.DialogForm>
   );
 }

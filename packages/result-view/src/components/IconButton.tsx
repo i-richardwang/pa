@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
+import { iconTrigger } from "./control_kit.tsx";
 
-// 样式须与控制台内容区图标按钮保持一致（28px 方形圆角）
 export function IconButton({
   label,
   onClick,
   disabled,
+  retainFocus,
   children,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  retainFocus?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -17,9 +19,10 @@ export function IconButton({
       type="button"
       aria-label={label}
       title={label}
-      disabled={disabled}
-      onClick={onClick}
-      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-secondary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus [&_svg]:size-4"
+      disabled={disabled && !retainFocus}
+      aria-disabled={retainFocus && disabled ? true : undefined}
+      onClick={disabled ? undefined : onClick}
+      className={iconTrigger}
     >
       {children}
     </button>

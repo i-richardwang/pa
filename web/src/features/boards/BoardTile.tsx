@@ -126,6 +126,7 @@ function TileHeader({
   editing,
   mark,
   caption,
+  pickerRef,
   children,
 }: {
   title: string;
@@ -134,6 +135,7 @@ function TileHeader({
   /** What the view waits for. It stays clear of the actions that float over the title. */
   mark: ReactNode;
   caption: string | null;
+  pickerRef: (node: HTMLElement | null) => void;
   children: ReactNode;
 }): ReactElement {
   return (
@@ -144,13 +146,14 @@ function TileHeader({
         >
           <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
         </h3>
-        <div className="flex min-h-5 items-center gap-1.5 empty:hidden">
+        <div className="flex min-h-5 flex-wrap items-center gap-x-1.5 has-[>:only-child:empty]:hidden">
           {caption ? (
             <p className="wrap-anywhere text-micro text-secondary leading-5 tabular-nums">
               {caption}
             </p>
           ) : null}
           {mark}
+          <div ref={pickerRef} className="group/picker -my-1 min-w-0 max-w-full empty:hidden" />
         </div>
       </div>
       {children}
@@ -182,6 +185,7 @@ function ViewTileContent({
   const [expanded, setExpanded] = useState(false);
   /** Where the card shows its own switches; it shows none while the board is being edited. */
   const [tools, setTools] = useState<HTMLElement | null>(null);
+  const [pickerSlot, setPickerSlot] = useState<HTMLElement | null>(null);
   const error = errorText(run.error);
   const visit = baseVisit ? (edited?.base === baseVisit ? edited.visit : baseVisit) : undefined;
   const payload = visit?.payload;
@@ -203,6 +207,7 @@ function ViewTileContent({
     <>
       <TileHeader
         caption={caption}
+        pickerRef={setPickerSlot}
         editing={editing !== null}
         mark={
           tile.has_drift ? (
@@ -233,44 +238,47 @@ function ViewTileContent({
           />
         ) : (
           <div
-            className="absolute top-2.5 right-2 flex h-5.5 shrink-0 items-center rounded-md bg-page pl-1 opacity-0 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:-mt-1.5 pointer-coarse:-mr-2 [&_button]:text-secondary group-hover/tile:opacity-100 has-data-popup-open:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
+            className="absolute top-2.5 right-2 flex h-6 shrink-0 items-center rounded-full bg-page pl-1 opacity-0 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:-mt-1.5 pointer-coarse:-mr-2 group-hover/tile:opacity-100 has-data-popup-open:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
             data-slot="tile-actions"
           >
             <div className="flex items-center" ref={setTools} />
             {payload ? (
               <>
                 <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
-                <Button
-                  aria-label={`放大查看：${title}`}
+                <Magpie.IconButton
+                  label={`放大查看：${title}`}
                   className="pointer-coarse:hidden"
+                  icon={<Maximize2Icon />}
                   onClick={() => setExpanded(true)}
-                  size="icon-xs"
-                  title="放大查看"
-                  variant="tertiary"
-                >
-                  <Maximize2Icon aria-hidden="true" className="size-3.5" />
-                </Button>
+                />
               </>
             ) : null}
             <RowMenu label={`卡片操作：${title}`} reveal="always">
               {payload ? (
-                <MenuItem onClick={() => setExpanded(true)}>
-                  <Maximize2Icon aria-hidden="true" />
+                <MenuItem onClick={() => setExpanded(true)} icon={<Maximize2Icon />}>
                   放大查看
                 </MenuItem>
               ) : null}
-              <MenuItem disabled={!payload} onClick={() => setControlsOpen((open) => !open)}>
-                <SlidersHorizontalIcon aria-hidden="true" />
+              <MenuItem
+                disabled={!payload}
+                onClick={() => setControlsOpen((open) => !open)}
+                icon={<SlidersHorizontalIcon />}
+              >
                 {controlsOpen ? "收起筛选" : "调整时点与维度"}
               </MenuItem>
               {payload && readable ? (
-                <MenuItem disabled={exporting} onClick={() => exportCsv(payload.run_id)}>
-                  <DownloadIcon aria-hidden="true" />
+                <MenuItem
+                  disabled={exporting}
+                  onClick={() => exportCsv(payload.run_id)}
+                  icon={<DownloadIcon />}
+                >
                   导出 CSV
                 </MenuItem>
               ) : null}
-              <MenuItem onClick={() => onOpenInStudio(tile.artifact.id)}>
-                <ExternalLinkIcon aria-hidden="true" />
+              <MenuItem
+                onClick={() => onOpenInStudio(tile.artifact.id)}
+                icon={<ExternalLinkIcon />}
+              >
                 在探索中打开
               </MenuItem>
             </RowMenu>
@@ -303,7 +311,8 @@ function ViewTileContent({
             onExpandedChange={setExpanded}
             onVisitChange={(next) => setEdited({ base: baseVisit, visit: next })}
             tools={tools}
-            variant="tile"
+            pickerSlot={pickerSlot}
+            variant="standard"
             visit={visit}
           />
         )}

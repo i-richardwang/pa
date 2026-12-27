@@ -1,3 +1,4 @@
+import { MetricDomainInput } from "#/shared/MetricDomainInput";
 import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
 import type { MetricInspection } from "@pa/server/console-protocol";
@@ -144,10 +145,6 @@ function CertifyForm({
   const fieldId = useId();
   const publish = useCertifyMetricMutation();
   const units = useQuery(certifiedUnitsQueryOptions);
-  const domains = useMemo(
-    () => [...new Set((units.data ?? []).flatMap((unit) => unit.domain?.trim() || []))],
-    [units.data],
-  );
   const { params, supports_group_by: grouping } = metric;
   const bound = card && cardCalls(card)[0]?.bound_args;
   const diff = told(parentDiff);
@@ -354,30 +351,14 @@ function CertifyForm({
             </Field>
             <Field>
               <FieldLabel htmlFor={`${fieldId}-domain`}>业务域</FieldLabel>
-              <Input
+              <MetricDomainInput
                 id={`${fieldId}-domain`}
-                maxLength={60}
-                onChange={(event) => setDomain(event.target.value)}
+                units={units.data}
                 value={domain}
+                onChange={setDomain}
               />
             </Field>
           </div>
-          {domains.length > 0 ? (
-            <div className="-mx-3 -mt-1.5 flex flex-wrap items-center md:-mx-2.5">
-              {domains.map((name) => (
-                <Button
-                  aria-pressed={domain === name}
-                  key={name}
-                  onClick={() => setDomain(name)}
-                  size="xs"
-                  type="button"
-                  variant={domain === name ? "secondary" : "tertiary-subtle"}
-                >
-                  {name}
-                </Button>
-              ))}
-            </div>
-          ) : null}
           <Field>
             <FieldLabel htmlFor={`${fieldId}-description`}>说明（可选）</FieldLabel>
             <Textarea

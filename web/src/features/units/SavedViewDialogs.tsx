@@ -6,17 +6,8 @@ import { ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
 import { DriftInspector } from "#/shared/DriftInspector";
 import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeActions";
 import {
-  Button,
-  Dialog,
+  Magpie,
   DialogClose,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldLabel,
-  Form,
   Hint,
   Input,
   Sheet,
@@ -52,44 +43,46 @@ export function SavedViewEditor({
       },
     );
   return (
-    <Dialog onOpenChange={(open) => !open && close()} open>
-      <DialogPopup className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>编辑视图</DialogTitle>
-        </DialogHeader>
-        <Form
-          className="contents"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (title.trim() && !change.isPending) save();
-          }}
-        >
-          <DialogPanel className="flex flex-col gap-4">
-            <Field>
-              <FieldLabel>名称</FieldLabel>
+    <Magpie.Dialog
+      busy={change.isPending}
+      title="编辑视图"
+      onOpenChange={(open) => !open && close()}
+      open
+    >
+      <Magpie.DialogForm
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (title.trim() && !change.isPending) save();
+        }}
+      >
+        <Magpie.DialogBody>
+          <div className="flex flex-col gap-4" inert={change.isPending}>
+            <Magpie.Field label="名称">
               <Input maxLength={200} onChange={(e) => setTitle(e.target.value)} value={title} />
-            </Field>
+            </Magpie.Field>
             <ChoiceLine
               label="谁能看"
               onChange={setVisibility}
               options={VISIBILITY_OPTIONS}
               value={visibility}
             />
-          </DialogPanel>
-          <DialogFooter>
-            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-            <Button
-              disabled={!title.trim()}
-              loading={change.isPending}
-              type="submit"
-              variant="primary"
-            >
-              保存
-            </Button>
-          </DialogFooter>
-        </Form>
-      </DialogPopup>
-    </Dialog>
+          </div>
+        </Magpie.DialogBody>
+        <Magpie.DialogFooter>
+          <DialogClose disabled={change.isPending} render={<Magpie.Button variant="ghost" />}>
+            取消
+          </DialogClose>
+          <Magpie.Button
+            disabled={!title.trim()}
+            loading={change.isPending}
+            type="submit"
+            variant="primary"
+          >
+            保存
+          </Magpie.Button>
+        </Magpie.DialogFooter>
+      </Magpie.DialogForm>
+    </Magpie.Dialog>
   );
 }
 

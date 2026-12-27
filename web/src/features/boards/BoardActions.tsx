@@ -11,14 +11,7 @@ import {
 } from "lucide-react";
 import type { ReactElement, ReactNode, Ref } from "react";
 import { copyText } from "#/lib/clipboard";
-import {
-  Button,
-  HeaderTextAction,
-  MenuItem,
-  PopupSection,
-  RowMenu,
-  toastManager,
-} from "#/ui/index";
+import { HeaderTextAction, MenuItem, PopupSection, RowMenu, toastManager } from "#/ui/index";
 
 function copyLink(): void {
   void copyText(window.location.href).then((copied) =>
@@ -47,14 +40,14 @@ function TitlebarAction({
   return (
     <HeaderTextAction
       aria-label={label}
-      className="@max-xl/page:px-2"
+      compact
+      icon={icon}
       disabled={disabled}
       onClick={onClick}
       ref={ref}
       title={label}
     >
-      {icon}
-      <span className="@max-xl/page:hidden">{label}</span>
+      {label}
     </HeaderTextAction>
   );
 }
@@ -72,10 +65,9 @@ function BlockableItem({
   onClick: () => void;
 }): ReactElement {
   return (
-    <MenuItem className="data-disabled:opacity-100" disabled={blocked !== null} onClick={onClick}>
-      {icon}
+    <MenuItem icon={icon} disabled={blocked !== null} onClick={onClick}>
       <span className="flex min-w-0 flex-col">
-        <span className="in-data-disabled:text-disabled">{label}</span>
+        <span>{label}</span>
         {blocked ? <span className="text-2xs text-secondary">{blocked}</span> : null}
       </span>
     </MenuItem>
@@ -114,23 +106,11 @@ export function ReadingActions({
           ref={owner.editButton}
         />
       ) : null}
-      <Button
-        aria-label="复制链接"
-        className="max-sm:hidden"
-        onClick={copyLink}
-        size="icon"
-        title="复制链接"
-        variant="tertiary"
-      >
-        <LinkIcon aria-hidden="true" />
-      </Button>
       <RowMenu label="看板操作" reveal="always">
-        <MenuItem className="sm:hidden" onClick={copyLink}>
-          <LinkIcon aria-hidden="true" />
+        <MenuItem onClick={copyLink} icon={<LinkIcon />}>
           复制链接
         </MenuItem>
-        <MenuItem onClick={onPresent}>
-          <PresentationIcon aria-hidden="true" />
+        <MenuItem onClick={onPresent} icon={<PresentationIcon />}>
           演示
         </MenuItem>
         <BlockableItem
@@ -150,14 +130,12 @@ export function ReadingActions({
                   onClick={owner.onFreeze}
                 />
               ) : null}
-              <MenuItem onClick={owner.onSettings}>
-                <SettingsIcon aria-hidden="true" />
+              <MenuItem onClick={owner.onSettings} icon={<SettingsIcon />}>
                 看板设置
               </MenuItem>
             </PopupSection>
             <PopupSection>
-              <MenuItem onClick={owner.onArchive}>
-                <ArchiveIcon aria-hidden="true" />
+              <MenuItem onClick={owner.onArchive} icon={<ArchiveIcon />}>
                 归档
               </MenuItem>
             </PopupSection>
@@ -195,9 +173,15 @@ export function EditingActions({
         label="添加文本"
         onClick={onAddText}
       />
-      <Button className="mx-1" ref={doneButton} onClick={onDone} loading={saving} variant="primary">
+      <HeaderTextAction
+        className="mx-1"
+        ref={doneButton}
+        onClick={onDone}
+        loading={saving}
+        variant="primary"
+      >
         完成
-      </Button>
+      </HeaderTextAction>
     </div>
   );
 }

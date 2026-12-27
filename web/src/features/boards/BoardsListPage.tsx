@@ -8,13 +8,13 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
   DEFAULT_PAGE_SIZE,
+  HeaderTextAction,
   ListControlBar,
   ListControlCategory,
   ListControlSearch,
+  ListReset,
   ListPageBody,
   ListScrollBody,
-  ListSegment,
-  ListSegmentGroup,
   Magpie,
   TablePager,
   toastManager,
@@ -57,9 +57,8 @@ const EMPTY_TEXT: Record<BoardScope, string> = {
   shared: "还没有团队共享的看板",
 };
 
-const COVER_GRID = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-5";
-const SHORT_GRID = "grid grid-cols-1 gap-5 @2xl/page:grid-cols-2";
-
+const COVER_GRID =
+  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4 @2xl/page:has-[.cromma-card-description]:[&_.cromma-card-heading]:min-h-[calc(22px+var(--text-heading)*var(--text-heading--line-height)+var(--text-caption)*var(--text-caption--line-height))]";
 export function BoardsListPage({
   create,
   scope,
@@ -108,10 +107,13 @@ export function BoardsListPage({
     useMemo(
       () =>
         blank ? null : (
-          <Button onClick={() => setCreateOpen(true)} variant="primary">
-            <PlusIcon aria-hidden="true" />
+          <HeaderTextAction
+            icon={<PlusIcon />}
+            onClick={() => setCreateOpen(true)}
+            variant="primary"
+          >
             新建看板
-          </Button>
+          </HeaderTextAction>
         ),
       [blank],
     ),
@@ -138,17 +140,13 @@ export function BoardsListPage({
         <ListControlBar
           left={
             <>
-              <ListSegmentGroup label="看板范围">
-                {SCOPE_OPTIONS.map((option) => (
-                  <ListSegment
-                    key={option.value}
-                    onClick={() => refilter(onScopeChange)(option.value)}
-                    selected={scope === option.value}
-                  >
-                    {option.label}
-                  </ListSegment>
-                ))}
-              </ListSegmentGroup>
+              <Magpie.Segmented
+                aria-label="看板范围"
+                size="sm"
+                value={scope}
+                onValueChange={refilter(onScopeChange)}
+                options={SCOPE_OPTIONS}
+              />
               <ListControlCategory
                 aria-label="看板类型"
                 onValueChange={refilter(setPreset)}
@@ -156,13 +154,15 @@ export function BoardsListPage({
                 value={preset}
               />
               {boards?.some((board) => board.has_drift) || driftOnly ? (
-                <ListSegment
+                <Magpie.Button
+                  size="sm"
+                  variant={driftOnly ? "secondary" : "ghost"}
                   onClick={() => refilter(setDriftOnly)(!driftOnly)}
-                  selected={driftOnly}
+                  aria-pressed={driftOnly}
                 >
                   有更新
                   <span className="ml-1 text-tertiary tabular-nums">{drifted.length}</span>
-                </ListSegment>
+                </Magpie.Button>
               ) : null}
             </>
           }
@@ -175,6 +175,7 @@ export function BoardsListPage({
                 value={sortBy}
               />
               <ListControlSearch
+                searching={boardsQuery.isPending}
                 aria-label="搜索看板"
                 onValueChange={refilter(setSearchInput)}
                 placeholder="搜索看板名称"
@@ -186,17 +187,17 @@ export function BoardsListPage({
       )}
 
       <ListScrollBody
-        className="-mx-2 px-2 pt-5"
+        className="-mx-2 px-2 pt-4"
         key={JSON.stringify([scope, search, preset, driftOnly, sortBy])}
       >
         {boardsQuery.error ? (
           <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
         ) : !boards ? (
-          <ul aria-busy="true" aria-label="正在加载看板" className={SHORT_GRID}>
-            {[1, 2].map((key) => (
+          <ul aria-busy="true" aria-label="正在加载看板" className={COVER_GRID}>
+            {[1, 2, 3].map((key) => (
               <Magpie.CardSkeleton key={key}>
-                <Magpie.Skeleton className="aspect-[2.5] h-auto max-h-56 min-h-36 w-full" />
-                <Magpie.Skeleton className="h-11 w-1/2" />
+                <Magpie.Skeleton className="aspect-[2/1] max-h-52 min-h-36 w-full" />
+                <Magpie.Skeleton className="h-10 w-2/3" />
               </Magpie.CardSkeleton>
             ))}
           </ul>
@@ -208,9 +209,7 @@ export function BoardsListPage({
             title={filtered ? "没有匹配的看板" : EMPTY_TEXT[scope]}
           >
             {filtered ? (
-              <Button onClick={showAll}>
-                {!search ? "清除筛选" : narrowed ? "清除搜索和筛选" : "清空搜索"}
-              </Button>
+              <ListReset onReset={showAll} searched={Boolean(search)} filtered={narrowed} />
             ) : blank ? (
               <Button onClick={() => setCreateOpen(true)} variant="primary">
                 <PlusIcon aria-hidden="true" />
@@ -222,7 +221,7 @@ export function BoardsListPage({
           </Magpie.Empty>
         ) : (
           <>
-            <ul aria-label="看板列表" className={boards.length <= 2 ? SHORT_GRID : COVER_GRID}>
+            <ul aria-label="看板列表" className={COVER_GRID}>
               {rows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE).map((board) => (
                 <BoardCover
                   board={board}

@@ -2,14 +2,6 @@ import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import type * as React from "react";
 import { createContext, useCallback, useContext, useLayoutEffect, useState } from "react";
 import { cn } from "#/lib/cn";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "#/ui/primitives/select";
-
 type ShellSlot<T> = {
   Provider: (props: { children: React.ReactNode }) => React.ReactElement;
   useValue: () => T | null;
@@ -89,6 +81,9 @@ export function ShellChromeProvider({
   );
 }
 
+/** The title, toolbar and scroller take the same inset and cap from their page. */
+export const pageColumn = "mx-auto w-full max-w-(--page-width) px-4 @2xl/page:px-6";
+
 export function ListPageBody({
   children,
   className,
@@ -98,10 +93,7 @@ export function ListPageBody({
 }): React.ReactElement {
   return (
     <div
-      className={cn(
-        "mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 flex-col px-4 text-caption @2xl/page:px-6",
-        className,
-      )}
+      className={cn(pageColumn, "flex min-h-0 flex-1 flex-col text-caption", className)}
       data-slot="list-page-body"
     >
       {children}
@@ -126,25 +118,16 @@ export function ListScrollBody({
   );
 }
 
-/** A page read from top to bottom: boards use the full measure, prose the narrow one. */
+/** A document scrolls as a whole, including the tools in its body. */
 export function DocumentColumn({
-  measure = "wide",
   children,
   className,
 }: {
-  measure?: "wide" | "prose";
   children: React.ReactNode;
   className?: string;
 }): React.ReactElement {
   return (
-    <div
-      className={cn(
-        "mx-auto flex w-full flex-col px-4 @2xl/page:px-6",
-        measure === "wide" ? "max-w-[1200px]" : "max-w-[832px]",
-        className,
-      )}
-      data-slot="document-column"
-    >
+    <div className={cn(pageColumn, "flex flex-col", className)} data-slot="document-column">
       {children}
     </div>
   );
@@ -190,29 +173,47 @@ export function ListControlCategory<T extends string>({
   "aria-label"?: string;
 }): React.ReactElement {
   return (
-    <Select
-      onValueChange={(next) => {
-        if (typeof next === "string") onValueChange(next as T);
-      }}
+    <Magpie.Select<T>
+      variant="quiet"
+      aria-label={ariaLabel}
+      options={options}
       value={value}
+      placeholder={ariaLabel}
+      onValueChange={onValueChange}
+    />
+  );
+}
+
+/** When the empty result disappears its button disappears too. Keep the next keystroke
+ * in this list's own search, even when a second list is open beside it. */
+export function ListReset({
+  searched,
+  filtered,
+  onReset,
+}: {
+  searched: boolean;
+  filtered?: boolean;
+  onReset: () => void;
+}): React.ReactElement | null {
+  if (!searched && !filtered) return null;
+  return (
+    <Magpie.Button
+      variant="secondary"
+      onClick={(event) => {
+        event.currentTarget
+          .closest('[data-slot="list-page-body"]')
+          ?.querySelector<HTMLInputElement>('[data-slot="list-search"] input')
+          ?.focus({ preventScroll: true });
+        onReset();
+      }}
     >
-      <SelectTrigger aria-label={ariaLabel} className="w-auto" variant="ghost">
-        <SelectValue>
-          {options.find((option) => option.value === value)?.label ?? ariaLabel}
-        </SelectValue>
-      </SelectTrigger>
-      <SelectPopup align="start" className="min-w-40">
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
+      {searched ? (filtered ? "清除搜索和筛选" : "清空搜索") : "清除筛选"}
+    </Magpie.Button>
   );
 }
 
 export function ListControlSearch({
+  searching,
   value,
   onValueChange,
   placeholder = "搜索",
@@ -220,20 +221,21 @@ export function ListControlSearch({
 }: {
   value: string;
   onValueChange: (value: string) => void;
+  searching?: boolean;
   placeholder?: string;
   "aria-label"?: string;
 }): React.ReactElement {
   return (
     <div
       data-slot="list-search"
-      className="w-56 max-w-full @max-2xl/page:order-first @max-2xl/page:basis-full"
+      className="w-[236px] max-w-full @max-2xl/page:order-first @max-2xl/page:basis-full"
     >
       <Magpie.SearchInput
+        searching={searching}
         aria-label={ariaLabel}
         value={value}
         placeholder={placeholder}
         onValueChange={onValueChange}
-        className="h-8 @max-2xl/page:h-9"
       />
     </div>
   );

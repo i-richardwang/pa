@@ -1,4 +1,4 @@
-import { EntityIdSchema, GroupBySchema } from "@pa/kernel/protocol";
+import { EntityIdSchema, GroupBySchema, PresentationInputSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { validateAccessPackSources } from "../platform/access.ts";
 import { AccessPackInputSchema } from "../protocol/accounts.ts";
@@ -12,6 +12,7 @@ export const SeedItemSchema = z
     unit_id: EntityIdSchema.optional(),
     group_by: GroupBySchema.optional(),
     view_id: EntityIdSchema.optional(),
+    presentation: PresentationInputSchema.optional(),
     trailing_months: z.int().min(1).max(60).optional(),
   })
   .refine((v) => !!v.unit_id !== !!v.view_id, "每条视图项须且只能声明 unit_id 或 view_id 之一")

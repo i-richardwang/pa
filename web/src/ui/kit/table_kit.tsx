@@ -1,55 +1,9 @@
 import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { Button, FOCUS_RING } from "#/ui/primitives/button";
-import { Menu, MenuPopup, MenuTrigger } from "#/ui/primitives/menu";
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
+import { FOCUS_RING } from "#/ui/primitives/button";
 import { TableHead } from "#/ui/primitives/table";
-
-export function ListSegmentGroup({
-  label,
-  children,
-  className,
-}: {
-  label: string;
-  children: React.ReactNode;
-  className?: string;
-}): React.ReactElement {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: 本组是分段按钮而非表单控件，用 fieldset 会让读屏器误报为表单
-    <div
-      aria-label={label}
-      className={cn("flex flex-wrap items-center gap-1 @max-sm/page:gap-0.5", className)}
-      data-slot="list-segment-group"
-      role="group"
-    >
-      {children}
-    </div>
-  );
-}
-
-export function ListSegment({
-  selected,
-  children,
-  className,
-  ...props
-}: React.ComponentProps<"button"> & { selected?: boolean }): React.ReactElement {
-  return (
-    <button
-      aria-pressed={selected}
-      className={cn(
-        "inline-flex min-h-8 min-w-11 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 text-caption transition-colors duration-150 pointer-coarse:min-h-10 @max-sm/page:px-2",
-        FOCUS_RING,
-        selected ? "bg-selected text-ink font-medium" : "bg-transparent text-ink-2 hover:bg-hover",
-        className,
-      )}
-      data-slot="list-segment"
-      type="button"
-      {...props}
-    >
-      {children}
-    </button>
-  );
-}
 
 const ROW_MENU_REVEAL = {
   row: "opacity-0 group-hover/row:opacity-100",
@@ -82,12 +36,12 @@ export function RowMenu({
       data-reveal={reveal}
       data-slot="row-menu"
     >
-      <Menu>
-        <MenuTrigger render={<Button aria-label={label} size="icon" variant="tertiary" />}>
-          <EllipsisIcon aria-hidden="true" />
-        </MenuTrigger>
-        <MenuPopup align="end">{children}</MenuPopup>
-      </Menu>
+      <Magpie.Menu
+        align="end"
+        trigger={<Magpie.IconButton label={label} icon={<EllipsisIcon />} side="bottom" />}
+      >
+        {children}
+      </Magpie.Menu>
     </div>
   );
 }

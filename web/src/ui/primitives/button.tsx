@@ -4,6 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 import { useLabels } from "./magpie/components/ui/contract/labels";
+import { BUTTON_ICON, GLYPH_BUTTON } from "./magpie/components/ui/cromma/button";
 import { Spinner } from "./magpie/components/ui/index";
 
 export const FOCUS_RING = "cromma-focus-ring";
@@ -15,7 +16,7 @@ export const buttonVariants = cva(
     defaultVariants: { size: "default", variant: "secondary" },
     variants: {
       size: {
-        default: "cromma-button-pill cromma-button-words pointer-coarse:min-h-10",
+        default: "cromma-button-md cromma-button-words pointer-coarse:min-h-10",
         xs: "cromma-button-sm cromma-button-words pointer-coarse:min-h-8",
         icon: "cromma-button-pill cromma-button-icon-only pointer-coarse:size-10",
         "icon-sm": "cromma-button-md cromma-button-icon-only pointer-coarse:size-8",
@@ -49,6 +50,13 @@ export type ButtonProps = useRender.ComponentProps<"button"> & {
       }
   );
 
+// Composed triggers keep their own event and ref contracts, with Cromma's bare icon keys.
+const glyphSizes = {
+  icon: "cromma-icon-button-md pointer-coarse:size-10",
+  "icon-sm": "cromma-icon-button-md pointer-coarse:size-8",
+  "icon-xs": "cromma-icon-button-sm pointer-coarse:size-7",
+};
+
 export function Button({
   className,
   variant,
@@ -68,13 +76,18 @@ export function Button({
     ? undefined
     : "button";
 
+  const glyph =
+    (size === "icon" || size === "icon-sm" || size === "icon-xs") && variant?.startsWith("tertiary")
+      ? glyphSizes[size]
+      : null;
+  const content = glyph ? <span className={BUTTON_ICON}>{children}</span> : children;
   const defaultProps = {
     children: (
       <>
         {loading ? (
-          <span className="opacity-0 inline-flex items-center gap-[inherit]">{children}</span>
+          <span className="opacity-0 inline-flex items-center gap-[inherit]">{content}</span>
         ) : (
-          children
+          content
         )}
         {loading && (
           <span aria-hidden="true" data-slot="loading-mark" className="cromma-button-busy">
@@ -83,7 +96,10 @@ export function Button({
         )}
       </>
     ),
-    className: cn(buttonVariants({ circular, size, variant }), className),
+    className: cn(
+      glyph ? [GLYPH_BUTTON, glyph] : buttonVariants({ circular, size, variant }),
+      className,
+    ),
     "data-disabled": isDisabled || unavailable || undefined,
     "aria-busy": loading || undefined,
     "aria-description": loading ? labels.inProgress : undefined,

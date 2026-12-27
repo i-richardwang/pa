@@ -1,14 +1,20 @@
-import { Check, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
+import {
+  type ComponentType,
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+} from "react";
 import { CardPopup } from "./CardPopup.tsx";
 
 /** What the card is set to, one condition at a time: quiet text that answers a pointer. */
 export const chip =
-  "inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-full px-2.5 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
+  "inline-flex min-h-7 max-w-full items-center gap-1 rounded-md px-1.5 @max-sm:px-1 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
 export const chipButton = `${chip} cursor-pointer not-aria-disabled:enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-60 pa-focus`;
 /** Marks a condition the reader can change; one that is only stated goes without. */
-export const conditionFrame =
-  "border border-trans-10 bg-surface-control not-aria-disabled:hover:border-trans-15";
+export const conditionFrame = "focus-within:bg-trans-5 hover:bg-trans-5";
 
 export function ClearCondition({
   label,
@@ -40,21 +46,71 @@ export const menuItem =
   "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-primary hover:bg-trans-5 disabled:cursor-default disabled:opacity-45 pa-focus";
 export const field =
   "w-full min-w-0 rounded-md border border-trans-10 bg-surface-primary px-2 py-1.5 text-xs text-primary placeholder:text-tertiary pa-focus aria-invalid:border-negative";
-export const primaryButton =
-  "cursor-pointer rounded-md bg-surface-inverse px-2.5 py-1 font-book text-2xs text-inverse transition-opacity enabled:hover:opacity-85 disabled:cursor-default disabled:bg-trans-5 disabled:text-trans-25 pa-focus";
+export const primaryButton = "pa-action-key pa-focus";
 export const quietButton =
-  "cursor-pointer rounded-md px-1.5 py-1 text-2xs text-secondary hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
+  "cursor-pointer rounded-full px-2 py-1 text-xs text-secondary enabled:hover:bg-trans-5 enabled:hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
 /** An icon that opens a popup or a menu. */
-export const iconTrigger =
-  "grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-secondary hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4";
+export const iconTrigger = "pa-icon-key pa-focus";
 
-/** The one search box of a card's popups and stages. */
+type SearchProps = {
+  "aria-label": string;
+  value: string;
+  onValueChange: (value: string) => void;
+  placeholder: string;
+  className: string;
+};
+
+/** The standalone widget has no dependency on the console's component library. */
+function WidgetSearch({
+  "aria-label": label,
+  value,
+  onValueChange,
+  placeholder,
+  className,
+}: SearchProps) {
+  return (
+    <div
+      className={`flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm border border-trans-20 px-2 text-xs text-secondary pa-focus-within pointer-coarse:h-9 ${className}`}
+    >
+      <Search aria-hidden="true" className="size-3.5 shrink-0" />
+      <input
+        type="search"
+        aria-label={label}
+        enterKeyHint="search"
+        placeholder={placeholder}
+        value={value}
+        className="min-w-0 flex-1 bg-transparent text-primary outline-none placeholder:text-tertiary [&::-webkit-search-cancel-button]:appearance-none"
+        onChange={(event) => onValueChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !value || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          onValueChange("");
+        }}
+      />
+      <button
+        type="button"
+        aria-label="清空搜索"
+        className="grid size-4 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-trans-10 pa-focus disabled:invisible"
+        disabled={!value}
+        tabIndex={-1}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onValueChange("")}
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
+export const CardSearchInput = createContext<ComponentType<SearchProps>>(WidgetSearch);
+
+/** A single search field for the card's popups and its table. */
 export function SearchField({
   label,
-  placeholder = `${label}…`,
+  placeholder = label,
   value,
   onChange,
-  className = field,
+  className = "",
 }: {
   label: string;
   placeholder?: string;
@@ -62,14 +118,14 @@ export function SearchField({
   onChange: (value: string) => void;
   className?: string;
 }) {
+  const Input = useContext(CardSearchInput);
   return (
-    <input
-      type="search"
+    <Input
       aria-label={label}
       placeholder={placeholder}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className={`${className} [&::-webkit-search-cancel-button]:appearance-none`}
+      onValueChange={onChange}
+      className={`pa-card-search ${className}`}
     />
   );
 }
@@ -85,6 +141,7 @@ export function ControlPopup({
   label,
   hideLabel,
   value,
+  compactValue,
   popupLabel,
   open,
   onOpenChange,
@@ -98,6 +155,7 @@ export function ControlPopup({
   /** The value speaks for itself: the label is left to screen readers, always or where room is short. */
   hideLabel?: boolean | "narrow";
   value?: string;
+  compactValue?: boolean;
   popupLabel: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -121,6 +179,7 @@ export function ControlPopup({
       wide={wide}
       className={`${chipButton} min-w-0 text-left ${plain ? "" : conditionFrame}`}
       label={popupLabel}
+      title={plain && !value ? label : undefined}
       trigger={
         <>
           {icon}
@@ -135,7 +194,14 @@ export function ControlPopup({
           >
             {label}
           </span>
-          {value && <span className="wrap-anywhere py-1 text-primary tabular-nums">{value}</span>}
+          {value && (
+            <span
+              className={`wrap-anywhere py-1 tabular-nums ${compactValue ? "@max-sm:sr-only" : ""}`}
+            >
+              {value}
+            </span>
+          )}
+          {!plain && <ChevronDown aria-hidden="true" className="size-3! text-tertiary" />}
         </>
       }
     >
@@ -156,7 +222,7 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <fieldset aria-label={label} className="m-0 flex min-w-0 flex-wrap gap-1 border-0 p-0">
+    <fieldset aria-label={label} className="pa-segmented flex w-fit min-w-0 max-w-full flex-wrap">
       {options.map((option) => (
         <button
           key={option.value}
@@ -164,7 +230,7 @@ export function Segmented<T extends string>({
           aria-pressed={option.value === value}
           title={option.title}
           onClick={() => onChange(option.value)}
-          className="cursor-pointer rounded-md px-2 py-1 text-secondary text-xs hover:text-primary aria-pressed:bg-trans-5 aria-pressed:font-book aria-pressed:text-primary pa-focus"
+          className="min-h-6 px-2 text-xs pa-focus"
         >
           {option.label}
         </button>

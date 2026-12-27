@@ -1,32 +1,15 @@
 import type { BoardPreset, BoardView, BoardVisibility } from "@pa/server/console-protocol";
-import {
-  type FormEvent,
-  type ReactElement,
-  type ReactNode,
-  useEffect,
-  useId,
-  useState,
-} from "react";
+import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation, useUpdateBoardMutation } from "#/queries";
 import { ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
 import { PRESET_LABELS } from "#/shared/labels";
 import {
+  Magpie,
   Alert,
   AlertDescription,
   AlertTitle,
-  Button,
-  Dialog,
   DialogClose,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  Field,
-  FieldError,
-  FieldLabel,
-  Form,
   Input,
   Textarea,
   toastManager,
@@ -46,9 +29,22 @@ const NEW_BOARD: BoardDraft = {
   preset: "dashboard",
 };
 
+// 等原生弹窗记住返回位置并接到焦点，再交给首个输入框。触屏保留弹窗焦点，避免弹出键盘。
+function focusBoardName(input: HTMLInputElement | null) {
+  if (!input || window.matchMedia?.("(pointer: coarse)").matches) return;
+  const dialog = input.closest('[role="dialog"]');
+  if (!dialog) return;
+  const focus = () => {
+    if (document.activeElement === dialog && input.isConnected)
+      input.focus({ preventScroll: true });
+  };
+  if (document.activeElement === dialog) focus();
+  else dialog.addEventListener("focus", focus, { once: true });
+  return () => dialog.removeEventListener("focus", focus);
+}
+
 /** Name, description and audience of a board, and what kind it is while that can still be chosen. */
 function BoardForm({
-  heading,
   submitLabel,
   initial,
   privateTexts = 0,
@@ -57,7 +53,6 @@ function BoardForm({
   error,
   onSubmit,
 }: {
-  heading: ReactNode;
   submitLabel: string;
   initial: BoardDraft;
   /** Text tiles only the owner has seen so far, which sharing would show to everyone. */
@@ -67,7 +62,6 @@ function BoardForm({
   error: string | null;
   onSubmit: (draft: BoardDraft) => void;
 }): ReactElement {
-  const fieldId = useId();
   const [draft, setDraft] = useState(initial);
   const shared = draft.visibility === "shared";
   const set = (patch: Partial<BoardDraft>) => {
@@ -86,40 +80,35 @@ function BoardForm({
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{heading}</DialogTitle>
-      </DialogHeader>
-      <Form className="contents" onSubmit={handleSubmit}>
-        <DialogPanel className="grid gap-4 text-xs">
+    <Magpie.DialogForm onSubmit={handleSubmit}>
+      <Magpie.DialogBody>
+        <div className="grid gap-4 text-xs">
           {error ? (
             <Alert variant="error">
               <AlertTitle>{error}</AlertTitle>
             </Alert>
           ) : null}
-          <Field validate={(value) => (String(value).trim() ? null : "请填写名称")}>
-            <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
+          <Magpie.Field
+            validate={(value) => (String(value).trim() ? null : "请填写名称")}
+            label="名称"
+          >
             <Input
-              autoFocus
-              id={`${fieldId}-title`}
+              ref={focusBoardName}
               maxLength={200}
               onChange={(event) => set({ title: event.target.value })}
               readOnly={pending}
               value={draft.title}
             />
-            <FieldError />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${fieldId}-description`}>说明（可选）</FieldLabel>
+          </Magpie.Field>
+          <Magpie.Field label="说明（可选）">
             <Textarea
               className="[&_textarea]:min-h-10"
-              id={`${fieldId}-description`}
               maxLength={2000}
               onChange={(event) => set({ description: event.target.value })}
               readOnly={pending}
               value={draft.description}
             />
-          </Field>
+          </Magpie.Field>
           <div className="grid gap-3 pt-1" inert={pending}>
             {choosesPreset ? (
               <ChoiceLine<BoardPreset>
@@ -159,17 +148,17 @@ function BoardForm({
               </Alert>
             ) : null}
           </div>
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
-            取消
-          </DialogClose>
-          <Button loading={pending} type="submit" variant="primary">
-            {submitLabel}
-          </Button>
-        </DialogFooter>
-      </Form>
-    </>
+        </div>
+      </Magpie.DialogBody>
+      <Magpie.DialogFooter>
+        <DialogClose disabled={pending} render={<Magpie.Button variant="ghost" />}>
+          取消
+        </DialogClose>
+        <Magpie.Button loading={pending} type="submit" variant="primary">
+          {submitLabel}
+        </Magpie.Button>
+      </Magpie.DialogFooter>
+    </Magpie.DialogForm>
   );
 }
 
@@ -189,26 +178,18 @@ export function CreateBoardDialog({
   }, [open, reset]);
 
   return (
-    <Dialog onOpenChange={create.isPending ? undefined : onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: create.isPending }}>
-        {open ? (
-          <BoardForm
-            choosesPreset
-            error={errorText(create.error)}
-            heading="新建看板"
-            initial={NEW_BOARD}
-            onSubmit={({ description, ...draft }) =>
-              create.mutate(
-                { ...draft, ...(description && { description }) },
-                { onSuccess: onCreated },
-              )
-            }
-            pending={create.isPending}
-            submitLabel="创建"
-          />
-        ) : null}
-      </DialogPopup>
-    </Dialog>
+    <Magpie.Dialog busy={create.isPending} title="新建看板" open={open} onOpenChange={onOpenChange}>
+      <BoardForm
+        choosesPreset
+        error={errorText(create.error)}
+        initial={NEW_BOARD}
+        onSubmit={({ description, ...draft }) =>
+          create.mutate({ ...draft, ...(description && { description }) }, { onSuccess: onCreated })
+        }
+        pending={create.isPending}
+        submitLabel="创建"
+      />
+    </Magpie.Dialog>
   );
 }
 
@@ -228,43 +209,38 @@ export function BoardSettingsDialog({
   }, [open, reset]);
 
   return (
-    <Dialog onOpenChange={update.isPending ? undefined : onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-md" closeProps={{ disabled: update.isPending }}>
-        {open ? (
-          <BoardForm
-            choosesPreset={false}
-            error={errorText(update.error)}
-            heading="看板设置"
-            initial={{ ...board, description: board.description ?? "" }}
-            privateTexts={
-              board.visibility === "private"
-                ? board.tiles.filter((tile) => tile.kind === "markdown").length
-                : 0
-            }
-            onSubmit={({ title, description, visibility }) =>
-              update.mutate(
-                {
-                  id: board.id,
-                  patch: {
-                    revision: board.revision,
-                    title,
-                    description: description || null,
-                    visibility,
-                  },
-                },
-                {
-                  onSuccess: () => {
-                    toastManager.add({ type: "success", title: "已更新看板设置" });
-                    onOpenChange(false);
-                  },
-                },
-              )
-            }
-            pending={update.isPending}
-            submitLabel="保存"
-          />
-        ) : null}
-      </DialogPopup>
-    </Dialog>
+    <Magpie.Dialog busy={update.isPending} title="看板设置" open={open} onOpenChange={onOpenChange}>
+      <BoardForm
+        choosesPreset={false}
+        error={errorText(update.error)}
+        initial={{ ...board, description: board.description ?? "" }}
+        privateTexts={
+          board.visibility === "private"
+            ? board.tiles.filter((tile) => tile.kind === "markdown").length
+            : 0
+        }
+        onSubmit={({ title, description, visibility }) =>
+          update.mutate(
+            {
+              id: board.id,
+              patch: {
+                revision: board.revision,
+                title,
+                description: description || null,
+                visibility,
+              },
+            },
+            {
+              onSuccess: () => {
+                toastManager.add({ type: "success", title: "已更新看板设置" });
+                onOpenChange(false);
+              },
+            },
+          )
+        }
+        pending={update.isPending}
+        submitLabel="保存"
+      />
+    </Magpie.Dialog>
   );
 }
