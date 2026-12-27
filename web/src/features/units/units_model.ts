@@ -47,9 +47,6 @@ export function pinSummary(artifact: ArtifactView): string {
   return [logic, vintage, clock].join(" · ");
 }
 
-/** How many metrics one card can combine. */
-export const MAX_COMPOSED_METRICS = 12;
-
 /** One thing the details panel can show; a metric of no given version is the current one. */
 export type AssetPage = { id: string; title: string } & (
   | { kind: "metric"; version?: string }
@@ -65,7 +62,7 @@ export const metricKey = (id: string, version: string | undefined): string =>
 export type UnitsNavigation = {
   runUnit: (unitId: string) => void;
   runView: (viewId: string) => void;
-  composeMetrics: (unitIds: string[]) => void;
+
   /** Derives from the metric as `version` has it, or as it is now. */
   forkUnit: (unitId: string, version?: string) => void;
   openArtifact: (artifactId: string) => void;

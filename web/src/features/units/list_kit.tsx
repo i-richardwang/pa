@@ -22,6 +22,7 @@ import { type QueryProgress, QueryState } from "./QueryState";
 export type TabFrame = {
   keyword: string;
   onKeyword: (keyword: string) => void;
+  linked?: { id: string; version?: string; close: () => void };
   panelProps: Record<string, unknown>;
 };
 
@@ -43,7 +44,6 @@ export function ListTab({
   empty,
   narrowing,
   filter,
-  floating,
   reader,
   single,
   browsing,
@@ -61,8 +61,7 @@ export function ListTab({
   empty?: { text?: string; description?: string; action?: ReactNode };
   narrowing?: Narrowing;
   filter?: ReactNode;
-  /** Stays above the rows. */
-  floating?: ReactNode;
+
   reader?: ReactNode;
   single?: boolean;
   browsing?: boolean;
@@ -74,7 +73,7 @@ export function ListTab({
     narrowing?.clear();
   };
   return (
-    <ListPageBody className="@container/catalog relative">
+    <ListPageBody className="@container/catalog">
       <div
         {...frame.panelProps}
         aria-busy={query.isPending}
@@ -110,7 +109,7 @@ export function ListTab({
                 right={
                   <ListControlSearch
                     searching={query.isPending}
-                    aria-label={browsing !== undefined ? "搜索指标字典" : `搜索${noun}`}
+                    aria-label={browsing ? "搜索指标字典" : `搜索${noun}`}
                     onValueChange={frame.onKeyword}
                     placeholder={`搜索${noun}`}
                     value={frame.keyword}
@@ -119,7 +118,7 @@ export function ListTab({
               />
             ) : null}
           </div>
-          <ListScrollBody className={floating ? "pb-20" : undefined}>
+          <ListScrollBody>
             {query.error || query.isPending ? (
               <QueryState query={query} />
             ) : total === 0 ? (
@@ -138,11 +137,6 @@ export function ListTab({
         </div>
         {reader}
       </div>
-      {floating ? (
-        <div className="pointer-events-none absolute inset-x-2 bottom-5 flex justify-center">
-          {floating}
-        </div>
-      ) : null}
     </ListPageBody>
   );
 }
@@ -228,7 +222,6 @@ export function LongTextCell({ text }: { text?: string }): ReactElement {
 export function AssetRow({
   title,
   description,
-  selected,
   current,
   mark,
   onOpen,
@@ -236,7 +229,7 @@ export function AssetRow({
 }: {
   title: string;
   description?: string;
-  selected?: boolean;
+
   current?: boolean;
   /** An exception worth seeing beside the name. */
   mark?: ReactNode;
@@ -245,7 +238,7 @@ export function AssetRow({
 }): ReactElement {
   return (
     <OpenRow
-      className={selected || current ? "bg-hover hover:bg-hover focus-within:bg-hover" : undefined}
+      className={current ? "bg-hover hover:bg-hover focus-within:bg-hover" : undefined}
       onOpen={onOpen}
     >
       <TableCell className="w-full max-w-0">

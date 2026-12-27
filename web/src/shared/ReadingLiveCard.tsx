@@ -7,17 +7,9 @@ import {
 } from "@pa/result-view";
 import { type ReactElement, useState } from "react";
 import { copyText } from "#/lib/clipboard";
-import { fetchMetricRecipe } from "#/queries";
 import { Magpie, toastManager } from "#/ui/index";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 import { useCardExportCsv } from "./use_card_export_csv";
-
-export function definitionHost(run_id: string): Pick<ReadingCardHost, "copyText" | "metricRecipe"> {
-  return {
-    copyText,
-    metricRecipe: (measure, signal) => fetchMetricRecipe({ run_id, measure }, signal),
-  };
-}
 
 export function useReadingExport() {
   return useCardExportCsv({
@@ -51,7 +43,7 @@ export function ReadingLiveCard({
           pickerSlot={tools === null ? null : pickerSlot}
           payload={payload}
           host={{
-            ...definitionHost(payload.run_id),
+            copyText,
             exportCsv,
             onExplore,
             drilldown: enabled ? (cell) => setDrill({ payload, cell }) : undefined,

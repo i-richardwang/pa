@@ -18,12 +18,7 @@ import {
   Section,
   TimeText,
 } from "#/ui/index";
-import {
-  groupReleases,
-  groupProtections,
-  type ReleaseGroup,
-  watermarkSpan,
-} from "./governance_format";
+import { groupProtections, watermarkSpan } from "./governance_format";
 import { PanelProgress } from "./PanelProgress";
 
 type GovernanceSourceRow = {
@@ -59,7 +54,7 @@ export function GovernancePanel(): ReactElement {
 
   const protections = groupProtections(info.catalog_sources ?? []);
   const reach = watermarkSpan(info.watermarks);
-  const releases = groupReleases(info.history_vintages, info.publication_version);
+  const releases = info.history_vintages;
   const disabled = info.health?.quarantined ?? 0;
   const partial = rows.some(({ watermark }) => !watermark);
   const headline = reach ? (
@@ -158,7 +153,7 @@ export function GovernancePanel(): ReactElement {
         )}
         {releases.length > 0 ? (
           <Section title="历史发布">
-            <ReleaseList releases={releases} />
+            <ReleaseList releases={releases} current={info.publication_version} />
           </Section>
         ) : null}
       </div>
@@ -207,28 +202,31 @@ function SourceTable({ sources }: { sources: readonly GovernanceSourceRow[] }): 
   );
 }
 
-function ReleaseList({ releases }: { releases: readonly ReleaseGroup[] }): ReactElement {
+function ReleaseList({
+  releases,
+  current,
+}: {
+  releases: readonly string[];
+  current: string;
+}): ReactElement {
   return (
     <Magpie.RowList ordered>
-      {releases.map(({ period, vintages, current }) => (
+      {releases.map((version) => (
         <Magpie.Row
-          key={period}
+          key={version}
           inline
           control={
             <CopyButton
-              label={`复制${period ?? "其他发布"}的版本标识`}
-              hint={vintages.length > 1 ? `复制全部 ${vintages.length} 个版本标识` : "复制版本标识"}
+              label={`复制版本标识 ${version}`}
+              hint="复制版本标识"
               iconOnly
-              value={vintages.join("\n")}
+              value={version}
             />
           }
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-medium text-primary">{period ?? "其他发布"}</span>
-            {current ? <Badge>当前使用</Badge> : null}
-            <span className="ml-auto text-secondary text-caption tabular-nums">
-              {vintages.length} 次发布
-            </span>
+            <span className="wrap-anywhere text-primary">{version}</span>
+            {version === current && <Badge>当前使用</Badge>}
           </div>
         </Magpie.Row>
       ))}

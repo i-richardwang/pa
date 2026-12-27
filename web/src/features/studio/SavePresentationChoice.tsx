@@ -31,13 +31,13 @@ const RUNTIME_CONFLICT_OPTIONS: NonEmptySaveOptions = [
   {
     id: "auto",
     label: "自动适配",
-    description: "清除冲突的图表设置，由目标运行自动决定展示方式",
+    description: "系统会根据数据选择合适的展示方式。",
     presentation: { default_view: "auto" },
   },
   {
     id: "table",
     label: "表格",
-    description: "以完整数据表保存",
+    description: "用表格保留全部数据。",
     presentation: { default_view: "table" },
   },
 ];
@@ -51,7 +51,7 @@ export function planWithConflictRecovery(plan: SavePlan, conflict: boolean): Sav
   if (!conflict) return plan;
   return {
     kind: "choose",
-    reason: "目标运行下的实际数据与所选图表形态不兼容，可改选以下方式重新保存。",
+    reason: "按所选方式更新后，数据无法用当前图表展示。请选择自动适配或表格，再次保存。",
     options: RUNTIME_CONFLICT_OPTIONS,
   };
 }
@@ -91,9 +91,9 @@ export function SavePresentationChoice({
           value={selectedOption?.id ?? plan.options[0].id}
         />
       ) : null}
-      <Hint className="leading-5">
+      <Hint className="leading-5" aria-live="polite">
         {plan.reason}
-        {selectedOption?.description ? selectedOption.description : null}
+        {selectedOption?.description}
       </Hint>
     </div>
   );

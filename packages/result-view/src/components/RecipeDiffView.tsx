@@ -82,7 +82,7 @@ function ChangeSides({
     return (
       <p>
         {after}
-        <span className="ml-2 text-secondary">文字相同，所依据的内容已变，详见定义改动</span>
+        <span className="ml-2 text-secondary">文字相同，所依据的内容已变</span>
       </p>
     );
   return (
@@ -183,12 +183,14 @@ const calledTitles = (reading: Definition | undefined): Map<string, string> =>
 export function RecipeDiffView({
   diff,
   reading,
+  summaryOnly = false,
   defaultExpanded = false,
   onOpenMetric,
 }: {
   diff: DefinitionDiff;
   /** The edited definition, which names the metrics it calls. */
   reading?: Definition;
+  summaryOnly?: boolean;
   defaultExpanded?: boolean;
   onOpenMetric?: OpenMetric;
 }) {
@@ -201,6 +203,7 @@ export function RecipeDiffView({
   const kept = new Set([...keptNames(diff)].map((key) => labels.head[key] ?? key));
   const titles = calledTitles(reading);
   const count = steps.length + params.length + (primary_measure ? 1 : 0);
+  const showDetails = !summaryOnly && (count > 0 || metadata);
   return (
     <div data-recipe-diff className="space-y-3 text-xs leading-5">
       {equivalence !== "calculation" && <p>{DEPARTURE[equivalence]}，计算逻辑不变。</p>}
@@ -210,7 +213,13 @@ export function RecipeDiffView({
           定义已变，名称{[...kept].map((title) => `「${title}」`).join("")}沿用
         </p>
       )}
-      {unlocated && <p>计算有变化，未能定位到口径部件，请查看下方定义改动</p>}
+      {unlocated && (
+        <p>
+          {showDetails
+            ? "计算有变化，未能定位到口径部件，请查看下方定义改动"
+            : "计算方式有变化，暂时无法逐项说明。"}
+        </p>
+      )}
       {changes.length > 0 && <DefinitionChanges changes={changes} labels={labels} />}
       {pins.length > 0 && (
         <ul aria-label="引用版本变化" className="space-y-0.5">
@@ -237,12 +246,12 @@ export function RecipeDiffView({
           })}
         </ul>
       )}
-      {(count > 0 || metadata) && (
+      {showDetails && (
         <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
           定义改动{count > 0 && `（${count} 处）`}
         </DisclosureButton>
       )}
-      {open && (count > 0 || metadata) && (
+      {open && showDetails && (
         <div id={id} className="space-y-3 rounded-lg bg-surface-secondary p-3 text-2xs leading-5">
           {steps.length > 0 && (
             <ol className="space-y-2.5">
@@ -291,12 +300,14 @@ export function RecipeDiffView({
 export function MetricChanges({
   changes,
   reading,
+  summaryOnly,
   defaultExpanded,
   onOpenMetric,
 }: {
   changes: readonly MetricChange[];
   /** The definition on show, which names the metrics called. */
   reading?: Definition;
+  summaryOnly?: boolean;
   defaultExpanded?: boolean;
   onOpenMetric?: OpenMetric;
 }) {
@@ -308,6 +319,7 @@ export function MetricChanges({
           <RecipeDiffView
             diff={diff}
             reading={reading}
+            summaryOnly={summaryOnly}
             defaultExpanded={defaultExpanded}
             onOpenMetric={onOpenMetric}
           />

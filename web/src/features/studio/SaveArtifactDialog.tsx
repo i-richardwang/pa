@@ -1,22 +1,13 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { planSavePresentation, type SaveSource, saveSourceForPayload } from "@pa/result-view";
-import { type ArtifactView, classifyPinIntent, relativeClockOf } from "@pa/server/console-protocol";
-import { ChevronRightIcon } from "lucide-react";
-import { type FormEvent, type ReactElement, useId, useMemo, useRef, useState } from "react";
-import { cn } from "#/lib/cn";
+import { type ArtifactView, classifyPinIntent } from "@pa/server/console-protocol";
+import { type FormEvent, type ReactElement, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
-import {
-  ChoiceCards,
-  ChoiceLine,
-  type ChoiceOption,
-  UPDATE_OPTIONS,
-  VISIBILITY_OPTIONS,
-} from "#/shared/Choice";
+import { ChoiceCards, ChoiceLine, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/Choice";
 import {
   applySaveIntent,
   defaultPinForm,
-  PIN_LABELS,
   type PinForm,
   saveArtifactInput,
   saveTargetForPins,
@@ -29,25 +20,6 @@ import {
   SavePresentationChoice,
 } from "./SavePresentationChoice";
 
-type MovingWindow = PinForm["relative"];
-
-const COMMON_WINDOWS: readonly MovingWindow[] = [
-  { kind: "latest" },
-  ...[3, 6, 12].map((count) => ({ kind: "trailing", count, unit: "month" }) as const),
-];
-
-function windowLabel(window: MovingWindow): string {
-  if (window.kind === "latest") return "最新月";
-  return window.unit === "year" ? `近 ${window.count} 年同月` : `近 ${window.count} 月`;
-}
-
-/** What opens below the fold is brought into sight. */
-const reveal = (node: HTMLElement | null) => node?.scrollIntoView({ block: "nearest" });
-
-const choicesOf = <V extends string>(labels: Record<V, string>): ChoiceOption<V>[] =>
-  (Object.keys(labels) as V[]).map((value) => ({ value, label: labels[value] }));
-
-/** Saves a card as a view that keeps up with its data or stays as it is; each pin is one step away. */
 export function SaveArtifactDialog({
   payload,
   saveSource,
@@ -97,21 +69,13 @@ function SaveArtifactForm({
   saveSource?: SaveSource;
   onDone: (artifact: ArtifactView) => void;
 }): ReactElement {
-  const advancedId = useId();
   const save = useSaveArtifactMutation();
   const inFlightRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitFailure, setSubmitFailure] = useState<SubmitFailure | null>(null);
   const [form, setForm] = useState<PinForm>(() => defaultPinForm(payload));
   const [choiceId, setChoiceId] = useState<string>("");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-
-  const strategyKey = JSON.stringify({
-    logic: form.logic_mode,
-    vintage: form.vintage_mode,
-    clock: form.clock_mode,
-    relative: form.clock_mode === "relative" ? form.relative : null,
-  });
+  const strategyKey = classifyPinIntent(form, payload.trust_badge);
   const failureForStrategy = submitFailure?.strategyKey === strategyKey ? submitFailure : null;
 
   const source = useMemo(() => saveSource ?? saveSourceForPayload(payload), [saveSource, payload]);
@@ -123,27 +87,13 @@ function SaveArtifactForm({
     choiceId,
   );
 
-  const error = errorText(failureForStrategy?.error);
-  const intent = classifyPinIntent(form, payload.trust_badge);
-  // The window the card itself covers is a choice even when it is not a common one.
-  const windows = new Map(
-    [...COMMON_WINDOWS, relativeClockOf(payload)].map((window) => [windowLabel(window), window]),
-  );
-  const canFollowLogic = payload.trust_badge === "certified";
+  const error = failureForStrategy?.conflict ? null : errorText(failureForStrategy?.error);
 
   /** Metadata edits (title/description/visibility) never wipe an active presentation conflict recovery. */
   function patchMeta(next: Pick<Partial<PinForm>, "title" | "description" | "visibility">): void {
     if (!inFlightRef.current) {
       setSubmitFailure((current) => (current?.conflict ? current : null));
     }
-    setForm((current) => ({ ...current, ...next }));
-  }
-
-  /** Target strategy edits invalidate prior target failures cleanly. */
-  function patchStrategy(
-    next: Pick<Partial<PinForm>, "logic_mode" | "vintage_mode" | "clock_mode" | "relative">,
-  ): void {
-    if (!inFlightRef.current) setSubmitFailure(null);
     setForm((current) => ({ ...current, ...next }));
   }
 
@@ -206,7 +156,7 @@ function SaveArtifactForm({
               setForm((current) => applySaveIntent(current, next, payload));
             }}
             options={UPDATE_OPTIONS}
-            value={intent === "custom" ? undefined : intent}
+            value={strategyKey === "custom" ? undefined : strategyKey}
           />
           <ChoiceLine
             label="谁能看"
@@ -219,54 +169,6 @@ function SaveArtifactForm({
             plan={plan}
             selectedOption={selectedOption}
           />
-
-          <div className="flex flex-col gap-4">
-            <button
-              aria-controls={advancedId}
-              aria-expanded={advancedOpen}
-              className="pa-focus -ml-1 inline-flex cursor-pointer items-center gap-1 self-start rounded-md px-1 text-secondary text-xs hover:text-primary"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              type="button"
-            >
-              分别设置口径、数据和月份
-              <ChevronRightIcon
-                aria-hidden="true"
-                className={cn("size-3 transition-transform", advancedOpen && "rotate-90")}
-              />
-            </button>
-            {advancedOpen ? (
-              <div className="flex scroll-mb-6 flex-col gap-4" id={advancedId} ref={reveal}>
-                {canFollowLogic ? (
-                  <ChoiceLine
-                    label="口径"
-                    onChange={(logic_mode) => patchStrategy({ logic_mode })}
-                    options={choicesOf(PIN_LABELS.logic)}
-                    value={form.logic_mode}
-                  />
-                ) : null}
-                <ChoiceLine
-                  label="数据"
-                  onChange={(vintage_mode) => patchStrategy({ vintage_mode })}
-                  options={choicesOf(PIN_LABELS.vintage)}
-                  value={form.vintage_mode}
-                />
-                <ChoiceLine
-                  label="月份"
-                  onChange={(clock_mode) => patchStrategy({ clock_mode })}
-                  options={choicesOf(PIN_LABELS.clock)}
-                  value={form.clock_mode}
-                />
-                {form.clock_mode === "relative" ? (
-                  <ChoiceLine
-                    label="时间范围"
-                    onChange={(label) => patchStrategy({ relative: windows.get(label)! })}
-                    options={Array.from(windows.keys(), (label) => ({ value: label, label }))}
-                    value={windowLabel(form.relative)}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-          </div>
         </div>
       </Magpie.DialogBody>
       <Magpie.DialogFooter>

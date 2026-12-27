@@ -45,7 +45,6 @@ export function KpiStage({
   compact,
   summary = false,
   fill,
-  host,
   onDrill,
 }: Omit<MeasureEntry, "column"> & {
   compact: boolean;
@@ -137,7 +136,7 @@ export function KpiStage({
             title={name}
           >
             {!headed && group.length > 0 && `${groupOf(row)} · `}
-            <MeasureName payload={payload} column={column} host={host}>
+            <MeasureName payload={payload} column={column}>
               {column.title}
             </MeasureName>
           </p>

@@ -118,10 +118,10 @@ function conditionsOf(props: ControlProps): Condition[] {
       : []),
     {
       key: "sort",
-      label: "排序",
+      label: "排名",
       icon: <ArrowDownUp />,
-      offer: limitable(payload) ? "排序与前 N 项" : undefined,
-      popupLabel: limitable(payload) ? "排序与前 N 项" : "排序",
+      offer: limitable(payload) ? "排名与前 N 项" : undefined,
+      popupLabel: limitable(payload) ? "排名与前 N 项" : "排名",
       value: sortSummary(props),
       readOnly: !sortable(payload),
       Panel: SortPanel,

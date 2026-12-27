@@ -9,9 +9,8 @@ import {
 import { ArrowDown, ArrowDownUp, ArrowUp } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { CardHost, CrystalDrillCell } from "../card_host.ts";
-
 import { scrollPane } from "../scene.ts";
-import { ColumnPosition } from "./ColumnPosition.tsx";
+import { columnPosition } from "./column_position.ts";
 import { canDrillNullCell, drillUnit, type DrillValue, type OrgDrill } from "../view_edit.ts";
 import { quietButton } from "./control_kit.tsx";
 import { DrillLabel } from "./DrillLabel.tsx";
@@ -78,8 +77,8 @@ export function TableStage({
   drills,
   orgDrill,
   onDrillGroup,
-}: Omit<MeasureEntry, "column" | "host"> & {
-  host: MeasureEntry["host"] & Pick<CardHost, "orgDirectory">;
+}: Omit<MeasureEntry, "column"> & {
+  host: Pick<CardHost, "orgDirectory">;
   fill: boolean;
   /** A tile leaves out columns that are only the code of another, so that the figures fit. */
   tile?: boolean;
@@ -176,6 +175,8 @@ export function TableStage({
   return (
     <>
       <section
+        ref={columnPosition}
+        key={`${columns[0]?.column.key}:${compared}:${Boolean(overallRow)}`}
         data-stage="table"
         aria-label="结果表格"
         className={`@container pa-focus ${scrollPane(fill)}`}
@@ -204,7 +205,7 @@ export function TableStage({
                             {sharedYear && (
                               <span className="hidden @max-md:inline">{sharedYear} · </span>
                             )}
-                            <MeasureName payload={payload} column={field.measure} host={host} />
+                            <MeasureName payload={payload} column={field.measure} />
                           </>
                         )}
                       </th>
@@ -248,7 +249,8 @@ export function TableStage({
                             {/* The arrow stands in the space between columns, so that it takes none from the figures. */}
                             <button
                               type="button"
-                              aria-label={`按「${field ? `${measureTitle(field.measure)} ${field.label}` : measureTitle(c)}」排序`}
+                              aria-label={`按「${field ? `${measureTitle(field.measure)} ${field.label}` : measureTitle(c)}」排序当前结果`}
+                              title="排序当前结果"
                               onClick={() => toggle(c.key)}
                               className="relative -ml-4 shrink-0 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0"
                             >
@@ -258,6 +260,7 @@ export function TableStage({
                               <button
                                 type="button"
                                 className="max-w-[10em] cursor-pointer whitespace-normal text-right rounded-xs hover:text-primary pa-focus"
+                                title="排序当前结果"
                                 onClick={() => toggle(c.key)}
                               >
                                 {tile ? (
@@ -270,7 +273,6 @@ export function TableStage({
                               <MeasureName
                                 payload={payload}
                                 column={c}
-                                host={host}
                                 className={`${heading} whitespace-normal text-balance text-right! leading-4 [overflow-wrap:anywhere]`}
                               />
                             )}
@@ -280,6 +282,7 @@ export function TableStage({
                       ) : (
                         <button
                           type="button"
+                          title="排序当前结果"
                           onClick={() => toggle(c.key)}
                           className="flex cursor-pointer items-center gap-1 rounded-xs text-left hover:text-primary pa-focus"
                         >
@@ -387,7 +390,6 @@ export function TableStage({
             />
           )}
         </div>
-        <ColumnPosition key={`${columns[0]?.column.key}:${compared}:${Boolean(overallRow)}`} />
       </section>
       {canPreview && (
         <button

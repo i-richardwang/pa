@@ -13,7 +13,7 @@ import {
   type TermMemberKind,
 } from "#/shared/terms";
 import { Button, Magpie, MetaList, SheetSection } from "#/ui/index";
-import { CopyIdItem, InlineLink, PageBody, type PageProps } from "./asset_page";
+import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 
 const MEMBER_KINDS = ["unit", "source", "column"] as const satisfies readonly TermMemberKind[];
@@ -47,7 +47,7 @@ export function TermPage({ id, open, ask }: PageProps): ReactElement {
           </Button>
         ) : null
       }
-      menu={<CopyIdItem id={id} />}
+      link={assetLink("/terms", { term: id })}
     >
       <SheetSection>
         <p className="text-pretty text-primary text-body">{term.definition}</p>

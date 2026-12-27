@@ -137,13 +137,7 @@ function PinToBoardForm({
     () => boardPinForm(payload, { title: title.trim() || payload.title, visibility, intent }),
     [payload, title, visibility, intent],
   );
-  const strategyKey = JSON.stringify({
-    board: activeBoard?.id ?? (creatingNew ? `new:${newBoardPreset}` : ""),
-    logic: effectivePins.logic_mode,
-    vintage: effectivePins.vintage_mode,
-    clock: effectivePins.clock_mode,
-    relative: effectivePins.clock_mode === "relative" ? effectivePins.relative : null,
-  });
+  const strategyKey = JSON.stringify([activeBoard?.id, targetPreset, intent]);
   const failureForStrategy = submitFailure?.strategyKey === strategyKey ? submitFailure : null;
 
   const source = useMemo(() => saveSource ?? saveSourceForPayload(payload), [saveSource, payload]);
@@ -158,11 +152,12 @@ function PinToBoardForm({
     choiceId,
   );
 
-  const submitError = failureForStrategy
-    ? (errorText(failureForStrategy.error) ?? "添加到看板失败")
-    : null;
+  const submitError =
+    failureForStrategy && !failureForStrategy.conflict
+      ? (errorText(failureForStrategy.error) ?? "添加到看板失败")
+      : null;
   const notes = [
-    ...(targetPreset === "report" ? ["定稿汇报的数字固定不变，停在现在的结果。"] : []),
+    ...(targetPreset === "report" ? ["定稿汇报会保存当前结果，数字固定不变。"] : []),
     ...(activeBoard && targetShared
       ? ["看板是团队共享的，团队成员也能看到，但只看到自己权限内的数据。"]
       : []),

@@ -9,7 +9,7 @@ import type { CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { scrollPane } from "../scene.ts";
 import type { DrillValue, OrgDrill } from "../view_edit.ts";
-import { ColumnPosition } from "./ColumnPosition.tsx";
+import { columnPosition } from "./column_position.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
 import { ValueCell } from "./ValueCell.tsx";
 
@@ -65,6 +65,7 @@ export function MatrixStage({
   const rowDrill = drillOf(matrix.rowDim.key);
   return (
     <section
+      ref={columnPosition}
       data-stage="matrix"
       aria-label="矩阵表格"
       className={`@container pa-focus ${scrollPane(fill)}`}
@@ -178,7 +179,6 @@ export function MatrixStage({
           ))}
         </tbody>
       </table>
-      <ColumnPosition />
     </section>
   );
 }

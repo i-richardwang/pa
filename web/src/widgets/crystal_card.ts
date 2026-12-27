@@ -18,7 +18,6 @@ import {
   type Delivered,
   deliverAttribution,
   deliverBaseline,
-  deliverMetricRecipe,
   deliverCard,
   deliverCsv,
   deliverDimensionValues,
@@ -308,8 +307,7 @@ export function createCrystalCard(
         edit: rerunCard,
         listDimensionValues: (column: string, signal: AbortSignal) =>
           callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }),
-        metricRecipe: (measure: string, signal: AbortSignal) =>
-          callCardTool("metric_recipe", deliverMetricRecipe, signal, { measure }),
+
         compareBaseline: (signal: AbortSignal) =>
           callCardTool("compare_baseline", deliverBaseline, signal),
         explain,

@@ -8,19 +8,17 @@ import {
 } from "@pa/kernel/protocol";
 import { Info } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
-import type { CardHost } from "../card_host.ts";
 import { CardPopup } from "./CardPopup.tsx";
 import { iconTrigger, tag } from "./control_kit.tsx";
-import { DefinitionView } from "./DefinitionView.tsx";
+import { keptNames } from "../compiler/recipe_yaml.ts";
 import { DisclosureButton } from "./Disclosure.tsx";
-import { argumentsOf, Entry, Facts } from "./ReadingView.tsx";
+import { argumentsOf, Entry, Facts, ReadingView } from "./ReadingView.tsx";
 import { RecipeDiffView } from "./RecipeDiffView.tsx";
 
-/** One measure of a result, and what the surface lends to read its definition with. */
+/** One measure of a result. */
 export interface MeasureEntry {
   payload: CrystalBoxPayload;
   column: OutputColumn;
-  host: Pick<CardHost, "metricRecipe" | "copyText">;
 }
 
 /** The only measure of a result whose title names it already, so that no stage names it again. */
@@ -30,11 +28,7 @@ export function titledMeasure({ columns, title }: CrystalBoxPayload): OutputColu
 }
 
 /** What one measure of a run means: the metric behind it, with the values this run gave it. */
-export function MeasureDefinition({
-  payload,
-  column,
-  host: { metricRecipe, copyText },
-}: MeasureEntry) {
+export function MeasureDefinition({ payload, column }: MeasureEntry) {
   const [diffOpen, setDiffOpen] = useState(false);
   const diffId = useId();
   const found = columnDefinition(payload, column.key);
@@ -53,42 +47,39 @@ export function MeasureDefinition({
         </h3>
         {origin.length > 0 && <p className="text-secondary">{dotted(origin)}</p>}
       </div>
-      <DefinitionView
+      <ReadingView
         reading={reading}
-        recipe={metricRecipe && ((signal) => metricRecipe(column.key, signal))}
         params={Object.fromEntries(
           Object.entries(bound_args).map(([name, { value }]) => [name, value]),
         )}
         title={measure?.title}
-        diff={diff}
-        copyText={copyText}
-      >
-        {given.length > 0 && (
-          <Facts>
-            <Entry term="本次参数">
-              {given.map((text) => (
-                <p key={text}>{text}</p>
-              ))}
-            </Entry>
-          </Facts>
-        )}
-        {diff && (
-          <div className="space-y-2">
-            <DisclosureButton
-              open={diffOpen}
-              panelId={diffId}
-              onToggle={() => setDiffOpen(!diffOpen)}
-            >
-              与官方指标的差异
-            </DisclosureButton>
-            {diffOpen && (
-              <div id={diffId}>
-                <RecipeDiffView diff={diff} reading={reading} />
-              </div>
-            )}
-          </div>
-        )}
-      </DefinitionView>
+        keptNames={diff && keptNames(diff)}
+      />
+      {given.length > 0 && (
+        <Facts>
+          <Entry term="本次参数">
+            {given.map((text) => (
+              <p key={text}>{text}</p>
+            ))}
+          </Entry>
+        </Facts>
+      )}
+      {diff && (
+        <div className="space-y-2">
+          <DisclosureButton
+            open={diffOpen}
+            panelId={diffId}
+            onToggle={() => setDiffOpen(!diffOpen)}
+          >
+            与官方指标的差异
+          </DisclosureButton>
+          {diffOpen && (
+            <div id={diffId}>
+              <RecipeDiffView summaryOnly diff={diff} reading={reading} />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

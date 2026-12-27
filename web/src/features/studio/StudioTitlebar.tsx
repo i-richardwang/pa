@@ -1,15 +1,13 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   ArrowLeftIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   LayoutDashboardIcon,
   LibraryIcon,
   SquarePenIcon,
   Trash2Icon,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
-import { HeaderTextAction, Magpie, MenuItem, RowMenu } from "#/ui/index";
+import { HeaderTextAction, MenuItem, RowMenu } from "#/ui/index";
 import { LedgerMenu } from "./CardLedger";
 import type { LedgerItem } from "./studio_model";
 
@@ -45,8 +43,6 @@ export function CardTitle({
   ledger,
   backLabel,
   onLeave,
-  onBack,
-  onForward,
   onOpenRun,
 }: {
   /** Absent while the card is on its way. */
@@ -54,12 +50,9 @@ export function CardTitle({
   ledger: readonly LedgerItem[];
   backLabel: string;
   onLeave: () => void;
-  /** Absent where there is no earlier card, or no later one. */
-  onBack: (() => void) | undefined;
-  onForward: (() => void) | undefined;
   onOpenRun: (runId: string) => void;
 }): ReactElement {
-  const compact = ledger.length > 1 || Boolean(onBack || onForward);
+  const compact = ledger.length > 1;
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5">
       <HeaderTextAction
@@ -76,24 +69,6 @@ export function CardTitle({
       {card ? <h1 className="sr-only">{card.title}</h1> : null}
       {card && ledger.length > 1 ? (
         <LedgerMenu current={card} items={ledger} onOpen={onOpenRun} />
-      ) : null}
-      {onBack || onForward ? (
-        <>
-          <Magpie.IconButton
-            label="后退"
-            icon={<ChevronLeftIcon />}
-            disabled={!onBack}
-            onClick={onBack}
-            side="bottom"
-          />
-          <Magpie.IconButton
-            label="前进"
-            icon={<ChevronRightIcon />}
-            disabled={!onForward}
-            onClick={onForward}
-            side="bottom"
-          />
-        </>
       ) : null}
     </div>
   );

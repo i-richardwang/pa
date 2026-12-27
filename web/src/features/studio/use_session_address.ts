@@ -1,16 +1,13 @@
 import { useEffect, useRef } from "react";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
-import { type StudioSearch, studioTarget } from "./studio_model";
+import { type ChangeStudioSearch, type StudioSearch, studioTarget } from "./studio_model";
 
 /**
  * Keeps the address and the conversation, which every page shares, on the same session. An address
  * changed from outside decides which one is open, unless it only names a card; otherwise the
  * address follows the conversation.
  */
-export function useSessionAddress(
-  search: StudioSearch,
-  onSearchChange: (update: (current: StudioSearch) => StudioSearch) => void,
-): void {
+export function useSessionAddress(search: StudioSearch, onSearchChange: ChangeStudioSearch): void {
   const { enabled, sessionId, selectSession } = useAgentCopilot();
   const last = useRef<string>(undefined);
   /** The conversation the page itself last put in its address, or found there. */
@@ -28,7 +25,7 @@ export function useSessionAddress(
       if (search.session !== sessionId) selectSession(search.session);
     } else if (enabled && search.session !== sessionId) {
       addressed.current = sessionId;
-      onSearchChange((prev) => ({ ...prev, session: sessionId }));
+      onSearchChange((prev) => ({ ...prev, session: sessionId }), "replace");
     }
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: 地址与会话的变化就是对齐的时机

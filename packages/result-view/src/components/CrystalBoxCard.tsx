@@ -201,7 +201,7 @@ export function CrystalBoxCard({
   );
   const picker = stagePicker(
     payload,
-    host,
+    host.busy,
     stage,
     false,
     control.kind === "chart_measure" && control.selection === "editor" ? (

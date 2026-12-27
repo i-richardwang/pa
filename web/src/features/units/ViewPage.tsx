@@ -9,7 +9,7 @@ import {
 import { LoadFailure } from "#/shared/LoadFailure";
 import { resolveDimensionTitle } from "#/shared/catalog";
 import { Badge, Button, Magpie, MetaList, SheetSection } from "#/ui/index";
-import { CopyIdItem, PageBody, type PageProps } from "./asset_page";
+import { assetLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 import { UNSEEN_METRIC_TITLE } from "./units_model";
 
@@ -40,7 +40,7 @@ export function ViewPage({ id, open, navigation, ask }: PageProps): ReactElement
           </Button>
         </>
       }
-      menu={<CopyIdItem id={id} />}
+      link={assetLink("/views", { view: id })}
     >
       <SheetSection>
         {view.description ? (

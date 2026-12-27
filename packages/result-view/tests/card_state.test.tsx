@@ -260,7 +260,7 @@ test("表内搜索只属于这一次运行，短表没有搜索框时也绝不�
 test("换运行后列仍在则列头排序延续，列没了则回到结果自己的顺序", async () => {
   const table = asTable(pointCard);
   const { container, rerender } = render(<CrystalBoxCard payload={table} />);
-  await click(labelled(container, "按「离职率」排序"));
+  await click(labelled(container, "按「离职率」排序当前结果"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
   rerender(<CrystalBoxCard payload={{ ...table, run_id: "run-2" }} />);
   expect(labels(container)).toEqual(["Org B", "Org A"]);
@@ -275,7 +275,7 @@ test("换运行后列仍在则列头排序延续，列没了则回到结果自�
 test("点已按默认降序排列的列立即转为升序，每次点击都改变行序", async () => {
   const sole = { ...pointCard, columns: pointCard.columns.slice(0, 2) };
   const { container } = render(<CrystalBoxCard payload={asTable(sole)} />);
-  const header = () => labelled(container, "按「在职人数」排序");
+  const header = () => labelled(container, "按「在职人数」排序当前结果");
   const sorted = () => header().closest("th")!.getAttribute("aria-sort");
   expect([sorted(), labels(container)]).toEqual(["descending", ["Org A", "Org B"]]);
   await click(header());
@@ -658,7 +658,7 @@ test("两列数值加一列文本时，切图只点名一列，保存和钉看�
 
 test("点名列的技术别名被不同指标复用后，先展示完整结果并说明原因", async () => {
   const { container, rerender } = render(<CrystalBoxCard payload={pointCard} />);
-  await click(labelled(container, "按「离职率」排序"));
+  await click(labelled(container, "按「离职率」排序当前结果"));
   expect(labels(container)).toEqual(["Org B", "Org A"]);
   await presentation(container, "图表");
   const editor = await openPlotEditor(container);

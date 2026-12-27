@@ -1900,7 +1900,7 @@ function planPlotOnTarget(
 
   const titleOf = (key: string) => own(targetProfile.colByKey, key)?.title ?? key;
   const options: SaveOption[] = [];
-  let reason = "当前图表形态在目标视图结构下不适用，请选择保存后的展示方式。";
+  let reason = "保存后的数据无法用当前图表展示，请选择保存后的展示方式。";
 
   if (
     plot.kind === "series" &&
@@ -1908,7 +1908,7 @@ function planPlotOnTarget(
     targetProfile.isMultiClock &&
     targetProfile.dimensions.length === 1
   ) {
-    reason = "目标时间范围为多时点分组趋势，一次仅支持展示 1 项指标。";
+    reason = "按组查看多个时期的趋势时，一次只能展示一项指标。";
     const orderedLayers = focus
       ? [
           ...plot.layers.filter((l) => l.measure === focus),
@@ -1930,7 +1930,7 @@ function planPlotOnTarget(
     }
     options.push({ ...tableOption, description: "以完整数据表保存全部指标" });
   } else if (targetProfile.isMultiClock) {
-    reason = "目标时间范围为多时点，原单时点图型不适用。";
+    reason = "保存后会显示多个时期，当前图表只能显示一个时期。";
     const m = plot.kind === "series" ? plot.layers[0]?.measure : plot.measure;
     if (m) {
       const explicitMark =
@@ -1942,19 +1942,19 @@ function planPlotOnTarget(
         options.push({
           id: "trend_series",
           label: formLabel,
-          description: `目标时间范围为多时点，按${formLabel}展示`,
+          description: `用${formLabel}展示`,
           presentation: normalizePresentation({ default_view: "chart", plot: trendPlot })!,
         });
       }
     }
     options.push(tableOption);
   } else if (!targetProfile.isMultiClock && targetProfile.dimensions.length === 0) {
-    reason = "目标时间范围为单时点且无分组维度，无法绘制趋势图。";
+    reason = "保存后只显示一期汇总数据，无法绘制趋势图。";
     if (targetProfile.canKpi) {
       options.push({
         id: "kpi",
         label: "指标卡",
-        description: "按单时点指标卡展示",
+        description: "用指标卡显示本期数值",
         presentation: { default_view: "kpi" },
       });
     }
@@ -1993,7 +1993,7 @@ export function planSavePresentation(
   const autoOption: SaveOption = {
     id: "auto",
     label: "自动适配",
-    description: "清除原图表设置，由目标结果自动决定展示方式",
+    description: "系统会根据数据选择合适的展示方式。",
     presentation: { default_view: "auto" },
   };
 
@@ -2015,7 +2015,7 @@ export function planSavePresentation(
         reason:
           request.reason === "focus_lost"
             ? "原图表聚焦的指标已不存在，请选择保存后的展示方式。"
-            : "原图表形态与当前结果结构不兼容，请选择保存后的展示方式。",
+            : "当前数据无法用原图表展示，请选择保存后的展示方式。",
         options: [autoOption, tableOption],
       };
 
@@ -2038,7 +2038,7 @@ export function planSavePresentation(
         options.push({
           id: "rank_current",
           label: "当前值排行",
-          description: "按当前侧数值排行展示",
+          description: "按当前值排名",
           presentation: { default_view: "chart", plot: rankPlot },
         });
       }
@@ -2054,9 +2054,7 @@ export function planSavePresentation(
           options.push({
             id: "underlying_series",
             label,
-            description: clockShifted
-              ? `在目标时间范围下按${label}展示（当前侧数据）`
-              : `保留原${label}（当前侧数据）`,
+            description: clockShifted ? `用${label}展示所选时期的数值` : `用原${label}展示当前值`,
             presentation: { default_view: "chart", plot: seriesPlot },
           });
         }
@@ -2064,7 +2062,7 @@ export function planSavePresentation(
       options.push(tableOption);
       return {
         kind: "choose",
-        reason: "目标视图不支持当前差值排行，请选择展示方式。",
+        reason: "保存后无法按差值排名，请选择其他展示方式。",
         options: options as [SaveOption, ...SaveOption[]],
       };
     }
@@ -2092,7 +2090,7 @@ export function planSavePresentation(
       }
       return {
         kind: "choose",
-        reason: "当前图表设置无法在目标视图中直接重放，请选择保存后的展示方式。",
+        reason: "保存后无法沿用当前图表，请选择保存后的展示方式。",
         options: [autoOption, tableOption],
       };
     }

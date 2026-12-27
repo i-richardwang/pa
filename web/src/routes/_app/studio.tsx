@@ -23,7 +23,7 @@ function StudioRoute(): ReactElement {
           void navigate({
             to: "/studio",
             search: (current) => update(validateStudioSearch(current)),
-            replace: historyMode !== "push",
+            replace: historyMode === "replace",
           }),
         [navigate],
       )}

@@ -35,7 +35,7 @@ export function AssetSheet({
   close: () => void;
 }): ReactElement {
   const [trail, setTrail] = useState<readonly AssetPage[]>([root]);
-  const [expanded, setExpanded] = useState(!inline);
+
   const page = trail.at(-1)!;
   const from = trail.at(-2);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -94,7 +94,6 @@ export function AssetSheet({
     <Page
       inlineTitle={inline ? page.title : undefined}
       ask={copilot.enabled ? ask : undefined}
-      graph={{ expanded, toggle: () => setExpanded((value) => !value) }}
       id={page.id}
       key={pageKey(page)}
       navigation={navigation}

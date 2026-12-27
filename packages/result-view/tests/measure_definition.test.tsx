@@ -1,19 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, act, render } from "./_dom.ts";
-import type { CanonicalHybridUnit, CrystalBoxPayload } from "@pa/kernel/protocol";
-import { parse } from "yaml";
-import type { CardHost } from "../src/card_host.ts";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { TileCaliber } from "../src/components/CardHeader.tsx";
 import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   asChart,
   asTable,
-  base,
   button,
   calledWith,
   click,
-  deferred,
   derived,
   exact,
   labelled,
@@ -23,7 +19,6 @@ import {
   popup,
   popupOpen,
   pressEscape,
-  recipe,
   trend,
 } from "./_card.ts";
 
@@ -57,7 +52,7 @@ describe("指标名在哪里出现，就在哪里打开这一列的口径", () =
     await pressEscape();
     expect(popupOpen(RATE)).toBe(false);
 
-    await click(labelled(container, "按「离职率」排序"));
+    await click(labelled(container, "按「离职率」排序当前结果"));
     expect(popupOpen(RATE)).toBe(false);
     expect(order(container)).toEqual(before.toReversed());
     await click(exact(thead(container), org!.title));
@@ -65,7 +60,7 @@ describe("指标名在哪里出现，就在哪里打开这一列的口径", () =
     expect(exact(thead(container), org!.title).closest("th")!.hasAttribute("aria-sort")).toBe(true);
   });
 
-  test("瓦片长表头保留完整口径与独立排序，横向滚动时仍有位置提示", async () => {
+  test("瓦片长表头保留完整口径与独立排序", async () => {
     const title = "年初至今主动离职率（含跨组织调动）";
     const columns = pointCard.columns.map((column) =>
       column.key === "leave_rate" ? { ...column, title } : column,
@@ -77,13 +72,13 @@ describe("指标名在哪里出现，就在哪里打开这一列的口径", () =
     expect(name.closest("th")?.getAttribute("scope")).toBe("col");
     expect(
       container.querySelector('[data-stage="table"] [data-slot="column-position"]'),
-    ).not.toBeNull();
+    ).toBeNull();
     const before = order(container);
     await click(name);
     expect(popup(`「${title}」的口径`).textContent).toContain("是否离职取平均");
     expect(order(container)).toEqual(before);
     await pressEscape();
-    await click(labelled(container, `按「${title}」排序`));
+    await click(labelled(container, `按「${title}」排序当前结果`));
     expect(order(container)).toEqual(before.toReversed());
   });
 
@@ -227,135 +222,30 @@ test("派生指标的口径里可以展开它与官方指标的差异", async ()
   expect(panel.querySelector("[data-recipe-diff]")).toBeNull();
   await click(button(panel, "与官方指标的差异"));
   expect(panel.querySelector("[data-recipe-diff]")?.textContent).toContain("职级 = P5");
+  expect(panel.textContent).not.toContain("定义改动");
 });
 
-describe("完整定义按需读取", () => {
-  const open = async (host: CardHost, payload = asTable(pointCard)) => {
-    const view = render(<CrystalBoxCard payload={payload} host={host} />);
-    await click(exact(thead(view.container), "在职人数"));
-    return view;
-  };
-  const text = () => popup(HEADCOUNT).querySelector("pre[data-recipe]")?.textContent;
-
-  test("打开口径不读取，展开才按列读取；复制与屏幕上的是同一份", async () => {
-    const asked: string[] = [];
-    const written: string[] = [];
-    await open({
-      metricRecipe: async (measure) => {
-        asked.push(measure);
-        return recipe;
-      },
-      copyText: async (copied) => written.push(copied) > 0,
-    });
-    expect(asked).toEqual([]);
-    await click(button(popup(HEADCOUNT), "完整定义"));
-    expect(asked).toEqual(["headcount"]);
-    expect(parse(text()!)).toEqual(recipe);
-    await click(button(popup(HEADCOUNT), "复制定义"));
-    expect(written).toEqual([text()!]);
-  });
-
-  test("点口径里的一项即展开定义，读到之后才点亮那一步", async () => {
-    const answer = deferred<CanonicalHybridUnit>();
-    await open({ metricRecipe: () => answer.promise });
-    await click(button(popup(HEADCOUNT), "按员工编号去重计数"));
-    expect(popup(HEADCOUNT).querySelector('[role="status"]')?.textContent).toBe(
-      "正在读取完整定义…",
-    );
-    await act(async () => answer.resolve(recipe));
-    const step = popup(HEADCOUNT).querySelector('[data-step="by_org"]');
-    expect(step?.hasAttribute("data-highlighted")).toBe(true);
-    expect(document.activeElement).toBe(step);
-  });
-
-  test("读不到时说明原因并可重试，业务口径仍在；收起即中止在途读取", async () => {
-    const signals: AbortSignal[] = [];
-    let answer = deferred<CanonicalHybridUnit>();
-    await open({
-      metricRecipe: (_, signal) => {
-        signals.push(signal);
-        return answer.promise;
-      },
-    });
-    const toggle = button(popup(HEADCOUNT), "完整定义");
-    await click(toggle);
-    await act(async () => answer.reject(new Error("你已无权查看这个指标")));
-    expect(popup(HEADCOUNT).querySelector('[role="alert"]')?.textContent).toBe(
-      "你已无权查看这个指标",
-    );
-    expect(popup(HEADCOUNT).textContent).toContain("按员工编号去重计数");
-    answer = deferred();
-    await click(exact(popup(HEADCOUNT), "重试"));
-    expect(popup(HEADCOUNT).querySelector('[role="alert"]')).toBeNull();
-    await click(toggle);
-    expect(signals.map(({ aborted }) => aborted)).toEqual([true, true]);
-    await act(async () => answer.resolve(recipe));
-    expect(text()).toBeUndefined();
-  });
-
-  test("换列或换运行都重新读取，上一列、上一次运行的定义不会留在屏幕上", async () => {
-    const answers: { measure: string; answer: ReturnType<typeof deferred<CanonicalHybridUnit>> }[] =
-      [];
-    const host: CardHost = {
-      metricRecipe: (measure) => {
-        const answer = deferred<CanonicalHybridUnit>();
-        answers.push({ measure, answer });
-        return answer.promise;
-      },
-    };
-    const chart = asChart(trend, "headcount");
-    const { container, rerender } = render(<CrystalBoxCard payload={chart} host={host} />);
-    await click(labelled(container, HEADCOUNT));
-    await click(button(popup(HEADCOUNT), "完整定义"));
-    await act(async () => answers[0]!.answer.resolve(recipe));
-    expect(text()).toContain("id: headcount_by_org");
-    await pickMeasure(container, "离职率");
-    expect(document.querySelector("pre")).toBeNull();
-    await click(labelled(container, RATE));
-    await click(button(popup(RATE), "完整定义"));
-    expect(document.querySelector("pre")).toBeNull();
-
-    rerender(<CrystalBoxCard payload={{ ...chart, run_id: "run-2" }} host={host} />);
-    await act(async () => answers[1]!.answer.resolve(recipe));
-    expect(document.querySelector("pre")).toBeNull();
-    expect(answers.map(({ measure }) => measure)).toEqual(["headcount", "leave_rate"]);
-  });
-
-  test("宿主不提供定义时只读业务口径，口径里也没有跳往步骤的按钮", async () => {
-    await open({});
-    const panel = popup(HEADCOUNT);
-    expect(panel.textContent).toContain("按员工编号去重计数");
-    expect(Array.from(panel.querySelectorAll("button"))).toEqual([]);
-  });
-});
-
-test("更多操作里能看视图定义：就是这次运行的 ViewSpec，关闭后焦点回到菜单按钮", async () => {
-  const written: string[] = [];
-  const host = { copyText: async (copied: string) => written.push(copied) > 0 };
-  const { container } = render(<CrystalBoxCard payload={base} host={host} />);
-  await click(exact(await openMenu(container, "更多操作"), "视图定义"));
-  expect(document.querySelector('[role="menu"]')).toBeNull();
-  const panel = popup("视图定义");
-  expect(panel.contains(document.activeElement)).toBe(true);
-  const shown = panel.querySelector("pre")!.textContent;
-  expect(parse(shown)).toEqual(base.view_spec);
-  await click(button(panel, "复制定义"));
-  expect(written).toEqual([shown]);
-  await act(async () => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
-  await settled();
-  expect(popupOpen("视图定义")).toBe(false);
-  expect(document.activeElement).toBe(labelled(container, "更多操作"));
-  // The next opening starts from the list again.
-  expect(await openMenu(container, "更多操作")).toBeDefined();
+test("结果卡的更多操作只提供业务操作，列口径只展示业务说明", async () => {
+  const { container } = render(
+    <CrystalBoxCard payload={asTable(pointCard)} host={{ copyText: async () => true }} />,
+  );
+  await click(exact(thead(container), "在职人数"));
+  const panel = popup(HEADCOUNT);
+  expect(panel.textContent).toContain("按员工编号去重计数");
+  expect(panel.textContent).not.toMatch(/完整定义|查看步骤/);
+  await pressEscape();
+  const menu = await openMenu(container, "更多操作");
+  expect(menu.textContent).toContain("复制表格");
+  expect(menu.textContent).not.toContain("视图定义");
 });
 
 test("瓦片外框：标题写出唯一指标时先给它的口径，多个指标时只有运行依据", async () => {
   const titled = { ...pointCard, columns: [org!, headcountColumn!] };
-  const one = render(<TileCaliber payload={titled} host={{ metricRecipe: async () => recipe }} />);
+  const one = render(<TileCaliber payload={titled} />);
   await click(labelled(one.container, HEADCOUNT));
   expect(popup(HEADCOUNT).textContent).toContain("按员工编号去重计数");
   expect(popup(HEADCOUNT).querySelector("[data-run-basis]")).not.toBeNull();
-  expect(button(popup(HEADCOUNT), "完整定义")).toBeDefined();
+  expect(popup(HEADCOUNT).textContent).not.toContain("完整定义");
   cleanup();
 
   const several = render(<TileCaliber payload={pointCard} />);

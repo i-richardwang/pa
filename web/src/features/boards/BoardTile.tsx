@@ -7,7 +7,8 @@ import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
-import { definitionHost, ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
+import { copyText } from "#/lib/clipboard";
+import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
 import { Badge, Button, Magpie, MenuItem, RowMenu } from "#/ui/index";
 import { BoardText } from "./BoardText";
@@ -229,7 +230,7 @@ function ViewTileContent({
             <div className="flex items-center" ref={setTools} />
             {payload ? (
               <>
-                <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
+                <TileCaliber payload={payload} host={{ copyText }} />
                 <Magpie.IconButton
                   label={`放大查看：${title}`}
                   className={presenting ? undefined : "pointer-coarse:hidden"}

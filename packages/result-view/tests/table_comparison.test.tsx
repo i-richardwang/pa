@@ -340,12 +340,12 @@ test("对照列和差值列可排序，搜索后只复制匹配行及完整表�
     <CrystalBoxCard payload={payload} host={{ copyText: async (text) => copied.push(text) > 0 }} />,
   );
   const table = container.querySelector('[data-stage="table"] table')!;
-  const delta = labelled(table, "按「在职人数 差值」排序");
+  const delta = labelled(table, "按「在职人数 差值」排序当前结果");
   await click(delta);
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org A");
   await click(delta);
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org B");
-  await click(labelled(table, "按「在职人数 2026年10月」排序"));
+  await click(labelled(table, "按「在职人数 2026年10月」排序当前结果"));
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org A");
   enter(labelled(container, "筛选表内数据"), "+5");
   expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
@@ -385,7 +385,7 @@ test("对照值、差值和变化率排序只跨同源重算保留，当期排�
   );
   for (const label of ["2026年10月", "差值", "变化率", "2026年11月"]) {
     const { container, rerender, unmount } = render(card("a", "planned"));
-    await click(labelled(container, `按「在职人数 ${label}」排序`));
+    await click(labelled(container, `按「在职人数 ${label}」排序当前结果`));
     const sorted = () => container.querySelector('[data-sort="chosen"]');
     rerender(card("b", "planned"));
     expect(sorted()).not.toBeNull();

@@ -28,7 +28,7 @@ export type StudioSearch = {
 
 export type ChangeStudioSearch = (
   update: (current: StudioSearch) => StudioSearch,
-  history?: "push",
+  history?: "replace",
 ) => void;
 
 const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact", "fork", "session"] as const;
@@ -104,37 +104,22 @@ function visibleOrgScope(
       .filter((d) => !(d.represents_org && orgs.has(d.represents_org)))
       .map((d) => d.department_id),
   );
-  let clipped = false;
+
   const visible = [];
   for (const clause of scope) {
     const organizations = clause.organizations?.filter((o) => orgs.has(o));
     const department_ids = clause.department_ids?.filter((id) => depts.has(id));
     if (!organizations?.length && !department_ids?.length) return null;
-    if (
-      organizations?.length !== clause.organizations?.length ||
-      department_ids?.length !== clause.department_ids?.length
-    )
-      clipped = true;
     visible.push({
       kind: clause.kind,
       ...(organizations?.length && { organizations }),
       ...(department_ids?.length && { department_ids }),
     });
   }
-  return { scope: clipped ? visible : scope, clipped };
+  return visible;
 }
 
-/** Switching catalog entries inherits only a fully visible selection. */
-export function inheritableOrgScope(
-  scope: ViewSpec["org_scope"],
-  directory: KernelOrgDirectoryView | undefined,
-): ViewSpec["org_scope"] | null {
-  const visible = visibleOrgScope(scope, directory);
-  return visible && !visible.clipped ? visible.scope : null;
-}
-
-/** The request that opens a target's card under the organization scope of the card it is opened from. */
-export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | null): CardLaunch {
+export function cardLaunch(target: StudioTarget, org?: ViewSpec["org_scope"] | null): CardLaunch {
   const narrowed = org ? { org_scope: org } : {};
   switch (target.kind) {
     case "run":
@@ -174,7 +159,7 @@ export function savedMetricLaunch(
       throw new Error(
         "原组织范围包含当前不可见的组织或部门，无法自动打开。请返回原卡片重新选择组织范围。",
       );
-    return visible.scope;
+    return visible;
   };
   const org_scope = clip(view.org_scope);
   const peer = view.compare_to;

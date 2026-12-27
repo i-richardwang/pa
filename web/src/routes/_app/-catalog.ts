@@ -36,8 +36,6 @@ export function useCatalogNavigation(): UnitsNavigation {
     () => ({
       runUnit: (unit) => void navigate({ to: "/studio", search: { unit } }),
       runView: (view) => void navigate({ to: "/studio", search: { view } }),
-      composeMetrics: (unitIds) =>
-        void navigate({ to: "/studio", search: { metrics: unitIds.join(",") } }),
       forkUnit: (unit, version) =>
         void navigate({
           to: "/studio",

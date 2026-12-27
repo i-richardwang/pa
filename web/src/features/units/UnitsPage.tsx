@@ -14,17 +14,19 @@ const VIEWS = UNITS_TABS.filter(({ value }) => value === "views" || value === "a
 
 export function UnitsPage({
   term,
+  linked,
   tab,
   onTabChange,
   navigation,
 }: {
   term?: string;
+  linked?: TabFrame["linked"];
   tab: UnitsTab;
   onTabChange?: (tab: UnitsTab) => void;
   navigation: UnitsNavigation;
 }): ReactElement {
   const [keyword, setKeyword] = useState("");
-  const [picked, setPicked] = useState<readonly string[]>();
+
   const { tabProps, panelProps } = useDetachedTabs(tab);
 
   const metrics = tab === "certified" || tab === "personal";
@@ -54,13 +56,18 @@ export function UnitsPage({
     ),
   );
 
-  const frame: TabFrame = { keyword, onKeyword: setKeyword, panelProps: scopes ? panelProps : {} };
+  const frame: TabFrame = {
+    linked,
+    keyword,
+    onKeyword: setKeyword,
+    panelProps: scopes ? panelProps : {},
+  };
   const shared = { frame, navigation };
   switch (tab) {
     case "views":
       return <ViewsTab {...shared} />;
     case "certified":
-      return <MetricsTab {...shared} onPick={setPicked} picked={picked} />;
+      return <MetricsTab {...shared} />;
     case "personal":
       return <PersonalTab {...shared} />;
     case "artifacts":

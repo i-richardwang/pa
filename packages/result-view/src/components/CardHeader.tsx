@@ -11,7 +11,6 @@ import {
   Copy,
   Download,
   Ellipsis,
-  FileCode,
   Info,
   LayoutDashboard,
   LockKeyhole,
@@ -40,7 +39,6 @@ import {
 import { gateText, RunBasis } from "./RunBasis.tsx";
 import { TRUST } from "./trust.ts";
 import type { ResultActions } from "./StageControls.tsx";
-import { YamlText } from "./YamlText.tsx";
 
 /** A title, marked only where the result is not of the official caliber. */
 export function CardTitle({
@@ -137,17 +135,6 @@ export function CardHeader({
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
     ...action("copy", "复制表格", <Copy />, actions.copyTable),
     ...action("export", "导出 CSV", <Download />, actions.exportCsv),
-    {
-      key: "view",
-      label: "视图定义",
-      icon: <FileCode />,
-      panel: (
-        <>
-          <h3 className="mb-2.5 font-medium text-primary text-sm">视图定义</h3>
-          <YamlText value={payload.view_spec} copyText={host.copyText} />
-        </>
-      ),
-    },
   ];
   const measure = titledMeasure(payload);
   return (
@@ -165,7 +152,7 @@ export function CardHeader({
       <div className="flex flex-wrap items-start gap-x-1.5">
         <div className="min-w-[min(8rem,100%)] flex-1">
           <CardTitle title={payload.title} badge={payload.trust_badge}>
-            {measure && <MeasureInfo payload={payload} column={measure} host={host} />}
+            {measure && <MeasureInfo payload={payload} column={measure} />}
           </CardTitle>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -189,14 +176,16 @@ export function CardHeader({
               <Sparkles />
             </IconButton>
           )}
-          <CardMenu
-            label="更多操作"
-            title="更多操作"
-            align="end"
-            className={iconTrigger}
-            trigger={<Ellipsis />}
-            entries={others}
-          />
+          {others.length > 0 && (
+            <CardMenu
+              label="更多操作"
+              title="更多操作"
+              align="end"
+              className={iconTrigger}
+              trigger={<Ellipsis />}
+              entries={others}
+            />
+          )}
           {onToggleFullscreen && (
             <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>
               {fullscreen ? <Minimize2 /> : <Maximize2 />}
@@ -290,7 +279,7 @@ export function TileCaliber({
   host = {},
 }: {
   payload: CrystalBoxPayload;
-  host?: Pick<CardHost, "metricRecipe" | "copyText">;
+  host?: Pick<CardHost, "copyText">;
 }) {
   const measure = titledMeasure(payload);
   const label = measure ? measureLabel(measure) : "运行依据";
@@ -305,7 +294,7 @@ export function TileCaliber({
     >
       {measure ? (
         <>
-          <MeasureDefinition payload={payload} column={measure} host={host} />
+          <MeasureDefinition payload={payload} column={measure} />
           <hr className="mx-1.5 my-1.5 border-trans-10" />
         </>
       ) : (

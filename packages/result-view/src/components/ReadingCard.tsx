@@ -37,11 +37,7 @@ function ActiveConditions({ payload, tile }: { payload: CrystalBoxPayload; tile:
   );
   if (!text) return null;
   return (
-    <section
-      aria-label="生效条件"
-      data-conditions={text}
-      className="wrap-anywhere shrink-0 tabular-nums"
-    >
+    <section aria-label="生效条件" className="wrap-anywhere shrink-0 tabular-nums">
       <ConditionSummary key={text}>{text}</ConditionSummary>
     </section>
   );
@@ -58,7 +54,6 @@ export function ReadingCard<H extends ReadingCardHost>({
 }: ReadingCardProps<H>) {
   const {
     copyText,
-    metricRecipe,
     drilldown,
     exportCsv,
     fullscreen: hosted,
@@ -73,7 +68,7 @@ export function ReadingCard<H extends ReadingCardHost>({
     onExpandedChange,
   );
   // Forward only reading capabilities, even when the caller supplies a structurally wider object.
-  const host = { copyText, metricRecipe, drilldown, exportCsv };
+  const host = { copyText, drilldown, exportCsv };
   const { stage, table, actions } = useCardStage(payload, host, fullscreen);
   const { shown, stageKind } = stage.presentation;
   const summary =
@@ -89,7 +84,7 @@ export function ReadingCard<H extends ReadingCardHost>({
     !comparisonGaps(payload.comparison);
   const measure = titledMeasure(payload);
   const inCaption = !fullscreen && pickerSlot !== undefined;
-  const picker = stagePicker(payload, host, stage, inCaption);
+  const picker = stagePicker(payload, false, stage, inCaption);
   return (
     <article
       {...article}
@@ -102,7 +97,7 @@ export function ReadingCard<H extends ReadingCardHost>({
         <header className="@container flex flex-wrap items-start gap-2">
           <div className="min-w-[min(8rem,100%)] flex-1">
             <CardTitle title={payload.title} badge={payload.trust_badge}>
-              {measure && <MeasureInfo payload={payload} column={measure} host={host} />}
+              {measure && <MeasureInfo payload={payload} column={measure} />}
             </CardTitle>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-1">

@@ -99,7 +99,7 @@ export function DiffBanner({
       {open && (
         <div id={id} className="mt-2 max-w-[72ch]">
           {compact && <p className="mb-1 leading-5">{told}</p>}
-          <MetricChanges changes={diffs} reading={reading} />
+          <MetricChanges summaryOnly changes={diffs} reading={reading} />
         </div>
       )}
     </section>

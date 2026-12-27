@@ -4,7 +4,8 @@ import { UnitsPage, type UnitsTab } from "#/features/units";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
 export const Route = createFileRoute("/_app/views")({
-  validateSearch: (search: Record<string, unknown>): { saved?: boolean } => ({
+  validateSearch: (search: Record<string, unknown>): { saved?: boolean; view?: string } => ({
+    view: typeof search.view === "string" ? search.view : undefined,
     saved: search.saved === true || undefined,
   }),
   loaderDeps: ({ search }) => ({ saved: search.saved }),
@@ -15,7 +16,7 @@ export const Route = createFileRoute("/_app/views")({
 });
 
 function ViewsRoute() {
-  const { saved } = Route.useSearch();
+  const { saved, view } = Route.useSearch();
   const navigate = useNavigate();
   const openTab = useCallback(
     (next: UnitsTab) =>
@@ -25,6 +26,11 @@ function ViewsRoute() {
   return (
     <UnitsPage
       tab={saved ? "artifacts" : "views"}
+      linked={
+        view && !saved
+          ? { id: view, close: () => void navigate({ to: "/views", search: {}, replace: true }) }
+          : undefined
+      }
       navigation={useCatalogNavigation()}
       onTabChange={openTab}
     />

@@ -54,7 +54,7 @@ function LedgerPopup({
   );
 }
 
-/** The same collection beside the conversation and the history of the open card. */
+/** The same collection beside the conversation and the open card. */
 export function LedgerMenu({
   items,
   onOpen,

@@ -449,15 +449,6 @@
   to { opacity: 1; transform: scaleX(1); }
 }
 
-/* Separate pinned labels from moving figures; the scrollbar alone vanishes on touch devices. */
-:is([data-stage="table"], [data-stage="matrix"])[data-columns-before] :is(th, td):first-child {
-  box-shadow: 5px 0 6px -5px var(--trans-25);
-}
-
-:is([data-stage="table"], [data-stage="matrix"])[data-columns-after] {
-  mask-image: linear-gradient(to left, transparent, black 1rem);
-}
-
 /* Match the paper and 14px side notches of Cromma's TornPieces in every card host. */
 .pa-result-sheet {
   --paper-inset: 1rem;

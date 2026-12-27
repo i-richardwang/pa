@@ -178,14 +178,14 @@ describe("回答中的卡片", () => {
     const question = asked(1, "人数");
     const reply = (shown: typeof cards) => answered(2, shown, { content: "结论在此。" });
     const { exhibit, view, client } = await openThread([question, reply(cards.slice(0, 1))]);
-    expect(view.queryByRole("button", { name: "目录" })).toBeNull();
+    expect(view.queryByRole("button", { name: /本轮 .* 张卡片/ })).toBeNull();
     await harness.rtl.act(async () => {
       client.setQueryData(
         queryKeys.agentSessions.detail("s1"),
         sessionOf("s1", [question, reply(cards)]),
       );
     });
-    expect(await view.findByRole("button", { name: "目录" })).toBeTruthy();
+    expect(await view.findByRole("button", { name: "本轮 3 张卡片" })).toBeTruthy();
     const slices = ["run_a", "run_b", "run_c"].map(
       (id) => exhibit(id).querySelector("[data-exhibit-slice]")?.textContent,
     );

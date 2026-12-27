@@ -5,7 +5,6 @@ import {
   savedMetricLaunch,
   certifiable,
   extractableMetric,
-  inheritableOrgScope,
   studioTarget,
   targetKey,
   targetSearch,
@@ -96,8 +95,16 @@ describe("studio_model", () => {
     expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
   });
 
-  test("目标按当前组织范围发起：运行直接读取，其余重新查询或回放已存视图", () => {
+  test("独立打开按资产定义查询，只有显式指定的范围才传给新查询", () => {
     const org = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
+    expect(cardLaunch({ kind: "unit", id: "u1" })).toEqual({
+      kind: "query",
+      input: { metrics: ["u1"] },
+    });
+    expect(cardLaunch({ kind: "artifact", id: "a1" })).toEqual({
+      kind: "artifact",
+      input: { artifact_id: "a1" },
+    });
     expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
     expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
       kind: "artifact",
@@ -205,49 +212,6 @@ describe("studio_model", () => {
         ],
       }),
     ).toThrow("重新选择组织范围");
-  });
-
-  test("inheritableOrgScope 只沿用当前目录可见的合法范围，排除历史遗留的 represents_org 部门与归档部门", () => {
-    const dir = {
-      organizations: ["产品与技术事业部"],
-      departments: [
-        {
-          department_id: "technology",
-          department_name: "产品与技术事业部",
-          department_id_path: "/technology/",
-          organization: "产品与技术事业部",
-          parent_id: null,
-          represents_org: "产品与技术事业部",
-        },
-        {
-          department_id: "engineering",
-          department_name: "工程研发",
-          department_id_path: "/technology/engineering/",
-          organization: "产品与技术事业部",
-          parent_id: "technology",
-        },
-      ],
-    };
-    const orgScope = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
-    const deptScope = [{ kind: "scoped" as const, department_ids: ["engineering"] }];
-    const combinedScope = [
-      {
-        kind: "scoped" as const,
-        organizations: ["产品与技术事业部"],
-        department_ids: ["engineering"],
-      },
-    ];
-    const legacyRepDept = [{ kind: "scoped" as const, department_ids: ["technology"] }];
-    const legacyArchivedDept = [{ kind: "scoped" as const, department_ids: ["legacy_support"] }];
-    const foreignOrg = [{ kind: "scoped" as const, organizations: ["企业职能中心"] }];
-
-    expect(inheritableOrgScope(orgScope, dir)).toEqual(orgScope);
-    expect(inheritableOrgScope(deptScope, dir)).toEqual(deptScope);
-    expect(inheritableOrgScope(combinedScope, dir)).toEqual(combinedScope);
-    expect(inheritableOrgScope(legacyRepDept, dir)).toBeNull();
-    expect(inheritableOrgScope(legacyArchivedDept, dir)).toBeNull();
-    expect(inheritableOrgScope(foreignOrg, dir)).toBeNull();
-    expect(inheritableOrgScope(orgScope, undefined)).toBeNull();
   });
 
   test("resolvedPinsBadge 以业务状态呈现随数据更新、固定不变与自定义更新", () => {

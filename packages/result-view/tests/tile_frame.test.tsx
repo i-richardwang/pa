@@ -107,7 +107,7 @@ test("「添加」只列还没设置的条件；选定一项后在同一浮层�
   expect(Array.from(offered.querySelectorAll("button"), (b) => b.textContent)).toEqual([
     "对比",
     "筛选",
-    "排序与前 N 项",
+    "排名与前 N 项",
   ]);
   await click(offered.querySelector("button")!);
   popup("选择对比方式");

@@ -441,30 +441,30 @@ describe("卡片请求的取消与取代", () => {
       expect(address).toEqual({ view: "view_two" });
     });
 
-    test("打开途中后退会中止请求，停在所选卡片，地址指向它的运行", async () => {
+    test("打开途中从清单切换卡片会中止请求，停在所选卡片，地址指向它的运行", async () => {
       const { title, launch, press, view } = await openPage({ run: "run_a" });
       await asked("getCard")[0]!.answer(card("run_a"));
       await launch("view_one");
       await asked("runQuery")[0]!.answer(card("run_one"));
       await launch("view_two");
       expect(host.busy).toBe(true);
-      await press("后退");
+      await press("切换卡片，当前为卡片 run_one");
+      await rtl.act(async () => {
+        rtl.fireEvent.click(view.getByRole("menuitem", { name: /卡片 run_a/ }));
+      });
       expect(asked("runQuery")[1]!.signal?.aborted).toBe(true);
       expect(title()).toBe("卡片 run_a");
       expect(address).toEqual({ run: "run_a" });
       expect(host.busy).toBe(false);
       await asked("runQuery")[1]!.answer(card("run_two"));
       expect(title()).toBe("卡片 run_a");
-      await press("前进");
-      expect(title()).toBe("卡片 run_one");
-      expect(view.getByRole("button", { name: "前进" }).getAttribute("aria-disabled")).toBe("true");
     });
 
-    test("组织范围只认卡片自己携带的那一份：新目标沿用它，清除后不再携带", async () => {
+    test("目录打开的视图不继承上一张卡片的组织选择", async () => {
       const { launch } = await openPage({ run: "run_a" });
       await asked("getCard")[0]!.answer(card("run_a", ORG_A));
       await launch("view_one");
-      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one", org_scope: [ORG_A] });
+      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one" });
       await asked("runQuery")[0]!.answer(card("run_one", ORG_A));
       await rtl.act(async () => host.edit?.({ org_scope: null }));
       await asked("rerunCard")[0]!.answer(card("run_wide"));

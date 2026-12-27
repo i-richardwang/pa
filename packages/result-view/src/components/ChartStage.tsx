@@ -74,7 +74,7 @@ export function useStage(payload: CrystalBoxPayload): Stage {
 /** Kept next to the query summary, including when an undrawable choice falls back to rows. */
 export function stagePicker(
   payload: CrystalBoxPayload,
-  host: Pick<CardHost, "metricRecipe" | "copyText" | "busy">,
+  busy: boolean | undefined,
   stage: Stage,
   inCaption: boolean,
   editor?: React.ReactNode,
@@ -94,7 +94,7 @@ export function stagePicker(
           : "contents"
       }
     >
-      <MeasureInfo payload={payload} column={measure} host={host} />
+      <MeasureInfo payload={payload} column={measure} />
     </span>
   );
   const picker =
@@ -103,7 +103,7 @@ export function stagePicker(
         {editor ??
           (measure && (
             <MeasurePicker
-              disabled={host.busy}
+              disabled={busy}
               options={control.options}
               active={measure}
               onChange={(key) => dispatch({ type: "select_measure", key })}
@@ -120,7 +120,6 @@ export function stagePicker(
         <MeasureName
           payload={payload}
           column={measure}
-          host={host}
           className="-mb-1 truncate pb-1 text-secondary text-xs"
         />
       ))
@@ -157,7 +156,7 @@ export function ChartStage({
   onDrillGroup,
 }: {
   payload: CrystalBoxPayload;
-  host: Pick<CardHost, "metricRecipe" | "copyText" | "busy" | "drilldown" | "orgDirectory">;
+  host: Pick<CardHost, "busy" | "drilldown" | "orgDirectory">;
   scene: CardScene;
   summary: boolean;
   actions?: Pick<ResultActions, "display" | "copyTable">;
@@ -301,7 +300,6 @@ export function ChartStage({
           summary={summary}
           compact={embedded}
           fill={fill}
-          host={host}
           onDrill={onDrill}
         />
       ) : shown === "chart" && compiled ? (
@@ -319,7 +317,6 @@ export function ChartStage({
                 {...entry}
                 payload={payload}
                 column={payload.columns.find((c) => c.key === key)!}
-                host={host}
               />
             )}
             onLabelClick={

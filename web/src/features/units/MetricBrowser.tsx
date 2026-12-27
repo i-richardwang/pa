@@ -15,13 +15,11 @@ type Candidate = { id: string; title: string; version: string };
 export function MetricBrowser({
   rows,
   navigation,
-  picking,
   children,
   ...list
 }: Omit<ComponentProps<typeof ListTab>, "children" | "shown" | "reader" | "single" | "browsing"> & {
   rows: readonly Candidate[];
   navigation: UnitsNavigation;
-  picking?: boolean;
   children: (current: string | undefined, read: (id: string) => void) => ReactNode;
 }): ReactElement {
   const host = useRef<HTMLDivElement>(null);
@@ -38,8 +36,12 @@ export function MetricBrowser({
     return () => observer.disconnect();
   }, []);
 
-  const candidate = rows.find((row) => row.id === chosen) ?? (wide ? rows[0] : undefined);
-  const current = picking || list.query.error || list.query.isPending ? undefined : candidate;
+  const { linked } = list.frame;
+  const selected = rows.find((row) => row.id === (linked?.id ?? chosen));
+  const candidate = linked
+    ? selected && { ...selected, version: linked.version ?? selected.version }
+    : (selected ?? (wide ? rows[0] : undefined));
+  const current = list.query.error || list.query.isPending ? undefined : candidate;
   const root = current && {
     kind: "metric" as const,
     id: current.id,
@@ -47,12 +49,14 @@ export function MetricBrowser({
     version: current.version,
   };
   function read(id: string) {
+    linked?.close();
     entering.current = true;
     setChosen(id);
     // Selecting the same candidate again also returns from any reference being read.
     setRevision((value) => value + 1);
   }
   function back() {
+    linked?.close();
     opener.current =
       host.current?.querySelector<HTMLButtonElement>(
         "[data-slot=row-title] button[aria-current=true]",
@@ -69,16 +73,16 @@ export function MetricBrowser({
         ?.querySelector<HTMLElement>("[data-slot=metric-reader]")
         ?.focus({ preventScroll: true });
     }
-    if (!chosen && opener.current) {
+    if (!chosen && !linked?.id && opener.current) {
       opener.current.focus({ preventScroll: true });
       opener.current = null;
     }
-  }, [chosen, revision]);
+  }, [chosen, revision, linked?.id]);
   return (
     <div ref={host} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListTab
         {...list}
-        browsing={!picking}
+        browsing
         shown={rows.length}
         single={!!root && !wide}
         reader={
@@ -86,7 +90,9 @@ export function MetricBrowser({
             <AssetSheet
               key={`${pageKey(root)}:${revision}`}
               inline={wide ? "split" : "single"}
-              onRead={() => setChosen(root.id)}
+              onRead={() => {
+                if (!linked) setChosen(root.id);
+              }}
               close={back}
               navigation={navigation}
               root={root}

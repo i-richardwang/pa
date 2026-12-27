@@ -146,7 +146,7 @@ export function StudioPage({
   const card = current?.visit.payload;
   const extractable = card ? extractableMetric(card) : undefined;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
-  // While the brief has the canvas, the card stays in the history but is no longer the page.
+  // While the brief has the canvas, the card stays in the ledger but is no longer the page.
   useRegisterPageContext(
     inspecting && card ? { label: `卡片「${card.title}」`, run_id: card.run_id } : undefined,
   );
@@ -164,8 +164,6 @@ export function StudioPage({
       copilot.selectSession(undefined);
       copilot.focusComposer();
     },
-    back: () => cards.back?.(),
-    forward: () => cards.forward?.(),
   });
 
   // Asking for the composer, from the shortcut or from a card, brings the conversation back.
@@ -221,7 +219,6 @@ export function StudioPage({
   const pins = current?.pins ?? null;
   const begun = sessionId !== undefined || turns.length > 0;
   const saved = sessionId !== undefined && (turns.length > 0 || copilot.locked !== undefined);
-  const [hasBack, hasForward] = [cards.back !== undefined, cards.forward !== undefined];
   useSetTitlebarTitle(
     useMemo(
       () =>
@@ -230,8 +227,6 @@ export function StudioPage({
             backLabel={!agentEnabled ? "返回目录" : begun ? "返回对话" : "返回探索"}
             card={card}
             ledger={ledger}
-            onBack={hasBack ? on.back : undefined}
-            onForward={hasForward ? on.forward : undefined}
             onLeave={agentEnabled && !begun ? on.newSession : on.leave}
             onOpenRun={on.openRun}
           />
@@ -240,7 +235,7 @@ export function StudioPage({
             <SessionSwitcher onOpen={on.readSession} />
           </h1>
         ) : null,
-      [inspecting, agentEnabled, begun, card, ledger, hasBack, hasForward, on],
+      [inspecting, agentEnabled, begun, card, ledger, on],
     ),
   );
   const reading = agentEnabled && !inspecting;

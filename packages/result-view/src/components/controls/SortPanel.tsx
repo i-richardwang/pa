@@ -67,8 +67,13 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
         });
       }}
     >
+      <p className="text-2xs text-secondary">
+        {limitable(payload)
+          ? "查询时先排名，再取前 N 项。表头排序只调整已选结果的顺序。"
+          : "排名会重新查询。表头排序只调整当前结果的顺序。"}
+      </p>
       <fieldset
-        aria-label="排序列"
+        aria-label="排名依据"
         className="m-0 pa-fade-y max-h-48 space-y-0.5 overflow-y-auto border-0 p-0"
       >
         {[{ key: "", title: "默认顺序" }, ...columns].map((c) => (
@@ -89,7 +94,7 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
       </fieldset>
       {view.compare_to && measure && (
         <Segmented
-          label="排序数值"
+          label="排名数值"
           value={value}
           onChange={setValue}
           options={[
@@ -102,7 +107,7 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
       )}
       {column && (
         <Segmented
-          label="排序方向"
+          label="排名方向"
           value={direction}
           options={[
             { value: "desc", label: "降序" },
@@ -142,11 +147,11 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
             className={quietButton}
             onClick={() => apply({ sort: [], limit: null })}
           >
-            清除排序与限制
+            清除排名与限制
           </button>
         )}
         <button type="submit" className={primaryButton} disabled={parsed === undefined}>
-          应用排序
+          应用排名
         </button>
       </PopupFooter>
     </form>

@@ -18,7 +18,7 @@ import {
   TableCell,
   TableRow,
 } from "#/ui/index";
-import { CopyIdItem, PageBody, type PageProps } from "./asset_page";
+import { assetLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 
 type Column = WorkspaceSource["columns"][number];
@@ -78,7 +78,7 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
           </Button>
         ) : null
       }
-      menu={<CopyIdItem id={id} />}
+      link={assetLink("/sources", { source: id })}
     >
       <SheetSection>
         <MetaList

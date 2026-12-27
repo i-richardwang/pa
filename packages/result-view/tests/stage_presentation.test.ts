@@ -3047,7 +3047,7 @@ test("终审收口回归 · P1-2 / P1-3 / P1-4 / P1-5 / P2-1 / P2-2 全反例闭
   const shapePlan = savePlanOf(pShapeIncompatible);
   assert.equal(shapePlan.kind, "choose");
   if (shapePlan.kind === "choose") {
-    assert.match(shapePlan.reason, /形态.*不兼容/);
+    assert.match(shapePlan.reason, /无法用原图表展示/);
   }
 
   // P2-2 · A4: 表态直选不合法图型被拒绝时，ActionPlan.session 严格等于调用方原始 session 引用
