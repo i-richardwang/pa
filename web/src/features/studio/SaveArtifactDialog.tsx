@@ -4,7 +4,7 @@ import { type ArtifactView, classifyPinIntent } from "@pa/server/console-protoco
 import { type FormEvent, type ReactElement, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
-import { ChoiceCards, ChoiceLine, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/Choice";
+import { UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   applySaveIntent,
   defaultPinForm,
@@ -12,7 +12,17 @@ import {
   saveArtifactInput,
   saveTargetForPins,
 } from "#/shared/saved_view";
-import { Magpie, Alert, AlertTitle, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
+import {
+  ChoiceCards,
+  ChoiceLine,
+  Magpie,
+  Alert,
+  AlertTitle,
+  DialogClose,
+  Input,
+  Textarea,
+  toastManager,
+} from "#/ui/index";
 import {
   isPresentationConflict,
   planWithConflictRecovery,

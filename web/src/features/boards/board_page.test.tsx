@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import { resolve } from "node:path";
 import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
+import type { Editor } from "@tiptap/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cardOf, comparedCardOf } from "../../../tests/agent_harness";
 import { installHappyDom } from "../../../tests/happy_dom";
@@ -211,7 +212,10 @@ describe("看板编辑", () => {
       });
     const write = (value: string) =>
       rtl.act(async () => {
-        rtl.fireEvent.change(view.getByLabelText("内容（支持 Markdown）"), { target: { value } });
+        const element = await view.findByRole("textbox", { name: "内容（支持 Markdown）" });
+        (element as HTMLElement & { editor: Editor }).editor.commands.setContent(value, {
+          contentType: "markdown",
+        });
       });
     return { client, view, press, pressNth, moveNext, fromMenu, pressEscape, write };
   }
@@ -389,13 +393,13 @@ describe("看板编辑", () => {
     expect(saves).toHaveLength(2);
   });
 
-  test("Esc 先交给打开的对话框，再退出编辑或演示", async () => {
+  test("Esc 先交给正在编辑的正文，再退出编辑或演示", async () => {
     const { view, press, fromMenu, pressEscape } = await openBoard(boardOf(1, [text("a", 0)]));
     await press("button", "编辑");
     await press("button", "添加文本");
-    await pressEscape(view.getByRole("dialog"));
+    await pressEscape(await view.findByRole("form"));
     expect(view.getByRole("button", { name: "完成", hidden: true })).toBeTruthy();
-    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await rtl.waitFor(() => expect(view.queryByRole("form")).toBeNull());
     await pressEscape();
     expect(view.queryByRole("button", { name: "完成" })).toBeNull();
 
@@ -465,7 +469,7 @@ describe("看板编辑", () => {
     const { view, press } = await openBoard(boardOf(1, [text("a", 0), missing("x", 4)]));
     expect(view.getByText("你没有查看此视图的权限")).toBeTruthy();
     await press("button", "看板操作");
-    for (const name of [/^复制看板/, /^冻结为定稿汇报/]) {
+    for (const name of [/^复制看板/, /^定稿/]) {
       const blocked = view.getByRole("menuitem", { name });
       expect(blocked.getAttribute("aria-disabled")).toBe("true");
       expect(blocked.textContent).toContain("先移出不可用的视图");
@@ -541,10 +545,10 @@ describe("看板编辑", () => {
 
   test("冻结对话框每次打开都回到另存副本与默认标题", async () => {
     const { view, press, fromMenu } = await openBoard(boardOf(1, [text("a", 0)]));
-    const title = () => view.getByRole("textbox", { name: "汇报名称" }) as HTMLInputElement;
-    await fromMenu("冻结为定稿汇报");
+    const title = () => view.getByRole("textbox", { name: "副本名称" }) as HTMLInputElement;
+    await fromMenu("定稿");
     expect(title().value).toBe("经营总览 · 2026年11月定稿");
-    expect(view.getByText(/汇报仍然仅自己可见/)).toBeTruthy();
+    expect(view.getByText(/定稿仍然仅自己可见/)).toBeTruthy();
     await rtl.act(async () => {
       rtl.fireEvent.change(title(), { target: { value: "临时标题" } });
     });
@@ -552,16 +556,16 @@ describe("看板编辑", () => {
       rtl.fireEvent.change(title(), { target: { value: " " } });
     });
     await press("button", "另存为定稿");
-    expect(view.getByText("请填写汇报名称")).toBeTruthy();
+    expect(view.getByText("请填写副本名称")).toBeTruthy();
     expect(view.getByRole("dialog")).toBeTruthy();
-    await press("radio", "直接冻结当前看板");
-    expect(view.queryByRole("textbox", { name: "汇报名称" })).toBeNull();
-    // Nothing turns a report back into a dashboard, so the choice says so before it is made.
-    expect(view.getByText(/不能再改回经营看板/)).toBeTruthy();
-    expect(view.getByRole("button", { name: "冻结当前看板" })).toBeTruthy();
+    await press("radio", "直接在原页定稿");
+    expect(view.queryByRole("textbox", { name: "副本名称" })).toBeNull();
+    // The irreversible action says so before it is made.
+    expect(view.getByText(/不能恢复自动更新/)).toBeTruthy();
+    expect(view.getByRole("button", { name: "确认定稿" })).toBeTruthy();
     await press("button", "取消");
     await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
-    await fromMenu("冻结为定稿汇报");
+    await fromMenu("定稿");
     expect(title().value).toBe("经营总览 · 2026年11月定稿");
   });
 
@@ -571,8 +575,8 @@ describe("看板编辑", () => {
       undefined,
       { ...EMPTY_VIEWPORT, month: "2026-10" },
     );
-    await fromMenu("冻结为定稿汇报");
-    expect(view.getByText(/临时筛选不会带入。汇报仍向团队共享/)).toBeTruthy();
+    await fromMenu("定稿");
+    expect(view.getByText(/临时筛选不会带入。定稿仍向团队共享/)).toBeTruthy();
   });
 
   test("把含文字的看板改为共享时写明多少段文字会原样公开；没有文字或本已共享时不提醒", async () => {
@@ -653,6 +657,75 @@ describe("看板编辑", () => {
     expect(mixed.view.getByRole("group", { name: "筛选" })).toBeTruthy();
   });
 
+  test("清空已有说明时保留同一个输入框，可以直接续写", async () => {
+    const { view, press } = await openBoard({
+      ...boardOf(1, [text("a", 0)]),
+      layout_mode: "document",
+      description: "初稿",
+    });
+    await press("button", "编辑");
+    const body = await view.findByRole("textbox", { name: "内容（支持 Markdown）" });
+    await rtl.waitFor(() => expect(document.activeElement).toBe(body));
+    const field = await view.findByRole<HTMLTextAreaElement>("textbox", { name: "说明" });
+    await rtl.act(async () => field.focus());
+    await rtl.act(async () => {
+      rtl.fireEvent.change(field, { target: { value: "" } });
+    });
+    expect(document.activeElement).toBe(field);
+    expect(view.getByRole("textbox", { name: "说明" })).toBe(field);
+    await rtl.act(async () => {
+      rtl.fireEvent.change(field, { target: { value: "补充说明" } });
+    });
+    expect(field.value).toBe("补充说明");
+  });
+
+  test("标题选词时回车留给输入法，确认后才允许回车进入正文", async () => {
+    const { view, press } = await openBoard({
+      ...boardOf(1, [text("a", 0)]),
+      layout_mode: "document",
+    });
+    await press("button", "编辑");
+    const body = await view.findByRole("textbox", { name: "内容（支持 Markdown）" });
+    await rtl.waitFor(() => expect(document.activeElement).toBe(body));
+    const title = await view.findByRole<HTMLTextAreaElement>("textbox", { name: "标题" });
+    await rtl.act(async () => {
+      title.focus();
+      rtl.fireEvent.compositionStart(title);
+      rtl.fireEvent.change(title, { target: { value: "ren" } });
+      expect(rtl.fireEvent.keyDown(title, { key: "Enter", isComposing: true })).toBe(true);
+      rtl.fireEvent.change(title, { target: { value: "人" } });
+      rtl.fireEvent.compositionEnd(title);
+      expect(rtl.fireEvent.keyDown(title, { key: "Enter", keyCode: 229 })).toBe(true);
+    });
+    expect(document.activeElement).toBe(title);
+    expect(title.value).toBe("人");
+    await rtl.act(async () => {
+      expect(rtl.fireEvent.keyDown(title, { key: "Enter" })).toBe(false);
+    });
+    await rtl.waitFor(() => expect(document.activeElement).toBe(body));
+  });
+
+  test("一段文字中的多个章节分别进入报告目录，普通正文和受限视图标题不泄露", async () => {
+    const report = {
+      ...boardOf(1, [
+        {
+          ...text("a", 0),
+          kind: "markdown" as const,
+          markdown_text: "## 总览\n\n一段正文\n\n### **人员**结构",
+        },
+        missing("b", 4),
+      ]),
+      layout_mode: "document" as const,
+    };
+    const { view, press } = await openBoard(report);
+    await press("button", "目录");
+    expect(view.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "总览",
+      "人员结构",
+      "不可用的视图",
+    ]);
+  });
+
   test("全部清除后焦点留在筛选栏", async () => {
     const { view, press } = await openBoard(boardOf(1, [missing("x", 0)]), undefined, {
       org: null,
@@ -661,8 +734,8 @@ describe("看板编辑", () => {
       latest: false,
     });
     await press("button", "编辑");
-    expect(view.queryByRole("group", { name: "筛选" })).toBeNull();
-    expect(view.getByText(/观察月 2026年10月 · 同比/)).toBeTruthy();
+    expect(view.getByRole("group", { name: "筛选" }).getAttribute("aria-disabled")).toBe("true");
+    expect(view.getByText("2026年10月")).toBeTruthy();
     await press("button", "完成");
     view.getByRole("button", { name: "全部清除" }).focus();
     await press("button", "全部清除");
@@ -694,22 +767,24 @@ describe("看板编辑", () => {
     await press("button", "编辑");
     await press("button", "添加文本");
     await write("写了一半");
-    await pressEscape(view.getByRole("dialog"));
+    await pressEscape(await view.findByRole("form"));
     expect(view.getByRole("alert").textContent).toBe("这段文字还没有保存");
     await press("button", "继续编辑");
-    expect((view.getByRole("textbox") as HTMLTextAreaElement).value).toBe("写了一半");
+    expect(view.getByRole("textbox", { name: "内容（支持 Markdown）" }).textContent).toBe(
+      "写了一半",
+    );
     await press("button", "取消");
     await press("button", "放弃修改");
-    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await rtl.waitFor(() => expect(view.queryByRole("form")).toBeNull());
     expect(saves).toHaveLength(0);
 
     // Text that matches what is stored has nothing to lose.
     await press("button", "编辑文本");
     await press("button", "取消");
-    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await rtl.waitFor(() => expect(view.queryByRole("form")).toBeNull());
   });
 
-  test("对话框里的保存失败只在对话框内说明，内容还在", async () => {
+  test("原位保存失败只在正文内说明，内容还在", async () => {
     const { view, press, write } = await openBoard(boardOf(1, [text("a", 0)]));
     await press("button", "编辑");
     await press("button", "添加文本");
@@ -718,7 +793,9 @@ describe("看板编辑", () => {
     await press("button", "保存");
     expect(view.getAllByText("服务暂时不可用")).toHaveLength(1);
     expect(view.queryByText("保存看板失败")).toBeNull();
-    expect((view.getByRole("textbox") as HTMLTextAreaElement).value).toBe("要保存的文字");
+    expect(view.getByRole("textbox", { name: "内容（支持 Markdown）" }).textContent).toBe(
+      "要保存的文字",
+    );
   });
 
   test("归档失败说明是归档没有成功，看板还在原处", async () => {

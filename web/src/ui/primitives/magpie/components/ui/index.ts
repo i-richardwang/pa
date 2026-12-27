@@ -33,4 +33,7 @@ export { Tooltip } from "./cromma/tooltip";
 export { CommandPalette } from "./cromma/command";
 export { Kbd } from "./cromma/kbd";
 export { Radio, RadioGroup } from "./cromma/radio";
-export { Table, TableHead, TableRow, TableCell } from "./cromma/table";
+export { ResizeEdge } from "./cromma/resize-edge";
+export { useSidePanelWidth, setSidePanelWidth } from "./contract/split-page";
+export { widthWithin } from "./contract/resize-edge";
+export { Toolbar, ToolbarButton } from "./cromma/toolbar";

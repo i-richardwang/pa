@@ -4,7 +4,7 @@ import {
   EmptyPanel,
   Magpie,
   Section,
-  Table,
+  ListTable,
   TableBody,
   TableCell,
   TableHead,
@@ -65,7 +65,7 @@ export function AuditMissing({
 function MissingTable({ rows }: { rows: readonly MissingRow[] }): ReactElement {
   const named = rows.some((row) => row.subject);
   return (
-    <Table>
+    <ListTable>
       <TableHeader>
         <TableRow>
           <TableHead className="@xl/admin:w-[40%]">{named ? "内容" : "动作"}</TableHead>
@@ -104,6 +104,6 @@ function MissingTable({ rows }: { rows: readonly MissingRow[] }): ReactElement {
           </TableRow>
         ))}
       </TableBody>
-    </Table>
+    </ListTable>
   );
 }

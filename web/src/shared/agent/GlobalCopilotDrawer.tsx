@@ -7,7 +7,7 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { Button } from "#/ui/index";
+import { isComposingKey, Button } from "#/ui/index";
 import { AgentComposer } from "./AgentComposer";
 import type { BriefHost } from "./brief_host";
 import { BriefThread } from "./BriefThread";
@@ -109,8 +109,7 @@ export function GlobalCopilotDrawer({
       onKeyDown={(event) => {
         // Popups of the drawer render elsewhere and close themselves first.
         if (
-          event.nativeEvent.isComposing ||
-          event.nativeEvent.keyCode === 229 ||
+          isComposingKey(event) ||
           event.defaultPrevented ||
           !(event.target instanceof Node) ||
           !event.currentTarget.contains(event.target)

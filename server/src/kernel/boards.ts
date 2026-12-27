@@ -13,14 +13,23 @@ import {
 } from "../protocol/artifacts.ts";
 import {
   type BoardBatchUpgrade,
+  type BoardLayout,
   type BoardPreset,
   type BoardSummary,
   type BoardTileView,
   type BoardView,
   type BoardVisibility,
+  boardLayout,
+  BoardLayoutSchema,
+  DocumentSpanSchema,
   GRID_COLUMNS,
+  insertRow,
   type MarkdownTile,
+  MAX_BOARD_TEXT,
+  MAX_BOARD_TILES,
+  nextDocumentLayout,
   nextTileLayout,
+  TileSizeSchema,
   type TileDriftComparison,
   type TileLayout,
   type TileRun,
@@ -50,14 +59,8 @@ import {
   type WriteRequest,
 } from "./write_plan.ts";
 
-const MAX_TILES = 100;
-const MAX_TEXT = 30_000;
 const entityId = z.string().min(1).max(200);
 
-const tileSize = {
-  w: z.number().int().min(1).max(GRID_COLUMNS),
-  h: z.number().int().min(1).max(48),
-};
 export const tileLayout = z
   .strictObject({
     x: z
@@ -66,14 +69,21 @@ export const tileLayout = z
       .min(0)
       .max(GRID_COLUMNS - 1),
     y: z.number().int().min(0),
-    ...tileSize,
+    span: DocumentSpanSchema.optional(),
+    ...TileSizeSchema.shape,
   })
   .refine((l) => l.x + l.w <= GRID_COLUMNS, "瓦片宽度超出 12 列网格，请调整 x 与 w 使 x + w ≤ 12");
 
 const artifactTile = { kind: z.literal("artifact"), artifact_id: entityId, layout: tileLayout };
+/** Whitespace is Markdown syntax and is part of the exact match used to retain authorship. */
+export const markdownText = z
+  .string()
+  .min(1)
+  .max(MAX_BOARD_TEXT)
+  .refine((text) => !!text.trim(), "正文不能为空");
 const markdownTile = {
   kind: z.literal("markdown"),
-  markdown_text: z.string().trim().min(1).max(MAX_TEXT),
+  markdown_text: markdownText,
   layout: tileLayout,
 };
 const preset = z.enum(["dashboard", "report"]);
@@ -84,6 +94,7 @@ export const boardCreateInput = z.strictObject({
   title,
   description: z.string().max(2000).optional(),
   preset: preset.default("dashboard"),
+  layout_mode: BoardLayoutSchema.optional(),
   visibility: visibility.default("private"),
   tiles: z
     .array(
@@ -93,7 +104,7 @@ export const boardCreateInput = z.strictObject({
         z.strictObject({ ...markdownTile, copy_of: entityId.optional() }),
       ]),
     )
-    .max(MAX_TILES)
+    .max(MAX_BOARD_TILES)
     .default([]),
 });
 
@@ -104,7 +115,7 @@ export const boardCreateInput = z.strictObject({
  */
 export const boardUpdateInput = z.strictObject({
   revision: z.int().positive().optional(),
-  clear_unavailable: z.union([z.boolean(), z.array(entityId).max(MAX_TILES)]).optional(),
+  clear_unavailable: z.union([z.boolean(), z.array(entityId).max(MAX_BOARD_TILES)]).optional(),
   title: title.optional(),
   description: z.string().max(2000).nullable().optional(),
   preset: preset.optional(),
@@ -117,7 +128,7 @@ export const boardUpdateInput = z.strictObject({
         z.strictObject({ id: entityId.optional(), ...markdownTile }),
       ]),
     )
-    .max(MAX_TILES)
+    .max(MAX_BOARD_TILES)
     .optional(),
 });
 
@@ -126,13 +137,23 @@ export const updateBoardRequest = z.strictObject({ id: entityId, patch: boardUpd
 /** Saves a run as a view and shows it on a board: an existing one at the revision seen, or a new one. */
 export const pinRunInput = z.strictObject({
   artifact: saveArtifactInput,
-  size: z.strictObject(tileSize),
+  size: TileSizeSchema,
   board: z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("existing"),
-      id: entityId,
-      revision: z.int().positive(),
-    }),
+    z
+      .strictObject({
+        kind: z.literal("existing"),
+        after_tile_id: entityId.optional(),
+        document: z
+          .strictObject({
+            tiles: boardUpdateInput.shape.tiles.unwrap(),
+            index: z.int().nonnegative(),
+          })
+          .refine(({ index, tiles }) => index <= tiles.length, "插入位置超出了文档范围")
+          .optional(),
+        id: entityId,
+        revision: z.int().positive(),
+      })
+      .refine((t) => !(t.after_tile_id && t.document), "请选择一个插入位置"),
     boardCreateInput.omit({ tiles: true }).extend({ kind: z.literal("new") }),
   ]),
 });
@@ -175,6 +196,7 @@ interface BoardRecord {
   title: string;
   description: string | null;
   preset: BoardPreset;
+  layout_mode: BoardLayout;
   visibility: BoardVisibility;
   archived_at: string | null;
   created_at: string;
@@ -195,12 +217,12 @@ type TileInput = TileContent & { id?: string; layout: TileLayout };
 /** A tile to add: what it shows and how large; the board decides where it lands. */
 export type NewTile = TileContent & { size: Pick<TileLayout, "w" | "h"> };
 
-type BoardCreateTile = z.output<typeof boardCreateInput>["tiles"][number];
+export type BoardCreateTile = z.output<typeof boardCreateInput>["tiles"][number];
 type BoardDraft = Omit<z.output<typeof boardCreateInput>, "tiles">;
 type BoardPatch = Omit<z.output<typeof boardUpdateInput>, "tiles"> & {
   tiles?: readonly (TileInput | { kind: "retain"; id: string; layout: TileLayout })[];
 };
-type BoardTarget = { id: string; revision: number } | BoardDraft;
+type BoardTarget = { id: string; revision: number; after_tile_id?: string } | BoardDraft;
 
 export interface KernelBoardServiceOptions {
   db: SqliteDatabase;
@@ -228,7 +250,8 @@ type PreparedUpgrade = Awaited<ReturnType<KernelService["queries"]["runUpgraded"
 
 /** Refuses a board of more tiles than one may hold. */
 export function requireRoom(tiles: number): void {
-  if (tiles > MAX_TILES) throw kernelErrors.validation(`看板最多容纳 ${MAX_TILES} 个瓦片`);
+  if (tiles > MAX_BOARD_TILES)
+    throw kernelErrors.validation(`看板最多容纳 ${MAX_BOARD_TILES} 个瓦片`);
 }
 
 const BOARD_MOVED = "看板刚在别处改过，请用最新内容再试一次";
@@ -252,6 +275,7 @@ function toBoard(row: Record<string, unknown>): BoardRecord {
     title: String(row.title),
     description: typeof row.description === "string" ? row.description : null,
     preset: row.preset === "report" ? "report" : "dashboard",
+    layout_mode: BoardLayoutSchema.parse(row.layout_mode),
     visibility: row.visibility === "shared" ? "shared" : "private",
     archived_at: typeof row.archived_at === "string" ? row.archived_at : null,
     created_at: String(row.created_at),
@@ -397,7 +421,7 @@ export class KernelBoardService {
     this.kernel.work.atomic(() => {
       this.db
         .prepare(
-          "INSERT INTO kernel_board(id, owner_id, title, description, preset, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO kernel_board(id, owner_id, title, description, preset, layout_mode, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           id,
@@ -405,6 +429,7 @@ export class KernelBoardService {
           input.title,
           input.description ?? null,
           input.preset,
+          boardLayout(input),
           input.visibility,
           at,
           at,
@@ -457,8 +482,12 @@ export class KernelBoardService {
   private updateRecord(principal: Principal, boardId: string, input: BoardPatch) {
     const board = this.owned(principal, boardId);
     const existing = this.tilesOf([board.id]).get(board.id) ?? [];
+    if (input.revision !== undefined && board.revision !== input.revision)
+      throw kernelErrors.conflict(BOARD_MOVED);
     const nextVisibility = input.visibility ?? board.visibility;
     const nextPreset = input.preset ?? board.preset;
+    if (board.preset === "report" && nextPreset !== board.preset)
+      throw kernelErrors.conflict("已定稿，不能改回动态追踪");
     const known = new Map(existing.map((t) => [t.id, t.created_at]));
     if (input.tiles) {
       const ids = input.tiles.flatMap((t) => (t.id ? [t.id] : []));
@@ -525,17 +554,31 @@ export class KernelBoardService {
    * Run it in the transaction that saves the views it adds.
    */
   addTiles(principal: Principal, target: BoardTarget, additions: readonly NewTile[]): string {
-    const tiles: TileInput[] =
+    const layoutMode =
+      "id" in target ? this.owned(principal, target.id).layout_mode : boardLayout(target);
+    let tiles: TileInput[] =
       "id" in target
         ? (this.tilesOf([target.id]).get(target.id) ?? []).map(
             ({ position: _, created_at: __, ...tile }) => tile,
           )
         : [];
     requireRoom(tiles.length + additions.length);
-    if (additions.some((t) => t.kind === "markdown" && t.markdown_text.length > MAX_TEXT))
-      throw kernelErrors.validation(`一段文字最多 ${MAX_TEXT} 字，请拆开后再放入看板`);
-    for (const { size, ...tile } of additions)
-      tiles.push({ ...tile, layout: nextTileLayout(tiles, size) });
+    if (additions.some((t) => t.kind === "markdown" && t.markdown_text.length > MAX_BOARD_TEXT))
+      throw kernelErrors.validation(`一段文字最多 ${MAX_BOARD_TEXT} 字，请拆开后再放入看板`);
+    const after = "id" in target ? target.after_tile_id : undefined;
+    const index = after === undefined ? tiles.length : tiles.findIndex((t) => t.id === after) + 1;
+    if (after && !index) throw kernelErrors.conflict(BOARD_MOVED);
+
+    if (layoutMode === "document") {
+      for (const [offset, { size, ...tile }] of additions.entries())
+        tiles.splice(index + offset, 0, { ...tile, layout: nextDocumentLayout(tiles, size.h) });
+    } else if (after) {
+      for (const { size, ...tile } of additions.toReversed())
+        tiles = insertRow(tiles, { ...tile, layout: { x: 0, y: 0, ...size } }, after);
+    } else {
+      for (const { size, ...tile } of additions)
+        tiles.push({ ...tile, layout: nextTileLayout(tiles, size) });
+    }
     return "id" in target
       ? this.updateRecord(principal, target.id, { revision: target.revision, tiles })
       : this.createRecord(principal, target, tiles);
@@ -555,13 +598,32 @@ export class KernelBoardService {
     };
     return this.kernel.audit.audited(principal, envelope, entry, async () => {
       const { artifact, size, board } = pinRunInput.parse(rawInput);
-      const { kind: _, ...target } = board;
       const { save } = await this.kernel.views.prepareSave(principal, artifact, envelope);
+      if (board.kind === "existing" && board.document) {
+        const current = this.owned(principal, board.id);
+        if (current.layout_mode !== "document")
+          throw kernelErrors.validation("只有文档排版支持在正文中插入视图");
+        if (current.revision !== board.revision) throw kernelErrors.conflict(BOARD_MOVED);
+        requireRoom(board.document.tiles.length + 1);
+        await this.refuseHiddenLoss(principal, board.id, board.document);
+      }
       const { boardId, audit } = this.kernel.work.atomic(() => {
         envelope.signal?.throwIfAborted();
         const saved = save();
-        const tile: NewTile = { kind: "artifact", artifact_id: saved.value.id, size };
-        return { boardId: this.addTiles(principal, target, [tile]), audit: saved.audit };
+        const tile = { kind: "artifact" as const, artifact_id: saved.value.id };
+        if (board.kind === "existing" && board.document) {
+          const { tiles, index } = board.document;
+          const inserted = { ...tile, layout: nextDocumentLayout(tiles, size.h) };
+          const boardId = this.updateRecord(principal, board.id, {
+            revision: board.revision,
+            tiles: tiles.toSpliced(index, 0, inserted),
+          });
+          return { boardId, audit: saved.audit };
+        }
+        return {
+          boardId: this.addTiles(principal, board, [{ ...tile, size }]),
+          audit: saved.audit,
+        };
       });
       return {
         value: await this.get(principal, boardId),
@@ -640,7 +702,7 @@ export class KernelBoardService {
           describe: () => ({
             board_id: id,
             board_title: title,
-            consequences: ["口径、数据和时点都不再变化，且无法改回经营看板。"],
+            consequences: ["固定视图口径、数据和时点，保留页面排版。定稿后无法改回动态追踪。"],
           }),
           store: ({ views }) => {
             const frozen = views.map((view, i) => ({ ...view, card: locked[i]!.card }));
@@ -666,7 +728,7 @@ export class KernelBoardService {
       const clone = z.strictObject({ title: title.optional() }).parse(input);
       const source = this.freezable(principal, boardId);
       if (source.board.preset !== "dashboard")
-        throw kernelErrors.validation("只能从经营看板另存定稿汇报");
+        throw kernelErrors.validation("只能从未定稿的页面另存定稿");
       const locked = await this.lock(principal, source, source.artifacts, envelope);
       const report = this.freeze(principal, source, locked, clone);
       return { value: await this.get(principal, report), audit: { target_id: report } };
@@ -739,13 +801,14 @@ export class KernelBoardService {
       if (clone) {
         this.db
           .prepare(
-            "INSERT INTO kernel_board(id,owner_id,title,description,preset,visibility,created_at,updated_at) VALUES(?,?,?,?,'report',?,?,?)",
+            "INSERT INTO kernel_board(id,owner_id,title,description,preset,layout_mode,visibility,created_at,updated_at) VALUES(?,?,?,?,'report',?,?,?,?)",
           )
           .run(
             target,
             principal.userId,
             clone.title ?? `${board.title.slice(0, 194)} · 定稿`,
             board.description,
+            board.layout_mode,
             board.visibility,
             at,
             at,
@@ -770,7 +833,7 @@ export class KernelBoardService {
         if (tile.kind !== "artifact") continue;
         const finalArtifact = this.kernel.views.findArtifact(principal, tile.artifact_id);
         if (!finalArtifact || finalArtifact.archived_at || !isArtifactFullyLocked(finalArtifact))
-          throw kernelErrors.conflict("定稿汇报仍存在未锁定或已失效的视图，请刷新后重试");
+          throw kernelErrors.conflict("仍存在未锁定或已失效的视图，无法定稿，请刷新后重试");
       }
       if (!clone)
         this.db
@@ -1007,6 +1070,7 @@ export class KernelBoardService {
       title: board.title,
       ...(board.description && { description: board.description }),
       preset: board.preset,
+      layout_mode: board.layout_mode,
       visibility: board.visibility,
       owner: board.owner_id === principal.userId ? "self" : "shared",
       archived: board.archived_at !== null,
@@ -1102,9 +1166,7 @@ export class KernelBoardService {
         `共享看板不能包含私有视图「${artifact.title}」；请先将该视图另存为团队共享，或将看板设为仅自己可见`,
       );
     if (boardPreset === "report" && !isArtifactFullyLocked(artifact))
-      throw kernelErrors.conflict(
-        "定稿汇报只能放固定不变的视图，可以先加到经营看板，再用「冻结为定稿汇报」",
-      );
+      throw kernelErrors.conflict("已定稿的页面只能放固定不变的视图，请先将视图保存为快照");
   }
 
   private writeTiles(

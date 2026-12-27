@@ -1,0 +1,44 @@
+/* A choice with its own explanation keeps the label and mark on one key. */
+[data-slot="choice-card"] {
+  display: flex;
+  min-width: 0;
+
+  .cromma-choice-label {
+    flex: 1;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: var(--cromma-key-corner);
+    border: 1px solid var(--color-hairline);
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+    transition: background-color var(--duration-fast), border-color var(--duration-fast);
+
+    &:hover:not(:has([data-disabled])) { border-color: var(--color-hairline-strong); }
+    &:has([data-checked]) {
+      background: var(--cromma-key-face);
+      border-color: var(--cromma-key-edge);
+      box-shadow: var(--cromma-key-shadow);
+    }
+    &:has(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+  }
+  .cromma-choice-text {
+    flex: 1;
+    align-self: center;
+    overflow-wrap: anywhere;
+  }
+  .cromma-radio {
+    --cromma-choice-size: 15px;
+    margin: 0;
+    border-color: var(--color-hairline-strong);
+    background: var(--color-track);
+    &:focus-visible { outline: none; }
+    &[data-checked] {
+      background: var(--color-brand);
+      color: var(--color-brand-ink);
+      border-color: var(--color-brand);
+    }
+  }
+  .cromma-radio-dot { width: 6px; height: 6px; }
+}

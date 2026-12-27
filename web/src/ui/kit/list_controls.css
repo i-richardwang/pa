@@ -1,0 +1,108 @@
+/* A shared key face for adjacent commands. Only the individual keys take focus. */
+[data-slot="list-tool-group"] {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px;
+  gap: 5px;
+  border: 1px solid var(--cromma-key-edge);
+  /* The face is inset by the 1px rim and 2px padding. Keep both corners concentric. */
+  border-radius: calc(var(--cromma-key-corner) + 3px);
+  corner-shape: var(--cromma-key-shape, round);
+  background: var(--cromma-key-face);
+  box-shadow: var(--cromma-key-shadow);
+
+  > * { position: relative; }
+  > * + *::before {
+    content: "";
+    position: absolute;
+    left: -3px;
+    top: 25%;
+    height: 50%;
+    width: 1px;
+    background: var(--color-hairline);
+    pointer-events: none;
+  }
+
+  > :is(:hover, [data-popup-open], [data-active], :has([data-popup-open])) {
+    &::before, & + *::before { opacity: 0; }
+  }
+
+  .cromma-trigger-quiet {
+    --cromma-trigger-height: 28px;
+    --cromma-trigger-pad-start: 8px;
+    --cromma-trigger-pad-end: 5px;
+    --cromma-trigger-gap: 3px;
+    --cromma-trigger-mark: 13px;
+  }
+
+  :is(.cromma-trigger-control, .cromma-button) {
+    border-radius: var(--cromma-key-corner);
+    corner-shape: var(--cromma-key-shape, round);
+    min-height: 28px;
+  }
+}
+
+[data-slot="catalog-tools"] {
+  [data-slot="list-search"] { flex: 1; min-width: 0; }
+  .cromma-search { border-radius: 999px; corner-shape: round; }
+  .cromma-icon-button-md { --cromma-button-square: 36px; }
+}
+
+[data-slot="category-key"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  .cromma-trigger-quiet { --cromma-trigger-pad-start: 29px; }
+  > [aria-hidden] {
+    position: absolute;
+    left: 8px;
+    display: flex;
+    pointer-events: none;
+    color: var(--color-ink-2);
+    svg { width: 15px; height: 15px; }
+  }
+
+  &[data-icon-only] {
+    flex: none;
+    .cromma-trigger-quiet { width: 36px; }
+    .cromma-trigger-control { padding: 0; }
+    .cromma-trigger-value, .cromma-trigger-chevron { opacity: 0; }
+    > [aria-hidden] {
+      left: 9px;
+      svg { width: 18px; height: 18px; }
+    }
+  }
+  &[data-active] .cromma-trigger-control { background: var(--color-accent); }
+}
+
+[data-slot="list-tool-group"]:has(> [data-slot="category-key"] + [data-slot="category-key"]) {
+  .cromma-trigger-chevron { display: none; }
+  .cromma-trigger-quiet { --cromma-trigger-pad-end: 9px; }
+}
+@container page (width < 400px) {
+  [data-slot="list-tool-group"] [data-slot="category-key"]:not(:only-child) {
+    > [aria-hidden] { display: none; }
+    .cromma-trigger-quiet { --cromma-trigger-pad-start: 6px; --cromma-trigger-pad-end: 6px; }
+    &:not([data-active]) .cromma-trigger-chevron { display: flex; }
+    &:last-child { flex: none; }
+  }
+}
+
+@container page (width < 350px) {
+  [data-slot="list-tool-group"] {
+    [data-slot="category-key"]:only-child {
+      > [aria-hidden] { display: none; }
+      .cromma-trigger-quiet { --cromma-trigger-pad-start: 6px; }
+    }
+    .cromma-button-sm {
+      --cromma-button-pad-icon: 6px;
+      --cromma-button-pad-after-icon: 7px;
+    }
+  }
+}
+@media (pointer: coarse) {
+  [data-slot="list-tool-group"] :is(.cromma-trigger-control, .cromma-button) { min-height: 36px; }
+}

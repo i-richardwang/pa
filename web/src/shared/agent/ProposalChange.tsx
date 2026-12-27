@@ -1,17 +1,18 @@
 import type { CanonicalHybridUnit, Definition, DefinitionDiff } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView, viewOption } from "@pa/result-view";
-import type {
-  EditableField,
-  ViewFollows,
-  ViewOpening,
-  WriteChange,
+import {
+  boardLayout,
+  type EditableField,
+  type ViewFollows,
+  type ViewOpening,
+  type WriteChange,
 } from "@pa/server/console-protocol";
 import type { ReactElement, ReactNode } from "react";
 import { copyText } from "#/lib/clipboard";
 import { Alert, AlertTitle, MetaList, ScrollArea, TextMarkdown } from "#/ui/index";
 import { CheckList } from "../CheckList";
-import { VISIBILITY_OPTIONS } from "../Choice";
-import { PRESET_LABELS } from "../labels";
+import { VISIBILITY_OPTIONS } from "../choice_options";
+import { BOARD_LAYOUT_LABELS } from "../labels";
 import { PIN_LABELS } from "../saved_view";
 
 type ChangeOf<K extends WriteChange["kind"]> = Extract<WriteChange, { kind: K }>;
@@ -236,7 +237,12 @@ export function ProposalChange({
         <>
           <MetaList
             items={[
-              { label: "类型", value: PRESET_LABELS[change.preset] },
+              {
+                label: "类型",
+                value:
+                  BOARD_LAYOUT_LABELS[boardLayout(change)] +
+                  (change.preset === "report" ? " · 已定稿" : ""),
+              },
               { label: "谁能看", value: visibilityLabel(change.visibility) },
               description,
             ]}

@@ -55,7 +55,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   board_update: "修改看板",
   board_archive: "归档看板",
   board_freeze: "冻结看板",
-  board_clone_freeze: "另存定稿汇报",
+  board_clone_freeze: "另存为定稿",
   board_tile_run: "打开看板视图",
   board_tile_drift: "检查看板视图更新",
   board_tile_upgrade: "升级看板视图",

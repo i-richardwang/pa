@@ -2,8 +2,7 @@ import { PRESENTATION_ERROR_CODES, type ViewPresentation } from "@pa/kernel/prot
 import type { NonEmptySaveOptions, SaveOption, SavePlan } from "@pa/result-view";
 import type { ReactElement } from "react";
 import { normalizeAppError } from "#/lib/errors";
-import { ChoiceLine } from "#/shared/Choice";
-import { Hint } from "#/ui/index";
+import { ChoiceCards, Hint } from "#/ui/index";
 
 const PRESENTATION_CODES: ReadonlySet<string> = new Set(PRESENTATION_ERROR_CODES);
 
@@ -84,7 +83,7 @@ export function SavePresentationChoice({
   return (
     <div className="grid gap-1.5" data-slot="save-presentation-choice">
       {plan.options.length > 1 ? (
-        <ChoiceLine
+        <ChoiceCards
           label="保存后展示"
           onChange={onChange}
           options={plan.options.map((opt) => ({ value: opt.id, label: opt.label }))}

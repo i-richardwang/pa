@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useMemo, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
-import { Table, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
+import { ListTable, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
 import { AssetSheet } from "./AssetSheet";
 import { ListTab, NameHead, AssetRow, type TabFrame, TextCell, WIDE_ONLY } from "./list_kit";
 import { type AssetPage, filterSources, type UnitsNavigation } from "./units_model";
@@ -37,7 +37,7 @@ export function SourcesTab({
         total={workspace.data?.sources.length ?? 0}
         unit="个数据源"
       >
-        <Table>
+        <ListTable>
           <TableHeader>
             <TableRow>
               <NameHead>数据源</NameHead>
@@ -61,7 +61,7 @@ export function SourcesTab({
               </AssetRow>
             ))}
           </TableBody>
-        </Table>
+        </ListTable>
       </ListTab>
       {page ? (
         <AssetSheet

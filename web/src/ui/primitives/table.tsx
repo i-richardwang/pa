@@ -4,10 +4,27 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 
 type TableProps = React.ComponentProps<"table"> & {
+  layout?: "scroll" | "list";
   render?: useRender.ComponentProps<"div">["render"];
 };
 
-export function Table({ className, render, ...props }: TableProps): React.ReactElement {
+/** Page lists adapt their columns to the available width and share the page scroller. */
+export function ListTable({
+  stack,
+  ...props
+}: React.ComponentProps<"table"> & {
+  /** On narrow screens put the remaining detail below the name, keeping the last cell for actions. */
+  stack?: boolean;
+}): React.ReactElement {
+  return <Table {...props} layout="list" data-stack={stack || undefined} />;
+}
+
+export function Table({
+  className,
+  render,
+  layout = "scroll",
+  ...props
+}: TableProps): React.ReactElement {
   const defaultProps = {
     children: (
       <table
@@ -16,7 +33,7 @@ export function Table({ className, render, ...props }: TableProps): React.ReactE
         {...props}
       />
     ),
-    className: "w-full overflow-x-auto overscroll-x-contain",
+    className: layout === "list" ? "pa-list-table" : "w-full overflow-x-auto overscroll-x-contain",
     "data-slot": "table-container",
   };
 

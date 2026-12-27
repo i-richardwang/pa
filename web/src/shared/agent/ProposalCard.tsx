@@ -1,4 +1,5 @@
 import {
+  boardLayout,
   type AgentProposal,
   type EditableField,
   type WriteChange,
@@ -30,7 +31,8 @@ function verbOf(change: WriteChange): string {
     case "view.save":
       return "存为视图";
     case "board.write":
-      return change.mode === "create" ? "新建看板" : "添加";
+      if (change.mode !== "create") return "添加";
+      return boardLayout(change) === "document" ? "新建报告" : "新建看板";
     case "archive":
       return "归档";
     case "freeze":

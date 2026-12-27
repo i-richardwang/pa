@@ -37,7 +37,8 @@ export function buildPaletteSources({
         description: unit.description ?? "",
       })) ?? null,
     boards:
-      boards?.map((board) => ({ id: board.id, title: board.title, preset: board.preset })) ?? null,
+      boards?.map(({ id, title, preset, layout_mode }) => ({ id, title, preset, layout_mode })) ??
+      null,
     artifacts: artifacts?.map((artifact) => ({ id: artifact.id, title: artifact.title })) ?? null,
     isLoading,
     incomplete,

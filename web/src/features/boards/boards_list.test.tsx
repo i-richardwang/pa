@@ -56,6 +56,10 @@ describe("看板列表", () => {
     await teardown();
   });
 
+  function PageTabs() {
+    return ui.useTitlebarTabs();
+  }
+
   async function openList(scope: BoardScope = "all") {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await rtl.act(async () =>
@@ -64,6 +68,7 @@ describe("看板列表", () => {
           <ui.TooltipProvider>
             <ui.ToastProvider>
               <ui.ShellChromeProvider>
+                <PageTabs />
                 <BoardsListPage onNavigateBoard={() => {}} onScopeChange={() => {}} scope={scope} />
               </ui.ShellChromeProvider>
             </ui.ToastProvider>
@@ -108,7 +113,7 @@ describe("看板列表", () => {
   test("新建看板聚焦名称，空白提交后将校验提示关联到名称", async () => {
     const { view, press } = await openList();
     await press(/^新建看板/);
-    const dialog = rtl.within(view.getByRole("dialog", { name: "新建看板" }));
+    const dialog = rtl.within(view.getByRole("dialog", { name: "新建看板或报告" }));
     const name = dialog.getByRole("textbox", { name: "名称" });
     expect(document.activeElement).toBe(name);
     await rtl.act(async () => {
@@ -189,6 +194,17 @@ describe("看板列表", () => {
     const { view } = await openList();
     expect(view.getAllByRole("button", { name: /^看板操作/ })).toHaveLength(1);
     expect(view.getByText("他人共享")).toBeTruthy();
+  });
+
+  test("报告默认可更新，看板也可以定稿，列表单独标注状态", async () => {
+    boards = [
+      summary(1, { layout_mode: "document" }),
+      summary(2, { layout_mode: "grid", preset: "report" }),
+    ];
+    const { view } = await openList();
+    const report = view.getByText("分析报告").closest("li")!;
+    expect(rtl.within(report).queryByText("已定稿")).toBeNull();
+    expect(rtl.within(view.getByText("经营看板").closest("li")!).getByText("已定稿")).toBeTruthy();
   });
 
   test("封面按已知布局分别统计视图与文字，旧版摘要只提供内容总数", async () => {

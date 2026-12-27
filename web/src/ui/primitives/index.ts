@@ -13,7 +13,6 @@ export * from "./input.tsx";
 export * from "./menu.tsx";
 export * from "./month-picker.tsx";
 export * from "./popover.tsx";
-export * from "./radio.tsx";
 export * from "./scroll-area.tsx";
 export * from "./sheet.tsx";
 export * from "./status.ts";
@@ -26,3 +25,7 @@ export * from "./toast.tsx";
 export * from "./toggle-group.tsx";
 export * from "./tooltip.tsx";
 export * as Magpie from "./magpie/components/ui/index";
+export {
+  composing as isComposingKey,
+  useCommittedText,
+} from "./magpie/components/ui/contract/typing";

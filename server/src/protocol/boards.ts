@@ -1,10 +1,23 @@
+import { z } from "zod";
 import type { CrystalBoxPayload, QueryComparison } from "@pa/kernel/protocol";
 import type { ArtifactDrift, ArtifactView, ResolvedPins } from "./artifacts.ts";
 
+/** Pin policy. Only report requires every view to be fully locked. */
 export type BoardPreset = "dashboard" | "report";
 export type BoardVisibility = "private" | "shared";
 
+export const BoardLayoutSchema = z.enum(["grid", "document"]);
+export type BoardLayout = z.infer<typeof BoardLayoutSchema>;
+
+/** Clients that omit the layout get the conventional layout for the requested pin policy. */
+export function boardLayout(board: Pick<BoardSummary, "layout_mode" | "preset">): BoardLayout {
+  return board.layout_mode ?? (board.preset === "report" ? "document" : "grid");
+}
+
+export const DocumentSpanSchema = z.enum(["wide", "half", "third"]);
+
 export interface TileLayout {
+  span?: z.infer<typeof DocumentSpanSchema>;
   x: number;
   y: number;
   w: number;
@@ -12,6 +25,12 @@ export interface TileLayout {
 }
 
 export const GRID_COLUMNS = 12;
+export const MAX_BOARD_TEXT = 30_000;
+export const MAX_BOARD_TILES = 100;
+export const TileSizeSchema = z.strictObject({
+  w: z.int().min(1).max(GRID_COLUMNS),
+  h: z.int().min(1).max(48),
+});
 /** The three tile heights, in grid rows. */
 export const TILE_ROWS = { compact: 4, standard: 8, spacious: 12 } as const;
 
@@ -59,6 +78,7 @@ export interface BoardSummary {
   title: string;
   description?: string;
   preset: BoardPreset;
+  layout_mode?: BoardLayout;
   visibility: BoardVisibility;
   owner: "self" | "shared";
   archived: boolean;
@@ -128,4 +148,43 @@ export interface BoardBatchUpgrade {
   tiles: TileUpgrade[];
   failures: { tile_id: string; title: string; message: string }[];
   summary: { drifted: number; upgraded: number; copied: number; skipped: number };
+}
+
+type Placed = { layout: TileLayout };
+
+/** Position, not geometry, orders a document. New blocks never displace saved coordinates. */
+export function nextDocumentLayout(
+  tiles: readonly Placed[],
+  h: number = TILE_ROWS.compact,
+): TileLayout {
+  return {
+    x: 0,
+    y: Math.max(0, ...tiles.map(({ layout }) => layout.y + layout.h)),
+    w: GRID_COLUMNS,
+    h,
+  };
+}
+
+export function readingOrder<T extends Placed>(tiles: readonly T[]): T[] {
+  return [...tiles].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
+}
+
+/** A full-width insertion splits the grid between rows, keeping neighbours on either side together. */
+export function insertRow<T extends Placed & { id?: string }>(
+  tiles: readonly T[],
+  addition: T,
+  after?: string,
+): T[] {
+  const ordered = readingOrder(tiles);
+  const anchor = after === undefined ? undefined : ordered.find((t) => t.id === after);
+  const cut = anchor ? ordered.findIndex((t) => t.layout.y > anchor.layout.y) : -1;
+  const before = cut < 0 ? ordered : ordered.slice(0, cut);
+  const rest = cut < 0 ? [] : ordered.slice(cut);
+  const y = Math.max(0, ...before.map((t) => t.layout.y + t.layout.h));
+  const offset = y + addition.layout.h - (rest[0]?.layout.y ?? 0);
+  return [
+    ...before,
+    { ...addition, layout: { ...addition.layout, x: 0, y, w: GRID_COLUMNS } },
+    ...rest.map((t) => ({ ...t, layout: { ...t.layout, y: t.layout.y + offset } })),
+  ];
 }

@@ -19,7 +19,7 @@ export function MetricsTab({
   const units = useQuery(certifiedUnitsQueryOptions);
   const copilot = useAgentCopilot();
 
-  const domain = useDomainFilter(units.data);
+  const domain = useDomainFilter(units.data, "compact");
   const groups = groupByDomain(filterMetrics(domain.within(units.data ?? []), frame.keyword));
   const rows = groups.flatMap((group) => group.items);
   return (
@@ -28,12 +28,13 @@ export function MetricsTab({
       navigation={navigation}
       filter={domain.control}
       frame={frame}
+      chip={domain.chip}
       narrowing={domain.narrowing}
       noun="官方指标"
       query={units}
       total={units.data?.length ?? 0}
     >
-      {(current, read) => (
+      {(current, read, opener) => (
         <MetricList>
           {groups.map((group) => (
             <TableBody key={group.domain}>
@@ -41,6 +42,9 @@ export function MetricsTab({
                 <TableRow className="hover:bg-transparent">
                   <TableHead colSpan={2} scope="rowgroup" className="pt-3 pb-1 text-micro">
                     {group.domain}
+                    <span className="ml-1.5 font-normal tabular-nums text-ink-3">
+                      {group.items.length}
+                    </span>
                   </TableHead>
                 </TableRow>
               )}
@@ -48,6 +52,7 @@ export function MetricsTab({
                 const mention = { kind: "metric", id: unit.id, title: unit.title } as const;
                 return (
                   <AssetRow
+                    opener={opener}
                     description={
                       !matches(frame.keyword, unit.title, unit.domain)
                         ? unit.description

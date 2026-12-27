@@ -1,0 +1,8 @@
+.cromma-search.pa-search {
+  height: 34px;
+  padding-inline: 10px;
+  border-color: var(--color-hairline);
+  border-radius: var(--radius-xl);
+  background: var(--color-field);
+  &:has(input:focus) { border-color: var(--color-focus); }
+}

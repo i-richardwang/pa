@@ -1,3 +1,4 @@
+import { isComposingKey } from "#/ui/primitives/index";
 import { ChevronLeftIcon, SparklesIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -13,6 +14,7 @@ import {
   pageColumn,
   ShellChromeProvider,
   useDetailCrumb,
+  useSplitPage,
   useTitlebarActions,
   useTitlebarTabs,
   useTitlebarTitle,
@@ -95,7 +97,7 @@ export function AppShell({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (event.defaultPrevented || event.repeat || isComposingKey(event)) return;
       const primaryModifier = hasPrimaryModifier(event);
       const shortcut = availableShortcuts(hasCopilot).find(
         (item) =>
@@ -201,10 +203,12 @@ function MainColumn({
   children: React.ReactNode;
 }): React.ReactElement {
   const measure = pageMeasure(pathname);
+  const split = useSplitPage();
   return (
     <div className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5">
       <div
         data-page-measure={measure}
+        data-split-view={split || undefined}
         className={cn(
           "@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
           PAGE_WIDTH[measure],

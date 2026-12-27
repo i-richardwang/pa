@@ -132,8 +132,11 @@ test("text no card backs is dated by the data its turn ran on, not by what is cu
     const board = await agent.crystallizeBrief(analystA, {
       ...REQUEST,
       session_id,
+      layout_mode: "document",
       items: [prose(turn), prose(greeting)],
     });
+    assert.equal(board.layout_mode, "document");
+    assert.equal(board.preset, "dashboard");
     assert.deepEqual(texts(board), [
       ["甲。", VINTAGE_1],
       ["您好。", VINTAGE_1],
@@ -155,7 +158,7 @@ test("a board that cannot be written leaves no view or metric behind", () =>
     // A report holds only locked views; the last of these keeps moving, after the others are saved.
     const items = [prose(turn), card(turn, 1), card(turn, 0, { intent: "live" })];
     const report = { ...REQUEST, session_id, preset: "report" };
-    await assert.rejects(agent.crystallizeBrief(analystA, { ...report, items }), /定稿汇报/);
+    await assert.rejects(agent.crystallizeBrief(analystA, { ...report, items }), /已定稿/);
     assert.deepEqual(written(db), before);
     const kept = await agent.crystallizeBrief(analystA, { ...report, items: items.slice(0, 2) });
     assert.equal(kept.tiles.length, 2);

@@ -16,8 +16,10 @@ import {
   EmptyPanel,
   HeaderTextAction,
   ListControlBar,
+  ListToolGroup,
   ListControlCategory,
   ListControlSearch,
+  ListCount,
   ListReset,
   ListScrollBody,
   MenuItem,
@@ -26,7 +28,7 @@ import {
   RowMenu,
   RowOpener,
   RowTitle,
-  Table,
+  ListTable,
   TableBody,
   TableCell,
   TableHead,
@@ -141,18 +143,18 @@ export function AccessPacksPanel(): ReactElement {
     <>
       <ListControlBar
         left={
-          packs?.length ? (
+          packsQuery.isPending || packs?.length ? (
             <>
-              <ListControlCategory
-                aria-label="权限包筛选"
-                options={FILTERS}
-                value={filter}
-                onValueChange={setFilter}
-              />
-              {!checkingMatches && !(scopeUnavailable && filter === "drilldown") ? (
-                <span aria-live="polite" className="text-secondary text-caption tabular-nums">
-                  {rows.length} 个
-                </span>
+              <ListToolGroup label="权限包筛选">
+                <ListControlCategory
+                  aria-label="权限包筛选"
+                  options={FILTERS}
+                  value={filter}
+                  onValueChange={setFilter}
+                />
+              </ListToolGroup>
+              {packs && !checkingMatches && !(scopeUnavailable && filter === "drilldown") ? (
+                <ListCount shown={rows.length} unit="个" />
               ) : null}
             </>
           ) : null
@@ -169,7 +171,7 @@ export function AccessPacksPanel(): ReactElement {
           ) : null
         }
       />
-      <ListScrollBody>
+      <ListScrollBody resetKey={JSON.stringify([filter, keyword.trim()])}>
         <div className="flex flex-col gap-4">
           {failed ? <LoadFailure error={failed.error} retry={() => void failed.refetch()} /> : null}
 
@@ -201,7 +203,7 @@ export function AccessPacksPanel(): ReactElement {
               }
             />
           ) : (
-            <Table className="table-fixed">
+            <ListTable className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="@xl/admin:w-[40%]">权限包</TableHead>
@@ -291,7 +293,7 @@ export function AccessPacksPanel(): ReactElement {
                   </OpenRow>
                 ))}
               </TableBody>
-            </Table>
+            </ListTable>
           )}
         </div>
       </ListScrollBody>

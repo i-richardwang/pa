@@ -1,0 +1,17 @@
+/* The title and scope belong to the directory. The assistant stays at the workspace edge. */
+[data-page-measure][data-split-view] {
+  position: relative;
+  background: transparent;
+
+  > [data-slot="titlebar"] {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 2;
+    max-width: none;
+    padding-inline: 16px;
+    border: 0;
+    pointer-events: none;
+
+    > * { pointer-events: auto; }
+  }
+}

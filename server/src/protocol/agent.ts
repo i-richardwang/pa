@@ -9,7 +9,14 @@ import type {
 import { isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { PinModes } from "./artifacts.ts";
-import type { BoardPreset, BoardVisibility } from "./boards.ts";
+import {
+  boardLayout,
+  MAX_BOARD_TILES,
+  BoardLayoutSchema,
+  type BoardLayout,
+  type BoardPreset,
+  type BoardVisibility,
+} from "./boards.ts";
 import type { CertificationEvidence } from "./workspace.ts";
 
 type AgentToolStatus = "running" | "succeeded" | "failed";
@@ -126,6 +133,7 @@ export type WriteChange = ChangeBase &
         board_id?: string;
         board_title: string;
         preset: BoardPreset;
+        layout_mode?: BoardLayout;
         visibility: BoardVisibility;
         description?: string;
         tiles: BoardTileChange[];
@@ -154,14 +162,16 @@ export function writeHeadline(change: WriteChange): string {
       return `发布为官方指标「${change.title}」`;
     case "view.save":
       return `存为视图「${change.title}」`;
-    case "board.write":
+    case "board.write": {
+      const kind = boardLayout(change) === "document" ? "报告" : "看板";
       return change.mode === "create"
-        ? `新建看板「${change.title}」`
-        : `向看板「${change.title}」添加 ${change.tiles.length} 项`;
+        ? `新建${kind}「${change.title}」`
+        : `向${kind}「${change.title}」添加 ${change.tiles.length} 项`;
+    }
     case "archive":
       return `归档${change.target_kind === "view" ? "视图" : "看板"}「${change.title}」`;
     case "freeze":
-      return `把看板「${change.title}」冻结为定稿汇报`;
+      return `定稿「${change.title}」`;
   }
 }
 
@@ -256,6 +266,7 @@ export const crystallizeBriefInput = z.strictObject({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(2000).optional(),
   preset: z.enum(["dashboard", "report"]),
+  layout_mode: BoardLayoutSchema.optional(),
   visibility: z.enum(["private", "shared"]),
   items: z
     .array(
@@ -273,7 +284,7 @@ export const crystallizeBriefInput = z.strictObject({
       ]),
     )
     .min(1)
-    .max(100),
+    .max(MAX_BOARD_TILES),
 });
 export type CrystallizeBriefInput = z.output<typeof crystallizeBriefInput>;
 

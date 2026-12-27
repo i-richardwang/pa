@@ -19,7 +19,7 @@ export function SearchInput({
   return (
     <Magpie.SearchInput
       {...input}
-      className={cn(props.className, readOnly && "[&_.cromma-clear-button]:invisible")}
+      className={cn("pa-search", props.className, readOnly && "[&_.cromma-clear-button]:invisible")}
     />
   );
 }

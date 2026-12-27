@@ -6,8 +6,10 @@ import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { agentSessionsQueryOptions } from "#/queries";
 import {
+  isComposingKey,
   Button,
   Magpie,
+  SearchInput,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -30,7 +32,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>): void {
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (!step) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-session]")];
-  if (!rows.length || event.nativeEvent.isComposing) return;
+  if (!rows.length || isComposingKey(event)) return;
   const at = rows.findIndex((row) => row.parentElement?.contains(document.activeElement));
   event.preventDefault();
   rows[
@@ -74,7 +76,7 @@ export function SessionSwitcher({
         </PopoverTrigger>
         <PopoverPopup
           aria-label="对话列表"
-          className="flex max-h-96 flex-col"
+          className="max-h-[min(24rem,var(--available-height))]"
           width="large"
           onKeyDown={moveFocus}
         >
@@ -82,7 +84,7 @@ export function SessionSwitcher({
             <>
               {(sessions.data.length > 8 || search) && (
                 <div className="shrink-0 p-2 pb-1">
-                  <Magpie.SearchInput
+                  <SearchInput
                     aria-label="搜索对话"
                     placeholder="搜索对话"
                     value={search}

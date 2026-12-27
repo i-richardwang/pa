@@ -7,7 +7,7 @@ import { filterOfficialViews, matches } from "#/shared/catalog";
 import {
   MenuItem,
   RowMenu,
-  Table,
+  ListTable,
   TableBody,
   TableHead,
   TableHeader,
@@ -54,7 +54,7 @@ export function ViewsTab({
         shown={rows.length}
         total={views.data?.length ?? 0}
       >
-        <Table>
+        <ListTable>
           <TableHeader className="@max-lg/catalog:hidden">
             <TableRow>
               <NameHead>视图</NameHead>
@@ -101,7 +101,7 @@ export function ViewsTab({
               );
             })}
           </TableBody>
-        </Table>
+        </ListTable>
       </ListTab>
       {page ? (
         <AssetSheet

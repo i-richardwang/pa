@@ -4,6 +4,7 @@ import type * as React from "react";
 import { useState } from "react";
 import { cn } from "#/lib/cn";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
+import { MenuChoice } from "#/ui/primitives/menu";
 import { availableShortcuts } from "./navigation.ts";
 
 /** The pane's primary key, a plain key for editing, or a quiet navigation action. */
@@ -53,9 +54,9 @@ export function ThemeSwitcher(): React.ReactElement {
       value={preference}
     >
       {THEME_OPTIONS.map((option) => (
-        <Magpie.MenuRadioItem key={option.value} icon={option.icon} value={option.value}>
+        <MenuChoice key={option.value} icon={option.icon} value={option.value}>
           {option.label}
-        </Magpie.MenuRadioItem>
+        </MenuChoice>
       ))}
     </Magpie.MenuRadioGroup>
   );

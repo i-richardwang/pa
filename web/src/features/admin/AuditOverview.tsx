@@ -7,7 +7,7 @@ import {
   OpenRow,
   RowOpener,
   Section,
-  Table,
+  ListTable,
   TableBody,
   TableCell,
   TableHead,
@@ -80,7 +80,7 @@ export function AuditOverview({
       </div>
       {error_groups.length > 0 ? (
         <Section title="失败原因">
-          <Table>
+          <ListTable>
             <TableHeader>
               <TableRow>
                 <TableHead>原因</TableHead>
@@ -111,7 +111,7 @@ export function AuditOverview({
                 </OpenRow>
               ))}
             </TableBody>
-          </Table>
+          </ListTable>
         </Section>
       ) : null}
     </div>
@@ -136,7 +136,7 @@ function Ranking({
   const shown = full || rows.length <= RANKING_ROWS + 1 ? rows : rows.slice(0, RANKING_ROWS);
   return (
     <div className="min-w-0">
-      <Table>
+      <ListTable>
         <TableHeader>
           <TableRow>
             <TableHead>{name}</TableHead>
@@ -163,7 +163,7 @@ function Ranking({
             </OpenRow>
           ))}
         </TableBody>
-      </Table>
+      </ListTable>
       {rows.length > RANKING_ROWS + 1 ? (
         <Button
           className="mt-1 text-secondary"

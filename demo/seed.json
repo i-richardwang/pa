@@ -215,11 +215,13 @@
     "artifacts": [
       {
         "title": "各组织在职人数",
+        "size": { "w": 4, "h": 8 },
         "unit_id": "active_headcount",
         "group_by": ["organization_name"]
       },
       {
         "title": "近 12 个月人员流动",
+        "size": { "w": 8, "h": 8 },
         "view_id": "monthly_workforce_flow",
         "trailing_months": 12,
         "presentation": {
@@ -229,25 +231,29 @@
       },
       {
         "title": "年初至今累计离职率",
+        "size": { "w": 12, "h": 6 },
         "view_id": "ytd_turnover_overview"
       },
       {
         "title": "Q12 敬业度好评率",
+        "size": { "w": 12, "h": 6 },
         "view_id": "q12_engagement_overview"
       }
     ]
   },
   "report": {
     "title": "演示定稿汇报 · 组织健康",
-    "description": "组织健康与编制情况的定稿，数字固定不变。",
-    "narrative": "## 汇报结论\n\n本页数字停在汇报当时，之后的数据更新不会改动它。需要时可对比最新版本后再升级。",
+    "description": "",
+    "narrative": "## 哪些事业部需要关注人员流失？\n\n先比较年初至今的主动离职率。切换到表格，结合平均在职人数判断影响范围。",
     "artifacts": [
       {
         "title": "组织健康快照（定稿）",
-        "view_id": "org_health_snapshot"
+        "view_id": "org_health_snapshot",
+        "presentation": {"default_view":"chart","plot":{"kind":"rank","measure":"voluntary_turnover_rate"}}
       },
       {
         "title": "编制缺口（定稿）",
+        "introduction": "## 哪些部门需要优先补员？\n\n按缺口人数估算招聘量，再看编制使用率。相同的空缺人数，对小团队的影响可能更大。",
         "view_id": "headcount_plan_overview"
       }
     ]

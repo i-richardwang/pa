@@ -165,10 +165,8 @@ function normalizePathname(pathname: string): string {
 export function pageMeasure(pathname: string) {
   const path = normalizePathname(pathname);
   if (path === SHELL_PATHS.studio || path.startsWith(`${SHELL_PATHS.boards}/`)) return "canvas";
-  if (path === SHELL_PATHS.units || path === SHELL_PATHS.boards || path === "/admin/audit")
-    return "workspace";
-  if (path === "/admin/governance" || path === SHELL_PATHS.terms || path === SHELL_PATHS.sources)
-    return "reading";
+  if (path === SHELL_PATHS.units || path === SHELL_PATHS.boards) return "workspace";
+  if (path === SHELL_PATHS.terms || path === SHELL_PATHS.sources) return "reading";
   return "list";
 }
 

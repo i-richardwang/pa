@@ -1,3 +1,4 @@
+import { isComposingKey } from "#/ui/index";
 import { useEffect, useRef } from "react";
 
 /**
@@ -10,7 +11,7 @@ export function useEscape(active: boolean, onEscape: () => void): void {
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
       const { target } = event;
       if (
         target instanceof Element &&

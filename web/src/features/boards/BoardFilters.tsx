@@ -1,10 +1,19 @@
 import { type OrgSelection, periodText } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, CheckIcon, DiffIcon, HistoryIcon, XIcon } from "lucide-react";
-import { type ReactElement, useRef, useState } from "react";
+import { type ReactElement, type RefObject, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { orgDirectoryQueryOptions } from "#/queries";
-import { Button, Magpie, MonthPicker, OrgTree } from "#/ui/index";
+import {
+  Button,
+  ListToolGroup,
+  Magpie,
+  MonthPicker,
+  OrgTree,
+  Popover,
+  PopoverTrigger,
+  PopoverPopup,
+} from "#/ui/index";
 import {
   type BoardViewport,
   EMPTY_VIEWPORT,
@@ -14,7 +23,9 @@ import {
 } from "./board_model";
 
 function FilterButton({
+  anchor,
   label,
+  disabled,
   value,
   onClear,
   children,
@@ -22,7 +33,9 @@ function FilterButton({
   onOpenChange,
   popupLabel,
 }: {
+  anchor: RefObject<HTMLFieldSetElement | null>;
   label: string;
+  disabled: boolean;
   value: string | null;
   onClear: () => void;
   children: ReactElement;
@@ -32,33 +45,43 @@ function FilterButton({
 }): ReactElement {
   const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <div className="flex min-w-0 items-center">
-      <Magpie.Popover
-        align="start"
-        aria-label={popupLabel}
-        open={open}
-        onOpenChange={onOpenChange}
-        trigger={
-          <Magpie.Button ref={trigger} variant="ghost" size="sm">
-            <span className="flex items-center gap-1.5">
-              {label}
-              {value ? (
-                <span
-                  className="max-w-[min(10rem,40cqw)] truncate text-secondary tabular-nums"
-                  title={value}
-                >
-                  {value}
-                </span>
-              ) : null}
-              <ChevronDownIcon className="size-3 text-secondary" aria-hidden="true" />
-            </span>
-          </Magpie.Button>
-        }
-      >
-        {children}
-      </Magpie.Popover>
+    <div className="flex min-w-0 items-center last:shrink-0">
+      <Popover open={open} onOpenChange={onOpenChange}>
+        <PopoverTrigger
+          disabled={disabled}
+          render={
+            <Magpie.Button
+              ref={trigger}
+              className="min-w-0 shrink! @max-sm/page:px-1.5"
+              variant="ghost"
+              size="sm"
+            />
+          }
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className={value ? "sr-only" : undefined}>{label}</span>
+            {value && (
+              <span className="max-w-40 truncate tabular-nums" title={value}>
+                {value}
+              </span>
+            )}
+            <ChevronDownIcon
+              className={
+                value
+                  ? "hidden size-3 shrink-0 text-secondary @sm/page:block"
+                  : "size-3 shrink-0 text-secondary"
+              }
+              aria-hidden="true"
+            />
+          </span>
+        </PopoverTrigger>
+        <PopoverPopup anchor={anchor} aria-label={popupLabel} className="p-4">
+          {children}
+        </PopoverPopup>
+      </Popover>
       {value ? (
         <Magpie.IconButton
+          disabled={disabled}
           label={`清除${label}筛选`}
           icon={<XIcon />}
           onClick={() => {
@@ -78,6 +101,7 @@ export function BoardFilters({
   asOf,
   offersLatest,
   summaryOnly,
+  editing,
   onChange,
 }: {
   viewport: BoardViewport;
@@ -86,9 +110,11 @@ export function BoardFilters({
   /** Whether some view may lag the latest data. */
   offersLatest: boolean;
   summaryOnly: boolean;
+  editing: boolean;
   onChange: (next: BoardViewport) => void;
 }): ReactElement | null {
   const directory = useQuery(orgDirectoryQueryOptions);
+  const filterGroup = useRef<HTMLFieldSetElement>(null);
   const comparisonTrigger = useRef<HTMLButtonElement>(null);
   const [monthOpen, setMonthOpen] = useState(false);
   const selection: OrgSelection = viewport.org?.kind === "scoped" ? viewport.org : {};
@@ -97,62 +123,77 @@ export function BoardFilters({
     orgs > 0 ? (onlyOrgName(viewport.org, directory.data?.departments) ?? `${orgs} 个组织`) : null;
   const month = viewport.month && periodText(viewport.month);
   const comparison = viewport.compare === "mom" ? "环比" : "同比";
-  if (summaryOnly) {
+  if (summaryOnly && !editing) {
     const conditions = [
       organization,
       month && `观察月 ${month}`,
       viewport.compare && `${comparison}（已有对照的视图保留原对照）`,
     ].filter(Boolean);
     return conditions.length > 0 ? (
-      <p className="wrap-anywhere text-caption text-ink-soft">{conditions.join(" · ")}</p>
+      <p className="flex min-h-9 items-center wrap-anywhere text-caption text-secondary">
+        {conditions.join(" · ")}
+      </p>
     ) : null;
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: 本组是筛选按钮而非表单控件，用 fieldset 会让读屏器误报为表单
-    <div aria-label="筛选" className="-mx-2 flex flex-wrap items-center gap-1 pt-1.5" role="group">
-      <FilterButton
-        label="组织"
-        popupLabel="筛选组织"
-        onClear={() => onChange({ ...viewport, org: null })}
-        value={organization}
-      >
-        <div className="w-72 max-w-full">
-          <OrgTree
-            directory={directory.data}
-            error={errorText(directory.error) ?? undefined}
-            isLoading={directory.isPending}
-            maxHeightClassName="max-h-72"
-            onChange={(next) => {
-              const org = { kind: "scoped" as const, ...next };
-              onChange({ ...viewport, org: orgScopeSize(org) > 0 ? org : null });
-            }}
-            value={{
-              organizations: selection.organizations,
-              department_ids: selection.department_ids,
-            }}
-          />
-        </div>
-      </FilterButton>
-      <FilterButton
-        label="时点"
-        popupLabel="观察月份"
-        open={monthOpen}
-        onOpenChange={setMonthOpen}
-        onClear={() => onChange({ ...viewport, month: null })}
-        value={month}
-      >
-        <div className="w-60 max-w-full">
-          <MonthPicker
-            latest={asOf ?? undefined}
-            onValueChange={(month) => {
-              onChange({ ...viewport, month: month || null });
-              setMonthOpen(false);
-            }}
-            value={viewport.month ?? ""}
-          />
-        </div>
-      </FilterButton>
+    <div
+      aria-label="筛选"
+      aria-disabled={editing}
+      title={editing ? "完成编辑后可调整筛选" : undefined}
+      className="flex flex-wrap items-center gap-1.5 pt-2"
+      role="group"
+    >
+      <ListToolGroup label="组织与时点" ref={filterGroup}>
+        <FilterButton
+          anchor={filterGroup}
+          disabled={editing}
+          label="组织"
+          popupLabel="筛选组织"
+          onClear={() => onChange({ ...viewport, org: null })}
+          value={organization}
+        >
+          <div className="w-72 max-w-full">
+            <OrgTree
+              directory={directory.data}
+              error={errorText(directory.error) ?? undefined}
+              isLoading={directory.isPending}
+              maxHeightClassName="max-h-72"
+              onChange={(next) => {
+                const org = { kind: "scoped" as const, ...next };
+                onChange({ ...viewport, org: orgScopeSize(org) > 0 ? org : null });
+              }}
+              value={{
+                organizations: selection.organizations,
+                department_ids: selection.department_ids,
+              }}
+            />
+          </div>
+        </FilterButton>
+        <FilterButton
+          anchor={filterGroup}
+          disabled={editing}
+          label="时点"
+          popupLabel="观察月份"
+          open={monthOpen}
+          onOpenChange={setMonthOpen}
+          onClear={() => onChange({ ...viewport, month: null })}
+          value={month}
+        >
+          <div className="w-60 max-w-full">
+            <MonthPicker
+              latest={asOf ?? undefined}
+              onValueChange={(month) => {
+                onChange({ ...viewport, month: month || null });
+                setMonthOpen(false);
+              }}
+              value={viewport.month ?? ""}
+            />
+          </div>
+        </FilterButton>
+      </ListToolGroup>
       <Magpie.Button
+        disabled={editing}
         ref={comparisonTrigger}
         aria-pressed={Boolean(viewport.compare)}
         icon={viewport.compare ? <CheckIcon /> : <DiffIcon />}
@@ -164,6 +205,7 @@ export function BoardFilters({
       </Magpie.Button>
       {offersLatest ? (
         <Magpie.Button
+          disabled={editing}
           aria-pressed={viewport.latest}
           icon={viewport.latest ? <CheckIcon /> : <HistoryIcon />}
           onClick={() => onChange({ ...viewport, latest: !viewport.latest })}
@@ -175,6 +217,7 @@ export function BoardFilters({
       ) : null}
       {viewportSize(viewport) > 1 ? (
         <Button
+          disabled={editing}
           onClick={() => {
             comparisonTrigger.current?.focus({ preventScroll: true });
             onChange(EMPTY_VIEWPORT);
