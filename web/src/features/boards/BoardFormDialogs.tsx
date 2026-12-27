@@ -1,9 +1,14 @@
-import type { BoardPreset, BoardView, BoardVisibility } from "@pa/server/console-protocol";
+import {
+  boardLayout,
+  type BoardLayout,
+  type BoardView,
+  type BoardVisibility,
+} from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation, useUpdateBoardMutation } from "#/queries";
-import { ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
-import { PRESET_LABELS } from "#/shared/labels";
+import { ChoiceCards, ChoiceLine, VISIBILITY_OPTIONS } from "#/shared/Choice";
+import { BOARD_LAYOUT_OPTIONS } from "#/shared/labels";
 import {
   Magpie,
   Alert,
@@ -19,14 +24,14 @@ type BoardDraft = {
   title: string;
   description: string;
   visibility: BoardVisibility;
-  preset: BoardPreset;
+  layout_mode: BoardLayout;
 };
 
 const NEW_BOARD: BoardDraft = {
   title: "",
   description: "",
   visibility: "private",
-  preset: "dashboard",
+  layout_mode: "grid",
 };
 
 // 等原生弹窗记住返回位置并接到焦点，再交给首个输入框。触屏保留弹窗焦点，避免弹出键盘。
@@ -48,7 +53,7 @@ function BoardForm({
   submitLabel,
   initial,
   privateTexts = 0,
-  choosesPreset,
+  choosesLayout,
   pending,
   error,
   onSubmit,
@@ -57,7 +62,7 @@ function BoardForm({
   initial: BoardDraft;
   /** Text tiles only the owner has seen so far, which sharing would show to everyone. */
   privateTexts?: number;
-  choosesPreset: boolean;
+  choosesLayout: boolean;
   pending: boolean;
   error: string | null;
   onSubmit: (draft: BoardDraft) => void;
@@ -110,20 +115,12 @@ function BoardForm({
             />
           </Magpie.Field>
           <div className="grid gap-3 pt-1" inert={pending}>
-            {choosesPreset ? (
-              <ChoiceLine<BoardPreset>
-                hint={
-                  draft.preset === "report"
-                    ? "只收录固定口径、数据和时点的视图。"
-                    : "可以同时放入随数据更新和固定不变的视图。"
-                }
+            {choosesLayout ? (
+              <ChoiceCards<BoardLayout>
                 label="类型"
-                onChange={(preset) => set({ preset })}
-                options={[
-                  { value: "dashboard", label: PRESET_LABELS.dashboard },
-                  { value: "report", label: PRESET_LABELS.report },
-                ]}
-                value={draft.preset}
+                onChange={(layout_mode) => set({ layout_mode })}
+                options={BOARD_LAYOUT_OPTIONS}
+                value={draft.layout_mode}
               />
             ) : null}
             <ChoiceLine<BoardVisibility>
@@ -178,13 +175,21 @@ export function CreateBoardDialog({
   }, [open, reset]);
 
   return (
-    <Magpie.Dialog busy={create.isPending} title="新建看板" open={open} onOpenChange={onOpenChange}>
+    <Magpie.Dialog
+      busy={create.isPending}
+      title="新建看板或报告"
+      open={open}
+      onOpenChange={onOpenChange}
+    >
       <BoardForm
-        choosesPreset
+        choosesLayout
         error={errorText(create.error)}
         initial={NEW_BOARD}
         onSubmit={({ description, ...draft }) =>
-          create.mutate({ ...draft, ...(description && { description }) }, { onSuccess: onCreated })
+          create.mutate(
+            { ...draft, preset: "dashboard", ...(description && { description }) },
+            { onSuccess: onCreated },
+          )
         }
         pending={create.isPending}
         submitLabel="创建"
@@ -211,9 +216,13 @@ export function BoardSettingsDialog({
   return (
     <Magpie.Dialog busy={update.isPending} title="看板设置" open={open} onOpenChange={onOpenChange}>
       <BoardForm
-        choosesPreset={false}
+        choosesLayout={false}
         error={errorText(update.error)}
-        initial={{ ...board, description: board.description ?? "" }}
+        initial={{
+          ...board,
+          layout_mode: boardLayout(board),
+          description: board.description ?? "",
+        }}
         privateTexts={
           board.visibility === "private"
             ? board.tiles.filter((tile) => tile.kind === "markdown").length

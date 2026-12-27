@@ -15,7 +15,8 @@ import {
   type TileInput,
   tileGridStyle,
 } from "./board_model";
-import type { TileEditing } from "./TileFrame";
+import type { TileEditing, InsertKind } from "./TileFrame";
+import { DOCUMENT_GRID } from "./document_layout";
 import { useTileDrag } from "./use_tile_drag";
 
 /**
@@ -24,6 +25,8 @@ import { useTileDrag } from "./use_tile_drag";
  */
 export function BoardGrid({
   ordered,
+  flow,
+  onInsert,
   tiles,
   editing,
   saving,
@@ -33,6 +36,8 @@ export function BoardGrid({
 }: {
   /** The tiles as shown, in reading order. */
   ordered: readonly BoardTileView[];
+  flow: boolean;
+  onInsert: (tile: BoardTileView, kind: InsertKind) => void;
   /** The same tiles as they would be saved. */
   tiles: readonly TileInput[];
   editing: boolean;
@@ -46,7 +51,7 @@ export function BoardGrid({
   // The size menu is portalled outside the board and cannot see its container query.
   useLayoutEffect(() => {
     const element = grid.current;
-    if (!editing || !element) return;
+    if (!editing || !element || flow) return;
     const measure = () =>
       setResizable(
         getComputedStyle(element).gridTemplateColumns.split(" ").length === GRID_COLUMNS,
@@ -55,16 +60,17 @@ export function BoardGrid({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [editing]);
+  }, [editing, flow]);
 
   const { drop, handle } = useTileDrag({ tiles, disabled: saving, onDrop: onChange });
-  const landing = drop?.tiles.find(({ id }) => id === drop.id)?.layout;
+  const landing = drop?.layout && drop.tiles.find(({ id }) => id === drop.id)?.layout;
 
   function tools(tile: BoardTileView, index: number): TileEditing {
     return {
       handle: handle(tile),
+      insert: (kind) => onInsert(tile, kind),
       dragging: drop?.id === tile.id,
-      resizable,
+      resizable: !flow && resizable,
       saving,
       canMovePrev: index > 0,
       canMoveNext: index < ordered.length - 1,
@@ -79,13 +85,17 @@ export function BoardGrid({
 
   return (
     <div
-      className="grid shrink-0 grid-cols-1 content-start gap-5 data-dragging:[overflow-anchor:none] @3xl/board:auto-rows-[52px] @3xl/board:grid-cols-12 @3xl/board:gap-y-0 @3xl/board:[grid-template-rows:var(--board-rows)]"
+      className={
+        flow
+          ? DOCUMENT_GRID
+          : "grid shrink-0 grid-cols-1 content-start gap-5 data-dragging:[overflow-anchor:none] @3xl/board:auto-rows-[52px] @3xl/board:grid-cols-12 @3xl/board:gap-y-0 @3xl/board:[grid-template-rows:var(--board-rows)]"
+      }
       aria-busy={saving}
       data-board-grid
       ref={grid}
       // The landing area pushes tiles around; anchored to one of them, the page would scroll itself.
       data-dragging={drop ? "" : undefined}
-      style={{ "--board-rows": boardRowTracks(ordered) } as CSSProperties}
+      style={flow ? undefined : ({ "--board-rows": boardRowTracks(ordered) } as CSSProperties)}
     >
       {landing ? (
         <div
@@ -93,7 +103,7 @@ export function BoardGrid({
           style={tileGridStyle(landing)}
         />
       ) : null}
-      {ordered.map((tile, index) => children(tile, editing ? tools(tile, index) : null))}
+      {ordered.map((tile, index) => children(tile, editing && !flow ? tools(tile, index) : null))}
     </div>
   );
 }

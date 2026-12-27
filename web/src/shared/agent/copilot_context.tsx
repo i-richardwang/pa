@@ -137,6 +137,15 @@ export interface AgentCopilot {
 const CopilotContext = createContext<AgentCopilot | null>(null);
 const PageRegistry = createContext<(page: PageContext | undefined) => void>(() => {});
 
+export function useCardQuestion() {
+  const copilot = use(CopilotContext);
+  if (!copilot?.enabled) return undefined;
+  return (card: CrystalAgentHandoff) => {
+    copilot.attachHandoff(card);
+    copilot.openCopilot();
+  };
+}
+
 export function useAgentCopilot(): AgentCopilot {
   const copilot = use(CopilotContext);
   if (!copilot) throw new Error("useAgentCopilot must be used within AgentCopilotProvider");

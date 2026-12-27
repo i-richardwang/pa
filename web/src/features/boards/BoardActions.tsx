@@ -126,7 +126,7 @@ export function ReadingActions({
                 <BlockableItem
                   blocked={blocked}
                   icon={<LockIcon aria-hidden="true" />}
-                  label="冻结为定稿汇报"
+                  label="定稿"
                   onClick={owner.onFreeze}
                 />
               ) : null}
@@ -152,9 +152,11 @@ export function EditingActions({
   onDone,
   doneButton,
   saving,
+  writing,
 }: {
   doneButton: Ref<HTMLButtonElement>;
   saving: boolean;
+  writing: boolean;
   onAddView: () => void;
   onAddText: () => void;
   onDone: () => void;
@@ -162,13 +164,13 @@ export function EditingActions({
   return (
     <div className="flex items-center gap-1" data-titlebar="alone">
       <TitlebarAction
-        disabled={saving}
+        disabled={saving || writing}
         icon={<PlusIcon aria-hidden="true" />}
         label="添加视图"
         onClick={onAddView}
       />
       <TitlebarAction
-        disabled={saving}
+        disabled={saving || writing}
         icon={<TypeIcon aria-hidden="true" />}
         label="添加文本"
         onClick={onAddText}
@@ -178,6 +180,7 @@ export function EditingActions({
         ref={doneButton}
         onClick={onDone}
         loading={saving}
+        disabled={writing}
         variant="primary"
       >
         完成

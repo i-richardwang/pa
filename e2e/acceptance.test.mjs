@@ -108,7 +108,7 @@ const sessionAction = async (page, name) => {
 const offersFreezing = async (page) => {
   await button(page, "看板操作").click();
   await page.getByRole("menuitem", { name: "看板设置" }).waitFor();
-  const offered = await page.getByRole("menuitem", { name: "冻结为定稿汇报" }).count();
+  const offered = await page.getByRole("menuitem", { name: "定稿" }).count();
   await page.keyboard.press("Escape");
   await page.getByRole("menu").waitFor({ state: "hidden" });
   return offered === 1;
@@ -1932,6 +1932,194 @@ async function verifyConsent(page, base) {
   assert.ok(await button(page, "允许访问").isEnabled());
 }
 
+async function verifyDocumentAutosave(page) {
+  await page.goto("/boards");
+  await button(page, "新建看板或报告").first().click();
+  const create = page.getByRole("dialog", { name: "新建看板或报告" });
+  await create.getByRole("textbox").first().fill("持续跟踪");
+  await create.getByRole("radio", { name: /分析报告/ }).click();
+  await button(create, "创建").click();
+  await page.waitForURL(/\/boards\/[^/?]+$/);
+  const field = page.getByLabel("内容（支持 Markdown）");
+  await field.and(page.locator(":focus")).waitFor();
+  await page.reload();
+  await field.and(page.locator(":focus")).waitFor();
+  const first = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const hold = async (route) => {
+    if (route.request().method() === "POST" && route.request().postData()?.includes("第一段")) {
+      first.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  };
+  await page.route("**/_serverFn/*", hold);
+  try {
+    await page.keyboard.insertText("第一段");
+    await page.getByText("正在保存…", { exact: true }).waitFor();
+    await Promise.race([
+      first.promise,
+      delay(5000).then(() => {
+        throw new Error("did not observe a document save");
+      }),
+    ]);
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("慢网输入");
+    await field.getByText("慢网输入", { exact: true }).waitFor();
+    await button(page, "添加视图").click();
+    const picker = page.getByRole("dialog", { name: "添加视图" });
+    await picker.waitFor();
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    await field.and(page.locator(":focus")).waitFor();
+  } finally {
+    release.resolve();
+  }
+  await page.getByText(/^(未保存|正在保存…)$/).waitFor({ state: "hidden" });
+  await page.unroute("**/_serverFn/*", hold);
+  await field.and(page.locator(":focus")).waitFor();
+  await page.getByRole("textbox", { name: "标题", exact: true }).fill("动态分析报告");
+  const url = page.url();
+  await page.locator('a[href="/boards"]').first().click();
+  await page.waitForURL(/\/boards$/);
+  await page.goto(url);
+  await page.getByRole("heading", { name: "动态分析报告" }).waitFor();
+  await page.getByText("慢网输入", { exact: true }).waitFor();
+  await page.getByText("第一段", { exact: true }).waitFor();
+  assert.equal(await offersFreezing(page), true);
+
+  await button(page, "编辑").click();
+  await field.and(page.locator(":focus")).waitFor();
+  await field.locator(":scope > p").last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("产品");
+  await page.keyboard.press("/");
+  await page.keyboard.insertText("数据");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("继续写作");
+  await field.getByText("产品/数据", { exact: true }).waitFor();
+  const positions = (scope) =>
+    scope
+      .locator("p")
+      .evaluateAll((ps) =>
+        ps.filter((p) => p.textContent).map((p) => p.getBoundingClientRect().top),
+      );
+  const editing = await positions(field);
+  assert.equal(editing.length, 4);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("/");
+  await page.getByRole("menuitem", { name: "引用", exact: true }).click();
+  await field.locator("blockquote").waitFor();
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+  const prose = page.locator("[data-content-kind=markdown]");
+  await prose.getByText("继续写作", { exact: true }).waitFor();
+  assert.equal(await prose.count(), 1);
+  assert.equal(await prose.locator("blockquote").count(), 0);
+  const reading = await positions(prose);
+  assert.equal(reading.length, editing.length);
+  assert.ok(
+    reading.every((y, i) => Math.abs(y - editing[i]) < 2),
+    "读写切换时正文跳位",
+  );
+}
+
+async function verifyArchivedDraft(page, errors) {
+  await button(page, "编辑").click();
+  const field = page.getByLabel("内容（支持 Markdown）");
+  await field.and(page.locator(":focus")).waitFor();
+  const second = await page.context().newPage();
+  try {
+    await second.goto(page.url());
+    await button(second, "看板操作").click();
+    await second.getByRole("menuitem", { name: "归档", exact: true }).click();
+    const dialog = second.getByRole("alertdialog", { name: /^归档看板「.+」？$/ });
+    await button(dialog, "归档").click();
+    await dialog.waitFor({ state: "hidden" });
+    const before = errors.length;
+    await field.locator(":scope > p").first().click();
+    await page.keyboard.insertText("临时分析结论");
+    await button(page, "另存私人副本").waitFor();
+    assert.ok((await field.innerText()).includes("临时分析结论"));
+    const rejected = errors.splice(before);
+    assert.ok(
+      rejected.every((entry) => /\b409\b/.test(entry)),
+      rejected.join("\n"),
+    );
+    await button(page, "另存私人副本").click();
+    await field.waitFor({ state: "hidden" });
+    await page.goto("/boards");
+    await page
+      .getByRole("link", { name: /动态分析报告 · 草稿副本/ })
+      .first()
+      .click();
+    await page
+      .locator("[data-content-kind=markdown]")
+      .getByText(/临时分析结论/)
+      .waitFor();
+    await page.getByText("继续写作", { exact: true }).waitFor();
+  } finally {
+    await second.close();
+  }
+}
+
+async function verifyReportWriting(page) {
+  const gap = page.getByRole("region", { name: "编制缺口（定稿）" });
+  await button(page, "目录").click();
+  await page.getByRole("menuitem", { name: /编制缺口（定稿）/ }).click();
+  await gap.and(page.locator(":focus")).waitFor();
+  await button(page, "编辑").click();
+  const field = page.getByLabel("内容（支持 Markdown）");
+  await field.locator(":scope > p").last().click();
+  await page.keyboard.press("/");
+  await page.getByRole("menuitem", { name: "小标题" }).click();
+  await page.keyboard.insertText("补充解读");
+  await field.getByRole("heading", { name: "补充解读" }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("分组对照");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("/");
+  await page.getByRole("menuitem", { name: "数据视图" }).click();
+  const pick = page.getByRole("dialog", { name: "添加视图" });
+  await pick.waitFor();
+  await page.keyboard.press("Escape");
+  await pick.waitFor({ state: "hidden" });
+  await field.and(page.locator(":focus")).waitFor();
+  await field.getByText("分组对照", { exact: true }).waitFor();
+  await page.keyboard.press("/");
+  await page.getByRole("menuitem", { name: "数据视图" }).click();
+  await pick
+    .getByRole("button", { name: /年初至今离职率总览/ })
+    .first()
+    .click();
+  await pick.waitFor({ state: "hidden" });
+  const inserted = field.getByRole("region", { name: "年初至今离职率总览" });
+  await readyCard(inserted).waitFor();
+  await field.and(page.locator(":focus")).waitFor();
+  await page.keyboard.insertText("继续");
+  await field.getByText("继续对照", { exact: true }).waitFor();
+  const saving = page.getByText(/^(未保存|正在保存…)$/);
+  await saving.waitFor({ state: "hidden" });
+  const figureMenu = button(field, "年初至今离职率总览 排版");
+  await figureMenu.click();
+  await page.getByRole("menuitem", { name: "移出视图" }).click();
+  await inserted.waitFor({ state: "hidden" });
+  await saving.waitFor({ state: "hidden" });
+  await button(page, "撤销").click();
+  await readyCard(inserted).waitFor();
+  await button(page, "重做").click();
+  await inserted.waitFor({ state: "hidden" });
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+  await page.reload();
+  await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
+  await page.getByRole("heading", { name: "补充解读" }).waitFor();
+  await page.getByText("继续对照", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("region", { name: "年初至今离职率总览" }).count(), 0);
+}
+
 async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.goto("/boards");
   const listed = (title) =>
@@ -2176,10 +2364,13 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
 
   await button(page, "编辑").click();
   await button(page, "添加文本").click();
-  const textDialog = page.getByRole("dialog", { name: "添加文本" });
-  await textDialog
-    .getByLabel("内容（支持 Markdown）")
-    .fill('**验收文本**\n\n<img src="x" onerror="window.__pwned = true">');
+  const textDialog = page.getByRole("form", { name: "添加文本" });
+  const prose = textDialog.getByLabel("内容（支持 Markdown）");
+  await prose.click();
+  await page.keyboard.press("ControlOrMeta+b");
+  await page.keyboard.insertText("验收文本");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText('<img src="x" onerror="window.__pwned = true">');
   await button(textDialog, "保存").click();
   await textDialog.waitFor({ state: "hidden" });
   const textTile = page.getByRole("region", { name: "文本" }).filter({ hasText: "验收文本" });
@@ -2192,9 +2383,10 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
 
   // Report board says its data is fixed, can preview the latest, and only permits fully locked cards in 已存视图 tab.
   await page.goto(`/boards/${report.id}`);
-  await page.getByText("定稿汇报").first().waitFor();
+  await page.getByText("已定稿").first().waitFor();
   await page.getByText("数据已固定").first().waitFor();
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
+  await verifyReportWriting(page);
   assert.equal(await offersFreezing(page), false);
   await button(page, "预览最新数据").click();
   await page.waitForURL((url) => url.searchParams.has("latest"));
@@ -2226,8 +2418,8 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
 
   // Real freezeAsReport copy-on-write isolation + direct Official View picking from inside an empty board.
   await page.goto("/boards");
-  await button(page, "新建看板").first().click();
-  const createDialog = page.getByRole("dialog", { name: "新建看板", exact: true });
+  await button(page, "新建看板或报告").first().click();
+  const createDialog = page.getByRole("dialog", { name: "新建看板或报告", exact: true });
   await createDialog.getByRole("textbox").first().fill("验收冻结画布");
   await createDialog.getByRole("radio", { name: /团队共享/ }).click();
   await button(createDialog, "创建").click();
@@ -2258,13 +2450,13 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
   await button(page, "完成").click();
-  await boardAction(page, "冻结为定稿汇报");
-  const freezeDialog = page.getByRole("dialog", { name: "冻结为定稿汇报", exact: true });
-  assert.ok(await freezeDialog.getByRole("radio", { name: "另存为一份汇报" }).isChecked());
+  await boardAction(page, "定稿");
+  const freezeDialog = page.getByRole("dialog", { name: "定稿", exact: true });
+  assert.ok(await freezeDialog.getByRole("radio", { name: "另存为副本" }).isChecked());
   await button(freezeDialog, "另存为定稿").click();
   await page.waitForURL((url) => url.pathname !== freezeBoardUrl);
   await freezeDialog.waitFor({ state: "hidden" });
-  await page.getByText("定稿汇报").first().waitFor();
+  await page.getByText("已定稿").first().waitFor();
   assert.equal(await offersFreezing(page), false);
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
@@ -2688,6 +2880,17 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
     0,
     "Revoked board tile must not render stale cached values after SPA navigation",
   );
+
+  await button(admin, "编辑").click();
+  const draft = admin.getByLabel("内容（支持 Markdown）");
+  await draft.locator(":scope > p").last().click();
+  await admin.keyboard.press("ControlOrMeta+a");
+  await admin.keyboard.press("Backspace");
+  await admin.getByText("不可用的视图需在阅读页明确移出", { exact: true }).first().waitFor();
+  await unavailableTile.waitFor();
+  await readyCard(healthTile).waitFor();
+  await button(admin, "完成").click();
+  await button(admin, "编辑").waitFor();
 
   await admin.locator('a[href="/admin"]').first().click();
   await adminTabs.waitFor();
@@ -3814,7 +4017,7 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
   await stale.first().waitFor();
   const notices = await stale.count();
   await button(stale.first(), "编辑文本").click();
-  const editor = page.getByRole("dialog", { name: "编辑文本" });
+  const editor = page.getByRole("form", { name: "编辑文本" });
   await editor.getByLabel("内容（支持 Markdown）").fill("已按新版数据复核。");
   await button(editor, "保存").click();
   await editor.waitFor({ state: "hidden" });
@@ -4011,6 +4214,8 @@ async function main() {
     await verifyConsent(admin, baseURL);
     console.log("✓ Server-verified OAuth consent with client_id & redirect_uri");
 
+    await verifyDocumentAutosave(admin);
+    await verifyArchivedDraft(admin, errors);
     await verifyBoardsAndFreezeCow(admin, dashboard, report);
     console.log("✓ 看板 · 12 列拖放与撤销、趋势平移、同比、演示、Markdown、定稿副本与版本隔离");
 

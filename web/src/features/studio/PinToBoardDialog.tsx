@@ -6,7 +6,7 @@ import {
   saveSourceForPayload,
 } from "@pa/result-view";
 import {
-  type BoardPreset,
+  type BoardLayout,
   type BoardVisibility,
   suggestTileSize,
 } from "@pa/server/console-protocol";
@@ -14,14 +14,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useMemo, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { boardsQueryOptions, usePinRunMutation } from "#/queries";
-import {
-  ChoiceCards,
-  ChoiceLine,
-  type ChoiceOption,
-  UPDATE_OPTIONS,
-  VISIBILITY_OPTIONS,
-} from "#/shared/Choice";
-import { PRESET_LABELS } from "#/shared/labels";
+import { ChoiceCards, ChoiceLine, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/Choice";
+import { BOARD_LAYOUT_OPTIONS } from "#/shared/labels";
 import { boardPinForm, saveArtifactInput, saveTargetForPins } from "#/shared/saved_view";
 import { Magpie, Alert, AlertTitle, DialogClose, Hint, Input, toastManager } from "#/ui/index";
 import {
@@ -30,11 +24,6 @@ import {
   resolveSaveSelection,
   SavePresentationChoice,
 } from "./SavePresentationChoice";
-
-const PRESET_OPTIONS: readonly ChoiceOption<BoardPreset>[] = [
-  { value: "dashboard", label: PRESET_LABELS.dashboard },
-  { value: "report", label: PRESET_LABELS.report },
-];
 
 /** The entry of the board list that asks for a new board. */
 const NEW_BOARD = "new";
@@ -110,7 +99,7 @@ function PinToBoardForm({
   const [title, setTitle] = useState(payload.title);
   const [target, setTarget] = useState<string>();
   const [newBoardTitle, setNewBoardTitle] = useState("");
-  const [newBoardPreset, setNewBoardPreset] = useState<BoardPreset>("dashboard");
+  const [newBoardLayout, setNewBoardLayout] = useState<BoardLayout>("grid");
   const [newBoardVisibility, setNewBoardVisibility] = useState<BoardVisibility>("private");
   const [intentOverride, setIntentOverride] = useState<"live" | "snapshot" | null>(null);
   const [choiceId, setChoiceId] = useState<string>("");
@@ -126,7 +115,7 @@ function PinToBoardForm({
         ? editableBoards.find((b) => b.id === target)
         : (editableBoards.find((b) => b.preset === "dashboard") ?? editableBoards[0]);
   const creatingNew = target === NEW_BOARD || (target === undefined && !activeBoard);
-  const targetPreset = activeBoard?.preset ?? newBoardPreset;
+  const targetPreset = activeBoard?.preset ?? "dashboard";
   const targetShared = (activeBoard?.visibility ?? newBoardVisibility) === "shared";
   const intent: "live" | "snapshot" =
     targetPreset === "report" ? "snapshot" : (intentOverride ?? "live");
@@ -138,7 +127,7 @@ function PinToBoardForm({
     [payload, title, visibility, intent],
   );
   const strategyKey = JSON.stringify({
-    board: activeBoard?.id ?? (creatingNew ? `new:${newBoardPreset}` : ""),
+    board: activeBoard?.id ?? (creatingNew ? `new:${newBoardLayout}` : ""),
     logic: effectivePins.logic_mode,
     vintage: effectivePins.vintage_mode,
     clock: effectivePins.clock_mode,
@@ -162,7 +151,7 @@ function PinToBoardForm({
     ? (errorText(failureForStrategy.error) ?? "添加到看板失败")
     : null;
   const notes = [
-    ...(targetPreset === "report" ? ["定稿汇报的数字固定不变，停在现在的结果。"] : []),
+    ...(targetPreset === "report" ? ["已定稿，添加时将固定当前口径、数据与时点。"] : []),
     ...(activeBoard && targetShared
       ? ["看板是团队共享的，团队成员也能看到，但只看到自己权限内的数据。"]
       : []),
@@ -193,7 +182,13 @@ function PinToBoardForm({
         size: suggestTileSize(payload),
         board: activeBoard
           ? { kind: "existing", id: activeBoard.id, revision: activeBoard.revision }
-          : { kind: "new", title: newBoardTitle.trim(), preset: newBoardPreset, visibility },
+          : {
+              kind: "new",
+              title: newBoardTitle.trim(),
+              layout_mode: newBoardLayout,
+              preset: "dashboard",
+              visibility,
+            },
       });
       setSubmitFailure(null);
       toastManager.add({
@@ -245,7 +240,7 @@ function PinToBoardForm({
                 <Magpie.Select
                   options={[
                     ...editableBoards.map(({ id, title: label }) => ({ value: id, label })),
-                    { value: NEW_BOARD, label: "新建看板" },
+                    { value: NEW_BOARD, label: "新建看板或报告" },
                   ]}
                   onValueChange={(next) => {
                     if (!next) return;
@@ -280,10 +275,10 @@ function PinToBoardForm({
                 label="类型"
                 onChange={(next) => {
                   if (!inFlightRef.current) setSubmitFailure(null);
-                  setNewBoardPreset(next);
+                  setNewBoardLayout(next);
                 }}
-                options={PRESET_OPTIONS}
-                value={newBoardPreset}
+                options={BOARD_LAYOUT_OPTIONS}
+                value={newBoardLayout}
               />
               <ChoiceLine
                 label="谁能看"

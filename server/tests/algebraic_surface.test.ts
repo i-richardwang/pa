@@ -602,16 +602,24 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
       board_id,
     });
     assert.equal(frozen.preset, "report");
+    assert.equal(frozen.layout_mode, "grid");
+    assert.deepEqual(
+      frozen.tiles.map((t) => t.layout),
+      board.tiles.map((t) => t.layout),
+    );
     const trend = success(
       await service.queries.runAlgebraicQuery(admin, { ...query, clock: "last_6_months" }),
     ).payload.run_id;
-    const [moving] = (
-      await manageBoard(service, admin, boards, {
-        action: "create",
-        title: "趋势",
-        tiles: [{ run_id: trend }],
-      })
-    ).tiles;
+    const document = await manageBoard(service, admin, boards, {
+      action: "create",
+      title: "趋势",
+      layout_mode: "document",
+      tiles: [{ run_id: trend }],
+    });
+    assert.equal(document.layout_mode, "document");
+    assert.equal(document.preset, "dashboard");
+    const [moving] = document.tiles;
+    assert.equal(moving?.layout.w, 12);
     assert.ok(moving?.kind === "artifact" && moving.available);
     assert.deepEqual(moving.artifact.clock_pin.relative, {
       kind: "trailing",

@@ -1,9 +1,9 @@
-import type { BoardView } from "@pa/server/console-protocol";
+import { type BoardView, boardLayout, readingOrder } from "@pa/server/console-protocol";
 import { useCallback, useRef } from "react";
 import { errorText } from "#/lib/errors";
 import { useUpdateBoardMutation } from "#/queries";
 import { toastManager, toastMutationFailure, toastWithUndo } from "#/ui/index";
-import { readingOrder, settleTiles, type TileInput, toTileInputs, undoTiles } from "./board_model";
+import { settleTiles, type TileInput, toTileInputs, undoTiles } from "./board_model";
 
 /** Every change to a board's tiles: each is saved at once and can be taken back while its notice shows. */
 export function useBoardEdits(board: BoardView) {
@@ -12,7 +12,8 @@ export function useBoardEdits(board: BoardView) {
   const undoNotice = useRef<string>(undefined);
   /** Counts withdrawals: a save still on its way when one happens no longer offers to be undone. */
   const withdrawals = useRef(0);
-  const ordered = readingOrder(board.tiles);
+  const document = boardLayout(board) === "document";
+  const ordered = document ? board.tiles : readingOrder(board.tiles);
   const tiles = toTileInputs(ordered);
 
   /**
@@ -20,7 +21,7 @@ export function useBoardEdits(board: BoardView) {
    * later edit moved the board on, the server refuses it instead of overwriting that edit.
    */
   function offerUndo(updated: BoardView): void {
-    const patch = { revision: updated.revision, tiles: undoTiles(ordered, updated.tiles) };
+    const patch = { revision: updated.revision, tiles: undoTiles(board.tiles, updated.tiles) };
     // This save outdates the one before, which the server would no longer undo.
     if (undoNotice.current) toastManager.close(undoNotice.current);
     undoNotice.current = toastWithUndo({
@@ -34,24 +35,27 @@ export function useBoardEdits(board: BoardView) {
     withdrawals.current += 1;
   }, []);
 
-  /** `onSaved` comes from a dialog, which stays open on a failure and shows it itself. */
-  function save(next: TileInput[], onSaved?: () => void): void {
+  /** An editor with a success callback stays open and displays its own errors. */
+  async function save(next: TileInput[], onSaved?: (updated: BoardView) => void): Promise<boolean> {
     const since = withdrawals.current;
-    update.mutate(
-      { id: board.id, patch: { revision: board.revision, tiles: next } },
-      {
-        onSuccess: (updated) => {
-          onSaved?.();
-          if (since === withdrawals.current) offerUndo(updated);
-        },
-        onError: onSaved ? undefined : (reason) => toastMutationFailure("保存看板失败", reason),
-      },
-    );
+    try {
+      const updated = await update.mutateAsync({
+        id: board.id,
+        patch: { revision: board.revision, tiles: next },
+      });
+      onSaved?.(updated);
+      if (since === withdrawals.current) offerUndo(updated);
+      return true;
+    } catch (reason) {
+      if (!onSaved) toastMutationFailure("保存看板失败", reason);
+      return false;
+    }
   }
 
   /** Drops unavailable tiles for good; the owner cannot put back a view that is no longer visible. */
   function clearUnavailable(ids: readonly string[]): void {
-    const kept = settleTiles(tiles.filter((tile) => !tile.id || !ids.includes(tile.id)));
+    const remaining = tiles.filter((tile) => !tile.id || !ids.includes(tile.id));
+    const kept = document ? remaining : settleTiles(remaining);
     update.mutate(
       {
         id: board.id,

@@ -350,10 +350,11 @@ export class CatalogService {
       ),
       ...(deps.boards && {
         boards: select(await deps.boards.list(principal)).map(
-          ({ id, title, preset, visibility, tile_count, has_drift }) => ({
+          ({ id, title, preset, layout_mode, visibility, tile_count, has_drift }) => ({
             id,
             title,
             preset,
+            layout_mode,
             visibility,
             tile_count,
             has_drift,

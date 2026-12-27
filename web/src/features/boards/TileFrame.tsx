@@ -1,14 +1,18 @@
 import { type BoardTileView, GRID_COLUMNS } from "@pa/server/console-protocol";
 import {
   ArrowDownIcon,
-  ArrowDownUpIcon,
+  EllipsisIcon,
+  PlusIcon,
+  TypeIcon,
+  ChartColumnIcon,
+  CopyIcon,
+  Heading2Icon,
   ArrowUpIcon,
-  ChevronDownIcon,
   GripVerticalIcon,
-  PencilIcon,
   XIcon,
 } from "lucide-react";
 import type { CSSProperties, ReactElement, ReactNode } from "react";
+import { documentSpan } from "./document_layout";
 import { cn } from "#/lib/cn";
 import {
   Button,
@@ -29,9 +33,10 @@ import {
 } from "./board_model";
 import type { DragHandle } from "./use_tile_drag";
 
-/** What a tile offers while its board is being edited. */
+export type InsertKind = "text" | "heading" | "view" | "duplicate";
 export type TileEditing = {
   handle: DragHandle;
+  insert: (kind: InsertKind) => void;
   dragging: boolean;
   resizable: boolean;
   saving: boolean;
@@ -85,59 +90,81 @@ function SizeChoice({
 const WIDTHS = TILE_WIDTHS.map(({ w, short, label }) => ({ value: w, text: short, name: label }));
 const HEIGHTS = TILE_HEIGHTS.map(({ h, label }) => ({ value: h, text: label, name: label }));
 
-/** How far a view's title stays clear of its `TileTools`. */
-export const TILE_TOOLS_CLEARANCE = "pr-12";
-
-/** Size, order and removal of one tile. The keyboard reaches everything dragging does. */
-export function TileTools({
+function TileTools({
   tile,
   title,
-  editing: { resizable, saving, canMovePrev, canMoveNext, onResize, onMove, onRemove },
-  onRewrite,
-  className,
+  editing,
 }: {
   tile: BoardTileView;
   title: string;
   editing: TileEditing;
-  onRewrite?: () => void;
-  className?: string;
 }): ReactElement {
+  const { resizable, saving, canMovePrev, canMoveNext, onResize, onMove, onRemove, insert } =
+    editing;
   const { w, h } = tile.layout;
+  const location = "本行下方";
   return (
-    <div className={cn("flex shrink-0 items-center", className)} data-slot="tile-tools">
-      {onRewrite ? (
-        <Button
-          aria-label="编辑文本"
-          disabled={saving}
-          onClick={onRewrite}
-          size="icon"
-          title="编辑文本"
-          variant="tertiary-subtle"
+    <div
+      data-slot="tile-tools"
+      className={cn(
+        "absolute z-10 flex items-center gap-0.5 rounded-lg bg-page p-0.5 shadow-control transition-opacity motion-reduce:transition-none pointer-fine:opacity-0 pointer-fine:delay-150 pointer-coarse:gap-0 group-hover/tile:opacity-100 group-hover/tile:delay-0 focus-within:opacity-100 focus-within:delay-0 has-data-popup-open:opacity-100",
+        tile.kind === "markdown" ? "-top-7 right-0 pointer-coarse:top-0" : "top-1.5 right-2",
+      )}
+    >
+      <button
+        aria-label={`拖动 ${title}`}
+        className={cn(
+          "pa-focus hidden h-7 w-6 touch-none cursor-grab items-center justify-center rounded-md text-secondary hover:bg-trans-5 active:cursor-grabbing",
+          "@3xl/board:inline-flex",
+        )}
+        tabIndex={-1}
+        type="button"
+        disabled={saving}
+        {...editing.handle}
+      >
+        <GripVerticalIcon aria-hidden="true" className="size-4" />
+      </button>
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button
+              aria-label={`在${location}插入：${title}`}
+              disabled={saving}
+              size="icon-sm"
+              title={`在${location}插入`}
+              variant="tertiary-subtle"
+            />
+          }
         >
-          <PencilIcon aria-hidden="true" />
-        </Button>
-      ) : null}
+          <PlusIcon aria-hidden="true" />
+        </MenuTrigger>
+        <MenuPopup align="start">
+          <PopupSection label={`在${location}插入`}>
+            <MenuItem icon={<TypeIcon />} onClick={() => insert("text")}>
+              正文
+            </MenuItem>
+            <MenuItem icon={<Heading2Icon />} onClick={() => insert("heading")}>
+              小标题
+            </MenuItem>
+            <MenuItem icon={<ChartColumnIcon />} onClick={() => insert("view")}>
+              数据视图
+            </MenuItem>
+          </PopupSection>
+        </MenuPopup>
+      </Menu>
       <Menu>
         <MenuTrigger
           render={
             <Button
               aria-label={`调整布局：${title}`}
               disabled={saving}
-              className="gap-0.5 px-1.5 tabular-nums pointer-coarse:min-h-10 pointer-coarse:min-w-10"
-              size="xs"
-              title={resizable ? "大小与顺序" : "顺序"}
+              size="icon-sm"
+              title="更多操作"
               variant="tertiary-subtle"
             />
           }
         >
-          {resizable ? (
-            <span>
-              {TILE_WIDTHS.find((option) => option.w === w)?.short ?? `${w}/${GRID_COLUMNS}`}
-            </span>
-          ) : (
-            <ArrowDownUpIcon aria-hidden="true" />
-          )}
-          <ChevronDownIcon aria-hidden="true" className="size-3" />
+          <EllipsisIcon aria-hidden="true" />
         </MenuTrigger>
         <MenuPopup align="end" width={resizable ? "medium" : "x-small"}>
           {resizable ? (
@@ -177,6 +204,11 @@ export function TileTools({
               后移
             </MenuItem>
           </PopupSection>
+          {(tile.kind === "artifact" ? tile.available : !tile.authored_publication_version) ? (
+            <MenuItem icon={<CopyIcon />} onClick={() => insert("duplicate")}>
+              复制到{location}
+            </MenuItem>
+          ) : null}
           <PopupSection>
             <MenuItem
               aria-label={`移出看板：${title}`}
@@ -209,12 +241,17 @@ function rememberReadyHeight(frame: HTMLElement | null) {
 /** A tile's place on the grid. The gutter beneath it belongs to its rows, see `boardRowTracks`. */
 export function TileFrame({
   tile,
+  flow,
+  embedded,
   title,
   editing,
   className,
   children,
 }: {
   tile: BoardTileView;
+  flow: boolean;
+  /** A node view places its own outer wrapper in the document grid. */
+  embedded?: boolean;
   title: string;
   /** Present while the board is being edited. */
   editing: TileEditing | null;
@@ -226,11 +263,21 @@ export function TileFrame({
   return (
     <section
       aria-label={title}
+      data-content-kind={tile.kind}
+      id={`block-${tile.id}`}
+      tabIndex={-1}
       ref={tile.kind === "artifact" && tile.available ? rememberReadyHeight : undefined}
       className={cn(
-        "group/tile relative flex min-w-0 flex-col rounded-2xl @3xl/board:mb-5 @3xl/board:[grid-column:var(--tile-col)] @3xl/board:[grid-row:var(--tile-row)]",
-        !text && "@3xl/board:h-(--tile-height)",
+        "group/tile relative flex min-w-0 scroll-mt-6 flex-col rounded-xl outline-none focus-visible:ring-1 focus-visible:ring-chart-1",
+        flow && !embedded && (text ? "col-span-full" : documentSpan(tile.layout.span)),
+        !flow &&
+          "@3xl/board:mb-5 @3xl/board:[grid-column:var(--tile-col)] @3xl/board:[grid-row:var(--tile-row)]",
+        !flow && !text && "@3xl/board:h-(--tile-height)",
         editing?.dragging && "opacity-50",
+        editing &&
+          !text &&
+          "hover:ring-1 hover:ring-line focus-within:ring-1 focus-within:ring-chart-1 has-data-popup-open:ring-1 has-data-popup-open:ring-chart-1",
+        editing && text && "hover:bg-trans-5 focus-within:bg-trans-5",
         className,
       )}
       style={
@@ -242,21 +289,7 @@ export function TileFrame({
         } as CSSProperties
       }
     >
-      {editing ? (
-        <button
-          aria-label={`拖动 ${title}`}
-          className={cn(
-            "pa-focus absolute hidden h-6 w-3.5 cursor-grab touch-none items-center justify-center rounded text-tertiary hover:text-primary active:cursor-grabbing @3xl/board:inline-flex",
-            text ? "-top-px -left-4" : "top-2.5 left-px",
-          )}
-          // Pointers only: `TileTools` moves the tile from the keyboard.
-          tabIndex={-1}
-          type="button"
-          {...editing.handle}
-        >
-          <GripVerticalIcon aria-hidden="true" className="size-3.5" />
-        </button>
-      ) : null}
+      {editing ? <TileTools tile={tile} title={title} editing={editing} /> : null}
       {children}
     </section>
   );

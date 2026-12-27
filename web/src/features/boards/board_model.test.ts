@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BoardSummary, BoardTileView, WorkspaceSource } from "@pa/server/console-protocol";
-import { nextTileLayout } from "@pa/server/console-protocol";
+import { nextTileLayout, insertRow } from "@pa/server/console-protocol";
 import {
   artifactBlockReason,
   batchUpgradeToast,
@@ -30,9 +30,42 @@ import {
   viewportSize,
 } from "./board_model";
 
+import { documentCover } from "./document_layout";
+
 const layout = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
 
 describe("board_model", () => {
+  test("报告封面按正文顺序合并连续的文字，保留图表宽度和图表前后的段落", () => {
+    const tiles: NonNullable<BoardSummary["composition"]> = [
+      { id: "a", kind: "markdown", layout: layout(0, 12, 12, 4) },
+      { id: "b", kind: "markdown", layout: layout(0, 8, 12, 4) },
+      { id: "c", kind: "artifact", layout: { ...layout(0, 4, 12, 4), span: "half" } },
+      { id: "d", kind: "markdown", layout: layout(0, 0, 12, 4) },
+    ];
+    expect(documentCover(tiles)).toEqual([tiles[0], tiles[2], tiles[3]]);
+    expect(tiles).toHaveLength(4);
+  });
+
+  test("看板按整行插入，原始位置与不可用引用不变", () => {
+    const tiles: TileInput[] = [
+      { kind: "retain", id: "a", layout: layout(0, 0, 4, 4) },
+      { kind: "markdown", id: "b", markdown_text: "内容", layout: layout(4, 0, 8, 8) },
+      { kind: "retain", id: "c", layout: layout(0, 4, 4, 4) },
+    ];
+    const extra: TileInput = {
+      kind: "markdown",
+      markdown_text: "补充",
+      layout: layout(0, 0, 12, 4),
+    };
+    const grid = insertRow(tiles, extra, "a");
+    expect(grid.map((t) => [t.id, t.layout.y])).toEqual([
+      ["a", 0],
+      ["b", 0],
+      [undefined, 8],
+      ["c", 12],
+    ]);
+    expect(tiles[1]?.layout).toEqual(layout(4, 0, 8, 8));
+  });
   test("tileGridStyle 输出 1 起始网格线", () => {
     expect(tileGridStyle(layout(6, 8, 6, 4))).toEqual({
       gridColumn: "7 / span 6",
@@ -111,8 +144,11 @@ describe("board_model", () => {
     const boards = [
       { id: "b1", title: "Q12 追踪", preset: "dashboard" },
       { id: "b2", title: "月报", preset: "report" },
+      { id: "b3", title: "追踪", preset: "dashboard", layout_mode: "document" },
+      { id: "b4", title: "快照", preset: "report", layout_mode: "grid" },
     ] as BoardSummary[];
-    expect(filterBoards(boards, "report", "").map((b) => b.id)).toEqual(["b2"]);
+    expect(filterBoards(boards, "document", "").map((b) => b.id)).toEqual(["b2", "b3"]);
+    expect(filterBoards(boards, "grid", "").map((b) => b.id)).toEqual(["b1", "b4"]);
     expect(filterBoards(boards, "all", " q12 ").map((b) => b.id)).toEqual(["b1"]);
   });
 

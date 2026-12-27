@@ -2,9 +2,12 @@ import {
   type ArtifactPinModes,
   type ArtifactView,
   type BoardBatchUpgrade,
+  type BoardLayout,
+  boardLayout,
   type BoardSummary,
   type BoardTileView,
   GRID_COLUMNS,
+  readingOrder,
   isArtifactFullyLocked,
   TILE_ROWS,
   type TileLayout,
@@ -42,7 +45,7 @@ export function latestWatermarkOf(sources: readonly WorkspaceSource[] | undefine
 }
 
 export type BoardScope = "all" | "mine" | "shared";
-export type BoardPresetFilter = "all" | BoardSummary["preset"];
+export type BoardLayoutFilter = "all" | BoardLayout;
 
 export const SCOPE_OPTIONS: ReadonlyArray<{ value: BoardScope; label: string }> = [
   { value: "all", label: "全部" },
@@ -56,13 +59,13 @@ export function isBoardScope(value: unknown): value is BoardScope {
 
 export function filterBoards(
   boards: readonly BoardSummary[],
-  preset: BoardPresetFilter,
+  layout: BoardLayoutFilter,
   search: string,
 ): BoardSummary[] {
   const keyword = search.trim().toLowerCase();
   return boards.filter(
     (board) =>
-      (preset === "all" || board.preset === preset) &&
+      (layout === "all" || boardLayout(board) === layout) &&
       (!keyword || board.title.toLowerCase().includes(keyword)),
   );
 }
@@ -128,12 +131,7 @@ export function tileGridStyle(layout: TileLayout): { gridColumn: string; gridRow
   };
 }
 
-type Placed = { layout: TileLayout };
-
-/** Top to bottom, then left to right: how tiles are read, tabbed through and stacked on narrow screens. */
-export function readingOrder<T extends Placed>(tiles: readonly T[]): T[] {
-  return [...tiles].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
-}
+export { readingOrder };
 
 function fit({ x, y, w, h }: TileLayout): TileLayout {
   const width = Math.min(Math.max(w, 1), GRID_COLUMNS);
@@ -303,7 +301,7 @@ export function artifactBlockReason(
     return "私有视图不能放入团队共享看板";
   }
   if (reportBoard && !isArtifactFullyLocked(artifact)) {
-    return "定稿汇报只能放入固定不变的视图";
+    return "已定稿，只能放入固定不变的视图";
   }
   return null;
 }

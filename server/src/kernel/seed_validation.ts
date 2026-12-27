@@ -1,6 +1,7 @@
 import { EntityIdSchema, GroupBySchema, PresentationInputSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { validateAccessPackSources } from "../platform/access.ts";
+import { MAX_BOARD_TEXT, TileSizeSchema } from "../protocol/boards.ts";
 import { AccessPackInputSchema } from "../protocol/accounts.ts";
 import { TermInputSchema } from "../protocol/terms.ts";
 import type { AdminCatalogSource } from "../protocol/workspace.ts";
@@ -13,6 +14,8 @@ export const SeedItemSchema = z
     group_by: GroupBySchema.optional(),
     view_id: EntityIdSchema.optional(),
     presentation: PresentationInputSchema.optional(),
+    introduction: z.string().trim().min(1).max(MAX_BOARD_TEXT).optional(),
+    size: TileSizeSchema.optional(),
     trailing_months: z.int().min(1).max(60).optional(),
   })
   .refine((v) => !!v.unit_id !== !!v.view_id, "每条视图项须且只能声明 unit_id 或 view_id 之一")
@@ -21,7 +24,7 @@ export const SeedItemSchema = z
 export const SeedBoardSpecSchema = z.strictObject({
   title: EntityIdSchema,
   description: z.string(),
-  narrative: z.string(),
+  narrative: z.string().max(MAX_BOARD_TEXT),
   artifacts: z.array(SeedItemSchema),
 });
 

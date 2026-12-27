@@ -27,7 +27,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 28 }, (_, i) => i + 1),
+        Array.from({ length: 29 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','user','[]')",
@@ -47,10 +47,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0029_fixture.sql"),
+        join(migrations, "0030_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [29]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [30]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='user'").get() as {
@@ -60,7 +60,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0030_fixture.sql"),
+        join(migrations, "0031_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -68,11 +68,59 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 29);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 30);
     } finally {
       db.close();
     }
   }));
+test("0029 captures the report reading order without reflowing stored grids or changing source metadata", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 28));
+      db.exec(`
+        INSERT INTO kernel_board(id,owner_id,title,preset,revision) VALUES
+          ('d','owner','旧报告','report',42),('g','owner','旧看板','dashboard',7);
+        INSERT INTO kernel_board_tile(id,board_id,kind,markdown_text,layout_json,position,authored_publication_version) VALUES
+          ('a','d','markdown','一','{"x":6,"y":0,"w":6,"h":4}',0,'v1'),
+          ('b','d','markdown','二','{"x":0,"y":4,"w":12,"h":4}',1,NULL),
+          ('c','d','markdown','三','{"x":0,"y":0,"w":6,"h":4}',2,NULL),
+          ('g1','g','markdown','四','{"x":6,"y":0,"w":6,"h":4}',0,NULL),
+          ('g2','g','markdown','五','{"x":0,"y":0,"w":6,"h":4}',1,NULL);
+      `);
+      await migrateDatabase(db);
+      assert.deepEqual(
+        db
+          .prepare("SELECT id,layout_mode,revision FROM kernel_board ORDER BY id")
+          .all()
+          .map((r) => ({ ...(r as object) })),
+        [
+          { id: "d", layout_mode: "document", revision: 42 },
+          { id: "g", layout_mode: "grid", revision: 7 },
+        ],
+      );
+      assert.deepEqual(
+        db
+          .prepare("SELECT id FROM kernel_board_tile ORDER BY board_id,position")
+          .all()
+          .map((r) => (r as { id: string }).id),
+        ["c", "a", "b", "g1", "g2"],
+      );
+      assert.deepEqual(
+        {
+          ...(db
+            .prepare(
+              "SELECT layout_json,authored_publication_version FROM kernel_board_tile WHERE id='a'",
+            )
+            .get() as object),
+        },
+        { layout_json: '{"x":6,"y":0,"w":6,"h":4}', authored_publication_version: "v1" },
+      );
+    } finally {
+      db.close();
+    }
+  }));
+
 test("concurrent auth initialization, pinned plugin schema and adoption preserve accounts", () =>
   temporary(async (dir) => {
     const config = readConfig({
@@ -918,7 +966,7 @@ test("0025 migrates roles to user/admin, creates access packs, clears transient 
           VALUES('p1','s1',1,'u_admin','board','mutate','标题','d','{}','2026');
       `);
 
-      assert.deepEqual(await migrateDatabase(db), [25, 26, 27, 28]);
+      assert.deepEqual(await migrateDatabase(db), [25, 26, 27, 28, 29]);
 
       assert.deepEqual(
         db
@@ -1021,7 +1069,7 @@ test("0027 converts stored and local recipes and certification evidence without 
       ).run(JSON.stringify([body, body]));
       db.exec(`INSERT INTO kernel_certification(unit_id,unit_version,logic_digest,certified_by,certified_at,publication_version,org_scope_json,evidence_json)
         VALUES('u','1','pin','admin','2026','v','{}','[{"figure":{"params":{"split":["org"],"year":2026}}}]')`);
-      assert.deepEqual(await migrateDatabase(db), [27, 28]);
+      assert.deepEqual(await migrateDatabase(db), [27, 28, 29]);
       const read = (sql: string) => JSON.parse((db.prepare(sql).get() as { body: string }).body);
       const expected = {
         params: [year],
