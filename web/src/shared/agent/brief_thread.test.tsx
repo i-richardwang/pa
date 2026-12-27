@@ -76,14 +76,13 @@ const proposal = (patch: Partial<AgentProposal> = {}): AgentProposal => {
 };
 
 /** The thread of one stored conversation, with what its host was asked to do. */
-async function openThread(turns: AgentTurnView[], rerun?: BriefHost["rerun"]) {
+async function openThread(turns: AgentTurnView[]) {
   harness.server.sessions = [sessionOf("s1", turns)];
   const opened: [string, CardVisit | undefined][] = [];
   const visited: string[] = [];
   const host: BriefHost = {
     inspect: (runId, visit) => void opened.push([runId, visit]),
     navigate: (href) => void visited.push(href),
-    ...(rerun && { rerun }),
   };
   function Thread() {
     const current = modules.useAgentCopilot();
@@ -176,7 +175,17 @@ describe("回答中的卡片", () => {
     const whole = cardOf("run_c", { rows: [{ headcount: { value: 2000 } }] });
     whole.columns = whole.columns.filter((c) => c.role === "measure");
     const cards = [cardOf("run_a"), byLevel, whole];
-    const { exhibit } = await openThread([asked(1, "人数"), answered(2, cards)]);
+    const question = asked(1, "人数");
+    const reply = (shown: typeof cards) => answered(2, shown, { content: "结论在此。" });
+    const { exhibit, view, client } = await openThread([question, reply(cards.slice(0, 1))]);
+    expect(view.queryByRole("button", { name: "目录" })).toBeNull();
+    await harness.rtl.act(async () => {
+      client.setQueryData(
+        queryKeys.agentSessions.detail("s1"),
+        sessionOf("s1", [question, reply(cards)]),
+      );
+    });
+    expect(await view.findByRole("button", { name: "目录" })).toBeTruthy();
     const slices = ["run_a", "run_b", "run_c"].map(
       (id) => exhibit(id).querySelector("[data-exhibit-slice]")?.textContent,
     );
@@ -386,7 +395,7 @@ describe("一轮的其余部分", () => {
       expect((option as HTMLButtonElement).disabled).toBe(true);
   });
 
-  test("下一步分析只在最后一轮出现：可交给 AI，也可只看重算后的卡片", async () => {
+  test("每条下一步建议只有一个向 AI 提问的入口", async () => {
     const followups = [
       {
         kind: "compare_to",
@@ -397,17 +406,18 @@ describe("一轮的其余部分", () => {
       },
       { kind: "explain", run_id: "run_a", label: "归因拆解", prompt: "由什么构成" },
     ] as const;
-    const reruns: string[] = [];
-    const { view, press } = await openThread(
-      [asked(1, "人数"), answered(2, [cardOf("run_a")], { followups: [...followups] })],
-      async (followup) => void reruns.push(followup.label),
-    );
-    // An attribution yields no card to tune, so it is only asked of the agent.
-    expect(view.getByRole("button", { name: "归因拆解" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "只看卡片：归因拆解" })).toBeNull();
-    await press("只看卡片：看同比");
-    expect(reruns).toEqual(["看同比"]);
-    expect(harness.server.started).toEqual([]);
+    const { view, press } = await openThread([
+      asked(1, "人数"),
+      answered(2, [cardOf("run_a")], { followups: [...followups] }),
+    ]);
+    const group = view.getByRole("group", { name: "下一步分析" });
+    expect(
+      harness.rtl
+        .within(group)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["看同比", "归因拆解"]);
+    expect(view.queryByRole("button", { name: /只看卡片/ })).toBeNull();
     harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
     await press("看同比");
     expect(harness.server.started).toMatchObject([{ message: "同比如何" }]);
@@ -698,10 +708,14 @@ describe("存为看板", () => {
     expect(piece("card").map((li) => li.textContent)).toEqual([
       "卡片 run_plain",
       "临时口径",
-      "卡片 run_compared保留为文字摘要",
+      "卡片 run_compared不支持存为视图",
     ]);
-    for (const box of view.getAllByRole("checkbox"))
-      expect(box.getAttribute("aria-checked")).toBe("true");
+    expect(view.getAllByRole("checkbox").map((box) => box.getAttribute("aria-checked"))).toEqual([
+      "true",
+      "true",
+      "false",
+      "false",
+    ]);
     await press("存为看板");
     expect(client.getQueryState(queryKeys.personalMetrics)?.isInvalidated).toBe(true);
     expect(harness.called("crystallizeBriefFn")).toEqual([
@@ -713,8 +727,6 @@ describe("存为看板", () => {
         items: [
           { kind: "card", turn_id: 2, run_id: "run_plain" },
           { kind: "card", turn_id: 2, run_id: "run_unnamed" },
-          { kind: "card", turn_id: 2, run_id: "run_compared" },
-          { kind: "prose", turn_id: 2 },
         ],
       },
     ]);
@@ -726,7 +738,7 @@ describe("存为看板", () => {
       throw new Error("服务繁忙");
     };
     const { view, press, click, boards } = await openDialog();
-    await click(view.getByRole("checkbox", { name: "卡片 run_compared" }));
+    await click(view.getByRole("checkbox", { name: "临时口径" }));
     await click(view.getByRole("checkbox", { name: "结论在此。" }));
     await press("存为看板");
     expect(view.getByRole("alert").textContent).toBe("服务繁忙");
@@ -734,56 +746,64 @@ describe("存为看板", () => {
     harness.server.answers.crystallizeBriefFn = created;
     await press("存为看板");
     const [first, second] = harness.called("crystallizeBriefFn") as { items: object[] }[];
-    expect(first!.items).toHaveLength(2);
+    expect(first!.items).toEqual([
+      { kind: "card", turn_id: 2, run_id: "run_plain" },
+      { kind: "prose", turn_id: 2 },
+    ]);
     expect(second).toEqual(first);
     expect(boards).toEqual(["board_new"]);
   });
 
-  test("共享时只要所选内容含文字就提醒会按原文展示，仅自己可见或只有视图时不提醒", async () => {
-    const { view, click } = await openDialog([
-      asked(1, "为什么涨"),
-      answered(
-        2,
-        [cardOf("run_plain"), comparedCardOf("run_compared"), attributionOf("attr_a", "run_plain")],
-        { content: "结论在此。" },
-      ),
+  test("正文可展开核对原文，只有主动选中并共享时才提示权限风险", async () => {
+    const content = `${"第一段。".repeat(30)}\n\n**末段** 具体数字 1234`;
+    const { view, click, press } = await openDialog([
+      asked(1, "人数"),
+      answered(2, [cardOf("run_plain")], { content }),
     ]);
+    expect(document.body.textContent).not.toContain("末段");
+    await press("展开查看完整正文");
+    expect(view.getByText(/末段/).textContent).toBe(content);
+    await press("收起正文");
+    expect(document.body.textContent).not.toContain("末段");
     const warning = () => view.queryByRole("alert")?.textContent;
-    const box = (index: number) => view.getAllByRole("checkbox")[index]!;
-    expect(warning()).toBeUndefined();
+    const prose = view.getByRole("checkbox", { name: /第一段/ });
     await click(view.getByRole("radio", { name: "团队共享" }));
-    expect(warning()).toContain("会按原文向所有查看者展示");
-    // Each kind of text is enough by itself: the conclusion, a comparison, an attribution.
-    const [plain, ...texts] = [0, 1, 2, 3];
-    for (const index of texts) await click(box(index));
-    expect(box(plain!).getAttribute("aria-checked")).toBe("true");
     expect(warning()).toBeUndefined();
-    for (const index of texts) {
-      await click(box(index));
-      expect(warning()).toContain("请确认不含越权数据");
-      await click(box(index));
-      expect(warning()).toBeUndefined();
-    }
-    await click(box(texts[0]!));
+    await click(prose);
+    expect(warning()).toContain("不会按查看者的组织或数据权限裁剪");
+    await click(prose);
+    expect(warning()).toBeUndefined();
+    await click(prose);
     await click(view.getByRole("radio", { name: "仅自己" }));
     expect(warning()).toBeUndefined();
   });
 
-  test("归因保留为文字摘要，也可以不放入看板；全部不选则不能保存", async () => {
-    harness.server.answers.crystallizeBriefFn = created;
-    const { view, piece, press, click } = await openDialog([
-      asked(1, "为什么涨"),
-      answered(2, [cardOf("run_plain"), attributionOf("attr_a", "run_plain")]),
+  test("归因和诊断对比不可选，没有可保存内容时禁用提交", async () => {
+    const { view, click } = await openDialog([
+      asked(1, "原因"),
+      answered(2, [comparedCardOf("run_compared"), attributionOf("attr_a", "run_compared")]),
     ]);
-    expect(piece("card")[1]!.textContent).toContain("保留为文字摘要");
-    const boxes = view.getAllByRole("checkbox");
-    for (const box of boxes) await click(box);
-    const submit = view.getByRole("button", { name: "存为看板" }) as HTMLButtonElement;
+    expect(view.getAllByText("不支持存为视图")).toHaveLength(2);
+    for (const box of view.getAllByRole("checkbox")) {
+      expect(box.getAttribute("aria-disabled")).toBe("true");
+      await click(box);
+      expect(box.getAttribute("aria-checked")).toBe("false");
+    }
+    const submit = view.getByRole("button", { name: "存为看板" });
     expect(submit.getAttribute("aria-disabled")).toBe("true");
     await click(submit);
     expect(harness.called("crystallizeBriefFn")).toHaveLength(0);
-    for (const box of boxes) await click(box);
-    await press("存为看板");
-    expect(harness.called("crystallizeBriefFn")).toHaveLength(1);
+  });
+
+  test("带业务对照的视图默认勾选，取消全部选择后禁用提交", async () => {
+    const card = comparedCardOf("run_mom");
+    card.view_spec.compare_to = "mom";
+    const { view, click } = await openDialog([asked(1, "环比"), answered(2, [card])]);
+    const box = view.getByRole("checkbox");
+    expect(box.getAttribute("aria-checked")).toBe("true");
+    await click(box);
+    expect(view.getByRole("button", { name: "存为看板" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
   });
 });

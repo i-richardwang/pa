@@ -8,6 +8,7 @@ import {
   isAttribution,
   PROTECTED_REASON,
 } from "@pa/kernel/protocol";
+import { canReplayBriefCard } from "@pa/server/console-protocol";
 import type {
   AgentSessionView,
   AgentStreamEvent,
@@ -181,6 +182,7 @@ export function shownCard(payload: CardPayload): TurnCard {
     run_id,
     title,
     trust_badge,
+    ...(!canReplayBriefCard(payload) && { view_unsupported: true as const }),
     ...(isAttribution(payload)
       ? { base_run_id: payload.base_run_id, row_count: payload.dimensions.length }
       : { row_count: payload.rows.length }),

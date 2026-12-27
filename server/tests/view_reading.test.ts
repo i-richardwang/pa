@@ -11,7 +11,6 @@ import {
 } from "@pa/kernel";
 import { formatQueryForAgent, formatAttributionForAgent } from "../src/kernel/agent_format.ts";
 import { projectResultTable } from "@pa/kernel/protocol";
-import { attributionSummary, comparisonSummary } from "../src/kernel/brief_board.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { DEMO_PACK_IDS, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
 import { PRINCIPALS } from "./kernel_fixture.ts";
@@ -385,7 +384,7 @@ test("组织范围随比较、归因和 CSV 离开原卡片，归因解释全体
       const filters = [{ column: "organization_name", value: name }];
       const card = await query(service, { metrics, filters, group_by: [], compare_to: "mom" });
       const match = new RegExp(name);
-      assert.match(comparisonSummary(card, card.comparison!), match);
+      assert.match(resultContext(card).scope.join(" "), match);
       const exported = await service.queries.exportCsv(admin, { run_id: card.run_id });
       assert.match(exported.content.split("\r\n")[0]!, match);
       assert.match(exported.filename, /2026-11/);
@@ -393,7 +392,7 @@ test("组织范围随比较、归因和 CSV 离开原卡片，归因解释全体
         run_id: card.run_id,
         dimensions: ["department_name"],
       });
-      assert.match(attributionSummary(split), match);
+      assert.match(split.scope!.join(" "), match);
       const reopened = await service.cards.openAttribution(admin, split.run_id);
       assert.deepEqual(reopened.scope, split.scope);
       assert.match(formatAttributionForAgent(reopened).scope!.join(" "), match);
@@ -409,7 +408,7 @@ test("组织范围随比较、归因和 CSV 离开原卡片，归因解释全体
       dimensions: ["department_name"],
     });
     assert.equal(all.current_total, ranked.overall_row!.active_headcount!.value);
-    assert.doesNotMatch(attributionSummary(all), /前 1 项/);
+    assert.doesNotMatch(all.scope?.join(" ") ?? "", /前 1 项/);
   }),
 );
 
@@ -504,7 +503,6 @@ test("部门范围只投影当前可见的选项，读表、导出、对比、�
       assert.equal(resultContext(result).org, "组织范围：财务");
       assert.match(result.comparison!.current_label, /财务/);
       assert.match(result.comparison!.reference_label, /运营/);
-      assert.match(comparisonSummary(result, result.comparison!), /组织范围：财务/);
       assert.match(formatQueryForAgent(result).columns[1]!.title, /组织范围：财务/);
       assert.match(agentHandoffPrompt(agentHandoff(result)), /财务/);
     }
@@ -520,7 +518,6 @@ test("部门范围只投影当前可见的选项，读表、导出、对比、�
       assert.match(read.scope!.join(" "), /组织范围：财务/);
       assert.match(read.current_label, /财务/);
       assert.match(read.reference_label!, /运营/);
-      assert.match(attributionSummary(read), /组织范围：财务/);
     }
     const run = await query(service, inputs);
     const saved = await service.views.saveArtifact(admin, {

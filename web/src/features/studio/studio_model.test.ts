@@ -1,12 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
-  certifyAssistPrompt,
   cardLaunch,
   savedMetricLaunch,
   certifiable,
   extractableMetric,
-  followupEdit,
   inheritableOrgScope,
   studioTarget,
   targetKey,
@@ -360,13 +358,6 @@ describe("studio_model", () => {
     ).toBeUndefined();
   });
 
-  test("certifyAssistPrompt 只请 AI 起草名称与说明，不改计算方法", () => {
-    const prompt = certifyAssistPrompt(payload);
-    expect(prompt).toContain("把当前分析「在职人数」发布为官方指标，计算方法保持不变");
-    expect(prompt).toContain("certify_metric");
-    expect(prompt).not.toMatch(/lift_params|primary_measure|断言|校验用例/);
-  });
-
   test("账本把手动打开的卡片与对话中的卡片并成一列：按时间倒序，同一次运行只列一行并仍算对话中的", () => {
     const opened = (run_id: string, at: number) => ({
       at,
@@ -411,21 +402,5 @@ describe("studio_model", () => {
       ],
     );
     expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", shown: true });
-  });
-
-  test("下一步分析对应一次重算：拆分、同环比与官方指标各改一项", () => {
-    const step = { run_id: "r1", label: "", prompt: "" };
-    expect(followupEdit({ ...step, kind: "group_by", group_by: ["level"] })).toEqual({
-      run_id: "r1",
-      group_by: ["level"],
-    });
-    expect(followupEdit({ ...step, kind: "compare_to", compare_to: "yoy" })).toEqual({
-      run_id: "r1",
-      compare_to: "yoy",
-    });
-    expect(followupEdit({ ...step, kind: "baseline" })).toEqual({
-      run_id: "r1",
-      compare_to: "baseline",
-    });
   });
 });

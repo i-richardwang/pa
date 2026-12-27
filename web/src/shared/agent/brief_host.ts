@@ -1,8 +1,4 @@
 import type { CardVisit } from "@pa/result-view";
-import type { LegalFollowup } from "@pa/server/console-protocol";
-
-/** A next step that is an edit of its card; an attribution makes no new card. */
-export type CardFollowup = Exclude<LegalFollowup, { kind: "explain" }>;
 
 /** What the surface around a conversation does with the things its briefs lead to. */
 export interface BriefHost {
@@ -10,6 +6,4 @@ export interface BriefHost {
   inspect: (runId: string, visit?: CardVisit) => void;
   /** Goes to a page of the console. */
   navigate: (href: string) => void;
-  /** Runs a next step without asking the agent; absent where its card could not be tuned further. */
-  rerun?: (followup: CardFollowup) => Promise<unknown>;
 }

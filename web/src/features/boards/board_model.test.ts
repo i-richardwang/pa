@@ -131,7 +131,8 @@ describe("board_model", () => {
     ).toEqual({
       board_id: "b1",
       tile_id: "t1",
-      pin_mode: "latest",
+      pin_mode: "pinned",
+      vintage_override: "latest",
       org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       month: "2026-10",
     });

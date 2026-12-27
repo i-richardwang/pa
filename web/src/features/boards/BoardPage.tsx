@@ -7,6 +7,7 @@ import { errorText } from "#/lib/errors";
 import { usePageTitle } from "#/lib/page_title";
 import { boardQueryOptions, useCreateBoardMutation, workspaceQueryOptions } from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
+import { driftTargets } from "#/shared/drift";
 import { mayPass } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
 import { useEscape } from "#/shared/use_escape";
@@ -290,7 +291,11 @@ function BoardCanvas({
           {!showsViews ? null : (
             <BoardFilters
               asOf={asOf}
-              offersLatest={board.preset === "report" || board.has_drift || viewport.latest}
+              offersLatest={
+                board.preset === "report" ||
+                viewport.latest ||
+                drifted.some(({ artifact }) => driftTargets(artifact.drift).vintage)
+              }
               onChange={onViewportChange}
               summaryOnly={presenting || editing}
               viewport={viewport}

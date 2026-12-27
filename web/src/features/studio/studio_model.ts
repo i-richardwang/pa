@@ -6,7 +6,6 @@ import {
 } from "@pa/kernel/protocol";
 import { classifyPinIntent, type ResolvedPins } from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
-import type { CardFollowup } from "#/shared/agent/brief_host";
 import type { ConversationCard } from "#/shared/agent/live_turn";
 import { pinIntentBadge } from "#/shared/saved_view";
 
@@ -237,19 +236,6 @@ export function studioLedger(
   return [...items.values()].sort((a, b) => b.at - a.at);
 }
 
-/** The edit of its card that a next step stands for. */
-export function followupEdit(followup: CardFollowup) {
-  const { run_id } = followup;
-  switch (followup.kind) {
-    case "group_by":
-      return { run_id, group_by: followup.group_by };
-    case "compare_to":
-      return { run_id, compare_to: followup.compare_to };
-    case "baseline":
-      return { run_id, compare_to: "baseline" };
-  }
-}
-
 /**
  * Whether a card shows one named non-official metric as it is defined, which can be published: a
  * filter or a second metric belongs to the view, and a run-local metric must be saved as a
@@ -284,16 +270,6 @@ export function extractableMetric(payload: CrystalBoxPayload): ExtractableMetric
     uses.find((u) => u.unit_id === metric.unit_id && u.local === true) ??
     uses.find((u) => u.unit_id === metric.unit_id);
   return { unit_id: metric.unit_id, title: use?.title ?? payload.title };
-}
-
-export function certifyAssistPrompt(payload: CrystalBoxPayload): string {
-  return [
-    `请帮我把当前分析「${payload.title}」发布为官方指标，计算方法保持不变：`,
-    "1. 建议英文 snake_case 的业务标识（id）、所属业务域（domain）、名称（title）与清晰的中文口径说明（description）；",
-    "2. 如果口径里有应当可调的取值，请先告诉我，由我在探索中修订指标后再发布；",
-    "3. 列出值得与外部来源核对的数值，由我提供核实过的结果；没有也可以，发布时会自动留下当前结果的快照；",
-    "4. 待我确认后再调用 certify_metric。",
-  ].join("\n");
 }
 
 /** Reader-facing save mode badge for an opened saved view (never leaks raw publication hashes). */

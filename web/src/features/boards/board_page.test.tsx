@@ -231,6 +231,37 @@ describe("看板编辑", () => {
     layout: { x: 0, y: 0, w: 6, h: 8 },
   } as unknown as BoardTileView;
 
+  test("只有口径变化时提供查看变化，数据滞后时才提供最新数据预览", async () => {
+    const tile = { ...viewTile, has_drift: true } as BoardTileView;
+    const board = { ...boardOf(1, [tile]), has_drift: true };
+    const { view } = await openBoard(board);
+    expect(await view.findByRole("button", { name: /有更新，查看变化/ })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "预览最新数据" })).toBeNull();
+    rtl.cleanup();
+    if (tile.kind !== "artifact" || !tile.available) throw new Error("缺少视图");
+    const moved = {
+      ...tile,
+      artifact: {
+        ...tile.artifact,
+        drift: { logic: { status: "current" }, vintage: { status: "drifted" } },
+      },
+    } as BoardTileView;
+    const next = await openBoard({ ...board, tiles: [moved] });
+    expect(next.view.getByRole("button", { name: "预览最新数据" })).toBeTruthy();
+  });
+
+  test("定稿预览只覆盖数据版本，保留口径", async () => {
+    const { view } = await openBoard({ ...boardOf(1, [viewTile]), preset: "report" }, undefined, {
+      ...EMPTY_VIEWPORT,
+      latest: true,
+    });
+    expect(view.getByText(/正在预览最新数据，沿用原口径/)).toBeTruthy();
+    expect(runTile.mock.calls[0]?.[0].data).toMatchObject({
+      pin_mode: "pinned",
+      vintage_override: "latest",
+    });
+  });
+
   test("视口条件只展示一次，瓦片菜单和全屏都打开当前运行", async () => {
     tilePayload = cardOf("filtered_run", { title: "在职人数" });
     const filter = { column: "is_remote", op: "eq", value: false } as const;

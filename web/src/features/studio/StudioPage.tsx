@@ -1,5 +1,5 @@
 import { agentHandoff, cardCalls, type CrystalBoxPayload } from "@pa/kernel/protocol";
-import { cardVisit, type SaveSource } from "@pa/result-view";
+import type { SaveSource } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTitle } from "#/lib/page_title";
@@ -7,7 +7,6 @@ import {
   agentSessionsQueryOptions,
   sessionQueryOptions,
   studioContextQueryOptions,
-  useRerunCardMutation,
 } from "#/queries";
 import { AgentComposer } from "#/shared/agent/AgentComposer";
 import { briefSections } from "#/shared/agent/brief_board";
@@ -27,8 +26,6 @@ import {
   DocumentColumn,
   Magpie,
   TimeText,
-  toastManager,
-  toastMutationFailure,
   useSetTitlebarActions,
   useSetTitlebarTitle,
 } from "#/ui/index";
@@ -41,9 +38,7 @@ import { SaveMetricDialog } from "./SaveMetricDialog";
 import { CardTitle, StudioActions } from "./StudioTitlebar";
 import {
   certifiable,
-  certifyAssistPrompt,
   extractableMetric,
-  followupEdit,
   studioLedger,
   type ChangeStudioSearch,
   type StudioSearch,
@@ -128,7 +123,6 @@ export function StudioPage({
   const [cardDialog, setCardDialog] = useState<CardDialog | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalog, setCatalog] = useState<CatalogState>(CATALOG_START);
-  const { mutateAsync: tune } = useRerunCardMutation();
 
   /** Puts a card at the center of the next message. */
   function askAbout(payload: CrystalBoxPayload, draft?: string): void {
@@ -212,13 +206,8 @@ export function StudioPage({
     () => ({
       inspect: on.openRun,
       navigate: on.navigate,
-      rerun: (followup) =>
-        tune({ input: followupEdit(followup) }).then(
-          (next) => on.openRun(next.run_id, cardVisit(next)),
-          (reason: unknown) => toastMutationFailure("重算失败", reason),
-        ),
     }),
-    [tune, on],
+    [on],
   );
   const ledger = useMemo(
     () =>
@@ -503,18 +492,6 @@ export function StudioPage({
             <CertifyDialog
               key={certifyToken ?? "closed"}
               card={card}
-              onAskAiAssist={
-                agentEnabled
-                  ? () => {
-                      if (certifyToken !== undefined) closeCardDialog(certifyToken);
-                      askAbout(card, certifyAssistPrompt(card));
-                      toastManager.add({
-                        type: "info",
-                        title: "已填入 AI 对话，点击发送即可生成起草建议",
-                      });
-                    }
-                  : undefined
-              }
               onOpenChange={(open) => {
                 if (!open && certifyToken !== undefined) closeCardDialog(certifyToken);
               }}

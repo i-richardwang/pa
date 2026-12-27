@@ -110,6 +110,7 @@ test("打开即写明将发布的定义和系统实际算出的留底数值，�
   harness.server.answers.certifyMetricFn = () => ({ ok: true, title: personal.title });
   const { view, press, field, isOpen } = await openDialog();
   const text = view.getByRole("dialog").textContent!;
+  expect(view.queryByRole("button", { name: "让 AI 起草" })).toBeNull();
   const order = ["将发布的定义", "可调参数", "发布设置", "留底数值", "外部核对（可选）"].map(
     (part) => text.indexOf(part),
   );

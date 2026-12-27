@@ -1110,6 +1110,15 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     await rename(`${staffV2}.next`, staffV2);
     await seal(join(dir, "data", "versions", VINTAGE_2));
 
+    const tile = { board_id: board.id, tile_id: pinnedTile!.id, pin_mode: "pinned" };
+    const original = await boards.runTile(admin, tile);
+    const preview = await boards.runTile(admin, { ...tile, vintage_override: "latest" });
+    assert.equal(preview.payload.publication_version, VINTAGE_2);
+    assert.equal(singleCall(preview.payload).version, "1");
+    assert.deepEqual(preview.resolved_pins.logic, original.resolved_pins.logic);
+    assert.deepEqual(preview.resolved_pins.clock, original.resolved_pins.clock);
+    assert.equal((await boards.runTile(admin, tile)).payload.publication_version, VINTAGE_SNAP);
+
     // 1. Live logic (package v2, absent from VINTAGE_SNAP/package) executes against historical VINTAGE_SNAP!
     const hybrid = await service.queries.runArtifactCard(admin, {
       artifact_id: fullyPinned,

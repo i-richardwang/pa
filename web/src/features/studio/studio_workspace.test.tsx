@@ -113,22 +113,19 @@ test("返回简报后卡片不再是当前页面，此后的提问不带上它�
   expect(harness.server.started[0]).not.toHaveProperty("context");
 });
 
-test("精调产生的新运行并入账本，回答中的卡片保持不变", async () => {
+test("点击下一步建议在原对话提问并保留当前卡片", async () => {
   harness.server.sessions = [conversation()];
-  harness.server.answers.rerunCardFn = () => cardOf("run_tuned");
+  harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
   const turn = harness.server.sessions[0]!.turns[1]!;
   turn.followups = [
     { kind: "compare_to", compare_to: "yoy", run_id: "run_a", label: "看同比", prompt: "同比如何" },
   ];
-  const { press, ledger, view } = await openStudio({ session: "s1" });
-  await press("只看卡片：看同比");
-  expect(harness.called("rerunCardFn")).toEqual([{ run_id: "run_a", compare_to: "yoy" }]);
-  expect(address).toEqual({ session: "s1", run: "run_tuned" });
-  expect(await ledger("切换卡片，当前为卡片 run_tuned")).toEqual([
-    ["对话引用", "卡片 run_a"],
-    ["手动打开", "卡片 run_tuned2026年11月"],
-  ]);
-  await press("返回对话");
+  const { press, view } = await openStudio({ session: "s1" });
+  expect(view.queryByRole("button", { name: /只看卡片/ })).toBeNull();
+  await press("看同比");
+  expect(harness.server.started).toMatchObject([{ session_id: "s1", message: "同比如何" }]);
+  expect(harness.called("rerunCardFn")).toEqual([]);
+  expect(address).toEqual({ session: "s1" });
   expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
 });
 

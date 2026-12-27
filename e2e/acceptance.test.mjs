@@ -674,6 +674,9 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   // Read the answer before its supporting evidence.
   await chat.getByText(agentAnswerText).waitFor();
   const brief = chat.getByRole("article", { name: "AI 回答" });
+  const nextSteps = brief.getByRole("group", { name: "下一步分析" });
+  await nextSteps.waitFor();
+  assert.equal(await nextSteps.getByRole("button", { name: /只看卡片/ }).count(), 0);
   const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步$/ });
   assert.equal(await trace.getAttribute("aria-expanded"), "false");
   await trace.click();
@@ -865,22 +868,10 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
 
   await controlPill(stage, /^分组\s*事业部/).waitFor();
 
-  // An administrator publishes the extracted personal metric as an official metric: AI assist
-  // closes the modal cleanly, and publishing waits for an explicit non-reserved business identifier.
-  await cardAction(page, readyCard(stage), "发布为官方指标");
-  const assistDialog = page.getByRole("dialog", { name: "发布为官方指标" });
-  await button(assistDialog, "让 AI 起草").click();
-  await assistDialog.waitFor({ state: "hidden" });
-  assert.ok(
-    (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("发布为官方指标"),
-    "Asking the assistant to draft must close the dialog and prefill the composer",
-  );
-  await chat.locator("[data-context-chip]").filter({ hasText: personalTitle }).waitFor();
-  await openUsedCard(page, new RegExp(personalTitle));
-
   await cardAction(page, readyCard(stage), "发布为官方指标");
   const certifyDialog = page.getByRole("dialog", { name: "发布为官方指标" });
   await certifyDialog.getByLabel("名称", { exact: true }).fill(certifiedUnitTitle);
+  assert.equal(await button(certifyDialog, "让 AI 起草").count(), 0);
   await certifyDialog.getByLabel("业务域", { exact: true }).fill("区域专题");
   await certifyDialog.getByLabel("说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
   const idField = certifyDialog.getByLabel("业务标识", { exact: true });
@@ -1044,10 +1035,16 @@ async function verifyProposalAndBriefBoard(page, session) {
     .filter({ hasText: derivedCardTitle })
     .first();
   await comparison.waitFor();
-  assert.equal(await comparison.getByText("保留为文字摘要").count(), 0);
+  assert.ok(await comparison.getByRole("checkbox").isEnabled());
   assert.ok(await comparison.getByRole("checkbox").isChecked());
   await assertNoNativeControls(dialog, "Save as board dialog");
-  const pieces = await dialog.locator("[data-piece]").count();
+  const prose = dialog.locator('[data-piece="prose"]');
+  assert.equal(await prose.getByRole("checkbox", { checked: true }).count(), 0);
+  const first = prose.first();
+  await button(first, "展开查看完整正文").click();
+  assert.ok((await first.locator("p").innerText()).includes(agentAnswerText));
+  await first.getByRole("checkbox").click();
+  const pieces = await dialog.getByRole("checkbox", { checked: true }).count();
   await button(dialog, "存为看板").click();
   await page.waitForURL(/\/boards\/[^/?]+$/);
   // The notice names the board too, and shows while the conversation is still on screen.
@@ -1139,10 +1136,12 @@ async function verifyAttribution(page, mockLlm) {
 
   await sessionAction(page, "存为看板");
   const dialog = page.getByRole("dialog", { name: "存为看板", exact: true });
-  await dialog
+  const unsupported = dialog
     .locator('[data-piece="card"]')
-    .filter({ hasText: /归因拆解.*保留为文字摘要/ })
-    .waitFor();
+    .filter({ hasText: /归因拆解.*不支持存为视图/ })
+    .getByRole("checkbox");
+  assert.ok(await unsupported.isDisabled());
+  assert.ok(!(await unsupported.isChecked()));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
@@ -2256,6 +2255,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   assert.equal(await offersFreezing(page), false);
   await button(page, "预览最新数据").click();
   await page.waitForURL((url) => url.searchParams.has("latest"));
+  await page.getByText(/正在预览最新数据，沿用原口径/).waitFor();
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
   await button(page, "预览最新数据").click();
   await page.waitForURL((url) => !url.searchParams.has("latest"));

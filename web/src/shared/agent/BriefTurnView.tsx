@@ -1,11 +1,5 @@
 import type { AgentTurnView, Clarification, LegalFollowup } from "@pa/server/console-protocol";
-import {
-  ChartNoAxesColumnIcon,
-  ChevronDownIcon,
-  CornerDownRightIcon,
-  PaperclipIcon,
-  ListIcon,
-} from "lucide-react";
+import { ChevronDownIcon, CornerDownRightIcon, PaperclipIcon, ListIcon } from "lucide-react";
 import { memo, type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
 import {
@@ -52,60 +46,36 @@ function ClarificationBlock({
   );
 }
 
-/** Next steps the main card admits: asked of the agent, or only its card where that is possible. */
 function Followups({
   followups,
-  rerun,
   onAsk,
 }: {
   followups: readonly LegalFollowup[];
-  rerun: BriefHost["rerun"];
   onAsk: (prompt: string) => void;
 }): ReactElement {
-  const [running, setRunning] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const preview = 2;
   return (
     <fieldset className="-mx-2 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
       <legend className="sr-only">下一步分析</legend>
-      {followups.slice(0, expanded ? undefined : preview).map((followup) => {
-        const { label, prompt } = followup;
-        return (
-          <div className="group/next flex min-w-0 max-w-full items-center" key={label}>
-            <Magpie.Button
-              size="sm"
-              variant="ghost"
-              icon={<CornerDownRightIcon />}
-              disabled={running !== undefined}
-              className="min-w-0 max-w-full shrink! text-ink-2! pointer-coarse:min-h-10"
-              onClick={() => onAsk(prompt)}
-              title={prompt}
-            >
-              <span className="block truncate">{label}</span>
-            </Magpie.Button>
-            {rerun && followup.kind !== "explain" ? (
-              <Magpie.IconButton
-                label={`只看卡片：${label}`}
-                icon={<ChartNoAxesColumnIcon />}
-                size="sm"
-                className="text-secondary opacity-0 transition-opacity group-focus-within/next:opacity-100 group-hover/next:opacity-100 data-loading:opacity-100 pointer-coarse:opacity-100"
-                disabled={running !== undefined}
-                loading={running === label}
-                onClick={() => {
-                  setRunning(label);
-                  void rerun(followup).finally(() => setRunning(undefined));
-                }}
-              />
-            ) : null}
-          </div>
-        );
-      })}
+      {followups.slice(0, expanded ? undefined : preview).map(({ label, prompt }) => (
+        <Magpie.Button
+          key={label}
+          size="sm"
+          variant="ghost"
+          icon={<CornerDownRightIcon />}
+          className="min-w-0 max-w-full shrink! text-ink-2! pointer-coarse:min-h-10"
+          onClick={() => onAsk(prompt)}
+          title={prompt}
+        >
+          <span className="block truncate">{label}</span>
+        </Magpie.Button>
+      ))}
       {followups.length > preview && (
         <Button
           size="xs"
           variant="tertiary-subtle"
           aria-expanded={expanded}
-          disabled={running !== undefined}
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? "收起" : "更多追问"}
@@ -120,7 +90,7 @@ function Followups({
  * including the actual period and grouping of otherwise identical titles. */
 function AnswerIndex({ multiple }: { multiple: boolean }): ReactElement | null {
   const anchor = useRef<HTMLSpanElement>(null);
-  const [needed, setNeeded] = useState(multiple);
+  const [long, setLong] = useState(false);
   useLayoutEffect(() => {
     if (multiple) return;
     const turn = anchor.current?.closest("[data-turn]");
@@ -129,7 +99,7 @@ function AnswerIndex({ multiple }: { multiple: boolean }): ReactElement | null {
     const headings = text.querySelectorAll("h1,h2,h3,h4,h5,h6");
     if (!headings.length && !turn.querySelector("[data-exhibit], [data-decision]")) return;
     const viewport = turn.closest('[data-slot="scroll-area-viewport"]');
-    const measure = () => setNeeded(text.offsetHeight > (viewport?.clientHeight || 640) * 0.6);
+    const measure = () => setLong(text.offsetHeight > (viewport?.clientHeight || 640) * 0.6);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -141,7 +111,7 @@ function AnswerIndex({ multiple }: { multiple: boolean }): ReactElement | null {
   const destination = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<HTMLElement[]>([]);
-  if (!needed) return <span ref={anchor} hidden />;
+  if (!multiple && !long) return <span ref={anchor} hidden />;
   return (
     <Popover
       open={open}
@@ -332,7 +302,7 @@ export const BriefTurnView = memo(function BriefTurnView({
         <TurnNotice action={again}>{error.message}</TurnNotice>
       ) : null}
       {answerable && !deciding && status === "completed" && followups.length > 0 ? (
-        <Followups followups={followups} onAsk={onAsk} rerun={host.rerun} />
+        <Followups followups={followups} onAsk={onAsk} />
       ) : null}
     </article>
   );

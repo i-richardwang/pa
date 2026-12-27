@@ -82,6 +82,33 @@ const at = (clock: string, more: object = {}) => call("query", { ...QUERY, clock
 // ---------------------------------------------------------------------------------------------
 // Cards
 
+test("读取含追问操作字段的对话时，按已授权卡片生成当前建议", () =>
+  withKernel(async ({ service, db }) => {
+    const agent = agentFor(
+      service,
+      db,
+      scripted([() => [at("2026-09")], () => [say("九月。")]]).provider,
+    );
+    const turn = await ask(agent, analystA, "九月");
+    const followups = [
+      {
+        kind: "compare_to",
+        run_id: "run_old",
+        compare_to: "yoy",
+        label: "旧追问",
+        prompt: "旧问题",
+      },
+    ];
+    db.prepare("UPDATE kernel_agent_turn SET messages_json = ? WHERE id = ?").run(
+      JSON.stringify([{ role: "assistant", content: turn.content, followups }]),
+      turn.id,
+    );
+    const reopened = await lastTurn(agent, analystA, turn.session_id);
+    assert.equal(reopened.content, turn.content);
+    assert.ok(reopened.followups?.length);
+    assert.deepEqual(reopened.followups, turn.followups);
+  }));
+
 test("an answer shows the cards its calls presented and no other", () =>
   withKernel(async ({ service, db }) => {
     const { provider, requests } = scripted([

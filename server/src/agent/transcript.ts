@@ -1,5 +1,10 @@
 import { type CardPayload, isAttribution } from "@pa/kernel/protocol";
-import type { AgentProposal, AgentTurnView, TurnCard } from "../protocol/agent.ts";
+import {
+  type AgentProposal,
+  type AgentTurnView,
+  type TurnCard,
+  canReplayBriefCard,
+} from "../protocol/agent.ts";
 import { AgentRequestError, isCardRefused } from "./errors.ts";
 import { attributionFollowups, legalFollowups } from "./followups.ts";
 import { ASK_USER, parseClarification, toolArguments } from "./host_tools.ts";
@@ -55,6 +60,7 @@ export async function admitSession(
 
 export const turnCard = (payload: CardPayload): TurnCard => ({
   run_id: payload.run_id,
+  ...(!canReplayBriefCard(payload) && { view_unsupported: true as const }),
   title: payload.title,
   trust_badge: payload.trust_badge,
   ...(isAttribution(payload)

@@ -146,13 +146,14 @@ const tileRef = { board_id: entityId, tile_id: entityId };
 
 /**
  * A viewport run: each `org_scope` clause is one more condition on the tile's saved view and never
- * widens it, `clock` is a one-off trial clock, and `pin_mode` / `clock_override` follow artifact
+ * widens it, `clock` is a one-off trial clock, and pin overrides follow artifact
  * run semantics.
  */
 export const tileRunInput = z.strictObject({
   ...tileRef,
   org_scope: orgScopeInput,
   pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  vintage_override: z.enum(["pinned", "latest"]).optional(),
   clock_override: z.enum(["fixed", "relative"]).optional(),
   clock: clockInput.optional(),
   month: z
@@ -799,6 +800,7 @@ export class KernelBoardService {
         {
           artifact_id: artifact.id,
           pin_mode: input.pin_mode,
+          vintage_override: input.vintage_override,
           ...(input.clock_override && { clock_override: input.clock_override }),
           clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
         },
