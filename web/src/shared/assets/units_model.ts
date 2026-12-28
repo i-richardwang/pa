@@ -1,3 +1,4 @@
+import { referenceVersion } from "@pa/kernel/protocol";
 import { defaultStringifySearch } from "@tanstack/react-router";
 import { type ArtifactView, pinnedLogic, type WorkspaceSource } from "@pa/server/console-protocol";
 import { matches } from "#/shared/catalog";
@@ -24,14 +25,15 @@ export function filterSources(sources: readonly WorkspaceSource[], keyword: stri
 
 /** Compact label for an artifact's bound metric(s) without leaking synthetic view IDs. */
 export function artifactLogicLabel(
-  artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
+  artifact: Pick<ArtifactView, "logic_pin" | "view_spec" | "drift">,
 ): string {
   const { mode, metrics } = artifact.logic_pin;
   const summary = artifactMetricSummary(artifact);
   if (mode === "follow") return `跟随 ${summary}`;
   if (metrics.length > 1) return summary;
-  const { unit_id, unit_version } = pinnedLogic(metrics, artifact.view_spec);
-  return metrics[0]?.title ? `${summary} v${unit_version}` : `${unit_id}@${unit_version}`;
+  const { unit_version } = pinnedLogic(metrics, artifact.view_spec);
+  const current = "logic" in artifact.drift ? artifact.drift.logic.latest_version : undefined;
+  return [summary, referenceVersion(unit_version, current)].filter(Boolean).join(" ");
 }
 
 /** One line per pin, as the console names them. */

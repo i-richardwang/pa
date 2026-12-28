@@ -1,4 +1,4 @@
-import type { CrystalAgentHandoff } from "@pa/kernel/protocol";
+import { type CrystalAgentHandoff, referenceVersion } from "@pa/kernel/protocol";
 import { AgentRequestError } from "./errors.ts";
 import type { AgentProposal, ProposalStatus } from "../protocol/agent.ts";
 import type { ProviderMessage } from "./provider.ts";
@@ -156,7 +156,7 @@ const LISTED: Record<MentionKind, { title: string; id: string; lists: readonly s
 interface QuestionReference {
   label: string;
   handle: string;
-  version?: string;
+  versionNote?: string;
 }
 
 /** Names an object the caller sees, at `version` if one is given; nothing when they do not. */
@@ -167,6 +167,13 @@ function listed(
   version?: string,
 ): QuestionReference[] {
   const { title, id: key, lists } = LISTED[kind];
+  const item = lists
+    .flatMap(
+      (list) =>
+        (directory[list] as { id: string; title?: string; name?: string; version?: string }[]) ??
+        [],
+    )
+    .find((entry) => entry.id === id);
   if (kind === "metric" && version !== undefined) {
     const metric = metricAt(id, version);
     if (!metric)
@@ -175,14 +182,11 @@ function listed(
       {
         label: `${title}「${metric.title}」`,
         handle: `metric_id=${id}，version=${version}，catalog(${JSON.stringify({ inspect: { metrics: [`${id}@${version}`] } })})`,
-        version,
+        versionNote: referenceVersion(version, item?.version),
       },
     ];
   }
   // A business term goes by its name, everything else by its title.
-  const item = lists
-    .flatMap((list) => (directory[list] as { id: string; title?: string; name?: string }[]) ?? [])
-    .find((entry) => entry.id === id);
   return item ? [{ label: `${title}「${item.title ?? item.name}」`, handle: `${key}=${id}` }] : [];
 }
 
@@ -229,8 +233,8 @@ export function prepareQuestion(
   const references = new Map([...viewing, ...mentioned].map((ref) => [ref.handle, ref]));
   return {
     content: [prompt, ...(notes.length ? [notes.join("\n")] : [])].join("\n\n"),
-    attachments: [...references.values()].map(({ label, version }) =>
-      version === undefined ? label : `${label} v${version}`,
+    attachments: [...references.values()].map(({ label, versionNote }) =>
+      versionNote ? `${label} ${versionNote}` : label,
     ),
   };
 }

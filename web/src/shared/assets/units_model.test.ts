@@ -43,7 +43,24 @@ describe("units_model", () => {
     ]);
   });
   test("pinSummary 依次列出逻辑、数据与时点三个锁定，多指标视图展示业务指标名称而非合成 ID", () => {
-    expect(pinSummary(artifact)).toBe("active_headcount@1.0.0 · 最新数据 · 2026-11");
+    expect(pinSummary(artifact)).toBe("active_headcount · 最新数据 · 2026-11");
+    expect(
+      artifactLogicLabel({
+        ...artifact,
+        drift: {
+          artifact_id: artifact.id,
+          logic: {
+            status: "drifted",
+            unit_id: "active_headcount",
+            resolved_version: "1.0.0",
+            latest_version: "2",
+            diffs: [],
+          },
+          vintage: { status: "current", resolved_vintage: "v2", current_vintage: "v2" },
+          clock: { mode: "fixed", resolved: { kind: "latest" } },
+        },
+      }),
+    ).toBe("active_headcount v1.0.0");
     const multiView = {
       ...artifact,
       logic_pin: {

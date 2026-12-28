@@ -74,6 +74,11 @@ export function isReservedMetricId(id: string): boolean {
 export const versionLabel = ({ local, version }: { local?: boolean; version: string }) =>
   local === true ? "临时版" : `v${version}`;
 
+/** Ordinary references omit a confirmed current version. Explicit comparisons still use versionLabel. */
+export function referenceVersion(version: string | undefined, current: string | undefined) {
+  return version && version !== current ? versionLabel({ version }) : "";
+}
+
 /** Most rows a result may hold. A query with more is refused, never cut. */
 export const MAX_RESULT_ROWS = 10_000;
 

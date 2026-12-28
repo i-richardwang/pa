@@ -21,6 +21,7 @@ import {
   TRUST_BADGE_LABEL,
   unitLabel,
   versionLabel,
+  referenceVersion,
 } from "@pa/kernel/protocol";
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
@@ -29,6 +30,7 @@ import type { OpenMetric } from "./YamlText.tsx";
 
 /** What the parts of a definition can lead to; a called metric's own steps are not the reader's. */
 interface Leads {
+  currentVersions?: ReadonlyMap<string, string>;
   onOpenMetric?: OpenMetric;
   onJumpStep?: (stepId: string) => void;
 }
@@ -337,7 +339,12 @@ function isKept(
 }
 
 /** Which metric is called, down to its version: names alone may be shared. */
-const versionOf = (use: MetricUse): string => `${use.unit_id} ${versionLabel(use)}`;
+function versionOf(use: MetricUse, versions?: ReadonlyMap<string, string>) {
+  const label = use.local
+    ? versionLabel(use)
+    : referenceVersion(use.version, versions?.get(use.unit_id));
+  return label ? `${use.unit_id} ${label}` : undefined;
+}
 
 /** A metric the measure calls: named, and opened where it stands to its own definition. */
 function UseBranch({
@@ -349,6 +356,7 @@ function UseBranch({
   ctx,
   keptNames,
   onOpenMetric,
+  currentVersions,
   onJumpStep,
 }: Scope & { use: MetricUse; marked: boolean; startsOpen: boolean; summedAgain: boolean }) {
   const [open, setOpen] = useState(startsOpen);
@@ -379,7 +387,7 @@ function UseBranch({
           <span className="inline-flex min-w-0 items-center gap-1">
             <button
               type="button"
-              title={versionOf(use)}
+              title={versionOf(use, currentVersions)}
               className={`${inlineLink} font-book`}
               onClick={() =>
                 onOpenMetric({ id: use.unit_id, version: use.version, title: use.title })
@@ -399,7 +407,7 @@ function UseBranch({
         ) : (
           <button
             type="button"
-            title={versionOf(use)}
+            title={versionOf(use, currentVersions)}
             className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-xs text-left font-book text-primary pa-focus"
             {...toggle}
           >
@@ -431,6 +439,7 @@ function UseBranch({
             title={use.title}
             params={ctx.params}
             keptNames={keptWithin(keptNames, use)}
+            currentVersions={currentVersions}
             onOpenMetric={onOpenMetric}
             nested
           />
@@ -464,7 +473,7 @@ function isDrawn(
 
 const MARK = "\u0000";
 /** A formula in words, each metric in it leading to the version it calls. */
-function Formula({ formula, onOpenMetric, ...scope }: Scope & { formula: Term }) {
+function Formula({ formula, onOpenMetric, currentVersions, ...scope }: Scope & { formula: Term }) {
   const { labels, params } = scope.ctx;
   // Keys hold the places of the names, which parts of one calculation share.
   const marked = Object.fromEntries(
@@ -481,7 +490,7 @@ function Formula({ formula, onOpenMetric, ...scope }: Scope & { formula: Term })
           {use && onOpenMetric && !use.local ? (
             <button
               type="button"
-              title={versionOf(use)}
+              title={versionOf(use, currentVersions)}
               className={inlineLink}
               onClick={() =>
                 onOpenMetric({ id: use.unit_id, version: use.version, title: use.title })
@@ -674,6 +683,7 @@ export function ReadingView({
   compact = false,
   keptNames = NONE_KEPT,
   onOpenMetric,
+  currentVersions,
   onJumpStep,
 }: Leads & {
   reading: Definition;
@@ -696,6 +706,7 @@ export function ReadingView({
         title={title}
         params={params}
         keptNames={keptNames}
+        currentVersions={currentVersions}
         onOpenMetric={onOpenMetric}
         onJumpStep={onJumpStep}
       />

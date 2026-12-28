@@ -15,6 +15,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { referenceVersion } from "@pa/kernel/protocol";
+import { useMetricVersions } from "#/shared/metric_versions";
 import { cn } from "#/lib/cn";
 import { isComposingKey, Button, Magpie, Textarea } from "#/ui/index";
 import {
@@ -27,8 +29,6 @@ import {
 import { MentionPicker } from "./MentionPicker";
 import { typedMention } from "./mentions";
 
-const mentionLabel = ({ title, version }: Mention): string =>
-  version === undefined ? title : `${title} v${version}`;
 const MENTION_LABELS = {
   card: "卡片",
   metric: "指标",
@@ -110,6 +110,11 @@ export function AgentComposer({
     setTypedAt(undefined);
     returnCaret.current = undefined;
   }, [active]);
+  const versions = useMetricVersions(
+    mentions.flatMap((m) => (m.kind === "metric" && m.version ? [m.id] : [])),
+  );
+  const mentionLabel = ({ id, title, version }: Mention) =>
+    [title, versions && referenceVersion(version, versions.get(id))].filter(Boolean).join(" ");
   const mentionsFull = mentions.length >= MAX_MENTIONS;
   const sending = asking !== undefined;
   const canStop = isRunningHere && !sending;

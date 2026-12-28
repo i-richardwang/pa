@@ -1031,6 +1031,34 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(page.getByRole("table", { name: "指标列表" }), "在职人数").click();
   const headcount = page.getByRole("region", { name: "指标详情" });
   await headcount.getByRole("heading", { name: "上下游", exact: true }).waitFor();
+  const graph = headcount.getByRole("figure", { name: "上下游关系图" });
+  await button(graph, "员工月末快照").waitFor();
+  assert.doesNotMatch(await graph.innerText(), /v1\b/);
+  const current = graph.locator('[aria-current="true"]');
+  const related = button(graph, "年末编制达成率");
+  assert.ok((await current.boundingBox()).x < (await related.boundingBox()).x);
+  await related.focus();
+  await graph.locator("svg > g:nth-child(2) path").first().waitFor({ state: "attached" });
+  const expand = button(headcount, "放大关系图");
+  await expand.click();
+  const enlarged = page.getByRole("dialog", { name: "在职人数 · 上下游" });
+  await button(enlarged, "年末编制达成率").waitFor();
+  assert.doesNotMatch(await enlarged.innerText(), /v1\b/);
+  await page.keyboard.press("Escape");
+  await expand.and(page.locator(":focus")).waitFor();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.waitForFunction(() => {
+    const figure = document.querySelector('figure[aria-label="上下游关系图"]');
+    if (!figure) return false;
+    const nodes = figure.querySelectorAll("[data-node]");
+    return (
+      nodes.length > 1 &&
+      nodes[0].offsetTop < nodes[1].offsetTop &&
+      figure.scrollWidth <= figure.clientWidth
+    );
+  });
+  await page.setViewportSize(viewport);
   assert.equal(await headcount.getByText(/拆分与参数|计算参数/).count(), 0);
   await button(headcount, "展开口径说明").click();
   const recipeToggle = headcount.getByRole("button", { name: /完整定义/ });
@@ -1068,7 +1096,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     .locator("section")
     .filter({ has: page.getByRole("heading", { name: "上下游", exact: true }) });
   const outside = "年末编制达成率";
-  await button(lineage, outside).click();
+  await button(lineage, "放大关系图").click();
+  await button(page.getByRole("dialog", { name: "在职人数 · 上下游" }), outside).click();
   const metric = page.getByRole("dialog", { name: outside, exact: true });
   await button(metric, "返回「在职人数」").click();
   await button(linkedMetric, `返回「${viewTitle}」`).click();
@@ -1814,6 +1843,7 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await page.keyboard.press("ControlOrMeta+j");
   await composer.waitFor();
   await drawer.locator("[data-context-chip]").filter({ hasText: "在职人数" }).waitFor();
+  assert.doesNotMatch(await drawer.locator("[data-context-chip]").first().innerText(), /v1\b/);
   await assertNoNativeControls(drawer, "Assistant sidebar");
   const edge = page.getByRole("separator", { name: "调整 AI 助手宽度" });
   const bounds = await edge.boundingBox();

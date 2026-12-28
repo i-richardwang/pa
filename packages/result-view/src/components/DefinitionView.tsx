@@ -106,6 +106,7 @@ export function DefinitionView({
   params,
   title,
   compact,
+  currentVersions,
   diff,
   onOpenMetric,
   copyText,
@@ -116,6 +117,7 @@ export function DefinitionView({
     params?: TermContext["params"];
     title?: string;
     compact?: boolean;
+    currentVersions?: ReadonlyMap<string, string>;
     children?: ReactNode;
   }) {
   const [expanded, setExpanded] = useState(false);
@@ -133,6 +135,7 @@ export function DefinitionView({
         params={params ?? (recipe && defaultsOf(recipe))}
         title={title}
         compact={compact}
+        currentVersions={currentVersions}
         keptNames={diff && keptNames(diff)}
         onOpenMetric={onOpenMetric}
         onJumpStep={
