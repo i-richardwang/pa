@@ -7,12 +7,11 @@ import type { AggregateSuppression, UnionFlag, WindowFlag } from "./suppression.
 import type { ClockPoint } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
 import type {
+  ColumnType,
   AnalysisViewer,
-  DrilldownViewer,
   OrgClause,
   RelationType,
   SuppressionContract,
-  ViewerContext,
 } from "./types.ts";
 import type { OutputColumn, KernelDiagnostic } from "../protocol/types.ts";
 /** The node right after which a condition on a column must hold, and the column's name there. */
@@ -45,7 +44,7 @@ export type RlsPlan = { kind: "all" } | { kind: "none" } | { kind: "scoped"; cla
 
 export interface ScanPlan {
   source: SourceSpec;
-  projected: { name: string; pseudonym: boolean }[];
+  projected: { name: string; as?: string; pseudonym: boolean }[];
   rls: RlsPlan;
   /** The read is evaluated once per clock point. */
   clock_relative: boolean;
@@ -99,7 +98,7 @@ interface TypedGraph {
   /** With its `primary_measure` filled in where the output has only one measure. */
   unit: AnalysisUnit;
   catalog: Catalog;
-  viewer: ViewerContext;
+  viewer: AnalysisViewer;
   nodes: CheckedNode[];
   output: CheckedNode;
   /** Values bound so far; in a definition a parameter without a default has none. */
@@ -125,6 +124,7 @@ export interface DefinedGraph extends TypedGraph {
 /** A unit with every parameter bound and its clock resolved: what the compiler and a run accept. */
 export interface CheckedGraph extends TypedGraph {
   phase: "run";
+  policy: GovernancePolicy;
   manifest: Publication;
   clock: { spec: ClockSpec; points: ClockPoint[]; vectorized: boolean; anchor_source?: string };
   effective_watermarks: Record<string, string>;
@@ -139,11 +139,14 @@ export interface CheckedDrillPlan
   measure_key: string;
   measure: MeasureSpec;
   row_filter?: Expr;
-  readable_columns: string[];
+  /** Only these outputs may be selected, searched or sorted. The SQL name may be private. */
+  fields: ReadonlyMap<string, { from: string; column: ColumnType }>;
   unique_entity: boolean;
 }
 
-export type DrillPlanResult = Checked<CheckedDrillPlan>;
+export type DrillPlanResult =
+  | { ok: true; checked: CheckedDrillPlan }
+  | { ok: false; reason: "permission" | "unsupported" };
 type Checked<Graph> = { ok: true; checked: Graph } | { ok: false; diagnostics: KernelDiagnostic[] };
 export type CheckResult = Checked<CheckedGraph>;
 export type DefinitionResult = Checked<DefinedGraph>;
@@ -155,7 +158,7 @@ export interface CheckInput {
   /** Live governance the catalog is read under (defaults to the catalog's inline policy). */
   policy?: GovernancePolicy;
   registry: UnitResolver;
-  viewer: ViewerContext;
+  viewer: AnalysisViewer;
   clock: ClockSpec;
   manifest: Publication;
   group_by?: string[];
@@ -165,10 +168,7 @@ export interface CheckInput {
 }
 
 /** Analysis run check input: structurally restricted to `AnalysisViewer`. */
-export type AnalysisCheckInput = Omit<CheckInput, "viewer"> & { viewer: AnalysisViewer };
-
-/** Controlled drilldown check input: structurally restricted to `DrilldownViewer`. */
-export type DrilldownCheckInput = Omit<CheckInput, "viewer"> & { viewer: DrilldownViewer };
+export type AnalysisCheckInput = CheckInput;
 
 /** `clock` places reads that follow it, by default at the latest publication. */
 export type DefinitionInput = Omit<AnalysisCheckInput, "clock" | "params" | "group_by"> &

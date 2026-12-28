@@ -888,6 +888,26 @@ test("5. access pack CRUD enforces strict validation, cascades user assignments 
         /不支持实名明细下钻/,
       ],
       [
+        "record field missing from the pack's own columns",
+        {
+          name: "bad_record",
+          sources: {
+            employee_snapshot: { columns: ["organization_name"], record_columns: ["age"] },
+          },
+        },
+        /明细字段必须同时包含在 columns 中/,
+      ],
+      [
+        "conflicting detail declarations",
+        {
+          name: "ambiguous_record",
+          sources: {
+            employee_snapshot: { columns: ["age"], record_columns: ["age"], drilldown: true },
+          },
+        },
+        /不能同时声明/,
+      ],
+      [
         "non-PII column in drilldown_pii_columns",
         {
           name: "bad_non_pii_drill",
@@ -941,6 +961,11 @@ test("5. access pack CRUD enforces strict validation, cascades user assignments 
     );
     assert.deepEqual(created.sources.employee_snapshot?.columns, ["fte", "organization_name"]);
     assert.deepEqual(created.sources.employee_snapshot?.drilldown_pii_columns, ["employee_name"]);
+    assert.deepEqual(
+      created.sources.employee_snapshot?.record_columns,
+      created.sources.employee_snapshot?.columns,
+    );
+    assert.equal(created.sources.employee_snapshot?.drilldown, undefined);
 
     await assert.rejects(
       services.accessPacks.create(localAdmin, { name: "valid_pack", sources: {} }, web()),
@@ -1062,7 +1087,7 @@ test("7. entity_survival auto-attaches for any granted same-entity source and st
     const recruiter = makePrincipal("recruiter", "user", [hireOnlyPack.id]);
     const planner = makePrincipal("plan_only_user", "user", [planOnlyPack.id]);
 
-    // Recruiter (hire_events only) automatically gets employment_survival for retention metrics + drilldown.
+    // Recruiter (hire_events only) receives survival for statistics alone.
     const recruiterWs = await service.catalog.discoverWorkspace(recruiter);
     assert.ok(recruiterWs.sources.some((s) => s.id === "employment_survival"));
     assert.ok(recruiterWs.certified_units.some((u) => u.id === "hire_cohort_company_retention"));
@@ -1075,14 +1100,15 @@ test("7. entity_survival auto-attaches for any granted same-entity source and st
     assert.equal(retention.ok, true, JSON.stringify(retention));
     if (retention.ok) {
       assert.equal(retention.payload.rows[0]?.retention_rate?.value, 0.75);
-      assert.equal(hasDrilldown(retention.payload), true);
-      const drill = await service.drilldown.inspectRecords(recruiter, {
-        run_id: retention.payload.run_id,
-        measure: "retention_rate",
-        row: retention.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
-      });
-      assert.equal(drill.total_matched, 4);
-      assert.ok(drill.rows.some((r) => r.employee_name === "吴十"));
+      assert.equal(hasDrilldown(retention.payload), false);
+      await assert.rejects(
+        service.drilldown.inspectRecords(recruiter, {
+          run_id: retention.payload.run_id,
+          measure: "retention_rate",
+          row: retention.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
+        }),
+        { code: "FORBIDDEN" },
+      );
     }
 
     // Planner (headcount_plan only, no employee-entity source) does NOT receive employment_survival.
@@ -1300,7 +1326,7 @@ test("9. migration 0025 preserves legacy audit sensitivity_tags_json separately 
     ).run("legacy_user", "query", '["restricted_plan"]', "2026-10-01T00:00:00.000Z");
 
     const applied = await migrateDatabase(db, migrationsDir);
-    assert.deepEqual(applied, [25, 26, 27, 28, 29]);
+    assert.deepEqual(applied, [25, 26, 27, 28, 29, 30]);
 
     const userRow = db
       .prepare("SELECT role, revision FROM user_authorization WHERE user_id = ?")

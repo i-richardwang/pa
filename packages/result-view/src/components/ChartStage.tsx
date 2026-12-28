@@ -1,5 +1,4 @@
 import {
-  columnDrilldown,
   type CrystalBoxPayload,
   DEFAULT_TOP_CATEGORIES,
   hasDrilldown,
@@ -155,7 +154,7 @@ export function ChartStage({
   onDrillGroup,
 }: {
   payload: CrystalBoxPayload;
-  host: Pick<CardHost, "busy" | "drilldown" | "orgDirectory">;
+  host: Pick<CardHost, "busy" | "drilldown" | "openRecordsLink" | "orgDirectory">;
   scene: CardScene;
   summary: boolean;
   actions?: Pick<ResultActions, "display" | "copyTable">;
@@ -174,7 +173,8 @@ export function ChartStage({
   const { mode, shown, compiled, matrix, capabilities } = presentation;
 
   const busy = !!host.busy;
-  const onDrill = hasDrilldown(payload) && !busy ? host.drilldown : undefined;
+  const onDrill =
+    !busy && hasDrilldown(payload) ? (host.drilldown ?? host.openRecordsLink) : undefined;
   const chartDrill = compiled
     ? drills.find((d) => d.column === compiled.categoryColumn)
     : undefined;
@@ -298,6 +298,7 @@ export function ChartStage({
           compact={embedded}
           fill={fill}
           onDrill={onDrill}
+          external={!host.drilldown && !!host.openRecordsLink}
         />
       ) : shown === "chart" && compiled ? (
         <div
@@ -339,8 +340,7 @@ export function ChartStage({
             onPointClick={
               onDrill
                 ? (point) => {
-                    if (columnDrilldown(payload, point.column))
-                      onDrill({ measure: point.column, row: point.row });
+                    onDrill({ measure: point.column, row: point.row });
                   }
                 : undefined
             }

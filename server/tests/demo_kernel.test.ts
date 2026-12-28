@@ -26,6 +26,9 @@ import {
 } from "@pa/kernel/protocol";
 import { parse as parseYaml } from "yaml";
 import type { Principal } from "../src/platform/principal.ts";
+import { summarizeAccessPack, validateAccessPackSources } from "../src/platform/access.ts";
+import { effectiveFieldGrants } from "../src/protocol/accounts.ts";
+import { findAccessPack, upsertAccessPack } from "../src/storage/access_packs.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -800,16 +803,33 @@ test(
       assert.equal(voluntary.total_matched, 9);
       assert.equal(voluntary.rows.length, 9);
       assert.ok(voluntary.rows.every((r) => r.leave_type === "主动离职"));
-      // A department is named among the first columns and identified by the last ones.
-      const shown = voluntary.columns.map((c) => c.key);
-      assert.deepEqual(shown.slice(-2), ["department_id", "department_id_path"]);
+      for (const key of ["department_id", "department_id_path"]) {
+        assert.ok(voluntary.columns.every((c) => c.key !== key));
+        assert.ok(voluntary.rows.every((r) => !(key in r)));
+      }
+      assert.deepEqual(
+        voluntary.columns
+          .filter((c) => c.recommended)
+          .map((c) => c.key)
+          .sort(),
+        ["department_name", "employee_name", "leave_type", "organization_name", "record_date"],
+      );
       // The attrition cohort lists each new hire once, however often they later left.
       const newHires = await recordsOf("new_hire_90d_attrition", "客户解决方案事业部");
       assert.equal(newHires.total_matched, 226);
       assert.equal(newHires.kind, "denominator");
-      const retained = await recordsOf("hire_cohort_retention", "客户解决方案事业部");
-      assert.equal(retained.kind, "denominator");
-      assert.ok(retained.total_records > 0);
+      const retained = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["hire_cohort_retention"],
+          group_by: ["organization_name"],
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(hasDrilldown(retained), false);
+      assert.equal(
+        retained.columns.find((c) => c.role === "measure")?.records_unavailable,
+        "unsupported",
+      );
 
       const noPiiRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
@@ -2882,3 +2902,88 @@ test("结果定义跟随组合卡的实际时点，标明未纳入的范围、�
     assert.doesNotMatch(text, /2026-10|中级|产品与技术事业部|job_level_band/);
   }),
 );
+
+demoTest("同部门留存只取决于可见部门明细授权，隐藏编码不产生权限", async ({ service, db }) => {
+  const sources = (await service.catalog.getLiveGovernanceInfo(ADMIN)).catalog_sources!;
+  const snapshot = sources.find((source) => source.id === "employee_snapshot")!;
+  const pack = findAccessPack(db, DEMO_PACK_IDS.employeeDrilldown)!;
+  const preset = pack.sources.employee_snapshot!;
+  const viewer = { ...ADMIN, packIds: [pack.id] };
+  const visible = snapshot.columns.filter((c) => !c.hidden);
+  const columns = visible.filter((c) => !c.pii).map((c) => c.name);
+  const edited = {
+    columns,
+    record_columns: columns,
+    drilldown_pii_columns: visible.filter((c) => c.pii).map((c) => c.name),
+  };
+  const custom = { ...viewer, packIds: ["edited"] };
+  const save = (rule: typeof preset) =>
+    upsertAccessPack(db, "edited", { name: "自选", sources: { employee_snapshot: rule } });
+  save(edited);
+  assert.deepEqual(
+    effectiveFieldGrants([pack], [snapshot]),
+    effectiveFieldGrants([findAccessPack(db, "edited")!], [snapshot]),
+  );
+  const card = ok(
+    await defineAndQuery(
+      service,
+      viewer,
+      {
+        title: "同部门留存",
+        steps: [
+          { id: "prev", op: "scan", source: "employee_snapshot", time: "at(clock - 1 month)" },
+          { id: "now", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+          {
+            id: "joined",
+            op: "inner_join",
+            left: "prev",
+            right: "now",
+            on: ["employee_id"],
+            right_prefix: "now_",
+            org_attribution: "left",
+          },
+          {
+            id: "result",
+            op: "aggregate",
+            from: "joined",
+            by: [],
+            measures: {
+              retained: {
+                op: "count_distinct",
+                column: "employee_id",
+                where: "now_department_id = department_id",
+              },
+            },
+          },
+        ],
+      },
+      "2026-06",
+    ),
+  );
+  const read = (p: Principal) =>
+    service.drilldown.inspectRecords(p, { run_id: card.run_id, measure: "retained", row: 0 });
+  assert.equal(card.rows[0]!.retained!.value, 2195);
+  const page = await read(viewer);
+  assert.equal(page.total_records, 2195);
+  assert.ok(page.columns.some((c) => c.key === "employee_name"));
+  assert.ok(page.columns.every((c) => !c.key.includes("department_id")));
+  assert.deepEqual((await read(custom)).rows, page.rows);
+
+  // An old pack that only lists the hidden key must not grant the business fact.
+  save({ ...preset, record_columns: ["department_id"] });
+  const denied = await service.cards.getCrystalPayload(custom, card.run_id);
+  assert.equal(denied.columns.find((c) => c.key === "retained")?.records_unavailable, "permission");
+  await assert.rejects(read(custom), { code: "PII_UNAUTHORIZED" });
+
+  save({ columns: preset.columns, record_columns: ["department_id", "department_id_path"] });
+  const legacy = findAccessPack(db, "edited")!;
+  assert.deepEqual(validateAccessPackSources(legacy.sources, sources), {
+    employee_snapshot: { columns: preset.columns },
+  });
+  assert.deepEqual(summarizeAccessPack(legacy, sources).drilldown_sources, []);
+  assert.deepEqual(effectiveFieldGrants([legacy], sources)[0]?.records, []);
+  const workspace = await service.catalog.discoverWorkspace(custom, {
+    include_instructions: false,
+  });
+  assert.deepEqual(workspace.viewer.drilldown_sources, []);
+});

@@ -293,14 +293,15 @@ test("a model reads up to a hundred rows whole and thirty of a longer result", (
     [whole.rows.length, whole.returned_rows, whole.total_rows, whole.truncated],
     [100, 100, 100, false],
   );
-  assert.equal("truncation_note" in whole || "console_url" in whole, false);
+  assert.equal("truncation_note" in whole, false);
+  assert.equal(whole.console_url, "https://pa.example/explore?run=run_1");
 
   const long = formatQueryForAgent(many(101), { baseUrl });
   assert.deepEqual(
     [long.rows.length, long.returned_rows, long.total_rows, long.truncated],
     [30, 30, 101, true],
   );
-  assert.ok("truncation_note" in long);
+  assert.ok(long.truncation_note);
   assert.equal(long.console_url, "https://pa.example/explore?run=run_1");
   assert.equal(long.truncation_reason, "row_limit");
   assert.match(long.truncation_note, /超过 100 行，仅返回前 30 行，共 101 行/);
@@ -316,7 +317,7 @@ test("a model reads up to a hundred rows whole and thirty of a longer result", (
       ...payload,
       view_spec: { ...payload.view_spec, ...view },
     });
-    assert.ok("truncation_note" in read);
+    assert.ok(read.truncation_note);
     // Without an address there is neither a link nor a tool to send the reader to.
     assert.equal("console_url" in read, false);
     assert.doesNotMatch(read.truncation_note, /create_export/);
@@ -333,7 +334,7 @@ test("a wide table is cut to the character budget, however few rows it has", () 
   const wide = Array.from({ length: 25 }, (_, i) => measure(`measure_number_${i}`, `指标 ${i}`));
   const filler = Object.fromEntries(wide.map((c) => [c.key, 123456.789]));
   const read = formatQueryForAgent(many(90, [org, headcount, ...wide], filler), { baseUrl });
-  assert.ok("truncation_note" in read);
+  assert.ok(read.truncation_note);
   assert.deepEqual(
     [read.truncated, read.truncation_reason, read.total_rows],
     [true, "size_limit", 90],
@@ -345,7 +346,7 @@ test("a wide table is cut to the character budget, however few rows it has", () 
   // The budget holds for a first row over it too, which leaves nothing to preview.
   for (const count of [1, 3]) {
     const none = formatQueryForAgent(many(count, [org], { org: "长".repeat(30_000) }), { baseUrl });
-    assert.ok("truncation_note" in none);
+    assert.ok(none.truncation_note);
     assert.deepEqual(
       [none.rows, none.returned_rows, none.total_rows, none.truncated, none.truncation_reason],
       [[], 0, count, true, "size_limit"],
@@ -489,6 +490,23 @@ test("展开对照表时扁平列不携带交互下钻元数据，且智能体�
   const table = projectResultTable(payload);
   assert.ok(table.columns.every((col) => !("drilldown" in col)));
   const agent = formatQueryForAgent(payload);
-  assert.equal(agent.can_drilldown, true);
-  assert.deepEqual(agent.drillable_measures, ["headcount"]);
+  assert.deepEqual(agent.record_actions, [{ measure: "headcount", kind: "records" }]);
+});
+
+test("模型仅获得可打开的记录链接，区分分母队列和被保护的数值", () => {
+  const ratio: OutputColumn = {
+    ...measure("ratio", "占比", "rate"),
+    drilldown: { kind: "denominator", dimensions: [] },
+  };
+  const hidden = formatQueryForAgent(card([ratio], [{ ratio: "hidden" }]), { baseUrl });
+  assert.equal("can_drilldown" in hidden || "drillable_measures" in hidden, false);
+  assert.deepEqual(hidden.record_actions, [{ measure: "ratio", unavailable: "suppressed" }]);
+  const shown = formatQueryForAgent(card([ratio], [{ ratio: 0.5 }]), { baseUrl });
+  assert.deepEqual(shown.record_actions, [
+    {
+      measure: "ratio",
+      kind: "denominator",
+      url: "https://pa.example/explore?run=run_1&measure=ratio&row=0",
+    },
+  ]);
 });

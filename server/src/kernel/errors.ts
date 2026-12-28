@@ -74,11 +74,7 @@ export const kernelErrors = {
   forbidden: (message: string, diagnostics?: KernelDiagnostic[]) =>
     new KernelRequestError(403, "FORBIDDEN", message, diagnostics),
   pii: () =>
-    new KernelRequestError(
-      403,
-      "PII_UNAUTHORIZED",
-      "当前账号没有实名明细下钻权限，无法查看逐人记录",
-    ),
+    new KernelRequestError(403, "PII_UNAUTHORIZED", "当前账号未获该指标所需的逐人明细权限"),
   notFound: (message: string) => new KernelRequestError(404, "NOT_FOUND", message),
   conflict: (message: string) => new KernelRequestError(409, "CONFLICT", message),
   /** A view whose pinned logic or data can no longer be replayed as it was. */

@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { resolve } from "node:path";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { DrilldownPage, RecordCell } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { UNTOLD } from "../../../tests/definitions";
 import { installHappyDom } from "../../../tests/happy_dom";
@@ -59,12 +60,51 @@ const CARD_PAYLOAD: CrystalBoxPayload = {
   },
 } as unknown as CrystalBoxPayload;
 
+const records = { measure: "active_headcount", row: 0 };
+
+const withList: CrystalBoxPayload = {
+  ...CARD_PAYLOAD,
+  columns: CARD_PAYLOAD.columns.map((c) =>
+    c.key === records.measure
+      ? {
+          ...c,
+          drilldown: { kind: "records", dimensions: ["organization_name"], people: true },
+        }
+      : c,
+  ),
+};
+
+const recordPage: DrilldownPage = {
+  run_id: withList.run_id,
+  title: withList.title,
+  total_matched: 1,
+  total_records: 1,
+  measure: records.measure,
+  measure_title: "在职人数",
+  kind: "records",
+  unique_entity: true,
+  scope: "cell",
+  coordinates: [{ key: "organization_name", title: "事业部", value: "机密事业部" }],
+  offset: 0,
+  limit: 50,
+  has_more: false,
+  publication_version: "v1",
+  columns: [
+    { key: "employee_name", title: "姓名", scalar: "string", recommended: true },
+    { key: "employee_id", title: "编号", scalar: "string" },
+  ],
+  rows: [{ employee_id: "E009", employee_name: "示例员工" }],
+};
+
 describe("ExhibitCard 只读简报", () => {
   const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   let originalExploreExports: Record<string, unknown>;
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
   let ExhibitCard: typeof import("./ExhibitCard").ExhibitCard;
+  const inspectRecords = mock(
+    async (_request: { data: unknown; signal: AbortSignal }) => recordPage,
+  );
   let fetchCard: () => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
 
   beforeAll(async () => {
@@ -74,6 +114,7 @@ describe("ExhibitCard 只读简报", () => {
     mock.module(exploreFnPath, () => ({
       ...originalExploreExports,
       getShownCardFn: () => fetchCard(),
+      inspectRecordsFn: inspectRecords,
     }));
 
     teardown = installHappyDom();
@@ -83,6 +124,7 @@ describe("ExhibitCard 只读简报", () => {
 
   afterEach(() => {
     rtl.cleanup();
+    inspectRecords.mockClear();
     fetchCard = async () => ({ payload: CARD_PAYLOAD, stale: false });
   });
 
@@ -129,6 +171,152 @@ describe("ExhibitCard 只读简报", () => {
     expect(view.queryByRole("dialog")).toBeNull();
     await press("在探索中调整");
     expect(inspect.mock.calls).toEqual(Array(2).fill([run_id]));
+  });
+
+  function exhibit(client: QueryClient, cells?: RecordCell[]) {
+    const { run_id, title, trust_badge, rows } = withList;
+    return (
+      <QueryClientProvider client={client}>
+        <ExhibitCard
+          card={{ run_id, title, trust_badge, row_count: rows.length, records: cells }}
+          host={{ inspect: () => {}, navigate: () => {} }}
+        />
+      </QueryClientProvider>
+    );
+  }
+
+  test("明确要求名单时直接展示推荐字段，收起即释放，展开重查，撤权后恢复汇总", async () => {
+    fetchCard = async () => ({ payload: withList, stale: false });
+    const client = new QueryClient();
+    const view = rtl.render(exhibit(client, [records]));
+    await view.findByText("示例员工");
+    expect(view.getByRole("region", { name: "人员名单" })).toBeTruthy();
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(view.queryByText("E009")).toBeNull();
+    expect(inspectRecords).toHaveBeenCalledTimes(1);
+    const request = inspectRecords.mock.calls[0]![0];
+    expect(request.data).toMatchObject({ run_id: withList.run_id, ...records, offset: 0 });
+    expect(
+      JSON.stringify(client.getQueryData(queryKeys.shownCards.detail(withList.run_id))),
+    ).not.toContain("示例员工");
+    expect(client.getQueryCache().getAll()).toHaveLength(1);
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+
+    const press = (name: string) =>
+      rtl.act(async () => {
+        rtl.fireEvent.click(view.getByRole("button", { name }));
+      });
+    await press("调整字段");
+    const popup = await view.findByRole("dialog", { name: "显示字段" });
+    rtl.fireEvent.click(rtl.within(popup).getByRole("checkbox", { name: "编号" }));
+    expect(view.getByText("E009")).toBeTruthy();
+    await press("恢复默认");
+    expect(view.queryByText("E009")).toBeNull();
+    expect(inspectRecords).toHaveBeenCalledTimes(1);
+    await press("调整字段");
+    await press("收起人员名单");
+    expect(request.signal.aborted).toBe(true);
+    expect(view.queryByText("示例员工")).toBeNull();
+    await press("展开人员名单");
+    await view.findByText("示例员工");
+    expect(inspectRecords).toHaveBeenCalledTimes(2);
+
+    const blocked: CrystalBoxPayload = {
+      ...CARD_PAYLOAD,
+      columns: CARD_PAYLOAD.columns.map((c) =>
+        c.role === "measure" ? { ...c, records_unavailable: "permission" } : c,
+      ),
+    };
+    fetchCard = async () => ({ payload: { ...blocked, stale: true }, stale: true });
+    await rtl.act(async () => {
+      await client.refetchQueries({ queryKey: queryKeys.shownCards.detail(withList.run_id) });
+    });
+    await view.findByText("当前权限仅支持汇总分析。");
+    expect(view.getByText("查看最新结果")).toBeTruthy();
+    expect(view.queryByText("示例员工")).toBeNull();
+    expect(inspectRecords).toHaveBeenCalledTimes(2);
+  });
+
+  test("同一卡片的名单独立折叠，受限读数只说明原因且不查明细", async () => {
+    const second = { measure: "joined", row: 0 };
+    const blocked = { measure: "high", row: 0 };
+    const payload: CrystalBoxPayload = {
+      ...withList,
+      view_spec: {
+        ...withList.view_spec,
+        org_scope: [{ kind: "scoped", organizations: ["研发中心"] }],
+        filters: [{ column: "organization_name", op: "eq", value: "产品部" }],
+      },
+      columns: [
+        ...withList.columns,
+        { ...withList.columns[1]!, key: second.measure, title: "入职人数" },
+        {
+          ...CARD_PAYLOAD.columns[1]!,
+          key: blocked.measure,
+          title: "高绩效人数",
+          records_unavailable: "permission",
+        },
+      ],
+      rows: [{ ...withList.rows[0], joined: { value: 7 }, high: { value: 3 } }],
+    };
+    fetchCard = async () => ({ payload, stale: false });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(queryKeys.shownCards.detail(withList.run_id), {
+      payload: withList,
+      stale: false,
+    });
+    const view = rtl.render(exhibit(client));
+    expect(inspectRecords).not.toHaveBeenCalled();
+    view.rerender(exhibit(client, [records]));
+    await view.findByText("示例员工");
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("button", { name: "收起人员名单" }));
+    });
+    view.rerender(exhibit(client, [records, second, blocked]));
+    await view.findByText("当前权限仅支持汇总分析。");
+    expect(view.getAllByLabelText("生效条件")).toHaveLength(1);
+    expect(view.getByLabelText("生效条件").textContent).toContain("研发中心");
+    expect(view.getByLabelText("生效条件").textContent).toContain("产品部");
+    await view.findByText("示例员工");
+    expect(inspectRecords.mock.calls.map(([req]) => (req.data as RecordCell).measure)).toEqual([
+      "active_headcount",
+      "joined",
+    ]);
+    const first = view.getByRole("region", { name: /人员名单.*在职人数/ });
+    const next = view.getByRole("region", { name: /人员名单.*入职人数/ });
+    expect(rtl.within(first).queryByText("示例员工")).toBeNull();
+    expect(rtl.within(next).getByText("示例员工")).toBeTruthy();
+    expect(inspectRecords.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(inspectRecords.mock.calls[1]![0].signal.aborted).toBe(false);
+    await rtl.act(async () => {
+      rtl.fireEvent.click(rtl.within(first).getByRole("button", { name: /展开人员名单/ }));
+    });
+    await rtl.within(first).findByText("示例员工");
+    expect(view.getAllByText("示例员工")).toHaveLength(2);
+  });
+
+  test("重开历史名单先按当前身份读取，旧版或受保护的读数不触发逐人请求", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(queryKeys.shownCards.detail(withList.run_id), {
+      payload: withList,
+      stale: false,
+    });
+    fetchCard = async () => ({ payload: withList, stale: true });
+    const view = rtl.render(exhibit(client, [records]));
+    await view.findByText("查看最新结果");
+    expect(inspectRecords).not.toHaveBeenCalled();
+    fetchCard = async () => ({
+      payload: {
+        ...withList,
+        rows: [{ ...withList.rows[0], active_headcount: { value: null, suppressed: true } }],
+      },
+      stale: false,
+    });
+    await rtl.act(async () => {
+      await client.refetchQueries({ queryKey: queryKeys.shownCards.detail(withList.run_id) });
+    });
+    await view.findByText("样本受隐私保护，无法查看明细。");
+    expect(inspectRecords).not.toHaveBeenCalled();
   });
 
   test("已有 data 的卡片在重拉返回 403 后立即隐藏旧卡片内容并展示错误", async () => {

@@ -78,7 +78,7 @@ const unavailableTool = (name: string) => ({
   code: "TOOL_UNAVAILABLE",
   disposition: "stop_and_explain",
   message: `工具 ${name} 不对智能体开放`,
-  next_action: "只调用工具清单中的工具；逐人记录只能由用户在授权卡片内下钻查看。",
+  next_action: "只调用工具清单中的工具；用户要看名单时，调用 query 并传 present: {records:true}。",
 });
 
 /**
@@ -391,15 +391,16 @@ export class TurnRun {
     for (const cardId of outcome.referencedRuns ?? []) store.retain(userId, turnId, cardId);
     const { run_id } = outcome.structured;
     const { card } = outcome;
-    if (tool.card && typeof run_id === "string") {
-      store.retain(userId, turnId, run_id, card !== undefined);
-    }
+    const records =
+      tool.card && typeof run_id === "string"
+        ? store.retain(userId, turnId, run_id, card?.records ?? !!card)
+        : undefined;
     return {
       status: "succeeded",
       content: outcome.text,
       persisted: outcome.persistedText,
       ...(card && {
-        announce: () => this.live.publish({ type: "card_ref", ...turnCard(card.payload) }),
+        announce: () => this.live.publish({ type: "card_ref", ...turnCard(card.payload, records) }),
       }),
     };
   }

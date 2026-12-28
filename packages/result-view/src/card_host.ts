@@ -10,6 +10,7 @@ import type {
   DimensionValues,
   KernelOrgDirectoryView,
   MetricDefinitionDoc,
+  OutputColumn,
   PlotLayer,
   PlotSpec,
   RankingConflict,
@@ -20,6 +21,10 @@ import type {
   ViewPresentation,
   ViewSpec,
 } from "@pa/kernel/protocol";
+
+export function recordLabel(drill: OutputColumn["drilldown"]) {
+  return drill?.kind === "denominator" ? "分母记录" : drill?.people ? "人员名单" : "构成记录";
+}
 
 /** Older card hosts supply the authored recipe alone. */
 export type CardDefinition = Pick<MetricDefinitionDoc, "recipe"> &
@@ -184,6 +189,8 @@ export interface CardHost {
 
   /** Real-name records behind one cell: the web console alone lends this. */
   drilldown?: (cell: CrystalDrillCell) => void;
+  /** Open the same cell in the console without delivering records to this host. */
+  openRecordsLink?: (cell: CrystalDrillCell) => void;
   /** Single immutable save source passed to Save View / Pin to Board dialogs. */
   saveView?: (source: SaveSource) => void;
   pinToBoard?: (source: SaveSource) => void;

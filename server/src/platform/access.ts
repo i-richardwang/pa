@@ -2,8 +2,6 @@ import {
   type AnalysisViewer,
   analysisAccessSubsumes,
   type Catalog,
-  type CheckedGraph,
-  type DrillLineage,
   clausesWithin,
   type DrilldownSourceAccess,
   type DrilldownViewer,
@@ -13,12 +11,11 @@ import {
   own,
   projectCatalogForViewer,
   safeSliceDimensions,
-  type SourcePolicy,
-  type SourceSpec,
+  isDrillableSource,
   structuralColumns,
   type VisibleSourceProjection,
 } from "@pa/kernel";
-import type { OrgScope, SourceRole, ViewSpec } from "@pa/kernel/protocol";
+import type { OrgScope, ViewSpec } from "@pa/kernel/protocol";
 import { z } from "zod";
 import {
   type AccessPack,
@@ -26,6 +23,10 @@ import {
   type AccessPackSummary,
   type Role,
   RoleSchema,
+  recordColumns,
+  grantedFields,
+  normalizeAccessPackSources,
+  hasRecords,
 } from "../protocol/accounts.ts";
 import type { AdminCatalogSource } from "../protocol/workspace.ts";
 import { ValidationError } from "./errors.ts";
@@ -36,16 +37,7 @@ export type ViewScope = Pick<ViewSpec, "org_scope">;
 /** Discovery reads no view, so it sees the caller's whole grant. */
 export const WHOLE_GRANT: ViewScope = Object.freeze({});
 
-const DRILLABLE_ROLES = new Set<SourceRole>(["entity_state", "entity_event", "process_event"]);
 const ROLE_RANK: Record<Role, number> = { user: 0, admin: 1 };
-
-/** Whether a governed source supports controlled entity-record drilldown. */
-export function isDrillableSource(
-  source: Pick<SourceSpec, "role">,
-  policy: Pick<SourcePolicy, "privacy_tier">,
-): boolean {
-  return DRILLABLE_ROLES.has(source.role) && policy.privacy_tier !== "strict_anonymous";
-}
 
 /** Full live catalog schema metadata (no row data) for admin access-pack configuration. */
 export function buildAdminCatalogSources(
@@ -67,6 +59,7 @@ export function buildAdminCatalogSources(
           scalar: spec.scalar,
           pii: cp.pii,
           structural: structural.has(name),
+          ...(cp.personal_identity && { identity: true }),
           ...(spec.hidden !== undefined && { hidden: spec.hidden }),
           ...(spec.description !== undefined && { description: spec.description }),
         },
@@ -94,7 +87,6 @@ export function validateAccessPackSources(
   catalogSources: readonly AdminCatalogSource[],
 ): AccessPackSources {
   const byId = new Map(catalogSources.map((s) => [s.id, s]));
-  const normalized: AccessPackSources = {};
   for (const sourceId of Object.keys(raw).sort()) {
     const rule = raw[sourceId]!;
     const source = byId.get(sourceId);
@@ -109,15 +101,17 @@ export function validateAccessPackSources(
       if (!meta) throw new ValidationError(`数据源「${sourceId}」不存在列「${col}」`);
       if (meta.pii)
         throw new ValidationError(
-          `列「${col}」为实名（PII）列，不能加入 columns，请在开启下钻后配置到 drilldown_pii_columns`,
+          `列「${col}」为实名（PII）列，不能加入 columns，请配置到 drilldown_pii_columns`,
         );
     }
-    const columns = [...new Set(rule.columns)].sort();
-    const drilldown = rule.drilldown === true;
-    if (drilldown && !source.supports_drilldown)
+    if (rule.drilldown !== undefined && rule.record_columns !== undefined)
+      throw new ValidationError("请使用 record_columns 指定明细字段，不能同时声明 drilldown");
+    if (recordColumns(rule).some((name) => !rule.columns.includes(name)))
+      throw new ValidationError(`数据源「${sourceId}」的明细字段必须同时包含在 columns 中`);
+    if ((rule.drilldown || hasRecords(rule)) && !source.supports_drilldown)
       throw new ValidationError(`数据源「${sourceId}」不支持实名明细下钻`);
-    const piiColumns = [...new Set(rule.drilldown_pii_columns ?? [])].sort();
-    if (piiColumns.length > 0 && !drilldown)
+    const piiColumns = rule.drilldown_pii_columns ?? [];
+    if (piiColumns.length > 0 && rule.drilldown === false)
       throw new ValidationError(`数据源「${sourceId}」未开启下钻，不能配置 drilldown_pii_columns`);
     for (const piiCol of piiColumns) {
       const meta = colsByName.get(piiCol);
@@ -127,13 +121,8 @@ export function validateAccessPackSources(
           `列「${piiCol}」不是实名（PII）列，不能放入 drilldown_pii_columns`,
         );
     }
-    normalized[sourceId] = {
-      columns,
-      ...(drilldown ? { drilldown: true } : {}),
-      ...(piiColumns.length > 0 ? { drilldown_pii_columns: piiColumns } : {}),
-    };
   }
-  return normalized;
+  return normalizeAccessPackSources(raw, catalogSources);
 }
 
 /** Governed non-PII source ids, column names and certified metric ids linkable from glossary terms. */
@@ -158,23 +147,18 @@ export function collectKnownCatalogMembers(
 /** Compact summary of an access pack intersected with the live catalog's valid sources. */
 export function summarizeAccessPack(
   pack: Pick<AccessPack, "id" | "name" | "description" | "sources">,
-  catalogSources: readonly Pick<AdminCatalogSource, "id" | "role" | "supports_drilldown">[],
+  catalogSources: readonly AdminCatalogSource[],
 ): AccessPackSummary {
-  const byId = new Map(catalogSources.map((s) => [s.id, s]));
-  let source_count = 0;
-  const drilldown_sources: string[] = [];
-  for (const [sourceId, rule] of Object.entries(pack.sources)) {
-    const meta = byId.get(sourceId);
-    if (!meta || meta.role === "entity_survival") continue;
-    source_count++;
-    if (rule.drilldown === true && meta.supports_drilldown) drilldown_sources.push(sourceId);
-  }
-  drilldown_sources.sort();
+  const grants = grantedFields([pack], catalogSources);
+  const drilldown_sources = [...grants]
+    .filter(([, fields]) => fields.records.size || fields.pii.size)
+    .map(([id]) => id)
+    .sort();
   return {
     id: pack.id,
     name: pack.name,
     ...(pack.description !== undefined && { description: pack.description }),
-    source_count,
+    source_count: grants.size,
     drilldown_sources,
   };
 }
@@ -237,9 +221,8 @@ export interface EffectiveAccess {
   readableSourceIds(): ReadonlySet<string>;
   drilldownSourceIds(): string[];
   analysisViewer(view?: ViewScope): AnalysisViewer;
-  drilldownViewerForClauses(clauses: readonly OrgClause[]): DrilldownViewer;
-  canDrilldownSource(sourceId: string): boolean;
-  canDrilldownLineage(checked: CheckedGraph, lineage: DrillLineage): boolean;
+  drilldownViewerForClauses(clauses: readonly OrgClause[], view: ViewScope): DrilldownViewer;
+  canDrilldownSource(sourceId: string, view?: ViewScope): boolean;
   projectCatalog(): CatalogProjection;
   grantSnapshot(): EffectiveGrantSnapshot;
   subsumesRun(recorded: RecordedRunViewer, catalog?: Catalog, view?: ViewScope): boolean;
@@ -267,92 +250,35 @@ export function compileEffectiveAccess(
 
   let analysisSources: AnalysisViewer["sources"];
   let drilldownSources: DrilldownViewer["sources"];
-  const drilldownSet = new Set<string>();
 
   if (openMode) {
     analysisSources = "all";
     drilldownSources = "all";
   } else {
-    const analysisMap = new Map<string, Set<string>>();
-    const drilldownPiiMap = new Map<string, Set<string>>();
-
-    for (const pack of packs) {
-      for (const [sourceId, rule] of Object.entries(pack.sources)) {
-        const source = own(catalog.sources, sourceId);
-        const p = own(policy.sources, sourceId);
-        if (!source || !p || !governs(source, p) || source.role === "entity_survival") continue;
-
-        let cols = analysisMap.get(sourceId);
-        if (!cols) {
-          cols = new Set<string>();
-          analysisMap.set(sourceId, cols);
-        }
-        for (const col of rule.columns) {
-          const cp = own(p.columns, col);
-          if (own(source.columns, col) && cp && !cp.pii) cols.add(col);
-        }
-
-        if (rule.drilldown === true && isDrillableSource(source, p)) {
-          drilldownSet.add(sourceId);
-          let piiCols = drilldownPiiMap.get(sourceId);
-          if (!piiCols) {
-            piiCols = new Set<string>();
-            drilldownPiiMap.set(sourceId, piiCols);
-          }
-          for (const piiCol of rule.drilldown_pii_columns ?? []) {
-            const cp = own(p.columns, piiCol);
-            if (own(source.columns, piiCol) && cp?.pii) piiCols.add(piiCol);
-          }
-        }
-      }
-    }
-
-    // Auto-attach entity_survival sources whose entity matches at least one granted source.
+    const grants = grantedFields(packs, buildAdminCatalogSources(catalog, policy));
+    const sortedAnalysis: Record<string, readonly string[]> = {};
+    const sortedDrilldown: Record<string, DrilldownSourceAccess> = {};
     const grantedEntities = new Set<string>();
-    for (const sourceId of analysisMap.keys()) {
-      const entity = own(catalog.sources, sourceId)?.entity;
+    for (const id of [...grants.keys()].sort()) {
+      const { analysis, records, pii } = grants.get(id)!;
+      const entity = catalog.sources[id]!.entity;
+      sortedAnalysis[id] = [...analysis].sort();
       if (entity) grantedEntities.add(entity);
-    }
-    const drillableEntities = new Set<string>();
-    for (const sourceId of drilldownSet) {
-      const entity = own(catalog.sources, sourceId)?.entity;
-      if (entity) drillableEntities.add(entity);
+      if (!records.size && !pii.size) continue;
+      sortedDrilldown[id] = { columns: [...records].sort(), pii_columns: [...pii].sort() };
     }
 
-    const survivalColumns = new Map<string, string[]>();
+    // Survival may supply a cohort's status for statistics. No pack grants its individual values.
     for (const [id, source] of Object.entries(catalog.sources)) {
       if (source.role !== "entity_survival" || !source.entity) continue;
       if (!grantedEntities.has(source.entity)) continue;
       const p = own(policy.sources, id);
       if (!p || !governs(source, p)) continue;
-      const cols = Object.keys(source.columns)
-        .filter((c) => {
-          const cp = own(p.columns, c);
-          return !!cp && !cp.pii;
-        })
+      sortedAnalysis[id] = Object.keys(source.columns)
+        .filter((c) => own(p.columns, c)?.pii === false)
         .sort();
-      analysisMap.set(id, new Set(cols));
-      if (drillableEntities.has(source.entity)) survivalColumns.set(id, cols);
-    }
-
-    const sortedAnalysis: Record<string, readonly string[]> = {};
-    for (const id of [...analysisMap.keys()].sort()) {
-      sortedAnalysis[id] = [...analysisMap.get(id)!].sort();
     }
     analysisSources = sortedAnalysis;
-
-    const sortedDrilldown: Record<string, DrilldownSourceAccess> = {};
-    for (const id of [...drilldownSet].sort()) {
-      sortedDrilldown[id] = {
-        columns: sortedAnalysis[id] ?? [],
-        pii_columns: [...(drilldownPiiMap.get(id) ?? [])].sort(),
-      };
-    }
-    for (const [id, cols] of [...survivalColumns.entries()].sort(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      sortedDrilldown[id] = { columns: cols, pii_columns: [] };
-    }
     drilldownSources = sortedDrilldown;
   }
 
@@ -362,13 +288,6 @@ export function compileEffectiveAccess(
     org_clauses: baseClauses,
     sources: analysisSources,
   };
-  const baseDrilldownViewer: DrilldownViewer = {
-    mode: "drilldown",
-    viewer_id: principal.userId,
-    org_clauses: baseClauses,
-    sources: drilldownSources,
-  };
-
   let cachedProjection: CatalogProjection | undefined;
   let cachedReadableIds: ReadonlySet<string> | undefined;
 
@@ -386,22 +305,28 @@ export function compileEffectiveAccess(
     return cachedReadableIds;
   };
 
-  const canDrilldownSource = (sourceId: string): boolean => {
+  // A view's organization selection identifies members just like a filter. Mandatory
+  // account restrictions stay in the scan and do not grant or require a visible column.
+  const canDrilldownSource = (sourceId: string, view: ViewScope = WHOLE_GRANT): boolean => {
     if (!readableSourceIds().has(sourceId)) return false;
-    if (openMode) {
-      const source = own(catalog.sources, sourceId);
-      const p = own(policy.sources, sourceId);
-      return !!source && !!p && isDrillableSource(source, p);
-    }
-    return drilldownSet.has(sourceId);
+    const source = own(catalog.sources, sourceId);
+    const p = own(policy.sources, sourceId);
+    if (!source || !p || !isDrillableSource(source, p)) return false;
+    if (drilldownSources === "all") return true;
+    const grant = own(drilldownSources, sourceId);
+    if (!grant) return false;
+    const org = source.org_scope;
+    if (!org || !view.org_scope) return true;
+    const department = org.dept_label_column ?? org.dept_id_column;
+    return view.org_scope.every(
+      (clause) =>
+        (!clause.organizations?.length || grant.columns.includes(org.org_column)) &&
+        (!clause.department_ids?.length || (!!department && grant.columns.includes(department))),
+    );
   };
 
-  const drilldownSourceIds = (): string[] => {
-    if (openMode) {
-      return [...readableSourceIds()].filter(canDrilldownSource).sort();
-    }
-    return [...drilldownSet].filter((id) => readableSourceIds().has(id)).sort();
-  };
+  const drilldownSourceIds = () =>
+    [...readableSourceIds()].filter((id) => canDrilldownSource(id)).sort();
 
   const analysisViewer = (view: ViewScope = WHOLE_GRANT): AnalysisViewer =>
     view.org_scope?.length
@@ -413,20 +338,20 @@ export function compileEffectiveAccess(
         }
       : baseAnalysisViewer;
 
-  const drilldownViewerForClauses = (clauses: readonly OrgClause[]): DrilldownViewer => ({
-    ...baseDrilldownViewer,
+  const drilldownViewerForClauses = (
+    clauses: readonly OrgClause[],
+    view: ViewScope,
+  ): DrilldownViewer => ({
+    mode: "drilldown",
+    viewer_id: principal.userId,
     org_clauses: cloneClauses(clauses),
+    sources:
+      drilldownSources === "all"
+        ? "all"
+        : Object.fromEntries(
+            Object.entries(drilldownSources).filter(([id]) => canDrilldownSource(id, view)),
+          ),
   });
-
-  const canDrilldownLineage = (checked: CheckedGraph, lineage: DrillLineage): boolean => {
-    const agg = checked.nodes.find((c) => c.node.id === lineage.agg_node_id);
-    const pre = agg?.node.op === "aggregate" && agg.input_types[0];
-    if (!pre) return false;
-    const required = pre.sources.filter(
-      (id) => own(checked.catalog.sources, id)?.role !== "entity_survival",
-    );
-    return required.length > 0 && required.every((id) => canDrilldownSource(id));
-  };
 
   const grantSnapshot = (): EffectiveGrantSnapshot => ({
     viewer_id: principal.userId,
@@ -469,7 +394,6 @@ export function compileEffectiveAccess(
     analysisViewer,
     drilldownViewerForClauses,
     canDrilldownSource,
-    canDrilldownLineage,
     projectCatalog,
     grantSnapshot,
     subsumesRun,

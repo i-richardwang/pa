@@ -1,5 +1,6 @@
 import {
   type CrystalBoxPayload,
+  drillableCell,
   formatMeasureDelta,
   type KernelOrgDirectoryView,
   sharedDecimals,
@@ -136,7 +137,6 @@ export function MatrixStage({
                 </div>
               </th>
               {r.cells.map((entry, colIdx) => {
-                const sourceRow = entry.rowIndex >= 0 ? payload.rows[entry.rowIndex] : undefined;
                 const v = entry.cell?.suppressed ? null : entry.cell?.value;
                 // Tinted by its size and by its direction as it reads: what shows as zero has none.
                 const sign =
@@ -166,7 +166,7 @@ export function MatrixStage({
                       column={matrix.activeMeasure}
                       decimals={decimals}
                       onDrill={
-                        onDrill && matrix.activeMeasure.drilldown && sourceRow && v != null
+                        onDrill && drillableCell(payload, matrix.activeMeasure.key, entry.rowIndex)
                           ? () =>
                               onDrill({ measure: matrix.activeMeasure.key, row: entry.rowIndex })
                           : undefined

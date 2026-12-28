@@ -5,8 +5,6 @@ import type {
   CheckResult,
   DefinitionInput,
   DefinitionResult,
-  DrilldownCheckInput,
-  DrillPlanResult,
   NodeCheck,
   PopulationCohort,
 } from "./check_context.ts";
@@ -16,13 +14,7 @@ export type * from "./check_context.ts";
 // can execute. Operator checkers live in `check_rows`, `check_relations` and `check_aggregate`.
 
 import { entityKey, implicitSourceGrain, orgColumns, type Publication } from "./catalog.ts";
-import {
-  checkAggregate,
-  checkSurveySummarize,
-  measureRowFilter,
-  readableColumns,
-  suppressionContract,
-} from "./check_aggregate.ts";
+import { checkAggregate, checkSurveySummarize, suppressionContract } from "./check_aggregate.ts";
 import { checkAttachSurvival, checkJoin, checkUnion } from "./check_relations.ts";
 import {
   checkDedupe,
@@ -39,6 +31,7 @@ import {
   cohortLayer,
   mergeAccessed,
   originsToMap,
+  RECORDS_HINT,
   union,
   type Ctx,
 } from "./expr_check.ts";
@@ -108,7 +101,12 @@ function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
     return undefined;
   }
   if (policy.privacy_tier === "strict_anonymous") {
-    fail("STRICT_ANONYMOUS_FILTER_FORBIDDEN", `「${source.title}」是强匿名问卷，不能逐行读取`);
+    fail(
+      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+      `「${source.title}」是强匿名问卷，不能逐行读取`,
+      "强匿名问卷只提供 survey_summarize 汇总分析，不提供名单。",
+      "stop_and_explain",
+    );
     return undefined;
   }
   const clocked = checkBinding(ctx, fail, node.time);
@@ -120,7 +118,7 @@ function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
   if (read.piiImplicit.length) {
     fail(
       "PII_UNAUTHORIZED",
-      `数据源「${source.title}」的默认规则或治理键引用了实名列「${read.piiImplicit.join("、")}」，当前查看者无实名下钻权限`,
+      `数据源「${source.title}」的默认规则或治理键引用了实名列「${read.piiImplicit.join("、")}」，无法用于分析`,
     );
     return undefined;
   }
@@ -209,12 +207,20 @@ function checkOutput(ctx: Ctx, out: CheckedNode) {
         `当前账号的组织授权有限，左关联右侧快照缺少授权范围外的行，不能输出「${name}」`,
         "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
       );
-    else if (c.identity?.class === "join_only_pseudonym")
-      fail("IDENTITY_LEAK_FORBIDDEN", `输出结果包含个人假名键「${name}」，会泄露个体身份`);
+    else if (c.identity?.class === "join_only")
+      fail("IDENTITY_LEAK_FORBIDDEN", `输出结果包含仅供计算的身份键「${name}」`, RECORDS_HINT);
   if (rel.layer === "entity" && rel.k_guard)
-    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `需至少 ${rel.k_guard.k} 人方可展示，不能输出明细`);
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      `需至少 ${rel.k_guard.k} 人方可展示，不能输出明细`,
+      RECORDS_HINT,
+    );
   else if (rel.layer === "entity" && ctx.require_aggregated)
-    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "分析结果仍是逐行或逐个体粒度，不能直接输出或保存");
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      "分析结果仍是逐行或逐个体粒度，不能直接输出或保存",
+      RECORDS_HINT,
+    );
 }
 
 type Checker<N extends GraphNode> = (ctx: Ctx, n: N, rels: RelationType[]) => NodeCheck | undefined;
@@ -305,11 +311,7 @@ function checkGraph(input: CheckInput, minimum = false) {
 
 function checkNodes(
   input: CheckInput,
-  {
-    aggregate,
-    groups,
-    missingPeriods,
-  }: { aggregate?: string; groups?: string[]; missingPeriods?: Set<string> } = {},
+  { groups, missingPeriods }: { groups?: string[]; missingPeriods?: Set<string> } = {},
 ) {
   const grants = orgClauseIssues(input.viewer);
   if (grants.length) return { ok: false as const, diagnostics: grants };
@@ -348,10 +350,8 @@ function checkNodes(
   const linked = linkCalls(valid.unit, input.registry, diags, { fixedOf });
   if (!linked) return failed();
   const unit = valid.unit;
-  const needed = aggregate && reachableNodes(linked, aggregate);
-  // Check grants before resolving watermarks. Drill privileges cover only the selected lineage.
+  // Check grants before resolving watermarks.
   for (const { node } of linked) {
-    if (needed && !needed.has(node.id)) continue;
     if (node.op === "scan" || node.op === "survey_summarize" || node.op === "attach_survival")
       findSource(ctx, at(ctx, node.id), node.source);
   }
@@ -366,8 +366,8 @@ function checkNodes(
   const types = new Map<string, RelationType | undefined>();
   const checked: CheckedNode[] = [];
   const populations = new Map<string, PopulationCohort[]>();
-  for (const { node, origin, alias_of, callee } of linked) {
-    if (needed && !needed.has(node.id)) continue;
+  for (const { node: linkedNode, origin, alias_of, callee } of linked) {
+    const node = withLegacyUnit(linkedNode);
     if (types.has(node.id)) {
       at(ctx, node.id)(
         "GRAPH_INVALID",
@@ -380,14 +380,11 @@ function checkNodes(
     const inputs = inputIds.map((id) => types.get(id));
     const aliased = alias_of ? types.get(alias_of) : undefined;
     const fixed = origin?.callee.fixed;
+    const context = fixed ? { ...ctx, group_by: additionalGroups(group_by, fixed) } : ctx;
     const result: NodeCheck | undefined = alias_of
       ? aliased && { node, type: aliased, input_types: [aliased] }
       : node.op !== "call" && inputs.every((t) => t)
-        ? (CHECKERS[node.op] as Checker<GraphNode>)(
-            fixed ? { ...ctx, group_by: additionalGroups(group_by, fixed) } : ctx,
-            withLegacyUnit(node),
-            inputs as RelationType[],
-          )
+        ? (CHECKERS[node.op] as Checker<GraphNode>)(context, node, inputs as RelationType[])
         : undefined;
     types.set(node.id, result?.type);
     if (result) {
@@ -407,7 +404,7 @@ function checkNodes(
       populations.set(node.id, population);
       checked.push({
         ...result,
-        linked: node,
+        linked: linkedNode,
         population,
         origin,
         ...(alias_of && { alias_of }),
@@ -465,6 +462,7 @@ function checkBoundGraph(input: CheckInput, groups?: string[], missingPeriods?: 
   const graph = {
     unit,
     catalog: input.catalog,
+    policy: ctx.policy,
     viewer: input.viewer,
     nodes,
     output,
@@ -522,52 +520,4 @@ export function typeCheckAnalysis(input: AnalysisCheckInput, minimum = false): C
   return typeCheck({ ...input, require_aggregated: input.require_aggregated ?? true }, minimum);
 }
 
-/** Type-checks a controlled drilldown run: accepts only `DrilldownViewer`. */
-export function typeCheckDrilldown(input: DrilldownCheckInput): CheckResult {
-  return typeCheck(input);
-}
-
-/** Only the admitted aggregate's ancestors may be read with record privileges. */
-export function checkDrillPlan(
-  input: DrilldownCheckInput,
-  agg_node_id: string,
-  measure_key: string,
-): DrillPlanResult {
-  const result = checkNodes({ ...input, params: input.params ?? {} }, { aggregate: agg_node_id });
-  if (!result.ok) return result;
-  const { checked: nodes, ctx, param_defs, params } = result;
-  const agg = nodes.find((c) => c.node.id === agg_node_id);
-  const node = agg?.node;
-  const pre = node?.op === "aggregate" && nodes.find((c) => c.node.id === node.input);
-  const measure = node?.op === "aggregate" && own(node.measures, measure_key);
-  const lineage = agg && own(agg.type.columns, measure_key)?.drill_source;
-  if (!agg || !pre || pre.type.layer !== "entity" || !measure || !lineage) {
-    at(ctx, agg_node_id)("GRAPH_INVALID", "无法还原该度量的汇总来源");
-    return result.failed();
-  }
-  checkOutput(ctx, agg);
-  if (ctx.diags.length) return result.failed();
-  const readable_columns = readableColumns(pre.type);
-  const keys = new Set([...lineage.group_bindings.map((b) => b.group_key), pre.type.primary_key]);
-  return {
-    ok: true,
-    checked: {
-      nodes,
-      agg,
-      pre,
-      measure,
-      measure_key,
-      param_defs,
-      params: params.values,
-      clock: { spec: input.clock, points: ctx.points, vectorized: ctx.points.length > 1 },
-      readable_columns,
-      row_filter: measureRowFilter(measure, pre.type),
-      unique_entity:
-        !!pre.type.primary_key && pre.type.unique_keys.some((key) => key.every((k) => keys.has(k))),
-      accessed_sources: mergeAccessed(
-        agg.type.accessed_sources,
-        ...readable_columns.map((k) => originsToMap(pre.type.columns[k]?.origins)),
-      ),
-    },
-  };
-}
+export { checkDrillPlan, isDrillableSource } from "./record_plan.ts";

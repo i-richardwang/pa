@@ -1,10 +1,12 @@
-import { hasDrilldown } from "@pa/kernel/protocol";
+import { hasDrilldown, recordBlockReason } from "@pa/kernel/protocol";
 import {
   type CardHost,
   CardSearchInput,
   type CardVisit,
+  type CrystalDrillCell,
   cardVisit,
   CrystalBoxCard,
+  RECORD_BLOCK_TEXT,
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
@@ -19,7 +21,7 @@ import {
   personalMetricsQueryOptions,
   useRerunCardMutation,
 } from "#/queries";
-import { Magpie } from "#/ui/index";
+import { Button, Magpie } from "#/ui/index";
 import { definitionHost } from "#/shared/definition_host";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
@@ -28,6 +30,7 @@ const NOTICE_MS = 4000;
 
 export function LiveCard({
   visit,
+  linkedCell,
   onVisitChange,
   busy: busyExternal = false,
   onSaveView,
@@ -36,6 +39,7 @@ export function LiveCard({
   onCertify,
 }: {
   visit: CardVisit;
+  linkedCell?: CrystalDrillCell & { dismiss: () => void };
   /** Shows the card visit an edit produced. */
   onVisitChange: (visit: CardVisit) => void;
   /** The surface is opening another card in place of this one. */
@@ -52,6 +56,12 @@ export function LiveCard({
   const { mutate: rerun, reset: resetRerun, isPending: rerunning } = useRerunCardMutation();
   const [edits] = useState(createRequestCoordinator);
   const [drill, setDrill] = useState<DrillTarget | null>(null);
+  const { stale } = payload;
+  const blocked = linkedCell && recordBlockReason(payload, linkedCell.measure, linkedCell.row);
+  const linked =
+    linkedCell && !blocked
+      ? { payload, cell: { measure: linkedCell.measure, row: linkedCell.row } }
+      : undefined;
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const { exportCsv } = useCardExportCsv({ onExported: setNotice, onFailed: setActionError });
@@ -87,31 +97,44 @@ export function LiveCard({
     [certified.data, personal.data],
   );
 
-  const host: CardHost = {
-    edit: (patch, choose, nextDrillPath) => {
-      const handle = edits.begin();
-      if (!handle) return;
-      setActionError(null);
-      rerun(
-        { input: { run_id: payload.run_id, ...patch }, signal: handle.signal },
-        {
-          onSuccess: (next) => {
-            if (!edits.isCurrent(handle)) return;
-            onVisitChange(cardVisit(next, nextDrillPath ? nextDrillPath(next) : []));
-          },
-          onError: (error) => {
-            if (!edits.isCurrent(handle)) return;
-            const failure = normalizeAppError(error);
-            const ranking = failure.diagnostics?.[0]?.ranking;
-            if (ranking && choose) return choose(ranking);
-            setActionError(errorText(failure) ?? "重算失败，请稍后重试");
-          },
+  type Edit = Parameters<NonNullable<CardHost["edit"]>>;
+  function edit(
+    patch: Edit[0] | { pin_mode: "latest" },
+    choose?: Edit[1],
+    nextDrillPath?: Edit[2],
+  ) {
+    const handle = edits.begin();
+    if (!handle) return;
+    setActionError(null);
+    rerun(
+      { input: { run_id: payload.run_id, ...patch }, signal: handle.signal },
+      {
+        onSuccess: (next) => {
+          if (!edits.isCurrent(handle)) return;
+          onVisitChange(cardVisit(next, nextDrillPath ? nextDrillPath(next) : []));
         },
-      );
-    },
+        onError: (error) => {
+          if (!edits.isCurrent(handle)) return;
+          const failure = normalizeAppError(error);
+          const ranking = failure.diagnostics?.[0]?.ranking;
+          if (ranking && choose) return choose(ranking);
+          setActionError(errorText(failure) ?? "重算失败，请稍后重试");
+        },
+      },
+    );
+  }
+
+  const host: CardHost = {
+    edit,
     busy: busyExternal || rerunning,
     opening: busyExternal,
-    feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
+    feedback:
+      linkedCell && blocked && blocked !== "stale" && !actionError && !notice
+        ? {
+            error: `链接中的明细当前不可查看。${RECORD_BLOCK_TEXT[blocked]}`,
+            dismiss: linkedCell.dismiss,
+          }
+        : { error: actionError, notice, dismiss: () => setActionError(null) },
     dimensions: context?.dimensions,
     orgHierarchy: context?.org_hierarchy,
     hierarchies: context?.hierarchies,
@@ -136,10 +159,32 @@ export function LiveCard({
 
   return (
     <>
+      {stale && (
+        <div className="flex flex-wrap items-center gap-2 text-caption text-ink-2">
+          {blocked === "stale"
+            ? "数据已更新，请在最新结果中重新选择明细。"
+            : "数据已更新，这里仍是当时的结果。"}
+          <Button
+            disabled={busyExternal}
+            loading={rerunning}
+            onClick={() => edit({ pin_mode: "latest" })}
+            size="xs"
+            variant="tertiary"
+          >
+            查看最新结果
+          </Button>
+        </div>
+      )}
       <CardSearchInput value={Magpie.SearchInput}>
         <CrystalBoxCard drillPath={drillPath} host={host} payload={payload} visitKey={visit} />
       </CardSearchInput>
-      <RecordsSheet onClose={() => setDrill(null)} target={drill} />
+      <RecordsSheet
+        onClose={() => {
+          setDrill(null);
+          if (linked) linkedCell?.dismiss();
+        }}
+        target={linked ?? drill}
+      />
     </>
   );
 }

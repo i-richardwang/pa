@@ -12,7 +12,7 @@ import { summarizeAccessPack } from "../platform/access.ts";
 import { PlatformError, UnauthorizedError } from "../platform/errors.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
-import { AuthorizationGrantSchema } from "../protocol/accounts.ts";
+import { AuthorizationGrantSchema, effectiveFieldGrants } from "../protocol/accounts.ts";
 import { packsForUsers } from "../storage/access_packs.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
@@ -252,13 +252,15 @@ export function resolvePrincipalFromUser(
   if (!governance) return { userId: u.id, name: u.name, email: u.email, ...grant };
   const catalogSources = governance.adminCatalogSources();
   const packs = assigned.map((pack) => summarizeAccessPack(pack, catalogSources));
-  const drilldownSources = [...new Set(packs.flatMap((p) => p.drilldown_sources))].sort();
+  const fieldGrants = effectiveFieldGrants(assigned, catalogSources);
+  const drilldownSources = [...new Set(packs.flatMap((pack) => pack.drilldown_sources))].sort();
   return {
     userId: u.id,
     name: u.name,
     email: u.email,
     ...grant,
     packs,
+    fieldGrants,
     drilldownSources,
   };
 }

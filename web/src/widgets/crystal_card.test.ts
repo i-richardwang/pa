@@ -90,9 +90,10 @@ const delivery = (run_id: string, widget_token?: string, extra: object = {}) => 
 
 function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
   const calls: Call[] = [];
+  const getHostCapabilities = app.getHostCapabilities ?? (() => ({ serverTools: {} }));
   const card = createCrystalCard(
     {
-      getHostCapabilities: () => ({}),
+      getHostCapabilities,
       requestDisplayMode: async () => ({ mode: "inline" }),
       // Like the MCP client, rejects as soon as the caller aborts.
       callServerTool: (params, options) =>
@@ -116,6 +117,7 @@ function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
       download: { document: {} as Document, url: URL },
     },
   );
+  card.store.set({ capabilities: getHostCapabilities(), connected: true });
   return {
     ...card,
     calls,
@@ -141,6 +143,91 @@ const TOKEN_CAPABILITIES = [
 ] as const;
 
 describe("crystal_card", () => {
+  test("仅能打开链接的宿主无需凭证即可跳转，链接只携带当前运行和可见单元格坐标", async () => {
+    const links: string[] = [];
+    const { lifecycle, host, calls, state } = widget({
+      getHostCapabilities: () => ({ openLinks: {} }),
+      openLink: async ({ url }) => {
+        links.push(url);
+        return { isError: true };
+      },
+    });
+    const result = (console_url: string) => {
+      const card = delivery("run_a", undefined, {
+        columns: [
+          payload.columns[0],
+          {
+            ...payload.columns[1],
+            drilldown: { kind: "records", dimensions: ["org"], people: true },
+          },
+        ],
+        rows: [...payload.rows, { org: { value: "Org B" }, hc: { value: null, suppressed: true } }],
+      });
+      return {
+        ...card,
+        _meta: {
+          ...card._meta,
+          widget_context: {
+            dimensions: [],
+            org_hierarchy: [],
+            membership_only: false,
+            org_directory: { organizations: [], departments: [] },
+            available_metrics: [],
+            console_url,
+          },
+        },
+      };
+    };
+    const address = "https://pa.example/explore?run=run_a";
+    const input = { measure: "hc", row: 0 };
+    lifecycle.onToolResult(result(address));
+    expect(host().drilldown).toBeUndefined();
+    const open = host().openRecordsLink!;
+    await open({ ...input, row: 1 });
+    await open({ ...input, row: "overall" });
+    await open({ ...input, measure: "org" });
+    expect(links).toHaveLength(0);
+    await open(input);
+    expect(links).toEqual([`${address}&measure=hc&row=0`]);
+    expect(calls).toHaveLength(0);
+    expect(state().actionError).toContain("PA 控制台");
+    host().feedback!.dismiss!();
+    expect(state().actionError).toBeNull();
+    for (const url of [
+      "javascript:alert(1)",
+      "https://pa.example/explore?run=run_b",
+      `${address}&more=1`,
+      "https://user@pa.example/explore?run=run_a",
+    ]) {
+      lifecycle.onToolResult(result(url));
+      expect(host().openRecordsLink).toBeUndefined();
+    }
+    await open(input);
+    expect(links).toHaveLength(1);
+    const unsupported = widget();
+    unsupported.lifecycle.onToolResult(result(address));
+    expect(unsupported.host().openRecordsLink).toBeUndefined();
+  });
+
+  test("卡片有凭证但宿主未声明工具转发时，照常阅读和交接，不提供任何服务端操作", () => {
+    for (const capabilities of [undefined, {}, { openLinks: {} }]) {
+      const { lifecycle, host, calls, state } = widget({
+        getHostCapabilities: () => capabilities,
+      });
+      lifecycle.onToolResult(delivery("run_a", "tok_a"));
+      expect(state().payload).toMatchObject({ run_id: "run_a", rows: payload.rows });
+      for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
+      expect(host().copyText).toBeDefined();
+      expect(host().handoff).toBeDefined();
+      lifecycle.onToolResult({
+        content: [],
+        _meta: { payload: attribution, widget_token: "tok_a" },
+      });
+      expect(state().payload).toEqual(attribution);
+      expect(host().explain).toBeUndefined();
+      expect(calls).toHaveLength(0);
+    }
+  });
   test("完整定义只从卡片私有载荷读取，兼容仅有 YAML 的旧载荷", async () => {
     const { lifecycle, host, calls } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
@@ -232,7 +319,7 @@ describe("crystal_card", () => {
     expect(runId()).toBe("run_a");
   });
 
-  test("凭证过期后卡片留在屏幕上只读：说明一直都在，只剩交回对话的入口", async () => {
+  test("凭证过期后收起服务端操作，保留卡片、原因和交回对话的入口", async () => {
     const { lifecycle, host, calls, runId } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
     host().edit!({ limit: 1 });

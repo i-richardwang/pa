@@ -291,6 +291,18 @@ export function ExplorePage({
             {current ? (
               <LiveCard
                 busy={cards.opening}
+                linkedCell={
+                  cards.settled &&
+                  search.run === current.visit.payload.run_id &&
+                  search.measure &&
+                  search.row !== undefined
+                    ? {
+                        measure: search.measure,
+                        row: search.row,
+                        dismiss: () => onSearchChange({ run: search.run }, true),
+                      }
+                    : undefined
+                }
                 onCertify={
                   publishable && cards.settled && cards.addressKey
                     ? () =>

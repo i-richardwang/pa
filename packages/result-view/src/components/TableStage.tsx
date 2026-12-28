@@ -1,6 +1,7 @@
 import {
   cellText,
   type CrystalBoxPayload,
+  drillableCell,
   formatTableCell,
   measureTitle,
   type OutputColumn,
@@ -141,7 +142,6 @@ export function TableStage({
     column: OutputColumn,
     position: number | "overall",
   ) {
-    const total = position === "overall";
     const cell = row[column.key];
     const field = fields.get(column.key);
     if (!cell?.suppressed && (field?.value === "delta" || field?.value === "pct_change")) {
@@ -162,12 +162,7 @@ export function TableStage({
         column={column}
         decimals={decimals.get(column.key)}
         onDrill={
-          onDrill &&
-          original(column.key) &&
-          column.drilldown &&
-          (total
-            ? Boolean(column.drilldown.overall && payload.overall_row)
-            : position < payload.rows.length)
+          onDrill && original(column.key) && drillableCell(payload, column.key, position)
             ? () => onDrill({ row: position, measure: column.key })
             : undefined
         }

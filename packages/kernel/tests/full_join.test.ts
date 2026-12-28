@@ -405,18 +405,16 @@ test("compatible survey_summarize metrics fuse into one scan and preserve per-me
 
 test("a right-side NULL group drills only its own scan and clock", async () => {
   const u = graph(at, at, { right_prefix: "r_" });
-  const lineage = check(u).output.type.columns.r_b!.drill_source!;
+  const checked = check(u);
+  const lineage = checked.output.type.columns.r_b!.drill_source!;
   assert.deepEqual(lineage.group_bindings, [{ group_key: "org", output_key: "org" }]);
   const result = checkDrillPlan(
+    checked,
     {
-      ...ctx,
-      unit: u,
-      viewer: {
-        mode: "drilldown",
-        viewer_id: "reader",
-        org_clauses: [],
-        sources: { data_b: { columns: ["period", "org", "amount", "person"], pii_columns: [] } },
-      },
+      mode: "drilldown",
+      viewer_id: "reader",
+      org_clauses: [],
+      sources: { data_b: { columns: ["period", "org", "amount", "person"], pii_columns: [] } },
     },
     lineage.agg_node_id,
     lineage.measure_key,
@@ -494,6 +492,13 @@ test("nullable value inputs and paired correlation use only participating record
       ],
       "a",
     );
+    const analysis = typeCheck({
+      ...ctx,
+      catalog,
+      unit: u,
+      manifest: { ...ctx.manifest, watermarks: { pairs: "2026-11" } },
+    });
+    assert.ok(analysis.ok, JSON.stringify(analysis));
     for (const [key, count] of [
       ["all_rows", 5],
       ["count_x", 4],
@@ -501,17 +506,7 @@ test("nullable value inputs and paired correlation use only participating record
       ["paired", 3],
       ["filtered", 1],
     ] as const) {
-      const result = checkDrillPlan(
-        {
-          ...ctx,
-          catalog,
-          unit: u,
-          manifest: { ...ctx.manifest, watermarks: { pairs: "2026-11" } },
-          viewer: { ...VIEWERS.all, mode: "drilldown" },
-        },
-        "a",
-        key,
-      );
+      const result = checkDrillPlan(analysis.checked, VIEWERS.admin, "a", key);
       assert.ok(result.ok, JSON.stringify(result));
       const stmt = compileDrilldown(
         result.checked,

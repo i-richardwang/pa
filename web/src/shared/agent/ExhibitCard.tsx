@@ -1,20 +1,37 @@
 import {
+  columnDrilldown,
   hasDrilldown,
+  recordBlockReason,
   type AttributionPayload,
   type CrystalBoxPayload,
   dotted,
   isAttribution,
   type QueryComparisonKind,
 } from "@pa/kernel/protocol";
-import type { TurnCard } from "@pa/server/console-protocol";
-import { AttributionPanel, clockSummary, tableColumns, TileCaliber, TRUST } from "@pa/result-view";
+import type { RecordCell, TurnCard } from "@pa/server/console-protocol";
+import {
+  AttributionPanel,
+  RECORD_BLOCK_TEXT,
+  RecordConditions,
+  recordLabel,
+  clockSummary,
+  tableColumns,
+  TileCaliber,
+  TRUST,
+} from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { LockKeyholeIcon, Maximize2Icon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  LockKeyholeIcon,
+  Maximize2Icon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { definitionHost } from "#/shared/definition_host";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
+import { drillContextLabel, RecordsView } from "#/shared/RecordsSheet";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { Button, Magpie } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
@@ -149,6 +166,60 @@ function StaleResult({ host, run_id }: { host: BriefHost; run_id: string }) {
   );
 }
 
+function RecordSection({
+  payload,
+  cell,
+  multiple,
+}: {
+  payload: CrystalBoxPayload;
+  cell: RecordCell;
+  multiple: boolean;
+}): ReactElement {
+  const [open, setOpen] = useState(true);
+  const target = { payload, cell };
+  const blocked = recordBlockReason(payload, cell.measure, cell.row);
+  const title = recordLabel(columnDrilldown(payload, cell.measure));
+  const context = drillContextLabel(target);
+  const label = multiple ? dotted([title, context]) : title;
+  return (
+    <section
+      data-inline-records
+      aria-label={label}
+      className="flex min-w-0 flex-col border-t border-hairline pt-2"
+    >
+      <div className="px-3 pb-2 @xs/exhibit:px-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="inline-flex items-center gap-1 text-sm font-medium">
+              <LockKeyholeIcon aria-hidden="true" className="size-3.5 text-ink-2" />
+              {title}
+            </span>
+            <span className="wrap-anywhere text-caption text-ink-2 tabular-nums">{context}</span>
+          </div>
+          {!blocked && (
+            <Button
+              variant="tertiary-subtle"
+              size="xs"
+              aria-expanded={open}
+              aria-label={`${open ? "收起" : "展开"}${label}`}
+              onClick={() => setOpen(!open)}
+            >
+              {open ? "收起" : "展开"}
+              <ChevronDownIcon aria-hidden="true" className={open ? "rotate-180" : undefined} />
+            </Button>
+          )}
+        </div>
+        {blocked ? (
+          <p className="text-caption text-ink-2">{RECORD_BLOCK_TEXT[blocked]}</p>
+        ) : (
+          <RecordConditions payload={payload} measure={cell.measure} inline />
+        )}
+      </div>
+      {!blocked && open && <RecordsView inline target={target} />}
+    </section>
+  );
+}
+
 function QueryExhibit({
   grouped,
   card,
@@ -178,6 +249,17 @@ function QueryExhibit({
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const { exportCsv } = useReadingExport();
   const { run_id } = payload;
+  // The card footer already explains freshness. Keep restrictions a refresh cannot fix.
+  const cells = (card.records ?? []).filter(({ measure, row }) => {
+    if (!stale) return true;
+    const reason = recordBlockReason(payload, measure, row);
+    return reason && reason !== "stale";
+  });
+  const covered =
+    payload.rows.length === 1 &&
+    payload.columns.every(
+      (c) => c.role !== "measure" || cells.some((cell) => cell.measure === c.key && cell.row === 0),
+    );
   const inspect = () => {
     setExpanded(false);
     host.inspect(run_id);
@@ -191,7 +273,7 @@ function QueryExhibit({
               <div className="flex items-center" ref={setTools} />
               <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
             </div>
-            {hasDrilldown(payload) ? (
+            {!cells.length && hasDrilldown(payload) ? (
               <span
                 aria-label="实名明细只有你能看到，AI 看不到"
                 className="p-1 text-ink-2"
@@ -224,6 +306,7 @@ function QueryExhibit({
         className={`flex max-h-[min(28rem,65dvh)] min-w-0 flex-col overflow-auto px-3 pb-3 @xs/exhibit:px-4 ${compact ? "has-[[data-slot=chart-canvas]]:h-72" : "has-[[data-slot=chart-canvas]]:h-96"}`}
       >
         <ReadingLiveCard
+          allowDrilldown={expanded || !covered}
           expanded={expanded}
           onExpandedChange={setExpanded}
           onExplore={inspect}
@@ -233,6 +316,14 @@ function QueryExhibit({
           payload={payload}
         />
       </div>
+      {cells.map((cell) => (
+        <RecordSection
+          key={`${cell.measure}:${cell.row}`}
+          payload={payload}
+          cell={cell}
+          multiple={cells.length > 1}
+        />
+      ))}
     </ExhibitFrame>
   );
 }
@@ -267,17 +358,24 @@ function AttributionExhibit({
   );
 }
 
-export function ExhibitCard({
-  card,
-  host,
-  grouped = false,
-}: {
+type ExhibitProps = {
   card: TurnCard;
   host: BriefHost;
   grouped?: boolean;
-}): ReactElement {
-  const { data, error, refetch } = useQuery(shownCardQueryOptions(card.run_id));
-  if (error || !data)
+};
+
+export function ExhibitCard(props: ExhibitProps): ReactElement {
+  const { run_id, records } = props.card;
+  // 同轮汇总转为名单时重新核验权限，后续追加读数保留已展开或收起的名单。
+  return <AdmittedExhibit key={`${run_id}:${!!records?.length}`} {...props} />;
+}
+
+function AdmittedExhibit({ card, host, grouped = false }: ExhibitProps): ReactElement {
+  const { data, error, refetch, isFetchedAfterMount } = useQuery({
+    ...shownCardQueryOptions(card.run_id),
+    ...(card.records && { refetchOnMount: "always" as const }),
+  });
+  if (error || !data || (card.records && !isFetchedAfterMount))
     return (
       <ExhibitFrame card={card}>
         <div className="px-4 pb-4">
@@ -297,9 +395,7 @@ export function ExhibitCard({
       </ExhibitFrame>
     );
   const { payload, stale } = data;
-  return isAttribution(payload) ? (
-    <AttributionExhibit card={card} host={host} payload={payload} stale={stale} />
-  ) : (
-    <QueryExhibit grouped={grouped} card={card} host={host} payload={payload} stale={stale} />
-  );
+  if (isAttribution(payload))
+    return <AttributionExhibit card={card} host={host} payload={payload} stale={stale} />;
+  return <QueryExhibit grouped={grouped} card={card} host={host} payload={payload} stale={stale} />;
 }

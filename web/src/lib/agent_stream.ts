@@ -1,4 +1,5 @@
 import { TrustBadgeSchema } from "@pa/kernel/protocol";
+import { RecordCellsSchema } from "@pa/server/console-protocol";
 import type {
   AgentEvent,
   AgentStreamEvent,
@@ -53,6 +54,8 @@ const traceStep = z.discriminatedUnion("kind", [
 const clarification = { question: z.string(), options };
 const card = {
   run_id: id,
+  records: RecordCellsSchema.optional(),
+  view_unsupported: z.literal(true).optional(),
   base_run_id: id.optional(),
   title: z.string(),
   trust_badge: TrustBadgeSchema,

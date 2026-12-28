@@ -22,6 +22,8 @@ import {
   newUse,
   orgTaint,
   originsOf,
+  outputColumn,
+  RECORDS_HINT,
   productUnit,
   protection,
   rejectCrossEntity,
@@ -129,7 +131,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
   const bindingClock = checkBinding(ctx, fail, node.time);
   checkPublished(ctx, fail, source, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
-  const read = readSource(ctx, node.id, governed, node.time, bindingClock, spans, false);
+  const read = readSource(ctx, node.id, governed, node.time, bindingClock, spans);
   if (read.piiImplicit.length) {
     fail(
       "PII_UNAUTHORIZED",
@@ -400,18 +402,6 @@ function measureColumn(
   };
 }
 
-/** The single drilldown projection: columns of `rel` this viewer may read as entity records. */
-export function readableColumns(rel: RelationType): string[] {
-  return Object.entries(rel.columns)
-    .filter(
-      ([name, col]) =>
-        !name.startsWith("__") &&
-        col.scope_tag !== "unreadable" &&
-        col.identity?.class !== "join_only_pseudonym",
-    )
-    .map(([name]) => name);
-}
-
 function conjuncts(expr?: Expr): string[] {
   if (!expr) return [];
   return expr.kind === "binary" && expr.op === "and"
@@ -459,7 +449,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   const groupCols: [string, ColumnType][] = [];
   let entityGroup: string | undefined;
   for (const g of groups) {
-    const col = lookup(fail, input, g, true, use);
+    const col = outputColumn(ctx, node.id, input, g, use);
     const id = col?.identity;
     const individual =
       col?.row_identifying || (id && (id.person || entity?.row_entities.includes(id.entity)));
@@ -468,7 +458,11 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   }
   const staysEntity = !!(entity && entityGroup);
   if (entityGroup && entity?.k_guard)
-    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `受保护明细不能按个体键「${entityGroup}」汇总`);
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      `受保护明细不能按个体键「${entityGroup}」汇总`,
+      RECORDS_HINT,
+    );
   const guard = entityGroup ? undefined : entity?.k_guard;
   if (guard) rejectCrossEntity(fail, input, groups, "分组字段");
   // Masking a group's measures still publishes its key; non-public keys must not appear below k.

@@ -25,7 +25,6 @@ export interface RequestContext {
   readonly access: EffectiveAccess;
   analysisFor(view: ViewScope): AnalysisViewer;
   projectCatalog(): CatalogProjection;
-  canDrilldownLineage: EffectiveAccess["canDrilldownLineage"];
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
   sourceView?: { id: string; view: ComposedView };
@@ -216,7 +215,6 @@ export class RequestContexts {
       access,
       analysisFor: (view) => access.analysisViewer(view),
       projectCatalog: () => access.projectCatalog(),
-      canDrilldownLineage: access.canDrilldownLineage,
       pkg,
       orgDirectory: () => (directory ??= this.publications.directoryFor(principal, current)),
       departmentLabels: (ids) => this.publications.departmentLabelsFor(principal, current, ids),

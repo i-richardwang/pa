@@ -53,7 +53,9 @@ export function seedDemoAccessPacks(db: SqliteDatabase): void {
       const prev = mergedFull[sourceId];
       mergedFull[sourceId] = {
         columns: [...new Set([...(prev?.columns ?? []), ...rule.columns])].sort(),
-        ...(prev?.drilldown || rule.drilldown ? { drilldown: true } : {}),
+        record_columns: [
+          ...new Set([...(prev?.record_columns ?? []), ...(rule.record_columns ?? [])]),
+        ].sort(),
         ...(prev?.drilldown_pii_columns?.length || rule.drilldown_pii_columns?.length
           ? {
               drilldown_pii_columns: [

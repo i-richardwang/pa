@@ -11,10 +11,11 @@ import type {
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import type { ProposalEffect, WriteChange } from "../protocol/agent.ts";
+import type { RecordCell, ProposalEffect, WriteChange } from "../protocol/agent.ts";
 import {
   describeDiagnosticsFailure,
   describeKernelError,
+  KernelRequestError,
   type DescribedKernelError,
 } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
@@ -36,6 +37,7 @@ import {
   compactRow,
   formatAttributionForAgent,
   formatQueryForAgent,
+  recordRow,
 } from "./agent_format.ts";
 import { boardInput, boardWrite } from "./board_actions.ts";
 import { SUPPRESSED_MARK } from "./card_actions.ts";
@@ -52,7 +54,7 @@ import {
 } from "./write_plan.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  '需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写内联公式或指标定义前用 include_guide。用 lookup 核对组织及筛选值。临时探索、派生计算或单源汇总直接在 query.metrics 中用 aggregate 简写或 inline 完整 DAG，并与官方指标自由并排组合；需要跨分析复用公式或后续认证为官方指标时用 define_metric（支持直接写 steps、aggregate，或用 from_run / from_view 从已有卡片或视图显式提取局部指标），派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势、对照与展示卡片（支持 from 已有 run_id 继续调整，省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照）。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比用 compare_to 的 yoy、mom，前年同期传 {shift:{years:-2}}，固定对照传 {clock:"2024-11"}。同比涨幅前五传 compare_to=yoy、sort=[{column:指标列名,direction:"desc",value:"delta"}]、limit=5，百分比差值按百分点读，非百分比相对变化用 pct_change。业务对照随 save_view 保留，动态追踪用 live。其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图（随视图保留局部指标，不自动登记个人指标），用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、数据源/字段授权、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。';
+  '需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写内联公式或指标定义前用 include_guide。用 lookup 核对组织及筛选值。临时探索、派生计算或单源汇总直接在 query.metrics 中用 aggregate 简写或 inline 完整 DAG，并与官方指标自由并排组合；需要跨分析复用公式或后续认证为官方指标时用 define_metric（支持直接写 steps、aggregate，或用 from_run / from_view 从已有卡片或视图显式提取局部指标），派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势、对照与展示卡片（支持 from 已有 run_id 继续调整，省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照）。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比用 compare_to 的 yoy、mom，前年同期传 {shift:{years:-2}}，固定对照传 {clock:"2024-11"}。同比涨幅前五传 compare_to=yoy、sort=[{column:指标列名,direction:"desc",value:"delta"}]、limit=5，百分比差值按百分点读，非百分比相对变化用 pct_change。业务对照随 save_view 保留，动态追踪用 live。其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图（随视图保留局部指标，不自动登记个人指标），用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、数据源/字段授权、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。用户明确要看名单或构成记录时，用 query 保留人群条件查询对应统计量，传 present: {records:true}，多指标用 present: {records:["指标列名"]}，不按姓名或工号分组。只问统计量时不展开。按 record_actions 区分人员名单（people）、构成记录（records）与分母队列（denominator）。不可用时只说明原因，不编造名单。外部客户端请求名单时直接提供对应的 url，缺少直达地址时可用 console_url 查看汇总。';
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -100,7 +102,7 @@ export type KernelToolOutcome =
       /** What storage keeps in place of a `text` that holds a short-lived credential. */
       persistedText?: string;
       /** The card the call shows, with what its controls may offer its viewer. */
-      card?: { payload: CardPayload; context?: CardHostContext };
+      card?: { payload: CardPayload; context?: CardHostContext; records?: RecordCell[] };
       /** What an open card asked for besides a card. */
       data?:
         | DimensionValues
@@ -176,6 +178,33 @@ const groupingOutput = {
     )
     .optional(),
 };
+function requestedCells(
+  payload: CrystalBoxPayload,
+  present: z.infer<typeof queryInput>["present"],
+): RecordCell[] | undefined {
+  if (typeof present !== "object") return;
+  const keys = payload.columns.filter((c) => c.role === "measure").map((c) => c.key);
+  const measures = present.records === true ? keys : [...new Set(present.records)];
+  const invalid = (message: string) =>
+    new KernelRequestError(
+      400,
+      "VALIDATION_ERROR",
+      message,
+      undefined,
+      "保留原口径，使用 from 引用返回的 run_id 修正展示请求。目标不明确时先请用户选择。",
+      { runId: payload.run_id },
+    );
+  if (present.records === true ? keys.length !== 1 : measures.some((key) => !keys.includes(key)))
+    throw invalid(`请用 present.records 数组指定指标列，可选 ${keys.join("、")}`);
+  if (!present.row && payload.rows.length === 0) return;
+  const row = recordRow(payload, present.row);
+  if (row === undefined)
+    throw invalid(
+      "请限定到一个人群和时点。只有明确查看整体且存在整体行时，才传入 present.row = overall。",
+    );
+  return measures.map((measure) => ({ measure, row }));
+}
+
 const queryOutput = z.looseObject({
   ...groupingOutput,
   ok: z.literal(true),
@@ -183,6 +212,7 @@ const queryOutput = z.looseObject({
   trust_badge: trustBadge,
   title: z.string(),
   publication_version: z.string(),
+  stale: z.literal(true).optional(),
   columns: z.array(jsonObject),
   rows: z.array(jsonObject),
   returned_rows: z.number(),
@@ -191,8 +221,19 @@ const queryOutput = z.looseObject({
   truncation_reason: z.enum(["row_limit", "size_limit"]).optional(),
   truncation_note: z.string().optional(),
   console_url: z.string().optional(),
-  can_drilldown: z.boolean(),
-  drillable_measures: z.array(z.string()),
+  record_actions: z.array(
+    z.union([
+      z.strictObject({
+        measure: z.string(),
+        kind: z.enum(["people", "records", "denominator"]),
+        url: z.string().optional(),
+      }),
+      z.strictObject({
+        measure: z.string(),
+        unavailable: z.enum(["permission", "stale", "unsupported", "suppressed", "empty"]),
+      }),
+    ]),
+  ),
 });
 const exportOutput = z.looseObject({
   ok: z.literal(true),
@@ -614,7 +655,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "用 metrics 或 from 求值。metrics 每项可为具名指标 ID / { unit_id, version?, local?, as?, params?, measures? }、单源简写 { aggregate, as?, measures? } 或完整 DAG { inline, params?, as?, measures? }，可自由并排混查。params 只传业务参数，group_by 统一分组，新查询省略时取最小合法粒度（通常为整体）。degenerate_terms 提示同值相除或相减。支持分组、筛选、排序、Top N、对照（from 已有 run_id 时省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照），filters 默认 eq，差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
+        "用 metrics 或 from 求值。用户要名单时传 present: {records:true}，多指标用 records 列名数组。metrics 每项可为具名指标 ID / { unit_id, version?, local?, as?, params?, measures? }、单源简写 { aggregate, as?, measures? } 或完整 DAG { inline, params?, as?, measures? }，可自由并排混查。params 只传业务参数，group_by 统一分组，新查询省略时取最小合法粒度（通常为整体）。degenerate_terms 提示同值相除或相减。支持分组、筛选、排序、Top N、对照（from 已有 run_id 时省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照），filters 默认 eq，差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
       visibility: "model",
       inputSchema: queryInput,
       outputSchema: queryOutput,
@@ -628,7 +669,9 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           envelope,
         );
         if (!result.ok) return diagnosed(result.diagnostics);
+        const records = requestedCells(result.payload, input.present);
         const structured = formatQueryForAgent(result.payload, {
+          records,
           card_presented: present,
           baseUrl: exports?.baseUrl,
         });
@@ -636,7 +679,9 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           ok: true,
           structured,
           text: JSON.stringify(structured),
-          ...(present && { card: { payload: result.payload, context: result.context } }),
+          ...(present && {
+            card: { payload: result.payload, context: result.context, ...(records && { records }) },
+          }),
         };
       },
     }),

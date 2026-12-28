@@ -23,7 +23,7 @@ import { parseUnit, type AnalysisUnit, type Expr } from "../src/engine/ir.ts";
 import { unwrapJsonInput } from "../src/engine/json_input.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import type { TimeExpr } from "../src/engine/temporal.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import * as protocol from "../src/protocol.ts";
 import {
   promotedTurnover,
@@ -749,7 +749,7 @@ describe("Strict-Op Hybrid compilation", () => {
 
 async function execute(
   u: AnalysisUnit,
-  viewer: ViewerContext,
+  viewer: AnalysisViewer,
   clockSpec: ClockSpec,
   registry: UnitRegistry = new UnitRegistry(),
 ): Promise<ExecutionResult> {
@@ -773,7 +773,7 @@ const sortedRows = (r: ExecutionResult) =>
 
 async function assertRoundTripParity(
   u: AnalysisUnit,
-  viewer: ViewerContext,
+  viewer: AnalysisViewer,
   clockSpec: ClockSpec,
   registry?: UnitRegistry,
 ): Promise<ExecutionResult> {

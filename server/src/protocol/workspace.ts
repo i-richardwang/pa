@@ -130,6 +130,7 @@ export interface AdminCatalogColumn {
   scalar: ScalarType;
   pii: boolean;
   structural: boolean;
+  identity?: boolean;
   hidden?: boolean;
   description?: string;
 }

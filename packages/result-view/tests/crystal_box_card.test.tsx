@@ -10,7 +10,7 @@ import type {
 import type { CrystalDrillCell } from "../src/card_host.ts";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import { readoutModel } from "../src/compiler/readout.ts";
-import { ReadingCard } from "../src/components/ReadingCard.tsx";
+import { ReadingCard, RecordConditions } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import {
   base,
@@ -45,7 +45,20 @@ import {
   recorder,
   deferred,
 } from "./_card.ts";
-import { cardOf, leavers, use } from "./_reading.ts";
+import {
+  cardOf,
+  column,
+  define,
+  figure,
+  leaf,
+  leavers,
+  literal,
+  op,
+  read,
+  rows,
+  step,
+  use,
+} from "./_reading.ts";
 
 afterEach(cleanup);
 
@@ -209,7 +222,7 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   expect(locked.container.querySelector("[data-drill-hint]")).toBeNull();
   cleanup();
 
-  // A surface that lends no drilldown (the MCP widget) only says where the records live.
+  // A surface that cannot open links only says where the records live.
   const widget = render(
     <CrystalBoxCard payload={asTable(base)} host={{ edit: () => undefined }} />,
   );
@@ -218,6 +231,72 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   expect(hint?.textContent).toBe("实名明细需在 PA Web 控制台查看");
   // It stands beside the caliber, not among the conditions the reader can change.
   expect(hint?.closest('[aria-label="查询控件"]')).toBeNull();
+});
+
+test("名单显示目标读数的筛选和度量条件，分母记录排除分子的专属条件", () => {
+  const where = op("=", column("绩效", "rating"), literal("A"));
+  const group = rows("staff", [
+    read("source", "员工", "月末"),
+    step("level", { r: "filter", where: op("=", column("职级", "level"), literal("P5")) }),
+  ]);
+  const figures = { high: figure("高绩效", group, { where }), everyone: figure("全部", group) };
+  const high = leaf({ figures }, "high");
+  const ratio = op("/", high, leaf({ figures }, "everyone"));
+  for (const denominator of [false, true]) {
+    const reading = define([{ title: "高绩效", formula: denominator ? ratio : high }], {
+      figures,
+      rows: [group],
+    });
+    const payload: CrystalBoxPayload = {
+      ...pointCard,
+      reading: cardOf(use("metric", "high", reading, { key: "headcount" })),
+      columns: [
+        {
+          ...pointCard.columns[1]!,
+          drilldown: { kind: denominator ? "denominator" : "records", dimensions: [] },
+        },
+      ],
+    };
+    const text = renderHtml(<RecordConditions payload={payload} measure="headcount" />);
+    expect(text).toContain("职级 = P5");
+    expect(text.includes("绩效 = A")).toBe(!denominator);
+  }
+});
+
+test("单个数字的操作区分人员名单、分母和构成记录，外部宿主只提供跳转", async () => {
+  const cells: CrystalDrillCell[] = [];
+  const card = (kind: "records" | "denominator", people = false): CrystalBoxPayload => ({
+    ...pointCard,
+    columns: [{ ...pointCard.columns[1]!, drilldown: { kind, people, dimensions: [] } }],
+    rows: [{ headcount: { value: 3 } }],
+  });
+  const local = { drilldown: (cell: CrystalDrillCell) => cells.push(cell) };
+  const { container, rerender, getByRole } = render(
+    <CrystalBoxCard payload={card("records", true)} host={local} />,
+  );
+  expect(container.querySelector("[data-drilldown-cell]")?.getAttribute("title")).toContain(
+    "人员名单",
+  );
+  await click(getByRole("button", { name: "查看人员名单" }));
+  expect(cells).toEqual([{ measure: "headcount", row: 0 }]);
+  rerender(<CrystalBoxCard payload={card("denominator")} host={local} />);
+  expect(getByRole("button", { name: "查看分母记录" })).toBeTruthy();
+  rerender(
+    <CrystalBoxCard payload={card("records")} host={{ openRecordsLink: local.drilldown }} />,
+  );
+  await click(getByRole("button", { name: "在 PA 中查看构成记录" }));
+  expect(cells).toHaveLength(2);
+  rerender(
+    <CrystalBoxCard
+      payload={{
+        ...card("records", true),
+        rows: [{ headcount: { value: null, suppressed: true } }],
+      }}
+      host={local}
+    />,
+  );
+  expect(container.querySelector("[data-drilldown-cell]")).toBeNull();
+  expect(container.textContent).not.toContain("查看人员名单");
 });
 
 test("视图说明仅在运行依据中展示一次，不列出全部指标", async () => {

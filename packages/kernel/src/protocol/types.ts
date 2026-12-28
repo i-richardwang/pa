@@ -112,10 +112,13 @@ export interface ColumnDrilldown {
   kind: "records" | "denominator";
   dimensions: string[];
   overall?: boolean;
+  /** The measure counts people and its contributing records are unique per person. */
+  people?: boolean;
 }
 
 export interface OutputColumn {
   drilldown?: ColumnDrilldown;
+  records_unavailable?: "permission" | "stale" | "unsupported";
   key: string;
   title: string;
   scalar: ScalarType;

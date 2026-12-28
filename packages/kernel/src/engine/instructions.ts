@@ -120,7 +120,7 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 6. **右删失（horizon_guard）**：在事件后固定窗口观察结局时，在 attach_survival 或 join 上声明 \`horizon_guard\`；\`exclude_immature\` 会剔除观察期未满的样本并在口径中报告数量，\`flag_immature\` 只打标记。
 7. **derive 不可变**：derive / window 新增的列不能与已有列重名，汇总指标不能与分组列重名（COLUMN_CONFLICT）；要改口径就新建列名，再用 select 裁剪重命名。
 8. **行级权限**：每次读取都按查看者组织范围在源头过滤（全局存续流只能经 attach_survival 补充到已限定的队列上）。
-9. **身份与实名**：无实名明细权限时，实名列在读取边界即被移除（PII_UNAUTHORIZED）；个人实体键变为仅可关联的假名，只能用于关联键、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
+9. **身份与实名**：分析查询始终移除实名列（PII_UNAUTHORIZED）。查看名单时保留原人群条件查询人数，传 \`present: {records:true}\`，多指标用 \`present: {records:["headcount"]}\` 指定要展开的指标列。个人实体键变为仅可关联的假名，只能用于关联键、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
 10. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
 11. **区分「业务归属」与「查看者权限」**：判断员工是否仍在原部门/原组织，必须显式比较事件时与当前的原子归属列（按部门子树授权时须比较部门键 \`now_<dept_col> = <dept_col>\`，不可用粗粒度组织列跨左关联判定），禁止用左关联非空代替原归属——查看者看不到的范围在左关联中同样为空。
 12. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组；一对多关联扩行或合并后的存量不能求和，须在扩行前汇总。比率（rate）与序数评分（ordinal，如 Likert 1–5 分）不能求和或平均——比率用 safe_ratio 或分子分母重算，序数评分的业务统计方式须由指标定义或用户指定；derive / window 推断出的存量、比率与序数评分不能用 quantity 改标为其他类型（ADDITIVITY_VIOLATION）。

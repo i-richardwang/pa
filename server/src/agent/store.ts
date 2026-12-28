@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { RecordCellsSchema, type RecordCell } from "../protocol/agent.ts";
 import type {
   AgentProposal,
   AgentSessionRecord,
@@ -17,6 +18,12 @@ type Row = Record<string, unknown>;
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 const decoded = <T>(value: unknown) =>
   typeof value === "string" ? (JSON.parse(value) as T) : undefined;
+
+function storedCells(json: unknown): RecordCell[] | undefined {
+  if (json == null) return;
+  const value = decoded(json);
+  return RecordCellsSchema.parse(Array.isArray(value) ? value : [value]);
+}
 
 export interface StoredSession extends AgentSessionRecord {
   /** Everything the session holds was gathered under this grant. */
@@ -48,7 +55,7 @@ export interface StoredTurn {
   /** The publication an answer began on, as far as it was recorded. */
   publication_version?: string;
   /** Every card the turn depends on, in the order it came to them. */
-  references: { card_id: string; presented: boolean }[];
+  references: { card_id: string; presented: boolean; records?: RecordCell[] }[];
 }
 
 interface NewTurn {
@@ -351,20 +358,39 @@ export class AgentSessionStore {
    * A comparison also keeps the run it is measured against, an attribution every run it read.
    * `presented` once the turn shows the card.
    */
-  retain(userId: string, turnId: number, cardId: string, presented = false): void {
-    const values = [turnId, Number(presented), cardId, userId];
+  retain(
+    userId: string,
+    turnId: number,
+    cardId: string,
+    show: boolean | RecordCell[] = false,
+  ): RecordCell[] | undefined {
+    let cell: string | null = null;
+    if (Array.isArray(show)) {
+      const prior = this.row(
+        `SELECT record_cell_json FROM kernel_agent_turn_run r WHERE turn_id = ? AND ${CARD_ID} = ?`,
+        turnId,
+        cardId,
+      );
+      const cells = storedCells(prior?.record_cell_json) ?? [];
+      for (const next of RecordCellsSchema.parse(show)) {
+        if (!cells.some((c) => c.measure === next.measure && c.row === next.row)) cells.push(next);
+      }
+      cell = JSON.stringify(cells);
+    }
+    const values = [turnId, Number(!!show), cell, cardId, userId];
     const card = this.row(
-      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, presentation_id, attribution_id, presented)
-       SELECT ?, id, NULL, NULL, NULL, ? FROM kernel_run WHERE id = ? AND user_id = ?
+      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, presentation_id, attribution_id, presented, record_cell_json)
+       SELECT ?, id, NULL, NULL, NULL, ?, ? FROM kernel_run WHERE id = ? AND user_id = ?
        UNION ALL
-       SELECT ?, c.base_run_id, c.id, NULL, NULL, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
+       SELECT ?, c.base_run_id, c.id, NULL, NULL, ?, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
        UNION ALL
-       SELECT ?, p.base_run_id, p.comparison_id, p.id, NULL, ? FROM kernel_run_presentation p JOIN kernel_run b ON b.id = p.base_run_id WHERE p.id = ? AND b.user_id = ?
+       SELECT ?, p.base_run_id, p.comparison_id, p.id, NULL, ?, ? FROM kernel_run_presentation p JOIN kernel_run b ON b.id = p.base_run_id WHERE p.id = ? AND b.user_id = ?
        UNION ALL
-       SELECT ?, base_run_id, comparison_id, NULL, id, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
+       SELECT ?, base_run_id, comparison_id, NULL, id, ?, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
        ON CONFLICT(turn_id, coalesce(attribution_id, presentation_id, comparison_id, run_id)) DO UPDATE
-       SET presented = max(presented, excluded.presented)
-       RETURNING turn_id`,
+       SET presented = max(presented, excluded.presented),
+           record_cell_json = coalesce(excluded.record_cell_json,record_cell_json)
+       RETURNING record_cell_json`,
       ...values,
       ...values,
       ...values,
@@ -379,12 +405,13 @@ export class AgentSessionStore {
          SELECT ?, c.reference_run_id FROM kernel_run_presentation p JOIN kernel_run_comparison c ON c.id = p.comparison_id WHERE p.id = ?`,
       )
       .run(turnId, cardId, turnId, cardId);
+    return storedCells(card.record_cell_json);
   }
 
   turns(userId: string, sessionId: string): StoredTurn[] {
     const rows = this.db
       .prepare(
-        `SELECT r.turn_id, ${CARD_ID} AS card_id, r.presented
+        `SELECT r.turn_id, ${CARD_ID} AS card_id, r.presented, r.record_cell_json
          FROM kernel_agent_turn_run r JOIN kernel_agent_turn t ON t.id = r.turn_id
          WHERE t.session_id = ? ORDER BY r.rowid`,
       )
@@ -417,6 +444,9 @@ export class AgentSessionStore {
       references: (references.get(Number(row.id)) ?? []).map((r) => ({
         card_id: String(r.card_id),
         presented: Number(r.presented) === 1,
+        ...(r.record_cell_json != null && {
+          records: storedCells(r.record_cell_json),
+        }),
       })),
     }));
   }

@@ -50,6 +50,7 @@ export interface OpenCard extends Admission {
   /** The graph of the run a comparison is held against, whose values the card shows too. */
   referenceChecked?: CheckedGraph;
   overallChecked?: CheckedGraph;
+  recordPlans: ReturnType<typeof projectRun>["recordPlans"];
 }
 
 /** Numeric measures of a card, the only ones a total can be broken down for. */
@@ -207,10 +208,11 @@ export class CardAccess {
     const opened: OpenCard = {
       ...admission,
       overallChecked: projection.overallChecked,
+      recordPlans: projection.recordPlans,
       payload,
       ...(reference && { referenceChecked: reference.checked }),
       live,
-      stale: card.publication_version !== live.pkg.manifest.vintage,
+      stale: !!payload.stale,
     };
     if (envelope) this.audit?.recordAccessedSources(envelope, cardSources(opened));
     return opened;

@@ -4,6 +4,8 @@ export interface DrilldownColumn {
   key: string;
   title: string;
   scalar: ScalarType;
+  /** Initial display only. All returned columns have already passed the same record checks. */
+  recommended?: boolean;
 }
 
 /** Real-name records behind one aggregate cell; only ever delivered to the authorized console. */

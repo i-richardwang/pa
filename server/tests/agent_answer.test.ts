@@ -22,6 +22,7 @@ import {
   collect,
   conversationOf,
   lastToolResult,
+  runIdFrom,
   ofType,
   REVOKE_RUN,
   say,
@@ -81,6 +82,106 @@ const at = (clock: string, more: object = {}) => call("query", { ...QUERY, clock
 
 // ---------------------------------------------------------------------------------------------
 // Cards
+
+test("同一次统计可在下一轮展示名单，实时事件和历史只携带单元格定位", () =>
+  withKernel(async ({ service, db }) => {
+    const p = PRINCIPALS.detailD11;
+    const { provider, requests } = scripted([
+      () => [at("2026-10")],
+      () => [say("十月人数。")],
+      () => [at("2026-10", { present: { records: true } })],
+      () => [say("请查看名单。")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const first = await ask(agent, p, "十月人数");
+    const { session_id } = first;
+    const receipt = await agent.start(p, { message: "看名单", session_id });
+    const events = await collect(agent.follow(p, receipt.turn_id));
+    const cell = { measure: "headcount", row: 0 };
+    const [ref] = ofType(events, "card_ref");
+    assert.deepEqual(ref?.records, [cell]);
+    assert.equal(ref?.run_id, first.cards![0]!.run_id);
+    assert.deepEqual(ofType(events, "snapshot")[0]!.turn.cards![0]!.records, [cell]);
+    const session = await agent.getSession(p, session_id);
+    assert.deepEqual(
+      session!.turns.flatMap((t) => t.cards ?? []).map((c) => c.records),
+      [undefined, [cell]],
+    );
+    assert.notEqual((json(requests.at(-1)!).presentation as { mode: string }).mode, "records");
+    const locators = db
+      .prepare(
+        "SELECT record_cell_json FROM kernel_agent_turn_run WHERE record_cell_json IS NOT NULL",
+      )
+      .all() as { record_cell_json: string }[];
+    assert.deepEqual(
+      locators.map((r) => JSON.parse(r.record_cell_json)),
+      [[cell]],
+    );
+    assert.doesNotMatch(
+      JSON.stringify([
+        requests,
+        events,
+        session,
+        db.prepare("SELECT * FROM kernel_agent_turn").all(),
+      ]),
+      /Person [0-9]+/,
+    );
+    assert.deepEqual(
+      db.prepare("SELECT id FROM kernel_audit_log WHERE action = 'inspect_records'").all(),
+      [],
+    );
+  }));
+
+test("同轮同一统计的多份名单按请求顺序去重，静默查询不影响实时事件与重开结果", () =>
+  withKernel(async ({ service, db }) => {
+    const p = PRINCIPALS.admin;
+    const count = { op: "count_distinct", column: "employee_id" };
+    const aggregate = {
+      title: "人数",
+      source: "staff",
+      time: "at(clock)",
+      measures: { everyone: count, high: { ...count, where: "perf_rating = 'A'" } },
+    };
+    const { provider } = scripted([
+      () => [
+        call(
+          "query",
+          { clock: "2026-10", metrics: [{ aggregate }], present: { records: ["everyone"] } },
+          "first",
+        ),
+      ],
+      (r) => [
+        call(
+          "query",
+          { from: runIdFrom(r), present: { records: ["high", "everyone", "high"] } },
+          "next",
+        ),
+      ],
+      (r) => [call("query", { from: runIdFrom(r), present: false }, "hidden")],
+      () => [say("两份名单。")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const receipt = await agent.start(p, { message: "在职和高绩效名单" });
+    const events = await collect(agent.follow(p, receipt.turn_id));
+    const cells = ["everyone", "high"].map((measure) => ({ measure, row: 0 }));
+    assert.deepEqual(
+      ofType(events, "card_ref").map((c) => c.records),
+      [cells.slice(0, 1), cells],
+    );
+    const cards = ofType(events, "snapshot")[0]!.turn.cards!;
+    assert.deepEqual(
+      cards.map((c) => c.records),
+      [cells],
+    );
+    assert.deepEqual((await lastTurn(agent, p, receipt.session_id)).cards, cards);
+    db.prepare(
+      "UPDATE kernel_agent_turn_run SET record_cell_json=? WHERE turn_id=? AND presented",
+    ).run(JSON.stringify(cells[0]), receipt.turn_id);
+    assert.deepEqual(
+      (await lastTurn(agent, p, receipt.session_id)).cards![0]!.records,
+      cells.slice(0, 1),
+    );
+  }));
 
 test("读取含追问操作字段的对话时，按已授权卡片生成当前建议", () =>
   withKernel(async ({ service, db }) => {

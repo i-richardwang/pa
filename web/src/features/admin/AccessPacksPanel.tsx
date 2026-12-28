@@ -46,7 +46,7 @@ const FILTERS = [
   { value: "all", label: "全部权限包" },
   { value: "assigned", label: "已分配" },
   { value: "unused", label: "未分配" },
-  { value: "drilldown", label: "含实名下钻" },
+  { value: "drilldown", label: "含明细" },
 ] as const;
 
 export function AccessPacksPanel(): ReactElement {
@@ -179,7 +179,7 @@ export function AccessPacksPanel(): ReactElement {
             <PanelProgress />
           ) : !packs ? null : packs.length === 0 ? (
             <EmptyPanel
-              description="选择可访问的数据表、业务字段与实名下钻范围，再到「成员与权限」分配。"
+              description="选择数据表并设置字段权限，再到「成员与权限」分配。"
               text="还没有数据权限包"
             />
           ) : rows.length === 0 ? (
@@ -197,7 +197,7 @@ export function AccessPacksPanel(): ReactElement {
               text={
                 catalogState.status === "failed"
                   ? filter === "drilldown"
-                    ? "无法核对实名下钻范围"
+                    ? "无法核对明细权限"
                     : "包名和说明中没有匹配项"
                   : "没有匹配的数据权限包"
               }
@@ -208,7 +208,7 @@ export function AccessPacksPanel(): ReactElement {
                 <TableRow>
                   <TableHead className="@xl/admin:w-[40%]">权限包</TableHead>
                   <TableHead className="@max-xl/admin:hidden">数据表与字段</TableHead>
-                  <TableHead className="w-36 @max-3xl/admin:hidden">实名下钻</TableHead>
+                  <TableHead className="w-36 @max-3xl/admin:hidden">明细权限</TableHead>
                   <TableHead className="w-20 text-right @xl/admin:w-28">成员数</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
@@ -226,7 +226,7 @@ export function AccessPacksPanel(): ReactElement {
                             <span className="@xl/admin:hidden">
                               {scopeUnavailable ??
                                 (summary.sourceCount
-                                  ? `${summary.sourceCount} 张表 · ${summary.drilldownCount > 0 ? "可查实名明细" : "仅看汇总"}`
+                                  ? `${summary.sourceCount} 张表 · ${summary.drilldownCount > 0 ? "可查明细" : "仅看汇总"}`
                                   : "未授权任何表")}
                             </span>
                           </>
@@ -251,7 +251,7 @@ export function AccessPacksPanel(): ReactElement {
                         </span>
                       ) : null}
                       {!scopeUnavailable && summary.drilldownCount > 0 ? (
-                        <span className="block text-xs @3xl/admin:hidden">允许实名下钻</span>
+                        <span className="block text-xs @3xl/admin:hidden">可看明细</span>
                       ) : null}
                     </TableCell>
                     <TableCell

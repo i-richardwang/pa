@@ -46,6 +46,8 @@ export interface CrystalBoxPayload {
   description?: string;
   clock: ClockSpec;
   publication_version: string;
+  /** Set when opening or replaying an older publication, independent of record permissions. */
+  stale?: true;
   effective_watermarks: Record<string, string>;
   columns: OutputColumn[];
   rows: KernelRow[];
@@ -64,12 +66,108 @@ export interface CrystalBoxPayload {
   comparison?: QueryComparison;
 }
 
-export function hasDrilldown(payload: CrystalBoxPayload) {
-  return payload.columns.some((c) => c.role === "measure" && c.drilldown);
-}
-
 export function columnDrilldown(payload: CrystalBoxPayload, key: string) {
   return payload.columns.find((c) => c.role === "measure" && c.key === key)?.drilldown;
+}
+
+type RecordBlock = OutputColumn["records_unavailable"] | "suppressed" | "empty";
+
+function cellBlock(
+  row: KernelRow | undefined,
+  column: OutputColumn,
+  overall: boolean,
+): RecordBlock {
+  if (!row) return "empty";
+  const cell = own(row, column.key);
+  if (cell?.suppressed || row.__clock_label?.suppressed) return "suppressed";
+  if (cell?.value == null) return "empty";
+  const drill = column.drilldown;
+  if (!drill) return column.records_unavailable ?? "unsupported";
+  if (overall) return drill.overall ? undefined : "unsupported";
+  for (const name of drill.dimensions) {
+    const group = own(row, name);
+    if (!group) return "unsupported";
+    if (group.suppressed) return "suppressed";
+  }
+}
+
+function columnBlock(payload: CrystalBoxPayload, column: OutputColumn): RecordBlock {
+  let reason: RecordBlock = "empty";
+  if (payload.overall_row && (!column.drilldown || column.drilldown.overall)) {
+    reason = cellBlock(payload.overall_row, column, true);
+    if (!reason) return;
+  }
+  for (const row of payload.rows) {
+    const blocked = cellBlock(row, column, false);
+    if (!blocked) return;
+    if (blocked !== "empty" && (reason === "empty" || reason === "suppressed")) reason = blocked;
+  }
+  return reason;
+}
+
+/** The same decision drives a link, an individual figure and the summary delivered to the model. */
+export function recordBlockReason(
+  payload: CrystalBoxPayload,
+  measure: string,
+  row?: number | "overall",
+): RecordBlock {
+  const column = payload.columns.find((c) => c.role === "measure" && c.key === measure);
+  if (!column) return "unsupported";
+  if (row === undefined) return columnBlock(payload, column);
+  if (row === "overall") return cellBlock(payload.overall_row, column, true);
+  if (!Number.isSafeInteger(row) || row < 0) return "empty";
+  return cellBlock(payload.rows[row], column, false);
+}
+
+export function drillableCell(
+  payload: CrystalBoxPayload,
+  measure: string,
+  row: number | "overall",
+): boolean {
+  return row !== undefined && !recordBlockReason(payload, measure, row);
+}
+
+export function hasDrilldown(payload: CrystalBoxPayload, measure?: string): boolean {
+  return payload.columns.some(
+    (column) =>
+      column.role === "measure" &&
+      column.drilldown &&
+      (measure === undefined || column.key === measure) &&
+      !columnBlock(payload, column),
+  );
+}
+
+export function consoleRunUrl(baseUrl: string, runId: string): string {
+  return `${baseUrl}/explore?run=${encodeURIComponent(runId)}`;
+}
+
+/** The PA server supplies a canonical run address in private host context. */
+export function parseConsoleRunUrl(consoleUrl: string, runId: string): URL | undefined {
+  let url: URL;
+  try {
+    url = new URL(consoleUrl);
+  } catch {
+    return;
+  }
+  if (
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    consoleUrl === consoleRunUrl(url.origin, runId)
+  )
+    return url;
+}
+
+/** A cell locator carries no grant or row values. */
+export function recordLink(
+  consoleUrl: string,
+  payload: CrystalBoxPayload,
+  measure: string,
+  row: number | "overall",
+): string | undefined {
+  const url = parseConsoleRunUrl(consoleUrl, payload.run_id);
+  if (!url || !drillableCell(payload, measure, row)) return;
+  url.searchParams.set("measure", measure);
+  url.searchParams.set("row", String(row));
+  return url.href;
 }
 
 /** A derived run re-run against its certified parent under the same clock and shared params. */
@@ -301,15 +399,22 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z
     value_unit: ValueUnitSchema.optional(),
     ordered_values: z.array(z.string().min(1)).min(1).optional(),
     suppressible: z.boolean(),
+    records_unavailable: z.enum(["permission", "stale", "unsupported"]).optional(),
     drilldown: z
       .strictObject({
         kind: z.enum(["records", "denominator"]),
         dimensions: z.array(z.string()),
         overall: z.boolean().optional(),
+        people: z.boolean().optional(),
       })
       .optional(),
   })
-  .refine((c) => !c.drilldown || c.role === "measure")
+  .refine(
+    (c) =>
+      (!c.drilldown && !c.records_unavailable) ||
+      (c.role === "measure" && !(c.drilldown && c.records_unavailable)),
+  )
+  .refine((c) => !c.drilldown?.people || c.drilldown.kind === "records")
   .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 只能用于数值列");
 
 const KernelRowSchema: z.ZodType<KernelRow> = z.record(
@@ -442,6 +547,7 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   description: z.string().optional(),
   clock: ClockSpecSchema,
   publication_version: z.string().min(1),
+  stale: z.literal(true).optional(),
   effective_watermarks: stringRecord,
   columns: z.array(OutputColumnSchema),
   rows: z.array(KernelRowSchema),
@@ -535,11 +641,13 @@ export type CardMetricOption = z.infer<typeof CardMetricOptionSchema>;
 
 /** The control context an MCP card host receives beside the card it shows. */
 export interface CardHostContext extends CardContext {
+  console_url?: string;
   org_directory: KernelOrgDirectoryView;
   available_metrics: CardMetricOption[];
 }
 
 export const CardHostContextSchema: z.ZodType<CardHostContext> = CardContextSchema.extend({
+  console_url: z.string().optional(),
   org_directory: KernelOrgDirectoryViewSchema,
   available_metrics: z.array(CardMetricOptionSchema),
 });

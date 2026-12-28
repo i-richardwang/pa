@@ -422,9 +422,7 @@ function UserRow({
         {orgSummary.kind === "empty" || !user.packIds.length ? (
           <span className="block whitespace-normal text-xs">无业务数据权限</span>
         ) : hasDrilldown ? (
-          <span className="block whitespace-normal text-xs font-medium text-primary">
-            含实名下钻
-          </span>
+          <span className="block whitespace-normal text-xs font-medium text-primary">含明细</span>
         ) : null}
       </TableCell>
       <ControlCell className="w-12 px-1.5">

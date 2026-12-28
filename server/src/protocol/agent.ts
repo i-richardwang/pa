@@ -7,7 +7,7 @@ import type {
   MetricSql,
   TrustBadge,
 } from "@pa/kernel/protocol";
-import { isAttribution } from "@pa/kernel/protocol";
+import { IdentSchema, isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { PinModes } from "./artifacts.ts";
 import {
@@ -49,9 +49,17 @@ export interface Clarification {
   options: ClarificationOption[];
 }
 
+export const RecordCellSchema = z.strictObject({
+  measure: IdentSchema,
+  row: z.union([z.int().nonnegative(), z.literal("overall")]),
+});
+export type RecordCell = z.infer<typeof RecordCellSchema>;
+export const RecordCellsSchema = RecordCellSchema.array().min(1);
+
 /** A card a turn shows. The browser opens its data itself, under the permissions of that moment. */
 export interface TurnCard {
   run_id: string;
+  records?: RecordCell[];
   /** The card an attribution explains, for a surface that opens cards only. */
   base_run_id?: string;
   view_unsupported?: true;

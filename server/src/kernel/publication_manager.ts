@@ -207,7 +207,6 @@ export class PublicationManager {
       analysisFor: (view: Parameters<EffectiveAccess["analysisViewer"]>[0]) =>
         access.analysisViewer(view),
       projectCatalog: () => access.projectCatalog(),
-      canDrilldownLineage: access.canDrilldownLineage,
     };
   }
 

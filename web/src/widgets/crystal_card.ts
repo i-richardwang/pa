@@ -3,9 +3,11 @@ import {
   type CardHostContext,
   type CardPayload,
   CardPayloadSchema,
+  parseConsoleRunUrl,
   type CrystalAgentHandoff,
   type CrystalBoxPayload,
   isAttribution,
+  recordLink,
   type RankingConflict,
 } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, type DrillHistoryEntry } from "@pa/result-view";
@@ -47,7 +49,7 @@ type CrystalWidgetState = HostShellState & {
   /** Explicit presentation-layer visit for a CrystalBoxPayload (null for attributions or empty). */
   visit: CardVisit | null;
   context: CardHostContext | null;
-  /** Authorizes the app tools for the card on screen; without it the card is read-only. */
+  /** Authorizes this card's tool calls when the host can relay them. */
   widgetToken: string | null;
   /** Counts the results the conversation delivered; an edit of the card on screen keeps it. */
   delivery: number;
@@ -55,18 +57,26 @@ type CrystalWidgetState = HostShellState & {
   error: string | null;
   busy: boolean;
   actionError: string | null;
+  refusal: string | null;
   actionNotice: string | null;
 };
 
 const CARD_RESET = {
   context: null,
   widgetToken: null,
+  refusal: null,
   busy: false,
   actionError: null,
   actionNotice: null,
 } satisfies Partial<CrystalWidgetState>;
 
-type CrystalCardApp = CrystalActionHost & Pick<App, "callServerTool" | "requestDisplayMode">;
+type CrystalCardApp = CrystalActionHost &
+  Pick<App, "callServerTool" | "requestDisplayMode"> &
+  Partial<Pick<App, "openLink">>;
+
+function serverToken({ capabilities, widgetToken }: CrystalWidgetState) {
+  return capabilities?.serverTools ? widgetToken : null;
+}
 
 /** The card of one MCP conversation: what is on screen, and every request made for it. */
 export function createCrystalCard(
@@ -119,7 +129,9 @@ export function createCrystalCard(
     signal: AbortSignal,
     extra?: Record<string, unknown>,
   ): Promise<T> {
-    const { payload, widgetToken } = store.get();
+    const current = store.get();
+    const { payload } = current;
+    const widgetToken = serverToken(current);
     const screen = onScreen;
     if (!payload || !widgetToken || !screen) throw new Error("卡片已不在当前页面。");
     const cardId = isAttribution(payload) ? payload.base_run_id : payload.run_id;
@@ -132,8 +144,8 @@ export function createCrystalCard(
     }
     const delivered = deliver(result);
     if (delivered.ok) return delivered.value;
-    // A refused card stays readable, and says why it can do nothing more for as long as it is shown.
-    if (refusesCard(result)) store.set({ widgetToken: null, actionError: delivered.error });
+    // A refusal retires server actions only. The console checks its own viewer on navigation.
+    if (refusesCard(result)) store.set({ widgetToken: null, refusal: delivered.error });
     throw new Error(delivered.error);
   }
 
@@ -163,7 +175,10 @@ export function createCrystalCard(
       }
     } catch (error) {
       if (isAbortError(error, handle.signal) || !reruns.isCurrent(handle)) return;
-      store.set({ busy: false, actionError: extractErrorMessage(error, failure) });
+      store.set({
+        busy: false,
+        actionError: store.get().refusal ? null : extractErrorMessage(error, failure),
+      });
     }
   }
 
@@ -224,7 +239,10 @@ export function createCrystalCard(
         });
     } catch (error) {
       if (isAbortError(error, handle.signal) || !exports.isCurrent(handle)) return;
-      store.set({ actionNotice: null, actionError: extractErrorMessage(error, "导出 CSV 失败。") });
+      store.set({
+        actionNotice: null,
+        actionError: store.get().refusal ? null : extractErrorMessage(error, "导出 CSV 失败。"),
+      });
     }
   }
 
@@ -296,15 +314,41 @@ export function createCrystalCard(
     onConnectError: fail,
   } satisfies ConnectHostShellHandlers;
 
-  /**
-   * The card's host inside an MCP client. Real-name drilldown belongs to the web console alone, so
-   * this host lends none of `drilldown`, `saveView`, `pinToBoard`, `saveMetric` or `certify`; and
-   * it lends nothing the server would refuse a card that came without its token.
-   */
+  /** Navigation stays on the host bridge. No record request or credential crosses it. */
+  function recordOpener(state: CrystalWidgetState): CardHost["openRecordsLink"] {
+    const { payload, context } = state;
+    const address = context?.console_url;
+    if (
+      !payload ||
+      isAttribution(payload) ||
+      !address ||
+      !app.openLink ||
+      !state.capabilities?.openLinks ||
+      !parseConsoleRunUrl(address, payload.run_id)
+    )
+      return;
+    const screen = onScreen;
+    return async ({ measure, row }) => {
+      if (!screen || !cards.isCurrent(screen)) return;
+      const url = recordLink(address, payload, measure, row);
+      if (!url) return;
+      store.set({ actionError: null });
+      try {
+        const result = await app.openLink!({ url }, { signal: screen.signal });
+        if (!result.isError) return;
+      } catch {
+        // Missing host support and explicit link rejection have the same fallback.
+      }
+      if (cards.isCurrent(screen))
+        store.set({ actionError: "未能打开 PA 控制台，请在对话中获取查看链接。" });
+    };
+  }
+
   function host(state: CrystalWidgetState): CardHost {
     const { context } = state;
     return {
-      ...(state.widgetToken !== null && {
+      openRecordsLink: recordOpener(state),
+      ...(serverToken(state) && {
         edit: rerunCard,
         metricRecipe: (measure, signal) =>
           callCardTool("metric_recipe", deliverMetricRecipe, signal, { measure }),
@@ -318,9 +362,9 @@ export function createCrystalCard(
       }),
       busy: state.busy,
       feedback: {
-        error: state.actionError,
+        error: state.actionError ?? state.refusal,
         notice: state.actionNotice,
-        dismiss: state.widgetToken === null ? undefined : () => store.set({ actionError: null }),
+        dismiss: state.actionError ? () => store.set({ actionError: null }) : undefined,
       },
       dimensions: context?.dimensions,
       orgHierarchy: context?.org_hierarchy,

@@ -1,7 +1,9 @@
 import {
   agentScope,
   compactNumber,
-  hasDrilldown,
+  consoleRunUrl,
+  recordLink,
+  recordBlockReason,
   projectResultTable,
   isPercent,
   type AttributionPayload,
@@ -26,6 +28,8 @@ import type {
   OutputColumn,
   Scalar,
 } from "@pa/kernel";
+
+import type { RecordCell } from "../protocol/agent.ts";
 
 /** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
 const INLINE_ROW_LIMIT = 100;
@@ -142,7 +146,7 @@ function emptyResultNote({ meta, effective_watermarks }: CrystalBoxPayload): str
 
 /** The rows a model reads: all of them, or the first few with why and where the rest is. */
 function inlineRows(
-  { run_id, view_spec }: CrystalBoxPayload,
+  { view_spec }: CrystalBoxPayload,
   rows: Record<string, Scalar>[],
   baseUrl?: string,
 ) {
@@ -172,7 +176,6 @@ function inlineRows(
     truncated: true,
     truncation_reason: long ? ("row_limit" as const) : ("size_limit" as const),
     truncation_note: `${shown}分析性问题请用 sort、limit、filters、org_scope 或 explain 求解。${rest}`,
-    ...(baseUrl && { console_url: `${baseUrl}/explore?run=${encodeURIComponent(run_id)}` }),
   };
 }
 
@@ -198,6 +201,7 @@ export function describeRunForAgent(payload: CrystalBoxPayload) {
     metrics: payload.view_spec.metrics,
     clock_points: payload.meta.clock_points,
     publication_version,
+    ...(payload.stale && { stale: true }),
     effective_watermarks,
     reading,
     run_facts,
@@ -206,15 +210,35 @@ export function describeRunForAgent(payload: CrystalBoxPayload) {
   };
 }
 
+/** Only a single visible row can identify records without an explicit request for the total. */
+export function recordRow(payload: CrystalBoxPayload, row?: "overall") {
+  if (row === "overall") return payload.overall_row ? row : undefined;
+  return payload.rows.length === 1 ? 0 : undefined;
+}
+
 export function formatQueryForAgent(
   payload: CrystalBoxPayload,
   extras: {
     card_presented?: boolean;
+    records?: RecordCell[];
     /** The console's own address, where the whole result opens; left out, no link is given. */
     baseUrl?: string;
   } = {},
 ) {
   const { columns, meta } = payload;
+  const { records } = extras;
+  const console_url = extras.baseUrl && consoleRunUrl(extras.baseUrl, payload.run_id);
+  const record_actions = columns
+    .filter((c) => c.role === "measure")
+    .map(({ key: measure, drilldown }) => {
+      const row = records ? records.find((c) => c.measure === measure)?.row : recordRow(payload);
+      const unavailable = recordBlockReason(payload, measure, row);
+      if (unavailable || !drilldown) return { measure, unavailable: unavailable ?? "unsupported" };
+      const kind = drilldown.people ? "people" : drilldown.kind;
+      const url =
+        console_url && row !== undefined && recordLink(console_url, payload, measure, row);
+      return { measure, kind, ...(url && { url }) };
+    });
   const table = projectResultTable(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
   const { capabilities, verdict } = resolvePresentation(payload);
@@ -246,8 +270,8 @@ export function formatQueryForAgent(
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
     },
-    can_drilldown: hasDrilldown(payload),
-    drillable_measures: columns.filter((c) => c.drilldown).map((c) => c.key),
+    ...(console_url && { console_url }),
+    record_actions,
     card_presented: extras.card_presented ?? true,
     ...(!table.rows.length && {
       empty_result_note: emptyResultNote(payload),

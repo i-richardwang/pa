@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analysisControls } from "../src/engine/controls.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
 import type { CardSourceMeta } from "../src/protocol/card.ts";
 import { KernelError } from "../src/protocol/types.ts";
@@ -141,7 +141,7 @@ const sum = (by: string[]) => ({
 function choices(
   steps: unknown[],
   groups: string[] | null = [],
-  viewer: ViewerContext = demo.viewer,
+  viewer: AnalysisViewer = demo.viewer,
 ) {
   const unit = compileHybridUnit({
     id: "group_choices",

@@ -95,25 +95,21 @@ function staysInOnePeriod(
 
 /**
  * A declared column under its governance; a policy may classify a column as personal but never
- * downgrades a declared identity. `fromSource`: an `entity_key` read from its own source is the
- * relation's subject key.
+ * downgrades a declared identity. A physical key needed only to count or join rows is not an
+ * entitlement to read its value.
  */
-function columnFromSpec(
-  ctx: Ctx,
+export function columnFromSpec(
   spec: ColumnSpec,
   governance: ColumnPolicy,
-  fromSource: boolean,
   sourceId: string,
   columnName: string,
-  allowPii: boolean,
 ): ColumnType {
   const declared = spec.identity?.class === "anonymous_key" ? undefined : spec.identity;
   const id = governance.personal_identity ?? declared;
   const person = isPersonIdentity(id);
-  const pseudonym = person && (!allowPii || ctx.viewer.mode !== "drilldown");
-  const cls = pseudonym ? "join_only_pseudonym" : "entity_key";
+  const cls = person ? "join_only" : "entity_key";
   // Subject eligibility belongs solely to the physical catalog key; a policy cannot promote a column.
-  const subject = fromSource && declared?.class === "entity_key";
+  const subject = declared?.class === "entity_key";
   const physical = spec.physical_type ?? defaultPhysicalType(spec.scalar);
   return {
     scalar: spec.scalar,
@@ -319,7 +315,6 @@ export function readSource(
   binding: TimeBinding,
   clocked: boolean,
   spans: boolean,
-  allowPii = ctx.viewer.mode === "drilldown",
 ) {
   const { source, policy } = governed;
   const columns: Record<string, ColumnType> = {};
@@ -346,39 +341,24 @@ export function readSource(
     (source.role === "entity_state" || source.role === "org_aggregate") &&
     (grain !== undefined || explicitPerPeriodGrains(source).length > 0);
   const viewer = ctx.viewer;
-  const allowedAnalysisCols =
+  const allowedCols =
     viewer.sources === "all"
       ? undefined
-      : new Set([
-          ...structuralColumns(source),
-          ...(viewer.mode === "analysis"
-            ? (own(viewer.sources, source.id) ?? [])
-            : (own(viewer.sources, source.id)?.columns ?? [])),
-        ]);
-  const allowedPiiCols =
-    allowPii && viewer.mode === "drilldown"
-      ? viewer.sources === "all"
-        ? "all"
-        : new Set(own(viewer.sources, source.id)?.pii_columns ?? [])
-      : undefined;
-  const piiAllowed = (name: string): boolean =>
-    allowedPiiCols === "all" || (allowedPiiCols instanceof Set && allowedPiiCols.has(name));
-
+      : new Set([...structuralColumns(source), ...(own(viewer.sources, source.id) ?? [])]);
   for (const [name, spec] of Object.entries(source.columns)) {
     const governance = own(policy.columns, name);
     if (!governance) continue;
     if (governance.pii) {
-      if (!piiAllowed(name)) {
-        withheld.push(name);
-        if (nonNull.has(name)) withheldNonNull.push(name);
-        continue;
-      }
-    } else if (allowedAnalysisCols && !allowedAnalysisCols.has(name)) {
+      withheld.push(name);
+      if (nonNull.has(name)) withheldNonNull.push(name);
+      continue;
+    }
+    if (allowedCols && !allowedCols.has(name)) {
       withheldUnauthorized.push(name);
       if (nonNull.has(name)) withheldNonNull.push(name);
       continue;
     }
-    const col = columnFromSpec(ctx, spec, governance, true, source.id, name, allowPii);
+    const col = columnFromSpec(spec, governance, source.id, name);
     col.nullable = !nonNull.has(name);
     if (published.has(name)) col.public_group_key = true;
     if (name === source.time_column)
@@ -396,13 +376,13 @@ export function readSource(
   const implicitCols = implicitScanColumns(governed, binding, rls);
   const predicate = source.default_predicate ? exprColumns(source.default_predicate) : [];
   const org_tainted = predicate.some((name) => cropped.has(name));
-  const piiImplicit = implicitCols.filter((c) => own(policy.columns, c)?.pii && !piiAllowed(c));
+  const piiImplicit = implicitCols.filter((c) => own(policy.columns, c)?.pii);
   const accessed_sources: Record<string, string[]> = {
     [source.id]: [...new Set(implicitCols)].sort(),
   };
   const projected = Object.entries(columns).map(([name, c]) => ({
     name,
-    pseudonym: c.identity?.class === "join_only_pseudonym",
+    pseudonym: c.identity?.class === "join_only",
   }));
   const plan: ScanPlan = {
     source,

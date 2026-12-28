@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  checkDrillPlan,
+  type CheckedDrillPlan,
+  type DrillLineage,
+  exprColumns,
   measureColumns,
   own,
   CLOCK_LABEL,
@@ -9,6 +11,7 @@ import {
   compileDrilldown,
   orderColumnSql,
   quoteIdent,
+  type OutputColumn,
   type Scalar,
   UnsafeIntegerError,
   verifyScannedSources,
@@ -19,7 +22,6 @@ import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import type { DrilldownColumn, DrilldownPage } from "../protocol/drilldown.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
-import { frozenClock } from "./views.ts";
 import type { OpenCard, CardAccess } from "./card_access.ts";
 import { type KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
@@ -43,14 +45,23 @@ function unavailable(message: string): KernelRequestError {
   return kernelErrors.forbidden(`该单元格不支持明细下钻：${message}`);
 }
 
+function recordRefusal(reason: OutputColumn["records_unavailable"]) {
+  if (reason === "stale") return kernelErrors.stale();
+  if (reason === "unsupported") return unavailable("无法还原该指标的构成记录");
+  return kernelErrors.pii();
+}
+
 type Address = z.output<typeof inspectRecordsInput>;
 
 function resolveCell(card: OpenCard, { row, measure }: Address) {
   const { checked, overallChecked, payload } = card;
   const scope: DrilldownPage["scope"] = row === "overall" ? "overall" : "cell";
   const target = row === "overall" ? payload.overall_row : payload.rows[row];
-  if (!target) throw kernelErrors.notFound("该单元格不在本次分析结果中");
   const column = payload.columns.find((c) => c.key === measure && c.role === "measure");
+  // A grouped cell retains its visible coordinates for the audit, even on refusal.
+  if (card.stale || (row === "overall" && column?.records_unavailable))
+    throw recordRefusal(column?.records_unavailable ?? "unsupported");
+  if (!target) throw kernelErrors.notFound("该单元格不在本次分析结果中");
   const cell = own(target, measure);
   if (!column || !cell || cell.suppressed || cell.value == null)
     throw unavailable("该数值不可见或为空");
@@ -76,7 +87,69 @@ function resolveCell(card: OpenCard, { row, measure }: Address) {
       value: coord.value,
     };
   });
-  return { graph, lineage, coordinates, clock_label, scope, measure_title: column.title };
+  return { lineage, coordinates, clock_label, scope, measure_title: column.title };
+}
+
+/** Recommendations are a projection of the authorized pre-aggregate relation, never extra reads. */
+function recordColumns(
+  ctx: OpenCard["ctx"],
+  checked: CheckedDrillPlan,
+  lineage: DrillLineage,
+): DrilldownColumn[] {
+  const { type } = checked.pre;
+  const related = new Set(measureColumns(checked.measure));
+  const focus = new Set([...lineage.group_bindings.map((b) => b.group_key), ...related]);
+  // A filter can precede a rename or a join. Match its physical field, not a later namesake.
+  const filters = checked.nodes.flatMap(({ node, type }) =>
+    node.op === "filter"
+      ? exprColumns(node.predicate).flatMap((key) => type.columns[key]?.origins ?? [])
+      : [],
+  );
+  const columns = Array.from(checked.fields, ([key, { column: col }]) => {
+    const origins = col.origins ?? [];
+    const pii = origins.some(
+      ({ source, column }) => ctx.policy.sources[source]?.columns[column]?.pii,
+    );
+    const origin = origins.length === 1 ? origins[0] : undefined;
+    const source = origin && ctx.pkg.catalog.sources[origin.source];
+    const org = source?.org_scope;
+    const field = origin?.column;
+    const code = org && (field === org.dept_id_column || field === org.dept_path_column);
+    const filtered =
+      origin && filters.some((f) => f.source === origin.source && f.column === field);
+    const context = org && (field === org.org_column || field === org.dept_label_column);
+    const eventDate = source && source.role !== "entity_state" && field === source.time_column;
+    // Keep the established tie-break order for pagination independent of the display selection.
+    const order =
+      code && org.dept_label_column && checked.fields.has(org.dept_label_column)
+        ? 3
+        : pii && !col.identity
+          ? 0
+          : related.has(key) || col.identity?.subject
+            ? 1
+            : 2;
+    return {
+      column: { key, title: col.title, scalar: col.scalar },
+      order,
+      label: pii && !col.identity && col.scalar === "string",
+      subject: type.layer === "entity" && key === type.primary_key,
+      business: !code && !pii && !col.identity && !col.row_identifying,
+      focused: focus.has(key) || filtered,
+      context: context || eventDate,
+    };
+  }).sort((a, b) => a.order - b.order);
+
+  // The catalog classifies PII without distinguishing names. Prefer one text label to a second ID.
+  const identifier = columns.find((c) => c.label) ?? columns.find((c) => c.subject);
+  const business = columns.filter((c) => c.business);
+  const initial = [
+    ...(identifier ? [identifier] : []),
+    ...business.filter((c) => c.focused),
+    ...business.filter((c) => c.context && !c.focused),
+  ];
+  if (!initial.length) initial.push(business[0] ?? columns[0]!);
+  const selected = new Set(initial.slice(0, 5));
+  return columns.map((c) => ({ ...c.column, ...(selected.has(c) && { recommended: true }) }));
 }
 
 async function inspectRunRecords(
@@ -87,61 +160,18 @@ async function inspectRunRecords(
   signal: AbortSignal,
   onDataRead?: (sources: readonly string[]) => void,
 ): Promise<{ page: DrilldownPage; accessed_sources: string[] }> {
-  const { ctx, live, run } = card;
-  const { graph, lineage, clock_label, scope, measure_title } = target;
+  const { ctx, run } = card;
+  const { lineage, clock_label, scope, measure_title } = target;
   const { catalog, manifest } = ctx.pkg;
-  const check = checkDrillPlan(
-    {
-      unit: graph.unit,
-      catalog,
-      policy: ctx.policy,
-      registry: ctx.registry,
-      viewer: live.access.drilldownViewerForClauses(run.viewer.org_clauses),
-      clock: frozenClock(run.clock, run.values.meta.clock_points),
-      manifest,
-      params: graph.params,
-      group_by: graph.group_by,
-      require_aggregated: true,
-    },
-    lineage.agg_node_id,
-    lineage.measure_key,
-  );
-  if (!check.ok)
-    throw kernelErrors.forbidden("当前权限下该分析已无法通过治理校验", check.diagnostics);
-  const checked = check.checked;
+  const checked = card.recordPlans[scope].get(input.measure);
+  if (!checked) {
+    const column = card.payload.columns.find((c) => c.key === input.measure);
+    throw recordRefusal(column?.records_unavailable);
+  }
   const { pre } = checked;
-  const readable = new Set(checked.readable_columns);
-  if (lineage.group_bindings.some((b) => !readable.has(b.group_key)))
-    throw unavailable("分组字段不可读");
   if (clock_label && !checked.clock.points.some((p) => p.label === clock_label))
     throw unavailable("观察时点不匹配");
-  // The codes of a department come after everything else where its name is there to read.
-  const codes = new Set(
-    checked.nodes.flatMap(({ scan }) => {
-      const org = scan?.source.org_scope;
-      return org?.dept_label_column && readable.has(org.dept_label_column)
-        ? [org.dept_id_column, org.dept_path_column]
-        : [];
-    }),
-  );
-  const related = new Set(measureColumns(checked.measure));
-  const priority = (key: string) => {
-    const col = pre.type.columns[key]!;
-    if (codes.has(key)) return 3;
-    if (
-      !col.identity &&
-      col.origins?.some((ref) => {
-        const sourcePolicy = own(ctx.policy.sources, ref.source);
-        return !!sourcePolicy && own(sourcePolicy.columns, ref.column)?.pii === true;
-      })
-    )
-      return 0;
-    return related.has(key) || col.identity?.subject ? 1 : 2;
-  };
-  const columns: DrilldownColumn[] = Object.entries(pre.type.columns)
-    .filter(([name]) => readable.has(name))
-    .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }))
-    .toSorted((a, b) => priority(a.key) - priority(b.key));
+  const columns = recordColumns(ctx, checked, lineage);
   if (!columns.length) throw unavailable("没有当前账号可查看的明细字段");
 
   const coordinates = Object.fromEntries(
@@ -163,7 +193,8 @@ async function inspectRunRecords(
     params.push(value);
     return `$${params.length}`;
   };
-  if (input.sort_by && !readable.has(input.sort_by)) throw kernelErrors.validation("排序列不可读");
+  if (input.sort_by && !checked.fields.has(input.sort_by))
+    throw kernelErrors.validation("排序列不可读");
   if (input.sort_dir && !input.sort_by) throw kernelErrors.validation("请指定排序列");
   let searchClause = "";
   if (input.search) {
@@ -178,7 +209,7 @@ async function inspectRunRecords(
   const projection = columns.map((c) => `d.${quoteIdent(c.key)}`).join(", ");
   // Records sort as results do: a column with declared values follows their order.
   const by = (key: string, direction: "asc" | "desc") =>
-    orderColumnSql(`d.${quoteIdent(key)}`, pre.type.columns[key], direction, bind);
+    orderColumnSql(`d.${quoteIdent(key)}`, checked.fields.get(key)!.column, direction, bind);
   const order = [
     ...(input.sort_by ? [by(input.sort_by, input.sort_dir ?? "asc")] : []),
     ...columns.map((c) => by(c.key, "asc")),
@@ -291,14 +322,7 @@ export class DrilldownService {
       };
       this.audit.probing(envelope, baseRequest);
       const card = await this.cards.open(principal, run_id);
-      if (card.stale) throw kernelErrors.stale();
       const { run } = card;
-      if (
-        row === "overall" &&
-        !card.overallChecked &&
-        !card.live.access.drilldownSourceIds().length
-      )
-        throw kernelErrors.pii();
       const target = resolveCell(card, parsed.data);
       const { clock_label, scope } = target;
       const request: AuditRequest = {
@@ -308,7 +332,6 @@ export class DrilldownService {
         ...(clock_label !== undefined && { clock_label }),
       };
       this.audit.probing(envelope, request);
-      if (!card.live.canDrilldownLineage(target.graph, target.lineage)) throw kernelErrors.pii();
       const { page, accessed_sources } = await this.gate.run(envelope, (signal) =>
         inspectRunRecords(this.instance, card, target, parsed.data, signal, (sources) =>
           this.audit.recordAccessedSources(envelope, sources),

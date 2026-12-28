@@ -580,24 +580,24 @@ export function checkJoin(
 /** Column-level lattice join across union branches; reports identity mixing it cannot merge. */
 function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded: boolean) {
   const ids = cols.map((c) => c.identity);
-  const personal = ids.find((i) => i?.person);
-  if (personal && !ids.every((i) => i?.entity === personal.entity))
-    fail("IDENTITY_LEAK_FORBIDDEN", `合并字段「${name}」混合了个人实体键与其他取值`);
+  const restricted = ids.find((i) => i?.person || i?.class === "join_only");
+  if (restricted && !ids.every((i) => i?.entity === restricted.entity))
+    fail("IDENTITY_LEAK_FORBIDDEN", `合并字段「${name}」混合了受保护的实体键与其他取值`);
   const first = cols[0]!;
   // Branches of differing storage types (e.g. DATE with TIMESTAMP) widen to an unknown type.
   const physical = cols.every((c) => c.physical_type === first.physical_type)
     ? first.physical_type
     : undefined;
   const same = ids.every((i) => i && i.entity === ids[0]?.entity);
-  const pseudonym = ids.some((i) => i?.class === "join_only_pseudonym");
+  const joinOnly = ids.some((i) => i?.class === "join_only");
   const identity = same
     ? {
         entity: first.identity!.entity,
-        class: pseudonym ? ("join_only_pseudonym" as const) : ("entity_key" as const),
+        class: joinOnly ? ("join_only" as const) : ("entity_key" as const),
         person: ids.some((i) => !!i?.person),
         subject: ids.every((i) => !!i?.subject),
       }
-    : personal && { ...personal, subject: false };
+    : restricted && { ...restricted, subject: false };
   const quantity =
     (["rate", "ordinal", "stock"] as const).find((q) => cols.some((c) => c.quantity === q)) ??
     first.quantity;
@@ -665,7 +665,7 @@ export function checkUnion(
     for (const n of names) {
       if (own(rel.columns, n)) continue;
       if (rel.withheld_pii?.includes(n)) {
-        fail("PII_UNAUTHORIZED", `字段「${n}」为实名信息，当前查看者无实名下钻权限`);
+        fail("PII_UNAUTHORIZED", `字段「${n}」为实名信息，不能在当前查询中直接使用`);
         reportedAuth = true;
       } else if (rel.withheld_unauthorized?.includes(n)) {
         fail("ACCESS_UNAUTHORIZED", `字段「${n}」未获当前查看者授权`);
@@ -675,7 +675,7 @@ export function checkUnion(
     for (const n of Object.keys(rel.columns)) {
       if (own(first.columns, n)) continue;
       if (first.withheld_pii?.includes(n)) {
-        fail("PII_UNAUTHORIZED", `字段「${n}」为实名信息，当前查看者无实名下钻权限`);
+        fail("PII_UNAUTHORIZED", `字段「${n}」为实名信息，不能在当前查询中直接使用`);
         reportedAuth = true;
       } else if (first.withheld_unauthorized?.includes(n)) {
         fail("ACCESS_UNAUTHORIZED", `字段「${n}」未获当前查看者授权`);

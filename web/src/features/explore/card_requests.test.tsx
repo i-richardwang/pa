@@ -123,7 +123,7 @@ function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
         drilldown: { kind: "records", dimensions: [] },
       },
     ],
-    rows: [],
+    rows: [{ headcount: { value: 12 } }],
     meta: { clock_points: ["2026-11"] },
   } as unknown as CrystalBoxPayload;
 }
@@ -422,6 +422,63 @@ describe("卡片请求的取消与取代", () => {
         });
       return { view, title, launch, press };
     }
+
+    test("名单地址只在当前运行重开且目标单元格可下钻后请求，切换地址中止读取", async () => {
+      const link = { run: "run_one", measure: "headcount", row: 0 };
+      await openPage(link);
+      expect(asked("inspectRecords")).toHaveLength(0);
+      await asked("getCard")[0]!.answer(card("run_one"));
+      expect(asked("inspectRecords")).toHaveLength(1);
+      const request = asked("inspectRecords")[0]!;
+      expect(request.data).toMatchObject({ run_id: "run_one", measure: "headcount", row: 0 });
+      await rtl.act(async () => changeAddress({ ...link, row: 1 }));
+      expect(request.signal?.aborted).toBe(true);
+      expect(host.feedback?.error).toContain("明细当前不可查看");
+      await rtl.act(async () => host.feedback?.dismiss?.());
+      expect(address).toEqual({ run: "run_one" });
+      await rtl.act(async () => changeAddress({ ...link, run: "run_two" }));
+      await asked("getCard")[1]!.answer({
+        ...card("run_two"),
+        rows: [{ headcount: { value: null, suppressed: true } }],
+      });
+      expect(host.feedback?.error).toContain("样本受隐私保护");
+      expect(asked("inspectRecords")).toHaveLength(1);
+    });
+
+    test("历史名单链接重算后只打开新卡片，不用旧行号定位新人群", async () => {
+      const { press } = await openPage({ run: "run_old", measure: "headcount", row: 0 });
+      const old = card("run_old");
+      await asked("getCard")[0]!.answer({
+        ...old,
+        stale: true,
+        columns: old.columns.map(({ drilldown: _, ...column }) => ({
+          ...column,
+          records_unavailable: "stale",
+        })),
+      });
+      await press("查看最新结果");
+      const request = asked("rerunCard")[0]!;
+      expect(request.data).toEqual({ run_id: "run_old", pin_mode: "latest" });
+      await request.answer(card("run_new"));
+      expect(address).toEqual({ run: "run_new" });
+      expect(asked("inspectRecords")).toHaveLength(0);
+    });
+
+    test("旧卡片仍说明明细权限限制，不引导用户靠刷新获取权限", async () => {
+      const { view } = await openPage({ run: "run_old", measure: "headcount", row: 0 });
+      const old = card("run_old");
+      await asked("getCard")[0]!.answer({
+        ...old,
+        stale: true,
+        columns: old.columns.map(({ drilldown: _, ...column }) => ({
+          ...column,
+          records_unavailable: "permission",
+        })),
+      });
+      expect(view.getByText("数据已更新，这里仍是当时的结果。")).toBeTruthy();
+      expect(host.feedback?.error).toContain("当前权限仅支持汇总分析");
+      expect(asked("inspectRecords")).toHaveLength(0);
+    });
 
     test("再次打开目标会中止上一次请求，迟到的旧结果不会顶掉新卡片", async () => {
       const { title, launch } = await openPage({ run: "run_a" });
