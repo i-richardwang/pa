@@ -95,7 +95,7 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
 });
 
 describe("字典详情抽屉", () => {
-  const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   let original: Record<string, unknown>;
   let originalSession: Record<string, unknown>;
@@ -112,12 +112,11 @@ describe("字典详情抽屉", () => {
   let left: unknown[][] = [];
   const navigation = {
     runUnit: (...given: unknown[]) => left.push(["runUnit", ...given]),
-    forkUnit: (...given: unknown[]) => left.push(["forkUnit", ...given]),
   } as unknown as UnitsNavigation;
 
   beforeAll(async () => {
-    original = { ...(await import(studioFnPath)) };
-    mock.module(studioFnPath, () => ({
+    original = { ...(await import(exploreFnPath)) };
+    mock.module(exploreFnPath, () => ({
       ...original,
       listOfficialViewsFn: async () => [VIEW],
       inspectMetricFn: async ({ data }: { data: { unit_id: string; version?: string } }) => {
@@ -170,7 +169,7 @@ describe("字典详情抽屉", () => {
   });
 
   afterAll(async () => {
-    mock.module(studioFnPath, () => original);
+    mock.module(exploreFnPath, () => original);
     mock.module(sessionFnPath, () => originalSession);
     await teardown();
   });
@@ -284,44 +283,19 @@ describe("字典详情抽屉", () => {
     expect(heading()).toBe("在职人数");
   });
 
-  test("向 AI 提问把当前指标作为引用交给 AI 助手并收起抽屉，按钮与快捷键一致", async () => {
-    const asking = [
-      (page: Awaited<ReturnType<typeof openDetails>>) =>
-        page.click(page.page.getByRole("button", { name: "向 AI 提问" })),
-      () => rtl.act(async () => copilot.toggleCopilot()),
-    ];
-    for (const ask of asking) {
-      const details = await openDetails(TURNOVER);
-      await details.click(details.relationships().getByRole("button", { name: "离职人数" }));
-      expect(copilot.page).toMatchObject({ label: "指标「离职人数」", unit_id: "leavers" });
-      await ask(details);
-      expect(copilot.open).toBe(true);
-      expect(copilot.mentions).toEqual([
-        { kind: "metric", id: "leavers", version: "1", title: "离职人数" },
-      ]);
-      expect(details.page.queryByRole("dialog")).toBeNull();
-      expect(copilot.page).toBeUndefined();
-      rtl.cleanup();
-    }
-  });
-
-  test("在历史版本页上提问与派生都针对所看的版本；查看数据写明是最新版", async () => {
+  test("历史版本详情注册所读版本，查看数据打开最新版", async () => {
     const old: AssetPage = { kind: "metric", id: "headcount", version: "0", title: "在职人数" };
     const { page, click } = await openDetails(old);
     expect(copilot.page).toEqual({
-      label: "指标「在职人数」历史版本 v0",
+      label: "指标「在职人数」",
       unit_id: "headcount",
       unit_version: "0",
     });
     await click(page.getByRole("button", { name: "查看最新版数据" }));
-    await click(page.getByRole("button", { name: "更多操作" }));
-    await click(page.getByRole("menuitem", { name: "派生新指标" }));
-    expect(left).toEqual([
-      ["runUnit", "headcount"],
-      ["forkUnit", "headcount", "0"],
-    ]);
-    await click(page.getByRole("button", { name: "向 AI 提问" }));
-    expect(copilot.mentions).toEqual([old]);
+    expect(left).toEqual([["runUnit", "headcount"]]);
+    await rtl.act(async () => copilot.openCopilot());
+    expect(copilot.mentions).toMatchObject([{ kind: "metric", id: old.id, version: "0" }]);
+    expect(copilot.page?.unit_version).toBe("0");
   });
 
   test("派生指标写明来源并能翻到原指标，与原指标的差异单列一节，上下游只列计算依赖", async () => {
@@ -402,7 +376,9 @@ describe("字典详情抽屉", () => {
       await page.click(page.page.getByRole("button", { name: "更多操作" }));
       return page.page.queryByRole("menuitem", { name: "查看认证记录" });
     };
-    expect(await menu(await openDetails(TURNOVER))).toBeNull();
+    expect(
+      (await openDetails(TURNOVER)).page.queryByRole("button", { name: "更多操作" }),
+    ).toBeNull();
     rtl.cleanup();
 
     role = "admin";

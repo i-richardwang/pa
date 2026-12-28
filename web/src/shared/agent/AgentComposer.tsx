@@ -1,11 +1,8 @@
-import { orgScopeLabel } from "@pa/result-view";
 import {
   ArrowDownToLineIcon,
   ArrowUpIcon,
   AtSignIcon,
-  PanelTopIcon,
   PlusIcon,
-  SlidersHorizontalIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -24,7 +21,7 @@ import {
   MAX_MENTIONS,
   type Mention,
   mentionKey,
-  mentionsPage,
+  pageReference,
   useAgentCopilot,
 } from "./copilot_context";
 import { MentionPicker } from "./MentionPicker";
@@ -33,6 +30,7 @@ import { typedMention } from "./mentions";
 const mentionLabel = ({ title, version }: Mention): string =>
   version === undefined ? title : `${title} v${version}`;
 const MENTION_LABELS = {
+  card: "卡片",
   metric: "指标",
   view: "视图",
   board: "看板",
@@ -89,8 +87,7 @@ export function AgentComposer({
   jumpToEnd?: () => void;
 }): ReactElement {
   const copilot = useAgentCopilot();
-  const { draft, setDraft, mentions, handoff, page, pageExcluded, isRunning, isRunningHere } =
-    copilot;
+  const { draft, setDraft, mentions, page, isRunning, isRunningHere } = copilot;
   const { focusKey, claimFocus, runningSessionId, locked, asking } = copilot;
   const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -101,7 +98,8 @@ export function AgentComposer({
   const mentionsFull = mentions.length >= MAX_MENTIONS;
   const sending = asking !== undefined;
   const canStop = isRunningHere && !sending;
-  const canSend = Boolean(draft.trim()) && !isRunning && locked === undefined;
+  const unavailable = !!copilot.unopened || locked !== undefined;
+  const canSend = Boolean(draft.trim()) && !isRunning && !unavailable;
   const action = sending ? "正在发送" : canStop ? "停止生成" : "发送";
 
   useLayoutEffect(() => {
@@ -116,7 +114,7 @@ export function AgentComposer({
     if (claimFocus() && (draft || !typesOnScreen())) input.current?.focus();
   }, [focusKey, claimFocus]);
 
-  const pageIsCard = page?.run_id !== undefined && page.run_id === handoff?.run_id;
+  const ref = pageReference(page);
   function returnToDraft(): void {
     if (!typesOnScreen()) input.current?.focus({ preventScroll: true });
   }
@@ -157,56 +155,14 @@ export function AgentComposer({
         className="flex flex-col rounded-3xl border border-hairline bg-field shadow-xs transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
         ref={box}
       >
-        {handoff || page || mentions.length > 0 ? (
+        {ref || mentions.length > 0 ? (
           <div className="mx-3 mt-3 flex max-h-[min(7rem,18dvh)] flex-wrap items-center gap-1.5 overflow-y-auto">
-            {handoff ? (
-              <ContextChip
-                icon={<SlidersHorizontalIcon aria-hidden="true" />}
-                kind="调整卡片"
-                onRemove={() => {
-                  copilot.attachHandoff(undefined);
-                  if (pageIsCard) copilot.excludePage(true);
-                  returnToDraft();
-                }}
-                removeLabel="移除卡片上下文"
-                title={`${handoff.title} · ${orgScopeLabel(handoff.org_scope, handoff.department_labels)}`}
-              />
-            ) : null}
-            {page && !pageIsCard && !mentions.some((mention) => mentionsPage(mention, page)) ? (
-              pageExcluded ? (
-                <Button
-                  aria-label={`附上当前页面：${page.label}`}
-                  onClick={() => {
-                    copilot.excludePage(false);
-                    returnToDraft();
-                  }}
-                  size="xs"
-                  title={page.label}
-                  variant="tertiary-subtle"
-                >
-                  <PlusIcon aria-hidden="true" className="size-3.5" />
-                  附上当前页面
-                </Button>
-              ) : (
-                <ContextChip
-                  icon={<PanelTopIcon aria-hidden="true" />}
-                  kind="当前页面"
-                  onRemove={() => {
-                    copilot.excludePage(true);
-                    returnToDraft();
-                  }}
-                  removeLabel="移除页面上下文"
-                  title={page.label}
-                />
-              )
-            ) : null}
             {mentions.map((mention) => (
               <ContextChip
                 icon={<AtSignIcon aria-hidden="true" />}
                 key={mentionKey(mention)}
                 kind={`@${MENTION_LABELS[mention.kind]}`}
                 onRemove={() => {
-                  if (mentionsPage(mention, page)) copilot.excludePage(true);
                   copilot.removeMention(mention);
                   returnToDraft();
                 }}
@@ -214,6 +170,21 @@ export function AgentComposer({
                 title={mentionLabel(mention)}
               />
             ))}
+            {ref && !mentions.some((m) => mentionKey(m) === mentionKey(ref)) && (
+              <Button
+                disabled={mentionsFull}
+                title={ref.title}
+                size="xs"
+                variant="tertiary-subtle"
+                onClick={() => {
+                  copilot.addMention(ref);
+                  returnToDraft();
+                }}
+              >
+                <PlusIcon aria-hidden="true" className="size-3.5" />
+                引用当前页
+              </Button>
+            )}
           </div>
         ) : null}
         <Textarea
@@ -227,15 +198,9 @@ export function AgentComposer({
             setTypedAt(at);
             setPicking(true);
           }}
-          disabled={locked !== undefined}
+          disabled={unavailable}
           onKeyDown={handleKeyDown}
-          placeholder={
-            locked
-              ? "对话已锁定，请开启新对话"
-              : handoff
-                ? "想怎么调整这张卡片？"
-                : "问一个人员分析问题"
-          }
+          placeholder={locked ? "对话已锁定，请开启新对话" : "问一个人员分析问题"}
           ref={input}
           rows={2}
           unstyled
@@ -244,7 +209,7 @@ export function AgentComposer({
         <div className="flex items-center gap-2 px-2.5 pb-2.5">
           <MentionPicker
             composer={box}
-            disabled={mentionsFull || locked !== undefined}
+            disabled={mentionsFull || unavailable}
             onOpenChange={(open) => {
               setPicking(open);
               if (!open) setTypedAt(undefined);

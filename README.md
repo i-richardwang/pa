@@ -2,9 +2,9 @@
 
 PA 是面向组织和人才数据的语义分析服务。用指标定义计算方法，用视图组织一次分析，用看板编排日常经营与定稿汇报。控制台、内置 AI 助手和 MCP 客户端共用语义内核与查看者权限。公开仓库只附带确定性生成的虚构 Demo。
 
-- 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，用「归因拆解」查看一个数字或变化由哪些分组构成，也可以把当前分析交给 AI 助手。
+- 在 `/chat` 与 AI 助手对话，或在业务页面用 `Cmd/Ctrl+J` 打开右侧边栏，引用页面对象继续分析。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
-- 在 `/views` 查找官方视图或管理已存视图，打开后在探索中继续分析。
+- 在 `/explore` 打开官方视图、管理已存视图或选择指标，调整组织、时间、分组、筛选、对比和排序，用「归因拆解」查看一个数字或变化由哪些分组构成。
 - 在 `/units` 核对官方和个人指标的口径、计算方式和上下游。业务术语与数据源可分别在 `/terms` 和 `/sources` 查阅。
 - 管理员在 `/admin` 管理成员与权限、数据权限包、数据与发布、业务术语，并查阅使用记录。
 
@@ -101,7 +101,7 @@ docker compose ps
 bun run validate-package <package-dir> --data-dir <publication-dir>
 ```
 
-内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，探索页启用 AI 对话，其他页面可用 `Cmd/Ctrl+J` 唤起 AI 助手。模型的上下文窗口不是 128,000 token 时，用 `PA_AGENT_CONTEXT_WINDOW` 写明。留空时仍能直接查询。
+内置 AI 助手为可选项。设置 `PA_AGENT_BASE_URL`、`PA_AGENT_API_KEY` 与 `PA_AGENT_MODEL` 指向任一 OpenAI 兼容的 Chat Completions 接口后，侧栏与命令面板显示 AI 助手。模型的上下文窗口不是 128,000 token 时，用 `PA_AGENT_CONTEXT_WINDOW` 写明。留空时仍能直接查询。
 
 ## 深入阅读
 

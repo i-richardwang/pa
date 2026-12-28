@@ -290,6 +290,17 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     );
     assert.equal(revision.metric_id, first.metric_id);
     assert.equal(revision.version, "2");
+    const recipes = await service.catalog.inspectCatalog(admin, {
+      inspect: { metrics: [`${first.metric_id}@1`, first.metric_id] },
+    });
+    const [historical, current] = recipes.metrics as { version: string; steps: unknown }[];
+    assert.equal(historical?.version, "1");
+    assert.equal(current?.version, "2");
+    assert.notDeepEqual(historical?.steps, current?.steps);
+    for (const suffix of ["@99", "@", "@@1", "@1@2", "@?", "@-1"])
+      await assert.rejects(
+        service.catalog.inspectCatalog(admin, { inspect: { metrics: [first.metric_id + suffix] } }),
+      );
     const versionOf = ({ view_spec }: CrystalBoxPayload) => view_spec.metrics[0]?.version;
     assert.equal(versionOf(await service.cards.getCrystalPayload(admin, original.run_id)), "1");
     const latest = success(

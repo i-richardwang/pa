@@ -7,14 +7,7 @@ import {
   type QueryComparisonKind,
 } from "@pa/kernel/protocol";
 import type { TurnCard } from "@pa/server/console-protocol";
-import {
-  AttributionPanel,
-  cardVisit,
-  clockSummary,
-  tableColumns,
-  TileCaliber,
-  TRUST,
-} from "@pa/result-view";
+import { AttributionPanel, clockSummary, tableColumns, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { LockKeyholeIcon, Maximize2Icon, SlidersHorizontalIcon } from "lucide-react";
 import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -139,7 +132,7 @@ function StaleResult({ host, run_id }: { host: BriefHost; run_id: string }) {
         onClick={() =>
           rerun.mutate(
             { input: { run_id, pin_mode: "latest" } },
-            { onSuccess: (next) => host.inspect(next.run_id, cardVisit(next)) },
+            { onSuccess: (next) => host.inspect(next.run_id) },
           )
         }
         size="xs"
@@ -187,7 +180,7 @@ function QueryExhibit({
   const { run_id } = payload;
   const inspect = () => {
     setExpanded(false);
-    host.inspect(run_id, cardVisit(payload));
+    host.inspect(run_id);
   };
   return (
     <ExhibitFrame
@@ -215,7 +208,11 @@ function QueryExhibit({
               onClick={() => setExpanded(true)}
             />
           </div>
-          <Magpie.IconButton icon={<SlidersHorizontalIcon />} label="调整" onClick={inspect} />
+          <Magpie.IconButton
+            icon={<SlidersHorizontalIcon />}
+            label="在探索中调整"
+            onClick={inspect}
+          />
         </>
       }
       card={card}

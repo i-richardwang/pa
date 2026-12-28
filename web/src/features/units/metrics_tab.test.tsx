@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { countOf } from "../../../tests/definitions";
 import { installHappyDom } from "../../../tests/happy_dom";
-import type { UnitsNavigation } from "./units_model";
+import type { UnitsNavigation } from "#/shared/assets/units_model";
 
 const METRICS = Array.from({ length: 4 }, (_, at) => ({
   id: `metric_${at}`,
@@ -14,7 +14,7 @@ const METRICS = Array.from({ length: 4 }, (_, at) => ({
   calls: [],
 }));
 
-const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
 let original: Record<string, unknown>;
 let teardown: () => Promise<void>;
 let rtl: typeof import("@testing-library/react/pure");
@@ -23,8 +23,8 @@ let agent: typeof import("#/shared/agent/copilot_context");
 let offline = false;
 
 beforeAll(async () => {
-  original = { ...(await import(studioFnPath)) };
-  mock.module(studioFnPath, () => ({
+  original = { ...(await import(exploreFnPath)) };
+  mock.module(exploreFnPath, () => ({
     ...original,
     listCertifiedUnitsFn: async () => {
       if (offline) throw new TypeError("Failed to fetch");
@@ -70,7 +70,7 @@ beforeAll(async () => {
 afterEach(() => rtl.cleanup());
 
 afterAll(async () => {
-  mock.module(studioFnPath, () => original);
+  mock.module(exploreFnPath, () => original);
   await teardown();
 });
 

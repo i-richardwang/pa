@@ -18,15 +18,16 @@ import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as DotwellKnownSplatRouteImport } from './routes/[.]well-known.$'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
+import { Route as AppExploreRouteImport } from './routes/_app/explore'
 import { Route as AppSourcesRouteImport } from './routes/_app/sources'
-import { Route as AppStudioRouteImport } from './routes/_app/studio'
 import { Route as AppTermsRouteImport } from './routes/_app/terms'
 import { Route as AppUnitsRouteImport } from './routes/_app/units'
-import { Route as AppViewsRouteImport } from './routes/_app/views'
 import { Route as AppAdminIndexRouteImport } from './routes/_app/admin.index'
 import { Route as AppAdminSectionRouteImport } from './routes/_app/admin.$section'
 import { Route as AppBoardsIndexRouteImport } from './routes/_app/boards.index'
 import { Route as AppBoardsBoardIdRouteImport } from './routes/_app/boards.$boardId'
+import { Route as AppChatIndexRouteImport } from './routes/_app/chat.index'
+import { Route as AppChatSessionIdRouteImport } from './routes/_app/chat.$sessionId'
 import { Route as ApiAgentSplatRouteImport } from './routes/api.agent.$'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 import { Route as ApiExportsTicketRouteImport } from './routes/api.exports.$ticket'
@@ -75,14 +76,14 @@ const AppSplatRoute = AppSplatRouteImport.update({
   path: '/$',
   getParentRoute: () => AppRoute,
 } as any)
+const AppExploreRoute = AppExploreRouteImport.update({
+  id: '/explore',
+  path: '/explore',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSourcesRoute = AppSourcesRouteImport.update({
   id: '/sources',
   path: '/sources',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppStudioRoute = AppStudioRouteImport.update({
-  id: '/studio',
-  path: '/studio',
   getParentRoute: () => AppRoute,
 } as any)
 const AppTermsRoute = AppTermsRouteImport.update({
@@ -93,11 +94,6 @@ const AppTermsRoute = AppTermsRouteImport.update({
 const AppUnitsRoute = AppUnitsRouteImport.update({
   id: '/units',
   path: '/units',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppViewsRoute = AppViewsRouteImport.update({
-  id: '/views',
-  path: '/views',
   getParentRoute: () => AppRoute,
 } as any)
 const AppAdminIndexRoute = AppAdminIndexRouteImport.update({
@@ -118,6 +114,16 @@ const AppBoardsIndexRoute = AppBoardsIndexRouteImport.update({
 const AppBoardsBoardIdRoute = AppBoardsBoardIdRouteImport.update({
   id: '/boards/$boardId',
   path: '/boards/$boardId',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppChatIndexRoute = AppChatIndexRouteImport.update({
+  id: '/chat/',
+  path: '/chat/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppChatSessionIdRoute = AppChatSessionIdRouteImport.update({
+  id: '/chat/$sessionId',
+  path: '/chat/$sessionId',
   getParentRoute: () => AppRoute,
 } as any)
 const ApiAgentSplatRoute = ApiAgentSplatRouteImport.update({
@@ -145,18 +151,19 @@ export interface FileRoutesByFullPath {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/$': typeof AppSplatRoute
+  '/explore': typeof AppExploreRoute
   '/sources': typeof AppSourcesRoute
-  '/studio': typeof AppStudioRoute
   '/terms': typeof AppTermsRoute
   '/units': typeof AppUnitsRoute
-  '/views': typeof AppViewsRoute
   '/admin/$section': typeof AppAdminSectionRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
+  '/chat/$sessionId': typeof AppChatSessionIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/exports/$ticket': typeof ApiExportsTicketRoute
   '/admin/': typeof AppAdminIndexRoute
   '/boards/': typeof AppBoardsIndexRoute
+  '/chat/': typeof AppChatIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -167,18 +174,19 @@ export interface FileRoutesByTo {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/$': typeof AppSplatRoute
+  '/explore': typeof AppExploreRoute
   '/sources': typeof AppSourcesRoute
-  '/studio': typeof AppStudioRoute
   '/terms': typeof AppTermsRoute
   '/units': typeof AppUnitsRoute
-  '/views': typeof AppViewsRoute
   '/admin/$section': typeof AppAdminSectionRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
+  '/chat/$sessionId': typeof AppChatSessionIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/exports/$ticket': typeof ApiExportsTicketRoute
   '/admin': typeof AppAdminIndexRoute
   '/boards': typeof AppBoardsIndexRoute
+  '/chat': typeof AppChatIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -191,18 +199,19 @@ export interface FileRoutesById {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/_app/$': typeof AppSplatRoute
+  '/_app/explore': typeof AppExploreRoute
   '/_app/sources': typeof AppSourcesRoute
-  '/_app/studio': typeof AppStudioRoute
   '/_app/terms': typeof AppTermsRoute
   '/_app/units': typeof AppUnitsRoute
-  '/_app/views': typeof AppViewsRoute
   '/_app/admin/$section': typeof AppAdminSectionRoute
   '/_app/boards/$boardId': typeof AppBoardsBoardIdRoute
+  '/_app/chat/$sessionId': typeof AppChatSessionIdRoute
   '/api/agent/$': typeof ApiAgentSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/exports/$ticket': typeof ApiExportsTicketRoute
   '/_app/admin/': typeof AppAdminIndexRoute
   '/_app/boards/': typeof AppBoardsIndexRoute
+  '/_app/chat/': typeof AppChatIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -215,18 +224,19 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/$'
+    | '/explore'
     | '/sources'
-    | '/studio'
     | '/terms'
     | '/units'
-    | '/views'
     | '/admin/$section'
     | '/boards/$boardId'
+    | '/chat/$sessionId'
     | '/api/agent/$'
     | '/api/auth/$'
     | '/api/exports/$ticket'
     | '/admin/'
     | '/boards/'
+    | '/chat/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -237,18 +247,19 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/$'
+    | '/explore'
     | '/sources'
-    | '/studio'
     | '/terms'
     | '/units'
-    | '/views'
     | '/admin/$section'
     | '/boards/$boardId'
+    | '/chat/$sessionId'
     | '/api/agent/$'
     | '/api/auth/$'
     | '/api/exports/$ticket'
     | '/admin'
     | '/boards'
+    | '/chat'
   id:
     | '__root__'
     | '/'
@@ -260,18 +271,19 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/_app/$'
+    | '/_app/explore'
     | '/_app/sources'
-    | '/_app/studio'
     | '/_app/terms'
     | '/_app/units'
-    | '/_app/views'
     | '/_app/admin/$section'
     | '/_app/boards/$boardId'
+    | '/_app/chat/$sessionId'
     | '/api/agent/$'
     | '/api/auth/$'
     | '/api/exports/$ticket'
     | '/_app/admin/'
     | '/_app/boards/'
+    | '/_app/chat/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -353,18 +365,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSplatRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/explore': {
+      id: '/_app/explore'
+      path: '/explore'
+      fullPath: '/explore'
+      preLoaderRoute: typeof AppExploreRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/sources': {
       id: '/_app/sources'
       path: '/sources'
       fullPath: '/sources'
       preLoaderRoute: typeof AppSourcesRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/studio': {
-      id: '/_app/studio'
-      path: '/studio'
-      fullPath: '/studio'
-      preLoaderRoute: typeof AppStudioRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/terms': {
@@ -379,13 +391,6 @@ declare module '@tanstack/react-router' {
       path: '/units'
       fullPath: '/units'
       preLoaderRoute: typeof AppUnitsRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/views': {
-      id: '/_app/views'
-      path: '/views'
-      fullPath: '/views'
-      preLoaderRoute: typeof AppViewsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/admin/': {
@@ -416,6 +421,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBoardsBoardIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/chat/': {
+      id: '/_app/chat/'
+      path: '/chat'
+      fullPath: '/chat/'
+      preLoaderRoute: typeof AppChatIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/chat/$sessionId': {
+      id: '/_app/chat/$sessionId'
+      path: '/chat/$sessionId'
+      fullPath: '/chat/$sessionId'
+      preLoaderRoute: typeof AppChatSessionIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/agent/$': {
       id: '/api/agent/$'
       path: '/api/agent/$'
@@ -442,28 +461,30 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppSplatRoute: typeof AppSplatRoute
+  AppExploreRoute: typeof AppExploreRoute
   AppSourcesRoute: typeof AppSourcesRoute
-  AppStudioRoute: typeof AppStudioRoute
   AppTermsRoute: typeof AppTermsRoute
   AppUnitsRoute: typeof AppUnitsRoute
-  AppViewsRoute: typeof AppViewsRoute
   AppAdminSectionRoute: typeof AppAdminSectionRoute
   AppBoardsBoardIdRoute: typeof AppBoardsBoardIdRoute
+  AppChatSessionIdRoute: typeof AppChatSessionIdRoute
   AppAdminIndexRoute: typeof AppAdminIndexRoute
   AppBoardsIndexRoute: typeof AppBoardsIndexRoute
+  AppChatIndexRoute: typeof AppChatIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppSplatRoute: AppSplatRoute,
+  AppExploreRoute: AppExploreRoute,
   AppSourcesRoute: AppSourcesRoute,
-  AppStudioRoute: AppStudioRoute,
   AppTermsRoute: AppTermsRoute,
   AppUnitsRoute: AppUnitsRoute,
-  AppViewsRoute: AppViewsRoute,
   AppAdminSectionRoute: AppAdminSectionRoute,
   AppBoardsBoardIdRoute: AppBoardsBoardIdRoute,
+  AppChatSessionIdRoute: AppChatSessionIdRoute,
   AppAdminIndexRoute: AppAdminIndexRoute,
   AppBoardsIndexRoute: AppBoardsIndexRoute,
+  AppChatIndexRoute: AppChatIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

@@ -28,6 +28,7 @@ type AppSidebarProps = {
   recent?: PaletteSources["boards"];
   watermark?: string;
   pathname: string;
+  chatHref?: string;
   user: ShellUser;
   onNavigate: (path: string) => void;
   onOpenSearch: () => void;
@@ -77,10 +78,10 @@ function Account({
   );
 }
 
-function Places({ user, recent, pathname, onNavigate }: AppSidebarProps) {
+function Places({ user, recent, pathname, onNavigate, chatHref }: AppSidebarProps) {
   const { close } = Magpie.useSidebarPlace();
   const isAdmin = user.isAdmin ?? user.role === "admin";
-  const items = visibleNavItems(isAdmin);
+  const items = visibleNavItems(isAdmin, !!chatHref);
   const section = navigationSection(pathname, isAdmin);
   const boards = (recent ?? []).map((board) => ({
     path: `/boards/${encodeURIComponent(board.id)}`,
@@ -111,7 +112,7 @@ function Places({ user, recent, pathname, onNavigate }: AppSidebarProps) {
         <Magpie.NavLink
           key={key}
           current={current === path}
-          href={path}
+          href={key === "chat" ? chatHref : path}
           icon={<NavIcon name={icon} />}
           onClick={follow}
         >

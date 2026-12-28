@@ -24,7 +24,7 @@ import {
   getCardFn,
   getShownCardFn,
   getOrgDirectoryFn,
-  getStudioContextFn,
+  getAgentConfigFn,
   listSourcesFn,
   listVisibleTermsFn,
   inspectRecordsFn,
@@ -52,9 +52,9 @@ type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
 type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
 
-export const studioContextQueryOptions = queryOptions({
-  queryKey: queryKeys.studio,
-  queryFn: ({ signal }) => getStudioContextFn({ signal }),
+export const agentConfigQueryOptions = queryOptions({
+  queryKey: queryKeys.agentConfig,
+  queryFn: ({ signal }) => getAgentConfigFn({ signal }),
   staleTime: 5 * 60_000,
 });
 

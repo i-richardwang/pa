@@ -27,6 +27,9 @@ import { ShortcutsDialog } from "./view_chrome.tsx";
 type ShellCopilot = {
   open: boolean;
   running: boolean;
+  finished?: boolean;
+  chatHref?: string;
+  workspaceRef?: React.Ref<HTMLDivElement>;
   onToggle: () => void;
   /** The page on screen is the conversation itself, so the title bar offers no way to it. */
   onPage?: boolean;
@@ -79,7 +82,8 @@ export function AppShell({
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
-  const flatNavItems = useMemo(() => searchablePages(isAdmin), [isAdmin]);
+  const hasCopilot = copilot !== undefined;
+  const flatNavItems = useMemo(() => searchablePages(isAdmin, hasCopilot), [isAdmin, hasCopilot]);
 
   const [paletteOpen, setPaletteOpenState] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -92,7 +96,6 @@ export function AppShell({
     [onPaletteOpenChange],
   );
 
-  const hasCopilot = copilot !== undefined;
   const toggleCopilot = copilot?.onToggle;
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -134,6 +137,7 @@ export function AppShell({
       <Magpie.AppShell
         sidebar={
           <AppSidebar
+            chatHref={copilot?.chatHref}
             recent={paletteSources?.boards?.slice(0, 4)}
             watermark={watermark}
             onNavigate={onNavigate}
@@ -180,7 +184,7 @@ const PAGE_WIDTH = {
   reading: "[--page-width:832px]",
   list: "[--page-width:960px]",
   workspace: "[--page-width:1120px]",
-  canvas: "[--page-width:1440px] [--conversation-width:832px]",
+  canvas: "[--page-width:1440px]",
 } as const;
 
 function MainColumn({
@@ -205,13 +209,17 @@ function MainColumn({
   const measure = pageMeasure(pathname);
   const split = useSplitPage();
   return (
-    <div className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5">
+    <div
+      ref={copilot?.workspaceRef}
+      className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5"
+    >
       <div
         data-page-measure={measure}
         data-split-view={split || undefined}
         className={cn(
           "@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
           PAGE_WIDTH[measure],
+          copilot?.onPage && "hidden",
         )}
       >
         <ShellTitlebar
@@ -234,9 +242,6 @@ function MainColumn({
     </div>
   );
 }
-
-/** A page at work on a phone may mark its actions `alone`, so that its title keeps room beside them. */
-const ALONE_HIDDEN = "@max-md/page:group-has-data-[titlebar=alone]/actions:hidden";
 
 function ShellTitlebar({
   listChrome,
@@ -329,23 +334,31 @@ function ShellTitlebar({
           {titlebarTabs}
         </div>
       )}
-      <div className="group/actions flex min-w-0 max-w-[80%] items-center gap-1 text-caption">
+      <div className="flex min-w-0 max-w-[80%] items-center gap-1 text-caption">
         {titlebarActions}
         {copilot && !copilot.onPage ? (
           <Magpie.IconButton
             aria-expanded={copilot.open}
-            label={copilot.running ? "AI 助手（正在分析）" : "AI 助手"}
+            label={
+              copilot.running
+                ? "AI 助手（正在分析）"
+                : copilot.finished
+                  ? "AI 助手（分析结束）"
+                  : "AI 助手"
+            }
             pressed={copilot.open}
             side="bottom"
-            className={ALONE_HIDDEN}
             onClick={copilot.onToggle}
             icon={
               <>
                 <SparklesIcon aria-hidden="true" />
-                {copilot.running ? (
+                {copilot.running || copilot.finished ? (
                   <span
-                    className="absolute top-0 right-0 size-1.5 animate-pulse rounded-full bg-excite"
-                    data-slot="copilot-running"
+                    className={cn(
+                      "absolute top-0 right-0 size-1.5 rounded-full bg-excite",
+                      copilot.running && "animate-pulse",
+                    )}
+                    data-slot={copilot.running ? "copilot-running" : "copilot-finished"}
                   />
                 ) : null}
               </>

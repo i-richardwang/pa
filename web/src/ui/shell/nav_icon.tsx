@@ -1,6 +1,6 @@
 import {
   BookAIcon,
-  BookmarkIcon,
+  SparklesIcon,
   DatabaseIcon,
   UsersIcon,
   ShieldCheckIcon,
@@ -16,11 +16,11 @@ import type * as React from "react";
 import type { NavIconName } from "./navigation.ts";
 
 const NAV_ICONS = {
-  studio: CompassIcon,
+  explore: CompassIcon,
   boards: LayoutDashboardIcon,
   units: BookOpenIcon,
   admin: SettingsIcon,
-  views: BookmarkIcon,
+  chat: SparklesIcon,
   terms: BookAIcon,
   sources: DatabaseIcon,
   "admin-users": UsersIcon,

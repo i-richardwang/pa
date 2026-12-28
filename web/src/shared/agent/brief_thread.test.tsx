@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { TRUST_BADGE_LABEL } from "@pa/kernel/protocol";
-import type { CardVisit } from "@pa/result-view";
 import {
   type AgentProposal,
   type AgentTurnView,
@@ -78,10 +77,10 @@ const proposal = (patch: Partial<AgentProposal> = {}): AgentProposal => {
 /** The thread of one stored conversation, with what its host was asked to do. */
 async function openThread(turns: AgentTurnView[]) {
   harness.server.sessions = [sessionOf("s1", turns)];
-  const opened: [string, CardVisit | undefined][] = [];
+  const opened: string[] = [];
   const visited: string[] = [];
   const host: BriefHost = {
-    inspect: (runId, visit) => void opened.push([runId, visit]),
+    inspect: (runId) => void opened.push(runId),
     navigate: (href) => void visited.push(href),
   };
   function Thread() {
@@ -164,8 +163,8 @@ describe("回答中的卡片", () => {
       answered(2, [card]),
     ]);
     expect(view.getByRole("img", { name: /AI 看不到/ })).toBeTruthy();
-    await press("调整");
-    expect(opened.map(([id]) => id)).toEqual(["run_a"]);
+    await press("在探索中调整");
+    expect(opened).toEqual(["run_a"]);
     expect(exhibit("run_a").textContent).toContain("卡片 run_a");
   });
 
@@ -244,7 +243,7 @@ describe("回答中的卡片", () => {
     ]);
     await press("查看最新结果");
     expect(harness.called("rerunCardFn")).toEqual([{ run_id: "run_a", pin_mode: "latest" }]);
-    expect(opened.map(([id]) => id)).toEqual(["run_latest"]);
+    expect(opened).toEqual(["run_latest"]);
     expect(exhibit("run_a").textContent).toContain("卡片 run_a");
   });
 
@@ -265,7 +264,7 @@ describe("回答中的卡片", () => {
     expect(shown.querySelector('[aria-label="归因指标"]')).toBeNull();
     expect(shown.textContent).not.toContain("查看最新结果");
     await press("打开原卡片");
-    expect(opened).toEqual([["run_a", undefined]]);
+    expect(opened).toEqual(["run_a"]);
   });
 
   test("打不开的卡片保留标题并说明原因，不影响其余回答", async () => {
@@ -457,7 +456,7 @@ describe("提案", () => {
     expect(view.queryByText("待确认")).toBeNull();
     expect(view.queryByRole("button", { name: "存为视图" })).toBeNull();
     await press("打开视图");
-    expect(visited).toEqual(["/studio?artifact=view_new"]);
+    expect(visited).toEqual(["/explore?artifact=view_new"]);
   });
 
   test("只提交改动过的文字；标题不能留空", async () => {

@@ -6,38 +6,35 @@ import {
 } from "@pa/kernel/protocol";
 import { classifyPinIntent, type ResolvedPins } from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
-import type { ConversationCard } from "#/shared/agent/live_turn";
 import { pinIntentBadge } from "#/shared/saved_view";
 
-export type StudioSearch = {
+export type ExploreSearch = {
   /** Reopen a card by the run that produced it. */
   run?: string;
   /** Run an official preset view by view_id. */
   view?: string;
-  /** Compose comma-separated certified metric unit IDs into a certified multi-metric view. */
+  /** Combine comma-separated metric IDs. */
   metrics?: string;
-  /** Run a certified unit at its latest clock. */
+  /** Run a metric at its latest clock. */
   unit?: string;
   /** Replay a saved artifact under its pins. */
   artifact?: string;
-  /** Run a metric, `id` or `id@version`, and hand it to the agent as the base of a derivation. */
-  fork?: string;
-  /** Reopen an agent conversation. */
-  session?: string;
+  /** Active list scope when browsing Explore without an open card. */
+  tab?: "saved";
 };
 
-export type ChangeStudioSearch = (
-  update: (current: StudioSearch) => StudioSearch,
-  history?: "replace",
-) => void;
+export type ChangeExploreSearch = (next: ExploreSearch) => void;
 
-const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact", "fork", "session"] as const;
+const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact"] as const;
 
-export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
+export function validateExploreSearch(search: Record<string, unknown>): ExploreSearch {
   const pick = (value: unknown) =>
     typeof value === "string" && value.trim() && value.length <= 600 ? value.trim() : undefined;
   // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
-  return Object.fromEntries(SEARCH_KEYS.map((key) => [key, pick(search[key])]));
+  return {
+    ...Object.fromEntries(SEARCH_KEYS.map((key) => [key, pick(search[key])])),
+    tab: search.tab === "saved" ? "saved" : undefined,
+  };
 }
 
 const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
@@ -56,40 +53,32 @@ export function parseMetricsParam(raw: string | undefined): string[] {
   return ids;
 }
 
-/** What a Studio address asks to be shown; one address names one target. */
-export type StudioTarget =
+/** What an Explore address asks to be shown; one address names one target. */
+export type ExploreTarget =
   | { kind: "run" | "view" | "unit" | "artifact"; id: string }
-  /** `version`: the one to derive from; the current one without it. */
-  | { kind: "fork"; id: string; version?: string }
   | { kind: "metrics"; ids: string[] };
 
-export function studioTarget(search: StudioSearch): StudioTarget | null {
+export function exploreTarget(search: ExploreSearch): ExploreTarget | null {
   if (search.run) return { kind: "run", id: search.run };
   if (search.artifact) return { kind: "artifact", id: search.artifact };
   if (search.view) return { kind: "view", id: search.view };
   const ids = parseMetricsParam(search.metrics);
   if (ids.length > 0) return { kind: "metrics", ids };
   if (search.unit) return { kind: "unit", id: search.unit };
-  if (search.fork) {
-    const [, id = "", version] = /^([^@]*)(?:@(.+))?$/.exec(search.fork) ?? [];
-    return { kind: "fork", id, ...(version && { version }) };
-  }
   return null;
 }
 
 /** What an address names its target by, under the key of the target's kind. */
-function addressed(target: StudioTarget): string {
+function addressed(target: ExploreTarget): string {
   if (target.kind === "metrics") return target.ids.join(",");
-  if (target.kind !== "fork" || !target.version) return target.id;
-  return `${target.id}@${target.version}`;
+  return target.id;
 }
 
-/** Identity of a target: Studio never launches the address it is already showing. */
-export const targetKey = (target: StudioTarget): string => `${target.kind}:${addressed(target)}`;
+/** Identity of a target: Explore never launches the address it is already showing. */
+export const targetKey = (target: ExploreTarget): string => `${target.kind}:${addressed(target)}`;
 
-/** The address of a target; the open conversation stays in it. */
-export function targetSearch(target: StudioTarget, session: string | undefined): StudioSearch {
-  return { ...(session && { session }), [target.kind]: addressed(target) };
+export function targetSearch(target: ExploreTarget): ExploreSearch {
+  return { [target.kind]: addressed(target) };
 }
 
 /** Each clause narrows the result. Dropping an entire clause could widen it. */
@@ -119,7 +108,7 @@ function visibleOrgScope(
   return visible;
 }
 
-export function cardLaunch(target: StudioTarget, org?: ViewSpec["org_scope"] | null): CardLaunch {
+export function cardLaunch(target: ExploreTarget, org?: ViewSpec["org_scope"] | null): CardLaunch {
   const narrowed = org ? { org_scope: org } : {};
   switch (target.kind) {
     case "run":
@@ -135,13 +124,6 @@ export function cardLaunch(target: StudioTarget, org?: ViewSpec["org_scope"] | n
       };
     case "unit":
       return { kind: "query", input: { metrics: [target.id], ...narrowed } };
-    case "fork": {
-      const { id: unit_id, version } = target;
-      return {
-        kind: "query",
-        input: { metrics: [{ unit_id, ...(version && { version }) }], ...narrowed },
-      };
-    }
   }
 }
 
@@ -181,44 +163,15 @@ export function savedMetricLaunch(
   };
 }
 
-export interface LedgerItem {
-  run_id: string;
-  /** The card an attribution explains, which is what opening it shows. */
-  base_run_id?: string;
-  title: string;
-  trust_badge: CrystalBoxPayload["trust_badge"];
-  at: number;
-  /** Whether the conversation shows it, rather than only its reader having opened it. */
-  shown: boolean;
-  /** Latest observation point of a run opened here. */
-  point?: string;
-}
-
-/**
- * Every run of the workspace, newest first and each once: the cards opened or tuned by hand and
- * those the conversation shows.
- */
-export function studioLedger(
-  opened: readonly { card: CrystalBoxPayload; at: number }[],
-  conversation: readonly ConversationCard[],
-): LedgerItem[] {
-  const items = new Map<string, LedgerItem>();
-  for (const { row_count: _, at, ...card } of conversation)
-    items.set(card.run_id, { ...card, shown: true, at: Date.parse(at) });
-  for (const { card, at } of opened) {
-    const { run_id, title, trust_badge, meta } = card;
-    const point = meta.clock_points.at(-1);
-    items.set(run_id, {
-      at,
-      shown: false,
-      ...items.get(run_id),
-      run_id,
-      title,
-      trust_badge,
-      point,
-    });
-  }
-  return [...items.values()].sort((a, b) => b.at - a.at);
+export type RecentRun = Pick<CrystalBoxPayload, "run_id" | "title"> & { point?: string };
+export function rememberRun(
+  items: readonly RecentRun[],
+  { run_id, title, meta }: CrystalBoxPayload,
+): RecentRun[] {
+  return [
+    { run_id, title, point: meta.clock_points.at(-1) },
+    ...items.filter((item) => item.run_id !== run_id),
+  ].slice(0, 20);
 }
 
 /**

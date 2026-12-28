@@ -301,7 +301,7 @@ test("a model reads up to a hundred rows whole and thirty of a longer result", (
     [30, 30, 101, true],
   );
   assert.ok("truncation_note" in long);
-  assert.equal(long.console_url, "https://pa.example/studio?run=run_1");
+  assert.equal(long.console_url, "https://pa.example/explore?run=run_1");
   assert.equal(long.truncation_reason, "row_limit");
   assert.match(long.truncation_note, /超过 100 行，仅返回前 30 行，共 101 行/);
   assert.match(long.truncation_note, /并非按指标从高到低/);

@@ -41,7 +41,8 @@ export const queryKeys = {
   apiKeys: ["session", "api-keys"] as const,
 
   // Subject-scoped data plane (purged on sign-out and permission/pack changes) -------------------
-  studio: ["subject-data", "studio"] as const,
+  recentRuns: ["subject-data", "recent-runs"] as const,
+  agentConfig: ["subject-data", "agent-config"] as const,
   units: ["subject-data", "units"] as const,
   personalMetrics: ["subject-data", "personal-metrics"] as const,
   metric: (id: string, version?: string) => ["subject-data", "units", id, version] as const,

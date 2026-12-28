@@ -1,14 +1,12 @@
 import { periodText, QUANTITY_LABEL } from "@pa/kernel/protocol";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { SparklesIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
 import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 import { matches } from "#/shared/catalog";
 import {
-  Button,
   SearchInput,
   MetaList,
   RowTitle,
@@ -52,7 +50,7 @@ function noteOf(column: Column, source: WorkspaceSource): string | undefined {
 }
 
 /** One source: how recent it is, the privacy rules every query against it obeys, and its fields. */
-export function SourcePage({ id, ask }: PageProps): ReactElement {
+export function SourcePage({ id }: PageProps): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
   const [keyword, setKeyword] = useState("");
   const source = workspace.error
@@ -70,16 +68,7 @@ export function SourcePage({ id, ask }: PageProps): ReactElement {
   const titleOf = (name: string) => source.columns.find((c) => c.name === name)?.title;
   const slices = source.safe_slice_dimensions?.flatMap((name) => titleOf(name) ?? []) ?? [];
   return (
-    <PageBody
-      actions={
-        ask ? (
-          <Button onClick={ask} variant="secondary">
-            <SparklesIcon aria-hidden="true" />向 AI 提问
-          </Button>
-        ) : null
-      }
-      link={assetLink("/sources", { source: id })}
-    >
+    <PageBody link={assetLink("/sources", { source: id })}>
       <SheetSection>
         <MetaList
           items={[

@@ -11,7 +11,6 @@ import {
 } from "#/shared/saved_view";
 import {
   Badge,
-  Button,
   ListControlCategory,
   MenuItem,
   RowMenu,
@@ -25,9 +24,16 @@ import {
   toastWithUndo,
   ControlCell,
 } from "#/ui/index";
-import { ListTab, NameHead, AssetRow, type TabFrame, TextCell, WIDE_ONLY } from "./list_kit";
+import {
+  ListTab,
+  NameHead,
+  AssetRow,
+  type TabFrame,
+  TextCell,
+  WIDE_ONLY,
+} from "#/shared/assets/list_kit";
 import { SavedViewDriftSheet, SavedViewEditor } from "./SavedViewDialogs";
-import { pinSummary, type UnitsNavigation } from "./units_model";
+import { pinSummary, type UnitsNavigation } from "#/shared/assets/units_model";
 
 const OWNERS = [
   { value: "all", label: "全部视图" },
@@ -85,11 +91,6 @@ export function SavedViewsTab({
       <ListTab
         empty={{
           description: "在探索中打开一张卡片，点「存为视图」保存。",
-          action: (
-            <Button onClick={navigation.openStudio} variant="secondary">
-              打开探索
-            </Button>
-          ),
         }}
         filter={
           <ListControlCategory

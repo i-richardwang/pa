@@ -493,7 +493,7 @@ test("only a refused card locks a session; a fault in opening one is reported as
     assert.equal((await agent.getSession(analystA, session_id))?.locked, undefined);
   }));
 
-test("a card on the page or handed over is dropped only when refused; a fault stops the question", () =>
+test("explicit card references fail closed on refusal and propagate operational faults", () =>
   withKernel(async ({ service, db }) => {
     let failure: unknown;
     const { provider, requests } = scripted(Array.from({ length: 4 }, () => () => [say("好")]));
@@ -511,13 +511,10 @@ test("a card on the page or handed over is dropped only when refused; a fault st
       kernelErrors.conflict("已清理"),
       new KernelError([]),
     ]) {
-      const { turn_id } = await agent.start(analystA, viewing);
-      const events = await collect(agent.follow(analystA, turn_id));
-      assert.equal(events.at(-1)?.type, "done", String(failure));
-      assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /run_viewed/);
+      await assert.rejects(agent.start(analystA, viewing), refusal("HANDOFF_UNAVAILABLE", 409));
       await assert.rejects(agent.start(analystA, handed), refusal("HANDOFF_UNAVAILABLE", 409));
     }
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 0);
     for (failure of [
       new Error("database disk image is malformed"),
       Object.assign(new Error("EIO: i/o error"), { code: "EIO" }),
@@ -525,7 +522,7 @@ test("a card on the page or handed over is dropped only when refused; a fault st
     ])
       for (const question of [viewing, handed])
         await assert.rejects(agent.start(analystA, question), (error) => error === failure);
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 0);
   }));
 
 test("a reply without text or cut short fails instead of passing for an answer", () =>

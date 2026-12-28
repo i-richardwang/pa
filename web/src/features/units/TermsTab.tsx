@@ -3,9 +3,16 @@ import { type ReactElement, useState } from "react";
 import { visibleTermsQueryOptions } from "#/queries";
 import { filterBusinessTerms } from "#/shared/terms";
 import { ListTable, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
-import { AssetSheet } from "./AssetSheet";
-import { ListTab, LongTextCell, NameHead, AssetRow, type TabFrame, WIDE_ONLY } from "./list_kit";
-import type { UnitsNavigation } from "./units_model";
+import { AssetSheet } from "#/shared/assets/AssetSheet";
+import {
+  ListTab,
+  LongTextCell,
+  NameHead,
+  AssetRow,
+  type TabFrame,
+  WIDE_ONLY,
+} from "#/shared/assets/list_kit";
+import type { UnitsNavigation } from "#/shared/assets/units_model";
 
 /** The business glossary. `linked` is the term an address points at, open until it is closed. */
 export function TermsTab({

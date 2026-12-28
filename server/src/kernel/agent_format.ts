@@ -172,7 +172,7 @@ function inlineRows(
     truncated: true,
     truncation_reason: long ? ("row_limit" as const) : ("size_limit" as const),
     truncation_note: `${shown}分析性问题请用 sort、limit、filters、org_scope 或 explain 求解。${rest}`,
-    ...(baseUrl && { console_url: `${baseUrl}/studio?run=${encodeURIComponent(run_id)}` }),
+    ...(baseUrl && { console_url: `${baseUrl}/explore?run=${encodeURIComponent(run_id)}` }),
   };
 }
 

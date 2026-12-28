@@ -1,9 +1,9 @@
 export const SHELL_PATHS = {
-  studio: "/studio",
+  explore: "/explore",
   boards: "/boards",
   units: "/units",
   admin: "/admin",
-  views: "/views",
+  chat: "/chat",
   terms: "/terms",
   sources: "/sources",
 } as const;
@@ -46,13 +46,20 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
     id: "workspace",
     label: "",
     items: [
+      {
+        key: "chat",
+        path: SHELL_PATHS.chat,
+        label: "AI 助手",
+        icon: "chat",
+        keywords: ["对话", "提问"],
+      },
       { key: "boards", path: SHELL_PATHS.boards, label: "看板", icon: "boards" },
       {
-        key: "studio",
-        path: SHELL_PATHS.studio,
+        key: "explore",
+        path: SHELL_PATHS.explore,
         label: "探索",
-        icon: "studio",
-        keywords: ["分析", "提问", "对话"],
+        icon: "explore",
+        keywords: ["分析", "官方视图", "已存视图"],
       },
       { key: "units", path: SHELL_PATHS.units, label: "指标字典", icon: "units" },
       {
@@ -67,19 +74,6 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
 ];
 
 const SECTIONS: readonly NavGroup[] = [
-  {
-    id: "studio",
-    label: "分析工具",
-    items: [
-      {
-        key: "views",
-        label: "视图库",
-        path: SHELL_PATHS.views,
-        icon: "views",
-        keywords: ["官方视图", "已存视图"],
-      },
-    ],
-  },
   {
     id: "units",
     label: "参考资料",
@@ -110,9 +104,9 @@ export function navigationSection(pathname: string, isAdmin: boolean): NavGroup 
   );
 }
 
-export function searchablePages(isAdmin: boolean): NavEntry[] {
+export function searchablePages(isAdmin: boolean, agentEnabled = false): NavEntry[] {
   return [
-    ...visibleNavItems(isAdmin),
+    ...visibleNavItems(isAdmin, agentEnabled),
     ...SECTIONS.flatMap((group) => group.items.filter((item) => !item.adminOnly || isAdmin)),
   ];
 }
@@ -164,21 +158,23 @@ function normalizePathname(pathname: string): string {
 /** Width follows the work on screen. Opening a detail or changing a filter keeps the same column. */
 export function pageMeasure(pathname: string) {
   const path = normalizePathname(pathname);
-  if (path === SHELL_PATHS.studio || path.startsWith(`${SHELL_PATHS.boards}/`)) return "canvas";
+  if (path === SHELL_PATHS.explore || path.startsWith(`${SHELL_PATHS.boards}/`)) return "canvas";
   if (path === SHELL_PATHS.units || path === SHELL_PATHS.boards) return "workspace";
   if (path === SHELL_PATHS.terms || path === SHELL_PATHS.sources) return "reading";
   return "list";
 }
 
-export function visibleNavGroups(isAdmin: boolean): NavGroup[] {
+export function visibleNavGroups(isAdmin: boolean, agentEnabled = false): NavGroup[] {
   return SHELL_NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => !item.adminOnly || isAdmin),
+    items: group.items.filter(
+      (item) => (!item.adminOnly || isAdmin) && (agentEnabled || item.key !== "chat"),
+    ),
   }));
 }
 
-export function visibleNavItems(isAdmin: boolean): NavEntry[] {
-  return visibleNavGroups(isAdmin).flatMap((group) => group.items);
+export function visibleNavItems(isAdmin: boolean, agentEnabled = false): NavEntry[] {
+  return visibleNavGroups(isAdmin, agentEnabled).flatMap((group) => group.items);
 }
 
 function isNavPathActive(pathname: string, targetPath: string): boolean {
@@ -199,7 +195,7 @@ export function activeNavPath(pathname: string, paths: readonly string[]): strin
 /** What a page is called, also for someone whose sidebar does not lead there. */
 export function routeTitle(
   pathname: string,
-  items: readonly { path: string; label: string }[] = searchablePages(true),
+  items: readonly { path: string; label: string }[] = searchablePages(true, true),
   fallback = "",
 ): string {
   const path = activeNavPath(

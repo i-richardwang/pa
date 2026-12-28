@@ -162,7 +162,7 @@ export function EditingActions({
   onDone: () => void;
 }): ReactElement {
   return (
-    <div className="flex items-center gap-1" data-titlebar="alone">
+    <div className="flex items-center gap-1">
       <TitlebarAction
         disabled={saving || writing}
         icon={<PlusIcon aria-hidden="true" />}

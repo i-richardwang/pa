@@ -1,4 +1,4 @@
-import { agentHandoff, agentHandoffPrompt, isAttribution } from "@pa/kernel/protocol";
+import { agentHandoff, isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { BriefBoardWriter } from "../kernel/brief_board.ts";
 import type { ExecutionEnvelope } from "../kernel/execution.ts";
@@ -50,10 +50,11 @@ const agentTurnInput = z.strictObject({
   idempotency_key: id.optional(),
   /** The card the question is about; the turn is refused when the caller may not open it. */
   handoff: z.strictObject({ run_id: id }).optional(),
-  /** Where the question was asked; whatever the caller may not see of it is left out. */
+  /** Explicit references are resolved under the sender’s grant before starting a turn. */
   context: z
     .strictObject({
       run_id: id.optional(),
+      cards: z.array(id).max(10).optional(),
       board_id: id.optional(),
       unit_id: id.optional(),
       unit_version: id.optional(),
@@ -62,6 +63,7 @@ const agentTurnInput = z.strictObject({
         .max(10)
         .optional(),
     })
+    .refine((c) => !c.unit_version || !!c.unit_id)
     .optional(),
 });
 
@@ -160,14 +162,30 @@ export class KernelAgentService {
     if (session_id && !session) throw notFound("会话不存在或已删除");
     const live = await this.runtime.agentContext(principal);
     const admitted = session && (await this.admit(userId, session, live));
-    let prompt = message;
-    if (handoff) {
-      const card = await openCard(live, handoff.run_id);
+    const ids = new Set(context.cards);
+    if (context.run_id) ids.add(context.run_id);
+    if (handoff) ids.add(handoff.run_id);
+    const cards = [];
+    for (const runId of ids) {
+      const card = await openCard(live, runId);
       if (!card || isAttribution(card))
-        throw new AgentRequestError(409, "HANDOFF_UNAVAILABLE", "卡片不可用，请重新运行分析");
-      prompt += `\n\n${agentHandoffPrompt(agentHandoff(card))}`;
+        throw new AgentRequestError(
+          409,
+          "HANDOFF_UNAVAILABLE",
+          "引用的卡片已失效或无权访问，请移除引用或重新运行分析",
+        );
+      cards.push(agentHandoff(card));
     }
-    const viewed = context.run_id ? await openCard(live, context.run_id) : undefined;
+    const metrics = [
+      { id: context.unit_id, version: context.unit_version },
+      ...(context.mentions ?? []).filter((m) => m.kind === "metric"),
+    ];
+    if (metrics.some(({ id, version }) => id && version && !live.metricAt(id, version)))
+      throw new AgentRequestError(
+        409,
+        "HANDOFF_UNAVAILABLE",
+        "引用的指标版本已失效或无权访问，请移除引用或重新选择版本",
+      );
 
     const grantJson = JSON.stringify(live.grant);
     const { receipt, questionId } = this.store.begin({
@@ -176,7 +194,7 @@ export class KernelAgentService {
       session,
       message,
       grantJson,
-      cardIds: [handoff?.run_id, viewed?.run_id].filter((card) => card !== undefined),
+      cardIds: cards.map((card) => card.run_id),
       idempotencyKey: idempotency_key,
       leaseMs: this.runtime.leaseMs,
       limits: this.concurrency,
@@ -194,11 +212,8 @@ export class KernelAgentService {
       tokens: last?.context_tokens ?? history.reduce((n, t) => n + weigh(t.messages), 0),
       publication: turns.findLast((t) => t.publication_version)?.publication_version,
       questionId,
-      prompt,
-      page: {
-        ...context,
-        ...(viewed && { card: { run_id: viewed.run_id, title: viewed.title } }),
-      },
+      prompt: message,
+      page: { ...context, cards },
       proposals: proposals
         .map(({ proposal }) => proposal)
         .filter((p) => !p.resolved_at || p.resolved_at >= (last?.created_at ?? "")),

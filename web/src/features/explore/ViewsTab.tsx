@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { PlayIcon, SparklesIcon } from "lucide-react";
+import { BookOpenIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { officialViewsQueryOptions } from "#/queries";
-import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { filterOfficialViews, matches } from "#/shared/catalog";
 import {
   MenuItem,
@@ -14,7 +13,7 @@ import {
   TableRow,
   ControlCell,
 } from "#/ui/index";
-import { AssetSheet } from "./AssetSheet";
+import { AssetSheet } from "#/shared/assets/AssetSheet";
 import {
   DomainCell,
   DomainHead,
@@ -25,8 +24,8 @@ import {
   TextCell,
   useDomainFilter,
   WIDE_ONLY,
-} from "./list_kit";
-import type { AssetPage, UnitsNavigation } from "./units_model";
+} from "#/shared/assets/list_kit";
+import type { AssetPage, UnitsNavigation } from "#/shared/assets/units_model";
 
 export function ViewsTab({
   frame,
@@ -36,10 +35,7 @@ export function ViewsTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const views = useQuery(officialViewsQueryOptions);
-  const copilot = useAgentCopilot();
-  const [picked, setPage] = useState<AssetPage>();
-  const linked = frame.linked && views.data?.find((item) => item.id === frame.linked?.id);
-  const page = picked ?? (linked && { kind: "view" as const, id: linked.id, title: linked.title });
+  const [page, setPage] = useState<AssetPage>();
   const domain = useDomainFilter(views.data);
   const rows = filterOfficialViews(domain.within(views.data ?? []), frame.keyword);
 
@@ -65,7 +61,7 @@ export function ViewsTab({
           </TableHeader>
           <TableBody>
             {rows.map((view) => {
-              const mention = { kind: "view", id: view.id, title: view.title } as const;
+              const definition = { kind: "view", id: view.id, title: view.title } as const;
               return (
                 <AssetRow
                   description={
@@ -74,27 +70,16 @@ export function ViewsTab({
                       : undefined
                   }
                   key={view.id}
-                  onOpen={() => setPage(mention)}
+                  onOpen={() => navigation.runView(view.id)}
                   title={view.title}
                 >
                   <TextCell className={WIDE_ONLY}>{view.metrics.length} 项</TextCell>
                   <DomainCell domain={view.domain} />
                   <ControlCell>
                     <RowMenu label={`视图操作：${view.title}`}>
-                      <MenuItem onClick={() => navigation.runView(view.id)} icon={<PlayIcon />}>
-                        打开视图
+                      <MenuItem onClick={() => setPage(definition)} icon={<BookOpenIcon />}>
+                        查看定义
                       </MenuItem>
-                      {copilot.enabled ? (
-                        <MenuItem
-                          onClick={() => {
-                            copilot.addMention(mention);
-                            copilot.openCopilot();
-                          }}
-                          icon={<SparklesIcon />}
-                        >
-                          向 AI 提问
-                        </MenuItem>
-                      ) : null}
                     </RowMenu>
                   </ControlCell>
                 </AssetRow>
@@ -108,7 +93,6 @@ export function ViewsTab({
           key={page.id}
           close={() => {
             setPage(undefined);
-            frame.linked?.close();
           }}
           navigation={navigation}
           root={page}

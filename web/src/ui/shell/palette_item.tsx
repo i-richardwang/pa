@@ -154,16 +154,16 @@ export function paletteItemPath(item: PaletteItem): string | null {
     case "nav":
       return item.path;
     case "view":
-      return `${SHELL_PATHS.studio}?view=${encodeURIComponent(item.id)}`;
+      return `${SHELL_PATHS.explore}?view=${encodeURIComponent(item.id)}`;
     case "term":
       return `/terms?term=${encodeURIComponent(item.id)}`;
     case "personal":
     case "unit":
-      return `${SHELL_PATHS.studio}?unit=${encodeURIComponent(item.id)}`;
+      return `${SHELL_PATHS.explore}?unit=${encodeURIComponent(item.id)}`;
     case "board":
       return `${SHELL_PATHS.boards}/${encodeURIComponent(item.id)}`;
     case "artifact":
-      return `${SHELL_PATHS.studio}?artifact=${encodeURIComponent(item.id)}`;
+      return `${SHELL_PATHS.explore}?artifact=${encodeURIComponent(item.id)}`;
     case "settings":
       return null;
   }
@@ -243,7 +243,9 @@ export function idlePaletteGroups(groups: readonly PaletteGroup[]): PaletteGroup
     {
       value: "快捷操作",
       items: itemsOf("快捷操作").filter(
-        (item) => item.kind === "action" || (item.kind === "nav" && item.key === "studio"),
+        (item) =>
+          item.kind === "action" ||
+          (item.kind === "nav" && (item.key === "explore" || item.key === "chat")),
       ),
     },
   ].filter((group) => group.items.length > 0);

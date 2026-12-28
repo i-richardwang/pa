@@ -8,15 +8,15 @@ export interface Opening {
 
 /** Questions about whatever the next one will carry with it, else about the official views. */
 export function openingOf(
-  { handoff, page, pageExcluded }: Pick<AgentCopilot, "handoff" | "page" | "pageExcluded">,
+  { mentions }: Pick<AgentCopilot, "mentions">,
   viewTitles: readonly string[],
 ): Opening {
-  if (handoff)
+  if (mentions.some((m) => m.kind === "card"))
     return {
       heading: "想了解这张卡片的什么？",
       questions: ["这张卡片说明了什么？", "和去年同期相比有什么变化？", "换成按部门看"],
     };
-  if (!pageExcluded && page?.board_id)
+  if (mentions.some((m) => m.kind === "board"))
     return {
       heading: "想了解这个看板的什么？",
       questions: [
@@ -25,7 +25,7 @@ export function openingOf(
         "这些指标分别是怎么计算的？",
       ],
     };
-  if (!pageExcluded && page?.unit_id)
+  if (mentions.some((m) => m.kind === "metric"))
     return {
       heading: "想了解这个指标的什么？",
       questions: ["这个指标是怎么计算的？", "它最近六个月有什么变化？", "各组织之间差别有多大？"],

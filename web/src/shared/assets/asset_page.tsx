@@ -11,8 +11,6 @@ export type PageProps = {
   version?: string;
   open: (page: AssetPage) => void;
   navigation: UnitsNavigation;
-  /** Hands the page to the agent; absent without one. */
-  ask?: () => void;
 };
 
 /** A page's text over its actions, which stay in reach however long the text is. */
@@ -42,7 +40,7 @@ export function PageBody({
 }
 
 export function assetLink(
-  path: "/units" | "/terms" | "/views" | "/sources",
+  path: "/units" | "/terms" | "/explore" | "/sources",
   search: Record<string, string | undefined>,
 ): string {
   return `${typeof window === "undefined" ? "" : window.location.origin}${path}${defaultStringifySearch(search)}`;

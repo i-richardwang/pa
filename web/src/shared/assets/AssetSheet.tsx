@@ -1,7 +1,6 @@
 import { ArrowLeftIcon, BookOpenTextIcon } from "lucide-react";
-import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactElement, useLayoutEffect, useRef, useState } from "react";
 import { useEscape } from "#/shared/use_escape";
-import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { Button, Sheet, SheetHeader, SheetPopup, SheetTitle } from "#/ui/index";
 import type { PageProps } from "./asset_page";
 import { MetricPage } from "./MetricPage";
@@ -43,24 +42,6 @@ export function AssetSheet({
   const heading = useRef<HTMLHeadingElement>(null);
   const turned = useRef(false);
 
-  const copilot = useAgentCopilot();
-  const handedOver = useRef(false);
-  /** Hands the page over to the agent, whose drawer this modal panel would keep out of reach. */
-  function ask(): void {
-    copilot.addMention(page);
-    copilot.openCopilot();
-    if (inline) return;
-    handedOver.current = true;
-    close();
-  }
-  // The shortcut reaches the drawer from here too, and whichever way it went, asking is meant.
-  const wasOpen = useRef(copilot.open);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 只以 AI 助手抽屉的开合为时机
-  useEffect(() => {
-    if (!inline && !wasOpen.current && copilot.open) ask();
-    wasOpen.current = copilot.open;
-  }, [copilot.open]);
-
   /** How far down each page of the trail was when the reader turned away from it. */
   const left = useRef<readonly number[]>([]);
   const localPopup = useRef<HTMLDivElement>(null);
@@ -96,7 +77,6 @@ export function AssetSheet({
   const body = (
     <Page
       inlineTitle={inline ? page.title : undefined}
-      ask={copilot.enabled ? ask : undefined}
       id={page.id}
       key={pageKey(page)}
       navigation={navigation}
@@ -157,14 +137,7 @@ export function AssetSheet({
     );
   return (
     <Sheet onOpenChange={(next) => !next && close()} open>
-      <SheetPopup
-        className="sm:max-w-3xl"
-        // Handed over, the focus belongs to the drawer's composer rather than to the opener.
-        finalFocus={() => !handedOver.current}
-        initialFocus={heading}
-        ref={popup}
-        side="right"
-      >
+      <SheetPopup className="sm:max-w-3xl" initialFocus={heading} ref={popup} side="right">
         <SheetHeader className="gap-1.5">
           {previous}
           <SheetTitle

@@ -1,12 +1,11 @@
+import { defaultStringifySearch } from "@tanstack/react-router";
 import { type ArtifactView, pinnedLogic, type WorkspaceSource } from "@pa/server/console-protocol";
 import { matches } from "#/shared/catalog";
 import { artifactMetricSummary } from "#/shared/saved_view";
 
 export const UNITS_TABS = [
-  { value: "views", label: "官方视图" },
   { value: "certified", label: "官方指标" },
   { value: "personal", label: "我的指标" },
-  { value: "artifacts", label: "已存视图" },
   { value: "terms", label: "业务术语" },
   { value: "sources", label: "数据源" },
 ] as const;
@@ -63,12 +62,20 @@ export type UnitsNavigation = {
   runUnit: (unitId: string) => void;
   runView: (viewId: string) => void;
 
-  /** Derives from the metric as `version` has it, or as it is now. */
-  forkUnit: (unitId: string, version?: string) => void;
   openArtifact: (artifactId: string) => void;
-  openStudio: () => void;
   openBoard: (boardId: string) => void;
 };
 
 /** Stands for a metric the caller may not see, or that is gone. */
 export const UNSEEN_METRIC_TITLE = "已不可见的指标";
+
+export function catalogNavigation(navigate: (href: string) => void): UnitsNavigation {
+  const explore = (search: Record<string, string>) =>
+    navigate(`/explore${defaultStringifySearch(search)}`);
+  return {
+    runUnit: (unit) => explore({ unit }),
+    runView: (view) => explore({ view }),
+    openArtifact: (artifact) => explore({ artifact }),
+    openBoard: (id) => navigate(`/boards/${encodeURIComponent(id)}`),
+  };
+}

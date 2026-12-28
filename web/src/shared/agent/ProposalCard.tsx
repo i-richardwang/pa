@@ -49,9 +49,9 @@ function proposalTarget({
   const at = (path: string, id: string) => `${path}${encodeURIComponent(id)}`;
   const { board_id, view_id, metric_id, unit_id } = result;
   if (board_id) return { label: "打开看板", href: at("/boards/", board_id) };
-  if (view_id) return { label: "打开视图", href: at("/studio?artifact=", view_id) };
+  if (view_id) return { label: "打开视图", href: at("/explore?artifact=", view_id) };
   const metric = metric_id ?? unit_id;
-  return metric ? { label: "打开指标", href: at("/studio?unit=", metric) } : undefined;
+  return metric ? { label: "打开指标", href: at("/explore?unit=", metric) } : undefined;
 }
 
 /**

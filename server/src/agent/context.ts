@@ -1,3 +1,5 @@
+import type { CrystalAgentHandoff } from "@pa/kernel/protocol";
+import { AgentRequestError } from "./errors.ts";
 import type { AgentProposal, ProposalStatus } from "../protocol/agent.ts";
 import type { ProviderMessage } from "./provider.ts";
 import type { StoredTurn } from "./store.ts";
@@ -28,7 +30,7 @@ export const CONTEXT_LIMITS = contextLimits(128_000);
 /** The call that heads a session, which the host makes in the model's place. */
 export const HOST_CATALOG = "host_catalog";
 export const HOST_NOTE =
-  "用户消息末尾可能附有宿主写入的当前页面、提及对象与提案状态，用来理解指代。写操作只会生成提案，由用户确认后才执行，提案生成后说明等待确认即可，不要宣称已完成。";
+  "用户消息末尾可能附有宿主提供的对象引用与提案状态，用来理解指代。写操作只会生成提案，由用户确认后才执行，提案生成后说明等待确认即可，不要宣称已完成。";
 const UNFINISHED = "（该回复未完成。）";
 /** A result shorter than this is worth no more folded. */
 const FOLDABLE_TOKENS = 200;
@@ -129,7 +131,7 @@ type MentionKind = (typeof MENTION_KINDS)[number];
 
 /** Where a question was asked and what it names; only what the directory lists is passed on. */
 export interface PageContext {
-  card?: { run_id: string; title: string };
+  cards?: readonly CrystalAgentHandoff[];
   board_id?: string;
   unit_id?: string;
   /** The version read, where it was one of its own; the current one without it. */
@@ -167,15 +169,15 @@ function listed(
   const { title, id: key, lists } = LISTED[kind];
   if (kind === "metric" && version !== undefined) {
     const metric = metricAt(id, version);
-    return metric
-      ? [
-          {
-            label: `${title}「${metric.title}」`,
-            handle: `${key}=${id}，version=${version}`,
-            version,
-          },
-        ]
-      : [];
+    if (!metric)
+      throw new AgentRequestError(409, "HANDOFF_UNAVAILABLE", "引用的指标版本已失效或无权访问");
+    return [
+      {
+        label: `${title}「${metric.title}」`,
+        handle: `metric_id=${id}，version=${version}，catalog(${JSON.stringify({ inspect: { metrics: [`${id}@${version}`] } })})`,
+        version,
+      },
+    ];
   }
   // A business term goes by its name, everything else by its title.
   const item = lists
@@ -202,19 +204,19 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
 export function prepareQuestion(
   prompt: string,
   visible: Visible,
-  { card, board_id, unit_id, unit_version, mentions = [] }: PageContext,
+  { cards = [], board_id, unit_id, unit_version, mentions = [] }: PageContext,
   proposals: readonly AgentProposal[],
   newPublication: string | undefined,
 ): { content: string; attachments: string[] } {
   const describe = ({ label, handle }: QuestionReference) => `${label}（${handle}）`;
   const viewing: QuestionReference[] = [
-    ...(card ? [{ label: `卡片「${card.title}」`, handle: `run_id=${card.run_id}` }] : []),
+    ...cards.map((card) => ({ label: `卡片「${card.title}」`, handle: JSON.stringify(card) })),
     ...(board_id ? listed(visible, "board", board_id) : []),
     ...(unit_id ? listed(visible, "metric", unit_id, unit_version) : []),
   ];
   const mentioned = mentions.flatMap((m) => listed(visible, m.kind, m.id, m.version));
   const notes = [
-    ...(viewing.length ? [`用户当前页面：${viewing.map(describe).join("、")}`] : []),
+    ...(viewing.length ? [`用户引用：${viewing.map(describe).join("、")}`] : []),
     ...(mentioned.length ? [`用户在提问中提及：${mentioned.map(describe).join("、")}`] : []),
     ...(proposals.length
       ? [

@@ -12,7 +12,7 @@ import {
 } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
-import type { StudioSearch } from "./studio_model";
+import type { ExploreSearch } from "./explore_model";
 
 const DOM_GLOBALS = [
   "window",
@@ -141,10 +141,10 @@ describe("卡片请求的取消与取代", () => {
   let rtl: typeof import("@testing-library/react/pure");
   let LiveCard: typeof import("#/shared/LiveCard").LiveCard;
   let ShellChrome: typeof import("../../../tests/shell_chrome").ShellChrome;
-  let StudioPage: typeof import("./StudioPage").StudioPage;
+  let ExplorePage: typeof import("./ExplorePage").ExplorePage;
   let AgentCopilotProvider: typeof import("#/shared/agent/copilot_context").AgentCopilotProvider;
 
-  const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   const originals = new Map<string, Record<string, unknown>>();
   let requests: Request[] = [];
@@ -174,12 +174,12 @@ describe("卡片请求的取消与取代", () => {
       },
     }));
 
-    for (const path of [studioFnPath, sessionFnPath])
+    for (const path of [exploreFnPath, sessionFnPath])
       originals.set(path, { ...(await import(path)) });
     originals.set("@pa/result-view", { ...resultView });
-    mock.module(studioFnPath, () => ({
-      ...originals.get(studioFnPath),
-      getStudioContextFn: async () => ({ agent_enabled: false }),
+    mock.module(exploreFnPath, () => ({
+      ...originals.get(exploreFnPath),
+      getAgentConfigFn: async () => ({ agent_enabled: false }),
       listCertifiedUnitsFn: async () => [],
       listPersonalMetricsFn: async () => [],
       listArtifactsFn: async () => [],
@@ -224,7 +224,7 @@ describe("卡片请求的取消与取代", () => {
     rtl = await import("@testing-library/react/pure");
     ({ LiveCard } = await import("#/shared/LiveCard"));
     ({ ShellChrome } = await import("../../../tests/shell_chrome"));
-    ({ StudioPage } = await import("./StudioPage"));
+    ({ ExplorePage } = await import("./ExplorePage"));
     ({ AgentCopilotProvider } = await import("#/shared/agent/copilot_context"));
   });
 
@@ -392,33 +392,29 @@ describe("卡片请求的取消与取代", () => {
     });
   });
 
-  describe("StudioPage", () => {
-    let address: StudioSearch;
-    function Page({ initial }: { initial: StudioSearch }) {
+  describe("ExplorePage", () => {
+    let address: ExploreSearch;
+    let changeAddress: (search: ExploreSearch) => void;
+    function Page({ initial }: { initial: ExploreSearch }) {
       const [search, setSearch] = React.useState(initial);
       address = search;
+      changeAddress = setSearch;
       return (
         <AgentCopilotProvider enabled={false}>
           <ShellChrome>
-            <StudioPage onNavigate={() => {}} onSearchChange={setSearch} search={search} />
+            <ExplorePage onNavigate={() => {}} onSearchChange={setSearch} search={search} />
           </ShellChrome>
         </AgentCopilotProvider>
       );
     }
-    async function openPage(initial: StudioSearch, strict = false) {
+    async function openPage(initial: ExploreSearch, strict = false) {
       const page = inQueryClient(<Page initial={initial} />);
       const view = await rtl.act(async () =>
         rtl.render(strict ? <React.StrictMode>{page}</React.StrictMode> : page),
       );
       expect(requests.length).toBeGreaterThan(0);
       const title = () => view.queryByRole("heading", { level: 1, name: /^卡片 / })?.textContent;
-      const launch = async (id: string) => {
-        await press("指标目录");
-        const [button] = await view.findAllByRole("button", { name: new RegExp(`官方 ${id}`) });
-        await rtl.act(async () => {
-          rtl.fireEvent.click(button!);
-        });
-      };
+      const launch = async (id: string) => rtl.act(async () => changeAddress({ view: id }));
       const press = (name: string): Promise<void> =>
         rtl.act(async () => {
           rtl.fireEvent.click(view.getByRole("button", { name }));
@@ -448,11 +444,12 @@ describe("卡片请求的取消与取代", () => {
       await asked("runQuery")[0]!.answer(card("run_one"));
       await launch("view_two");
       expect(host.busy).toBe(true);
-      await press("切换卡片，当前为卡片 run_one");
+      await press("最近打开");
       await rtl.act(async () => {
         rtl.fireEvent.click(view.getByRole("menuitem", { name: /卡片 run_a/ }));
       });
       expect(asked("runQuery")[1]!.signal?.aborted).toBe(true);
+      await asked("getCard")[1]!.answer(card("run_a"));
       expect(title()).toBe("卡片 run_a");
       expect(address).toEqual({ run: "run_a" });
       expect(host.busy).toBe(false);

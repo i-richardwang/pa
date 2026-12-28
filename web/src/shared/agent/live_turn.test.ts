@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentProposal, AgentStreamEvent } from "@pa/server/console-protocol";
 import { answered, asked, attributionOf, cardOf, shownCard } from "../../../tests/agent_harness";
-import { applyTurnEvent, beginLiveTurn, conversationCards, threadTurns } from "./live_turn";
+import { applyTurnEvent, beginLiveTurn, threadTurns } from "./live_turn";
 
 const begun = () => beginLiveTurn({ session_id: "s1", turn_id: 2 }, "上海有多少人");
 const after = (...events: AgentStreamEvent[]) => events.reduce(applyTurnEvent, begun());
@@ -88,18 +88,5 @@ describe("对话与账本", () => {
     const ended = answered(2, [cardOf("run_a")]);
     expect(threadTurns([question, ended], live)).toEqual([question, ended]);
     expect(threadTurns([question, ended], undefined)).toEqual([question, ended]);
-  });
-
-  test("对话用到的卡片每张只列一次，时间取首次展示的那一轮", () => {
-    const [first, second] = [cardOf("run_a"), cardOf("run_b")];
-    const cards = conversationCards([
-      asked(1, "人数"),
-      answered(2, [first]),
-      { ...answered(6, [first, second]), created_at: "2026-12-02T00:00:00Z" },
-    ]);
-    expect(cards.map((c) => [c.run_id, c.at])).toEqual([
-      ["run_a", "2026-12-01T00:00:01Z"],
-      ["run_b", "2026-12-02T00:00:00Z"],
-    ]);
   });
 });

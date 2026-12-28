@@ -54,8 +54,7 @@ function settled<T>(outcome: KernelOutcome<T>): T {
   return outcome;
 }
 
-/** Whether the built-in agent is configured; without it Studio runs as a quick launcher. */
-export const getStudioContextFn = createServerFn({ method: "GET" })
+export const getAgentConfigFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async () => {
     const { runtime } = await access();

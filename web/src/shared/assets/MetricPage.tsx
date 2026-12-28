@@ -2,7 +2,7 @@ import { periodText } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { GitForkIcon, PlayIcon, SparklesIcon, StampIcon } from "lucide-react";
+import { PlayIcon, StampIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { copyText } from "#/lib/clipboard";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
@@ -75,7 +75,6 @@ export function MetricPage({
   version,
   open,
   navigation,
-  ask,
 }: PageProps): ReactElement {
   const query = useQuery(inspectMetricQueryOptions(id, version));
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
@@ -95,9 +94,9 @@ export function MetricPage({
   const superseded = metric && newest && newest.version !== metric.version;
   useRegisterPageContext(
     metric && {
-      label: `指标「${metric.title}」${superseded ? `历史版本 v${metric.version}` : ""}`,
+      label: `指标「${metric.title}」`,
       unit_id: id,
-      unit_version: version,
+      unit_version: metric.version,
     },
   );
   if (!d || !metric)
@@ -160,20 +159,9 @@ export function MetricPage({
   return (
     <PageBody
       actions={
-        <>
-          {ask ? (
-            <Magpie.Button icon={<SparklesIcon />} onClick={ask} variant="ghost">
-              向 AI 提问
-            </Magpie.Button>
-          ) : null}
-          <Magpie.Button
-            icon={<PlayIcon />}
-            onClick={() => navigation.runUnit(id)}
-            variant="primary"
-          >
-            {superseded ? "查看最新版数据" : "查看数据"}
-          </Magpie.Button>
-        </>
+        <Magpie.Button icon={<PlayIcon />} onClick={() => navigation.runUnit(id)} variant="primary">
+          {superseded ? "查看最新版数据" : "查看数据"}
+        </Magpie.Button>
       }
       link={assetLink("/units", {
         metric: id,
@@ -181,19 +169,10 @@ export function MetricPage({
         tab: metric.space === "personal" ? "personal" : undefined,
       })}
       menu={
-        (ask || showRecord) && (
-          <>
-            {ask ? (
-              <MenuItem onClick={() => navigation.forkUnit(id, version)} icon={<GitForkIcon />}>
-                派生新指标
-              </MenuItem>
-            ) : null}
-            {showRecord ? (
-              <MenuItem onClick={() => setRecordOpen(true)} icon={<StampIcon />}>
-                查看认证记录
-              </MenuItem>
-            ) : null}
-          </>
+        showRecord && (
+          <MenuItem onClick={() => setRecordOpen(true)} icon={<StampIcon />}>
+            查看认证记录
+          </MenuItem>
         )
       }
     >

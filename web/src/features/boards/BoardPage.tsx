@@ -56,7 +56,7 @@ import { BoardGrid } from "./BoardGrid";
 import { BoardsPending } from "./BoardsPending";
 import { BoardMasthead } from "./BoardMasthead";
 import { BoardNotice, UpgradeBoardDialog } from "./BoardNotices";
-import { BoardTile, type StudioTarget } from "./BoardTile";
+import { BoardTile, type ExploreTarget } from "./BoardTile";
 import {
   type BoardViewport,
   driftedParts,
@@ -92,7 +92,7 @@ type BoardNavigation = {
   onViewportChange: (viewport: BoardViewport) => void;
   onOpenBoard: (id: string) => void;
   onNavigateList: () => void;
-  onOpenInStudio: (target: StudioTarget) => void;
+  onOpenInExplore: (target: ExploreTarget) => void;
 };
 
 export function BoardPage({
@@ -156,7 +156,7 @@ function BoardCanvas({
   onViewportChange,
   onOpenBoard,
   onNavigateList,
-  onOpenInStudio,
+  onOpenInExplore,
 }: BoardNavigation & { board: BoardView; heading: React.Ref<HTMLHeadingElement> }): ReactElement {
   /** May change the board, whether or not it is being edited right now. */
   const canEdit = board.owner === "self" && !board.archived;
@@ -565,7 +565,7 @@ function BoardCanvas({
                   key={tile.id}
                   onCompare={(view) => !draft && setOverlay({ kind: "compare", tile: view })}
                   presenting={presenting}
-                  onOpenInStudio={onOpenInStudio}
+                  onOpenInExplore={onOpenInExplore}
                   onRewrite={canEdit && !presenting && !draft ? write : undefined}
                   publication={
                     board.preset === "dashboard" ? workspace.data?.publication_version : undefined

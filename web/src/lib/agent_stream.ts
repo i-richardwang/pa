@@ -19,10 +19,7 @@ export type MentionKind = "metric" | "view" | "board" | "source" | "term";
 
 /** What the page and the user point the turn at; the server checks every id before using it. */
 interface AgentTurnContext {
-  run_id?: string;
-  board_id?: string;
-  unit_id?: string;
-  unit_version?: string;
+  cards?: string[];
   mentions?: { kind: MentionKind; id: string; version?: string }[];
 }
 
@@ -31,7 +28,6 @@ export interface AgentTurnRequest {
   message: string;
   /** Sending the same key again answers with the turn it already started. */
   idempotency_key: string;
-  handoff?: { run_id: string };
   context?: AgentTurnContext;
 }
 

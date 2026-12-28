@@ -1,28 +1,51 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { agentHandoff } from "@pa/kernel/protocol";
 import { agentHarness, answered, asked, cardOf, sessionOf } from "../../../tests/agent_harness";
 import type { AgentCopilot, PageContext } from "./copilot_context";
 
 let harness: Awaited<ReturnType<typeof agentHarness>>;
-let modules: typeof import("./copilot_context") & typeof import("./GlobalCopilotDrawer");
+let modules: typeof import("./copilot_context") &
+  typeof import("./AgentWorkspace") &
+  typeof import("./use_workspace_layout");
 let copilot: AgentCopilot;
 
 beforeAll(async () => {
   harness = await agentHarness();
   modules = {
     ...(await import("./copilot_context")),
-    ...(await import("./GlobalCopilotDrawer")),
+    ...(await import("./AgentWorkspace")),
+    ...(await import("./use_workspace_layout")),
   };
 });
 afterEach(() => harness.reset());
 afterAll(() => harness.close());
 
-/** A page that names what it shows, beside the drawer whenever it is open. */
-function Page({ page, visited }: { page?: PageContext; visited: string[] }) {
+/** Mirrors the persistent workspace beside the route outlet. */
+function Page({
+  page,
+  visited,
+  full = false,
+}: {
+  page?: PageContext;
+  visited: string[];
+  full?: boolean;
+}) {
   copilot = modules.useAgentCopilot();
   modules.useRegisterPageContext(page);
-  return copilot.open ? (
-    <modules.GlobalCopilotDrawer onNavigate={(href) => visited.push(href)} />
+  const layout = modules.useWorkspaceLayout(copilot, full, (href) => visited.push(href));
+  return layout.mounted ? (
+    <modules.AgentWorkspace
+      presentation={layout.presentation}
+      hasOrigin={layout.hasOrigin}
+      overlay={layout.overlay}
+      onExpand={() =>
+        layout.expand(
+          "/units?metric=headcount",
+          copilot.sessionId ? `/chat/${copilot.sessionId}` : "/chat",
+        )
+      }
+      onDock={() => layout.dock("/boards")}
+      onNavigate={layout.openObject}
+    />
   ) : null;
 }
 const board: PageContext = { label: "看板「经营总览」", board_id: "b1" };
@@ -53,7 +76,7 @@ async function openDrawer(page?: PageContext) {
 const receipt = (turn_id: number) =>
   ({ session_id: "s1", title: "人数", turn_id, status: "running" }) as const;
 
-test("对话较多时可搜索，方向键从结果首项开始，切换保留草稿", async () => {
+test("对话较多时可搜索，方向键从结果首项开始，切换隔离草稿", async () => {
   harness.server.sessions = Array.from({ length: 10 }, (_, i) =>
     sessionOf(`s${i}`, [asked(1, "问题"), answered(2, [])]),
   );
@@ -69,7 +92,117 @@ test("对话较多时可搜索，方向键从结果首项开始，切换保留�
     harness.rtl.fireEvent.click(document.activeElement!);
   });
   expect(copilot.sessionId).toBe("s7");
-  expect(input().value).toBe("草稿");
+  expect(input().value).toBe("");
+});
+
+describe("布局与会话交接", () => {
+  test("同一输入框带着指标与选区展开，切回来源后换页不会替换草稿引用", async () => {
+    const metric = { label: "在职人数", unit_id: "headcount", unit_version: "2" };
+    const shell = await openDrawer(metric);
+    const input = shell.input();
+    await shell.type(input, "这个指标怎么");
+    input.setSelectionRange(2, 3);
+    await shell.press("展开全屏");
+    await shell.show(<Page full visited={shell.visited} />);
+    expect(shell.input()).toBe(input);
+    await shell.press("切回右侧边栏");
+    await shell.goTo(metric);
+    await shell.goTo(board);
+    expect(shell.visited).toEqual(["/chat", "/units?metric=headcount"]);
+    expect(shell.input()).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["这个指标怎么", 2, 3]);
+    expect(copilot.mentions).toEqual([
+      { kind: "metric", id: "headcount", version: "2", title: "在职人数" },
+    ]);
+    await shell.press("引用当前页");
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["headcount", "b1"]);
+  });
+
+  test("全屏发起分析后切到探索自动停靠，手动关闭后换到看板与收到流式更新都保持关闭", async () => {
+    const visited: string[] = [];
+    const shell = await harness.mount(<Page full visited={visited} />);
+    harness.server.receipt = receipt(2);
+    await harness.rtl.act(async () => copilot.sendDraft("看看趋势"));
+    await shell.show(<Page page={{ label: "分析", run_id: "run_a" }} visited={visited} />);
+    expect(copilot.open).toBe(true);
+    await shell.press("收起 AI 助手");
+    await shell.show(<Page page={board} visited={visited} />);
+    const stream = harness.server.followed[0]!;
+    await stream.send({ type: "text_delta", delta: "正在汇总", seq: 1 });
+    expect(copilot.open).toBe(false);
+    expect(copilot.tentative).toBe("正在汇总");
+    expect(stream.signal?.aborted).toBe(false);
+  });
+
+  test("离开空白全屏时关闭边栏，明确要求停靠则在看板旁打开", async () => {
+    const visited: string[] = [];
+    const shell = await harness.mount(<Page full visited={visited} />);
+    await shell.show(<Page page={board} visited={visited} />);
+    expect(copilot.open).toBe(false);
+    await shell.show(<Page full visited={visited} />);
+    await shell.press("在看板旁打开");
+    await shell.show(<Page page={board} visited={visited} />);
+    expect(visited).toEqual(["/boards"]);
+    expect(copilot.open).toBe(true);
+    expect(copilot.mentions).toEqual([]);
+  });
+
+  test("离开新对话后收到回执只接续边栏，地址指定的历史会话独立保留文字和引用", async () => {
+    const changes: unknown[] = [];
+    const visited: string[] = [];
+    const pending = Promise.withResolvers<ReturnType<typeof receipt>>();
+    harness.server.receipt = pending.promise;
+    const shell = await harness.mount(<Page full visited={visited} />, true, {
+      chatId: null,
+      onChatChange: (...args) => changes.push(args),
+    });
+    await harness.rtl.act(async () => copilot.sendDraft("人数"));
+    await shell.show(<Page page={board} visited={visited} />, {});
+    expect(copilot.open).toBe(true);
+    await harness.rtl.act(async () => pending.resolve(receipt(2)));
+    expect(changes).toEqual([]);
+    expect(copilot.sessionId).toBe("s1");
+    await shell.press("引用当前页");
+    await shell.type(shell.view.getByRole("textbox"), "下一问");
+    const history = (chatId: string) => shell.show(<Page full visited={visited} />, { chatId });
+    await history("s2");
+    expect(copilot.sessionId).toBe("s2");
+    expect(copilot.mentions).toEqual([]);
+    expect(copilot.draft).toBe("");
+    await history("s1");
+    expect(copilot.draft).toBe("下一问");
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["b1"]);
+  });
+
+  test("新对话首轮回执只接管发起请求的本地草稿槽", async () => {
+    const changes: unknown[] = [];
+    const pending = Promise.withResolvers<ReturnType<typeof receipt>>();
+    harness.server.receipt = pending.promise;
+    const shell = await harness.mount(<Page full visited={[]} />, true, {
+      chatId: null,
+      onChatChange: (...args) => changes.push(args),
+    });
+    await harness.rtl.act(async () => copilot.sendDraft("问题一"));
+    await shell.press("新建对话");
+    await shell.press("新建对话");
+    await harness.rtl.act(async () => copilot.setDraft("问题三"));
+    await harness.rtl.act(async () => pending.resolve(receipt(2)));
+    expect(copilot.sessionId).toBeUndefined();
+    expect(copilot.draft).toBe("问题三");
+    expect(copilot.runningSessionId).toBe("s1");
+    expect(changes).toEqual([]);
+  });
+
+  test("停靠宽度随工作区可用宽度收紧以保留业务画布，全屏会话同步浏览器标题", async () => {
+    expect(modules.agentBounds(959)).toBeNull();
+    expect(modules.agentBounds(1000)).toEqual({ min: 360, initial: 420, max: 474 });
+    expect(modules.agentBounds(1400)).toEqual({ min: 360, initial: 420, max: 600 });
+
+    harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [])])];
+    document.title = "AI 助手 · PA 人员分析";
+    await harness.mount(<Page full visited={[]} />, true, { chatId: "s1" });
+    expect(document.title).toBe("对话 s1 · PA 人员分析");
+  });
 });
 
 describe("后台轮次", () => {
@@ -231,20 +364,22 @@ describe("提问的上下文", () => {
   test("开场的问题针对当前页面；移除页面后改为通用问题", async () => {
     const { view, press } = await openDrawer(board);
     expect(view.getByRole("heading").textContent).toBe("想了解这个看板的什么？");
-    await press("移除页面上下文");
+    await press("移除引用：看板「经营总览」");
     expect(view.getByRole("heading").textContent).toBe("想了解哪方面的人员情况？");
   });
 
   test("带着卡片开场时问的是这张卡片，点选的问题连同卡片一起送出", async () => {
     harness.server.receipt = receipt(2);
     const { view, press } = await openDrawer(board);
-    await harness.rtl.act(async () => copilot.attachHandoff(agentHandoff(cardOf("run_a"))));
+    await harness.rtl.act(async () =>
+      copilot.addMention({ kind: "card", id: "run_a", title: "卡片 A" }),
+    );
     expect(view.getByRole("heading").textContent).toBe("想了解这张卡片的什么？");
     await press("这张卡片说明了什么？");
     expect(harness.server.started).toMatchObject([
-      { message: "这张卡片说明了什么？", handoff: { run_id: "run_a" } },
+      { message: "这张卡片说明了什么？", context: { cards: ["run_a"] } },
     ]);
-    expect(copilot.handoff).toBeUndefined();
+    expect(copilot.mentions).toEqual([]);
   });
 
   test("停止后可以改了问题再问", async () => {
@@ -261,7 +396,7 @@ describe("提问的上下文", () => {
 
   test("没有得到回答的一轮可以重试，仍针对当时的卡片与引用", async () => {
     harness.server.receipt = receipt(2);
-    const { press, send } = await openDrawer();
+    const { press, send, goTo } = await openDrawer({ run_id: "run_a", label: "原始卡片" });
     const mention = { kind: "metric", id: "headcount", title: "在职人数" } as const;
     await harness.rtl.act(async () => copilot.addMention(mention));
     await send("上海有多少人");
@@ -279,23 +414,34 @@ describe("提问的上下文", () => {
     );
     await turn!.end();
     harness.server.receipt = receipt(4);
+    await goTo(board);
+    await press("引用当前页");
     await press("重试");
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["b1"]);
     const [first, again] = harness.server.started;
     expect(again).toMatchObject({ session_id: "s1", message: "上海有多少人" });
+    expect(first!.context?.cards).toEqual(["run_a"]);
     expect(again!.context).toEqual(first!.context);
     expect(again!.idempotency_key).not.toBe(first!.idempotency_key);
   });
 
-  test("当前页面随提问带上，可移除并恢复；换页后以新页面为准", async () => {
+  test("移除后重新打开页面保持移除，换页后可主动引用", async () => {
     harness.server.receipt = receipt(2);
     const { view, goTo, press, send } = await openDrawer(board);
     expect(view.getByText("看板「经营总览」")).toBeTruthy();
-    await press("移除页面上下文");
-    await press("附上当前页面：看板「经营总览」");
-    await press("移除页面上下文");
+    await press("移除引用：看板「经营总览」");
+    await press("收起 AI 助手");
+    await harness.rtl.act(async () => copilot.openCopilot());
+    expect(copilot.mentions).toEqual([]);
+    await press("引用当前页");
+    await press("移除引用：看板「经营总览」");
     await goTo({ label: "指标「在职人数」", unit_id: "headcount" });
+    expect(copilot.mentions).toEqual([]);
+    await press("引用当前页");
     await send("怎么算的");
-    expect(harness.server.started[0]!.context).toEqual({ unit_id: "headcount" });
+    expect(harness.server.started[0]!.context).toEqual({
+      mentions: [{ kind: "metric", id: "headcount" }],
+    });
   });
 
   test("同版指标只附显式引用，移除后不自动附回页面，异版仍可比较", async () => {
@@ -307,13 +453,12 @@ describe("提问的上下文", () => {
     });
     const metric = { kind: "metric", id: "headcount", title: "在职人数", version: "2" } as const;
     await harness.rtl.act(async () => copilot.addMention(metric));
-    expect(view.queryByText("当前页面")).toBeNull();
-    await press("移除引用：在职人数 v2");
-    expect(copilot.pageExcluded).toBe(true);
-    await press("附上当前页面：指标「在职人数」");
+    expect(copilot.mentions).toHaveLength(1);
+    await press("移除引用：指标「在职人数」 v2");
+    expect(copilot.mentions).toEqual([]);
     await harness.rtl.act(async () => copilot.addMention({ ...metric, version: "1" }));
-    expect(view.getByText("当前页面")).toBeTruthy();
-    await harness.rtl.act(async () => copilot.addMention(metric));
+    await press("引用当前页");
+    expect(view.queryByText("引用当前页")).toBeNull();
     await send("版本差异");
     expect(harness.server.started[0]!.context).toEqual({
       mentions: [
@@ -323,10 +468,10 @@ describe("提问的上下文", () => {
     });
   });
 
-  test("移除页面上下文后提问不带任何页面信息", async () => {
+  test("移除引用：看板「经营总览」后提问不带任何页面信息", async () => {
     harness.server.receipt = receipt(2);
     const { press, send } = await openDrawer(board);
-    await press("移除页面上下文");
+    await press("移除引用：看板「经营总览」");
     await send("你好");
     expect(harness.server.started[0]).not.toHaveProperty("context");
   });
@@ -355,16 +500,14 @@ describe("提问的上下文", () => {
 });
 
 describe("抽屉", () => {
-  test("在探索页展开当前对话，精调卡片则带上那次运行；随后抽屉收起", async () => {
+  test("从对话打开探索只传运行，展开全屏定位当前会话", async () => {
     harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [cardOf("run_a")])])];
     const { press, visited } = await openDrawer();
     await harness.rtl.act(async () => copilot.selectSession("s1"));
-    await press("调整");
-    expect(copilot.open).toBe(false);
-    await harness.rtl.act(async () => copilot.openCopilot());
-    await press("在探索页展开");
-    expect(visited).toEqual(["/studio?run=run_a&session=s1", "/studio?session=s1"]);
-    expect(copilot.open).toBe(false);
+    await press("在探索中调整");
+    expect(copilot.open).toBe(true);
+    await press("展开全屏");
+    expect(visited).toEqual(["/explore?run=run_a", "/chat/s1"]);
   });
 
   test("打开即可输入，Esc 收起；从弹出层冒泡来的按键不收起", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactView } from "@pa/server/console-protocol";
-import { artifactLogicLabel, isUnitsTab, pinSummary } from "./units_model";
+import { catalogNavigation, artifactLogicLabel, isUnitsTab, pinSummary } from "./units_model";
 
 const artifact = {
   id: "a1",
@@ -30,6 +30,18 @@ const artifact = {
 } as unknown as ArtifactView;
 
 describe("units_model", () => {
+  test("从指标字典与视图库进入探索只传业务目标，不带会话参数", () => {
+    const paths: string[] = [];
+    const navigation = catalogNavigation((href) => paths.push(href));
+    navigation.runUnit("headcount");
+    navigation.runView("overview");
+    navigation.openArtifact("art_1");
+    expect(paths).toEqual([
+      "/explore?unit=headcount",
+      "/explore?view=overview",
+      "/explore?artifact=art_1",
+    ]);
+  });
   test("pinSummary 依次列出逻辑、数据与时点三个锁定，多指标视图展示业务指标名称而非合成 ID", () => {
     expect(pinSummary(artifact)).toBe("active_headcount@1.0.0 · 最新数据 · 2026-11");
     const multiView = {
@@ -59,7 +71,7 @@ describe("units_model", () => {
   });
 
   test("isUnitsTab 校验页签", () => {
-    expect(isUnitsTab("views")).toBe(true);
+    expect(isUnitsTab("views")).toBe(false);
     expect(isUnitsTab("sources")).toBe(true);
     expect(isUnitsTab("catalog")).toBe(false);
   });

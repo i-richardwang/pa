@@ -3,7 +3,7 @@ import type { ResolvedPins } from "@pa/server/console-protocol";
 import { CalendarClockIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import { Magpie, MetaList } from "#/ui/index";
-import { resolvedPinsBadge } from "./studio_model";
+import { resolvedPinsBadge } from "./explore_model";
 
 const FIXED = "固定不变";
 const FOLLOWS = "随数据更新";

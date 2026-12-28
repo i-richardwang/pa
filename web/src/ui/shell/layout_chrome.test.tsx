@@ -182,7 +182,7 @@ describe("ShellChromeProvider 交互", () => {
           <AppShell
             onNavigate={() => {}}
             onSignOut={() => {}}
-            pathname="/studio"
+            pathname="/explore"
             shownPathname={path}
             user={{ email: "alice@example.com", name: "Alice", role: "admin" }}
           >
@@ -200,12 +200,11 @@ describe("ShellChromeProvider 交互", () => {
       ["/admin/packs", "list"],
       ["/admin/users", "list"],
       ["/admin/terms", "list"],
-      ["/views/", "list"],
       ["/units", "workspace"],
       ["/admin/audit", "list"],
       ["/boards", "workspace"],
       ["/boards/demo", "canvas"],
-      ["/studio", "canvas"],
+      ["/explore", "canvas"],
     ] as const) {
       await rtl.act(async () => view.rerender(page(path, measure === "canvas")));
       const pane = view.container.querySelector("[data-page-measure]")!;
