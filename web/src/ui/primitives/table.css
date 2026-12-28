@@ -98,3 +98,35 @@
 
 /* Magpie Section 自带外框。 */
 [data-frame] .pa-list-table { border: 0; border-radius: 0; }
+
+/* 明细表在同一个视口内横纵滚动，固定表头与首列。只在还有内容的一侧提示滚动。 */
+.pa-frozen-table {
+  container-type: inline-size;
+  & [data-slot="table-container"] { overflow: visible; }
+  & table { border-collapse: separate; border-spacing: 0; }
+  & th { border-bottom: 1px solid var(--color-hairline); }
+  & tbody tr + tr td { border-top: 1px solid var(--color-hairline); }
+  & thead, & :is(th, td):first-child {
+    position: sticky;
+    background: var(--surface-primary);
+  }
+  & thead { top: 0; z-index: 2; }
+  & :is(th, td):first-child {
+    left: 0;
+    z-index: 1;
+    max-width: 50cqi;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  &[data-overflow-x-start] :is(th, td):first-child::after,
+  &[data-overflow-x-end]::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset-block: 0;
+    width: 10px;
+    background: linear-gradient(to right, var(--trans-10), transparent);
+  }
+  &[data-overflow-x-start] :is(th, td):first-child::after { left: 100%; }
+  &[data-overflow-x-end]::after { right: 0; z-index: 3; transform: scaleX(-1); }
+}

@@ -325,8 +325,10 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(level(view, "月份", "仅汇总").getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("button", { name: "全部仅汇总" }).hasAttribute("disabled")).toBe(true);
     expect(level(view, "全职当量", "仅汇总").getAttribute("aria-checked")).toBe("true");
-    rtl.fireEvent.click(view.getAllByRole("button", { name: "清空" })[0]!);
+    rtl.fireEvent.click(view.getAllByRole("button", { name: "重置" })[0]!);
     expect(level(view, "性别", "不可访问").getAttribute("aria-checked")).toBe("true");
+    expect(level(view, "月份", "仅汇总").getAttribute("aria-checked")).toBe("true");
+    expect(piiCheckbox.getAttribute("aria-checked")).toBe("true");
     rtl.fireEvent.click(level(view, "性别", "仅汇总"));
     expect(view.getByText("3 张表 · 1 张表可查明细")).toBeTruthy();
     expect(piiCheckbox.getAttribute("aria-checked")).toBe("true");
@@ -499,7 +501,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     const search = view.getByRole("searchbox", { name: "搜索员工月度快照的字段" });
     rtl.fireEvent.change(search, { target: { value: "性别" } });
     expect(view.queryByRole("button", { name: "全部可看明细" })).toBeNull();
-    expect(view.queryByRole("button", { name: "清空" })).toBeNull();
+    expect(view.queryByRole("button", { name: "重置" })).toBeNull();
     rtl.fireEvent.click(level(view, "性别", "不可访问"));
     rtl.fireEvent.click(view.getByRole("button", { name: "收起员工月度快照的字段" }));
     await expand();
