@@ -175,8 +175,15 @@ export function createUserService(
           a.id.localeCompare(b.id),
       );
       const start = (filter.page - 1) * size;
+      const page = users.slice(start, start + size).map(({ created_at: _, ...u }) => u);
+      const ids = page.flatMap(({ orgScope }) =>
+        orgScope.kind === "scoped" ? (orgScope.department_ids ?? []) : [],
+      );
       return {
-        users: users.slice(start, start + size).map(({ created_at: _, ...u }) => u),
+        users: page,
+        ...(ids.length && {
+          departmentLabels: (await governance.governanceSnapshot()).adminDepartmentLabels(ids),
+        }),
         page: filter.page,
         page_size: size,
         total: users.length,

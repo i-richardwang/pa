@@ -81,6 +81,49 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
     );
   }
 
+  test("历史授权在已选范围和预览中显示名称，保存时仅保留原始编号", async () => {
+    const { baseElement } = await renderQuery(
+      <EditAuthorizationSheet
+        currentPrincipal={ADMIN_PRINCIPAL}
+        catalogSources={[]}
+        directory={{
+          data: { organizations: ["研发中心"], departments: [] },
+          departmentLabels: { legacy: "原技术组" },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        onClose={() => {}}
+        packs={[CORE_PACK]}
+        user={{
+          id: "u_member",
+          revision: 1,
+          name: "陈明",
+          email: "member@example.test",
+          banned: false,
+          role: "user",
+          orgScope: { kind: "scoped", department_ids: ["legacy"] },
+          packIds: [CORE_PACK.id],
+        }}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(view.getByRole("button", { name: "移除部门原技术组" })).toBeTruthy();
+    expect(view.getByText("历史范围")).toBeTruthy();
+    expect(view.getByText("适用范围为原技术组。")).toBeTruthy();
+    rtl.fireEvent.click(view.getByText("研发中心"));
+    expect(view.getByText("适用范围为研发中心、原技术组。")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "保存权限" }));
+    await rtl.waitFor(() => expect(submittedPayloads).toHaveLength(1));
+    expect(submittedPayloads[0]).toEqual({
+      id: "u_member",
+      revision: 1,
+      role: "user",
+      orgScope: { kind: "scoped", organizations: ["研发中心"], department_ids: ["legacy"] },
+      packIds: [CORE_PACK.id],
+    });
+  });
+
   test("权限包尚在读取时明示加载状态并保留原有授权", async () => {
     const { baseElement } = await renderQuery(
       <EditAuthorizationSheet

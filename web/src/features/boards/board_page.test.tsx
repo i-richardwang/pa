@@ -237,7 +237,7 @@ describe("看板编辑", () => {
     layout: { x: 0, y: 0, w: 6, h: 8 },
   } as unknown as BoardTileView;
 
-  test("看板按已有卡片筛选能力的并集展示组织，打开时不重跑任何卡片", async () => {
+  test("看板只提供全部视图共同支持的范围，单卡结果和加载失败均不会放宽选择", async () => {
     directory = {
       organizations: ["技术中心", "公共项目", "外部计划"],
       standalone: [
@@ -262,36 +262,45 @@ describe("看板编辑", () => {
         },
       ],
     };
-    const controls = { dimensions: [], org_hierarchy: [], membership_only: false };
-    tilePayload = cardOf("people", {
-      controls: {
-        ...controls,
-        org_sources: [{ id: "people", title: "员工", level: "department" }],
-      },
-    });
+    const board = boardOf(1, [
+      viewTile,
+      { ...viewTile, id: "v2", layout: { x: 6, y: 0, w: 6, h: 8 } },
+    ]);
+    const people = { id: "people", title: "员工", level: "department" } as const;
+    board.org_sources = [people, { id: "cost", title: "费用", level: "organization" }];
     runTile.mockImplementationOnce(async () => ({
-      payload: cardOf("cost", {
+      payload: cardOf("people", {
         controls: {
-          ...controls,
-          org_sources: [{ id: "cost", title: "费用", level: "organization" }],
+          dimensions: [],
+          org_hierarchy: [],
+          membership_only: false,
+          org_sources: [people],
         },
       }),
     }));
-    const { view, press } = await openBoard(
-      boardOf(1, [viewTile, { ...viewTile, id: "v2", layout: { x: 6, y: 0, w: 6, h: 8 } }]),
-    );
+    const { view } = await openBoard(board);
     const filters = rtl.within(view.getByRole("group", { name: "筛选" }));
     await rtl.act(async () => {
       rtl.fireEvent.click(filters.getByRole("button", { name: "组织" }));
     });
-    expect(await view.findByLabelText("核算项目")).toBeTruthy();
+    expect(await view.findByText("技术中心")).toBeTruthy();
+    expect(view.getByText(/有视图仅支持按组织筛选/)).toBeTruthy();
+    expect(view.queryByLabelText("核算项目")).toBeNull();
     expect(view.queryByLabelText("计划项目")).toBeNull();
+    expect(view.queryByRole("button", { name: "展开技术中心" })).toBeNull();
+    expect(runTile.mock.calls).toHaveLength(2);
+
+    rtl.cleanup();
+    const staff = boardOf(2, [viewTile]);
+    staff.org_sources = [people];
+    const { press } = await openBoard(staff);
+    await press("button", "组织");
     await press("button", "展开技术中心");
     expect(view.getByText("研发组")).toBeTruthy();
-    expect(runTile.mock.calls).toHaveLength(2);
+    expect(view.queryByLabelText("核算项目")).toBeNull();
   });
 
-  test("切换组织后没有结果的瓦片仍使用同一视图未筛选时的能力", async () => {
+  test("切换时点、同比并预览最新数据时，组织筛选直接使用预览版本的能力", async () => {
     directory = {
       organizations: ["技术中心", "公共项目", "外部计划"],
       standalone: [
@@ -300,23 +309,14 @@ describe("看板编辑", () => {
       ],
       departments: [],
     };
-    const { client, view } = await openBoard(boardOf(1, [viewTile]), undefined, {
-      ...EMPTY_VIEWPORT,
+    const board = boardOf(1, [viewTile]);
+    board.org_sources = [{ id: "plan", title: "计划", level: "organization" }];
+    board.latest_org_sources = [{ id: "cost", title: "费用", level: "organization" }];
+    const { view } = await openBoard(board, undefined, {
+      month: "2026-10",
+      compare: "yoy",
+      latest: true,
       org: { kind: "scoped", organizations: ["技术中心"] },
-    });
-    const { tileRunQueryOptions } = await import("#/queries");
-    const { tileRunInput } = await import("./board_model");
-    const base = tileRunQueryOptions(tileRunInput("b_1", "v", EMPTY_VIEWPORT));
-    client.setQueryData<unknown>(base.queryKey, {
-      artifact_id: "art_1",
-      payload: cardOf("cost", {
-        controls: {
-          dimensions: [],
-          org_hierarchy: [],
-          membership_only: false,
-          org_sources: [{ id: "cost", title: "费用", level: "organization" }],
-        },
-      }),
     });
     const filters = rtl.within(view.getByRole("group", { name: "筛选" }));
     await rtl.act(async () => {
@@ -325,6 +325,20 @@ describe("看板编辑", () => {
     expect(await view.findByLabelText("核算项目")).toBeTruthy();
     expect(view.queryByLabelText("计划项目")).toBeNull();
     expect(runTile.mock.calls).toHaveLength(1);
+  });
+
+  test("视图定义无法解析时，仍可清除旧筛选且不会回退到完整目录", async () => {
+    directory = { organizations: ["技术中心", "公共项目"], departments: [] };
+    const board = boardOf(1, [viewTile]);
+    board.org_sources = null;
+    const { view, press } = await openBoard(board, undefined, {
+      ...EMPTY_VIEWPORT,
+      org: { kind: "scoped", organizations: ["技术中心"] },
+    });
+    await press("button", /组织.*技术中心/);
+    expect(view.getByText(/部分视图暂时无法解析/)).toBeTruthy();
+    expect(view.queryByText("公共项目")).toBeNull();
+    expect(view.getByRole("button", { name: "清除组织筛选" })).toBeTruthy();
   });
 
   test("只有口径变化时提供查看变化，数据滞后时才提供最新数据预览", async () => {

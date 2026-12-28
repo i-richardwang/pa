@@ -434,13 +434,10 @@ export class QueryExecutionService {
     };
     // Held to the directory once the asked view is on record, so a refusal is audited as asked.
     const authoring = () => {
-      this.authored(ctx, effectiveInput.org_scope);
-      if (
-        effectiveInput.compare_to &&
-        typeof effectiveInput.compare_to === "object" &&
-        "org_scope" in effectiveInput.compare_to
-      )
-        this.authored(ctx, effectiveInput.compare_to.org_scope);
+      const { org_scope, compare_to } = intent.input;
+      this.authored(ctx, org_scope);
+      if (compare_to && typeof compare_to === "object" && "org_scope" in compare_to)
+        this.authored(ctx, compare_to.org_scope);
     };
     const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
@@ -1404,6 +1401,7 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
     accessed?: Set<string>,
   ): Promise<Scalar[]> {
+    if (!scope.replay) this.authored(ctx, scope.org_scope);
     const viewer = ctx.analysisFor(scope);
     const { catalog, manifest } = ctx.pkg;
     const projected = new Map(ctx.projectCatalog().sources.map((s) => [s.id, s]));

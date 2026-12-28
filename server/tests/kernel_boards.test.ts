@@ -17,6 +17,7 @@ import {
   certifyDefinition,
   certifyHeadcountV2,
   HEADCOUNT_V2,
+  MONTHLY_PLAN,
   PRINCIPALS,
   seal,
   VINTAGE_1,
@@ -271,6 +272,8 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     const hidden = await boards.get(analystA, board.id);
     const tile = artifactTileOf(hidden.tiles);
     assert.equal(tile.available, false);
+    assert.deepEqual(hidden.org_sources, []);
+    assert.deepEqual(hidden.latest_org_sources, []);
     assert.doesNotMatch(JSON.stringify(hidden), new RegExp(shared));
     await rejectsWith(boards.update(admin, board.id, { tiles: [] }), 409);
     const moved = await boards.update(admin, board.id, {
@@ -595,6 +598,63 @@ test("a new tile lands beside the last row when it fits there, else at the left 
     layout(0, 4, 4, 4),
   );
 });
+
+test("the board describes every readable source before running any tiles, respecting vintage previews", () =>
+  withKernel(async ({ db, service, publish, dir }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const snapshot = "20261205T000000Z";
+    await publish(snapshot, {
+      catalog: {
+        sources: {
+          ...CATALOG.sources,
+          hc_plan: {
+            ...CATALOG.sources.hc_plan,
+            title: "早期编制",
+            org_scope: { org_column: "org_name", context_label: "编制组织" },
+          },
+        },
+      },
+    });
+    const plan = await defineAndQuery(service, admin, MONTHLY_PLAN, "2026-12", ["plan_month"]);
+    assert.ok(plan.ok, JSON.stringify(plan));
+    const saved = await service.views.saveArtifact(admin, {
+      run_id: plan.payload.run_id,
+      vintage_mode: "pinned",
+      logic_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    const staff = await saveArtifact(service, admin);
+    const board = await boards.create(admin, {
+      title: "编制和在职",
+      tiles: [
+        { kind: "artifact", artifact_id: staff, layout: layout() },
+        { kind: "artifact", artifact_id: saved.id, layout: layout(6) },
+      ],
+    });
+    const people = { id: "staff", title: "员工月末快照", level: "department" };
+    const planned = { id: "hc_plan", title: "早期编制", level: "organization" };
+    assert.deepEqual(board.org_sources, [people, planned]);
+    assert.deepEqual(board.latest_org_sources, board.org_sources);
+    await publish(VINTAGE_2, {
+      catalog: {
+        sources: {
+          ...CATALOG.sources,
+          hc_plan: {
+            ...CATALOG.sources.hc_plan,
+            org_scope: { org_column: "org_name", context_label: "编制组织" },
+          },
+        },
+      },
+    });
+    const advanced = await boards.get(admin, board.id);
+    assert.deepEqual(advanced.org_sources, board.org_sources);
+    assert.deepEqual(advanced.latest_org_sources, [people, { ...planned, title: "编制计划" }]);
+    assert.equal(auditCount(db, "board_tile_run"), 0);
+    await rename(join(dir, "data", "versions", snapshot), join(dir, "removed"));
+    const lost = await boards.get(admin, board.id);
+    assert.equal(lost.org_sources, null);
+    assert.deepEqual(lost.latest_org_sources, advanced.latest_org_sources);
+  }));
 
 test("tile runs only narrow the caller's grant and leave the artifact pins unchanged", () =>
   withKernel(async ({ service, db }) => {

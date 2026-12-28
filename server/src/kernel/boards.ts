@@ -352,9 +352,12 @@ export class KernelBoardService {
   async get(principal: Principal, boardId: string): Promise<BoardView> {
     const board = this.readable(principal, boardId);
     const tiles = this.tilesOf([board.id]).get(board.id) ?? [];
-    const artifacts = await this.kernel.views.describeArtifacts(principal, artifactIds(tiles));
+    const { artifacts, org_sources, latest_org_sources } =
+      await this.kernel.views.describeBoardArtifacts(principal, artifactIds(tiles));
     return {
       ...this.summary(principal, board, tiles, artifacts),
+      org_sources,
+      latest_org_sources,
       tiles: tiles.map((tile): BoardTileView => {
         if (tile.kind === "markdown") {
           const { created_at: _, ...markdown } = tile;

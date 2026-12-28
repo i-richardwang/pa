@@ -46,10 +46,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
   const [searchExtraLimit, setSearchExtraLimit] = useState(0);
 
   const sources = payload.controls?.org_sources;
-  const model = useMemo(
-    () => buildOrgDirectoryModel(directory, sources && [sources]),
-    [directory, sources],
-  );
+  const model = useMemo(() => buildOrgDirectoryModel(directory, sources), [directory, sources]);
   const { byId, children, orgSet, standaloneGroups, hasUnifiedOrgNodes, supportsDepartments } =
     model;
   const issue =

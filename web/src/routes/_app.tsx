@@ -16,7 +16,6 @@ import {
   boardsQueryOptions,
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
-  orgDirectoryQueryOptions,
   personalMetricsQueryOptions,
   queryKeys,
   queryRoots,
@@ -174,7 +173,6 @@ function AppLayout({
   const terms = useQuery({ ...visibleTermsQueryOptions, enabled: paletteOpen });
   const personal = useQuery({ ...personalMetricsQueryOptions, enabled: paletteOpen });
   const artifactsQuery = useQuery({ ...artifactsQueryOptions, enabled: paletteOpen });
-  const directoryQuery = useQuery({ ...orgDirectoryQueryOptions, enabled: accountOpen });
 
   const navigate = useCallback(
     (path: string, state?: WorkspaceNavState) => {
@@ -330,12 +328,7 @@ function AppLayout({
       >
         <Outlet />
       </AppShell>
-      <AccountDialog
-        onOpenChange={setAccountOpen}
-        open={accountOpen}
-        orgDirectory={directoryQuery.data}
-        principal={principal}
-      />
+      <AccountDialog onOpenChange={setAccountOpen} open={accountOpen} principal={principal} />
       <ApiKeysDialog onOpenChange={setKeysOpen} open={keysOpen} />
     </>
   );

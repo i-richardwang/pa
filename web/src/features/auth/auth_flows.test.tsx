@@ -739,6 +739,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
         open
         principal={{
           ...MEMBER,
+          departmentLabels: { dept_ai: "原智能事业部" },
           fieldGrants: [
             { id: "staff", title: "在职员工", analysis: ["绩效等级"], records: ["姓名", "职级"] },
           ],
@@ -747,10 +748,23 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     );
     const grantView = rtl.within(grantRender.baseElement);
     await rtl.act(() => Promise.resolve());
+    expect(fact(grantView, "组织范围")).toBe("组织范围研发中心、原智能事业部");
     expect(fact(grantView, "明细权限")).toBe("明细权限1 张表可查明细");
     expect(fact(grantView, "仅汇总")).toBe("仅汇总绩效等级");
     expect(fact(grantView, "可看明细")).toBe("可看明细姓名、职级");
     grantRender.unmount();
+
+    const emptyRender = renderWithQuery(
+      <AccountDialog
+        onOpenChange={() => {}}
+        open
+        principal={{ ...MEMBER, orgScope: { kind: "scoped" } }}
+      />,
+    );
+    expect(fact(rtl.within(emptyRender.baseElement), "组织范围")).toBe(
+      "组织范围未开通，请联系管理员",
+    );
+    emptyRender.unmount();
 
     // 零数据权限包管理员：不猜测或放大数据权限
     const zeroPackAdmin: PrincipalView = {

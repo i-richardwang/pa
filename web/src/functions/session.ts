@@ -10,13 +10,25 @@ import { validate } from "./inputs";
 export const getSessionFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<SessionInfo> => {
-    const { auth, identity } = await getSharedRuntime();
+    const { auth, identity, kernel } = await getSharedRuntime();
     const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
       if (error instanceof UnauthorizedError) return null;
       throw error;
     });
+    const ids =
+      principal?.orgScope.kind === "scoped" ? principal.orgScope.department_ids : undefined;
     return {
-      principal,
+      principal:
+        principal && ids?.length
+          ? {
+              ...principal,
+              departmentLabels: kernel.publications.departmentLabelsFor(
+                principal,
+                await kernel.publications.snapshot(),
+                ids,
+              ),
+            }
+          : principal,
       authenticated: !!auth && !!principal,
       authEnabled: !!auth,
     };

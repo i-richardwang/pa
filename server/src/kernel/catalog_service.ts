@@ -201,7 +201,7 @@ function metricIndexItem({
 }
 
 const matches = (value: unknown, search = "") =>
-  String(value).toLowerCase().includes(search.toLowerCase());
+  !search || (value != null && String(value).toLowerCase().includes(search.toLowerCase()));
 
 function orgResults(
   directory: KernelOrgDirectoryView,
@@ -659,6 +659,8 @@ export class CatalogService {
         return {
           catalogSources: this.publications.adminCatalogSources(pkg),
           adminOrgDirectory: () => this.publications.adminOrgDirectoryFor(pkg),
+          adminDepartmentLabels: (ids) =>
+            pkg.orgDirectory.resolveDepartmentLabels({ kind: "all" }, ids),
         };
       },
       hasKnownMember: (id) => this.resolveControlPlaneCatalog().memberIds.has(id),

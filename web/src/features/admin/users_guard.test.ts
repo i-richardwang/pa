@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { summarizeUserOrgScope } from "#/shared/labels";
 import {
   clampPage,
   guardSelfBan,
@@ -6,7 +7,6 @@ import {
   ROLE_FILTER_OPTIONS,
   SELF_BAN_HINT,
   SELF_ROLE_DEMOTION_HINT,
-  summarizeUserOrgScope,
   USER_ROLE_OPTIONS,
 } from "./users_guard";
 
@@ -59,12 +59,12 @@ describe("users_guard", () => {
     });
     expect(
       summarizeUserOrgScope(
-        { kind: "scoped", organizations: ["研发中心"], department_ids: ["d_ai"] },
+        { kind: "scoped", organizations: ["研发中心"], department_ids: ["d_ai", "unknown"] },
         deptNames,
       ),
     ).toEqual({
       kind: "scoped",
-      text: "研发中心、人工智能实验室",
+      text: "研发中心、人工智能实验室、unknown",
     });
   });
 });

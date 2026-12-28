@@ -72,8 +72,6 @@ export class KernelOrgDirectory {
   private readonly units: readonly AuthoritativeUnit[] | null;
   /** Representative unit (preferring active over archived) for each `represents_org`. */
   private readonly representedByOrg: ReadonlyMap<string, AuthoritativeUnit>;
-  /** Administrative ancestors still participate in physical path grants and historical labels. */
-  private readonly administrativeAncestors = new Set<string>();
   /** Catalog source ids known to the publication. */
   private readonly knownSources: ReadonlySet<string>;
 
@@ -92,9 +90,6 @@ export class KernelOrgDirectory {
     for (const u of units ?? []) {
       const repOrg = representedOrgKey(u);
       if (!repOrg) continue;
-      if (u.status === "active" && u.path) {
-        for (const id of u.path.split("/").slice(1, -2)) this.administrativeAncestors.add(id);
-      }
       const existing = representedByOrg.get(repOrg);
       if (!existing || (existing.status !== "active" && u.status === "active")) {
         representedByOrg.set(repOrg, u);
@@ -278,7 +273,7 @@ export class KernelOrgDirectory {
     const visibleActive = this.units!.filter(
       (u) =>
         u.status === "active" &&
-        !this.administrativeAncestors.has(u.unit_id) &&
+        u.selectable &&
         this.admitsUnit(u, access) &&
         orgAdmits(clauses, u.represents_org ?? u.organization, u.path),
     );

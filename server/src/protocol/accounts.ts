@@ -173,6 +173,7 @@ export interface UserAuthorizationResult extends AuthorizationGrant {
 /** The signed-in account as the console sees it. */
 export interface PrincipalView extends AuthorizationGrant {
   userId: string;
+  departmentLabels?: Record<string, string>;
   email: string;
   name: string;
   packs?: AccessPackSummary[];
@@ -212,6 +213,8 @@ export interface AdminUser extends AuthorizationGrant {
 }
 
 export interface AdminUsersPage {
+  /** Only department IDs assigned to members on this page, including historical grants. */
+  departmentLabels?: Record<string, string>;
   users: AdminUser[];
   page: number;
   page_size: number;

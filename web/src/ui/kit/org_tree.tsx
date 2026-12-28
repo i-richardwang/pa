@@ -47,7 +47,7 @@ type OrgTreeProps = {
   onChange: (value: OrgSelection) => void;
   directory?: OrgDirectory | null;
   departmentLabels?: Readonly<Record<string, string>>;
-  sourceGroups?: readonly (readonly OrgScopeSource[])[];
+  sources?: readonly OrgScopeSource[];
   isLoading?: boolean;
   error?: unknown;
   /** Loads the directory again after it failed. */
@@ -64,7 +64,7 @@ export function OrgTree({
   onChange,
   directory,
   departmentLabels,
-  sourceGroups,
+  sources,
   isLoading = false,
   error,
   onRetry,
@@ -83,10 +83,7 @@ export function OrgTree({
   const limit = pageSize + extraLimit;
   const searchLimit = pageSize + searchExtraLimit;
 
-  const model = useMemo(
-    () => buildOrgDirectoryModel(directory, sourceGroups),
-    [directory, sourceGroups],
-  );
+  const model = useMemo(() => buildOrgDirectoryModel(directory, sources), [directory, sources]);
   const { byId, children, orgSet, standaloneGroups, hasUnifiedOrgNodes, supportsDepartments } =
     model;
 

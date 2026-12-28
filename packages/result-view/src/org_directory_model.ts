@@ -30,18 +30,14 @@ export interface OrgDirectoryModel {
 /** Builds a unified tree index: orgs represented by tree nodes live in the tree; others remain standalone. */
 export function buildOrgDirectoryModel(
   directory: KernelOrgDirectoryView | null | undefined,
-  // A card requires all its sources to accept the selection. A board offers the union of its cards.
-  sourceGroups?: readonly (readonly OrgScopeSource[])[],
+  sources: readonly OrgScopeSource[] = [],
 ): OrgDirectoryModel {
   const organizations = directory?.organizations ?? [];
   const metadata = new Map(directory?.standalone?.map((item) => [item.name, item]));
   const orgSet = new Set(organizations);
-  const supportsDepartments = !sourceGroups?.length || sourceGroups.some(orgSupportsDepartments);
-  if (sourceGroups?.length) {
-    for (const item of metadata.values()) {
-      if (!sourceGroups.some((sources) => orgSupportsStandalone(item, sources)))
-        orgSet.delete(item.name);
-    }
+  const supportsDepartments = orgSupportsDepartments(sources);
+  for (const item of metadata.values()) {
+    if (!orgSupportsStandalone(item, sources)) orgSet.delete(item.name);
   }
   const all = directory?.departments ?? [];
   const byId = new Map<string, KernelOrgDepartment>();

@@ -6,7 +6,6 @@ import {
   describeOAuthScope,
   describeRedirectTarget,
   parseOAuthConsentParams,
-  summarizeOrgScope,
 } from "./auth_format";
 import { ConsentPage, LoginPage } from "./index";
 import { sanitizeRedirect } from "./redirect";
@@ -83,27 +82,6 @@ test("授权去向：网址只看主机，本地应用连同协议一起显示�
 
 test("账号信息用已知名称说明，未知字段保留原名", () => {
   expect(describeAccountClaims(["email", "department"])).toBe("读取账号信息：邮箱、department");
-});
-
-describe("账户权限", () => {
-  test("汇总全部组织、受限组织与空组织范围", () => {
-    expect(summarizeOrgScope({ kind: "all" })).toEqual({ kind: "all", label: "全部组织" });
-    expect(summarizeOrgScope({ kind: "scoped" })).toEqual({
-      kind: "empty",
-      label: "未开通，请联系管理员",
-    });
-    expect(
-      summarizeOrgScope({
-        kind: "scoped",
-        organizations: ["技术部"],
-        department_ids: ["dept_1"],
-      }),
-    ).toEqual({
-      kind: "scoped",
-      organizations: ["技术部"],
-      departments: ["dept_1"],
-    });
-  });
 });
 
 test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛错", () => {

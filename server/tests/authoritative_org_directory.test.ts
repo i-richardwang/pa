@@ -41,6 +41,7 @@ interface OrgUnitRow {
   applicable_sources: string | null;
   sort_order: number | null;
   status: string | null;
+  selectable: boolean | null;
 }
 
 const unit = (
@@ -56,6 +57,7 @@ const unit = (
   applicable_sources: null,
   sort_order: null,
   status: "active",
+  selectable: true,
   ...overrides,
 });
 
@@ -472,11 +474,12 @@ async function writeOrgUnitsParquet(
     required_source VARCHAR,
     applicable_sources VARCHAR,
     sort_order INTEGER,
-    status VARCHAR
+    status VARCHAR,
+    selectable BOOLEAN
   )`);
   for (const r of rows) {
     await conn.run(
-      "INSERT INTO _org_units VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+      "INSERT INTO _org_units VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
       [
         r.unit_id,
         r.name,
@@ -490,6 +493,7 @@ async function writeOrgUnitsParquet(
         r.applicable_sources,
         r.sort_order,
         r.status,
+        r.selectable,
       ],
     );
   }
@@ -719,6 +723,21 @@ test("authoritative org_units.parquet publication verification fails closed on e
       /applicable_sources 仅适用于树外对象/,
     ],
     [
+      "NULL selectable",
+      [unit({ unit_id: "a", name: "A", path: "/a/", selectable: null })],
+      {},
+      /selectable 不能为空/,
+    ],
+    [
+      "string selectable",
+      [],
+      {
+        customOrgSql:
+          "SELECT 'a' AS unit_id, 'A' AS name, '/a/' AS path, 'active' AS status, 'false' AS selectable",
+      },
+      /selectable」须为布尔类型/,
+    ],
+    [
       "duplicate active represents_org",
       [
         unit({
@@ -798,10 +817,12 @@ test("authoritative org_units.parquet publication verification fails closed on e
     ]);
   }
 
-  // Empty/null legacy sensitivity column does not block valid directories.
+  // Without a selectable column all active nodes remain eligible, including ancestors.
   const emptySensFx = await setupPublication([], {
-    customOrgSql:
-      "SELECT 'org_a' AS unit_id, 'Org A' AS name, '/org_a/' AS path, 'Org A' AS organization, 'Org A' AS represents_org, 'active' AS status, CAST(NULL AS VARCHAR) AS sensitivity",
+    customOrgSql: `SELECT *, 'active' AS status, CAST(NULL AS VARCHAR) AS sensitivity FROM (VALUES
+      ('group', 'Group', '/group/', NULL, NULL),
+      ('org_a', 'Org A', '/group/org_a/', 'group', 'Org A')
+    ) AS t(unit_id, name, path, parent_id, represents_org)`,
   });
   const emptySensDuck = await DuckDBInstance.create(":memory:");
   try {
@@ -811,8 +832,11 @@ test("authoritative org_units.parquet publication verification fails closed on e
       JSON.stringify(okReport.issues),
     );
     const loaded = await loadKernelPackage(emptySensDuck, emptySensFx.pkgDir, emptySensFx.dataDir);
-    assert.ok(
-      loaded.orgDirectory.visibleDirectory({ kind: "all" }).organizations.includes("Org A"),
+    const directory = loaded.orgDirectory.visibleDirectory({ kind: "all" });
+    assert.deepEqual(directory.organizations, ["Org A"]);
+    assert.deepEqual(
+      directory.departments.map((d) => d.department_id),
+      ["group", "org_a"],
     );
   } finally {
     emptySensDuck.closeSync();
@@ -1063,10 +1087,24 @@ test("authoritative org directory preserves containers, filters archived & sensi
   }
 });
 
-test("business roots omit administrative ancestors but physical paths still honor historical grants", async () => {
+test("only selectable units appear in the directory while physical paths still honor historical grants", async () => {
   const fx = await setupPublication([
-    unit({ unit_id: "group", name: "集团", path: "/group/" }),
-    unit({ unit_id: "area", name: "管理区", path: "/group/area/", parent_id: "group" }),
+    unit({ unit_id: "group", name: "集团", path: "/group/", selectable: false }),
+    unit({
+      unit_id: "area",
+      name: "管理区",
+      path: "/group/area/",
+      parent_id: "group",
+      selectable: false,
+    }),
+    unit({
+      unit_id: "empty",
+      name: "空管理区",
+      path: "/group/empty/",
+      parent_id: "group",
+      selectable: false,
+    }),
+    unit({ unit_id: "offtree", name: "内部项目", organization: "内部项目", selectable: false }),
     unit({
       unit_id: "a",
       name: "A",

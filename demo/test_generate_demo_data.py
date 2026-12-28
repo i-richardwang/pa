@@ -137,7 +137,7 @@ class DemoDataTest(unittest.TestCase):
                 org_file = str(root / "current" / "org_units.parquet")
                 org_rows = connection.execute(
                     """SELECT unit_id, name, parent_id, path, organization, tier_key, tier_label,
-                              represents_org, required_source, sort_order, status
+                              represents_org, required_source, sort_order, status, selectable
                        FROM read_parquet(?) ORDER BY sort_order, unit_id""",
                     [org_file],
                 ).fetchall()
@@ -164,6 +164,7 @@ class DemoDataTest(unittest.TestCase):
                             None,
                             order,
                             "active",
+                            True,
                         ),
                     )
                 for spec in DEPARTMENTS:
@@ -175,7 +176,7 @@ class DemoDataTest(unittest.TestCase):
                     self.assertEqual(row[6], "子部门" if spec.parent else "部门")
                     self.assertIsNone(row[7])
                     self.assertIsNone(row[8])
-                    self.assertEqual(row[10], "active")
+                    self.assertEqual(row[10:], ("active", True))
                 self.assertEqual(
                     by_id["legacy_support"],
                     (
@@ -190,6 +191,7 @@ class DemoDataTest(unittest.TestCase):
                         None,
                         900,
                         "archived",
+                        False,
                     ),
                 )
 

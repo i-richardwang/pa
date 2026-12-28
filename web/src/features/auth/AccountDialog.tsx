@@ -1,28 +1,23 @@
-import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { PrincipalView } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
 import { FieldGrants } from "#/shared/FieldGrants";
-import { ROLE_LABELS } from "#/shared/labels";
+import { ROLE_LABELS, summarizeUserOrgScope } from "#/shared/labels";
 import { Hint, Magpie, MetaList } from "#/ui/index";
-import { summarizeOrgScope } from "./auth_format";
 
 type AccountDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   principal: PrincipalView;
-  orgDirectory?: KernelOrgDirectoryView;
 };
 
 const NOT_ASSIGNED = <span className="text-secondary">未分配</span>;
 const NOT_GRANTED = <span className="text-secondary">未开通</span>;
 
-export function AccountDialog({
-  open,
-  onOpenChange,
-  principal,
-  orgDirectory,
-}: AccountDialogProps): ReactElement {
-  const scope = summarizeOrgScope(principal.orgScope, orgDirectory);
+export function AccountDialog({ open, onOpenChange, principal }: AccountDialogProps): ReactElement {
+  const scope = summarizeUserOrgScope(
+    principal.orgScope,
+    new Map(Object.entries(principal.departmentLabels ?? {})),
+  );
   const packNames = (principal.packs ?? []).map((pack) => pack.name);
   const drilldownCount =
     scope.kind === "empty"
@@ -50,10 +45,7 @@ export function AccountDialog({
             { label: "角色", value: ROLE_LABELS[principal.role] },
             {
               label: "组织范围",
-              value:
-                scope.kind === "scoped"
-                  ? [...scope.organizations, ...scope.departments].join("、")
-                  : scope.label,
+              value: scope.kind === "empty" ? "未开通，请联系管理员" : scope.text,
             },
             {
               label: "数据权限包",

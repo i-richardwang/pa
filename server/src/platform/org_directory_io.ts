@@ -15,6 +15,7 @@ export interface AuthoritativeUnit {
   applicable_sources: readonly string[] | null;
   sort_order: number | null;
   status: "active" | "archived";
+  selectable: boolean;
 }
 
 /**
@@ -91,7 +92,7 @@ export async function readAndValidateOrgDirectory(
   }
 
   const colNames = new Map<string, string>();
-  const checkCol = (col: string, expected: "string" | "number", required: boolean) => {
+  const checkCol = (col: string, expected: "string" | "number" | "boolean", required: boolean) => {
     const hits = actual.get(col) ?? [];
     if (!hits.length) {
       if (required) {
@@ -105,9 +106,11 @@ export async function readAndValidateOrgDirectory(
     const physical = mapDuckDbType(type);
     if (!physical || PHYSICAL_SCALAR[physical] !== expected) {
       schemaOk = false;
+      const label = { string: "字符串", number: "数值", boolean: "布尔" }[expected];
+      const target = { string: "VARCHAR", number: "整数或数值", boolean: "BOOLEAN" }[expected];
       fail(
-        `组织目录列「${col}」须为${expected === "string" ? "字符串" : "数值"}类型，实际为 ${type}`,
-        `将 ${col} 修正为${expected === "string" ? " VARCHAR " : "整数或数值"}类型`,
+        `组织目录列「${col}」须为${label}类型，实际为 ${type}`,
+        `将 ${col} 修正为 ${target} 类型`,
       );
       return;
     }
@@ -117,6 +120,7 @@ export async function readAndValidateOrgDirectory(
   for (const col of ORG_DIR_REQUIRED_STRINGS) checkCol(col, "string", true);
   for (const col of ORG_DIR_OPTIONAL_STRINGS) checkCol(col, "string", false);
   checkCol("sort_order", "number", false);
+  checkCol("selectable", "boolean", false);
 
   const isParquet = tableRef.endsWith(".parquet");
   const from = isParquet ? "read_parquet($1)" : tableRef.split(".").map(quoteIdent).join(".");
@@ -149,6 +153,7 @@ export async function readAndValidateOrgDirectory(
       ...ORG_DIR_REQUIRED_STRINGS.map((c) => selectCol(c, "VARCHAR")),
       ...ORG_DIR_OPTIONAL_STRINGS.map((c) => selectCol(c, "VARCHAR")),
       selectCol("sort_order", "DOUBLE"),
+      colNames.has("selectable") ? selectCol("selectable", "BOOLEAN") : "TRUE AS selectable",
     ].join(", ")} FROM ${from}`,
     params,
   );
@@ -235,6 +240,12 @@ export async function readAndValidateOrgDirectory(
       );
     }
 
+    if (typeof row.selectable !== "boolean") {
+      fail(
+        `组织单元${label}的 selectable 不能为空`,
+        "明确指定 TRUE 或 FALSE，或省略整列以允许选择现行节点",
+      );
+    }
     let sort_order: number | null = null;
     if (row.sort_order !== null && row.sort_order !== undefined) {
       const n = Number(row.sort_order);
@@ -328,6 +339,7 @@ export async function readAndValidateOrgDirectory(
         applicable_sources,
         sort_order,
         status,
+        selectable: row.selectable === true,
       };
       byId.set(rawId!, parsed);
       units.push(parsed);

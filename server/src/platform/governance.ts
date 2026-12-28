@@ -9,6 +9,7 @@ import { ValidationError } from "./errors.ts";
 export interface GovernanceSnapshot {
   readonly catalogSources: readonly AdminCatalogSource[];
   adminOrgDirectory(): KernelOrgDirectoryView;
+  adminDepartmentLabels(ids: Iterable<string>): Record<string, string>;
 }
 
 /**

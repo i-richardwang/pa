@@ -93,6 +93,30 @@ test("visible directories never reveal organizations or subtrees outside the gra
     assert.deepEqual(subtree, { organizations: [], departments: [D20, D21] });
   }));
 
+test("organization lookup searches only present fields and scopes candidates to the visible directory", () =>
+  withKernel(async ({ service }) => {
+    const search = async (term: string) =>
+      (await service.catalog.lookupEntities(analystA, { orgs: { search: term } })).found.orgs;
+    assert.deepEqual((await search("d11"))?.departments, [D11]);
+    assert.deepEqual((await search("def"))?.departments, []);
+
+    const candidates = (id: string) => ({
+      column: "department_id",
+      org_scope: [{ kind: "scoped", department_ids: [id] }],
+    });
+    const direct = (id: string) =>
+      service.queries.listDimensionValues(analystA, { ...candidates(id), source_ids: ["staff"] });
+    const lookup = (id: string) =>
+      service.catalog.lookupEntities(analystA, {
+        dimensions: [{ ...candidates(id), sources: ["staff"] }],
+      });
+    const values = (await direct("D11")).values;
+    assert.deepEqual(values, ["D11"]);
+    assert.deepEqual((await lookup("D11")).found.dimensions?.[0]?.values, values);
+    for (const request of [direct, lookup])
+      await assert.rejects(request("D20"), /未知部门 ID「D20」/);
+  }));
+
 test("a view's organization scope conjoins with the grant and is checked only when written", () =>
   withKernel(async ({ service }) => {
     const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
