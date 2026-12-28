@@ -1,7 +1,7 @@
 import type { CanonicalHybridUnit } from "@pa/kernel/protocol";
 import { CodeStep } from "./CodeStep.tsx";
 import { recipeBlocks } from "../compiler/recipe_yaml.ts";
-import { type OpenMetric, yamlBox, YamlLines } from "./YamlText.tsx";
+import { type OpenMetric, definitionBox, YamlLines } from "./YamlText.tsx";
 
 /** A metric's whole definition, as the text it is kept in. */
 export function RecipeView({
@@ -18,7 +18,7 @@ export function RecipeView({
   onOpenMetric?: OpenMetric;
 }) {
   return (
-    <pre data-recipe className={yamlBox}>
+    <pre data-recipe className={definitionBox}>
       {recipeBlocks(recipe).map(({ step, lines }) =>
         step ? (
           <CodeStep

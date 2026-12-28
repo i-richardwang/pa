@@ -41,8 +41,7 @@ function StarterQuestions({
             {pending ? (
               <Magpie.Skeleton className="w-2/3" />
             ) : (
-              <div className="flex items-center gap-3">
-                <ArrowUpRightIcon aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+              <div className="group/question flex min-h-11 items-center gap-4 text-caption @lg/page:text-body">
                 <Magpie.RowButton
                   disabled={copilot.isRunning}
                   onClick={() => {
@@ -53,6 +52,10 @@ function StarterQuestions({
                 >
                   <span className="block text-pretty">{question}</span>
                 </Magpie.RowButton>
+                <ArrowUpRightIcon
+                  aria-hidden="true"
+                  className="ml-auto size-4 shrink-0 text-ink-3 group-hover/question:text-ink"
+                />
               </div>
             )}
           </Magpie.Row>
@@ -178,8 +181,8 @@ export function BriefThread({
         <div className={cn("mx-auto mt-auto w-full shrink-0 px-4 pt-8 pb-4", className)}>
           <h2
             className={cn(
-              "text-balance font-medium text-title text-ink",
-              className && "text-center @xl/page:text-hero",
+              "text-balance font-medium text-xl leading-snug tracking-tight text-ink",
+              className && "text-center @xl/page:text-hero @xl/page:pb-2",
             )}
           >
             {opening.heading}
@@ -262,7 +265,7 @@ export function BriefThread({
       {welcome && (
         <div
           className={cn(
-            "mx-auto mb-auto flex w-full shrink-0 flex-col gap-4 px-4 pb-12",
+            "mx-auto mb-auto flex w-full shrink-0 flex-col px-4 pb-8 @lg/page:pb-12 [&>div]:px-1 @lg/page:[&>div]:px-3",
             className,
           )}
         >

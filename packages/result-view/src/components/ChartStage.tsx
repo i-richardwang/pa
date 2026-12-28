@@ -146,7 +146,6 @@ export function ChartStage({
   scene,
   summary,
   actions,
-  createPlot,
   canRemoveFilters,
   picker,
   tools,
@@ -160,7 +159,6 @@ export function ChartStage({
   scene: CardScene;
   summary: boolean;
   actions?: Pick<ResultActions, "display" | "copyTable">;
-  createPlot?: React.ReactNode;
   canRemoveFilters?: boolean;
   picker?: React.ReactNode;
   /** Where a tile's frame shows the switches; `undefined` leaves them on the stage itself. */
@@ -248,7 +246,7 @@ export function ChartStage({
       </button>
     </p>
   );
-  const hasStageRow = Boolean(picker || strayPicker || search || createPlot);
+  const hasStageRow = Boolean(picker || strayPicker || search);
   const autoDeltaBanner = presentation.autoDelta;
   return (
     <div className={`relative ${frame} ${fill ? "" : "space-y-3"}`}>
@@ -265,7 +263,6 @@ export function ChartStage({
         >
           {picker}
           {search}
-          {createPlot}
           {strayPicker}
         </div>
       )}

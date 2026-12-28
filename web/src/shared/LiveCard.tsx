@@ -110,6 +110,7 @@ export function LiveCard({
       );
     },
     busy: busyExternal || rerunning,
+    opening: busyExternal,
     feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
     dimensions: context?.dimensions,
     orgHierarchy: context?.org_hierarchy,

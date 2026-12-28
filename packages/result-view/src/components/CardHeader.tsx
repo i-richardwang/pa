@@ -146,7 +146,7 @@ export function CardHeader({
           className="pointer-events-none absolute inset-x-0 -top-4 flex h-4 items-center justify-center gap-2 text-2xs text-secondary"
         >
           <span className="pa-calculating" />
-          正在重算…
+          {host.opening ? "正在打开新卡片…" : "正在重算…"}
           <span className="pa-calculating" />
         </div>
       )}
@@ -156,7 +156,7 @@ export function CardHeader({
             {measure && <MeasureInfo payload={payload} column={measure} />}
           </CardTitle>
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5">
           {display}
           {attribution && (
             <ActionButton

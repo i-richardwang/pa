@@ -1,7 +1,7 @@
 import type { MetricSql, SqlBlock } from "@pa/kernel/protocol";
 import type { ReactNode } from "react";
 import { CodeStep } from "./CodeStep.tsx";
-import { hanging, type OpenMetric, yamlBox } from "./YamlText.tsx";
+import { hanging, type OpenMetric, definitionBox } from "./YamlText.tsx";
 
 const keyword =
   /^(?:WITH|SELECT|FROM|WHERE|AND|OR|AS|INNER|FULL|OUTER|LEFT|JOIN|ON|IS|NOT|EXISTS|DISTINCT|BETWEEN|IN|LIKE|CASE|WHEN|THEN|ELSE|END|GROUP|BY|HAVING|ORDER|ASC|DESC|NULLS|FIRST|LAST|UNION|ALL|OVER|PARTITION|ROWS|UNBOUNDED|PRECEDING|FOLLOWING|CURRENT|ROW|LIMIT|FETCH|ONLY|INTERVAL|DATE|TIMESTAMP|DOUBLE|BIGINT|VARCHAR|CAST|EXTRACT|NULL|TRUE|FALSE|WITHIN)$/i;
@@ -95,7 +95,7 @@ export function SqlView({
   const matches = steps.map((ids) => !!at && ids.includes(at.step));
   const first = matches.indexOf(true);
   return (
-    <pre data-sql className={yamlBox}>
+    <pre data-sql className={definitionBox}>
       {sql.blocks.map((block, i) => {
         const ids = steps[i]!;
         return (

@@ -143,18 +143,23 @@ export function AgentWorkspace({
   const id = useId();
   const { made, resize } = useAgentWidth();
   useLayoutEffect(() => {
-    if (!covering) return;
+    if (!docked) return;
     const opener = document.activeElement;
     const drawer = panel.current;
-    if (drawer && !drawer.contains(opener)) drawer.focus({ preventScroll: true });
     return () => {
       if (
         !visibleRef.current &&
         drawer?.contains(document.activeElement) &&
-        opener instanceof HTMLElement
+        opener instanceof HTMLElement &&
+        opener.isConnected
       )
-        opener.focus();
+        opener.focus({ preventScroll: true });
     };
+  }, [docked]);
+  useLayoutEffect(() => {
+    const drawer = panel.current;
+    if (covering && drawer && !drawer.contains(document.activeElement))
+      drawer.focus({ preventScroll: true });
   }, [covering]);
   const host = useMemo<BriefHost>(
     () => ({

@@ -192,7 +192,7 @@ export function StageSwitches({
       className={
         compact
           ? iconTrigger
-          : "inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-secondary text-xs hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
+          : "inline-flex min-h-7 pointer-coarse:min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-secondary text-xs hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
       }
       trigger={
         <>

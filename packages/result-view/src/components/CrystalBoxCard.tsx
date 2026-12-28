@@ -105,7 +105,8 @@ export function CrystalBoxCard({
   useLayoutEffect(() => {
     if (plotting.current && (shown === "chart" || shown === "matrix")) {
       plotting.current = false;
-      displayRef.current?.focus({ preventScroll: true });
+      // Let the dismissed plot picker finish returning focus before handing it to the display menu.
+      queueMicrotask(() => displayRef.current?.focus({ preventScroll: true }));
     }
   }, [shown]);
   const { compareBaseline, explain } = host;
@@ -175,7 +176,24 @@ export function CrystalBoxCard({
           host={host}
           actions={actions}
           fullscreen={fullscreen}
-          display={<StageSwitches actions={actions} triggerRef={displayRef} />}
+          display={
+            <>
+              {control.kind === "create_plot" && (
+                <TablePlotPicker
+                  key={payload.run_id}
+                  payload={payload}
+                  state={stage.state}
+                  control={control}
+                  disabled={!!host.busy}
+                  dispatch={(action) => {
+                    plotting.current = true;
+                    stage.dispatch(action);
+                  }}
+                />
+              )}
+              <StageSwitches actions={actions} triggerRef={displayRef} />
+            </>
+          }
           onToggleFullscreen={toggleFullscreen}
           saveSource={stage.presentation.saveSource}
           attribution={
@@ -210,21 +228,6 @@ export function CrystalBoxCard({
           scene={{ kind: "analysis", fullscreen }}
           summary={false}
           canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
-          createPlot={
-            control.kind === "create_plot" && (
-              <TablePlotPicker
-                key={payload.run_id}
-                payload={payload}
-                state={stage.state}
-                control={control}
-                disabled={!!host.busy}
-                dispatch={(action) => {
-                  plotting.current = true;
-                  stage.dispatch(action);
-                }}
-              />
-            )
-          }
           stage={stage}
           table={table}
           drills={host.busy ? [] : allDrills(payload, host)}
@@ -262,8 +265,8 @@ export function CrystalBoxCard({
         />
       </article>
       {/* 更新中的 article 会延迟播报其内部的实时区域。 */}
-      <span role="status" aria-label="重算进度" className="sr-only">
-        {host.busy ? "正在重算…" : ""}
+      <span role="status" aria-label={host.opening ? "打开进度" : "重算进度"} className="sr-only">
+        {host.opening ? "正在打开新卡片，当前显示上一张卡片。" : host.busy ? "正在重算…" : ""}
       </span>
     </DefinitionHost>
   );

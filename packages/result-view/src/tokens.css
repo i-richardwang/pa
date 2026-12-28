@@ -275,6 +275,7 @@
 @utility pa-icon-key {
   @apply inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-secondary;
   corner-shape: round;
+  @media (pointer: coarse) { width: 36px; height: 36px; }
   transition: background-color var(--duration-fast, 120ms) var(--ease-standard, ease);
   & svg { width: 17px; height: 17px; }
   &:enabled:not([aria-disabled="true"]):is(:hover, [aria-expanded="true"]) { background: var(--color-accent, var(--trans-10)); }
@@ -438,7 +439,7 @@
   width: min(16%, 4rem);
   height: 2px;
   border-radius: 999px;
-  background: var(--color-excite, var(--interactive-base));
+  background: currentColor;
   @media (prefers-reduced-motion: no-preference) {
     animation: pa-calculating 900ms ease-in-out infinite alternate;
   }

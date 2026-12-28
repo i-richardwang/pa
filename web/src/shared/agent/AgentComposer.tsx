@@ -167,7 +167,7 @@ export function AgentComposer({
         </p>
       ) : null}
       <div
-        className="flex flex-col rounded-3xl border border-hairline bg-field shadow-xs transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
+        className="flex flex-col rounded-3xl border border-hairline bg-field shadow-control transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
         ref={box}
       >
         {ref || mentions.length > 0 ? (

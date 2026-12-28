@@ -113,6 +113,7 @@ function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
     trust_badge: "certified",
     clock: { kind: "latest" },
     reading: UNTOLD,
+    run_facts: { view_filters: [] },
     effective_watermarks: {},
     columns: [
       {
@@ -444,6 +445,7 @@ describe("卡片请求的取消与取代", () => {
       await asked("runQuery")[0]!.answer(card("run_one"));
       await launch("view_two");
       expect(host.busy).toBe(true);
+      expect(host.opening).toBe(true);
       await press("最近打开");
       await rtl.act(async () => {
         rtl.fireEvent.click(view.getByRole("menuitem", { name: /卡片 run_a/ }));

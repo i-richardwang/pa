@@ -1516,6 +1516,79 @@ async function verifyListLayouts(page) {
   }
 }
 
+async function verifyExploreContinuity(page) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 338 });
+  await page.goto("/explore");
+  const open = button(page, "年初至今离职率总览");
+  const stage = page.getByRole("region", { name: "探索结果" });
+  await open.waitFor();
+  const list = page.locator('[data-slot="list-scroll-body"]');
+  const top = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(top > 0);
+  await open.click();
+  await readyCard(stage).waitFor();
+  await button(page, "返回探索").click();
+  await open.and(page.locator(":focus")).waitFor();
+  assert.equal(await list.evaluate((el) => el.scrollTop), top);
+
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const search = page.getByLabel("搜索官方视图");
+  await search.fill("离职率");
+  await page.getByRole("tab", { name: "已存视图" }).click();
+  assert.equal(await page.getByLabel("搜索已存视图").inputValue(), "");
+  await page.getByRole("tab", { name: "官方视图" }).click();
+  assert.equal(await search.inputValue(), "离职率");
+  await search.clear();
+  const domain = page.getByRole("combobox", { name: "业务域" });
+  await domain.click();
+  await page.getByRole("option", { name: "人员流动", exact: true }).click();
+  await open.press("Enter");
+  await readyCard(stage).waitFor();
+  await stage.and(page.locator(":focus")).waitFor();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const table = stage.locator('[data-stage="table"]');
+  const firstValue = await table.locator("tbody tr").first().locator("td").nth(1).boundingBox();
+  const bounds = await table.boundingBox();
+  assert.ok(firstValue.x + firstValue.width <= bounds.x + bounds.width + 1);
+  await page.setViewportSize({ width: 1280, height: 760 });
+
+  await button(page, "选择指标分析").click();
+  const catalog = page.getByRole("region", { name: "指标目录" });
+  const metric = button(catalog, "在职人数");
+  await metric.waitFor();
+  const pending = Promise.withResolvers();
+  const hold = async (route) => {
+    await pending.promise;
+    await route.continue();
+  };
+  await page.route("**/_serverFn/*", hold);
+  try {
+    await metric.click();
+    await stage
+      .getByRole("status", { name: "打开进度" })
+      .filter({ hasText: /当前显示上一张卡片/ })
+      .waitFor();
+    await stage.getByRole("heading", { name: "年初至今离职率总览" }).waitFor();
+  } finally {
+    pending.resolve();
+  }
+  await readyCard(stage).getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await page.unroute("**/_serverFn/*", hold);
+  await button(page, "返回探索").click();
+  await open.and(page.locator(":focus")).waitFor();
+  assert.equal(await domain.innerText(), "人员流动");
+  await page.keyboard.press("ControlOrMeta+j");
+  await page.getByLabel("向 AI 助手提问").and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Escape");
+  await open.and(page.locator(":focus")).waitFor();
+  await page.setViewportSize(viewport);
+}
+
 async function verifyCompactControls(page) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 640 });
@@ -1735,6 +1808,8 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await button(page.getByRole("table", { name: "指标列表" }), "在职人数").click();
   const reader = page.getByRole("region", { name: "指标详情" });
   await reader.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  // The heading is also in the loading state. The versioned reference needs the actual inspection.
+  await button(drawer, "引用当前页").waitFor();
   await button(drawer, "收起 AI 助手").click();
   await page.keyboard.press("ControlOrMeta+j");
   await composer.waitFor();
@@ -2003,6 +2078,15 @@ async function verifyExploreQueryControls(page, mockLlm) {
   await button(location, "上海").click();
   await button(location, "应用筛选").click();
   await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
+
+  await button(page, "最近打开").click();
+  const history = page.getByRole("menu", { name: "最近打开" });
+  await history
+    .locator('[aria-current="true"]')
+    .getByText(/工作地点.*上海/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await history.waitFor({ state: "hidden" });
 
   // Click org name in table to drill down to 部门, then return cleanly.
   await selectDisplay(page, readyCard(stage), "表格");
@@ -4673,6 +4757,8 @@ async function main() {
     });
     await verifyListLayouts(responsive);
     await verifyCompactControls(responsive);
+    await verifyExploreContinuity(responsive);
+    console.log("✓ 探索窄屏首列数值、切卡反馈、返回筛选与助手焦点");
     await verifyReportContinuity(responsive, report);
     console.log("✓ 窄屏报告目录、读写位置与演示退出层级");
     await responsive.setViewportSize({ width: 1100, height: 790 });

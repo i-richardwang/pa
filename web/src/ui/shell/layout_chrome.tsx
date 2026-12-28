@@ -113,16 +113,25 @@ export function ListScrollBody({
   children,
   className,
   resetKey,
+  bookmark,
 }: {
   children: React.ReactNode;
   className?: string;
   /** Only a different result set starts at the top. Remounting would lose keyboard focus. */
   resetKey?: string;
+  /** An owning page can restore a list across a detail visit, only for the same filters. */
+  bookmark?: React.RefObject<{ key?: string; top: number } | null>;
 }): React.ReactElement {
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (resetKey !== undefined && body.current) body.current.scrollTop = 0;
-  }, [resetKey]);
+    const node = body.current;
+    if (!node || resetKey === undefined) return;
+    const saved = bookmark?.current;
+    node.scrollTop = saved?.key === resetKey ? saved.top : 0;
+    return () => {
+      if (bookmark) bookmark.current = { key: resetKey, top: node.scrollTop };
+    };
+  }, [resetKey, bookmark]);
   return (
     <div
       ref={body}

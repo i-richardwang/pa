@@ -11,7 +11,7 @@ import { CardPopup } from "./CardPopup.tsx";
 
 /** What the card is set to, one condition at a time: quiet text that answers a pointer. */
 export const chip =
-  "inline-flex min-h-7 max-w-full items-center gap-1 rounded-md px-1.5 @max-sm:px-1 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
+  "inline-flex min-h-7 pointer-coarse:min-h-9 max-w-full items-center gap-1 rounded-md px-1.5 @max-sm:px-1 text-xs text-secondary [&_svg]:size-3.5 [&_svg]:shrink-0";
 export const chipButton = `${chip} cursor-pointer not-aria-disabled:enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-60 pa-focus`;
 /** Marks a condition the reader can change; one that is only stated goes without. */
 export const conditionFrame = "focus-within:bg-trans-5 hover:bg-trans-5";
@@ -230,7 +230,7 @@ export function Segmented<T extends string>({
           aria-pressed={option.value === value}
           title={option.title}
           onClick={() => onChange(option.value)}
-          className="min-h-6 px-2 text-xs pa-focus"
+          className="min-h-6 pointer-coarse:min-h-9 px-2 text-xs pa-focus"
         >
           {option.label}
         </button>

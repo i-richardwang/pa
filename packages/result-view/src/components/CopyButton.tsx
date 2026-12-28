@@ -48,7 +48,7 @@ export function CopyButton({
         aria-label={label}
         data-copied={copied || undefined}
         title={copied === false ? "复制失败，请检查剪贴板权限" : label}
-        className={`${quietButton} inline-grid whitespace-nowrap`}
+        className={`${quietButton} inline-grid items-center pointer-coarse:min-h-9 whitespace-nowrap`}
         onClick={() => void copy()}
       >
         <span

@@ -7,7 +7,8 @@ import { sessionQueryOptions } from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { catalogNavigation } from "#/shared/assets/units_model";
 import { ViewsTab } from "./ViewsTab";
-import { SavedViewsTab } from "./SavedViewsTab";
+import { useViewList } from "./use_view_list";
+import { SavedViewsTab, type Owner } from "./SavedViewsTab";
 import {
   DocumentColumn,
   Magpie,
@@ -24,7 +25,7 @@ import {
   useSetTitlebarTitle,
   useSetTitlebarActions,
 } from "#/ui/index";
-import { HistoryIcon, ArrowLeftIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, HistoryIcon, ArrowLeftIcon, PlusIcon } from "lucide-react";
 import { MetricPicker, CATALOG_START } from "./MetricPicker";
 import {
   certifiable,
@@ -81,11 +82,28 @@ export function ExplorePage({
   const lastTab = useRef<"official" | "saved">(tab);
   const { addressed: inspecting, current } = cards;
   if (!inspecting) lastTab.current = tab;
-  const [keyword, setKeyword] = useState("");
   const { tabProps, panelProps } = useDetachedTabs(tab);
   const navigation = useMemo(() => catalogNavigation(onNavigate), [onNavigate]);
-  const frame = { keyword, onKeyword: setKeyword, panelProps };
+  const official = useViewList<string>(
+    "",
+    panelProps,
+    !inspecting && tab === "official",
+    navigation.runView,
+  );
+  const saved = useViewList<Owner>(
+    "all",
+    panelProps,
+    !inspecting && tab === "saved",
+    navigation.openArtifact,
+  );
   const card = current?.visit.payload;
+  const result = useRef<HTMLElement>(null);
+  const lineage = current?.lineage;
+  useEffect(() => {
+    // Row activations remove their own focus target. Never interrupt a dialog or the assistant.
+    if (inspecting && lineage !== undefined && document.activeElement === document.body)
+      result.current?.focus({ preventScroll: true });
+  }, [inspecting, lineage]);
   const extractable = card ? extractableMetric(card) : undefined;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
   useRegisterPageContext(
@@ -156,15 +174,36 @@ export function ExplorePage({
               >
                 最近打开
               </MenuTrigger>
-              <MenuPopup align="end" aria-label="最近打开" width="large">
-                {recent.map(({ run_id, title, point }) => (
+              <MenuPopup
+                align="end"
+                aria-label="最近打开"
+                width="large"
+                sideOffset={8}
+                collisionPadding={12}
+                className="max-w-[calc(100vw-24px)]"
+              >
+                {recent.map(({ run_id, title, detail }) => (
                   <MenuItem
                     key={run_id}
                     aria-current={run_id === card?.run_id || undefined}
                     onClick={() => on.openRun(run_id)}
                   >
-                    <span className="min-w-0 flex-1 truncate">{title}</span>
-                    <span className="text-micro text-ink-2 tabular-nums">{point}</span>
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate font-medium" title={title}>
+                          {title}
+                        </span>
+                        <span
+                          className="line-clamp-2 text-micro text-ink-2 tabular-nums text-pretty wrap-anywhere"
+                          title={detail}
+                        >
+                          {detail}
+                        </span>
+                      </span>
+                      {run_id === card?.run_id && (
+                        <CheckIcon aria-hidden className="size-4 shrink-0" />
+                      )}
+                    </span>
                   </MenuItem>
                 ))}
               </MenuPopup>
@@ -225,8 +264,10 @@ export function ExplorePage({
       {inspecting ? (
         <section
           aria-label="探索结果"
-          key={current?.lineage}
-          className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+          ref={result}
+          tabIndex={-1}
+          key={lineage}
+          className="min-h-0 flex-1 overflow-y-auto outline-none [scrollbar-gutter:stable]"
         >
           <DocumentColumn className="min-h-full gap-4 pt-2 pb-8">
             {!cards.failure ? null : current ? (
@@ -287,9 +328,9 @@ export function ExplorePage({
           </DocumentColumn>
         </section>
       ) : tab === "saved" ? (
-        <SavedViewsTab navigation={navigation} frame={frame} />
+        <SavedViewsTab list={saved} />
       ) : (
-        <ViewsTab navigation={navigation} frame={frame} />
+        <ViewsTab navigation={navigation} list={official} />
       )}
       <MetricPicker
         open={catalogOpen}

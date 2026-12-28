@@ -49,7 +49,7 @@ export function MetricsTab({
               {group.items.map((unit) => {
                 return (
                   <AssetRow
-                    opener={opener}
+                    opener={current === unit.id ? opener : undefined}
                     description={
                       !matches(frame.keyword, unit.title, unit.domain)
                         ? unit.description

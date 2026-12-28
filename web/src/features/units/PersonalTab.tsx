@@ -70,7 +70,7 @@ export function PersonalTab({
               {rows.map((metric) => {
                 return (
                   <AssetRow
-                    opener={opener}
+                    opener={current === metric.id ? opener : undefined}
                     description={
                       metric.description ||
                       (metric.derived_from && `基于「${metric.derived_from.title}」`)

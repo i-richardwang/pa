@@ -100,6 +100,10 @@ export const YamlDiff = ({ lines }: { lines: readonly SignedLine[] }) => (
   </div>
 );
 
+/** Preserve code indentation. Only the code scrolls, keeping format and copy in reach. */
+export const definitionBox =
+  "m-0 max-w-full overflow-x-auto overscroll-x-contain whitespace-pre rounded-xl p-3 font-mono text-2xs text-primary leading-5 [&>[data-step]]:w-max [&>[data-step]]:min-w-full";
+
 export const yamlBox =
   "m-0 whitespace-pre-wrap break-words rounded-lg bg-surface-secondary p-3 font-mono text-2xs text-primary leading-5";
 

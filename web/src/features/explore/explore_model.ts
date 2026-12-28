@@ -1,9 +1,12 @@
 import {
   type CrystalBoxPayload,
+  resultContext,
+  periodText,
   isLocalMetricRef,
   type KernelOrgDirectoryView,
   type ViewSpec,
 } from "@pa/kernel/protocol";
+import { compareSummary } from "@pa/result-view";
 import { classifyPinIntent, type ResolvedPins } from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
 import { pinIntentBadge } from "#/shared/saved_view";
@@ -162,15 +165,26 @@ export function savedMetricLaunch(
   };
 }
 
-export type RecentRun = Pick<CrystalBoxPayload, "run_id" | "title"> & { point?: string };
-export function rememberRun(
-  items: readonly RecentRun[],
-  { run_id, title, meta }: CrystalBoxPayload,
-): RecentRun[] {
-  return [
-    { run_id, title, point: meta.clock_points.at(-1) },
-    ...items.filter((item) => item.run_id !== run_id),
-  ].slice(0, 20);
+export type RecentRun = Pick<CrystalBoxPayload, "run_id" | "title"> & { detail: string };
+export function rememberRun(items: readonly RecentRun[], payload: CrystalBoxPayload): RecentRun[] {
+  const { run_id, title, columns, meta } = payload;
+  const { clock, scope, order } = resultContext(payload);
+  // A history item describes the observation it opened, never a promise of fresh data.
+  const when =
+    payload.clock.kind === "latest" && meta.clock_points[0]
+      ? periodText(meta.clock_points[0])
+      : clock;
+  const group = columns
+    .filter((column) => column.role === "dimension")
+    .map((column) => column.title)
+    .join(" × ");
+  const detail = [when, group && `按${group}`, compareSummary(payload), ...scope, order]
+    .filter(Boolean)
+    .join(" · ");
+  return [{ run_id, title, detail }, ...items.filter((item) => item.run_id !== run_id)].slice(
+    0,
+    20,
+  );
 }
 
 /**
