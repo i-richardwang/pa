@@ -1,5 +1,5 @@
 import {
-  hasDrilldown,
+  recordBlockReason,
   clockSummary,
   type CrystalBoxPayload,
   type GovernanceGate,
@@ -42,6 +42,32 @@ export function gateText(
       ? `${periodText(gate.excluded[0]!.clock_label)} `
       : "";
   return `${selection}${gate.subject ? "" : scope}${period}${formatGovernanceGate(gate)}`;
+}
+
+export const RECORD_BLOCK_TEXT = {
+  stale: "数据已更新，请重新查询后查看明细。",
+  permission: "当前权限仅支持汇总分析。",
+  unsupported: "该指标不支持查看构成记录。",
+  suppressed: "样本受隐私保护，无法查看明细。",
+  empty: "当前没有可查看的记录。",
+};
+
+function recordNotes(payload: CrystalBoxPayload) {
+  const measures = payload.columns.filter((column) => column.role === "measure");
+  const grouped = new Map<keyof typeof RECORD_BLOCK_TEXT, string[]>();
+  for (const column of measures) {
+    const reason = recordBlockReason(payload, column.key);
+    if (!reason) continue;
+    const titles = grouped.get(reason) ?? [];
+    titles.push(column.title);
+    grouped.set(reason, titles);
+  }
+  return [...grouped].map(([reason, titles]) => (
+    <p key={reason} className="text-secondary">
+      {titles.length < measures.length && `${titles.join("、")} · `}
+      {RECORD_BLOCK_TEXT[reason]}
+    </p>
+  ));
 }
 
 /** What one run met: when it looked, how far the data reached and what kept figures back. */
@@ -97,7 +123,7 @@ export function RunBasis({
           ))}
         </Entry>
       </Facts>
-      {!hasDrilldown(payload) && <p className="text-secondary">当前结果未提供构成记录。</p>}
+      {recordNotes(payload)}
       {copyText && (
         <div className="-ml-1.5">
           <CopyButton name="排查标识" text={() => traceOf(payload)} copyText={copyText} />
@@ -117,7 +143,7 @@ export function CardFooter({
   payload: CrystalBoxPayload;
   copyText?: CardHost["copyText"];
   /** The result has records behind it that this surface does not open. */
-  recordsElsewhere: boolean;
+  recordsElsewhere: false | "link" | "hint";
   /** Takes the place of the standing note while it is there. */
   receipt?: string | null;
 }) {
@@ -132,7 +158,9 @@ export function CardFooter({
         <Receipt>{receipt}</Receipt>
         {recordsElsewhere && !receipt && (
           <span data-drill-hint="true" className="text-2xs text-secondary">
-            实名明细需在 PA Web 控制台查看
+            {recordsElsewhere === "link"
+              ? "点击数值，在 PA 控制台查看明细"
+              : "实名明细需在 PA Web 控制台查看"}
           </span>
         )}
       </div>

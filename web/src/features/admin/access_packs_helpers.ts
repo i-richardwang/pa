@@ -1,10 +1,15 @@
-import type {
-  AccessPack,
-  AccessPackInput,
-  AccessPackSources,
-  AccessPackUpdateInput,
-  AdminCatalogColumn,
-  AdminCatalogSource,
+import {
+  grantedFields,
+  normalizeAccessPackSources,
+  type SourceFieldGrant,
+  hasRecords,
+  recordColumns,
+  type AccessPack,
+  type AccessPackInput,
+  type AccessPackSources,
+  type AccessPackUpdateInput,
+  type AdminCatalogColumn,
+  type AdminCatalogSource,
 } from "@pa/server/console-protocol";
 
 export type AccessPackCatalogState =
@@ -24,6 +29,7 @@ export interface StaleSourceRuleDetail {
   staleColumns: string[];
   unsupportedDrilldown: boolean;
   stalePiiColumns: string[];
+  staleRecordColumns?: string[];
 }
 
 export interface StaleAccessPackRules {
@@ -50,9 +56,12 @@ export function validStoredColumns(source: AdminCatalogSource): AdminCatalogColu
   return source.columns.filter((col) => !col.pii);
 }
 
-/** Business columns shown as selectable checkboxes on a source (structural, hidden and PII excluded). */
+/** Structural fields already allow analysis. They only need a control on tables with records. */
 export function selectableBusinessColumns(source: AdminCatalogSource): AdminCatalogColumn[] {
-  return source.columns.filter((col) => !col.pii && !col.structural && !col.hidden);
+  return source.columns.filter(
+    (col) =>
+      !col.pii && !col.identity && !col.hidden && (source.supports_drilldown || !col.structural),
+  );
 }
 
 /** PII columns selectable for controlled cell drilldown on a source. */
@@ -84,21 +93,29 @@ export function inspectStaleAccessPackRules(
 
     const validNames = new Set(validStoredColumns(source).map((c) => c.name));
     const staleColumns = sortedUnique(rule.columns.filter((name) => !validNames.has(name)));
-    const unsupportedDrilldown = rule.drilldown === true && !source.supports_drilldown;
+    const unsupportedDrilldown = hasRecords(rule) && !source.supports_drilldown;
+    const staleRecordColumns = sortedUnique(
+      recordColumns(rule).filter((name) => !rule.columns.includes(name)),
+    );
     const piiNames = new Set(drilldownPiiColumns(source).map((c) => c.name));
     const rawPii = rule.drilldown_pii_columns ?? [];
-    const stalePiiColumns =
-      rule.drilldown === true && source.supports_drilldown
-        ? sortedUnique(rawPii.filter((name) => !piiNames.has(name)))
-        : sortedUnique(rawPii);
+    const stalePiiColumns = source.supports_drilldown
+      ? sortedUnique(rawPii.filter((name) => !piiNames.has(name)))
+      : sortedUnique(rawPii);
 
-    if (staleColumns.length > 0 || unsupportedDrilldown || stalePiiColumns.length > 0) {
+    if (
+      staleColumns.length ||
+      unsupportedDrilldown ||
+      stalePiiColumns.length ||
+      staleRecordColumns.length
+    ) {
       sourceIssues.push({
         sourceId,
         sourceTitle: source.title,
         staleColumns,
         unsupportedDrilldown,
         stalePiiColumns,
+        ...(staleRecordColumns.length && { staleRecordColumns }),
       });
     }
   }
@@ -121,8 +138,11 @@ export function formatStaleAccessPackSummary(stale: StaleAccessPackRules): strin
     if (issue.staleColumns.length > 0) {
       parts.push(`已失效业务字段（${issue.staleColumns.join("、")}）`);
     }
+    if (issue.staleRecordColumns?.length) {
+      parts.push(`已失效明细字段（${issue.staleRecordColumns.join("、")}）`);
+    }
     if (issue.unsupportedDrilldown) {
-      parts.push("该表不再支持实名明细下钻");
+      parts.push("该表不支持查看明细");
     }
     if (issue.stalePiiColumns.length > 0) {
       parts.push(`已失效实名字段（${issue.stalePiiColumns.join("、")}）`);
@@ -130,41 +150,6 @@ export function formatStaleAccessPackSummary(stale: StaleAccessPackRules): strin
     lines.push(`${issue.sourceTitle}：${parts.join("；")}`);
   }
   return lines;
-}
-
-/**
- * Strips dropped/offline columns, PII columns accidentally placed in `columns`, unknown or
- * `entity_survival` sources, and drilldown flags on non-drillable sources.
- */
-export function normalizeAccessPackSources(
-  raw: AccessPackSources,
-  catalogSources: readonly AdminCatalogSource[],
-): AccessPackSources {
-  const byId = new Map(configurableCatalogSources(catalogSources).map((s) => [s.id, s]));
-  const normalized: AccessPackSources = {};
-
-  for (const sourceId of Object.keys(raw).sort()) {
-    const rule = raw[sourceId];
-    if (!rule) continue;
-    const source = byId.get(sourceId);
-    if (!source) continue;
-
-    const validNames = new Set(validStoredColumns(source).map((c) => c.name));
-    const columns = sortedUnique(rule.columns.filter((name) => validNames.has(name)));
-
-    const drilldown = rule.drilldown === true && source.supports_drilldown;
-    const piiNames = new Set(drilldownPiiColumns(source).map((c) => c.name));
-    const piiColumns = drilldown
-      ? sortedUnique((rule.drilldown_pii_columns ?? []).filter((name) => piiNames.has(name)))
-      : [];
-
-    normalized[sourceId] = {
-      columns,
-      ...(drilldown ? { drilldown: true } : {}),
-      ...(piiColumns.length > 0 ? { drilldown_pii_columns: piiColumns } : {}),
-    };
-  }
-  return normalized;
 }
 
 /** Initializes editor state directly from the persisted pack without silently dropping stale rules. */
@@ -197,101 +182,44 @@ export function togglePackSource(
   };
 }
 
-export function togglePackColumn(
-  sources: AccessPackSources,
-  sourceId: string,
-  columnName: string,
-  checked: boolean,
-): AccessPackSources {
-  const rule = sources[sourceId];
-  if (!rule) return sources;
-  const nextColumns = checked
-    ? sortedUnique([...rule.columns, columnName])
-    : rule.columns.filter((name) => name !== columnName);
-  return {
-    ...sources,
-    [sourceId]: {
-      ...rule,
-      columns: nextColumns,
-    },
-  };
-}
+export type FieldAccess = "none" | "analysis" | "records";
 
-export function selectAllPackColumns(
+/** Freeze the pack's own record grants before changing analysis columns, including for old packs. */
+export function setFieldAccess(
   sources: AccessPackSources,
   source: AdminCatalogSource,
+  fields: readonly AdminCatalogColumn[],
+  access: FieldAccess,
 ): AccessPackSources {
   const rule = sources[source.id];
-  if (!rule) return sources;
-  return {
-    ...sources,
-    [source.id]: {
-      ...rule,
-      columns: sortedUnique([
-        ...rule.columns,
-        ...selectableBusinessColumns(source).map((c) => c.name),
-      ]),
-    },
-  };
-}
-
-export function clearPackColumns(
-  sources: AccessPackSources,
-  sourceId: string,
-  source: AdminCatalogSource,
-): AccessPackSources {
-  const rule = sources[sourceId];
-  if (!rule) return sources;
-  const selectable = new Set(selectableBusinessColumns(source).map((c) => c.name));
-  return {
-    ...sources,
-    [sourceId]: {
-      ...rule,
-      columns: rule.columns.filter((name) => !selectable.has(name)),
-    },
-  };
-}
-
-export function togglePackDrilldown(
-  sources: AccessPackSources,
-  source: AdminCatalogSource,
-  enabled: boolean,
-): AccessPackSources {
-  const rule = sources[source.id];
-  if (!rule || !source.supports_drilldown) return sources;
-  if (!enabled) {
-    return {
-      ...sources,
-      [source.id]: {
-        columns: rule.columns,
-      },
-    };
+  if (!rule || (access === "records" && !source.supports_drilldown)) return sources;
+  const columns = new Set(rule.columns);
+  const records = new Set(recordColumns(rule));
+  const pii = new Set(rule.drilldown_pii_columns);
+  for (const field of fields) {
+    const { name } = field;
+    if (field.pii) {
+      if (access === "records") pii.add(name);
+      else pii.delete(name);
+      continue;
+    }
+    if (access === "records") {
+      columns.add(name);
+      records.add(name);
+    } else {
+      if (field.structural && !field.identity && !records.has(name)) continue;
+      records.delete(name);
+      if (access === "analysis" && !field.identity && !field.structural) columns.add(name);
+      else columns.delete(name);
+    }
   }
   return {
     ...sources,
     [source.id]: {
-      ...rule,
-      drilldown: true,
+      columns: [...columns],
+      ...(records.size > 0 && { record_columns: [...records] }),
+      ...(pii.size > 0 && { drilldown_pii_columns: [...pii] }),
     },
-  };
-}
-
-export function togglePackPiiColumn(
-  sources: AccessPackSources,
-  sourceId: string,
-  columnName: string,
-  checked: boolean,
-): AccessPackSources {
-  const rule = sources[sourceId];
-  if (!rule?.drilldown) return sources;
-  const current = rule.drilldown_pii_columns ?? [];
-  const nextPii = checked
-    ? sortedUnique([...current, columnName])
-    : current.filter((name) => name !== columnName);
-  const { drilldown_pii_columns: _, ...base } = rule;
-  return {
-    ...sources,
-    [sourceId]: nextPii.length > 0 ? { ...base, drilldown_pii_columns: nextPii } : base,
   };
 }
 
@@ -364,41 +292,31 @@ export interface AccessPackDisplaySummary {
 
 export function summarizeAccessPack(
   pack: Pick<AccessPack, "sources">,
-  catalogSources?: readonly AdminCatalogSource[],
+  catalogSources: readonly AdminCatalogSource[] = [],
 ): AccessPackDisplaySummary {
-  const byId =
-    catalogSources !== undefined
-      ? new Map(configurableCatalogSources(catalogSources).map((s) => [s.id, s]))
-      : null;
+  return summarizeGrants(grantedFields([pack], catalogSources), catalogSources);
+}
 
-  let sourceCount = 0;
+export function summarizeGrants(
+  grants: ReadonlyMap<string, SourceFieldGrant>,
+  catalogSources: readonly AdminCatalogSource[],
+): AccessPackDisplaySummary {
   let columnCount = 0;
   const sourceTitles: string[] = [];
   const drilldownTitles: string[] = [];
-
-  for (const sourceId of Object.keys(pack.sources).sort()) {
-    const rule = pack.sources[sourceId];
-    if (!rule) continue;
-    if (byId) {
-      const meta = byId.get(sourceId);
-      if (!meta) continue;
-      sourceCount += 1;
-      sourceTitles.push(meta.title);
-      const selectable = new Set(selectableBusinessColumns(meta).map((c) => c.name));
-      columnCount += new Set(rule.columns.filter((col) => selectable.has(col))).size;
-      if (rule.drilldown === true && meta.supports_drilldown) {
-        drilldownTitles.push(meta.title);
-      }
-    } else {
-      sourceCount += 1;
-      sourceTitles.push(sourceId);
-      columnCount += new Set(rule.columns).size;
-      if (rule.drilldown === true) {
-        drilldownTitles.push(sourceId);
-      }
-    }
+  for (const source of catalogSources) {
+    const grant = grants.get(source.id);
+    if (!grant) continue;
+    sourceTitles.push(source.title);
+    columnCount += source.columns.filter(
+      (col) =>
+        grant.records.has(col.name) ||
+        grant.pii.has(col.name) ||
+        (!col.hidden && !col.identity && !col.structural && grant.analysis.has(col.name)),
+    ).length;
+    if (grant.records.size || grant.pii.size) drilldownTitles.push(source.title);
   }
-
+  const sourceCount = sourceTitles.length;
   const drilldownCount = drilldownTitles.length;
   return {
     sourceCount,
@@ -407,15 +325,6 @@ export function summarizeAccessPack(
     drilldownCount,
     drilldownTitles,
     scopeText: sourceCount === 0 ? "未配置数据表" : `${sourceCount} 张表 · ${columnCount} 个字段`,
-    drilldownText: drilldownCount > 0 ? `可下钻 ${drilldownCount} 张表` : "仅聚合",
+    drilldownText: drilldownCount > 0 ? `${drilldownCount} 张表可查明细` : "仅汇总",
   };
-}
-
-export function summarizePackInline(
-  pack: Pick<AccessPack, "sources">,
-  catalogSources?: readonly AdminCatalogSource[],
-): string {
-  const summary = summarizeAccessPack(pack, catalogSources);
-  if (summary.sourceCount === 0) return "未配置数据表";
-  return `${summary.sourceCount} 张表 · ${summary.drilldownText}`;
 }

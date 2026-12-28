@@ -15,7 +15,7 @@ import { hasAnyReading } from "./presentation/profile.ts";
 import { periodText } from "./period.ts";
 import type { KernelCell, KernelRow, OutputColumn, Scalar } from "./types.ts";
 
-export type TableColumn = Omit<OutputColumn, "suppressible" | "drilldown">;
+export type TableColumn = Omit<OutputColumn, "suppressible" | "drilldown" | "records_unavailable">;
 export interface ComparisonColumn {
   measure: OutputColumn;
   label: string;
@@ -88,17 +88,19 @@ export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
     comparison?.measure_pairs.length && !comparison.structurally_incompatible
       ? comparison
       : undefined;
-  const own = current.map(({ suppressible: _, drilldown: __, ...col }) => {
-    const key = col.key;
-    const title = rawMeasureTitle({
-      ...col,
-      title: contextualTitle(payload, col, { includeClock: !!active }),
-    });
-    return {
-      ...col,
-      title: claim(titles, title, (n) => `${title}（${key}${n > 2 ? ` ${n}` : ""}）`),
-    };
-  });
+  const own = current.map(
+    ({ suppressible: _, drilldown: __, records_unavailable: _reason, ...col }) => {
+      const key = col.key;
+      const title = rawMeasureTitle({
+        ...col,
+        title: contextualTitle(payload, col, { includeClock: !!active }),
+      });
+      return {
+        ...col,
+        title: claim(titles, title, (n) => `${title}（${key}${n > 2 ? ` ${n}` : ""}）`),
+      };
+    },
+  );
   if (!active)
     return { columns: own, rows: payload.rows, overall_row: payload.overall_row, fields };
   const columns: TableColumn[] = [];

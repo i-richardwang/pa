@@ -36,10 +36,11 @@ function ExploreRoute(): ReactElement {
         [navigate, fromSaved],
       )}
       onSearchChange={useCallback(
-        (next) =>
+        (next, replace) =>
           void navigate({
             to: "/explore",
             search: next,
+            replace,
             ...(fromSaved && exploreTarget(next) && { state: { exploreTab: "saved" } }),
           }),
         [navigate, fromSaved],

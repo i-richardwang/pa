@@ -46,6 +46,27 @@ const payload = {
 } as unknown as CrystalBoxPayload;
 
 describe("explore_model", () => {
+  test("明细坐标只随运行地址生效，接受整数行号或整体行", () => {
+    const link = { run: "run_1", measure: "headcount", row: "0" };
+    expect(validateExploreSearch(link)).toMatchObject({ ...link, row: 0 });
+    expect(validateExploreSearch({ ...link, row: 0 })).toMatchObject({ ...link, row: 0 });
+    expect(validateExploreSearch({ ...link, row: "overall" }).row).toBe("overall");
+    for (const invalid of [
+      { run: undefined },
+      { measure: "bad/name" },
+      { measure: "" },
+      { row: -1 },
+      { row: 1.5 },
+      { row: true },
+      { row: "overall_1" },
+      { row: "9007199254740992" },
+      { row: ["0"] },
+    ]) {
+      const parsed = validateExploreSearch({ ...link, ...invalid });
+      expect(parsed.row).toBeUndefined();
+      expect(parsed.measure).toBeUndefined();
+    }
+  });
   test("validateExploreSearch 只保留非空字符串参数并支持 view、metrics 与 saved 页签", () => {
     expect(
       validateExploreSearch({

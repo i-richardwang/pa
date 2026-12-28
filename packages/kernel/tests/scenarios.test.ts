@@ -6,7 +6,7 @@ import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import { resolveLeafLabels, termText } from "../src/protocol/reading.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import {
   promotedTurnover,
   buildFixture,
@@ -40,7 +40,7 @@ const P = {
 
 async function run(
   u: AnalysisUnit,
-  viewer: ViewerContext,
+  viewer: AnalysisViewer,
   clock: ClockSpec,
   registry = new UnitRegistry(),
   params?: Record<string, unknown>,

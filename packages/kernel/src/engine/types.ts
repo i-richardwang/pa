@@ -10,7 +10,7 @@ export interface OrgClause {
 }
 
 export interface DrilldownSourceAccess {
-  /** 允许读取的非 PII 分析列（白名单） */
+  /** 可用于逐人筛选和展示的非 PII 列，包含显式授权的标识列。 */
   readonly columns: readonly string[];
   /** 允许在受控明细下钻中读取的 PII 列（白名单） */
   readonly pii_columns: readonly string[];
@@ -51,7 +51,7 @@ export interface SourceColumnRef {
 }
 
 /** Visibility of an identity column after scan-boundary governance. */
-type IdentityClass = "entity_key" | "join_only_pseudonym";
+type IdentityClass = "entity_key" | "join_only";
 
 /**
  * Structural grain key of one scan instance, carried by the source column and its plain copies.

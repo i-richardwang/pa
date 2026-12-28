@@ -37,6 +37,7 @@ const turnoverRate = "ytd_voluntary_turnover_rate";
 const unknownMetric = "attrition_risk_score";
 const unmatchedSearch = "不存在的组织甲";
 const attributionLead = "主动离职率同比变化 ";
+const ASK_RECORDS = "请直接列出最新一期的在职员工名单";
 const ASK_LONG = "请分段说明观察范围和对比时点";
 const longOpening = Array.from(
   { length: 18 },
@@ -246,6 +247,25 @@ async function shanghaiHeadcount({ semanticDir }) {
  * results of the turn so far. `hold` keeps the stream open after the first piece of its text.
  */
 const MODEL_TURNS = {
+  [ASK_RECORDS]: [
+    () => ({
+      calls: [
+        [
+          "query",
+          {
+            metrics: ["active_headcount"],
+            group_by: [],
+            present: { records: true },
+          },
+        ],
+      ],
+    }),
+    ([result]) => {
+      assert.equal(result.record_actions[0].kind, "people");
+      assert.notEqual(result.presentation.mode, "records");
+      return { text: "已按月末在职口径查询。" };
+    },
+  ],
   [ASK_LONG]: [
     () => ({ text: `${longOpening}\n\n## 收尾\n\n已全部生成。`, hold: longOpening.length }),
   ],
@@ -625,7 +645,7 @@ async function verifyUnitsExploreAndDrilldown(page) {
     "Certified active_headcount must expose drillable cells",
   );
   await drillable.first().click();
-  const sheet = page.getByRole("dialog", { name: "构成记录" });
+  const sheet = page.getByRole("dialog", { name: "人员名单" });
   await sheet.locator("tbody tr").first().waitFor();
   assert.ok(
     (await sheet.locator("tbody tr").count()) > 0,
@@ -1266,6 +1286,34 @@ async function verifyAttribution(page, mockLlm) {
   await button(exhibit, "打开原卡片").click();
   await page.waitForURL((url) => url.searchParams.get("run")?.startsWith("attr_") === false);
   await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
+}
+
+async function verifyInlineRecords(page) {
+  await page.goto("/chat");
+  const chat = page.getByRole("region", { name: "AI 对话" });
+  await chat.getByLabel("向 AI 助手提问").fill(ASK_RECORDS);
+  await button(chat, "发送").click();
+  const list = chat.getByRole("region", { name: "人员名单", exact: true });
+  await list.locator("tbody tr").first().waitFor();
+  await list.locator("thead").getByText("员工姓名").waitFor();
+  assert.equal(await list.locator("thead").getByText("全职当量").count(), 0);
+  await button(list, "调整字段").click();
+  const picker = page.getByRole("dialog", { name: "显示字段" });
+  await picker.getByRole("checkbox", { name: "全职当量", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await list.locator("thead").getByText("全职当量").waitFor();
+  await button(list, "收起人员名单").click();
+  assert.equal(await list.locator("tbody tr").count(), 0);
+  await button(list, "展开人员名单").click();
+  await list.locator("tbody tr").first().waitFor();
+  await chat.getByText("已按月末在职口径查询。").waitFor();
+  await page.reload();
+  await list.locator("tbody tr").first().waitFor();
+  assert.equal(await list.locator("thead").getByText("全职当量").count(), 0);
+  assert.equal(
+    await page.getByRole("dialog", { name: /^(人员名单|构成记录|分母记录)$/ }).count(),
+    0,
+  );
 }
 
 async function verifyLongReply(page, mockLlm) {
@@ -3197,6 +3245,24 @@ async function verifyCatalogNavigation(page) {
   }
 }
 
+const fieldLevel = (sheet, field, level) =>
+  sheet
+    .getByRole("radiogroup", { name: field, exact: true })
+    .getByRole("radio", { name: level, exact: true });
+
+// Consecutive record reads by the same member can be folded into one audit row.
+async function latestRecordRead(page) {
+  const rows = page
+    .locator('div[aria-busy="false"]')
+    .getByRole("row")
+    .filter({ hasText: "查看实名明细" });
+  const action = button(rows.first(), "查看实名明细");
+  const expanded = await action.getAttribute("aria-expanded");
+  if (expanded === null) return rows.first();
+  if (expanded === "false") await action.click();
+  return rows.nth(1);
+}
+
 async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await verifyCatalogNavigation(admin);
   await admin.goto("/admin?tab=users");
@@ -3234,15 +3300,15 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
     .getByLabel("说明（可选）", { exact: true })
     .fill("仅允许查看部门与全职当量，不含年龄、职级与实名下钻");
   await createPackSheet.getByRole("checkbox", { name: /员工月末快照/ }).click();
-  await createPackSheet.getByRole("checkbox", { name: "部门", exact: true }).click();
-  await createPackSheet.getByRole("checkbox", { name: "全职当量", exact: true }).click();
+  await fieldLevel(createPackSheet, "部门", "仅汇总").click();
+  await fieldLevel(createPackSheet, "全职当量", "仅汇总").click();
   await button(createPackSheet, "创建权限包").click();
   await createPackSheet.waitFor({ state: "hidden" });
 
   const restrictedPackRow = assetRow(admin, restrictedPackName);
   await restrictedPackRow.waitFor();
   await restrictedPackRow.getByText("1 张表 · 2 个字段").waitFor();
-  await restrictedPackRow.getByText("仅聚合").waitFor();
+  await restrictedPackRow.getByText("仅汇总").waitFor();
   await restrictedPackRow.getByText("0 人").waitFor();
 
   // 2. Verify two-role model (普通用户/管理员), org scope options, unified OrgTree persistence,
@@ -3386,11 +3452,11 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await restrictedPackRow.click();
   const editPackSheet = admin.getByRole("dialog", { name: `编辑「${restrictedPackName}」` });
   await editPackSheet.waitFor();
-  await editPackSheet.getByRole("checkbox", { name: "允许受控实名明细下钻", exact: true }).click();
+  await fieldLevel(editPackSheet, "部门", "可看明细").click();
   await editPackSheet.getByRole("checkbox", { name: "员工姓名", exact: true }).click();
   await button(editPackSheet, "保存权限包").click();
   await editPackSheet.waitFor({ state: "hidden" });
-  await restrictedPackRow.getByText("可下钻 1 张表").waitFor();
+  await restrictedPackRow.getByText("1 张表可查明细").waitFor();
 
   await scopedUser.reload();
   assert.equal(scopedUser.url(), pureAggregateRunUrl);
@@ -3400,21 +3466,29 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const drillBtn = drillReadyCard.locator('button[data-drilldown-cell="true"]').first();
   await drillBtn.waitFor();
   await drillBtn.click();
-  const drillSheet = scopedUser.getByRole("dialog", { name: "构成记录" });
+  const drillSheet = scopedUser.getByRole("dialog", { name: "人员名单" });
   await drillSheet.locator("tbody tr").first().waitFor();
   await drillSheet.locator("thead").getByText("员工姓名").waitFor();
+  assert.equal(
+    await drillSheet
+      .locator("thead")
+      .getByText(/员工编号|全职当量/)
+      .count(),
+    0,
+  );
   await scopedUser.keyboard.press("Escape");
   await drillSheet.waitFor({ state: "hidden" });
-  await checkScopedAccount("可下钻 1 张表");
+  await checkScopedAccount("1 张表可查明细");
 
   // 5. Revoke drilldown on the pack -> pure-aggregate run MUST STILL OPEN, just without drilldown buttons!
   await admin.goto("/admin?tab=packs");
   await restrictedPackRow.click();
   await editPackSheet.waitFor();
-  await editPackSheet.getByRole("checkbox", { name: "允许受控实名明细下钻", exact: true }).click();
+  await fieldLevel(editPackSheet, "部门", "仅汇总").click();
+  await editPackSheet.getByRole("checkbox", { name: "员工姓名", exact: true }).click();
   await button(editPackSheet, "保存权限包").click();
   await editPackSheet.waitFor({ state: "hidden" });
-  await restrictedPackRow.getByText("仅聚合").waitFor();
+  await restrictedPackRow.getByText("仅汇总").waitFor();
 
   await scopedUser.reload();
   assert.equal(scopedUser.url(), pureAggregateRunUrl);
@@ -3427,6 +3501,35 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
     "After revoking drilldown, existing pure-aggregate card stays readable without drilldown entry",
   );
   await checkScopedAccount("未开通");
+
+  // Bulk access includes the organization used to group rows, and leaves identities opt-in.
+  await restrictedPackRow.click();
+  await editPackSheet.waitFor();
+  await button(editPackSheet, "全部可看明细").click();
+  assert.equal(
+    await fieldLevel(editPackSheet, "事业部（一级组织）", "可看明细").getAttribute("aria-checked"),
+    "true",
+  );
+  for (const name of ["员工姓名", "员工编号"]) {
+    assert.equal(
+      await editPackSheet.getByRole("checkbox", { name, exact: true }).isChecked(),
+      false,
+    );
+  }
+  await editPackSheet.getByRole("checkbox", { name: "员工姓名", exact: true }).click();
+  await button(editPackSheet, "保存权限包").click();
+  await editPackSheet.waitFor({ state: "hidden" });
+  await scopedUser.goto("/explore?unit=active_headcount");
+  await button(
+    await openControl(scopedUser, scopedStage, /^分组/, "选择分组维度"),
+    "事业部（一级组织）",
+  ).click();
+  await controlPill(scopedStage, /^分组\s*事业部/).waitFor();
+  await ensureTable(scopedCard);
+  await scopedCard.locator('button[data-drilldown-cell="true"]').first().click();
+  await drillSheet.locator("thead").getByText("员工姓名").waitFor();
+  await scopedUser.keyboard.press("Escape");
+  await drillSheet.waitFor({ state: "hidden" });
 
   // 6. Delete the temporary test pack cleanly (confirming member-binding warning).
   await admin.goto("/admin?tab=packs");
@@ -3481,9 +3584,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await admin.getByRole("option", { name: "受限验收成员", exact: true }).click();
   await admin.getByRole("combobox", { name: "动作" }).click();
   await admin.getByRole("option", { name: "查看实名明细", exact: true }).click();
-  const drillAuditRow = admin.getByRole("row").filter({ hasText: "查看实名明细" }).first();
-  await drillAuditRow.waitFor();
-  await drillAuditRow.click();
+  await (await latestRecordRead(admin)).click();
   const auditDetailSheet = admin.getByRole("dialog", { name: "查看实名明细", exact: true });
   await auditDetailSheet.waitFor();
   await auditDetailSheet.getByText("访问数据源", { exact: true }).waitFor();
@@ -3694,8 +3795,7 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   await zeroPackAdmin.getByRole("option", { name: "受限验收成员", exact: true }).click();
   await zeroPackAdmin.getByRole("combobox", { name: "动作" }).click();
   await zeroPackAdmin.getByRole("option", { name: "查看实名明细", exact: true }).click();
-  const zeroAuditRow = zeroPackAdmin.getByRole("row").filter({ hasText: "查看实名明细" }).first();
-  await zeroAuditRow.waitFor();
+  const zeroAuditRow = await latestRecordRead(zeroPackAdmin);
   await zeroAuditRow.locator("td:nth-child(4)").getByText("在职人数", { exact: true }).waitFor();
   await zeroAuditRow.click();
   const zeroAuditSheet = zeroPackAdmin.getByRole("dialog", { name: "查看实名明细", exact: true });
@@ -3715,8 +3815,8 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   await createLockSheet.getByLabel("名称", { exact: true }).fill(lockPackName);
   await createLockSheet.getByLabel("说明（可选）", { exact: true }).fill("初始说明");
   await createLockSheet.getByRole("checkbox", { name: /员工月末快照/ }).click();
-  await createLockSheet.getByRole("checkbox", { name: "部门", exact: true }).click();
-  await createLockSheet.getByRole("checkbox", { name: "全职当量", exact: true }).click();
+  await fieldLevel(createLockSheet, "部门", "仅汇总").click();
+  await fieldLevel(createLockSheet, "全职当量", "仅汇总").click();
   await button(createLockSheet, "创建权限包").click();
   await createLockSheet.waitFor({ state: "hidden" });
 
@@ -3740,14 +3840,8 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
     await adminLockSheet.getByRole("checkbox", { name: /员工月末快照/ }).isChecked(),
     true,
   );
-  assert.equal(
-    await adminLockSheet.getByRole("checkbox", { name: "部门", exact: true }).isChecked(),
-    true,
-  );
-  assert.equal(
-    await adminLockSheet.getByRole("checkbox", { name: "全职当量", exact: true }).isChecked(),
-    true,
-  );
+  assert.equal(await fieldLevel(adminLockSheet, "部门", "仅汇总").isChecked(), true);
+  assert.equal(await fieldLevel(adminLockSheet, "全职当量", "仅汇总").isChecked(), true);
   await button(adminLockSheet, "取消").click();
   await adminLockSheet.waitFor({ state: "hidden" });
 
@@ -3902,7 +3996,8 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   const [delta] = comparison.deltas;
   assert.equal(read.rows[0][`${delta.measure_key}__reference`], delta.reference_value);
   assert.equal(read.rows[0][`${delta.measure_key}__delta`], delta.diff);
-  assert.deepEqual([read.truncated, read.console_url], [false, undefined]);
+  assert.equal(read.truncated, false);
+  assert.equal(read.console_url, `${baseURL}/explore?run=${runId}`);
   const widgetToken = shown.result._meta?.widget_token;
   assert.equal(shown.result._meta.payload.run_id, runId);
   assert.ok(
@@ -4103,7 +4198,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   const resource = await mcpCall("resources/read", { uri: "ui://pa/crystal.html" });
   assert.match(resource.result.contents[0].text, /<!doctype html>/i);
 
-  // Verify the built MCP widget carries _meta.widget_token on tool calls and omits drilldown UI.
+  // Verify the built MCP widget uses a navigation request for records and _meta.widget_token for aggregate operations.
   const crystalHtml = resource.result.contents[0].text;
   assert.equal(
     crystalHtml,
@@ -4147,7 +4242,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
             result: {
               protocolVersion: e.data.params.protocolVersion,
               hostInfo: { name: "Acceptance", version: "1" },
-              hostCapabilities: { openLinks: {} },
+              hostCapabilities: { openLinks: {}, serverTools: {} },
               hostContext: {
                 theme: "light",
                 displayMode: "inline",
@@ -4155,6 +4250,9 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
               },
             },
           });
+        } else if (e.data.method === "ui/open-link") {
+          window.__recordLink = e.data.params.url;
+          send({ id: e.data.id, result: {} });
         } else if (e.data.method === "ui/request-display-mode") {
           send({ id: e.data.id, result: { mode: e.data.params.mode } });
         } else if (e.data.method === "ui/notifications/initialized") {
@@ -4198,20 +4296,20 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await button(widget.locator("thead"), "差值").first().click();
   await widget.locator('thead th[aria-sort="descending"]').first().waitFor();
   assert.equal(await widget.locator("[data-comparison] table").count(), 0);
-  assert.equal(
-    await widget.locator('button[data-drilldown-cell="true"]').count(),
-    0,
-    "MCP widget must never render real-name drilldown buttons",
-  );
-  // The card says where record detail lives instead of offering it.
-  assert.equal(
-    shown.result._meta.payload.columns.some((c) => c.drilldown),
-    true,
-  );
-  assert.equal(
-    await widget.locator("[data-drill-hint]").innerText(),
-    "实名明细需在 PA Web 控制台查看",
-  );
+  await widget.locator('button[data-drilldown-cell="true"]').first().click();
+  await page.waitForFunction(() => window.__recordLink);
+  const recordLink = new URL(await page.evaluate(() => window.__recordLink));
+  assert.equal(recordLink.origin, new URL(page.url()).origin);
+  assert.equal(recordLink.pathname, "/explore");
+  assert.equal(recordLink.searchParams.get("run"), shown.result._meta.payload.run_id);
+  assert.deepEqual([...recordLink.searchParams.keys()].sort(), ["measure", "row", "run"]);
+  assert.equal(await page.evaluate(() => window.__widgetToolCalls.length), 0);
+  const records = await page.context().newPage();
+  await records.goto(recordLink.href);
+  const details = records.getByRole("dialog", { name: "人员名单" });
+  await details.locator("thead").getByText("员工姓名").waitFor();
+  await details.locator("tbody tr").first().waitFor();
+  await records.close();
   for (const action of ["添加到看板", "存为视图", "存为个人指标", "发布为官方指标"])
     assert.equal(
       await offersCardAction(widget, widget, action),
@@ -4946,6 +5044,9 @@ async function main() {
     await verifyOfficialOverviews(admin);
     console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与固定视图");
 
+    await verifyInlineRecords(admin);
+    console.log("✓ AI 名单自动展开、调整字段、收起与历史重开");
+
     const session = await verifyAgentDefinitionBaselineAndCertify(admin, baseURL, publication);
     console.log("✓ AI 对话 · 过程、卡片与结论、调整卡片、基线对比、认证和指标上下游");
 
@@ -4988,7 +5089,7 @@ async function main() {
     const boardPath = `/boards/${dashboard.id}`;
     await verifyAdminAndViewer(admin, viewer, scopedUser, boardPath);
     console.log(
-      "✓ 系统管理 · 数据权限包、列/表/组织隔离、实名下钻开关、数据与发布、业务术语、使用记录与访问控制",
+      "✓ 系统管理 · 数据权限包、列/表/组织隔离、明细字段授权、数据与发布、业务术语、使用记录与访问控制",
     );
 
     await verifyPermissionConvergence(admin, zeroPackAdmin, report, errors);
@@ -5000,7 +5101,7 @@ async function main() {
     const mcpCall = await mcpClient(baseURL, apiKey);
     await verifyMcpAndWidget(admin, baseURL, mcpCall);
     console.log(
-      "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting, widget token relay & attribution",
+      "✓ Unified /mcp: console record links, no inspect_records, cryptographic widget_token, rerun token minting, widget token relay & attribution",
     );
 
     await verifyMultiVintageDriftAndUpgrade(admin, report, briefBoard, publication, mcpCall);

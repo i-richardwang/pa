@@ -337,7 +337,12 @@ export class CatalogService {
       ...(terms.length && { terms }),
       viewer: {
         ...viewer,
-        visibility_note: "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
+        visibility_note:
+          !principal.openMode && !principal.packIds.length
+            ? principal.role === "admin"
+              ? "管理员账号尚未分配业务数据权限包。可在「成员与权限」为账号分配权限包。"
+              : "当前账号尚未分配业务数据权限包，请联系管理员。"
+            : "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
       },
       ...(personal_metrics.length && { personal_metrics }),
       saved_views: select(workspace.artifacts).map(

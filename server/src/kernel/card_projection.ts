@@ -1,5 +1,6 @@
 import {
   analysisControls,
+  checkDrillPlan,
   compareTableValues,
   ordersComparison,
   deltasByRow,
@@ -16,6 +17,8 @@ import {
 import type {
   AlignedComparison,
   CheckedGraph,
+  CheckedDrillPlan,
+  DrilldownViewer,
   ComposedView,
   CrystalBoxPayload,
   QueryComparison,
@@ -25,7 +28,7 @@ import { versionChanges } from "./metric_reading.ts";
 import type { KernelRunRecord, StoredComparison } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
 import { checkOverall } from "./overall.ts";
-import { prepareView } from "./views.ts";
+import { frozenClock, prepareView } from "./views.ts";
 
 /** A run its reader may still see, and what admitting it established. */
 export interface Admission {
@@ -42,7 +45,8 @@ export interface Admission {
 type Recorded = Pick<
   KernelRunRecord,
   "id" | "view_spec" | "clock" | "publication_version" | "values"
->;
+> &
+  Partial<Pick<KernelRunRecord, "viewer">>;
 
 /** The view of a stored run as it composes in `ctx`. */
 export function composedRun(
@@ -56,6 +60,34 @@ type Projection = Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recor
 
 export function projectCard(input: Projection): CrystalBoxPayload {
   return projectRun(input).payload;
+}
+
+function recordPlan(viewer: DrilldownViewer, graph: CheckedGraph, key: string) {
+  const lineage = graph.output.type.columns[key]?.drill_source;
+  if (!lineage) return "unsupported";
+  const plan = checkDrillPlan(graph, viewer, lineage.agg_node_id, lineage.measure_key);
+  return plan.ok ? { lineage, checked: plan.checked } : plan.reason;
+}
+
+/** A person count is a list only if each participating row identifies a different person. */
+function isPeopleList(ctx: RequestContext, checked: CheckedDrillPlan) {
+  const relation = checked.pre.type;
+  const primary = relation.layer === "entity" && relation.primary_key;
+  const identifiable = [...checked.fields].some(
+    ([name, { column }]) =>
+      name === primary ||
+      column.origins?.some(
+        ({ source, column }) => ctx.policy.sources[source]?.columns[column]?.pii,
+      ),
+  );
+  return !!(
+    primary &&
+    identifiable &&
+    checked.unique_entity &&
+    relation.columns[primary]?.identity?.person &&
+    (checked.measure.op === "count" ||
+      (checked.measure.op === "count_distinct" && checked.measure.column === primary))
+  );
 }
 
 /**
@@ -76,9 +108,19 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
   const department_labels = selected.size ? ctx.departmentLabels(selected) : undefined;
   const live = !ctx.historical && publication_version === ctx.pkg.manifest.vintage;
   const overall = live ? checkOverall(ctx, composed, checked, values) : undefined;
-  const source = (graph: CheckedGraph | undefined, key: string) => {
-    const lineage = graph?.output.type.columns[key]?.drill_source;
-    return graph && lineage && ctx.canDrilldownLineage(graph, lineage) ? lineage : undefined;
+  const viewer = ctx.access.drilldownViewerForClauses(
+    run.viewer?.org_clauses ?? checked.viewer.org_clauses,
+    view_spec,
+  );
+  const spec = frozenClock(clock, values.meta.clock_points);
+  const main =
+    clock.kind === "latest"
+      ? { ...checked, clock: { ...checked.clock, spec, points: resolveClock(spec, undefined) } }
+      : checked;
+  // Only this request retains a plan. The wire card carries the action, never the plan or its rows.
+  const recordPlans = {
+    cell: new Map<string, CheckedDrillPlan>(),
+    overall: new Map<string, CheckedDrillPlan>(),
   };
   const payload: CrystalBoxPayload = {
     run_id: run.id,
@@ -91,6 +133,7 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     clock,
     publication_version,
     ...values,
+    ...(!live && { stale: true }),
     controls: analysisControls(
       parts.map((p) => p.checked),
       visibleSources(ctx),
@@ -100,9 +143,14 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     columns: values.columns.map((column) => {
       const measure = column.role === "measure" && measures.get(column.key);
       if (!measure) return column;
-      const lineage = live && source(checked, column.key);
+      const plan = recordPlan(viewer, main, column.key);
+      const action = !live && typeof plan !== "string" ? "stale" : plan;
+      if (typeof action !== "string") recordPlans.cell.set(column.key, action.checked);
       const cell = values.overall_row?.[column.key];
-      const canOverall = cell?.value != null && !cell.suppressed && source(overall, column.key);
+      if (typeof action !== "string" && overall && cell?.value != null && !cell.suppressed) {
+        const total = recordPlan(viewer, overall, column.key);
+        if (typeof total !== "string") recordPlans.overall.set(column.key, total.checked);
+      }
       // Never reinterpret an explicit base unit or apply a new scale to an unknown one.
       const unit = measure.value_unit;
       const compatible = column.value_unit
@@ -111,13 +159,16 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
       return {
         ...column,
         title: measure.title,
-        ...(lineage && {
-          drilldown: {
-            kind: lineage.kind,
-            dimensions: lineage.group_bindings.map((b) => b.output_key),
-            ...(canOverall && { overall: true }),
-          },
-        }),
+        ...(typeof action === "string"
+          ? { records_unavailable: action }
+          : {
+              drilldown: {
+                kind: action.lineage.kind,
+                ...(isPeopleList(ctx, action.checked) && { people: true }),
+                dimensions: action.lineage.group_bindings.map((b) => b.output_key),
+                ...(recordPlans.overall.has(column.key) && { overall: true }),
+              },
+            }),
         ...(unit && compatible && { value_unit: unit }),
       };
     }),
@@ -125,7 +176,7 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     reading,
     ...(diffs?.length && { diffs }),
   };
-  return { payload, overallChecked: overall };
+  return { payload, overallChecked: overall, recordPlans };
 }
 
 /** Series are paired in declaration order, before the executor orders rows by date. */

@@ -71,7 +71,7 @@ export const metricItemInput = z.union([
   z.strictObject({
     inline: inlineMetricInput,
     as: ident.optional(),
-    params: z.record(ident, z.unknown()).optional().describe("调用实参"),
+    params: z.record(ident, z.unknown()).optional(),
     measures: ViewMetricRefSchema.shape.measures,
   }),
   z.strictObject({
@@ -99,9 +99,7 @@ export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
   metrics: z.array(metricItemInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
-  org_scope: orgScopeInput
-    .nullable()
-    .describe("多条取交集。对照侧指定则替换主侧，null 清除，仍受授权和看板限制"),
+  org_scope: orgScopeInput.nullable().describe("取交集，对照侧替换，null 清除，受授权限制"),
 });
 /** A view's display hints as a request writes them: unknown keys are refused. */
 const presentationInput = PresentationInputSchema.optional().describe(
@@ -117,19 +115,24 @@ const queryFields = querySliceInput.extend({
   sort: z
     .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
     .optional()
-    .describe(
-      "-列名降序，+列名升序。业务对照可按差值 delta、绝对差 abs_delta 或非百分比变化率 pct_change 排序",
-    ),
+    .describe("-列降序、+列升序；对照支持 delta、abs_delta、pct_change"),
   limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
   compare_to: z
     .union([z.string().min(1), querySliceInput, ComparisonShiftSchema])
     .nullable()
     .optional()
-    .describe(
-      "省略继承业务对照（yoy、mom、shift、固定时点或切片）、baseline 和指标切片，null 清除。一次性对比用 latest（已存视图）或 run_id",
-    ),
-  presentation: presentationInput,
-  present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
+    .describe("省略继承可重放对照，null 清除；一次性用 latest 或 run_id"),
+  presentation: PresentationInputSchema.optional(),
+  present: z
+    .union([
+      z.boolean(),
+      z.strictObject({
+        records: z.union([z.literal(true), z.array(ident).min(1)]),
+        row: z.literal("overall").optional(),
+      }),
+    ])
+    .optional()
+    .describe("false 静默，名单用 records"),
 });
 export const queryInput = queryFields;
 

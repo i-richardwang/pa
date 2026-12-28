@@ -13,7 +13,7 @@ import {
   registerAppResource,
   registerAppTool,
 } from "@modelcontextprotocol/ext-apps/server";
-import { isAttribution } from "@pa/kernel/protocol";
+import { consoleRunUrl, isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { type DescribedKernelError, describeKernelError, kernelErrors } from "./errors.ts";
@@ -125,6 +125,7 @@ function toCallResult(
   outcome: KernelToolOutcome,
   tool: KernelTool,
   widgetTokenFor: (runId: string) => string,
+  baseUrl?: string,
 ) {
   if (!outcome.ok)
     return {
@@ -140,7 +141,10 @@ function toCallResult(
         widget_token: widgetTokenFor(
           isAttribution(card.payload) ? card.payload.base_run_id : card.payload.run_id,
         ),
-        widget_context: card.context,
+        widget_context:
+          card.context && baseUrl && !isAttribution(card.payload)
+            ? { ...card.context, console_url: consoleRunUrl(baseUrl, card.payload.run_id) }
+            : card.context,
       }
     : data
       ? { payload: data }
@@ -222,8 +226,19 @@ export function createKernelMcpServer(
       _meta: toolMeta(tool, securitySchemes),
     };
     const reply = (outcome: KernelToolOutcome) =>
-      toCallResult(outcome, tool, (runId) =>
-        signWidgetToken(widgetSecret, principal.userId, runId, SCOPES, Date.now(), kernel.runTtlMs),
+      toCallResult(
+        outcome,
+        tool,
+        (runId) =>
+          signWidgetToken(
+            widgetSecret,
+            principal.userId,
+            runId,
+            SCOPES,
+            Date.now(),
+            kernel.runTtlMs,
+          ),
+        origin,
       );
     const handler = async (input: unknown, { mcpReq }: ServerContext) => {
       // The transport closes `closed`; the client cancels one call through `mcpReq`.

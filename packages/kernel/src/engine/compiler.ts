@@ -472,10 +472,10 @@ class GraphCompiler {
         : ` JOIN ${quoteIdent(anchorName)} AS lt ON ${tcol} = lt.latest`;
     }
     where.push(...this.admitted(plan, "s"));
-    const projection = plan.projected.map(({ name, pseudonym }) =>
+    const projection = plan.projected.map(({ name, as, pseudonym }) =>
       pseudonym
         ? `sha256(${this.b.saltRef()} || ':' || CAST(s.${quoteIdent(name)} AS VARCHAR)) AS ${quoteIdent(name)}`
-        : `s.${quoteIdent(name)} AS ${quoteIdent(name)}`,
+        : `s.${quoteIdent(name)} AS ${quoteIdent(as ?? name)}`,
     );
     const clockCols = clocked
       ? [
@@ -508,7 +508,7 @@ class GraphCompiler {
       ([name, d]) =>
         `${masked(own(c.type.columns, name)?.suppression_flags, s.col, this.expr(d.expr, s))} AS ${quoteIdent(name)}`,
     );
-    return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, c.cross_clock)}`;
+    return `SELECT ${["i.*", ...cols].join(", ")} FROM ${this.from(node.input, c.cross_clock)}`;
   }
 
   dedupe(c: CheckedNode, node: DedupeNode): string {
@@ -554,7 +554,7 @@ class GraphCompiler {
         `(${hidden}) AS ${quoteIdent(flag.name)}`,
       ];
     });
-    return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, false)}`;
+    return `SELECT ${["i.*", ...cols].join(", ")} FROM ${this.from(node.input, false)}`;
   }
 
   private measure(m: MeasureSpec, s: ExprScope): string {
@@ -708,10 +708,14 @@ class GraphCompiler {
       ? `${gates.join(" OR ")} AS suppressed FROM group_rows AS i`
       : "FALSE AS suppressed";
     const filter = row_filter ? ` WHERE ${this.expr(row_filter, s)}` : "";
+    const records = Array.from(
+      plan.fields,
+      ([key, { from }]) => `${s.col(from)} AS ${quoteIdent(key)}`,
+    ).join(", ");
     return [
       `group_rows AS MATERIALIZED (SELECT i.* FROM ${this.from(this.resolve(plan.pre.node.id), false)}${where})`,
       `cell_gate AS (SELECT ${gate})`,
-      `cell_rows AS MATERIALIZED (SELECT i.* FROM group_rows AS i${filter})`,
+      `cell_rows AS MATERIALIZED (SELECT ${records} FROM group_rows AS i${filter})`,
     ].join(",\n");
   }
 

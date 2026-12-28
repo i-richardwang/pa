@@ -1,8 +1,9 @@
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { PrincipalView } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
+import { FieldGrants } from "#/shared/FieldGrants";
 import { ROLE_LABELS } from "#/shared/labels";
-import { Magpie, MetaList } from "#/ui/index";
+import { Hint, Magpie, MetaList } from "#/ui/index";
 import { summarizeOrgScope } from "./auth_format";
 
 type AccountDialogProps = {
@@ -23,7 +24,12 @@ export function AccountDialog({
 }: AccountDialogProps): ReactElement {
   const scope = summarizeOrgScope(principal.orgScope, orgDirectory);
   const packNames = (principal.packs ?? []).map((pack) => pack.name);
-  const drilldownCount = principal.drilldownSources?.length ?? 0;
+  const drilldownCount =
+    scope.kind === "empty"
+      ? 0
+      : (principal.fieldGrants?.filter((grant) => grant.records.length).length ??
+        principal.drilldownSources?.length ??
+        0);
 
   return (
     <Magpie.Dialog title="账户" size="lg" open={open} onOpenChange={onOpenChange}>
@@ -58,15 +64,29 @@ export function AccountDialog({
                   : NOT_ASSIGNED,
             },
             {
-              label: "实名明细下钻",
+              label: "明细权限",
               value: principal.openMode
                 ? "全部实体表"
                 : drilldownCount > 0
-                  ? `可下钻 ${drilldownCount} 张表`
+                  ? `${drilldownCount} 张表可查明细`
                   : NOT_GRANTED,
             },
           ]}
         />
+        {!principal.openMode &&
+          (!principal.packIds.length || (scope.kind !== "empty" && principal.fieldGrants)) && (
+            <div className="mt-5 border-t border-hairline pt-4">
+              {!principal.packIds.length ? (
+                <Hint>
+                  {principal.role === "admin"
+                    ? "管理员也需要数据权限包。请前往「成员与权限」，为自己的账号分配权限包。"
+                    : "请联系管理员分配数据权限包后查看业务数据。"}
+                </Hint>
+              ) : (
+                <FieldGrants grants={principal.fieldGrants ?? []} />
+              )}
+            </div>
+          )}
       </Magpie.DialogBody>
     </Magpie.Dialog>
   );

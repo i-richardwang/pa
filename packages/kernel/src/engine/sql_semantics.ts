@@ -52,12 +52,12 @@ export const lacksSupport = (flags: string[], col: (name: string) => string) =>
 
 /**
  * `order` made total over the final output columns of `rel`: its other columns break ties,
- * dimensions first, measures next, and pseudonyms last.
+ * dimensions first, measures next, and join-only keys last.
  */
 export function totalOrder(order: OrderSpec[], rel: RelationType): OrderSpec[] {
   const placed = new Set(order.map((o) => o.column));
   const rank = ({ role, identity }: ColumnType) =>
-    identity?.class === "join_only_pseudonym" ? 2 : role === "dimension" ? 0 : 1;
+    identity?.class === "join_only" ? 2 : role === "dimension" ? 0 : 1;
   return [
     ...order,
     ...Object.entries(rel.columns)

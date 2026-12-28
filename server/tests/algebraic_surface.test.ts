@@ -860,6 +860,58 @@ test("catalog lists published content before the caller's own and shortens long 
     assert.equal((inspected.metrics as { description: string }[])[0]?.description, long);
   }));
 
+test("query distinguishes requests for individual output from restricted population filters", () =>
+  withKernel(async ({ service }) => {
+    const tool = createKernelToolSurface({ kernel: service })
+      .modelToolsFor(admin)
+      .find((t) => t.name === "query")!;
+    const scan = HEADCOUNT_UNIT.steps[0]!;
+    const inline = (...steps: object[]) => ({ metrics: [{ inline: { title: "名单", steps } }] });
+    const aggregate = {
+      title: "人数",
+      source: "staff",
+      time: "at(clock)",
+      measures: { people: { op: "count_distinct", column: "employee_id" } },
+    };
+    const count = { metrics: [{ aggregate }] };
+    const diagnose = async (input: object, user = admin) => {
+      const result = await tool.execute(user, { clock: "2026-10", ...input }, { channel: "agent" });
+      assert.ok(!result.ok, JSON.stringify(input));
+      return result.error;
+    };
+    for (const input of [
+      inline(scan, { id: "out", op: "select", from: "base", cols: ["employee_name", "org_name"] }),
+      inline(scan),
+      { ...count, group_by: ["employee_name"] },
+      { ...count, group_by: ["employee_id"] },
+    ]) {
+      const error = await diagnose(input);
+      assert.equal(error.disposition, "retry_with_fix", JSON.stringify(error));
+      assert.ok(
+        error.diagnostics?.some((d) =>
+          /保留人群条件.*查询人数.*present: \{records:true\}/.test(d.suggestion),
+        ),
+        JSON.stringify(error),
+      );
+    }
+    for (const input of [
+      { ...count, filters: [{ column: "employee_name", op: "eq", value: "Name" }] },
+      { ...count, filters: [{ column: "employee_id", op: "eq", value: "E04" }] },
+      { metrics: [{ aggregate: { ...aggregate, where: "employee_name = 'Name'" } }] },
+      inline({ ...scan, source: "pulse" }),
+    ]) {
+      const error = await diagnose(input);
+      assert.equal(error.disposition, "stop_and_explain", JSON.stringify(error));
+      assert.doesNotMatch(JSON.stringify(error), /present: \{records:true\}/);
+    }
+    const blocked = await diagnose({ ...count, group_by: ["perf_rating"] }, analystA);
+    assert.equal(blocked.disposition, "stop_and_explain", JSON.stringify(blocked));
+    const fixed = success(
+      await tool.execute(admin, { ...count, clock: "2026-10", present: { records: true } }),
+    );
+    assert.deepEqual(fixed.structured.record_actions, [{ measure: "people", kind: "people" }]);
+  }));
+
 test("query schema stays compact, disjoint-dimension comparisons fail safe, labels disambiguate and empty lookup rejects", () =>
   withKernel(async ({ service }) => {
     const surface = createKernelToolSurface({ kernel: service });

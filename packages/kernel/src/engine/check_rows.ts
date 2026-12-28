@@ -18,6 +18,7 @@ import {
   lookup,
   newUse,
   originsOf,
+  outputColumn,
   protection,
   refine,
   remapDrill,
@@ -98,7 +99,7 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): No
       );
       continue;
     }
-    const src = lookup(fail, input, item.column, true);
+    const src = outputColumn(ctx, node.id, input, item.column);
     if (src && own(columns, target)) fail("COLUMN_CONFLICT", `输出字段「${target}」重复`);
     if (!src || own(columns, target)) continue;
     projectedAs.set(item.column, [...(projectedAs.get(item.column) ?? []), target]);
@@ -156,7 +157,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
   for (const [name, def] of Object.entries(node.columns)) {
     if (hasLogicalColumn(input, name)) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
     const local = newUse();
-    const deriveFail: Fail = (code, message, suggestion) => {
+    const deriveFail: Fail = (code, message, suggestion, disposition) => {
       if (code === "REFERENCE_UNKNOWN") {
         const ref = /^字段「([^」]+)」在上游结果中不存在$/.exec(message)?.[1];
         if (ref && own(node.columns, ref) && !own(input.columns, ref)) {
@@ -168,7 +169,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): No
           return;
         }
       }
-      fail(code, message, suggestion);
+      fail(code, message, suggestion, disposition);
     };
     const { scalar: t, unit } = checkExpr(ctx, deriveFail, input, def.expr, local);
     absorb(use, local);
@@ -436,9 +437,7 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
 export function canonicalGroupKey(input: Extract<RelationType, { layer: "cohort" }>) {
   const orgSet = new Set(input.org_columns);
   return input.unique_keys
-    .filter((key) =>
-      key.every((c) => own(input.columns, c)?.identity?.class !== "join_only_pseudonym"),
-    )
+    .filter((key) => key.every((c) => own(input.columns, c)?.identity?.class !== "join_only"))
     .map((key) => [...key].sort())
     .sort((a, b) => {
       const aOrg = a.every((c) => orgSet.has(c)) ? 0 : 1;

@@ -1,4 +1,13 @@
-import { comparisonGaps, type CrystalBoxPayload, dotted, resultContext } from "@pa/kernel/protocol";
+import {
+  columnDefinition,
+  columnDrilldown,
+  comparisonGaps,
+  resolveLeafLabels,
+  termText,
+  type CrystalBoxPayload,
+  dotted,
+  resultContext,
+} from "@pa/kernel/protocol";
 import { Download, ExternalLink, Minimize2 } from "lucide-react";
 import { createPortal } from "react-dom";
 import type { ReadingCardHost } from "../card_host.ts";
@@ -27,6 +36,46 @@ export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
   pickerSlot?: HTMLElement | null;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+}
+
+/** A ratio opens its denominator. Leave more complex expressions to the full definition. */
+function recordFilters(payload: CrystalBoxPayload, key: string): string[] {
+  const use = columnDefinition(payload, key);
+  if (!use) return [];
+  const { reading, bound_args } = use;
+  const [measure] = reading.measures;
+  const formula = measure?.formula;
+  const term =
+    columnDrilldown(payload, key)?.kind === "denominator"
+      ? formula?.t === "op" && formula.op === "/"
+        ? formula.args[1]
+        : undefined
+      : formula;
+  const figure = term?.t === "figure" && reading.figures[term.key];
+  if (!figure) return [];
+  const steps = reading.rows[figure.rows]?.steps ?? [];
+  const conditions = steps.flatMap((step) => (step.r === "filter" ? [step.where] : []));
+  if (figure.where) conditions.push(figure.where);
+  if (!conditions.length) return [];
+  const ctx = {
+    labels: resolveLeafLabels(measure, reading),
+    params: Object.fromEntries(Object.entries(bound_args).map(([name, arg]) => [name, arg.value])),
+  };
+  return conditions.map((condition) => termText(condition, ctx));
+}
+
+export function RecordConditions({
+  payload,
+  measure,
+  inline = false,
+}: {
+  payload: CrystalBoxPayload;
+  measure: string;
+  inline?: boolean;
+}) {
+  const scope = inline ? [] : resultContext(payload, { measure }).scope;
+  const text = dotted([...new Set([...scope, ...recordFilters(payload, measure)])]);
+  return text ? <ConditionSummary key={text}>{text}</ConditionSummary> : null;
 }
 
 /** A tile's frame already names the clock. A full-screen result has to stand on its own. */

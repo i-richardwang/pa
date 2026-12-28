@@ -30,7 +30,7 @@ import {
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import type { AuditRecord, CensoredCount, ExecutionTrace, ViewerContext } from "./types.ts";
+import type { AuditRecord, CensoredCount, ExecutionTrace, AnalysisViewer } from "./types.ts";
 
 type ResultRow = Record<string, Scalar>;
 
@@ -43,7 +43,7 @@ export interface ExecuteInput {
   /** Live governance the catalog is read under (defaults to the catalog's inline policy). */
   policy?: GovernancePolicy;
   registry: UnitResolver;
-  viewer: ViewerContext;
+  viewer: AnalysisViewer;
   clock: ClockSpec;
   manifest: Publication;
   group_by?: string[];
@@ -390,8 +390,8 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
   if (!check.ok) return { ok: false, diagnostics: check.diagnostics };
   const checked = check.checked;
   for (const c of checked.output_columns)
-    if (own(checked.output.type.columns, c.key)?.identity?.class === "join_only_pseudonym")
-      throw new Error("Output gate invariant violated: pseudonym column reached the output");
+    if (own(checked.output.type.columns, c.key)?.identity?.class === "join_only")
+      throw new Error("Output gate invariant violated: join-only key reached the output");
   const salt = randomBytes(32).toString("hex");
   const plan = compileGraph(checked, salt);
   const conn = await input.instance.connect();

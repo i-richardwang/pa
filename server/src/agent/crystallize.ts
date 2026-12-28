@@ -24,7 +24,7 @@ export function chosenPieces(
   return items.map((item): BriefPiece => {
     const turn = session.turns.find((t) => t.id === item.turn_id);
     if (turn?.role !== "assistant" || turn.status !== "completed") throw missing();
-    const cards = presentedCards(turn, session);
+    const cards = presentedCards(turn, session).map(({ payload }) => payload);
     if (item.kind === "prose") {
       if (!turn.content) throw missing();
       return {

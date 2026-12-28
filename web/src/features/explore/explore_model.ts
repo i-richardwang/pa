@@ -14,6 +14,9 @@ import { pinIntentBadge } from "#/shared/saved_view";
 export type ExploreSearch = {
   /** Reopen a card by the run that produced it. */
   run?: string;
+  /** A cell of that run, addressed before any display sorting or filtering. */
+  measure?: string;
+  row?: number | "overall";
   /** Run an official preset view by view_id. */
   view?: string;
   /** Combine comma-separated metric IDs. */
@@ -26,21 +29,34 @@ export type ExploreSearch = {
   tab?: "saved";
 };
 
-export type ChangeExploreSearch = (next: ExploreSearch) => void;
+export type ChangeExploreSearch = (next: ExploreSearch, replace?: boolean) => void;
 
 const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact"] as const;
+const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
 
 export function validateExploreSearch(search: Record<string, unknown>): ExploreSearch {
   const pick = (value: unknown) =>
     typeof value === "string" && value.trim() && value.length <= 600 ? value.trim() : undefined;
+  const measure = pick(search.measure);
+  const row =
+    typeof search.row === "string" && /^(0|[1-9][0-9]*)$/.test(search.row)
+      ? Number(search.row)
+      : search.row;
+  const cell =
+    pick(search.run) &&
+    measure &&
+    METRIC_IDENT_RE.test(measure) &&
+    (row === "overall" || (typeof row === "number" && Number.isSafeInteger(row) && row >= 0))
+      ? ({ measure, row } as const)
+      : undefined;
   // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
   return {
     ...Object.fromEntries(SEARCH_KEYS.map((key) => [key, pick(search[key])])),
+    measure: cell?.measure,
+    row: cell?.row,
     tab: search.tab === "saved" ? "saved" : undefined,
   };
 }
-
-const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
 
 export function parseMetricsParam(raw: string | undefined): string[] {
   if (!raw) return [];

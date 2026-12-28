@@ -24,7 +24,7 @@ import { suppressionSubsumes } from "../src/engine/check_aggregate.ts";
 import { checkDefinition, typeCheck } from "../src/engine/type_checker.ts";
 import type { AnalysisUnit, GraphNode } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
-import type { SuppressionContract, ViewerContext } from "../src/engine/types.ts";
+import type { SuppressionContract, AnalysisViewer } from "../src/engine/types.ts";
 import {
   buildFixture,
   cohortSplitUnit,
@@ -50,7 +50,7 @@ interface Env {
   catalog?: Catalog;
   policy?: GovernancePolicy;
   registry?: UnitRegistry;
-  viewer?: ViewerContext;
+  viewer?: AnalysisViewer;
   clock?: ClockSpec;
   manifest?: PublicationManifest;
   params?: Record<string, unknown>;
@@ -862,19 +862,19 @@ describe("6 · permission monotonicity", () => {
     );
     return u;
   };
-  const d11Viewer: ViewerContext = {
+  const d11Viewer: AnalysisViewer = {
     mode: "analysis",
     viewer_id: "d11_manager",
     org_clauses: [{ orgs: [], dept_ids: ["11"] }],
     sources: "all",
   };
-  const orgAViewer: ViewerContext = {
+  const orgAViewer: AnalysisViewer = {
     mode: "analysis",
     viewer_id: "org_a_hrbp",
     org_clauses: [{ orgs: ["Org A"], dept_ids: [] }],
     sources: "all",
   };
-  const mixedViewer: ViewerContext = {
+  const mixedViewer: AnalysisViewer = {
     mode: "analysis",
     viewer_id: "mixed_hrbp",
     org_clauses: [{ orgs: ["Org B"], dept_ids: ["11"] }],
@@ -2091,7 +2091,7 @@ describe("8 · full-surface publication safety", () => {
     assert.ok(!allChecked.checked.accessed_sources.staff_snapshot?.includes("perf_rating"));
 
     // Even if a caller passes an unvalidated raw Catalog bypassing defineCatalog, typeCheck still blocks
-    // anonymous-key filtering and PII grouping (including for drilldown viewers).
+    // anonymous-key filtering and PII grouping for an unrestricted analysis viewer.
     const rawUnsafeSurvey: Catalog = {
       sources: {
         ...fx.catalog.sources,
@@ -2116,10 +2116,7 @@ describe("8 · full-surface publication safety", () => {
         measures: { n: { op: "count_distinct", column: "response_id" } },
       },
     ]);
-    assert.equal(
-      check(filterByAnonKey, { catalog: rawUnsafeSurvey, viewer: VIEWERS.admin }).ok,
-      false,
-    );
+    assert.equal(check(filterByAnonKey, { catalog: rawUnsafeSurvey }).ok, false);
     const groupByPii = draft([
       {
         id: "q",
@@ -2130,7 +2127,7 @@ describe("8 · full-surface publication safety", () => {
         measures: { n: { op: "count_distinct", column: "response_id" } },
       },
     ]);
-    assert.equal(check(groupByPii, { catalog: rawUnsafeSurvey, viewer: VIEWERS.admin }).ok, false);
+    assert.equal(check(groupByPii, { catalog: rawUnsafeSurvey }).ok, false);
   });
 
   test("horizon_guard anchor_col enforces column access and strict-anonymous catalogs forbid identity keys in safe_slice_dimensions", () => {
@@ -2303,6 +2300,11 @@ describe("9 · closed-world axioms", () => {
     edit(sources);
     return defineCatalog({ sources });
   }
+  // Some grain proofs require a sortable unit key. Use a non-person identity for those
+  // checks so an unrelated identity restriction cannot mask an additivity regression.
+  const sortableUnits = variant((s) => {
+    s.staff_snapshot!.columns.employee_id!.identity!.person_entity = false;
+  });
   const catalogs: Record<string, Catalog> = {
     fixture: fx.catalog,
     tightened: variant((s) => {
@@ -2553,7 +2555,6 @@ describe("9 · closed-world axioms", () => {
       { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
     ]);
     rejects(count, "PII_UNAUTHORIZED", { catalog: leaky });
-    assert.ok(check(count, { catalog: leaky, viewer: VIEWERS.admin }).ok);
     assert.ok(check(count).ok);
   });
 
@@ -2626,7 +2627,7 @@ describe("9 · closed-world axioms", () => {
             total("a", [], "r_fte"),
           ]),
           "ADDITIVITY_VIOLATION",
-          { viewer: VIEWERS.admin },
+          { catalog: sortableUnits },
         );
     // Window outputs, coalesced periods and unions are unsummable.
     const lag = (by: string[], order = ["snapshot_month asc", "department_id asc"]) => ({
@@ -2664,7 +2665,7 @@ describe("9 · closed-world axioms", () => {
         total("w", ["snapshot_month"], "prev"),
       ]),
       "ADDITIVITY_VIOLATION",
-      { viewer: VIEWERS.admin },
+      { catalog: sortableUnits },
     );
     const unsummable: unknown[][] = [
       [quarter, lag(["employee_id"]), total("w", ["snapshot_month"], "prev")],
@@ -2967,7 +2968,7 @@ describe("9 · closed-world axioms", () => {
         measures: { t: { op: "sum", column: "fte" } },
       },
     ]);
-    rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION", { viewer: VIEWERS.admin });
+    rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION", { catalog: sortableUnits });
 
     const empVariant = (flag: boolean | undefined) =>
       variant((s) => {
@@ -3925,7 +3926,7 @@ describe("10 · physical storage types", () => {
       catalog: fx.catalog,
       manifest: fx.manifest,
       registry: new UnitRegistry(),
-      viewer: VIEWERS.admin,
+      viewer: VIEWERS.all,
       clock: { kind: "point", at: "2026-10" },
     });
     assert.ok(res.ok, JSON.stringify(!res.ok && res.diagnostics));
@@ -3953,11 +3954,17 @@ describe("10 · physical storage types", () => {
   test("attach_survival blocks single-point time with period extra_on and steers right_prefix mistakes", () => {
     const check = (steps: unknown[]) =>
       typeCheck({
-        unit: compileHybridUnit({ title: "survival guard", steps: steps as never }),
+        unit: compileHybridUnit({
+          title: "survival guard",
+          steps: [
+            ...steps,
+            { id: "a", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+          ],
+        }),
         catalog: fx.catalog,
         manifest: fx.manifest,
         registry: new UnitRegistry(),
-        viewer: VIEWERS.admin,
+        viewer: VIEWERS.all,
         clock: { kind: "point", at: "2026-11" },
       });
 
@@ -4042,7 +4049,7 @@ describe("10 · physical storage types", () => {
         title: "pii leak",
         steps: [
           { id: "e", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-          { id: "out", op: "select", from: "e", cols: ["employee_name"] },
+          { id: "out", op: "filter", from: "e", where: "employee_name = 'Name'" },
         ],
       }),
       catalog: fx.catalog,
@@ -4119,7 +4126,7 @@ describe("10 · physical storage types", () => {
       catalog: fx.catalog,
       manifest: fx.manifest,
       registry: reg,
-      viewer: VIEWERS.admin,
+      viewer: VIEWERS.all,
       clock: { kind: "point", at: "2026-10" },
     });
     assert.ok(res.ok, JSON.stringify(!res.ok && res.diagnostics));
@@ -4133,7 +4140,7 @@ describe("10 · physical storage types", () => {
       catalog: fx.catalog,
       manifest: fx.manifest,
       registry: reg,
-      viewer: VIEWERS.admin,
+      viewer: VIEWERS.all,
       clock: { kind: "point", at: "2026-10" },
     });
     assert.ok(
@@ -4162,7 +4169,7 @@ describe("10 · physical storage types", () => {
       catalog: fx.catalog,
       manifest: fx.manifest,
       registry: new UnitRegistry(),
-      viewer: VIEWERS.admin,
+      viewer: VIEWERS.all,
       clock: { kind: "point", at: "2026-11" },
     });
     assert.ok(!res.ok);

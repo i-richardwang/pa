@@ -940,6 +940,7 @@ test("unprovisioned accounts default to an empty scope; bootstrap admins hold no
       orgScope: { kind: "scoped" },
       packIds: [],
       packs: [],
+      fieldGrants: [],
       drilldownSources: [],
     });
     const admin = resolvePrincipalFromUser(db, { ...u, role: "admin" }, governance);

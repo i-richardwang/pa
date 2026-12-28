@@ -5,6 +5,7 @@ import {
   type OutputColumn,
 } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
+import { recordLabel } from "../card_host.ts";
 
 export const SUPPRESSED_TITLE = "样本量低于隐私保护阈值，已隐藏";
 export const DRILL_VALUE_CLASS =
@@ -37,12 +38,13 @@ export function ValueCell({
   const empty = cell?.value === null || cell?.value === undefined;
   const text = formatMeasureValue(cell?.value ?? null, column, decimals);
   if (!onDrill || empty) return <span className={empty ? "text-tertiary" : undefined}>{text}</span>;
+  const action = `查看「${column.title}」${recordLabel(column.drilldown)}`;
   return (
     <button
       type="button"
       onClick={onDrill}
-      title={`查看「${column.title}」构成记录`}
-      aria-label={`${text}，查看「${column.title}」构成记录`}
+      title={action}
+      aria-label={`${text}，${action}`}
       data-drilldown-cell="true"
       className={`-m-1 p-1 ${DRILL_VALUE_CLASS}`}
     >

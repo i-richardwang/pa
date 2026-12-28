@@ -279,8 +279,8 @@ function injectFilters(
         if (policyCol.pii)
           reject(
             "PII_UNAUTHORIZED",
-            `字段「${f.column}」为实名信息，当前查看者无实名下钻权限`,
-            "请停止实名明细查询并向用户说明权限限制",
+            `字段「${f.column}」为实名信息，不能在当前查询中直接使用`,
+            "不能使用实名信息筛选汇总结果，请保留原问题的范围并说明限制",
           );
         reject(
           "ACCESS_UNAUTHORIZED",

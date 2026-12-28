@@ -13,7 +13,7 @@ import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import { KernelError } from "../src/protocol/types.ts";
 import { ClockSpecSchema, parseClockShorthand, type ClockSpec } from "../src/protocol/clock.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import {
   buildFixture,
   clock,
@@ -37,7 +37,7 @@ after(() => fx.cleanup());
 async function run(
   u: AnalysisUnit,
   clockSpec: ClockSpec,
-  viewer: ViewerContext = VIEWERS.all,
+  viewer: AnalysisViewer = VIEWERS.all,
 ): Promise<ExecutionResult> {
   const r = await executeUnit({
     instance: fx.instance,

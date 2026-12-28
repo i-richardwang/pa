@@ -58,7 +58,8 @@ export async function admitSession(
   return { turns, cards, proposals: store.proposals(userId, session.id) };
 }
 
-export const turnCard = (payload: CardPayload): TurnCard => ({
+export const turnCard = (payload: CardPayload, records?: TurnCard["records"]): TurnCard => ({
+  ...(records && { records }),
   run_id: payload.run_id,
   ...(!canReplayBriefCard(payload) && { view_unsupported: true as const }),
   title: payload.title,
@@ -68,8 +69,11 @@ export const turnCard = (payload: CardPayload): TurnCard => ({
     : { row_count: payload.rows.length }),
 });
 
-export const presentedCards = (turn: StoredTurn, { cards }: AdmittedSession): CardPayload[] =>
-  turn.references.flatMap(({ card_id, presented }) => (presented && cards.get(card_id)) || []);
+export const presentedCards = (turn: StoredTurn, { cards }: AdmittedSession) =>
+  turn.references.flatMap(({ card_id, presented, records }) => {
+    const payload = presented && cards.get(card_id);
+    return payload ? [{ payload, records }] : [];
+  });
 
 /**
  * The question a finished turn ended with, which its last call holds. A turn may also end on a call
@@ -99,10 +103,10 @@ export function turnView(
       ...(turn.attachments?.length && { attachments: turn.attachments }),
     };
   const shown = presentedCards(turn, session);
-  const main = shown.at(-1);
+  const main = shown.at(-1)?.payload;
   const clarification = clarificationOf(turn);
   const explained = ({ run_id }: CardPayload) =>
-    shown.some((card) => isAttribution(card) && card.base_run_id === run_id);
+    shown.some(({ payload }) => isAttribution(payload) && payload.base_run_id === run_id);
   const baseOf = (card: CardPayload) => {
     if (!isAttribution(card)) return undefined;
     const target = session.cards.get(card.base_run_id);
@@ -116,7 +120,7 @@ export function turnView(
     status,
     ...(error && { error }),
     trace,
-    cards: shown.map(turnCard),
+    cards: shown.map(({ payload, records }) => turnCard(payload, records)),
     proposals: proposals.filter((p) => p.turn_id === id),
     ...(clarification && { clarification }),
     ...(turn === session.turns.at(-1) &&

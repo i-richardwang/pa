@@ -10,6 +10,7 @@ export {
   type ReadingCardHost,
   type CardVisit,
   cardVisit,
+  recordLabel,
   type CrystalDrillCell,
   type CurrentPlot,
   type DrillHistoryEntry,
@@ -48,6 +49,7 @@ export { viewOption, type ViewVisual } from "./components/ViewSwitch.tsx";
 export { AttributionCard } from "./components/AttributionCard.tsx";
 export { AttributionPanel } from "./components/AttributionPanel.tsx";
 export { CardSearchInput } from "./components/control_kit.tsx";
+export { RECORD_BLOCK_TEXT } from "./components/RunBasis.tsx";
 export { CrystalBoxCard } from "./components/CrystalBoxCard.tsx";
 export type { ResultFrame, ResultSurface } from "./scene.ts";
 export { TileCaliber } from "./components/CardHeader.tsx";
@@ -55,4 +57,4 @@ export { TRUST } from "./components/trust.ts";
 export { DefinitionView } from "./components/DefinitionView.tsx";
 export { ReadingView } from "./components/ReadingView.tsx";
 export { MetricChanges, RecipeDiffView } from "./components/RecipeDiffView.tsx";
-export { ReadingCard, type ReadingCardProps } from "./components/ReadingCard.tsx";
+export { ReadingCard, RecordConditions, type ReadingCardProps } from "./components/ReadingCard.tsx";

@@ -1,6 +1,6 @@
 import {
   analyzeResult,
-  columnDrilldown,
+  drillableCell,
   compositeCategoryKey,
   createDeltaIndex,
   type CrystalBoxPayload,
@@ -232,11 +232,14 @@ function plotChart(
       ...(cells.some((c) => c?.suppressed) && { suppressed: cells.map((c) => !!c?.suppressed) }),
       ...(compared && { deltas }),
     });
-    const drillable = columnDrilldown(payload, draft.column.key);
     points.push(
-      values.map((value, j) =>
-        !drillable || value === null ? null : { row: draft.rows[j]!, column: draft.column.key },
-      ),
+      values.map((value, j) => {
+        const row = draft.rows[j];
+        const column = draft.column.key;
+        return value !== null && row !== undefined && drillableCell(payload, column, row)
+          ? { row, column }
+          : null;
+      }),
     );
     if (compared && names) {
       // Each reference point sits at the current period's x coordinate.

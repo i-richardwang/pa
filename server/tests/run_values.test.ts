@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type CrystalBoxPayload, CrystalBoxPayloadSchema } from "@pa/kernel";
+import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError, KernelRequestError, kernelErrors } from "../src/kernel/errors.ts";
 import { type ExecutionEnvelope, ExecutionGate } from "../src/kernel/execution.ts";
@@ -10,7 +11,14 @@ import { KernelStore } from "../src/kernel/store.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { PlatformError } from "../src/platform/errors.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { HEADCOUNT_UNIT, PRINCIPALS, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+import {
+  HEADCOUNT_UNIT,
+  MONTHLY_PLAN,
+  PRINCIPALS,
+  VINTAGE_1,
+  VINTAGE_2,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -32,6 +40,14 @@ const values = (db: SqliteDatabase) =>
 
 /** A payload as it reads back from storage: absent optional fields are absent, not undefined. */
 const asStored = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+const staleCard = (card: CrystalBoxPayload) => ({
+  ...card,
+  stale: true,
+  columns: card.columns.map(({ drilldown, ...column }) =>
+    drilldown ? { ...column, records_unavailable: "stale" } : column,
+  ),
+});
 
 const refused = (status: number, code: string) => (error: unknown) => {
   assert.ok(error instanceof KernelRequestError, String(error));
@@ -153,8 +169,7 @@ test("a run served again is its own card, down to the names made up for its view
     for (const card of cards) assert.deepEqual(await stored(card), card);
     await publish(VINTAGE_2);
     for (const card of cards) {
-      const columns = card.columns.map(({ drilldown: _d, ...col }) => col);
-      assert.deepEqual(await stored(card), { ...card, columns });
+      assert.deepEqual(await stored(card), staleCard(card));
     }
   }));
 
@@ -288,13 +303,42 @@ test("a card on an earlier publication is stale, a card the caller no longer cov
     });
     await publish(VINTAGE_2);
     assert.deepEqual(await service.cards.resolveCard(analystA, run_id), {
-      payload: ran.payload,
+      payload: staleCard(ran.payload),
       stale: true,
     });
     await assert.rejects(
       service.cards.resolveCard({ ...analystA, orgScope: viewerB.orgScope }, run_id),
       refused(403, "FORBIDDEN"),
     );
+  }));
+
+test("新发布只阻断原本可查的明细，权限和不支持原因在旧卡及直接请求中保持一致", () =>
+  withKernel(async ({ service, publish }) => {
+    const plan = await service.queries.runAlgebraicQuery(admin, {
+      clock: "2026-12",
+      metrics: [{ inline: MONTHLY_PLAN }],
+      group_by: ["plan_month"],
+    });
+    const limited = await service.queries.runAlgebraicQuery(analystA, query);
+    const granted = await service.queries.runAlgebraicQuery(admin, query);
+    assert.ok(plan.ok && limited.ok && granted.ok);
+    await publish(VINTAGE_2);
+    for (const [reader, run, measure, reason, code] of [
+      [admin, plan, "planned", "unsupported", "FORBIDDEN"],
+      [analystA, limited, "headcount", "permission", "PII_UNAUTHORIZED"],
+      [admin, granted, "headcount", "stale", "STALE_PUBLICATION"],
+    ] as const) {
+      const { run_id } = run.payload;
+      const payload = await service.cards.openCrystalCard(reader, run_id);
+      assert.equal(payload.stale, true);
+      assert.equal(payload.columns.find((c) => c.key === measure)?.records_unavailable, reason);
+      const summary = formatQueryForAgent(payload);
+      assert.equal(summary.stale, true);
+      assert.deepEqual(summary.record_actions, [{ measure, unavailable: reason }]);
+      await assert.rejects(service.drilldown.inspectRecords(reader, { run_id, row: 0, measure }), {
+        code,
+      });
+    }
   }));
 
 test("the execution gate bounds concurrency, admits waiters in arrival order and refuses overflow", async () => {

@@ -714,7 +714,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     });
   });
 
-  test("AccountDialog 按实际授权展示角色、组织范围、数据权限包与实名明细下钻", async () => {
+  test("AccountDialog 按实际授权展示角色、组织范围、数据权限包与明细权限", async () => {
     const { AccountDialog } = authMod;
     const fact = (view: ReturnType<typeof rtl.within>, label: string) =>
       view.getByText(label).parentElement?.textContent;
@@ -730,8 +730,27 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(fact(userView, "角色")).toBe("角色普通用户");
     expect(fact(userView, "组织范围")).toBe("组织范围研发中心、dept_ai");
     expect(fact(userView, "数据权限包")).toBe("数据权限包基础人事与敬业度");
-    expect(fact(userView, "实名明细下钻")).toBe("实名明细下钻未开通");
+    expect(fact(userView, "明细权限")).toBe("明细权限未开通");
     userRender.unmount();
+
+    const grantRender = renderWithQuery(
+      <AccountDialog
+        onOpenChange={() => {}}
+        open
+        principal={{
+          ...MEMBER,
+          fieldGrants: [
+            { id: "staff", title: "在职员工", analysis: ["绩效等级"], records: ["姓名", "职级"] },
+          ],
+        }}
+      />,
+    );
+    const grantView = rtl.within(grantRender.baseElement);
+    await rtl.act(() => Promise.resolve());
+    expect(fact(grantView, "明细权限")).toBe("明细权限1 张表可查明细");
+    expect(fact(grantView, "仅汇总")).toBe("仅汇总绩效等级");
+    expect(fact(grantView, "可看明细")).toBe("可看明细姓名、职级");
+    grantRender.unmount();
 
     // 零数据权限包管理员：不猜测或放大数据权限
     const zeroPackAdmin: PrincipalView = {
@@ -752,7 +771,8 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(fact(adminView, "角色")).toBe("角色管理员");
     expect(fact(adminView, "组织范围")).toBe("组织范围全部组织");
     expect(fact(adminView, "数据权限包")).toBe("数据权限包未分配");
-    expect(fact(adminView, "实名明细下钻")).toBe("实名明细下钻未开通");
+    expect(fact(adminView, "明细权限")).toBe("明细权限未开通");
+    expect(adminView.getByText(/管理员也需要数据权限包/)).toBeTruthy();
     adminRender.unmount();
 
     // 开放模式
@@ -766,6 +786,6 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const openView = rtl.within(openRender.baseElement);
     await rtl.act(() => Promise.resolve());
     expect(fact(openView, "数据权限包")).toBe("数据权限包全部数据（开放模式）");
-    expect(fact(openView, "实名明细下钻")).toBe("实名明细下钻全部实体表");
+    expect(fact(openView, "明细权限")).toBe("明细权限全部实体表");
   });
 });

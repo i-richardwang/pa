@@ -220,7 +220,7 @@ export function CrystalBoxCard({
         </CardControls>
         <MeasureWarnings
           payload={payload}
-          canGroup={regroupable(payload) && dimensions.some((d) => d.groupable)}
+          canGroup={!!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)}
         />
         <ChartStage
           payload={payload}
@@ -260,7 +260,13 @@ export function CrystalBoxCard({
         <CardFooter
           payload={payload}
           copyText={host.copyText}
-          recordsElsewhere={hasDrilldown(payload) && !host.drilldown && readable}
+          recordsElsewhere={
+            hasDrilldown(payload) && !host.drilldown && readable
+              ? host.openRecordsLink
+                ? "link"
+                : "hint"
+              : false
+          }
           receipt={table.notice || host.feedback?.notice}
         />
       </article>

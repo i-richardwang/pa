@@ -88,6 +88,62 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
       const input = { metrics: ["headcount_by_org"], clock: "2026-10" };
       await both("query", { ...input, present: true });
       await both("query", { ...input, present: false });
+      const roster = { ...input, present: { records: true } };
+      const query = (args: object) => request("tools/call", { name: "query", arguments: args });
+      const ambiguous = await query(roster);
+      assert.equal(ambiguous.isError, true);
+      assert.match(JSON.stringify(ambiguous.content), /一个人群/);
+      const empty = await both("query", {
+        ...roster,
+        filters: [{ column: "org_name", op: "eq", value: "Org X" }],
+      });
+      assert.deepEqual(empty.record_actions, [{ measure: "headcount", unavailable: "empty" }]);
+      const hidden = await query({ ...roster, present: false });
+      assert.deepEqual(hidden._meta, { suppressed_card: true });
+      const reply = await query({
+        ...roster,
+        filters: [{ column: "org_name", op: "eq", value: "Org A" }],
+      });
+      assert.notEqual(reply.isError, true, JSON.stringify(reply.content));
+      const result = reply.structuredContent as Record<string, unknown>;
+      assert.notEqual((result.presentation as { mode: string }).mode, "records");
+      assert.deepEqual(result.record_actions, [
+        {
+          measure: "headcount",
+          kind: "people",
+          url: `https://pa.example/explore?run=${result.run_id}&measure=headcount&row=0`,
+        },
+      ]);
+      assert.doesNotMatch(JSON.stringify(reply), /Person [0-9]+|drillable_measures|can_drilldown/);
+      assert.equal("records" in (reply._meta as object), false);
+      const grouped = await both("query", {
+        clock: "2026-10",
+        metrics: [
+          {
+            aggregate: {
+              title: "离职人数",
+              source: "leavers",
+              time: "during(clock - 2 month, clock)",
+              measures: { departures: { op: "count_distinct", column: "employee_id" } },
+            },
+          },
+        ],
+        group_by: ["org_name"],
+        sort: "-departures",
+        limit: 2,
+      });
+      assert.equal(grouped.total_rows, 2);
+      assert.ok(grouped.overall_row);
+      assert.deepEqual(grouped.record_actions, [{ measure: "departures", kind: "records" }]);
+      const url = `https://pa.example/explore?run=${grouped.run_id}`;
+      assert.equal(grouped.console_url, url);
+      const total = await both("query", {
+        from: grouped.run_id,
+        present: { records: true, row: "overall" },
+      });
+      assert.deepEqual(total.record_actions, [
+        { measure: "departures", kind: "records", url: `${url}&measure=departures&row=overall` },
+      ]);
       const compared = await both("query", { ...input, compare_to: "mom" });
       const { columns } = await both("create_export", { run_id: compared.run_id });
       assert.deepEqual(

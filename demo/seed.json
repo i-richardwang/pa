@@ -155,7 +155,24 @@
             "tenure_years",
             "work_location"
           ],
-          "drilldown": true,
+          "record_columns": [
+            "age",
+            "age_band",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "fte",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "tenure_band",
+            "tenure_years",
+            "work_location"
+          ],
           "drilldown_pii_columns": ["employee_name"]
         },
         "hire_events": {
@@ -177,7 +194,22 @@
             "record_date",
             "work_location"
           ],
-          "drilldown": true,
+          "record_columns": [
+            "age",
+            "age_band",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "record_date",
+            "work_location"
+          ],
           "drilldown_pii_columns": ["employee_name"]
         },
         "leave_events": {
@@ -202,7 +234,25 @@
             "tenure_years",
             "work_location"
           ],
-          "drilldown": true,
+          "record_columns": [
+            "age",
+            "age_band",
+            "department_name",
+            "employee_id",
+            "employment_type",
+            "gender",
+            "job_family_name",
+            "job_level_band",
+            "job_title",
+            "leave_type",
+            "legal_entity_name",
+            "organization_name",
+            "period_month",
+            "record_date",
+            "tenure_band",
+            "tenure_years",
+            "work_location"
+          ],
           "drilldown_pii_columns": ["employee_name"]
         }
       }

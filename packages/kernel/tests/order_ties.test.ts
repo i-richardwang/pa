@@ -7,7 +7,7 @@ import { executeUnit, stampPhysicalTypes } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
-import type { AnalysisViewer, ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import { KernelError } from "../src/protocol/types.ts";
 import { VIEWERS } from "./fixture.ts";
@@ -286,7 +286,7 @@ const unitOver = (table: string, step: object, cols: string[]) =>
 
 const checkUnit = (
   unit: ReturnType<typeof compileHybridUnit>,
-  viewer: ViewerContext = VIEWERS.all,
+  viewer: AnalysisViewer = VIEWERS.all,
 ) =>
   typeCheck({
     unit,
@@ -301,7 +301,7 @@ async function rows(
   table: string,
   step: object,
   cols: string[],
-  viewer: ViewerContext = VIEWERS.all,
+  viewer: AnalysisViewer = VIEWERS.all,
 ) {
   const res = await executeUnit({
     instance,
@@ -512,7 +512,7 @@ test("Astra P1 #1 根除：物理顺序无关、投影无关与分组加总一�
     table: "astra_fwd" | "astra_rev",
     by: string[],
     extraMeasures: Record<string, object> = {},
-    viewer: ViewerContext = VIEWERS.all,
+    viewer: AnalysisViewer = VIEWERS.all,
   ) => {
     const unit = compileHybridUnit({
       id: "astra_det",

@@ -7,6 +7,7 @@ import {
   projectCatalogForViewer,
 } from "../src/engine/access.ts";
 import { defineCatalog, structuralColumns, type Catalog } from "../src/engine/catalog.ts";
+import { compileDrilldown } from "../src/engine/compiler.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
@@ -14,7 +15,8 @@ import { extractPolicy, parsePolicy, policyMeet } from "../src/engine/policy.ts"
 import {
   checkDefinition,
   typeCheckAnalysis,
-  typeCheckDrilldown,
+  type CheckedGraph,
+  type AnalysisCheckInput,
   checkDrillPlan,
 } from "../src/engine/type_checker.ts";
 import type { AnalysisViewer, DrilldownViewer } from "../src/engine/types.ts";
@@ -31,6 +33,16 @@ const SEP: ClockSpec = { kind: "point", at: "2026-09" };
 
 const recipe = (steps: unknown[], extra: Record<string, unknown> = {}) =>
   compileHybridUnit({ id: "probe", title: "探查", steps, ...extra });
+
+const survival = {
+  id: "v",
+  op: "attach_survival",
+  from: "s",
+  source: "employment_survival",
+  time: "at(clock)",
+  entity_col: "employee_id",
+  right_prefix: "sv_",
+};
 
 describe("1 · source-level allowlist enforcement", () => {
   test("rejects unauthorized sources with neutral ACCESS_UNAUTHORIZED without leaking other source names", () => {
@@ -63,15 +75,7 @@ describe("1 · source-level allowlist enforcement", () => {
       ]),
       recipe([
         { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        {
-          id: "v",
-          op: "attach_survival",
-          from: "s",
-          source: "employment_survival",
-          time: "at(clock)",
-          entity_col: "employee_id",
-          right_prefix: "sv_",
-        },
+        survival,
         { id: "a", op: "aggregate", from: "v", by: [], measures: { n: { op: "count" } } },
       ]),
     ];
@@ -378,102 +382,381 @@ describe("4 · AnalysisViewer vs DrilldownViewer isolation", () => {
     if (!res.ok) assert.ok(res.diagnostics.some((d) => d.code === "PII_UNAUTHORIZED"));
   });
 
-  test("DrilldownViewer releases only explicitly granted pii_columns and restricts the checked record projection", () => {
-    const dualPiiCatalog = defineCatalog({
+  test("an attempted name grouping guides the agent back to the cohort count", () => {
+    const result = typeCheckAnalysis({
+      unit: recipe([
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["employee_name"],
+          measures: { n: { op: "count" } },
+        },
+      ]),
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+    });
+    assert.ok(!result.ok);
+    const reason = result.diagnostics.find((d) => d.code === "PII_UNAUTHORIZED");
+    assert.equal(reason?.disposition, "retry_with_fix");
+    assert.match(reason?.suggestion ?? "", /保留人群条件.*查询人数/);
+  });
+
+  const reader = {
+    ...VIEWERS.orgB,
+    mode: "drilldown",
+    sources: { staff_snapshot: { columns: [], pii_columns: ["employee_name"] } },
+  } satisfies DrilldownViewer;
+  const scan = { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" };
+  const people = { op: "count_distinct", column: "employee_id" };
+  const headcount = { id: "a", op: "aggregate", from: "s", by: [], measures: { people } };
+
+  function analyze(
+    steps: unknown[],
+    options: Partial<Pick<AnalysisCheckInput, "policy" | "catalog">> = {},
+  ) {
+    const analysis = typeCheckAnalysis({
+      unit: recipe(steps),
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      // Reopening a run after an org expansion must still use the run's narrower scope.
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      ...options,
+    });
+    if (!analysis.ok) assert.fail(JSON.stringify(analysis.diagnostics));
+    return analysis.checked;
+  }
+
+  test("record grants apply to one admitted graph and ordinary columns never confer PII access", () => {
+    const staff = fx.catalog.sources.staff_snapshot!;
+    const catalog = defineCatalog({
       sources: {
         ...fx.catalog.sources,
         staff_snapshot: {
-          ...fx.catalog.sources.staff_snapshot!,
-          columns: {
-            ...fx.catalog.sources.staff_snapshot!.columns,
-            phone: { scalar: "string", title: "手机号", pii: true },
-          },
+          ...staff,
+          columns: { ...staff.columns, phone: { scalar: "string", title: "手机号", pii: true } },
         },
       },
     });
-    const drillViewer: DrilldownViewer = {
-      mode: "drilldown",
-      viewer_id: "scoped_drilldown",
-      org_clauses: [],
-      sources: {
-        staff_snapshot: {
-          // Placing `phone` in `columns` must never grant PII access.
-          columns: ["org_name", "fte", "phone"],
-          pii_columns: ["employee_name"],
-        },
-      },
-    };
-
-    const allowName = typeCheckDrilldown({
-      unit: recipe([
-        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "o", op: "select", from: "s", cols: ["employee_id", "employee_name", "fte"] },
-      ]),
-      catalog: dualPiiCatalog,
-      registry: new UnitRegistry(),
-      viewer: drillViewer,
-      clock: NOV,
-      manifest: fx.manifest,
-    });
-    assert.equal(allowName.ok, true);
-
-    const denyPhone = typeCheckDrilldown({
-      unit: recipe([
-        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "o", op: "select", from: "s", cols: ["employee_id", "phone"] },
-      ]),
-      catalog: dualPiiCatalog,
-      registry: new UnitRegistry(),
-      viewer: drillViewer,
-      clock: NOV,
-      manifest: fx.manifest,
-    });
-    assert.equal(denyPhone.ok, false);
-    if (!denyPhone.ok) assert.ok(denyPhone.diagnostics.some((d) => d.code === "PII_UNAUTHORIZED"));
-
-    const denyPerf = typeCheckDrilldown({
-      unit: recipe([
-        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-        { id: "o", op: "select", from: "s", cols: ["perf_rating"] },
-      ]),
-      catalog: dualPiiCatalog,
-      registry: new UnitRegistry(),
-      viewer: drillViewer,
-      clock: NOV,
-      manifest: fx.manifest,
-    });
-    assert.equal(denyPerf.ok, false);
-    if (!denyPerf.ok) assert.ok(denyPerf.diagnostics.some((d) => d.code === "ACCESS_UNAUTHORIZED"));
-
-    const aggCheck = checkDrillPlan(
+    const graph = analyze([scan, { ...headcount, by: ["org_name"] }], { catalog });
+    const plan = checkDrillPlan(
+      graph,
       {
-        unit: recipe([
-          { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-          {
-            id: "a",
-            op: "aggregate",
-            from: "s",
-            by: ["org_name"],
-            measures: { n: { op: "count" } },
+        ...reader,
+        sources: {
+          staff_snapshot: {
+            columns: ["org_name", "fte", "phone", "employee_id"],
+            pii_columns: ["employee_name"],
           },
-        ]),
-        catalog: dualPiiCatalog,
-        registry: new UnitRegistry(),
-        viewer: drillViewer,
-        clock: NOV,
-        manifest: fx.manifest,
+        },
       },
       "a",
-      "n",
+      "people",
     );
-    assert.ok(aggCheck.ok);
-    const lineage = aggCheck.checked;
-    assert.ok(lineage.readable_columns.includes("employee_name"));
-    assert.ok(lineage.readable_columns.includes("employee_id"));
-    assert.ok(lineage.readable_columns.includes("fte"));
-    assert.ok(!lineage.readable_columns.includes("phone"));
-    assert.ok(!lineage.readable_columns.includes("perf_rating"));
-    assert.ok(!lineage.readable_columns.includes("job_level"));
+    assert.ok(plan.ok);
+    assert.deepEqual([...plan.checked.fields.keys()].sort(), [
+      "employee_id",
+      "employee_name",
+      "fte",
+      "org_name",
+    ]);
+    const denied = checkDrillPlan(graph, reader, "a", "people");
+    assert.ok(!denied.ok && denied.reason === "permission");
+    assert.ok(!graph.nodes[0]?.scan?.projected.some((c) => c.name === "employee_name"));
+  });
+
+  test("only the chosen measure is checked, and cell_rows excludes internal keys and rule inputs", async () => {
+    const top = { ...people, where: "perf_rating = 'A'" };
+    const rate = { op: "safe_ratio", numerator: top, denominator: people };
+    const graph = analyze([scan, { ...headcount, measures: { people, top, rate } }]);
+    assert.equal(graph.output.type.columns.rate?.drill_source?.kind, "denominator");
+    const allowed = checkDrillPlan(graph, reader, "a", "people");
+    assert.ok(allowed.ok);
+    assert.deepEqual([...allowed.checked.fields.keys()], ["employee_name"]);
+    assert.ok(!allowed.checked.accessed_sources.staff_snapshot?.includes("perf_rating"));
+    const stmt = compileDrilldown(allowed.checked, { coordinates: {} }, "test");
+    assert.doesNotMatch(stmt.sql, /perf_rating|job_level/);
+    const db = await fx.instance.connect();
+    try {
+      const rows = await db.runAndReadAll(
+        `${stmt.sql} SELECT * FROM cell_rows ORDER BY employee_name`,
+        stmt.params,
+      );
+      const expected = fx.data.staff_snapshot
+        .filter(
+          (r) =>
+            r.snapshot_month === "2026-11-01" &&
+            r.org_name === "Org B" &&
+            r.employee_type === "regular",
+        )
+        .map((r) => r.employee_name)
+        .sort();
+      assert.ok(expected.length);
+      assert.deepEqual(
+        rows.getRowObjectsJson(),
+        expected.map((employee_name) => ({ employee_name })),
+      );
+    } finally {
+      db.closeSync();
+    }
+    // Even the denominator roster can disclose the numerator's predicate at 0% or 100%.
+    for (const name of ["top", "rate"]) {
+      const denied = checkDrillPlan(graph, reader, "a", name);
+      assert.ok(!denied.ok && denied.reason === "permission");
+      assert.ok(checkDrillPlan(graph, VIEWERS.admin, "a", name).ok);
+    }
+  });
+
+  test("losing the subject key does not restore a name when no projected field is authorized", () => {
+    const graph = analyze([
+      scan,
+      { id: "fields", op: "select", from: "s", cols: ["perf_rating"] },
+      { ...headcount, from: "fields", measures: { people: { op: "count" } } },
+    ]);
+    const denied = checkDrillPlan(graph, reader, "a", "people");
+    assert.ok(!denied.ok);
+    assert.equal(denied.reason, "permission");
+  });
+
+  test("carried fields respect renames, later definitions and the left side of a join", async () => {
+    const graph = analyze([
+      scan,
+      { id: "fields", op: "select", from: "s", cols: ["employee_id", "org_name as business"] },
+      { id: "d", op: "derive", from: "fields", cols: { job_level: { expr: "'replacement'" } } },
+      { ...scan, id: "previous", time: "at(clock - 1 month)" },
+      { id: "keys", op: "select", from: "previous", cols: ["employee_id"] },
+      {
+        id: "j",
+        op: "left_join",
+        left: "d",
+        right: "keys",
+        on: ["employee_id"],
+        right_prefix: "prior_",
+      },
+      { ...headcount, from: "j" },
+    ]);
+    const viewer = {
+      ...reader,
+      sources: {
+        staff_snapshot: { columns: ["org_name", "job_level"], pii_columns: ["employee_name"] },
+      },
+    };
+    const plan = checkDrillPlan(graph, viewer, "a", "people");
+    assert.ok(plan.ok);
+    assert.deepEqual([...plan.checked.fields.keys()].sort(), [
+      "business",
+      "employee_name",
+      "job_level",
+    ]);
+    const stmt = compileDrilldown(plan.checked, { coordinates: {} }, "test");
+    const db = await fx.instance.connect();
+    try {
+      const result = await db.runAndReadAll(`${stmt.sql} SELECT * FROM cell_rows`, stmt.params);
+      const rows = result.getRowObjectsJson();
+      assert.ok(
+        rows.length &&
+          rows.every(
+            (r) => r.employee_name && r.business === "Org B" && r.job_level === "replacement",
+          ),
+      );
+    } finally {
+      db.closeSync();
+    }
+  });
+
+  test("business predicates on either side of a match and ordinary join keys require record grants", () => {
+    const right = { ...scan, id: "r", time: "at(clock - 1 month)" };
+    const matched = { id: "j", op: "semi_join", left: "s", right: "r", on: ["employee_id"] };
+    const joined = { ...headcount, from: "j" };
+    const baseline = analyze([scan, right, matched, joined]);
+    assert.ok(checkDrillPlan(baseline, reader, "a", "people").ok);
+    for (const steps of [
+      [scan, { ...headcount, by: ["org_name"] }],
+      [
+        scan,
+        { id: "f", op: "filter", from: "s", where: "employee_type = 'regular'" },
+        { ...headcount, from: "f" },
+      ],
+      [
+        scan,
+        { id: "d", op: "derive", from: "s", cols: { rating: { expr: "perf_rating" } } },
+        { ...headcount, from: "d", measures: { people: { ...people, where: "rating = 'A'" } } },
+      ],
+      [scan, right, { ...matched, on: ["employee_id", "job_level"] }, joined],
+      [
+        scan,
+        right,
+        { id: "f", op: "filter", from: "r", where: "perf_rating = 'A'" },
+        { ...matched, right: "f" },
+        joined,
+      ],
+      [
+        scan,
+        { ...right, source: "terminations", time: "during(start_of_year(clock), clock)" },
+        matched,
+        joined,
+      ],
+    ]) {
+      const graph = analyze(steps);
+      const denied = checkDrillPlan(graph, reader, "a", "people");
+      assert.ok(!denied.ok && denied.reason === "permission", JSON.stringify(steps));
+      assert.ok(checkDrillPlan(graph, VIEWERS.admin, "a", "people").ok, JSON.stringify(steps));
+    }
+  });
+
+  test("a per-person aggregate on the right only requires the measures used for matching", async () => {
+    const previous = { ...scan, id: "r", time: "at(clock - 1 month)" };
+    const group = {
+      id: "g",
+      op: "aggregate",
+      from: "r",
+      by: ["employee_id"],
+      measures: { top: { op: "count", where: "perf_rating = 'A'" } },
+    };
+    const joined = { id: "j", op: "semi_join", left: "s", right: "g", on: ["employee_id"] };
+    const graph = analyze([scan, previous, group, joined, { ...headcount, from: "j" }]);
+    const plan = checkDrillPlan(graph, reader, "a", "people");
+    assert.ok(plan.ok);
+    const stmt = compileDrilldown(plan.checked, { coordinates: {} }, "test");
+    assert.doesNotMatch(stmt.sql, /perf_rating/);
+    const db = await fx.instance.connect();
+    try {
+      const result = await db.runAndReadAll(`${stmt.sql} SELECT * FROM cell_rows`, stmt.params);
+      assert.ok(result.getRowObjectsJson().length);
+    } finally {
+      db.closeSync();
+    }
+    const filtered = analyze([
+      scan,
+      previous,
+      group,
+      { id: "f", op: "filter", from: "g", where: "top > 0" },
+      { ...joined, right: "f" },
+      { ...headcount, from: "j" },
+    ]);
+    assert.deepEqual(checkDrillPlan(filtered, reader, "a", "people"), {
+      ok: false,
+      reason: "permission",
+    });
+  });
+
+  test("a survival feed never supplies a roster, even if its columns are unused or access is unrestricted", () => {
+    const present = "sv_employee_id is not null";
+    const graph = analyze([
+      scan,
+      survival,
+      { id: "d", op: "derive", from: "v", cols: { found: { expr: present } } },
+      {
+        ...headcount,
+        from: "d",
+        measures: {
+          people,
+          matched: { ...people, where: present },
+          flagged: { ...people, where: "found" },
+          active: { ...people, where: "sv_employment_status = 'active'" },
+        },
+      },
+    ]);
+    for (const viewer of [reader, VIEWERS.admin])
+      for (const name of ["people", "matched", "flagged", "active"]) {
+        const denied = checkDrillPlan(graph, viewer, "a", name);
+        assert.ok(!denied.ok && denied.reason === "unsupported");
+      }
+  });
+
+  test("omitting sibling expressions preserves the selected rows, dedupe and support gate", async () => {
+    const steps = [
+      { ...scan, time: "during(clock - 1 month, clock)" },
+      { id: "d", op: "derive", from: "s", cols: { rating: { expr: "perf_rating" } } },
+      {
+        id: "w",
+        op: "window",
+        from: "d",
+        by: ["employee_id"],
+        order: ["rating"],
+        functions: { position: { fn: "rank" } },
+      },
+      {
+        id: "p",
+        op: "select",
+        from: "w",
+        cols: ["employee_id", "snapshot_month", "job_level", "rating as performance", "position"],
+      },
+      {
+        id: "last",
+        op: "dedupe",
+        from: "p",
+        by: ["employee_id"],
+        order: ["snapshot_month desc"],
+        keep: "first",
+      },
+      {
+        ...headcount,
+        from: "last",
+        measures: {
+          people,
+          top: { ...people, where: "performance = 'A'" },
+          ranked: { ...people, where: "position = 1" },
+        },
+      },
+    ];
+    const viewer = {
+      ...reader,
+      sources: { staff_snapshot: { columns: ["snapshot_month", "job_level"], pii_columns: [] } },
+    };
+    const graph = analyze(steps);
+    const allowed = checkDrillPlan(graph, viewer, "a", "people");
+    assert.ok(allowed.ok, JSON.stringify(allowed));
+    assert.deepEqual([...allowed.checked.fields.keys()], ["snapshot_month", "job_level"]);
+    assert.ok(!allowed.checked.accessed_sources.staff_snapshot?.includes("perf_rating"));
+    assert.doesNotMatch(
+      compileDrilldown(allowed.checked, { coordinates: {} }, "test").sql,
+      /perf_rating|performance|position/,
+    );
+    for (const name of ["ranked", "top"]) {
+      const denied = checkDrillPlan(graph, viewer, "a", name);
+      assert.ok(!denied.ok && denied.reason === "permission");
+    }
+    const db = await fx.instance.connect();
+    try {
+      const run = async (k: number) => {
+        const policy = extractPolicy(fx.catalog);
+        policy.sources.staff_snapshot!.k_anonymity = k;
+        const plan = checkDrillPlan(analyze(steps, { policy }), viewer, "a", "people");
+        assert.ok(plan.ok, JSON.stringify(plan));
+        const stmt = compileDrilldown(plan.checked, { coordinates: {} }, "test");
+        const rows = await db.runAndReadAll(
+          `${stmt.sql} SELECT * FROM cell_rows CROSS JOIN cell_gate`,
+          stmt.params,
+        );
+        return rows.getRowObjectsJson();
+      };
+      const latest = new Map(
+        fx.data.staff_snapshot
+          .filter(
+            (r) =>
+              ["2026-10-01", "2026-11-01"].includes(String(r.snapshot_month)) &&
+              r.org_name === "Org B" &&
+              r.employee_type === "regular",
+          )
+          .map((r) => [r.employee_id, r]),
+      );
+      const values = (rows: Record<string, unknown>[]) =>
+        rows.map((r) => [r.snapshot_month, r.job_level]).sort();
+      const rows = await run(3);
+      assert.deepEqual(values(rows), values([...latest.values()]));
+      assert.ok(rows.every((r) => r.suppressed === false));
+      const protectedRows = await run(latest.size + 1);
+      assert.ok(protectedRows.length && protectedRows.every((r) => r.suppressed === true));
+    } finally {
+      db.closeSync();
+    }
   });
 
   test("typeCheckAnalysis defaults require_aggregated to true", () => {
@@ -922,6 +1205,7 @@ export function _compileTimeTypeChecks(
   drillViewer: DrilldownViewer,
   analysisViewer: AnalysisViewer,
   unit: ReturnType<typeof recipe>,
+  graph: CheckedGraph,
 ) {
   // @ts-expect-error DrilldownViewer is forbidden in projectCatalogForViewer.
   projectCatalogForViewer(fx.catalog, extractPolicy(fx.catalog), drillViewer);
@@ -942,15 +1226,8 @@ export function _compileTimeTypeChecks(
     clock: NOV,
     manifest: fx.manifest,
   });
-  typeCheckDrilldown({
-    unit,
-    catalog: fx.catalog,
-    registry: new UnitRegistry(),
-    // @ts-expect-error AnalysisViewer is forbidden in typeCheckDrilldown.
-    viewer: analysisViewer,
-    clock: NOV,
-    manifest: fx.manifest,
-  });
+  // @ts-expect-error Analysis grants cannot authorize a record projection.
+  checkDrillPlan(graph, analysisViewer, "a", "people");
   // @ts-expect-error DrilldownViewer is forbidden in analysisAccessSubsumes.
   analysisAccessSubsumes(drillViewer, { org_clauses: [], accessed_sources: {} });
 }

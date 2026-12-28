@@ -148,7 +148,8 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "disposition=retry_with_fix",
       "disposition=stop_and_explain",
       "禁止调用工具或主动展示已授权组织数据“作为参考”",
-      "逐人记录只在授权卡片内下钻查看",
+      "present: {records:true}",
+      "按 record_actions 区分",
     ])
       assert.ok(KERNEL_AGENT_INSTRUCTIONS.includes(rule), rule);
 

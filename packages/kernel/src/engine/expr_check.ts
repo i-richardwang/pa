@@ -60,7 +60,7 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   TYPE_MISMATCH: "请检查两侧字段或表达式的数据类型",
   COLUMN_CONFLICT: "请换一个字段名，或设置 right_prefix / as 区分",
   PII_UNAUTHORIZED:
-    "当前查看者无实名明细权限；请停止实名明细查询并向用户说明权限限制，禁止编造名单或未经同意擅自改查聚合替代",
+    "分析查询不返回实名字段。逐人记录仅供用户在授权结果中查看，不能据此判断账号有无明细权限",
   IDENTITY_LEAK_FORBIDDEN: "个人假名键仅可用于关联、去重分区与 count_distinct，请改为聚合后输出",
   ANONYMOUS_ENTITY_JOIN_FORBIDDEN: "请用 survey_summarize 汇总后再按部门等共享维度关联",
   STRICT_ANONYMOUS_FILTER_FORBIDDEN:
@@ -73,6 +73,8 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   ADDITIVITY_VIOLATION: "请在同一统计口径内修正计算。存量按期处理，比率用分子分母重算。",
   K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
 };
+export const RECORDS_HINT =
+  "若用户要查看名单，保留人群条件，去掉个体分组和逐人输出，聚合查询人数，在 query 中传 present: {records:true}。若修正会改变问题含义，请说明限制。";
 export const CONDITIONAL_HINT =
   "请改用 filter、group_by 或 aggregate 的 measure.where 表达条件汇总，以便内核精确校验子群基数";
 
@@ -291,16 +293,10 @@ export function internalColumn(rel: Scope, name: string): ColumnType | undefined
  * The one gate every column read passes through. It rejects `unreadable` columns and raises the
  * reading operator's PC-taint (`use.cropped_org`) on any `cropped_org` read.
  */
-export function lookup(
-  fail: Fail,
-  rel: Scope,
-  name: string,
-  allowPseudonym: boolean,
-  use?: ExprUse,
-) {
+export function lookup(fail: Fail, rel: Scope, name: string, allowJoinKey: boolean, use?: ExprUse) {
   const col = own(rel.columns, name) ?? internalColumn(rel, name);
   if (!col && rel.withheld_pii?.includes(name))
-    fail("PII_UNAUTHORIZED", `字段「${name}」为实名信息，当前查看者无实名下钻权限`);
+    fail("PII_UNAUTHORIZED", `字段「${name}」为实名信息，不能在当前查询中直接使用`);
   else if (!col && rel.withheld_unauthorized?.includes(name))
     fail("ACCESS_UNAUTHORIZED", `字段「${name}」未获当前查看者授权`);
   else if (!col)
@@ -315,10 +311,36 @@ export function lookup(
       `当前账号的组织授权有限，左关联右侧快照缺少授权范围外的行，不能读取「${name}」`,
       "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
     );
-  else if (!allowPseudonym && col.identity?.class === "join_only_pseudonym")
-    fail("IDENTITY_LEAK_FORBIDDEN", `个人假名键「${name}」只能用于关联、去重与去重计数`);
+  else if (!allowJoinKey && col.identity?.class === "join_only")
+    fail(
+      "IDENTITY_LEAK_FORBIDDEN",
+      `不能直接使用仅供计算的身份键「${name}」`,
+      "不能按个人身份键筛选或排序，请保留原问题的范围并说明限制。",
+      "stop_and_explain",
+    );
   if (use && col?.scope_tag === "cropped_org") use.cropped_org = true;
   return col;
+}
+
+/** Only a request to display a field is repairable. Using it to define a population is not. */
+export function outputColumn(
+  ctx: Ctx,
+  nodeId: string,
+  input: RelationType,
+  name: string,
+  use?: ExprUse,
+) {
+  const fail = at(ctx, nodeId);
+  if (
+    ctx.unit.output === nodeId &&
+    input.layer === "entity" &&
+    input.withheld_pii.includes(name) &&
+    !own(input.columns, name)
+  ) {
+    fail("PII_UNAUTHORIZED", "汇总分析不能输出实名字段或按其分组", RECORDS_HINT, "retry_with_fix");
+    return;
+  }
+  return lookup(fail, input, name, true, use);
 }
 
 /** Checks a time expression; returns whether it is relative to the observation clock. */
@@ -461,7 +483,7 @@ export function checkExpr(
   rel: Scope,
   e: Expr,
   use: ExprUse,
-  allowPseudonym = false,
+  allowJoinKey = false,
   listSlot = false,
 ): CheckedExpr {
   let unit: ExprUnit = e.kind === "lit" || e.kind === "param" ? "constant" : undefined;
@@ -470,7 +492,7 @@ export function checkExpr(
       fail("TYPE_MISMATCH", `日期字面量「${String(e.value)}」不是有效的日历日期`);
   } else if (e.kind === "col") {
     use.refs.add(e.name);
-    unit = lookup(fail, rel, e.name, allowPseudonym, use)?.value_unit;
+    unit = lookup(fail, rel, e.name, allowJoinKey, use)?.value_unit;
   } else if (e.kind === "param" && !ctx.defs.has(e.name))
     fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
   else if (e.kind === "param" && !listSlot && isListParam(ctx.defs.get(e.name)))
@@ -483,6 +505,7 @@ export function checkExpr(
     for (const c of eventColumns(e.time)) use.refs.add(c);
     use.clock = checkTime(ctx, fail, e.time, rel, use) || use.clock;
   }
+  // Testing a nullable joined key for presence selects a roster by match status.
   const nullCheck = e.kind === "unary" && e.op !== "not" && e.arg.kind === "col";
   const children = exprChildren(e);
   const operands = children.map((c, i) =>

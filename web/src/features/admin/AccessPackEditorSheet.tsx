@@ -1,4 +1,11 @@
-import type { AccessPack, AdminCatalogSource } from "@pa/server/console-protocol";
+import {
+  grantedFields,
+  normalizeAccessPackSources,
+  type SourceFieldGrant,
+  type AccessPack,
+  type AdminCatalogSource,
+  type AdminCatalogColumn,
+} from "@pa/server/console-protocol";
 import { ChevronDownIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
@@ -26,20 +33,15 @@ import {
   type AccessPackCatalogState,
   buildCreateAccessPackInput,
   buildUpdateAccessPackInput,
-  clearPackColumns,
   configurableCatalogSources,
   createAccessPackForm,
-  drilldownPiiColumns,
   formatStaleAccessPackSummary,
   hasAccessPackChanges,
   inspectStaleAccessPackRules,
-  normalizeAccessPackSources,
   selectableBusinessColumns,
-  selectAllPackColumns,
-  summarizeAccessPack,
-  togglePackColumn,
-  togglePackDrilldown,
-  togglePackPiiColumn,
+  type FieldAccess,
+  setFieldAccess,
+  summarizeGrants,
   togglePackSource,
 } from "./access_packs_helpers";
 
@@ -142,7 +144,8 @@ function AccessPackEditorSession({
 
   const [search, setSearch] = useState("");
   const visible = configurable.filter((source) => matches(search, source.title));
-  const summary = readySources ? summarizeAccessPack(form, readySources) : null;
+  const grants = grantedFields([form], configurable);
+  const summary = readySources ? summarizeGrants(grants, configurable) : null;
 
   return (
     <Magpie.Sheet
@@ -243,7 +246,9 @@ function AccessPackEditorSession({
                     <Hint>当前发布没有可配置的数据源。</Hint>
                   ) : (
                     <div className="flex flex-col gap-3">
-                      <Hint>选表即含时间、组织和主键等结构列。新增业务字段需另行勾选。</Hint>
+                      <Hint>
+                        选表后可按时间、组织汇总。查看名单需要对筛选和分组字段也有明细权限。
+                      </Hint>
                       {configurable.length > 5 || search ? (
                         <SearchInput
                           aria-label="搜索数据表"
@@ -263,7 +268,7 @@ function AccessPackEditorSession({
                             }
                             key={source.id}
                             onChange={updateSources}
-                            rule={form.sources[source.id]}
+                            fields={grants.get(source.id)}
                             source={source}
                           />
                         ))}
@@ -281,7 +286,7 @@ function AccessPackEditorSession({
         {summary ? (
           <span aria-live="polite" className="mr-auto text-xs text-secondary tabular-nums">
             {summary.sourceCount
-              ? `${summary.sourceCount} 张表 · ${summary.drilldownCount ? `${summary.drilldownCount} 张允许实名下钻` : "仅聚合"}`
+              ? `${summary.sourceCount} 张表 · ${summary.drilldownText}`
               : "未授权任何表"}
           </span>
         ) : null}
@@ -307,9 +312,16 @@ function AccessPackEditorSession({
   );
 }
 
+const FIELD_LEVELS = [
+  { value: "none", label: "不可访问" },
+  { value: "analysis", label: "仅汇总" },
+  { value: "records", label: "可看明细" },
+] as const;
+const STRUCTURAL_LEVELS = FIELD_LEVELS.slice(1);
+
 function SourceRuleRow({
   source,
-  rule,
+  fields,
   expanded,
   onExpand,
   fieldPrefix,
@@ -318,26 +330,33 @@ function SourceRuleRow({
   source: AdminCatalogSource;
   expanded: boolean;
   onExpand: (expand: boolean) => void;
-  rule: AccessPack["sources"][string] | undefined;
+  fields: SourceFieldGrant | undefined;
   fieldPrefix: string;
   onChange: (updater: (current: AccessPack["sources"]) => AccessPack["sources"]) => void;
 }): ReactElement {
-  const enabled = rule !== undefined;
+  const enabled = fields !== undefined;
   const [query, setQuery] = useState("");
   const detailsId = useId();
   const protection = protectionRule(source);
   const businessCols = useMemo(() => selectableBusinessColumns(source), [source]);
-  const piiCols = useMemo(() => drilldownPiiColumns(source), [source]);
-  const selectableNames = useMemo(
-    () => new Set(businessCols.map((col) => col.name)),
-    [businessCols],
-  );
-  const selectedCount = useMemo(
-    () => (rule ? new Set(rule.columns.filter((name) => selectableNames.has(name))).size : 0),
-    [rule, selectableNames],
-  );
-  const visible = businessCols.filter((col) => matches(query, col.title, col.name));
-  const allSelected = businessCols.length > 0 && selectedCount >= businessCols.length;
+  const levelOf = (col: AdminCatalogColumn): FieldAccess =>
+    fields?.records.has(col.name)
+      ? "records"
+      : col.structural || fields?.analysis.has(col.name)
+        ? "analysis"
+        : "none";
+  const identifiers = source.supports_drilldown
+    ? source.columns.filter((col) => !col.hidden && (col.pii || col.identity))
+    : [];
+  const identified = (col: AdminCatalogColumn) =>
+    col.pii ? !!fields?.pii.has(col.name) : levelOf(col) === "records";
+  const selectedCount = businessCols.filter((col) => levelOf(col) !== "none").length;
+  const recordCount = fields ? fields.records.size + fields.pii.size : 0;
+  const shown = (col: AdminCatalogColumn) => matches(query, col.title, col.name);
+  const visible = businessCols.filter(shown);
+  const visibleIds = identifiers.filter(shown);
+  const grant = (columns: readonly AdminCatalogColumn[], level: FieldAccess) =>
+    onChange((current) => setFieldAccess(current, source, columns, level));
 
   return (
     <div className="@container/source py-3 last:pb-0">
@@ -364,109 +383,108 @@ function SourceRuleRow({
           >
             <span className="tabular-nums">
               {selectedCount} / {businessCols.length} 个业务字段
-              {rule.drilldown ? " · 实名下钻" : ""}
+              {recordCount ? ` · ${recordCount} 个明细字段` : ""}
             </span>
             <ChevronDownIcon aria-hidden="true" className={expanded ? "rotate-180" : ""} />
           </Button>
         ) : null}
       </div>
 
-      {enabled && rule && expanded ? (
+      {fields && expanded ? (
         <div id={detailsId} className="mt-2 flex flex-col gap-3 pl-6">
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-secondary text-xs">业务字段</span>
-              {businessCols.length > 0 && !query.trim() ? (
-                <div className="flex items-center gap-1">
-                  <Button
-                    disabled={allSelected}
-                    onClick={() => onChange((current) => selectAllPackColumns(current, source))}
-                    size="xs"
-                    type="button"
-                    variant="tertiary"
-                  >
-                    全选当前列
-                  </Button>
-                  <Button
-                    disabled={selectedCount === 0}
-                    onClick={() =>
-                      onChange((current) => clearPackColumns(current, source.id, source))
-                    }
-                    size="xs"
-                    type="button"
-                    variant="tertiary"
-                  >
-                    清空
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-
-            {businessCols.length > 12 && (
-              <SearchInput
-                aria-label={`搜索${source.title}的业务字段`}
-                placeholder="搜索业务字段"
-                value={query}
-                onValueChange={setQuery}
-              />
-            )}
-            {businessCols.length > 0 && !visible.length ? (
-              <Hint>没有匹配的业务字段</Hint>
-            ) : businessCols.length > 0 ? (
-              <div className="grid gap-x-4 gap-y-2.5 text-sm @xs/source:grid-cols-2 pointer-coarse:gap-y-4">
-                {visible.map((col) => (
+          {protection && <Hint>{protection}</Hint>}
+          {businessCols.length + identifiers.length > 12 && (
+            <SearchInput
+              aria-label={`搜索${source.title}的字段`}
+              placeholder="搜索字段"
+              value={query}
+              onValueChange={setQuery}
+            />
+          )}
+          {visibleIds.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="font-medium text-secondary text-xs">明细中的个人标识</span>
+              <div className="grid gap-x-4 gap-y-2 text-sm @xs/source:grid-cols-2">
+                {visibleIds.map((col) => (
                   <CheckboxField
-                    checked={rule.columns.includes(col.name)}
-                    id={`${fieldPrefix}-col-${source.id}-${col.name}`}
+                    checked={identified(col)}
+                    id={`${fieldPrefix}-identity-${source.id}-${col.name}`}
                     key={col.name}
                     label={<span className="wrap-anywhere">{col.title}</span>}
-                    onCheckedChange={(next) =>
-                      onChange((current) => togglePackColumn(current, source.id, col.name, next))
-                    }
+                    onCheckedChange={(checked) => grant([col], checked ? "records" : "none")}
                   />
                 ))}
               </div>
-            ) : (
-              <Hint>仅含结构列。</Hint>
-            )}
-          </div>
-
-          {protection && <Hint>{protection}</Hint>}
-          {source.supports_drilldown ? (
-            <div className="flex flex-col gap-2 border-hairline border-t pt-3">
-              <CheckboxField
-                checked={rule.drilldown === true}
-                className="text-sm"
-                id={`${fieldPrefix}-drilldown-${source.id}`}
-                label="允许受控实名明细下钻"
-                onCheckedChange={(next) =>
-                  onChange((current) => togglePackDrilldown(current, source, next))
-                }
-              />
-
-              {rule.drilldown === true && piiCols.length > 0 ? (
-                <div className="flex flex-col gap-2 pl-6">
-                  <span className="font-medium text-secondary text-xs">可展示的实名字段</span>
-                  <div className="grid gap-x-4 gap-y-2.5 text-sm @xs/source:grid-cols-2 pointer-coarse:gap-y-4">
-                    {piiCols.map((col) => (
-                      <CheckboxField
-                        checked={(rule.drilldown_pii_columns ?? []).includes(col.name)}
-                        id={`${fieldPrefix}-pii-${source.id}-${col.name}`}
-                        key={col.name}
-                        label={<span className="wrap-anywhere">{col.title}</span>}
-                        onCheckedChange={(next) =>
-                          onChange((current) =>
-                            togglePackPiiColumn(current, source.id, col.name, next),
-                          )
-                        }
-                      />
-                    ))}
-                  </div>
-                  <Hint>实名字段仅在控制台单元格下钻中展示，不进入聚合结果或 AI 对话。</Hint>
-                </div>
-              ) : null}
+              <Hint>姓名、编号等标识需单独授权，AI 看不到这些信息。</Hint>
             </div>
-          ) : null}
+          )}
+          {businessCols.length > 0 && !query.trim() && (
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="font-medium text-secondary text-xs">业务字段</span>
+              <div className="flex flex-wrap items-center gap-1">
+                <Button
+                  disabled={businessCols.every((col) => levelOf(col) === "analysis")}
+                  onClick={() => grant(businessCols, "analysis")}
+                  size="xs"
+                  type="button"
+                  variant="tertiary"
+                >
+                  {source.supports_drilldown ? "全部仅汇总" : "全选当前列"}
+                </Button>
+                {source.supports_drilldown && (
+                  <Button
+                    disabled={businessCols.every((col) => levelOf(col) === "records")}
+                    onClick={() => grant(businessCols, "records")}
+                    size="xs"
+                    type="button"
+                    variant="tertiary"
+                  >
+                    全部可看明细
+                  </Button>
+                )}
+                <Button
+                  disabled={businessCols.every(
+                    (col) => levelOf(col) === (col.structural ? "analysis" : "none"),
+                  )}
+                  onClick={() => grant(businessCols, "none")}
+                  size="xs"
+                  type="button"
+                  variant="tertiary"
+                >
+                  清空
+                </Button>
+              </div>
+            </div>
+          )}
+          {!visible.length && !visibleIds.length ? (
+            <Hint>{query.trim() ? "没有匹配的字段" : "此表没有可单独配置的字段。"}</Hint>
+          ) : source.supports_drilldown ? (
+            <div className="flex flex-col gap-2">
+              {visible.map((col) => (
+                <div key={col.name} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 flex-1 basis-20 text-sm wrap-anywhere">{col.title}</span>
+                  <Magpie.Segmented
+                    aria-label={col.title}
+                    options={col.structural ? STRUCTURAL_LEVELS : FIELD_LEVELS}
+                    value={levelOf(col)}
+                    onValueChange={(level) => grant([col], level)}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid gap-x-4 gap-y-2.5 text-sm @xs/source:grid-cols-2 pointer-coarse:gap-y-4">
+              {visible.map((col) => (
+                <CheckboxField
+                  checked={fields.analysis.has(col.name)}
+                  id={`${fieldPrefix}-col-${source.id}-${col.name}`}
+                  key={col.name}
+                  label={<span className="wrap-anywhere">{col.title}</span>}
+                  onCheckedChange={(checked) => grant([col], checked ? "analysis" : "none")}
+                />
+              ))}
+            </div>
+          )}
         </div>
       ) : null}
     </div>

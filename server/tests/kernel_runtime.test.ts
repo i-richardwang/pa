@@ -29,6 +29,7 @@ import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService } from "../src/kernel/service.ts";
+import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { CardResult, ArtifactRunResult } from "../src/kernel/inputs.ts";
 import type { ArtifactDrift } from "../src/protocol/index.ts";
 import { listAccessPacks, upsertAccessPack } from "../src/storage/access_packs.ts";
@@ -125,7 +126,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 29 }, (_, i) => i + 1),
+      Array.from({ length: 30 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -1279,6 +1280,77 @@ test("output grain and drill lineage are enforced statically and by a live suppo
     );
   }));
 
+test("record defaults follow the target measure, filter and group without changing available fields", () =>
+  withKernel(async ({ service, db }) => {
+    const user: Principal = { ...admin, role: "user", userId: "reader", packIds: ["records"] };
+    const grant = (name: boolean, identifier: boolean) => {
+      const fields = ["perf_rating", "job_level", "org_name", "dept_path", "employee_type"];
+      if (identifier) fields.push("employee_id");
+      upsertAccessPack(db, "records", {
+        name: "受控明细",
+        sources: {
+          staff: {
+            columns: fields,
+            record_columns: fields,
+            ...(name && { drilldown_pii_columns: ["employee_name"] }),
+          },
+        },
+      });
+    };
+    grant(true, true);
+    const result = ok(
+      await defineAndQuery(
+        service,
+        user,
+        {
+          title: "职级与绩效",
+          steps: [
+            HEADCOUNT_UNIT.steps[0],
+            { id: "senior", op: "filter", from: "base", where: "job_level IN ('P5', 'P6')" },
+            {
+              id: "by_org",
+              op: "aggregate",
+              from: "senior",
+              by: ["org_name"],
+              measures: {
+                everyone: { op: "count_distinct", column: "employee_id" },
+                rated: {
+                  op: "count_distinct",
+                  column: "employee_id",
+                  where: "perf_rating IN ('A', 'B', 'C')",
+                },
+              },
+            },
+          ],
+        },
+        "2026-10",
+      ),
+    );
+    const inspect = async (measure: string) => {
+      const page = await service.drilldown.inspectRecords(user, {
+        run_id: result.run_id,
+        measure,
+        row: 0,
+      });
+      return {
+        initial: page.columns
+          .filter((c) => c.recommended)
+          .map((c) => c.key)
+          .sort(),
+        all: page.columns.map((c) => c.key),
+      };
+    };
+    const everyone = await inspect("everyone");
+    assert.deepEqual(everyone.initial, ["employee_name", "job_level", "org_name"]);
+    for (const key of ["employee_id", "dept_path", "perf_rating", "employee_type"])
+      assert.ok(everyone.all.includes(key));
+    assert.deepEqual((await inspect("rated")).initial, [...everyone.initial, "perf_rating"]);
+    grant(false, true);
+    assert.deepEqual((await inspect("everyone")).initial, ["employee_id", "job_level", "org_name"]);
+    grant(false, false);
+    assert.deepEqual((await inspect("everyone")).initial, ["job_level", "org_name"]);
+  }));
+
 test("each measure opens exactly its own records, including subset denominators", () =>
   withKernel(async ({ service }) => {
     const define = async (measures: Record<string, unknown>) =>
@@ -1963,7 +2035,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
       const upgraded = await migrateDatabase(legacyDb);
       assert.deepEqual(
         upgraded,
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
       );
       // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
       assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
@@ -2063,7 +2135,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
       assert.deepEqual(
         await migrateDatabase(upgradedDb),
-        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
       );
       seedFixtureAccessPacks(upgradedDb);
       upgradedService = await KernelService.open({
@@ -3582,4 +3654,352 @@ test("a fallback card keeps its execution watermark after the original publicati
     assert.ok(fallback.stale);
     assert.equal(fallback.ctx.pkg.manifest.watermarks.survival, "2026-12");
     assert.deepEqual(await open(), before);
+  }));
+
+test("逐人授权仅来自本包，重开同一卡片时按目标指标和当前授权呈现名单", () =>
+  withKernel(async ({ service, db }) => {
+    const user: Principal = {
+      ...admin,
+      userId: "records_reader",
+      role: "user",
+      packIds: ["aggregate_perf", "roster"],
+    };
+    upsertAccessPack(db, "aggregate_perf", {
+      name: "仅统计绩效",
+      sources: { staff: { columns: ["perf_rating"] } },
+    });
+    const roster = (authorized: boolean) =>
+      upsertAccessPack(db, "roster", {
+        name: "花名册",
+        sources: {
+          staff: authorized
+            ? {
+                columns: ["job_level", "perf_rating"],
+                record_columns: ["job_level", "perf_rating"],
+                drilldown_pii_columns: ["employee_name"],
+              }
+            : { columns: ["job_level"], drilldown: true, drilldown_pii_columns: ["employee_name"] },
+        },
+      });
+    roster(false);
+    const result = ok(
+      await defineAndQuery(
+        service,
+        user,
+        {
+          title: "人数与高绩效",
+          steps: [
+            { id: "staff", op: "scan", source: "staff", time: "at(clock)" },
+            {
+              id: "totals",
+              op: "aggregate",
+              from: "staff",
+              by: [],
+              measures: {
+                people: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+                high: {
+                  op: "count_distinct",
+                  column: "employee_id",
+                  where: "perf_rating = 'A'",
+                  title: "绩效 A 人数",
+                },
+              },
+            },
+          ],
+        },
+        "2026-10",
+      ),
+    );
+    assert.equal(result.rows[0]?.high?.value, 3);
+    const run_id = result.run_id;
+    const baseUrl = "https://pa.example";
+    const read = formatQueryForAgent(result, { baseUrl });
+    assert.deepEqual(read.record_actions, [
+      {
+        measure: "people",
+        kind: "people",
+        url: `${baseUrl}/explore?run=${run_id}&measure=people&row=0`,
+      },
+      { measure: "high", unavailable: "permission" },
+    ]);
+    const inspect = (measure: string) =>
+      service.drilldown.inspectRecords(user, { run_id, measure, row: 0 });
+    const rosterPage = await inspect("people");
+    assert.deepEqual(
+      rosterPage.columns.map((c) => c.key),
+      ["employee_name", "job_level"],
+    );
+    assert.ok(
+      rosterPage.rows.every(
+        (r) => r.employee_name && !("employee_id" in r) && !("perf_rating" in r),
+      ),
+    );
+    await rejectsWith(inspect("high"), 403, "PII_UNAUTHORIZED");
+    const tool = createKernelToolSurface({ kernel: service })
+      .modelToolsFor(user)
+      .find((t) => t.name === "query")!;
+    const requestList = (measure?: string) =>
+      tool.execute(user, {
+        from: run_id,
+        present: { records: measure ? [measure] : true },
+      });
+    const ambiguous = await requestList();
+    assert.equal(ambiguous.ok, false);
+    assert.match(ambiguous.error.message, /present\.records/);
+    assert.equal(ambiguous.error.run_id, run_id);
+    const denied = await requestList("high");
+    assert.ok(denied.ok, JSON.stringify(denied));
+    assert.notEqual((denied.structured.presentation as { mode: string }).mode, "records");
+    assert.deepEqual(denied.structured.record_actions, [
+      { measure: "people", kind: "people" },
+      { measure: "high", unavailable: "permission" },
+    ]);
+    roster(true);
+    const granted = await requestList("high");
+    assert.ok(granted.ok, JSON.stringify(granted));
+    assert.deepEqual(granted.card?.records, [{ measure: "high", row: 0 }]);
+    assert.deepEqual(granted.structured.record_actions, [
+      { measure: "people", kind: "people" },
+      { measure: "high", kind: "people" },
+    ]);
+    assert.doesNotMatch(granted.text, /Person [0-9]+/);
+    const high = await inspect("high");
+    assert.equal(high.total_records, 3);
+    assert.ok(
+      high.rows.every((r) => r.perf_rating === "A" && r.employee_name && !("employee_id" in r)),
+    );
+    const opened = await service.cards.getCrystalPayload(user, run_id);
+    assert.equal(hasDrilldown(opened, "high"), true);
+    assert.doesNotMatch(JSON.stringify(formatQueryForAgent(opened, { baseUrl })), /Person \d+/);
+    upsertAccessPack(db, "roster", {
+      name: "无标识的构成记录",
+      sources: { staff: { columns: ["job_level"], record_columns: ["job_level"] } },
+    });
+    const anonymous = await service.cards.getCrystalPayload(user, run_id);
+    assert.deepEqual(formatQueryForAgent(anonymous).record_actions[0], {
+      measure: "people",
+      kind: "records",
+    });
+    const fields = (await inspect("people")).columns;
+    assert.deepEqual(
+      fields.map((c) => c.key),
+      ["job_level"],
+    );
+    assert.equal(fields[0]!.recommended, true);
+    roster(false);
+    await rejectsWith(inspect("high"), 403, "PII_UNAUTHORIZED");
+    assert.equal(hasDrilldown(await service.cards.getCrystalPayload(user, run_id), "people"), true);
+  }));
+
+test("主动选择的组织与按组织字段筛选、分组遵守同一明细授权，账号强制范围不额外索权", () =>
+  withKernel(async ({ service, db }) => {
+    const p = { ...admin, userId: "organization_reader", packIds: ["list"] };
+    const grant = (organization: boolean) => {
+      const columns = ["perf_rating", ...(organization ? ["org_name"] : [])];
+      upsertAccessPack(db, "list", {
+        name: "绩效名单",
+        sources: {
+          staff: { columns, record_columns: columns, drilldown_pii_columns: ["employee_name"] },
+        },
+      });
+    };
+    const input = {
+      clock: "2026-10",
+      metrics: [
+        {
+          aggregate: {
+            title: "员工人数",
+            source: "staff",
+            time: "at(clock)",
+            measures: {
+              people: {
+                op: "count_distinct",
+                column: "employee_id",
+                where: "perf_rating IN ('A','B')",
+              },
+            },
+          },
+        },
+      ],
+    };
+    const query = async (args: object, user: Principal = p) =>
+      ok(await service.queries.runAlgebraicQuery(user, { ...input, ...args }));
+    grant(false);
+    const scope = { kind: "scoped" as const, organizations: ["Org A"] };
+    const forced = await query({}, { ...p, orgScope: scope });
+    assert.ok(hasDrilldown(forced));
+    const cards = await Promise.all([
+      query({ org_scope: [scope] }),
+      query({ filters: [{ column: "org_name", op: "eq", value: "Org A" }] }),
+      query({ group_by: ["org_name"] }),
+    ]);
+    const inspect = (run_id: string) =>
+      service.drilldown.inspectRecords(p, { run_id, measure: "people", row: 0 });
+    for (const card of cards) {
+      assert.equal(card.rows[0]!.people!.value, 6);
+      assert.deepEqual(formatQueryForAgent(card).record_actions, [
+        { measure: "people", unavailable: "permission" },
+      ]);
+      await rejectsWith(inspect(card.run_id), 403, "PII_UNAUTHORIZED");
+    }
+    grant(true);
+    const expected = (await inspect(cards[0]!.run_id)).rows;
+    assert.equal(expected.length, 6);
+    for (const card of cards) assert.deepEqual((await inspect(card.run_id)).rows, expected);
+    grant(false);
+    await rejectsWith(inspect(cards[0]!.run_id), 403, "PII_UNAUTHORIZED");
+  }));
+
+test("无损投影不改变高绩效名单，入选条件仍需授权", () =>
+  withKernel(async ({ service, db }) => {
+    const p = { ...admin, role: "user" as const, userId: "reader", packIds: ["list"] };
+    const grant = (perf: boolean) =>
+      upsertAccessPack(db, "list", {
+        name: "名单",
+        sources: {
+          staff: {
+            columns: ["perf_rating", "job_level"],
+            record_columns: perf ? ["perf_rating", "job_level"] : ["job_level"],
+            drilldown_pii_columns: ["employee_name"],
+          },
+        },
+      });
+    grant(true);
+    const ids = [];
+    for (const { cols, column } of [
+      { column: "employee_id" },
+      { column: "employee_id", cols: ["employee_id"] },
+      { column: "employee_id", cols: ["employee_id", "perf_rating"] },
+      { column: "person", cols: ["employee_id as person"] },
+    ]) {
+      const result = ok(
+        await defineAndQuery(
+          service,
+          p,
+          {
+            title: "高绩效人数",
+            steps: [
+              { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+              { id: "f", op: "filter", from: "s", where: "perf_rating = 'A'" },
+              ...(cols ? [{ id: "p", op: "select", from: "f", cols }] : []),
+              {
+                id: "a",
+                op: "aggregate",
+                from: cols ? "p" : "f",
+                by: [],
+                measures: {
+                  high: {
+                    op: "count_distinct",
+                    column,
+                  },
+                },
+              },
+            ],
+          },
+          "2026-10",
+        ),
+      );
+      assert.equal(result.rows[0]?.high?.value, 3);
+      assert.deepEqual(formatQueryForAgent(result).record_actions, [
+        { measure: "high", kind: "people" },
+      ]);
+      ids.push(result.run_id);
+    }
+    const read = (run_id: string) =>
+      service.drilldown.inspectRecords(p, { run_id, measure: "high", row: 0 });
+    const first = await read(ids[0]!);
+    assert.equal(first.total_records, 3);
+    assert.ok(
+      first.rows.every((r) => r.employee_name && r.perf_rating === "A" && !("employee_id" in r)),
+    );
+    for (const id of ids.slice(1)) assert.deepEqual((await read(id)).rows, first.rows);
+    grant(false);
+    for (const id of ids) await rejectsWith(read(id), 403, "PII_UNAUTHORIZED");
+  }));
+
+test("同一主体跨月匹配的四种表达遵守同一明细授权，姓名与编号分开显示", () =>
+  withKernel(async ({ service, db }) => {
+    const p = { ...admin, role: "user" as const, userId: "reader", packIds: ["r"] };
+    const grant = (cols: string[]) =>
+      upsertAccessPack(db, "r", {
+        name: "跨月",
+        sources: {
+          staff: {
+            columns: ["org_name", "employee_id", "perf_rating"],
+            record_columns: cols,
+            drilldown_pii_columns: ["employee_name"],
+          },
+        },
+      });
+    grant(["org_name", "employee_id"]);
+    const scan = { id: "base", op: "scan", source: "staff", time: "at(clock)" };
+    const ids = [];
+    for (const form of ["inner", "semi", "direct", "derived"]) {
+      const matchedByJoin = form === "inner" || form === "semi";
+      const present = "r_employee_id is not null";
+      const result = ok(
+        await defineAndQuery(
+          service,
+          p,
+          {
+            title: "留存",
+            steps: [
+              scan,
+              { ...scan, id: "r", time: "at(clock - 1 month)" },
+              {
+                id: "j",
+                op: matchedByJoin ? `${form}_join` : "left_join",
+                left: "base",
+                right: "r",
+                on: ["employee_id"],
+                ...(form === "semi" ? {} : { right_prefix: "r_", org_attribution: "left" }),
+              },
+              ...(form === "derived"
+                ? [{ id: "d", op: "derive", from: "j", cols: { found: { expr: present } } }]
+                : []),
+              {
+                id: "a",
+                op: "aggregate",
+                from: form === "derived" ? "d" : "j",
+                by: [],
+                measures: {
+                  matched: {
+                    op: "count_distinct",
+                    column: "employee_id",
+                    title: "人数",
+                    ...(matchedByJoin ? {} : { where: form === "derived" ? "found" : present }),
+                  },
+                },
+              },
+            ],
+          },
+          "2026-10",
+        ),
+      );
+      assert.equal(result.rows[0]?.matched?.value, 9);
+      ids.push(result.run_id);
+    }
+    const read = (run_id: string) =>
+      service.drilldown.inspectRecords(p, { run_id, row: 0, measure: "matched" });
+    const names = async (id: string) => (await read(id)).rows.map((r) => r.employee_name).sort();
+    const expected = await names(ids[0]!);
+    assert.equal(new Set(expected).size, 9);
+    grant(["org_name"]);
+    for (const id of ids) {
+      const card = await service.cards.getCrystalPayload(p, id);
+      assert.deepEqual(formatQueryForAgent(card).record_actions, [
+        { measure: "matched", kind: "people" },
+      ]);
+      assert.deepEqual(await names(id), expected);
+      assert.ok((await read(id)).columns.every((c) => !c.key.includes("employee_id")));
+    }
+    grant([]);
+    for (const id of ids) {
+      const page = await read(id);
+      assert.deepEqual(
+        page.columns.map((c) => c.key),
+        ["employee_name"],
+      );
+      assert.deepEqual(page.rows.map((r) => r.employee_name).sort(), expected);
+    }
   }));

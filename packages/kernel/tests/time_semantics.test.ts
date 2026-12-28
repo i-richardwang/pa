@@ -12,7 +12,7 @@ import { typeCheck } from "../src/engine/type_checker.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import type { Expr } from "../src/engine/ir.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import { manifestOf, plain } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:", { threads: "1" });
@@ -89,7 +89,7 @@ const manifest = manifestOf("20261215T080000Z", {
   work_events: "2026-12-31",
   pulse_survey: "2026-03-20",
 });
-const viewer: ViewerContext = {
+const viewer: AnalysisViewer = {
   mode: "analysis",
   viewer_id: "analyst",
   org_clauses: [],

@@ -1,11 +1,13 @@
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
-import type {
-  AccessPack,
-  AdminCatalogSource,
-  AuthorizationGrant,
+import {
+  effectiveFieldGrants,
+  type AccessPack,
+  type AdminCatalogSource,
+  type AuthorizationGrant,
 } from "@pa/server/console-protocol";
 import { InfoIcon } from "lucide-react";
 import { type ReactElement, useId, useMemo, useState } from "react";
+import { FieldGrants } from "#/shared/FieldGrants";
 import { matches } from "#/shared/catalog";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
@@ -21,8 +23,9 @@ import {
   SheetSection,
 } from "#/ui/index";
 import { summarizeAccessPack } from "./access_packs_helpers";
-import { USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
+import { summarizeUserOrgScope, USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
 import {
+  buildDepartmentNameMap,
   findUnknownPackIds,
   isUserRole,
   ORG_SCOPE_MODE_OPTIONS,
@@ -99,13 +102,22 @@ export function AccessFields({
       })),
     [packs, catalogSources],
   );
+  const grants = useMemo(
+    () =>
+      catalogSources
+        ? effectiveFieldGrants(
+            packs.filter((pack) => packIds.includes(pack.id)),
+            catalogSources,
+          )
+        : undefined,
+    [packs, packIds, catalogSources],
+  );
   const visible = options.filter(({ pack, summary }) =>
     matches(search, pack.name, pack.description, ...(catalogSources ? summary.sourceTitles : [])),
   );
-  const nothingChosen =
-    orgScope.kind === "scoped" &&
-    !orgScope.organizations?.length &&
-    !orgScope.department_ids?.length;
+  const departmentNames = useMemo(() => buildDepartmentNameMap(directory.data), [directory.data]);
+  const scope = summarizeUserOrgScope(orgScope, departmentNames);
+  const nothingChosen = scope.kind === "empty";
   const unknownPackIds = packsLoaded
     ? findUnknownPackIds([...(initialPackIds ?? []), ...packIds], packs)
     : [];
@@ -232,12 +244,7 @@ export function AccessFields({
                       id={`${id}-pack-${pack.id}`}
                       label={
                         <span className="flex flex-col gap-1 wrap-anywhere">
-                          <span className="inline-flex flex-wrap items-baseline gap-x-2">
-                            <span className="text-primary font-medium">{pack.name}</span>
-                            {summary.drilldownCount && !catalogSources ? (
-                              <span className="text-xs font-medium">含实名下钻</span>
-                            ) : null}
-                          </span>
+                          <span className="text-primary font-medium">{pack.name}</span>
                           {(!catalogSources || !allDrillable) && (
                             <span className="text-secondary text-xs leading-5">
                               {catalogSources
@@ -247,7 +254,7 @@ export function AccessFields({
                           )}
                           {summary.drilldownCount && catalogSources ? (
                             <span className="text-xs leading-5">
-                              允许实名下钻 · {summary.drilldownTitles.join("、")}
+                              可看明细 · {summary.drilldownTitles.join("、")}
                             </span>
                           ) : null}
                         </span>
@@ -277,6 +284,20 @@ export function AccessFields({
           <Hint>已选 {packIds.length} 个权限包，保存时将保留这些选择。</Hint>
         ) : null}
       </SheetSection>
+      {packIds.length > 0 && !nothingChosen && packsLoaded && !packsError && (
+        <SheetSection title="生效权限预览">
+          {!grants || unknownPackIds.some((id) => packIds.includes(id)) ? (
+            <Hint>权限包或数据表信息不完整，暂时无法核对合并后的权限。</Hint>
+          ) : (
+            <>
+              <Hint className="wrap-anywhere">
+                适用范围为{scope.text}。{packIds.length > 1 && "同一字段取各权限包中最高的权限。"}
+              </Hint>
+              <FieldGrants grants={grants} />
+            </>
+          )}
+        </SheetSection>
+      )}
     </>
   );
 }

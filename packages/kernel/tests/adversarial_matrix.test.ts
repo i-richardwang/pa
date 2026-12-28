@@ -9,7 +9,7 @@ import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import type { AnalysisUnit, GraphNode, MeasureSpec } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import type { DiagnosticCode, KernelDiagnostic, KernelRow } from "../src/protocol/types.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import { buildFixture, clock, pq, unit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
@@ -128,7 +128,7 @@ const check = (u: AnalysisUnit, extra: { require_aggregated?: boolean; clock?: C
 async function run(
   u: AnalysisUnit,
   clockSpec: ClockSpec = NOV,
-  viewer: ViewerContext = VIEWERS.all,
+  viewer: AnalysisViewer = VIEWERS.all,
 ) {
   const r = await executeUnit({
     instance: fx.instance,

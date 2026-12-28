@@ -1,5 +1,6 @@
 import { EntityIdSchema, EntityIdsSchema, OrgScopeSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
+import type { AdminCatalogSource } from "./workspace.ts";
 
 /** Accounts, access packs, grants and API keys. */
 
@@ -11,6 +12,8 @@ export type Role = z.infer<typeof RoleSchema>;
 
 export const AccessPackSourceRuleSchema = z.strictObject({
   columns: EntityIdsSchema,
+  record_columns: EntityIdsSchema.optional(),
+  /** Legacy packs grant only their own listed columns, never those of another pack. */
   drilldown: z.boolean().optional(),
   drilldown_pii_columns: EntityIdsSchema.optional(),
 });
@@ -53,6 +56,95 @@ export interface AccessPack {
   updated_at: string;
 }
 
+export function recordColumns(rule: AccessPackSourceRule): readonly string[] {
+  return rule.record_columns ?? (rule.drilldown ? rule.columns : []);
+}
+
+export function hasRecords(rule: AccessPackSourceRule): boolean {
+  return recordColumns(rule).length > 0 || !!rule.drilldown_pii_columns?.length;
+}
+
+export interface FieldGrantSummary {
+  id: string;
+  title: string;
+  analysis: string[];
+  records: string[];
+}
+
+export interface SourceFieldGrant {
+  analysis: Set<string>;
+  records: Set<string>;
+  pii: Set<string>;
+}
+
+/** Compile each pack before taking unions. Hidden inputs retain analysis only, never record rights. */
+export function grantedFields(
+  packs: readonly Pick<AccessPack, "sources">[],
+  sources: readonly AdminCatalogSource[],
+) {
+  const catalog = new Map(sources.map((source) => [source.id, source]));
+  const grants = new Map<string, SourceFieldGrant>();
+  for (const pack of packs) {
+    for (const [id, rule] of Object.entries(pack.sources)) {
+      const source = catalog.get(id);
+      if (!source || source.role === "entity_survival") continue;
+      let grant = grants.get(id);
+      if (!grant) {
+        grant = { analysis: new Set(), records: new Set(), pii: new Set() };
+        grants.set(id, grant);
+      }
+      const columns = new Set(rule.columns);
+      const records = new Set(recordColumns(rule));
+      const pii = new Set(rule.drilldown_pii_columns);
+      for (const field of source.columns) {
+        const analysis = !field.pii && columns.has(field.name);
+        if (analysis) grant.analysis.add(field.name);
+        if (!source.supports_drilldown || field.hidden) continue;
+        if (field.pii && pii.has(field.name)) grant.pii.add(field.name);
+        if (analysis && records.has(field.name)) grant.records.add(field.name);
+      }
+    }
+  }
+  return grants;
+}
+
+/** Cleanup/save must reflect the same field grants as the member preview. */
+export function normalizeAccessPackSources(
+  raw: AccessPackSources,
+  catalogSources: readonly AdminCatalogSource[],
+): AccessPackSources {
+  const grants = grantedFields([{ sources: raw }], catalogSources);
+  const normalized: AccessPackSources = {};
+  for (const sourceId of [...grants.keys()].sort()) {
+    const { analysis, records, pii } = grants.get(sourceId)!;
+    normalized[sourceId] = {
+      columns: [...analysis].sort(),
+      ...(records.size > 0 && { record_columns: [...records].sort() }),
+      ...(pii.size > 0 && { drilldown_pii_columns: [...pii].sort() }),
+    };
+  }
+  return normalized;
+}
+
+export function effectiveFieldGrants(
+  packs: readonly Pick<AccessPack, "sources">[],
+  sources: readonly AdminCatalogSource[],
+): FieldGrantSummary[] {
+  const grants = grantedFields(packs, sources);
+  return sources.flatMap(({ id, title, columns }) => {
+    const grant = grants.get(id);
+    if (!grant) return [];
+    const summary: FieldGrantSummary = { id, title, analysis: [], records: [] };
+    for (const col of columns) {
+      if (col.hidden) continue;
+      if (grant.records.has(col.name) || grant.pii.has(col.name)) summary.records.push(col.title);
+      else if (!col.identity && !col.pii && (col.structural || grant.analysis.has(col.name)))
+        summary.analysis.push(col.title);
+    }
+    return [summary];
+  });
+}
+
 export interface AccessPackSummary {
   id: string;
   name: string;
@@ -86,6 +178,7 @@ export interface PrincipalView extends AuthorizationGrant {
   packs?: AccessPackSummary[];
   openMode?: boolean;
   drilldownSources?: string[];
+  fieldGrants?: FieldGrantSummary[];
 }
 
 export interface SessionInfo {

@@ -7,7 +7,7 @@ import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { typeCheck } from "../src/engine/type_checker.ts";
-import type { ViewerContext } from "../src/engine/types.ts";
+import type { AnalysisViewer } from "../src/engine/types.ts";
 import {
   aggregateText,
   DefinitionSchema,
@@ -352,7 +352,7 @@ describe("rows", () => {
 });
 
 describe("run facts", () => {
-  const run = async (viewer: ViewerContext) => {
+  const run = async (viewer: AnalysisViewer) => {
     const nodes = compileHybridUnit({ steps: [staff, sums] }).nodes;
     const result = await executeUnit({
       ...context,

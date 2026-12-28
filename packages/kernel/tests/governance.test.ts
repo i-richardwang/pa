@@ -12,11 +12,11 @@ import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { orgClauseAdmits } from "../src/engine/source_read.ts";
 import { parseExpr } from "../src/engine/expr_parser.ts";
-import { typeCheck } from "../src/engine/type_checker.ts";
+import { checkDrillPlan, typeCheck } from "../src/engine/type_checker.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import type { AnalysisUnit, Expr, GraphNode } from "../src/engine/ir.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
-import type { OrgClause, ViewerContext } from "../src/engine/types.ts";
+import type { OrgClause, AnalysisViewer } from "../src/engine/types.ts";
 import {
   buildFixture,
   catalogFor,
@@ -40,7 +40,7 @@ const seen = new Set<DiagnosticCode>();
 
 function check(
   u: AnalysisUnit,
-  viewer: ViewerContext = VIEWERS.all,
+  viewer: AnalysisViewer = VIEWERS.all,
   extra: { clock?: ClockSpec; params?: Record<string, unknown> } = {},
 ) {
   return typeCheck({
@@ -262,20 +262,24 @@ describe("graph and reference diagnostics", () => {
 });
 
 describe("axiom 1: identity and pseudonym soundness", () => {
-  test("PII columns are withheld at scan without drill-down", () => {
+  test("PII stays outside analysis even when a roster can show it", () => {
     const u = unit(
       "pii",
       [scan("a", "staff_snapshot"), agg("b", "a", ["employee_name"], count)],
       "b",
     );
     expectCode(check(u), "PII_UNAUTHORIZED", "b");
-    expectOk(check(u, VIEWERS.admin));
+    const admitted = check(
+      unit("people", [scan("a", "staff_snapshot"), agg("b", "a", [], count)], "b"),
+    );
+    assert.ok(admitted.ok);
+    const plan = checkDrillPlan(admitted.checked, VIEWERS.admin, "b", "n");
+    assert.ok(plan.ok && plan.checked.fields.has("employee_name"));
   });
 
   test("pseudonyms never reach outputs, final groupings, sorts or value predicates", () => {
     const rows = unit("rows", [scan("a", "promotions", { mode: "all_history" })], "a");
     expectCode(check(rows), "IDENTITY_LEAK_FORBIDDEN", "a");
-    expectOk(check(rows, VIEWERS.admin));
     const grouped = unit(
       "grouped",
       [scan("a", "promotions", { mode: "all_history" }), agg("b", "a", ["employee_id"], count)],
@@ -628,7 +632,7 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
       ],
       "b",
     );
-    const run = (viewer: ViewerContext) =>
+    const run = (viewer: AnalysisViewer) =>
       executeUnit({
         instance: fx.instance,
         unit: u,
@@ -887,7 +891,6 @@ describe("axiom 6: column access, k-anonymity and additivity", () => {
     );
     expectCode(check(grouped, VIEWERS.noPerf), "ACCESS_UNAUTHORIZED", "b");
     expectOk(check(grouped, VIEWERS.all));
-    expectOk(check(grouped, VIEWERS.admin));
     const filteredOnly = unit(
       "perf_filter",
       [

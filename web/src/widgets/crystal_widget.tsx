@@ -52,19 +52,20 @@ function HostedCrystalWidget() {
         </div>
       </div>
     );
+  const host = card.host(state);
   return (
     <div {...frame}>
       {isAttribution(state.payload) ? (
         <AttributionCard
           attribution={state.payload}
-          host={card.host(state)}
+          host={host}
           key={state.delivery}
-          onMeasure={state.widgetToken === null ? undefined : card.explainMeasure}
+          onMeasure={host.explain ? card.explainMeasure : undefined}
         />
       ) : (
         <CrystalBoxCard
           drillPath={state.visit?.drillPath}
-          host={card.host(state)}
+          host={host}
           key={state.delivery}
           payload={state.payload}
           visitKey={state.visit ?? state.payload}

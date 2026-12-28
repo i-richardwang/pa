@@ -1,6 +1,7 @@
 import {
   cellText,
   type CrystalBoxPayload,
+  drillableCell,
   dotted,
   formatMeasureDelta,
   formatMeasureValue,
@@ -10,10 +11,10 @@ import {
   signOf,
   unitLabel,
 } from "@pa/kernel/protocol";
-import { LockKeyhole } from "lucide-react";
+import { ArrowUpRight, LockKeyhole } from "lucide-react";
 import type { CSSProperties } from "react";
 import { comparisonLookup, comparisonNames } from "../compiler/comparison.ts";
-import type { CrystalDrillCell } from "../card_host.ts";
+import { type CrystalDrillCell, recordLabel } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
 import { ValueCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
@@ -46,11 +47,13 @@ export function KpiStage({
   summary = false,
   fill,
   onDrill,
+  external = false,
 }: Omit<MeasureEntry, "column"> & {
   compact: boolean;
   summary?: boolean;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
+  external?: boolean;
 }) {
   // A shifted clock names its own reference point; any other reference is named by its label.
   const shifted = payload.comparison?.kind === "yoy" || payload.comparison?.kind === "mom";
@@ -104,6 +107,11 @@ export function KpiStage({
   const figures = (row: CrystalBoxPayload["rows"][number], rowIndex: number) =>
     measures.map((column) => {
       const cell = row[column.key];
+      const open =
+        onDrill && drillableCell(payload, column.key, rowIndex)
+          ? () => onDrill({ measure: column.key, row: rowIndex })
+          : undefined;
+      const records = recordLabel(column.drilldown);
       const entry = lookup(row, column.key);
       const reference =
         payload.comparison && comparisonNames(payload.comparison, column.key).reference;
@@ -147,15 +155,7 @@ export function KpiStage({
             {cell?.suppressed ? (
               <HiddenFigure />
             ) : (
-              <ValueCell
-                column={column}
-                cell={cell}
-                onDrill={
-                  onDrill && column.drilldown
-                    ? () => onDrill({ measure: column.key, row: rowIndex })
-                    : undefined
-                }
-              />
+              <ValueCell column={column} cell={cell} onDrill={open} />
             )}
             {unit && (
               <span
@@ -182,6 +182,21 @@ export function KpiStage({
                 {formatMeasureValue(entry.reference_value, column)}
               </span>
             </p>
+          )}
+          {sole && open && (
+            <button
+              type="button"
+              className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded-xs text-xs text-interactive-strong hover:underline pa-focus"
+              onClick={open}
+            >
+              {external ? (
+                <ArrowUpRight aria-hidden="true" className="size-3.5" />
+              ) : (
+                <LockKeyhole aria-hidden="true" className="size-3" />
+              )}
+              {external ? "在 PA 中查看" : "查看"}
+              {records}
+            </button>
           )}
         </div>
       );

@@ -1,11 +1,58 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
-import type { GovernanceGate, RunFacts } from "@pa/kernel/protocol";
+import {
+  drillableCell,
+  hasDrilldown,
+  recordBlockReason,
+  recordLink,
+  type CrystalBoxPayload,
+  type GovernanceGate,
+  type RunFacts,
+} from "@pa/kernel/protocol";
 import { CardFooter, RunBasis } from "../src/components/RunBasis.tsx";
 import { ResultNotes } from "../src/components/CardHeader.tsx";
 import { base, button, click } from "./_card.ts";
 
 afterEach(cleanup);
+
+test("名单入口、直达链接和运行依据以同一单元格权限为准", () => {
+  const card: CrystalBoxPayload = {
+    ...base,
+    columns: [base.columns[1]!, base.columns[2]!],
+    rows: [{ org_name: { value: "A" }, headcount: { value: 21, suppressed: true } }],
+  };
+  const url = "https://pa.example/explore?run=run-1";
+  const name = "headcount";
+  const { container, rerender } = render(<RunBasis payload={card} />);
+  expect(container.textContent).toContain("样本受隐私保护");
+  expect(hasDrilldown(card)).toBe(false);
+  expect(recordLink(url, card, name, 0)).toBeUndefined();
+  card.rows = [{ org_name: { value: null, suppressed: true }, headcount: { value: 12 } }];
+  expect(recordBlockReason(card, name)).toBe("suppressed");
+  card.rows = [{ org_name: { value: null }, headcount: { value: 0 } }];
+  expect(drillableCell(card, name, 0)).toBe(true);
+  expect(drillableCell(card, name, 0.5)).toBe(false);
+  card.rows = [{ org_name: { value: "A" }, headcount: { value: null } }];
+  expect(recordBlockReason(card, name)).toBe("empty");
+  card.overall_row = { headcount: { value: 42 } };
+  expect(drillableCell(card, name, "overall")).toBe(false);
+  card.columns[1] = {
+    ...card.columns[1]!,
+    drilldown: { kind: "records", dimensions: ["org_name"], overall: true },
+  };
+  expect(hasDrilldown(card)).toBe(true);
+  expect(recordLink(url, card, name, "overall")).toBe(`${url}&measure=headcount&row=overall`);
+  for (const [reason, text] of [
+    ["permission", "当前权限仅支持汇总分析"],
+    ["stale", "数据已更新"],
+    ["unsupported", "该指标不支持查看构成记录"],
+  ] as const) {
+    card.columns[1] = { ...card.columns[1]!, drilldown: undefined, records_unavailable: reason };
+    rerender(<RunBasis payload={card} />);
+    expect(container.textContent).toContain(text);
+    expect(recordLink(url, card, name, "overall")).toBeUndefined();
+  }
+});
 
 test("运行依据只写发生过的事：没有筛选与保护时整行不出现，全权查看者没有权限提示", () => {
   const show = (run_facts: RunFacts) => {
@@ -59,7 +106,7 @@ test("排查标识只进剪贴板；页脚的回执在时顶替权限提示", as
     <CardFooter
       payload={base}
       copyText={async (text) => written.push(text) > 0}
-      recordsElsewhere
+      recordsElsewhere="hint"
       receipt={receipt}
     />
   );

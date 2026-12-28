@@ -23,7 +23,22 @@ const CATALOG_SOURCES: AdminCatalogSource[] = [
     supports_drilldown: true,
     columns: [
       { name: "period_month", title: "月份", scalar: "string", pii: false, structural: true },
-      { name: "employee_id", title: "员工编号", scalar: "string", pii: false, structural: true },
+      {
+        name: "employee_id",
+        title: "员工编号",
+        identity: true,
+        scalar: "string",
+        pii: false,
+        structural: true,
+      },
+      {
+        name: "department_id",
+        title: "部门编码",
+        scalar: "string",
+        pii: false,
+        structural: true,
+        hidden: true,
+      },
       { name: "gender", title: "性别", scalar: "string", pii: false, structural: false },
       { name: "fte", title: "全职当量", scalar: "number", pii: false, structural: false },
       { name: "employee_name", title: "员工姓名", scalar: "string", pii: true, structural: false },
@@ -115,6 +130,10 @@ describe("数据权限包管理与成员权限配置组件", () => {
   let AccessPackEditorSheet: typeof import("./AccessPackEditorSheet").AccessPackEditorSheet;
   let UserPermissionFieldsMod: typeof import("./UserPermissionFields");
   let shell: typeof import("#/ui/index");
+
+  function level(view: ReturnType<typeof rtl.within>, field: string, name: string) {
+    return rtl.within(view.getByRole("radiogroup", { name: field })).getByRole("radio", { name });
+  }
 
   let storedPacks: AccessPack[] = [];
   let createdPayloads: AccessPackInput[] = [];
@@ -225,7 +244,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     };
   }
 
-  test("实名下钻筛选与数据表搜索取交集，清空搜索保留筛选", async () => {
+  test("明细权限筛选与数据表搜索取交集，清空搜索保留筛选", async () => {
     storedPacks = [...INITIAL_PACKS];
     const { baseElement } = renderQuery(
       <shell.ShellChromeProvider>
@@ -234,7 +253,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     );
     const view = rtl.within(baseElement);
     rtl.fireEvent.click(await view.findByRole("combobox", { name: "权限包筛选" }));
-    const option = (await view.findAllByRole("option", { name: "含实名下钻" })).find((item) =>
+    const option = (await view.findAllByRole("option", { name: "含明细" })).find((item) =>
       item.closest("[data-open]"),
     )!;
     rtl.fireEvent.pointerDown(option);
@@ -248,7 +267,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(view.queryByText("基础人事与敬业度")).toBeNull();
   });
 
-  test("AccessPacksPanel 与编辑器：过滤 entity_survival、按 supports_drilldown 显隐下钻与实名列、取消下钻清空 PII 并校验带 revision 删除", async () => {
+  test("权限包编辑器按表展示业务字段档位，批量授权不包含个人标识，删除校验 revision", async () => {
     storedPacks = [...INITIAL_PACKS];
     const { baseElement } = renderQuery(
       <shell.ShellChromeProvider>
@@ -262,9 +281,9 @@ describe("数据权限包管理与成员权限配置组件", () => {
       expect(view.getByText("基础人事与敬业度")).toBeTruthy();
     });
     expect(view.getByText("2 张表 · 3 个字段")).toBeTruthy();
-    expect(view.getByText("仅聚合")).toBeTruthy();
+    expect(view.getByText("仅汇总")).toBeTruthy();
     expect(view.getByText("2 人")).toBeTruthy();
-    expect(view.getByText("可下钻 1 张表")).toBeTruthy();
+    expect(view.getByText("1 张表可查明细")).toBeTruthy();
 
     const search = view.getByRole("searchbox", { name: "搜索数据权限包" });
     rtl.fireEvent.change(search, { target: { value: "q12" } });
@@ -282,35 +301,40 @@ describe("数据权限包管理与成员权限配置组件", () => {
     rtl.fireEvent.click(view.getByRole("checkbox", { name: /Q12 匿名敬业度/ }));
     expect(view.getByText("强匿名，少于 5 人隐藏")).toBeTruthy();
     rtl.fireEvent.click(view.getByRole("checkbox", { name: /编制计划/ }));
-    expect(view.queryByRole("checkbox", { name: "允许受控实名明细下钻" })).toBeNull();
-
+    expect(view.queryByRole("radio", { name: "可看明细" })).toBeNull();
     rtl.fireEvent.click(view.getByRole("checkbox", { name: /员工月度快照/ }));
-    expect(view.getByRole("checkbox", { name: "性别" })).toBeTruthy();
-    expect(view.getByRole("checkbox", { name: "全职当量" })).toBeTruthy();
-    expect(view.queryByRole("checkbox", { name: "员工编号" })).toBeNull();
-
-    const selectAllButtons = view.getAllByRole("button", { name: "全选当前列" });
-    rtl.fireEvent.click(selectAllButtons[0]!);
-    expect(view.getByRole("checkbox", { name: "性别" }).getAttribute("aria-checked")).toBe("true");
-    expect(view.getByRole("checkbox", { name: "全职当量" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
-
-    const clearButtons = view.getAllByRole("button", { name: "清空" });
-    rtl.fireEvent.click(clearButtons[0]!);
-    expect(view.getByRole("checkbox", { name: "性别" }).getAttribute("aria-checked")).toBe("false");
-    rtl.fireEvent.click(view.getByRole("checkbox", { name: "性别" }));
-
-    const drillCheckbox = view.getByRole("checkbox", { name: "允许受控实名明细下钻" });
-    rtl.fireEvent.click(drillCheckbox);
+    expect(level(view, "性别", "不可访问").getAttribute("aria-checked")).toBe("true");
+    expect(level(view, "月份", "仅汇总").getAttribute("aria-checked")).toBe("true");
+    expect(view.queryByRole("radiogroup", { name: "员工编号" })).toBeNull();
+    expect(view.queryByText("部门编码")).toBeNull();
+    expect(
+      rtl
+        .within(view.getByRole("radiogroup", { name: "月份" }))
+        .queryByRole("radio", { name: "不可访问" }),
+    ).toBeNull();
+    const idCheckbox = view.getByRole("checkbox", { name: "员工编号" });
     const piiCheckbox = view.getByRole("checkbox", { name: "员工姓名" });
+    rtl.fireEvent.click(view.getByRole("button", { name: "全部可看明细" }));
+    expect(level(view, "月份", "可看明细").getAttribute("aria-checked")).toBe("true");
+    expect(level(view, "性别", "可看明细").getAttribute("aria-checked")).toBe("true");
+    expect(level(view, "全职当量", "可看明细").getAttribute("aria-checked")).toBe("true");
+    expect(idCheckbox.getAttribute("aria-checked")).toBe("false");
+    expect(piiCheckbox.getAttribute("aria-checked")).toBe("false");
     rtl.fireEvent.click(piiCheckbox);
-    expect(view.getByText("3 张表 · 1 张允许实名下钻")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "全部仅汇总" }));
+    expect(level(view, "月份", "仅汇总").getAttribute("aria-checked")).toBe("true");
+    expect(view.getByRole("button", { name: "全部仅汇总" }).hasAttribute("disabled")).toBe(true);
+    expect(level(view, "全职当量", "仅汇总").getAttribute("aria-checked")).toBe("true");
+    rtl.fireEvent.click(view.getAllByRole("button", { name: "清空" })[0]!);
+    expect(level(view, "性别", "不可访问").getAttribute("aria-checked")).toBe("true");
+    rtl.fireEvent.click(level(view, "性别", "仅汇总"));
+    expect(view.getByText("3 张表 · 1 张表可查明细")).toBeTruthy();
     expect(piiCheckbox.getAttribute("aria-checked")).toBe("true");
-
-    rtl.fireEvent.click(drillCheckbox);
-    expect(view.queryByRole("checkbox", { name: "员工姓名" })).toBeNull();
-    expect(view.getByText("3 张表 · 仅聚合")).toBeTruthy();
+    rtl.fireEvent.click(piiCheckbox);
+    expect(view.getByText("3 张表 · 仅汇总")).toBeTruthy();
+    rtl.fireEvent.click(idCheckbox);
+    rtl.fireEvent.click(level(view, "月份", "可看明细"));
+    expect(view.getByText("3 张表 · 1 张表可查明细")).toBeTruthy();
 
     rtl.fireEvent.click(view.getByRole("button", { name: "创建权限包" }));
     await rtl.waitFor(() => {
@@ -319,7 +343,10 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(createdPayloads[0]).toEqual({
       name: "人事分析包",
       sources: {
-        employee_snapshot: { columns: ["gender"] },
+        employee_snapshot: {
+          columns: ["employee_id", "gender", "period_month"],
+          record_columns: ["employee_id", "period_month"],
+        },
         headcount_plan: { columns: [] },
         q12_survey: { columns: [] },
       },
@@ -467,20 +494,18 @@ describe("数据权限包管理与成员权限配置组件", () => {
         rtl.fireEvent.click(view.getByRole("button", { name: "展开员工月度快照的字段" }));
       });
     };
-    expect(view.queryByRole("checkbox", { name: "性别" })).toBeNull();
+    expect(view.queryByRole("radiogroup", { name: "性别" })).toBeNull();
     await expand();
-    const search = view.getByRole("searchbox", { name: "搜索员工月度快照的业务字段" });
+    const search = view.getByRole("searchbox", { name: "搜索员工月度快照的字段" });
     rtl.fireEvent.change(search, { target: { value: "性别" } });
-    expect(view.queryByRole("button", { name: "全选当前列" })).toBeNull();
+    expect(view.queryByRole("button", { name: "全部可看明细" })).toBeNull();
     expect(view.queryByRole("button", { name: "清空" })).toBeNull();
-    rtl.fireEvent.click(view.getByRole("checkbox", { name: "性别" }));
+    rtl.fireEvent.click(level(view, "性别", "不可访问"));
     rtl.fireEvent.click(view.getByRole("button", { name: "收起员工月度快照的字段" }));
     await expand();
-    expect(view.getByRole("checkbox", { name: "性别" }).getAttribute("aria-checked")).toBe("false");
+    expect(level(view, "性别", "仅汇总").getAttribute("aria-checked")).toBe("false");
     rtl.fireEvent.change(view.getByRole("searchbox"), { target: { value: "" } });
-    expect(view.getByRole("checkbox", { name: "全职当量" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
+    expect(level(view, "全职当量", "仅汇总").getAttribute("aria-checked")).toBe("true");
   });
 
   test("含失效规则的现有包：默认展示告警不静默裁剪，改规则前禁提，点击「移除已失效规则」后可提交清理结果", async () => {
@@ -521,7 +546,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(saveBtn.getAttribute("aria-disabled")).not.toBe("true");
 
     // 勾选一条业务字段但尚未移除失效规则：禁止保存规则变更
-    rtl.fireEvent.click(view.getByRole("checkbox", { name: "全职当量" }));
+    rtl.fireEvent.click(level(view, "全职当量", "仅汇总"));
     expect(saveBtn.getAttribute("aria-disabled")).toBe("true");
     expect(view.getByText("存在已失效的数据表或字段规则，请先移除后再保存规则修改")).toBeTruthy();
 
@@ -546,6 +571,43 @@ describe("数据权限包管理与成员权限配置组件", () => {
     });
   });
 
+  test("旧包撤下可见明细后，表头和摘要同时归零，保存时移除隐藏的明细授权", async () => {
+    const editing: AccessPack = {
+      ...INITIAL_PACKS[1]!,
+      sources: {
+        employee_snapshot: {
+          columns: ["department_id", "gender"],
+          drilldown: true,
+          drilldown_pii_columns: ["employee_name"],
+        },
+      },
+    };
+    storedPacks = [editing];
+    const { baseElement } = renderQuery(
+      <AccessPackEditorSheet
+        open
+        onOpenChange={() => {}}
+        pack={editing}
+        catalogState={{ status: "ready", sources: CATALOG_SOURCES }}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(view.getByText(/2 个明细字段/)).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "全部仅汇总" }));
+    rtl.fireEvent.click(view.getByRole("checkbox", { name: "员工姓名" }));
+    expect(view.queryByText(/个明细字段/)).toBeNull();
+    expect(view.getByText("1 张表 · 仅汇总")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "保存权限包" }));
+    await rtl.waitFor(() => expect(updatedPayloads).toHaveLength(1));
+    expect(updatedPayloads[0]).toEqual({
+      id: editing.id,
+      patch: {
+        revision: editing.revision,
+        sources: { employee_snapshot: { columns: ["department_id", "fte", "gender"] } },
+      },
+    });
+  });
+
   test("AccessPacksPanel 编辑现有含下钻权限包时回填实名列并携带 revision，409 冲突时显示错误并刷新列表", async () => {
     storedPacks = [...INITIAL_PACKS];
     const { baseElement } = renderQuery(
@@ -561,8 +623,8 @@ describe("数据权限包管理与成员权限配置组件", () => {
     });
 
     rtl.fireEvent.click(view.getByRole("button", { name: "员工实名明细" }));
-    const drillCheckbox = await view.findByRole("checkbox", { name: "允许受控实名明细下钻" });
-    expect(drillCheckbox.getAttribute("aria-checked")).toBe("true");
+    await view.findByRole("radiogroup", { name: "性别" });
+    expect(level(view, "性别", "可看明细").getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("checkbox", { name: "员工姓名" }).getAttribute("aria-checked")).toBe(
       "true",
     );
@@ -575,7 +637,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
         409,
       );
     };
-    rtl.fireEvent.click(view.getByRole("checkbox", { name: "全职当量" }));
+    rtl.fireEvent.click(level(view, "全职当量", "仅汇总"));
     rtl.fireEvent.click(view.getByRole("button", { name: "保存权限包" }));
 
     expect(await view.findByText("数据权限包已被其他人修改，请刷新后重试")).toBeTruthy();
@@ -598,7 +660,7 @@ describe("数据权限包管理与成员权限配置组件", () => {
         sources: {
           employee_snapshot: {
             columns: ["fte", "gender"],
-            drilldown: true,
+            record_columns: ["gender"],
             drilldown_pii_columns: ["employee_name"],
           },
         },
@@ -643,8 +705,15 @@ describe("数据权限包管理与成员权限配置组件", () => {
     const drillPack = view.getByRole("checkbox", { name: /员工实名明细/ });
     expect(drillPack.getAttribute("aria-checked")).toBe("false");
     expect(view.queryByText("受控实名下钻")).toBeNull();
-    expect(view.getByText("允许实名下钻 · 员工月度快照")).toBeTruthy();
-    expect(view.queryByText("员工月度快照")).toBeNull();
+    expect(view.getByText("可看明细 · 员工月度快照")).toBeTruthy();
+    expect(view.getByText("生效权限预览")).toBeTruthy();
+    expect(view.getByText("月份、性别、全职当量")).toBeTruthy();
+    rtl.fireEvent.click(drillPack);
+    expect(view.getByText("适用范围为全部组织。同一字段取各权限包中最高的权限。")).toBeTruthy();
+    expect(view.getByText("月份、全职当量")).toBeTruthy();
+    expect(view.getByText("性别、员工姓名")).toBeTruthy();
+    rtl.fireEvent.click(drillPack);
+    expect(view.queryByText("性别、员工姓名")).toBeNull();
     rtl.fireEvent.click(view.getByRole("button", { name: "「员工实名明细」的说明" }));
     expect(await view.findByText("受控实名下钻")).toBeTruthy();
     expect(drillPack.getAttribute("aria-checked")).toBe("false");
