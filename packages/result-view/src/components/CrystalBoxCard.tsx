@@ -1,14 +1,17 @@
 import {
   hasDrilldown,
-  type AttributionPayload,
+  requiredGroupBy,
+  scalarLabel,
+  type ViewFilter,
   type BaselineComparison,
   regroupable,
   type CrystalBoxPayload,
   explainableMeasures,
 } from "@pa/kernel/protocol";
 import { DefinitionHost } from "./MeasureDefinition.tsx";
+import { quietButton } from "./control_kit.tsx";
 import { useRunPanel } from "./use_run_panel.ts";
-import { useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
   useCurrentPayload,
@@ -27,14 +30,13 @@ import {
   pruneDrillHistory,
   recordDrillHistory,
 } from "../view_edit.ts";
-import { AttributionSection } from "./AttributionPanel.tsx";
+import { AttributionPanel } from "./AttributionPanel.tsx";
 import { CardControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader } from "./CardHeader.tsx";
 import { ChartStage, StageSwitches, stagePicker } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
 import { CardFooter } from "./RunBasis.tsx";
-import type { ResultActions } from "./StageControls.tsx";
 import { PlotEditor, TablePlotPicker } from "./PlotEditor.tsx";
 
 interface CrystalBoxCardProps {
@@ -73,7 +75,7 @@ export function CrystalBoxCard({
     host: provided,
     visitKey: visitIdentity,
   });
-  const { stage, table, actions: displayActions } = useCardStage(payload, provided, true);
+  const { stage, table, actions } = useCardStage(payload, provided, true);
   const drillHistory = useMemo(() => pruneDrillHistory(drillPath, payload), [drillPath, payload]);
   // Non-drill edits preserve any still-valid drill entries on the new visit and prune invalidated ones.
   const host: CardHost = rankingHost.edit
@@ -111,6 +113,7 @@ export function CrystalBoxCard({
   }, [shown]);
   const { compareBaseline, explain } = host;
   const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
+  const shared = payload.controls?.dimensions;
   const baseline = useRunPanel<BaselineComparison>(
     payload.run_id,
     "官方指标暂时算不出来，请重试。",
@@ -119,23 +122,74 @@ export function CrystalBoxCard({
     compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
   const readable = stage.presentation.capabilities.has_readable_figure;
   const stageKind = stage.presentation.stageKind;
-  const targets = explainableMeasures(payload, { dimensions });
-  /** The measure being read, or the first explainable one: an attribution breaks down one at a time. */
+  const targets = explainableMeasures(payload);
   const focus = stage.presentation.focus;
-  const measure = focus !== undefined ? targets.find((c) => c.key === focus)?.key : targets[0]?.key;
-  const attribution = useRunPanel<AttributionPayload>(
-    payload.run_id,
-    "无法完成归因拆解。",
-    measure,
-  );
-  const actions: ResultActions = {
-    ...displayActions,
-    explain:
-      readable && explain && measure !== undefined
-        ? () => attribution.toggle((signal) => explain({ measure }, signal))
+  const target = focus !== undefined ? targets.find((c) => c.key === focus) : targets[0];
+  const measure = target?.key;
+  const initialDimension = target?.attribution?.default_dimension;
+  const [panel, setPanel] = useState<{
+    visit: unknown;
+    source: CrystalBoxPayload;
+    measure: string;
+  }>();
+  const available = readable && explain && measure !== undefined && initialDimension;
+  if (
+    panel &&
+    (!available ||
+      panel.visit !== visitIdentity ||
+      panel.source !== source ||
+      panel.measure !== measure)
+  )
+    setPanel(undefined);
+  const showing = !!panel && !!available;
+  const toggle = () =>
+    setPanel(panel || !measure ? undefined : { visit: visitIdentity, source, measure });
+  const comparison = payload.comparison;
+  const once = comparison?.kind === "latest" || comparison?.kind === "run";
+  const explore: React.ComponentProps<typeof AttributionPanel>["explore"] = (key) => {
+    const { edit } = host;
+    if (!edit || host.busy) return {};
+    const field = dimensions.find((d) => d.key === key);
+    const sharedField = shared ? shared.find((d) => d.key === key) : field;
+    const canGroup = field?.groupable && sharedField?.groupable && regroupable(payload);
+    const required = requiredGroupBy(payload);
+    const membershipOnly = host.membershipOnly || payload.controls?.membership_only;
+    return {
+      group: canGroup
+        ? () => {
+            setPanel(undefined);
+            edit({ require_same_org_scope: true, group_by: [...new Set([...required, key])] });
+          }
         : undefined,
+      filter: (value) => {
+        if (
+          !field ||
+          !sharedField ||
+          once ||
+          comparison?.slice?.filters !== undefined ||
+          (membershipOnly && value === null)
+        )
+          return;
+        return () => {
+          const appliedFilter: ViewFilter =
+            value === null ? { column: key, op: "is_null" } : { column: key, op: "eq", value };
+          const entry: DrillHistoryEntry = {
+            kind: "filter",
+            valueLabel: scalarLabel(value),
+            appliedFilter,
+          };
+          edit(
+            {
+              require_same_org_scope: true,
+              filters: [...(payload.view_spec.filters ?? []), appliedFilter],
+            },
+            undefined,
+            (next) => pruneDrillHistory([...drillHistory, entry], next),
+          );
+        };
+      },
+    };
   };
-
   const origin = (payload.diffs?.length || comparesBaseline) && (
     <DiffBanner
       key={payload.run_id}
@@ -177,87 +231,95 @@ export function CrystalBoxCard({
           actions={actions}
           fullscreen={fullscreen}
           display={
-            <>
-              {control.kind === "create_plot" && (
-                <TablePlotPicker
-                  key={payload.run_id}
-                  payload={payload}
-                  state={stage.state}
-                  control={control}
-                  disabled={!!host.busy}
-                  dispatch={(action) => {
-                    plotting.current = true;
-                    stage.dispatch(action);
-                  }}
-                />
-              )}
-              <StageSwitches actions={actions} triggerRef={displayRef} />
-            </>
+            !showing && (
+              <>
+                {control.kind === "create_plot" && (
+                  <TablePlotPicker
+                    key={payload.run_id}
+                    payload={payload}
+                    state={stage.state}
+                    control={control}
+                    disabled={!!host.busy}
+                    dispatch={(action) => {
+                      plotting.current = true;
+                      stage.dispatch(action);
+                    }}
+                  />
+                )}
+                <StageSwitches actions={actions} triggerRef={displayRef} />
+              </>
+            )
           }
           onToggleFullscreen={toggleFullscreen}
           saveSource={stage.presentation.saveSource}
           attribution={
-            actions.explain
-              ? {
-                  open: attribution.open,
-                  panelId: attributionPanelId,
-                  toggle: actions.explain,
-                }
-              : undefined
+            available ? { open: showing, panelId: attributionPanelId, toggle } : undefined
           }
         >
           {origin}
         </CardHeader>
         {decision}
         <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
-        <CardControls
-          hasTableSort={
-            stage.presentation.mode === "chart" && shown === "table" && table.columns.length > 0
-          }
-          payload={payload}
-          host={host}
-          drillHistory={drillHistory}
-          onDrillBack={onDrillBack}
-        >
-          {picker}
-        </CardControls>
-        <MeasureWarnings
-          payload={payload}
-          canGroup={!!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)}
-        />
-        <ChartStage
-          payload={payload}
-          host={host}
-          scene={{ kind: "analysis", fullscreen }}
-          summary={false}
-          canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
-          stage={stage}
-          table={table}
-          drills={host.busy ? [] : allDrills(payload, host)}
-          onDrillGroup={onDrillGroup}
-        />
-        <StageNotes payload={payload} stage={stage} />
-        {payload.comparison && <ComparisonNotice comparison={payload.comparison} />}
-        {baseline.open && (
+        {showing ? (
+          <section
+            id={attributionPanelId}
+            aria-label="归因拆解"
+            data-attribution="panel"
+            className="min-w-0 shrink-0 space-y-2 text-xs"
+          >
+            <button type="button" className={quietButton} onClick={toggle}>
+              返回主卡
+            </button>
+            <AttributionPanel
+              initialRequest={{ measure, dimensions: [initialDimension] }}
+              baseRunId={payload.run_id}
+              explain={explain}
+              explore={host.edit && explore}
+            />
+            {once && host.edit && (
+              <p className="text-secondary">一次性对照无法随筛选重放，调整主卡会取消该对照。</p>
+            )}
+          </section>
+        ) : (
+          <>
+            <CardControls
+              hasTableSort={
+                stage.presentation.mode === "chart" && shown === "table" && table.columns.length > 0
+              }
+              payload={payload}
+              host={host}
+              drillHistory={drillHistory}
+              onDrillBack={onDrillBack}
+            >
+              {picker}
+            </CardControls>
+            <MeasureWarnings
+              payload={payload}
+              canGroup={!!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)}
+            />
+            <ChartStage
+              payload={payload}
+              host={host}
+              scene={{ kind: "analysis", fullscreen }}
+              summary={false}
+              canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
+              stage={stage}
+              table={table}
+              drills={host.busy ? [] : allDrills(payload, host)}
+              onDrillGroup={onDrillGroup}
+            />
+            <StageNotes payload={payload} stage={stage} />
+            {payload.comparison && <ComparisonNotice comparison={payload.comparison} />}
+          </>
+        )}
+        {baseline.open && compareBaseline && (
           <BaselinePanel
             id={baselinePanelId}
             payload={payload}
             baseline={baseline.data}
             loading={baseline.loading}
             error={baseline.error}
-            onRetry={baseline.retry}
-          />
-        )}
-        {actions.explain && explain && attribution.open && (
-          <AttributionSection
-            id={attributionPanelId}
-            attribution={attribution.data}
-            loading={attribution.loading}
-            error={attribution.error}
-            onRetry={attribution.retry}
-            onMeasure={(measure) =>
-              attribution.load((signal) => explain({ measure }, signal), measure)
-            }
+            onRetry={() => baseline.retry(compareBaseline)}
           />
         )}
         <CardFooter

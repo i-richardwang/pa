@@ -57,19 +57,20 @@ const payload: CrystalBoxPayload = {
 const attribution: AttributionPayload = {
   run_id: "attr_1",
   base_run_id: "run_a",
+  calculation: "各组贡献之和为整体差值。",
   mode: "structure",
   title: "派生在职人数 · 归因拆解",
   trust_badge: "derived",
   publication_version: "v1",
-  measure: { key: "hc", title: "人数" },
+  measure: { default_dimension: "org", key: "hc", title: "人数" },
   measures: [
-    { key: "hc", title: "人数" },
-    { key: "rate", title: "离职率" },
+    { default_dimension: "org", key: "hc", title: "人数" },
+    { default_dimension: "org", key: "rate", title: "离职率" },
   ],
   current_label: "2026-11",
   current_total: 3,
   dimensions: [],
-  unexplored: [],
+  available_dimensions: [{ key: "org", title: "组织" }],
 };
 
 type ToolResult = Awaited<ReturnType<App["callServerTool"]>>;
@@ -365,7 +366,7 @@ describe("crystal_card", () => {
   });
 
   test("归因拆解沿用卡片凭证；对话直接送来的归因可以上屏，换指标时向它解释的卡片重新要", async () => {
-    const { lifecycle, host, calls, state, explainMeasure } = widget();
+    const { lifecycle, host, calls, state } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
     const { signal } = new AbortController();
     const inline = host().explain!({ measure: "hc" }, signal);
@@ -382,19 +383,22 @@ describe("crystal_card", () => {
       _meta: { payload: attribution, widget_token: "tok_a" },
     });
     expect(state()).toMatchObject({ payload: attribution, delivery: 2, error: null });
-    explainMeasure("rate");
+    const switched = host().explain!({ measure: "rate", dimensions: ["org"] }, signal);
     expect(calls[1]).toMatchObject({
       name: "explain_card",
-      arguments: { run_id: "run_a", widget_token: "tok_a", measure: "rate" },
+      arguments: { run_id: "run_a", widget_token: "tok_a", measure: "rate", dimensions: ["org"] },
     });
-    expect(state()).toMatchObject({ busy: true, payload: attribution });
-    const next = { ...attribution, run_id: "attr_2", measure: { key: "rate", title: "离职率" } };
+    const next = {
+      ...attribution,
+      run_id: "attr_2",
+      measure: { default_dimension: "org", key: "rate", title: "离职率" },
+    };
     await calls[1]!.answer({ content: [], _meta: { payload: next } });
-    expect(state()).toMatchObject({ busy: false, payload: next, widgetToken: "tok_a" });
-
-    explainMeasure("hc");
+    expect(await switched).toEqual(next);
+    expect(state()).toMatchObject({ busy: false, payload: attribution, widgetToken: "tok_a" });
+    const error = outcome(host().explain!({ measure: "hc" }, signal));
     await calls[2]!.answer({ isError: true, content: [{ type: "text", text: "无权访问" }] });
-    expect(state()).toMatchObject({ busy: false, payload: next, actionError: "无权访问" });
+    expect(await error).toBe("Error");
   });
 
   test("宿主拆除组件时中止全部请求，此后不再发出新请求", async () => {

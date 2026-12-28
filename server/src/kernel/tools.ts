@@ -749,7 +749,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "explain",
       title: "归因拆解",
       description:
-        "把单时点卡片的总量按维度拆成构成，对比卡片则拆解两侧差值，返回各维度的贡献、分异或集中度与守恒方式。每个维度各自拆解同一总量，不可相加。",
+        "单期拆解可加构成或加权偏离，对比拆解差值贡献。指定 dimensions 只算所选维度，省略时扫描分类维度。各维度独立，不能相加。top_n 仅截取代表分组，合计覆盖全量。",
       visibility: "model",
       inputSchema: explainInput,
       outputSchema: explainOutput,
@@ -909,7 +909,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       title: "拆解卡片总量",
       description: "按可用维度拆解卡片某个指标列的总量，或对比卡片的差值，返回完整归因结果。",
       visibility: "app",
-      inputSchema: explainInput.pick({ run_id: true, measure: true }),
+      inputSchema: explainInput.pick({ run_id: true, measure: true, dimensions: true }),
       outputSchema: attributionSummary,
       run: async (principal, input, envelope) => {
         const attribution = await service.attributions.explain(principal, input, envelope);

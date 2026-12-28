@@ -90,14 +90,21 @@ export interface SaveSource {
   readonly request: SaveRequest;
 }
 
-export type DrillHistoryEntry = {
-  hierarchyId: string;
-  fromColumn: string;
-  toColumn: string;
-  valueLabel: string;
-  previousColumnFilters: readonly ViewFilter[];
-  appliedFilter: ViewFilter;
-};
+export type DrillHistoryEntry =
+  | {
+      kind: "filter";
+      valueLabel: string;
+      appliedFilter: ViewFilter;
+    }
+  | {
+      kind?: "hierarchy";
+      hierarchyId: string;
+      fromColumn: string;
+      toColumn: string;
+      valueLabel: string;
+      previousColumnFilters: readonly ViewFilter[];
+      appliedFilter: ViewFilter;
+    };
 
 /**
  * One presentation-layer visit to a card: pairs an immutable query result with the session's drill
@@ -123,6 +130,7 @@ export function cardVisit(
  * `org_scope` replaces the view's whole organization scope; `null` clears it.
  */
 export interface ViewEditPatch {
+  require_same_org_scope?: true;
   clock?: ClockSpec;
   group_by?: string[];
   filters?: ViewFilter[];
@@ -137,6 +145,8 @@ export interface ViewEditPatch {
 }
 
 export type CrystalDrillCell = { measure: string; row: number | "overall" };
+
+export type AttributionRequest = { measure?: string; dimensions?: string[] };
 
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {
@@ -179,7 +189,7 @@ export interface CardHost {
   /** Runs the certified baseline of a derived card. */
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
   /** Breaks down one measure of the card, or the change it shows, by the available dimensions. */
-  explain?: (input: { measure?: string }, signal: AbortSignal) => Promise<AttributionPayload>;
+  explain?: (input: AttributionRequest, signal: AbortSignal) => Promise<AttributionPayload>;
   handoff?: (context: CrystalAgentHandoff) => void;
   /**
    * Full screen owned by the surface, which then sizes the card; without `toggle` there is none.

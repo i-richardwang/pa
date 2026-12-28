@@ -2178,3 +2178,28 @@ test("观察期只参与筛选时，选中的人数趋势保留入选依据，�
   );
   expect(container.querySelector('[data-governance="censored"]')).toBeNull();
 });
+
+test("单期普通人数不提供归因入口，同一指标可比后提供", () => {
+  const payload = structuredClone(regroupable);
+  for (const c of payload.columns)
+    if (c.key === "headcount") c.attribution = { kind: "additive", default_dimension: "org_name" };
+  const host = {
+    dimensions,
+    explain: async () => {
+      throw new Error("不应预取");
+    },
+  };
+  expect(renderHtml(<CrystalBoxCard payload={payload} host={host} />)).not.toContain("归因拆解");
+  payload.comparison = {
+    kind: "mom",
+    current_label: "本月",
+    reference_label: "上月",
+    formula: "current - reference",
+    comparable: true,
+    reference_row_count: 2,
+    measure_pairs: [headcountPair],
+    deltas: [],
+    suppressed_delta_count: 0,
+  };
+  expect(renderHtml(<CrystalBoxCard payload={payload} host={host} />)).toContain("归因拆解");
+});

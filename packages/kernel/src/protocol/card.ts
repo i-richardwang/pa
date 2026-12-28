@@ -14,6 +14,7 @@ import { MetricChangeSchema, type DefinitionDiff, type MetricChange } from "./di
 import {
   DefinitionSchema,
   degenerateTerms,
+  formulaRoot,
   ObservationExclusionSchema,
   RunFactsSchema,
   type Definition,
@@ -267,7 +268,7 @@ export function columnDefinition(
 /** The view formula is a reference; compare operands inside each projected metric. */
 export function degenerateMeasures({ reading }: Pick<CrystalBoxPayload, "reading">) {
   return reading.measures.flatMap(({ key, title, formula }) => {
-    const root = own(reading.uses, key)?.reading.measures[0]?.formula ?? formula;
+    const root = formulaRoot(reading, formula);
     const terms = degenerateTerms(root);
     return terms
       .filter(({ term }, i) => terms.findIndex((t) => t.term.op === term.op) === i)
@@ -404,6 +405,12 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z
     value_unit: ValueUnitSchema.optional(),
     ordered_values: z.array(z.string().min(1)).min(1).optional(),
     suppressible: z.boolean(),
+    attribution: z
+      .strictObject({
+        kind: z.enum(["additive", "additive_signed", "weighted_ratio"]),
+        default_dimension: z.string().min(1),
+      })
+      .optional(),
     records_unavailable: z.enum(["permission", "stale", "unsupported"]).optional(),
     drilldown: z
       .strictObject({

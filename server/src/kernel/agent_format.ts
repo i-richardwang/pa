@@ -1,5 +1,6 @@
 import {
   agentScope,
+  attributionBadge,
   compactNumber,
   consoleRunUrl,
   recordLink,
@@ -8,15 +9,13 @@ import {
   isPercent,
   type AttributionPayload,
   type AttributionSlice,
-  CONSERVATION_LABEL,
+  DIFFERENCE,
   comparisonGaps,
   DEFAULT_ATTRIBUTION_SLICES,
   ORTHOGONAL_DIMENSIONS_NOTE,
-  SHARE_LABEL,
   pointToDate,
   rawMeasureTitle,
   resolvePresentation,
-  SLICE_LABEL,
 } from "@pa/kernel/protocol";
 import type {
   DefinitionDiff,
@@ -279,35 +278,42 @@ export function formatQueryForAgent(
   };
 }
 
-/** Attributions list hundreds of figures, so they reach the model without their binary tail. */
-const compactSlice = ({ key, status, ...figures }: AttributionSlice) => ({
-  key,
-  ...(status !== "active" && { status }),
-  ...Object.fromEntries(
-    Object.entries(figures).flatMap(([name, value]) =>
-      typeof value === "number" ? [[name, compactNumber(value)]] : [],
+function compactSlice(
+  slice: AttributionSlice,
+  kind: AttributionPayload["comparison_kind"],
+): Record<string, unknown> {
+  const { key, ...fields } = slice;
+  const badge = attributionBadge(slice, kind);
+  return {
+    key,
+    ...(badge && { status_label: badge }),
+    ...Object.fromEntries(
+      Object.entries(fields).map(([name, value]) => [
+        name,
+        typeof value === "number" ? compactNumber(value) : value,
+      ]),
     ),
-  ),
-});
+  };
+}
 
-const SLICE_FIELDS = Object.keys(SLICE_LABEL) as (keyof typeof SLICE_LABEL)[];
+function representatives(slices: readonly AttributionSlice[], count: number) {
+  const shown = slices.slice(0, count);
+  if (count < 2 || shown.length === slices.length) return shown;
+  const part = (s: AttributionSlice) => ("deviation" in s ? s.deviation : s.contribution);
+  const first = part(shown[0]!);
+  const opposite = (s: AttributionSlice) => Math.sign(part(s)) * Math.sign(first) < 0;
+  if (!shown.some(opposite)) {
+    const other = slices.find(opposite);
+    if (other) shown[count - 1] = other;
+  }
+  return shown;
+}
 
 const rawMeasure = (measure: AttributionPayload["measure"]) => ({
   ...measure,
   title: rawMeasureTitle(measure),
 });
 
-/** What the figures the slices of `dimensions` hold are called, so no reader has to translate them. */
-function fieldLabels({ mode, dimensions }: AttributionPayload): Record<string, string> {
-  const slices = dimensions.flatMap((d) => (d.status === "explained" ? d.slices : []));
-  const held = (field: keyof AttributionSlice) => slices.some((s) => typeof s[field] === "number");
-  return Object.fromEntries([
-    ...SLICE_FIELDS.flatMap((field) => (held(field) ? [[field, SLICE_LABEL[field]]] : [])),
-    ...(held("share") ? [["share", SHARE_LABEL[mode]]] : []),
-  ]);
-}
-
-/** An attribution as a model reads it: the largest `top_n` slices of each dimension. */
 export function formatAttributionForAgent(
   payload: AttributionPayload,
   {
@@ -317,20 +323,32 @@ export function formatAttributionForAgent(
 ) {
   const {
     dimensions,
-    unexplored,
     measure,
     measures,
     current_total,
     reference_total,
     delta,
+    scope_changed: _,
     ...head
   } = payload;
-  const left = (status: "protected" | "skipped") => {
-    const entries = dimensions.flatMap((d) =>
-      d.status === status ? [{ key: d.key, title: d.title, reason: d.reason }] : [],
-    );
-    return entries.length ? { [status]: entries } : {};
+  const left = (status: "unconserved" | "protected" | "skipped") => {
+    const entries = dimensions.filter((d) => d.status === status);
+    return entries.length ? entries : undefined;
   };
+  const difference = payload.comparison_kind ? DIFFERENCE[payload.comparison_kind] : "构成";
+  const labels = {
+    current: "本组数值",
+    reference: "对照数值",
+    contribution: "整体贡献",
+    share: delta === undefined ? "占总量" : `占总${difference}`,
+    rate_effect: "自身贡献",
+    mix_effect: "构成贡献",
+    weight: "体量占比",
+    reference_weight: "对照体量占比",
+    gap: "本组与整体的差距",
+    deviation: "加权偏离",
+  };
+  const explained = dimensions.filter((d) => d.status === "explained");
   return {
     ok: true,
     ...head,
@@ -339,26 +357,26 @@ export function formatAttributionForAgent(
     current_total: compactNumber(current_total),
     ...(reference_total !== undefined && { reference_total: compactNumber(reference_total) }),
     ...(delta !== undefined && { delta: compactNumber(delta) }),
-    field_labels: fieldLabels(payload),
-    dimensions: dimensions.flatMap((d) => {
-      if (d.status !== "explained") return [];
-      const { status: _, conservation, signal, slices, total_slices, ...dimension } = d;
-      const shown = slices.slice(0, top_n);
-      return [
-        {
-          ...dimension,
-          conservation: `${conservation}（${CONSERVATION_LABEL[conservation]}）`,
-          ...(signal && { signal: { ...signal, value: compactNumber(signal.value) } }),
-          slices: shown.map(compactSlice),
-          total_slices,
-          truncated: total_slices > shown.length,
-        },
-      ];
+    field_labels: Object.fromEntries(
+      Object.entries(labels).filter(([key]) =>
+        explained.some((d) => d.slices.some((s) => key in s)),
+      ),
+    ),
+    dimensions: explained.map(({ slices, ...summary }) => {
+      const shown = representatives(slices, top_n);
+      return {
+        ...summary,
+        total_slices: slices.length,
+        slices: shown.map((s) => compactSlice(s, payload.comparison_kind)),
+        truncated: shown.length < slices.length,
+      };
     }),
-    ...left("protected"),
-    ...left("skipped"),
-    ...(unexplored.length > 0 && { unexplored }),
+    unconserved: left("unconserved"),
+    protected: left("protected"),
+    skipped: left("skipped"),
     note: ORTHOGONAL_DIMENSIONS_NOTE,
+    next_action:
+      "调用 explain 时把 base_run_id 传给 run_id，把 measure.key 传给 measure，从 available_dimensions 选择维度键传给 dimensions。无法加总时可用 query 的 from 和 group_by 查看原卡分组。受保护结果禁止反推。",
     card_presented,
   };
 }

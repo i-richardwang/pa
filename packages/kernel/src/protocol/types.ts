@@ -117,6 +117,10 @@ export interface ColumnDrilldown {
 }
 
 export interface OutputColumn {
+  attribution?: {
+    kind: "additive" | "additive_signed" | "weighted_ratio";
+    default_dimension: string;
+  };
   drilldown?: ColumnDrilldown;
   records_unavailable?: "permission" | "stale" | "unsupported";
   key: string;

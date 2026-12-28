@@ -1,18 +1,21 @@
 import {
   isCategorical,
-  type AnalysisUnit,
   attributeDimension,
   type AttributionDimension,
   type AttributionPayload,
+  AttributionPayloadSchema,
   type AttributionRun,
   type AttributionTotal,
   attributionTotal,
   clockRangeLabel,
-  columnSource,
   type ComposedView,
-  type CrystalBoxPayload,
   diagnostic,
-  extractRatioSpec,
+  type SupportedAttributionPlan,
+  logicDigest,
+  canonical,
+  type ViewFilter,
+  type AnalysisUnit,
+  sameAttributionValue,
   isAttributionId,
   isLocalMetricRef,
   type KernelDiagnostic,
@@ -20,28 +23,24 @@ import {
   MAX_ATTRIBUTION_DIMENSIONS,
   type MeasuredColumns,
   type MeasuredSide,
-  rankDimensions,
+  cardGrouping,
+  type DimensionName,
   RATIO_PARTS,
-  unfold,
   unwrapJsonInput,
   type ViewSpec,
   withRatioParts,
 } from "@pa/kernel";
-import {
-  activeGroupBy,
-  explainableMeasures,
-  intrinsicDimensions,
-  pinnedDimensions,
-  sameValueUnit,
-} from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { viewLogic } from "../protocol/artifacts.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import {
   type CardAccess,
-  cardSources,
+  availableDimensions,
   explained,
+  measured,
+  type MeasuredCard,
+  type MeasuredCards,
   measuresOf,
   type OpenCard,
 } from "./card_access.ts";
@@ -62,26 +61,65 @@ function refuse(message: string, suggestion: string): never {
 const named = (entries: readonly { key: string; title: string }[]) =>
   entries.map(({ key, title }) => `${key}（${title}）`).join("、");
 
+function filterKey(filter: ViewFilter) {
+  if (!("values" in filter)) return canonical(filter);
+  const values = [...new Set(filter.values)];
+  if (filter.op === "in" && values.length === 1)
+    return canonical({ column: filter.column, op: "eq", value: values[0] });
+  return canonical({ ...filter, values: values.map(canonical).sort() });
+}
+
+function comparisonFacts(
+  { current: base, reference, differentOrganizations }: MeasuredCards,
+  current: number,
+  previous: number,
+) {
+  const facts = ({ targets, ctx, run, key: measure }: MeasuredCard) => {
+    const { source } = targets.get(measure)!;
+    const filters = [...new Set(run.view_spec.filters?.map(filterKey))].sort();
+    return {
+      logic: canonical([
+        source.measure,
+        source.unit.version,
+        logicDigest(source.unit, ctx.registry, ctx.pkg.catalog),
+      ]),
+      point: run.values.meta.clock_points[0],
+      population: canonical([filters, source.checked.params]),
+    };
+  };
+  const a = facts(base),
+    b = facts(reference!);
+  const time = a.point !== b.point;
+  const group = a.population !== b.population || differentOrganizations;
+  const caliber = a.logic !== b.logic;
+  const differences = (["time", "group", "caliber"] as const).filter(
+    (key) => ({ time, group, caliber })[key],
+  );
+  const comparison_kind = differences.length === 1 ? differences[0]! : "run";
+  const kind = base.payload.comparison!.kind;
+  const labels = {
+    time: kind === "yoy" ? "同比" : kind === "mom" ? "环比" : "时点对比",
+    group: "群体差异",
+    caliber: "口径差异",
+    run: "两次运行对比",
+  };
+  return {
+    mode: "change" as const,
+    comparison_kind,
+    comparison_label: labels[comparison_kind],
+    reference_total: previous,
+    delta: current - previous,
+  } as const;
+}
+
 /** One side of an attribution: the view of the measure alone, and the columns that carry it. */
 interface Side {
   ctx: RequestContext;
   view: ViewSpec;
   columns: MeasuredColumns;
-  /** True when `view` runs a synthesized ratio companion unit rather than the user's metric. */
-  isCompanion?: true;
-}
-
-/** `metric` with the two quantities of the ratio `measure` beside it, when it is one. */
-function companionOf(
-  ctx: RequestContext,
-  metric: AnalysisUnit,
-  measure: string,
-): AnalysisUnit | undefined {
-  const flat = unfold(metric, ctx.registry);
-  const ratio = extractRatioSpec(flat, measure);
-  if (!ratio) return undefined;
-  const { lineage: _, assertions: _a, invariants: _i, ...unit } = withRatioParts(flat, ratio);
-  return localUnit({ ...unit, status: "draft", space: "personal" });
+  family: SupportedAttributionPlan;
+  disclosed: number;
+  reuse: boolean;
 }
 
 /** The checked view of `side` under `group_by`, before anything runs it. */
@@ -89,52 +127,48 @@ function composed({ ctx, view }: Pick<Side, "ctx" | "view">, group_by: string[])
   return prepareView(ctx, { ...view, group_by }, view.clock ?? { kind: "latest" });
 }
 
-/**
- * The metric of a card that yields `measure`, alone and whole, over the rows and at the point the
- * card showed. A ratio is read through a companion that also yields its two quantities; the metric
- * itself stands in where governance admits no companion.
- */
-function sideOf({ run, ctx, composed: card }: OpenCard, measure: string): Side {
-  const source = columnSource(card, measure);
-  if (!source) throw new Error(`No metric of run ${run.run_id} yields ${measure}`);
+function sideOf({ run, ctx: live, targets, key: measure }: MeasuredCard): Side {
+  const { plan: family, disclosed, source, reuse } = targets.get(measure)!;
+  // Admission has proved the live grant covers the recorded scope, not that it is identical.
+  let ctx: RequestContext = {
+    ...live,
+    analysisFor: (view) => ({ ...live.analysisFor(view), org_clauses: run.viewer.org_clauses }),
+  };
   const { filters, org_scope } = run.view_spec;
   const { ref, unit: metric } = source;
-  const of = (unit: AnalysisUnit, local: boolean): ViewSpec => ({
-    id: newViewId(),
-    title: metric.title,
-    space: "personal",
-    metrics: [
-      {
-        unit_id: unit.id,
-        version: unit.version,
-        ...(local && { local: true as const }),
-        ...(ref.params && { params: ref.params }),
-      },
-    ],
-    ...(filters && { filters }),
-    ...(org_scope && { org_scope }),
-    clock: frozenClock(run.clock, run.values.meta.clock_points),
-  });
-  const plain: Side = {
-    ctx,
-    view: of(metric, isLocalMetricRef(ref)),
-    columns: { measure: source.measure },
-  };
-  const companion = companionOf(ctx, metric, source.measure);
-  if (!companion) return plain;
-  const widened: Side = {
-    ctx: withLocalUnits(ctx, [companion]),
-    view: of(companion, true),
-    columns: { ...plain.columns, ...RATIO_PARTS },
-    isCompanion: true,
-  };
-  try {
-    composed(widened, []);
-    return widened;
-  } catch (error) {
-    if (error instanceof KernelError) return plain;
-    throw error;
+  let unit = metric;
+  if (family.kind === "weighted_ratio") {
+    const companions: AnalysisUnit[] = [];
+    unit = withRatioParts(family, (definition) => {
+      const local = localUnit(definition);
+      companions.push(local);
+      return local;
+    });
+    ctx = withLocalUnits(ctx, companions);
   }
+  return {
+    ctx,
+    family,
+    disclosed,
+    reuse,
+    columns: { measure: source.measure, ...(family.kind === "weighted_ratio" && RATIO_PARTS) },
+    view: {
+      id: newViewId(),
+      title: metric.title,
+      space: "personal",
+      metrics: [
+        {
+          unit_id: unit.id,
+          version: unit.version,
+          ...((unit !== metric || isLocalMetricRef(ref)) && { local: true as const }),
+          ...(ref.params && { params: ref.params }),
+        },
+      ],
+      ...(filters && { filters }),
+      ...(org_scope && { org_scope }),
+      clock: frozenClock(run.clock, run.values.meta.clock_points),
+    },
+  };
 }
 
 /**
@@ -189,7 +223,9 @@ export class AttributionService {
       };
       this.audit.probing(envelope, asked);
       if (prior && !input.measure && !dimensions) {
-        const value = await this.cards.openAttribution(principal, run_id, undefined, envelope);
+        const value = await this.cards.openAttribution(principal, run_id, undefined, envelope, {
+          allowRedacted: envelope.channel !== "agent",
+        });
         return { value, audit: { publication_version: value.publication_version, request: asked } };
       }
       try {
@@ -208,34 +244,62 @@ export class AttributionService {
     asked: AttributionRequest,
     envelope: ExecutionEnvelope,
   ): Promise<Audited<AttributionPayload>> {
-    const [base, reference] = await this.sides(principal, cardId);
-    const { measure, measures } = this.measured(base.payload, reference?.payload, input.measure);
-    this.audit.recordAccessedSources(envelope, [
-      ...cardSources(base),
-      ...(reference ? cardSources(reference) : []),
-    ]);
+    const base = await this.cards.open(principal, cardId, { fallbackToCurrent: false, envelope });
+    const { reference, payload } = base;
+    const { comparison } = payload;
+    if (comparison && !comparison.comparable)
+      refuse(
+        `这张卡片的两侧不可比：${comparison.note ?? "口径或时点不同"}`,
+        "请先用 query 的 compare_to 取得可比的结果，再对它归因",
+      );
+    for (const { run } of reference ? [base, reference] : [base]) {
+      const points = run.values.meta.clock_points;
+      if (points.length > 1)
+        refuse(
+          `归因只针对单个时点，这张卡片包含 ${points.length} 个时点（${clockRangeLabel(points)}）`,
+          "请用 query 从这张卡片取其中一个时点；要解释两个时点之间的变化，对该时点加 compare_to",
+        );
+    }
+    const measures = measuresOf(payload);
+    if (!input.measure && measures.length > 1)
+      refuse(
+        `卡片有多个指标列，请用 measure 指定一个：${named(measures)}`,
+        "归因一次只拆解一个指标",
+      );
+    const measure = input.measure ? measures.find((c) => c.key === input.measure) : measures[0];
+    if (!measure) {
+      if (input.measure && !payload.columns.some((c) => c.key === input.measure))
+        refuse(`卡片没有可归因的指标列「${input.measure}」`, `可选指标列：${named(measures)}`);
+      refuse(
+        base.refusal ?? "原卡未披露可拆解的整体，或该指标不支持归因",
+        "请将固定分组筛选至单值，或直接按维度分组查看",
+      );
+    }
+    const available_dimensions = availableDimensions(base, measure.key);
+    const chosen = this.dimensions(base, measure.key, input.dimensions);
     const work = new Attributor(principal, this.queries, this.store, this.gate.budgeted(envelope));
-    const current = await work.total(sideOf(base, measure.key));
-    const before = reference && (await work.total(sideOf(reference, measure.key)));
-    const { chosen, unexplored } = this.dimensions(base, reference, current.card, input.dimensions);
+    const sides = measured(base, measure.key);
+    const current = await work.total(sideOf(sides.current));
+    const before = sides.reference && (await work.total(sideOf(sides.reference)));
     const dimensions: AttributionDimension[] = [];
     for (const dimension of chosen)
       dimensions.push(await work.dimension(dimension, current, before));
-    const { payload } = base;
     const { publication_version } = payload;
     const findings = {
       base_run_id: base.run.id,
-      mode: before ? ("change" as const) : ("structure" as const),
+      ...(!input.dimensions && { scanned: true as const }),
       publication_version,
       measure,
       measures,
       current_total: current.total.value,
-      ...(before && {
-        reference_total: before.total.value,
-        delta: current.total.value - before.total.value,
+      ...(before
+        ? comparisonFacts(sides, current.total.value, before.total.value)
+        : { mode: "structure" as const }),
+      ...((cardGrouping(payload).axes.length || payload.view_spec.limit !== undefined) && {
+        scope_note: "拆解当前筛选范围的全部分组，不受主卡排名或条数限制。",
       }),
-      dimensions: rankDimensions(dimensions),
-      unexplored,
+      dimensions,
+      available_dimensions,
     };
     const shared = [base, reference].flatMap((side) => (side ? [side.run.run_id] : []));
     for (const run of shared) this.queries.lease(principal, run);
@@ -244,7 +308,7 @@ export class AttributionService {
       ...work.members,
     ]);
     return {
-      value: { ...findings, ...explained(payload, measure.key), run_id },
+      value: AttributionPayloadSchema.parse({ ...findings, ...explained(sides), run_id }),
       audit: {
         ...viewLogic(payload.view_spec),
         publication_version,
@@ -255,123 +319,26 @@ export class AttributionService {
     };
   }
 
-  /** The card and, when it compares, the run it is measured against, each at one point in time. */
-  private async sides(principal: Principal, cardId: string): Promise<[OpenCard, OpenCard?]> {
-    const base = await this.cards.open(principal, cardId, { fallbackToCurrent: false });
-    const { comparison } = base.payload;
-    if (comparison && !comparison.comparable)
-      refuse(
-        `这张卡片的两侧不可比：${comparison.note ?? "口径或时点不同"}`,
-        "请先用 query 的 compare_to 取得可比的结果，再对它归因",
-      );
-    const reference = comparison?.reference_run_id
-      ? await this.cards.open(principal, comparison.reference_run_id, {
-          live: base.live,
-          fallbackToCurrent: false,
-        })
-      : undefined;
-    for (const { run } of [base, ...(reference ? [reference] : [])]) {
-      const points = run.values.meta.clock_points;
-      if (points.length > 1)
-        refuse(
-          `归因只针对单个时点，这张卡片包含 ${points.length} 个时点（${clockRangeLabel(points)}）`,
-          "请用 query 从这张卡片取其中一个时点；要解释两个时点之间的变化，对该时点加 compare_to",
-        );
-    }
-    return [base, reference];
-  }
-
-  /** The measure to explain and every one that could be; a card of several has to be told which. */
-  private measured(base: CrystalBoxPayload, reference?: CrystalBoxPayload, asked?: string) {
-    const all = measuresOf(base);
-    const opposite = reference && new Map(measuresOf(reference).map((c) => [c.key, c]));
-    const paired = opposite
-      ? all.filter((c) => {
-          const peer = opposite.get(c.key);
-          return peer && sameValueUnit(c.value_unit, peer.value_unit);
-        })
-      : all;
-    if (!paired.length)
-      refuse(
-        all.length ? "对比两侧没有同名的数值指标列，无法归因" : "这张卡片没有数值指标列，无法归因",
-        "请对展示同一指标的卡片归因",
-      );
-    const eligibleKeys = new Set(explainableMeasures(base).map((c) => c.key));
-    const refKeys = reference && new Set(explainableMeasures(reference).map((c) => c.key));
-    const measures = paired.filter(
-      (c) => eligibleKeys.has(c.key) && (!refKeys || refKeys.has(c.key)),
-    );
-    if (!asked && measures.length > 1)
-      refuse(
-        `卡片有多个指标列，请用 measure 指定一个：${named(measures)}`,
-        "归因一次只拆解一个指标",
-      );
-    const measure = asked ? measures.find((c) => c.key === asked) : measures[0];
-    if (measure) return { measure, measures };
-    const target = asked ? paired.find((c) => c.key === asked) : paired[0];
-    if (!target) refuse(`卡片没有可归因的指标列「${asked}」`, `可选指标列：${named(measures)}`);
-    for (const side of [base, reference]) {
-      if (!side) continue;
-      const fixed = intrinsicDimensions(side, target.key);
-      if (!fixed)
-        refuse(
-          `「${target.title}」的分组固定在指标定义里，没有可供拆解的维度`,
-          "请改用可以选择分组维度的指标",
-        );
-      const pinned = pinnedDimensions(side.view_spec);
-      const missing = fixed.filter((c) => !pinned.has(c.key));
-      if (missing.length)
-        refuse(
-          `「${target.title}」按${missing.map((c) => c.title).join("、")}分别计算，不是单一总量`,
-          "请先用筛选将每个分组限定为单个取值，再做归因拆解",
-        );
-      if (!side.rows.length) refuse("待拆解的结果为空，无法归因", "请调整筛选条件后重新查询");
-    }
-    refuse(`「${target.title}」没有可供拆解的维度`, "请选择有可用分组维度的指标或调整筛选条件");
-  }
-
-  /** The dimensions to break the total down by, and those the default cap leaves out. */
-  private dimensions(
-    base: OpenCard,
-    reference: OpenCard | undefined,
-    total: CrystalBoxPayload,
-    asked?: string[],
-  ) {
-    const pinned = pinnedDimensions(base.run.view_spec);
-    if (reference) for (const key of pinnedDimensions(reference.run.view_spec)) pinned.add(key);
-    const shown = activeGroupBy(base.payload);
-    const place = (key: string) => (shown.includes(key) ? shown.indexOf(key) : shown.length);
-    const candidates = (total.controls?.dimensions ?? [])
-      .filter((d) => d.groupable && !pinned.has(d.key))
-      .toSorted(
-        (a, b) =>
-          Number(isCategorical(b.scalar)) - Number(isCategorical(a.scalar)) ||
-          place(a.key) - place(b.key),
-      )
-      .map(({ key, title }) => ({ key, title }));
-    if (!candidates.length)
-      refuse(
-        `「${base.payload.title}」没有可供拆解的维度`,
-        "它的数据源没有当前账号可分组的维度，或这些维度已被筛选固定为单个取值",
-      );
+  private dimensions(base: OpenCard, measure: string, asked?: string[]): DimensionName[] {
+    const candidates = base.targets.get(measure)!.dimensions;
     if (!asked)
-      return {
-        chosen: candidates.slice(0, MAX_ATTRIBUTION_DIMENSIONS),
-        unexplored: candidates.slice(MAX_ATTRIBUTION_DIMENSIONS),
-      };
-    const byKey = new Map(candidates.map((d) => [d.key, d]));
+      return candidates
+        .filter((d) => isCategorical(d.scalar))
+        .slice(0, MAX_ATTRIBUTION_DIMENSIONS)
+        .map(({ key, title }) => ({ key, title }));
+    const available_dimensions = candidates.map(({ key, title }) => ({ key, title }));
+    const byKey = new Map(available_dimensions.map((d) => [d.key, d]));
     const unknown = asked.filter((key) => !byKey.has(key));
     if (unknown.length)
       refuse(
         `不能按「${unknown.join("、")}」拆解：维度不存在、不可见或已被筛选固定`,
         `可用维度：${named(candidates)}`,
       );
-    return { chosen: [...new Set(asked)].map((key) => byKey.get(key)!), unexplored: [] };
+    return [...new Set(asked)].map((key) => byKey.get(key)!);
   }
 }
 
 interface Total extends Side {
-  card: CrystalBoxPayload;
   total: AttributionTotal;
 }
 
@@ -403,22 +370,20 @@ class Attributor {
       side.ctx,
       view,
       this.envelope,
-      side.isCompanion ? { internalAttribution: true } : undefined,
+      { internalAttribution: true },
     );
     if (!value.ok) throw new KernelError(value.diagnostics);
     const { payload: card } = value;
     this.members.push({ dimension, run_id: card.run_id });
     for (const source of audit?.accessed_sources ?? []) this.accessedSources.add(source);
     this.suppressed += card.meta.suppressed_cell_count;
-    return {
-      card,
-      evidence: evidenceOf(this.store.getAttributionRun(this.principal, card.run_id)),
-    };
+    return evidenceOf(this.store.getAttributionRun(this.principal, card.run_id));
   }
 
   /** The whole a side's dimensions are parts of. */
   async total(side: Side): Promise<Total> {
-    const { card, evidence } = await this.run(side, null);
+    if (side.reuse) return { ...side, total: { value: side.disclosed } };
+    const evidence = await this.run(side, null);
     if (evidence.rows.length > 1)
       refuse(
         `待拆解的目标返回了 ${evidence.rows.length} 行，不是单一总量，无法归因`,
@@ -430,23 +395,26 @@ class Attributor {
         "待拆解的总量为空或受隐私保护，无法归因",
         "请放宽筛选条件或扩大组织范围后重新查询，再对新结果归因",
       );
-    return { ...side, card, total };
+    if (!sameAttributionValue(total.value, side.disclosed))
+      refuse("重算整体与原卡数值不一致，无法归因", "请重新查询原卡后再拆解");
+    return { ...side, total: { ...total, value: side.disclosed } };
   }
 
   /** One dimension; one the kernel does not admit is passed over with the reason it gives. */
   async dimension(
-    dimension: { key: string; title: string },
+    dimension: DimensionName,
     current: Total,
     reference: Total | undefined,
   ): Promise<AttributionDimension> {
     const split = async (side: Total): Promise<MeasuredSide> => ({
       total: side.total,
-      run: (await this.run(side, dimension.key)).evidence,
+      run: await this.run(side, dimension.key),
       columns: side.columns,
     });
     try {
       return attributeDimension({
         dimension,
+        family: current.family,
         current: await split(current),
         ...(reference && { reference: await split(reference) }),
       });
@@ -461,6 +429,5 @@ const reasonOf = ([first]: readonly KernelDiagnostic[]) => first?.message ?? "�
 
 const evidenceOf = ({ values, governance }: KernelRunRecord): AttributionRun => ({
   rows: values.rows,
-  suppressed_cell_count: values.meta.suppressed_cell_count,
   suppression: governance.suppression,
 });

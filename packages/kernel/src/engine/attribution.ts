@@ -1,415 +1,336 @@
-import type {
-  AttributionConservation,
-  AttributionDimension,
-  AttributionSignal,
-  AttributionSlice,
-  ExplainedDimension,
+import {
+  type AttributionDimension,
+  type AttributionSlice,
+  type DimensionName,
+  isSameSign,
+  PROTECTED_REASON,
 } from "../protocol/attribution.ts";
-import { PROTECTED_REASON } from "../protocol/attribution.ts";
 import type { KernelRow, Scalar } from "../protocol/types.ts";
-import { parseUnit, type AnalysisUnit, type Expr, type GraphNode, type MeasureSpec } from "./ir.ts";
 import type { SuppressionContract } from "./types.ts";
+export * from "./attribution_plan.ts";
 
-/** Columns a ratio's companion metric adds beside the ratio itself. */
-export const RATIO_PARTS = {
-  numerator: "attribution_numerator",
-  denominator: "attribution_denominator",
-} as const;
-
-interface Parts<T> {
-  numerator: T;
-  denominator: T;
-}
-
-/** Where a unit divides two quantities to get one of its measures, and the quantities themselves. */
-export type RatioSpec = {
-  /** Node computing the ratio. */
-  node_id: string;
-  /** Projections between that node and the output, which a companion has to widen. */
-  selects: string[];
-} & (({ level: "expression" } & Parts<Expr>) | ({ level: "aggregate" } & Parts<MeasureSpec>));
-
-/**
- * The quotient an expression stands for, seen through null defaults, guards and constant factors.
- * It is only a candidate: what it yields counts once the numbers bear it out.
- */
-function quotient(e: Expr): Parts<Expr> | undefined {
-  if (e.kind === "coalesce") {
-    const [first, ...rest] = e.args;
-    return first && rest.every((x) => x.kind === "lit") ? quotient(first) : undefined;
-  }
-  if (e.kind === "case_when") {
-    const results = [...e.branches.map((b) => b.result), ...(e.else ? [e.else] : [])];
-    const computed = results.filter((x) => x.kind !== "lit");
-    return computed.length === 1 ? quotient(computed[0]!) : undefined;
-  }
-  if (e.kind !== "binary") return undefined;
-  if (e.op === "/" || e.op === "safe_div") return { numerator: e.left, denominator: e.right };
-  if (e.op !== "*") return undefined;
-  const [inner, factor] = e.left.kind === "lit" ? [e.right, e.left] : [e.left, e.right];
-  const scaled = factor.kind === "lit" ? quotient(inner) : undefined;
-  return scaled && { ...scaled, numerator: { ...e, left: scaled.numerator, right: factor } };
-}
-
-/** The ratio behind `measure` of `unit`, whose calls are already unfolded; none when it is not one. */
-export function extractRatioSpec(unit: AnalysisUnit, measure: string): RatioSpec | undefined {
-  const byId = new Map(unit.nodes.map((n) => [n.id, n]));
-  const selects: string[] = [];
-  let column = measure;
-  let id: string | undefined = unit.output;
-  while (id) {
-    const node: GraphNode | undefined = byId.get(id);
-    id = undefined;
-    switch (node?.op) {
-      case "select": {
-        const item = node.columns.find((c) => (c.as ?? c.column) === column);
-        if (!item) return undefined;
-        selects.push(node.id);
-        column = item.column;
-        id = node.input;
-        break;
-      }
-      case "derive": {
-        const defined = Object.hasOwn(node.columns, column)
-          ? node.columns[column]!.expr
-          : undefined;
-        const parts = defined && quotient(defined);
-        if (parts) return { node_id: node.id, selects, level: "expression", ...parts };
-        if (defined && defined.kind !== "col") return undefined;
-        if (defined) column = defined.name;
-        id = node.input;
-        break;
-      }
-      case "filter":
-      case "sort_limit":
-        id = node.input;
-        break;
-      case "join":
-        id = node.left;
-        break;
-      case "aggregate":
-      case "survey_summarize": {
-        const m = Object.hasOwn(node.measures, column) ? node.measures[column] : undefined;
-        if (m?.op !== "safe_ratio") return undefined;
-        const { numerator, denominator } = m;
-        return { node_id: node.id, selects, level: "aggregate", numerator, denominator };
-      }
-    }
-  }
-  return undefined;
-}
-
-/** `unit` with the two quantities of `ratio` as measures of their own beside everything it shows. */
-export function withRatioParts(unit: AnalysisUnit, ratio: RatioSpec): AnalysisUnit {
-  const names = [RATIO_PARTS.numerator, RATIO_PARTS.denominator];
-  const added = <T>(numerator: T, denominator: T): Record<string, T> => ({
-    [RATIO_PARTS.numerator]: numerator,
-    [RATIO_PARTS.denominator]: denominator,
-  });
-  const nodes = unit.nodes.map((node): GraphNode => {
-    if (node.op === "select" && ratio.selects.includes(node.id))
-      return { ...node, columns: [...node.columns, ...names.map((column) => ({ column }))] };
-    if (node.id !== ratio.node_id) return node;
-    if (node.op === "derive" && ratio.level === "expression")
-      return {
-        ...node,
-        columns: {
-          ...node.columns,
-          ...added(
-            { expr: ratio.numerator, title: "分子" },
-            { expr: ratio.denominator, title: "分母" },
-          ),
-        },
-      };
-    if ((node.op === "aggregate" || node.op === "survey_summarize") && ratio.level === "aggregate")
-      return {
-        ...node,
-        measures: { ...node.measures, ...added(ratio.numerator, ratio.denominator) },
-      };
-    return node;
-  });
-  return parseUnit({ ...unit, nodes });
-}
-
-/** One quantity, with the ratio's parts when it is one. */
 export interface AttributionReading {
   value: number | null;
   numerator?: number | null;
   denominator?: number | null;
 }
-export type AttributionReadingOf = AttributionReading & { key: Scalar };
-/** One side of an attribution: the total and every slice of it by one dimension. */
+type Slice = AttributionReading & { key: Scalar };
 export interface AttributionSide {
   total: AttributionReading;
-  slices: AttributionReadingOf[];
+  slices: Slice[];
+}
+type Family = { kind: "additive" } | { kind: "weighted_ratio"; denominator_title: string };
+
+const TAU = 128 * Number.EPSILON;
+
+const withinTolerance = (a: number, b: number, scale: number) =>
+  Number.isFinite(scale) && Math.abs(a - b) <= TAU * scale;
+
+export function sameAttributionValue(
+  a: number,
+  b: number,
+  scale = Math.max(Math.abs(a), Math.abs(b)),
+) {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  if (Number.isInteger(a) && Number.isInteger(b)) return a === b && Number.isSafeInteger(a);
+  return withinTolerance(a, b, scale);
+}
+function sum(values: readonly number[]) {
+  let total = 0,
+    correction = 0;
+  for (const value of values) {
+    const next = total + value;
+    correction += Math.abs(total) >= Math.abs(value) ? total - next + value : value - next + total;
+    total = next;
+  }
+  return total + correction;
+}
+const keyOf = (s: { key: Scalar }) => JSON.stringify(s.key);
+const size = (s: AttributionSlice) => Math.abs("deviation" in s ? s.deviation : s.contribution);
+function ranked<T extends AttributionSlice>(slices: T[]) {
+  return slices.sort((a, b) => size(b) - size(a) || (keyOf(a) < keyOf(b) ? -1 : 1));
+}
+function scaleOf(parts: number[], total: number) {
+  return Math.max(Math.abs(total), sum(parts.map(Math.abs)));
 }
 
-const TOLERANCE = 1e-6;
-const slack = (total: number) => TOLERANCE * Math.max(1, Math.abs(total));
-const sum = (values: Iterable<number>) => {
-  let total = 0;
-  for (const v of values) total += v;
-  return total;
-};
-const near = (parts: number, total: number) => Math.abs(parts - total) <= slack(total);
-const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const keyOf = (value: Scalar) => JSON.stringify(value);
-
-const additive = ({ total, slices }: AttributionSide) =>
-  total.value !== null && near(sum(slices.map((s) => s.value ?? 0)), total.value);
-
-/** Both parts of the ratio sum to the total's, and dividing them gives what each row shows. */
-function ratioHolds({ total, slices }: AttributionSide): boolean {
-  const { value, numerator, denominator } = total;
-  if (value === null || numerator == null || denominator == null || denominator <= 0) return false;
-  if (!near(numerator / denominator, value)) return false;
-  for (const { value: shown, numerator: n, denominator: d } of slices) {
-    if ((d ?? 0) < 0 || (!d && Math.abs(n ?? 0) > slack(numerator))) return false;
-    if (d && shown !== null && !near((n ?? 0) / d, shown)) return false;
+// Subtraction can cancel nearly all significant digits. Keep the scale before it.
+function verifiedScale({ total, slices }: AttributionSide, family: Family): number | undefined {
+  if (total.value === null || !slices.length || new Set(slices.map(keyOf)).size !== slices.length)
+    return;
+  if (family.kind === "additive") {
+    if (
+      slices.some(
+        ({ value }) => value === null || (Number.isInteger(value) && !Number.isSafeInteger(value)),
+      )
+    )
+      return;
+    const parts = slices.map((s) => s.value!);
+    const scale = scaleOf(parts, total.value);
+    return sameAttributionValue(sum(parts), total.value, scale) ? scale : undefined;
   }
-  return (
-    near(sum(slices.map((s) => s.numerator ?? 0)), numerator) &&
-    near(sum(slices.map((s) => s.denominator ?? 0)), denominator)
+  const { numerator, denominator } = total;
+  if (
+    numerator == null ||
+    denominator == null ||
+    denominator <= 0 ||
+    !sameAttributionValue(numerator / denominator, total.value)
+  )
+    return;
+  for (const { value, numerator: n, denominator: d } of slices) {
+    if (d == null || d < 0) return;
+    if (d === 0) {
+      // SUM of an empty set is NULL. Its count is zero and the group has no weight.
+      if ((n !== 0 && n !== null) || (value !== 0 && value !== null)) return;
+    } else if (n == null || value === null || !sameAttributionValue(n / d, value)) return;
+  }
+  const matches = (parts: number[], whole: number) =>
+    sameAttributionValue(sum(parts), whole, scaleOf(parts, whole));
+  if (
+    !matches(
+      slices.map((s) => s.numerator ?? 0),
+      numerator,
+    ) ||
+    !matches(
+      slices.map((s) => s.denominator!),
+      denominator,
+    )
+  )
+    return;
+  return scaleOf(
+    slices.map((s) => (s.denominator! / denominator) * (s.value ?? 0)),
+    total.value,
   );
 }
 
-/** `parts` of `whole` as shares, unless the whole vanishes or parts of both signs would mislead. */
-function shares(parts: number[], whole: number, scale: number, sameSign: boolean) {
-  const meaningless =
-    Math.abs(whole) <= slack(scale) || (sameSign && parts.some((p) => p * whole < 0));
-  return parts.map((p) => (meaningless ? null : p / whole));
+function contributions<T extends { key: Scalar; contribution: number }>(
+  rows: T[],
+  whole: number,
+  scale: number,
+  family: Family,
+) {
+  const parts = rows.map((s) => s.contribution);
+  if (!sameAttributionValue(sum(parts), whole, scale)) return;
+  const positive_total = sum(parts.filter((p) => p > 0)),
+    negative_total = sum(parts.filter((p) => p < 0));
+  if (
+    family.kind === "additive" &&
+    parts.every(Number.isInteger) &&
+    ![...parts, positive_total, negative_total, whole].every(Number.isSafeInteger)
+  )
+    return;
+  const totals = { positive_total, negative_total };
+  const shares =
+    isSameSign(totals) && Math.abs(whole) > TAU * scale ? parts.map((p) => p / whole) : [];
+  const show =
+    shares.length > 0 &&
+    shares.every((s) => Number.isFinite(s) && s >= 0 && s <= 1) &&
+    Math.abs(sum(shares) - 1) <= Math.sqrt(Number.EPSILON);
+  const slices = rows.map((s, i) => ({ ...s, share: show ? shares[i]! : null }));
+  return { ...totals, slices };
 }
 
 function paired(current: AttributionSide, reference: AttributionSide) {
-  const before = new Map(reference.slices.map((s) => [keyOf(s.key), s]));
-  const now = new Map(current.slices.map((s) => [keyOf(s.key), s]));
-  return [...new Set([...now.keys(), ...before.keys()])].map((key) => {
-    const [a, b] = [now.get(key), before.get(key)];
-    return { key: (a ?? b)!.key, now: a, before: b };
+  const previous = new Map(reference.slices.map((s) => [keyOf(s), s]));
+  const now = new Map(current.slices.map((s) => [keyOf(s), s]));
+  return [...new Set([...now.keys(), ...previous.keys()])].map((k) => {
+    const a = now.get(k),
+      b = previous.get(k);
+    return { key: (a ?? b)!.key, a, b, current: a?.value ?? null, reference: b?.value ?? null };
   });
 }
-
-/**
- * Centered Bennet split of `M₁ − M₀` for a ratio: every slice moves the total through its rate and
- * through its weight, both measured against the midpoint, and the parts sum exactly.
- */
-function ratioChange(current: AttributionSide, reference: AttributionSide): AttributionSlice[] {
-  const [d1, d0] = [current.total.denominator!, reference.total.denominator!];
-  const [m1, m0] = [current.total.numerator! / d1, reference.total.numerator! / d0];
-  const middle = (m0 + m1) / 2;
-  const side = (s: AttributionReading | undefined, total: number) => {
-    const d = s?.denominator ?? 0;
-    return { active: d > 0, weight: d / total, rate: d > 0 ? (s!.numerator ?? 0) / d : 0 };
-  };
-  const slices = paired(current, reference).map(({ key, now, before }): AttributionSlice => {
-    const [a, b] = [side(now, d1), side(before, d0)];
-    const both = a.active && b.active;
-    const rate_effect = both ? ((a.weight + b.weight) / 2) * (a.rate - b.rate) : 0;
-    const mix_effect = both
-      ? (a.weight - b.weight) * ((a.rate + b.rate) / 2 - middle)
-      : a.weight * (a.rate - middle) - b.weight * (b.rate - middle);
-    const [value, was] = [now?.value ?? null, before?.value ?? null];
-    return {
-      key,
-      status: a.active && !b.active ? "new" : b.active && !a.active ? "vanished" : "active",
-      current: value,
-      reference: was,
-      delta: value === null || was === null ? null : value - was,
-      contribution: rate_effect + mix_effect,
-      share: null,
-      rate_effect,
-      mix_effect,
-      weight: a.weight,
-      reference_weight: b.weight,
-    };
-  });
-  const parts = shares(
-    slices.map((s) => s.contribution!),
-    m1 - m0,
-    m1,
-    false,
-  );
-  return slices.map((s, i) => ({ ...s, share: parts[i]! }));
+function presence(current: boolean, reference: boolean) {
+  return current && !reference
+    ? ("new" as const)
+    : reference && !current
+      ? ("vanished" as const)
+      : ("active" as const);
 }
 
-function change(
-  current: AttributionSide,
-  reference: AttributionSide,
-  conserved: boolean,
-): AttributionSlice[] {
-  const slices = paired(current, reference).map(({ key, now, before }): AttributionSlice => {
-    const [value, was] = [now?.value ?? null, before?.value ?? null];
-    const delta = value === null || was === null ? null : value - was;
-    return {
-      key,
-      status: !before ? "new" : !now ? "vanished" : "active",
-      current: value,
-      reference: was,
-      // A group one side lacks held none of an additive total there.
-      delta: conserved ? (value ?? 0) - (was ?? 0) : delta,
-      contribution: conserved ? (value ?? 0) - (was ?? 0) : null,
-      share: null,
-    };
-  });
-  if (!conserved) return slices;
-  const [m1, m0] = [current.total.value!, reference.total.value!];
-  const parts = shares(
-    slices.map((s) => s.contribution!),
-    m1 - m0,
-    m1,
-    false,
-  );
-  return slices.map((s, i) => ({ ...s, share: parts[i]! }));
-}
-
-function structure(
-  { total, slices }: AttributionSide,
-  conservation: AttributionConservation,
-): AttributionSlice[] {
-  const ratio = conservation === "ratio_bennet";
-  const whole = ratio ? total.numerator! / total.denominator! : total.value!;
-  const parts = slices.map((s) =>
-    ratio ? (s.numerator ?? 0) / total.denominator! : (s.value ?? 0),
-  );
-  const share = shares(parts, whole, whole, true);
-  return slices.map((s, i): AttributionSlice => {
-    const base = { key: s.key, status: "active" as const, current: s.value };
-    if (conservation === "non_partitioning") return { ...base, contribution: null, share: null };
-    const conserved = { ...base, contribution: parts[i]!, share: share[i]! };
-    if (!ratio) return conserved;
-    const d = s.denominator ?? 0;
-    const weight = d / total.denominator!;
-    const deviation = d > 0 ? weight * ((s.numerator ?? 0) / d - whole) : 0;
-    return { ...conserved, deviation, weight };
-  });
-}
-
-/** What a slice is ranked by: its part of the whole, or what it shows when nothing sums. */
-const sizeOf = ({ deviation, contribution, reference, delta, current }: AttributionSlice) =>
-  Math.abs(deviation ?? contribution ?? (reference === undefined ? current : delta) ?? 0);
-
-/** What each slice of a change adds beyond its part of a shift that moves all of them alike. */
-function excess(slices: readonly AttributionSlice[], ratio: boolean): number[] {
-  const sizes = slices.map((s) =>
-    ratio ? s.weight! + s.reference_weight! : Math.abs(s.current ?? 0) + Math.abs(s.reference ?? 0),
-  );
-  const [whole, delta] = [sum(sizes), sum(slices.map((s) => s.contribution!))];
-  return slices.map((s, i) => s.contribution! - (whole ? sizes[i]! / whole : 0) * delta);
-}
-
-/** What a dimension tells about the total, or about its change, read off every slice of it. */
-function signalOf(
-  slices: readonly AttributionSlice[],
-  conservation: AttributionConservation,
-  change: boolean,
-): AttributionSignal | null {
-  if (conservation === "non_partitioning") return null;
-  const ratio = conservation === "ratio_bennet";
-  if (change || ratio) {
-    const gaps = change ? excess(slices, ratio) : slices.map((s) => s.deviation!);
-    // The gaps cancel out, so half their sizes is all that is pulled one way.
-    return { kind: "divergence", value: sum(gaps.map(Math.abs)) / 2 };
-  }
-  const held = slices.map((s) => Math.abs(s.contribution!));
-  const [count, whole] = [held.length, sum(held)];
-  if (count <= 1 || whole === 0) return { kind: "concentration", value: 0 };
-  const even = 1 / count;
-  const herfindahl = sum(held.map((part) => (part / whole) ** 2));
-  return { kind: "concentration", value: Math.max(0, (herfindahl - even) / (1 - even)) };
-}
-
-/**
- * Splits a total, or its change from `reference`, by one dimension under the strongest law the
- * numbers obey on every side. A ratio whose rates also happen to sum, as when one slice holds all of
- * it, is still a ratio: its dimensions are then all measured in the same unit.
- */
 export function decompose(
+  dimension: DimensionName,
+  family: Family,
   current: AttributionSide,
   reference?: AttributionSide,
-): Pick<ExplainedDimension, "conservation" | "signal" | "slices" | "total_slices" | "truncated"> {
-  const sides = reference ? [current, reference] : [current];
-  const conservation: AttributionConservation = sides.every(ratioHolds)
-    ? "ratio_bennet"
-    : sides.every(additive)
-      ? "additive"
-      : "non_partitioning";
-  const all = !reference
-    ? structure(current, conservation)
-    : conservation === "ratio_bennet"
-      ? ratioChange(current, reference)
-      : change(current, reference, conservation === "additive");
+): AttributionDimension {
+  const failed = {
+    ...dimension,
+    status: "unconserved" as const,
+    reason: "分组无法严格加总为整体，可能有跨组重复、缺失值或部分时期缺席。",
+  };
+  const nowScale = verifiedScale(current, family);
+  const beforeScale = reference ? verifiedScale(reference, family) : 0;
+  if (nowScale === undefined || beforeScale === undefined) return failed;
+  const scale = nowScale + beforeScale;
+  if (!Number.isFinite(scale)) return failed;
+  const base = { ...dimension, status: "explained" as const };
+  const total = current.total.value!;
+  if (!reference) {
+    if (family.kind === "additive") {
+      const data = contributions(
+        current.slices.map(({ key, value }) => ({ key, contribution: value! })),
+        total,
+        scale,
+        family,
+      );
+      return data
+        ? { ...base, kind: "additive_structure", ...data, slices: ranked(data.slices) }
+        : failed;
+    }
+    const slices = current.slices.map(({ key, value, denominator }) => {
+      const weight = denominator! / current.total.denominator!;
+      const gap = value === null ? null : value - total;
+      return { key, current: value, weight, gap, deviation: gap === null ? 0 : weight * gap };
+    });
+    if (!sameAttributionValue(sum(slices.map((s) => s.deviation)), 0, scale)) return failed;
+    return {
+      ...base,
+      kind: "weighted_deviation",
+      denominator_title: family.denominator_title,
+      slices: ranked(slices),
+    };
+  }
+  const delta = total - reference.total.value!;
+  const pairs = paired(current, reference);
+  if (family.kind === "additive") {
+    const data = contributions(
+      pairs.map(({ a, b, ...row }) => ({
+        ...row,
+        status: presence(!!a, !!b),
+        contribution: (a ? a.value! : 0) - (b ? b.value! : 0),
+      })),
+      delta,
+      scale,
+      family,
+    );
+    return data
+      ? { ...base, kind: "additive_change", ...data, slices: ranked(data.slices) }
+      : failed;
+  }
+  const midpoint = (total + reference.total.value!) / 2;
+  const rows = pairs.map(({ a, b, ...row }) => {
+    const weight = (a?.denominator ?? 0) / current.total.denominator!;
+    const reference_weight = (b?.denominator ?? 0) / reference.total.denominator!;
+    // With no rate observed on one side, only the weight moved.
+    const now = weight ? a!.value! : (b?.value ?? 0);
+    const before = reference_weight ? b!.value! : now;
+    const gap = now - midpoint,
+      referenceGap = before - midpoint;
+    // Factor the shared weight out of w·gap − w₀·gap₀ before subtracting nearly equal products.
+    const common = Math.min(weight, reference_weight);
+    const contribution =
+      common * (now - before) +
+      (weight - common) * gap -
+      (reference_weight - common) * referenceGap;
+    const rate_effect = ((weight + reference_weight) / 2) * (now - before);
+    const mix_effect = (weight - reference_weight) * ((gap + referenceGap) / 2);
+    return {
+      ...row,
+      status: presence(weight > 0, reference_weight > 0),
+      weight,
+      reference_weight,
+      rate_effect,
+      mix_effect,
+      contribution,
+    };
+  });
+  const rate_effect_total = sum(rows.map((s) => s.rate_effect)),
+    mix_effect_total = sum(rows.map((s) => s.mix_effect));
+  const effects = rows.map((s) => Math.abs(s.rate_effect) + Math.abs(s.mix_effect));
+  const data = contributions(rows, delta, scale, family);
+  if (
+    !data ||
+    !rows.every(({ rate_effect, mix_effect, contribution }, i) =>
+      withinTolerance(
+        rate_effect + mix_effect,
+        contribution,
+        Math.max(Math.abs(contribution), effects[i]!),
+      ),
+    ) ||
+    !withinTolerance(rate_effect_total + mix_effect_total, delta, scale + sum(effects))
+  )
+    return failed;
   return {
-    conservation,
-    signal: signalOf(all, conservation, reference !== undefined),
-    slices: all.toSorted((a, b) => sizeOf(b) - sizeOf(a) || byKey(keyOf(a.key), keyOf(b.key))),
-    total_slices: all.length,
-    truncated: false,
+    ...base,
+    kind: "weighted_change",
+    ...data,
+    midpoint,
+    denominator_title: family.denominator_title,
+    rate_effect_total,
+    mix_effect_total,
+    slices: ranked(data.slices),
   };
 }
 
-/** A grouped or total run, with what its check says it hides. */
 export interface AttributionRun {
   rows: KernelRow[];
-  suppressed_cell_count: number;
   suppression: SuppressionContract;
 }
-
 export interface MeasuredColumns {
   measure: string;
   numerator?: string;
   denominator?: string;
 }
-
-const suppressed = ({ rows, suppressed_cell_count }: AttributionRun) =>
-  suppressed_cell_count > 0 || rows.some((r) => Object.values(r).some((c) => c.suppressed));
-
+const suppressed = ({ rows }: AttributionRun, keys: readonly (string | undefined)[]) => {
+  const watched = keys.filter((k): k is string => k !== undefined);
+  return rows.some((row) => watched.some((k) => row[k]?.suppressed));
+};
 function reading(row: KernelRow, columns: MeasuredColumns): AttributionReading {
-  const number = (key: string | undefined) => {
-    const value = key === undefined ? undefined : row[key]?.value;
+  function number(key: string) {
+    const value = row[key]?.value;
     return typeof value === "number" ? value : null;
-  };
+  }
   const { measure, numerator, denominator } = columns;
   return {
     value: number(measure),
-    ...(numerator && denominator
-      ? { numerator: number(numerator), denominator: number(denominator) }
-      : {}),
+    ...(numerator &&
+      denominator && { numerator: number(numerator), denominator: number(denominator) }),
   };
 }
-
 export type AttributionTotal = AttributionReading & { value: number };
-
-/** The total of a run without grouping; none when it is hidden or has no number. */
 export function attributionTotal(
   run: AttributionRun,
   columns: MeasuredColumns,
 ): AttributionTotal | undefined {
-  if (run.rows.length !== 1 || suppressed(run)) return undefined;
+  if (
+    run.rows.length !== 1 ||
+    suppressed(run, [columns.measure, columns.numerator, columns.denominator])
+  )
+    return;
   const { value, ...parts } = reading(run.rows[0]!, columns);
-  return value === null ? undefined : { ...parts, value };
+  return value === null ? undefined : { value, ...parts };
 }
-
-/** One side of a dimension: its grouped run beside the total the groups should add up to. */
 export interface MeasuredSide {
   total: AttributionReading;
   run: AttributionRun;
   columns: MeasuredColumns;
 }
 
-/**
- * One dimension of an attribution. A run that hides a cell yields nothing but that fact: naming the
- * rest, or how much it lacks to the total, would give the hidden group away. A run that may have
- * dropped small groups altogether counts only when the slices shown prove complete.
- */
-export function attributeDimension(input: {
-  dimension: { key: string; title: string };
+export function attributeDimension({
+  dimension,
+  family,
+  current,
+  reference,
+}: {
+  dimension: DimensionName;
+  family: Family;
   current: MeasuredSide;
   reference?: MeasuredSide;
 }): AttributionDimension {
-  const { dimension, current, reference } = input;
-  const runs = [current.run, ...(reference ? [reference.run] : [])];
-  const withheld = { ...dimension, status: "protected" as const, reason: PROTECTED_REASON };
-  if (runs.some(suppressed)) return withheld;
+  // Totals cannot prove completeness: dropped groups may cancel or carry zero.
+  for (const side of [current, reference]) {
+    if (
+      side &&
+      (suppressed(side.run, [
+        dimension.key,
+        side.columns.measure,
+        side.columns.numerator,
+        side.columns.denominator,
+      ]) ||
+        side.run.suppression.gates.some((g) => g.having_min_support))
+    )
+      return { ...dimension, status: "protected", reason: PROTECTED_REASON };
+  }
   const side = ({ total, run, columns }: MeasuredSide): AttributionSide => ({
     total,
     slices: run.rows.map((row) => ({
@@ -417,24 +338,5 @@ export function attributeDimension(input: {
       ...reading(row, columns),
     })),
   });
-  const split = decompose(side(current), reference && side(reference));
-  const mayDrop = runs.some((r) => r.suppression.gates.some((g) => g.having_min_support));
-  if (mayDrop && split.conservation === "non_partitioning") return withheld;
-  return { ...dimension, status: "explained", ...split };
-}
-
-const RANK = { explained: 0, protected: 2, skipped: 3 } as const;
-
-/**
- * Explained dimensions first, the strongest signal leading; ones that conserve nothing after those
- * that do, and equals by key.
- */
-export function rankDimensions(dimensions: readonly AttributionDimension[]) {
-  const rank = (d: AttributionDimension) =>
-    d.status === "explained" && !d.signal ? 1 : RANK[d.status];
-  const strength = (d: AttributionDimension) =>
-    d.status === "explained" ? (d.signal?.value ?? 0) : 0;
-  return dimensions.toSorted(
-    (a, b) => rank(a) - rank(b) || strength(b) - strength(a) || byKey(a.key, b.key),
-  );
+  return decompose(dimension, family, side(current), reference && side(reference));
 }

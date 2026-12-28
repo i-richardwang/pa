@@ -210,17 +210,8 @@ export function createCrystalCard(
       nextDrillPath,
     );
 
-  const explain = ({ measure }: { measure?: string }, signal: AbortSignal) =>
-    callCardTool("explain_card", deliverAttribution, signal, { measure });
-
-  /** Breaks down another measure of the card behind the attribution on screen. */
-  function explainMeasure(measure: string): void {
-    const { context, widgetToken } = store.get();
-    void replace(
-      async (signal) => ({ payload: await explain({ measure }, signal), context, widgetToken }),
-      "无法完成归因拆解。",
-    );
-  }
+  const explain: CardHost["explain"] = (input, signal) =>
+    callCardTool("explain_card", deliverAttribution, signal, input);
 
   async function exportCsv(): Promise<void> {
     const handle = exports.begin();
@@ -381,5 +372,5 @@ export function createCrystalCard(
     };
   }
 
-  return { store, lifecycle, host, explainMeasure };
+  return { store, lifecycle, host };
 }

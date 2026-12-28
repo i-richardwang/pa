@@ -1,7 +1,7 @@
 import type {
   AlignedComparison,
   AnalysisUnit,
-  AttributionPayload,
+  AttributionFindings,
   ClockSpec,
   CrystalBoxPayload,
   ExecutionResult,
@@ -82,11 +82,6 @@ export interface AttributionMember {
   dimension: string | null;
   run_id: string;
 }
-/** What an attribution found; the card it explains names it when it is read. */
-export type AttributionFindings = Omit<
-  AttributionPayload,
-  "run_id" | "title" | "trust_badge" | "scope" | "current_label" | "reference_label"
->;
 export interface AttributionRecord {
   findings: AttributionFindings;
   members: AttributionMember[];

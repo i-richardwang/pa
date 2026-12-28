@@ -9,6 +9,7 @@ import {
   type MetricDefinitionDoc,
   type CheckedGraph,
   type ClockSpec,
+  clausesWithin,
   columnSource,
   commonClosedDomain,
   type ComposedView,
@@ -26,6 +27,7 @@ import {
   type KernelDiagnostic,
   KernelError,
   type KernelRow,
+  type OrgClause,
   type OutputColumn,
   parseUnit,
   pinUnitCalls,
@@ -36,6 +38,7 @@ import {
   type ViewSpec,
 } from "@pa/kernel";
 import {
+  ATTRIBUTION_SCOPE_CHANGED,
   type CardHostContext,
   canonical,
   projectResultTable,
@@ -54,7 +57,7 @@ import type { z } from "zod";
 import type { ViewScope } from "../platform/access.ts";
 import { ValidationError } from "../platform/errors.ts";
 import { validateOrgSelection } from "../platform/governance.ts";
-import type { Principal } from "../platform/principal.ts";
+import { orgClauses, type Principal } from "../platform/principal.ts";
 import { type ArtifactDrift, viewLogic } from "../protocol/artifacts.ts";
 import type { AuditedView, AuditRequest } from "../protocol/audit.ts";
 import {
@@ -65,9 +68,15 @@ import {
   runRequest,
 } from "./audit_request.ts";
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
-import type { CardAccess, OpenCard } from "./card_access.ts";
+import { type CardAccess, type OpenCard, cardSources } from "./card_access.ts";
 import { crystalCsv, exportFilename } from "./card_actions.ts";
-import { comparedCard, composedRun, projectCard } from "./card_projection.ts";
+import {
+  comparedCard,
+  composedRun,
+  projectRun,
+  type ProjectedCard,
+  capabilities,
+} from "./card_projection.ts";
 import {
   admitMetric,
   readable,
@@ -98,6 +107,7 @@ import {
   comparePinnedToLatest,
   evaluateQuery,
   type QueryOptions,
+  type ExecutedCard,
   type QueryResult,
   type QueryRuntime,
   unavailablePeriod,
@@ -167,22 +177,22 @@ const auditedResult = (card: CrystalBoxPayload, reference?: CrystalBoxPayload) =
 /** Governance audit facts for an opened card, covering both sides of a comparison. */
 const cardGovernanceAudit = (
   payload: CrystalBoxPayload,
-  { checked, referenceChecked }: Pick<OpenCard, "checked" | "referenceChecked">,
+  card: Pick<OpenCard, "checked" | "reference">,
   request: AuditRequest,
 ) => ({
   ...viewLogic(payload.view_spec),
   publication_version: payload.publication_version,
-  accessed_sources: [
-    ...new Set(
-      [checked, referenceChecked].flatMap((side) => (side ? accessedSourcesOf(side) : [])),
-    ),
-  ].sort(),
+  accessed_sources: cardSources(card),
   ...auditedResult(payload),
   request,
 });
 
 type CardAudit = Audited<CardResult>["audit"];
-type ArtifactComparison = Awaited<ReturnType<typeof comparePinnedToLatest>> & {
+type ArtifactComparison = {
+  latest: CrystalBoxPayload;
+  pinned: CrystalBoxPayload;
+  comparison: AlignedComparison;
+  presentation?: ViewPresentation;
   /** How the pins lag at the time of the comparison. */
   drift: ArtifactDrift;
 };
@@ -448,11 +458,11 @@ export class QueryExecutionService {
         evalOptions,
       );
       if (!result.ok) return rejected(result.diagnostics, refused());
-      const compared = this.compared(result.payload, result.comparison);
+      const compared = this.compared(result);
       const comparisonId = result.comparison ? compared.run_id : undefined;
       const computedAudit = {
-        ...served(result.payload, result.reference),
-        ...auditedResult(compared, result.reference),
+        ...served(result.payload, result.reference?.payload),
+        ...auditedResult(compared, result.reference?.payload),
         run_id: compared.run_id,
       };
       this.audit.recording(envelope, computedAudit);
@@ -539,16 +549,9 @@ export class QueryExecutionService {
         const run = this.store.getRun(principal, cardId);
         requests.set(run.run_id, runRequest(run));
         const open = await this.cards.open(principal, run.run_id, { envelope });
-        const sources = [
-          ...new Set(
-            [open.checked, open.referenceChecked].flatMap((side) =>
-              side ? accessedSourcesOf(side) : [],
-            ),
-          ),
-        ].sort();
-        refSources.set(open.payload.run_id, sources);
+        refSources.set(open.payload.run_id, cardSources(open));
         this.lease(principal, run.run_id);
-        return open.payload;
+        return { payload: open.payload, targets: open.targets, refusal: open.refusal };
       },
     };
     const viewOf = (payload: CrystalBoxPayload) =>
@@ -594,10 +597,13 @@ export class QueryExecutionService {
   }
 
   /** The card of a run: the run itself, or the recorded comparison of it against its reference. */
-  private compared(payload: CrystalBoxPayload, comparison?: AlignedComparison): CrystalBoxPayload {
-    if (!comparison) return payload;
+  private compared(
+    current: ProjectedCard & { comparison?: AlignedComparison; reference?: ProjectedCard },
+  ): CrystalBoxPayload {
+    const { payload, comparison, reference } = current;
+    if (!comparison || !reference) return payload;
     return {
-      ...comparedCard(payload, comparison),
+      ...comparedCard(current, { comparison, reference }).payload,
       run_id: this.store.recordComparison(payload.run_id, {
         ...comparison,
         compare_to: payload.view_spec.compare_to,
@@ -709,7 +715,7 @@ export class QueryExecutionService {
     composed: ComposedView,
     envelope: ExecutionEnvelope,
     options?: { internalAttribution?: boolean; activeScope?: ViewSpec["org_scope"] },
-  ): Promise<Audited<CardResult>> {
+  ): Promise<Audited<ExecutedCard>> {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
     const clock = view_spec.clock ?? { kind: "latest" };
@@ -744,11 +750,11 @@ export class QueryExecutionService {
       if (issue) return rejected([issue], unitAudit);
     }
     const sources = accessedSourcesOf(checked);
-    const served = (payload: CrystalBoxPayload): Audited<CardResult> => {
+    const served = ({ payload, targets, refusal }: ProjectedCard): Audited<ExecutedCard> => {
       this.audit.recordAccessedSources(envelope, sources);
       if (compare_to) payload = { ...payload, view_spec: { ...payload.view_spec, compare_to } };
       return {
-        value: { ok: true, payload },
+        value: { ok: true, payload, targets, refusal },
         audit: {
           ...unitAudit,
           run_id: payload.run_id,
@@ -780,7 +786,7 @@ export class QueryExecutionService {
     const held = this.store.leaseRun(principal.userId, content_key, expires_at);
     // An equal run may have been asked for otherwise: its card is its own view's, not this one's.
     if (held)
-      return served(projectCard({ run: held, ctx, checked, composed: composedRun(ctx, held) }));
+      return served(projectRun({ run: held, ctx, checked, composed: composedRun(ctx, held) }));
     const onDataRead = (readSources: readonly string[]) =>
       this.audit.recordAccessedSources(envelope, readSources);
     const run = await this.gate.run(envelope, async (signal) => {
@@ -798,7 +804,9 @@ export class QueryExecutionService {
       return {
         ok: true as const,
         result,
-        overall_row: await this.computeOverallRow(ctx, composed, clock, result, signal, onDataRead),
+        overall_row: internalAttribution
+          ? undefined
+          : await this.computeOverallRow(ctx, composed, clock, result, signal, onDataRead),
       };
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
@@ -843,26 +851,26 @@ export class QueryExecutionService {
       },
       expires_at,
     };
-    const payload = projectCard({
+    const projection = projectRun({
       run: executed,
       ctx,
       checked: result.checked,
       composed: pureComposed,
     });
     // Held to the contract before it is stored; what is served is the projection every read gives.
-    CrystalBoxPayloadSchema.parse(payload);
-    if (this.store.insertRun(executed)) return served(payload);
+    CrystalBoxPayloadSchema.parse(projection.payload);
+    if (this.store.insertRun(executed)) return served(projection);
     // An equal run finished first while this one executed: both callers get that one value.
     const first = this.store.leaseRun(principal.userId, content_key, expires_at);
     return served(
       first
-        ? projectCard({
+        ? projectRun({
             run: first,
             ctx,
             checked: result.checked,
             composed: composedRun(ctx, first),
           })
-        : payload,
+        : projection,
     );
   }
 
@@ -1173,7 +1181,7 @@ export class QueryExecutionService {
     const view = requestedView(executed.audit?.request);
     let reference: AuditedView | undefined;
     try {
-      const { comparison } = await compareBusiness(
+      const against = await compareBusiness(
         {
           execute: async (_ctx, view) => {
             const { value, audit } = await execute(view);
@@ -1186,7 +1194,7 @@ export class QueryExecutionService {
         executed.value.payload,
         business,
       );
-      const compared = this.compared(executed.value.payload, comparison);
+      const compared = this.compared({ ...executed.value, ...against });
       const payload = this.applyPresentation(
         principal,
         compared,
@@ -1220,7 +1228,10 @@ export class QueryExecutionService {
       );
       const comparison = unavailablePeriod(payload, business, error);
       return {
-        value: { ok: true, payload: { ...payload, comparison } },
+        value: {
+          ok: true,
+          payload: capabilities({ ...payload, comparison }, new Map()),
+        },
         audit: { ...executed.audit, run_id: payload.run_id },
       };
     }
@@ -1306,7 +1317,11 @@ export class QueryExecutionService {
     try {
       const compared = await comparePinnedToLatest(runtime);
       const { drift } = await this.views.getArtifact(principal, artifactId);
-      return { value: { ...compared, drift }, audit: served(compared.latest, compared.pinned) };
+      const { latest, pinned, ...comparison } = compared;
+      return {
+        value: { ...comparison, latest: latest.payload, pinned: pinned.payload, drift },
+        audit: served(latest.payload, pinned.payload),
+      };
     } catch (error) {
       if (error instanceof KernelError)
         throw kernelErrors.diagnostics(
@@ -1546,10 +1561,35 @@ export class QueryExecutionService {
   ): Promise<QueryResult> {
     const entry = { action: "card_rerun", run_id: requestedId(raw, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
-      const { run_id, params, measure, group_by, filters, ...edits } = rerunCardInput.parse(
-        unwrapJsonInput(raw, "input"),
-      );
-      this.store.getRun(principal, run_id);
+      const { run_id, params, measure, group_by, filters, require_same_org_scope, ...edits } =
+        rerunCardInput.parse(unwrapJsonInput(raw, "input"));
+      const run = this.store.getRun(principal, run_id);
+      if (require_same_org_scope) {
+        const effective = (scope: ViewSpec["org_scope"] | null) =>
+          orgClauses(principal.orgScope, scope ?? undefined);
+        const check = (side: KernelRunRecord, after: OrgClause[]) => {
+          const before = side.viewer.org_clauses;
+          if (!clausesWithin(after, before) || !clausesWithin(before, after))
+            throw kernelErrors.conflict(ATTRIBUTION_SCOPE_CHANGED);
+        };
+        const scope = effective(
+          edits.org_scope === undefined ? run.view_spec.org_scope : edits.org_scope,
+        );
+        check(run, scope);
+        if (run.comparison) {
+          const reference = this.store.getRun(principal, run.comparison.reference_run_id);
+          const peer =
+            edits.compare_to === undefined
+              ? (run.view_spec.compare_to ?? replayedComparison(run.comparison))
+              : edits.compare_to;
+          if (!peer) check(reference, effective(reference.view_spec.org_scope));
+          else if (typeof peer === "string" && !["mom", "yoy", "baseline", "latest"].includes(peer))
+            check(reference, this.store.getRun(principal, peer).viewer.org_clauses);
+          else if (typeof peer === "object" && "org_scope" in peer && peer.org_scope !== undefined)
+            check(reference, effective(peer.org_scope));
+          else check(reference, scope);
+        }
+      }
       return this.evaluate(
         principal,
         {

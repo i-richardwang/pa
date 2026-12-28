@@ -173,7 +173,9 @@ export function DefinitionView({
               正在加载定义…
             </p>
           )}
-          {load && panel.error && <PanelError message={panel.error} onRetry={panel.retry} />}
+          {load && panel.error && (
+            <PanelError message={panel.error} onRetry={() => panel.retry(load)} />
+          )}
           {doc && (
             <CompleteDefinition
               {...doc}

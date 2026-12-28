@@ -903,6 +903,48 @@ export function degenerateTerms(formula: Term): DegenerateTerm[] {
   return left!.fp === right!.fp ? [{ term: formula, reason }, ...inner] : inner;
 }
 
+/** The sole computed operand of a scalar wrapper. CASE conditions do not contribute a result. */
+export function scalarOperand<T>(
+  op: string,
+  args: readonly T[],
+  literal: (arg: T) => Scalar | undefined,
+): T | undefined {
+  if (op === "coalesce")
+    return args.slice(1).every((a) => literal(a) !== undefined) ? args[0] : undefined;
+  if (op === "/" || op === "safe_div") {
+    const divisor = literal(args[1]!);
+    return typeof divisor === "number" && divisor !== 0 ? args[0] : undefined;
+  }
+  if (op !== "case_when" && op !== "+" && op !== "-" && op !== "*") return;
+  let operand: T | undefined;
+  for (const [i, arg] of args.entries()) {
+    if (op === "case_when" && i % 2 === 0 && i < args.length - 1) continue;
+    const value = literal(arg);
+    if (value === undefined) {
+      if (operand !== undefined) return;
+      operand = arg;
+    } else if (op !== "case_when" && (typeof value !== "number" || (op === "*" && value === 0)))
+      return;
+  }
+  return operand;
+}
+
+/** Follow a single result through calls and scalar wrappers without discarding other operands. */
+export function formulaRoot(definition: Definition, term: Term): Term {
+  if (term.t === "use") {
+    const nested = own(definition.uses, term.key)?.reading;
+    const formula = nested?.measures[0]?.formula;
+    if (nested && formula) return formulaRoot(nested, formula);
+  }
+  if (term.t === "op") {
+    const inner = scalarOperand(term.op, term.args, (t) =>
+      t.t === "literal" ? t.value : undefined,
+    );
+    if (inner) return formulaRoot(definition, inner);
+  }
+  return term;
+}
+
 /** Everything a term refers to by key, what those figures are made of included. */
 function referredKeys(terms: readonly Term[], definition: Definition): Set<string> {
   const met = new Set<string>();

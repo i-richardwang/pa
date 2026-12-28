@@ -1,54 +1,40 @@
 import {
   type AttributionColumnRole,
-  type AttributionConservation,
-  type AttributionDimension,
   attributionHeadline,
-  type AttributionMode,
+  attributionInsight,
   type AttributionPayload,
   attributionTable,
   type AttributionTable,
+  ATTRIBUTION_SCOPE_CHANGED,
+  canExploreAttribution,
   DEFAULT_ATTRIBUTION_SLICES,
-  dimensionSignal,
   dotted,
   type ExplainedDimension,
+  isPercent,
+  isSameSign,
   measureTitle,
-  periodText,
-  SLICE_LABEL,
+  periodsInText,
+  formatContribution,
+  formatMeasureValue,
+  type Scalar,
+  ORTHOGONAL_DIMENSIONS_NOTE,
 } from "@pa/kernel/protocol";
-import { LockKeyhole } from "lucide-react";
-import { useId, useState } from "react";
-import { Segmented, tag } from "./control_kit.tsx";
+import { ChevronDown, Filter, LockKeyhole } from "lucide-react";
+import { useEffectEvent, useId, useLayoutEffect, useState } from "react";
+import type { AttributionRequest, CardHost } from "../card_host.ts";
+import { CardMenu } from "./CardMenu.tsx";
+import { chipButton, quietButton, tag } from "./control_kit.tsx";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { DivergingBar } from "./DivergingBar.tsx";
 import { MeasurePicker } from "./MeasurePicker.tsx";
 import { PanelError } from "./PanelError.tsx";
+import { readerError } from "./reader_error.ts";
 import { SIGN_TONE } from "./sign_tone.ts";
 
-const { contribution, rate_effect, mix_effect, deviation, weight } = SLICE_LABEL;
-
-/** How the figures of a dimension are to be read, and for a rate how they come about. */
-const READING: Record<
-  AttributionMode,
-  Record<AttributionConservation, { reading: string; working?: string }>
-> = {
-  change: {
-    additive: { reading: `各分组的${contribution}相加，等于总变化。` },
-    ratio_bennet: {
-      reading: `${contribution}是这个分组把整体拉高或拉低了多少，相加等于总变化。`,
-      working: `${contribution} = ${rate_effect} + ${mix_effect}。${rate_effect}来自分组数值的变化，${mix_effect}来自分组${weight}的变化。`,
-    },
-    non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的变化。" },
-  },
-  structure: {
-    additive: { reading: "各分组相加，等于总量。" },
-    ratio_bennet: {
-      reading: `${deviation}是这个分组把整体拉高或拉低了多少，各分组正负相抵。`,
-      working: `${deviation} = ${weight} ×（分组数值 − 整体数值）。`,
-    },
-    non_partitioning: { reading: "各分组不能相加成总量，这里只并列各自的数值。" },
-  },
+type Explore = {
+  group?: () => void;
+  filter?: (value: Scalar) => (() => void) | undefined;
 };
-const SLICE_BADGE = { new: "新增", vanished: "消失" } as const;
 const BAR = 10;
 /** Beyond the figure and its bar; more than these need the wider of the two stacking widths. */
 const MANY_COLUMNS = 3;
@@ -80,7 +66,9 @@ function ContributionRows({
   table,
   shown,
   open,
+  filter,
 }: {
+  filter?: Explore["filter"];
   title: string;
   table: AttributionTable;
   /** Rows listed; the scale of the bars is that of all of them, so listing more moves none. */
@@ -89,11 +77,13 @@ function ContributionRows({
   open: boolean;
 }) {
   const { figure, signed, columns, rows } = table;
-  const sizes = rows.map((r) => r.size ?? 0);
+  const sizes = rows.map((r) => r.size);
   const extent = Math.max(...sizes.map(Math.abs)) || 1;
   const diverging = sizes.some((v) => v < 0);
   const number = "whitespace-nowrap pl-4 text-right";
-  const others = columns.flatMap(({ role }, i) => (role === "share" ? [] : [i]));
+  const others = columns.flatMap(({ role }, i) =>
+    role === "share" || (role === "working" && !open) ? [] : [i],
+  );
   return (
     <table
       data-columns={open && columns.length > MANY_COLUMNS ? "many" : undefined}
@@ -120,195 +110,313 @@ function ContributionRows({
         </tr>
       </thead>
       <tbody className={NARROW.body}>
-        {rows.slice(0, shown).map(({ key, label, status, size, figure: text, sign, cells }) => (
-          <tr
-            key={key}
-            data-slice={label}
-            className={`hover:bg-trans-2 pa-stacked:py-1.5 ${NARROW.row}`}
-          >
-            <td className={`w-1 py-2 pr-4 pa-stacked:py-0 ${NARROW.name}`}>
-              <span className="flex w-max items-center gap-1.5 pa-stacked:w-auto">
-                <span
-                  className="max-w-[clamp(10rem,28cqw,20rem)] truncate pa-stacked:max-w-none"
-                  title={label}
-                >
-                  {label}
-                </span>
-                {status !== "active" && (
-                  <span data-slice-status={status} className={tag}>
-                    {SLICE_BADGE[status]}
-                  </span>
-                )}
-              </span>
-            </td>
-            <td aria-hidden="true" className={`w-full min-w-20 ${NARROW.bar}`}>
-              <DivergingBar
-                value={size ?? 0}
-                extent={extent}
-                diverging={diverging}
-                color={
-                  signed || (size ?? 0) < 0
-                    ? `var(--chart-${(size ?? 0) < 0 ? "negative" : "positive"})`
-                    : "var(--blue-base)"
-                }
-                thickness={BAR}
-              />
-            </td>
-            <td
-              className={`font-book ${number} ${NARROW.figure} ${signed ? SIGN_TONE[sign] : "text-primary"}`}
-            >
-              {text}
-            </td>
-            {cells.map((cell, i) => (
-              <td
-                key={columns[i]!.title}
-                className={`text-secondary ${number} ${columnClass(columns[i]!.role, open)}`}
+        {rows
+          .slice(0, shown)
+          .map(({ key, value, label, badge, size, figure: text, sign, cells }) => {
+            const only = filter?.(value);
+            return (
+              <tr
+                key={key}
+                data-slice={label}
+                className={`hover:bg-trans-2 pa-stacked:py-1.5 ${NARROW.row}`}
               >
-                {cell}
-              </td>
-            ))}
-            {open && others.length > 0 && (
-              <td data-line="others" className={`pt-0.5 text-2xs text-secondary ${NARROW.others}`}>
-                {others.map((i) => (
-                  <span key={columns[i]!.title} className="mr-3 inline-block">
-                    {columns[i]!.title} {cells[i]}
+                <td className={`w-1 py-2 pr-4 pa-stacked:py-0 ${NARROW.name}`}>
+                  <span className="flex w-max items-center gap-1.5 pa-stacked:w-auto">
+                    <span
+                      className="max-w-[clamp(10rem,28cqw,20rem)] truncate pa-stacked:max-w-none"
+                      title={label}
+                    >
+                      {label}
+                    </span>
+                    {badge && <span className={tag}>{badge}</span>}
+                    {only && (
+                      <button
+                        type="button"
+                        className="shrink-0 cursor-pointer rounded-sm p-1 text-tertiary hover:bg-trans-5 hover:text-primary pa-focus"
+                        title="只看这个群体"
+                        aria-label={`只看这个群体，${label}`}
+                        onClick={only}
+                      >
+                        <Filter className="size-3.5" />
+                      </button>
+                    )}
                   </span>
+                </td>
+                <td aria-hidden="true" className={`w-full min-w-20 ${NARROW.bar}`}>
+                  <DivergingBar
+                    value={sign ? size : 0}
+                    extent={extent}
+                    diverging={diverging}
+                    color={
+                      signed || size < 0
+                        ? `var(--chart-${size < 0 ? "negative" : "positive"})`
+                        : "var(--blue-base)"
+                    }
+                    thickness={BAR}
+                  />
+                </td>
+                <td
+                  className={`font-book ${number} ${NARROW.figure} ${signed ? SIGN_TONE[sign] : "text-primary"}`}
+                >
+                  {text}
+                </td>
+                {cells.map((cell, i) => (
+                  <td
+                    key={columns[i]!.title}
+                    className={`text-secondary ${number} ${columnClass(columns[i]!.role, open)}`}
+                  >
+                    {cell}
+                  </td>
                 ))}
-              </td>
-            )}
-          </tr>
-        ))}
+                {others.length > 0 && (
+                  <td
+                    data-line="others"
+                    className={`pt-0.5 text-2xs text-secondary ${NARROW.others}`}
+                  >
+                    {others.map((i) => (
+                      <span key={columns[i]!.title} className="mr-3 inline-block">
+                        {columns[i]!.title} {cells[i]}
+                      </span>
+                    ))}
+                  </td>
+                )}
+              </tr>
+            );
+          })}
       </tbody>
     </table>
   );
 }
 
 function Breakdown({
-  attribution,
-  dimension,
-  several,
+  payload,
+  dimension: d,
+  filter,
 }: {
-  attribution: AttributionPayload;
+  payload: AttributionPayload;
   dimension: ExplainedDimension;
-  /** Whether other dimensions break down the same figure. */
-  several: boolean;
+  filter?: Explore["filter"];
 }) {
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<string>();
+  const [all, setAll] = useState(false);
   const id = useId();
-  const { conservation, slices, total_slices } = dimension;
-  // Asking for every slice of one dimension says nothing about the next.
-  const place = `${attribution.run_id}/${dimension.key}`;
-  const all = expanded === place;
-  const shown = all ? slices.length : Math.min(slices.length, DEFAULT_ATTRIBUTION_SLICES);
-  const more = slices.length > DEFAULT_ATTRIBUTION_SLICES;
-  const { reading, working } = READING[attribution.mode][conservation];
-  const table = attributionTable(attribution, dimension);
-  // Without a working to explain, only a narrow panel has columns left to ask for.
-  const values = table.columns.some(({ role }) => role === "values");
+  const { measure, comparison_kind } = payload;
+  const time = comparison_kind === "time";
+  const change = time ? "变化" : "差异";
+  const part = (n: number) => formatContribution(n, measure).text;
+  const table = attributionTable(payload, d);
+  const shown = all ? d.slices.length : Math.min(DEFAULT_ATTRIBUTION_SLICES, d.slices.length);
   return (
-    <>
-      <p
-        data-conservation={conservation}
-        className="flex flex-wrap items-center gap-x-2 text-secondary leading-5"
-      >
-        {reading}
-        {several && <span data-note="orthogonal">不同维度之间不能相加。</span>}
-        {(working || values) && (
-          <span className={working ? undefined : "hidden pa-stacked:inline"}>
-            <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
-              {working ? "怎么算的" : attribution.mode === "change" ? "两期数值" : "分组数值"}
-            </DisclosureButton>
-          </span>
+    <div data-breakdown={d.kind} data-dimension={d.key} className="space-y-2.5">
+      <div className="space-y-1 rounded-lg bg-surface-secondary px-3 py-2 leading-5">
+        <p className="font-book text-primary">{attributionInsight(payload, d).summary}</p>
+        {d.kind === "weighted_change" && (
+          <div className="flex flex-wrap gap-x-5 text-secondary tabular-nums">
+            <span>
+              自身贡献合计{" "}
+              <strong className="font-medium text-primary">{part(d.rate_effect_total)}</strong>
+            </span>
+            <span>
+              构成贡献合计{" "}
+              <strong className="font-medium text-primary">{part(d.mix_effect_total)}</strong>
+            </span>
+          </div>
         )}
-      </p>
-      <div id={id} className="space-y-2.5">
-        {working && open && <p className="text-secondary">{working}</p>}
-        <ContributionRows title={dimension.title} table={table} shown={shown} open={open} />
+        {d.kind !== "weighted_deviation" && !isSameSign(d) && (
+          <p className="tabular-nums">
+            {time ? "增加" : "正向"}合计 {part(d.positive_total)} · {time ? "减少" : "负向"}合计{" "}
+            {part(d.negative_total)} · {d.kind === "additive_structure" ? "净额" : `净${change}`}{" "}
+            {part(payload.delta ?? payload.current_total)}
+          </p>
+        )}
       </div>
-      {(more || total_slices > shown) && (
-        <p className="flex flex-wrap items-center gap-x-1.5 text-secondary">
-          {total_slices > shown
-            ? `按大小列出前 ${shown} 项，共 ${total_slices} 项${conservation === "non_partitioning" ? "" : "；加总按全部分组核对"}。`
-            : `共 ${total_slices} 项`}
-          {more && (
-            <button
-              type="button"
-              aria-expanded={all}
-              aria-controls={id}
-              onClick={() => setExpanded(all ? undefined : place)}
-              className="cursor-pointer rounded-xs text-primary hover:text-interactive-strong pa-focus"
-            >
-              {all ? `收起至前 ${DEFAULT_ATTRIBUTION_SLICES} 项` : `展开全部 ${slices.length} 项`}
-            </button>
-          )}
-        </p>
-      )}
-    </>
-  );
-}
-
-const titles = (dimensions: readonly { title: string }[]) =>
-  dimensions.map((d) => d.title).join("、");
-
-/** Dimensions there is nothing to draw for, each with why. */
-function Withheld({
-  attribution: { dimensions, unexplored, redacted_dimensions: redacted = 0 },
-}: {
-  attribution: AttributionPayload;
-}) {
-  const left = (status: "protected" | "skipped") => {
-    const byReason = new Map<string, AttributionDimension[]>();
-    for (const d of dimensions)
-      if (d.status === status) byReason.set(d.reason, [...(byReason.get(d.reason) ?? []), d]);
-    return [...byReason];
-  };
-  return (
-    <ul className="space-y-1 text-secondary empty:hidden">
-      {left("protected").map(([reason, held]) => (
-        <li key={reason} data-dimension-status="protected" className="flex items-start gap-1">
-          <LockKeyhole aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
-          <span>
-            {titles(held)}：{reason}
-          </span>
-        </li>
-      ))}
-      {left("skipped").map(([reason, held]) => (
-        <li key={reason} data-dimension-status="skipped">
-          {titles(held)}：{reason}
-        </li>
-      ))}
-      {unexplored.length > 0 && <li>另有未拆解的维度：{titles(unexplored)}</li>}
-      {redacted > 0 && <li>另有 {redacted} 个维度因当前权限不再显示。</li>}
-    </ul>
-  );
-}
-
-/**
- * An attribution: what is broken down, then one dimension at a time. Every dimension accounts for
- * the whole on its own, so they are chosen between and never shown added up.
- */
-export function AttributionPanel({
-  attribution,
-  onMeasure,
-}: {
-  attribution: AttributionPayload;
-  /** Breaks down another measure of the card; left out, the measure is fixed. */
-  onMeasure?: (measure: string) => void;
-}) {
-  const [chosen, setChosen] = useState<string>();
-  const { measure, measures, current_label, reference_label, dimensions } = attribution;
-  const explained = dimensions.filter((d) => d.status === "explained");
-  const dimension = explained.find((d) => d.key === chosen) ?? explained[0];
-  const { total, change } = attributionHeadline(attribution);
-  return (
-    <div className="@container flex min-w-0 flex-col gap-2.5 text-xs">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-        {onMeasure && measures.length > 1 ? (
-          <MeasurePicker options={measures} active={measure} onChange={onMeasure} />
-        ) : (
-          <span className="text-secondary">{measureTitle(measure)}</span>
+      <div className="flex flex-wrap items-center gap-x-2 text-secondary leading-5">
+        <span>{payload.calculation}</span>
+        {"denominator_title" in d && <span>体量按{d.denominator_title}计算。</span>}
+        {d.kind === "weighted_change" && (
+          <DisclosureButton open={open} panelId={id} onToggle={() => setOpen(!open)}>
+            怎么算的
+          </DisclosureButton>
         )}
+      </div>
+      <div id={id} className="space-y-2.5">
+        {open && d.kind === "weighted_change" && (
+          <p className="text-secondary leading-5">
+            自身贡献用本组数值之差乘以两侧平均体量占比。构成贡献
+            用体量占比之差乘以本组两侧均值与整体中点的差距。 高于整体中点{" "}
+            {formatMeasureValue(d.midpoint, measure)}{" "}
+            的组占比扩大，或低于中点的组占比缩小，都会把整体拉高。仅一侧有体量时，贡献全部计入构成贡献。
+          </p>
+        )}
+        <ContributionRows title={d.title} table={table} shown={shown} open={open} filter={filter} />
+      </div>
+      {d.slices.length > DEFAULT_ATTRIBUTION_SLICES && (
+        <div className="flex flex-wrap items-center gap-2 text-secondary">
+          <span>
+            按幅度列出 {shown} 项，合计按全部 {d.slices.length} 项核对。
+          </span>
+          <button
+            type="button"
+            className={quietButton}
+            aria-expanded={all}
+            aria-controls={id}
+            onClick={() => setAll(!all)}
+          >
+            {all ? `收起至前 ${DEFAULT_ATTRIBUTION_SLICES} 项` : `展开全部 ${d.slices.length} 项`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Display = { data: AttributionPayload; dimension?: string };
+type Transition =
+  | { status: "loading"; request: AttributionRequest }
+  | { status: "failed"; request: AttributionRequest; message: string };
+
+function pickDimension(
+  data: AttributionPayload,
+  request: AttributionRequest,
+  prev?: Display,
+): string | undefined {
+  const has = (key?: string): key is string => !!key && data.dimensions.some((d) => d.key === key);
+  const requested = request.dimensions?.[0];
+  if (has(requested)) return requested;
+  const current =
+    prev && prev.data.measure.key === data.measure.key
+      ? (prev.dimension ?? prev.data.dimensions[0]?.key)
+      : undefined;
+  if (has(current)) return current;
+  return data.dimensions.find((d) => d.status === "explained")?.key ?? data.dimensions[0]?.key;
+}
+
+type PanelProps = {
+  explore?: (dimension: string) => Explore;
+} & (
+  | { attribution: AttributionPayload; explain?: CardHost["explain"] }
+  | {
+      initialRequest: AttributionRequest;
+      baseRunId: string;
+      explain: NonNullable<CardHost["explain"]>;
+    }
+);
+
+export function AttributionPanel(props: PanelProps) {
+  const { explain, explore } = props;
+  const attribution = "attribution" in props ? props.attribution : undefined;
+  const baseRunId = "attribution" in props ? props.attribution.base_run_id : props.baseRunId;
+  const [display, setDisplay] = useState<Display | undefined>(() =>
+    "attribution" in props ? { data: props.attribution } : undefined,
+  );
+  const [transition, setTransition] = useState<Transition | undefined>(() =>
+    "attribution" in props ? undefined : { status: "loading", request: props.initialRequest },
+  );
+  useLayoutEffect(() => {
+    if (!attribution) return;
+    setTransition(undefined);
+    setDisplay((prev) => {
+      if (prev?.data === attribution) return prev;
+      const keep =
+        prev &&
+        prev.data.base_run_id === attribution.base_run_id &&
+        prev.data.measure.key === attribution.measure.key &&
+        prev.dimension &&
+        attribution.dimensions.some((d) => d.key === prev.dimension)
+          ? prev.dimension
+          : undefined;
+      return { data: attribution, dimension: keep };
+    });
+  }, [attribution]);
+  const load = useEffectEvent(async (request: AttributionRequest, signal: AbortSignal) => {
+    try {
+      if (!explain) throw new Error("请重新打开卡片。");
+      const data = await explain(request, signal);
+      if (signal.aborted) return;
+      if (data.base_run_id !== baseRunId)
+        throw new Error("归因结果与当前运行不一致，请重新打开卡片。");
+      setDisplay((prev) => ({ data, dimension: pickDimension(data, request, prev) }));
+      setTransition(undefined);
+    } catch (reason) {
+      if (!signal.aborted)
+        setTransition({
+          status: "failed",
+          request,
+          message: readerError(reason, "无法完成归因拆解。"),
+        });
+    }
+  });
+  const request = transition?.status === "loading" ? transition.request : undefined;
+  useLayoutEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    // StrictMode 会先挂载再立即清理，只让仍在展示的面板发出请求。
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void load(request, controller.signal);
+    });
+    return () => controller.abort();
+  }, [request]);
+
+  if (!display) {
+    if (transition?.status === "failed")
+      return (
+        <PanelError
+          message={transition.message}
+          onRetry={() => setTransition({ status: "loading", request: transition.request })}
+        />
+      );
+    return (
+      <p role="status" className="text-secondary">
+        正在按维度拆解…
+      </p>
+    );
+  }
+
+  const { data } = display;
+  const loading = transition?.status === "loading";
+  const scanning = loading && !transition.request.dimensions?.length;
+  const { measure, measures, current_label, reference_label, available_dimensions } = data;
+  const dimension = data.dimensions.find((d) => d.key === display.dimension) ?? data.dimensions[0];
+  const options = explain ? available_dimensions : data.dimensions;
+  const { total, change } = attributionHeadline(data);
+  const actions =
+    !loading && dimension && canExploreAttribution(data, dimension)
+      ? explore?.(dimension.key)
+      : undefined;
+  const weightedScan = data.dimensions.some(
+    (d) => d.status === "explained" && d.kind === "weighted_change",
+  );
+  function choose(metric: string, dim?: string) {
+    if (metric === measure.key && dim && data.dimensions.some((d) => d.key === dim)) {
+      setTransition(undefined);
+      setDisplay({ data, dimension: dim });
+    } else if (explain) {
+      setTransition({
+        status: "loading",
+        request: { measure: metric, ...(dim && { dimensions: [dim] }) },
+      });
+    }
+  }
+  const select = (dim: string) => choose(measure.key, dim);
+  return (
+    <div aria-busy={loading} className="@container flex min-w-0 flex-col gap-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        {explain && measures.length > 1 ? (
+          <MeasurePicker
+            options={measures}
+            active={measure}
+            onChange={(m) => {
+              const target = measures.find((c) => c.key === m)!;
+              const keep = available_dimensions
+                .find((d) => d.key === dimension?.key)
+                ?.also_for?.includes(m);
+              choose(m, keep ? dimension?.key : target.default_dimension);
+            }}
+          />
+        ) : (
+          <span className="font-book">{measureTitle(measure)}</span>
+        )}
+        {data.comparison_label && <span className={tag}>{data.comparison_label}</span>}
         <strong className="font-medium text-base text-primary tabular-nums">{total}</strong>
         {change && (
           <strong className={`font-medium text-base tabular-nums ${SIGN_TONE[change.sign]}`}>
@@ -317,72 +425,102 @@ export function AttributionPanel({
         )}
         <span className="text-secondary">
           {reference_label
-            ? `${periodText(reference_label)} → ${periodText(current_label)}`
-            : periodText(current_label)}
+            ? `${periodsInText(reference_label)} → ${periodsInText(current_label)}`
+            : periodsInText(current_label)}
         </span>
       </div>
-      {attribution.scope?.length ? (
-        <p className="m-0 wrap-anywhere text-secondary">{dotted(attribution.scope)}</p>
-      ) : null}
-      {dimension ? (
-        <>
-          {explained.length > 1 && (
-            <Segmented
-              label="拆解维度，按分组间差异或集中程度排序"
-              value={dimension.key}
-              options={explained.map((d) => ({
-                value: d.key,
-                label: d.title,
-                title: dimensionSignal(d, measure),
-              }))}
-              onChange={setChosen}
-            />
-          )}
-          <Breakdown
-            attribution={attribution}
-            dimension={dimension}
-            several={explained.length > 1}
+      {!!data.scope?.length && <p className="wrap-anywhere text-secondary">{dotted(data.scope)}</p>}
+      {data.scope_note && <p className="text-secondary">{data.scope_note}</p>}
+      {data.scope_changed && <p className="text-secondary">{ATTRIBUTION_SCOPE_CHANGED}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {options.length > 1 || (!dimension && options.length) ? (
+          <CardMenu
+            label={`切换拆解维度，当前为${dimension?.title ?? "未选择"}`}
+            className={`${chipButton} bg-trans-5`}
+            trigger={
+              <>
+                按{dimension?.title ?? "维度"}拆解
+                <ChevronDown />
+              </>
+            }
+            entries={options.map((d) => ({
+              key: d.key,
+              label: d.title,
+              checked: d.key === dimension?.key,
+              onSelect: () => select(d.key),
+            }))}
           />
-        </>
-      ) : (
-        <p className="text-primary">没有可以展示的分解维度。</p>
+        ) : (
+          <span>{dimension?.title}</span>
+        )}
+        {explain && options.length > 1 && !data.scanned && (
+          <button
+            type="button"
+            disabled={scanning}
+            className={quietButton}
+            onClick={() => choose(measure.key)}
+          >
+            扫描各维度
+          </button>
+        )}
+        {loading && (
+          <span role="status" className="text-secondary">
+            {scanning ? "正在扫描各维度…" : "正在切换拆解…"}
+          </span>
+        )}
+        {actions?.group && (
+          <button type="button" className={`ml-auto ${quietButton}`} onClick={actions.group}>
+            {dimension?.status === "unconserved" ? "在主卡按此维度查看" : "按此维度查看主卡"}
+          </button>
+        )}
+      </div>
+      {explain && transition?.status === "failed" && (
+        <PanelError
+          message={transition.message}
+          onRetry={() => setTransition({ status: "loading", request: transition.request })}
+        />
       )}
-      <Withheld attribution={attribution} />
+      <div className={`space-y-2.5 transition-opacity ${loading ? "opacity-60" : ""}`}>
+        {data.scanned && !!data.dimensions.length && (
+          <div className="space-y-1">
+            {weightedScan && (
+              <p className="text-secondary">
+                自身贡献 / 构成贡献{isPercent(measure) ? "（个百分点）" : ""}
+              </p>
+            )}
+            <fieldset aria-label="各维度线索" className="flex flex-wrap gap-1">
+              {data.dimensions.map((d) => (
+                <button
+                  key={d.key}
+                  type="button"
+                  className={`${chipButton} aria-pressed:bg-trans-5 aria-pressed:text-primary`}
+                  aria-pressed={d.key === dimension?.key}
+                  onClick={() => select(d.key)}
+                >
+                  {d.title} · {attributionInsight(data, d).clue}
+                </button>
+              ))}
+            </fieldset>
+          </div>
+        )}
+        {dimension?.status === "explained" ? (
+          <Breakdown
+            key={`${measure.key}/${dimension.key}`}
+            payload={data}
+            dimension={dimension}
+            filter={actions?.filter}
+          />
+        ) : (
+          <p className="flex items-center gap-1.5 text-secondary">
+            {dimension?.status === "protected" && <LockKeyhole className="size-3.5" />}
+            {dimension?.reason ?? "没有可自动扫描的分类维度，请选择一个维度。"}
+          </p>
+        )}
+      </div>
+      {!!data.redacted_dimensions && (
+        <p className="text-secondary">当前权限下有 {data.redacted_dimensions} 个维度不可用。</p>
+      )}
+      {options.length > 1 && <p className="text-secondary">{ORTHOGONAL_DIMENSIONS_NOTE}</p>}
     </div>
-  );
-}
-
-/** The attribution of a card inside it, from the moment it is asked for. */
-export function AttributionSection({
-  id,
-  attribution,
-  loading,
-  error,
-  onRetry,
-  onMeasure,
-}: {
-  id: string;
-  attribution?: AttributionPayload;
-  loading: boolean;
-  error?: string;
-  onRetry: () => void;
-  onMeasure: (measure: string) => void;
-}) {
-  return (
-    <section
-      id={id}
-      aria-label="归因拆解"
-      aria-busy={loading}
-      data-attribution="panel"
-      className="shrink-0 space-y-2 border-trans-10 border-t pt-3 text-xs"
-    >
-      {loading && (
-        <p role="status" className="text-secondary">
-          正在按维度拆解…
-        </p>
-      )}
-      {error && <PanelError message={error} onRetry={onRetry} />}
-      {attribution && <AttributionPanel attribution={attribution} onMeasure={onMeasure} />}
-    </section>
   );
 }

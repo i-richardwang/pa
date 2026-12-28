@@ -49,7 +49,7 @@ import { type BoardSummary, suggestTileSize } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
 import { type CardAccess, cardSources, type OpenCard } from "./card_access.ts";
-import { comparedCard, projectCard } from "./card_projection.ts";
+import { comparedCard, projectRun } from "./card_projection.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
@@ -808,7 +808,7 @@ export class ViewService {
           executed.diagnostics,
         );
       const { result } = executed;
-      const payload = projectCard({
+      const projection = projectRun({
         run: {
           id: card.run.id,
           view_spec: side.view_spec,
@@ -826,15 +826,15 @@ export class ViewService {
         checked: result.checked,
         composed: side,
       });
-      return { ok: true as const, payload };
+      return { ok: true as const, ...projection };
     };
-    const { payload } = await execute(runCtx, composed);
+    const current = await execute(runCtx, composed);
     const targetPayload = business
       ? comparedCard(
-          payload,
-          (await compareBusiness({ execute }, runCtx, composed, payload, business)).comparison,
-        )
-      : payload;
+          current,
+          await compareBusiness({ execute }, runCtx, composed, current.payload, business),
+        ).payload
+      : current.payload;
     return { guards, targetPayload };
   }
 

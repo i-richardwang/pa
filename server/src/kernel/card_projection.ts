@@ -1,5 +1,15 @@
 import {
   analysisControls,
+  attributionPlan,
+  type SupportedAttributionPlan,
+  cardGrouping,
+  columnSource,
+  activeGroupBy,
+  pinnedDimensions,
+  isCategorical,
+  comparisonPair,
+  type CrystalDimensionOption,
+  KernelError,
   checkDrillPlan,
   compareTableValues,
   ordersComparison,
@@ -27,7 +37,7 @@ import { admitMetric, visibleSources } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelRunRecord, StoredComparison } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
-import { checkOverall } from "./overall.ts";
+import { checkOverall, overallViewSpec } from "./overall.ts";
 import { frozenClock, prepareView } from "./views.ts";
 
 /** A run its reader may still see, and what admitting it established. */
@@ -58,8 +68,112 @@ export function composedRun(
 
 type Projection = Pick<Admission, "ctx" | "checked" | "composed"> & { run: Recorded };
 
-export function projectCard(input: Projection): CrystalBoxPayload {
-  return projectRun(input).payload;
+interface AttributionTarget {
+  plan: SupportedAttributionPlan;
+  disclosed: number;
+  source: NonNullable<ReturnType<typeof columnSource>>;
+  reuse: boolean;
+  dimensions: CrystalDimensionOption[];
+}
+export interface ProjectedCard {
+  payload: CrystalBoxPayload;
+  targets: Map<string, AttributionTarget>;
+  refusal?: string;
+}
+
+/** Only an already disclosed whole can be explained. One ranked row proves nothing about fixed axes. */
+function attributionTargets(
+  { ctx, checked, composed, run: { values, clock } }: Projection,
+  sources: ReturnType<typeof visibleSources>,
+): Omit<ProjectedCard, "payload"> {
+  const targets = new Map<string, AttributionTarget>();
+  const unavailable = { targets, refusal: "原卡未披露可拆解的整体，或该指标不支持归因" };
+  if (values.meta.clock_points.length !== 1 || !values.rows.length) return unavailable;
+  const { fixed, extra } = cardGrouping(composed);
+  const pinned = pinnedDimensions(composed.view_spec);
+  let whole = composed;
+  let row: KernelRow | undefined;
+  if (extra.length) {
+    row = values.overall_row;
+    if (!row) return unavailable;
+    const spec = overallViewSpec(composed, { ...values, checked });
+    if (!spec) return unavailable;
+    try {
+      whole = prepareView(ctx, spec, clock);
+    } catch (error) {
+      if (error instanceof KernelError) return unavailable;
+      throw error;
+    }
+  } else {
+    if (fixed.some((key) => !pinned.has(key)) || values.rows.length !== 1)
+      return {
+        targets,
+        refusal: composed.parts.every((p) => !p.checked.supports_group_by)
+          ? "分组固定在指标定义里，没有可供拆解的维度"
+          : "原卡按固有分组维度分别计算，不是单一总量",
+      };
+    row = values.rows[0]!;
+  }
+  const shown = activeGroupBy(composed);
+  const byGraph = new Map<CheckedGraph, CrystalDimensionOption[]>();
+  function candidates(graph: CheckedGraph) {
+    const known = byGraph.get(graph);
+    if (known) return known;
+    const controls = analysisControls([graph], sources, [], ctx.pkg.catalog.hierarchies);
+    const allowed = controls.dimensions.filter((d) => d.groupable && !pinned.has(d.key));
+    const keys = new Set(allowed.map((d) => d.key));
+    const first = new Set(controls.hierarchies?.map((h) => h.levels.find((k) => keys.has(k))));
+    const rank = (d: CrystalDimensionOption) => {
+      const i = shown.indexOf(d.key);
+      return i >= 0 ? i : shown.length + (!isCategorical(d.scalar) ? 2 : first.has(d.key) ? 0 : 1);
+    };
+    allowed.sort((a, b) => rank(a) - rank(b));
+    byGraph.set(graph, allowed);
+    return allowed;
+  }
+  for (const { key, role, scalar } of values.columns) {
+    const cell = row[key];
+    if (
+      role !== "measure" ||
+      scalar !== "number" ||
+      typeof cell?.value !== "number" ||
+      !Number.isFinite(cell.value) ||
+      cell.suppressed
+    )
+      continue;
+    const source = columnSource(whole, key);
+    if (!source?.checked.supports_group_by || source.checked.required_dimensions.size) continue;
+    const plan = attributionPlan(source.checked, source.measure, whole.reading.uses[key]?.reading);
+    if (plan.kind === "unsupported") continue;
+    const dimensions = candidates(source.checked);
+    if (dimensions.length)
+      targets.set(key, {
+        plan,
+        disclosed: cell.value,
+        source,
+        dimensions,
+        reuse:
+          whole === composed &&
+          plan.kind === "additive" &&
+          whole.parts.length === 1 &&
+          key === source.measure,
+      });
+  }
+  return targets.size ? { targets } : unavailable;
+}
+
+export function capabilities(
+  card: CrystalBoxPayload,
+  targets: ProjectedCard["targets"],
+): CrystalBoxPayload {
+  const columns = card.columns.map(({ attribution: _old, ...column }) => {
+    const target = targets.get(column.key);
+    if (!target) return column;
+    const { plan, dimensions } = target;
+    const kind = plan.kind === "additive" && plan.signed ? ("additive_signed" as const) : plan.kind;
+    return { ...column, attribution: { kind, default_dimension: dimensions[0]!.key } };
+  });
+  return { ...card, columns };
 }
 
 function recordPlan(viewer: DrilldownViewer, graph: CheckedGraph, key: string) {
@@ -122,6 +236,8 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     cell: new Map<string, CheckedDrillPlan>(),
     overall: new Map<string, CheckedDrillPlan>(),
   };
+  const sources = visibleSources(ctx);
+  const { targets, refusal } = attributionTargets({ ctx, checked, composed, run }, sources);
   const payload: CrystalBoxPayload = {
     run_id: run.id,
     trust_badge,
@@ -136,7 +252,7 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     ...(!live && { stale: true }),
     controls: analysisControls(
       parts.map((p) => p.checked),
-      visibleSources(ctx),
+      sources,
       values.columns,
       ctx.pkg.catalog.hierarchies,
     ),
@@ -176,7 +292,13 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     reading,
     ...(diffs?.length && { diffs }),
   };
-  return { payload, overallChecked: overall, recordPlans };
+  return {
+    payload: capabilities(payload, targets),
+    overallChecked: overall,
+    recordPlans,
+    targets,
+    refusal,
+  };
 }
 
 /** Series are paired in declaration order, before the executor orders rows by date. */
@@ -244,27 +366,52 @@ export function projectComparison(
   base: ComposedView,
   reference: Admission,
 ) {
-  const other = projectCard(reference);
-  if (kind === "run" || kind === "peer")
-    return compareRuns(
-      current,
-      other,
-      kind,
-      typeof compare_to === "object" ? compare_to : slice,
-      point_pairs,
-    );
-  const changes =
-    kind === "latest" ? versionChanges(reference.ctx, reference.composed, base) : undefined;
-  return compareView(current, other, kind, changes, point_pairs);
+  const projected = projectRun(reference);
+  const other = projected.payload;
+  const comparison =
+    kind === "run" || kind === "peer"
+      ? compareRuns(
+          current,
+          other,
+          kind,
+          typeof compare_to === "object" ? compare_to : slice,
+          point_pairs,
+        )
+      : compareView(
+          current,
+          other,
+          kind,
+          kind === "latest" ? versionChanges(reference.ctx, reference.composed, base) : undefined,
+          point_pairs,
+        );
+  return { comparison, reference: projected };
 }
 
 /** The immutable sides stay complete. Every card read, including drilldown, uses this selection. */
 export function comparedCard(
-  payload: CrystalBoxPayload,
-  comparison: AlignedComparison,
-): CrystalBoxPayload {
-  const { sort, limit } = payload.view_spec;
-  const card = { ...payload, comparison };
+  current: ProjectedCard,
+  { comparison, reference }: { comparison: AlignedComparison; reference: ProjectedCard },
+): ProjectedCard {
+  const targets: ProjectedCard["targets"] = new Map();
+  const { payload } = current;
+  for (const [key, target] of current.targets) {
+    const pair = comparisonPair(comparison, key);
+    const peer = pair && reference.targets.get(pair.reference.key);
+    if (!comparison.comparable || !peer || peer.plan.kind !== target.plan.kind) continue;
+    const allowed = new Set(peer.dimensions.map((d) => d.key));
+    const dimensions = target.dimensions.filter((d) => allowed.has(d.key));
+    if (dimensions.length) targets.set(key, { ...target, dimensions });
+  }
+  const projected = capabilities({ ...payload, comparison }, targets);
+  return {
+    payload: rankedCard(projected, comparison),
+    targets,
+    refusal: current.refusal ?? reference.refusal,
+  };
+}
+
+function rankedCard(card: CrystalBoxPayload, comparison: AlignedComparison): CrystalBoxPayload {
+  const { sort, limit } = card.view_spec;
   if (!sort?.some(ordersComparison)) return card;
   const lookup = deltasByRow(card);
   const value = (row: KernelRow, order: OrderSpec): Scalar => {
@@ -282,15 +429,15 @@ export function comparedCard(
         : delta.diff;
   };
   const groups = new Map<Scalar, number[]>();
-  for (const [i, row] of payload.rows.entries()) {
+  for (const [i, row] of card.rows.entries()) {
     const clock = row.__clock_label?.value ?? null;
     if (!groups.has(clock)) groups.set(clock, []);
     groups.get(clock)!.push(i);
   }
   const domains = sort.map(
-    (order) => payload.columns.find((c) => c.key === order.column)?.ordered_values,
+    (order) => card.columns.find((c) => c.key === order.column)?.ordered_values,
   );
-  const values = payload.rows.map((row) => sort.map((order) => value(row, order)));
+  const values = card.rows.map((row) => sort.map((order) => value(row, order)));
   const indices = [...groups.values()].flatMap((group) =>
     group
       .sort((i, j) => {
@@ -307,7 +454,7 @@ export function comparedCard(
       })
       .slice(0, limit),
   );
-  const rows = indices.map((i) => payload.rows[i]!);
+  const rows = indices.map((i) => card.rows[i]!);
   const suppressed_cell_count = rows.reduce(
     (n, row) => n + Object.values(row).filter((c) => c.suppressed).length,
     0,
@@ -343,5 +490,5 @@ export function comparedCard(
     if (empty) selected.unpaired_value_count = empty;
     selected.suppressed_delta_count = hidden;
   }
-  return { ...card, rows, meta: { ...payload.meta, suppressed_cell_count }, comparison: selected };
+  return { ...card, rows, meta: { ...card.meta, suppressed_cell_count }, comparison: selected };
 }

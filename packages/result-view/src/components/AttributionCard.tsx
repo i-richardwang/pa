@@ -6,12 +6,10 @@ import { ActionFeedback, CardTitle } from "./CardHeader.tsx";
 /** An attribution on a surface of its own, away from the card it explains. */
 export function AttributionCard({
   attribution,
-  host: { busy, feedback },
-  onMeasure,
+  host: { busy, feedback, explain },
 }: {
   attribution: AttributionPayload;
-  host: Pick<CardHost, "busy" | "feedback">;
-  onMeasure?: (measure: string) => void;
+  host: Pick<CardHost, "busy" | "feedback" | "explain">;
 }) {
   return (
     <article
@@ -20,7 +18,7 @@ export function AttributionCard({
     >
       <CardTitle title={attribution.title} badge={attribution.trust_badge} />
       <ActionFeedback feedback={feedback} />
-      <AttributionPanel attribution={attribution} onMeasure={onMeasure} />
+      <AttributionPanel attribution={attribution} explain={explain} />
     </article>
   );
 }

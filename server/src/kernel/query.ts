@@ -29,7 +29,7 @@ import {
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
-import { compareRuns, compareView } from "./card_projection.ts";
+import { compareRuns, compareView, type ProjectedCard } from "./card_projection.ts";
 import { rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import {
   type CardResult,
@@ -469,14 +469,14 @@ export function replayedComparison(
   return slice.success ? slice.data : undefined;
 }
 /** A query's own run, plus what it was compared against when a comparison was asked for. */
+export type ExecutedCard = ({ ok: true } & ProjectedCard) | Extract<CardResult, { ok: false }>;
 type EvaluatedQuery =
-  | {
+  | (ProjectedCard & {
       ok: true;
-      payload: CrystalBoxPayload;
       comparison?: AlignedComparison;
-      reference?: CrystalBoxPayload;
+      reference?: ProjectedCard;
       presentation?: ViewPresentation;
-    }
+    })
   | Extract<CardResult, { ok: false }>;
 
 /** What one caller's query runs on; every member acts for that caller. */
@@ -490,9 +490,9 @@ export interface QueryRuntime {
     ctx: RequestContext,
     composed: ComposedView,
     activeScope?: ViewSpec["org_scope"],
-  ) => Promise<CardResult>;
+  ) => Promise<ExecutedCard>;
   /** The verified run behind one of the caller's cards, without the comparison a card may carry. */
-  reference: (cardId: string) => Promise<CrystalBoxPayload>;
+  reference: (cardId: string) => Promise<ProjectedCard>;
 }
 
 async function ran(
@@ -507,7 +507,7 @@ async function ran(
     checkScope ? composed.view_spec.org_scope : undefined,
   );
   if (!result.ok) throw new KernelError(result.diagnostics);
-  return result.payload;
+  return result;
 }
 
 export function referenceView(
@@ -550,8 +550,8 @@ export async function compareBusiness(
   const reference = await ran(runtime, ctx, composed, checkScope);
   const comparison =
     typeof kind === "string"
-      ? compareView(payload, reference, kind, undefined, point_pairs)
-      : compareRuns(payload, reference, "peer", kind, point_pairs);
+      ? compareView(payload, reference.payload, kind, undefined, point_pairs)
+      : compareRuns(payload, reference.payload, "peer", kind, point_pairs);
   if (comparison.structurally_incompatible && source.view_spec.sort?.some(ordersComparison))
     invalid(comparison.note ?? "两侧无法逐行对齐，不能按差值排序");
   return { reference, comparison };
@@ -620,14 +620,14 @@ export async function comparePinnedToLatest(
     checkScope,
   );
   const live = await runtime.resolve(true);
-  const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
+  const clock = frozenClock(pinned.payload.clock, pinned.payload.meta.clock_points);
   const head = prepareQuery(live.ctx, { ...input, clock }, live.view, options);
   const latest = await ran(runtime, head.ctx, head.composed, checkScope);
   const diffs = versionChanges(savedCtx, target, head.composed);
   return {
     pinned,
     latest,
-    comparison: compareView(latest, pinned, "latest", diffs),
+    comparison: compareView(latest.payload, pinned.payload, "latest", diffs),
     presentation: head.composed.view_spec.presentation,
   };
 }
@@ -647,18 +647,18 @@ export async function evaluateQuery(
       input,
       options,
     );
-    return { ok: true, payload: latest, comparison, reference: pinned, presentation };
+    return { ...latest, comparison, reference: pinned, presentation };
   }
   const { ctx, view } = await resolve(input.pin_mode === "latest");
   const { ctx: queryCtx, composed: target } = prepareAskedView(runtime, ctx, input, view, options);
   const presentation = target.view_spec.presentation;
   // Explicit scopes and metric edits must agree. Untouched saved scopes replay under the original clauses.
   const checkScope = !!(input.metrics || input.org_scope);
-  const payload = await ran(runtime, queryCtx, target, checkScope);
+  const current = await ran(runtime, queryCtx, target, checkScope);
+  const { payload } = current;
   if (target.view_spec.compare_to)
     return {
-      ok: true,
-      payload,
+      ...current,
       presentation,
       ...(await compareBusiness(
         runtime,
@@ -673,8 +673,8 @@ export async function evaluateQuery(
             !options?.inheritedComparison),
       )),
     };
-  if (!kind) return { ok: true, payload, presentation };
-  let reference: CrystalBoxPayload;
+  if (!kind) return { ...current, presentation };
+  let reference: ProjectedCard;
   const base = target.view_spec;
   if (kind === "baseline") {
     const hasDerived = base.metrics.some((ref) => {
@@ -682,7 +682,7 @@ export async function evaluateQuery(
       return u?.status === "derived" && !!u.lineage;
     });
     if (!hasDerived && options?.inheritedComparison) {
-      return { ok: true, payload, presentation };
+      return { ...current, presentation };
     }
     reference = await ran(
       runtime,
@@ -704,9 +704,9 @@ export async function evaluateQuery(
   }
   const comparison =
     kind === "baseline"
-      ? compareView(payload, reference, kind)
+      ? compareView(payload, reference.payload, kind)
       : typeof kind === "object"
-        ? compareRuns(payload, reference, "peer", kind)
-        : compareRuns(payload, reference, "run");
-  return { ok: true, payload, reference, comparison, presentation };
+        ? compareRuns(payload, reference.payload, "peer", kind)
+        : compareRuns(payload, reference.payload, "run");
+  return { ...current, reference, comparison, presentation };
 }

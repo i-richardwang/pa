@@ -273,7 +273,7 @@ export const explainInput = runIdInput.extend({
     .min(1)
     .max(MAX_ATTRIBUTION_DIMENSIONS)
     .optional()
-    .describe("省略时自动选取可用维度"),
+    .describe("指定时仅计算所选维度，省略时扫描分类维度"),
   top_n: z
     .number()
     .int()
@@ -284,6 +284,7 @@ export const explainInput = runIdInput.extend({
   present: z.boolean().optional(),
 });
 export const rerunCardInput = z.strictObject({
+  require_same_org_scope: z.literal(true).optional(),
   ...viewSliceArgs,
   metrics: queryFields.shape.metrics,
   sort: queryFields.shape.sort,

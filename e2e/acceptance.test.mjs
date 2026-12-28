@@ -1219,34 +1219,56 @@ async function verifyAttribution(page, mockLlm) {
 
   // Headcount sums up; its groups' changes are therefore the change itself.
   const panel = stage.getByRole("region", { name: "归因拆解" });
-  await panel.locator('[data-conservation="additive"]').waitFor();
+  const current = (dimension) => panel.locator(`[data-dimension="${dimension}"]`);
+  await panel.locator('[data-breakdown="additive_change"]').waitFor();
+  await current("organization_name").waitFor();
   await panel.getByText(/维度之间不能相加/).waitFor();
+  assert.equal(await stage.locator('[data-stage="table"]').count(), 0);
   assert.ok((await panel.locator("[data-slice] [data-bar]").count()) > 0);
-  const dimensions = panel.getByRole("group", { name: /^拆解维度/ }).getByRole("button");
-  assert.ok((await dimensions.count()) > 1, "An attribution must offer more than one dimension");
+  const chooseDimension = async (label, key) => {
+    await panel.getByRole("button", { name: /^切换拆解维度/ }).click();
+    await page.getByRole("menuitemradio", { name: label, exact: true }).click();
+    await current(key).waitFor();
+  };
+  await chooseDimension("职级", "job_level_band");
+  await chooseDimension("部门", "department_name");
   const slices = panel.locator("[data-slice]");
-  const before = await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice));
-  await dimensions.nth(1).click();
-  assert.equal(await dimensions.nth(1).getAttribute("aria-pressed"), "true");
-  assert.notDeepEqual(await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice)), before);
-  // The largest groups come first; the others are one click away and take no request.
   const expand = button(panel, /^展开全部 \d+ 项$/);
-  for (let i = 0; (await expand.count()) === 0; i++) await dimensions.nth(i).click();
+  await expand.waitFor();
   assert.equal(await slices.count(), 10);
   const total = Number(/\d+/.exec(await expand.innerText())[0]);
   await expand.click();
   assert.equal(await slices.count(), total);
   await button(panel, "收起至前 10 项").click();
   assert.equal(await slices.count(), 10);
-  // A rate moves through its groups' own rates and through their weights.
+  await button(panel, "扫描各维度").click();
+  const clues = panel.getByRole("group", { name: "各维度线索" });
+  await clues.getByRole("button", { name: /^职族/ }).click();
+  await current("job_family_name").waitFor();
   await switchMeasure(page, panel, /离职率/);
-  await panel.locator('[data-conservation="ratio_bennet"]').waitFor();
+  await panel.locator('[data-breakdown="weighted_change"]').waitFor();
+  await panel.getByText(/自身贡献合计/).waitFor();
+  await panel.getByText(/构成贡献合计/).waitFor();
   await button(panel, "怎么算的").click();
-  await panel.getByRole("columnheader", { name: "水平效应" }).waitFor();
-  await panel.getByRole("columnheader", { name: "结构效应" }).waitFor();
+  await panel.getByText(/高于整体中点.*%/).waitFor();
+  await panel.getByRole("columnheader", { name: "自身贡献" }).waitFor();
+  await panel.getByRole("columnheader", { name: "构成贡献" }).waitFor();
   await assertNoNativeControls(panel, "Attribution panel");
-  await button(readyCard(stage), "收起归因").click();
+  await button(panel, "返回主卡").click();
   await panel.waitFor({ state: "detached" });
+  await button(readyCard(stage), "归因拆解").click();
+  await chooseDimension("职级", "job_level_band");
+  await button(panel, "按此维度查看主卡").click();
+  await controlPill(stage, /^分组\s*职级$/).waitFor();
+  await button(readyCard(stage), "归因拆解").click();
+  await current("job_level_band").waitFor();
+  await panel
+    .getByRole("button", { name: /^只看这个群体/ })
+    .first()
+    .click();
+  await button(readyCard(stage), "返回原范围").click();
+  await button(readyCard(stage), "返回原范围").waitFor({ state: "detached" });
+  await controlPill(stage, /^分组\s*职级$/).waitFor();
   assert.equal(
     mockLlm.getRequestCount(),
     callsBefore,
@@ -1258,7 +1280,7 @@ async function verifyAttribution(page, mockLlm) {
   await chat.getByLabel("向 AI 助手提问").fill(ASK_DRIVERS);
   await button(chat, "发送").click();
   const exhibit = chat.getByRole("region", { name: /^卡片 · .*归因拆解$/ });
-  await exhibit.locator('[data-conservation="ratio_bennet"]').waitFor();
+  await exhibit.locator('[data-breakdown="weighted_change"]').waitFor();
   assert.ok((await exhibit.locator("[data-slice]").count()) > 0);
   const brief = chat.getByRole("article", { name: "AI 回答" });
   await brief.getByText(attributionLead).waitFor();
@@ -3456,7 +3478,7 @@ async function latestRecordRead(page) {
   return rows.nth(1);
 }
 
-async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
+async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath, errors) {
   await verifyCatalogNavigation(admin);
   await admin.goto("/admin?tab=users");
   const adminTabs = admin.getByRole("region", { name: "系统管理模块" });
@@ -3770,20 +3792,77 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await deletePackAlert.waitFor({ state: "hidden" });
   await restrictedPackRow.waitFor({ state: "detached" });
 
-  // 7. Create the full-org member with the preset core_hr pack for board & role-boundary checks.
+  // 7. Broaden the viewer's grant while their original comparison stays open.
   await admin.goto("/admin?tab=users");
   await button(admin, "新建成员").click();
   const dialog = admin.getByRole("dialog", { name: "新建成员" });
   await dialog.getByLabel("姓名", { exact: true }).fill("验收成员");
   await dialog.getByLabel("邮箱", { exact: true }).fill(viewerEmail);
   await dialog.getByLabel(/初始密码/).fill(password);
-  await dialog.getByRole("radio", { name: "全部组织" }).click();
+  await dialog
+    .getByRole("region", { name: "组织架构" })
+    .getByText("产品与技术事业部", { exact: true })
+    .click();
   await dialog.getByRole("checkbox", { name: /基础人事与敬业度/ }).click();
   await button(dialog, "创建成员").click();
   await dialog.waitFor({ state: "hidden" });
   await admin.getByText(viewerEmail).waitFor();
 
-  await login(viewer, boardPath, viewerEmail);
+  await login(viewer, "/explore?unit=active_headcount", viewerEmail);
+  const stage = viewer.getByRole("region", { name: "探索结果" });
+  const kpi = readyCard(stage).locator('[data-stage="kpi"]');
+  await kpi.getByText("1,078", { exact: true }).waitFor();
+  await button(await addControl(viewer, stage, "对比", "选择对比方式"), "同比").click();
+  const panel = stage.getByRole("region", { name: "归因拆解" });
+  const openLevel = async () => {
+    await button(readyCard(stage), "归因拆解").click();
+    await panel.getByRole("button", { name: /^切换拆解维度/ }).click();
+    await viewer.getByRole("menuitemradio", { name: "职级", exact: true }).click();
+    await panel
+      .locator('[data-slice="初级"]')
+      .getByText(/→ 273$/)
+      .first()
+      .waitFor();
+  };
+  await openLevel();
+  const originalUrl = viewer.url();
+  await admin.getByRole("row").filter({ hasText: viewerEmail }).click();
+  const permissions = admin.getByRole("dialog", { name: "验收成员", exact: true });
+  await permissions.getByRole("radio", { name: "全部组织", exact: true }).click();
+  await button(permissions, "保存权限").click();
+  await permissions.waitFor({ state: "hidden" });
+  const beforeConflict = errors.length;
+  await Promise.all([
+    viewer.waitForEvent("console", (message) => message.type() === "error"),
+    button(panel, "只看这个群体，初级").click(),
+  ]);
+  const changed = "当前账号的组织权限已变化，请先重新查询主卡后再继续探索。";
+  await stage.getByRole("alert").getByText(changed).waitFor();
+  const reported = errors.splice(beforeConflict);
+  assert.ok(
+    reported.length > 0 && reported.every((entry) => /\b409\b/.test(entry)),
+    String(reported),
+  );
+  assert.equal(viewer.url(), originalUrl);
+  await button(stage, "关闭提示").click();
+  await button(panel, "返回主卡").click();
+  await openLevel();
+  await panel.getByText(changed).waitFor();
+  assert.equal(
+    await panel.getByRole("button", { name: /^只看这个群体|按此维度查看主卡/ }).count(),
+    0,
+  );
+  assert.equal(
+    await panel
+      .locator('[data-slice="初级"]')
+      .getByText(/→ 580$/)
+      .count(),
+    0,
+  );
+  await button(panel, "返回主卡").click();
+  await kpi.getByText("1,078", { exact: true }).waitFor();
+
+  await viewer.goto(boardPath);
   await readyCard(viewer.getByRole("region", { name: "各组织在职人数" })).waitFor();
   await viewer.goto("/admin");
   await viewer.getByText("仅管理员可访问系统管理").waitFor();
@@ -4833,12 +4912,28 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     compare_to: "yoy",
   });
   await button(widget, "归因拆解").click();
-  await widget.locator('[data-conservation="additive"]').waitFor();
+  await widget.locator('[data-breakdown="additive_change"]').waitFor();
   const lastCall = () => page.evaluate(() => window.__widgetToolCalls.at(-1));
   const token = { run_id: explained.payload.run_id, widget_token: explained.widget_token };
   const inline = await lastCall();
   assert.equal(inline.name, "explain_card");
-  assert.deepEqual(inline.arguments, { ...token, measure: "active_headcount" });
+  assert.deepEqual(inline.arguments, {
+    ...token,
+    measure: "active_headcount",
+    dimensions: ["organization_name"],
+  });
+  const switchDim = async (label, key) => {
+    await widget.getByRole("button", { name: /^切换拆解维度/ }).click();
+    await widget.getByRole("menuitemradio", { name: label, exact: true }).click();
+    await widget.locator(`[data-dimension="${key}"]`).waitFor();
+  };
+  await switchDim("职级", "job_level_band");
+  assert.deepEqual((await lastCall()).arguments.dimensions, ["job_level_band"]);
+  const callCount = () => page.evaluate(() => window.__widgetToolCalls.length);
+  const switchedOnce = await callCount();
+  await switchDim("事业部（一级组织）", "organization_name");
+  assert.equal(await callCount(), switchedOnce + 1);
+  assert.deepEqual((await lastCall()).arguments, inline.arguments);
   const { result: attribution } = await mcpCall("tools/call", {
     name: "explain",
     arguments: { run_id: explained.payload.run_id, measure: "active_headcount" },
@@ -4849,14 +4944,59 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await widget
     .getByRole("heading", { name: attribution._meta.payload.title, exact: true })
     .waitFor();
+  const scanned = await callCount();
+  await switchDim("职级", "job_level_band");
+  await switchDim("事业部（一级组织）", "organization_name");
+  assert.equal(await callCount(), scanned);
   await switchMeasure(widget, widget, /离职率/);
-  await widget.locator('[data-conservation="ratio_bennet"]').waitFor();
+  await widget.locator('[data-breakdown="weighted_change"]').waitFor();
   const switched = await lastCall();
   assert.equal(switched.name, "explain_card");
   assert.equal(switched.arguments.run_id, explained.payload.run_id);
   assert.ok(switched.arguments.measure);
+  assert.equal(switched.arguments.dimensions.length, 1);
+  await widget.getByText(/构成贡献合计/).waitFor();
   assert.equal(await widget.getByRole("alert").count(), 0);
   await assertNoNativeControls(widget, "MCP attribution widget");
+
+  // Age has employee-only axes. The staffing gap keeps only axes also known to the plan.
+  const mixed = await queryCard({
+    metrics: ["avg_age", "headcount_plan_gap"],
+    clock: "2026-11",
+    filters: [
+      { column: "organization_name", value: "产品与技术事业部" },
+      { column: "department_name", value: "工程研发" },
+    ],
+  });
+  const [age, gap] = mixed.payload.columns.filter((c) => c.attribution);
+  const ageAxis = age.attribution.default_dimension;
+  const gapAxis = gap.attribution.default_dimension;
+  assert.notEqual(ageAxis, gapAxis);
+  const switchSources = async () => {
+    await widget
+      .locator(`[data-breakdown="weighted_deviation"][data-dimension="${ageAxis}"]`)
+      .waitFor();
+    await switchMeasure(widget, widget, /编制缺口/);
+    await widget
+      .locator(`[data-breakdown="additive_structure"][data-dimension="${gapAxis}"]`)
+      .waitFor();
+    assert.deepEqual((await lastCall()).arguments.dimensions, [gapAxis]);
+    await switchMeasure(widget, widget, /平均年龄/);
+    await widget
+      .locator(`[data-breakdown="weighted_deviation"][data-dimension="${gapAxis}"]`)
+      .waitFor();
+    assert.equal(await widget.getByRole("alert").count(), 0);
+  };
+  await button(widget, "归因拆解").click();
+  await switchSources();
+  const { result: ageSplit } = await mcpCall("tools/call", {
+    name: "explain",
+    arguments: { run_id: mixed.payload.run_id, measure: age.key, dimensions: [ageAxis] },
+  });
+  assert.ok(!ageSplit.isError, JSON.stringify(ageSplit.content));
+  await showCard(ageSplit._meta);
+  await widget.getByRole("heading", { name: ageSplit._meta.payload.title, exact: true }).waitFor();
+  await switchSources();
 
   // A composed card carrying an inline aggregate shorthand works end-to-end inside the MCP widget:
   // reading its local metric recipe and rerunning with another grouping both preserve local_units.
@@ -5300,7 +5440,7 @@ async function main() {
     console.log("✓ AI 提案确认执行，对话存为看板");
 
     await verifyAttribution(admin, mockLlm);
-    console.log("✓ 归因拆解 · 卡片内加总与比率两种守恒、维度与指标切换，AI 归因卡片");
+    console.log("✓ 归因拆解 · 单维切换与扫描、整维贡献、分组筛选与返回、AI 归因卡片");
 
     await verifyGlobalCopilot(admin, mockLlm, dashboard);
     console.log("✓ AI 助手 · 页面上下文、@ 引用、跨页面续答、指标引用与全屏切换");
@@ -5333,7 +5473,7 @@ async function main() {
     console.log("✓ 看板 · 12 列拖放与撤销、趋势平移、同比、演示、Markdown、定稿副本与版本隔离");
 
     const boardPath = `/boards/${dashboard.id}`;
-    await verifyAdminAndViewer(admin, viewer, scopedUser, boardPath);
+    await verifyAdminAndViewer(admin, viewer, scopedUser, boardPath, errors);
     console.log(
       "✓ 系统管理 · 数据权限包、列/表/组织隔离、明细字段授权、数据与发布、业务术语、使用记录与访问控制",
     );

@@ -36,7 +36,6 @@ export interface ResultActions {
   copyTable?: () => void;
   exportCsv?: () => void;
   display?: Stage;
-  explain?: () => void;
 }
 
 export function viewVisual(presentation: StagePresentation): ViewVisual {

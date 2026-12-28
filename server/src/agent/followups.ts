@@ -1,8 +1,9 @@
 import {
+  canExploreAttribution,
   cardGrouping,
   type AttributionPayload,
   type CrystalBoxPayload,
-  explainable,
+  explainableMeasures,
   explainedTitle,
   pinnedDimensions,
   regroupable,
@@ -38,13 +39,13 @@ export function legalFollowups(payload: CrystalBoxPayload, explained = false): L
         }))
     : [];
   const attribution: LegalFollowup[] =
-    !explained && explainable(payload, context)
+    !explained && explainableMeasures(payload).length
       ? [
           {
             kind: "explain",
             run_id,
             label: "归因拆解",
-            prompt: `拆解「${title}」${kind ? "的变化由哪些维度驱动" : "由哪些维度构成"}`,
+            prompt: `拆解「${title}」${payload.comparison ? "的对比差值" : "的分组构成或加权偏离"}`,
           },
         ]
       : [];
@@ -65,7 +66,7 @@ export function legalFollowups(payload: CrystalBoxPayload, explained = false): L
   return [...groupings, ...attribution, ...comparisons].slice(0, MAX_FOLLOWUPS);
 }
 
-/** Next steps of an attribution: the card it explains, split by the dimensions that tell most. */
+/** Next steps of an attribution: the card it explains, split by the requested dimensions. */
 export function attributionFollowups(
   payload: AttributionPayload,
   base?: CrystalBoxPayload,
@@ -78,7 +79,9 @@ export function attributionFollowups(
   return payload.dimensions
     .filter(
       (d) =>
-        d.status === "explained" && !required.includes(d.key) && (!allowed || allowed.has(d.key)),
+        canExploreAttribution(payload, d) &&
+        !required.includes(d.key) &&
+        (!allowed || allowed.has(d.key)),
     )
     .slice(0, MAX_EXPLAINED)
     .map((d) => ({
