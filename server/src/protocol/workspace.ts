@@ -11,6 +11,7 @@ import type {
   MetricRef,
   MetricSql,
   OrgScope,
+  OrgScopeLevel,
   ParamDef,
   PrivacyTier,
   QuantityKind,
@@ -37,6 +38,7 @@ export interface WorkspaceSource extends CardSourceMeta {
   watermark: string | null;
   hierarchies?: CardHierarchy[];
   org_context?: string;
+  org_scope_level?: OrgScopeLevel;
   k_anonymity?: number;
   columns: WorkspaceColumn[];
 }
@@ -137,6 +139,7 @@ export interface AdminCatalogColumn {
 
 /** Source metadata exposed to administrators when configuring access packs (no row data). */
 export interface AdminCatalogSource {
+  org_scope_level?: OrgScopeLevel;
   id: string;
   title: string;
   role: SourceRole;

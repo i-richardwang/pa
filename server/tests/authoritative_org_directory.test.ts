@@ -20,7 +20,7 @@ import { KernelBoardService } from "../src/kernel/boards.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { verifyPublication } from "../src/kernel/publication_verification.ts";
 import { KernelService } from "../src/kernel/service.ts";
-import { PlatformError, ValidationError } from "../src/platform/errors.ts";
+import { ConflictError, PlatformError, ValidationError } from "../src/platform/errors.ts";
 import { validateOrgSelection } from "../src/platform/governance.ts";
 import { KernelOrgDirectory } from "../src/platform/org_directory.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -38,6 +38,7 @@ interface OrgUnitRow {
   tier_label: string | null;
   represents_org: string | null;
   required_source: string | null;
+  applicable_sources: string | null;
   sort_order: number | null;
   status: string | null;
 }
@@ -52,6 +53,7 @@ const unit = (
   tier_label: null,
   represents_org: null,
   required_source: null,
+  applicable_sources: null,
   sort_order: null,
   status: "active",
   ...overrides,
@@ -398,6 +400,7 @@ const VALID_ORG_UNITS: OrgUnitRow[] = [
     name: "财务专项",
     organization: "财务专项",
     represents_org: "财务专项",
+    applicable_sources: '["staff"]',
     tier_key: "organization",
     tier_label: "专项组织",
     sort_order: 30,
@@ -406,6 +409,7 @@ const VALID_ORG_UNITS: OrgUnitRow[] = [
     unit_id: "secret_special",
     name: "涉密专项",
     represents_org: "涉密专项",
+    applicable_sources: '["secret_plan"]',
     tier_key: "organization",
     tier_label: "专项组织",
     required_source: "secret_plan",
@@ -466,23 +470,28 @@ async function writeOrgUnitsParquet(
     tier_label VARCHAR,
     represents_org VARCHAR,
     required_source VARCHAR,
+    applicable_sources VARCHAR,
     sort_order INTEGER,
     status VARCHAR
   )`);
   for (const r of rows) {
-    await conn.run("INSERT INTO _org_units VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", [
-      r.unit_id,
-      r.name,
-      r.parent_id,
-      r.path,
-      r.organization,
-      r.tier_key,
-      r.tier_label,
-      r.represents_org,
-      r.required_source,
-      r.sort_order,
-      r.status,
-    ]);
+    await conn.run(
+      "INSERT INTO _org_units VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+      [
+        r.unit_id,
+        r.name,
+        r.parent_id,
+        r.path,
+        r.organization,
+        r.tier_key,
+        r.tier_label,
+        r.represents_org,
+        r.required_source,
+        r.applicable_sources,
+        r.sort_order,
+        r.status,
+      ],
+    );
   }
   await conn.run(`COPY _org_units TO '${parquetPath.replaceAll("'", "''")}' (FORMAT parquet)`);
   await conn.run("DROP TABLE _org_units");
@@ -685,6 +694,31 @@ test("authoritative org_units.parquet publication verification fails closed on e
       /与 organization「Org A」矛盾/,
     ],
     [
+      "nested business organizations through a department",
+      [
+        unit({ unit_id: "a", name: "A", path: "/a/", represents_org: "A" }),
+        unit({ unit_id: "d", name: "D", path: "/a/d/", parent_id: "a", organization: "A" }),
+        unit({ unit_id: "b", name: "B", path: "/a/d/b/", parent_id: "d", represents_org: "B" }),
+      ],
+      {},
+      /不能嵌套/,
+    ],
+    [
+      "department belongs to a different organization",
+      [
+        unit({ unit_id: "d", name: "D", path: "/a/d/", parent_id: "a", organization: "B" }),
+        unit({ unit_id: "a", name: "A", path: "/a/", represents_org: "A" }),
+      ],
+      {},
+      /organization 与所属组织「A」不一致/,
+    ],
+    [
+      "applicable_sources on department",
+      [unit({ unit_id: "a", name: "A", path: "/a/", applicable_sources: '["staff"]' })],
+      {},
+      /applicable_sources 仅适用于树外对象/,
+    ],
+    [
       "duplicate active represents_org",
       [
         unit({
@@ -745,6 +779,24 @@ test("authoritative org_units.parquet publication verification fails closed on e
       /不兼容的敏感度列「SENSITIVITY」/,
     ],
   ];
+
+  for (const value of [
+    "",
+    "staff",
+    "null",
+    "[]",
+    '["staff","staff"]',
+    '["missing"]',
+    '[" staff"]',
+    "[1]",
+  ]) {
+    cases.push([
+      `invalid applicable_sources: ${value}`,
+      [unit({ unit_id: "a", name: "A", organization: "A", applicable_sources: value })],
+      {},
+      /applicable_sources 必须为非空、无重复的已声明数据源 ID 数组/,
+    ]);
+  }
 
   // Empty/null legacy sensitivity column does not block valid directories.
   const emptySensFx = await setupPublication([], {
@@ -975,13 +1027,28 @@ test("authoritative org directory preserves containers, filters archived & sensi
     assert.deepEqual(byOrgName.found.orgs?.organizations, ["Org A"]);
     assert.deepEqual(
       byOrgName.found.orgs?.departments.map((d) => d.department_id),
-      ["set_1", "D10", "D11", "D12"],
+      ["set_1"],
     );
     const byDivisionId = await service.catalog.lookupEntities(ADMIN, { orgs: { parent: "org_a" } });
+    assert.deepEqual(byDivisionId.found.orgs?.organizations, ["Org A"]);
     assert.deepEqual(
       byDivisionId.found.orgs?.departments.map((d) => d.department_id),
       ["set_1"],
     );
+    const staffOnly = await service.catalog.lookupEntities(ADMIN, { orgs: { sources: ["staff"] } });
+    assert.deepEqual(staffOnly.found.orgs?.organizations, ["Org A", "Org B", "财务专项"]);
+    assert.deepEqual(staffOnly.found.orgs?.standalone, [
+      { name: "财务专项", label: "专项组织", sources: ["staff"] },
+    ]);
+    const invalidScope = await service.queries.runAlgebraicQuery(ADMIN, {
+      metrics: ["headcount"],
+      clock: "2026-11",
+      org_scope: [{ kind: "scoped", organizations: ["Org A", "涉密专项"] }],
+    });
+    assert.ok(!invalidScope.ok);
+    assert.equal(invalidScope.diagnostics[0]!.code, "PARAM_INVALID");
+    assert.equal(invalidScope.diagnostics[0]!.node_id, "org_scope");
+    assert.match(invalidScope.diagnostics[0]!.message, /涉密专项.*不适用/);
     const byDeptName = await service.catalog.lookupEntities(ADMIN, {
       orgs: { parent: "核心研发集" },
     });
@@ -992,6 +1059,146 @@ test("authoritative org directory preserves containers, filters archived & sensi
   } finally {
     service?.close();
     db.close();
+    await rm(fx.dir, { recursive: true, force: true });
+  }
+});
+
+test("business roots omit administrative ancestors but physical paths still honor historical grants", async () => {
+  const fx = await setupPublication([
+    unit({ unit_id: "group", name: "集团", path: "/group/" }),
+    unit({ unit_id: "area", name: "管理区", path: "/group/area/", parent_id: "group" }),
+    unit({
+      unit_id: "a",
+      name: "A",
+      path: "/group/area/a/",
+      parent_id: "area",
+      represents_org: "A",
+      sort_order: 20,
+    }),
+    unit({ unit_id: "d", name: "D", path: "/group/area/a/d/", parent_id: "a", organization: "A" }),
+    unit({
+      unit_id: "b",
+      name: "B",
+      path: "/group/b/",
+      parent_id: "group",
+      represents_org: "B",
+      sort_order: 10,
+    }),
+    unit({ unit_id: "loose", name: "直属小组", path: "/group/loose/", parent_id: "group" }),
+  ]);
+  const duck = await DuckDBInstance.create(":memory:");
+  try {
+    const { orgDirectory } = await loadKernelPackage(duck, fx.pkgDir, fx.dataDir);
+    const directory = orgDirectory.visibleDirectory({ kind: "all" });
+    assert.deepEqual(directory.organizations, ["B", "A"]);
+    assert.deepEqual(
+      directory.departments.map((d) => [d.department_id, d.parent_id, d.department_id_path]),
+      [
+        ["b", null, "/b/"],
+        ["a", null, "/a/"],
+        ["d", "a", "/a/d/"],
+        ["loose", null, "/loose/"],
+      ],
+    );
+    assert.throws(
+      () => validateOrgSelection({ kind: "scoped", department_ids: ["area"] }, directory),
+      ValidationError,
+    );
+    const legacy = { kind: "scoped" as const, department_ids: ["area"] };
+    const scoped = orgDirectory.visibleDirectory(legacy);
+    assert.deepEqual(scoped.organizations, []);
+    assert.deepEqual(
+      scoped.departments.map((d) => [d.department_id, d.department_id_path, d.represents_org]),
+      [
+        ["a", "/a/", undefined],
+        ["d", "/a/d/", undefined],
+      ],
+    );
+    assert.doesNotMatch(JSON.stringify(scoped), /area|group|管理区|集团/);
+    assert.deepEqual(orgDirectory.resolveDepartmentLabels(legacy, ["group", "area", "d", "b"]), {
+      area: "管理区",
+      d: "D",
+    });
+    assert.deepEqual(
+      orgDirectory.resolveDepartmentLabels({ kind: "scoped", organizations: ["A"] }, [
+        "group",
+        "area",
+        "d",
+        "b",
+      ]),
+      { d: "D" },
+    );
+  } finally {
+    duck.closeSync();
+    await rm(fx.dir, { recursive: true, force: true });
+  }
+});
+
+test("standalone metadata is scoped by grants, required source and readable applicable sources", async () => {
+  const fx = await setupPublication([
+    unit({
+      unit_id: "shared",
+      name: "共享项目",
+      organization: "共享",
+      tier_label: "项目",
+      applicable_sources: '["staff","secret_plan"]',
+      sort_order: 10,
+    }),
+    unit({
+      unit_id: "restricted",
+      name: "受限项目",
+      organization: "受限",
+      required_source: "secret_plan",
+      applicable_sources: '["staff"]',
+      sort_order: 20,
+    }),
+    unit({ unit_id: "plain", name: "独立", organization: "独立", sort_order: 30 }),
+    unit({
+      unit_id: "labeled",
+      name: "有分类",
+      organization: "有分类",
+      tier_label: "核算单元",
+      sort_order: 40,
+    }),
+  ]);
+  const duck = await DuckDBInstance.create(":memory:");
+  try {
+    const { orgDirectory } = await loadKernelPackage(duck, fx.pkgDir, fx.dataDir);
+    const all = { kind: "all" as const };
+    const full = KernelOrgDirectoryViewSchema.parse(orgDirectory.visibleDirectory(all));
+    assert.deepEqual(full.standalone, [
+      { name: "共享", label: "项目", sources: ["staff", "secret_plan"] },
+      { name: "受限", sources: ["staff"] },
+      { name: "有分类", label: "核算单元" },
+    ]);
+    const staff = orgDirectory.visibleDirectory(all, new Set(["staff"]));
+    assert.deepEqual(staff.organizations, ["共享", "独立", "有分类"]);
+    assert.deepEqual(staff.standalone, [
+      { name: "共享", label: "项目", sources: ["staff"] },
+      { name: "有分类", label: "核算单元" },
+    ]);
+    assert.doesNotMatch(JSON.stringify(staff), /secret_plan|受限/);
+    const secret = orgDirectory.visibleDirectory(all, new Set(["secret_plan"]));
+    assert.deepEqual(secret.standalone?.[0], {
+      name: "共享",
+      label: "项目",
+      sources: ["secret_plan"],
+    });
+    assert.ok(!secret.organizations.includes("受限"));
+    assert.deepEqual(orgDirectory.visibleDirectory(all, new Set()).organizations, [
+      "独立",
+      "有分类",
+    ]);
+    assert.deepEqual(
+      orgDirectory.resolveDepartmentLabels(all, ["shared", "restricted"], new Set()),
+      {},
+    );
+    assert.deepEqual(orgDirectory.visibleDirectory({ kind: "scoped", organizations: ["独立"] }), {
+      organizations: ["独立"],
+      departments: [],
+    });
+  } finally {
+    duck.closeSync();
     await rm(fx.dir, { recursive: true, force: true });
   }
 });
@@ -1680,6 +1887,41 @@ test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids
         organizations: [],
         departments: [],
       });
+
+      const previousScope = {
+        kind: "scoped",
+        organizations: ["旧组织"],
+        department_ids: ["org_a", "D_LEGACY"],
+      };
+      db.prepare("UPDATE user_authorization SET org_scope_json = ? WHERE user_id = ?").run(
+        JSON.stringify(previousScope),
+        secretMember.id,
+      );
+      const edit = (revision: number, orgScope: unknown) =>
+        users.updateAuthorization(zeroPackAdmin, secretMember.id, {
+          role: "user",
+          orgScope,
+          packIds: [],
+          revision,
+        });
+      const kept = await edit(secretMember.revision + 1, previousScope);
+      assert.deepEqual(kept.orgScope, previousScope);
+      const narrowed = await edit(kept.revision, {
+        kind: "scoped",
+        department_ids: ["org_a", "D11"],
+      });
+      assert.deepEqual(narrowed.orgScope, { kind: "scoped", department_ids: ["org_a", "D11"] });
+      await assert.rejects(edit(kept.revision, previousScope), ConflictError);
+      await assert.rejects(edit(narrowed.revision, previousScope), /未知组织「旧组织」/);
+      await assert.rejects(
+        edit(narrowed.revision, { kind: "scoped", department_ids: ["org_a", "D_LEGACY"] }),
+        /未知部门 ID「D_LEGACY」/,
+      );
+      const cleared = await edit(narrowed.revision, { kind: "scoped" });
+      await assert.rejects(
+        edit(cleared.revision, { kind: "scoped", department_ids: ["org_a"] }),
+        /顶层组织节点/,
+      );
     } finally {
       accounts.db.close();
     }
@@ -2049,9 +2291,12 @@ test("P1-8 atomic governance snapshot: publication switch changing sources and o
   );
 
   const v2Units: OrgUnitRow[] = [
-    ...VALID_ORG_UNITS.map((u) =>
-      u.required_source === "secret_plan" ? { ...u, required_source: "secret_plan_v2" } : u,
-    ),
+    ...VALID_ORG_UNITS.map((u) => ({
+      ...u,
+      required_source: u.required_source === "secret_plan" ? "secret_plan_v2" : u.required_source,
+      applicable_sources:
+        u.applicable_sources?.replaceAll('"secret_plan"', '"secret_plan_v2"') ?? null,
+    })),
     unit({
       unit_id: "public_v2",
       name: "新增公开组织V2",

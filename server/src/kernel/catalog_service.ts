@@ -5,9 +5,15 @@ import {
   buildExploreGuide,
   diagnostic,
   KernelError,
+  orgScopeSources,
   unfold,
 } from "@pa/kernel";
-import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import {
+  type KernelOrgDirectoryView,
+  type OrgScopeSource,
+  orgSupportsDepartments,
+  orgSupportsStandalone,
+} from "@pa/kernel/protocol";
 import { z } from "zod";
 import { collectKnownCatalogMembers } from "../platform/access.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
@@ -98,7 +104,14 @@ export const catalogInput = z
   );
 const limit = z.number().int().positive().optional();
 export const lookupInput = z.strictObject({
-  orgs: z.strictObject({ parent: name.optional(), search, limit }).optional(),
+  orgs: z
+    .strictObject({
+      parent: name.optional().describe("组织名称、部门名称或编号，指定后只列直属下级"),
+      sources: ids.min(1).optional().describe("仅查找这些数据源共同支持的组织范围"),
+      search,
+      limit,
+    })
+    .optional(),
   dimensions: z
     .array(
       z.strictObject({
@@ -193,32 +206,43 @@ const matches = (value: unknown, search = "") =>
 function orgResults(
   directory: KernelOrgDirectoryView,
   input: NonNullable<z.output<typeof lookupInput>["orgs"]>,
+  sources: readonly OrgScopeSource[],
 ) {
   const { parent, search } = input;
   const cap = Math.min(100, input.limit ?? 50);
-  const parents = new Set(
-    directory.departments
-      .filter(
+  const byId = parent && directory.departments.find((d) => d.department_id === parent);
+  const roots = byId
+    ? [byId]
+    : !parent
+      ? []
+      : directory.departments.filter(
+          (d) => d.department_name === parent || d.represents_org === parent,
+        );
+  const parents = new Set(roots.map((d) => d.department_id));
+  const represented = new Set(roots.map((d) => d.represents_org));
+  const metadata = new Map(directory.standalone?.map((item) => [item.name, item]));
+  const organizations = directory.organizations.filter((o) => {
+    if ((parent && parent !== o && !represented.has(o)) || !matches(o, search)) return false;
+    const item = metadata.get(o);
+    return !item || orgSupportsStandalone(item, sources);
+  });
+  const departments = orgSupportsDepartments(sources)
+    ? directory.departments.filter(
         (d) =>
-          parent === d.department_name ||
-          parent === d.department_id ||
-          (parent !== undefined && parent === d.represents_org),
+          (!parent ||
+            (d.parent_id !== null && parents.has(d.parent_id)) ||
+            (!parents.size && d.parent_id === null && d.organization === parent)) &&
+          [d.department_id, d.department_name, d.represents_org, d.tier_label].some((v) =>
+            matches(v, search),
+          ),
       )
-      .map((d) => d.department_id),
-  );
-  const organizations = directory.organizations.filter(
-    (o) => (!parent || parent === o) && matches(o, search),
-  );
-  const departments = directory.departments.filter(
-    (d) =>
-      (!parent ||
-        (d.represents_org !== parent &&
-          (d.organization === parent || (d.parent_id !== null && parents.has(d.parent_id))))) &&
-      [d.department_id, d.department_name, d.organization ?? ""].some((v) => matches(v, search)),
-  );
+    : [];
+  const names = organizations.slice(0, cap);
+  const standalone = names.flatMap((name) => metadata.get(name) ?? []);
   return {
     found: {
-      organizations: organizations.slice(0, cap),
+      organizations: names,
+      ...(standalone.length > 0 && { standalone }),
       departments: departments.slice(0, cap),
       truncated: organizations.length > cap || departments.length > cap,
     },
@@ -327,7 +351,8 @@ export class CatalogService {
       })),
       metrics: select(workspace.certified_units, metricKeys, true).map(metricIndexItem),
       sources: select(workspace.sources, (s) => s.columns.flatMap((c) => [c.name, c.title])).map(
-        ({ id, title, role, privacy_tier }) => ({
+        ({ id, title, role, privacy_tier, org_scope_level }) => ({
+          ...(org_scope_level && { org_scope_level }),
           id,
           title,
           role,
@@ -463,7 +488,13 @@ export class CatalogService {
       ]);
     const ctx = await this.contexts.live(principal);
     const budgeted = this.gate.budgeted(envelope);
-    const projected = dimensions ? ctx.projectCatalog().sources : [];
+    const projected = dimensions || orgs?.sources ? ctx.projectCatalog().sources : [];
+    const orgSources = orgScopeSources(
+      (orgs?.sources ?? []).map((id) => {
+        if (!projected.some((s) => s.id === id && s.org_scope_level)) unknownReference();
+        return ctx.pkg.catalog.sources[id]!;
+      }),
+    );
     const accessed = new Set<string>();
     const results = [];
     for (const item of dimensions ?? []) {
@@ -503,7 +534,7 @@ export class CatalogService {
         truncated: matched.length > values.length,
       });
     }
-    const units = orgs && orgResults(await this.publications.getOrgDirectory(principal), orgs);
+    const units = orgs && orgResults(ctx.orgDirectory(), orgs, orgSources);
     return {
       found: { ...(units && { orgs: units.found }), ...(dimensions && { dimensions: results }) },
       matched: results.reduce((n, r) => n + r.total_matched, units?.matched ?? 0),

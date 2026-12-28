@@ -1338,8 +1338,8 @@ test("指标名先看改名后的列，再取目录与卡片里的名称，都�
 });
 
 test("组织范围标签：未限定、单个组织或部门写名称，其余报数，多层子句写成交集", () => {
-  assert.equal(orgScopeLabel(undefined), "全部可见组织");
-  assert.equal(orgScopeLabel([]), "全部可见组织");
+  assert.equal(orgScopeLabel(undefined), "全部可见范围");
+  assert.equal(orgScopeLabel([]), "全部可见范围");
   assert.equal(orgScopeLabel([{ kind: "scoped" }]), "空范围");
   assert.equal(orgScopeLabel([{ kind: "scoped", organizations: ["Org A"] }]), "Org A");
   assert.equal(

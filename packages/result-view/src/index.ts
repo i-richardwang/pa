@@ -27,7 +27,6 @@ export {
   buildOrgDirectoryModel,
   countVisibleOrgRows,
   hasSelectedAncestor,
-  isLegacyRepresentedDeptSelected,
   isNodeExplicitlySelected,
   ORG_HISTORY_ATTRIBUTION_NOTE,
   representedOrgOf,

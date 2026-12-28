@@ -486,7 +486,11 @@ export interface QueryRuntime {
   /** Told the view the caller asked for, before anything decides whether it may run. */
   asked: (ctx: RequestContext, view: ViewSpec) => void;
   /** Runs a composed view as an immutable run; an equal run of the caller is returned as is. */
-  execute: (ctx: RequestContext, composed: ComposedView) => Promise<CardResult>;
+  execute: (
+    ctx: RequestContext,
+    composed: ComposedView,
+    activeScope?: ViewSpec["org_scope"],
+  ) => Promise<CardResult>;
   /** The verified run behind one of the caller's cards, without the comparison a card may carry. */
   reference: (cardId: string) => Promise<CrystalBoxPayload>;
 }
@@ -495,8 +499,13 @@ async function ran(
   { execute }: Pick<QueryRuntime, "execute">,
   ctx: RequestContext,
   composed: ComposedView,
+  checkScope = false,
 ) {
-  const result = await execute(ctx, composed);
+  const result = await execute(
+    ctx,
+    composed,
+    checkScope ? composed.view_spec.org_scope : undefined,
+  );
   if (!result.ok) throw new KernelError(result.diagnostics);
   return result.payload;
 }
@@ -535,9 +544,10 @@ export async function compareBusiness(
   source: ComposedView,
   payload: CrystalBoxPayload,
   kind: BusinessComparison,
+  checkScope = false,
 ) {
   const { composed, point_pairs } = referenceView(ctx, source, payload.meta.clock_points, kind);
-  const reference = await ran(runtime, ctx, composed);
+  const reference = await ran(runtime, ctx, composed, checkScope);
   const comparison =
     typeof kind === "string"
       ? compareView(payload, reference, kind, undefined, point_pairs)
@@ -602,11 +612,17 @@ export async function comparePinnedToLatest(
     saved.view,
     options,
   );
-  const pinned = await ran(runtime, savedCtx, prepareQueryView(savedCtx, { limit: null }, target));
+  const checkScope = !!(input.metrics || input.org_scope);
+  const pinned = await ran(
+    runtime,
+    savedCtx,
+    prepareQueryView(savedCtx, { limit: null }, target),
+    checkScope,
+  );
   const live = await runtime.resolve(true);
   const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
   const head = prepareQuery(live.ctx, { ...input, clock }, live.view, options);
-  const latest = await ran(runtime, head.ctx, head.composed);
+  const latest = await ran(runtime, head.ctx, head.composed, checkScope);
   const diffs = versionChanges(savedCtx, target, head.composed);
   return {
     pinned,
@@ -636,13 +652,26 @@ export async function evaluateQuery(
   const { ctx, view } = await resolve(input.pin_mode === "latest");
   const { ctx: queryCtx, composed: target } = prepareAskedView(runtime, ctx, input, view, options);
   const presentation = target.view_spec.presentation;
-  const payload = await ran(runtime, queryCtx, target);
+  // Explicit scopes and metric edits must agree. Untouched saved scopes replay under the original clauses.
+  const checkScope = !!(input.metrics || input.org_scope);
+  const payload = await ran(runtime, queryCtx, target, checkScope);
   if (target.view_spec.compare_to)
     return {
       ok: true,
       payload,
       presentation,
-      ...(await compareBusiness(runtime, queryCtx, target, payload, target.view_spec.compare_to)),
+      ...(await compareBusiness(
+        runtime,
+        queryCtx,
+        target,
+        payload,
+        target.view_spec.compare_to,
+        !!input.metrics ||
+          (typeof kind === "object" &&
+            "org_scope" in kind &&
+            !!kind.org_scope &&
+            !options?.inheritedComparison),
+      )),
     };
   if (!kind) return { ok: true, payload, presentation };
   let reference: CrystalBoxPayload;
@@ -659,13 +688,19 @@ export async function evaluateQuery(
       runtime,
       queryCtx,
       prepareView(queryCtx, baselineView(queryCtx, base), payload.clock),
+      !options?.inheritedComparison || checkScope,
     );
   } else if (typeof kind === "string") {
     reference = await runtime.reference(kind);
   } else {
     if ("shift" in kind) invalid("无效的时间偏移");
     const peer = prepareQuery(queryCtx, { ...kind, limit: null, compare_to: null }, target);
-    reference = await ran(runtime, peer.ctx, peer.composed);
+    reference = await ran(
+      runtime,
+      peer.ctx,
+      peer.composed,
+      !options?.inheritedComparison || checkScope,
+    );
   }
   const comparison =
     kind === "baseline"

@@ -6,6 +6,7 @@ import {
   TimeGrainSchema,
 } from "../protocol/schema_primitives.ts";
 import { z } from "zod";
+import type { OrgScopeLevel, OrgScopeSource } from "../protocol/org.ts";
 import {
   PHYSICAL_SCALAR,
   ColumnSpecSchema,
@@ -189,6 +190,20 @@ const DigestTableSchema = z.object({
  */
 export function isPersonIdentity(identity: ColumnSpec["identity"]): boolean {
   return !!identity && (identity.person_entity ?? identity.entity === "employee");
+}
+
+export function orgScopeLevel(source: SourceSpec): OrgScopeLevel | undefined {
+  if (!source.org_scope) return undefined;
+  return source.org_scope.dept_path_column ? "department" : "organization";
+}
+
+export function orgScopeSources(sources: Iterable<SourceSpec>): OrgScopeSource[] {
+  const scopes = new Map<string, OrgScopeSource>();
+  for (const source of sources) {
+    const level = orgScopeLevel(source);
+    if (level) scopes.set(source.id, { id: source.id, title: source.title, level });
+  }
+  return [...scopes.values()];
 }
 
 export function orgColumns(scope: OrgScopeSpec | undefined): string[] {

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { resolve } from "node:path";
-import type { OrgScope } from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import type { Editor } from "@tiptap/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -61,6 +61,7 @@ describe("看板编辑", () => {
   /** What the server answers with instead of doing as asked. */
   let refusal: Error | null = null;
   let orgScope: OrgScope | null = null;
+  let directory: KernelOrgDirectoryView | undefined;
   let tilePayload: ReturnType<typeof cardOf> | null = null;
   let pickedView: Promise<ReturnType<typeof cardOf>> | null = null;
   const pinRun = mock(async () => stored);
@@ -82,7 +83,7 @@ describe("看板编辑", () => {
         sources: [{ id: "staff", watermark: "2026-11" }],
         publication_version: "v2",
       }),
-      getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
+      getOrgDirectoryFn: async () => directory ?? { organizations: [], departments: [] },
       listCertifiedUnitsFn: async () => [],
       listPersonalMetricsFn: async () => [],
       listOfficialViewsFn: async () => [{ id: "staff", title: "当月人员规模" }],
@@ -147,6 +148,7 @@ describe("看板编辑", () => {
     saves = [];
     refusal = null;
     orgScope = null;
+    directory = undefined;
     tilePayload = null;
     pickedView = null;
     pinRun.mockClear();
@@ -234,6 +236,96 @@ describe("看板编辑", () => {
     },
     layout: { x: 0, y: 0, w: 6, h: 8 },
   } as unknown as BoardTileView;
+
+  test("看板按已有卡片筛选能力的并集展示组织，打开时不重跑任何卡片", async () => {
+    directory = {
+      organizations: ["技术中心", "公共项目", "外部计划"],
+      standalone: [
+        { name: "公共项目", label: "核算项目", sources: ["cost"] },
+        { name: "外部计划", label: "计划项目", sources: ["plan"] },
+      ],
+      departments: [
+        {
+          department_id: "tech",
+          department_id_path: "/tech/",
+          department_name: "技术中心",
+          parent_id: null,
+          represents_org: "技术中心",
+          organization: "技术中心",
+        },
+        {
+          department_id: "dev",
+          department_id_path: "/tech/dev/",
+          department_name: "研发组",
+          parent_id: "tech",
+          organization: "技术中心",
+        },
+      ],
+    };
+    const controls = { dimensions: [], org_hierarchy: [], membership_only: false };
+    tilePayload = cardOf("people", {
+      controls: {
+        ...controls,
+        org_sources: [{ id: "people", title: "员工", level: "department" }],
+      },
+    });
+    runTile.mockImplementationOnce(async () => ({
+      payload: cardOf("cost", {
+        controls: {
+          ...controls,
+          org_sources: [{ id: "cost", title: "费用", level: "organization" }],
+        },
+      }),
+    }));
+    const { view, press } = await openBoard(
+      boardOf(1, [viewTile, { ...viewTile, id: "v2", layout: { x: 6, y: 0, w: 6, h: 8 } }]),
+    );
+    const filters = rtl.within(view.getByRole("group", { name: "筛选" }));
+    await rtl.act(async () => {
+      rtl.fireEvent.click(filters.getByRole("button", { name: "组织" }));
+    });
+    expect(await view.findByLabelText("核算项目")).toBeTruthy();
+    expect(view.queryByLabelText("计划项目")).toBeNull();
+    await press("button", "展开技术中心");
+    expect(view.getByText("研发组")).toBeTruthy();
+    expect(runTile.mock.calls).toHaveLength(2);
+  });
+
+  test("切换组织后没有结果的瓦片仍使用同一视图未筛选时的能力", async () => {
+    directory = {
+      organizations: ["技术中心", "公共项目", "外部计划"],
+      standalone: [
+        { name: "公共项目", label: "核算项目", sources: ["cost"] },
+        { name: "外部计划", label: "计划项目", sources: ["plan"] },
+      ],
+      departments: [],
+    };
+    const { client, view } = await openBoard(boardOf(1, [viewTile]), undefined, {
+      ...EMPTY_VIEWPORT,
+      org: { kind: "scoped", organizations: ["技术中心"] },
+    });
+    const { tileRunQueryOptions } = await import("#/queries");
+    const { tileRunInput } = await import("./board_model");
+    const base = tileRunQueryOptions(tileRunInput("b_1", "v", EMPTY_VIEWPORT));
+    client.setQueryData<unknown>(base.queryKey, {
+      artifact_id: "art_1",
+      payload: cardOf("cost", {
+        controls: {
+          dimensions: [],
+          org_hierarchy: [],
+          membership_only: false,
+          org_sources: [{ id: "cost", title: "费用", level: "organization" }],
+        },
+      }),
+    });
+    const filters = rtl.within(view.getByRole("group", { name: "筛选" }));
+    await rtl.act(async () => {
+      rtl.fireEvent.click(filters.getByRole("button", { name: /组织.*技术中心/ }));
+    });
+    expect(await view.findByLabelText("核算项目")).toBeTruthy();
+    expect(view.queryByLabelText("计划项目")).toBeNull();
+    expect(runTile.mock.calls).toHaveLength(1);
+  });
 
   test("只有口径变化时提供查看变化，数据滞后时才提供最新数据预览", async () => {
     const tile = { ...viewTile, has_drift: true } as BoardTileView;

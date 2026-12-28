@@ -7,7 +7,7 @@ import type {
 } from "../protocol/card.ts";
 import { isCategorical, sameValueUnit } from "../protocol/schema_primitives.ts";
 import { own, type OutputColumn } from "../protocol/types.ts";
-import type { DimensionHierarchySpec } from "./catalog.ts";
+import { orgScopeSources, type DimensionHierarchySpec } from "./catalog.ts";
 import type { CheckedGraph, DefinedGraph } from "./check_context.ts";
 import { sameOrder } from "./expr_check.ts";
 import { filterPlacement } from "./population.ts";
@@ -248,6 +248,13 @@ export function projectHierarchies(
   return hierarchies;
 }
 
+/** Organization narrowing reaches every scan, including secondary reads outside the counted population. */
+export function graphOrgSources(graphs: readonly Graph[]) {
+  return orgScopeSources(
+    graphs.flatMap((graph) => graph.nodes.flatMap(({ scan }) => (scan ? [scan.source] : []))),
+  );
+}
+
 export function analysisControls(
   graphs: Graph[],
   sources: readonly CardSourceMeta[],
@@ -278,6 +285,7 @@ export function analysisControls(
       .toSorted((a, b) => b.length - a.length)[0] ?? [];
   return {
     dimensions,
+    org_sources: graphOrgSources(graphs),
     org_hierarchy,
     ...(hierarchies.length > 0 && { hierarchies }),
     membership_only: active.some((s) => s.privacy_tier === "strict_anonymous"),

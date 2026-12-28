@@ -714,7 +714,7 @@ export function orgScopeLabel(
   scope: readonly ScopedOrgScope[] | undefined,
   labels: Readonly<Record<string, string>> = {},
 ): string {
-  if (!scope?.length) return "全部可见组织";
+  if (!scope?.length) return "全部可见范围";
   return scope
     .map(({ organizations: orgs = [], department_ids: ids = [] }) => {
       const total = orgs.length + ids.length;

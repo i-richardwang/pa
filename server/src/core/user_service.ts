@@ -47,14 +47,25 @@ export function createUserService(
     const missing = packIds.filter((id) => !existing.has(id));
     if (missing.length) throw new ValidationError(`未知数据权限包：${missing.join("、")}`);
   }
-  async function validateGrantOrgScope(orgScope: AuthorizationGrant["orgScope"]): Promise<void> {
-    if (
-      orgScope.kind === "scoped" &&
-      (orgScope.organizations?.length || orgScope.department_ids?.length)
-    ) {
-      const snapshot = await governance.governanceSnapshot();
-      validateOrgSelection(orgScope, snapshot.adminOrgDirectory());
-    }
+  async function validateGrantOrgScope(
+    orgScope: AuthorizationGrant["orgScope"],
+    previous?: AuthorizationGrant["orgScope"],
+  ): Promise<void> {
+    if (orgScope.kind === "all") return;
+    // Historical ranges can be retained or removed, but never newly granted.
+    const held = previous?.kind === "scoped" ? previous : undefined;
+    const organizations = orgScope.organizations?.filter(
+      (name) => !held?.organizations?.includes(name),
+    );
+    const department_ids = orgScope.department_ids?.filter(
+      (id) => !held?.department_ids?.includes(id),
+    );
+    if (!organizations?.length && !department_ids?.length) return;
+    const snapshot = await governance.governanceSnapshot();
+    validateOrgSelection(
+      { kind: "scoped", organizations, department_ids },
+      snapshot.adminOrgDirectory(),
+    );
   }
   function replaceUserPacks(id: string, packIds: readonly string[]): void {
     db.prepare("DELETE FROM user_access_pack WHERE user_id = ?").run(id);
@@ -220,7 +231,10 @@ export function createUserService(
         const parsed = UpdateUserAuthorizationInputSchema.parse(input);
         if (id === p.userId && parsed.role !== "admin")
           throw new ValidationError("不能降低自己的管理员权限");
-        await validateGrantOrgScope(parsed.orgScope);
+        const current = grantsFor(db, [id]).get(id);
+        if (Number(current?.revision ?? 0) !== parsed.revision)
+          throw new ConflictError(USER_AUTH_CONFLICT);
+        await validateGrantOrgScope(parsed.orgScope, effectiveGrant({ id }, current).orgScope);
         const packIds = [...new Set(parsed.packIds)].sort();
         return {
           value: updateExistingGrant(

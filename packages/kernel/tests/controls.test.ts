@@ -35,6 +35,14 @@ test("observesOutcome 次要流不抹掉左侧统计对象维度：离职系列�
   }
 });
 
+test("组织范围覆盖全部扫描来源，包含半连接依赖，排除无组织约束的全局存续流", () => {
+  const scopes = controlsForUnit("ytd_leavers").org_sources;
+  assert.deepEqual(scopes?.map((s) => s.id).sort(), ["employee_snapshot", "leave_events"]);
+  assert.ok(scopes?.every((s) => s.level === "department"));
+  const retained = controlsForUnit("hire_cohort_retention").org_sources;
+  assert.deepEqual(retained?.map((s) => s.id).sort(), ["employee_snapshot", "hire_events"]);
+});
+
 test("hire_cohort_retention 保留入职流可用日期列 period_month 分组和筛选，排除自身时间列 record_date", () => {
   const ctx = controlsForUnit("hire_cohort_retention");
   const byKey = new Map(ctx.dimensions.map((d) => [d.key, d]));

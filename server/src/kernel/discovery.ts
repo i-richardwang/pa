@@ -49,6 +49,7 @@ export function visibleSources(
     watermark: manifest.watermarks[s.id] ?? null,
     ...(s.org_hierarchy !== undefined && { org_hierarchy: s.org_hierarchy }),
     ...(s.hierarchies !== undefined && { hierarchies: s.hierarchies }),
+    ...(s.org_scope_level && { org_scope_level: s.org_scope_level }),
     ...(s.org_context !== undefined && { org_context: s.org_context }),
     ...(s.k_anonymity !== undefined && { k_anonymity: s.k_anonymity }),
     ...(s.safe_slice_dimensions !== undefined && {

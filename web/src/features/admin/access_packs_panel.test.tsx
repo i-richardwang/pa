@@ -670,6 +670,35 @@ describe("数据权限包管理与成员权限配置组件", () => {
     });
   });
 
+  test("生效权限预览仅提醒本次已授权且不支持部门范围的数据表", async () => {
+    const { AccessFields } = UserPermissionFieldsMod;
+    const { baseElement } = renderQuery(
+      <AccessFields
+        catalogSources={CATALOG_SOURCES.map((source) => ({
+          ...source,
+          org_scope_level: source.id === "employee_snapshot" ? "department" : "organization",
+        }))}
+        directory={{
+          data: { organizations: ["研发中心"], departments: [] },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        grant={{
+          role: "user",
+          orgScope: { kind: "scoped", department_ids: ["dev"] },
+          packIds: ["pack_core"],
+        }}
+        onChange={() => {}}
+        packs={INITIAL_PACKS}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(
+      view.getByText("当前仅选择了部门，该成员无法查看「Q12 匿名敬业度」的数据。"),
+    ).toBeTruthy();
+  });
+
   test("UserPermissionFields 切换为管理员角色时保留已选数据权限包并展示边界提示", async () => {
     const { AccessFields, RoleSelect } = UserPermissionFieldsMod;
 

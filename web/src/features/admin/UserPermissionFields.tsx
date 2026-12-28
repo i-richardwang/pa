@@ -118,6 +118,13 @@ export function AccessFields({
   const departmentNames = useMemo(() => buildDepartmentNameMap(directory.data), [directory.data]);
   const scope = summarizeUserOrgScope(orgScope, departmentNames);
   const nothingChosen = scope.kind === "empty";
+  const unsupportedSources =
+    orgScope.kind === "scoped" && orgScope.department_ids?.length && !orgScope.organizations?.length
+      ? catalogSources?.filter(
+          (source) =>
+            source.org_scope_level === "organization" && grants?.some((g) => g.id === source.id),
+        )
+      : undefined;
   const unknownPackIds = packsLoaded
     ? findUnknownPackIds([...(initialPackIds ?? []), ...packIds], packs)
     : [];
@@ -293,6 +300,15 @@ export function AccessFields({
               <Hint className="wrap-anywhere">
                 适用范围为{scope.text}。{packIds.length > 1 && "同一字段取各权限包中最高的权限。"}
               </Hint>
+              {unsupportedSources?.length ? (
+                <Alert variant="warning">
+                  <AlertTitle>部分数据表仅支持按组织授权</AlertTitle>
+                  <AlertDescription>
+                    当前仅选择了部门，该成员无法查看「
+                    {unsupportedSources.map((source) => source.title).join("」、「")}」的数据。
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <FieldGrants grants={grants} />
             </>
           )}
